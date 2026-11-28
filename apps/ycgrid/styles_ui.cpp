@@ -118,7 +118,7 @@ std::optional<model::NamedStyle> StyleForCmd(const AppState& s, const std::strin
 
 void ApplyNamed(AppState& s, const std::string& name) {
   if (s.edit.active || !s.engine) return;
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);  // a filtered list: the rows it shows, as the other formats
   const uint32_t sheet = s.focus_sheet;
   // rows that size themselves grow with a bigger font (Title, Heading 1), as Excel's do
   std::vector<std::pair<uint32_t, int32_t>> fit, widen;

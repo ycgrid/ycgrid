@@ -819,7 +819,7 @@ void RegisterCommands(AppState& s) {
   // Excel's Comma Style applies the Comma cell style (Accounting without a symbol: zero as "-", negatives in parentheses)
   add(Make("CommaStyle", TR("Comma Style"), icon::Comma)).execute = [&s](Command&) {
     if (Editing(s) || !s.engine) return;
-    const auto areas = SelAreas(s);
+    const auto areas = FormatAreas(s);  // a filtered list: the rows it shows, as the other formats
     const uint32_t sheet = s.focus_sheet;
     // the Comma style's code widens a column nobody sized, as the other number formats do (Excel 16, measured: a
     // default column holding 1234567.891 became 13 wide)

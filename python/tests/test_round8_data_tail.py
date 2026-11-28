@@ -1894,6 +1894,26 @@ class FormatKeysInStatesTest(_Live):
         ws.Unprotect()
         self.assertEqual(bad, [])
 
+    def test_comma_style_and_wrap_text_over_a_filter_leave_the_rows_it_hides(self):
+        # the ribbon's Comma Style and Wrap Text follow the formats' rule: the rows the filter shows only
+        from yc import ui
+
+        ws = self.ws
+        if ws.AutoFilterMode:
+            ws.AutoFilterMode = False
+        ws.Rows.Hidden = False
+        ws.Cells.Clear()
+        ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+        ws.Range("A1:E6").AutoFilter(2, "<>22")
+        self.conn.request("ui.input", {"script": "m:2,2|g:B2:C3|w:2"})
+        ui.command("CommaStyle")
+        ui.command("WrapText")
+        self.conn.request("ui.input", {"script": "w:3"})
+        self.assertEqual(str(ws.Range("B2").NumberFormat), "General")
+        self.assertNotEqual(str(ws.Range("B3").NumberFormat), "General")
+        self.assertFalse(ws.Range("C2").WrapText)
+        self.assertTrue(ws.Range("C3").WrapText)
+
     def test_outside_borders_over_hidden_rows_follow_excel(self):
         # a filtered list: each run of rows it shows is outlined on its own; rows hidden by hand are outlined with the
         # rest. The rows the filter hid were outlined
