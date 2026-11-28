@@ -1365,6 +1365,21 @@ bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift
   // the table
   for (const auto& t : *S(sheet)->tables) {
     if (t.range.Intersects(rect_in) && !t.range.Contains(rect_in) && !rect_in.Contains(t.range)) return RefuseTablePartShift(sheet, rect_in, shift_up, false);
+    // cells of its header row deleted left, short of its whole height: refused (Excel 16, measured 2026-11-28, table
+    // A1:E6: A1, B1, A1:A3 and A1:E1 deleted left raise; A1:A6 and A2 delete column A of it). The header's cell was
+    // taken with the column's data cells, and the table lost a column
+    const Rect& g = t.range;
+    if (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1) {
+      CountBlock(BlockReason::TableShift);
+      block_sheet_ = sheet;
+      block_cells_ = g;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = false;
+      block_table_shift_ = true;
+      block_filter_shift_ = false;
+      return true;
+    }
   }
   // cells deleted inside a table across part of its width (height) delete its whole rows (columns), as Excel 16 does
   // (measured: C9 of C7:D10 deleted up takes D9 too, D9 deleted left empties column D): shifted alone they put a

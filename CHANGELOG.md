@@ -39,6 +39,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- A formula that would point past the sheet's edge in some row (`=C1` typed in the last row) no longer fills a
+  table's calculated column, which showed #REF! in its first rows; cells of a table's header row deleted left,
+  short of its height, are refused instead of deleting the column; from Python, cell deletes over several areas
+  in a table follow Excel's rules (up when no two share a row, never left).
 - Python over a filtered list: `Copy` copies the rows it shows, closed up and formulas as values; Delete of several
   areas over the same rows deletes them once; EntireColumn.Insert over several areas through it raises; a fill
   over areas the filter cuts no longer raises for a run at the top. Cells deleted over several areas go area by

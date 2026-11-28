@@ -8936,7 +8936,20 @@ class Range:
         # once (measured 2026-11-28: EntireRow.Delete of B2:C3,E5 through an array in G2:G4 deletes nothing; row 5 was
         # deleted first). Cells shifted are deleted area by area from the last, up to one refused (measured: Delete
         # left of A1,C3,E5 there deletes E5 and raises)
-        if len(areas) > 1 and all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas):
+        # Areas that meet a table are all asked first too (measured: Delete up of A1,C3,E5 over a table in A1:E6
+        # deletes nothing; C3 and E5 were deleted before A1, its header, raised)
+        tables = [lo.Range._a for lo in self.Worksheet.ListObjects] if len(areas) > 1 else []
+        meets = any(a[0] <= t[2] and t[0] <= (a[2] if a[2] != ROW_END else 1048575) and a[1] <= t[3] and t[1] <= a[3]
+                    for a in areas for t in tables)
+        if meets:
+            # several areas in a table: shifted left they are refused, shifted up when two share a row (measured
+            # 2026-11-28, table A1:E6: B2,B4 and B2,D4 left raise, B2,D2 and B2:B4,D2:D4 up raise, B2,D4 up deletes
+            # rows 2 and 4 of it)
+            modes = [self._shift_mode(a, Shift, False) for a in areas]
+            rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m == "up")
+            if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
+                raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
+        if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), check=True)
         # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does

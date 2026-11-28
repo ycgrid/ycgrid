@@ -846,6 +846,32 @@ class TableEdgeTest(_Live):
         bad = [(g, e) for g, e in zip(got, MEASURED_TABLE_EDGES) if g != e]
         self.assertEqual(bad, [])
 
+    def test_cells_deleted_in_a_table_over_areas_and_its_header(self):
+        # Excel 16 (measured 2026-11-28), a table in A1:E6: U up, L left, N Delete(); whether it went through, the
+        # table after
+        measured = [("B2,B4", "U", True, "A1:E4"), ("B2,D4", "U", True, "A1:E4"), ("B2:B3,D5", "U", True, "A1:E3"),
+                    ("B2:B4,D2:D4", "U", False, "A1:E6"), ("B2,D2", "U", False, "A1:E6"), ("B3:C3,B5:C5", "U", True, "A1:E4"),
+                    ("B2,B4", "L", False, "A1:E6"), ("B2,D4", "L", False, "A1:E6"), ("B2:B4,D2:D4", "L", False, "A1:E6"),
+                    ("B2,B4", "N", True, "A1:E4"), ("A1,C3,E5", "U", False, "A1:E6"), ("A1", "L", False, "A1:E6"),
+                    ("A1:A6", "L", True, "A1:D6"), ("A1:A3", "L", False, "A1:E6"), ("B1", "L", False, "A1:E6"),
+                    ("A2", "L", True, "A1:D6"), ("A1:E1", "L", False, "A1:E6"), ("B1", "U", False, "A1:E6")]
+        ws = self.ws
+        got = []
+        for rg, how, _, _ in measured:
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = [[f"h{c}" if r == 1 else r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+            ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+            x = ws.Range(rg)
+            try:
+                {"U": lambda: x.Delete(-4162), "L": lambda: x.Delete(-4159), "N": x.Delete}[how]()
+                ok = True
+            except yc.YcError:
+                ok = False
+            got.append((rg, how, ok, ws.ListObjects(1).Range.Address(False, False) if ws.ListObjects.Count else "none"))
+        self.assertEqual([(g, e) for g, e in zip(got, measured) if g != e], [])
+
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class FreshReadsTailTest(_Live):
