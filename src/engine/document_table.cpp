@@ -1132,6 +1132,16 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   bool empty = true;
   for (uint32_t rr = d.r0; rr <= d.r1 && empty; ++rr) empty = rr == r || s->IsEmptyCell(rr, c);
   if (!empty && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
+  // a formula whose references fall off the sheet in some row of the column doesn't fill it (Excel 16, measured
+  // 2026-11-28: =C1 written in D6 or D3, =SUM(C2:C4) in D4 leave the column; =C3+C2 in D3 fills it): filled, the first
+  // rows showed #REF!
+  if (const formula::CompiledFormula* f = Formula(s->GetFormula(r, c))) {
+    if (formula::ToA1(f->root, core::CellPos{r, c}, this).find("#REF!") == std::string::npos) {
+      for (const uint32_t rr : {d.r0, d.r1}) {
+        if (formula::ToA1(f->root, core::CellPos{rr, c}, this).find("#REF!") != std::string::npos) return;
+      }
+    }
+  }
   // one paste of the column, the cell's formula in every row (a formula is kept relative to its cell, so the copies are
   // the same formula moved): a paste a row over a table on whole columns made a change record each, and the fuzzer's
   // table of a million rows reached 49 GB (doc_fuzz --wide)

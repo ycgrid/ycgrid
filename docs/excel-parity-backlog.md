@@ -118,6 +118,9 @@ These are not differences to fix; they stay:
 - `Range.Formula` is `Formula2` (dynamic arrays): `B3.Formula = "=A1:A5"` spills, where Excel's legacy `Formula`
   writes `=@A1:A5`. Scripts written for YCGrid get one meaning; `Formula2` is there for Excel's own scripts.
 - A dynamic array spilling past row 1,048,576 grows the sheet (rows grow on demand); Excel shows #SPILL!.
+- Fill Left (and Up) of a formula whose references fall off the sheet in the farthest cell: Excel fills that cell
+  first and the ones beside the source from it, so `=B2*C2` in D2 filled left over B2:D2 gives C2 `=#REF!*B2`
+  (measured 2026-11-28); YCGrid moves each cell's formula from the source, `=A2*B2`, as a copy does.
 - A defined name that reads as a cell past row 1,048,576 (`Z9999999`, `XFD1048577`) is refused: Excel takes it, as
   no cell has that row, where a YCGrid sheet's rows go on and `=Z9999999` is a cell (measured 2026-11-28).
 - A whole row or column in a dynamic array formula is cut to the used area: `=2:2` in E1 spills row 2's filled cells,
@@ -187,6 +190,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   PivotTable, Text to Columns' dates and a validation's date or time read back use the region's short forms.
   Typed month names follow it too (measured 2026-11-09): Taiwan's Excel takes `Jan5`, `5Mar` and `Mar2024` as dates
   and keeps `Mon Jan 5`, `Jan. 5` and `Mar 5 2024` as text; YCGrid reads them the US way.
+- A new workbook's Normal style is the region's (measured 2026-11-28): Taiwan's Excel uses 新細明體 12 pt with cells
+  centered vertically, so its rows are 17 points and its columns 8.09 characters, and `NumberFormat` of a General cell
+  reads `G/通用格式`; YCGrid's Normal is US Excel's, Calibri 11 pt at the bottom (15 points, 8.43 characters, `General`).
 - AutoCorrect's list is the UI language's: Taiwan's Excel keeps a lone i typed into a cell, YCGrid makes it I as US
   Excel's list does (measured 2026-11-11).
 - Currency marks other than the region's: Taiwan's Excel reads `€5`, `5 €` and `US$5` as numbers; YCGrid takes `$`

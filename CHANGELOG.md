@@ -39,6 +39,40 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python: `Hidden` over rows or columns whose first is shown reads False, as Excel's (some hidden read None), and
+  `MergeArea` raises for more than one cell or one merged cell.
+- Remove Duplicates refused (merged cells, a table's edge, a protected sheet) says only why, without "No duplicate
+  values found." beside it; Set Print Area and Add to Print Area over areas a script selected keep their order
+  (A1:B2,D5:E6 was set as D5:E6,A1:B2).
+- Remove Duplicates is refused on a protected sheet, across a table's edge and over merged cells of different
+  sizes, as in Excel. From Python: a first `Find` looks in formulas, as a new Excel does; `RowHeight` over a
+  filtered list leaves the rows it hides hidden and reads back over whole columns and several areas; ClearFormats,
+  FormulaArray and AutoFill over part of a merged cell raise; RemoveDuplicates on one cell takes its region; and
+  `Hyperlinks.Add` gives each area of its anchor a link.
+- A formula that would point past the sheet's edge in some row (`=C1` typed in the last row) no longer fills a
+  table's calculated column, which showed #REF! in its first rows; cells of a table's header row deleted left,
+  short of its height, are refused instead of deleting the column; from Python, cell deletes over several areas
+  in a table follow Excel's rules (up when no two share a row, never left).
+- Python over a filtered list: `Copy` copies the rows it shows, closed up and formulas as values; Delete of several
+  areas over the same rows deletes them once; EntireColumn.Insert over several areas through it raises; a fill
+  over areas the filter cuts no longer raises for a run at the top. Cells deleted over several areas go area by
+  area up to one refused, as Excel's.
+- Python: whole rows inserted over a filtered list are as many as the rows it shows there, as Excel's (`Rows("2:6")`
+  with row 2 filtered out inserts 4).
+- Cells inserted or deleted across a table's edge, part inside it and part outside, are refused as in Excel (an
+  insertion down as wide as the table goes in and grows it); deleting A5:E8 left under a table in A1:E6 deleted the
+  table. From Python, AutoFilter across a table's edge and a fill across from a column that crosses it raise.
+- Python: one formula written over one row of a table replaces each calculated column it writes in, as a formula
+  typed in one of its cells does (`Range("B2:D2").Formula`); only the row's cells changed.
+- Function Arguments keeps one size, five argument boxes and the rest scrolling, as Excel's: Shift+F3 on
+  `=SUM(A1,B1)` added a box after it opened and pushed OK and Cancel under its edge.
+- Go To Special and `SpecialCells`: an array's values are no constants, every cell of an array entered with
+  Ctrl+Shift+Enter is a formula, and areas that end on different rows no longer split the next ones (G2:G4 came
+  out G2:G3,G4). From Python, `Locked` over part of such an array raises, Fill Right / Left over whole columns of
+  a filtered list leaves the rows it hides, and `AutoFilter()` over several areas turns a filter that is on off.
+- Python: a fill over several areas follows Excel's rule: areas over the same columns take the first area's line,
+  others each fill from their own first line, and a one-line area at the sheet's edge raises.
+- Python: a Top 10 `AutoFilter` over a column that holds an error value raises, as Excel's does.
 - A fill over rows that hold a whole array entered with Ctrl+Shift+Enter writes over it, as Excel's; each row was
   refused on its own and the rows past the array were filled. From Python, Insert and Delete over several areas
   refuse all of them when one is refused (the last area was done first), whole rows or columns in several areas

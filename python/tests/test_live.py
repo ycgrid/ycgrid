@@ -3133,7 +3133,7 @@ class ObjectModelParityTest(unittest.TestCase):
         ws.Range("A2").HorizontalAlignment = -4108  # xlCenter
         self.assertIsNone(r.Font.Bold)
         self.assertIsNone(r.Font.Color)
-        self.assertIsNone(r.Interior.Color)
+        self.assertEqual(r.Interior.Color, 0)  # not Null: Excel 16 reads 0 for fills that differ (measured 2026-11-28)
         self.assertIsNone(r.HorizontalAlignment)
         self.assertEqual(r.Font.Italic, False, "the same in both cells")
         for name, obj in (("Bold", r.Font), ("Color", r.Font)):

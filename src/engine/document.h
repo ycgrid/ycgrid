@@ -561,6 +561,9 @@ class Document : public formula::SheetResolver {
   // widths set by hand come along
   void InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
+  // a formula written in (r, c) of a table: the column takes it as a typed one (a calculated column; fill: also fill
+  // the column, without it only the formula's own table loses its name)
+  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true);
   void DeleteRows(uint32_t sheet, uint32_t at, uint32_t count);
   void InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void DeleteCols(uint32_t sheet, uint32_t at, uint32_t count);
@@ -1282,8 +1285,6 @@ class Document : public formula::SheetResolver {
   // a table on `sheet` (columns c0..c1, first row first) grew down from its last row old_last to new_last: the ranges
   // that end at old_last inside it grow with it (cell formulas, names, rules, objects)
   void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1);
-  // fill: also fill the column (a calculated column); without it only the formula's own table loses its name
-  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true);
 
  public:
   // Extend data range formats and formulas (Application.ExtendList), after a value typed at (r, c) in the row under a

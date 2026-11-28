@@ -3229,8 +3229,9 @@ void RegisterPrintCommands(AppState& s) {
   }
   R.Add(make("PrintAreaMenu", TR("Print\nArea"), ui::icon::PrintArea, "", TR("Mark the selection as the area to print."))).execute = [](ui::Command&) {};
   R.Add(make("SetPrintArea", TR("Set Print Area"))).execute = [&s](ui::Command&) {
-    // every range of the selection (Ctrl+click several): each prints on its own pages (Excel)
-    std::vector<Rect> areas = s.FocusView().sel.areas;
+    // every range of the selection (Ctrl+click several): each prints on its own pages (Excel), in Excel's order (the
+    // grid keeps the active area last: A1:B2,D5:E6 selected by Select was set as D5:E6,A1:B2)
+    std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
     if (areas.empty()) areas.push_back(SelRect(s));
     EditSetup(s, TR("Set Print Area"), [areas](model::PageSetup& p) {
       p.has_area = true;
@@ -3240,7 +3241,7 @@ void RegisterPrintCommands(AppState& s) {
   };
   R.Add(make("AddToPrintArea", TR("Add to Print Area"))).execute = [&s](ui::Command&) {
     // Excel: the selection joins the print area (as another range printed on its own pages); without one it sets it
-    std::vector<Rect> areas = s.FocusView().sel.areas;
+    std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
     if (areas.empty()) areas.push_back(SelRect(s));
     EditSetup(s, TR("Add to Print Area"), [areas](model::PageSetup& p) {
       size_t k = 0;

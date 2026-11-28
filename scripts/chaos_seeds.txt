@@ -26,3 +26,4 @@
 7828  en  360  # the Error Log dropped back into its own floating group (tool)
 7839  zh-TW  360  # the Error Log dropped back over its own node beside narrow sheets (tool)
 7873  zh-TW  360  # New Name's error line pushed OK and Cancel under the dialog's edge
+8150  en  360  # Function Arguments grew a box for a repeating argument after it opened and cut OK and Cancel off

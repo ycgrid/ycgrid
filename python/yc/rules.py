@@ -1020,6 +1020,15 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
         p.update(kind=1, values=[str(v).lstrip("=") for v in vals if v not in ("", "=")], blanks=any(v in ("", "=") for v in vals))
     elif op in _TOP:
         top, pct = _TOP[op]
+        # a column that holds an error value takes no Top 10: Excel 16 refuses it (measured 2026-11-28: #DIV/0! among
+        # the numbers raises for the top and bottom items and percents; without it, the same rows as YCGrid's)
+        cur = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
+        if cur and cur.get("range"):
+            r0, c0, r1, _ = cur["range"]
+            col = c0 + int(Field or 1) - 1
+            body = [r0 + 1, col, r1, col]
+            if r1 > r0 and any(_rq("range.special", sheet=sheet, rect=body, kind=k, values=16, part=True) for k in (-4123, 2)):
+                raise ApplicationDefinedError("AutoFilter method of Range class failed: a Top 10 filter over a column that holds an error value")
         p.update(kind=3, top=top, percent=pct, count=int(Criteria1))
     elif op in (8, 9):  # xlFilterCellColor, xlFilterFontColor: Criteria1 is an RGB color
         v = int(Criteria1)

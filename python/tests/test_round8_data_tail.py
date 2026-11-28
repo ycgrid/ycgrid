@@ -418,6 +418,200 @@ class ExcelDiffTailTest(_Live):
             got.append((rg, op, ok, ws.ListObjects(1).Range.Address(False, False)))
         self.assertEqual(got, measured)
 
+    def test_top_10_refuses_a_column_with_an_error(self):
+        # Excel 16 (2026-11-28): a Top 10 filter (items or percent, top or bottom) over a column holding an error value
+        # raises; without it, the top 3 of 10, 20, 30, 40.5, n/a, 15, 2330, 0, -5, 7 show 30, 40.5 and 2330
+        ws = self.ws
+        ws.Range("A1:A12").Value = [["Qty"], [10], [20], [30], [40.5], [None], ["n/a"], [15], [2330], [0], [-5], [None]]
+        ws.Range("A12").Formula = "=1/0"
+        for op, n in ((3, 3), (5, 30), (4, 2), (6, 20)):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            with self.assertRaises(yc.YcError, msg=op):
+                ws.Range("A1:A12").AutoFilter(1, n, op)
+        ws.Range("A12").Value2 = 7
+        if ws.AutoFilterMode:
+            ws.AutoFilterMode = False
+        ws.Range("A1:A12").AutoFilter(1, 3, 3)
+        self.assertEqual([r for r in range(2, 13) if not ws.Rows(r).Hidden], [4, 5, 9])
+        ws.AutoFilterMode = False
+
+    def test_arrays_in_special_cells_and_locked_and_filters_over_whole_columns(self):
+        # Excel 16 (2026-11-28): an array's values are no constants, every cell of a Ctrl+Shift+Enter array is a formula
+        # (a dynamic array's anchor only); Locked over part of a Ctrl+Shift+Enter array is refused, FormulaHidden isn't;
+        # Fill Right over whole columns of a filtered list leaves the rows it hides; AutoFilter() over several areas
+        # turns a filter that is on off
+        ws = self.ws
+        ws.Range("A1:B4").Value2 = 1
+        ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
+        ws.Range("I2").Formula2 = "=SEQUENCE(3)"
+        self.assertEqual(ws.Range("A1:J6").SpecialCells(2).Address(False, False), "A1:B4")
+        self.assertEqual(ws.Range("3:4").SpecialCells(-4123).Address(False, False), "G3:G4")
+        self.assertEqual(sorted(ws.Range("A1:J6").SpecialCells(-4123).Address(False, False).split(",")), ["G2:G4", "I2"])
+        with self.assertRaises(yc.YcError):
+            ws.Range("G3").Locked = False
+        with self.assertRaises(yc.YcError):
+            ws.Range("3:4").Locked = False
+        ws.Range("G3").FormulaHidden = True
+        ws.Range("I3").Locked = False
+        ws.Range("G2:G5").Locked = False
+        ws.Cells.Clear()
+        ws.Range("A1:C6").Value = [["Name", "Qty", "Price"], ["AAPL", 10, 1.5], ["MSFT", 20, 2.25], ["TSMC", 30, 3],
+                                   ["NVDA", 40, 4.75], ["AMZN", 50, 5]]
+        ws.Range("A1:C6").AutoFilter(2, ">15")
+        ws.Range("B:C").FillRight()
+        self.assertEqual((ws.Range("C2").Value2, ws.Range("C3").Value2), (1.5, 20))
+        ws.Range("A1:C1,A3:C3").AutoFilter()
+        self.assertFalse(ws.AutoFilterMode)
+
+    def test_one_formula_over_a_table_row_replaces_a_calculated_column(self):
+        # Excel 16 (2026-11-28): one formula over one row of a table fills each calculated column it writes, as one
+        # typed in one cell does; over two rows of the column it fills only them
+        ws = self.ws
+
+        def reset():
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            ws.Range("A1:D1").Value = [["Name", "Qty", "Px", "Tot"]]
+            ws.Range("A2:C6").Value = [[f"n{r}", r, 10 * r] for r in range(2, 7)]
+            ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+            ws.Range("D2").Formula = "=[@Qty]*[@Px]"
+
+        reset()
+        ws.Range("B2:D2").Formula = "=ROW()"
+        self.assertEqual([ws.Cells(r, 4).Formula for r in range(2, 7)], ["=ROW()"] * 5)
+        self.assertEqual(ws.Range("B3").Value2, 3)
+        reset()
+        ws.Range("D3:D4").Formula = "=[@Qty]-[@Px]"
+        self.assertEqual([ws.Cells(r, 4).Formula for r in range(2, 7)],
+                         ["=[@Qty]*[@Px]", "=[@Qty]-[@Px]", "=[@Qty]-[@Px]", "=[@Qty]*[@Px]", "=[@Qty]*[@Px]"])
+        for lo in list(ws.ListObjects):
+            lo.Unlist()
+
+    def test_rows_inserted_over_a_filtered_list_count_the_rows_it_shows(self):
+        # Excel 16 (2026-11-28): Rows("2:6").Insert with row 2 filtered out inserts 4 rows at row 2, Rows("3:6") with
+        # row 4 out 3, Rows("2:2") (hidden) 1
+        ws = self.ws
+        for rows, crit, first in (("2:6", ">15", 6), ("3:6", "<>30", 2), ("2:2", ">15", 3), ("3:4", ">15", 2)):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Cells.Clear()
+            ws.Range("A1:B6").Value = [["Name", "Qty"], ["AAPL", 10], ["MSFT", 20], ["TSMC", 30], ["NVDA", 40], ["AMZN", 50]]
+            ws.Range("A1:B6").AutoFilter(2, crit)
+            ws.Range(rows).Insert()
+            self.assertEqual(next(r for r in range(1, 14) if ws.Cells(r, 1).Value2 == "AAPL"), first, rows)
+        self.assertEqual([ws.Cells(r, 1).Value2 for r in range(2, 6)], ["AAPL", None, None, "MSFT"])
+        ws.AutoFilterMode = False
+
+    def test_area_calls_over_a_filtered_list_and_arrays(self):
+        # Excel 16 (2026-11-28), A1:E6 filtered on Qty > 15 (row 2 hidden): FillDown of A1:B2,D5:E6 goes ahead, Delete
+        # of B2:B4,D2:D4 deletes the rows it shows once, EntireColumn.Insert over areas raises; beside an array in
+        # G2:G4, Delete left of A1,C3,E5 deletes E5 before it raises on C3
+        ws = self.ws
+        data = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+
+        def reset(filtered=True):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = data
+            if filtered:
+                ws.Range("A1:E6").AutoFilter(2, ">15")
+
+        reset()
+        ws.Range("A1:B2,D5:E6").FillDown()
+        reset()
+        ws.Range("B2:B4,D2:D4").Delete()
+        self.assertEqual([ws.Cells(r, 1).Value2 for r in (2, 3, 4)], ["AAPL", "NVDA", "AMZN"])
+        reset()
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1,C3,E5").EntireColumn.Insert()
+        reset()
+        ws.Range("D2:D6").Formula = "=B2*C2"
+        ws.Range("C:E").Copy(ws.Range("H1"))  # the rows shown, closed up, formulas as values
+        self.assertEqual([ws.Cells(r, 9).Formula for r in range(1, 7)], ["Total", "45", "90", "190", "250", ""])
+        self.assertEqual(ws.Range("H2").Value2, 2.25)
+        reset(filtered=False)
+        ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1,C3,E5").Delete(-4159)
+        self.assertIsNone(ws.Range("E5").Value2)
+        self.assertEqual(ws.Range("C3").Value2, 2.25)
+
+    def test_find_row_heights_remove_duplicates_and_cut_merges(self):
+        # Excel 16 (2026-11-28, excel_diff's new calls over seven states)
+        ws = self.ws
+        data = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+
+        def reset():
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            if ws.ProtectContents:
+                ws.Unprotect()
+            ws.Cells.Clear()
+            ws.Rows.RowHeight = 15
+            ws.Range("A1:E6").Value = data
+            ws.Range("D2:D6").Formula = "=B2*C2"
+
+        # a new Find looks in formulas: D3's =B3*C3 before B4's 30
+        reset()
+        from yc import excel
+
+        excel._last_find = None
+        self.assertEqual(ws.Range("A1").Find("3").Address(), "$D$3")
+        # a whole column's row height reads back; a filtered list keeps its hidden rows
+        ws.Range("B:B").RowHeight = 30
+        self.assertEqual(ws.Range("B:B").RowHeight, 30)
+        reset()
+        ws.Range("A1:E6").AutoFilter(2, ">15")
+        ws.Range("B2:C3").RowHeight = 30
+        self.assertTrue(ws.Rows(2).Hidden)
+        self.assertIsNone(ws.Range("B2:C3").RowHeight)
+        # RemoveDuplicates: refused on a protected sheet, across a table's edge and over cut merged cells
+        reset()
+        ws.Range("B:D").Locked = False
+        ws.Protect()
+        with self.assertRaises(yc.YcError):
+            ws.Range("B2:C3").RemoveDuplicates(1, 2)
+        reset()
+        ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+        with self.assertRaises(yc.YcError):
+            ws.Range("C2:C9").RemoveDuplicates(1, 2)
+        reset()
+        ws.Range("B3:C4").Merge()
+        for call in (lambda: ws.Range("A1").RemoveDuplicates(1, 2), lambda: ws.Range("B2:C3").ClearFormats(),
+                     lambda: setattr(ws.Range("B2:C3"), "FormulaArray", "=1+1"),
+                     lambda: ws.Range("B2:C3").AutoFill(ws.Range("B2:C5"))):
+            with self.assertRaises(yc.YcError):
+                call()
+        self.assertTrue(ws.Range("B3").MergeCells)
+        # a link an area of the anchor
+        reset()
+        ws.Hyperlinks.Add(ws.Range("A1:B2,D4:E5"), "https://example.com/")
+        self.assertEqual(ws.Hyperlinks.Count, 2)
+
+    def test_hidden_and_merge_area_read_as_excel(self):
+        # Excel 16 (2026-11-28): Hidden over lines whose first is shown reads False, whose first is hidden and the rest
+        # not Null; MergeArea takes one cell or one merged cell whole
+        ws = self.ws
+        ws.Range("A1:E6").Value2 = 1
+        ws.Rows(3).Hidden = True
+        self.assertIs(ws.Range("2:3").EntireRow.Hidden, False)
+        self.assertIsNone(ws.Range("3:4").EntireRow.Hidden)
+        self.assertIs(ws.Range("3:3").EntireRow.Hidden, True)
+        ws.Rows(3).Hidden = False
+        ws.Range("B3:C4").Merge()
+        self.assertEqual(ws.Range("C4").MergeArea.Address(), "$B$3:$C$4")
+        self.assertEqual(ws.Range("B3:C4").MergeArea.Address(), "$B$3:$C$4")
+        for rg in ("B2:C3", "A1:B2,D4:E5"):
+            with self.assertRaises(yc.YcError, msg=rg):
+                ws.Range(rg).MergeArea
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name
@@ -507,6 +701,248 @@ class FilteredFillTest(_Live):
             if got != rows:
                 bad.append((mode, rg, [(i + 2, g, e) for i, (g, e) in enumerate(zip(got, rows)) if g != e]))
         self.assertEqual(bad, [])
+
+
+# fills over several areas measured in Excel 16 (2026-11-28), A1:E6 holding r*10+c: D, R, U, L for FillDown, Right,
+# Up, Left; whether it went through, and rows 1 to 6 after
+MEASURED_AREA_FILLS = [
+    ('D', 'A1:E1,A3:E3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'A1:B1,A3:B3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C2,B4:C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,22,23,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'C2,C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,23,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'C2:C3,C5', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,23,34,35', '41,42,43,44,45', '51,52,23,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C2,B4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2,B4:C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C3,B5:C6', True, ['11,12,13,14,15', '21,22,23,24,25', '31,22,23,34,35', '41,42,43,44,45', '51,22,23,54,55', '61,22,23,64,65']),
+    ('D', 'A1:A2,C1:C2', True, ['11,12,13,14,15', '11,22,13,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C2,D4:E4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C2,C4:D4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', '1:1,3:3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B:B,D:D', True, ['11,12,13,14,15', '21,12,23,14,25', '31,12,33,14,35', '41,12,43,14,45', '51,12,53,14,55', '61,12,63,14,65']),
+    ('D', 'B2:C2,B4:C4,E6', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C2,E3,B4:C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2,C4,B6', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'C2,C4,D6', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'A1:B1,A3:B4', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'A1:B2,A4:B4', True, ['11,12,13,14,15', '11,12,23,24,25', '31,32,33,34,35', '11,12,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'A1,A3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B1,B3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:B3,B5,B7:B8', True, ['11,12,13,14,15', '21,22,23,24,25', '31,22,33,34,35', '41,42,43,44,45', '51,22,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C3,B5', True, ['11,12,13,14,15', '21,22,23,24,25', '31,22,23,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:B4,C2:C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,22,23,34,35', '41,22,23,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'B2:C3,B5:B6', True, ['11,12,13,14,15', '21,22,23,24,25', '31,22,23,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,52,63,64,65']),
+    ('D', 'A1:B1,C3', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('D', 'A1:B1,C3:C4', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'B2:B3,D2:D3', True, ['11,12,13,14,15', '21,22,23,22,25', '31,32,33,32,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'B2:B3,D2', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'A1:A2,C1:C2', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'A2,A4', False, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'B2,B4:C4', True, ['11,12,13,14,15', '21,22,23,24,25', '31,32,33,34,35', '41,42,42,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('R', 'B2:C2,B4:C4', True, ['11,12,13,14,15', '21,22,22,24,25', '31,32,33,34,35', '41,42,42,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('U', 'B2:C3,B5:C6', True, ['11,12,13,14,15', '21,62,63,24,25', '31,62,63,34,35', '41,42,43,44,45', '51,62,63,54,55', '61,62,63,64,65']),
+    ('U', 'C2,C4', True, ['11,12,13,14,15', '21,22,43,24,25', '31,32,33,34,35', '41,42,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+    ('L', 'B2:C2,B4:C4', True, ['11,12,13,14,15', '21,23,23,24,25', '31,32,33,34,35', '41,43,43,44,45', '51,52,53,54,55', '61,62,63,64,65']),
+]
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class AreaFillTest(_Live):
+    def test_fills_over_several_areas_as_excel(self):
+        ws = self.ws
+        bad = []
+        for mode, rg, ok, rows in MEASURED_AREA_FILLS:
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+            r = ws.Range(rg)
+            try:
+                {"D": r.FillDown, "R": r.FillRight, "U": r.FillUp, "L": r.FillLeft}[mode]()
+                went = True
+            except yc.YcError:
+                went = False
+            got = [",".join(str(int(ws.Cells(y, x).Value2)) for x in range(1, 6)) for y in range(1, 7)]
+            if went != ok or got != rows:
+                bad.append((mode, rg, went, [(i + 1, g, e) for i, (g, e) in enumerate(zip(got, rows)) if g != e]))
+        self.assertEqual(bad, [])
+
+
+# operations over ranges about a table in A1:E6 (A8:E9 below it holding 5), measured in Excel 16 (2026-11-28): the
+# range, the operation, whether it went through, the table's range after
+MEASURED_TABLE_EDGES = [
+    ('E1:E9', 'filldown', True, 'A1:E9'),
+    ('E1:E9', 'fillright', False, 'A1:E6'),
+    ('E1:E9', 'fillup', True, 'A1:E6'),
+    ('E1:E9', 'fillleft', True, 'A1:E6'),
+    ('E1:E9', 'sort', False, 'A1:E6'),
+    ('E1:E9', 'autofilter', False, 'A1:E6'),
+    ('E1:E9', 'delup', False, 'A1:E6'),
+    ('E1:E9', 'delleft', False, 'A1:E6'),
+    ('E1:E9', 'insdown', False, 'A1:E6'),
+    ('E1:E9', 'insright', False, 'A1:E6'),
+    ('E1:E9', 'clear', True, 'A1:E6'),
+    ('E1:E9', 'merge', False, 'A1:E6'),
+    ('A5:E8', 'filldown', True, 'A1:E8'),
+    ('A5:E8', 'fillright', False, 'A1:E6'),
+    ('A5:E8', 'fillleft', False, 'A1:E6'),
+    ('A5:E8', 'sort', False, 'A1:E6'),
+    ('A5:E8', 'autofilter', False, 'A1:E6'),
+    ('A5:E8', 'delup', False, 'A1:E6'),
+    ('A5:E8', 'delleft', False, 'A1:E6'),
+    ('A5:E8', 'insdown', True, 'A1:E10'),
+    ('A5:E8', 'insright', False, 'A1:E6'),
+    ('A5:E8', 'clear', True, 'A1:E6'),
+    ('A5:E8', 'merge', False, 'A1:E6'),
+    ('D2:F3', 'filldown', True, 'A1:E6'),
+    ('D2:F3', 'fillright', True, 'A1:F6'),
+    ('D2:F3', 'fillup', True, 'A1:E6'),
+    ('D2:F3', 'fillleft', True, 'A1:E6'),
+    ('D2:F3', 'sort', False, 'A1:E6'),
+    ('D2:F3', 'autofilter', False, 'A1:E6'),
+    ('D2:F3', 'delup', False, 'A1:E6'),
+    ('D2:F3', 'delleft', False, 'A1:E6'),
+    ('D2:F3', 'insdown', False, 'A1:E6'),
+    ('D2:F3', 'insright', False, 'A1:E6'),
+    ('D2:F3', 'clear', True, 'A1:E6'),
+    ('D2:F3', 'merge', False, 'A1:E6'),
+    ('B2:C3', 'filldown', True, 'A1:E6'),
+    ('B2:C3', 'fillright', True, 'A1:E6'),
+    ('B2:C3', 'fillup', True, 'A1:E6'),
+    ('B2:C3', 'fillleft', True, 'A1:E6'),
+    ('B2:C3', 'sort', True, 'A1:E6'),
+    ('B2:C3', 'autofilter', True, 'A1:E6'),
+    ('B2:C3', 'delup', True, 'A1:E4'),
+    ('B2:C3', 'delleft', True, 'A1:C6'),
+    ('B2:C3', 'insdown', False, 'A1:E6'),
+    ('B2:C3', 'insright', False, 'A1:E6'),
+    ('B2:C3', 'clear', True, 'A1:E6'),
+    ('B2:C3', 'merge', False, 'A1:E6'),
+    ('B7:C9', 'filldown', True, 'A1:E6'),
+    ('B7:C9', 'fillright', True, 'A1:E6'),
+    ('B7:C9', 'fillup', True, 'A1:E6'),
+    ('B7:C9', 'fillleft', True, 'A1:E6'),
+    ('B7:C9', 'sort', True, 'A1:E6'),
+    ('B7:C9', 'autofilter', True, 'A1:E6'),
+    ('B7:C9', 'delup', True, 'A1:E6'),
+    ('B7:C9', 'delleft', True, 'A1:E6'),
+    ('B7:C9', 'insdown', True, 'A1:E6'),
+    ('B7:C9', 'insright', True, 'A1:E6'),
+    ('B7:C9', 'clear', True, 'A1:E6'),
+    ('B7:C9', 'merge', True, 'A1:E6'),
+    ('A1:E6', 'filldown', True, 'A1:E6'),
+    ('A1:E6', 'fillright', True, 'A1:E6'),
+    ('A1:E6', 'fillup', True, 'A1:E6'),
+    ('A1:E6', 'fillleft', True, 'A1:E6'),
+    ('A1:E6', 'sort', True, 'A1:E6'),
+    ('A1:E6', 'autofilter', True, 'A1:E6'),
+    ('A1:E6', 'delup', True, 'none'),
+    ('A1:E6', 'delleft', True, 'none'),
+    ('A1:E6', 'insdown', True, 'A7:E12'),
+    ('A1:E6', 'insright', True, 'F1:J6'),
+    ('A1:E6', 'clear', True, 'none'),
+    ('A1:E6', 'merge', False, 'A1:E6'),
+    ('A2:E6', 'filldown', True, 'A1:E6'),
+    ('A2:E6', 'fillright', True, 'A1:E6'),
+    ('A2:E6', 'fillup', True, 'A1:E6'),
+    ('A2:E6', 'fillleft', True, 'A1:E6'),
+    ('A2:E6', 'sort', True, 'A1:E6'),
+    ('A2:E6', 'autofilter', True, 'A1:E6'),
+    ('A2:E6', 'delup', True, 'A1:E2'),
+    ('A2:E6', 'delleft', True, 'none'),
+    ('A2:E6', 'insdown', True, 'A1:E11'),
+    ('A2:E6', 'insright', False, 'A1:E6'),
+    ('A2:E6', 'clear', True, 'A1:E6'),
+    ('A2:E6', 'merge', False, 'A1:E6'),
+    ('B1:B6', 'filldown', True, 'A1:E6'),
+    ('B1:B6', 'fillright', True, 'A1:E6'),
+    ('B1:B6', 'fillup', True, 'A1:E6'),
+    ('B1:B6', 'fillleft', True, 'A1:E6'),
+    ('B1:B6', 'sort', True, 'A1:E6'),
+    ('B1:B6', 'autofilter', True, 'A1:E6'),
+    ('B1:B6', 'delleft', True, 'A1:D6'),
+    ('B1:B6', 'insdown', False, 'A1:E6'),
+    ('B1:B6', 'insright', True, 'A1:F6'),
+    ('B1:B6', 'clear', True, 'A1:E6'),
+    ('B1:B6', 'merge', False, 'A1:E6'),
+    ('F1:F6', 'filldown', True, 'A1:E6'),
+    ('F1:F6', 'fillright', True, 'A1:F6'),
+    ('F1:F6', 'fillup', True, 'A1:E6'),
+    ('F1:F6', 'fillleft', True, 'A1:E6'),
+    ('F1:F6', 'sort', True, 'A1:E6'),
+    ('F1:F6', 'autofilter', True, 'A1:E6'),
+    ('F1:F6', 'delup', True, 'A1:E6'),
+    ('F1:F6', 'delleft', True, 'A1:E6'),
+    ('F1:F6', 'insdown', True, 'A1:E6'),
+    ('F1:F6', 'insright', True, 'A1:E6'),
+    ('F1:F6', 'clear', True, 'A1:E6'),
+    ('F1:F6', 'merge', True, 'A1:E6'),
+    ('A6:E7', 'filldown', True, 'A1:E7'),
+    ('A6:E7', 'fillright', False, 'A1:E6'),
+    ('A6:E7', 'fillup', True, 'A1:E6'),
+    ('A6:E7', 'fillleft', False, 'A1:E6'),
+    ('A6:E7', 'sort', False, 'A1:E6'),
+    ('A6:E7', 'autofilter', False, 'A1:E6'),
+    ('A6:E7', 'delup', False, 'A1:E6'),
+    ('A6:E7', 'delleft', False, 'A1:E6'),
+    ('A6:E7', 'insdown', True, 'A1:E8'),
+    ('A6:E7', 'insright', False, 'A1:E6'),
+    ('A6:E7', 'clear', True, 'A1:E6'),
+    ('A6:E7', 'merge', False, 'A1:E6'),
+]
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TableEdgeTest(_Live):
+    def test_operations_across_a_tables_edge_as_excel(self):
+        ws = self.ws
+        data = [[f"h{c}" for c in range(1, 6)]] + [[float((r * 7 + c * 3) % 11) for c in range(1, 6)] for r in range(2, 7)]
+        got = []
+        for rg, op, _, _ in MEASURED_TABLE_EDGES:
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Range("A1:E6").Value = data
+            ws.Range("A8:E9").Value2 = 5
+            ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+            x = ws.Range(rg)
+            act = {"filldown": x.FillDown, "fillright": x.FillRight, "fillup": x.FillUp, "fillleft": x.FillLeft,
+                   "sort": lambda: x.Sort(x.Cells(1, 1)), "autofilter": lambda: x.AutoFilter(), "delup": lambda: x.Delete(-4162),
+                   "delleft": lambda: x.Delete(-4159), "insdown": lambda: x.Insert(-4121), "insright": lambda: x.Insert(-4161),
+                   "clear": x.ClearContents, "merge": x.Merge}[op]
+            try:
+                act()
+                ok = True
+            except yc.YcError:
+                ok = False
+            got.append((rg, op, ok, ws.ListObjects(1).Range.Address(False, False) if ws.ListObjects.Count else "none"))
+        bad = [(g, e) for g, e in zip(got, MEASURED_TABLE_EDGES) if g != e]
+        self.assertEqual(bad, [])
+
+    def test_cells_deleted_in_a_table_over_areas_and_its_header(self):
+        # Excel 16 (measured 2026-11-28), a table in A1:E6: U up, L left, N Delete(); whether it went through, the
+        # table after
+        measured = [("B2,B4", "U", True, "A1:E4"), ("B2,D4", "U", True, "A1:E4"), ("B2:B3,D5", "U", True, "A1:E3"),
+                    ("B2:B4,D2:D4", "U", False, "A1:E6"), ("B2,D2", "U", False, "A1:E6"), ("B3:C3,B5:C5", "U", True, "A1:E4"),
+                    ("B2,B4", "L", False, "A1:E6"), ("B2,D4", "L", False, "A1:E6"), ("B2:B4,D2:D4", "L", False, "A1:E6"),
+                    ("B2,B4", "N", True, "A1:E4"), ("A1,C3,E5", "U", False, "A1:E6"), ("A1", "L", False, "A1:E6"),
+                    ("A1:A6", "L", True, "A1:D6"), ("A1:A3", "L", False, "A1:E6"), ("B1", "L", False, "A1:E6"),
+                    ("A2", "L", True, "A1:D6"), ("A1:E1", "L", False, "A1:E6"), ("B1", "U", False, "A1:E6")]
+        ws = self.ws
+        got = []
+        for rg, how, _, _ in measured:
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = [[f"h{c}" if r == 1 else r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+            ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+            x = ws.Range(rg)
+            try:
+                {"U": lambda: x.Delete(-4162), "L": lambda: x.Delete(-4159), "N": x.Delete}[how]()
+                ok = True
+            except yc.YcError:
+                ok = False
+            got.append((rg, how, ok, ws.ListObjects(1).Range.Address(False, False) if ws.ListObjects.Count else "none"))
+        self.assertEqual([(g, e) for g, e in zip(got, measured) if g != e], [])
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
@@ -667,6 +1103,41 @@ class PivotTailTest(_Live):
         for n in ("0-19", "20-39", "40-59", "60-79"):
             self.assertIn(n, names)
         self.assertEqual(self.ws.Range("A4").Value2, "0-19")
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class FunctionArgumentsSizeTest(_Live):
+    def test_function_arguments_keeps_its_size_as_boxes_are_added(self):
+        # Shift+F3 on =SUM(A1,B1): the box for number3 comes a frame later, and the dialog, sized when it opened,
+        # grew a scroll bar (chaos seed 8150); Excel's dialog keeps one size, five boxes and the rest scrolling
+        from yc import ui
+
+        for f in ("=SUM(A1,B1)", "=MAX(1,2,3,4,5,6,7)", "=ABS(1)"):
+            self.ws.Range("C3").Formula = f
+            self.conn.request("ui.input", {"script": "m:2,2|g:C3|w:2|k:s-F3|w:8"})
+            self.assertEqual(ui.state().get("dialog_title") or "Function Arguments", "Function Arguments")
+            self.assertNotIn("Function Arguments", ui.state().get("clipped_windows") or [], f)
+            self.conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3"})
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class RemoveDuplicatesRefusedTest(_Live):
+    def test_a_refused_remove_duplicates_says_only_why(self):
+        # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no
+        # "No duplicate values found." beside it, which the dialog showed for any refusal
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:C6").Value = [["Name", "Qty", "Px"], ["a", 1, 1], ["a", 1, 1], ["b", 2, 2], ["b", 2, 2], ["c", 3, 3]]
+        ws.Range("B3:C4").Merge()
+        before = len(ui.errors() or [])
+        self.conn.request("ui.input", {"script": "m:2,2|g:A1:C6|w:3"})
+        self.conn.request("ui.command", {"id": "RemoveDuplicates"})
+        self.conn.request("ui.input", {"script": "w:6|k:Enter|w:8"})
+        said = [str(e.get("text", e)) for e in (ui.errors() or [])[before:]]
+        self.assertTrue(any("merged cells" in x for x in said), said)
+        self.assertFalse(any("No duplicate values" in x for x in said), said)
+        self.assertEqual(ws.Range("A3").Value2, "a")
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
