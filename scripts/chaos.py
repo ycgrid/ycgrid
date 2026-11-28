@@ -156,7 +156,11 @@ class Chaos:
 
     def inp(self, script, wait=0.15):
         self.last_script = script
-        self.conn.request("ui.input", {"script": script, "timeout_ms": 8000}, timeout=25)
+        # a debug build takes 30 times as long for a heavy step (Ctrl+Enter of a formula down a whole column: 1.3 s
+        # released, 39 s debug, chaos seed 8248), so its answer is waited for longer; a frozen YCGrid is still found by
+        # the ui.state that follows
+        scale = 8 if self.slow_scale > 1 else 1
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 8000 * scale}, timeout=25 * scale)
         time.sleep(wait)
 
     def cell(self):
