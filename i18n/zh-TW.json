@@ -5173,6 +5173,7 @@
  "This isn't a YCGrid workbook file (.ycg).": "這不是 YCGrid 活頁簿檔案（.ycg）。",
  "This isn't an Excel workbook (xl/workbook.xml is missing).": "這不是 Excel 活頁簿（缺少 xl/workbook.xml）。",
  "This month": "本月",
+ "This operation can't be completed for one of these reasons:\\n\\n- The selection includes cells inside a table and below it, so it can't be copied and inserted into the table. Select cells outside the table and try inserting the data again.\\n- You tried to fill data in a way that tables don't support.": "由於下列其中某項原因，所以無法完成作業:\\n\\n‧選取範圍包括表格內部及表格之下的儲存格，因此無法複製並插入該表格中。請選取表格以外的儲存格，然後嘗試再次插入資料。\\n‧您嘗試以表格不支援的方式填入資料。",
  "This operation is not allowed. The operation is attempting to shift cells in a filtered range or table on your worksheet.": "不允許此操作。此操作會移動工作表中已篩選範圍或表格內的儲存格。",
  "This operation will affect a large number of cells and may take a significant amount of time to complete. Are you sure you want to continue?": "此作業將影響大量儲存格，可能需要很長的時間才能完成。確定要繼續嗎？",
  "This parameter": "這個參數",

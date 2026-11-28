@@ -1511,7 +1511,7 @@ void DrawFormatCells(AppState& s) {
     const bool numfmt_changed = code != f.base_numfmt && (code != f.opened_code || f.type_picked);
     const bool font_changed = f.font_name != f.base_font;
     const std::string font = f.font_name;
-    const auto areas = SelAreas(s);
+    const auto areas = FormatAreas(s);  // a filtered list: the rows it shows, each run its own borders (Excel)
     const uint32_t sheet = s.focus_sheet;
     int edges[8];
     model::BorderSide sides[8];

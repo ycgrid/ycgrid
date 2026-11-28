@@ -144,6 +144,55 @@ bool Document::LockedByLines(const Sheet& s, Rect r) const {
   return false;
 }
 
+std::vector<Rect> Document::UnlockedParts(uint32_t sheet, const std::vector<Rect>& areas) {
+  Rect locked_one{};
+  bool locked_seen = false;
+  if (!ProtectionApplies(sheet)) return areas;
+  uint64_t cells = 0;
+  for (const Rect& a : areas) cells += a.Count();
+  bool any = false;
+  for (const Rect& a : areas) any = any || IsLockedRange(sheet, a);
+  if (!any || cells > 1'000'000) return areas;  // nothing locked, or too many to split: Refuse decides for all of it
+  const Sheet* s = S(sheet);
+  const auto& tbl = *wb_.styles;
+  std::vector<Rect> out;
+  for (const Rect& a : areas) {
+    std::vector<Rect> open;  // the runs of the rows above still growing down
+    for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
+      std::vector<std::pair<uint32_t, uint32_t>> runs;
+      for (uint32_t cc = a.c0; cc <= a.c1; ++cc) {
+        bool in_range = false;
+        EditRangeAt(sheet, rr, cc, &in_range);
+        const bool locked = !in_range && tbl.Get(s->GetStyle(rr, cc)).locked;
+        if (locked) {
+          if (!locked_seen) locked_one = Rect::Cell(rr, cc);
+          locked_seen = true;
+          continue;
+        }
+        if (!runs.empty() && runs.back().second + 1 == cc) runs.back().second = cc;
+        else runs.emplace_back(cc, cc);
+      }
+      std::vector<Rect> next;
+      for (const auto& [c0, c1] : runs) {
+        auto it = std::find_if(open.begin(), open.end(), [&](const Rect& o) { return o.c0 == c0 && o.c1 == c1 && o.r1 + 1 == rr; });
+        if (it != open.end()) {
+          Rect g = *it;
+          g.r1 = rr;
+          next.push_back(g);
+          open.erase(it);
+        } else {
+          next.push_back(Rect{rr, c0, rr, c1});
+        }
+      }
+      out.insert(out.end(), open.begin(), open.end());  // runs that stopped
+      open = std::move(next);
+    }
+    out.insert(out.end(), open.begin(), open.end());
+  }
+  if (locked_seen) Refuse(sheet, &locked_one);  // the message, as for any locked cell
+  return out;
+}
+
 bool Document::IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password) const {
   if (range_needing_password) *range_needing_password = -1;
   if (!ProtectionApplies(sheet)) return false;
@@ -173,6 +222,7 @@ void Document::CountBlock(BlockReason why) {
   // the next area's allowed check (Delete Sheet Rows over areas) showed the protected-sheet message (basics seq270330)
   block_pivot_ = block_pivot_shift_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = false;
   block_merge_size_ = block_table_shift_ = block_filter_shift_ = block_too_large_ = block_table_merge_ = false;
+  block_table_fill_ = false;
   block_array_ = why == BlockReason::Array;  // every refusal says whether it was this one (the UI picks the message by it)
   if (block_counter) block_counter->fetch_add(1, std::memory_order_relaxed);
   if (block_reason) block_reason->store(static_cast<int>(why), std::memory_order_relaxed);
@@ -359,16 +409,28 @@ bool Document::RefuseMergedSort(uint32_t sheet, const Rect& rect) {
     covered += m.Rows() * m.Cols();
   }
   if (any && (bad || covered != rect.Rows() * rect.Cols())) {
-    CountBlock(BlockReason::MergeSize);
-    block_sheet_ = sheet;
-    block_cells_ = rect;
-    block_range_ = -1;
-    block_python_ = python_call;
-    block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_table_shift_ = false;
-    block_merge_size_ = true;
+    NoteMergeSizeBlock(sheet, rect);
     return true;
   }
   return false;
+}
+
+void Document::NoteMergeSizeBlock(uint32_t sheet, const Rect& rect) {
+  CountBlock(BlockReason::MergeSize);
+  block_sheet_ = sheet;
+  block_cells_ = rect;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_merge_size_ = true;
+}
+
+void Document::NoteTableFillBlock(uint32_t sheet, const Rect& rect) {
+  CountBlock(BlockReason::TableFill);
+  block_sheet_ = sheet;
+  block_cells_ = rect;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_table_fill_ = true;
 }
 
 namespace {

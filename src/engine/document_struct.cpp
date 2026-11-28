@@ -1237,16 +1237,30 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
 void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || count == 0) return;
-  std::vector<std::pair<uint32_t, uint32_t>> cols;  // (column, the row above) to fill
+  std::vector<std::pair<uint32_t, uint32_t>> cols;  // (column, the row copied) to fill
+  // the formula at (from, c) is the one at (to, c), moved there
+  auto same = [&](uint32_t c, uint32_t from, uint32_t to) {
+    const std::string fa = GetFormulaA1(sheet, from, c), fb = GetFormulaA1(sheet, to, c);
+    if (fa.empty() || fb.empty()) return false;
+    formula::ParseResult pr = formula::Parse(std::string_view(fa).substr(1), core::CellPos{from, c}, this);
+    return pr.ok && "=" + formula::ToA1(pr.root, core::CellPos{to, c}, this) == fb;
+  };
   for (const auto& tb : *s->tables) {
     const Rect body = tb.Data();
-    if (at == 0 || at - 1 < body.r0 || uint64_t{at} + count > body.r1) continue;  // not between two of its data rows
-    const uint32_t above = at - 1, below = at + count;
+    if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
+    const uint32_t below = at + count;
+    if (at > body.r0) {  // between two of its data rows
+      for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        if (same(c, at - 1, below)) cols.emplace_back(c, at - 1);
+      }
+      continue;
+    }
+    // at its first data row (under the header): the column's formula from the rows under them, one formula down to
+    // the second of them or the only one (Excel 16, measured 2026-11-29: rows 2:3 inserted into A1:E6 with =B2*C2
+    // down D get =B2*C2 and =B3*C3); they were left empty
     for (uint32_t c = body.c0; c <= body.c1; ++c) {
-      const std::string fa = GetFormulaA1(sheet, above, c), fb = GetFormulaA1(sheet, below, c);
-      if (fa.empty() || fb.empty()) continue;
-      formula::ParseResult pr = formula::Parse(std::string_view(fa).substr(1), core::CellPos{above, c}, this);
-      if (pr.ok && "=" + formula::ToA1(pr.root, core::CellPos{below, c}, this) == fb) cols.emplace_back(c, above);
+      if (GetFormulaA1(sheet, below, c).empty()) continue;
+      if (below == body.r1 || same(c, below, below + 1)) cols.emplace_back(c, below);
     }
   }
   for (const auto& [c, above] : cols) {

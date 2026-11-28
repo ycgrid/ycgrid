@@ -93,3 +93,18 @@ TEST_CASE("Decimals coverage: from doubles, and compared when one scale can't ho
   REQUIRE(DecParse("-1000000000000000000000", &neg));
   CHECK(DecCompare(neg, tiny) == -1);
 }
+
+TEST_CASE("Go To Special: a cell found inside a merged cell brings all of it, as Excel's") {
+  // Excel 16 (measured 2026-11-29): A1:E6 holding a list, B3:C4 merged (B3 keeps 20): the blanks of A1:E6 and of
+  // B2:C3 are $B$3:$C$4, the constants of B2:C3 $B$2:$C$4
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c));
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("B3:C4")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("B3:C4")});
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("B3:C4")});
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("B2:C4")});
+}

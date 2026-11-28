@@ -39,6 +39,36 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request
+  that only reads: a million NOW() formulas made each script call and the status bar wait seconds.
+- `Range.Precedents`, `Dependents` and their `Direct` forms raise on a protected sheet, as Excel's do.
+- With Set precision as displayed on, a formula's result and a dynamic array's spilled values follow a new number
+  format of their cells (and its Undo and Redo); a value rounded to the old format stayed until the file was
+  opened again.
+- Rows inserted at a table's first data row (Insert, Ctrl+Shift+=) take its calculated column's formula, as rows
+  inserted further down did and as in Excel.
+- Go To Special (and `Range.SpecialCells`) returns the whole merged cell when it finds a cell inside one, as Excel
+  does.
+- Bold, Italic, the font, its size, the number formats, the borders and Format Cells over a filtered list go to the
+  rows it shows, each run of them outlined on its own, as Excel does; the rows the filter hid took them.
+- Ctrl+Enter on a protected sheet fills the unlocked cells of the selection and says the sheet is protected for the
+  others, as Excel does; it filled the active cell only. Ctrl+' under a dynamic array's spilled value copies the
+  array's formula, as Excel does; it copied the value.
+- Ctrl+Enter writes only the first cell of each merged cell in the selection, leaves an active cell that a filter
+  hides as it was, and grows a table when the selection runs past its last row, as Excel does.
+- Ctrl+' and Ctrl+Shift+" copy from the nearest cell above that a filter shows.
+- Ctrl+D and Ctrl+R over merged cells work as in Excel: a merged cell crossing the first row or column is copied
+  as a block, a selection that is only that block fills nothing, and merged cells of another size are refused with
+  Excel's message; they wrote into the merged cells.
+- Ctrl+R copying a column that is part inside a table and part below it is refused with Excel's message.
+- Ctrl+R over a filtered list fills the rows it shows and leaves the rows the filter hides, as Excel does; it
+  filled the hidden rows too.
+- Enter and Tab leave an active cell in a hidden row or column where it is, as Excel does; they moved to the next
+  cell shown.
+- A cell picked inside a merged cell makes the merged cell's first cell active, so the arrows, Home and
+  Shift+arrows go on from it as in Excel; Shift+Space and Ctrl+Space take every line a merged cell they cross spans.
+- Ctrl+A from an empty cell right of or under data selects the whole sheet, as Excel does; one inside the data or
+  on its first row or column takes the data, and keeps it when pressed again.
 - Python: `Hidden` over rows or columns whose first is shown reads False, as Excel's (some hidden read None), and
   `MergeArea` raises for more than one cell or one merged cell.
 - Remove Duplicates refused (merged cells, a table's edge, a protected sheet) says only why, without "No duplicate

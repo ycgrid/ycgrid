@@ -593,6 +593,224 @@ TEST_CASE("A table's own filter: clearing and Fill Down leave the rows it hides,
   CHECK(t.T("C4") == "hidden first");
 }
 
+TEST_CASE("Fill Right over a filtered list leaves the rows it hides, as Excel's Ctrl+R") {
+  // Excel 16 (measured 2026-11-29 by keys): A1:E6 holds r*10+c, the filter hides row 2 (B2 = 22); Ctrl+R over
+  // B2:C3 fills C3 only, over C2:C9 copies B into C on the shown rows, over B2:D4 fills C3:D4; row 2 keeps its cells
+  auto run = [](const char* sel, const char* want_row2, const char* want_row3) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c + 1));
+      }
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 4}));
+    yc::model::FilterColumn fc;
+    fc.field = 1;
+    fc.kind = 1;
+    fc.values = {"12", "32", "42", "52", "62"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+    CHECK(t.d.FillRightShown(sh, yctest::Doc::Range(sel)));
+    std::string row2, row3;
+    for (int c = 0; c < 5; ++c) {
+      row2 += t.T((std::string(1, static_cast<char>('A' + c)) + "2").c_str()) + ",";
+      row3 += t.T((std::string(1, static_cast<char>('A' + c)) + "3").c_str()) + ",";
+    }
+    CHECK(row2 == want_row2);
+    CHECK(row3 == want_row3);
+  };
+  run("B2:C3", "21,22,23,24,25,", "31,32,32,34,35,");
+  run("C2:C9", "21,22,23,24,25,", "31,32,32,34,35,");
+  run("B2:D4", "21,22,23,24,25,", "31,32,32,32,35,");
+  // no row hidden: the plain Fill Right's work
+  yctest::Doc t;
+  t.Set("A1", "1");
+  CHECK_FALSE(t.d.FillRightShown(t.sheet(), yctest::Doc::Range("A1:B1")));
+}
+
+TEST_CASE("Ctrl+D and Ctrl+R over merged cells repeat the block they make, or fill nothing, or refuse, as Excel's") {
+  // Excel 16 (measured by keys 2026-11-29): A1:E6 holds r*10+c, B3:C4 merged (32 kept); the selection as the grid
+  // keeps it, grown over the merged cells
+  auto doc = [](yctest::Doc& t, std::initializer_list<const char*> merges) {
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c + 1));
+      }
+    }
+    for (const char* m : merges) t.d.Merge(sh, yctest::Doc::Range(m));
+    return sh;
+  };
+  auto R = yctest::Doc::Range;
+  {  // B4:C6 (grown to B3:C6): the merged block B3:C4 goes into B5:C6, merged there
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C6"), 0));
+    CHECK(t.T("B5") == "32");
+    CHECK(t.T("C5") == "");
+    CHECK(t.T("B6") == "");
+    CHECK(t.d.S(sh)->merges->size() == 2);
+  }
+  {  // C3:E3 (grown to B3:E4), Ctrl+R: B3:C4 into D3:E4
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:E4"), 1));
+    CHECK(t.T("D3") == "32");
+    CHECK(t.T("E3") == "");
+    CHECK(t.T("E4") == "");
+  }
+  {  // the block is the whole selection: nothing, and no refusal (Ctrl+R over B2:C4, Ctrl+D over B3:E4, the merge alone)
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    const uint64_t blocks = t.d.protect_blocks();
+    CHECK(t.d.FillKeysOverMerges(sh, R("B2:C4"), 1));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:E4"), 0));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C4"), 0));
+    CHECK(t.d.protect_blocks() == blocks);
+    CHECK(t.T("B2") == "22");
+    CHECK(t.T("E3") == "35");
+  }
+  {  // refused: B3:C5 (two rows into one), B2:C9 and B2:D4 (single cells into merged and unmerged ones), B2:D4 across
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    for (const char* sel : {"B3:C5", "B2:C9", "B2:D4"}) {
+      const uint64_t blocks = t.d.protect_blocks();
+      CHECK(t.d.FillKeysOverMerges(sh, R(sel), 0));
+      CHECK(t.d.protect_blocks() == blocks + 1);
+      CHECK(t.d.block_merge_size());
+    }
+    CHECK(t.d.FillKeysOverMerges(sh, R("B2:D4"), 1));
+    CHECK(t.d.block_merge_size());
+    CHECK(t.T("B5") == "52");
+    CHECK(t.T("D2") == "24");
+  }
+  {  // B3:C4 and B5:C6 merged: B3:C6 fills the second from the first; B3:C8 (merged and unmerged below) and B3:D6 refuse
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4", "B5:C6"});
+    const uint64_t blocks = t.d.protect_blocks();
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C8"), 0));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:D6"), 0));
+    CHECK(t.d.protect_blocks() == blocks + 2);
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C6"), 0));
+    CHECK(t.T("B5") == "32");
+    // B2:C6: one row of single cells over merged cells of one size covering the rest: the plain fill (it unmerges)
+    CHECK_FALSE(t.d.FillKeysOverMerges(sh, R("B2:C6"), 0));
+  }
+  {  // no merged cell in the selection: the plain fill
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK_FALSE(t.d.FillKeysOverMerges(sh, R("A1:A6"), 0));
+  }
+}
+
+TEST_CASE("Rows inserted at a table's first data row take its calculated column, as Excel's") {
+  // Excel 16 (measured 2026-11-29 through Range("2:3").Insert, A1:E6 a table with =B2*C2 down D): D2 and D3 get
+  // =B2*C2 and =B3*C3; they were left empty, while rows inserted further down took it
+  auto table = [](yctest::Doc& t, bool other_in_d3) {
+    const uint32_t sh = t.sheet();
+    const char* head[] = {"Name", "Qty", "Price", "Total", "When"};
+    for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), head[c]);
+    for (int r = 2; r <= 6; ++r) {
+      const std::string n = std::to_string(r);
+      t.Set(("B" + n).c_str(), std::to_string(r * 10));
+      t.Set(("C" + n).c_str(), "2");
+      t.Set(("D" + n).c_str(), other_in_d3 && r == 3 ? "=B3+C3" : "=B" + n + "*C" + n);
+    }
+    REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+    return sh;
+  };
+  {
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    t.d.InsertRows(sh, 1, 2);
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+    CHECK(t.F("D4") == "=B4*C4");
+    CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E8"));
+  }
+  {  // Ctrl+Shift+= on the table's first data row (a table row inserted above it) alike
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    REQUIRE(t.d.TableInsertRow(sh, t.d.S(sh)->tables->front().id, 0));
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+  }
+  {  // the first two data rows hold different formulas: no calculated column to continue
+    yctest::Doc t;
+    const uint32_t sh = table(t, true);
+    t.d.InsertRows(sh, 1, 1);
+    CHECK(t.F("D2").empty());
+  }
+}
+
+TEST_CASE("The unlocked parts of a selection on a protected sheet, for Ctrl+Enter") {
+  // Excel 16 (measured by keys 2026-11-29): B2:C4 unlocked, 7 with Ctrl+Enter over B2:D4 fills B2:C4 and says the
+  // sheet is protected; over C2:C5 it fills C2:C4
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto R = yctest::Doc::Range;
+  t.d.ModifyStyle(sh, R("B2:C4"), [](yc::model::Style& s) { s.locked = false; });
+  // not protected: the areas as they are
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:D4")});
+  REQUIRE(t.d.ProtectSheet(sh, yc::model::SheetProtection{}, ""));
+  const uint32_t blocks = t.d.protect_blocks();
+  CHECK(t.d.UnlockedParts(sh, {R("B2:C4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks);
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks + 1);
+  CHECK(t.d.UnlockedParts(sh, {R("C2:C5"), R("A3:E3")}) == std::vector<yc::core::Rect>{R("C2:C4"), R("B3:C3")});
+  CHECK(t.d.UnlockedParts(sh, {R("D5:E6")}).empty());
+}
+
+TEST_CASE("Ctrl+Enter over a table's column and the rows under it grows the table, as Excel's") {
+  // Excel 16 (measured by keys 2026-11-29): 7 with Ctrl+Enter over C2:C9 beside a table in A1:E6 makes it A1:E9, its
+  // calculated column =B2*2 filled down to row 9; the table stayed A1:E6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(),
+            r == 1 ? std::string("h") + std::to_string(c + 1) : std::to_string(r * 10 + c + 1));
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+  t.d.defer_table_growth = true;
+  t.d.Begin("Enter");
+  t.d.SetInput(sh, 1, 2, "7");
+  t.d.FillFrom(sh, 1, 2, {yctest::Doc::Range("C2:C9")});
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.S(sh)->tables->size() == 1);
+  CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E9"));
+  CHECK(t.T("C9") == "7");
+}
+
+TEST_CASE("Fill Right copying a column part inside a table and part outside it is refused, as Excel's") {
+  // Excel 16 (measured 2026-11-29 by Ctrl+R, a table in A1:E6): C2:C9 copies B2:B9 and A5:B7 copies A5:A7, both
+  // refused with "...fill data in a way that tables don't support"; E2:F4 copies E2:E4, inside it, and fills
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(),
+            r == 1 ? std::string("h") + std::to_string(c + 1) : std::to_string(r * 10 + c + 1));
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+  const uint64_t blocks = t.d.protect_blocks();
+  t.d.FillRight(sh, yctest::Doc::Range("B2:C9"), false);
+  CHECK(t.d.block_table_fill());
+  t.d.FillRight(sh, yctest::Doc::Range("A5:B7"));
+  CHECK(t.d.protect_blocks() == blocks + 2);
+  CHECK(t.T("C2") == "23");
+  CHECK(t.T("B5") == "52");
+  t.d.FillRight(sh, yctest::Doc::Range("E2:F4"));
+  CHECK(t.d.protect_blocks() == blocks + 2);
+  CHECK(t.T("F3") == "35");
+}
+
 TEST_CASE("Fill Up over rows that hold a whole array entered with Ctrl+Shift+Enter writes over it") {
   // Excel 16 (measured 2026-11-28): FillUp over rows 2:6 through {=B2:B4*2} in G2:G4 copies row 6 over all of it;
   // each line met part of the array and was refused, the lines past it filled before the call raised

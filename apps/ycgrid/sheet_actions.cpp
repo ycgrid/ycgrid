@@ -194,10 +194,19 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
 
 }  // namespace
 
+std::vector<Rect> FormatAreas(AppState& s) {
+  std::vector<Rect> areas = SelAreas(s);
+  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(s.focus_sheet) : nullptr; sh && !areas.empty()) {
+    for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
+    areas = engine::FilterShownRuns(*sh, areas);
+  }
+  return areas;
+}
+
 void ApplyStyle(AppState& s, const std::string& label, std::function<void(model::Style&)> fn) {
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting cells ends cut / copy mode (a later Enter mustn't paste over the selection)
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const auto fit = RowsToFit(s, sheet, areas, &fn);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets get the format too (Excel)
@@ -518,6 +527,27 @@ bool RefusePartOfArray(AppState& s, uint32_t sheet, const std::vector<Rect>& are
 // header, whose text is the entry's as text: the fill then starts from the first cell of the selection that isn't a
 // header, typed again there, so the data cells get the entry as typed (1 Ctrl+Enter over E2:E6 beside a table: E2 the
 // header "1", E3:E6 the number 1, Excel 16 measured by keys); the header is made text again at Commit
+// Ctrl+Enter over merged cells writes each merged cell's first cell only, its other cells keep what they hold (Excel
+// 16, measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3); they took the entry too
+static std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas) {
+  for (const Rect& m : *s.merges) {
+    if (m.IsCell() || std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m); })) continue;
+    std::vector<Rect> tails;
+    if (m.c1 > m.c0) tails.push_back(Rect{m.r0, m.c0 + 1, m.r0, m.c1});
+    if (m.r1 > m.r0) tails.push_back(Rect{m.r0 + 1, m.c0, m.r1, m.c1});
+    for (const Rect& t : tails) {
+      std::vector<Rect> next;
+      for (const Rect& a : areas) {
+        if (!a.Intersects(t)) next.push_back(a);
+        else for (const Rect& p : engine::SubtractRect(a, t)) next.push_back(p);
+      }
+      areas = std::move(next);
+    }
+    if (areas.size() > 100'000) break;  // a whole column of merged cells: the rest as it is
+  }
+  return areas;
+}
+
 static bool FillSourceCell(Document& d, uint32_t sheet, const std::vector<Rect>& areas, std::string_view text, bool r1c1, uint32_t* r, uint32_t* c) {
   const model::Sheet* s = d.S(sheet);
   if (!s || s->tables->empty()) return true;
@@ -650,7 +680,14 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   std::vector<Rect> areas;
   if (array) areas = SelAreas(s);
   // Ctrl+Enter in a filtered list fills the rows it shows (Excel)
-  if (const model::Sheet* fsh = s.snap ? s.snap->Sheet(sheet) : nullptr; array && fsh) areas = engine::FilterShownRuns(*fsh, areas);
+  // an active cell the filter hides takes the entry only to give it to them, and keeps what it held (Excel 16,
+  // measured by keys 2026-11-29: 7 with Ctrl+Enter over B2:C3, row 2 filtered out, fills B3:C3 alone)
+  bool keep_active = false;
+  if (const model::Sheet* fsh = s.snap ? s.snap->Sheet(sheet) : nullptr; array && fsh) {
+    areas = engine::FilterShownRuns(*fsh, areas);
+    if (!fsh->merges->empty()) areas = WithoutMergedTails(*fsh, std::move(areas));
+    keep_active = std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Contains(r, c); });
+  }
   std::string error;
   const model::RichText rich = model::RemapRuns(s.edit_rich, e.text);
   // a line break (Alt+Enter) turns Wrap Text on, and the row grows to fit the text, as in Excel
@@ -681,14 +718,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return;
       }
     }
-    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas](Document& d) {
+    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
+      const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
       if (!d.SetInput(sheet, r, c, text, &err, engine::kSrcUser, r1c1)) return;
+      const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);  // a protected sheet: its unlocked cells
       uint32_t fr = r, fc = c;
-      if (!FillSourceCell(d, sheet, areas, text, r1c1, &fr, &fc)) return;
-      d.FillFrom(sheet, fr, fc, areas);
-      FillEntryFormat(d, sheet, fr, fc, fmt0, areas);
+      if (!FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) return;
+      d.FillFrom(sheet, fr, fc, fill);
+      FillEntryFormat(d, sheet, fr, fc, fmt0, fill);
+      if (keep_active) d.Paste(sheet, r, c, kept);
     });
     s.SetStatus(TR("Filling ") + std::to_string(fill_cells) + TR(" cells..."), 3.0);
     e.active = false;
@@ -713,6 +753,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     d.Begin(label);
     d.param_commit = param;
     const uint32_t fmt_before = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
+    const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
     const bool r_ok = d.SetInput(sheet, r, c, text, error, engine::kSrcUser, r1c1);
     d.param_commit = false;
     if (r_ok && extend) d.ExtendList(sheet, r, c);
@@ -746,11 +787,15 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
     }
     if (r_ok && array) {
+      // a protected sheet: the unlocked cells take the entry, the locked ones are refused with the sheet's message
+      // (Excel 16, measured by keys 2026-11-29: 7 over B2:D4 with B2:C4 unlocked fills B2:C4); only the active cell did
+      const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);
       uint32_t fr = r, fc = c;
-      if (FillSourceCell(d, sheet, areas, text, r1c1, &fr, &fc)) {
-        d.FillFrom(sheet, fr, fc, areas);
-        FillEntryFormat(d, sheet, fr, fc, fmt_before, areas);
+      if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
+        d.FillFrom(sheet, fr, fc, fill);
+        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill);
       }
+      if (keep_active) d.Paste(sheet, r, c, kept);
     }
     d.Commit();
     d.GrowDeferredTables();
@@ -2181,8 +2226,14 @@ void FillSelection(AppState& s, int dir) {
   const std::vector<uint32_t> group = GroupTargets(s, focus);  // grouped sheets fill too (Excel)
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    for (const uint32_t sheet : group) {
+    // one line takes the line before it (Ctrl+D on a single row copies the row above)
+    const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
+                          : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}
+                                                                 : a;
     if (dir == 0 && d.FillDownShown(sheet, a)) {
       // a filtered list: the top row went into the rows it shows only (Excel)
+    } else if ((dir == 0 || dir == 1) && d.FillKeysOverMerges(sheet, with_src, dir)) {
+      // merged cells: the block they make repeated, nothing, or refused (Excel)
     } else if (dir == 0) {
       if (a.r0 == a.r1 && a.r0 > 0) d.FillDown(sheet, Rect{a.r0 - 1, a.c0, a.r1, a.c1}, false);  // Ctrl+D on a single row: copy the row above
       else d.FillDown(sheet, a);
@@ -2190,7 +2241,9 @@ void FillSelection(AppState& s, int dir) {
       // Fill Right beside a table grows it in a step of its own after the fill's (Excel 16's first Ctrl+Z takes back
       // the growth only; Fill Down's one Ctrl+Z takes back both, measured by keys): the next post makes it
       d.defer_table_growth = true;
-      if (a.c0 == a.c1 && a.c0 > 0) d.FillRight(sheet, Rect{a.r0, a.c0 - 1, a.r1, a.c1}, false);
+      if (d.FillRightShown(sheet, a)) {
+        // a filtered list: each run of rows it shows filled on its own, the hidden rows left (Excel's Ctrl+R)
+      } else if (a.c0 == a.c1 && a.c0 > 0) d.FillRight(sheet, Rect{a.r0, a.c0 - 1, a.r1, a.c1}, false);
       else d.FillRight(sheet, a);
       d.defer_table_growth = false;
     } else if (dir == 2 && d.FillDownShown(sheet, a, true)) {
@@ -2625,7 +2678,7 @@ void ApplyNumberFormat(AppState& s, const std::string& code, const std::string& 
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting ends cut / copy mode
   // format code strings must be interned on the engine thread (the style table is only written there)
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const auto widen = ColumnsToWidenForFormat(s, sheet, areas, code);
   for (const auto& [c, px] : widen) s.auto_widened[{sheet, c}] = px;

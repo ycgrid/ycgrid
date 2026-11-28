@@ -62,6 +62,7 @@ std::string RefusalText(int reason) {
     case engine::BlockReason::TableShift: return "The operation would shift cells in a table on the worksheet";
     case engine::BlockReason::Array: return "You can't change part of an array: change, clear or delete the whole array formula (CurrentArray)";
     case engine::BlockReason::TableMerge: return "Cells in a table can't be merged (Excel 16 refuses Range.Merge over a table)";
+    case engine::BlockReason::TableFill: return "The fill copies a line that is part inside a table and part outside it, which tables don't support";
     case engine::BlockReason::TooLarge: return "The fill would write more than 20,000,000 cells: fill fewer cells";
     case engine::BlockReason::OffSheet:
       return "To prevent possible loss of data, nonblank cells can't be shifted off the worksheet: delete the data at the sheet's end first";

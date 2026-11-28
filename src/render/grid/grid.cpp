@@ -2159,6 +2159,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // Name Box): Excel's Selection over A1 and a merged B2:C3 is A1:C3
     for (Rect& a : selst.areas) a = expand_merges(a);
   }
+  if (!sheet.merges->empty() && !edit.active) {
+    // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
+    // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
+    // Shift+arrows went from row 4
+    for (const Rect& m : *sheet.merges) {
+      if (m.Contains(selst.act_r, selst.act_c) && (selst.act_r != m.r0 || selst.act_c != m.c0)) {
+        selst.act_r = m.r0, selst.act_c = m.c0;
+        // the anchor in it too: Shift+arrows from C4 grow B3:C4 to B3:D4, from its far edge (measured)
+        if (m.Contains(selst.anc_r, selst.anc_c)) selst.anc_r = m.r0, selst.anc_c = m.c0;
+        break;
+      }
+    }
+  }
   for (Rect a : selst.areas) {
     if (selst.mode == SelectMode::Rows || selst.mode == SelectMode::All) {
       a.c0 = 0;
@@ -3686,7 +3699,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       const Rect reg = engine::CurrentRegion(sheet, selst.act_r, selst.act_c);
       const bool lone = reg.IsCell() && sheet.IsEmptyCell(reg.r0, reg.c0);
       const bool already = selst.mode == SelectMode::Cells && selst.areas.size() == 1 && selst.areas[0] == reg;
-      const bool region = !lone && (star || !(already || selst.mode == SelectMode::All));
+      // an empty active cell on its region's last row or last column (right of or under the data): Ctrl+A takes the
+      // whole sheet (Excel 16, measured 2026-11-28 by keys: F1 beside A1:E6, A7 under it, D12 beside C12; B11 inside
+      // A10:C12, C11 over C12 and G2 left of H1:H3 take their region); the region was taken
+      // (a region one column wide has no last column apart from its first: C11 over C12 takes C11:C12; nor one row high)
+      const bool edge_blank = sel_all && !lone && sheet.IsEmptyCell(selst.act_r, selst.act_c) &&
+                              ((selst.act_r == reg.r1 && reg.r1 > reg.r0) || (selst.act_c == reg.c1 && reg.c1 > reg.c0));
+      // and one on its region's first row or column keeps the region when pressed again (measured: C11, G2, A9 stay;
+      // B11 inside A10:C12 goes on to the whole sheet)
+      const bool sticky = sel_all && already && sheet.IsEmptyCell(selst.act_r, selst.act_c) && (selst.act_r == reg.r0 || selst.act_c == reg.c0);
+      const bool region = !lone && !edge_blank && (star || sticky || !(already || selst.mode == SelectMode::All));
       if (region) {
         selst.areas.assign(1, reg);
         selst.anc_r = reg.r0;
@@ -3702,11 +3724,26 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     // Ctrl+Space / Shift+Space: the whole columns / rows of every area, stored as a header click stores them (so
     // Shift+arrows after them grow whole columns / rows)
+    // whole lines take in the merged cells they cross, anywhere along them (Excel 16, measured 2026-11-28: Shift+Space
+    // on A4 or E3 beside B3:C4 merged selects rows 3:4, Ctrl+Space on B6 or C1 columns B:C; E2 keeps row 2)
+    auto lines_over_merges = [&](Rect l, bool rows) {
+      for (bool grew = true; grew;) {
+        grew = false;
+        for (const Rect& m : *sheet.merges) {
+          if (rows ? (m.r1 < l.r0 || m.r0 > l.r1 || (m.r0 >= l.r0 && m.r1 <= l.r1)) : (m.c1 < l.c0 || m.c0 > l.c1 || (m.c0 >= l.c0 && m.c1 <= l.c1))) continue;
+          if (rows) l.r0 = std::min(l.r0, m.r0), l.r1 = std::max(l.r1, m.r1);
+          else l.c0 = std::min(l.c0, m.c0), l.c1 = std::max(l.c1, m.c1);
+          grew = true;
+        }
+      }
+      return l;
+    };
     if (table_took) {
     } else if (ctrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Space)) {
       for (Rect& wa : selst.areas) {
         if (selst.mode == SelectMode::Cells) wa = expand_merges(wa);  // a merged cell's columns, all of them
         wa = Rect{0, wa.c0, static_cast<uint32_t>(row_limit - 1), wa.c1};
+        wa = lines_over_merges(wa, false);
       }
       selst.mode = selst.mode == SelectMode::Rows || selst.mode == SelectMode::All ? SelectMode::All : SelectMode::Cols;
       act.selection_changed = true;
@@ -3714,6 +3751,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       for (Rect& wa : selst.areas) {
         if (selst.mode == SelectMode::Cells) wa = expand_merges(wa);  // a merged cell's rows, all of them
         wa = Rect{wa.r0, 0, wa.r1, static_cast<uint32_t>(col_limit - 1)};
+        wa = lines_over_merges(wa, true);
       }
       selst.mode = selst.mode == SelectMode::Cols || selst.mode == SelectMode::All ? SelectMode::All : SelectMode::Rows;
       act.selection_changed = true;
@@ -3772,6 +3810,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       // one merged cell selected is a single cell: Enter and Tab leave it from its edges
       if (s.IsCell() || s == am) {
+        // the active cell in a hidden row or column (picked by the Name Box, Go To or a script): Enter, Tab and their
+        // Shift forms leave it where it is (Excel 16, measured 2026-11-28 by keys, hidden by hand and by a filter:
+        // A3, B3 and E3 in hidden row 3, C4 in hidden column C); YCGrid moved to the next cell shown
+        if (sheet.rows->IsHidden(r) || sheet.cols->IsHidden(c)) return;
         if (!tab && dir == 1 && selst.TabFrom() != UINT32_MAX) {  // the row typed with Tab: Enter starts the next one
           move_to(next(*sheet.rows, am.r1, +1, row_limit), selst.TabFrom(), false);
           selst.tab_from = UINT32_MAX;

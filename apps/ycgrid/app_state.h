@@ -559,6 +559,9 @@ void SyncCommandState(AppState& s);  // ribbon button states are derived from th
 
 // sheet_actions.cpp: engine operations on the current selection
 std::vector<Rect> SelAreas(AppState& s);  // expanded according to the selection mode (entire rows / columns)
+// the selection a format goes to: in a filtered list the rows it shows, as Excel 16 formats them (Ctrl+B, Ctrl+I,
+// Ctrl+Shift+% over B2:C3, rows 2:3 and column B with row 2 filtered out leave row 2, measured by keys 2026-11-29)
+std::vector<Rect> FormatAreas(AppState& s);
 Rect SelRect(AppState& s);                // active area
 // while editing a cell's text: change the font of the selected characters; false = no selection, a formula, or not editing
 bool EditSelectionFormat(AppState& s, const std::function<void(model::RichRun&, const model::RunFont& at_start)>& fn);

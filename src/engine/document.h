@@ -342,7 +342,8 @@ bool BuildSparklines(uint32_t data_sheet, const Rect& data, const Rect& loc, std
 // why an operation was refused (Python gets an E_PROTECTED error saying which)
 // OffSheet: an insertion would push nonblank cells off the sheet (appended: the numbers are read by other threads)
 // Array: a change would cut an array formula (Ctrl+Shift+Enter): "You can't change part of an array."
-enum class BlockReason { None, ReadOnly, Pivot, DataTable, Parameter, Protection, Structure, OffSheet, MergeSize, TableShift, Array, TooLarge, TableMerge };
+enum class BlockReason { None, ReadOnly, Pivot, DataTable, Parameter, Protection, Structure, OffSheet, MergeSize, TableShift, Array, TooLarge, TableMerge,
+                         TableFill };
 
 class Document : public formula::SheetResolver {
  public:
@@ -440,6 +441,11 @@ class Document : public formula::SheetResolver {
   bool UnlockEditRange(uint32_t sheet, size_t index, std::string_view password);  // for this session
   // a cell of r is locked by the sheet's protection; *range_needing_password: an edit range whose password would open it
   bool IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password = nullptr) const;
+  // the cells of areas a protected sheet lets people change (unlocked, or in an edit range open to them), as
+  // rectangles, the locked ones counted as refused (the protected sheet's message): Ctrl+Enter over locked and
+  // unlocked cells fills the unlocked ones and says why it left the others (Excel 16, measured by keys 2026-11-29).
+  // Areas as they are when the sheet isn't protected, nothing is locked, or past a million cells
+  std::vector<Rect> UnlockedParts(uint32_t sheet, const std::vector<Rect>& areas);
   bool LockedByLines(const model::Sheet& s, Rect r) const;  // a large range without allowed ranges: by its styles
   uint32_t protect_blocks() const { return protect_blocks_; }  // operations refused so far
   uint32_t block_sheet() const { return block_sheet_; }
@@ -451,6 +457,7 @@ class Document : public formula::SheetResolver {
   bool block_too_large() const { return block_too_large_; }  // the last refused fill would write past 20,000,000 cells
   bool block_off_sheet() const { return block_off_sheet_; }  // the last refused insertion would push cells off the sheet
   bool block_merge_size() const { return block_merge_size_; }  // the last refused sort met merged cells of other sizes
+  bool block_table_fill() const { return block_table_fill_; }  // the last refused fill across copied a line part in a table
   bool block_table_shift() const { return block_table_shift_; }  // the last refused deletion took a table's header row
   bool block_filter_shift() const { return block_table_shift_ && block_filter_shift_; }  // ... cells of a filtered list
   bool block_array() const { return block_array_; }  // the last refused change would cut an array formula
@@ -797,6 +804,16 @@ class Document : public formula::SheetResolver {
   // theirs (Excel 16: Ctrl+D and Range.FillDown, measured); false when the filter hides none of rect's rows
   // Fill Down (up: Fill Up) over a filtered list: the top (bottom) row it shows goes into the other rows it shows
   bool FillDownShown(uint32_t sheet, const Rect& rect, bool up = false);
+  // Fill Right over a filtered list: each run of rows it shows filled as a range of its own, the hidden rows keep
+  // their cells (Excel 16's Ctrl+R, measured 2026-11-29); one column takes the column to its left. False when the
+  // filter hides none of rect's rows (or all of them: Excel fills the cells themselves then)
+  bool FillRightShown(uint32_t sheet, const Rect& rect);
+  // Ctrl+D (dir 0) / Ctrl+R (dir 1) over a selection that holds merged cells (grown over them, as the grid keeps it),
+  // Excel 16's rule measured by keys 2026-11-29: the first row (column) grown over the merged cells that cross out of
+  // it is the block repeated over the rest; a block that is the whole selection fills nothing; a destination that
+  // holds merged cells other than ones of one size covering all of it, or doesn't take the block a whole number of
+  // times, is refused ("all the merged cells need to be the same size"). False: no merged cell matters, fill as usual
+  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir);
   // Delete cells (shifting up or left) over a filtered list: the cells it shows, each run of rows bottom up (Excel 16's
   // object model, measured: C3:C4 under a filter hiding row 3 deletes C4 only)
   void DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up);
@@ -910,6 +927,9 @@ class Document : public formula::SheetResolver {
   void RecalcRange(uint32_t sheet, const Rect& rect);
   // Range.Dirty: the formulas of rect wait to be calculated again (calculated at the next Recalc)
   void MarkDirty(uint32_t sheet, const Rect& rect);
+  // precision as displayed: the formulas of regions and the arrays spilling into them wait to be calculated under
+  // the formats the cells show now (a step's formats, Undo and Redo of them)
+  void CalculateUnderNewFormats(const std::vector<CellChange>& regions);
   // the Python host is ready or registered its functions: every distinct call of a Python function (or WEBSERVICE)
   // is asked again by one of its formulas; the cells show their values until the answer comes, and the other
   // formulas of the call are calculated again only when it differs. Formulas calculated without a host are all
@@ -1320,7 +1340,10 @@ class Document : public formula::SheetResolver {
   bool block_table_merge_ = false;
   // Excel sorts merged cells only when they all have one size ("To do this, all the merged cells need to be the same size")
   bool RefuseMergedSort(uint32_t sheet, const Rect& rect);
+  void NoteMergeSizeBlock(uint32_t sheet, const Rect& rect);
   bool block_merge_size_ = false;
+  void NoteTableFillBlock(uint32_t sheet, const Rect& rect);
+  bool block_table_fill_ = false;
   // Excel refuses deleting rows that hold a table's header row but not the whole table ("...attempting to shift
   // cells in a table"): the first data row became the header
   bool RefuseTableHeaderDelete(uint32_t sheet, uint32_t r0, uint32_t r1, uint32_t c0, uint32_t c1);

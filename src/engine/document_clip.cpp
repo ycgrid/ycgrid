@@ -663,6 +663,76 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   return true;
 }
 
+bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir) {
+  const Sheet* s = S(sheet);
+  if (!s || s->merges->empty() || (dir != 0 && dir != 1)) return false;
+  const bool down = dir == 0;
+  std::vector<Rect> in;
+  for (const Rect& m : *s->merges) {
+    if (m.Intersects(rect)) in.push_back(m);
+  }
+  if (in.empty()) return false;
+  // the block copied: the first row (column), grown over the merged cells that cross out of it
+  const uint32_t first = down ? rect.r0 : rect.c0, last = down ? rect.r1 : rect.c1;
+  uint32_t k = first;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const Rect& m : in) {
+      const uint32_t lo = down ? m.r0 : m.c0, hi = down ? m.r1 : m.c1;
+      if (lo <= k && hi > k) {
+        k = hi;
+        grew = true;
+      }
+    }
+  }
+  if (k >= last) return true;  // the block is the whole selection: nothing to fill (a merged cell alone too)
+  const Rect block = down ? Rect{rect.r0, rect.c0, k, rect.c1} : Rect{rect.r0, rect.c0, rect.r1, k};
+  const Rect dest = down ? Rect{k + 1, rect.c0, rect.r1, rect.c1} : Rect{rect.r0, k + 1, rect.r1, rect.c1};
+  const uint32_t h = k - first + 1, n = last - k;
+  bool block_merged = false;
+  std::vector<Rect> dm;
+  uint64_t covered = 0;
+  for (const Rect& m : in) {
+    if (block.Contains(m)) block_merged = true;
+    else if (dest.Intersects(m)) {
+      dm.push_back(m);
+      covered += m.Rows() * m.Cols();
+    }
+  }
+  // the destination holds no merged cells, or only merged cells of one size that cover all of it, and takes the
+  // block a whole number of times
+  bool ok = n % h == 0;
+  for (const Rect& m : dm) ok = ok && dest.Contains(m) && m.Rows() == dm[0].Rows() && m.Cols() == dm[0].Cols();
+  ok = ok && (dm.empty() || covered == dest.Rows() * dest.Cols());
+  if (!ok) {
+    NoteMergeSizeBlock(sheet, rect);
+    return true;
+  }
+  if (!block_merged) return false;  // one line without merged cells: the plain fill (it unmerges what it covers)
+  if (Refuse(sheet, &dest)) return true;
+  const ClipData clip = Copy(sheet, block);
+  PasteRepeated(sheet, dest.r0, dest.c0, down ? n / h : 1, down ? 1 : n / h, clip);
+  return true;
+}
+
+bool Document::FillRightShown(uint32_t sheet, const Rect& a_in) {
+  const Sheet* fs = S(sheet);
+  if (!fs) return false;
+  Rect a = a_in;
+  a.r1 = std::min(a.r1, fs->row_limit - 1);
+  if (a.r0 > a.r1) return false;
+  const std::vector<Rect> runs = FilterShownRuns(*fs, {a});
+  if (runs.empty() || (runs.size() == 1 && runs[0] == a)) return false;
+  for (const Rect& run : runs) {
+    if (a.c0 == a.c1) {
+      if (a.c0 > 0) FillRight(sheet, Rect{run.r0, a.c0 - 1, run.r1, a.c1}, false);
+    } else {
+      FillRight(sheet, Rect{run.r0, a.c0, run.r1, a.c1});
+    }
+  }
+  return true;
+}
+
 void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up) {
   const Sheet* fs = S(sheet);
   const std::vector<Rect> runs = fs && rect.r1 < fs->row_limit ? FilterShownRuns(*fs, {rect}) : std::vector<Rect>{rect};
@@ -802,6 +872,17 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
                     : dir == 2 ? Rect{rect.r1, rect.c0, rect.r1, rect.c1}
                     : dir == 1 ? Rect{rect.r0, rect.c0, rect.r1, rect.c0}
                                : Rect{rect.r0, rect.c1, rect.r1, rect.c1};
+  // the column a fill across copies, part inside a table and part outside it: Excel 16 refuses ("...fill data in a
+  // way that tables don't support", measured 2026-11-28 through FillRight and 2026-11-29 by Ctrl+R over C2:C9 and
+  // A5:B7 beside a table in A1:E6); Ctrl+R filled it
+  if (!vertical) {
+    for (const auto& t : *s0->tables) {
+      if (t.range.Intersects(edge) && !t.range.Contains(edge) && !edge.Contains(t.range)) {
+        NoteTableFillBlock(sheet, rect);
+        return;
+      }
+    }
+  }
   ClipData line = Copy(sheet, edge);
   if (line.rows == 0 || line.cols == 0) return;
   BlankSpilledCells(*s0, edge, &line);
@@ -1162,6 +1243,13 @@ void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vecto
   if (defer_table_growth && S(sheet) && !S(sheet)->tables->empty()) {
     for (const Rect& a : areas) {
       if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
+      // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
+      // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29)
+      for (const auto& t : *S(sheet)->tables) {
+        if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
+            deferred_growth_.size() < 4096)
+          deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, a.r1, a.c1});
+      }
     }
   }
   uint64_t total = 0;

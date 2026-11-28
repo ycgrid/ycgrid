@@ -300,6 +300,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `Application.CutCopyMode = False` by late binding (`InvokeMember`): the interop type refuses False and 0. Measuring a
   paste uses Windows' clipboard: ask the user first. Alt goes in the state too (VK_MENU) with `WM_SYSKEYDOWN` /
   `WM_SYSKEYUP`; try a chord whose effect is known first (Alt+PgDn moves a screen right).
+- Keys posted to one Excel case after case carry state from case to case that selecting a cell through COM doesn't
+  reset: after a Tab, Enter goes back to the column the Tabs started from (every Enter of a key matrix landed in
+  column A), and a key right after a hidden cell was selected is lost. A difference that only shows after other cases
+  is measured again in a fresh Excel before it is called Excel's (2026-11-28: 18 of 32 differences were this).
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
@@ -567,6 +571,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### The sheet: selection, editing, objects
 
+- What a key does over merged cells is measured by the key, not through the object model: Ctrl+D and Ctrl+R act on
+  the selection grown over the merged cells and copy the block a merged cell makes (`FillKeysOverMerges`), where
+  `Range.FillDown` over part of one does nothing; the keys wrote through merged cells while Python matched Excel.
 - Enter and Tab move the active cell; Shift reverses them and never extends the selection: a step helper that
   extends on Shift (`step_to`, for Shift+arrows) is called from Enter / Tab with `step_moves` set, or Shift+Enter
   on one cell selected two cells and stayed put.
@@ -716,6 +723,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cells at Commit; turned off, it calculates the formulas again (Excel 16, measured). Rounding to what a cell shows
   reads the formatter's own digits (`RoundAsShown` through `SplitDigits`), never a second rounding of its own: the
   binary `round(x * 100)` stored -75.19 for a cell showing -75.20 (gaps_fuzz seed 61311).
+- A value derived under a cell's format (precision as displayed rounds a result to what it shows) is derived again
+  when the format changes, in the step and in its Undo and Redo (`CalculateUnderNewFormats`): a spilled value kept
+  the old rounding until a reopen calculated the array again (doc_fuzz --xlsx --gaps seed 24006751937).
 - What only one path does goes where that path is, not where every path meets: a formula entered on a sheet whose
   calculation is off shows 0, and that 0 set in `RegisterFormulaCell` (Undo, moves, copies and inserts register
   formulas too) made Undo there show 0 (doc_fuzz --gaps 700022). Ask which paths reach the shared code first.
@@ -774,6 +784,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   past XFD it is #REF! (a range's end stops there), as Excel's, or its text reads #REF! while the formula keeps an
   offset past the sheet, and two formulas of one text became one only after a save and an open (doc_fuzz seed
   33240081). Rows follow `ShiftSheet`, which grows the sheet past its rows instead.
+- What the engine does after every command is what a change needs: a command that only reads (ui.state, the
+  status bar's sum) recalculated every volatile formula, and a million =TEXT(NOW(),"yyyy") made each request wait
+  3 s (chaos seed 8248); volatiles wait for a change (`changes_`) or F9. Time requests after a large volatile fill.
 - Finding what to calculate grows with the formulas, not with their chain's length: `Propagate` marks a cell it finds
   in the round's own tiles at once (`ChangedCells::Mark`), so a chain of a million formulas down a column takes a
   round per tile; a round per cell, each scanning its tile's entries, made Ctrl+' over the chain's first cell take

@@ -568,7 +568,11 @@ ALLOWED = [
      "another table too (its wording not measured)"),
     ("*", "*", r"merged cells need to be the same size",
      "a sort over a list holding a merged cell among single cells (the merged state's B9:C10, or a Merge & Center "
-     "earlier in a sequence): Excel refuses with this message (MergeSize)"),
+     "earlier in a sequence): Excel refuses with this message (MergeSize); so do Ctrl+D and Ctrl+R over merged cells "
+     "of another size than the block they copy (measured by keys 2026-11-29)"),
+    ("*", "*", r"fill data in a way that tables don't support",
+     "Ctrl+R (or Home > Fill > Right) copying a column part inside a table and part outside it (the table state, a "
+     "selection over the table's last row and below): Excel 16 refuses with this message (measured by keys 2026-11-29)"),
     ("*", "*", r"too large to copy",
      "kept on purpose (docs/excel-parity-backlog.md): with a value at XFD1048576 (the far state, or Ctrl+arrows there and "
      "an insert) a selection from it to B3 holds 17 billion cells of the used range, past the 20,000,000 a copy holds; "

@@ -455,7 +455,7 @@ workbook or sheet level (sheet level first), `"Sheet1!Price"`, dynamic names (`=
 | `FindNext(After=None)`, `FindPrevious(After=None)` | continue forwards / backwards with the settings of the last `Find`; compare addresses yourself to stop when it wraps to the first hit (the usual Excel idiom) |
 | `Next`, `Previous` | the cell right (left) of the range's first cell, as Tab (Shift+Tab) goes |
 | `Worksheet`, `Parent` | the sheet it is on |
-| `Precedents`, `DirectPrecedents`, `Dependents`, `DirectDependents` | precedents and dependents (same sheet; names in formulas are resolved too); raise 1004 when there are none |
+| `Precedents`, `DirectPrecedents`, `Dependents`, `DirectDependents` | precedents and dependents (same sheet; names in formulas are resolved too); raise 1004 when there are none, and on a protected sheet (as Excel's) |
 | `Name` | get: the `Name` object referring to this range (raises 1004 when there is none); set: `rng.Name = "Price"` defines a workbook-level name, `"Sheet1!Price"` a sheet-level name |
 | `CreateNames(Top=None, Left=None, Bottom=None, Right=None)` | create names from the text in the top row, left column etc. (like Create from Selection); detected automatically when nothing is given; returns the number created |
 | `ListNames()` | paste a two-column "name | refers to" list at the upper-left cell |

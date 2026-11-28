@@ -168,7 +168,7 @@ const NamedFormat kFormats[] = {
 bool Editing(AppState& s) { return s.edit.active; }
 
 void SetFontName(AppState& s, const std::string& name) {
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   s.engine->PostUser(TR("Font"), [=](Document& d) {
     const uint32_t id = d.wb_mut().styles.mut().InternString(name);
@@ -180,7 +180,7 @@ void SetFontSize(AppState& s, float pt) {
   if (pt < 1 || pt > 409) return;
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting cells ends cut / copy mode
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const std::function<void(model::Style&)> fn = [pt](model::Style& x) { x.font_size = pt; };
   const auto fit = FitRowsForStyle(s, sheet, areas, fn, nullptr);
@@ -607,7 +607,9 @@ void RegisterCommands(AppState& s) {
   auto border = [&s](engine::BorderPreset p, model::LineStyle ls = model::LineStyle::Thin) {
     return [&s, p, ls](Command&) {
       if (Editing(s)) return;
-      const auto areas = SelAreas(s);
+      // a filtered list: each run of rows it shows gets the borders as a range of its own (Excel 16: Outside Borders
+      // over B2:C5 with row 2 filtered out outlines B3:C5, measured by keys 2026-11-29)
+      const auto areas = FormatAreas(s);
       const uint32_t sheet = s.focus_sheet;
       const uint32_t color = BorderPenColor();  // Line Color colors the menu's borders too (Excel)
       s.engine->PostUser(TR("Borders"), [=](Document& d) {
@@ -817,7 +819,7 @@ void RegisterCommands(AppState& s) {
   // Excel's Comma Style applies the Comma cell style (Accounting without a symbol: zero as "-", negatives in parentheses)
   add(Make("CommaStyle", TR("Comma Style"), icon::Comma)).execute = [&s](Command&) {
     if (Editing(s) || !s.engine) return;
-    const auto areas = SelAreas(s);
+    const auto areas = FormatAreas(s);  // a filtered list: the rows it shows, as the other formats
     const uint32_t sheet = s.focus_sheet;
     // the Comma style's code widens a column nobody sized, as the other number formats do (Excel 16, measured: a
     // default column holding 1234567.891 became 13 wide)
@@ -1012,9 +1014,19 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       const auto& sel = s.FocusView().sel;
       if (!sh || sel.act_r == 0 || Editing(s)) return;
-      const uint32_t r = sel.act_r - 1, c = sel.act_c;
+      // the cell above that a filter shows: rows a filter hides are passed over, rows hidden by hand aren't (Excel 16,
+      // measured by keys 2026-11-29: C3 under C2 filtered out takes C1, under C2 hidden by hand takes C2)
+      uint32_t r = sel.act_r - 1;
+      while (r > 0 && engine::FilterHidRow(*sh, r)) --r;
+      const uint32_t c = sel.act_c;
       std::string text;
-      if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+      // a value a dynamic array spilled shows its anchor's formula, and Ctrl+' copies that (Excel 16, measured by keys
+      // 2026-11-29: D4 under D3 of =SEQUENCE(2,2) in C3 takes =SEQUENCE(2,2)); it copied the value
+      uint32_t ar = r, ac = c;
+      if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c) &&
+          !ArrayFormulaAt(s, s.focus_sheet, r, c)) {
+        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
+      } else if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
       else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");
       StartEdit(s, true, text);
       s.edit.enter_mode = false;  // Edit mode, as in Excel: the arrows move the caret

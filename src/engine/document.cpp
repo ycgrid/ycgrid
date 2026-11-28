@@ -637,6 +637,27 @@ void Document::RoundShownIn(const std::vector<CellChange>& regions) {
   }
 }
 
+void Document::CalculateUnderNewFormats(const std::vector<CellChange>& regions) {
+  // a formula's result, and an array's spilled values, are its next calculation's under the formats the cells have
+  // now: a value rounded to an old format came back only when a calculation from the file spilled it again (doc_fuzz
+  // --xlsx --gaps seed 24006751937: 2 kept as 0 from #,##0.0, after the cell took # ?/?), and Undo of that format
+  // left 2 under #,##0.0,
+  for (const CellChange& rg : regions) {
+    const Sheet* s = S(rg.sheet);
+    if (!s || !s->has_used) continue;
+    const Rect rect{rg.rect.r0, rg.rect.c0, std::min(rg.rect.r1, s->used.r1), std::min(rg.rect.c1, s->used.c1)};
+    if (rect.r0 > rect.r1 || rect.c0 > rect.c1) continue;
+    std::vector<uint64_t> again;
+    ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) again.push_back(Key(rg.sheet, r, c));
+    });
+    for (const auto& [k, sp] : *s->spills) {
+      if (!sp.cse && sp.rect.Intersects(rect)) again.push_back(Key(rg.sheet, sp.rect.r0, sp.rect.c0));
+    }
+    for (const uint64_t k : again) AddPending(k);
+  }
+}
+
 void Document::SetPrecisionAsDisplayed(bool on) {
   if (wb_.precision_as_displayed == on) return;
   Begin(TR("Set precision as displayed"));
@@ -1710,7 +1731,10 @@ void Document::Recalc() {
   } clear_interrupt{interrupt};
   if (!spill_anchor_.empty()) DropOrphanSpills();
   RecheckBlockedSpills();
-  MarkAllVolatileDirty();
+  // volatile formulas are calculated again when something changed since the last calculation, as Excel's: a command
+  // that only read (a status bar's sum, Python's ui.state, a selection) calculated them all, and a million
+  // =TEXT(NOW(),"yyyy") down a column made every such request wait 3 s (chaos seed 8248)
+  if (!changes_.empty()) MarkAllVolatileDirty();
   BeginCycles(-1, only_rect_);
   stats_.circular = static_cast<uint32_t>(circular_cells.size());
   if (pending_.empty()) {
@@ -3297,7 +3321,10 @@ void Document::Commit() {
     }
     for (const uint32_t sid : sheets) SyncTableHeaders(sid);
     // Set precision as displayed: what the step wrote or formatted keeps only the digits its format shows
-    if (wb_.precision_as_displayed) RoundShownIn(pending_undo_.regions);
+    if (wb_.precision_as_displayed) {
+      CalculateUnderNewFormats(pending_undo_.regions);
+      RoundShownIn(pending_undo_.regions);
+    }
     // a grown header that no sync reached takes its format now: none waits into another step
     for (const auto& g : grown_header_styles_) {
       if (Sheet* ms = M(g[0])) ms->ShowStyle(g[1], g[2], g[3]);
@@ -3765,6 +3792,7 @@ bool Document::Undo() {
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
+  if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
   redo_.push_back(std::move(redo));
   return true;
@@ -3799,6 +3827,7 @@ bool Document::Redo() {
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
+  if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
   undo_.push_back(std::move(undo));
   return true;
