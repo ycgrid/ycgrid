@@ -3577,6 +3577,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       d.ClearUndo();
       const bool ins = m == "range.insert";
+      // a whole column's end marker counts as the sheet's last row: Range("B:B").EntireRow.Insert counted 2^32 rows,
+      // which wrapped to 0, and nothing was inserted or refused where Excel 16 refuses (measured 2026-11-29)
+      if (const model::Sheet* s = d.S(sheet)) r = Clamp(*s, r);
       if (mode == "left_auto") {  // Delete without Shift: up where a filter hides rows in it (Excel 16, measured)
         const model::Sheet* s = d.S(sheet);
         const std::vector<Rect> runs = s ? engine::FilterShownRuns(*s, {r}) : std::vector<Rect>{r};

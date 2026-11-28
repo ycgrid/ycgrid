@@ -153,7 +153,8 @@ READS = {
     "Value2 of range": lambda ws, r: r.Value2 if r.Count <= 100 else None,
 }
 # what macros call often beyond CALLS (`--ops more`): fills by type, series, unmerging, styles, replaces and finds with
-# their options, inserts that take formats from either side, typed text through Value
+# their options, inserts that take formats from either side, typed text through Value2 (comtypes sets no Value,
+# a property with an argument; a localized Excel names its styles in its language, so no Style by name)
 MORE = {
     "UnMerge": lambda ws, r: r.UnMerge(),
     "ClearFormats": lambda ws, r: r.ClearFormats(),
@@ -164,7 +165,6 @@ MORE = {
     "AutoFill formats": lambda ws, r: (setattr(r.Font, "Bold", True), r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 3))[1],
     "AutoFill values": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 4),
     "AutoFill right": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count, r.Columns.Count + 2)),
-    "Style=Good": lambda ws, r: (setattr(r, "Style", "Good"), r.Style.Name)[1],
     "WrapText=True": lambda ws, r: (setattr(r, "WrapText", True), r.WrapText)[1],
     "Orientation=90": lambda ws, r: (setattr(r, "Orientation", 90), r.Orientation)[1],
     "Italic+Underline": lambda ws, r: (setattr(r.Font, "Italic", True), setattr(r.Font, "Underline", 2), r.Font.Underline)[2],
@@ -173,11 +173,11 @@ MORE = {
     "Formula=SUM(B:B)": lambda ws, r: setattr(r, "Formula", "=SUM(B:B)"),
     "Formula=$A$1": lambda ws, r: setattr(r, "Formula", "=$A$1&B$2"),
     "Value=TRUE": lambda ws, r: setattr(r, "Value2", True),
-    "Value='=1+1": lambda ws, r: setattr(r, "Value", "'=1+1"),
-    "Value=00123": lambda ws, r: setattr(r, "Value", "00123"),
-    "Text then 00123": lambda ws, r: (setattr(r, "NumberFormat", "@"), setattr(r, "Value", "00123"), r.Cells(1, 1).Value2)[2],
-    "Value=2026/1/5": lambda ws, r: (setattr(r, "Value", "2026/1/5"), r.Cells(1, 1).Value2)[1],
-    "Value=12.5%": lambda ws, r: (setattr(r, "Value", "12.5%"), r.Cells(1, 1).NumberFormat)[1],
+    "Value='=1+1": lambda ws, r: setattr(r, "Value2", "'=1+1"),
+    "Value=00123": lambda ws, r: setattr(r, "Value2", "00123"),
+    "Text then 00123": lambda ws, r: (setattr(r, "NumberFormat", "@"), setattr(r, "Value2", "00123"), r.Cells(1, 1).Value2)[2],
+    "Value=2026/1/5": lambda ws, r: (setattr(r, "Value2", "2026/1/5"), r.Cells(1, 1).Value2)[1],
+    "Value=12.5%": lambda ws, r: (setattr(r, "Value2", "12.5%"), r.Cells(1, 1).NumberFormat)[1],
     "Insert down from below": lambda ws, r: r.Insert(-4121, 1),
     "Insert right from right": lambda ws, r: r.Insert(-4161, 1),
     "EntireRow.Insert": lambda ws, r: r.EntireRow.Insert(),

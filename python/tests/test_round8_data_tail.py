@@ -2046,5 +2046,39 @@ class OneFormulaOverWholeLinesTest(_Live):
         self.assertEqual(self.ws.Range("C3").Formula, "=SUM(D:D)")
 
 
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class ExcelDiffMoreTest(_Live):
+    """What excel_diff --ops more found (Excel 16, measured 2026-11-29), on its list A1:E6 with =B2*C2 down D."""
+
+    def setUp(self):
+        super().setUp()
+        rows = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+        self.ws.Range("A1:E6").Value = rows
+        self.ws.Range("D2:D6").Formula = "=B2*C2"
+
+    def test_every_row_inserted_through_a_column(self):
+        # the end marker of B:B counted 2^32 rows, which wrapped to 0: nothing happened and nothing was said. Excel 16
+        # refuses (its sheet can't grow); a YCGrid sheet grows past 1,048,576 rows (Kept on purpose in
+        # docs/excel-parity-backlog.md), as for any rows inserted above data at its end
+        self.ws.Range("B:B").EntireRow.Insert()
+        self.assertIsNone(self.ws.Range("A1").Value2)
+        self.assertEqual(self.ws.Range("A1048577").Value2, "Name")
+
+    def test_cells_zero_is_the_cell_before_the_first_in_its_row(self):
+        self.assertEqual(self.ws.Range("B2:C3").Cells(0).Address, "$A$2")
+        with self.assertRaises(Exception):
+            self.ws.Range("2:3").Cells(0)
+
+    def test_a_series_over_several_areas_fills_each(self):
+        self.ws.Range("A1:B2,D4:E5").DataSeries()
+        self.assertEqual(self.col("E4:E5"), [91, 191])  # along the rows of D4:E5, from D4's 90 and D5's 190
+        self.assertEqual(self.ws.Range("B2").Value2, 10)  # A1:B2 starts with text: nothing
+
+    def test_an_advanced_filter_over_several_areas_is_refused(self):
+        with self.assertRaises(Exception):
+            self.ws.Range("A1:B2,D4:E5").AdvancedFilter(1, None, None, True)
+
+
 if __name__ == "__main__":
     unittest.main()
