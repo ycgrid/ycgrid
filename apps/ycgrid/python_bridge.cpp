@@ -3042,6 +3042,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               if (st.numfmt == 0) st.numfmt = fmt;
             });
           }
+          // one row: each table column it writes one cell of takes the formula as a typed one does, a calculated
+          // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
+          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more)
+          if (r.r0 == r.r1 && sb && !sb->tables->empty()) {
+            for (uint32_t j = r.c0; j <= r.c1 && j < core::kMaxCols; ++j) {
+              if (!covered(r.r0, j)) d.FillCalculatedColumn(sheet, r.r0, j, true);
+            }
+          }
         }
       } else {
         for (uint32_t i = 0; i < r.Rows() && err_code.empty(); ++i) {

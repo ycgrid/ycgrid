@@ -464,6 +464,31 @@ class ExcelDiffTailTest(_Live):
         ws.Range("A1:C1,A3:C3").AutoFilter()
         self.assertFalse(ws.AutoFilterMode)
 
+    def test_one_formula_over_a_table_row_replaces_a_calculated_column(self):
+        # Excel 16 (2026-11-28): one formula over one row of a table fills each calculated column it writes, as one
+        # typed in one cell does; over two rows of the column it fills only them
+        ws = self.ws
+
+        def reset():
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            ws.Range("A1:D1").Value = [["Name", "Qty", "Px", "Tot"]]
+            ws.Range("A2:C6").Value = [[f"n{r}", r, 10 * r] for r in range(2, 7)]
+            ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+            ws.Range("D2").Formula = "=[@Qty]*[@Px]"
+
+        reset()
+        ws.Range("B2:D2").Formula = "=ROW()"
+        self.assertEqual([ws.Cells(r, 4).Formula for r in range(2, 7)], ["=ROW()"] * 5)
+        self.assertEqual(ws.Range("B3").Value2, 3)
+        reset()
+        ws.Range("D3:D4").Formula = "=[@Qty]-[@Px]"
+        self.assertEqual([ws.Cells(r, 4).Formula for r in range(2, 7)],
+                         ["=[@Qty]*[@Px]", "=[@Qty]-[@Px]", "=[@Qty]-[@Px]", "=[@Qty]*[@Px]", "=[@Qty]*[@Px]"])
+        for lo in list(ws.ListObjects):
+            lo.Unlist()
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name
