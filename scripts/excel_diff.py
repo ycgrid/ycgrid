@@ -85,6 +85,24 @@ CALLS = {
     "AddComment": lambda ws, r: r.AddComment("n"),
     "BorderAround": lambda ws, r: r.BorderAround(1, 2),
     "Select+Selection": lambda ws, r: (r.Select(), ws.Application.Selection.Address())[1],
+    # formats and lines written, then read back through the range (what the cells hold isn't all a format changes)
+    "NumberFormat=0.00": lambda ws, r: (setattr(r, "NumberFormat", "0.00"), r.NumberFormat)[1],
+    "Interior.Color=255": lambda ws, r: (setattr(r.Interior, "Color", 255), r.Interior.Color)[1],
+    "Font.Size=14": lambda ws, r: (setattr(r.Font, "Size", 14), r.Font.Size)[1],
+    "HAlign=center": lambda ws, r: (setattr(r, "HorizontalAlignment", -4108), r.HorizontalAlignment)[1],
+    "IndentLevel=2": lambda ws, r: (setattr(r, "IndentLevel", 2), r.IndentLevel)[1],
+    "Bold then ClearFormats": lambda ws, r: (setattr(r.Font, "Bold", True), r.ClearFormats(), r.Font.Bold)[2],
+    "EntireRow.Hidden": lambda ws, r: (setattr(r.EntireRow, "Hidden", True), r.EntireRow.Hidden)[1],
+    "EntireColumn.Hidden": lambda ws, r: (setattr(r.EntireColumn, "Hidden", True), r.EntireColumn.Hidden)[1],
+    "ColumnWidth=20": lambda ws, r: (setattr(r, "ColumnWidth", 20), r.ColumnWidth)[1],
+    "RowHeight=30": lambda ws, r: (setattr(r, "RowHeight", 30), r.RowHeight)[1],
+    "Rows.Group+Ungroup": lambda ws, r: (r.Rows.Group(), r.Rows.Ungroup(), ws.Rows(3).OutlineLevel)[2],
+    "AutoFill down 2": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count)),
+    "Find 3": lambda ws, r: (lambda f: None if f is None else f.Address())(r.Find("3")),
+    "RemoveDuplicates": lambda ws, r: r.RemoveDuplicates(1, 2),
+    "Formula2 SEQUENCE": lambda ws, r: setattr(r.Cells(1, 1), "Formula2", "=SEQUENCE(2,2)"),
+    "FormulaArray": lambda ws, r: setattr(r, "FormulaArray", "=1+1"),
+    "Hyperlinks.Add": lambda ws, r: (ws.Hyperlinks.Add(r, "https://example.com/"), r.Hyperlinks.Count)[1],
 }
 
 READS = {
@@ -263,11 +281,17 @@ def main():
     ap.add_argument("--ops", default="calls", choices=("calls", "reads"))
     ap.add_argument("--comtypes", default="", help="the folder comtypes was installed into (pip install comtypes --target)")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
+    ap.add_argument("--names", default="", help="only the operations whose name matches this regular expression")
     a = ap.parse_args()
     if a.side == "compare":
         compare(a.files[0], a.files[1])
     else:
-        run(a.side, a.files[0], a.state, a.ranges.split("|"), CALLS if a.ops == "calls" else READS, a.comtypes, a.exe)
+        ops = CALLS if a.ops == "calls" else READS
+        if a.names:
+            import re
+
+            ops = {k: v for k, v in ops.items() if re.search(a.names, k)}
+        run(a.side, a.files[0], a.state, a.ranges.split("|"), ops, a.comtypes, a.exe)
 
 
 if __name__ == "__main__":
