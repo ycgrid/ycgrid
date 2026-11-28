@@ -3585,7 +3585,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         std::vector<Rect> runs{r};
         // every row (EntireRow of a whole column) too: its end marker kept the filter out and the hidden rows went
         if (const model::Sheet* s = d.S(sheet); s && !ins) runs = engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}});
-        if (ins) d.InsertRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()), origin);
+        // inserted over a filtered list: as many rows as it shows of them, at the first (Excel 16, measured
+        // 2026-11-28: Rows("2:6").Insert with row 2 filtered out inserts 4, Rows("3:6") with row 4 out 3; all hidden,
+        // the rows themselves); every row was inserted
+        uint32_t count = static_cast<uint32_t>(r.Rows());
+        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit) {
+          uint64_t shown = 0;
+          for (const Rect& run : engine::FilterShownRuns(*s, {r})) shown += run.Rows();
+          if (shown > 0) count = static_cast<uint32_t>(shown);
+        }
+        if (ins) d.InsertRows(sheet, r.r0, count, origin);
         else
           for (size_t i = runs.size(); i-- > 0;) d.DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
       } else if (mode == "cols") {

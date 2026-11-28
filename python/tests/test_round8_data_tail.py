@@ -489,6 +489,21 @@ class ExcelDiffTailTest(_Live):
         for lo in list(ws.ListObjects):
             lo.Unlist()
 
+    def test_rows_inserted_over_a_filtered_list_count_the_rows_it_shows(self):
+        # Excel 16 (2026-11-28): Rows("2:6").Insert with row 2 filtered out inserts 4 rows at row 2, Rows("3:6") with
+        # row 4 out 3, Rows("2:2") (hidden) 1
+        ws = self.ws
+        for rows, crit, first in (("2:6", ">15", 6), ("3:6", "<>30", 2), ("2:2", ">15", 3), ("3:4", ">15", 2)):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Cells.Clear()
+            ws.Range("A1:B6").Value = [["Name", "Qty"], ["AAPL", 10], ["MSFT", 20], ["TSMC", 30], ["NVDA", 40], ["AMZN", 50]]
+            ws.Range("A1:B6").AutoFilter(2, crit)
+            ws.Range(rows).Insert()
+            self.assertEqual(next(r for r in range(1, 14) if ws.Cells(r, 1).Value2 == "AAPL"), first, rows)
+        self.assertEqual([ws.Cells(r, 1).Value2 for r in range(2, 6)], ["AAPL", None, None, "MSFT"])
+        ws.AutoFilterMode = False
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name

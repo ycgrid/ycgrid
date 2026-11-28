@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python: whole rows inserted over a filtered list are as many as the rows it shows there, as Excel's (`Rows("2:6")`
+  with row 2 filtered out inserts 4).
 - Cells inserted or deleted across a table's edge, part inside it and part outside, are refused as in Excel (an
   insertion down as wide as the table goes in and grows it); deleting A5:E8 left under a table in A1:E6 deleted the
   table. From Python, AutoFilter across a table's edge and a fill across from a column that crosses it raise.
