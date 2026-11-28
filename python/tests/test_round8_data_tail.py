@@ -418,6 +418,24 @@ class ExcelDiffTailTest(_Live):
             got.append((rg, op, ok, ws.ListObjects(1).Range.Address(False, False)))
         self.assertEqual(got, measured)
 
+    def test_top_10_refuses_a_column_with_an_error(self):
+        # Excel 16 (2026-11-28): a Top 10 filter (items or percent, top or bottom) over a column holding an error value
+        # raises; without it, the top 3 of 10, 20, 30, 40.5, n/a, 15, 2330, 0, -5, 7 show 30, 40.5 and 2330
+        ws = self.ws
+        ws.Range("A1:A12").Value = [["Qty"], [10], [20], [30], [40.5], [None], ["n/a"], [15], [2330], [0], [-5], [None]]
+        ws.Range("A12").Formula = "=1/0"
+        for op, n in ((3, 3), (5, 30), (4, 2), (6, 20)):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            with self.assertRaises(yc.YcError, msg=op):
+                ws.Range("A1:A12").AutoFilter(1, n, op)
+        ws.Range("A12").Value2 = 7
+        if ws.AutoFilterMode:
+            ws.AutoFilterMode = False
+        ws.Range("A1:A12").AutoFilter(1, 3, 3)
+        self.assertEqual([r for r in range(2, 13) if not ws.Rows(r).Hidden], [4, 5, 9])
+        ws.AutoFilterMode = False
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name
