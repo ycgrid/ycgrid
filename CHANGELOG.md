@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Ctrl+Enter on a protected sheet fills the unlocked cells of the selection and says the sheet is protected for the
+  others, as Excel does; it filled the active cell only. Ctrl+' under a dynamic array's spilled value copies the
+  array's formula, as Excel does; it copied the value.
 - Ctrl+Enter writes only the first cell of each merged cell in the selection, leaves an active cell that a filter
   hides as it was, and grows a table when the selection runs past its last row, as Excel does.
 - Ctrl+' and Ctrl+Shift+" copy from the nearest cell above that a filter shows.

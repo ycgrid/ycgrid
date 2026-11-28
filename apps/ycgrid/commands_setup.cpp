@@ -1018,7 +1018,13 @@ void RegisterCommands(AppState& s) {
       while (r > 0 && engine::FilterHidRow(*sh, r)) --r;
       const uint32_t c = sel.act_c;
       std::string text;
-      if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+      // a value a dynamic array spilled shows its anchor's formula, and Ctrl+' copies that (Excel 16, measured by keys
+      // 2026-11-29: D4 under D3 of =SEQUENCE(2,2) in C3 takes =SEQUENCE(2,2)); it copied the value
+      uint32_t ar = r, ac = c;
+      if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c) &&
+          !ArrayFormulaAt(s, s.focus_sheet, r, c)) {
+        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
+      } else if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
       else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");
       StartEdit(s, true, text);
       s.edit.enter_mode = false;  // Edit mode, as in Excel: the arrows move the caret

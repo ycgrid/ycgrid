@@ -441,6 +441,11 @@ class Document : public formula::SheetResolver {
   bool UnlockEditRange(uint32_t sheet, size_t index, std::string_view password);  // for this session
   // a cell of r is locked by the sheet's protection; *range_needing_password: an edit range whose password would open it
   bool IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password = nullptr) const;
+  // the cells of areas a protected sheet lets people change (unlocked, or in an edit range open to them), as
+  // rectangles, the locked ones counted as refused (the protected sheet's message): Ctrl+Enter over locked and
+  // unlocked cells fills the unlocked ones and says why it left the others (Excel 16, measured by keys 2026-11-29).
+  // Areas as they are when the sheet isn't protected, nothing is locked, or past a million cells
+  std::vector<Rect> UnlockedParts(uint32_t sheet, const std::vector<Rect>& areas);
   bool LockedByLines(const model::Sheet& s, Rect r) const;  // a large range without allowed ranges: by its styles
   uint32_t protect_blocks() const { return protect_blocks_; }  // operations refused so far
   uint32_t block_sheet() const { return block_sheet_; }

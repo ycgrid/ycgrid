@@ -705,6 +705,25 @@ TEST_CASE("Ctrl+D and Ctrl+R over merged cells repeat the block they make, or fi
   }
 }
 
+TEST_CASE("The unlocked parts of a selection on a protected sheet, for Ctrl+Enter") {
+  // Excel 16 (measured by keys 2026-11-29): B2:C4 unlocked, 7 with Ctrl+Enter over B2:D4 fills B2:C4 and says the
+  // sheet is protected; over C2:C5 it fills C2:C4
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto R = yctest::Doc::Range;
+  t.d.ModifyStyle(sh, R("B2:C4"), [](yc::model::Style& s) { s.locked = false; });
+  // not protected: the areas as they are
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:D4")});
+  REQUIRE(t.d.ProtectSheet(sh, yc::model::SheetProtection{}, ""));
+  const uint32_t blocks = t.d.protect_blocks();
+  CHECK(t.d.UnlockedParts(sh, {R("B2:C4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks);
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks + 1);
+  CHECK(t.d.UnlockedParts(sh, {R("C2:C5"), R("A3:E3")}) == std::vector<yc::core::Rect>{R("C2:C4"), R("B3:C3")});
+  CHECK(t.d.UnlockedParts(sh, {R("D5:E6")}).empty());
+}
+
 TEST_CASE("Ctrl+Enter over a table's column and the rows under it grows the table, as Excel's") {
   // Excel 16 (measured by keys 2026-11-29): 7 with Ctrl+Enter over C2:C9 beside a table in A1:E6 makes it A1:E9, its
   // calculated column =B2*2 filled down to row 9; the table stayed A1:E6

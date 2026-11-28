@@ -144,6 +144,55 @@ bool Document::LockedByLines(const Sheet& s, Rect r) const {
   return false;
 }
 
+std::vector<Rect> Document::UnlockedParts(uint32_t sheet, const std::vector<Rect>& areas) {
+  Rect locked_one{};
+  bool locked_seen = false;
+  if (!ProtectionApplies(sheet)) return areas;
+  uint64_t cells = 0;
+  for (const Rect& a : areas) cells += a.Count();
+  bool any = false;
+  for (const Rect& a : areas) any = any || IsLockedRange(sheet, a);
+  if (!any || cells > 1'000'000) return areas;  // nothing locked, or too many to split: Refuse decides for all of it
+  const Sheet* s = S(sheet);
+  const auto& tbl = *wb_.styles;
+  std::vector<Rect> out;
+  for (const Rect& a : areas) {
+    std::vector<Rect> open;  // the runs of the rows above still growing down
+    for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
+      std::vector<std::pair<uint32_t, uint32_t>> runs;
+      for (uint32_t cc = a.c0; cc <= a.c1; ++cc) {
+        bool in_range = false;
+        EditRangeAt(sheet, rr, cc, &in_range);
+        const bool locked = !in_range && tbl.Get(s->GetStyle(rr, cc)).locked;
+        if (locked) {
+          if (!locked_seen) locked_one = Rect::Cell(rr, cc);
+          locked_seen = true;
+          continue;
+        }
+        if (!runs.empty() && runs.back().second + 1 == cc) runs.back().second = cc;
+        else runs.emplace_back(cc, cc);
+      }
+      std::vector<Rect> next;
+      for (const auto& [c0, c1] : runs) {
+        auto it = std::find_if(open.begin(), open.end(), [&](const Rect& o) { return o.c0 == c0 && o.c1 == c1 && o.r1 + 1 == rr; });
+        if (it != open.end()) {
+          Rect g = *it;
+          g.r1 = rr;
+          next.push_back(g);
+          open.erase(it);
+        } else {
+          next.push_back(Rect{rr, c0, rr, c1});
+        }
+      }
+      out.insert(out.end(), open.begin(), open.end());  // runs that stopped
+      open = std::move(next);
+    }
+    out.insert(out.end(), open.begin(), open.end());
+  }
+  if (locked_seen) Refuse(sheet, &locked_one);  // the message, as for any locked cell
+  return out;
+}
+
 bool Document::IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password) const {
   if (range_needing_password) *range_needing_password = -1;
   if (!ProtectionApplies(sheet)) return false;

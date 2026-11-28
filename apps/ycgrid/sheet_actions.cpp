@@ -714,10 +714,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
       const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
       if (!d.SetInput(sheet, r, c, text, &err, engine::kSrcUser, r1c1)) return;
+      const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);  // a protected sheet: its unlocked cells
       uint32_t fr = r, fc = c;
-      if (!FillSourceCell(d, sheet, areas, text, r1c1, &fr, &fc)) return;
-      d.FillFrom(sheet, fr, fc, areas);
-      FillEntryFormat(d, sheet, fr, fc, fmt0, areas);
+      if (!FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) return;
+      d.FillFrom(sheet, fr, fc, fill);
+      FillEntryFormat(d, sheet, fr, fc, fmt0, fill);
       if (keep_active) d.Paste(sheet, r, c, kept);
     });
     s.SetStatus(TR("Filling ") + std::to_string(fill_cells) + TR(" cells..."), 3.0);
@@ -777,10 +778,13 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
     }
     if (r_ok && array) {
+      // a protected sheet: the unlocked cells take the entry, the locked ones are refused with the sheet's message
+      // (Excel 16, measured by keys 2026-11-29: 7 over B2:D4 with B2:C4 unlocked fills B2:C4); only the active cell did
+      const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);
       uint32_t fr = r, fc = c;
-      if (FillSourceCell(d, sheet, areas, text, r1c1, &fr, &fc)) {
-        d.FillFrom(sheet, fr, fc, areas);
-        FillEntryFormat(d, sheet, fr, fc, fmt_before, areas);
+      if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
+        d.FillFrom(sheet, fr, fc, fill);
+        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
     }
