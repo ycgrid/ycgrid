@@ -78,12 +78,21 @@ bool CallsTotalFunction(const formula::Node& n) {
 
 uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const std::vector<uint32_t>& cols, bool header) {
   if (Refuse(sheet, &rect_in)) return 0;
+  // a protected sheet refuses it whatever cells are unlocked (Excel 16, measured 2026-11-28: B2:C3 with B:D unlocked
+  // raises)
+  if (Refuse(sheet, nullptr, Allow::Never)) return 0;
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
+  // the range as given meets a table it isn't inside (whole column B through a table in A1:E6, C2:C9 past its last
+  // row): refused (measured); cut to the used range first, B:B was B1:B6, inside the table
+  if (RefuseTableOutsideList(sheet, Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, core::kMaxCols - 1)})) return 0;
   Rect rect = rect_in;
   rect.r1 = std::min(rect.r1, s->used.r1);
   rect.c1 = std::min(rect.c1, s->used.c1);
   if (RefuseTableOutsideList(sheet, rect)) return 0;
+  // merged cells in it: refused as a sort is, unless all are of one size and inside it (measured: B2:C3 through
+  // B3:C4 merged, and A1's region holding it, raise)
+  if (RefuseMergedSort(sheet, rect)) return 0;
   const uint32_t first = rect.r0 + (header ? 1 : 0);
   if (first > rect.r1 || rect.c0 > rect.c1) return 0;
   // a last row with a total (a formula calling SUM, AVERAGE, COUNT, COUNTA, MAX, MIN, SUBTOTAL or AGGREGATE, whatever

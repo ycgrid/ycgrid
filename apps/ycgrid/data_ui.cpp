@@ -917,14 +917,21 @@ void DrawDataDialogs(AppState& s) {
       const uint32_t sheet = s.focus_sheet;
       const bool header = d.rd_header;
       const uint32_t total = r.r1 - r.r0 + 1 - (header ? 1 : 0);
+      bool refused = false;
       const uint32_t removed = s.engine->Call([&](Document& doc) {
+        const uint32_t blocks = doc.protect_blocks();
         doc.Begin(TR("Remove Duplicates"));
         const uint32_t n = doc.RemoveDuplicates(sheet, r, cols, header);
         doc.Commit();
+        refused = doc.protect_blocks() != blocks;
         return n;
       });
-      s.ShowMessage("YCGrid", removed ? std::to_string(removed) + TR(" duplicate values found and removed; ") + std::to_string(total - removed) + TR(" unique values remain.")
-                                     : std::string(TR("No duplicate values found.")));
+      // refused (merged cells, a table's edge, a protected sheet): the refusal says why, not "No duplicate values
+      // found." beside it
+      if (!refused) {
+        s.ShowMessage("YCGrid", removed ? std::to_string(removed) + TR(" duplicate values found and removed; ") + std::to_string(total - removed) + TR(" unique values remain.")
+                                       : std::string(TR("No duplicate values found.")));
+      }
       close = true;
     }
     ImGui::EndDisabled();

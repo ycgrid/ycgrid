@@ -39,6 +39,16 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python: `Hidden` over rows or columns whose first is shown reads False, as Excel's (some hidden read None), and
+  `MergeArea` raises for more than one cell or one merged cell.
+- Remove Duplicates refused (merged cells, a table's edge, a protected sheet) says only why, without "No duplicate
+  values found." beside it; Set Print Area and Add to Print Area over areas a script selected keep their order
+  (A1:B2,D5:E6 was set as D5:E6,A1:B2).
+- Remove Duplicates is refused on a protected sheet, across a table's edge and over merged cells of different
+  sizes, as in Excel. From Python: a first `Find` looks in formulas, as a new Excel does; `RowHeight` over a
+  filtered list leaves the rows it hides hidden and reads back over whole columns and several areas; ClearFormats,
+  FormulaArray and AutoFill over part of a merged cell raise; RemoveDuplicates on one cell takes its region; and
+  `Hyperlinks.Add` gives each area of its anchor a link.
 - A formula that would point past the sheet's edge in some row (`=C1` typed in the last row) no longer fills a
   table's calculated column, which showed #REF! in its first rows; cells of a table's header row deleted left,
   short of its height, are refused instead of deleting the column; from Python, cell deletes over several areas

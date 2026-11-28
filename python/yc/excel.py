@@ -7763,6 +7763,10 @@ class Range:
 
     @property
     def MergeArea(self):  # noqa: N802
+        # one cell, or one merged cell whole: Excel 16 raises for more (measured 2026-11-28: B2:C3, B:B, rows 2:3 and
+        # A1:B2,D4:E5 raise); the first cell's was given
+        if not self._one_cell():
+            raise ApplicationDefinedError("Unable to get the MergeArea property of the Range class: it takes one cell")
         a = self._a
         m = _rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1])
         return Range._from(self._sheet, [tuple(m)])
@@ -7783,7 +7787,9 @@ class Range:
         """Delete the rows that repeat earlier rows in the given columns (1-based within the range; default all).
         Header: xlYes (the first row is a header), xlNo or xlGuess (a first row of text is a header)."""
         _one_area(self)
-        a = self._a
+        # one cell: its current region, as Excel 16 takes it (measured 2026-11-28: A1 beside B3:C4 merged in A1:E6
+        # raises for the merged cells of the region); the one cell was done
+        a = self.CurrentRegion._a if self._a[0] == self._a[2] and self._a[1] == self._a[3] else self._a
         if Columns is None:
             cols = []
         elif isinstance(Columns, (list, tuple)):
@@ -8075,6 +8081,7 @@ class Range:
         if not (isinstance(v, str) and v.startswith("=")):
             self.Formula = v  # a constant goes into every cell, as Excel enters it (no array formula)
             return
+        self._no_cut_merge("FormulaArray")  # part of a merged cell: refused (Excel 16, measured 2026-11-28)
         _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=str(v))
 
     @property
@@ -8112,13 +8119,14 @@ class Range:
         then searched last), wrapping around; returns None when nothing is found.
         What="" finds the next empty cell (LookIn=xlFormulas: no formula or constant; xlValues: shows nothing).
         SearchFormat=True: only cells with Application.FindFormat (What="" finds any cell with it).
-        LookIn, LookAt and SearchOrder left out take the last Find's (first xlValues, xlPart, xlByRows), as Excel
-        saves them; MatchCase is not saved. The settings are remembered for FindNext / FindPrevious."""
+        LookIn, LookAt and SearchOrder left out take the last Find's (first xlFormulas, xlPart, xlByRows, as a new
+        Excel 16 has them, measured 2026-11-28: Range("A1").Find("3") finds D3's =B3*C3 before B4's 30), as Excel saves
+        them; MatchCase is not saved. The settings are remembered for FindNext / FindPrevious."""
         global _last_find
         prev = _last_find or {}
         order = SearchOrder if SearchOrder is not None else prev.get("order", xlByRows)
         look_at = LookAt if LookAt is not None else prev.get("look_at", 2)
-        look_in = LookIn if LookIn is not None else prev.get("look_in", xlValues)
+        look_in = LookIn if LookIn is not None else prev.get("look_in", xlFormulas)
         opts = dict(what=str(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
                     whole=look_at == xlWhole, formulas=look_in == xlFormulas)
         _last_find = dict(what=str(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
@@ -8350,9 +8358,14 @@ class Range:
 
     @property
     def RowHeight(self):  # noqa: N802
-        a = self._a
-        d = _rq("dims.get", sheet=self._sheet, kind="row", index=a[0], **({"last": a[2]} if a[2] > a[0] else {}))
-        return None if d.get("mixed") else d["points"]  # rows of different heights: None (Excel's Null)
+        # rows of different heights: None (Excel's Null), over every area
+        got = set()
+        for a in self._areas:
+            d = _rq("dims.get", sheet=self._sheet, kind="row", index=a[0], **({"last": a[2]} if a[2] > a[0] else {}))
+            if d.get("mixed"):
+                return None
+            got.add(d["points"])
+        return got.pop() if len(got) == 1 else None
 
     @RowHeight.setter
     def RowHeight(self, v):  # noqa: N802
@@ -8360,7 +8373,12 @@ class Range:
             return
         if not 0 <= float(v) <= 409:  # Excel refuses it rather than clamp it
             raise ApplicationDefinedError("Unable to set the RowHeight property: the height must be from 0 to 409 points")
-        for a in self._areas:
+        areas = self._areas
+        # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
+        # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
+        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
+            areas = [tuple(x) for a in areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))] or areas
+        for a in areas:
             _rq("dims.set", sheet=self._sheet, kind="row", first=a[0], last=min(a[2], 0x7FFFFFFE), points=float(v))
 
     def _line_kind(self, a):
@@ -8379,7 +8397,12 @@ class Range:
         kind = self._line_kind(a)
         first, last = (a[1], a[3]) if kind == "col" else (a[0], min(a[2], 0x7FFFFFFE))
         d = _rq("dims.get", sheet=self._sheet, kind=kind, index=first, **({"last": last} if last > first else {}))
-        return None if d.get("hidden_mixed") else d["hidden"]  # some hidden, some not: None (Excel's Null)
+        # the first line shown reads False whatever follows; the first hidden reads True when all are, else None
+        # (Excel's Null). Excel 16, measured 2026-11-28: rows 2:3 with row 3 hidden read False, with row 2 filtered out
+        # Null; every mix was None
+        if not d["hidden"]:
+            return False
+        return None if d.get("hidden_mixed") else True
 
     @Hidden.setter
     def Hidden(self, v):  # noqa: N802
@@ -8813,14 +8836,15 @@ class Range:
         self._no_cut_merge("Locked")
         self._style(locked=bool(v))
 
-    def _no_cut_merge(self, prop):
+    def _no_cut_merge(self, prop, method=False):
         # Excel 16 refuses Locked and FormulaHidden over part of a merged cell, its first cell alone or whole rows
         # through it, and changes nothing (measured 2026-11-28); Interior, WrapText and the other formats go ahead.
         # Locked over part of an array entered with Ctrl+Shift+Enter too (G3 of {=B2:B4*2} in G2:G4, rows 3:4), not
         # FormulaHidden, nor part of a dynamic array's spill (measured)
         for a in self._areas:
             if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=prop == "Locked"):
-                raise ApplicationDefinedError(f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
+                raise ApplicationDefinedError(f"{prop} method of Range class failed: the range holds part of a merged cell" if method else
+                                              f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
 
     @property
     def FormulaHidden(self):  # noqa: N802
@@ -8866,6 +8890,9 @@ class Range:
         _rq("range.clear", **self._p(what=0, events=Application.EnableEvents))
 
     def ClearFormats(self):  # noqa: N802
+        # part of a merged cell: Excel 16 raises and changes nothing (measured 2026-11-28: B2:C3, B:B, rows 2:3 through
+        # B3:C4 merged); the cut merge lost its formats
+        self._no_cut_merge("ClearFormats", method=True)
         _rq("range.clear", **self._p(what=1))
 
     def Clear(self):  # noqa: N802
@@ -9177,6 +9204,9 @@ class Range:
     def AutoFill(self, Destination, Type=0):  # noqa: N802,N803
         """Type: xlFillDefault, xlFillCopy, xlFillSeries, xlFillFormats, xlFillValues, xlFillDays, xlFillWeekdays, xlFillMonths,
         xlFillYears, xlLinearTrend, xlGrowthTrend."""
+        # a fill over part of a merged cell: refused (Excel 16, measured 2026-11-28: B2:C3 to B2:C5 through B3:C4 merged)
+        self._no_cut_merge("AutoFill", method=True)  # the source too (rows 2:3 through it, measured)
+        Destination._no_cut_merge("AutoFill", method=True)
         _rq("range.autofill", sheet=self._sheet, src=list(self._a), dest=list(Destination._a), type=int(Type or 0))
 
     def FillDown(self):  # noqa: N802
@@ -13437,13 +13467,16 @@ class _Hyperlinks:
         return items
 
     def Add(self, Anchor, Address="", SubAddress="", ScreenTip="", TextToDisplay=None):  # noqa: N802,N803
+        # one link an area of the anchor (Excel 16, measured 2026-11-28: A1:B2,D4:E5 as the anchor gives the range two
+        # links); only the first area got one
+        for a in Anchor._areas:
+            p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=str(Address or ""), sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
+            if TextToDisplay is not None:
+                p["text"] = str(TextToDisplay)
+            elif Range._from(Anchor._sheet, [a]).Value in (None, ""):
+                p["text"] = str(Address or SubAddress)
+            _rq("link.set", **p)
         a = Anchor._areas[0]
-        p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=str(Address or ""), sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
-        if TextToDisplay is not None:
-            p["text"] = str(TextToDisplay)
-        elif Anchor.Value in (None, ""):
-            p["text"] = str(Address or SubAddress)
-        _rq("link.set", **p)
         return Hyperlink(Anchor._sheet, a[0], a[1])
 
     @property

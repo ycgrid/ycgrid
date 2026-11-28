@@ -2789,7 +2789,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("chars", MV::Double(render::ColPxToChars(px)));
       if (p.Has("last")) {
         // several rows / columns: whether their sizes and hidden states differ (Python reads them as None, Excel's Null)
-        const int64_t last = std::max<int64_t>(i, p.GetInt("last"));
+        // a whole column's end marker is the sheet's last row (last column): past it the rows counted as default ones,
+        // and RowHeight of B:B after RowHeight = 30 read Null where Excel 16 reads 30 (measured 2026-11-28)
+        const int64_t edge = col ? int64_t{core::kMaxCols} - 1 : int64_t{s->row_limit} - 1;
+        const int64_t last = std::max<int64_t>(i, std::min<int64_t>(p.GetInt("last"), edge));
         const int64_t count = last - i + 1;
         int64_t customs = 0, hidden = 0;
         bool same = true;

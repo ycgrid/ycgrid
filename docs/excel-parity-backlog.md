@@ -190,6 +190,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   PivotTable, Text to Columns' dates and a validation's date or time read back use the region's short forms.
   Typed month names follow it too (measured 2026-11-09): Taiwan's Excel takes `Jan5`, `5Mar` and `Mar2024` as dates
   and keeps `Mon Jan 5`, `Jan. 5` and `Mar 5 2024` as text; YCGrid reads them the US way.
+- A new workbook's Normal style is the region's (measured 2026-11-28): Taiwan's Excel uses 新細明體 12 pt with cells
+  centered vertically, so its rows are 17 points and its columns 8.09 characters, and `NumberFormat` of a General cell
+  reads `G/通用格式`; YCGrid's Normal is US Excel's, Calibri 11 pt at the bottom (15 points, 8.43 characters, `General`).
 - AutoCorrect's list is the UI language's: Taiwan's Excel keeps a lone i typed into a cell, YCGrid makes it I as US
   Excel's list does (measured 2026-11-11).
 - Currency marks other than the region's: Taiwan's Excel reads `€5`, `5 €` and `US$5` as numbers; YCGrid takes `$`

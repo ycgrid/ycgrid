@@ -540,6 +540,78 @@ class ExcelDiffTailTest(_Live):
         self.assertIsNone(ws.Range("E5").Value2)
         self.assertEqual(ws.Range("C3").Value2, 2.25)
 
+    def test_find_row_heights_remove_duplicates_and_cut_merges(self):
+        # Excel 16 (2026-11-28, excel_diff's new calls over seven states)
+        ws = self.ws
+        data = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+
+        def reset():
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            if ws.ProtectContents:
+                ws.Unprotect()
+            ws.Cells.Clear()
+            ws.Rows.RowHeight = 15
+            ws.Range("A1:E6").Value = data
+            ws.Range("D2:D6").Formula = "=B2*C2"
+
+        # a new Find looks in formulas: D3's =B3*C3 before B4's 30
+        reset()
+        from yc import excel
+
+        excel._last_find = None
+        self.assertEqual(ws.Range("A1").Find("3").Address(), "$D$3")
+        # a whole column's row height reads back; a filtered list keeps its hidden rows
+        ws.Range("B:B").RowHeight = 30
+        self.assertEqual(ws.Range("B:B").RowHeight, 30)
+        reset()
+        ws.Range("A1:E6").AutoFilter(2, ">15")
+        ws.Range("B2:C3").RowHeight = 30
+        self.assertTrue(ws.Rows(2).Hidden)
+        self.assertIsNone(ws.Range("B2:C3").RowHeight)
+        # RemoveDuplicates: refused on a protected sheet, across a table's edge and over cut merged cells
+        reset()
+        ws.Range("B:D").Locked = False
+        ws.Protect()
+        with self.assertRaises(yc.YcError):
+            ws.Range("B2:C3").RemoveDuplicates(1, 2)
+        reset()
+        ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+        with self.assertRaises(yc.YcError):
+            ws.Range("C2:C9").RemoveDuplicates(1, 2)
+        reset()
+        ws.Range("B3:C4").Merge()
+        for call in (lambda: ws.Range("A1").RemoveDuplicates(1, 2), lambda: ws.Range("B2:C3").ClearFormats(),
+                     lambda: setattr(ws.Range("B2:C3"), "FormulaArray", "=1+1"),
+                     lambda: ws.Range("B2:C3").AutoFill(ws.Range("B2:C5"))):
+            with self.assertRaises(yc.YcError):
+                call()
+        self.assertTrue(ws.Range("B3").MergeCells)
+        # a link an area of the anchor
+        reset()
+        ws.Hyperlinks.Add(ws.Range("A1:B2,D4:E5"), "https://example.com/")
+        self.assertEqual(ws.Hyperlinks.Count, 2)
+
+    def test_hidden_and_merge_area_read_as_excel(self):
+        # Excel 16 (2026-11-28): Hidden over lines whose first is shown reads False, whose first is hidden and the rest
+        # not Null; MergeArea takes one cell or one merged cell whole
+        ws = self.ws
+        ws.Range("A1:E6").Value2 = 1
+        ws.Rows(3).Hidden = True
+        self.assertIs(ws.Range("2:3").EntireRow.Hidden, False)
+        self.assertIsNone(ws.Range("3:4").EntireRow.Hidden)
+        self.assertIs(ws.Range("3:3").EntireRow.Hidden, True)
+        ws.Rows(3).Hidden = False
+        ws.Range("B3:C4").Merge()
+        self.assertEqual(ws.Range("C4").MergeArea.Address(), "$B$3:$C$4")
+        self.assertEqual(ws.Range("B3:C4").MergeArea.Address(), "$B$3:$C$4")
+        for rg in ("B2:C3", "A1:B2,D4:E5"):
+            with self.assertRaises(yc.YcError, msg=rg):
+                ws.Range(rg).MergeArea
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name
@@ -1046,6 +1118,26 @@ class FunctionArgumentsSizeTest(_Live):
             self.assertEqual(ui.state().get("dialog_title") or "Function Arguments", "Function Arguments")
             self.assertNotIn("Function Arguments", ui.state().get("clipped_windows") or [], f)
             self.conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3"})
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class RemoveDuplicatesRefusedTest(_Live):
+    def test_a_refused_remove_duplicates_says_only_why(self):
+        # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no
+        # "No duplicate values found." beside it, which the dialog showed for any refusal
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:C6").Value = [["Name", "Qty", "Px"], ["a", 1, 1], ["a", 1, 1], ["b", 2, 2], ["b", 2, 2], ["c", 3, 3]]
+        ws.Range("B3:C4").Merge()
+        before = len(ui.errors() or [])
+        self.conn.request("ui.input", {"script": "m:2,2|g:A1:C6|w:3"})
+        self.conn.request("ui.command", {"id": "RemoveDuplicates"})
+        self.conn.request("ui.input", {"script": "w:6|k:Enter|w:8"})
+        said = [str(e.get("text", e)) for e in (ui.errors() or [])[before:]]
+        self.assertTrue(any("merged cells" in x for x in said), said)
+        self.assertFalse(any("No duplicate values" in x for x in said), said)
+        self.assertEqual(ws.Range("A3").Value2, "a")
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
