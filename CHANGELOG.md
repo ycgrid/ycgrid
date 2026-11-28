@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- A circular reference on a sheet whose calculation is off stays reported when rows or columns are inserted or
+  deleted there, and Undo gives a formula reading a circular reference back the value it showed before the step.
 - Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request
   that only reads: a million NOW() formulas made each script call and the status bar wait seconds.
 - `Range.Precedents`, `Dependents` and their `Direct` forms raise on a protected sheet, as Excel's do.

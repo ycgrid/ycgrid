@@ -260,8 +260,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     }
   }
   for (const auto& [k, want] : spill_blocked_) again_old.push_back(k);  // #SPILL! anchors: room may have changed
-  // circular references are found again at their new places
-  again_old.insert(again_old.end(), circular_cells.begin(), circular_cells.end());
+  // circular references are found again at their new places, except on a sheet whose calculation is off: nothing
+  // there is calculated again, so its cycles are kept at their new places (dropped, what read them was calculated as
+  // if no cycle were there, and Undo of a later step changed a formula's value: doc_fuzz --gaps seed 24006993036)
+  std::vector<uint64_t> kept_cycles;
+  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : again_old).push_back(k);
   circular_cells.clear();
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
@@ -708,18 +711,27 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (fsh && fsh->GetFormula(r, c)) AddPending(Key(fs, r, c));
   };
   for (uint64_t k : again) add(KeySheet(k), KeyRow(k), KeyCol(k));
-  for (uint64_t k : again_old) {
-    uint32_t r = KeyRow(k), c = KeyCol(k);
+  auto moved_to = [&](uint64_t k, uint32_t* r, uint32_t* c) {
+    *r = KeyRow(k), *c = KeyCol(k);
     if (KeySheet(k) == sheet) {
-      const int64_t main = rows ? r : c, other = rows ? c : r;
+      const int64_t main = rows ? *r : *c, other = rows ? *c : *r;
       if (InBand(sp, other, other)) {
         int64_t m;
-        if (!MapIdx(sp, main, &m)) continue;  // deleted with its row / column
-        if (rows) r = static_cast<uint32_t>(m);
-        else c = static_cast<uint32_t>(m);
+        if (!MapIdx(sp, main, &m)) return false;  // deleted with its row / column
+        if (rows) *r = static_cast<uint32_t>(m);
+        else *c = static_cast<uint32_t>(m);
       }
     }
-    add(KeySheet(k), r, c);
+    return true;
+  };
+  for (uint64_t k : again_old) {
+    uint32_t r, c;
+    if (moved_to(k, &r, &c)) add(KeySheet(k), r, c);
+  }
+  for (uint64_t k : kept_cycles) {
+    uint32_t r, c;
+    const Sheet* fsh = S(KeySheet(k));
+    if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) circular_cells.push_back(Key(KeySheet(k), r, c));
   }
   MarkAllVolatileDirty();
 }

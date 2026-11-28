@@ -957,6 +957,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A formula Undo or Redo puts back isn't a formula just entered: in a cycle it keeps the value it had
   (`RebuildDepsInRegion` takes it out of `fresh_formulas_`), except a dynamic array, which comes back without its
   spilled values and is set as its step set it (`restored_formulas_`; doc_fuzz seeds 580 and 23).
+  "The value it had" is the version's: a selective Undo copies back only the step's cells, and a reader outside them
+  that a cycle leaves uncalculated kept the value the step had left (`Document::RestoredValue`). And what only a
+  calculation finds (a circular reference) is kept where nothing calculates: inserted columns cleared every cycle to
+  be found again, a sheet whose calculation is off found none, and its readers were calculated as if there were none
+  (doc_fuzz --gaps seed 24006993036).
 - A cell the engine writes on its own (a table's header made text, `SyncTableHeaders`) marks what reads it, as any
   write does (`MarkDependentsOf`): noted only as a change to redraw, `=B1:C5*2` kept 0 from the header's formula
   until a reopen read its text (doc_fuzz seed 11051768).

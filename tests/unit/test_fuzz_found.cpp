@@ -1897,3 +1897,25 @@ TEST_CASE("Chaos found: a calculation with nothing changed leaves volatile formu
   t.d.CalculateNow();  // F9 calculates them whatever changed
   CHECK(t.N("A1") != second);
 }
+
+TEST_CASE("doc_fuzz --gaps seed 24006993036: a circular reference on a sheet whose calculation is off stays one when columns move") {
+  // inserting a column there dropped the cycle (it is found again only by calculating it, and that sheet isn't), so a
+  // later step's Undo calculated a formula reading it as if no cycle were there: 0 became #DIV/0!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  t.d.SetInput(data, 0, 0, "=TRANSPOSE(A1:B2)");
+  t.d.Recalc();
+  t.Set("F10", "=SUM(Data!A1:A3)/0");
+  t.d.Recalc();
+  REQUIRE(t.N("F10") == 0);  // typed while it reads a cycle: 0
+  t.d.SetSheetCalculation(data, false);
+  t.d.Begin("insert");
+  t.d.InsertCols(data, 4, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(std::find(t.d.circular_cells.begin(), t.d.circular_cells.end(), yc::engine::Key(data, 0, 0)) != t.d.circular_cells.end());
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.d.MoveCells(sh, Rect{11, 5, 12, 6}, data, 0, 0)); });
+  CHECK(t.N("F10") == 0);
+}

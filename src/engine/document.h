@@ -1503,7 +1503,11 @@ class Document : public formula::SheetResolver {
   // circular reference shows 0, the others keep their values (Excel)
   std::unordered_set<uint64_t> fresh_formulas_;
   std::unordered_set<uint64_t> restored_formulas_;
+  // the version a selective Undo / Redo put back, until the calculation after it: a formula a cycle leaves
+  // uncalculated shows the value it had there, not the one the step left (doc_fuzz --gaps seed 24006993036)
+  std::shared_ptr<const model::Workbook> restored_version_;
   uint64_t steps_made_ = 0;  // put back by Undo / Redo since the last calculation
+  const Value* RestoredValue(uint64_t key) const;  // its value in restored_version_, when it is the same formula
   void AbortStack(std::vector<uint64_t>& stack, uint64_t needed);  // the stack waits for a cycle: not calculated
   void BeginCycles(int64_t sheet, const Rect& rect);  // before a pass: iteration cells pending again, cycles blocked
   void ResolveCycles();  // after a pass: the cycles it met (iterated, or reported)

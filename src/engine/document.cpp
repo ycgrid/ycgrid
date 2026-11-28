@@ -1741,6 +1741,7 @@ void Document::Recalc() {
     cycle_block_.clear();
     fresh_formulas_.clear();
     restored_formulas_.clear();
+    restored_version_.reset();
     respill_checked_.clear();
     if (tables_dirty_ && !in_tables_ && auto_data_tables) RecalcDataTables();
     return;
@@ -1813,6 +1814,7 @@ void Document::Recalc() {
   new_pending_.clear();
   fresh_formulas_.clear();
   restored_formulas_.clear();
+  restored_version_.reset();
   respill_checked_.clear();
   stats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   // data tables follow the cells they depend on (like Excel's "Automatic" calculation; not with "Automatic except
@@ -1905,6 +1907,7 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     const model::SpillRange* sp = restored_formulas_.count(k) ? S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
     if (i < from && fresh_formulas_.count(k)) fresh_aborted_.push_back(k);  // a reader of the cycle just entered
     if (fresh_formulas_.count(k) || (sp && !sp->cse)) StoreResult(k, Value::Number(0), nullptr);
+    else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
   }
   stack.clear();
@@ -3290,8 +3293,21 @@ std::shared_ptr<const std::vector<uint64_t>> Document::SharedCircular() {
   return circular_shared_;
 }
 
+const Value* Document::RestoredValue(uint64_t key) const {
+  // the value a formula had in the version Undo / Redo put back (the same formula there, not an array's anchor)
+  if (!restored_version_ || (!spill_anchor_.empty() && spill_anchor_.count(key))) return nullptr;
+  const int32_t i = restored_version_->IndexOfId(KeySheet(key));
+  const Sheet* now = S(KeySheet(key));
+  if (i < 0 || !now) return nullptr;
+  const Sheet& was = *restored_version_->sheets[static_cast<size_t>(i)];
+  const uint32_t r = KeyRow(key), c = KeyCol(key);
+  if (r >= was.row_limit || !was.GetFormula(r, c) || was.GetFormula(r, c) != now->GetFormula(r, c)) return nullptr;
+  return &was.GetValue(r, c);
+}
+
 void Document::Begin(std::string label) {
   if (txn_depth_++ == 0) {
+    restored_version_.reset();
     pending_undo_ = UndoEntry{};
     pending_undo_.label = std::move(label);
     pending_undo_.wb = wb_;  // COW copy
@@ -3531,6 +3547,7 @@ void Document::CopyDimsFrom(const model::Workbook& from, const DimSpan& d) {
 
 void Document::RestoreSelective(const UndoEntry& e) {
   const model::Workbook leaving = wb_;  // copy on write: cheap
+  restored_version_ = e.settled ? std::make_shared<const model::Workbook>(e.wb) : nullptr;
   // arrays spilled from an anchor in the restored cells go first: copying the cells takes their spill records, and the
   // values spilled outside the cells stayed behind as typed values (=SEQUENCE(1,3) typed, then undone, left 2 and 3)
   // and so do the arrays outside them that spill over them: cleared after the copy, they took the values it put back
