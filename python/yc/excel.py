@@ -8878,8 +8878,14 @@ class Range:
         if len(areas) < 2:
             return
         tables = [lo.Range._a for lo in self.Worksheet.ListObjects]
+        # and columns inserted through the sheet's AutoFilter list (measured: EntireColumn.Insert of A1,C3,E5 or
+        # B2:B4,D2:D4 over a list filtered in A1:E6 raises)
+        af = _rq("af.get", sheet=self._sheet)
+        af_cols = af["range"] if insert and af and af.get("on") and af.get("range") else None
         for a in areas:
             mode = self._shift_mode(a, Shift, insert)
+            if af_cols and mode == "cols" and a[1] <= af_cols[3] and af_cols[1] <= a[3]:
+                raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a filtered range.")
             for t in tables:
                 if (mode == "rows" and a[0] <= t[2] and t[0] <= a[2]) or (mode == "cols" and a[1] <= t[3] and t[1] <= a[3]):
                     raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
@@ -8926,11 +8932,17 @@ class Range:
     def Delete(self, Shift=None):  # noqa: N802,N803
         areas = self._areas_last_first()
         self._no_lines_through_table(areas, Shift, False)
-        # several areas: each is asked before any is deleted, as Excel 16 refuses them all at once (measured 2026-11-28:
-        # EntireRow.Delete of B2:C3,E5 through an array in G2:G4 deletes nothing; row 5 was deleted first)
-        if len(areas) > 1:
+        # several areas of whole rows or columns: each is asked before any is deleted, as Excel 16 refuses them all at
+        # once (measured 2026-11-28: EntireRow.Delete of B2:C3,E5 through an array in G2:G4 deletes nothing; row 5 was
+        # deleted first). Cells shifted are deleted area by area from the last, up to one refused (measured: Delete
+        # left of A1,C3,E5 there deletes E5 and raises)
+        if len(areas) > 1 and all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), check=True)
+        # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does
+        # (measured 2026-11-28: B2:B4,D2:D4 with row 2 filtered out deletes rows 3 and 4 once; each area deleted them)
+        if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False) not in ("rows", "cols", "left") for a in areas):
+            areas = [(areas[0][0], min(a[1] for a in areas), areas[0][2], max(a[3] for a in areas))]
         for a in areas:
             _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False))
 
@@ -9039,6 +9051,17 @@ class Range:
         if Destination is None:
             _rq("ui.copy", sheet=self._sheet, rect=list(self._a), cut=False)
             return
+        # a filtered list: the rows it shows are copied, closed up, formulas as their values when they are several
+        # runs, as a copy of several areas (Excel 16, measured 2026-11-28: C:E with row 2 filtered out copied to H1
+        # gives I2 45, D3's value; the hidden row and the formulas went across)
+        if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
+            runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            if runs and runs != [tuple(a) for a in self._areas]:
+                # whole columns: what lies past the used range is empty and stays out (pasted closed up, a million
+                # rows ran past the sheet and filled #N/A)
+                last = self.Worksheet.UsedRange._a[2]
+                runs = [(r[0], r[1], max(r[0], last) if r[2] == ROW_END else r[2], r[3]) for r in runs]
+                return Range._from(self._sheet, runs).Copy(Destination)
         if len(self._areas) > 1:
             self._copy_areas(Destination)
             return
@@ -9155,7 +9178,7 @@ class Range:
     def FillLeft(self):  # noqa: N802
         self._fill(3)
 
-    def _fill(self, d):
+    def _fill(self, d, edge_checked=False):
         """Fill Down / Right / Up / Left. Several areas, as Excel 16 fills them (measured 2026-11-20 and 2026-11-28):
         areas spanning the same columns (rows) take, column by column, the cell that comes first in the fill's direction
         (FillDown: the topmost) in every other cell of the areas; areas that don't are each filled from their own first
@@ -9198,14 +9221,14 @@ class Range:
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
             runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
             if runs and runs != [tuple(a) for a in self._areas]:
-                return Range._from(self._sheet, runs)._fill(d)
+                return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)
         lo_end = d in (0, 1)  # the source is at the low end (top, left)
         ar = [tuple(a) for a in self._areas]
         name = ("FillDown", "FillRight", "FillUp", "FillLeft")[d]
         # an area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
         # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4)
-        for a in ar:
+        for a in [] if edge_checked else ar:
             last = a[2] if a[2] != ROW_END else 1048575
             if (vertical and a[0] == last and (a[0] == 0 if lo_end else last >= 1048575)) or \
                     (not vertical and a[1] == a[3] and (a[1] == 0 if lo_end else a[3] >= MAX_COLS - 1)):

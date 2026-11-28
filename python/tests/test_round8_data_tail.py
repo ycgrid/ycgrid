@@ -504,6 +504,42 @@ class ExcelDiffTailTest(_Live):
         self.assertEqual([ws.Cells(r, 1).Value2 for r in range(2, 6)], ["AAPL", None, None, "MSFT"])
         ws.AutoFilterMode = False
 
+    def test_area_calls_over_a_filtered_list_and_arrays(self):
+        # Excel 16 (2026-11-28), A1:E6 filtered on Qty > 15 (row 2 hidden): FillDown of A1:B2,D5:E6 goes ahead, Delete
+        # of B2:B4,D2:D4 deletes the rows it shows once, EntireColumn.Insert over areas raises; beside an array in
+        # G2:G4, Delete left of A1,C3,E5 deletes E5 before it raises on C3
+        ws = self.ws
+        data = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+
+        def reset(filtered=True):
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = data
+            if filtered:
+                ws.Range("A1:E6").AutoFilter(2, ">15")
+
+        reset()
+        ws.Range("A1:B2,D5:E6").FillDown()
+        reset()
+        ws.Range("B2:B4,D2:D4").Delete()
+        self.assertEqual([ws.Cells(r, 1).Value2 for r in (2, 3, 4)], ["AAPL", "NVDA", "AMZN"])
+        reset()
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1,C3,E5").EntireColumn.Insert()
+        reset()
+        ws.Range("D2:D6").Formula = "=B2*C2"
+        ws.Range("C:E").Copy(ws.Range("H1"))  # the rows shown, closed up, formulas as values
+        self.assertEqual([ws.Cells(r, 9).Formula for r in range(1, 7)], ["Total", "45", "90", "190", "250", ""])
+        self.assertEqual(ws.Range("H2").Value2, 2.25)
+        reset(filtered=False)
+        ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1,C3,E5").Delete(-4159)
+        self.assertIsNone(ws.Range("E5").Value2)
+        self.assertEqual(ws.Range("C3").Value2, 2.25)
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name

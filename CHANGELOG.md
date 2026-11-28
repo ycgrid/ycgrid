@@ -39,6 +39,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python over a filtered list: `Copy` copies the rows it shows, closed up and formulas as values; Delete of several
+  areas over the same rows deletes them once; EntireColumn.Insert over several areas through it raises; a fill
+  over areas the filter cuts no longer raises for a run at the top. Cells deleted over several areas go area by
+  area up to one refused, as Excel's.
 - Python: whole rows inserted over a filtered list are as many as the rows it shows there, as Excel's (`Rows("2:6")`
   with row 2 filtered out inserts 4).
 - Cells inserted or deleted across a table's edge, part inside it and part outside, are refused as in Excel (an
