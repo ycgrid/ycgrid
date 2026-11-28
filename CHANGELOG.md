@@ -39,6 +39,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Go To Special and `SpecialCells`: an array's values are no constants, every cell of an array entered with
+  Ctrl+Shift+Enter is a formula, and areas that end on different rows no longer split the next ones (G2:G4 came
+  out G2:G3,G4). From Python, `Locked` over part of such an array raises, Fill Right / Left over whole columns of
+  a filtered list leaves the rows it hides, and `AutoFilter()` over several areas turns a filter that is on off.
 - Python: a fill over several areas follows Excel's rule: areas over the same columns take the first area's line,
   others each fill from their own first line, and a one-line area at the sheet's edge raises.
 - Python: a Top 10 `AutoFilter` over a column that holds an error value raises, as Excel's does.

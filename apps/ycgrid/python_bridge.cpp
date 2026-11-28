@@ -2371,13 +2371,19 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return cell(first.r0, first.c0);
     });
   }
-  if (m == "range.cuts_merge") {  // a merged cell the range holds part of
+  if (m == "range.cuts_merge") {  // a merged cell the range holds part of (arrays: or an array entered with Ctrl+Shift+Enter)
     const Rect want = RectOf(*p.Get("rect"));
+    const bool arrays = p.GetBool("arrays", false);
     return MV::Bool(eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
       if (!s) return false;
       for (const Rect& mr : *s->merges) {
         if (mr.Intersects(want) && !want.Contains(mr)) return true;
+      }
+      if (arrays) {
+        for (const auto& [k, sp] : *s->spills) {
+          if (sp.cse && sp.rect.Intersects(want) && !want.Contains(sp.rect)) return true;
+        }
       }
       return false;
     }));
@@ -3962,7 +3968,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if ((dir == 0 || dir == 2) && d.FillDownShown(sheet, orig, dir == 2)) return;
       if (dir == 1 || dir == 3) {  // right / left: each run of rows it shows (Excel 16's FillRight, measured)
         const model::Sheet* s = d.S(sheet);
-        std::vector<Rect> runs = s && r.r1 < s->row_limit ? engine::FilterShownRuns(*s, {r}) : std::vector<Rect>{r};
+        // whole columns too, their end marker cut to the sheet's rows (Excel 16, measured 2026-11-28: FillRight over B:C
+        // of a filtered list leaves the rows it hides; the marker kept the filter out)
+        std::vector<Rect> runs = s ? engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}}) : std::vector<Rect>{r};
         if (runs.empty()) runs = {r};  // rows the filter all hides: the cells themselves (Excel 16 fills A2:C2 left, measured)
         // one column the filter cuts into several runs is several areas one column wide: nothing to fill from (Excel
         // 16, measured 2026-11-28: FillLeft over A:A of a filtered list changes nothing; it copied column B in)

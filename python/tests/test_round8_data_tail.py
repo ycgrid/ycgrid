@@ -436,6 +436,34 @@ class ExcelDiffTailTest(_Live):
         self.assertEqual([r for r in range(2, 13) if not ws.Rows(r).Hidden], [4, 5, 9])
         ws.AutoFilterMode = False
 
+    def test_arrays_in_special_cells_and_locked_and_filters_over_whole_columns(self):
+        # Excel 16 (2026-11-28): an array's values are no constants, every cell of a Ctrl+Shift+Enter array is a formula
+        # (a dynamic array's anchor only); Locked over part of a Ctrl+Shift+Enter array is refused, FormulaHidden isn't;
+        # Fill Right over whole columns of a filtered list leaves the rows it hides; AutoFilter() over several areas
+        # turns a filter that is on off
+        ws = self.ws
+        ws.Range("A1:B4").Value2 = 1
+        ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
+        ws.Range("I2").Formula2 = "=SEQUENCE(3)"
+        self.assertEqual(ws.Range("A1:J6").SpecialCells(2).Address(False, False), "A1:B4")
+        self.assertEqual(ws.Range("3:4").SpecialCells(-4123).Address(False, False), "G3:G4")
+        self.assertEqual(sorted(ws.Range("A1:J6").SpecialCells(-4123).Address(False, False).split(",")), ["G2:G4", "I2"])
+        with self.assertRaises(yc.YcError):
+            ws.Range("G3").Locked = False
+        with self.assertRaises(yc.YcError):
+            ws.Range("3:4").Locked = False
+        ws.Range("G3").FormulaHidden = True
+        ws.Range("I3").Locked = False
+        ws.Range("G2:G5").Locked = False
+        ws.Cells.Clear()
+        ws.Range("A1:C6").Value = [["Name", "Qty", "Price"], ["AAPL", 10, 1.5], ["MSFT", 20, 2.25], ["TSMC", 30, 3],
+                                   ["NVDA", 40, 4.75], ["AMZN", 50, 5]]
+        ws.Range("A1:C6").AutoFilter(2, ">15")
+        ws.Range("B:C").FillRight()
+        self.assertEqual((ws.Range("C2").Value2, ws.Range("C3").Value2), (1.5, 20))
+        ws.Range("A1:C1,A3:C3").AutoFilter()
+        self.assertFalse(ws.AutoFilterMode)
+
     def test_validation_refuses_a_formula_that_gives_an_error(self):
         # Excel 16 (2026-11-28): Validation.Add and Modify refuse a formula that gives an error at the range's first
         # cell, of any type; a list takes a reference whatever its cell holds, but not through a name

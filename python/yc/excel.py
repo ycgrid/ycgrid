@@ -7707,8 +7707,17 @@ class Range:
     def AutoFilter(self, Field=None, Criteria1=None, Operator=1, Criteria2=None, VisibleDropDown=True):  # noqa: N802,N803
         from . import rules
 
-        _one_area(self)
+        # without arguments over a filter that is on, it turns the filter off, several areas or not (Excel 16, measured
+        # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
+        if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
+            _one_area(self)
         return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
+
+    def _filter_on(self):
+        a = self._a
+        table = _rq("af.owner", sheet=self._sheet, row=a[0], col=a[1]) or 0
+        af = _rq("af.get", sheet=self._sheet, table=table) if table else _rq("af.get", sheet=self._sheet)
+        return bool(af and af.get("on"))
 
     @property
     def CurrentRegion(self):  # noqa: N802
@@ -8792,9 +8801,11 @@ class Range:
 
     def _no_cut_merge(self, prop):
         # Excel 16 refuses Locked and FormulaHidden over part of a merged cell, its first cell alone or whole rows
-        # through it, and changes nothing (measured 2026-11-28); Interior, WrapText and the other formats go ahead
+        # through it, and changes nothing (measured 2026-11-28); Interior, WrapText and the other formats go ahead.
+        # Locked over part of an array entered with Ctrl+Shift+Enter too (G3 of {=B2:B4*2} in G2:G4, rows 3:4), not
+        # FormulaHidden, nor part of a dynamic array's spill (measured)
         for a in self._areas:
-            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a)):
+            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=prop == "Locked"):
                 raise ApplicationDefinedError(f"Unable to set the {prop} property of the Range class: the range holds part of a merged cell")
 
     @property
