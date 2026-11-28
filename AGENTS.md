@@ -784,6 +784,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   past XFD it is #REF! (a range's end stops there), as Excel's, or its text reads #REF! while the formula keeps an
   offset past the sheet, and two formulas of one text became one only after a save and an open (doc_fuzz seed
   33240081). Rows follow `ShiftSheet`, which grows the sheet past its rows instead.
+- What the engine does after every command is what a change needs: a command that only reads (ui.state, the
+  status bar's sum) recalculated every volatile formula, and a million =TEXT(NOW(),"yyyy") made each request wait
+  3 s (chaos seed 8248); volatiles wait for a change (`changes_`) or F9. Time requests after a large volatile fill.
 - Finding what to calculate grows with the formulas, not with their chain's length: `Propagate` marks a cell it finds
   in the round's own tiles at once (`ChangedCells::Mark`), so a chain of a million formulas down a column takes a
   round per tile; a round per cell, each scanning its tile's entries, made Ctrl+' over the chain's first cell take

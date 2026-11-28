@@ -1878,3 +1878,22 @@ TEST_CASE("Fuzz found: with precision as displayed, a new format on a spilled va
   t.d.Recalc();
   CHECK(t.N("D10") == 2);
 }
+
+TEST_CASE("Chaos found: a calculation with nothing changed leaves volatile formulas alone, as Excel's") {
+  // chaos seed 8248: a million =TEXT(NOW(),"yyyy") down a column, and every command that only read (the status bar's
+  // sum, Python's ui.state) calculated them all again: 3 s a request. Excel calculates them after a change, or F9
+  yctest::Doc t;
+  t.Set("A1", "=RAND()");
+  t.d.Recalc();
+  (void)t.d.TakeChanges();
+  const double first = t.N("A1");
+  t.d.Recalc();  // what the engine does after a command that changed nothing
+  CHECK(t.N("A1") == first);
+  t.Set("B1", "5");  // a change: the volatile formulas are calculated again
+  t.d.Recalc();
+  const double second = t.N("A1");
+  CHECK(second != first);
+  (void)t.d.TakeChanges();
+  t.d.CalculateNow();  // F9 calculates them whatever changed
+  CHECK(t.N("A1") != second);
+}

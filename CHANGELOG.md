@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request
+  that only reads: a million NOW() formulas made each script call and the status bar wait seconds.
 - `Range.Precedents`, `Dependents` and their `Direct` forms raise on a protected sheet, as Excel's do.
 - With Set precision as displayed on, a formula's result and a dynamic array's spilled values follow a new number
   format of their cells (and its Undo and Redo); a value rounded to the old format stayed until the file was

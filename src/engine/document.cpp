@@ -1731,7 +1731,10 @@ void Document::Recalc() {
   } clear_interrupt{interrupt};
   if (!spill_anchor_.empty()) DropOrphanSpills();
   RecheckBlockedSpills();
-  MarkAllVolatileDirty();
+  // volatile formulas are calculated again when something changed since the last calculation, as Excel's: a command
+  // that only read (a status bar's sum, Python's ui.state, a selection) calculated them all, and a million
+  // =TEXT(NOW(),"yyyy") down a column made every such request wait 3 s (chaos seed 8248)
+  if (!changes_.empty()) MarkAllVolatileDirty();
   BeginCycles(-1, only_rect_);
   stats_.circular = static_cast<uint32_t>(circular_cells.size());
   if (pending_.empty()) {
