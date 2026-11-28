@@ -544,3 +544,42 @@ TEST_CASE("A data table and its input cell move with inserted rows and columns, 
   CHECK(t.N("E4") == 50);
   CHECK(t.F("E4") == "{=TABLE(,B2)}");
 }
+
+TEST_CASE("Cells shifted across a table's edge are refused, an insertion down as wide as the table goes in") {
+  // Excel 16 (measured 2026-11-28, table A1:E6): E1:E9, A5:E8, D2:F3 and A6:E7 deleted up or left and inserted right
+  // are refused, E1:E9 and D2:F3 inserted down too; A5:E8 inserted down grows the table. A5:E8 deleted left took in the
+  // table's whole height and deleted the table
+  auto make = [](yctest::Doc& t) {
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), r == 1 ? "h" + std::to_string(c) : std::to_string(r * 10 + c));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), R("A1:E6"), true, "TableStyleMedium2", &err));
+  };
+  auto table = [](yctest::Doc& t) { return t.d.S(t.sheet())->tables->empty() ? Rect{} : (*t.d.S(t.sheet())->tables)[0].range; };
+  for (const char* rg : {"E1:E9", "A5:E8", "D2:F3", "A6:E7"}) {
+    for (const bool up : {true, false}) {
+      INFO(rg << (up ? " up" : " left"));
+      yctest::Doc t;
+      make(t);
+      t.d.DeleteCells(t.sheet(), R(rg), up);
+      CHECK(table(t) == R("A1:E6"));
+      CHECK(t.T("A5") == "50");
+    }
+    INFO(rg << " right");
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), R(rg), false));
+    CHECK(table(t) == R("A1:E6"));
+  }
+  for (const char* rg : {"E1:E9", "D2:F3"}) {
+    INFO(rg << " down");
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), R(rg), true));
+  }
+  yctest::Doc t;
+  make(t);
+  CHECK(t.d.InsertCells(t.sheet(), R("A5:E8"), true));
+  CHECK(table(t) == R("A1:E10"));
+}

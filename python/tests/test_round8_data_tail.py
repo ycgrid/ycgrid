@@ -642,6 +642,160 @@ class AreaFillTest(_Live):
         self.assertEqual(bad, [])
 
 
+# operations over ranges about a table in A1:E6 (A8:E9 below it holding 5), measured in Excel 16 (2026-11-28): the
+# range, the operation, whether it went through, the table's range after
+MEASURED_TABLE_EDGES = [
+    ('E1:E9', 'filldown', True, 'A1:E9'),
+    ('E1:E9', 'fillright', False, 'A1:E6'),
+    ('E1:E9', 'fillup', True, 'A1:E6'),
+    ('E1:E9', 'fillleft', True, 'A1:E6'),
+    ('E1:E9', 'sort', False, 'A1:E6'),
+    ('E1:E9', 'autofilter', False, 'A1:E6'),
+    ('E1:E9', 'delup', False, 'A1:E6'),
+    ('E1:E9', 'delleft', False, 'A1:E6'),
+    ('E1:E9', 'insdown', False, 'A1:E6'),
+    ('E1:E9', 'insright', False, 'A1:E6'),
+    ('E1:E9', 'clear', True, 'A1:E6'),
+    ('E1:E9', 'merge', False, 'A1:E6'),
+    ('A5:E8', 'filldown', True, 'A1:E8'),
+    ('A5:E8', 'fillright', False, 'A1:E6'),
+    ('A5:E8', 'fillleft', False, 'A1:E6'),
+    ('A5:E8', 'sort', False, 'A1:E6'),
+    ('A5:E8', 'autofilter', False, 'A1:E6'),
+    ('A5:E8', 'delup', False, 'A1:E6'),
+    ('A5:E8', 'delleft', False, 'A1:E6'),
+    ('A5:E8', 'insdown', True, 'A1:E10'),
+    ('A5:E8', 'insright', False, 'A1:E6'),
+    ('A5:E8', 'clear', True, 'A1:E6'),
+    ('A5:E8', 'merge', False, 'A1:E6'),
+    ('D2:F3', 'filldown', True, 'A1:E6'),
+    ('D2:F3', 'fillright', True, 'A1:F6'),
+    ('D2:F3', 'fillup', True, 'A1:E6'),
+    ('D2:F3', 'fillleft', True, 'A1:E6'),
+    ('D2:F3', 'sort', False, 'A1:E6'),
+    ('D2:F3', 'autofilter', False, 'A1:E6'),
+    ('D2:F3', 'delup', False, 'A1:E6'),
+    ('D2:F3', 'delleft', False, 'A1:E6'),
+    ('D2:F3', 'insdown', False, 'A1:E6'),
+    ('D2:F3', 'insright', False, 'A1:E6'),
+    ('D2:F3', 'clear', True, 'A1:E6'),
+    ('D2:F3', 'merge', False, 'A1:E6'),
+    ('B2:C3', 'filldown', True, 'A1:E6'),
+    ('B2:C3', 'fillright', True, 'A1:E6'),
+    ('B2:C3', 'fillup', True, 'A1:E6'),
+    ('B2:C3', 'fillleft', True, 'A1:E6'),
+    ('B2:C3', 'sort', True, 'A1:E6'),
+    ('B2:C3', 'autofilter', True, 'A1:E6'),
+    ('B2:C3', 'delup', True, 'A1:E4'),
+    ('B2:C3', 'delleft', True, 'A1:C6'),
+    ('B2:C3', 'insdown', False, 'A1:E6'),
+    ('B2:C3', 'insright', False, 'A1:E6'),
+    ('B2:C3', 'clear', True, 'A1:E6'),
+    ('B2:C3', 'merge', False, 'A1:E6'),
+    ('B7:C9', 'filldown', True, 'A1:E6'),
+    ('B7:C9', 'fillright', True, 'A1:E6'),
+    ('B7:C9', 'fillup', True, 'A1:E6'),
+    ('B7:C9', 'fillleft', True, 'A1:E6'),
+    ('B7:C9', 'sort', True, 'A1:E6'),
+    ('B7:C9', 'autofilter', True, 'A1:E6'),
+    ('B7:C9', 'delup', True, 'A1:E6'),
+    ('B7:C9', 'delleft', True, 'A1:E6'),
+    ('B7:C9', 'insdown', True, 'A1:E6'),
+    ('B7:C9', 'insright', True, 'A1:E6'),
+    ('B7:C9', 'clear', True, 'A1:E6'),
+    ('B7:C9', 'merge', True, 'A1:E6'),
+    ('A1:E6', 'filldown', True, 'A1:E6'),
+    ('A1:E6', 'fillright', True, 'A1:E6'),
+    ('A1:E6', 'fillup', True, 'A1:E6'),
+    ('A1:E6', 'fillleft', True, 'A1:E6'),
+    ('A1:E6', 'sort', True, 'A1:E6'),
+    ('A1:E6', 'autofilter', True, 'A1:E6'),
+    ('A1:E6', 'delup', True, 'none'),
+    ('A1:E6', 'delleft', True, 'none'),
+    ('A1:E6', 'insdown', True, 'A7:E12'),
+    ('A1:E6', 'insright', True, 'F1:J6'),
+    ('A1:E6', 'clear', True, 'none'),
+    ('A1:E6', 'merge', False, 'A1:E6'),
+    ('A2:E6', 'filldown', True, 'A1:E6'),
+    ('A2:E6', 'fillright', True, 'A1:E6'),
+    ('A2:E6', 'fillup', True, 'A1:E6'),
+    ('A2:E6', 'fillleft', True, 'A1:E6'),
+    ('A2:E6', 'sort', True, 'A1:E6'),
+    ('A2:E6', 'autofilter', True, 'A1:E6'),
+    ('A2:E6', 'delup', True, 'A1:E2'),
+    ('A2:E6', 'delleft', True, 'none'),
+    ('A2:E6', 'insdown', True, 'A1:E11'),
+    ('A2:E6', 'insright', False, 'A1:E6'),
+    ('A2:E6', 'clear', True, 'A1:E6'),
+    ('A2:E6', 'merge', False, 'A1:E6'),
+    ('B1:B6', 'filldown', True, 'A1:E6'),
+    ('B1:B6', 'fillright', True, 'A1:E6'),
+    ('B1:B6', 'fillup', True, 'A1:E6'),
+    ('B1:B6', 'fillleft', True, 'A1:E6'),
+    ('B1:B6', 'sort', True, 'A1:E6'),
+    ('B1:B6', 'autofilter', True, 'A1:E6'),
+    ('B1:B6', 'delleft', True, 'A1:D6'),
+    ('B1:B6', 'insdown', False, 'A1:E6'),
+    ('B1:B6', 'insright', True, 'A1:F6'),
+    ('B1:B6', 'clear', True, 'A1:E6'),
+    ('B1:B6', 'merge', False, 'A1:E6'),
+    ('F1:F6', 'filldown', True, 'A1:E6'),
+    ('F1:F6', 'fillright', True, 'A1:F6'),
+    ('F1:F6', 'fillup', True, 'A1:E6'),
+    ('F1:F6', 'fillleft', True, 'A1:E6'),
+    ('F1:F6', 'sort', True, 'A1:E6'),
+    ('F1:F6', 'autofilter', True, 'A1:E6'),
+    ('F1:F6', 'delup', True, 'A1:E6'),
+    ('F1:F6', 'delleft', True, 'A1:E6'),
+    ('F1:F6', 'insdown', True, 'A1:E6'),
+    ('F1:F6', 'insright', True, 'A1:E6'),
+    ('F1:F6', 'clear', True, 'A1:E6'),
+    ('F1:F6', 'merge', True, 'A1:E6'),
+    ('A6:E7', 'filldown', True, 'A1:E7'),
+    ('A6:E7', 'fillright', False, 'A1:E6'),
+    ('A6:E7', 'fillup', True, 'A1:E6'),
+    ('A6:E7', 'fillleft', False, 'A1:E6'),
+    ('A6:E7', 'sort', False, 'A1:E6'),
+    ('A6:E7', 'autofilter', False, 'A1:E6'),
+    ('A6:E7', 'delup', False, 'A1:E6'),
+    ('A6:E7', 'delleft', False, 'A1:E6'),
+    ('A6:E7', 'insdown', True, 'A1:E8'),
+    ('A6:E7', 'insright', False, 'A1:E6'),
+    ('A6:E7', 'clear', True, 'A1:E6'),
+    ('A6:E7', 'merge', False, 'A1:E6'),
+]
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TableEdgeTest(_Live):
+    def test_operations_across_a_tables_edge_as_excel(self):
+        ws = self.ws
+        data = [[f"h{c}" for c in range(1, 6)]] + [[float((r * 7 + c * 3) % 11) for c in range(1, 6)] for r in range(2, 7)]
+        got = []
+        for rg, op, _, _ in MEASURED_TABLE_EDGES:
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            if ws.AutoFilterMode:
+                ws.AutoFilterMode = False
+            ws.Range("A1:E6").Value = data
+            ws.Range("A8:E9").Value2 = 5
+            ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+            x = ws.Range(rg)
+            act = {"filldown": x.FillDown, "fillright": x.FillRight, "fillup": x.FillUp, "fillleft": x.FillLeft,
+                   "sort": lambda: x.Sort(x.Cells(1, 1)), "autofilter": lambda: x.AutoFilter(), "delup": lambda: x.Delete(-4162),
+                   "delleft": lambda: x.Delete(-4159), "insdown": lambda: x.Insert(-4121), "insright": lambda: x.Insert(-4161),
+                   "clear": x.ClearContents, "merge": x.Merge}[op]
+            try:
+                act()
+                ok = True
+            except yc.YcError:
+                ok = False
+            got.append((rg, op, ok, ws.ListObjects(1).Range.Address(False, False) if ws.ListObjects.Count else "none"))
+        bad = [(g, e) for g, e in zip(got, MEASURED_TABLE_EDGES) if g != e]
+        self.assertEqual(bad, [])
+
+
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class FreshReadsTailTest(_Live):
     def test_reads_right_after_a_formula_is_written_see_its_value(self):

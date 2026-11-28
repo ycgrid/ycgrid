@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Cells inserted or deleted across a table's edge, part inside it and part outside, are refused as in Excel (an
+  insertion down as wide as the table goes in and grows it); deleting A5:E8 left under a table in A1:E6 deleted the
+  table. From Python, AutoFilter across a table's edge and a fill across from a column that crosses it raise.
 - Python: one formula written over one row of a table replaces each calculated column it writes in, as a formula
   typed in one of its cells does (`Range("B2:D2").Formula`); only the row's cells changed.
 - Function Arguments keeps one size, five argument boxes and the rest scrolling, as Excel's: Shift+F3 on

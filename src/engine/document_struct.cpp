@@ -1360,6 +1360,12 @@ bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift
   if (RefuseArrayShift(sheet, shift_up, shift_up ? rect.r0 : rect.c0, static_cast<uint32_t>(shift_up ? rect.Rows() : rect.Cols()), false, &rect)) return true;
   if (RefusePivotShift(sheet, shift_up, shift_up ? rect.r0 : rect.c0, static_cast<uint32_t>(shift_up ? rect.Rows() : rect.Cols()), false, &rect)) return true;
   if (shift_up && RefuseTableHeaderDelete(sheet, rect.r0, rect.r1, rect.c0, rect.c1)) return true;
+  // cells across a table's edge are refused as they are given (Excel 16, measured 2026-11-28: A5:E8 of a table in
+  // A1:E6 deleted left), before the table's whole rows are taken in below, which made them hold all of it and deleted
+  // the table
+  for (const auto& t : *S(sheet)->tables) {
+    if (t.range.Intersects(rect_in) && !t.range.Contains(rect_in) && !rect_in.Contains(t.range)) return RefuseTablePartShift(sheet, rect_in, shift_up, false);
+  }
   // cells deleted inside a table across part of its width (height) delete its whole rows (columns), as Excel 16 does
   // (measured: C9 of C7:D10 deleted up takes D9 too, D9 deleted left empties column D): shifted alone they put a
   // formula into its header row (doc_fuzz seed 10260083)

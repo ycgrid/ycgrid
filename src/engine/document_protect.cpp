@@ -277,11 +277,20 @@ bool Document::RefuseTablePartShift(uint32_t sheet, const Rect& rect, bool verti
     // the band that moves: the columns (rows) of the cells, from the cells on
     const uint32_t b0 = vertical ? rect.c0 : rect.r0, b1 = vertical ? rect.c1 : rect.r1;
     const uint32_t t0 = vertical ? g.c0 : g.r0, t1 = vertical ? g.c1 : g.r1;
-    if (b1 < t0 || b0 > t1 || (b0 <= t0 && b1 >= t1)) continue;  // beside it, or all of its width
-    const uint32_t from = vertical ? rect.r0 : rect.c0, tend = vertical ? g.r1 : g.c1;
-    if (tend < from) continue;  // above (left of) the cells: nothing of it moves
-    const uint32_t cut_end = vertical ? rect.r1 : rect.c1, tstart = vertical ? g.r0 : g.c0;
-    if (!insert && cut_end >= tstart) continue;  // cells deleted inside it: Delete Table Rows' own rules
+    // cells across the table's edge, part inside it and part outside, are refused (Excel 16, measured 2026-11-28,
+    // table A1:E6: E1:E9, A5:E8, D2:F3 and A6:E7 deleted up or left, inserted right, E1:E9 and D2:F3 inserted down);
+    // an insertion down as wide as the table goes in, its rows the table's (A5:E8 down grows it to A1:E10); one right
+    // as tall as it doesn't (E1:E9 right is refused)
+    const bool across = g.Intersects(rect) && !g.Contains(rect) && !rect.Contains(g);
+    if (across) {
+      if (insert && vertical && b0 <= t0 && b1 >= t1) continue;
+    } else {
+      if (b1 < t0 || b0 > t1 || (b0 <= t0 && b1 >= t1)) continue;  // beside it, or all of its width
+      const uint32_t from = vertical ? rect.r0 : rect.c0, tend = vertical ? g.r1 : g.c1;
+      if (tend < from) continue;  // above (left of) the cells: nothing of it moves
+      const uint32_t cut_end = vertical ? rect.r1 : rect.c1, tstart = vertical ? g.r0 : g.c0;
+      if (!insert && cut_end >= tstart) continue;  // cells deleted inside it: Delete Table Rows' own rules
+    }
     CountBlock(BlockReason::TableShift);
     block_sheet_ = sheet;
     block_cells_ = g;

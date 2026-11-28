@@ -7711,7 +7711,21 @@ class Range:
         # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
         if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
             _one_area(self)
+        self._not_across_table("AutoFilter")
         return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
+
+    def _not_across_table(self, what):
+        # part inside a table and part outside it: Excel 16 refuses AutoFilter (measured 2026-11-28 over a table in
+        # A1:E6: E1:E9, A5:E8, D2:F3, A6:E7), and a fill across whose source column is (_fill)
+        for lo in self.Worksheet.ListObjects:
+            t = lo.Range._a
+            for a in self._areas:
+                r1 = a[2] if a[2] != ROW_END else 1048575
+                meets = a[0] <= t[2] and t[0] <= r1 and a[1] <= t[3] and t[1] <= a[3]
+                inside = t[0] <= a[0] and r1 <= t[2] and t[1] <= a[1] and a[3] <= t[3]
+                holds = a[0] <= t[0] and t[2] <= r1 and a[1] <= t[1] and t[3] <= a[3]
+                if meets and not inside and not holds:
+                    raise ApplicationDefinedError(f"{what} method of Range class failed: the range is part inside a table and part outside it")
 
     def _filter_on(self):
         a = self._a
@@ -9146,6 +9160,15 @@ class Range:
         areas spanning the same columns (rows) take, column by column, the cell that comes first in the fill's direction
         (FillDown: the topmost) in every other cell of the areas; areas that don't are each filled from their own first
         line; an area one line deep at the sheet's edge the fill comes from raises."""
+        if d in (1, 3):
+            # the column a fill across copies from, part inside a table and part outside it: Excel 16 refuses it
+            # (measured 2026-11-28, table A1:E6: FillRight over E1:E9 copies D1:D9 and raises, FillLeft copies F1:F9
+            # and goes ahead; A5:E8 raises both ways, D2:F3 neither); fills down and up go ahead
+            src = []
+            for a in self._areas:
+                col = (a[1] - 1 if a[1] == a[3] else a[1]) if d == 1 else (a[3] + 1 if a[1] == a[3] else a[3])
+                src.append((a[0], col, a[2], col))
+            Range._from(self._sheet, src)._not_across_table(("FillDown", "FillRight", "FillUp", "FillLeft")[d])
         if len(self._areas) == 1:
             # one line deep in the fill's direction: Excel 16 fills it from the line beside it (measured 2026-11-20:
             # FillDown on B3 takes B2, FillUp on A3:C3 takes row 4, FillRight on B2:B4 column A); at the sheet's edge it
