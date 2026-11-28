@@ -3221,7 +3221,8 @@ class ObjectModelParityTest(unittest.TestCase):
         ws.Rows(2).RowHeight = 30
         self.assertIsNone(ws.Rows("1:3").RowHeight)
         ws.Rows(5).Hidden = True
-        self.assertIsNone(ws.Rows("4:6").Hidden)
+        self.assertIs(ws.Rows("4:6").Hidden, False)  # the first row shown: False (Excel 16, measured 2026-11-28)
+        self.assertIsNone(ws.Rows("5:6").Hidden)  # the first hidden, the next not: Null
         ws.Rows("4:6").Hidden = None
         self.assertTrue(ws.Rows(5).Hidden)
         self.assertFalse(ws.Rows(4).Hidden)

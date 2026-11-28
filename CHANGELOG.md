@@ -39,6 +39,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- A cell picked inside a merged cell makes the merged cell's first cell active, so the arrows, Home and
+  Shift+arrows go on from it as in Excel; Shift+Space and Ctrl+Space take every line a merged cell they cross spans.
+- Ctrl+A from an empty cell right of or under data selects the whole sheet, as Excel does; one inside the data or
+  on its first row or column takes the data, and keeps it when pressed again.
 - Python: `Hidden` over rows or columns whose first is shown reads False, as Excel's (some hidden read None), and
   `MergeArea` raises for more than one cell or one merged cell.
 - Remove Duplicates refused (merged cells, a table's edge, a protected sheet) says only why, without "No duplicate

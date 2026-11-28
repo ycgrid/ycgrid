@@ -1121,6 +1121,55 @@ class FunctionArgumentsSizeTest(_Live):
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class SelectAllFromAnEmptyCellTest(_Live):
+    def test_ctrl_a_from_an_empty_cell_beside_data(self):
+        # Excel 16 (measured 2026-11-28 by keys posted to its sheet window): an empty cell on its region's last row or
+        # column takes the whole sheet, one inside it or on its first row or column takes the region
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:E6").Value2 = 1
+        ws.Range("H1:H3").Value2 = 2
+        ws.Range("A10").Value2 = 3
+        ws.Range("C12").Value2 = 4
+        cases = {"F1": "1:1048576", "A7": "1:1048576", "D12": "1:1048576", "I2": "1:1048576", "B13": "1:1048576",
+                 "B11": "A10:C12", "C11": "C11:C12", "G2": "G1:H3", "A9": "A9:A10", "C3": "A1:E6"}
+        got = {}
+        for cell in cases:
+            self.conn.request("ui.input", {"script": f"m:2,2|g:{cell}|w:2|k:c-A|w:3"})
+            got[cell] = excel.Selection.Address(False, False)
+        self.assertEqual(got, cases)
+        # pressed again: on the region's first row or column it stays, inside or beside data cells it goes on
+        twice = {"C11": "C11:C12", "G2": "G1:H3", "A9": "A9:A10", "B11": "1:1048576", "C3": "1:1048576"}
+        got = {}
+        for cell in twice:
+            self.conn.request("ui.input", {"script": f"m:2,2|g:{cell}|w:2|k:c-A|w:2|k:c-A|w:3"})
+            got[cell] = excel.Selection.Address(False, False)
+        self.assertEqual(got, twice)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class KeysAroundAMergedCellTest(_Live):
+    def test_active_cell_and_whole_lines_through_a_merged_cell(self):
+        # Excel 16 (measured 2026-11-28 by keys posted to its sheet window), B3:C4 merged: going to C4 makes B3 the
+        # active cell, so the keys go on from it; Shift+Space and Ctrl+Space take the lines the merged cell spans
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:E6").Value2 = 1
+        ws.Range("B3:C4").Merge()
+        cases = [("C4", "", "B3:C4", "B3"), ("C4", "k:RightArrow", "D3", "D3"), ("C4", "k:Home", "A3", "A3"),
+                 ("C4", "k:s-RightArrow", "B3:D4", "B3"), ("C4", "k:s-DownArrow", "B3:C5", "B3"),
+                 ("A4", "k:s-Space", "3:4", "A4"), ("E3", "k:s-Space", "3:4", "E3"), ("E2", "k:s-Space", "2:2", "E2"),
+                 ("B6", "k:c-Space", "B:C", "B6"), ("D6", "k:c-Space", "D:D", "D6")]
+        got = []
+        for start, keys, _, _ in cases:
+            self.conn.request("ui.input", {"script": f"m:2,2|g:{start}|w:3" + (f"|{keys}|w:3" if keys else "")})
+            got.append((start, keys, excel.Selection.Address(False, False), excel.ActiveCell.Address(False, False)))
+        self.assertEqual(got, cases)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class RemoveDuplicatesRefusedTest(_Live):
     def test_a_refused_remove_duplicates_says_only_why(self):
         # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no
