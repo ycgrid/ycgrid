@@ -510,6 +510,9 @@ ALLOWED = [
     ("*", "ctrl_enter", r"too large to fill", "Ctrl+Enter over billions of cells (whole rows of the sheet): refused with the reason"),
     ("*", "fill_down", r"too large", "Ctrl+D over billions of cells: refused with the reason"),
     ("*", "fill_right", r"too large", "Ctrl+R over billions of cells: refused with the reason"),
+    ("*", "insert_cells", r"too large",
+     "Insert Cells over billions of cells (D5 to the sheet's last cell) under a line with formats of its own: copying them "
+     "cell by cell is 17 billion styles, refused with the reason past 20,000,000 (RefuseInsertCells; seq521723)"),
     ("*", "format_painter", r"too large to (paint|copy the formats)",
      "Format Painter over billions of cells with a copy larger than one cell: refused with the reason, as a fill that large is"),
     ("*", "delete_cells", r"shift cells in a table", "shifting cells inside a table: Excel's own refusal"),
