@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- `Range("B:B").Formula = "=SUM(B:B)"` (one formula over whole columns or rows, read by every cell it writes) no
+  longer freezes YCGrid: the cells are written at once, as Ctrl+Enter writes them.
 - A circular reference on a sheet whose calculation is off stays reported when rows or columns are inserted or
   deleted there, and Undo gives a formula reading a circular reference back the value it showed before the step.
 - Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request

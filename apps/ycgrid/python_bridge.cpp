@@ -3030,10 +3030,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (!d.SetFormula(sheet, sr, sc, text, &err, engine::kSrcPython)) {
           err_code = "E_FORMULA";
         } else {
-          const auto clip = d.Copy(sheet, Rect::Cell(sr, sc));
-          for (uint32_t i = r.r0; i <= r.r1; ++i) {
-            for (uint32_t j = r.c0; j <= r.c1; ++j) {
-              if ((i != sr || j != sc) && !covered(i, j)) d.Paste(sheet, i, j, clip, engine::PasteMode::Formulas);
+          if (merges_in.empty() && !s->protection->on) {
+            // the cells at once, as Ctrl+Enter fills them: a paste a cell marked what read the range at every cell, and
+            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended
+            d.FillFrom(sheet, sr, sc, {r});
+          } else {
+            const auto clip = d.Copy(sheet, Rect::Cell(sr, sc));
+            for (uint32_t i = r.r0; i <= r.r1; ++i) {
+              for (uint32_t j = r.c0; j <= r.c1; ++j) {
+                if ((i != sr || j != sc) && !covered(i, j)) d.Paste(sheet, i, j, clip, engine::PasteMode::Formulas);
+              }
             }
           }
           // the format the first cell's formula gives its result goes to every cell without a format, whether or

@@ -2028,5 +2028,23 @@ class ValidationValueTest(_Live):
             self.assertEqual(self.ws.Range("A2").Validation.Value, ok, v)
 
 
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class OneFormulaOverWholeLinesTest(_Live):
+    def test_a_formula_reading_its_own_column_written_down_the_column(self):
+        # excel_diff found it: a paste a cell marked every reader of the column at each of its million cells, and
+        # Range("B:B").Formula = "=SUM(B:B)" never ended (Excel 16 writes it, measured 2026-11-29)
+        self.put({"B2": 10, "B3": 20})
+        t0 = time.time()
+        self.ws.Range("B:B").Formula = "=SUM(B:B)"
+        self.assertLess(time.time() - t0, 60)
+        self.assertEqual(self.ws.Range("B2").Formula, "=SUM(B:B)")
+        self.assertEqual(self.ws.Range("B1048576").Formula, "=SUM(B:B)")
+        t0 = time.time()
+        self.ws.Range("2:3").Formula = "=SUM(B:B)"
+        self.assertLess(time.time() - t0, 60)
+        self.assertEqual(self.ws.Range("A2").Formula, "=SUM(B:B)")
+        self.assertEqual(self.ws.Range("C3").Formula, "=SUM(D:D)")
+
+
 if __name__ == "__main__":
     unittest.main()
