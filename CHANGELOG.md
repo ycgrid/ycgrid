@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python: a fill over several areas follows Excel's rule: areas over the same columns take the first area's line,
+  others each fill from their own first line, and a one-line area at the sheet's edge raises.
 - Python: a Top 10 `AutoFilter` over a column that holds an error value raises, as Excel's does.
 - A fill over rows that hold a whole array entered with Ctrl+Shift+Enter writes over it, as Excel's; each row was
   refused on its own and the rows past the array were filled. From Python, Insert and Delete over several areas

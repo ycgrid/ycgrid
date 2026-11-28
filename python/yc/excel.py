@@ -9131,9 +9131,10 @@ class Range:
         self._fill(3)
 
     def _fill(self, d):
-        """Fill Down / Right / Up / Left. Several areas, as Excel 16 fills them (measured 2026-11-20): each column (row)
-        takes the cell of all the areas' that comes first in the fill's direction (FillDown: the topmost), and every
-        other cell of the areas in that column (row) gets it; only the first area was filled."""
+        """Fill Down / Right / Up / Left. Several areas, as Excel 16 fills them (measured 2026-11-20 and 2026-11-28):
+        areas spanning the same columns (rows) take, column by column, the cell that comes first in the fill's direction
+        (FillDown: the topmost) in every other cell of the areas; areas that don't are each filled from their own first
+        line; an area one line deep at the sheet's edge the fill comes from raises."""
         if len(self._areas) == 1:
             # one line deep in the fill's direction: Excel 16 fills it from the line beside it (measured 2026-11-20:
             # FillDown on B3 takes B2, FillUp on A3:C3 takes row 4, FillRight on B2:B4 column A); at the sheet's edge it
@@ -9167,6 +9168,18 @@ class Range:
         vertical = d in (0, 2)
         lo_end = d in (0, 1)  # the source is at the low end (top, left)
         ar = [tuple(a) for a in self._areas]
+        name = ("FillDown", "FillRight", "FillUp", "FillLeft")[d]
+        # an area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
+        # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4)
+        for a in ar:
+            last = a[2] if a[2] != ROW_END else 1048575
+            if (vertical and a[0] == last and (a[0] == 0 if lo_end else last >= 1048575)) or \
+                    (not vertical and a[1] == a[3] and (a[1] == 0 if lo_end else a[3] >= MAX_COLS - 1)):
+                raise ApplicationDefinedError(f"{name} method of Range class failed: there is no row or column beside an area to fill it from")
+        # areas that don't all span the same columns (rows, for a fill across) are filled each from its own first line,
+        # one line deep filling nothing (Excel 16, measured 2026-11-28: B2:C2,B4 and B2:C2,B4:C4,E6 change nothing,
+        # B2:B4,C2:C4 fills each column from row 2); the first area's line went over the others
+        spans = {(a[1], a[3]) if vertical else (a[0], a[2] if a[2] != ROW_END else 1048575) for a in ar}
         # a protected sheet: one locked cell among the cells any area fills and nothing is filled (Excel 16, measured
         # 2026-11-28: A1:B2,D4:E5 with B:D unlocked raises and leaves B1:B2 as they were); the first area was filled
         if self.Worksheet.ProtectContents:
@@ -9180,6 +9193,11 @@ class Range:
                     continue
                 if Range._from(self._sheet, [tgt]).Locked is not False:
                     raise ProtectedError()
+        if len(spans) > 1:
+            for a in ar:
+                if ((a[2] if a[2] != ROW_END else 1048575) > a[0]) if vertical else a[3] > a[1]:
+                    _rq("range.fill", sheet=self._sheet, rect=list(a), dir=d)
+            return
         # the source line (row for a vertical fill, column otherwise) of each column (row) the areas cover
         src = {}
         for a in ar:
