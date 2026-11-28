@@ -778,6 +778,21 @@ class PivotTailTest(_Live):
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class FunctionArgumentsSizeTest(_Live):
+    def test_function_arguments_keeps_its_size_as_boxes_are_added(self):
+        # Shift+F3 on =SUM(A1,B1): the box for number3 comes a frame later, and the dialog, sized when it opened,
+        # grew a scroll bar (chaos seed 8150); Excel's dialog keeps one size, five boxes and the rest scrolling
+        from yc import ui
+
+        for f in ("=SUM(A1,B1)", "=MAX(1,2,3,4,5,6,7)", "=ABS(1)"):
+            self.ws.Range("C3").Formula = f
+            self.conn.request("ui.input", {"script": "m:2,2|g:C3|w:2|k:s-F3|w:8"})
+            self.assertEqual(ui.state().get("dialog_title") or "Function Arguments", "Function Arguments")
+            self.assertNotIn("Function Arguments", ui.state().get("clipped_windows") or [], f)
+            self.conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3"})
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class ValidationValueTest(_Live):
     def test_a_typed_list_counts_case_and_drops_the_spaces_around(self):
         from yc import excel

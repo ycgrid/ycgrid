@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Function Arguments keeps one size, five argument boxes and the rest scrolling, as Excel's: Shift+F3 on
+  `=SUM(A1,B1)` added a box after it opened and pushed OK and Cancel under its edge.
 - Go To Special and `SpecialCells`: an array's values are no constants, every cell of an array entered with
   Ctrl+Shift+Enter is a formula, and areas that end on different rows no longer split the next ones (G2:G4 came
   out G2:G3,G4). From Python, `Locked` over part of such an array raises, Fill Right / Left over whole columns of

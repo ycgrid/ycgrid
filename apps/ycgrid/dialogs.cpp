@@ -3046,7 +3046,10 @@ void DrawFunctionArgs(AppState& s) {
   ImGui::Separator();
   // one row per argument: its name (bold when required), the box (cells picked with its button), its value
   const float label_w = S(140), box_w = S(250);
-  if (ImGui::BeginChild("##args", ImVec2(0, std::min(S(300), (ImGui::GetFrameHeightWithSpacing() + S(4)) * static_cast<float>(d.names.size()) + S(8))), ImGuiChildFlags_None)) {
+  // five rows whatever the function, the rest scrolling, as Excel's dialog keeps one size: grown with the boxes a
+  // repeating argument adds (SUM's number3 once number2 is filled, the frame after Shift+F3 on =SUM(A1,B1)), the
+  // dialog, sized when it opened, grew a scroll bar and cut OK and Cancel under its edge (chaos seed 8150)
+  if (ImGui::BeginChild("##args", ImVec2(0, (ImGui::GetFrameHeightWithSpacing() + S(4)) * 5.0f + S(8)), ImGuiChildFlags_None)) {
     for (size_t i = 0; i < d.names.size(); ++i) {
       ImGui::PushID(static_cast<int>(i));
       ImGui::AlignTextToFramePadding();
