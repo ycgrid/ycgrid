@@ -173,6 +173,7 @@ void Document::CountBlock(BlockReason why) {
   // the next area's allowed check (Delete Sheet Rows over areas) showed the protected-sheet message (basics seq270330)
   block_pivot_ = block_pivot_shift_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = false;
   block_merge_size_ = block_table_shift_ = block_filter_shift_ = block_too_large_ = block_table_merge_ = false;
+  block_table_fill_ = false;
   block_array_ = why == BlockReason::Array;  // every refusal says whether it was this one (the UI picks the message by it)
   if (block_counter) block_counter->fetch_add(1, std::memory_order_relaxed);
   if (block_reason) block_reason->store(static_cast<int>(why), std::memory_order_relaxed);
@@ -359,16 +360,28 @@ bool Document::RefuseMergedSort(uint32_t sheet, const Rect& rect) {
     covered += m.Rows() * m.Cols();
   }
   if (any && (bad || covered != rect.Rows() * rect.Cols())) {
-    CountBlock(BlockReason::MergeSize);
-    block_sheet_ = sheet;
-    block_cells_ = rect;
-    block_range_ = -1;
-    block_python_ = python_call;
-    block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_table_shift_ = false;
-    block_merge_size_ = true;
+    NoteMergeSizeBlock(sheet, rect);
     return true;
   }
   return false;
+}
+
+void Document::NoteMergeSizeBlock(uint32_t sheet, const Rect& rect) {
+  CountBlock(BlockReason::MergeSize);
+  block_sheet_ = sheet;
+  block_cells_ = rect;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_merge_size_ = true;
+}
+
+void Document::NoteTableFillBlock(uint32_t sheet, const Rect& rect) {
+  CountBlock(BlockReason::TableFill);
+  block_sheet_ = sheet;
+  block_cells_ = rect;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_table_fill_ = true;
 }
 
 namespace {

@@ -571,6 +571,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### The sheet: selection, editing, objects
 
+- What a key does over merged cells is measured by the key, not through the object model: Ctrl+D and Ctrl+R act on
+  the selection grown over the merged cells and copy the block a merged cell makes (`FillKeysOverMerges`), where
+  `Range.FillDown` over part of one does nothing; the keys wrote through merged cells while Python matched Excel.
 - Enter and Tab move the active cell; Shift reverses them and never extends the selection: a step helper that
   extends on Shift (`step_to`, for Shift+arrows) is called from Enter / Tab with `step_moves` set, or Shift+Enter
   on one cell selected two cells and stayed put.

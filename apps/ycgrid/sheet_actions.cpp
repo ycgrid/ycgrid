@@ -2181,8 +2181,14 @@ void FillSelection(AppState& s, int dir) {
   const std::vector<uint32_t> group = GroupTargets(s, focus);  // grouped sheets fill too (Excel)
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    for (const uint32_t sheet : group) {
+    // one line takes the line before it (Ctrl+D on a single row copies the row above)
+    const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
+                          : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}
+                                                                 : a;
     if (dir == 0 && d.FillDownShown(sheet, a)) {
       // a filtered list: the top row went into the rows it shows only (Excel)
+    } else if ((dir == 0 || dir == 1) && d.FillKeysOverMerges(sheet, with_src, dir)) {
+      // merged cells: the block they make repeated, nothing, or refused (Excel)
     } else if (dir == 0) {
       if (a.r0 == a.r1 && a.r0 > 0) d.FillDown(sheet, Rect{a.r0 - 1, a.c0, a.r1, a.c1}, false);  // Ctrl+D on a single row: copy the row above
       else d.FillDown(sheet, a);
@@ -2190,7 +2196,9 @@ void FillSelection(AppState& s, int dir) {
       // Fill Right beside a table grows it in a step of its own after the fill's (Excel 16's first Ctrl+Z takes back
       // the growth only; Fill Down's one Ctrl+Z takes back both, measured by keys): the next post makes it
       d.defer_table_growth = true;
-      if (a.c0 == a.c1 && a.c0 > 0) d.FillRight(sheet, Rect{a.r0, a.c0 - 1, a.r1, a.c1}, false);
+      if (d.FillRightShown(sheet, a)) {
+        // a filtered list: each run of rows it shows filled on its own, the hidden rows left (Excel's Ctrl+R)
+      } else if (a.c0 == a.c1 && a.c0 > 0) d.FillRight(sheet, Rect{a.r0, a.c0 - 1, a.r1, a.c1}, false);
       else d.FillRight(sheet, a);
       d.defer_table_growth = false;
     } else if (dir == 2 && d.FillDownShown(sheet, a, true)) {

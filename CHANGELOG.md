@@ -39,6 +39,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Ctrl+D and Ctrl+R over merged cells work as in Excel: a merged cell crossing the first row or column is copied
+  as a block, a selection that is only that block fills nothing, and merged cells of another size are refused with
+  Excel's message; they wrote into the merged cells.
+- Ctrl+R copying a column that is part inside a table and part below it is refused with Excel's message.
+- Ctrl+R over a filtered list fills the rows it shows and leaves the rows the filter hides, as Excel does; it
+  filled the hidden rows too.
 - Enter and Tab leave an active cell in a hidden row or column where it is, as Excel does; they moved to the next
   cell shown.
 - A cell picked inside a merged cell makes the merged cell's first cell active, so the arrows, Home and
