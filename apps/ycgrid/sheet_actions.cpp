@@ -518,6 +518,27 @@ bool RefusePartOfArray(AppState& s, uint32_t sheet, const std::vector<Rect>& are
 // header, whose text is the entry's as text: the fill then starts from the first cell of the selection that isn't a
 // header, typed again there, so the data cells get the entry as typed (1 Ctrl+Enter over E2:E6 beside a table: E2 the
 // header "1", E3:E6 the number 1, Excel 16 measured by keys); the header is made text again at Commit
+// Ctrl+Enter over merged cells writes each merged cell's first cell only, its other cells keep what they hold (Excel
+// 16, measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3); they took the entry too
+static std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas) {
+  for (const Rect& m : *s.merges) {
+    if (m.IsCell() || std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m); })) continue;
+    std::vector<Rect> tails;
+    if (m.c1 > m.c0) tails.push_back(Rect{m.r0, m.c0 + 1, m.r0, m.c1});
+    if (m.r1 > m.r0) tails.push_back(Rect{m.r0 + 1, m.c0, m.r1, m.c1});
+    for (const Rect& t : tails) {
+      std::vector<Rect> next;
+      for (const Rect& a : areas) {
+        if (!a.Intersects(t)) next.push_back(a);
+        else for (const Rect& p : engine::SubtractRect(a, t)) next.push_back(p);
+      }
+      areas = std::move(next);
+    }
+    if (areas.size() > 100'000) break;  // a whole column of merged cells: the rest as it is
+  }
+  return areas;
+}
+
 static bool FillSourceCell(Document& d, uint32_t sheet, const std::vector<Rect>& areas, std::string_view text, bool r1c1, uint32_t* r, uint32_t* c) {
   const model::Sheet* s = d.S(sheet);
   if (!s || s->tables->empty()) return true;
@@ -650,7 +671,14 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   std::vector<Rect> areas;
   if (array) areas = SelAreas(s);
   // Ctrl+Enter in a filtered list fills the rows it shows (Excel)
-  if (const model::Sheet* fsh = s.snap ? s.snap->Sheet(sheet) : nullptr; array && fsh) areas = engine::FilterShownRuns(*fsh, areas);
+  // an active cell the filter hides takes the entry only to give it to them, and keeps what it held (Excel 16,
+  // measured by keys 2026-11-29: 7 with Ctrl+Enter over B2:C3, row 2 filtered out, fills B3:C3 alone)
+  bool keep_active = false;
+  if (const model::Sheet* fsh = s.snap ? s.snap->Sheet(sheet) : nullptr; array && fsh) {
+    areas = engine::FilterShownRuns(*fsh, areas);
+    if (!fsh->merges->empty()) areas = WithoutMergedTails(*fsh, std::move(areas));
+    keep_active = std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Contains(r, c); });
+  }
   std::string error;
   const model::RichText rich = model::RemapRuns(s.edit_rich, e.text);
   // a line break (Alt+Enter) turns Wrap Text on, and the row grows to fit the text, as in Excel
@@ -681,14 +709,16 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return;
       }
     }
-    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas](Document& d) {
+    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
+      const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
       if (!d.SetInput(sheet, r, c, text, &err, engine::kSrcUser, r1c1)) return;
       uint32_t fr = r, fc = c;
       if (!FillSourceCell(d, sheet, areas, text, r1c1, &fr, &fc)) return;
       d.FillFrom(sheet, fr, fc, areas);
       FillEntryFormat(d, sheet, fr, fc, fmt0, areas);
+      if (keep_active) d.Paste(sheet, r, c, kept);
     });
     s.SetStatus(TR("Filling ") + std::to_string(fill_cells) + TR(" cells..."), 3.0);
     e.active = false;
@@ -713,6 +743,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     d.Begin(label);
     d.param_commit = param;
     const uint32_t fmt_before = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
+    const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
     const bool r_ok = d.SetInput(sheet, r, c, text, error, engine::kSrcUser, r1c1);
     d.param_commit = false;
     if (r_ok && extend) d.ExtendList(sheet, r, c);
@@ -751,6 +782,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         d.FillFrom(sheet, fr, fc, areas);
         FillEntryFormat(d, sheet, fr, fc, fmt_before, areas);
       }
+      if (keep_active) d.Paste(sheet, r, c, kept);
     }
     d.Commit();
     d.GrowDeferredTables();

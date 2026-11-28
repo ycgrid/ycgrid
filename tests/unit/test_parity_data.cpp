@@ -705,6 +705,29 @@ TEST_CASE("Ctrl+D and Ctrl+R over merged cells repeat the block they make, or fi
   }
 }
 
+TEST_CASE("Ctrl+Enter over a table's column and the rows under it grows the table, as Excel's") {
+  // Excel 16 (measured by keys 2026-11-29): 7 with Ctrl+Enter over C2:C9 beside a table in A1:E6 makes it A1:E9, its
+  // calculated column =B2*2 filled down to row 9; the table stayed A1:E6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(),
+            r == 1 ? std::string("h") + std::to_string(c + 1) : std::to_string(r * 10 + c + 1));
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+  t.d.defer_table_growth = true;
+  t.d.Begin("Enter");
+  t.d.SetInput(sh, 1, 2, "7");
+  t.d.FillFrom(sh, 1, 2, {yctest::Doc::Range("C2:C9")});
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.S(sh)->tables->size() == 1);
+  CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E9"));
+  CHECK(t.T("C9") == "7");
+}
+
 TEST_CASE("Fill Right copying a column part inside a table and part outside it is refused, as Excel's") {
   // Excel 16 (measured 2026-11-29 by Ctrl+R, a table in A1:E6): C2:C9 copies B2:B9 and A5:B7 copies A5:A7, both
   // refused with "...fill data in a way that tables don't support"; E2:F4 copies E2:E4, inside it, and fills

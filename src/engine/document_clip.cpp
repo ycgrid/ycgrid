@@ -1243,6 +1243,13 @@ void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vecto
   if (defer_table_growth && S(sheet) && !S(sheet)->tables->empty()) {
     for (const Rect& a : areas) {
       if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
+      // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
+      // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29)
+      for (const auto& t : *S(sheet)->tables) {
+        if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
+            deferred_growth_.size() < 4096)
+          deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, a.r1, a.c1});
+      }
     }
   }
   uint64_t total = 0;

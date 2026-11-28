@@ -1012,7 +1012,11 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       const auto& sel = s.FocusView().sel;
       if (!sh || sel.act_r == 0 || Editing(s)) return;
-      const uint32_t r = sel.act_r - 1, c = sel.act_c;
+      // the cell above that a filter shows: rows a filter hides are passed over, rows hidden by hand aren't (Excel 16,
+      // measured by keys 2026-11-29: C3 under C2 filtered out takes C1, under C2 hidden by hand takes C2)
+      uint32_t r = sel.act_r - 1;
+      while (r > 0 && engine::FilterHidRow(*sh, r)) --r;
+      const uint32_t c = sel.act_c;
       std::string text;
       if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
       else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");

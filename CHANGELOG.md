@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Ctrl+Enter writes only the first cell of each merged cell in the selection, leaves an active cell that a filter
+  hides as it was, and grows a table when the selection runs past its last row, as Excel does.
+- Ctrl+' and Ctrl+Shift+" copy from the nearest cell above that a filter shows.
 - Ctrl+D and Ctrl+R over merged cells work as in Excel: a merged cell crossing the first row or column is copied
   as a block, a selection that is only that block fills nothing, and merged cells of another size are refused with
   Excel's message; they wrote into the merged cells.
