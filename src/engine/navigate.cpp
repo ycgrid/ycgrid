@@ -401,6 +401,25 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       break;
     }
   }
+  // a cell found inside a merged cell brings all of it, past the range asked too (Excel 16, measured 2026-11-29 with
+  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone
+  if (!s.merges->empty() && !cells.empty()) {
+    std::unordered_set<uint64_t> have;
+    for (const core::CellPos& p : cells) have.insert((uint64_t{p.row} << 16) | p.col);
+    for (const core::Rect& m : *s.merges) {
+      if (m.IsCell() || m.Count() > kMax) continue;
+      bool hit = false;
+      for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
+      }
+      if (!hit) continue;
+      for (uint32_t r = m.r0; r <= m.r1 && cells.size() < kMax; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1; ++c) {
+          if (have.insert((uint64_t{r} << 16) | c).second) cells.push_back(core::CellPos{r, c});
+        }
+      }
+    }
+  }
   return CellsToRects(std::move(cells));
 }
 

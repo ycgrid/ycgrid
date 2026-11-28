@@ -1940,6 +1940,31 @@ class FormatKeysInStatesTest(_Live):
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TableFirstRowInsertTest(_Live):
+    def test_a_row_inserted_at_a_tables_first_data_row_takes_its_calculated_column(self):
+        # Excel 16 (measured 2026-11-29: Range("2:3").Insert into A1:E6 with =B2*C2 down D fills D2 and D3): the
+        # object model and Ctrl+Shift+= alike; the new rows were left empty
+        ws = self.ws
+        got = []
+        for how in ("rows", "keys"):
+            for lo in list(ws.ListObjects):
+                lo.Unlist()
+            ws.Cells.Clear()
+            ws.Range("A1:E6").Value = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000],
+                                       ["MSFT", 20, 2.25, None, 45001], ["TSMC", 30, 3, None, 45002],
+                                       ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+            for r in range(2, 7):
+                ws.Range(f"D{r}").Formula = f"=B{r}*C{r}"
+            ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+            if how == "rows":
+                ws.Range("2:3").Insert()
+            else:
+                self.conn.request("ui.input", {"script": "m:2,2|g:B2|w:2|k:c-s-Equal|w:4"})
+            got.append((how, ws.Range("D2").Formula, ws.Range("D3").Formula))
+        self.assertEqual(got, [("rows", "=B2*C2", "=B3*C3"), ("keys", "=B2*C2", "=B3*C3")])
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class RemoveDuplicatesRefusedTest(_Live):
     def test_a_refused_remove_duplicates_says_only_why(self):
         # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no

@@ -1185,6 +1185,8 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
     for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
       if (S(sheet)->GetFormula(at - 1, c)) Paste(sheet, at, c, Copy(sheet, Rect::Cell(at - 1, c)), PasteMode::Formulas);
     }
+  } else if (t3 && at == t3->Data().r0) {
+    FillCalculatedColumns(sheet, at, 1);  // at the first data row: the column's formula from the rows under it (Excel)
   }
   return true;
 }

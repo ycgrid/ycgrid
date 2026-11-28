@@ -705,6 +705,46 @@ TEST_CASE("Ctrl+D and Ctrl+R over merged cells repeat the block they make, or fi
   }
 }
 
+TEST_CASE("Rows inserted at a table's first data row take its calculated column, as Excel's") {
+  // Excel 16 (measured 2026-11-29 through Range("2:3").Insert, A1:E6 a table with =B2*C2 down D): D2 and D3 get
+  // =B2*C2 and =B3*C3; they were left empty, while rows inserted further down took it
+  auto table = [](yctest::Doc& t, bool other_in_d3) {
+    const uint32_t sh = t.sheet();
+    const char* head[] = {"Name", "Qty", "Price", "Total", "When"};
+    for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), head[c]);
+    for (int r = 2; r <= 6; ++r) {
+      const std::string n = std::to_string(r);
+      t.Set(("B" + n).c_str(), std::to_string(r * 10));
+      t.Set(("C" + n).c_str(), "2");
+      t.Set(("D" + n).c_str(), other_in_d3 && r == 3 ? "=B3+C3" : "=B" + n + "*C" + n);
+    }
+    REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+    return sh;
+  };
+  {
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    t.d.InsertRows(sh, 1, 2);
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+    CHECK(t.F("D4") == "=B4*C4");
+    CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E8"));
+  }
+  {  // Ctrl+Shift+= on the table's first data row (a table row inserted above it) alike
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    REQUIRE(t.d.TableInsertRow(sh, t.d.S(sh)->tables->front().id, 0));
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+  }
+  {  // the first two data rows hold different formulas: no calculated column to continue
+    yctest::Doc t;
+    const uint32_t sh = table(t, true);
+    t.d.InsertRows(sh, 1, 1);
+    CHECK(t.F("D2").empty());
+  }
+}
+
 TEST_CASE("The unlocked parts of a selection on a protected sheet, for Ctrl+Enter") {
   // Excel 16 (measured by keys 2026-11-29): B2:C4 unlocked, 7 with Ctrl+Enter over B2:D4 fills B2:C4 and says the
   // sheet is protected; over C2:C5 it fills C2:C4
