@@ -607,7 +607,9 @@ void RegisterCommands(AppState& s) {
   auto border = [&s](engine::BorderPreset p, model::LineStyle ls = model::LineStyle::Thin) {
     return [&s, p, ls](Command&) {
       if (Editing(s)) return;
-      const auto areas = SelAreas(s);
+      // a filtered list: each run of rows it shows gets the borders as a range of its own (Excel 16: Outside Borders
+      // over B2:C5 with row 2 filtered out outlines B3:C5, measured by keys 2026-11-29)
+      const auto areas = FormatAreas(s);
       const uint32_t sheet = s.focus_sheet;
       const uint32_t color = BorderPenColor();  // Line Color colors the menu's borders too (Excel)
       s.engine->PostUser(TR("Borders"), [=](Document& d) {
