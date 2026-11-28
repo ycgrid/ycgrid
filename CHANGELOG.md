@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Enter and Tab leave an active cell in a hidden row or column where it is, as Excel does; they moved to the next
+  cell shown.
 - A cell picked inside a merged cell makes the merged cell's first cell active, so the arrows, Home and
   Shift+arrows go on from it as in Excel; Shift+Space and Ctrl+Space take every line a merged cell they cross spans.
 - Ctrl+A from an empty cell right of or under data selects the whole sheet, as Excel does; one inside the data or

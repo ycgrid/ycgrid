@@ -3810,6 +3810,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       // one merged cell selected is a single cell: Enter and Tab leave it from its edges
       if (s.IsCell() || s == am) {
+        // the active cell in a hidden row or column (picked by the Name Box, Go To or a script): Enter, Tab and their
+        // Shift forms leave it where it is (Excel 16, measured 2026-11-28 by keys, hidden by hand and by a filter:
+        // A3, B3 and E3 in hidden row 3, C4 in hidden column C); YCGrid moved to the next cell shown
+        if (sheet.rows->IsHidden(r) || sheet.cols->IsHidden(c)) return;
         if (!tab && dir == 1 && selst.TabFrom() != UINT32_MAX) {  // the row typed with Tab: Enter starts the next one
           move_to(next(*sheet.rows, am.r1, +1, row_limit), selst.TabFrom(), false);
           selst.tab_from = UINT32_MAX;

@@ -1170,6 +1170,27 @@ class KeysAroundAMergedCellTest(_Live):
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class KeysFromAHiddenCellTest(_Live):
+    def test_enter_and_tab_leave_a_hidden_active_cell(self):
+        # Excel 16 (measured 2026-11-28, each case in a fresh Excel): from A3 in hidden row 3 or C4 in hidden column C,
+        # Enter, Shift+Enter, Tab and Shift+Tab move nothing; the arrows go on (A3, Right, Right is D3)
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:E6").Value2 = 1
+        ws.Rows(3).Hidden = True
+        ws.Columns(3).Hidden = True
+        cases = [("A3", "k:Enter", "A3"), ("A3", "k:Tab", "A3"), ("A3", "k:s-Enter", "A3"), ("E3", "k:s-Tab", "E3"),
+                 ("C4", "k:Enter", "C4"), ("C4", "k:Tab", "C4"), ("A3", "k:RightArrow|w:2|k:RightArrow", "D3"),
+                 ("B2", "k:Enter", "B4"), ("D2", "k:Enter", "D4")]
+        got = []
+        for start, keys, _ in cases:
+            self.conn.request("ui.input", {"script": f"m:2,2|g:{start}|w:3|{keys}|w:3"})
+            got.append((start, keys, excel.ActiveCell.Address(False, False)))
+        self.assertEqual(got, cases)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class RemoveDuplicatesRefusedTest(_Live):
     def test_a_refused_remove_duplicates_says_only_why(self):
         # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no
