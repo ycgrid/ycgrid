@@ -40,7 +40,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ### Fixed
 - Python: `Range("B:B").EntireRow.Insert()` inserts the rows (it did nothing); `Range.DataSeries` over several areas
-  fills each; `AdvancedFilter` over several areas raises, as Excel's; `Cells(0)` is the cell before the first in its
+  fills each; `AdvancedFilter` over several areas or over one row raises, as Excel's; `Cells(0)` is the cell before the first in its
   row (`Range("B2:C3").Cells(0)` is A2), as in Excel.
 - `Range("B:B").Formula = "=SUM(B:B)"` (one formula over whole columns or rows, read by every cell it writes) no
   longer freezes YCGrid: the cells are written at once, as Ctrl+Enter writes them.

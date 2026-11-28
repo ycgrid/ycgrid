@@ -9047,6 +9047,8 @@ class Range:
         """Filter this list with a criteria range: Action xlFilterInPlace (hide the other rows; ShowAllData shows them) or xlFilterCopy."""
         if len(self._areas) > 1:  # Excel 16 raises (measured 2026-11-29); the first area was filtered alone
             raise ApplicationDefinedError("AdvancedFilter doesn't work on multiple selections")
+        if self._nrows(self._a) < 2:  # a list is its header and a row at least: one row raises (Excel 16, measured)
+            raise ApplicationDefinedError("The list range for AdvancedFilter needs a header row and data")
         copy = Action == xlFilterCopy
         if copy and CopyToRange is None:
             raise ApplicationDefinedError("xlFilterCopy needs CopyToRange")

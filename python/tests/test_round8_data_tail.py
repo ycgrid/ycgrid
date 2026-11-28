@@ -2078,6 +2078,11 @@ class ExcelDiffMoreTest(_Live):
     def test_an_advanced_filter_over_several_areas_is_refused(self):
         with self.assertRaises(Exception):
             self.ws.Range("A1:B2,D4:E5").AdvancedFilter(1, None, None, True)
+        # a list of one row too (A1, B3, A1:E1; measured 2026-11-29), where A1:A2 filters
+        for one in ("A1", "B3", "A1:E1"):
+            with self.assertRaises(Exception):
+                self.ws.Range(one).AdvancedFilter(1, None, None, True)
+        self.ws.Range("A1:A2").AdvancedFilter(1, None, None, True)
 
 
 if __name__ == "__main__":
