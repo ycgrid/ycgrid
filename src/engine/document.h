@@ -927,6 +927,9 @@ class Document : public formula::SheetResolver {
   void RecalcRange(uint32_t sheet, const Rect& rect);
   // Range.Dirty: the formulas of rect wait to be calculated again (calculated at the next Recalc)
   void MarkDirty(uint32_t sheet, const Rect& rect);
+  // precision as displayed: the formulas of regions and the arrays spilling into them wait to be calculated under
+  // the formats the cells show now (a step's formats, Undo and Redo of them)
+  void CalculateUnderNewFormats(const std::vector<CellChange>& regions);
   // the Python host is ready or registered its functions: every distinct call of a Python function (or WEBSERVICE)
   // is asked again by one of its formulas; the cells show their values until the answer comes, and the other
   // formulas of the call are calculated again only when it differs. Formulas calculated without a host are all

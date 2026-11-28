@@ -1839,3 +1839,42 @@ TEST_CASE("doc_fuzz --xlsx seed 2400534: an array reads a lookup that never read
   CHECK(u.N("B4") == 0);
   CHECK(u.T("C4").empty());
 }
+
+TEST_CASE("Fuzz found: with precision as displayed, a new format on a spilled value takes it back from the array") {
+  // doc_fuzz --xlsx --gaps seed 24006751937: =SEQUENCE(3) in D9, D10:D11 in #,##0.0, (2 shows 0.0, kept as 0), then
+  // # ?/?: D10 kept 0 until a calculation from the file spilled 2 again. A format a value was rounded to goes with the
+  // array's next result, as a formula's own cell is calculated again under its new format
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "=1+1");
+  t.Set("D9", "=SEQUENCE(3)");
+  t.d.Recalc();
+  t.d.SetPrecisionAsDisplayed(true);
+  auto format = [&](const char* range, const char* code) {
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(code);
+    t.d.Begin("format");
+    t.d.ModifyStyle(sh, yctest::Doc::Range(range), [nf](model::Style& s) { s.numfmt = nf; });
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  format("A1", "#,##0.0,");
+  format("D10:D11", "#,##0.0,");
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("D10") == 0);
+  format("A1", "# ?/?");
+  format("D10:D11", "# ?/?");
+  const double a1 = t.N("A1"), d10 = t.N("D10"), d11 = t.N("D11");
+  t.d.RecalcAll();
+  CHECK(t.N("A1") == a1);
+  CHECK(t.N("D10") == d10);
+  CHECK(t.N("D11") == d11);
+  CHECK(d10 == 2);
+  CHECK(d11 == 3);
+  // Undo of the format: the values under #,##0.0, again
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.N("D10") == 0);
+  REQUIRE(t.d.Redo());
+  t.d.Recalc();
+  CHECK(t.N("D10") == 2);
+}

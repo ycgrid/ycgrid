@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- With Set precision as displayed on, a formula's result and a dynamic array's spilled values follow a new number
+  format of their cells (and its Undo and Redo); a value rounded to the old format stayed until the file was
+  opened again.
 - Rows inserted at a table's first data row (Insert, Ctrl+Shift+=) take its calculated column's formula, as rows
   inserted further down did and as in Excel.
 - Go To Special (and `Range.SpecialCells`) returns the whole merged cell when it finds a cell inside one, as Excel

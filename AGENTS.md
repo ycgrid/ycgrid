@@ -723,6 +723,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cells at Commit; turned off, it calculates the formulas again (Excel 16, measured). Rounding to what a cell shows
   reads the formatter's own digits (`RoundAsShown` through `SplitDigits`), never a second rounding of its own: the
   binary `round(x * 100)` stored -75.19 for a cell showing -75.20 (gaps_fuzz seed 61311).
+- A value derived under a cell's format (precision as displayed rounds a result to what it shows) is derived again
+  when the format changes, in the step and in its Undo and Redo (`CalculateUnderNewFormats`): a spilled value kept
+  the old rounding until a reopen calculated the array again (doc_fuzz --xlsx --gaps seed 24006751937).
 - What only one path does goes where that path is, not where every path meets: a formula entered on a sheet whose
   calculation is off shows 0, and that 0 set in `RegisterFormulaCell` (Undo, moves, copies and inserts register
   formulas too) made Undo there show 0 (doc_fuzz --gaps 700022). Ask which paths reach the shared code first.
