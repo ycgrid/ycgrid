@@ -194,10 +194,19 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
 
 }  // namespace
 
+std::vector<Rect> FormatAreas(AppState& s) {
+  std::vector<Rect> areas = SelAreas(s);
+  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(s.focus_sheet) : nullptr; sh && !areas.empty()) {
+    for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
+    areas = engine::FilterShownRuns(*sh, areas);
+  }
+  return areas;
+}
+
 void ApplyStyle(AppState& s, const std::string& label, std::function<void(model::Style&)> fn) {
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting cells ends cut / copy mode (a later Enter mustn't paste over the selection)
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const auto fit = RowsToFit(s, sheet, areas, &fn);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets get the format too (Excel)
@@ -2669,7 +2678,7 @@ void ApplyNumberFormat(AppState& s, const std::string& code, const std::string& 
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting ends cut / copy mode
   // format code strings must be interned on the engine thread (the style table is only written there)
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const auto widen = ColumnsToWidenForFormat(s, sheet, areas, code);
   for (const auto& [c, px] : widen) s.auto_widened[{sheet, c}] = px;

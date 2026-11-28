@@ -168,7 +168,7 @@ const NamedFormat kFormats[] = {
 bool Editing(AppState& s) { return s.edit.active; }
 
 void SetFontName(AppState& s, const std::string& name) {
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   s.engine->PostUser(TR("Font"), [=](Document& d) {
     const uint32_t id = d.wb_mut().styles.mut().InternString(name);
@@ -180,7 +180,7 @@ void SetFontSize(AppState& s, float pt) {
   if (pt < 1 || pt > 409) return;
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting cells ends cut / copy mode
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const std::function<void(model::Style&)> fn = [pt](model::Style& x) { x.font_size = pt; };
   const auto fit = FitRowsForStyle(s, sheet, areas, fn, nullptr);

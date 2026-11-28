@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Bold, Italic, the font, its size and the number formats over a filtered list go to the rows it shows, as Excel
+  does, whole rows and columns too; the rows the filter hid took them.
 - Ctrl+Enter on a protected sheet fills the unlocked cells of the selection and says the sheet is protected for the
   others, as Excel does; it filled the active cell only. Ctrl+' under a dynamic array's spilled value copies the
   array's formula, as Excel does; it copied the value.
