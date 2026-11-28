@@ -9630,6 +9630,10 @@ class Range:
         return self._differences(Comparison, False)
 
     def _trace(self, method, direct):
+        # a protected sheet traces nothing: Excel 16 raises for Precedents, Dependents and their Direct forms there,
+        # unlocked cells too (measured 2026-11-29), as the ribbon's Trace buttons are grayed
+        if _rq("protect.get", sheet=self._sheet)["on"]:
+            raise ApplicationDefinedError("No cells were found.")
         areas = []
         for a in self._areas:
             areas += [tuple(x) for x in _rq(method, sheet=self._sheet, rect=list(a), direct=direct) if tuple(x) not in areas]

@@ -1965,6 +1965,31 @@ class TableFirstRowInsertTest(_Live):
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TraceOnAProtectedSheetTest(_Live):
+    def test_precedents_and_dependents_raise_on_a_protected_sheet(self):
+        # Excel 16 (measured 2026-11-29): with B:D unlocked and the sheet protected, Precedents, DirectPrecedents,
+        # Dependents and DirectDependents of D2 (=B2*C2) and B2 raise; Dependents gave $D$2
+        ws = self.ws
+        ws.Unprotect()
+        ws.Cells.Clear()
+        ws.Range("B2").Value2 = 2
+        ws.Range("C2").Value2 = 3
+        ws.Range("D2").Formula = "=B2*C2"
+        ws.Range("E2").Formula = "=D2+1"
+        self.assertEqual(ws.Range("D2").Precedents.Address(), "$B$2:$C$2")
+        self.assertEqual(ws.Range("B2").Dependents.Address(), "$D$2:$E$2")
+        ws.Range("B:D").Locked = False
+        ws.Protect()
+        try:
+            for cell in ("D2", "B2"):
+                for prop in ("Precedents", "DirectPrecedents", "Dependents", "DirectDependents"):
+                    with self.assertRaises(Exception, msg=f"{cell}.{prop}"):
+                        getattr(ws.Range(cell), prop)
+        finally:
+            ws.Unprotect()
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class RemoveDuplicatesRefusedTest(_Live):
     def test_a_refused_remove_duplicates_says_only_why(self):
         # Data > Remove Duplicates over A1:C6 holding B3:C4 merged: the refusal (merged cells of one size), and no
