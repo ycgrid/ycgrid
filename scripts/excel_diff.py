@@ -250,6 +250,38 @@ def setup(ws, side, state, missing):
     elif state == "hidden":
         ws.Rows(3).Hidden = True
         ws.Columns(3).Hidden = True
+    elif state == "rules":  # what follows the cells beside their contents: validation, a rule, a note
+        ws.Range("B2:B6").Validation.Add(3, 1, 1, "10,20,30,40,50")
+        ws.Range("C2:C6").FormatConditions.Add(1, 5, "=2")
+        ws.Range("B3").AddComment("n")
+
+
+def marks(ws):
+    """state "rules": for A1:F8, which cells have validation (V), a conditional format (F) and a note (N)."""
+    out = []
+    for r in range(1, 9):
+        row = []
+        for c in range(1, 7):
+            cell = ws.Cells(r, c)
+            m = ""
+            try:
+                cell.Validation.Type
+                m += "V"
+            except Exception:  # noqa: BLE001 (no validation: Excel raises on Type)
+                pass
+            try:
+                if cell.FormatConditions.Count:
+                    m += "F"
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if cell.Comment is not None:
+                    m += "N"
+            except Exception:  # noqa: BLE001
+                pass
+            row.append(m)
+        out.append(row)
+    return out
 
 
 def run(side, out, state, ranges, ops, comtypes_dir, exe):
@@ -298,6 +330,11 @@ def run(side, out, state, ranges, ops, comtypes_dir, exe):
                     cells = "dump failed " + str(e)[:80]
                 keep = not callable(ret) or hasattr(ret, "__iter__")  # YCGrid's VArray is callable and a value
                 res[f"{name} | {addr}"] = {"status": status, "ret": norm(ret) if keep else None, "cells": cells}
+                if state == "rules":
+                    try:
+                        res[f"{name} | {addr}"]["marks"] = marks(ws)
+                    except Exception as e:  # noqa: BLE001
+                        res[f"{name} | {addr}"]["marks"] = "marks failed " + str(e)[:80]
                 try:
                     if side == "excel":
                         ws.Unprotect()
@@ -343,6 +380,10 @@ def compare(a, b):
                         cells.append(f"{chr(65 + ci)}{ri + 1}: excel={x!r} yc={z!r}")
             if cells:
                 why.append("cells " + "; ".join(cells[:6]))
+        if e.get("marks") != y.get("marks") and isinstance(e.get("marks"), list) and isinstance(y.get("marks"), list):
+            ms = [f"{chr(65 + ci)}{ri + 1}: excel={e['marks'][ri][ci]!r} yc={y['marks'][ri][ci]!r}" for ri in range(len(e["marks"]))
+                  for ci in range(len(e["marks"][ri])) if e["marks"][ri][ci] != y["marks"][ri][ci]]
+            why.append("rules " + "; ".join(ms[:6]))
         if why:
             diffs += 1
             print(k, "::", " / ".join(why))
@@ -353,7 +394,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("side", choices=("excel", "ycgrid", "compare"))
     ap.add_argument("files", nargs="+")
-    ap.add_argument("--state", default="", help="plain (default), table, filter, merged, protected, arrays, hidden")
+    ap.add_argument("--state", default="", help="plain (default), table, filter, merged, protected, arrays, hidden, rules")
     ap.add_argument("--ranges", default="A1|B2:C3|B:B|2:3|A1:B2,D4:E5", help="ranges separated by |")
     ap.add_argument("--ops", default="calls", choices=("calls", "reads", "more"))
     ap.add_argument("--comtypes", default="", help="the folder comtypes was installed into (pip install comtypes --target)")

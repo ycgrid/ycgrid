@@ -1062,7 +1062,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`ShiftSheet`), and the AutoFilter, sparklines' data, PivotTable sources, the print area, allowed ranges and linked
   pictures follow a cut of all their cells (`MoveCells`), where an array entered with Ctrl+Shift+Enter stays one
   array (cut cell by cell, its results became constants and the anchor showed #SPILL!). Each is a slot of
-  `test_ref_registry.cpp`.
+  `test_ref_registry.cpp`, run through whole rows and columns and through cells shifted by an insert or a delete:
+  checked for whole lines only, notes, hyperlinks and fonts inside a text kept per cell (keyed maps beside the tiles)
+  stayed where a cell was deleted up, and the print area and PivotTable sources ignored shifted cells (excel_diff's
+  rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there.
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every

@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along (a note stayed
+  where the deleted cell was), and the print area and a PivotTable's source move with them, as in Excel; an area of
+  the print area deleted with its cells takes the whole print area, as Excel's.
 - Python: `Range("B:B").EntireRow.Insert()` inserts the rows (it did nothing); `Range.DataSeries` over several areas
   fills each; `AdvancedFilter` over several areas or over one row raises, as Excel's; `Cells(0)` is the cell before the first in its
   row (`Range("B2:C3").Cells(0)` is A2), as in Excel.

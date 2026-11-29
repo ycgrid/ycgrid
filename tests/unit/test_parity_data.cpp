@@ -838,3 +838,85 @@ TEST_CASE("Fill Up over rows that hold a whole array entered with Ctrl+Shift+Ent
   CHECK(t.N("B5") == 50);
   CHECK(t.d.GetFormulaA1(sh, 1, 6) == "=B2:B4*2");
 }
+
+TEST_CASE("Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along") {
+  // they followed whole rows and columns only: a note stayed at B3 when B2:C3 was deleted up (Excel 16 takes it with
+  // the cells and moves those below up, measured 2026-11-29 by scripts/excel_diff.py's rules state)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto note_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->notes->count((uint64_t{r} << 16) | c) > 0; };
+  auto link_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->links->count((uint64_t{r} << 16) | c) > 0; };
+  auto rich_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->rich->count((uint64_t{r} << 16) | c) > 0; };
+  t.Set("B3", "x");
+  t.d.SetNote(sh, 2, 1, "a", "in the deleted cells");  // B3
+  t.d.SetNote(sh, 4, 1, "a", "below them");            // B5
+  t.d.SetNote(sh, 4, 4, "a", "beside the band");       // E5
+  model::Hyperlink link;
+  link.address = "https://example.com/";
+  t.d.SetHyperlink(sh, 5, 2, link);  // C6
+  t.Set("B7", "ab");
+  model::RichText rt;
+  rt.text = "ab";
+  rt.runs.push_back(model::RichRun{});
+  rt.runs.push_back(model::RichRun{});
+  rt.runs.back().start = 1;
+  rt.runs.back().bold = 1;
+  t.d.SetRichText(sh, 6, 1, rt);  // B7
+  REQUIRE(note_at(2, 1));
+  REQUIRE(rich_at(6, 1));
+  t.d.Begin("delete");
+  t.d.DeleteCells(sh, Rect{1, 1, 2, 2}, true);  // B2:C3 up
+  t.d.Commit();
+  // B3's note went with the deleted cells, B5's moved up to B3, E5's (outside B:C) stayed
+  CHECK(t.d.S(sh)->notes->size() == 2);
+  REQUIRE(note_at(2, 1));
+  CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 1).text == "below them");
+  CHECK_FALSE(note_at(4, 1));
+  CHECK(note_at(4, 4));
+  CHECK(link_at(3, 2));  // C6 -> C4
+  CHECK_FALSE(link_at(5, 2));
+  CHECK(rich_at(4, 1));  // B7 -> B5
+  CHECK_FALSE(rich_at(6, 1));
+  REQUIRE(t.d.Undo());
+  CHECK(note_at(2, 1));
+  CHECK(note_at(4, 1));
+  CHECK(link_at(5, 2));
+  CHECK(rich_at(6, 1));
+  t.d.Begin("insert");
+  REQUIRE(t.d.InsertCells(sh, Rect{0, 1, 0, 2}, true));  // B1:C1 down
+  t.d.Commit();
+  CHECK(note_at(3, 1));  // B3 -> B4
+  CHECK(note_at(5, 1));  // B5 -> B6
+  CHECK(note_at(4, 4));  // E5 stays
+  CHECK(link_at(6, 2));  // C6 -> C7
+  CHECK(rich_at(7, 1));  // B7 -> B8
+}
+
+TEST_CASE("An area of the print area deleted with its cells takes the whole print area, as Excel's Print_Area name") {
+  // measured 2026-11-29: B3:B5,D1:D2 has no print area after rows 3:5, column B or B2:B6 shifted up are deleted;
+  // B4 deleted up leaves B3:B4,D1:D2; YCGrid dropped the deleted area alone and kept D1:D2
+  for (int op = 0; op < 4; ++op) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.UpdatePageSetup(sh, [](model::PageSetup& ps) {
+      ps.has_area = true;
+      ps.area = Rect{2, 1, 4, 1};
+      ps.more_areas = {Rect{0, 3, 1, 3}};
+    });
+    if (op == 0) t.d.DeleteRows(sh, 2, 3);
+    if (op == 1) t.d.DeleteCols(sh, 1, 1);
+    if (op == 2) t.d.DeleteCells(sh, Rect{1, 1, 5, 1}, true);
+    if (op == 3) t.d.DeleteCells(sh, Rect{3, 1, 3, 1}, true);
+    const auto& ps = *t.d.S(sh)->page_setup;
+    INFO(op);
+    if (op < 3) {
+      CHECK_FALSE(ps.has_area);
+      CHECK(ps.more_areas.empty());
+    } else {
+      REQUIRE(ps.has_area);
+      CHECK(ps.area == Rect{2, 1, 3, 1});
+      REQUIRE(ps.more_areas.size() == 1);
+      CHECK(ps.more_areas[0] == Rect{0, 3, 1, 3});
+    }
+  }
+}

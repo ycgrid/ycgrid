@@ -541,7 +541,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       if (sc->pivots->empty()) continue;
       const bool here = sc->id == sheet;
       bool touched = false;
-      for (const auto& p : *sc->pivots) touched = touched || here || (!band && p.src_sheet == sheet);
+      for (const auto& p : *sc->pivots) touched = touched || here || p.src_sheet == sheet;
       if (!touched) continue;
       auto& v = sc.mut().pivots.mut();
       for (auto it = v.begin(); it != v.end();) {
@@ -568,9 +568,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
             if (p.has_output && !(rows ? span(p.output.r0, p.output.r1) : span(p.output.c0, p.output.c1))) p.has_output = false;
           }
         }
-        if (!band && p.src_sheet == sheet && p.src_table.empty()) {
-          if (rows) span(p.src.r0, p.src.r1);
-          else span(p.src.c0, p.src.c1);
+        // its source follows cells shifted across all of it too, and stays as it was when they are deleted (Excel 16,
+        // measured 2026-11-29: Data!R3C2:R5C2 is R5C2:R7C2 after B1:B2 inserted down, R3C2:R4C2 after B4 deleted up)
+        if (p.src_sheet == sheet && p.src_table.empty() && InBand(sp, rows ? p.src.c0 : p.src.r0, rows ? p.src.c1 : p.src.r1)) {
+          uint32_t lo = rows ? p.src.r0 : p.src.c0, hi = rows ? p.src.r1 : p.src.c1;
+          if (span(lo, hi)) (rows ? p.src.r0 : p.src.c0) = lo, (rows ? p.src.r1 : p.src.c1) = hi;
         }
         ++it;
       }
@@ -586,36 +588,39 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       }
     }
   }
-  // page setup: the print area, print titles and manual page breaks follow whole inserted / deleted rows and columns
-  if (!band) {
-    if (Sheet* pss = M(sheet)) {
-      model::PageSetup ps = *pss->page_setup;
-      auto span = [&](uint32_t& lo, uint32_t& hi, bool& has) {
-        if (!has) return;
-        int64_t a = lo, b = hi;
-        if (!MapSpan(sp, lo, hi, &a, &b)) {
-          has = false;
-          return;
-        }
-        lo = static_cast<uint32_t>(a);
-        hi = static_cast<uint32_t>(b);
-      };
-      if (rows) {
-        span(ps.area.r0, ps.area.r1, ps.has_area);
-        span(ps.title_r0, ps.title_r1, ps.has_title_rows);
-      } else {
-        span(ps.area.c0, ps.area.c1, ps.has_area);
-        span(ps.title_c0, ps.title_c1, ps.has_title_cols);
+  // page setup: the print area follows inserted / deleted rows, columns and cells shifted across all of an area (Excel's
+  // Print_Area is a name), and an area deleted with its cells takes the whole print area (Excel 16, measured
+  // 2026-11-29: B3:B5,D1:D2 has none after rows 3:5, column B or B2:B6 shifted up); print titles and manual page
+  // breaks, whole rows and columns, follow whole rows and columns only
+  if (Sheet* pss = M(sheet)) {
+    model::PageSetup ps = *pss->page_setup;
+    auto span = [&](uint32_t& lo, uint32_t& hi, bool& has) {
+      if (!has) return;
+      int64_t a = lo, b = hi;
+      if (!MapSpan(sp, lo, hi, &a, &b)) {
+        has = false;
+        return;
       }
-      // the print area's other areas too (Excel's Print_Area name holds them all)
-      std::vector<core::Rect> more;
-      for (core::Rect m : ps.more_areas) {
-        bool has = true;
-        if (rows) span(m.r0, m.r1, has);
-        else span(m.c0, m.c1, has);
-        if (has) more.push_back(m);
-      }
-      ps.more_areas = std::move(more);
+      lo = static_cast<uint32_t>(a);
+      hi = static_cast<uint32_t>(b);
+    };
+    // one area of the print area: false when it went with the cells
+    auto area = [&](core::Rect& m) {
+      if (!InBand(sp, rows ? m.c0 : m.r0, rows ? m.c1 : m.r1)) return true;
+      bool has = true;
+      if (rows) span(m.r0, m.r1, has);
+      else span(m.c0, m.c1, has);
+      return has;
+    };
+    bool kept = !ps.has_area || area(ps.area);
+    for (core::Rect& m : ps.more_areas) kept = area(m) && kept;
+    if (!kept) {
+      ps.has_area = false;
+      ps.more_areas.clear();
+    }
+    if (!band) {
+      if (rows) span(ps.title_r0, ps.title_r1, ps.has_title_rows);
+      else span(ps.title_c0, ps.title_c1, ps.has_title_cols);
       std::vector<uint32_t>& br = rows ? ps.row_breaks : ps.col_breaks;
       std::vector<uint32_t> nb;
       for (const uint32_t b : br) {
@@ -623,8 +628,8 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
         if (MapIdx(sp, b, &m) && m > 0) nb.push_back(static_cast<uint32_t>(m));
       }
       br = std::move(nb);
-      if (!(ps == *pss->page_setup)) pss->page_setup.mut() = std::move(ps);
     }
+    if (!(ps == *pss->page_setup)) pss->page_setup.mut() = std::move(ps);
   }
 
   // 3. write back the formula ids (at the moved positions)
@@ -1080,46 +1085,30 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
     }
-    // notes
-    if (!s->notes->empty()) {
-      std::map<uint64_t, model::CellNote> o;
-      for (auto& [k, v] : *s->notes) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->notes.reset(std::move(o));
-    }
-    // hyperlinks
-    if (!s->links->empty()) {
-      std::map<uint64_t, model::Hyperlink> o;
-      for (auto& [k, v] : *s->links) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->links.reset(std::move(o));
-    }
-    // fonts inside cell texts
-    if (!s->rich->empty()) {
-      std::map<uint64_t, model::RichText> o;
-      for (auto& [k, v] : *s->rich) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->rich.reset(std::move(o));
-    }
   }
+  // what is kept per cell beside the tiles (notes, hyperlinks, fonts inside a text) moves with its cell: with a band
+  // (cells shifted), only what is in it, and what the deleted cells held goes with them. They followed whole rows and
+  // columns only, and a note stayed at B3 when B2:C3 was deleted up (Excel 16 takes it with the cells, measured
+  // 2026-11-29 by excel_diff's rules state)
+  auto shift_cells = [&](auto& cow) {
+    if (cow->empty()) return;
+    std::remove_cvref_t<decltype(*cow)> o;
+    for (const auto& [k, v] : *cow) {
+      uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      const uint32_t other = rows ? c : r;
+      if (!band || (rows ? other >= band->c0 && other <= band->c1 : other >= band->r0 && other <= band->r1)) {
+        int64_t x;
+        if (!MapIdx(sp, rows ? r : c, &x)) continue;
+        if (rows) r = static_cast<uint32_t>(x);
+        else c = static_cast<uint32_t>(x);
+      }
+      o[(uint64_t{r} << 16) | c] = v;
+    }
+    cow.reset(std::move(o));
+  };
+  shift_cells(s->notes);
+  shift_cells(s->links);
+  shift_cells(s->rich);
   // rows grow on demand (PLAN 5.1): what the inserted rows push past the sheet's last row grows the sheet, merged
   // areas and tables as the cells do (a table or a merged area on whole columns ran past the sheet: doc_fuzz --wide)
   if (rows && delta > 0) {
