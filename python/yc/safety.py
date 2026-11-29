@@ -100,7 +100,8 @@ def beat(name: str, timeout: float = 2.0, detail: str = "") -> None:
 
 def alarm(name: str, text: str = "") -> None:
     """[YC] Raise an alarm (the red safety chip, Trading > Safety, status()["alarms"] as "name: text") until it is
-    cleared: alarm(name) or clear_alarm(name). Raising it again replaces the text. OrderManager.reconcile uses it."""
+    cleared: alarm(name) or clear_alarm(name). Raising it again replaces the text: a reconciliation that finds the broker's positions differ
+    from yours raises one, for instance."""
     _conn().notify("safety.alarm", {"name": str(name), "text": str(text or "")})
 
 

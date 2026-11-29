@@ -258,6 +258,31 @@ std::string AutoCloseParens(std::string t) {
   return t;
 }
 
+// what Enter closes without asking: one function's parenthesis left open with nothing opened after it (=SUM(A1:B1,
+// =ROUND(A1); every other one left open is a typo Formula AutoCorrect offers to close (=(1+2, =SUM((1+2),
+// =SUM(A1,SUM(B1): Excel 16, measured by keys 2026-11-29)
+std::string AutoCloseParensQuietly(std::string t) {
+  if (t.size() < 2 || t[0] != '=') return t;
+  int depth = 0;
+  bool in_str = false;
+  size_t last_open = std::string::npos;
+  for (size_t i = 0; i < t.size(); ++i) {
+    const char ch = t[i];
+    if (ch == '"') in_str = !in_str;
+    else if (!in_str && ch == '(') ++depth, last_open = i;
+    else if (!in_str && ch == ')') --depth;
+  }
+  if (in_str || depth != 1 || last_open == std::string::npos || last_open == 0) return t;
+  const unsigned char before = static_cast<unsigned char>(t[last_open - 1]);
+  if (!(std::isalnum(before) || before == '_' || before == '.')) return t;  // a group's parenthesis, not a function's
+  int d = 0;  // the one left open must be the last opened: nothing nested after it is closed
+  for (size_t i = last_open; i < t.size(); ++i) {
+    if (t[i] == '(') ++d;
+    else if (t[i] == ')') --d;
+  }
+  return d == 1 ? t + ")" : t;
+}
+
 // move: 1 Enter, 2 Shift+Enter, 3 Tab, 4 Shift+Tab, 5-8 an arrow key (down, up, right, left) that ended the entry
 // Tab in a table's last cell (render::TabTarget's add_row, on the sheet or after an entry): a row at the table's end,
 // the active cell already on the row's first cell (Excel)
@@ -591,13 +616,50 @@ static std::string PercentTyped(const AppState& s, const render::EditState& e, s
   return formula::PercentEntry(text, s.snap->wb.styles->NumberFormat(s.snap->wb.styles->Get(sh->GetStyle(e.r, e.c))));
 }
 
+namespace {
+
+// Formula AutoCorrect: a formula that doesn't read, which a typo explains (=12+, =2x3, =A1=<B1, a parenthesis too
+// many or left open), is offered corrected with Yes as the default, as Excel 16 does (measured by keys 2026-11-29:
+// Enter takes the correction; No shows the problem and the entry stays). False: no correction, show the problem.
+bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int move, bool cse) {
+  auto& e = s.edit;
+  if (!e.active || !s.engine || !formula::LooksLikeFormula(e.text)) return false;
+  const std::string fix = formula::ProposeFormulaFix(e.text);
+  if (fix.empty()) return false;
+  const uint32_t r = e.r, c = e.c;
+  const bool r1c1 = e.r1c1;
+  const bool reads = s.engine->Call([&](Document& d) {
+    return formula::Parse(std::string_view(fix).substr(1), core::CellPos{r, c}, &d, r1c1).ok;
+  });
+  if (!reads) return false;
+  AskChoice(
+      s, "YCGrid", TR("We found a typo in your formula and tried to correct it to:\n\n") + fix + TR("\n\nDo you accept this correction?"),
+      TR("Yes"),
+      [&s, fix, array, move, cse] {
+        if (!s.edit.active) return;
+        render::SetEditText(s.edit, fix, static_cast<int>(fix.size()));
+        s.edit.ac_full.clear();
+        CommitEdit(s, array, move, cse);
+      },
+      TR("No"),
+      [&s, problem] {
+        s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + problem +
+                                 TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        s.edit.focus_request = true;
+      });
+  e.focus_request = true;
+  return true;
+}
+
+}  // namespace
+
 void CommitEdit(AppState& s, bool array, int move, bool cse) {
   auto& e = s.edit;
   if (!e.active || !s.engine) return;
   // AutoComplete's entry as the column has it (APP, then Enter, is Apple), AutoCorrect's words (Spelling >
   // AutoCorrect), then a percent cell's percentage
   const std::string typed = !e.ac_full.empty() && formula::FoldCase(e.text) == formula::FoldCase(e.ac_full) ? e.ac_full : e.text;
-  const std::string text = PercentTyped(s, e, ApplyAutoCorrect(AutoCloseParens(typed)));
+  const std::string text = PercentTyped(s, e, ApplyAutoCorrect(AutoCloseParensQuietly(typed)));
   const uint32_t sheet = e.sheet, r = e.r, c = e.c;
   const bool r1c1 = e.r1c1;
   // Enter on Flash Fill's grey suggestions fills the column with them (datatools_ui.cpp)
@@ -637,7 +699,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       return r_ok;
     });
     if (!ok) {
-      s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error);
+      if (!OfferFormulaFix(s, error, array, move, cse)) s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error);
       e.focus_request = true;
       return;
     }
@@ -712,8 +774,10 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return pr.ok;
       });
       if (!parses) {
-        s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error +
-                                 TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        if (!OfferFormulaFix(s, error, array, move, cse)) {
+          s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error +
+                                   TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        }
         e.focus_request = true;
         return;
       }
@@ -839,7 +903,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (!ok) {
     // an entry the engine refused without a reason (a data table's cell) has its refusal's own message (Cannot change
     // part of a data table.), as Excel shows only that; a formula problem says what it is
-    if (!error.empty()) {
+    if (!error.empty() && !OfferFormulaFix(s, error, array, move, cse)) {
       s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error + TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
     }
     e.focus_request = true;
@@ -862,6 +926,8 @@ void ApplyPendingCommit(AppState& s) {
   s.edit = pc->edit;
   s.edit.focus_request = true;
   if (pc->error.empty()) return;  // refused: the refusal says why (as above)
+  // (the active cell already moved on: a correction taken is entered where the editor is, and the cell stays)
+  if (OfferFormulaFix(s, pc->error, false, 0, !pc->hint)) return;
   if (!pc->hint) {
     s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + pc->error);
     return;
@@ -1006,8 +1072,24 @@ void CheckCircularWarning(AppState& s) {
 
 namespace {
 
-// F9 while editing a formula (Excel): the selected part, or the whole formula, is replaced by its value written as a
-// constant (42, "text", TRUE, #N/A); Escape still throws the whole edit away
+// a value as a formula writes it: 42, "text" (quotes doubled), TRUE, #N/A, an empty cell's 0, an array {1,2;3,4}
+std::string ConstantText(const core::Value& v) {
+  if (v.IsString()) {
+    std::string lit = "\"";
+    for (const char ch : v.str()) {
+      lit += ch;
+      if (ch == '"') lit += '"';
+    }
+    return lit + "\"";
+  }
+  if (v.IsEmpty()) return "0";
+  return engine::InputTextOf(v, "");
+}
+
+// F9 while editing a formula (Excel 16, measured by keys 2026-11-29): the selected part is replaced by its value
+// written as a constant (42, "text", TRUE, #N/A, {1,2}); with nothing selected, or all of it, the whole formula, its
+// = too, becomes the value as typed (3, the text without quotes, so "1/2" is then read as a date; an array stays
+// ={1,2}). The value is left selected, so typing replaces it; Escape still throws the whole edit away
 void EvaluateEditPart(AppState& s, int b, int en) {
   auto& e = s.edit;
   if (!e.active || !s.engine) return;
@@ -1020,34 +1102,45 @@ void EvaluateEditPart(AppState& s, int b, int en) {
   const int n = static_cast<int>(e.text.size());
   b = std::clamp(b, 0, n);
   en = std::clamp(en, b, n);
+  const bool eq = n > 0 && e.text[0] == '=';
+  const bool whole = eq && b <= 1 && en == n;
+  if (whole) b = 1;
   while (b < en && e.text[static_cast<size_t>(b)] == ' ') ++b;
   while (en > b && e.text[static_cast<size_t>(en) - 1] == ' ') --en;
   if (b >= en) return;
   const std::string part = AutoCloseParens(e.text.substr(static_cast<size_t>(b), static_cast<size_t>(en - b)));
   const uint32_t sheet = e.sheet;
   std::string err;
-  const core::Value v = s.engine->Call([&](Document& d) { return d.EvaluateFormula(sheet, part, &err); });
+  std::shared_ptr<formula::Array> arr;
+  const core::Value v = s.engine->Call([&](Document& d) { return d.EvaluateFormula(sheet, part, &err, &arr); });
   if (!err.empty()) {
     s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + err);
     e.focus_request = true;
     return;
   }
   std::string lit;
-  if (v.IsString()) {
-    lit = "\"";
-    for (const char ch : v.str()) {
-      lit += ch;
-      if (ch == '"') lit += '"';
+  if (arr && arr->rows * arr->cols > 1) {
+    lit = "{";
+    for (uint32_t r = 0; r < arr->rows; ++r) {
+      for (uint32_t c = 0; c < arr->cols; ++c) {
+        if (c) lit += ',';
+        else if (r) lit += ';';
+        lit += ConstantText(arr->At(r, c));
+      }
     }
-    lit += "\"";
-  } else if (v.IsEmpty()) {
-    lit = "0";
+    lit += "}";
+    if (whole) lit = "=" + lit;
+  } else if (whole) {
+    lit = v.IsString() ? std::string(v.str()) : ConstantText(v);
   } else {
-    lit = engine::InputTextOf(v, "");
+    lit = ConstantText(v);
   }
+  if (whole) b = 0, en = n;
   std::string next = e.text;
   next.replace(static_cast<size_t>(b), static_cast<size_t>(en - b), lit);
   render::SetEditText(e, std::move(next), b + static_cast<int>(lit.size()));
+  e.pending_sel_from = b;  // the value stays selected (after SetEditText, which clears it)
+  e.sel_start = b;
   e.ref_begin = e.ref_end = -1;
   e.focus_request = true;
 }

@@ -7,7 +7,7 @@ the volatility grid with a color scale and the SVI parameters; the chart window 
 the smiles with their fits.
 
 Open vol_surface.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

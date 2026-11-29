@@ -132,7 +132,8 @@ fig.link_table("Trades", "Time")   # the active row of table Trades is marked; a
     `[x0, x1, y0, y1]`, x in Unix seconds on a time axis): check that what the trader should see is in view.
   - Live from topics (no Python in the loop): `ax.candles_live(topic, seconds=60, volume_topic=None, keep=3000,
     volume_ax=None, cumulative_volume=False)` builds candles in YCGrid from a topic's updates (`Topics.Push` from a
-    feed, a script, the host, or a replay) by the rules of `yc.bars.BarBuilder`, the forming bar included; the volume
+    feed, a script, the host, or a replay): time bars starting at multiples of `seconds` (Unix time; an update earlier
+    than the forming bar counts in it), the forming bar included; the volume
     topic's sizes go to bars on `volume_ax` in the candle colors (`item.volume`). `ax.line_live(topic, capacity)` /
     `ax.step_live(topic, capacity)` add a point per update. Times are the updates' times (`Topics.Push(...,
     TimeNs=)`, else when YCGrid got them). The chart keeps moving while Python is busy, reloading or paused; the first

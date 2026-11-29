@@ -7,9 +7,29 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.12.0 (2026-11-30)
+
+### Changed
+- YCGrid is the screen, not the trading system: `yc.trading` (`OrderManager`, `RiskLimits`, `Gateway`,
+  `PaperGateway`, `check_gateway`), `yc.gateways`, `yc.sim`, `yc.bars` and `yc.feeds` are removed from the Python
+  package (ADR 0015). Market data feeds, bars, simulators, order management, risk limits and positions are your code;
+  every market's lots, ticks, positions and order types differ, and these modules traded whole lots of one contract
+  only. The blocks they used stay: `yc.replay.is_replaying()`, `yc.safety.operator_mode()`, `safety.log`,
+  `replay.mark`, heartbeats, the kill switch, `[[python.feeds]]` processes and `Axes.candles_live` for bars built in
+  YCGrid. The examples run on copies of their own in `examples/lib` (`ex_sim.py`, `ex_bars.py`, `ex_orders.py`): a
+  script that imported the modules copies one of these into its project's `lib\`.
+
 ### Fixed
-- Alt+F11 opens VS Code while the KeyTips show, and F11, F5 and the other function keys work then too, as in Excel:
-  once Alt had brought the KeyTips up, every key went to them and Alt+F11 did nothing.
+- A mistyped formula is offered corrected, as Excel's Formula AutoCorrect does, and Enter takes the correction:
+  operators left at the end (=12+, =A1<>), x between numbers (=2x3), =< and =>, a parenthesis too many or left open,
+  a space inside a number or reference (=1 2, =A 1), extra decimal points and =1A for =A1. YCGrid refused each with
+  "There's a problem with this formula". One function's parenthesis left open (=SUM(A1:B1) is still closed without
+  asking; the others are asked about, as in Excel.
+- F9 while editing a formula, with nothing selected or all of it, enters the formula's value as Excel does (3, the
+  text without its quotes, ={1,2} for an array): it kept the = (=3, ="text"). The value F9 puts in, of the whole or a
+  part, is left selected, so typing replaces it, and a part that is an array becomes {1,2} instead of its first value.
+- Alt+F11 (and Alt with the other function keys) works while the KeyTips show: once they were up, every key went to
+  them and a held Alt+F11 did nothing.
 - On a protected sheet, a date, time, percent or amount typed into an unlocked cell (2026/1/5, 9:30, 12.5%, $5) takes
   its format as in Excel: it showed a number (46027) and said the sheet is protected, and Python's write raised.
 - Ctrl+T (Insert > Table) leaves a last row of totals (=SUM, =AVERAGE, =SUBTOTAL... of the column above) out of the

@@ -47,7 +47,7 @@ cd python
 |---|---|
 | `test_core` | the parts of the `yc` package that need no running YCGrid; also runs `check_commands.py` (command coverage) |
 | `test_mcp` | the MCP tools |
-| `test_data`, `test_plot`, `test_analysis`, `test_trading`, `test_examples` | `yc.data` / bound tables, `yc.plot`, the Analysis ToolPak, `yc.trading`, every example screen built |
+| `test_data`, `test_plot`, `test_analysis`, `test_examples`, `test_example_lib` | `yc.data` / bound tables, `yc.plot`, the Analysis ToolPak, every example screen built, the examples' own simulator, bars and order code (`examples/lib`) |
 | `test_live` | a hidden YCGrid driven like a person (one job per test class in `check_parallel.py`) |
 | `test_excel_parity`, `test_parity_*`, `test_round2_*`, `test_round3_*` | Excel's behavior, checked the way a person works: one module per area (`cells`, `charts`, `data`, `formatting`, `formulas`, `habits`, `insert`, `pivots`...) |
 | `test_live_range` | a manual test against a running YCGrid; skipped unless `YCGRID_LIVE_PID` is set |

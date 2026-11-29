@@ -1,30 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
-"""[YC] A market simulator and a paper exchange, for examples, demos, tests and the benchmark.
+"""The examples' simulated market: a random walk on a tick, an option chain with a smile and Greeks, a depth book.
 
-    from yc import sim
+Example code to copy, not part of YCGrid: the screens in examples/ need prices to show, and a real one gets them from
+its market data API instead. Nothing here connects to a real market.
+
+    import ex_sim as sim
     mkt = sim.Market(spot=23000, vol=0.18, seed=1)
     mkt.step(0.25)                                   # move 0.25 s of market time
     chain = mkt.option_chain(strikes, days=7)        # dict of numpy columns: strike, C Bid ... P OI (a smile, Greeks)
     book = mkt.book(levels=10)                       # (bids, asks) of (price, size)
-
-    ex = sim.PaperExchange(mkt, latency=0.02, on_fill=lambda f: ...)
-    oid = ex.submit("TXF", "buy", 2, price=23010)    # limit; price=None = market
-    ex.cancel(oid); ex.poll()                        # poll() fills orders the market crossed
-
-Nothing here connects to a real market: it is safe for demos and tests.
 """
 from __future__ import annotations
 
-import itertools
 import math
-import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Optional
 
 import numpy as np
 
 
-__all__ = ["Market", "PaperExchange", "Order", "Fill"]
+__all__ = ["Market"]
 
 
 class Market:
@@ -155,117 +149,3 @@ def _greeks(S, K, T, r, vol, cp="C", q=0.0) -> dict:
     theta = (-S * eq * pdf * vol / (2 * sq) - w * r * K * er * _norm_cdf(w * d2) + w * q * S * eq * _norm_cdf(w * d1)) / 365.0
     rho = w * K * T * er * _norm_cdf(w * d2) / 100.0
     return {"delta": delta, "gamma": gamma, "vega": vega, "theta": theta, "rho": rho}
-
-@dataclass
-class Order:
-    id: str
-    symbol: str
-    side: str
-    qty: int
-    price: Optional[float]
-    status: str = "Working"
-    filled: int = 0
-    avg_px: float = 0.0
-    time: float = field(default_factory=time.time)
-
-
-@dataclass
-class Fill:
-    order_id: str
-    symbol: str
-    side: str
-    qty: int
-    price: float
-    time: float
-
-
-class PaperExchange:
-    """Simulated matching against a Market: market orders fill at the touch after `latency`, limit orders when the
-    price trades through them. Tracks positions and realized + unrealized P&L per symbol."""
-
-    def __init__(self, market: Market, latency: float = 0.02, on_fill: Optional[Callable[[Fill], None]] = None,
-                 on_order: Optional[Callable[[Order], None]] = None, fee: float = 0.0, multiplier: float = 200.0):
-        self.mkt, self.latency, self.fee, self.multiplier = market, latency, fee, multiplier
-        self.on_fill, self.on_order = on_fill, on_order
-        self.orders: dict[str, Order] = {}
-        self.position: dict[str, int] = {}
-        self.cost: dict[str, float] = {}
-        self.realized: dict[str, float] = {}
-        self._ids = itertools.count(1)
-
-    def submit(self, symbol: str, side: str, qty: int, price: Optional[float] = None) -> str:
-        side = side.lower()
-        if side not in ("buy", "sell") or qty <= 0:
-            raise ValueError("side must be buy / sell and qty > 0")
-        o = Order(f"P{next(self._ids)}", symbol, side, int(qty), price)
-        self.orders[o.id] = o
-        if self.on_order:
-            self.on_order(o)
-        return o.id
-
-    def cancel(self, order_id: str) -> bool:
-        o = self.orders.get(order_id)
-        if not o or o.status != "Working":
-            return False
-        o.status = "Cancelled"
-        if self.on_order:
-            self.on_order(o)
-        return True
-
-    def cancel_all(self) -> int:
-        n = 0
-        for oid, o in list(self.orders.items()):
-            n += self.cancel(oid)
-        return n
-
-    def poll(self) -> list[Fill]:
-        """Fill what the market crossed; call it after Market.step()."""
-        fills = []
-        now = time.time()
-        px = self.mkt.last
-        for o in self.orders.values():
-            if o.status != "Working" or now - o.time < self.latency:
-                continue
-            crossed = o.price is None or (o.side == "buy" and px <= o.price) or (o.side == "sell" and px >= o.price)
-            if not crossed:
-                continue
-            fpx = px if o.price is None else o.price
-            f = Fill(o.id, o.symbol, o.side, o.qty - o.filled, fpx, now)
-            o.avg_px, o.filled, o.status = fpx, o.qty, "Filled"
-            self._book(f)
-            fills.append(f)
-            if self.on_fill:
-                self.on_fill(f)
-            if self.on_order:
-                self.on_order(o)
-        return fills
-
-    def flatten(self) -> list[str]:
-        """Cancel everything and send market orders that close every position (a kill switch)."""
-        self.cancel_all()
-        out = []
-        for sym, q in self.position.items():
-            if q:
-                out.append(self.submit(sym, "sell" if q > 0 else "buy", abs(q)))
-        return out
-
-    def _book(self, f: Fill):
-        s = 1 if f.side == "buy" else -1
-        q0 = self.position.get(f.symbol, 0)
-        q1 = q0 + s * f.qty
-        c = self.cost.get(f.symbol, 0.0)
-        if q0 == 0 or (q0 > 0) == (s > 0):
-            c += s * f.qty * f.price
-        else:  # closing: realize against the average cost
-            avg = c / q0
-            closed = min(abs(q0), f.qty)
-            self.realized[f.symbol] = self.realized.get(f.symbol, 0.0) + closed * (f.price - avg) * (1 if q0 > 0 else -1) * self.multiplier
-            c = avg * q1 if abs(q1) <= abs(q0) and (q1 == 0 or (q1 > 0) == (q0 > 0)) else f.price * q1
-        self.position[f.symbol] = q1
-        self.cost[f.symbol] = c if q1 else 0.0
-
-    def pnl(self, symbol: str, mark: Optional[float] = None) -> float:
-        q = self.position.get(symbol, 0)
-        mark = self.mkt.last if mark is None else mark
-        unreal = (mark - self.cost.get(symbol, 0.0) / q) * q * self.multiplier if q else 0.0
-        return self.realized.get(symbol, 0.0) + unreal

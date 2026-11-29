@@ -312,17 +312,19 @@ while True:
   screen with `yc.replay` (Trading > Record / Replay), see [references/data-binding.md](references/data-binding.md).
 - Trading screens and research are built from the pieces, not from ready-made screens (ADR 0012): bound tables
   (`ws.bind`, flash, renderers, `stale_after`), conditional formats and `GROUPBY` over tables, `yc.interact.on_click`
-  for click-to-trade, `yc.alerts`, plot blocks (`candles`, `signals`, `rects`, `drag_line`, events), `yc.trading`
-  (OrderManager with risk limits, `on_order` / `on_fill`, PaperGateway), `yc.bars` (ticks to candles), `yc.sim`. The
-  maths are numpy / pandas or the user's packages. [references/screens.md](references/screens.md) lists the pieces and
+  for click-to-trade, `yc.alerts`, plot blocks (`candles`, `candles_live`, `signals`, `rects`, `drag_line`, events),
+  `yc.safety` (operator mode, kill switch, heartbeats, change log), `yc.replay`. The maths are numpy / pandas or the
+  user's packages. Trading itself is the user's code, not YCGrid's: market data feeds, bars, a simulator or
+  backtester, order management, risk limits and positions (YCGrid ships none; the examples carry small ones of their
+  own in `examples\lib`). [references/screens.md](references/screens.md) lists the pieces and
   a recipe per screen (option chain, ladder, blotter, backtest report, research to live, algorithms); complete screens
   are the project folders in YCGrid's `examples` folder (next to ycgrid.exe; `examples\README.md` lists them; read their `main.py` and `examples\lib`), `examples\txo_market_maker` among them.
 - Research the user can rerun: a script (or `# %%` cells) that connects with `yc.connect()`; YCGrid has no notebook
   (ADR 0011). Python in cells: `=PY(code, ranges...)` spills DataFrames. Millions of rows: `yc.data.view(df)` (Data
   View) and `Axes.plot_files`.
 - Build trading tools from the building blocks instead of asking for features: `rects` (footprint, profiles, zones),
-  `fig.on(...)` events and `drag_line` handles (orders you drag), table `render=` (size bars, trends), `yc.feeds.Feed`
-  for data sources, `yc.replay.record(everything=True)` for a time machine of the whole screen.
+  `fig.on(...)` events and `drag_line` handles (orders you drag), table `render=` (size bars, trends), a `[[python.feeds]]`
+  process of your own for data sources (`Topics.Push`, `table.update`), `yc.replay.record(everything=True)` for a time machine of the whole screen.
 
 ## 8. Porting Excel macros
 

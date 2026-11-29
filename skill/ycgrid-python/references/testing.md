@@ -337,9 +337,9 @@ Read every screenshot for these (each one shipped once):
 - Every order button and chart action refuses beyond the limits with a reason in the status bar and the log.
 - **Stop** stops the strategy **and cancels its working orders**; check the orders table right after Stop.
 - The kill switch / Flatten leaves no working orders and a flat position; the stop orders go too.
-- Fill prices are plausible: a marketable limit fills at the market (PaperGateway does this), resting limits at
-  their price.
-- Positions in your table, the gateway's (`gw.positions()`) and the sum of your fills agree.
+- Fill prices are plausible: a marketable limit fills at the market (the examples' paper gateway does this),
+  resting limits at their price.
+- Positions in your table, the broker's (or your paper gateway's) and the sum of your fills agree.
 - History (back-dated ticks) is drawn, never traded; nothing trades before the user starts it.
 - Quotes stop: the heartbeat alarm turns on; they resume: it clears.
 - Click-to-trade on a moving ladder: the price under the cursor changes when the ladder recenters; check that the

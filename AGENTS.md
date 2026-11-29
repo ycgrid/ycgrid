@@ -55,8 +55,11 @@ invent a sixth:
   habits and interface where people work every day (keys, KeyTips, menus, ribbon, dialogs) and basic features without
   bugs; a feature few traders or researchers need is added to "Not planned" with its reason instead of being built.
 - **Building blocks only.** YCGrid ships low-level APIs and capabilities, never ready-made features on top of them.
-  Order managers' strategies (brackets, OCO, P&L reports), chart widgets that bundle trading logic, journals, desks,
-  screens, scanners and the like are left to developers, who build them from the blocks. A block belongs in YCGrid
+  YCGrid is the UI and its speed, not the trading system: market data feed handlers, bar builders, simulators and
+  backtesters, order managers, risk managers, positions and P&L are the developer's code and never part of `yc`
+  (ADR 0015; `check_lessons.py`'s `trading-code`), since no one version fits every market (0.001 BTC or whole lots,
+  open / close positions, order types, fees). Chart widgets that bundle trading logic, journals, desks, screens,
+  scanners and the like are left to developers too, who build them from the blocks. A block belongs in YCGrid
   only when developers can't build it well themselves: it needs the C++ side (rendering, data paths, the engine), or
   speed, or stability that Python on top can't give. Every block must be fast and stable, and proven by tests and by
   an example that composes it into what a developer would build. When a request asks for a feature, provide the
@@ -89,7 +92,7 @@ invent a sixth:
   builds, runs the Catch2 unit tests and stages `dist_release` / `dist_debug`.
 - Python tests are the modules in `python/tests/`. Run one in `python\` with the bundled Python:
   `..\dist_release\runtime\python\python.exe -E -s -m unittest tests.test_core`. Those that need no running YCGrid
-  (`test_core`, `test_mcp`, `test_data`, `test_plot`, `test_analysis`, `test_pure`) also run on GitHub for every push and pull request.
+  (`test_core`, `test_mcp`, `test_data`, `test_plot`, `test_analysis`, `test_pure`, `test_example_lib`) also run on GitHub for every push and pull request.
 - New engine or formula behavior gets Catch2 tests in `tests/unit/`; new Python client members get Python tests.
 - Coverage: `scripts\coverage.cmd` (debug) runs the Catch2 tests under OpenCppCoverage and prints the per-directory
   line coverage with the least covered files of `src` (`build\coverage\debug\index.html` has every line); the
@@ -517,10 +520,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `NoteDialogKeyboard()` after its Begin, or Alt+A (Replace All) opened the Data tab's KeyTips behind it. Its options
   take Excel's letters through `DlgKey` (the letter alone off a text box, Alt+letter always): Ctrl+-, R, Enter and
   F5, Alt+S, K, Enter are how people delete a row and select the blanks.
-- A state that takes the keys (the KeyTips) lets through what Excel lets through: with the KeyTips up, Excel 16 still
-  runs the function keys (Alt, then F11 makes a chart sheet, F5 opens Go To, measured), while YCGrid returned before
-  every shortcut, and Alt+F11 never opened VS Code for a person whose Alt brought the KeyTips up first. Test a
-  shortcut with the KeyTips showing too.
+- A state that takes the keys (the KeyTips) must not swallow a chord a person holds: YCGrid returned before every
+  shortcut while the KeyTips showed, and Alt+F11 never opened VS Code for a person whose Alt brought them up first.
+  Test a shortcut with the KeyTips showing too.
+- A probe checks that it reached the state it measures before reading a result: keys posted to a hidden Excel don't
+  bring its KeyTips up (an Alt tap, then H, 1 left the cell plain), so "Alt, then F11 makes a chart sheet" measured only
+  F11 and was written down as Excel's KeyTips rule. Try a key whose effect in that state is known first.
 - KeyTips register while they show: a held Alt + a letter (Alt+W pressed together) turns them on and is matched the
   next frame, once the tabs' are there; matched at once against none, it did nothing. ui.input's chords hold the
   modifier keys too (`ImGuiKey_LeftAlt`), as Windows sends them: with only the flag, no test pressed Alt as a person.
@@ -557,6 +562,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   its status bar entry (`ui.state()["error_log"]["refusal"]`), as read-only mode says its refusals on the status bar.
   A new refusal of that kind goes through it, not `ShowMessage` (a box at every touch of a locked cell, decided
   2026-11-25; kept on purpose in docs/excel-parity-backlog.md).
+- A hidden Excel's question that DisplayAlerts = False answers by itself (Formula AutoCorrect's "We found a typo in
+  your formula", Yes) is measured twice: with alerts off for what Yes makes, with them on for the question (its
+  NUIDialog, found by `EnumWindows` over Excel's process, not its thread, its text and buttons read through UI
+  Automation and answered by `InvokePattern`; a posted Enter doesn't reach it). With alerts off the corrections looked
+  silent, and YCGrid had closed every open parenthesis without asking where Excel asks about all but a function's.
 - A dialog's default choice is Excel's, measured, since Enter takes it: read which option a hidden Excel's dialog
   opens on through UI Automation (`SelectionItemPattern.IsSelected` of its radio buttons), over several selections
   and after an OK on another choice (does it remember?). Ctrl+-'s Delete dialog guessed Shift cells up from the
@@ -581,6 +591,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`SetClipboardData(CF_UNICODETEXT, nullptr)`, written in `WM_RENDERFORMAT`) and keeps out of Windows' clipboard
   history, whose service would ask for it at once; the Clipboard pane collects only while it is shown, as Excel's
   Office Clipboard. Time a new command over a million rows (`trader_session.py`'s big workbook) before calling it done.
+- A command grayed for a state of the selection (several areas, a table, grouped sheets) comes back when the state
+  ends: `SyncCommandState` grays it through `gray()`, which puts it back the next frame. Format as Table, Table and
+  Link grayed by `enable(id, false)` over A1:B2,D4:E5 stayed grayed for the session, and Ctrl+T did nothing on every
+  sheet after (`check_lessons.py`'s `gray-once`). Test a grayed command in the state and again after it.
 
 ### The sheet: selection, editing, objects
 
@@ -1357,8 +1371,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A click action (`yc.interact.on_click`) runs on the host's thread beside a screen's live loop: what both change (a
   figure's items, a shared position) is changed under one lock. market_watch drew its chart from the click and from
   the loop at once, each saw the symbol change and added its lines, and a dozen fast clicks left seven copies of every
-  line. A click action also runs on every click: an order button that a double-click must not send twice uses
-  `RiskLimits.duplicate_window`, and a quantity typed wrong sends nothing rather than a guess. It runs on a press and
+  line. A click action also runs on every click: an order button that a double-click must not send twice refuses the
+  same order within a short window (the examples' `ex_orders.RiskLimits.duplicate_window`), and a quantity typed wrong sends nothing rather than a guess. It runs on a press and
   a release on the same cell, as a button: run on the press, a drag selecting a ladder's sizes sent an order. What a
   screen shows per price (the ladder's My Bid) adds up every order there (`Ladder.working`). A line that stands for an
   order stays in view (`drag_line(..., fit=True)`) and says when the order is gone (filled, refused). A timer chain

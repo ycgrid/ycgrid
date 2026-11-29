@@ -2,13 +2,13 @@
 """History playback: a CSV of past ticks played into a live quote table and candles at 60x speed.
 
 The example writes a CSV of three symbols' ticks (simulated, two hours of a session) to a temporary folder, reads it
-back with pandas like any file of yours, and plays it into a bound quote table with change flashes, while yc.bars
-builds one-minute candles of TXF from the same rows. The player is a small class below (a thread that sends the rows
+back with pandas like any file of yours, and plays it into a bound quote table with change flashes, while the
+examples' ex_bars builds one-minute candles of TXF from the same rows. The player is a small class below (a thread that sends the rows
 whose time has come, every 100 ms, as one update of the table): pause, resume and seek are a few lines each. YCGrid's
 own recordings (.yctape) play back with yc.replay instead.
 
 Open history_playback.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -20,8 +20,9 @@ import time
 import numpy as np
 import pandas as pd
 
-from yc import bars, plot, safety
+from yc import plot, safety
 from yc.data import bind
+import ex_bars as bars
 
 from ex_util import chart, dark_table, fresh_sheet, thread, title
 

@@ -341,11 +341,13 @@ def Workbook_BeforeClose(cancel):
         self.assertEqual(self.job("T.Unsubscribe"), [False, False])
         self.assertEqual(topics.Stats["Subscriptions"], [])
 
-    # ---- F2: candles built by YCGrid from topic updates, the same bars as yc.bars.BarBuilder ----
+    # ---- F2: candles built by YCGrid from topic updates: time bars starting at multiples of `seconds` ----
     def test_f2_candles_live(self):
+        import math
         import random
+        from types import SimpleNamespace
 
-        from yc import bars, excel, plot
+        from yc import excel, plot
 
         fig = plot.figure("Live candles", rows=2, height_ratios=[3, 1], key="live.candles")
         candles = fig[0].candles_live("LT.c", seconds=1, volume_topic="LT.v", volume_ax=fig[1], keep=100)
@@ -353,15 +355,18 @@ def Workbook_BeforeClose(cancel):
         time.sleep(0.2)
         rng = random.Random(7)
         base = (int(time.time()) // 10) * 10.0
-        bb = bars.BarBuilder(seconds=1)
+        want = []  # the bars these updates make, the forming one last
         px = 23000.0
         for i in range(40):
             t = base + i * 0.27
             px += rng.choice([-2, -1, 0, 1, 2])
             qty = rng.randint(1, 5)
-            bb.add(t, px, qty)
+            start = math.floor(t)
+            if not want or start > want[-1].start:
+                want.append(SimpleNamespace(start=float(start), open=px, high=px, low=px, close=px, volume=0.0))
+            b = want[-1]
+            b.high, b.low, b.close, b.volume = max(b.high, px), min(b.low, px), px, b.volume + qty
             excel.Application.Topics.Push(["LT.c", "LT.v"], [px, qty], TimeNs=int(round(t * 1e9)))
-        want = bb.all()
         for _ in range(100):
             got = candles.data()
             if len(got.get("x", [])) == len(want) and got["close"][-1] == want[-1].close and len(line.data().get("x", [])) == 40:
@@ -1564,7 +1569,7 @@ class UserFlowTest(unittest.TestCase):
         self.assertLess(busy("g:BusyRate|w:4"), 400, "a name in the Name Box")
         self.assertEqual(excel.Selection.Address, "$K$1")
         self.assertLess(busy("g:S2|t:=K1+1|k:F9|w:3"), 400, "F9 in the editor")
-        self.assertEqual((ui.state().get("edit") or {}).get("text"), "=6")
+        self.assertEqual((ui.state().get("edit") or {}).get("text"), "6", "F9 over the whole formula: its value")
         self.keys("k:Escape|w:2")
         self.assertLess(busy("g:P1|x:FormatPainter|w:4"), 400, "Format Painter")
         x, y = [int(v) for v in ui.cell_rect("S8")[:2]]

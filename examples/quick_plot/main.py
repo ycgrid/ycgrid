@@ -6,7 +6,7 @@ lines are downsampled on the GPU side per pixel, so panning and zooming ten mill
 printed are the Python side (making the data and sending it).
 
 Open quick_plot.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

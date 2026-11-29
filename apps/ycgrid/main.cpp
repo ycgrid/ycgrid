@@ -1313,6 +1313,29 @@ bool g_esc_closed_popup = false;  // this frame's Escape closed a menu: it close
 
 void Shortcuts() {
   ImGuiIO& io = ImGui::GetIO();
+  {
+    // what the frame made of the keys (ui.state()["key_trace"]): the KeyTips going on or off, a function key, Alt
+    static int last_kt = 0;
+    const int kt = ui::ribbon::St().keytip_level;
+    char buf[160];
+    if (kt != last_kt) {
+      std::snprintf(buf, sizeof(buf), "frame=%d keytips %d -> %d", ImGui::GetFrameCount(), last_kt, kt);
+      app::NoteKeyTrace(buf);
+      last_kt = kt;
+    }
+    for (int k = ImGuiKey_F1; k <= ImGuiKey_F12; ++k) {
+      if (!ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) continue;
+      std::snprintf(buf, sizeof(buf), "frame=%d imgui F%d pressed, KeyAlt=%d LeftAlt=%d keytips=%d popup=%d text=%d edit=%d", ImGui::GetFrameCount(),
+                    k - ImGuiKey_F1 + 1, io.KeyAlt ? 1 : 0, ImGui::IsKeyDown(ImGuiKey_LeftAlt) ? 1 : 0, kt,
+                    ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) ? 1 : 0, io.WantTextInput ? 1 : 0, g_app.edit.active ? 1 : 0);
+      app::NoteKeyTrace(buf);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false) || ImGui::IsKeyReleased(ImGuiKey_LeftAlt)) {
+      std::snprintf(buf, sizeof(buf), "frame=%d imgui LeftAlt %s, KeyAlt=%d", ImGui::GetFrameCount(), ImGui::IsKeyDown(ImGuiKey_LeftAlt) ? "down" : "up",
+                    io.KeyAlt ? 1 : 0);
+      app::NoteKeyTrace(buf);
+    }
+  }
   if (!g_app.interactive) return;  // Application.Interactive = False
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return;
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_K)) ui::Commands().Execute("KillSwitch");  // [YC] emergency
@@ -1350,11 +1373,11 @@ void Shortcuts() {
   }
   // Ctrl+Shift+U expands / collapses the formula bar, also while a cell is edited (Excel)
   if ((g_app.edit.active || !io.WantTextInput) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_U)) ui::Commands().Execute("ExpandFormulaBar");
-  // KeyTips showing (Alt was tapped): a function key ends them and does what it does without them, as in Excel 16
-  // (measured by keys 2026-11-29: Alt, then F11 makes a chart sheet, Alt, then F5 opens Go To). Every key stopped here,
-  // so Alt+F11 did nothing once the KeyTips were up (reported by a user: Alt showed them at once and F11 never opened
-  // VS Code). F10 is the ribbon's own (it turns the KeyTips off).
-  if (ui::ribbon::St().keytip_level && !io.WantTextInput && !g_app.edit.active) {
+  // KeyTips showing and Alt held with a function key (Alt+F11, Excel's chord for its code editor, VS Code here): the
+  // KeyTips end and the chord does its work. Every key stopped here, so a held Alt+F11 did nothing once the KeyTips were
+  // up. A bare function key keeps to the KeyTips (Excel's behavior there is unmeasured: keys posted to a hidden Excel
+  // don't bring its KeyTips up). F10 is the ribbon's own (it turns the KeyTips off).
+  if (ui::ribbon::St().keytip_level && io.KeyAlt && !io.WantTextInput && !g_app.edit.active) {
     for (int k = ImGuiKey_F1; k <= ImGuiKey_F12; ++k) {
       if (k != ImGuiKey_F10 && ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) ui::ribbon::St().keytip_level = 0;
     }
@@ -2702,6 +2725,22 @@ void RenderFrame() {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_SYSCHAR ||
+      msg == WM_IME_KEYDOWN || msg == WM_IME_KEYUP || msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_ENDCOMPOSITION ||
+      msg == WM_KILLFOCUS || msg == WM_SETFOCUS || msg == WM_ACTIVATE) {
+    static const std::pair<UINT, const char*> kNames[] = {
+        {WM_KEYDOWN, "KEYDOWN"}, {WM_KEYUP, "KEYUP"}, {WM_SYSKEYDOWN, "SYSKEYDOWN"}, {WM_SYSKEYUP, "SYSKEYUP"}, {WM_CHAR, "CHAR"},
+        {WM_SYSCHAR, "SYSCHAR"}, {WM_IME_KEYDOWN, "IME_KEYDOWN"}, {WM_IME_KEYUP, "IME_KEYUP"}, {WM_IME_STARTCOMPOSITION, "IME_START"},
+        {WM_IME_ENDCOMPOSITION, "IME_END"}, {WM_KILLFOCUS, "KILLFOCUS"}, {WM_SETFOCUS, "SETFOCUS"}, {WM_ACTIVATE, "ACTIVATE"}};
+    const char* name = "?";
+    for (const auto& [m, n] : kNames)
+      if (m == msg) name = n;
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "%lu %s vk=0x%02llX lp=0x%08llX altstate=%d frame=%d", ::GetTickCount(), name,
+                  static_cast<unsigned long long>(wparam), static_cast<unsigned long long>(lparam) & 0xFFFFFFFFull,
+                  (::GetKeyState(VK_MENU) & 0x8000) ? 1 : 0, ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1);
+    app::NoteKeyTrace(buf);
+  }
   if (msg == WM_SETCURSOR && LOWORD(lparam) == HTCLIENT && g_app.cursor != -4143) {
     // Application.Cursor set by a macro (xlWait while it works) wins over every cursor of the frame, as in Excel
     ::SetCursor(::LoadCursorW(nullptr, g_app.cursor == 2 ? IDC_WAIT : g_app.cursor == 3 ? IDC_IBEAM : IDC_ARROW));
@@ -2959,6 +2998,19 @@ void FillBigData(engine::Document& d) {
 }  // namespace
 
 namespace yc::app {
+namespace {
+std::mutex g_key_trace_mu;
+std::deque<std::string> g_key_trace;
+}  // namespace
+void NoteKeyTrace(std::string line) {
+  std::lock_guard<std::mutex> lk(g_key_trace_mu);
+  g_key_trace.push_back(std::move(line));
+  while (g_key_trace.size() > 60) g_key_trace.pop_front();
+}
+std::vector<std::string> KeyTrace() {
+  std::lock_guard<std::mutex> lk(g_key_trace_mu);
+  return {g_key_trace.begin(), g_key_trace.end()};
+}
 bool SheetHasKeyboard() { return KeyboardTarget(); }
 
 std::string QueueUiScript(const std::string& script) {

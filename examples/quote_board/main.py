@@ -6,7 +6,7 @@ The drawing is the table's column renderers (BoundTable.set_render), so it stays
 any table you bind: copy the render= line.
 
 Open quote_board.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

@@ -6,8 +6,9 @@ simulated quotes) shows the pieces put together (a feed process, bound tables, c
 but it is a single `main.py` that rebuilds its sheets on every open, not the structure below: lay a larger app out as
 in §1.
 
-YCGrid ships building blocks (object model, panels, `yc.plot`, topics, `yc.trading`, `yc.safety`); the app is yours to
-compose. Don't wait for a ready-made feature: build it from the blocks, and if a block is missing or misbehaves (a
+YCGrid ships building blocks (object model, panels, `yc.plot`, topics, `yc.safety`, `yc.replay`); the app is yours to
+compose, and so is its trading: market data feeds, bars, order management, risk limits and positions are your code
+(YCGrid ships no simulator, order manager, risk manager or feed handler). Don't wait for a ready-made feature: build it from the blocks, and if a block is missing or misbehaves (a
 crash, a freeze, something only C++ can draw), report it instead of working around it in Python.
 
 ## 0. The workflow (every app, in this order)
@@ -20,7 +21,7 @@ Each stage ends with a check you can show, not with "it looks fine". Skipping on
 | 2. Structure | `main.py` / `modules` / `lib` / `feeds`; `UI_VERSION` checked in `Workbook_Open` **and** `Workbook_AfterReload`; objects by lifetime; threads find the current object | saving any module patches or rebuilds the running app without Developer > Reload; `Workbook_HostShutdown` stops every thread | §1, §2 |
 | 3. Screen | Lay out by [screens.md](screens.md) "Screen layout rules"; freeze with the recipe in §3; lock what the user mustn't move ("Lock the screen") | a screenshot at the user's resolution passes the review list ([testing.md](testing.md) §6); a drag on the chain or a panel's tab changes nothing | screens.md, §3 |
 | 4. Data | Push, not pull; REST seeds, fills gaps, and stands in only while a stream is down; a click wakes the fetch | measured: REST calls per minute with the streams up (only what no stream carries), click-to-display time under half a second | §5 |
-| 5. Orders | `OrderManager` / your broker class with risk limits; queued and in-flight orders count; an unanswered order is UNKNOWN until checked | a paper session: every limit refuses with a reason; a dropped answer is resolved by the client order id | §6 |
+| 5. Orders | your broker class with risk limits, asking YCGrid's guards (operator mode, replay); queued and in-flight orders count; an unanswered order is UNKNOWN until checked | a paper session: every limit refuses with a reason; a dropped answer is resolved by the client order id | §6 |
 | 6. Test like the user | A session script on a copy of the project, hidden YCGrid, paper config, the user's window size | the script passes, `ui.errors()` is empty, every screenshot read | §8, [testing.md](testing.md) |
 | 7. Go live | The go-live checklist (§6), with the user | the user said yes to each item | §6 |
 | 8. Report | What changed, how it was verified, what wasn't; which data on screen is live and which is simulated or delayed | | SKILL.md §4 |
@@ -107,7 +108,7 @@ YCGrid treats a project's Python like Excel treats macros (File > Options > Trus
 |---|---|
 | macros, panel buttons (`OnAction`), cell events, `fig.on` / handle / menu callbacks, `Workbook_*` | the host's event loop (one thread) |
 | `Application.Topics.Subscribe` callbacks | the subscription's own worker thread |
-| `OrderManager.on_order` / `on_fill` | the gateway's thread (`PaperGateway`'s matching thread, a broker SDK's thread), or the caller of `submit` / `cancel` / `modify` |
+| your broker's order and fill callbacks | its SDK's thread (or your paper gateway's), or the caller of submit / cancel |
 | your refresh loop | your thread |
 
 - Shared state (positions, strategy, lines) under **one** lock (`threading.RLock`), always taken in the same order.
@@ -162,7 +163,7 @@ ws.Rows("1:3").Hidden = True         # 6. hide helper rows last
   layouts follow the key. Never hunt figures by title.
 - **One chart per host, not per session.** Rebuilding the figure clears its items (history). Seed live candles once:
   `ax.candles_live(topic, seconds, volume_topic=..., volume_ax=...)` then `candles.set_data(t, o, h, l, c, volume=v)`
-  from the ticks you kept (`yc.bars.BarBuilder`).
+  from the ticks you kept (bars of your own, or pandas `resample`).
 - **A live chart that doesn't move under the trader**: `ax.set(follow=bars * seconds, yfit="stable")` (y changes only
   when the price nears the edges; the y axis keeps its width, so tags don't shift the plot). Zoom / pan pauses
   following and shows a "Paused" badge; the badge or `ax.set(follow=...)` goes back live: don't fight it with code
@@ -196,10 +197,12 @@ ws.Rows("1:3").Hidden = True         # 6. hide helper rows last
 - **Check stream names against the live endpoint**, not the docs: subscribe each candidate on its own connection and see which push within a minute (an unknown stream may close the connection or stay silent; docs and endpoints disagree on paths and case). Streams that push on trades only (candles, 24 h tickers) can be silent for minutes on thin contracts: that is not an error.
 - A user action that changes what is shown (a click selects another symbol) wakes the thread that fetches it and draws as soon as the data arrives; don't leave it to a timer (a 1 s poll plus a 2 s redraw made the chart follow a click seconds late).
 
-## 6. Orders and risk (`yc.trading`)
+## 6. Orders and risk (your code)
 
-- Orders go through `OrderManager` with `RiskLimits`; by default only to `PaperGateway`. Never connect a real broker
-  without the user's explicit consent.
+- Orders go through your own order code with your risk limits; by default only to a paper account or a simulated
+  exchange of yours. Before anything leaves, it refuses while `yc.replay.is_replaying()` and while
+  `yc.safety.operator_mode()` is off, and it logs with `yc.safety.log` ([screens.md](screens.md) "Orders, risk and
+  market data"). Never connect a real broker without the user's explicit consent.
 - **Every position has a protective stop**, also positions from the ticket or a filled limit (the strategy's level,
   else average cost -/+ the stop distance). The user can drag it (keep it as an override) or cancel it with its x
   (keep it off until the position changes).
@@ -210,16 +213,15 @@ ws.Rows("1:3").Hidden = True         # 6. hide helper rows last
 - Flatten = cancel everything (stops too) and close at the market; reset the stop override.
 - **Stopping a strategy cancels its working orders** (tag them, e.g. `tag="MM"`, and cancel by tag); its loop also
   cancels any it finds while stopped. A stopped market maker whose quotes stay in the book still trades.
-- Reconcile: compare your position, the gateway's (`gw.positions()`) and your fills' every refresh; alarm when they
+- Reconcile: compare your position, the broker's and your fills' every refresh; alarm (`yc.safety.alarm`) when they
   disagree for more than a second.
 - P&L from your own fills (fees and tax per lot and side), not from gateway internals.
 - **Count every order that may still trade**: working orders, orders queued in your app but not yet sent, and orders
   sent without an answer yet. Two clicks in a row each passed the position limit when only acknowledged orders
-  counted. `OrderManager` with `RiskLimits(max_position=...)` counts every order it sent that is still open (an answer
-  pending or working) and checks the worst case per side (`max(|pos + buys + new buy|, |pos - sells - new sell|)`): a
-  resting stop on the other side doesn't make room. It checks one order at a time and knows nothing of what your app
-  holds back: a broker class of your own adds the orders it queued, and checks the legs of a batch together before
-  sending the first.
+  counted. Count every order sent that is still open (an answer pending or working) and check the worst case per
+  side (`max(|pos + buys + new buy|, |pos - sells - new sell|)`): a resting stop on the other side doesn't make room
+  (`examples/lib/ex_orders.py` does this). Add the orders your app queued, and check the legs of a batch together
+  before sending the first.
 - **No answer is not a rejection.** A timeout or a dropped connection while sending (no error code, no HTTP status)
   may have placed the order. Mark it UNKNOWN, keep counting it against the limits, show it as such, and look it up by
   its client order id a few seconds later; never send it again blindly. Only a rejection from the venue (an error

@@ -93,6 +93,13 @@ std::vector<RefSpan> FindRefSpans(std::string_view text, core::CellPos origin, c
 
 // whether it looks like a numeric constant (to decide whether an input is a formula)
 bool LooksLikeFormula(std::string_view text);
+// Excel's Formula AutoCorrect: the text a mistyped formula (=...) would have been, or "" when no typo explains it.
+// Excel 16, measured by keys 2026-11-29: a doubled = at the start (==1+2), operators and an x left at the end (=12+,
+// =A1<>, =3x), x or X between two numbers (=2x3, =2 x 3), =< and => (=A1=<B1 is =A1<=B1), spaces inside a number or a
+// reference (=1 2, =A 1), extra decimal points (=1..2 is =1.2, =1.2.3 is =1.23), a number before its column (=1A is
+// =A1), closing parentheses past the last one opened (=1+2)) and the ones left open (=(1+2). The caller offers it
+// only when the text doesn't read as a formula and the correction does.
+std::string ProposeFormulaFix(std::string_view text);
 // an entry typed with a full-width = (a Chinese or Japanese IME in full-width mode) is a formula: its full-width
 // letters, digits and marks outside quotes become half-width, what is quoted stays as typed (Excel 16, measured:
 // full-width =A1*2 is =A1*2, ="AB" in full-width keeps the full-width AB). Other text comes back unchanged

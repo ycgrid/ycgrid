@@ -3,20 +3,21 @@
 
 Sheets: Chain (the T-style option chain: a bound table the feed fills), DOM (a TXF price ladder with click-to-trade),
 Risk (positions and limits), Trade (the blotter), Strategies (start / stop by clicking), Params (parameter cells).
-feeds/market.py streams a simulated market in its own process; orders go through an OrderManager with risk limits to
-a paper gateway (yc.sim), never to a real market. Trading > Operator Mode unlocks the parameters and the start / stop
+feeds/market.py streams a simulated market in its own process; orders go through the examples' order code with risk
+limits to its paper gateway (../lib/ex_orders.py), never to a real market. Trading > Operator Mode unlocks the parameters and the start / stop
 clicks; Ctrl+Alt+K flattens everything. The chain, the ladder and the blotter are the examples' shared code in
-../lib (ex_trading and ex_util, added by ycgrid.toml's [python] paths): read them to change the screen.
+../lib (ex_trading, ex_util and ex_orders, added by ycgrid.toml's [python] paths): read them to change the screen.
 """
 import threading
 import time
 
 import pandas as pd
 
-from yc import alerts, safety, trading
+from yc import alerts, safety
 from yc.data import bind
 from yc.excel import *
 from yc.interact import on_click
+import ex_orders as trading
 
 from ex_trading import Ladder, chain_table
 from ex_util import add_rule, blotter, dark_table, positions

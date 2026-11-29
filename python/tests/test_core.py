@@ -1500,7 +1500,7 @@ class MissingPackagesTest(unittest.TestCase):
         # what each needs before it runs: its own imports and those of the shared modules it imports (ex_math's numpy
         # for vol_surface), never the whole shared folder (option_payoff runs without numpy and isn't offered it)
         expect = {"vol_surface": {"numpy", "pandas"}, "backtest_report": {"numpy", "pandas"}, "quick_plot": {"numpy"},
-                  "option_payoff": set(), "time_machine": set(), "txo_market_maker": {"pandas"},
+                  "option_payoff": set(), "time_machine": set(), "txo_market_maker": {"numpy", "pandas"},
                   "market_watch": {"numpy"}, "option_chain": {"numpy"}, "technical_chart": {"numpy", "pandas"},
                   "trading_desk": {"numpy", "pandas"}}
         for name, needs in expect.items():
@@ -1513,7 +1513,8 @@ class MissingPackagesTest(unittest.TestCase):
 
     def test_a_handler_failing_on_a_missing_package_offers_it(self):
         """Workbook_Open (or any handler) that fails on a package nobody installed brings the package bar, once: the
-        examples that reach numpy only through yc.trading / yc.sim showed the error and no way to install it."""
+        examples that reached numpy only through a module of yc (the simulator, before it moved to examples/lib) showed
+        the error and no way to install it."""
         from yc import host
 
         sent = []

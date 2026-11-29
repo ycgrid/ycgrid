@@ -782,7 +782,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
       const int n = static_cast<int>(e.text.size());
       const int b = std::clamp(std::min(e.sel_start, e.sel_end), 0, n), en = std::clamp(std::max(e.sel_start, e.sel_end), 0, n);
       act.eval_part = true;
-      act.eval_begin = b < en ? b : (e.text[0] == '=' ? 1 : 0);
+      act.eval_begin = b < en ? b : 0;  // nothing selected: the whole formula, its = too (EvaluateEditPart)
       act.eval_end = b < en ? en : n;
     }
     const int n_text = static_cast<int>(e.text.size());

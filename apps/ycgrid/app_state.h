@@ -932,6 +932,10 @@ void OpenVSCode(AppState& s);
 // View Code on a control: the sheet's module in VS Code at <control>_<event>(), added empty when it isn't there
 void ViewControlCode(AppState& s, uint32_t sheet, const std::string& control, const std::string& event);
 std::string LastVsCodeRequest();  // what a hidden instance would have opened in VS Code (it opens none)
+// the last key messages the main window got from Windows and what the frame made of them (ui.state()["key_trace"]):
+// what a person's keyboard and input method really send, which ui.input's keys don't go through
+void NoteKeyTrace(std::string line);
+std::vector<std::string> KeyTrace();
 void DrawPythonUi(AppState& s);            // Immediate window, missing-packages bar
 void PollProjectChanges(AppState& s);      // .py saved -> reload
 float DrawPackageBar(AppState& s, const ImRect& r, bool measure_only);

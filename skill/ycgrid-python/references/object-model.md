@@ -910,18 +910,17 @@ Event functions go in the module of the control's sheet (`sheets/<CodeName>.py`)
 
 Cells show a topic through `Range.BindTopics` or `=QUOTE("name")`. Heavy market data should go in a separate data feed process (`feeds\*.py`, registered under `[[python.feeds]]` in `ycgrid.toml`; YCGrid starts it with the host, restarts it when it exits and passes `YCGRID_PID` so `yc.connect()` finds this YCGrid) that does `Register`, `BindTopics` and `Push` (over 1 million cell updates per second, see the README). The host gets the same id with `Lookup`.
 
-**Research and trading modules** [YC] (snake_case, outside the Excel object model):
+**Research and trading screen modules** [YC] (snake_case, outside the Excel object model; no order, risk, feed or
+simulator module: that code is the developer's):
 
 | Module | Members | Reference |
 |---|---|---|
 | `yc.data` | `bind`, `table`, `tables`, `BoundTable.sync(df, delete_missing=True)` (send only the difference against the previous snapshot), `read(name)` (any table as a DataFrame through shared memory), `read_range(rng, header)`, `write_frame(sheet, df, at, header, index)` (also `Range.to_frame()` and `Worksheet.write_frame()`), `BoundTable`, `number_format`, `encode_frame`, `decode_frame` | data-binding.md |
 | `yc.replay` | `record(path=None, tables=None)`, `stop_recording()`, `play(path, speed=1, start=0, loop=False)`, `pause()`, `resume()`, `seek(seconds)`, `set_speed(speed)`, `set_loop(loop)`, `live()`, `status()`, `is_replaying()`, `wait(timeout)` | data-binding.md |
 | `yc.plot` | `figure(title, rows, cols, size, link_x, pos, theme, sync_cursor, key, reuse, persist, height_ratios, width_ratios)` -> `Figure` (`fig[i]` / `axes(i)`, `link_table(table, column)`, `cursor(x)` (the group's synced crosshair), `on(event, cb, right=False)`, `context_menu(items)`, `input(action, ...)`, `fit()`, `close()`); `figures()`, `close(key=)`; `Axes` (`set`, `line`, `step`, `scatter`, `bar`, `hist`, `fill_between`, `candles`, `heatmap`, `surface`, `hline`, `vline`, `text`, `signals` (buy / sell marks on candles), `clear`); `Item` (`set_data`, `append`, `style`, `remove`); `line`, `scatter`, `hist`, `bar`, `candles`, `heatmap`, `close_all` | plot.md |
-| `yc.trading` | `Order` (`type`, `stop`), `Fill` (`fee`), `Gateway` (`supports`, `submit`, `cancel`, `modify`, `last_price`, `positions`, `account`, `open_orders`, `connected`), `PaperGateway` (`spread_ticks`, `slippage_ticks`, `fill_ratio`, `queue`, `set_speed`, `pause`, `resume`, `quote(symbol, bid, ask, last=None)` for options and other contracts), `RiskLimits`, `Rejected`, `OrderManager` (`buy`, `sell`, `submit(type=, stop=)`, `modify`, `cancel`, `cancel_all`, `flatten`, `order`, `position`, `avg_cost`, `orders`, `fills`, `on_order`, `on_fill`), `check_gateway`; `yc.gateways.template` (a broker gateway skeleton) | screens.md |
-| `yc.bars` | `BarBuilder(seconds, keep, fill_gaps)` (`add`, `all`, `frame`, `draw`), `Bar` | screens.md |
 | `yc.analysis` | the Analysis ToolPak's procedures with Excel's arguments (`Descr`, `Regress`, `Ttest2`...) | §13A2 |
 | `yc.notebook` | the code cells workbooks kept from the former Notebook window (the notebook was removed, ADR 0011): `cells()`, `export_ipynb(path)` (a plain `.ipynb`) | |
-| `yc.safety`, `yc.interact`, `yc.alerts`, `yc.sim` | parameters, heartbeats, kill switch; click actions and hotkeys; alert rules; the market simulator | safety.md, screens.md |
+| `yc.safety`, `yc.interact`, `yc.alerts` | parameters, heartbeats, operator mode, kill switch, alarms, change log; click actions and hotkeys; alert rules | safety.md, screens.md |
 
 **Every UI command from Python** [YC]: [ui-coverage.md](ui-coverage.md) lists each ribbon button, menu item and
 shortcut with the members that do the same (generated from `schema/commands.yaml`, checked by
@@ -1004,20 +1003,16 @@ path as one `.npy` per column and returns `{column: path}`; `view(data, title=No
 `DataView` has `filter(column, expr)`, `sort(column, descending)`, `state()` (`rows`, `shown`, `first`) and `close()`.
 `Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files.
 
-**Feeds** [YC]: `yc.feeds.Feed(table=None, key=None, interval=0.1, heartbeat=3.0, reconnect=(0.5, 1, 2, 5, 10),
-on_rows=None)` is the base of data feeds: subclasses implement `run_source()` (blocking; return or raise to reconnect,
-return when `self.stopping`) and call `emit(row)` (a dict; with a key the newest row per key wins until the next
-publish). `start()` runs it on its own threads, `stop(timeout=2.0)` from any thread, `flush()` publishes what is
-pending now (returns the rows), `status()` is `{name, connected, rows_in, rows_out, reconnects, last_error}`; a
-heartbeat `"feed <name>"` (the class attribute `name`) beats in `yc.safety` while it is connected. `CsvTailFeed(path, table=None, key=None, convert=None,
-from_start=False, poll=0.05)` follows a CSV another program appends to; `WebSocketFeed(url, table=None, key=None,
-parse=None, subscribe=(), headers=None)` reads JSON messages (needs the `websockets` package). `yc.trading.check_gateway(gw, symbol, far_price)` runs the conformance checks a
-gateway should pass (paper accounts). Screens and research maths are built from the pieces: [screens.md](screens.md)
-and the examples (ADR 0012).
+**Trading code is yours** [YC]: YCGrid ships no feed handler, bar builder, simulator, order manager or risk manager.
+A data feed is a process of your own (`[[python.feeds]]` in `ycgrid.toml`: YCGrid starts it with the host and restarts
+it) that reads your source and calls `Topics.Push` or a bound table's `update` / `sync`, beating `yc.safety.heartbeat`;
+orders go through your broker code, which asks `yc.safety.operator_mode()` and `yc.replay.is_replaying()` first and
+logs with `yc.safety.log`. Screens and research maths are built from the pieces: [screens.md](screens.md) and the
+examples (ADR 0012, ADR 0015), whose own simulator, bars and order code are in `examples/lib`.
 
 **Time machine** [YC] (`yc.replay`): `record(path=None, everything=True)` (Trading > Record > Record Everything) records
 every bound table, the app's own included, the topics, the `yc.plot` figures and markers; `mark(text, kind="note")`
-adds a marker (the OrderManager marks its orders and fills, alert rules their alerts); the replay bar shows the
+adds a marker (your order code marks its orders and fills, alert rules their alerts); the replay bar shows the
 markers (click one to go there); `pin()` remembers the tables at the current moment and `compare(limit=500)` lists what
 changed since ([{table, key, column, then, now, change}]; the replay bar's Pin This Moment / Compare).
 Plain `record()` (Trading > Record) takes the market-data tables (`bind(record=True)`, the default); when no table
