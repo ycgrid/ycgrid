@@ -42,6 +42,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
   the shape of the selection.
 - A fraction typed into a percent cell is that many percent, as in Excel: 1/2 is 0.5%, where it was the text 1/2%.
+- Ctrl+D under merged cells down to the sheet's end (B9:C10 merged, Ctrl+Shift+Down, Ctrl+D) no longer freezes YCGrid:
+  the merged block is repeated half a million times in a moment.
 
 ## 0.11.0 (2026-11-29)
 
