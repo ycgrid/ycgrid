@@ -7,6 +7,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.11.0 (2026-11-29)
+
 ### Added
 - `RiskLimits(duplicate_window=seconds)`: an order the same as the last one sent, again within that time, is refused,
   so a double-click on an order button sends one order. The `trading_desk` example uses it.
