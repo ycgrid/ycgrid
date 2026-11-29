@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <unordered_set>
 #include <array>
+#include <deque>
 #include <set>
 
 namespace yc::engine {
@@ -23,7 +24,7 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
   if (!s || !s->has_used) return out;
   std::unordered_set<uint64_t> seen;
   std::set<std::array<uint32_t, 4>> listed;  // each range once: a find over the list so far was quadratic in a long chain
-  std::vector<Rect> frontier{range};
+  std::deque<Rect> frontier{range};  // level by level, as Excel lists every precedent (its own, then theirs)
   auto add = [&](Rect r) {
     if (r.r0 >= s->row_limit) return;                 // entirely past the sheet: nothing to select (r0 > r1 otherwise)
     if (r.r1 >= s->row_limit) r.r1 = core::kRowEnd;  // entire columns stay entire columns
@@ -31,8 +32,8 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
     if (!direct) frontier.push_back(r);
   };
   while (!frontier.empty() && seen.size() < kTraceLimit) {
-    Rect cur = frontier.back();
-    frontier.pop_back();
+    Rect cur = frontier.front();
+    frontier.pop_front();
     cur.r1 = std::min(cur.r1, s->used.r1);
     cur.c1 = std::min(cur.c1, s->used.c1);
     if (cur.r0 > cur.r1 || cur.c0 > cur.c1) continue;

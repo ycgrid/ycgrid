@@ -425,7 +425,12 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       MV clipped = MV::Array();
       for (const auto& n : s.clipped_windows) clipped.Push(MV::Str(n));
       o.Set("clipped_windows", std::move(clipped));  // dialogs whose contents are cut off on the right (should stay empty)
-      o.Set("vscode_request", MV::Str(LastVsCodeRequest()));  // a hidden instance opens no VS Code: what it would have opened
+      o.Set("vscode_request", MV::Str(LastVsCodeRequest()));
+      {
+        MV kt = MV::Array();
+        for (const std::string& line : KeyTrace()) kt.Push(MV::Str(line));
+        o.Set("key_trace", std::move(kt));
+      }  // a hidden instance opens no VS Code: what it would have opened
       // nor anything else on the desktop: the last link, file or folder it would have opened, and how many times
       o.Set("desktop_open", MV::Str(ToUtf8(LastDesktopOpen())));
       o.Set("desktop_opens", MV::Int(DesktopOpens()));

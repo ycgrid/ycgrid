@@ -7,7 +7,7 @@ drag_line (the order: drag it to move the price, its x button cancels) and annot
 what each bar or cell shows.
 
 Open order_flow.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import time
 
 import numpy as np
 
-from yc import plot, safety, trading
+from yc import plot, safety
+import ex_orders as trading
 
 from ex_util import T, chart, fresh_sheet, thread, title
 

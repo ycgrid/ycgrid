@@ -626,9 +626,9 @@ bool Document::Refuse(uint32_t sheet, const Rect* cells, Allow allow) {
   bool ok = true;
   switch (allow) {
     case Allow::Cells: break;
-    case Allow::FormatCells: ok = pr.format_cells; break;
-    case Allow::FormatColumns: ok = pr.format_columns || (outline_toggle_ && pr.ui_only && pr.enable_outlining); break;
-    case Allow::FormatRows: ok = pr.format_rows || (outline_toggle_ && pr.ui_only && pr.enable_outlining); break;
+    case Allow::FormatCells: ok = pr.format_cells || entry_format; break;
+    case Allow::FormatColumns: ok = pr.format_columns || entry_format || (outline_toggle_ && pr.ui_only && pr.enable_outlining); break;
+    case Allow::FormatRows: ok = pr.format_rows || entry_format || (outline_toggle_ && pr.ui_only && pr.enable_outlining); break;
     case Allow::InsertColumns: ok = pr.insert_columns; break;
     case Allow::InsertRows: ok = pr.insert_rows; break;
     case Allow::InsertHyperlinks: ok = pr.insert_hyperlinks; break;

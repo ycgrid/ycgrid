@@ -2324,9 +2324,16 @@ void DrawInsDel(AppState& s, bool insert) {
   // cells copied or cut: Excel's Insert Paste (the copied cells go in, the others shift right or down)
   const bool paste_in = insert && CopyModeOn(s);
   if (ImGui::IsWindowAppearing()) {
-    // Excel's choice: a taller-than-wide selection shifts across, others shift down (Insert) / up (Delete)
-    const Rect a = paste_in ? s.marquee_rect : SelRect(s);
-    g_ins_choice = (a.r1 - a.r0) > (a.c1 - a.c0) ? 4 : 3;
+    // Excel 16 opens on Shift cells right (Insert) / Shift cells left (Delete) whatever is selected, whatever is
+    // around it and whatever was picked before (measured 2026-11-29 through UI Automation over 30 selections, data
+    // around them or none, and after an OK on Shift cells up): a person's Ctrl+-, Enter shifts left. The choice was
+    // guessed from the selection's shape. (Insert Paste keeps that guess: unmeasured, it needs Windows' clipboard.)
+    if (paste_in) {
+      const Rect a = s.marquee_rect;
+      g_ins_choice = (a.r1 - a.r0) > (a.c1 - a.c0) ? 4 : 3;
+    } else {
+      g_ins_choice = 4;
+    }
   }
   if (paste_in) ImGui::TextUnformatted(TR("Insert Paste"));
   // Excel's letters: Shift cells r(I)ght / (L)eft, (D)own / (U)p, Entire (R)ow, Entire (C)olumn (Ctrl+-, R, Enter

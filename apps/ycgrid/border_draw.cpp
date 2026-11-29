@@ -2,7 +2,8 @@
 // border_draw.cpp - Home > Borders > Draw Borders: Draw Border, Draw Border Grid, Erase Border, Line Color and Line
 // Style, as in Excel. While a mode is on, a click on a cell edge draws (or erases) that edge and a drag draws the
 // outline (Draw Border), every line (Draw Border Grid) or erases every line (Erase Border) of the cells dragged over;
-// the selection stays where it was. Esc, or the same button again, ends the mode.
+// the selection stays where it was (Excel 16, measured: Selection doesn't change during the drag), and the grid shows
+// the lines it will draw while the mouse moves. Esc, or the same button again, ends the mode.
 #include "app_state.h"
 #include "core/i18n.h"
 
@@ -51,6 +52,8 @@ void SetMode(AppState& s, int mode) {
     g_pen.have_keep = true;
   }
 }
+
+void Draw(AppState& s, const Rect& r);
 
 // a line drawn like the cell border it stands for (a picture in the Line Style list)
 void DrawLineSample(ImDrawList* dl, ImVec2 a, float w, model::LineStyle ls, ImU32 col) {
@@ -123,10 +126,26 @@ void BorderDrawFrame(AppState& s) {
   }
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
   g_pen.armed = false;
+  if (s.focus_sheet != g_pen.sheet) return;
+  // Page Layout view selected the cells the pen went over: drawn on, then the selection put back
+  Draw(s, SelRect(s));
+  if (g_pen.have_keep) s.FocusView().sel = g_pen.keep;  // the cells drawn on aren't selected (Excel)
+}
+
+int BorderDrawMode() { return g_pen.mode; }
+
+void BorderDrawApply(AppState& s, const Rect& r) {
+  if (!g_pen.mode) return;  // Esc ended the mode during the drag
+  Draw(s, r);
+}
+
+namespace {
+
+// the pen's lines on r: one cell's nearest edge (a click), or the outline, every line or none of the cells dragged over
+void Draw(AppState& s, const Rect& r) {
   const model::Sheet* sh = s.FocusSheet();
-  if (!sh || !s.engine || s.focus_sheet != g_pen.sheet) return;
+  if (!sh || !s.engine) return;
   auto& v = s.FocusView();
-  const Rect r = SelRect(s);
   const int mode = g_pen.mode;
   const model::LineStyle line = g_pen.line;
   const uint32_t color = g_pen.color, sheet = s.focus_sheet;
@@ -155,8 +174,9 @@ void BorderDrawFrame(AppState& s) {
       d.SetBorders(sheet, r, p, mode == 3 ? model::LineStyle::None : line, mode == 3 ? 0 : color);
     });
   }
-  if (g_pen.have_keep) v.sel = g_pen.keep;  // the cells drawn on aren't selected (Excel)
 }
+
+}  // namespace
 
 uint32_t BorderPenColor() { return g_pen.color; }
 

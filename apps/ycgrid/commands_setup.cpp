@@ -238,11 +238,18 @@ void SyncCommandState(AppState& s) {
   auto enable = [](const char* id, bool v) {
     if (auto* c = Commands().Find(id)) c->enabled = v;
   };
-  // what grouped sheets grayed out last frame comes back first; the rules below (protection) and the group's own at
-  // the end decide again
-  static std::vector<Command*> off_for_group;
-  for (Command* c : off_for_group) c->enabled = true;
-  off_for_group.clear();
+  // what a rule of the selection's (several areas, grouped sheets) grayed out last frame comes back first; the rules
+  // below decide again. A rule that only grays, without this list, leaves the command off for good: Ctrl+T did
+  // nothing for the rest of the session after one selection of several areas
+  static std::vector<Command*> off_this_frame;
+  for (Command* c : off_this_frame) c->enabled = true;
+  off_this_frame.clear();
+  auto gray = [](const char* id) {
+    Command* c = Commands().Find(id);
+    if (!c || !c->enabled) return;
+    c->enabled = false;
+    off_this_frame.push_back(c);
+  };
   if (s.snap) {
     // the frame's version can be behind the engine (an undo still running, edits queued): Ctrl+Z / Ctrl+Y pressed
     // quickly stay enabled and the engine decides (an empty list does nothing), or the keys were lost
@@ -271,7 +278,7 @@ void SyncCommandState(AppState& s) {
       const Rect sel = SelRect(s);
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
-        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) enable(id, false);
+        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);
@@ -288,6 +295,11 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
     for (const char* id : {"SortAscending", "SortDescending", "CustomSort", "SortCellColorTop", "SortFontColorTop", "SortIconTop"}) enable(id, !pr || pr->sort);
     for (const char* id : {"NewComment", "InsertComment"}) enable(id, !pr || pr->objects);
+    // several areas: Excel 16 grays Format as Table, Table and Link (measured through GetEnabledMso 2026-11-29 over
+    // A1:B2,D4:E5 and A1:B2,A4:B5), so Ctrl+T and Ctrl+K do nothing; they opened their dialogs for the active area
+    if (s.FocusView().sel.areas.size() > 1) {
+      for (const char* id : {"FormatAsTable", "InsertTable", "InsertHyperlink"}) gray(id);
+    }
   }
   if (s.group_sheets.size() > 1 && std::find(s.group_sheets.begin(), s.group_sheets.end(), s.focus_sheet) != s.group_sheets.end()) {
     // grouped sheets ([Group]) gray out what acts on one sheet's objects and lists, as in Excel 16 (measured 2026-11-16,
@@ -309,7 +321,7 @@ void SyncCommandState(AppState& s) {
       off = off || std::any_of(std::begin(kFamilies), std::end(kFamilies), [&](const char* x) { return id.rfind(x, 0) == 0; });
       if (!off) continue;
       c->enabled = false;
-      off_for_group.push_back(c.get());
+      off_this_frame.push_back(c.get());
     }
   }
   {
@@ -1023,11 +1035,21 @@ void RegisterCommands(AppState& s) {
       // a value a dynamic array spilled shows its anchor's formula, and Ctrl+' copies that (Excel 16, measured by keys
       // 2026-11-29: D4 under D3 of =SEQUENCE(2,2) in C3 takes =SEQUENCE(2,2)); it copied the value
       uint32_t ar = r, ac = c;
-      if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c) &&
-          !ArrayFormulaAt(s, s.focus_sheet, r, c)) {
+      if (!value && ArrayFormulaAt(s, s.focus_sheet, r, c, &ar, &ac)) {
+        // a cell of an array entered with Ctrl+Shift+Enter: the array's formula, typed as a formula of its own (Excel 16,
+        // measured by keys 2026-11-29: E4 under {=A1:A3*2} in E1:E3 takes =A1:A3*2, which spills); it copied E3's value
+        text = engine::FormulaTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
+        if (text.size() > 2 && text.front() == '{' && text.back() == '}') text = text.substr(1, text.size() - 2);
+      } else if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c)) {
         text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
-      } else if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
-      else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");
+      } else if (!value) {
+        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+      } else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) {
+        // the text the cell shows in its own format, typed (Excel 16, measured by keys 2026-11-29: a date comes as a
+        // date, 1.6 in "0" as 2, $1.50 with its currency format, 1234.5 in "#,##0" as 1235); it took the bare number
+        const auto& tbl = *s.snap->wb.styles;
+        text = engine::DisplayTextOf(v, tbl.NumberFormat(tbl.Get(sh->GetStyle(r, c))));
+      }
       StartEdit(s, true, text);
       s.edit.enter_mode = false;  // Edit mode, as in Excel: the arrows move the caret
     };

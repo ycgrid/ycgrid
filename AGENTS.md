@@ -55,8 +55,11 @@ invent a sixth:
   habits and interface where people work every day (keys, KeyTips, menus, ribbon, dialogs) and basic features without
   bugs; a feature few traders or researchers need is added to "Not planned" with its reason instead of being built.
 - **Building blocks only.** YCGrid ships low-level APIs and capabilities, never ready-made features on top of them.
-  Order managers' strategies (brackets, OCO, P&L reports), chart widgets that bundle trading logic, journals, desks,
-  screens, scanners and the like are left to developers, who build them from the blocks. A block belongs in YCGrid
+  YCGrid is the UI and its speed, not the trading system: market data feed handlers, bar builders, simulators and
+  backtesters, order managers, risk managers, positions and P&L are the developer's code and never part of `yc`
+  (ADR 0015; `check_lessons.py`'s `trading-code`), since no one version fits every market (0.001 BTC or whole lots,
+  open / close positions, order types, fees). Chart widgets that bundle trading logic, journals, desks, screens,
+  scanners and the like are left to developers too, who build them from the blocks. A block belongs in YCGrid
   only when developers can't build it well themselves: it needs the C++ side (rendering, data paths, the engine), or
   speed, or stability that Python on top can't give. Every block must be fast and stable, and proven by tests and by
   an example that composes it into what a developer would build. When a request asks for a feature, provide the
@@ -89,7 +92,7 @@ invent a sixth:
   builds, runs the Catch2 unit tests and stages `dist_release` / `dist_debug`.
 - Python tests are the modules in `python/tests/`. Run one in `python\` with the bundled Python:
   `..\dist_release\runtime\python\python.exe -E -s -m unittest tests.test_core`. Those that need no running YCGrid
-  (`test_core`, `test_mcp`, `test_data`, `test_plot`, `test_analysis`, `test_pure`) also run on GitHub for every push and pull request.
+  (`test_core`, `test_mcp`, `test_data`, `test_plot`, `test_analysis`, `test_pure`, `test_example_lib`) also run on GitHub for every push and pull request.
 - New engine or formula behavior gets Catch2 tests in `tests/unit/`; new Python client members get Python tests.
 - Coverage: `scripts\coverage.cmd` (debug) runs the Catch2 tests under OpenCppCoverage and prints the per-directory
   line coverage with the least covered files of `src` (`build\coverage\debug\index.html` has every line); the
@@ -517,6 +520,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `NoteDialogKeyboard()` after its Begin, or Alt+A (Replace All) opened the Data tab's KeyTips behind it. Its options
   take Excel's letters through `DlgKey` (the letter alone off a text box, Alt+letter always): Ctrl+-, R, Enter and
   F5, Alt+S, K, Enter are how people delete a row and select the blanks.
+- A state that takes the keys (the KeyTips) must not swallow a chord a person holds: YCGrid returned before every
+  shortcut while the KeyTips showed, and Alt+F11 never opened VS Code for a person whose Alt brought them up first.
+  Test a shortcut with the KeyTips showing too.
+- A probe checks that it reached the state it measures before reading a result: keys posted to a hidden Excel don't
+  bring its KeyTips up (an Alt tap, then H, 1 left the cell plain), so "Alt, then F11 makes a chart sheet" measured only
+  F11 and was written down as Excel's KeyTips rule. Try a key whose effect in that state is known first.
 - KeyTips register while they show: a held Alt + a letter (Alt+W pressed together) turns them on and is matched the
   next frame, once the tabs' are there; matched at once against none, it did nothing. ui.input's chords hold the
   modifier keys too (`ImGuiKey_LeftAlt`), as Windows sends them: with only the flag, no test pressed Alt as a person.
@@ -553,6 +562,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   its status bar entry (`ui.state()["error_log"]["refusal"]`), as read-only mode says its refusals on the status bar.
   A new refusal of that kind goes through it, not `ShowMessage` (a box at every touch of a locked cell, decided
   2026-11-25; kept on purpose in docs/excel-parity-backlog.md).
+- A hidden Excel's question that DisplayAlerts = False answers by itself (Formula AutoCorrect's "We found a typo in
+  your formula", Yes) is measured twice: with alerts off for what Yes makes, with them on for the question (its
+  NUIDialog, found by `EnumWindows` over Excel's process, not its thread, its text and buttons read through UI
+  Automation and answered by `InvokePattern`; a posted Enter doesn't reach it). With alerts off the corrections looked
+  silent, and YCGrid had closed every open parenthesis without asking where Excel asks about all but a function's.
+- A dialog's default choice is Excel's, measured, since Enter takes it: read which option a hidden Excel's dialog
+  opens on through UI Automation (`SelectionItemPattern.IsSelected` of its radio buttons), over several selections
+  and after an OK on another choice (does it remember?). Ctrl+-'s Delete dialog guessed Shift cells up from the
+  selection's shape, and a test said so, where Excel 16 always opens on Shift cells left (30 selections measured).
 - A dialog refuses a value outside Excel's range with Excel's message and keeps its text (`RefuseSize`), never
   clamps it silently: a row height of -5 clamped to 0 hid the rows. There is one modal at a time (`s.dialog`): a
   message shown from a dialog replaces it, so the dialog notes to come back (`g_dim_return`) once the message closes.
@@ -573,6 +591,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`SetClipboardData(CF_UNICODETEXT, nullptr)`, written in `WM_RENDERFORMAT`) and keeps out of Windows' clipboard
   history, whose service would ask for it at once; the Clipboard pane collects only while it is shown, as Excel's
   Office Clipboard. Time a new command over a million rows (`trader_session.py`'s big workbook) before calling it done.
+- A command grayed for a state of the selection (several areas, a table, grouped sheets) comes back when the state
+  ends: `SyncCommandState` grays it through `gray()`, which puts it back the next frame. Format as Table, Table and
+  Link grayed by `enable(id, false)` over A1:B2,D4:E5 stayed grayed for the session, and Ctrl+T did nothing on every
+  sheet after (`check_lessons.py`'s `gray-once`). Test a grayed command in the state and again after it.
 
 ### The sheet: selection, editing, objects
 
@@ -599,6 +621,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   open when the mode comes on asks `RefuseReadOnlyUi` at OK and never shows an empty `err`: the engine's refusal (0,
   false, "") read as a result said "No duplicate values found." or showed a blank message box. An in-place box (a
   tab's name, a note) doesn't open in read-only mode and closes unsaved when it comes on.
+- What an entry does besides its value is part of the entry, not a command of its own: the number format a typed
+  date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
+  input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
+  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
+  entry writes (a table's growth, a link) whether its own check is the entry's.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
@@ -664,6 +691,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`test_coverage_shapes.cpp` checks every handle of every shape): the Block Arc's thickness and the Circular
   Arrow's handles read the shape's own ellipse or a circle while they sat on an inset one, and jumped up to 7 points
   when they were only clicked on a shape wider than tall.
+- A mode that takes the clicks on the cells (Draw Borders' pen) gets a drag of its own in the grid
+  (`GridOptions::pen`), never the selection's drag with the selection put back afterwards: the cells drawn over
+  showed as a selection that jumped back on release, where Excel 16 never changes the selection (reported by a user).
+- A key that acts on "the selection" reads every area (`sel.areas`), not `SelRect` (the active area): Ctrl+[ pressed
+  again after it selected B4,C3 asked C3 alone and found nothing. Test a key after a key that leaves several areas.
 - Code that runs while an object is selected (keys, ribbon commands) must act on the object, not on the hidden cells:
   route shortcuts through `ObjectShortcuts` and wrap Home's commands (Copy, Bold...) the way `RegisterShapeCommands`
   does.
@@ -694,7 +726,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape to its `EXCEL7` window ends the edit, so the probe could read what was written. Each of a command's cases
   is measured on them, not only its first: whole columns whose last one is empty got a row total in every row (a
   million again, chaos seed 5643), where Excel writes them as far as the data (`CommandBars.ExecuteMso("AutoSum")`
-  in a hidden Excel writes a range's totals, readable through COM).
+  in a hidden Excel writes a range's totals, readable through COM). Clamping a walk to the used range is no bound:
+  a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
+  whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
+  something (`ForEachCellInTiles`), never each cell of a rectangle.
+- A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
+  refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
+  `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
+  object model's rule, and the totals row became a data row.
 - A key the grid handles checks the modifiers a shortcut adds to it: Ctrl+PgDn switched the sheet (main.cpp) and the
   grid's PageDown, which asked only about Alt, paged the sheet it left a screen down at every switch, unseen until a
   person came back to it. Alt+Enter moved down as Enter and Alt+Home went to column A, where Excel 16 does nothing
@@ -1114,7 +1153,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   back as the same formula too, not only the same text: what the writer adds for the parser's sake (the parentheses
   in `(A):Data!E13`) the parser drops again, or the text read back is another formula with another key, and two
   cells of one text are two formulas until a save and an open (doc_fuzz seed 35490977; `--verbose` lists each
-  formula's id and key).
+  formula's id and key). So does what the .xlsx writer makes of the text (`AddPrefixes`): cutting the cells after
+  every `#REF!` took the colon of `#REF!:#REF!` too, and `SUM(#REF!#REF!)` in the file read back as #REF! (doc_fuzz
+  seed 24007573843). A rewrite of formula text cuts only what it means to (the cell part of `#REF!A1:B2`).
 - A defined name's relative references are kept relative to A1 and wrap around the sheet (Excel's files do the
   same): text a person or Python types is relative to the active cell and goes through `formula::MoveRelativeText`
   before it is kept, and back before it is shown; evaluating a name parses it at A1 and calls `RelativeTo` for the
@@ -1330,8 +1371,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A click action (`yc.interact.on_click`) runs on the host's thread beside a screen's live loop: what both change (a
   figure's items, a shared position) is changed under one lock. market_watch drew its chart from the click and from
   the loop at once, each saw the symbol change and added its lines, and a dozen fast clicks left seven copies of every
-  line. A click action also runs on every click: an order button that a double-click must not send twice uses
-  `RiskLimits.duplicate_window`, and a quantity typed wrong sends nothing rather than a guess. It runs on a press and
+  line. A click action also runs on every click: an order button that a double-click must not send twice refuses the
+  same order within a short window (the examples' `ex_orders.RiskLimits.duplicate_window`), and a quantity typed wrong sends nothing rather than a guess. It runs on a press and
   a release on the same cell, as a button: run on the press, a drag selecting a ladder's sizes sent an order. What a
   screen shows per price (the ladder's My Bid) adds up every order there (`Ladder.working`). A line that stands for an
   order stays in view (`drag_line(..., fit=True)`) and says when the order is gone (filled, refused). A timer chain

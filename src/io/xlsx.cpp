@@ -313,9 +313,18 @@ std::string AddPrefixes(const std::string& f) {
   size_t i = 0;
   while (i < f.size()) {
     if (f[i] == '#' && f.compare(i, 5, "#REF!") == 0) {
+      // the cells after it (#REF!A1, #REF!$A$1:$B$2) go, a range operator after a bare #REF! stays: #REF!:#REF! lost
+      // its colon and the file held SUM(#REF!#REF!), which doesn't read back (doc_fuzz --xlsx --more seed 24007573843)
       out += "#REF!";
       i += 5;
-      while (i < f.size() && (std::isalnum(static_cast<unsigned char>(f[i])) || f[i] == '$' || f[i] == ':')) ++i;
+      auto cell_part = [&](size_t k) {
+        while (k < f.size() && (std::isalnum(static_cast<unsigned char>(f[k])) || f[k] == '$')) ++k;
+        return k;
+      };
+      if (const size_t e = cell_part(i); e > i) {
+        i = e;
+        if (i < f.size() && f[i] == ':' && cell_part(i + 1) > i + 1) i = cell_part(i + 1);
+      }
       continue;
     }
     if (f[i] == '#' && !out.empty() && (std::isalnum(static_cast<unsigned char>(out.back())) || out.back() == '$')) {

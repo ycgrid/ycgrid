@@ -247,6 +247,36 @@ class FormatRound3Test(unittest.TestCase):
             self.ribbon(cmd, "menu")
         self.keys("k:Escape|w:3")
 
+    def test_draw_border_grid_drag_leaves_the_selection(self):
+        # Excel 16 (measured through COM during a drag): the cells the pen goes over are never selected; the pencil
+        # shows, and the selection made before the mode stays as it was, during the drag and after it
+        from yc import excel, ui
+
+        ws = self.ws
+        self.keys("g:B2:D6|w:3")
+        self.assertTrue(ui.command("BorderDrawGrid"))
+        self.keys("w:3")
+        a, b = self.cell("F3"), self.cell("H8")
+        ax, ay, bx, by = (a[0] + a[2]) // 2, (a[1] + a[3]) // 2, (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        self.keys(f"m:{ax},{ay}|w:2|p:{ax},{ay}|w:3|m:{(ax + bx) // 2},{(ay + by) // 2}|w:3|m:{bx},{by}|w:3")
+        self.assertEqual(excel.Selection.Address(False, False), "B2:D6", "the drag doesn't select")
+        self.assertEqual(ui.state()["cursor"], "pencil")
+        self.keys("u:|w:5")
+        self.assertEqual(excel.Selection.Address(False, False), "B2:D6")
+        for addr in ("F3", "G5", "H8"):
+            for edge in (xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight):
+                self.assertEqual(ws.Range(addr).Borders(edge).LineStyle, xlContinuous, (addr, edge))
+        self.assertEqual(ws.Range("C4").Borders(xlEdgeTop).LineStyle, xlLineStyleNone, "the selection isn't drawn on")
+        # Erase Border shows the eraser and takes the lines away the same way
+        self.assertTrue(ui.command("BorderErase"))
+        self.keys(f"m:{ax},{ay}|w:3")
+        self.assertEqual(ui.state()["cursor"], "eraser")
+        self.keys(f"p:{ax},{ay}|w:3|m:{bx},{by}|w:3|u:|w:5")
+        self.assertEqual(ws.Range("G5").Borders(xlEdgeLeft).LineStyle, xlLineStyleNone)
+        self.assertEqual(excel.Selection.Address(False, False), "B2:D6")
+        self.keys("k:Escape|w:3")
+        self.assertEqual(ui.state()["cursor"], "cell")
+
     # ---- Format as Table: Excel's gallery of style pictures; New Table Style; Table Name box ----
     def test_format_as_table_gallery_and_new_style(self):
         from yc import excel, ui

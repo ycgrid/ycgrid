@@ -6,7 +6,7 @@
 
 **你完全不需要會寫程式。** 跟 Claude Code、Codex 或 GitHub Copilot 說你想看到什麼，它就在 YCGrid 裡把畫面做出來，並在
 執行中的視窗裡驗證：報價介面、搭配即時圖表的看盤介面、統計分析、回測與損益，或任何你說得出來的畫面。AI 用 YCGrid
-的積木把畫面組起來（走共享記憶體的即時表格、一千萬點的圖表、錄製與重播、含風控限額與緊急停止的下單路徑），速度與穩定
+的積木把畫面組起來（走共享記憶體的即時表格、一千萬點的圖表、錄製與重播、心跳、操作模式與緊急停止），速度與穩定
 由這些積木負責，所以它做出來的每個畫面都跑在同一套快速、經過測試的引擎上，而不是臨時寫出來的程式。
 
 [English](README.md) · [變更紀錄](CHANGELOG.md) · [參與貢獻](CONTRIBUTING.md) · [贊助 YCGrid](#贊助-ycgrid)
@@ -23,8 +23,8 @@
 - **如果你寫 Python：** 用 Excel 的物件模型操控它（`Range("A1").Value`、`Worksheet_Change`、`Cells(i, 2)`），
   程式跑在獨立行程裡，可以當掉、停在中斷點、整個換掉，試算表都不受影響。一個 pandas DataFrame 一行就變成即時表格。
 - **如果你在跑交易系統（高頻交易 HFT、造市、程式交易）：** YCGrid 就是它的交易畫面。走共享記憶體的即時表格，從
-  Python 到螢幕的延遲中位數最低 12 ms，推送永遠不會卡住你的引擎；含風控限額的委託管理器、心跳與緊急停止把關畫面送出的
-  每一筆單。你的微秒級路徑留在它自己的行程裡，YCGrid 負責顯示它的報價、委託與部位。
+  Python 到螢幕的延遲中位數最低 12 ms，推送永遠不會卡住你的引擎；心跳、操作模式與緊急停止把關畫面送出的每一筆單。
+  你的微秒級路徑、委託與風控規則都留在你自己的程式裡，YCGrid 負責顯示它的報價、委託與部位。
 - **如果你做研究（量化研究 UI）：** 一千萬點的圖表、回測報告、參數掃描、整段盤勢的錄製與重播、分析工具箱與規劃求解、
   pandas 直接溢出到儲存格。全部都是讓你自己組合的積木；畫面與數學仍是你的。
 - **如果你和 AI agent 一起工作（AI 產生的 UI）：** YCGrid 內建 Claude Code、Codex 或 GitHub Copilot 需要的 skill 與
@@ -33,7 +33,7 @@
 ## 用 YCGrid 做出來的畫面
 
 下面每一張圖都是一張工作表：儲存格、格式、公式與表格，圖表停靠在旁邊。每一張都是可以打開、閱讀、修改的範例專案
-（模擬資料、模擬交易所）；更多範例在[大家用它做什麼](#大家用它做什麼)。
+（模擬資料與模擬交易所，都是範例自己的程式）；更多範例在[大家用它做什麼](#大家用它做什麼)。
 
 **多檔行情報價**（`market_watch`）：依昨收紅綠上色、漲跌帶箭頭、漲跌停反白、分類分頁切換清單，旁邊是選取個股的分時
 走勢與成交量。
@@ -181,9 +181,10 @@ restart = "always"
 ```
 
 YCGrid 隨活頁簿啟動它們、結束就重啟，並傳入 `YCGRID_PID` 讓 `yc.connect()` 找到正確的視窗。它們跑在 Python host 之外，
-所以資料源永遠不會跟你的事件搶 GIL，host 重新載入或停在中斷點時仍持續推送。YCGrid 本身不附任何券商連線：`yc.feeds.Feed`
-（合併、心跳、重連）和 `yc.trading.Gateway` 是你包在券商 SDK 外面要實作的介面，所有範例與範例專案都跑在內建的
-模擬器（`yc.sim.Market`）上。
+所以資料源永遠不會跟你的事件搶 GIL，host 重新載入或停在中斷點時仍持續推送。YCGrid 是畫面，不是交易系統：它不附券商連線、資料源處理、
+委託管理、風控或模擬器，因為每個市場的數量單位、跳動、部位與單別都不一樣。你的資料源呼叫 `Topics.Push` 或表格的
+`update`，你的下單程式在送出前先問 `yc.safety` 與 `yc.replay`；範例則跑在它們自己附的小型模擬器與下單程式上
+（`examples/lib`）。
 
 ## 大家用它做什麼
 
@@ -196,11 +197,11 @@ YCGrid 隨活頁簿啟動它們、結束就重啟，並傳入 `YCGRID_PID` 讓 `
 | `market_watch`：看盤軟體風格的多檔行情，分類分頁與選取個股的分時走勢 | `technical_chart`：K 線、均線、布林通道、成交量、MACD 與 KD，和表格裡的日 K 連動 | `million_cells`：一百萬個即時儲存格 |
 | `option_chain`：T 字報價、到期月份分頁、各到期月份的波動率微笑與各履約價未平倉量 | `backtest_report`：統計數字、帶色階的月報酬、交易清單、含買賣標記的 K 線、與表格連動的權益與回撤 | `big_data`：數千萬列在 C++ 排序篩選的資料檢視 |
 | `trading_desk`：報價清單、下單按鈕、價格階梯、部位與成交回報加即時 K 線，全在一張工作表 | `strategy_lab`：參數掃描熱圖、樣本外檢驗、walk-forward | `tick_replay`、`history_playback`：把歷史檔播進畫面，可暫停、拖曳 |
-| `options_desk`：即時報價上的鐵兀鷹策略、到期與當下損益、Greeks、現貨 x 波動率情境表 | `factor_research`、`pairs_trading`、`portfolio_optimizer`、`monte_carlo_var` | `live_candles`：用 `yc.bars` 把 tick 組成 5 秒 K 棒 |
+| `options_desk`：即時報價上的鐵兀鷹策略、到期與當下損益、Greeks、現貨 x 波動率情境表 | `factor_research`、`pairs_trading`、`portfolio_optimizer`、`monte_carlo_var` | `live_candles`：tick 即時組成 5 秒 K 棒 |
 | `dom_ladder`：價格階梯，點擊下單，自己的委託顯示在上面 | `vol_surface`：由選擇權報價即時更新的 3D 曲面 | `time_machine`：錄下一切、重播、釘住一個時刻、比較 |
 | `quote_board`：每個畫格自己畫量條、漲跌條、成交量熱度與走勢線的表格欄位 | `option_payoff`、`risk_dashboard` | `quick_plot`：一千萬點、一百萬筆的直方圖 |
 | `order_flow`、`depth_heatmap`：footprint 儲存格與價格／時間座標的深度熱圖 | `py_cells`：`=PY("x.describe()", A1:C200)` 把 pandas 溢出到儲存格 | |
-| `execution_algos`：TWAP 與冰山單，各是十行的類別，掛在委託管理器上 | | |
+| `execution_algos`：TWAP 與冰山單，各是十行的類別，進度與成交顯示在畫面上 | | |
 | `live_strategy`：回測用的那條規則，從即時 K 棒做模擬交易 | | |
 
 | | |
@@ -223,7 +224,6 @@ YCGrid 隨活頁簿啟動它們、結束就重啟，並傳入 `YCGRID_PID` 讓 `
 | 主題 | 從任何行程或執行緒推送的具名即時值；`=QUOTE()`、`BindTopics`、`Subscribe` |
 | 單格 `OnChange` 與 `Worksheet_LiveChange` | 只為有變動的儲存格呼叫 Python，或每個發布週期為即時資料呼叫一次 |
 | `yc.replay` | 錄下送進表格與主題的每一個畫格；以 0.25x–50x 重播進同一個畫面，可暫停、拖曳、釘住、比較；重播期間即時資料被忽略，所以策略一行不改就能跑在昨天的盤上 |
-| `yc.trading` | 含 `RiskLimits`（數量、部位、價格帶、頻率）的 `OrderManager`、`on_order` / `on_fill` 回呼、`PaperGateway`、給你券商用的 `Gateway` 介面 |
 | `yc.safety` | 參數儲存格（型別、範圍檢查、確認、記錄）、逾時就把視窗轉紅的心跳、資料過時警報、含 PIN 的操作／唯讀模式、緊急停止（Ctrl+Alt+K）、存在活頁簿裡的變更紀錄 |
 | `yc.interact`、`yc.alerts` | 範圍上的點擊動作與熱鍵（點擊下單）、會上色、響鈴並呼叫 Python 的門檻警示 |
 | `yc.data.view`、`Axes.plot_files` | 數千萬列或點，不經過儲存格 |
@@ -411,7 +411,8 @@ Excel UI 能做的每件事，Python 都能用同樣的名稱做：`Workbooks`�
 - **操作／唯讀模式**，含 PIN 與閒置逾時：唯讀模式拒絕畫面上的每一個變更，Python 的寫入照常進行。
 - **緊急停止**（Ctrl+Alt+K、狀態列的按鈕，或 `safety.kill()`）：問一次，執行你登記的處理函式。
 - **變更紀錄**存在活頁簿裡：參數、模式、警報、委託，以及你用 `safety.log` 記的任何東西。
-- **委託管理器**拒絕風控限額不允許的單、在重播期間或非操作模式下拒絕真實下單，並記錄每一筆委託、取消、成交與拒絕。
+- **給你下單程式用的把關**：`yc.replay.is_replaying()` 與 `yc.safety.operator_mode()` 告訴你何時必須拒絕真實下單，
+  `safety.log` 與 `replay.mark` 把每一筆委託與成交記進變更紀錄與錄製檔。
 
 ## 和其他選擇相比
 

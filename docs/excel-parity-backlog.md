@@ -17,11 +17,23 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Home > Find & Select > Go To Special (and `SpecialCells`): the same cells as Excel (480 queries measured), but
   split into areas another way: Excel's `Areas` (and `Address`) list the areas by their last row and may join
   cells down a column where YCGrid joins them along a row (`B3:B4,B5:C6` where YCGrid gives `B3:B5,C5:C6`), so a
-  macro's `For Each a In r.Areas` meets the same cells in another grouping.
+  macro's `For Each a In r.Areas` meets the same cells in another grouping. So do Row Differences and Column
+  Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
+  of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
+  with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
-  in YCGrid. Measured 2026-11-28 through scripts/excel_diff.py: to decide whether to copy them.
+  in YCGrid. Measured 2026-11-28 through scripts/excel_diff.py: to decide whether to copy them. Also there (excel_diff
+  `--ops more`, 2026-11-29): `DataSeries` and `SpecialCells` raise on any range in Excel 16 and `ClearNotes` over
+  locked cells, where YCGrid does them; `Replace` changes nothing, the unlocked cells' text and formulas too, where
+  YCGrid replaces in unlocked cells; `AdvancedFilter` in place and `ClearFormats` of unlocked cells work in Excel and
+  are refused in YCGrid.
+- Python over a merged cell a range cuts (B3:C4 merged, excel_diff `--ops more`, 2026-11-29): setting `WrapText`,
+  `Orientation`, `Font.Italic`, `Font.Underline` or `Interior.ColorIndex` on `B:B` or `2:3` reads back Null in Excel 16
+  and the value set in YCGrid; `DataSeries` over B2:C3 and `Sort` of 2:3 with a header raise in Excel and run in YCGrid,
+  where `AutoFill` of B2:C3 to the right raises in YCGrid and works in Excel. To measure what each does to the merged
+  cell before matching it.
 - Data > tables: cells deleted inside a table across part of its width delete its whole rows (columns), as in Excel,
   and the cells end the same; but Excel's table then also takes in the row (column) of cells that moved up next to
   it (C9 deleted up in C7:D10 with `below` in C11 leaves the table C7:D10 holding `below`; YCGrid's is C7:D9).
@@ -47,6 +59,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
   without text in B1); YCGrid copies in every case. Measured 2026-11-29 (excel_diff `--ops more`); the rule behind
   Excel's choice isn't found yet: to measure more before matching it.
+- Typing an amount into a percent cell (`$7` into a `0%` cell): Excel 16 divides it too and gives it the currency
+  format (0.07, shown `$0`; `-$5` is -0.05), measured by keys 2026-11-29; YCGrid stores 7 in the currency format, as
+  typed into any other cell. Rare, and Excel's result looks like an accident of its automatic percent entry: to decide.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard
@@ -219,6 +234,11 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Trading code in YCGrid (decided 2026-11-29, [ADR 0015](adr/0015-trading-code-is-the-developers.md)): a market data
+  feed handler, a bar builder, a market simulator or backtester, an order manager, a risk manager, positions and P&L.
+  YCGrid is the screen and its speed; no one version fits every market (0.001 BTC or whole lots, tick tables,
+  open / close positions, hedging accounts, order types, fees), and none of it needs the C++ side. `yc.trading`,
+  `yc.sim`, `yc.bars` and `yc.feeds` were removed; the examples carry their own in `examples/lib`.
 - Amounts with the euro sign (U+20AC before 5) and digits of other scripts (Arabic-Indic U+0661 U+0662) typed or in a CSV: Excel 16
   reads them as numbers (measured 2026-11-19), YCGrid as text. The data traders and researchers here type and
   load is in dollars and ASCII digits.

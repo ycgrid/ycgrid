@@ -678,6 +678,9 @@ const char* CursorName(int cursor) {
     case kCursorRowHeader: return "row_header";
     case kCursorColUnhide: return "column_unhide";
     case kCursorRowUnhide: return "row_unhide";
+    case kCursorPencil: return "pencil";
+    case kCursorEraser: return "eraser";
+    case kCursorCross: return "cross";
     case ImGuiMouseCursor_None: return "none";
     case ImGuiMouseCursor_Arrow: return "arrow";
     case ImGuiMouseCursor_TextInput: return "text";
@@ -742,6 +745,24 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y) {
         for (int b = 15 - k; b <= 15 + k; ++b) f(8 + k, b), f(23 - k, b);
       break;
     }
+    case kCursorPencil: {  // a pencil leaning right, its tip at the lower left (the hotspot)
+      for (int t = 0; t <= 17; ++t) {
+        const int x = 6 + t, y = 25 - t;
+        const int w = t < 2 ? 0 : t < 4 ? 1 : 2;  // the tip narrows to a point
+        for (int k = -w; k <= w; ++k) fill(x + (k > 0 ? k : 0), y + (k < 0 ? k : 0)), fill(x + k, y);
+      }
+      hx = 6, hy = 25;
+      break;
+    }
+    case kCursorEraser: {  // an eraser block leaning right, its lower left corner the hotspot
+      for (int t = 0; t <= 11; ++t)
+        for (int k = 0; k <= 5; ++k) fill(8 + t + k, 24 - t + k - 5), fill(8 + t + k, 24 - t + k - 4);
+      hx = 8, hy = 24;
+      break;
+    }
+    case kCursorCross:  // Windows' drawing cross (IDC_CROSS): 1 px, 19 px across
+      for (int d = -9; d <= 9; ++d) fill(15 + d, 15), fill(15, 15 + d);
+      break;
     default: break;
   }
   // the outline: every clear pixel next to the shape
@@ -763,8 +784,8 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y) {
 }
 
 void* NativeCursor(int cursor) {
-  if (cursor < kCursorCell || cursor > kCursorRowUnhide) return nullptr;
-  static HCURSOR made[8] = {};
+  if (cursor < kCursorCell || cursor > kCursorCross) return nullptr;
+  static HCURSOR made[kCursorCross - kCursorCell + 1] = {};
   HCURSOR& h = made[cursor - kCursorCell];
   if (h) return h;
   // Excel's 32 x 32 design, scaled to the system cursor size (48 at 150%) as Windows scales Excel's own cursors
@@ -1573,11 +1594,25 @@ void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
 std::vector<Rect> AreasInExcelOrder(const Selection& sel) {
   const auto& e = sel.excel_order;
   const auto& a = sel.areas;
-  if (e.size() < 2 || e.size() != a.size() || !(e.front() == a.back())) return a;
-  for (size_t i = 1; i < e.size(); ++i) {
-    if (!(e[i] == a[i - 1])) return a;
+  if (e.size() < 2 || e.size() != a.size() || e.size() > 4096) return a;
+  // the same areas in another order (the active one is kept last here), or the active area changed in place (Shift+
+  // arrows, Shift+Space): Excel keeps its place in the list (measured by keys: A1:B2,D4:E5, Shift+Down at A1 is
+  // A1:B3,D4:E5)
+  std::vector<bool> used(a.size(), false);
+  std::vector<Rect> out = e;
+  size_t missing = SIZE_MAX;
+  for (size_t i = 0; i < e.size(); ++i) {
+    size_t j = 0;
+    while (j < a.size() && (used[j] || !(a[j] == e[i]))) ++j;
+    if (j < a.size()) used[j] = true;
+    else if (missing == SIZE_MAX) missing = i;
+    else return a;
   }
-  return e;
+  if (missing != SIZE_MAX) {
+    if (used.back()) return a;
+    out[missing] = a.back();
+  }
+  return out;
 }
 
 bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, const std::function<bool(uint32_t, uint32_t)>& unlocked,
@@ -2335,6 +2370,38 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       const ImRect mr = screen_rect(view.move_target);
       dl->AddRect(ImVec2(mr.Min.x - 1, mr.Min.y - 1), mr.Max, IM_COL32(0x70, 0x70, 0x70, 255), 0.0f, std::max(2.0f, S(2.5f)));
     }
+    if (view.pen_dragging && opt.pen && view.pen_rect.Intersects(vis)) {
+      // the lines the pen will draw: the outline (Draw Border), every line (Draw Border Grid), or a dashed box over the
+      // lines Erase Border takes away
+      const ImRect pr = screen_rect(view.pen_rect);
+      const ImU32 ink = IM_COL32(0x40, 0x40, 0x40, 255);
+      const float th = std::max(1.0f, S(1));
+      if (opt.pen == 2) {
+        for (const auto& row : p.rows) {
+          if (row.index < static_cast<int64_t>(view.pen_rect.r0) || row.index > static_cast<int64_t>(view.pen_rect.r1)) continue;
+          const float y = RowY(ctx, p, row.index + 1);
+          dl->AddLine(ImVec2(pr.Min.x, y), ImVec2(pr.Max.x, y), ink, th);
+        }
+        for (const auto& col : p.cols) {
+          if (col.index < static_cast<int64_t>(view.pen_rect.c0) || col.index > static_cast<int64_t>(view.pen_rect.c1)) continue;
+          const float x = ColX(ctx, p, col.index + 1);
+          dl->AddLine(ImVec2(x, pr.Min.y), ImVec2(x, pr.Max.y), ink, th);
+        }
+      }
+      if (opt.pen == 3) {
+        const float dash = S(3);
+        for (float x = pr.Min.x; x < pr.Max.x; x += dash * 2) {
+          dl->AddLine(ImVec2(x, pr.Min.y), ImVec2(std::min(pr.Max.x, x + dash), pr.Min.y), ink, th);
+          dl->AddLine(ImVec2(x, pr.Max.y), ImVec2(std::min(pr.Max.x, x + dash), pr.Max.y), ink, th);
+        }
+        for (float y = pr.Min.y; y < pr.Max.y; y += dash * 2) {
+          dl->AddLine(ImVec2(pr.Min.x, y), ImVec2(pr.Min.x, std::min(pr.Max.y, y + dash)), ink, th);
+          dl->AddLine(ImVec2(pr.Max.x, y), ImVec2(pr.Max.x, std::min(pr.Max.y, y + dash)), ink, th);
+        }
+      } else {
+        dl->AddRect(pr.Min, pr.Max, ink, 0.0f, th);
+      }
+    }
     if (view.fill_dragging && view.fill_target.Intersects(vis)) {
       const ImRect fr = screen_rect(view.fill_target);
       // gray dashed box (AutoFill preview)
@@ -2861,6 +2928,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   if (cells_hovered || (ImGui::IsItemActive() && view.dragging)) ImGui::SetMouseCursor(kCursorCell);
   if (over_fill_handle || view.fill_dragging) ImGui::SetMouseCursor(kCursorFill);
   if (over_border || view.move_dragging) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  // Draw Borders: the pencil (the eraser for Erase Border) over the cells, the fill handle and the border included
+  if (opt.pen && (cells_hovered || view.pen_dragging)) ImGui::SetMouseCursor(opt.pen == 3 ? kCursorEraser : kCursorPencil);
   // Escape during a drag of the border or the fill handle cancels it: nothing happens when the button goes up (Excel)
   if ((view.move_dragging || view.fill_dragging) && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     view.move_dragging = view.fill_dragging = false;
@@ -2879,7 +2948,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     uint32_t r, c;
     cell_at(io.MousePos, &r, &c);
     act.clicked = true;
-    if (over_fill_handle && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    if (opt.pen && !pointing) {
+      // the border pen: the press draws, the selection stays (Excel 16, measured)
+      if (edit.active) act.commit_edit = true;
+      view.pen_dragging = true;
+      view.pen_r0 = r;
+      view.pen_c0 = c;
+      view.pen_rect = Rect::Cell(r, c);
+      act.pen_started = true;
+    } else if (over_fill_handle && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
       // a double-click on the fill handle fills down as far as the data in the column beside it go (Excel: the
       // column on the left, else the one on the right), stopping before a cell that already holds something
       const Rect s = sel_areas.back();
@@ -2971,7 +3048,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
   }
   // (a double-click on the selection's edge jumps, above; it doesn't also edit the cell it lands on)
-  if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !over_fill_handle && !over_border && !pointing &&
+  if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !over_fill_handle && !over_border && !pointing && !opt.pen &&
       [&] {
         uint32_t r, c;
         cell_at(io.MousePos, &r, &c);
@@ -3082,6 +3159,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
     } else if (edit.ref_dragging) {
       insert_ref(edit.ref_r0, edit.ref_c0, r, c);
+    } else if (view.pen_dragging) {
+      view.pen_rect = Rect{std::min(view.pen_r0, r), std::min(view.pen_c0, c), std::max(view.pen_r0, r), std::max(view.pen_c0, c)};
     } else if (view.dragging) {
       selst.act_r = r;
       selst.act_c = c;
@@ -3100,6 +3179,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   if (!ImGui::IsMouseDown(drag_btn)) {
     const bool right = view.right_drag;
     view.right_drag = false;
+    if (view.pen_dragging) {
+      view.pen_dragging = false;
+      act.pen_done = true;
+      act.pen_rect = view.pen_rect;
+    }
     if (view.move_dragging) {
       view.move_dragging = false;
       const int ins = view.move_insert;
@@ -3695,7 +3779,24 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         table_took = true;
       }
     }
-    if ((sel_all || star) && !table_took) {
+    // the mode the areas make: whole rows or columns only when every area is (one area of whole rows beside cells is
+    // cells, so commands on rows don't take the other areas' rows)
+    auto mode_of_areas = [&] {
+      bool rows_all = true, cols_all = true;
+      for (const Rect& a : selst.areas) {
+        rows_all = rows_all && a.c0 == 0 && a.c1 >= col_limit - 1;
+        cols_all = cols_all && a.r0 == 0 && a.r1 >= row_limit - 1;
+      }
+      return rows_all && cols_all ? SelectMode::All : rows_all ? SelectMode::Rows : cols_all ? SelectMode::Cols : SelectMode::Cells;
+    };
+    const bool several = selst.areas.size() > 1 && !table_took;
+    if (several && sel_all && !star) {
+      // several areas: Ctrl+A makes the active one the whole sheet, the others stay (Excel 16, measured by keys
+      // 2026-11-29: A1:B2,D4:E5 with A1 active is 1:1048576,D4:E5)
+      selst.areas.back() = Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)};
+      selst.mode = mode_of_areas();
+      act.selection_changed = true;
+    } else if ((sel_all || star) && !table_took) {
       const Rect reg = engine::CurrentRegion(sheet, selst.act_r, selst.act_c);
       const bool lone = reg.IsCell() && sheet.IsEmptyCell(reg.r0, reg.c0);
       const bool already = selst.mode == SelectMode::Cells && selst.areas.size() == 1 && selst.areas[0] == reg;
@@ -3738,7 +3839,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       return l;
     };
+    // several areas: only the active one takes its whole columns / rows (Excel 16, measured by keys 2026-11-29:
+    // Shift+Space on A1:B2,D4:E5 with A1 active is 1:2,D4:E5); every area did
     if (table_took) {
+    } else if (several && ((ctrl && !io.KeyShift && !io.KeyAlt) || (io.KeyShift && !ctrl && !io.KeyAlt)) && ImGui::IsKeyPressed(ImGuiKey_Space)) {
+      Rect& wa = selst.areas.back();
+      const bool cols = ctrl;
+      wa = cols ? Rect{0, wa.c0, static_cast<uint32_t>(row_limit - 1), wa.c1} : Rect{wa.r0, 0, wa.r1, static_cast<uint32_t>(col_limit - 1)};
+      wa = lines_over_merges(wa, !cols);
+      selst.mode = mode_of_areas();
+      act.selection_changed = true;
     } else if (ctrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Space)) {
       for (Rect& wa : selst.areas) {
         if (selst.mode == SelectMode::Cells) wa = expand_merges(wa);  // a merged cell's columns, all of them

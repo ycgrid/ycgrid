@@ -258,6 +258,31 @@ std::string AutoCloseParens(std::string t) {
   return t;
 }
 
+// what Enter closes without asking: one function's parenthesis left open with nothing opened after it (=SUM(A1:B1,
+// =ROUND(A1); every other one left open is a typo Formula AutoCorrect offers to close (=(1+2, =SUM((1+2),
+// =SUM(A1,SUM(B1): Excel 16, measured by keys 2026-11-29)
+std::string AutoCloseParensQuietly(std::string t) {
+  if (t.size() < 2 || t[0] != '=') return t;
+  int depth = 0;
+  bool in_str = false;
+  size_t last_open = std::string::npos;
+  for (size_t i = 0; i < t.size(); ++i) {
+    const char ch = t[i];
+    if (ch == '"') in_str = !in_str;
+    else if (!in_str && ch == '(') ++depth, last_open = i;
+    else if (!in_str && ch == ')') --depth;
+  }
+  if (in_str || depth != 1 || last_open == std::string::npos || last_open == 0) return t;
+  const unsigned char before = static_cast<unsigned char>(t[last_open - 1]);
+  if (!(std::isalnum(before) || before == '_' || before == '.')) return t;  // a group's parenthesis, not a function's
+  int d = 0;  // the one left open must be the last opened: nothing nested after it is closed
+  for (size_t i = last_open; i < t.size(); ++i) {
+    if (t[i] == '(') ++d;
+    else if (t[i] == ')') --d;
+  }
+  return d == 1 ? t + ")" : t;
+}
+
 // move: 1 Enter, 2 Shift+Enter, 3 Tab, 4 Shift+Tab, 5-8 an arrow key (down, up, right, left) that ended the entry
 // Tab in a table's last cell (render::TabTarget's add_row, on the sheet or after an entry): a row at the table's end,
 // the active cell already on the row's first cell (Excel)
@@ -591,13 +616,50 @@ static std::string PercentTyped(const AppState& s, const render::EditState& e, s
   return formula::PercentEntry(text, s.snap->wb.styles->NumberFormat(s.snap->wb.styles->Get(sh->GetStyle(e.r, e.c))));
 }
 
+namespace {
+
+// Formula AutoCorrect: a formula that doesn't read, which a typo explains (=12+, =2x3, =A1=<B1, a parenthesis too
+// many or left open), is offered corrected with Yes as the default, as Excel 16 does (measured by keys 2026-11-29:
+// Enter takes the correction; No shows the problem and the entry stays). False: no correction, show the problem.
+bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int move, bool cse) {
+  auto& e = s.edit;
+  if (!e.active || !s.engine || !formula::LooksLikeFormula(e.text)) return false;
+  const std::string fix = formula::ProposeFormulaFix(e.text);
+  if (fix.empty()) return false;
+  const uint32_t r = e.r, c = e.c;
+  const bool r1c1 = e.r1c1;
+  const bool reads = s.engine->Call([&](Document& d) {
+    return formula::Parse(std::string_view(fix).substr(1), core::CellPos{r, c}, &d, r1c1).ok;
+  });
+  if (!reads) return false;
+  AskChoice(
+      s, "YCGrid", TR("We found a typo in your formula and tried to correct it to:\n\n") + fix + TR("\n\nDo you accept this correction?"),
+      TR("Yes"),
+      [&s, fix, array, move, cse] {
+        if (!s.edit.active) return;
+        render::SetEditText(s.edit, fix, static_cast<int>(fix.size()));
+        s.edit.ac_full.clear();
+        CommitEdit(s, array, move, cse);
+      },
+      TR("No"),
+      [&s, problem] {
+        s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + problem +
+                                 TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        s.edit.focus_request = true;
+      });
+  e.focus_request = true;
+  return true;
+}
+
+}  // namespace
+
 void CommitEdit(AppState& s, bool array, int move, bool cse) {
   auto& e = s.edit;
   if (!e.active || !s.engine) return;
   // AutoComplete's entry as the column has it (APP, then Enter, is Apple), AutoCorrect's words (Spelling >
   // AutoCorrect), then a percent cell's percentage
   const std::string typed = !e.ac_full.empty() && formula::FoldCase(e.text) == formula::FoldCase(e.ac_full) ? e.ac_full : e.text;
-  const std::string text = PercentTyped(s, e, ApplyAutoCorrect(AutoCloseParens(typed)));
+  const std::string text = PercentTyped(s, e, ApplyAutoCorrect(AutoCloseParensQuietly(typed)));
   const uint32_t sheet = e.sheet, r = e.r, c = e.c;
   const bool r1c1 = e.r1c1;
   // Enter on Flash Fill's grey suggestions fills the column with them (datatools_ui.cpp)
@@ -637,7 +699,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       return r_ok;
     });
     if (!ok) {
-      s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error);
+      if (!OfferFormulaFix(s, error, array, move, cse)) s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error);
       e.focus_request = true;
       return;
     }
@@ -712,8 +774,10 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return pr.ok;
       });
       if (!parses) {
-        s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error +
-                                 TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        if (!OfferFormulaFix(s, error, array, move, cse)) {
+          s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error +
+                                   TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
+        }
         e.focus_request = true;
         return;
       }
@@ -765,6 +829,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         if (FillSourceCell(d, g, areas, text, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
       }
     }
+    // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
+    // entry: an unlocked cell of a protected sheet gets it too (Excel 16, measured by keys 2026-11-29: 2026/12/25 widens
+    // B from 8.09 to 9.73 either way); YCGrid refused the width and said the sheet is protected
+    const bool was_entry_format = d.entry_format;
+    d.entry_format = r_ok && !array;
     // fonts inside the text: follow the edits, or go away when the cell no longer holds text
     if (r_ok && !array) {
       const model::Sheet* ds = d.S(sheet);
@@ -786,6 +855,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       if (wrap_on) d.ModifyStyle(sheet, Rect::Cell(r, c), [](model::Style& x) { x.wrap = true; });
       for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
     }
+    d.entry_format = was_entry_format;
     if (r_ok && array) {
       // a protected sheet: the unlocked cells take the entry, the locked ones are refused with the sheet's message
       // (Excel 16, measured by keys 2026-11-29: 7 over B2:D4 with B2:C4 unlocked fills B2:C4); only the active cell did
@@ -833,7 +903,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (!ok) {
     // an entry the engine refused without a reason (a data table's cell) has its refusal's own message (Cannot change
     // part of a data table.), as Excel shows only that; a formula problem says what it is
-    if (!error.empty()) {
+    if (!error.empty() && !OfferFormulaFix(s, error, array, move, cse)) {
       s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + error + TR("\n\nNot trying to type a formula? Start with an apostrophe (') and the cell will be treated as text."));
     }
     e.focus_request = true;
@@ -856,6 +926,8 @@ void ApplyPendingCommit(AppState& s) {
   s.edit = pc->edit;
   s.edit.focus_request = true;
   if (pc->error.empty()) return;  // refused: the refusal says why (as above)
+  // (the active cell already moved on: a correction taken is entered where the editor is, and the cell stays)
+  if (OfferFormulaFix(s, pc->error, false, 0, !pc->hint)) return;
   if (!pc->hint) {
     s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + pc->error);
     return;
@@ -1000,8 +1072,24 @@ void CheckCircularWarning(AppState& s) {
 
 namespace {
 
-// F9 while editing a formula (Excel): the selected part, or the whole formula, is replaced by its value written as a
-// constant (42, "text", TRUE, #N/A); Escape still throws the whole edit away
+// a value as a formula writes it: 42, "text" (quotes doubled), TRUE, #N/A, an empty cell's 0, an array {1,2;3,4}
+std::string ConstantText(const core::Value& v) {
+  if (v.IsString()) {
+    std::string lit = "\"";
+    for (const char ch : v.str()) {
+      lit += ch;
+      if (ch == '"') lit += '"';
+    }
+    return lit + "\"";
+  }
+  if (v.IsEmpty()) return "0";
+  return engine::InputTextOf(v, "");
+}
+
+// F9 while editing a formula (Excel 16, measured by keys 2026-11-29): the selected part is replaced by its value
+// written as a constant (42, "text", TRUE, #N/A, {1,2}); with nothing selected, or all of it, the whole formula, its
+// = too, becomes the value as typed (3, the text without quotes, so "1/2" is then read as a date; an array stays
+// ={1,2}). The value is left selected, so typing replaces it; Escape still throws the whole edit away
 void EvaluateEditPart(AppState& s, int b, int en) {
   auto& e = s.edit;
   if (!e.active || !s.engine) return;
@@ -1014,34 +1102,45 @@ void EvaluateEditPart(AppState& s, int b, int en) {
   const int n = static_cast<int>(e.text.size());
   b = std::clamp(b, 0, n);
   en = std::clamp(en, b, n);
+  const bool eq = n > 0 && e.text[0] == '=';
+  const bool whole = eq && b <= 1 && en == n;
+  if (whole) b = 1;
   while (b < en && e.text[static_cast<size_t>(b)] == ' ') ++b;
   while (en > b && e.text[static_cast<size_t>(en) - 1] == ' ') --en;
   if (b >= en) return;
   const std::string part = AutoCloseParens(e.text.substr(static_cast<size_t>(b), static_cast<size_t>(en - b)));
   const uint32_t sheet = e.sheet;
   std::string err;
-  const core::Value v = s.engine->Call([&](Document& d) { return d.EvaluateFormula(sheet, part, &err); });
+  std::shared_ptr<formula::Array> arr;
+  const core::Value v = s.engine->Call([&](Document& d) { return d.EvaluateFormula(sheet, part, &err, &arr); });
   if (!err.empty()) {
     s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + err);
     e.focus_request = true;
     return;
   }
   std::string lit;
-  if (v.IsString()) {
-    lit = "\"";
-    for (const char ch : v.str()) {
-      lit += ch;
-      if (ch == '"') lit += '"';
+  if (arr && arr->rows * arr->cols > 1) {
+    lit = "{";
+    for (uint32_t r = 0; r < arr->rows; ++r) {
+      for (uint32_t c = 0; c < arr->cols; ++c) {
+        if (c) lit += ',';
+        else if (r) lit += ';';
+        lit += ConstantText(arr->At(r, c));
+      }
     }
-    lit += "\"";
-  } else if (v.IsEmpty()) {
-    lit = "0";
+    lit += "}";
+    if (whole) lit = "=" + lit;
+  } else if (whole) {
+    lit = v.IsString() ? std::string(v.str()) : ConstantText(v);
   } else {
-    lit = engine::InputTextOf(v, "");
+    lit = ConstantText(v);
   }
+  if (whole) b = 0, en = n;
   std::string next = e.text;
   next.replace(static_cast<size_t>(b), static_cast<size_t>(en - b), lit);
   render::SetEditText(e, std::move(next), b + static_cast<int>(lit.size()));
+  e.pending_sel_from = b;  // the value stays selected (after SetEditText, which clears it)
+  e.sel_start = b;
   e.ref_begin = e.ref_end = -1;
   e.focus_request = true;
 }
@@ -1922,10 +2021,63 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   });
 }
 
+namespace {
+
+// the totals AutoSum writes over one area, and the area grown to take them in (several areas: each one's, written
+// together as one step)
+struct AutoSumOut {
+  std::vector<std::pair<core::CellPos, std::string>> cells;
+  Rect grown{};
+  bool any = false;
+};
+
+void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect);
+
+}  // namespace
+
 void AutoSum(AppState& s, const char* fn) {
+  if (!s.FocusSheet() || !s.engine || !s.snap) return;
+  auto& v = s.FocusView();
+  // several areas: each one gets its totals as if it were selected alone, all written as one step, and every area
+  // grows to take its totals in (Excel 16, measured by keys 2026-11-29: Alt+= over A1:B2,D4:E5 writes =SUM(A1:A2)
+  // in A3 and =SUM(D4:D5) in D6, the selection A1:B3,D4:E6); only the active area got its totals
+  if (v.sel.areas.size() > 1 && v.sel.mode == render::SelectMode::Cells) {
+    const std::vector<Rect> order = render::AreasInExcelOrder(v.sel);
+    std::vector<std::pair<core::CellPos, std::string>> all;
+    std::vector<Rect> grown;
+    for (const Rect& a : order) {
+      AutoSumOut o;
+      AutoSumIn(s, fn, a, &o);
+      grown.push_back(o.any ? o.grown : a);
+      all.insert(all.end(), o.cells.begin(), o.cells.end());
+    }
+    if (all.empty()) return;
+    const uint32_t sheet = s.focus_sheet;
+    s.engine->PostUser(TR("AutoSum"), [sheet, all](Document& d) {
+      for (const auto& [at, text] : all) d.SetInput(sheet, at.row, at.col, "=" + text);
+    });
+    // the areas grown in place, the active cell where it was (its area keeps its place: the grid's last is active)
+    const uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
+    size_t active = grown.size() - 1;
+    for (size_t k = 0; k < order.size(); ++k)
+      if (order[k].Contains(ar, ac)) active = k;
+    std::vector<Rect> areas;
+    for (size_t k = 0; k < grown.size(); ++k)
+      if (k != active) areas.push_back(grown[k]);
+    areas.push_back(grown[active]);
+    v.sel.areas = areas;
+    v.sel.excel_order = grown;
+    v.sel.anc_r = ar, v.sel.anc_c = ac;
+    return;
+  }
+  AutoSumIn(s, fn, SelRect(s), nullptr);
+}
+
+namespace {
+
+void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.engine || !s.snap) return;
-  const Rect sel = SelRect(s);
   const uint32_t sheet = s.focus_sheet;
   const std::string f = fn;
   // an earlier total: a formula of the same function (=SUM(...)); numbers are the other numeric cells, also those
@@ -2025,6 +2177,7 @@ void AutoSum(AppState& s, const char* fn) {
   // one cell, as Excel: the proposal in the cell's editor for the user to confirm, the range selected (typing replaces
   // it) and pointed at (the arrows move it from its first cell, Shift its other end; a drag replaces it)
   auto edit_cell = [&](uint32_t r, uint32_t c) {
+    if (collect) return;  // one area of several: nothing to edit
     const Proposal p = propose_cell(r, c);
     if (const model::Table* t = sub_total ? under_table(r, c) : nullptr; t && p.ok && p.up && p.totals.empty()) {
       const uint32_t j = c - t->range.c0;
@@ -2082,26 +2235,23 @@ void AutoSum(AppState& s, const char* fn) {
 
   // ---- a range (Excel 16, measured) ----
   const auto& v = s.FocusView().sel;
-  auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) {
-    if (r > used_r1) return false;
-    for (uint32_t c = c0; c <= std::min(c1, used_c1); ++c) {
-      if (pred(r, c)) return true;
-    }
-    return false;
+  // whether a cell of the rectangle answers pred, asked only of the tiles that hold values or formulas: a walk of
+  // every cell met 17 billion of them over D5:XFD1048576 when the sheet's last cell held a value (the used range is
+  // then the whole sheet), and the UI stood still (basics seq539251)
+  auto any_in = [&](Rect q, auto&& pred) {
+    q.r1 = std::min(q.r1, used_r1);
+    q.c1 = std::min(q.c1, used_c1);
+    if (!sh->has_used || q.r0 > q.r1 || q.c0 > q.c1) return false;
+    bool hit = false;
+    engine::ForEachCellInTiles(sh->values, q, [&](uint32_t rr, uint32_t cc, const auto&, uint32_t) { hit = hit || pred(rr, cc); });
+    if (!hit) engine::ForEachCellInTiles(sh->meta, q, [&](uint32_t rr, uint32_t cc, const auto&, uint32_t) { hit = hit || pred(rr, cc); });
+    return hit;
   };
-  auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) {
-    if (c > used_c1) return false;
-    for (uint32_t r = r0; r <= std::min(r1, used_r1); ++r) {
-      if (pred(r, c)) return true;
-    }
-    return false;
-  };
+  auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) { return any_in(Rect{r, c0, r, c1}, pred); };
+  auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) { return any_in(Rect{r0, c, r1, c}, pred); };
   auto taken = [&](uint32_t r, uint32_t c) { return !sh->IsEmptyCell(r, c) && !is_total(r, c); };  // not free for a total
-  bool any_filled = false, any_numeric = false;
-  for (uint32_t r = sel.r0; r <= std::min(sel.r1, used_r1) && !any_numeric; ++r) {
-    any_filled = any_filled || row_any(r, sel.c0, sel.c1, taken);  // (earlier totals count as empty: they are redone)
-    any_numeric = row_any(r, sel.c0, sel.c1, numeric);
-  }
+  // (earlier totals count as empty: they are redone)
+  const bool any_numeric = any_in(sel, numeric), any_filled = any_numeric || any_in(sel, taken);
   // empty cells: a row or a column of them gets the first cell's proposal, moved for each cell; a block of them, or
   // a first cell without a proposal, the editor as for one cell (and so do cells with no number at all)
   if (!any_filled && (sel.r0 == sel.r1 || sel.c0 == sel.c1)) {
@@ -2120,6 +2270,12 @@ void AutoSum(AppState& s, const char* fn) {
         }
         out.push_back({core::CellPos{r, c}, text});
       }
+    }
+    if (collect) {  // one area of several: its proposals (their texts without the "=" the caller adds)
+      for (const auto& [at, text] : out) collect->cells.push_back({at, text.substr(1)});
+      collect->grown = sel;
+      collect->any = true;
+      return;
     }
     // entered as typed: a total under a table makes its row the totals row (as typing it does)
     s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
@@ -2208,6 +2364,12 @@ void AutoSum(AppState& s, const char* fn) {
   grown.r1 = static_cast<uint32_t>(std::min<int64_t>(grown.r1, row_limit - 1));
   grown.c1 = static_cast<uint32_t>(std::min<int64_t>(grown.c1, col_limit - 1));
   if (out.empty()) return;
+  if (collect) {
+    collect->cells = out;
+    collect->grown = grown;
+    collect->any = true;
+    return;
+  }
   // entered as typed: a total written under a table makes its row the totals row (Excel 16, measured: Alt+= over
   // C3:C6 writes =SUM(C3:C6) in C7 and the table shows its totals row)
   s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
@@ -2217,15 +2379,57 @@ void AutoSum(AppState& s, const char* fn) {
   render::SelectRange(s.FocusView(), grown);
 }
 
+}  // namespace
+
 void FillSelection(AppState& s, int dir) {
   if (!s.engine) return;
   if (AskBeforeLargeOperation(s, SelectionCells(s), [&s, dir]() { FillSelection(s, dir); })) return;
   EndCopyMode(s);  // Excel: Ctrl+D / Ctrl+R end cut / copy mode
-  const Rect a = SelRect(s);
   const uint32_t focus = s.focus_sheet;
   const std::vector<uint32_t> group = GroupTargets(s, focus);  // grouped sheets fill too (Excel)
+  // several areas (Excel 16, measured by keys and through ExecuteMso 2026-11-29): when every area takes the same
+  // columns (Fill Down / Up; the same rows for Right / Left) they are one block, filled from the first row (column)
+  // of the topmost (leftmost) area, going up from the last row of the bottom one, the rows between them left
+  // (A1:B2,A4:B5: A4:B5 takes row 1); otherwise each area is filled on its own. Only the active area was filled.
+  const std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
+  const bool down_up = dir == 0 || dir == 2;
+  if (areas.size() > 1) {
+    // afterwards Excel lists the areas by place, top to bottom, then left to right (A4:B5,A1:B2 reads A1:B2,A4:B5),
+    // the active cell where it was (measured for Fill Down and Right)
+    std::vector<Rect> by_place = areas;
+    std::stable_sort(by_place.begin(), by_place.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0) < std::tie(y.r0, y.c0); });
+    s.FocusView().sel.excel_order = by_place;
+    bool same = true;
+    for (const Rect& x : areas) same = same && (down_up ? x.c0 == areas[0].c0 && x.c1 == areas[0].c1 : x.r0 == areas[0].r0 && x.r1 == areas[0].r1);
+    if (same) {
+      // the line copied: the first row (column) of all, or the last going up (left)
+      uint32_t at = dir < 2 ? UINT32_MAX : 0;
+      for (const Rect& x : areas) {
+        const uint32_t lo = down_up ? x.r0 : x.c0, hi = down_up ? x.r1 : x.c1;
+        at = dir < 2 ? std::min(at, lo) : std::max(at, hi);
+      }
+      s.engine->PostUser(TR("Fill"), [=](Document& d) {
+        for (const uint32_t sheet : group) {
+          const Rect line = down_up ? Rect{at, areas[0].c0, at, areas[0].c1} : Rect{areas[0].r0, at, areas[0].r1, at};
+          const engine::ClipData clip = d.Copy(sheet, line);
+          for (Rect x : areas) {
+            // the area the line is in: the rest of it
+            if (dir == 0 && x.r0 == at) x.r0 += 1;
+            if (dir == 2 && x.r1 == at) x.r1 = at == 0 ? 0 : at - 1, x.r0 = at == 0 ? 1 : x.r0;
+            if (dir == 1 && x.c0 == at) x.c0 += 1;
+            if (dir == 3 && x.c1 == at) x.c1 = at == 0 ? 0 : at - 1, x.c0 = at == 0 ? 1 : x.c0;
+            if (x.r0 > x.r1 || x.c0 > x.c1) continue;
+            d.PasteRepeated(sheet, x.r0, x.c0, down_up ? x.r1 - x.r0 + 1 : 1u, down_up ? 1u : x.c1 - x.c0 + 1, clip);
+          }
+        }
+      });
+      return;
+    }
+  }
+  const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    for (const uint32_t sheet : group) {
+   for (const Rect& a : each) {
     // one line takes the line before it (Ctrl+D on a single row copies the row above)
     const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
                           : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}
@@ -2252,6 +2456,7 @@ void FillSelection(AppState& s, int dir) {
       d.FillEdge(sheet, a, dir);  // up: the bottom row up; left: the right column left
     }
    }
+   }
   });
   if (dir == 1) s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
 }
@@ -2259,6 +2464,11 @@ void FillSelection(AppState& s, int dir) {
 
 void SortSelection(AppState& s, bool descending) {
   if (!s.FocusSheet() || !s.engine) return;
+  // several areas: Excel 16 sorts nothing (measured through ExecuteMso 2026-11-29); the active area was sorted
+  if (SelAreas(s).size() > 1) {
+    s.ShowError("YCGrid", TR("This command can't be used on multiple selections."));
+    return;
+  }
   RunDataAction(s, descending ? 1 : 0, FindDataRange(s));
 }
 
@@ -3066,7 +3276,9 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
   }
   if (act.start_edit_typing) StartEdit(s, true, act.start_edit_text);
   if (act.clicked && s.format_painter) s.painter_armed = true;
-  if (act.clicked && BorderDrawOn()) BorderDrawArm(s);
+  // the border pen: the grid's own drag (the selection stays), or a click Page Layout view selected the cells for
+  if (act.pen_done) BorderDrawApply(s, act.pen_rect);
+  else if (act.clicked && BorderDrawOn() && !act.pen_started) BorderDrawArm(s);
 }
 
 }  // namespace yc::app

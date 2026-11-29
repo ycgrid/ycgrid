@@ -7,14 +7,17 @@ paper exchange, never a real market or account. They are meant to be read, copie
 together with `lib` and make it yours.
 
 The examples are compositions of YCGrid's building blocks (the Excel object model, `yc.data`, `yc.plot`,
-`yc.trading`, `yc.replay`, ...), not features of YCGrid: the screens themselves live here, not in the library.
+`yc.interact`, `yc.safety`, `yc.replay`, ...), not features of YCGrid: the screens themselves live here, not in the
+library. So does everything about trading itself: the simulated market, the bars, the orders, the risk limits and the
+paper exchange are the examples' own code in `lib`, standing in for your market data, your broker and your rules.
+YCGrid shows and operates the screen; it ships no simulator, order manager, risk manager or feed handler.
 
 ## Projects
 
 | Folder | What it is |
 |---|---|
 | [demo](demo/main.py) | A quote table with a button, a combo box, charts, a custom panel, conditional formatting, data validation, a filter and live updates; `sheets/Sheet1.py` holds the control events. |
-| [txo_market_maker](txo_market_maker/main.py) | A complete TXO market-making screen: the option chain, a TXF ladder with click-to-trade, risk limits, the blotter and a strategy console, trading through an OrderManager with risk limits; the market streams from its own process (`feeds/market.py`). |
+| [txo_market_maker](txo_market_maker/main.py) | A complete TXO market-making screen: the option chain, a TXF ladder with click-to-trade, risk limits, the blotter and a strategy console, trading through the examples' order code (`lib/ex_orders.py`) with risk limits; the market streams from its own process (`feeds/market.py`). |
 
 ## Research and trading screens
 
@@ -53,8 +56,10 @@ The examples are compositions of YCGrid's building blocks (the Excel object mode
 
 `lib` holds the code several examples use: `ex_util.py` (the trading look, sheet layout, a blotter and a positions
 table, `load_example`), `ex_math.py` (Black-Scholes, implied volatility, SVI, performance statistics, indicators),
-`ex_backtest.py` (simulated prices, a positions backtest and the backtest report) and `ex_trading.py` (the
-click-to-trade ladder and the T-style option chain). Each example's `ycgrid.toml` adds it to the project's imports:
+`ex_backtest.py` (simulated prices, a positions backtest and the backtest report), `ex_trading.py` (the
+click-to-trade ladder and the T-style option chain), `ex_sim.py` (a simulated market: a random walk, an option chain
+with a smile and Greeks, a depth book), `ex_bars.py` (ticks to time bars) and `ex_orders.py` (orders after risk checks,
+positions and a paper gateway, for one futures contract in whole lots: a real screen uses its broker's rules). Each example's `ycgrid.toml` adds it to the project's imports:
 
 ```toml
 [python]

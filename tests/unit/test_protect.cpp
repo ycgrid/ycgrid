@@ -92,3 +92,25 @@ TEST_CASE("a fill into a protected sheet is refused whole when any cell it write
   CHECK(t.V("A3").IsEmpty());
   CHECK(t.T("B5") == "5");
 }
+
+TEST_CASE("an unlocked cell of a protected sheet takes the format its entry carries") {
+  // Excel 16 (measured 2026-11-29, excel_diff's protected state): 2026/1/5 typed into an unlocked cell is a date and
+  // 12.5% a percent, though the sheet doesn't allow Format Cells. YCGrid stored 46027 in General and refused the format
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.ModifyStyle(sh, Rect{0, 1, 9, 2}, [](yc::model::Style& s) { s.locked = false; });  // B1:C10
+  REQUIRE(t.d.ProtectSheet(sh, yc::model::SheetProtection{}, ""));
+  const uint32_t b0 = t.d.protect_blocks();
+  auto code = [&](uint32_t r, uint32_t c) { return std::string(t.d.wb().styles->NumberFormat(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)))); };
+  CHECK(t.Set("B2", "2026/1/5"));
+  CHECK(t.N("B2") == 46027);
+  CHECK(code(1, 1) != "General");
+  CHECK(t.Set("C3", "12.5%"));
+  CHECK(code(2, 2).find('%') != std::string::npos);
+  CHECK(t.d.protect_blocks() == b0);
+  // the sheet's own Format Cells stays refused, and a locked cell takes neither the entry nor its format
+  t.d.ModifyStyle(sh, Rect::Cell(1, 1), [](yc::model::Style& s) { s.bold = true; });
+  CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 1)).bold);
+  CHECK_FALSE(t.Set("A2", "2026/1/5"));
+  CHECK(code(1, 0) == "General");
+}

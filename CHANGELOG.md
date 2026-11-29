@@ -7,6 +7,66 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.12.0 (2026-11-30)
+
+### Changed
+- YCGrid is the screen, not the trading system: `yc.trading` (`OrderManager`, `RiskLimits`, `Gateway`,
+  `PaperGateway`, `check_gateway`), `yc.gateways`, `yc.sim`, `yc.bars` and `yc.feeds` are removed from the Python
+  package (ADR 0015). Market data feeds, bars, simulators, order management, risk limits and positions are your code;
+  every market's lots, ticks, positions and order types differ, and these modules traded whole lots of one contract
+  only. The blocks they used stay: `yc.replay.is_replaying()`, `yc.safety.operator_mode()`, `safety.log`,
+  `replay.mark`, heartbeats, the kill switch, `[[python.feeds]]` processes and `Axes.candles_live` for bars built in
+  YCGrid. The examples run on copies of their own in `examples/lib` (`ex_sim.py`, `ex_bars.py`, `ex_orders.py`): a
+  script that imported the modules copies one of these into its project's `lib\`.
+
+### Fixed
+- A mistyped formula is offered corrected, as Excel's Formula AutoCorrect does, and Enter takes the correction:
+  operators left at the end (=12+, =A1<>), x between numbers (=2x3), =< and =>, a parenthesis too many or left open,
+  a space inside a number or reference (=1 2, =A 1), extra decimal points and =1A for =A1. YCGrid refused each with
+  "There's a problem with this formula". One function's parenthesis left open (=SUM(A1:B1) is still closed without
+  asking; the others are asked about, as in Excel.
+- F9 while editing a formula, with nothing selected or all of it, enters the formula's value as Excel does (3, the
+  text without its quotes, ={1,2} for an array): it kept the = (=3, ="text"). The value F9 puts in, of the whole or a
+  part, is left selected, so typing replaces it, and a part that is an array becomes {1,2} instead of its first value.
+- Alt+F11 (and Alt with the other function keys) works while the KeyTips show: once they were up, every key went to
+  them and a held Alt+F11 did nothing.
+- On a protected sheet, a date, time, percent or amount typed into an unlocked cell (2026/1/5, 9:30, 12.5%, $5) takes
+  its format as in Excel: it showed a number (46027) and said the sheet is protected, and Python's write raised.
+- Ctrl+T (Insert > Table) leaves a last row of totals (=SUM, =AVERAGE, =SUBTOTAL... of the column above) out of the
+  table it proposes, and refuses a list its AutoFilter is filtering with Excel's message, as Excel does: the totals
+  became a data row, and a table over a filtered list took the filter over.
+- AutoSum over a selection to the sheet's end no longer freezes YCGrid when the sheet's last cell holds a value.
+- Python: one formula written down a whole column (`Range("B:B").Formula = ...`) no longer freezes YCGrid when the
+  column crosses a merged cell or the sheet is protected.
+- A workbook saved as `.xlsx` keeps a range whose two ends are `#REF!` (`=SUM(#REF!:#REF!)`, after a sheet and the
+  cells were deleted): its colon was dropped, and the formula read back as `#REF!`.
+- Home > Borders > Draw Border, Draw Border Grid and Erase Border no longer select the cells the pen is dragged over:
+  the selection stays where it was, the lines to be drawn show while the mouse moves, and the pointer is a pencil (an
+  eraser for Erase Border), as in Excel. The dragged cells showed as a selection that jumped back when the button
+  went up.
+- Ctrl+[ (Select Direct Precedents) on `=B4+C3` makes B4 active and lists the cells in the formula's order, as Excel
+  does, and Ctrl+[ pressed again goes on from every cell it selected (it looked at the active one only, and on a value
+  found nothing); Ctrl+Shift+[ and Ctrl+] list each level after the one before.
+- Ctrl+' under a cell of an array formula (Ctrl+Shift+Enter) types the array's formula, which spills, as in Excel (it
+  copied the cell's value), and Ctrl+Shift+" types the text the cell above shows in its own format: a date stays a
+  date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
+- While a shape is drawn (Insert > Shapes) the pointer is Excel's thin cross, and a pencil for Scribble: it was the
+  four-headed arrow that moves a shape.
+- Keys over a selection of several areas (Ctrl+click) act as in Excel: Ctrl+D and Ctrl+R fill every area (one block
+  from the topmost area when all of them take the same columns), Alt+= totals every area in one step, Shift+arrows
+  grow the area of the active cell where it is, Shift+Space, Ctrl+Space and Ctrl+A change the active area only, and
+  Enter goes on from the last area to the first. They acted on one area, or grew the wrong one after a script's
+  `Activate`.
+- Home commands over several areas act as Excel's: Fill Up and Fill Left fill every area, Sort says it can't be used
+  on multiple selections, and Format as Table, Table (Ctrl+T) and Link (Ctrl+K) are grayed out. They acted on the
+  active area alone.
+- The Delete and Insert dialogs (Ctrl+- and Ctrl+Shift+=) open on Shift cells left and Shift cells right, as Excel's
+  do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
+  the shape of the selection.
+- A fraction typed into a percent cell is that many percent, as in Excel: 1/2 is 0.5%, where it was the text 1/2%.
+- Ctrl+D under merged cells down to the sheet's end (B9:C10 merged, Ctrl+Shift+Down, Ctrl+D) no longer freezes YCGrid:
+  the merged block is repeated half a million times in a moment.
+
 ## 0.11.0 (2026-11-29)
 
 ### Added

@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""[YC] Ticks to bars: OHLC + volume bars by time, for live candlestick charts and strategies.
+"""The examples' ticks-to-bars: OHLC + volume bars by time, for live candlestick charts and strategies.
 
-    from yc import bars, plot
+Example code to copy, not part of YCGrid: time bars only (no volume, tick or range bars, no trading sessions), which
+is what the screens in examples/ need. A chart fed by topics needs none of it: yc.plot's Axes.candles_live(topic,
+seconds) makes its bars in YCGrid.
+
+    import ex_bars as bars
+    from yc import plot
     bb = bars.BarBuilder(seconds=5, keep=500)
     fig = plot.figure("TXF 5s"); candles = None
     for t, px, qty in ticks:                  # t: Unix seconds or a datetime

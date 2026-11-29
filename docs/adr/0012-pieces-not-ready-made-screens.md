@@ -1,6 +1,7 @@
 # ADR 0012: YCGrid builds in the pieces, not ready-made screens or research libraries
 
-- Status: accepted
+- Status: accepted; point 3 superseded by [ADR 0015](0015-trading-code-is-the-developers.md) (the order manager,
+  `yc.bars`, `yc.sim` and `yc.feeds` were removed too)
 - Related: [ROADMAP.md](../ROADMAP.md) phases 3, 5 and 6, [ADR 0011](0011-the-notebook-is-removed.md), PLAN §13.12 (the
   AI development tool chain), `examples/` (then `python/yc/examples`), `skill/ycgrid-python/references/screens.md`
 

@@ -237,9 +237,27 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
   // header at each one, as Fill Right did: basics seq308046)
   const bool was = syncing_tables_;
   syncing_tables_ = true;
+  // the merged areas under all the tiles go once, before them: each paste took those under its own tile out of the
+  // whole list, and the list grew by the tiles' own, so a merged block repeated down a column (Ctrl+D under B9:C10
+  // merged over B9:C1048576, half a million tiles) was quadratic and froze (basics seq547522)
+  const bool was_cleared = merges_cleared_;
+  if (uint64_t{tile_r} * tile_c > 1 && !clip.merges.empty() && (mode == PasteMode::All || mode == PasteMode::Formats || mode == PasteMode::ValuesAndFormats ||
+                                                       mode == PasteMode::AllSourceTheme || mode == PasteMode::AllMergingCf)) {
+    if (S(sheet)) {
+      const Rect all{r, c, static_cast<uint32_t>(std::min<uint64_t>(uint64_t{r} + uint64_t{tile_r} * rows - 1, UINT32_MAX)),
+                     static_cast<uint32_t>(std::min<uint64_t>(uint64_t{c} + uint64_t{tile_c} * cols - 1, core::kMaxCols - 1))};
+      // only when every tile will be pasted: a refused tile (protection, an array) keeps what is under it
+      if (!Refuse(sheet, &all)) {
+        auto& m = M(sheet)->merges.mut();
+        m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(all); }), m.end());
+        merges_cleared_ = true;
+      }
+    }
+  }
   for (uint32_t i = 0; i < tile_r; ++i) {
     for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, r + i * rows, c + j * cols, clip, mode, transpose, skip_blanks, op);
   }
+  merges_cleared_ = was_cleared;
   syncing_tables_ = was;
   if (!was) SyncTableHeaders(sheet);
 }
@@ -342,8 +360,8 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   const bool numfmt_only = mode == PasteMode::FormulasAndFormats;  // only the number format of the copied style
   const bool want_styles = all_like || mode == PasteMode::Formats || mode == PasteMode::ValuesAndFormats || numfmt_only;
 
-  if (want_styles && mode != PasteMode::NoBorders) {
-    // existing merged areas at the destination are removed
+  if (want_styles && mode != PasteMode::NoBorders && !merges_cleared_) {
+    // existing merged areas at the destination are removed (PasteRepeated did it for all its tiles at once)
     auto& m = s->merges.mut();
     m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(dest); }), m.end());
   }

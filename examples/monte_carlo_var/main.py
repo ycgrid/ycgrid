@@ -6,7 +6,7 @@ the VaR and expected shortfall at 95% and 99% next to the parametric (normal) Va
 shows the P&L distribution with the VaR lines.
 
 Open monte_carlo_var.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

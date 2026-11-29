@@ -244,6 +244,9 @@ class PercentEntryTest(TypingTest):
         self.assertEqual(self.typed("0%", "t:5", "k:Tab")[1], 0.05)
         self.assertEqual(self.typed("0.00%", "t:7", "k:Enter", value=0.5)[1], 0.07)
         self.assertEqual(self.ws.Range("E1").NumberFormat, "0.00%")
+        # a fraction is that many percent: 1/2 is 0.5% (Excel 16, measured by keys 2026-11-29); it was the text 1/2%
+        self.assertEqual(self.typed("0%", "t:1", "t:/", "t:2", "k:Enter")[1], 0.005)
+        self.assertEqual(self.ws.Range("E1").NumberFormat, "0%")
 
     def test_what_is_not_a_number_keeps_its_percent_sign_or_stays_as_typed(self):
         self.assertEqual(self.typed("0%", "t:5", "t:a", "k:Enter"), ("5a%", "5a%"))
@@ -331,6 +334,65 @@ class EnterModeKeysTest(TypingTest):
                 self.ws.Range("E1").ClearContents()
                 self.run_keys("E1", *keys, "k:Enter")
                 self.assertEqual(self.f("E1"), want)
+
+
+class FormulaFixTest(TypingTest):
+    """Formula AutoCorrect and F9 in the editor, as Excel 16 does them (measured by keys 2026-11-29): a mistyped
+    formula was refused where Excel offers its correction with Yes as the default, and F9 over a whole formula kept
+    its = where Excel enters the value."""
+
+    def typed(self, text, *more):
+        self.run_keys("E1", *[f"t:{ch}" for ch in text], *more)
+
+    def dialog(self):
+        return yc.ui.state().get("dialog_text") or ""
+
+    def test_enter_takes_the_correction_offered(self):
+        for text, want in (("=12+", "=12"), ("=B2*C2-", "=B2*C2"), ("=2x3", "=2*3"), ("=B2=<B3", "=B2<=B3"),
+                           ("=(1+2", "=(1+2)"), ("=SUM(B2:B4))", "=SUM(B2:B4)"), ("=1 2", "=12")):
+            with self.subTest(text=text):
+                self.ws.Range("E1").Clear()
+                self.typed(text, "k:Enter")
+                self.assertIn("We found a typo in your formula", self.dialog())
+                self.assertIn(want, self.dialog())
+                self.keys("k:Enter|w:4")
+                self.assertEqual(self.f("E1"), want)
+                self.assertEqual(self.selection()[1], "E2")
+
+    def test_escape_keeps_the_entry(self):
+        self.typed("=12+", "k:Enter")
+        self.assertIn("We found a typo", self.dialog())
+        self.keys("k:Escape|w:4")
+        self.assertEqual(self.dialog(), "")
+        self.assertEqual(self.edit_text(), "=12+")
+        self.keys("k:Escape|w:3")
+        self.assertIsNone(self.v("E1"))
+
+    def test_one_functions_parenthesis_closes_without_asking(self):
+        self.typed("=SUM(B2:B4", "k:Enter")
+        self.assertEqual(self.dialog(), "")
+        self.assertEqual(self.f("E1"), "=SUM(B2:B4)")
+
+    def test_f9_over_the_whole_formula_enters_the_value(self):
+        self.typed("=B2+B3", "k:F9")
+        self.assertEqual(self.edit_text(), "30")
+        self.keys("k:Enter|w:4")
+        self.assertEqual((self.f("E1"), self.v("E1")), ("30", 30))
+        # the value is left selected: typing replaces it
+        self.typed("=B2+B3", "k:F9", "t:+", "t:1", "k:Enter")
+        self.assertEqual(self.v("E1"), 1)
+        # text comes without its quotes, so "1/2" is then read as a date
+        self.typed('="1"&"/2"', "k:F9")
+        self.assertEqual(self.edit_text(), "1/2")
+        self.keys("k:Escape|w:3")
+        self.typed("=B2:B3", "k:F9")
+        self.assertEqual(self.edit_text(), "={10;20}")
+        self.keys("k:Escape|w:3")
+
+    def test_f9_over_part_of_a_formula_leaves_its_value_selected(self):
+        self.ws.Range("E1").Formula = "=B2+B3"
+        self.run_keys("E1", "k:F2", "k:s-LeftArrow", "k:s-LeftArrow", "k:F9", "t:9", "k:Enter")
+        self.assertEqual(self.f("E1"), "=B2+9")
 
 
 if __name__ == "__main__":

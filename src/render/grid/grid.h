@@ -36,6 +36,9 @@ enum GridCursor : int {
   kCursorRowHeader,                          // the black right arrow over row headers
   kCursorColUnhide,                          // the split (two bars) just right of hidden columns
   kCursorRowUnhide,                          // the split just below hidden rows
+  kCursorPencil,                             // Draw Border / Draw Border Grid: a pencil, its tip the hotspot
+  kCursorEraser,                             // Erase Border
+  kCursorCross,                              // Insert > Shapes while a shape is drawn: Windows' thin cross
 };
 // Worksheet.EnableFormatConditionsCalculation: sheets whose conditional formats aren't evaluated again (UI thread)
 std::unordered_set<uint32_t>& CfFrozen();
@@ -212,6 +215,10 @@ struct GridView {  // = Excel's Window (one per sheet)
   // the drag was made with the right button (the border or the fill handle): a menu of drop choices on release
   bool right_drag = false;
   bool drag_cancelled = false;  // Escape during a drag: nothing happens on release (Excel)
+  // a drag of the border pen (GridOptions::pen): where it started and the cells it covers
+  bool pen_dragging = false;
+  uint32_t pen_r0 = 0, pen_c0 = 0;
+  Rect pen_rect{};
   // the fill handle's tip: the value the last cell gets (asked of the app when the target changes)
   Rect fill_tip_for{};
   bool fill_tip_ctrl = false;
@@ -259,6 +266,10 @@ struct GridOptions {
   uint32_t copy_sheet = 0;
   bool marquee_no_paste = false;  // the marquee shows Format Painter's source: Enter doesn't paste
   bool design_mode = false;
+  // Home > Borders > Draw Borders is on (1 Draw Border, 2 Draw Border Grid, 3 Erase Border): a press on the cells is
+  // the pen's, the selection stays where it was (Excel 16, measured: Selection doesn't change during the drag); the
+  // cells dragged over are previewed and handed back on release (GridActions::pen_done)
+  int pen = 0;
   // what the mouse may change (off: the drag isn't offered, no cursor, no refusal afterwards):
   // Application.CellDragAndDrop and an unprotected sheet -> drag the selection's border, the fill handle;
   // an unprotected sheet or one allowing it -> drag column / row borders
@@ -342,6 +353,9 @@ struct TabBarIO {
 // operations the grid asks the caller to perform
 struct GridActions {
   bool clicked = false;              // got focus
+  bool pen_started = false;          // a press on the cells started the border pen (GridOptions::pen)
+  bool pen_done = false;             // the pen's button went up: draw on pen_rect
+  Rect pen_rect{};
   bool commit_edit = false;          // commit input (edit.text is written to edit's cell)
   bool commit_array = false;         // Ctrl+Enter: write the whole selection
   bool commit_cse = false;           // Ctrl+Shift+Enter: one array formula for the selection

@@ -7,7 +7,7 @@ heatmap (brighter = more lots resting at that price); the last price and the tra
 over it in the same price and time coordinates (heatmap extent), and the volume traded per snapshot is below.
 
 Open depth_heatmap.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import time
 
 import numpy as np
 
-from yc import plot, safety, sim
+from yc import plot, safety
+import ex_sim as sim
 
 from ex_util import T, chart, fresh_sheet, header, thread, title, write
 

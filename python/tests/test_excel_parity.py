@@ -124,13 +124,23 @@ class ExcelParityTest(unittest.TestCase):
         self.assertEqual(self.ws.Range("C4").Formula, "=C3*2")
         self.assertEqual(self.ws.Hyperlinks.Count, 2)
 
-    def test_ctrl_minus_then_enter_shifts_cells_up(self):
-        # the Delete dialog started on Entire row: Ctrl+- and Enter deleted the whole row
+    def test_ctrl_minus_then_enter_shifts_cells_left(self):
+        # the Delete dialog started on Entire row: Ctrl+- and Enter deleted the whole row. Excel 16 opens it on Shift
+        # cells left whatever is selected (measured 2026-11-29 through UI Automation); it was guessed from the shape
         self.ws.Range("A1:C3").Value = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
-        self.keys("g:B2|w:2|k:c-Minus|w:6")
+        for sel in ("B2", "A2:C2"):
+            self.ws.Range("A1:C3").Value = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+            self.keys(f"g:{sel}|w:2|k:c-Minus|w:6")
+            self.assertTrue(self.dialog())
+            self.keys("k:Enter|w:6")
+            want = [4, 6, None] if sel == "B2" else [None, None, None]
+            self.assertEqual([self.ws.Range("A2").Value, self.ws.Range("B2").Value, self.ws.Range("C2").Value], want, sel)
+            self.assertEqual(self.ws.Range("B3").Value, 8, sel)
+        self.ws.Range("A1:C3").Value = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+        self.keys("g:B1:C1|w:2|k:c-s-Equal|w:6")
         self.assertTrue(self.dialog())
         self.keys("k:Enter|w:6")
-        self.assertEqual([self.ws.Range("A2").Value, self.ws.Range("B2").Value, self.ws.Range("C2").Value], [4, 8, 6])
+        self.assertEqual([self.ws.Range(a).Value for a in ("B1", "D1", "E1")], [None, 2, 3], "Insert: Shift cells right")
 
     def test_autosum_fills_the_empty_last_row_and_column(self):
         # AutoSum on a range wrote below it, over what was there, even with an empty total row selected

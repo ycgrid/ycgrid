@@ -1485,3 +1485,27 @@ TEST_CASE("Changed cells are found across a row's whole width without walking ev
   CHECK(Seconds(t0) < Limit(0.5));
   CHECK(wide.AnyIn(0, yc::core::Rect{0, 1, 0, 16382}));
 }
+
+TEST_CASE("Fill: Ctrl+D under a merged block down to the sheet's end repeats it in a moment") {
+  // basics seq547522: B9:C10 merged, Ctrl+Shift+Down, Ctrl+D (FillKeysOverMerges): half a million pastes of the block,
+  // each walking every merged area for those under its tile while the list grew by one a tile (it froze; Excel 16
+  // took over seven minutes, measured). PasteRepeated takes the merged areas under all its tiles out once.
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B9", "7");
+  REQUIRE(t.d.Merge(sh, Rect{8, 1, 9, 2}));  // B9:C10
+  const uint32_t last = t.d.S(sh)->row_limit - 1;
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("fill");
+  REQUIRE(t.d.FillKeysOverMerges(sh, Rect{8, 1, last, 2}, 0));
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(10.0));
+  CHECK(t.d.S(sh)->merges->size() == (last - 8 + 1) / 2);
+  CHECK(t.d.GetValue(sh, 10, 1).AsDouble() == 7);           // B11
+  CHECK(t.d.GetValue(sh, last - 1, 1).AsDouble() == 7);     // the last block, B1048575:C1048576
+  CHECK(t.d.GetValue(sh, 11, 1).IsEmpty());                 // B12, the block's second row
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.S(sh)->merges->size() == 1);
+  CHECK(t.d.GetValue(sh, 10, 1).IsEmpty());
+}

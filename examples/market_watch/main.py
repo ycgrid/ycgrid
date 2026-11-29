@@ -10,8 +10,8 @@ by code (its header hidden and drawn in cells, so both sides can read "Bid"), th
 against the Prev column, the tabs are formatted cells with click actions (yc.interact.on_click), and the chart is
 yc.plot. The market is simulated (a session running at 30 times real speed): no real prices.
 
-Open market_watch.ycg in YCGrid: Workbook_Open below builds the screen. The code the examples share is in ../lib
-(ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+Open market_watch.ycg in YCGrid: Workbook_Open below builds the screen. The code the examples share is in ../lib, which
+ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

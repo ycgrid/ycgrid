@@ -708,6 +708,8 @@ void BorderDrawOff();
 const char* BorderDrawStatus();     // the status bar's hint while a mode is on (nullptr = off)
 void BorderDrawArm(AppState& s);    // the grid saw a click on the cells
 void BorderDrawFrame(AppState& s);  // every frame: draws when the mouse goes up
+int BorderDrawMode();               // 0 off, 1 Draw Border, 2 Draw Border Grid, 3 Erase Border (GridOptions::pen)
+void BorderDrawApply(AppState& s, const Rect& r);  // the grid's pen went up over r (GridActions::pen_done)
 uint32_t BorderPenColor();          // Line Color (0 = automatic): the menu's borders use it too
 void ApplyNumberFormat(AppState& s, const std::string& code, const std::string& label = TR("Number Format"));
 
@@ -930,6 +932,10 @@ void OpenVSCode(AppState& s);
 // View Code on a control: the sheet's module in VS Code at <control>_<event>(), added empty when it isn't there
 void ViewControlCode(AppState& s, uint32_t sheet, const std::string& control, const std::string& event);
 std::string LastVsCodeRequest();  // what a hidden instance would have opened in VS Code (it opens none)
+// the last key messages the main window got from Windows and what the frame made of them (ui.state()["key_trace"]):
+// what a person's keyboard and input method really send, which ui.input's keys don't go through
+void NoteKeyTrace(std::string line);
+std::vector<std::string> KeyTrace();
 void DrawPythonUi(AppState& s);            // Immediate window, missing-packages bar
 void PollProjectChanges(AppState& s);      // .py saved -> reload
 float DrawPackageBar(AppState& s, const ImRect& r, bool measure_only);
