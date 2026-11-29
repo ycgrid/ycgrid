@@ -19,7 +19,7 @@ import sys
 from ._conn import Connection, YcConnectionError, YcError, find_instances, set_current
 from .types import XlError
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 __all__ = ["connect", "disconnect", "launch", "find_exe", "XlError", "YcError", "YcConnectionError", "__version__"]
 
 

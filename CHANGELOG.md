@@ -7,6 +7,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.12.0 (2026-11-30)
+
 ### Changed
 - YCGrid is the screen, not the trading system: `yc.trading` (`OrderManager`, `RiskLimits`, `Gateway`,
   `PaperGateway`, `check_gateway`), `yc.gateways`, `yc.sim`, `yc.bars` and `yc.feeds` are removed from the Python
