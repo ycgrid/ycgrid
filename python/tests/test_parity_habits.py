@@ -456,6 +456,54 @@ class ShortcutsTest(HabitsBase):
         self.assertEqual(ws.Range("G2").Value2, 1.5)
         self.assertIn("$", ws.Range("G2").NumberFormat)
 
+    def test_keys_over_several_areas(self):
+        """Excel 16, measured by keys 2026-11-29 over A1:B2,D4:E5: Shift+arrows grow the area of the active cell in
+        its place, Shift+Space / Ctrl+Space / Ctrl+A change the active area only, Enter goes from the last area back
+        to the first; Ctrl+D fills each area, or one block from the topmost area when every area takes the same
+        columns; Alt+= totals every area in one step. Each of these acted on one area, or on the wrong one."""
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+
+        def pick(active):
+            self.keys("k:Escape|w:2")
+            ws.Range("A1:B2,D4:E5").Select()
+            ws.Range(active).Activate()
+            self.keys("w:2")
+
+        def where():
+            return excel.Selection.Address(False, False), excel.ActiveCell.Address(False, False)
+
+        for active, key, want in (("D4", "s-DownArrow", "A1:B2,D4:E6"), ("A1", "s-DownArrow", "A1:B3,D4:E5"),
+                                  ("A1", "s-Space", "1:2,D4:E5"), ("A1", "c-Space", "A:B,D4:E5"),
+                                  ("D4", "c-A", "A1:B2,1:1048576")):
+            pick(active)
+            self.keys(f"k:{key}|w:3")
+            self.assertEqual(where(), (want, active), key)
+        pick("D4")
+        self.keys("k:Enter|w:2|k:Enter|w:2|k:Enter|w:2|k:Enter|w:3")
+        self.assertEqual(where(), ("A1:B2,D4:E5", "A1"), "Enter goes on to the first area")
+        pick("A1")
+        self.keys("k:c-D|w:5")
+        self.assertEqual([ws.Range(a).Value2 for a in ("A2", "B2", "D5", "E5")], [11, 12, 44, 45], "each area from its own top")
+        ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+        ws.Range("A4:B5,A1:B2").Select()
+        ws.Range("A4").Activate()
+        self.keys("w:2|k:c-D|w:5")
+        self.assertEqual([ws.Range(a).Value2 for a in ("A2", "A3", "A4", "B5")], [11, 31, 11, 12], "the same columns: one block")
+        self.assertEqual(where(), ("A1:B2,A4:B5", "A4"), "listed by place afterwards")
+        # Alt+=: every area's totals, one Undo step
+        ws.Range("A1:E6").ClearContents()
+        ws.Range("A1:B2").Value = [[11, 12], [21, 22]]
+        ws.Range("D4:E5").Value = [[44, 45], [54, 55]]
+        pick("A1")
+        self.keys("k:a-Equal|w:6")
+        self.assertEqual([ws.Range(a).Formula for a in ("A3", "B3", "D6", "E6")], ["=SUM(A1:A2)", "=SUM(B1:B2)", "=SUM(D4:D5)", "=SUM(E4:E5)"])
+        self.assertEqual(where(), ("A1:B3,D4:E6", "A1"))
+        self.keys("k:c-Z|w:5")
+        self.assertEqual([ws.Range(a).Formula for a in ("A3", "D6")], ["", ""], "one step")
+
     def test_alt_apostrophe_opens_the_style_dialog(self):
         self.keys("g:B2|w:2|k:a-Apostrophe|w:6")
         self.assertTrue(self.dialog(), "Alt+' opens Style")

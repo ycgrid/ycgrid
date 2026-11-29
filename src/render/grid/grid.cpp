@@ -1594,11 +1594,25 @@ void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
 std::vector<Rect> AreasInExcelOrder(const Selection& sel) {
   const auto& e = sel.excel_order;
   const auto& a = sel.areas;
-  if (e.size() < 2 || e.size() != a.size() || !(e.front() == a.back())) return a;
-  for (size_t i = 1; i < e.size(); ++i) {
-    if (!(e[i] == a[i - 1])) return a;
+  if (e.size() < 2 || e.size() != a.size() || e.size() > 4096) return a;
+  // the same areas in another order (the active one is kept last here), or the active area changed in place (Shift+
+  // arrows, Shift+Space): Excel keeps its place in the list (measured by keys: A1:B2,D4:E5, Shift+Down at A1 is
+  // A1:B3,D4:E5)
+  std::vector<bool> used(a.size(), false);
+  std::vector<Rect> out = e;
+  size_t missing = SIZE_MAX;
+  for (size_t i = 0; i < e.size(); ++i) {
+    size_t j = 0;
+    while (j < a.size() && (used[j] || !(a[j] == e[i]))) ++j;
+    if (j < a.size()) used[j] = true;
+    else if (missing == SIZE_MAX) missing = i;
+    else return a;
   }
-  return e;
+  if (missing != SIZE_MAX) {
+    if (used.back()) return a;
+    out[missing] = a.back();
+  }
+  return out;
 }
 
 bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, const std::function<bool(uint32_t, uint32_t)>& unlocked,
@@ -3765,7 +3779,24 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         table_took = true;
       }
     }
-    if ((sel_all || star) && !table_took) {
+    // the mode the areas make: whole rows or columns only when every area is (one area of whole rows beside cells is
+    // cells, so commands on rows don't take the other areas' rows)
+    auto mode_of_areas = [&] {
+      bool rows_all = true, cols_all = true;
+      for (const Rect& a : selst.areas) {
+        rows_all = rows_all && a.c0 == 0 && a.c1 >= col_limit - 1;
+        cols_all = cols_all && a.r0 == 0 && a.r1 >= row_limit - 1;
+      }
+      return rows_all && cols_all ? SelectMode::All : rows_all ? SelectMode::Rows : cols_all ? SelectMode::Cols : SelectMode::Cells;
+    };
+    const bool several = selst.areas.size() > 1 && !table_took;
+    if (several && sel_all && !star) {
+      // several areas: Ctrl+A makes the active one the whole sheet, the others stay (Excel 16, measured by keys
+      // 2026-11-29: A1:B2,D4:E5 with A1 active is 1:1048576,D4:E5)
+      selst.areas.back() = Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)};
+      selst.mode = mode_of_areas();
+      act.selection_changed = true;
+    } else if ((sel_all || star) && !table_took) {
       const Rect reg = engine::CurrentRegion(sheet, selst.act_r, selst.act_c);
       const bool lone = reg.IsCell() && sheet.IsEmptyCell(reg.r0, reg.c0);
       const bool already = selst.mode == SelectMode::Cells && selst.areas.size() == 1 && selst.areas[0] == reg;
@@ -3808,7 +3839,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       return l;
     };
+    // several areas: only the active one takes its whole columns / rows (Excel 16, measured by keys 2026-11-29:
+    // Shift+Space on A1:B2,D4:E5 with A1 active is 1:2,D4:E5); every area did
     if (table_took) {
+    } else if (several && ((ctrl && !io.KeyShift && !io.KeyAlt) || (io.KeyShift && !ctrl && !io.KeyAlt)) && ImGui::IsKeyPressed(ImGuiKey_Space)) {
+      Rect& wa = selst.areas.back();
+      const bool cols = ctrl;
+      wa = cols ? Rect{0, wa.c0, static_cast<uint32_t>(row_limit - 1), wa.c1} : Rect{wa.r0, 0, wa.r1, static_cast<uint32_t>(col_limit - 1)};
+      wa = lines_over_merges(wa, !cols);
+      selst.mode = mode_of_areas();
+      act.selection_changed = true;
     } else if (ctrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Space)) {
       for (Rect& wa : selst.areas) {
         if (selst.mode == SelectMode::Cells) wa = expand_merges(wa);  // a merged cell's columns, all of them

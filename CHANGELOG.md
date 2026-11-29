@@ -30,6 +30,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
 - While a shape is drawn (Insert > Shapes) the pointer is Excel's thin cross, and a pencil for Scribble: it was the
   four-headed arrow that moves a shape.
+- Keys over a selection of several areas (Ctrl+click) act as in Excel: Ctrl+D and Ctrl+R fill every area (one block
+  from the topmost area when all of them take the same columns), Alt+= totals every area in one step, Shift+arrows
+  grow the area of the active cell where it is, Shift+Space, Ctrl+Space and Ctrl+A change the active area only, and
+  Enter goes on from the last area to the first. They acted on one area, or grew the wrong one after a script's
+  `Activate`.
 
 ## 0.11.0 (2026-11-29)
 
