@@ -5311,8 +5311,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         bool inside = false;
         for (const Rect& ar : v.sel.areas) inside = inside || ar.Contains(r, c);
         if (inside) {
-          v.sel.act_r = r;
-          v.sel.act_c = c;
+          // a cell of another area: that area becomes the active one (kept last here), Excel's order of the areas
+          // stays, and the keys go on from the cell (Excel 16, measured by keys 2026-11-29: Activate D4 in
+          // A1:B2,D4:E5, then Shift+Down is A1:B2,D4:E6; Shift+Down grew A1:B2)
+          if (!v.sel.areas.back().Contains(r, c)) {
+            const std::vector<Rect> order = render::AreasInExcelOrder(v.sel);
+            for (size_t k = v.sel.areas.size(); k-- > 0;) {
+              if (!v.sel.areas[k].Contains(r, c)) continue;
+              const Rect hit = v.sel.areas[k];
+              v.sel.areas.erase(v.sel.areas.begin() + static_cast<std::ptrdiff_t>(k));
+              v.sel.areas.push_back(hit);
+              break;
+            }
+            v.sel.excel_order = order;
+          }
+          v.sel.act_r = v.sel.anc_r = r;
+          v.sel.act_c = v.sel.anc_c = c;
         } else {
           render::SelectCell(v, r, c);
         }

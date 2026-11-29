@@ -553,6 +553,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   its status bar entry (`ui.state()["error_log"]["refusal"]`), as read-only mode says its refusals on the status bar.
   A new refusal of that kind goes through it, not `ShowMessage` (a box at every touch of a locked cell, decided
   2026-11-25; kept on purpose in docs/excel-parity-backlog.md).
+- A dialog's default choice is Excel's, measured, since Enter takes it: read which option a hidden Excel's dialog
+  opens on through UI Automation (`SelectionItemPattern.IsSelected` of its radio buttons), over several selections
+  and after an OK on another choice (does it remember?). Ctrl+-'s Delete dialog guessed Shift cells up from the
+  selection's shape, and a test said so, where Excel 16 always opens on Shift cells left (30 selections measured).
 - A dialog refuses a value outside Excel's range with Excel's message and keeps its text (`RefuseSize`), never
   clamps it silently: a row height of -5 clamped to 0 hid the rows. There is one modal at a time (`s.dialog`): a
   message shown from a dialog replaces it, so the dialog notes to come back (`g_dim_return`) once the message closes.

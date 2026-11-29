@@ -5473,7 +5473,8 @@ void DrawSheetObjects(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
     const bool ff = FreeformCode(sd.code);
     ImGui::SetCursorScreenPos(g.cells.Min);
     ImGui::InvisibleButton("##yc_draw_shape", g.cells.GetSize());
-    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    // Excel's thin cross while a shape is drawn, its pencil for Scribble (the four-headed arrow is for moving one)
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(sd.code == engine::kScribble ? render::kCursorPencil : render::kCursorCross);
     auto finish_freeform = [&](bool closed) {
       ShapeObj n = NewGalleryShape(sd.code);
       std::vector<ImVec2> v = sd.pts;

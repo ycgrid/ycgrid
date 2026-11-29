@@ -28,6 +28,19 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Ctrl+' under a cell of an array formula (Ctrl+Shift+Enter) types the array's formula, which spills, as in Excel (it
   copied the cell's value), and Ctrl+Shift+" types the text the cell above shows in its own format: a date stays a
   date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
+- While a shape is drawn (Insert > Shapes) the pointer is Excel's thin cross, and a pencil for Scribble: it was the
+  four-headed arrow that moves a shape.
+- Keys over a selection of several areas (Ctrl+click) act as in Excel: Ctrl+D and Ctrl+R fill every area (one block
+  from the topmost area when all of them take the same columns), Alt+= totals every area in one step, Shift+arrows
+  grow the area of the active cell where it is, Shift+Space, Ctrl+Space and Ctrl+A change the active area only, and
+  Enter goes on from the last area to the first. They acted on one area, or grew the wrong one after a script's
+  `Activate`.
+- Home commands over several areas act as Excel's: Fill Up and Fill Left fill every area, Sort says it can't be used
+  on multiple selections, and Format as Table, Table (Ctrl+T) and Link (Ctrl+K) are grayed out. They acted on the
+  active area alone.
+- The Delete and Insert dialogs (Ctrl+- and Ctrl+Shift+=) open on Shift cells left and Shift cells right, as Excel's
+  do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
+  the shape of the selection.
 
 ## 0.11.0 (2026-11-29)
 

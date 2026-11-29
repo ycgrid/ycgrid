@@ -288,6 +288,11 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
     for (const char* id : {"SortAscending", "SortDescending", "CustomSort", "SortCellColorTop", "SortFontColorTop", "SortIconTop"}) enable(id, !pr || pr->sort);
     for (const char* id : {"NewComment", "InsertComment"}) enable(id, !pr || pr->objects);
+    // several areas: Excel 16 grays Format as Table, Table and Link (measured through GetEnabledMso 2026-11-29 over
+    // A1:B2,D4:E5 and A1:B2,A4:B5), so Ctrl+T and Ctrl+K do nothing; they opened their dialogs for the active area
+    if (s.FocusView().sel.areas.size() > 1) {
+      for (const char* id : {"FormatAsTable", "InsertTable", "InsertHyperlink"}) enable(id, false);
+    }
   }
   if (s.group_sheets.size() > 1 && std::find(s.group_sheets.begin(), s.group_sheets.end(), s.focus_sheet) != s.group_sheets.end()) {
     // grouped sheets ([Group]) gray out what acts on one sheet's objects and lists, as in Excel 16 (measured 2026-11-16,
