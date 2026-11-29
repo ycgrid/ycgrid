@@ -9045,6 +9045,10 @@ class Range:
 
     def AdvancedFilter(self, Action, CriteriaRange=None, CopyToRange=None, Unique=False):  # noqa: N802,N803
         """Filter this list with a criteria range: Action xlFilterInPlace (hide the other rows; ShowAllData shows them) or xlFilterCopy."""
+        if len(self._areas) > 1:  # Excel 16 raises (measured 2026-11-29); the first area was filtered alone
+            raise ApplicationDefinedError("AdvancedFilter doesn't work on multiple selections")
+        if self._nrows(self._a) < 2:  # a list is its header and a row at least: one row raises (Excel 16, measured)
+            raise ApplicationDefinedError("The list range for AdvancedFilter needs a header row and data")
         copy = Action == xlFilterCopy
         if copy and CopyToRange is None:
             raise ApplicationDefinedError("xlFilterCopy needs CopyToRange")
@@ -9473,6 +9477,14 @@ class Range:
         longer side); Type xlDataSeriesLinear, xlGrowth, xlChronological (Date: xlDay, xlWeekday, xlMonth, xlYear) or
         xlAutoFill; Step; Stop (optional). Trend (linear or growth): the best fit through the values at the start of
         each row / column, written over the whole range (the starting values too), as Excel's Series > Trend."""
+        # a sheet whose filter hides rows takes no series, in the list or outside it (Excel 16 raises, measured 2026-11-29:
+        # B4 and G10:G12 with rows of A1:D6 filtered out); YCGrid filled the cells, hidden ones too
+        if Worksheet(self._sheet).FilterMode:
+            raise ApplicationDefinedError("DataSeries can't be used while a filter hides rows (ShowAllData first)")
+        if len(self._areas) > 1:  # each area its own series, its direction its own (Excel 16, measured 2026-11-29)
+            for ar in self._areas:
+                Range._from(self._sheet, [ar]).DataSeries(Rowcol, Type, Date, Step, Stop, Trend)
+            return
         a = self._a
         if Rowcol is None:
             # down the columns when the range has more rows than columns, else along the rows (Excel 16, measured: a
@@ -9731,7 +9743,10 @@ class _CellsAccessor:
             # Cells(n): the n-th cell in row-major order
             n = int(RowIndex) - 1
             ncols = (self._base[3] - self._base[1] + 1) if self._base else MAX_COLS
-            RowIndex, ColumnIndex = n // ncols + 1, n % ncols + 1
+            # divided as Excel divides, toward zero: Cells(0) of B2:C3 is A2, the cell left of the first (Excel 16,
+            # measured 2026-11-29; floor division gave C1)
+            q = -((-n) // ncols) if n < 0 else n // ncols
+            RowIndex, ColumnIndex = q + 1, n - q * ncols + 1
         c = _col_index(ColumnIndex) if isinstance(ColumnIndex, str) else int(ColumnIndex) - 1
         r = int(RowIndex) - 1
         if self._base:

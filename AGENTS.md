@@ -384,6 +384,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### ImGui
 
+- A popup a flag keeps open ends when ImGui closes it (a click outside): the command search reopened its popup
+  whenever it found it closed (`if (!IsPopupOpen) OpenPopup`), so a click outside closed it and opened it again in the
+  same frame, and every later click and key went to it; only Escape got out, not even closing YCGrid (reported: the
+  search box clicked, `/`, Backspace). Note that it was shown and drop the flag once it is closed
+  (`check_lessons.py`'s `popup-reopen`).
 - `BeginPopupEx` on a closed popup clears `SetNextWindowPos`; draw each popup right after the button that opens it.
   When items overlap, the one submitted first gets the mouse: submit small handles before big objects.
 - A window that appears because of a click (a pane following the active cell) takes the focus and closes the popup
@@ -957,6 +962,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A formula Undo or Redo puts back isn't a formula just entered: in a cycle it keeps the value it had
   (`RebuildDepsInRegion` takes it out of `fresh_formulas_`), except a dynamic array, which comes back without its
   spilled values and is set as its step set it (`restored_formulas_`; doc_fuzz seeds 580 and 23).
+  "The value it had" is the version's: a selective Undo copies back only the step's cells, and a reader outside them
+  that a cycle leaves uncalculated kept the value the step had left (`Document::RestoredValue`). And what only a
+  calculation finds (a circular reference) is kept where nothing calculates: inserted columns cleared every cycle to
+  be found again, a sheet whose calculation is off found none, and its readers were calculated as if there were none
+  (doc_fuzz --gaps seed 24006993036).
 - A cell the engine writes on its own (a table's header made text, `SyncTableHeaders`) marks what reads it, as any
   write does (`MarkDependentsOf`): noted only as a change to redraw, `=B1:C5*2` kept 0 from the header's formula
   until a reopen read its text (doc_fuzz seed 11051768).
@@ -1057,7 +1067,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`ShiftSheet`), and the AutoFilter, sparklines' data, PivotTable sources, the print area, allowed ranges and linked
   pictures follow a cut of all their cells (`MoveCells`), where an array entered with Ctrl+Shift+Enter stays one
   array (cut cell by cell, its results became constants and the anchor showed #SPILL!). Each is a slot of
-  `test_ref_registry.cpp`.
+  `test_ref_registry.cpp`, run through whole rows and columns and through cells shifted by an insert or a delete:
+  checked for whole lines only, notes, hyperlinks and fonts inside a text kept per cell (keyed maps beside the tiles)
+  stayed where a cell was deleted up, and the print area and PivotTable sources ignored shifted cells (excel_diff's
+  rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there. A rule's range is a set of cells, not
+  one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
+  it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
+  cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
+  carries the source cell's rules (Excel 16, measured 2026-11-29).
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every

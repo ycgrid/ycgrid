@@ -1240,18 +1240,7 @@ void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vecto
   const ClipCell& cell = one.cells[0];
   const auto* f = cell.formula ? static_cast<const formula::CompiledFormula*>(cell.formula.get()) : nullptr;
   // Ctrl+Enter beside a table whose growth waits (defer_table_growth): the cells filled are the entry's too
-  if (defer_table_growth && S(sheet) && !S(sheet)->tables->empty()) {
-    for (const Rect& a : areas) {
-      if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
-      // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
-      // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29)
-      for (const auto& t : *S(sheet)->tables) {
-        if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
-            deferred_growth_.size() < 4096)
-          deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, a.r1, a.c1});
-      }
-    }
-  }
+  if (defer_table_growth) NoteDeferredWrite(sheet, areas);
   uint64_t total = 0;
   for (const Rect& a : areas) total += a.Count();
   // undone with the whole version: undoing millions of cells one region at a time took the screen for a second
@@ -2246,6 +2235,17 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       one.rows = one.cols = 1;
       one.cells.push_back(base);
       if (seq_link[k]) one.links.emplace_back(0, *seq_link[k]);
+      // the source cell's conditional formats come with its formats (Excel 16, measured 2026-11-29: B2:C3 filled down
+      // to row 5 over a rule on C2:C6 keeps it on C4:C5); without them, the paste took the rule off the filled cells
+      {
+        const uint32_t si = vertical ? k : lane, sj = vertical ? lane : k;
+        for (const ClipData::Rule& cr : clip.rules) {
+          if (std::none_of(cr.rule.ranges.begin(), cr.rule.ranges.end(), [&](const Rect& x) { return x.Contains(si, sj); })) continue;
+          ClipData::Rule mine = cr;
+          mine.rule.ranges = {Rect::Cell(0, 0)};
+          one.rules.push_back(std::move(mine));
+        }
+      }
       const int64_t sign = (dir == 0 || dir == 1) ? 1 : -1;
       // Copy Cells / Fill Formatting Only: the source repeats
       if (type == 1 || type == 3) {
@@ -2493,6 +2493,11 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true)) return;
   const ClipData data = Copy(sheet, rect);
   if (data.rows == 0) return;
+  const auto cf_before = s->cond_formats;  // copy on write: cheap
+  std::vector<std::pair<uint64_t, model::CellNote>> notes_before;
+  for (const auto& [key, n] : *s->notes) {
+    if (rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
+  }
   // the lines moved: rows, or columns when sorting left to right; the keys name a column (a row) of the list
   const uint32_t lines = left_to_right ? data.cols : data.rows;
   auto cell = [&](uint32_t line, uint32_t key) -> const ClipCell& {
@@ -2697,6 +2702,27 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
       Paste(sheet, rect.r0 + slots[k], rect.c0, line);
     }
+  }
+  // conditional formats stay on their cells and notes move with their lines (Excel 16, measured 2026-11-29 by
+  // excel_diff's rules state): the line pastes took the rules of every line that moved away, and left the notes
+  if (S(sheet)->cond_formats.operator->() != cf_before.operator->()) {
+    M(sheet)->cond_formats = cf_before;
+    NoteTouched();
+  }
+  if (!notes_before.empty()) {
+    std::vector<uint32_t> to(lines);  // a line's place after the sort
+    for (uint32_t k = 0; k < lines; ++k) to[k] = k;
+    for (size_t k = 0; k < slots.size(); ++k) to[order[k]] = slots[k];
+    auto& notes = M(sheet)->notes.mut();
+    for (const auto& [key, n] : notes_before) notes.erase(key);
+    for (const auto& [key, n] : notes_before) {
+      uint32_t r = static_cast<uint32_t>(key >> 16), c = static_cast<uint32_t>(key & 0xFFFF);
+      if (left_to_right) c = rect.c0 + to[c - rect.c0];
+      else r = rect.r0 + to[r - rect.r0];
+      notes[(uint64_t{r} << 16) | c] = n;
+    }
+    NoteTouched();
+    wb_.dirty = true;
   }
 }
 

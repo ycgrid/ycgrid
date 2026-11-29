@@ -543,6 +543,29 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
       if (!s->GetValue(r, c).IsEmpty()) s->SetValue(r, c, Value());
     }
   }
+  // the cells after the first lose their conditional formats, data validation and notes, the first keeps its own
+  // (Excel 16, measured 2026-11-29: B2:C3 merged over validation on B2:B6, a rule on C2:C6 and a note on B3 leaves
+  // validation on B2 and B4:B6, the rule on C4:C6 and no note; an UnMerge brings none back)
+  for (const Rect& b : blocks) {
+    auto meets = [&](const auto& rules) {
+      return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
+        return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
+      });
+    };
+    if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
+    if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+  }
+  if (Sheet* ns = M(sheet); ns && !ns->notes->empty()) {
+    auto in_blocks = [&](uint64_t k) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
+    };
+    if (std::any_of(ns->notes->begin(), ns->notes->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
+      NoteTouched();
+      std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
+    }
+  }
+  s = M(sheet);
   s->Touch(rect.r0, rect.c0);
   s->Touch(rect.r1, rect.c1);
   if (center) {

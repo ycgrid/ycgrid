@@ -835,6 +835,22 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
   }
 }
 
+void Document::NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas) {
+  if (!S(sheet) || S(sheet)->tables->empty()) return;
+  for (const Rect& a : areas) {
+    if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
+    // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
+    // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29; to the sheet's end for Range("B:B").Value, measured)
+    for (const auto& t : *S(sheet)->tables) {
+      if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
+          deferred_growth_.size() < 4096)
+        deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, std::min(a.r1, S(sheet)->row_limit - 1), a.c1});
+    }
+  }
+}
+
+void Document::DropDeferredGrowth() { deferred_growth_.clear(); }
+
 void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);

@@ -27,8 +27,13 @@ void ChangedCells::Add(uint32_t sheet, uint32_t row, uint32_t col) {
 
 void ChangedCells::Finish() {
   bands_.clear();
-  for (size_t i = 0; i < tiles_.size(); ++i) bands_[BandKey(tiles_[i].sheet, tiles_[i].ct)].emplace_back(tiles_[i].rt, i);
+  row_bands_.clear();
+  for (size_t i = 0; i < tiles_.size(); ++i) {
+    bands_[BandKey(tiles_[i].sheet, tiles_[i].ct)].emplace_back(tiles_[i].rt, i);
+    row_bands_[BandKey(tiles_[i].sheet, tiles_[i].rt)].emplace_back(tiles_[i].ct, i);
+  }
   for (auto& [k, v] : bands_) std::sort(v.begin(), v.end());
+  for (auto& [k, v] : row_bands_) std::sort(v.begin(), v.end());
 }
 
 bool ChangedCells::TileHit(const Tile& t, const core::Rect& rect) const {
@@ -62,7 +67,18 @@ bool ChangedCells::AnyIn(uint32_t sheet, const core::Rect& rect_in) const {
     auto it = index_.find(TileKey(sheet, rt0, ct0));
     return it != index_.end() && TileHit(tiles_[it->second], rect);
   }
-  // otherwise walk the changed tiles of each column band the rectangle covers
+  // otherwise walk the changed tiles of each band the rectangle covers, along its shorter side
+  if (ct1 - ct0 > rt1 - rt0) {
+    for (uint32_t rt = rt0; rt <= rt1; ++rt) {
+      auto it = row_bands_.find(BandKey(sheet, rt));
+      if (it == row_bands_.end()) continue;
+      const auto& v = it->second;
+      for (auto p = std::lower_bound(v.begin(), v.end(), std::make_pair(ct0, size_t{0})); p != v.end() && p->first <= ct1; ++p) {
+        if (TileHit(tiles_[p->second], rect)) return true;
+      }
+    }
+    return false;
+  }
   for (uint32_t ct = ct0; ct <= ct1; ++ct) {
     auto it = bands_.find(BandKey(sheet, ct));
     if (it == bands_.end()) continue;

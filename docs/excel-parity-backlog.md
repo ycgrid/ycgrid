@@ -42,6 +42,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
   line and the line can't be edited away. Matching it needs the author line kept as the note's own text, with its
   bold run, in the model and the `.ycg` file: to decide.
+- Home > Fill and `Range.AutoFill` without a type, filled sideways from one column (each line a single cell): Excel 16
+  copies a number from one cell (`B2` to `B2:D2`, `B2:B6` to `B2:D6`, `B1:B6` with a text in B1) but makes a series
+  when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
+  without text in B1); YCGrid copies in every case. Measured 2026-11-29 (excel_diff `--ops more`); the rule behind
+  Excel's choice isn't found yet: to measure more before matching it.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard

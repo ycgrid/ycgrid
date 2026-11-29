@@ -192,7 +192,7 @@ struct ClipData {
     core::CellPos base;
   };
   std::vector<Validation> validations;
-  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills and sorts don't)
+  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills don't; a sort moves its notes itself)
   bool cut = false;
   // the parts of arrays entered with Ctrl+Shift+Enter in the copy (relative to the upper-left corner) with their
   // array's formula: pasted with the formulas, each part is an array of its own, its formula moved from the array's
@@ -1090,6 +1090,10 @@ class Document : public formula::SheetResolver {
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
   void GrowDeferredTables();
+  // a write over many cells whose table growth waited: the areas it wrote and their parts under each table, grown once
+  // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
+  void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
+  void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
   const model::ParameterDef* ParameterAt(uint32_t sheet, uint32_t r, uint32_t c) const;
@@ -1503,7 +1507,11 @@ class Document : public formula::SheetResolver {
   // circular reference shows 0, the others keep their values (Excel)
   std::unordered_set<uint64_t> fresh_formulas_;
   std::unordered_set<uint64_t> restored_formulas_;
+  // the version a selective Undo / Redo put back, until the calculation after it: a formula a cycle leaves
+  // uncalculated shows the value it had there, not the one the step left (doc_fuzz --gaps seed 24006993036)
+  std::shared_ptr<const model::Workbook> restored_version_;
   uint64_t steps_made_ = 0;  // put back by Undo / Redo since the last calculation
+  const Value* RestoredValue(uint64_t key) const;  // its value in restored_version_, when it is the same formula
   void AbortStack(std::vector<uint64_t>& stack, uint64_t needed);  // the stack waits for a cycle: not calculated
   void BeginCycles(int64_t sheet, const Rect& rect);  // before a pass: iteration cells pending again, cycles blocked
   void ResolveCycles();  // after a pass: the cycles it met (iterated, or reported)

@@ -39,6 +39,28 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- The command search in the title bar (Search, Alt+Q) closes when you click outside it. It opened itself again at
+  once, and every later click and key went to it: nothing but Escape worked, not even closing YCGrid.
+- Python: a text written down whole columns through a table (`Range("B:B").Value = "x"`) no longer freezes YCGrid: the
+  table grows once, to the sheet's end as Excel's does, instead of a row at a time; `Range.DataSeries` raises while a
+  filter hides rows, as Excel's.
+- Conditional formats and data validation follow the cells as in Excel: cells shifted through part of a rule's range
+  move that part, inserted rows and columns join the rules of the neighbor they take their formats from, a fill keeps
+  the rule on the cells it fills, and a sort leaves the rules on their cells and moves the notes with their rows.
+  Merging takes the rules and notes of the cells after the first, and a fill right of whole columns repeats their
+  validation, as Excel's.
+- AutoSum over a selection to the sheet's end that holds a million values took 18 s to recalculate its row totals;
+  finding which formulas a change reached walked every column band of each one.
+- Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along (a note stayed
+  where the deleted cell was), and the print area and a PivotTable's source move with them, as in Excel; an area of
+  the print area deleted with its cells takes the whole print area, as Excel's.
+- Python: `Range("B:B").EntireRow.Insert()` inserts the rows (it did nothing); `Range.DataSeries` over several areas
+  fills each; `AdvancedFilter` over several areas or over one row raises, as Excel's; `Cells(0)` is the cell before the first in its
+  row (`Range("B2:C3").Cells(0)` is A2), as in Excel.
+- `Range("B:B").Formula = "=SUM(B:B)"` (one formula over whole columns or rows, read by every cell it writes) no
+  longer freezes YCGrid: the cells are written at once, as Ctrl+Enter writes them.
+- A circular reference on a sheet whose calculation is off stays reported when rows or columns are inserted or
+  deleted there, and Undo gives a formula reading a circular reference back the value it showed before the step.
 - Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request
   that only reads: a million NOW() formulas made each script call and the status bar wait seconds.
 - `Range.Precedents`, `Dependents` and their `Direct` forms raise on a protected sheet, as Excel's do.

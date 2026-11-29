@@ -73,6 +73,7 @@ QatDlg g_qat;
 // ---- command search (Alt+Q) ----
 struct Search {
   bool open = false, focus = false;
+  bool shown = false;  // its popup has been opened: once ImGui closes it (a click outside), the search ends
   char text[128] = {};
   int sel = 0;
 };
@@ -242,6 +243,7 @@ void RegisterUiCustomCommands(AppState& s) {
   R.Add(make("RibbonAutoHide", TR("Auto-hide Ribbon"))).execute = [&s](ui::Command&) { SetRibbonMode(s, 2); };
   R.Add(make("CommandSearch", TR("Search"), TR("Find a command by name and run it."))).execute = [](ui::Command&) {
     g_search.open = g_search.focus = true;
+    g_search.shown = false;
     g_search.text[0] = 0;
     g_search.sel = 0;
   };
@@ -294,12 +296,20 @@ bool RibbonHidden(AppState& s) { return Config().ribbon_mode == 2 && !s.ribbon_r
 
 void DrawUiCustom(AppState& s) {
   // ---- command search ----
+  // a click outside the search closes its popup (ImGui): the search ends there. Opened again at once, as it was
+  // whenever it found its popup closed, it took every later click and key, and nothing but Escape got out of it (not
+  // even the window's close button: the search box clicked, then a cell)
+  if (g_search.open && g_search.shown && !ImGui::IsPopupOpen("##cmdsearch")) g_search.open = g_search.shown = false;
   if (g_search.open) {
     const ImRect box = ui::titlebar::St().search_box;
     const ImVec2 pos = box.GetWidth() > 0 ? box.Min : ImVec2(ImGui::GetMainViewport()->GetCenter().x - S(200), ImGui::GetMainViewport()->Pos.y + S(4));
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(ImVec2(std::max(box.GetWidth(), S(400)), 0));
-    if (!ImGui::IsPopupOpen("##cmdsearch")) ImGui::OpenPopup("##cmdsearch");
+    // lesson-ok: popup-reopen opened once (shown); the line above ends the search once ImGui has closed it
+    if (!ImGui::IsPopupOpen("##cmdsearch")) {
+      ImGui::OpenPopup("##cmdsearch");
+      g_search.shown = true;
+    }
     if (ImGui::BeginPopup("##cmdsearch")) {
       // Escape closes the search even while its box has the keyboard (the box owns the key), and a dialog opened
       // meanwhile (by a shortcut, a macro, Python) takes over: a search left open under it kept Escape from the dialog

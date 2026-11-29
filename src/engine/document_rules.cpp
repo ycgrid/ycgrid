@@ -484,10 +484,17 @@ void Document::SetValidation(uint32_t sheet, const Rect& area, const model::DvRu
 // repeats: the rule grows by the cells it reaches (no new rules, so relative formulas keep their meaning from the
 // rule's first cell), and the lanes that take it join. src: the source lines; target: the cells filled, beyond src
 // along the fill (reverse: up or left); n source cells a lane.
-void Document::FillValidations(uint32_t sheet, const Rect& src, const Rect& target, bool vertical, bool reverse) {
-  if (target.r0 > target.r1 || target.c0 > target.c1) return;
+void Document::FillValidations(uint32_t sheet, const Rect& src_in, const Rect& target_in, bool vertical, bool reverse) {
   const Sheet* s0 = S(sheet);
   if (!s0 || s0->validations->empty()) return;
+  // whole columns (rows) end at the sheet's last row (column): the end marker made 2^32 lanes, which wrapped to 0, and
+  // B:B filled right to D took no validation (Excel 16 repeats it, measured 2026-11-29 by excel_diff's rules state)
+  Rect src = src_in, target = target_in;
+  for (Rect* x : {&src, &target}) {
+    x->r1 = std::min(x->r1, s0->row_limit - 1);
+    x->c1 = std::min<uint32_t>(x->c1, core::kMaxCols - 1);
+  }
+  if (target.r0 > target.r1 || target.c0 > target.c1 || src.r0 > src.r1 || src.c0 > src.c1) return;
   ClearValidation(sheet, target);
   Sheet* s = M(sheet);
   if (!s || s->validations->empty()) return;

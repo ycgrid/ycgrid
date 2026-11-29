@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""The same object-model calls in a hidden Excel of the script's own and in a hidden YCGrid, compared.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_diff.py excel  OUT.json [--state S] [--ranges R|R] [--ops calls|reads]
-    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_diff.py ycgrid OUT.json [--state S] [--ranges R|R] [--ops calls|reads]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_diff.py excel  OUT.json [--state S] [--ranges R|R] [--ops calls|reads|more]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_diff.py ycgrid OUT.json [--state S] [--ranges R|R] [--ops calls|reads|more]
     <YCGrid>\runtime\python\python.exe -E -s scripts\excel_diff.py compare EXCEL.json YCGRID.json
 
 Each call runs on a sheet of its own holding a small list (A1:E6 with a formula column), set up in a state (plain,
@@ -152,6 +152,63 @@ READS = {
     "FormulaR1C1 of range": lambda ws, r: r.FormulaR1C1 if r.Count <= 100 else None,
     "Value2 of range": lambda ws, r: r.Value2 if r.Count <= 100 else None,
 }
+# what macros call often beyond CALLS (`--ops more`): fills by type, series, unmerging, styles, replaces and finds with
+# their options, inserts that take formats from either side, typed text through Value2 (comtypes sets no Value,
+# a property with an argument; a localized Excel names its styles in its language, so no Style by name)
+MORE = {
+    "UnMerge": lambda ws, r: r.UnMerge(),
+    "ClearFormats": lambda ws, r: r.ClearFormats(),
+    "ClearNotes": lambda ws, r: r.ClearNotes(),
+    "DataSeries": lambda ws, r: r.DataSeries(),
+    "AutoFill series": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 2),
+    "AutoFill copy": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 1),
+    "AutoFill formats": lambda ws, r: (setattr(r.Font, "Bold", True), r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 3))[1],
+    "AutoFill values": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count + 2, r.Columns.Count), 4),
+    "AutoFill right": lambda ws, r: r.AutoFill(r.Resize(r.Rows.Count, r.Columns.Count + 2)),
+    "WrapText=True": lambda ws, r: (setattr(r, "WrapText", True), r.WrapText)[1],
+    "Orientation=90": lambda ws, r: (setattr(r, "Orientation", 90), r.Orientation)[1],
+    "Italic+Underline": lambda ws, r: (setattr(r.Font, "Italic", True), setattr(r.Font, "Underline", 2), r.Font.Underline)[2],
+    "ColorIndex=6": lambda ws, r: (setattr(r.Interior, "ColorIndex", 6), r.Interior.ColorIndex)[1],
+    "Bottom border": lambda ws, r: (setattr(r.Borders(9), "LineStyle", 1), r.Borders(9).LineStyle)[1],
+    "Formula=SUM(B:B)": lambda ws, r: setattr(r, "Formula", "=SUM(B:B)"),
+    "Formula=$A$1": lambda ws, r: setattr(r, "Formula", "=$A$1&B$2"),
+    "Value=TRUE": lambda ws, r: setattr(r, "Value2", True),
+    "Value='=1+1": lambda ws, r: setattr(r, "Value2", "'=1+1"),
+    "Value=00123": lambda ws, r: setattr(r, "Value2", "00123"),
+    "Text then 00123": lambda ws, r: (setattr(r, "NumberFormat", "@"), setattr(r, "Value2", "00123"), r.Cells(1, 1).Value2)[2],
+    "Value=2026/1/5": lambda ws, r: (setattr(r, "Value2", "2026/1/5"), r.Cells(1, 1).Value2)[1],
+    "Value=12.5%": lambda ws, r: (setattr(r, "Value2", "12.5%"), r.Cells(1, 1).NumberFormat)[1],
+    "Insert down from below": lambda ws, r: r.Insert(-4121, 1),
+    "Insert right from right": lambda ws, r: r.Insert(-4161, 1),
+    "EntireRow.Insert": lambda ws, r: r.EntireRow.Insert(),
+    "EntireColumn.Delete": lambda ws, r: r.EntireColumn.Delete(),
+    "Rows(1).Insert": lambda ws, r: r.Rows(1).Insert(),
+    "Columns(1).Delete": lambda ws, r: r.Columns(1).Delete(),
+    "Rows.AutoFit": lambda ws, r: r.Rows.AutoFit(),
+    "Replace whole 10": lambda ws, r: r.Replace("10", "x", 1),
+    "Replace in formulas": lambda ws, r: r.Replace("B", "C", 2),
+    "Replace case": lambda ws, r: r.Replace("aapl", "z", 2, 1, True),
+    "Find whole 10": lambda ws, r: (lambda f: None if f is None else f.Address())(r.Find("10", MISSING, -4163, 1)),
+    "Find in formulas B": lambda ws, r: (lambda f: None if f is None else f.Address())(r.Find("B", MISSING, -4123, 2)),
+    "Find after": lambda ws, r: (lambda f: None if f is None else f.Address())(r.Find("A", r.Cells(1, 1))),
+    "Offset(-1,0)": lambda ws, r: r.Offset(-1, 0).Address(),
+    "Resize(0,1)": lambda ws, r: r.Resize(0, 1).Address(),
+    "Cells(0)": lambda ws, r: r.Cells(0).Address(),
+    "AdvancedFilter unique": lambda ws, r: r.AdvancedFilter(1, MISSING, MISSING, True),
+    "Sort desc header": lambda ws, r: r.Sort(r.Cells(1, 1), 2, MISSING, MISSING, MISSING, MISSING, MISSING, 1),
+    "Sort by col 2": lambda ws, r: r.Sort(r.Columns(r.Columns.Count), 1),
+    "Merge across": lambda ws, r: r.Merge(True),
+    "Merge then Value": lambda ws, r: (r.Merge(), setattr(r, "Value2", 7))[1],
+    "Range(A1).Value of merged": lambda ws, r: (r.Merge(), r.Cells(1, 1).Value2)[1],
+    "Calculate sheet": lambda ws, r: ws.Calculate(),
+    "UsedRange": lambda ws, r: (r.ClearContents(), ws.UsedRange.Address())[1],
+    "SpecialCells formulas": lambda ws, r: r.SpecialCells(-4123).Address(),
+    "SpecialCells visible": lambda ws, r: r.SpecialCells(12).Address(),
+    "SpecialCells last": lambda ws, r: r.SpecialCells(11).Address(),
+    "SpecialCells numbers": lambda ws, r: r.SpecialCells(2, 1).Address(),
+}
+MISSING = None  # VARIANT.missing on the Excel side
+
 # reads whose answer for a whole column or row is a million values: left out there
 BIG_READS = {"Value read", "Text read", "HasFormula"}
 
@@ -193,6 +250,38 @@ def setup(ws, side, state, missing):
     elif state == "hidden":
         ws.Rows(3).Hidden = True
         ws.Columns(3).Hidden = True
+    elif state == "rules":  # what follows the cells beside their contents: validation, a rule, a note
+        ws.Range("B2:B6").Validation.Add(3, 1, 1, "10,20,30,40,50")
+        ws.Range("C2:C6").FormatConditions.Add(1, 5, "=2")
+        ws.Range("B3").AddComment("n")
+
+
+def marks(ws):
+    """state "rules": for A1:F8, which cells have validation (V), a conditional format (F) and a note (N)."""
+    out = []
+    for r in range(1, 9):
+        row = []
+        for c in range(1, 7):
+            cell = ws.Cells(r, c)
+            m = ""
+            try:
+                cell.Validation.Type
+                m += "V"
+            except Exception:  # noqa: BLE001 (no validation: Excel raises on Type)
+                pass
+            try:
+                if cell.FormatConditions.Count:
+                    m += "F"
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if cell.Comment is not None:
+                    m += "N"
+            except Exception:  # noqa: BLE001
+                pass
+            row.append(m)
+        out.append(row)
+    return out
 
 
 def run(side, out, state, ranges, ops, comtypes_dir, exe):
@@ -206,6 +295,8 @@ def run(side, out, state, ranges, ops, comtypes_dir, exe):
         from comtypes.automation import VARIANT
 
         missing = VARIANT.missing
+        global MISSING
+        MISSING = missing
         xl = comtypes.client.CreateObject("Excel.Application", dynamic=True)
         xl.Visible = False
         xl.DisplayAlerts = False
@@ -239,6 +330,11 @@ def run(side, out, state, ranges, ops, comtypes_dir, exe):
                     cells = "dump failed " + str(e)[:80]
                 keep = not callable(ret) or hasattr(ret, "__iter__")  # YCGrid's VArray is callable and a value
                 res[f"{name} | {addr}"] = {"status": status, "ret": norm(ret) if keep else None, "cells": cells}
+                if state == "rules":
+                    try:
+                        res[f"{name} | {addr}"]["marks"] = marks(ws)
+                    except Exception as e:  # noqa: BLE001
+                        res[f"{name} | {addr}"]["marks"] = "marks failed " + str(e)[:80]
                 try:
                     if side == "excel":
                         ws.Unprotect()
@@ -284,6 +380,10 @@ def compare(a, b):
                         cells.append(f"{chr(65 + ci)}{ri + 1}: excel={x!r} yc={z!r}")
             if cells:
                 why.append("cells " + "; ".join(cells[:6]))
+        if e.get("marks") != y.get("marks") and isinstance(e.get("marks"), list) and isinstance(y.get("marks"), list):
+            ms = [f"{chr(65 + ci)}{ri + 1}: excel={e['marks'][ri][ci]!r} yc={y['marks'][ri][ci]!r}" for ri in range(len(e["marks"]))
+                  for ci in range(len(e["marks"][ri])) if e["marks"][ri][ci] != y["marks"][ri][ci]]
+            why.append("rules " + "; ".join(ms[:6]))
         if why:
             diffs += 1
             print(k, "::", " / ".join(why))
@@ -294,9 +394,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("side", choices=("excel", "ycgrid", "compare"))
     ap.add_argument("files", nargs="+")
-    ap.add_argument("--state", default="", help="plain (default), table, filter, merged, protected, arrays, hidden")
+    ap.add_argument("--state", default="", help="plain (default), table, filter, merged, protected, arrays, hidden, rules")
     ap.add_argument("--ranges", default="A1|B2:C3|B:B|2:3|A1:B2,D4:E5", help="ranges separated by |")
-    ap.add_argument("--ops", default="calls", choices=("calls", "reads"))
+    ap.add_argument("--ops", default="calls", choices=("calls", "reads", "more"))
     ap.add_argument("--comtypes", default="", help="the folder comtypes was installed into (pip install comtypes --target)")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--names", default="", help="only the operations whose name matches this regular expression")
@@ -304,7 +404,7 @@ def main():
     if a.side == "compare":
         compare(a.files[0], a.files[1])
     else:
-        ops = CALLS if a.ops == "calls" else READS
+        ops = {"calls": CALLS, "reads": READS, "more": MORE}[a.ops]
         if a.names:
             import re
 

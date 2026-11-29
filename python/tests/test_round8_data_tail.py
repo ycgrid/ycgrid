@@ -2028,5 +2028,146 @@ class ValidationValueTest(_Live):
             self.assertEqual(self.ws.Range("A2").Validation.Value, ok, v)
 
 
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class OneFormulaOverWholeLinesTest(_Live):
+    def test_a_formula_reading_its_own_column_written_down_the_column(self):
+        # excel_diff found it: a paste a cell marked every reader of the column at each of its million cells, and
+        # Range("B:B").Formula = "=SUM(B:B)" never ended (Excel 16 writes it, measured 2026-11-29)
+        self.put({"B2": 10, "B3": 20})
+        t0 = time.time()
+        self.ws.Range("B:B").Formula = "=SUM(B:B)"
+        self.assertLess(time.time() - t0, 60)
+        self.assertEqual(self.ws.Range("B2").Formula, "=SUM(B:B)")
+        self.assertEqual(self.ws.Range("B1048576").Formula, "=SUM(B:B)")
+        t0 = time.time()
+        self.ws.Range("2:3").Formula = "=SUM(B:B)"
+        self.assertLess(time.time() - t0, 60)
+        self.assertEqual(self.ws.Range("A2").Formula, "=SUM(B:B)")
+        self.assertEqual(self.ws.Range("C3").Formula, "=SUM(D:D)")
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class ExcelDiffMoreTest(_Live):
+    """What excel_diff --ops more found (Excel 16, measured 2026-11-29), on its list A1:E6 with =B2*C2 down D."""
+
+    def setUp(self):
+        super().setUp()
+        rows = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+        self.ws.Range("A1:E6").Value = rows
+        self.ws.Range("D2:D6").Formula = "=B2*C2"
+
+    def test_every_row_inserted_through_a_column(self):
+        # the end marker of B:B counted 2^32 rows, which wrapped to 0: nothing happened and nothing was said. Excel 16
+        # refuses (its sheet can't grow); a YCGrid sheet grows past 1,048,576 rows (Kept on purpose in
+        # docs/excel-parity-backlog.md), as for any rows inserted above data at its end
+        self.ws.Range("B:B").EntireRow.Insert()
+        self.assertIsNone(self.ws.Range("A1").Value2)
+        self.assertEqual(self.ws.Range("A1048577").Value2, "Name")
+
+    def test_cells_zero_is_the_cell_before_the_first_in_its_row(self):
+        self.assertEqual(self.ws.Range("B2:C3").Cells(0).Address, "$A$2")
+        with self.assertRaises(Exception):
+            self.ws.Range("2:3").Cells(0)
+
+    def test_a_series_over_several_areas_fills_each(self):
+        self.ws.Range("A1:B2,D4:E5").DataSeries()
+        self.assertEqual(self.col("E4:E5"), [91, 191])  # along the rows of D4:E5, from D4's 90 and D5's 190
+        self.assertEqual(self.ws.Range("B2").Value2, 10)  # A1:B2 starts with text: nothing
+
+    def test_no_series_while_a_filter_hides_rows(self):
+        self.ws.Range("A1:E6").AutoFilter(2, ">15")
+        for addr in ("B2:C3", "G10:G12"):
+            with self.assertRaises(Exception):
+                self.ws.Range(addr).DataSeries()
+        self.assertEqual(self.ws.Range("C2").Value2, 1.5)
+        self.ws.ShowAllData()
+        self.ws.Range("B2:C3").DataSeries()
+        self.assertEqual(self.ws.Range("C2").Value2, 11)
+
+    def test_an_advanced_filter_over_several_areas_is_refused(self):
+        with self.assertRaises(Exception):
+            self.ws.Range("A1:B2,D4:E5").AdvancedFilter(1, None, None, True)
+        # a list of one row too (A1, B3, A1:E1; measured 2026-11-29), where A1:A2 filters
+        for one in ("A1", "B3", "A1:E1"):
+            with self.assertRaises(Exception):
+                self.ws.Range(one).AdvancedFilter(1, None, None, True)
+        self.ws.Range("A1:A2").AdvancedFilter(1, None, None, True)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TextThroughATableTest(_Live):
+    """A text written down a whole column through a table (excel_diff's table state, Excel 16 measured 2026-11-29)."""
+
+    def setUp(self):
+        super().setUp()
+        rows = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+        self.ws.Range("A1:E6").Value = rows
+        self.ws.Range("D2:D6").Formula = "=B2*C2"
+        self.ws.ListObjects.Add(1, self.ws.Range("A1:E6"), None, 1)
+
+    def test_a_whole_column_grows_the_table_to_the_sheets_end_at_once(self):
+        # it grew a row a write, each growth rebuilding every index, and never ended
+        t0 = time.time()
+        self.ws.Range("B:B").Value2 = "'=1+1"
+        self.assertLess(time.time() - t0, 30)
+        self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A:$E")  # A1:E1048576, as Excel writes whole columns
+        self.assertEqual(self.ws.Range("B7").Value2, "=1+1")
+        self.assertEqual(self.ws.Range("D7").Formula, "=B7*C7")  # the calculated column goes on
+        self.assertEqual(self.ws.Range("D1048576").Formula, "=B1048576*C1048576")
+
+    def test_whole_rows_leave_the_table_as_wide_as_it_was(self):
+        self.ws.Range("2:3").Value2 = "'=1+1"
+        self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A$1:$E$6")
+        self.assertEqual(self.ws.Range("F2").Value2, "=1+1")
+        self.assertIsNone(self.ws.Range("F1").Value2)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class CommandSearchTest(_Live):
+    def test_a_click_outside_the_search_ends_it(self):
+        # reported: click the title bar's search box, type /, Backspace, and nothing worked any more (no click, no key,
+        # not the window's close button). The search reopened its popup as soon as a click outside closed it
+        from yc import ui
+
+        def search_open():
+            # the search's text box (##q, as wide as the box; the Quick Access Toolbar's buttons are ##q too)
+            return any(i["id"] == "##q" and i["rect"][2] - i["rect"][0] > 300 for i in ui.items())
+
+        box = [i for i in ui.items() if i["id"] == "##tb_search"][0]["rect"]
+        bx, by = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        cr = ui.cell_rect("C5")
+        cx, cy = (cr[0] + cr[2]) / 2, (cr[1] + cr[3]) / 2
+        for keys in ("t:/|w:3|k:Backspace|w:3|", "", "t:sort|w:3|"):
+            self.ws.Range("C5").ClearContents()
+            self.conn.request("ui.input", {"script": f"m:{bx:.0f},{by:.0f}|c:{bx:.0f},{by:.0f}|w:3|{keys}"})
+            self.assertTrue(search_open(), keys)
+            self.conn.request("ui.input", {"script": f"c:{cx:.0f},{cy:.0f}|w:3"})  # closes it, as a menu
+            self.assertFalse(search_open(), keys)
+            self.conn.request("ui.input", {"script": f"c:{cx:.0f},{cy:.0f}|w:3|t:42|k:Enter|w:3|m:2,2"})
+            self.assertEqual(self.ws.Range("C5").Value2, 42, keys)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class DialogInASmallWindowTest(unittest.TestCase):
+    def test_a_dialog_held_to_a_small_window_is_not_called_clipped(self):
+        # chaos seed 5093 made YCGrid's window 237 x 330 pixels and opened Function Arguments, which scrolled there:
+        # the window holds it, its own size doesn't cut it, and ui_sweep / chaos must not report it
+        from yc import ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="zh-TW", size=(240, 330))
+        try:
+            yc.connect(target=p.pid)
+            ui.command("InsertFn_CHISQ.DIST")
+            c = yc.connect(target=p.pid)
+            c.request("ui.input", {"script": "w:8"})
+            st = ui.state()
+            self.assertTrue(st.get("dialog"))
+            self.assertEqual(st.get("clipped_windows"), [])
+        finally:
+            p.kill()
+
+
 if __name__ == "__main__":
     unittest.main()
