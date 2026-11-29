@@ -708,6 +708,8 @@ void BorderDrawOff();
 const char* BorderDrawStatus();     // the status bar's hint while a mode is on (nullptr = off)
 void BorderDrawArm(AppState& s);    // the grid saw a click on the cells
 void BorderDrawFrame(AppState& s);  // every frame: draws when the mouse goes up
+int BorderDrawMode();               // 0 off, 1 Draw Border, 2 Draw Border Grid, 3 Erase Border (GridOptions::pen)
+void BorderDrawApply(AppState& s, const Rect& r);  // the grid's pen went up over r (GridActions::pen_done)
 uint32_t BorderPenColor();          // Line Color (0 = automatic): the menu's borders use it too
 void ApplyNumberFormat(AppState& s, const std::string& code, const std::string& label = TR("Number Format"));
 

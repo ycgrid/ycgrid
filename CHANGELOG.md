@@ -18,6 +18,16 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   column crosses a merged cell or the sheet is protected.
 - A workbook saved as `.xlsx` keeps a range whose two ends are `#REF!` (`=SUM(#REF!:#REF!)`, after a sheet and the
   cells were deleted): its colon was dropped, and the formula read back as `#REF!`.
+- Home > Borders > Draw Border, Draw Border Grid and Erase Border no longer select the cells the pen is dragged over:
+  the selection stays where it was, the lines to be drawn show while the mouse moves, and the pointer is a pencil (an
+  eraser for Erase Border), as in Excel. The dragged cells showed as a selection that jumped back when the button
+  went up.
+- Ctrl+[ (Select Direct Precedents) on `=B4+C3` makes B4 active and lists the cells in the formula's order, as Excel
+  does, and Ctrl+[ pressed again goes on from every cell it selected (it looked at the active one only, and on a value
+  found nothing); Ctrl+Shift+[ and Ctrl+] list each level after the one before.
+- Ctrl+' under a cell of an array formula (Ctrl+Shift+Enter) types the array's formula, which spills, as in Excel (it
+  copied the cell's value), and Ctrl+Shift+" types the text the cell above shows in its own format: a date stays a
+  date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
 
 ## 0.11.0 (2026-11-29)
 

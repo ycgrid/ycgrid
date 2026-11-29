@@ -669,6 +669,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`test_coverage_shapes.cpp` checks every handle of every shape): the Block Arc's thickness and the Circular
   Arrow's handles read the shape's own ellipse or a circle while they sat on an inset one, and jumped up to 7 points
   when they were only clicked on a shape wider than tall.
+- A mode that takes the clicks on the cells (Draw Borders' pen) gets a drag of its own in the grid
+  (`GridOptions::pen`), never the selection's drag with the selection put back afterwards: the cells drawn over
+  showed as a selection that jumped back on release, where Excel 16 never changes the selection (reported by a user).
+- A key that acts on "the selection" reads every area (`sel.areas`), not `SelRect` (the active area): Ctrl+[ pressed
+  again after it selected B4,C3 asked C3 alone and found nothing. Test a key after a key that leaves several areas.
 - Code that runs while an object is selected (keys, ribbon commands) must act on the object, not on the hidden cells:
   route shortcuts through `ObjectShortcuts` and wrap Home's commands (Copy, Bold...) the way `RegisterShapeCommands`
   does.
