@@ -1350,6 +1350,15 @@ void Shortcuts() {
   }
   // Ctrl+Shift+U expands / collapses the formula bar, also while a cell is edited (Excel)
   if ((g_app.edit.active || !io.WantTextInput) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_U)) ui::Commands().Execute("ExpandFormulaBar");
+  // KeyTips showing (Alt was tapped): a function key ends them and does what it does without them, as in Excel 16
+  // (measured by keys 2026-11-29: Alt, then F11 makes a chart sheet, Alt, then F5 opens Go To). Every key stopped here,
+  // so Alt+F11 did nothing once the KeyTips were up (reported by a user: Alt showed them at once and F11 never opened
+  // VS Code). F10 is the ribbon's own (it turns the KeyTips off).
+  if (ui::ribbon::St().keytip_level && !io.WantTextInput && !g_app.edit.active) {
+    for (int k = ImGuiKey_F1; k <= ImGuiKey_F12; ++k) {
+      if (k != ImGuiKey_F10 && ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) ui::ribbon::St().keytip_level = 0;
+    }
+  }
   if (io.WantTextInput || g_app.edit.active || ui::ribbon::St().keytip_level) return;
   // an object is selected: Ctrl+C/X/V/D/1 and the font keys act on it (Excel); the keys that change cells are skipped
   const bool on_object = app::ObjectShortcuts(g_app);
