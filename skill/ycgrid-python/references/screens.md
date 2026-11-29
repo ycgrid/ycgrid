@@ -169,8 +169,9 @@ safety.alarm("reconcile", "broker shows 3 TXF, we have 2")      # a red alarm un
 - Market data: a feed is your code too. Heavy data goes in its own process (`[[python.feeds]]` in `ycgrid.toml`, which
   YCGrid starts with the host and restarts) that reads your API and calls `Topics.Push` or a bound table's `update` /
   `sync`; it beats `safety.heartbeat(name, timeout)`, and the binding's `stale_after` turns the table red when the
-  data stop ([data-binding.md](data-binding.md)). A feed process starts with the project folder on its `sys.path`,
-  not `[python] paths`: add those itself (`yc.env.project_paths`), as `examples/txo_market_maker/feeds/market.py` does.
+  data stop ([data-binding.md](data-binding.md)). A feed process imports what the project's code imports: the
+  project folder, its `lib\` and the `[python] paths` of `ycgrid.toml` come first on its `sys.path`, as in the host
+  (`examples/txo_market_maker/feeds/market.py` imports `ex_sim` from `examples/lib`).
 
 ## Click actions and hotkeys (`yc.interact`, `Application.OnKey`)
 

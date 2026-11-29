@@ -1348,10 +1348,9 @@ def main(argv=None) -> int:
 
     from . import env, excel  # noqa: F401 (registers the extension types on import)
 
-    # [python] paths in ycgrid.toml: shared code folders (examples\lib for YCGrid's examples), after the project's lib\
-    at = sys.path.index(os.path.join(_app_dir, "lib")) + 1 if os.path.join(_app_dir, "lib") in sys.path else 1
-    for i, p in enumerate(p for p in env.project_paths(_app_dir) if p not in sys.path):
-        sys.path.insert(at + i, p)
+    # [python] paths in ycgrid.toml: shared code folders (examples\lib for YCGrid's examples), after the project's lib\;
+    # every feed process puts the same folders first (python_feeds.cpp)
+    env.add_project_paths(_app_dir)
 
     # package detection (PLAN §13 (g)): requirements.txt and import scanning
     try:
