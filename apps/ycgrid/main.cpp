@@ -1373,11 +1373,11 @@ void Shortcuts() {
   }
   // Ctrl+Shift+U expands / collapses the formula bar, also while a cell is edited (Excel)
   if ((g_app.edit.active || !io.WantTextInput) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_U)) ui::Commands().Execute("ExpandFormulaBar");
-  // KeyTips showing: a function key ends them and does what it does without them. Every key stopped here, so Alt+F11
-  // (Excel's chord for its code editor, VS Code here) did nothing once the KeyTips were up (reported by a user: Alt
-  // showed them at once and F11 never opened VS Code). Not measured in Excel: keys posted to a hidden Excel don't bring
-  // its KeyTips up (H, 1 after an Alt tap left B2 plain). F10 is the ribbon's own (it turns the KeyTips off).
-  if (ui::ribbon::St().keytip_level && !io.WantTextInput && !g_app.edit.active) {
+  // KeyTips showing and Alt held with a function key (Alt+F11, Excel's chord for its code editor, VS Code here): the
+  // KeyTips end and the chord does its work. Every key stopped here, so a held Alt+F11 did nothing once the KeyTips were
+  // up. A bare function key keeps to the KeyTips (Excel's behavior there is unmeasured: keys posted to a hidden Excel
+  // don't bring its KeyTips up). F10 is the ribbon's own (it turns the KeyTips off).
+  if (ui::ribbon::St().keytip_level && io.KeyAlt && !io.WantTextInput && !g_app.edit.active) {
     for (int k = ImGuiKey_F1; k <= ImGuiKey_F12; ++k) {
       if (k != ImGuiKey_F10 && ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) ui::ribbon::St().keytip_level = 0;
     }

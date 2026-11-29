@@ -8,8 +8,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ## Unreleased
 
 ### Fixed
-- Alt+F11 opens VS Code while the KeyTips show, and F11, F5 and the other function keys work then too: once Alt had
-  brought the KeyTips up, every key went to them and Alt+F11 did nothing.
+- Alt+F11 (and Alt with the other function keys) works while the KeyTips show: once they were up, every key went to
+  them and a held Alt+F11 did nothing.
 - On a protected sheet, a date, time, percent or amount typed into an unlocked cell (2026/1/5, 9:30, 12.5%, $5) takes
   its format as in Excel: it showed a number (46027) and said the sheet is protected, and Python's write raised.
 - Ctrl+T (Insert > Table) leaves a last row of totals (=SUM, =AVERAGE, =SUBTOTAL... of the column above) out of the
