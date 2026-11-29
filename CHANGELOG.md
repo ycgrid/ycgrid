@@ -22,6 +22,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   the selection stays where it was, the lines to be drawn show while the mouse moves, and the pointer is a pencil (an
   eraser for Erase Border), as in Excel. The dragged cells showed as a selection that jumped back when the button
   went up.
+- Ctrl+[ (Select Direct Precedents) on `=B4+C3` makes B4 active and lists the cells in the formula's order, as Excel
+  does, and Ctrl+[ pressed again goes on from every cell it selected (it looked at the active one only, and on a value
+  found nothing); Ctrl+Shift+[ and Ctrl+] list each level after the one before.
+- Ctrl+' under a cell of an array formula (Ctrl+Shift+Enter) types the array's formula, which spills, as in Excel (it
+  copied the cell's value), and Ctrl+Shift+" types the text the cell above shows in its own format: a date stays a
+  date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
 
 ## 0.11.0 (2026-11-29)
 

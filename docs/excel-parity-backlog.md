@@ -17,7 +17,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Home > Find & Select > Go To Special (and `SpecialCells`): the same cells as Excel (480 queries measured), but
   split into areas another way: Excel's `Areas` (and `Address`) list the areas by their last row and may join
   cells down a column where YCGrid joins them along a row (`B3:B4,B5:C6` where YCGrid gives `B3:B5,C5:C6`), so a
-  macro's `For Each a In r.Areas` meets the same cells in another grouping.
+  macro's `For Each a In r.Areas` meets the same cells in another grouping. So do Row Differences and Column
+  Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
+  of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
+  with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work

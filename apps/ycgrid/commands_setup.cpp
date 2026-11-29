@@ -1023,11 +1023,21 @@ void RegisterCommands(AppState& s) {
       // a value a dynamic array spilled shows its anchor's formula, and Ctrl+' copies that (Excel 16, measured by keys
       // 2026-11-29: D4 under D3 of =SEQUENCE(2,2) in C3 takes =SEQUENCE(2,2)); it copied the value
       uint32_t ar = r, ac = c;
-      if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c) &&
-          !ArrayFormulaAt(s, s.focus_sheet, r, c)) {
+      if (!value && ArrayFormulaAt(s, s.focus_sheet, r, c, &ar, &ac)) {
+        // a cell of an array entered with Ctrl+Shift+Enter: the array's formula, typed as a formula of its own (Excel 16,
+        // measured by keys 2026-11-29: E4 under {=A1:A3*2} in E1:E3 takes =A1:A3*2, which spills); it copied E3's value
+        text = engine::FormulaTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
+        if (text.size() > 2 && text.front() == '{' && text.back() == '}') text = text.substr(1, text.size() - 2);
+      } else if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c)) {
         text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
-      } else if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
-      else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");
+      } else if (!value) {
+        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+      } else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) {
+        // the text the cell shows in its own format, typed (Excel 16, measured by keys 2026-11-29: a date comes as a
+        // date, 1.6 in "0" as 2, $1.50 with its currency format, 1234.5 in "#,##0" as 1235); it took the bare number
+        const auto& tbl = *s.snap->wb.styles;
+        text = engine::DisplayTextOf(v, tbl.NumberFormat(tbl.Get(sh->GetStyle(r, c))));
+      }
       StartEdit(s, true, text);
       s.edit.enter_mode = false;  // Edit mode, as in Excel: the arrows move the caret
     };

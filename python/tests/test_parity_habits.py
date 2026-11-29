@@ -410,6 +410,52 @@ class ShortcutsTest(HabitsBase):
         self.keys("g:A2|w:3|k:c-s-T|w:6")
         self.assertFalse(lo.ShowTotals)
 
+    def _audit_sheet(self):
+        ws = self.ws
+        for addr, f in (("A1", "1"), ("A2", "1"), ("A3", "=A1+1"), ("C3", "5"), ("A4", "=SUM(A1:A3)"), ("B4", "=A4*2"),
+                        ("C4", "=B4+C3")):
+            ws.Range(addr).Formula = f
+        return ws
+
+    def test_ctrl_bracket_follows_the_formulas_order_and_every_area(self):
+        """Excel 16, measured by keys 2026-11-29: Ctrl+[ on =B4+C3 selects B4,C3 with B4 active (it was C3,B4), Ctrl+[
+        again goes on from both cells (A4; it asked only C3 and found nothing), and Ctrl+Shift+[ lists each level after
+        the one before (B4,C3,A1:A4)."""
+        from yc import excel
+
+        self._audit_sheet()
+        self.keys("g:C4|w:3|k:c-LeftBracket|w:4")
+        self.assertEqual((excel.Selection.Address(False, False), excel.ActiveCell.Address(False, False)), ("B4,C3", "B4"))
+        self.keys("k:c-LeftBracket|w:4")
+        self.assertEqual(excel.Selection.Address(False, False), "A4")
+        self.keys("g:C4|w:3|k:c-s-LeftBracket|w:4")
+        self.assertEqual((excel.Selection.Address(False, False), excel.ActiveCell.Address(False, False)), ("B4,C3,A1:A4", "B4"))
+
+    def test_ctrl_apostrophe_under_an_array_and_ctrl_shift_quote_types_what_the_cell_shows(self):
+        """Excel 16, measured by keys 2026-11-29: Ctrl+' under a cell of {=A1:A3*2} types =A1:A3*2 (it copied the cell's
+        value), and Ctrl+Shift+" types the text the cell above shows in its own format: 1.6 in "0" is 2, 1234.5 in
+        "#,##0" is 1235 in that format, $1.50 keeps a currency format (it took the bare number in General)."""
+        from yc import excel
+
+        ws = self._audit_sheet()
+        ws.Range("E1:E3").FormulaArray = "=A1:A3*2"
+        self.keys("g:E4|w:3|k:c-Apostrophe|w:3|k:Enter|w:5")
+        self.assertEqual(ws.Range("E4").Formula, "=A1:A3*2")
+        self.assertEqual([ws.Range(a).Value2 for a in ("E4", "E5", "E6")], [2, 2, 4], "typed as a formula of its own, it spills")
+        for value, fmt, want, want_fmt in ((1.6, "0", 2, "General"), (1234.5, "#,##0", 1235, "#,##0"), (0.5, "0%", 0.5, "0%"),
+                                           (1.5, "0.00", 1.5, "General")):
+            ws.Range("G1").Value = value
+            ws.Range("G1").NumberFormat = fmt
+            ws.Range("G2").Clear()
+            self.keys("g:G2|w:3|k:c-s-Apostrophe|w:3|k:Enter|w:5")
+            self.assertEqual((ws.Range("G2").Value2, ws.Range("G2").NumberFormat), (want, want_fmt), (value, fmt))
+        ws.Range("G1").Value = 1.5
+        ws.Range("G1").NumberFormat = "$#,##0.00"
+        ws.Range("G2").Clear()
+        self.keys("g:G2|w:3|k:c-s-Apostrophe|w:3|k:Enter|w:5")
+        self.assertEqual(ws.Range("G2").Value2, 1.5)
+        self.assertIn("$", ws.Range("G2").NumberFormat)
+
     def test_alt_apostrophe_opens_the_style_dialog(self):
         self.keys("g:B2|w:2|k:a-Apostrophe|w:6")
         self.assertTrue(self.dialog(), "Alt+' opens Style")

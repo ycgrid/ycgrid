@@ -788,8 +788,18 @@ void RegisterDataCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       if (!sh || !s.engine || s.edit.active) return;
       const uint32_t sid = s.focus_sheet;
-      const Rect src = SelRect(s);
-      std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) { return prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct); });
+      // every area of the selection: Ctrl+[ again after Ctrl+[ on =B4+C3 goes on from B4 and C3 (Excel 16, measured
+      // by keys 2026-11-29); only the active area's cell was asked, and a value there found nothing
+      const std::vector<Rect> srcs = s.FocusView().sel.areas;
+      std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
+        std::vector<Rect> out;
+        for (const Rect& src : srcs) {
+          std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
+          out.insert(out.end(), more.begin(), more.end());
+          if (out.size() > 20000) break;
+        }
+        return out;
+      });
       if (areas.empty()) {
         s.SetStatus(TR("No cells were found."));
         return;
@@ -797,8 +807,23 @@ void RegisterDataCommands(AppState& s) {
       if (areas.size() > 10000) areas.resize(10000);
       for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
       // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured)
+      const std::vector<Rect> found = areas;
       core::TidyAreas(&areas);
       if (areas.empty()) return;
+      // in the order they were found, as Excel lists them: the formula's references in order, then theirs (=B4+C3
+      // selects B4,C3 with B4 active, measured), where the tidying sorted them by place
+      if (areas.size() > 1 && areas.size() * found.size() <= 4000000) {
+        std::vector<std::pair<size_t, Rect>> keyed;
+        keyed.reserve(areas.size());
+        for (const Rect& a : areas) {
+          size_t first = found.size();
+          for (size_t i = 0; i < found.size() && first == found.size(); ++i)
+            if (a.Contains(found[i])) first = i;
+          keyed.emplace_back(first, a);
+        }
+        std::stable_sort(keyed.begin(), keyed.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        for (size_t i = 0; i < areas.size(); ++i) areas[i] = keyed[i].second;
+      }
       auto& view = s.FocusView();
       render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
       render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
