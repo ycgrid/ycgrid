@@ -78,6 +78,12 @@ RULES = [
          "Ctrl+PgDn and Ctrl+PgUp: each dialog called ImGui::BeginTabBar itself and none of them took the keys.",
          r"\bImGui::BeginTabBar\s*\(",
          files=["apps/**/*.cpp"]),
+    Rule("popup-reopen",
+         "A popup a flag keeps open ends when ImGui closes it (a click outside): opened again whenever it was found "
+         "closed (if !IsPopupOpen then OpenPopup), the command search took every click and key, and nothing but "
+         "Escape got out of it, not even closing YCGrid (reported). Note that it was shown and drop the flag once it "
+         "is closed, and say so with lesson-ok.",
+         r"if \(!ImGui::IsPopupOpen\([^()]*\)\)\s*(\{|ImGui::OpenPopup)"),
     Rule("combo-name",
          "Combo boxes go through ui::Combo / ui::BeginCombo (yc_ui_items.h), which list them in ui.items by their "
          "label: ImGui::BeginCombo tells the test hooks none, and most combo boxes (Data Validation's Allow) were "

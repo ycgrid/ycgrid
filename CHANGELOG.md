@@ -39,6 +39,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- The command search in the title bar (Search, Alt+Q) closes when you click outside it. It opened itself again at
+  once, and every later click and key went to it: nothing but Escape worked, not even closing YCGrid.
 - Python: a text written down whole columns through a table (`Range("B:B").Value = "x"`) no longer freezes YCGrid: the
   table grows once, to the sheet's end as Excel's does, instead of a row at a time; `Range.DataSeries` raises while a
   filter hides rows, as Excel's.

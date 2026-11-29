@@ -384,6 +384,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### ImGui
 
+- A popup a flag keeps open ends when ImGui closes it (a click outside): the command search reopened its popup
+  whenever it found it closed (`if (!IsPopupOpen) OpenPopup`), so a click outside closed it and opened it again in the
+  same frame, and every later click and key went to it; only Escape got out, not even closing YCGrid (reported: the
+  search box clicked, `/`, Backspace). Note that it was shown and drop the flag once it is closed
+  (`check_lessons.py`'s `popup-reopen`).
 - `BeginPopupEx` on a closed popup clears `SetNextWindowPos`; draw each popup right after the button that opens it.
   When items overlap, the one submitted first gets the mouse: submit small handles before big objects.
 - A window that appears because of a click (a pane following the active cell) takes the focus and closes the popup

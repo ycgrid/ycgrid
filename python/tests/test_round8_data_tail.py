@@ -2124,5 +2124,30 @@ class TextThroughATableTest(_Live):
         self.assertIsNone(self.ws.Range("F1").Value2)
 
 
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class CommandSearchTest(_Live):
+    def test_a_click_outside_the_search_ends_it(self):
+        # reported: click the title bar's search box, type /, Backspace, and nothing worked any more (no click, no key,
+        # not the window's close button). The search reopened its popup as soon as a click outside closed it
+        from yc import ui
+
+        def search_open():
+            # the search's text box (##q, as wide as the box; the Quick Access Toolbar's buttons are ##q too)
+            return any(i["id"] == "##q" and i["rect"][2] - i["rect"][0] > 300 for i in ui.items())
+
+        box = [i for i in ui.items() if i["id"] == "##tb_search"][0]["rect"]
+        bx, by = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        cr = ui.cell_rect("C5")
+        cx, cy = (cr[0] + cr[2]) / 2, (cr[1] + cr[3]) / 2
+        for keys in ("t:/|w:3|k:Backspace|w:3|", "", "t:sort|w:3|"):
+            self.ws.Range("C5").ClearContents()
+            self.conn.request("ui.input", {"script": f"m:{bx:.0f},{by:.0f}|c:{bx:.0f},{by:.0f}|w:3|{keys}"})
+            self.assertTrue(search_open(), keys)
+            self.conn.request("ui.input", {"script": f"c:{cx:.0f},{cy:.0f}|w:3"})  # closes it, as a menu
+            self.assertFalse(search_open(), keys)
+            self.conn.request("ui.input", {"script": f"c:{cx:.0f},{cy:.0f}|w:3|t:42|k:Enter|w:3|m:2,2"})
+            self.assertEqual(self.ws.Range("C5").Value2, 42, keys)
+
+
 if __name__ == "__main__":
     unittest.main()
