@@ -936,9 +936,32 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     *res = m;
     return true;
   };
+  // a rule's cells are cells, not one rectangle: a range that the band crosses is split, the part in the band moving
+  // (or going) with its cells and the rest staying (Excel 16, measured 2026-11-29 by excel_diff's rules state:
+  // validation on B2:B6 is D2:D3,B4:B6 after B2:C3 is inserted shifted right; B4:B6 after B2:C3 is deleted left).
+  // Mapped whole, a range the band crossed stayed put and kept its rule on the cells that moved away
   auto map_ranges = [&](std::vector<Rect>& v) {
     std::vector<Rect> out;
     for (const Rect& m : v) {
+      if (band) {
+        const uint32_t olo = rows ? m.c0 : m.r0, ohi = rows ? m.c1 : m.r1;
+        const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
+        const uint32_t hi = rows ? m.r1 : m.c1;
+        if (ohi >= b0 && olo <= b1 && (olo < b0 || ohi > b1) && hi >= at) {
+          auto part = [&](uint32_t from, uint32_t to) {
+            Rect x = m;
+            (rows ? x.c0 : x.r0) = from;
+            (rows ? x.c1 : x.r1) = to;
+            return x;
+          };
+          // in reading order, so the part holding the range's first cell stays first (a rule's formulas are relative to it)
+          if (olo < b0) out.push_back(part(olo, b0 - 1));
+          Rect r2;
+          if (map_rect(part(std::max(olo, b0), std::min(ohi, b1)), &r2)) out.push_back(r2);
+          if (ohi > b1) out.push_back(part(b1 + 1, ohi));
+          continue;
+        }
+      }
       Rect r2;
       if (map_rect(m, &r2)) out.push_back(r2);
     }
@@ -1125,6 +1148,54 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
 
 namespace {
 
+// the conditional formats and data validation of the neighbor line come with its formats: the inserted lines join
+// each rule that covers the neighbor there (Excel 16, measured 2026-11-29: a rule on C2:C6 is C2:D6 after column D is
+// inserted, C2:C7 after row 7, C2:D6 after D2:D6 inserted shifted right; column D inserted taking the formats from the
+// right gets none). from, first, count, lo, hi as CopyNeighborFormats below.
+void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
+  if (count == 0) return;
+  const uint32_t last = first + count - 1;
+  auto grow = [&](std::vector<core::Rect>& ranges) {
+    std::vector<core::Rect> add;
+    for (const core::Rect& x : ranges) {
+      const uint32_t xlo = rows ? x.r0 : x.c0, xhi = rows ? x.r1 : x.c1, olo = rows ? x.c0 : x.r0, ohi = rows ? x.c1 : x.r1;
+      if (from < xlo || from > xhi || ohi < lo || olo > hi) continue;
+      if (xlo <= first && xhi >= last) continue;  // already over the new lines (inserted inside it)
+      const uint32_t a = std::max(olo, lo), b = std::min(ohi, hi);
+      add.push_back(rows ? core::Rect{first, a, last, b} : core::Rect{a, first, b, last});
+    }
+    if (add.empty()) return false;
+    for (const core::Rect& n : add) {
+      // beside a range as high (wide) as it: that range grows, as Excel shows the rule's Applies To
+      bool joined = false;
+      for (core::Rect& x : ranges) {
+        if (rows && x.c0 == n.c0 && x.c1 == n.c1 && (uint64_t{x.r1} + 1 == n.r0 || uint64_t{n.r1} + 1 == x.r0)) {
+          x.r0 = std::min(x.r0, n.r0), x.r1 = std::max(x.r1, n.r1), joined = true;
+          break;
+        }
+        if (!rows && x.r0 == n.r0 && x.r1 == n.r1 && (uint64_t{x.c1} + 1 == n.c0 || uint64_t{n.c1} + 1 == x.c0)) {
+          x.c0 = std::min(x.c0, n.c0), x.c1 = std::max(x.c1, n.c1), joined = true;
+          break;
+        }
+      }
+      if (!joined) ranges.push_back(n);
+    }
+    return true;
+  };
+  auto touches = [&](const std::vector<core::Rect>& ranges) {
+    return std::any_of(ranges.begin(), ranges.end(), [&](const core::Rect& x) {
+      const uint32_t xlo = rows ? x.r0 : x.c0, xhi = rows ? x.r1 : x.c1, olo = rows ? x.c0 : x.r0, ohi = rows ? x.c1 : x.r1;
+      return from >= xlo && from <= xhi && ohi >= lo && olo <= hi && !(xlo <= first && xhi >= last);
+    });
+  };
+  if (std::any_of(s.cond_formats->begin(), s.cond_formats->end(), [&](const model::CfRule& r) { return touches(r.ranges); })) {
+    for (auto& r : s.cond_formats.mut()) grow(r.ranges);
+  }
+  if (std::any_of(s.validations->begin(), s.validations->end(), [&](const model::DvRule& r) { return touches(r.ranges); })) {
+    for (auto& r : s.validations.mut()) grow(r.ranges);
+  }
+}
+
 // Excel: inserted rows / columns / cells take the formats of their neighbor (the row above or the column on the left,
 // or below / right); a row height or column width set by hand comes along. band: the inserted cells; from: the
 // neighbor's first row (rows) or column (!rows); lo..hi: the columns (rows) of the band.
@@ -1225,6 +1296,7 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{s->row_limit}) {
     CopyNeighborFormats(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
+    CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
   }
   FillCalculatedColumns(sheet, at, count);
@@ -1295,6 +1367,7 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{core::kMaxCols}) {
     CopyNeighborFormats(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
+    CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
   }
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
@@ -1360,8 +1433,12 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
   if (Sheet* s = M(sheet); s && origin != 2) {
     const uint32_t n = static_cast<uint32_t>(shift_down ? rect.Rows() : rect.Cols());
     const int64_t from = shift_down ? (origin == 0 ? int64_t{rect.r0} - 1 : int64_t{rect.r1} + 1) : (origin == 0 ? int64_t{rect.c0} - 1 : int64_t{rect.c1} + 1);
-    if (from >= 0) CopyNeighborFormats(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
-                                       shift_down ? rect.c1 : rect.r1);
+    if (from >= 0) {
+      CopyNeighborFormats(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
+                          shift_down ? rect.c1 : rect.r1);
+      CopyNeighborRules(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
+                        shift_down ? rect.c1 : rect.r1);
+    }
   }
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;

@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Conditional formats and data validation follow the cells as in Excel: cells shifted through part of a rule's range
+  move that part, inserted rows and columns join the rules of the neighbor they take their formats from, a fill keeps
+  the rule on the cells it fills, and a sort leaves the rules on their cells and moves the notes with their rows.
 - Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along (a note stayed
   where the deleted cell was), and the print area and a PivotTable's source move with them, as in Excel; an area of
   the print area deleted with its cells takes the whole print area, as Excel's.

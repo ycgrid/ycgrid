@@ -192,7 +192,7 @@ struct ClipData {
     core::CellPos base;
   };
   std::vector<Validation> validations;
-  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills and sorts don't)
+  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills don't; a sort moves its notes itself)
   bool cut = false;
   // the parts of arrays entered with Ctrl+Shift+Enter in the copy (relative to the upper-left corner) with their
   // array's formula: pasted with the formulas, each part is an array of its own, its formula moved from the array's

@@ -1065,7 +1065,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `test_ref_registry.cpp`, run through whole rows and columns and through cells shifted by an insert or a delete:
   checked for whole lines only, notes, hyperlinks and fonts inside a text kept per cell (keyed maps beside the tiles)
   stayed where a cell was deleted up, and the print area and PivotTable sources ignored shifted cells (excel_diff's
-  rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there.
+  rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there. A rule's range is a set of cells, not
+  one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
+  it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
+  cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
+  carries the source cell's rules (Excel 16, measured 2026-11-29).
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every

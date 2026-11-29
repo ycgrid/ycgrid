@@ -920,3 +920,104 @@ TEST_CASE("An area of the print area deleted with its cells takes the whole prin
     }
   }
 }
+
+namespace {
+// which of A1:F8 hold validation (V), a conditional format (F) and a note (N): what excel_diff's rules state reads
+std::string RuleMarks(const engine::Document& d, uint32_t sh) {
+  const model::Sheet& s = *d.S(sh);
+  std::string out;
+  for (uint32_t r = 0; r < 8; ++r) {
+    for (uint32_t c = 0; c < 6; ++c) {
+      std::string m;
+      for (const auto& v : *s.validations)
+        if (std::any_of(v.ranges.begin(), v.ranges.end(), [&](const Rect& x) { return x.Contains(r, c); })) m += "V";
+      for (const auto& f : *s.cond_formats)
+        if (std::any_of(f.ranges.begin(), f.ranges.end(), [&](const Rect& x) { return x.Contains(r, c); })) m += "F";
+      if (s.notes->count((uint64_t{r} << 16) | c)) m += "N";
+      if (!m.empty()) out += yc::core::CellA1(r, c) + "=" + m + " ";
+    }
+  }
+  return out;
+}
+
+// excel_diff's list A1:E6 with validation on B2:B6, a rule on C2:C6 and a note on B3
+uint32_t RulesState(yctest::Doc& t) {
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"AAPL", "MSFT", "TSMC", "NVDA", "AMZN"};
+  t.Set("A1", "Name");
+  t.Set("B1", "Qty");
+  t.Set("C1", "Price");
+  for (uint32_t i = 0; i < 5; ++i) {
+    t.d.SetInput(sh, i + 1, 0, names[i]);
+    t.d.SetInput(sh, i + 1, 1, std::to_string((i + 1) * 10));
+    t.d.SetInput(sh, i + 1, 2, std::to_string(i + 1));
+  }
+  model::DvRule dv;
+  dv.type = model::DvType::List;
+  dv.formula1 = "10,20,30,40,50";
+  t.d.SetValidation(sh, Rect{1, 1, 5, 1}, dv);
+  model::CfRule cf;
+  cf.ranges = {Rect{1, 2, 5, 2}};
+  cf.formula1 = "2";
+  t.d.AddCondFormat(sh, cf);
+  t.d.SetNote(sh, 2, 1, "a", "n");
+  return sh;
+}
+}  // namespace
+
+TEST_CASE("Rules, notes and fills follow the cells as Excel's do (excel_diff's rules state, measured 2026-11-29)") {
+  SECTION("cells inserted right through part of a rule's range move that part") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    REQUIRE(t.d.InsertCells(sh, Rect{1, 1, 2, 2}, false));  // B2:C3 shifted right
+    CHECK(RuleMarks(t.d, sh) == "D2=V E2=F D3=VN E3=F B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("cells deleted left through part of a rule's range take that part") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.DeleteCells(sh, Rect{1, 1, 2, 2}, false);  // B2:C3 shifted left
+    CHECK(RuleMarks(t.d, sh) == "B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("a sort keeps the conditional formats on their cells and moves the notes with their lines") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.Sort(sh, Rect{0, 0, 5, 4}, {engine::SortKey{0, false}}, true);  // by name: AAPL AMZN MSFT NVDA TSMC
+    // MSFT (row 3, the note) is the third line now
+    CHECK(RuleMarks(t.d, sh) == "B2=V C2=F B3=V C3=F B4=VN C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("inserted lines join the rules of the neighbor they take their formats from") {
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertCols(sh, 2, 1);  // C: the rule moves to D, the new C takes B's validation
+      CHECK(RuleMarks(t.d, sh) == "B2=V C2=V D2=F B3=VN C3=V D3=F B4=V C4=V D4=F B5=V C5=V D5=F B6=V C6=V D6=F ");
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertRows(sh, 6, 1);  // row 7, under the list: B7 and C7 join
+      CHECK(RuleMarks(t.d, sh).find("B7=V C7=F ") != std::string::npos);
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertCols(sh, 3, 1, 1);  // D taking its formats from the right (E): no rule
+      CHECK(RuleMarks(t.d, sh).find("D2") == std::string::npos);
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      REQUIRE(t.d.InsertCells(sh, Rect{1, 3, 5, 3}, false));  // D2:D6 shifted right
+      CHECK(RuleMarks(t.d, sh).find("C2=F D2=F") != std::string::npos);
+    }
+  }
+  SECTION("a fill down keeps the rule on the cells it fills") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.AutoFill(sh, Rect{1, 1, 2, 2}, Rect{1, 1, 4, 2}, 0);  // B2:C3 to B2:C5
+    const std::string m = RuleMarks(t.d, sh);
+    CHECK(m.find("C4=F") != std::string::npos);
+    CHECK(m.find("C5=F") != std::string::npos);
+    CHECK(m.find("C6=F") != std::string::npos);
+  }
+}
