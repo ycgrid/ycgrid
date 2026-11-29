@@ -41,6 +41,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - The Delete and Insert dialogs (Ctrl+- and Ctrl+Shift+=) open on Shift cells left and Shift cells right, as Excel's
   do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
   the shape of the selection.
+- A fraction typed into a percent cell is that many percent, as in Excel: 1/2 is 0.5%, where it was the text 1/2%.
 
 ## 0.11.0 (2026-11-29)
 

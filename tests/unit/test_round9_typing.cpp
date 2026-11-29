@@ -31,6 +31,11 @@ TEST_CASE("Round9: a number typed into a percent cell gets its percent sign") {
   CHECK(formula::PercentEntry("(5)", "0%") == "(5)%");
   CHECK(formula::PercentEntry("1,234.5", "0.00%") == "1,234.5%");
   CHECK(formula::PercentEntry("1e2", "0%") == "1e2%");
+  // a fraction is that many percent: 1/2, with the % automatic percent entry put after it, is 0.5% (Excel 16, measured
+  // by keys 2026-11-29: 0.005 in 0% and 0.00% cells); it was the text 1/2%
+  CHECK(formula::PercentEntry("1/2%", "0%") == "0.5%");
+  CHECK(formula::PercentEntry("3/4%", "0.00%") == "0.75%");
+  CHECK(formula::PercentEntry("1/2%", "General") == "1/2%");
   // already a percentage, a formula, text, or not a percent cell: as typed
   CHECK(formula::PercentEntry("5%", "0%") == "5%");
   CHECK(formula::PercentEntry("=5", "0%") == "=5");
