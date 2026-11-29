@@ -28,6 +28,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Ctrl+' under a cell of an array formula (Ctrl+Shift+Enter) types the array's formula, which spills, as in Excel (it
   copied the cell's value), and Ctrl+Shift+" types the text the cell above shows in its own format: a date stays a
   date, $1.50 keeps a currency format, 1.6 shown as 2 is 2 (it took the bare number).
+- While a shape is drawn (Insert > Shapes) the pointer is Excel's thin cross, and a pencil for Scribble: it was the
+  four-headed arrow that moves a shape.
 
 ## 0.11.0 (2026-11-29)
 

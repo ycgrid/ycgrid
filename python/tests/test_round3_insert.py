@@ -183,6 +183,11 @@ class ObjectsTest(Round3InsertBase):
         self.tab("Insert")
         self.menu_pick("InsertShapesMenu", "InsertShape92")  # Stars and Banners > Star: 5 Points
         a = self.cell("C3")
+        from yc import ui
+
+        # Excel's thin cross while a shape is drawn (it was the four-headed arrow that moves a shape)
+        self.keys(f"m:{a[0] + 3},{a[1] + 3}|w:3")
+        self.assertEqual(ui.state()["cursor"], "cross")
         self.keys(f"m:{a[0]},{a[1]}|w:2|d:{a[0]},{a[1]},{a[0] + 120},{a[1] + 60}|w:6|m:2,2|w:2")
         sp = self.ws.Shapes(self.ws.Shapes.Count)
         self.assertEqual(sp.AutoShapeType, 92)
@@ -207,6 +212,8 @@ class ObjectsTest(Round3InsertBase):
         self.assertAlmostEqual(sp.Height, 72, delta=1)
 
     def test_connectors_and_freeforms_from_the_lines_group(self):
+        from yc import ui
+
         self.tab("Insert")
         self.menu_pick("InsertShapesMenu", "InsertShapeElbowArrow")
         a = self.cell("B3")
@@ -218,6 +225,8 @@ class ObjectsTest(Round3InsertBase):
         self.tab("Insert")
         self.menu_pick("InsertShapesMenu", "InsertShapeScribble")
         b = self.cell("B12")
+        self.keys(f"m:{b[0] + 3},{b[1] + 3}|w:3")
+        self.assertEqual(ui.state()["cursor"], "pencil", "Scribble draws with Excel's pencil")
         self.keys(f"m:{b[0]},{b[1]}|w:2|p:{b[0]},{b[1]}|m:{b[0] + 40},{b[1] + 30}|w:2|m:{b[0] + 90},{b[1] - 10}|w:2|m:{b[0] + 130},{b[1] + 40}|w:2|"
                   f"u:{b[0] + 130},{b[1] + 40}|w:6|m:2,2|w:2")
         sp = self.ws.Shapes(self.ws.Shapes.Count)

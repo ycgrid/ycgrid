@@ -38,6 +38,7 @@ enum GridCursor : int {
   kCursorRowUnhide,                          // the split just below hidden rows
   kCursorPencil,                             // Draw Border / Draw Border Grid: a pencil, its tip the hotspot
   kCursorEraser,                             // Erase Border
+  kCursorCross,                              // Insert > Shapes while a shape is drawn: Windows' thin cross
 };
 // Worksheet.EnableFormatConditionsCalculation: sheets whose conditional formats aren't evaluated again (UI thread)
 std::unordered_set<uint32_t>& CfFrozen();

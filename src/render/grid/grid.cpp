@@ -680,6 +680,7 @@ const char* CursorName(int cursor) {
     case kCursorRowUnhide: return "row_unhide";
     case kCursorPencil: return "pencil";
     case kCursorEraser: return "eraser";
+    case kCursorCross: return "cross";
     case ImGuiMouseCursor_None: return "none";
     case ImGuiMouseCursor_Arrow: return "arrow";
     case ImGuiMouseCursor_TextInput: return "text";
@@ -759,6 +760,9 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y) {
       hx = 8, hy = 24;
       break;
     }
+    case kCursorCross:  // Windows' drawing cross (IDC_CROSS): 1 px, 19 px across
+      for (int d = -9; d <= 9; ++d) fill(15 + d, 15), fill(15, 15 + d);
+      break;
     default: break;
   }
   // the outline: every clear pixel next to the shape
@@ -780,8 +784,8 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y) {
 }
 
 void* NativeCursor(int cursor) {
-  if (cursor < kCursorCell || cursor > kCursorEraser) return nullptr;
-  static HCURSOR made[kCursorEraser - kCursorCell + 1] = {};
+  if (cursor < kCursorCell || cursor > kCursorCross) return nullptr;
+  static HCURSOR made[kCursorCross - kCursorCell + 1] = {};
   HCURSOR& h = made[cursor - kCursorCell];
   if (h) return h;
   // Excel's 32 x 32 design, scaled to the system cursor size (48 at 150%) as Windows scales Excel's own cursors
