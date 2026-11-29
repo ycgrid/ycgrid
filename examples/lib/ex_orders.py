@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""[YC] Orders through a gateway, with pre-trade risk checks and positions; the gateway contract and a paper exchange.
+"""The examples' order handling: orders through a gateway after risk checks, positions, and a paper exchange.
 
-    from yc import trading
+Example code to copy, not part of YCGrid. YCGrid shows and operates screens; how orders are sent, checked and
+counted is yours, since every market differs: this one trades whole lots of one futures contract with a net position,
+four order types and an average cost without fees. A crypto venue (0.001 BTC), odd lots, open / close positions,
+hedging accounts, IOC / FOK / post-only or FIFO costs need code of your own. What it takes from YCGrid are the pieces
+a real one uses too: yc.safety's operator mode and change log, and yc.replay's state and marks.
+
+    import ex_orders as trading
     gw = trading.PaperGateway(spot=23000, spread_ticks=1, slippage_ticks=(0, 2))   # or your broker: subclass Gateway
     risk = trading.RiskLimits(max_qty=10, max_position=20, price_band=0.02, max_orders_per_sec=5)
     om = trading.OrderManager(gw, risk=risk)
@@ -17,11 +23,9 @@ on_order / on_fill run on the thread that reports the change: the caller of subm
 immediate reports, the gateway's thread (PaperGateway's matching thread, a broker SDK's callback thread) for the rest.
 Every order, cancel, fill and rejection is written to the change log (Trading > Change Log). Orders to a live
 gateway are refused while a replay runs (yc.replay) or outside operator mode, unless the gateway is a paper one.
-These are building blocks: brackets, OCO groups, P&L reports, journals and reconciliation are yours to compose from
-on_order / on_fill, Gateway.positions / open_orders / account and safety.alarm. A gateway says which order features
-it handles (Gateway.supports); the OrderManager refuses the others rather than emulating them. A real broker plugs in
-by implementing Gateway.submit / cancel (and the queries) and calling self.emit_order / self.emit_fill from its
-callbacks (yc/gateways/template.py); nothing in this module talks to a real market.
+A gateway says which order features it handles (Gateway.supports); the OrderManager refuses the others rather than
+emulating them. A broker would plug in by implementing Gateway.submit / cancel (and the queries) and calling
+self.emit_order / self.emit_fill from its callbacks; nothing here talks to a real market.
 """
 from __future__ import annotations
 
@@ -34,7 +38,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-__all__ = ["Order", "Fill", "Gateway", "PaperGateway", "RiskLimits", "Rejected", "OrderManager", "check_gateway"]
+__all__ = ["Order", "Fill", "Gateway", "PaperGateway", "RiskLimits", "Rejected", "OrderManager"]
 
 OPEN = ("New", "Working", "PartiallyFilled", "Pending")  # Pending: a stop waiting for its price (not at the gateway yet)
 
@@ -137,7 +141,7 @@ class Gateway:
 
 
 class PaperGateway(Gateway):
-    """A simulated exchange on a yc.sim Market that moves in a background thread. Market orders fill at the ask / bid
+    """A simulated exchange on an ex_sim Market that moves in a background thread. Market orders fill at the ask / bid
     (spread_ticks around the last price) plus a random adverse slippage of slippage_ticks (a number, or (low, high));
     limit orders fill when the price reaches them (queue=True: only when it trades through them) at their limit, or, when
     already marketable on arrival, at the market (a buy limit above the ask fills at the ask); fill_ratio < 1
@@ -150,7 +154,7 @@ class PaperGateway(Gateway):
     def __init__(self, spot: float = 23000.0, symbol: str = "TXF", latency: float = 0.05, step: float = 0.2, seed: int = 1,
                  market=None, spread_ticks: float = 0.0, slippage_ticks=0, fill_ratio: float = 1.0, queue: bool = False):
         super().__init__()
-        from . import sim
+        import ex_sim as sim
 
         self.symbol = symbol
         self.market = market or sim.Market(spot=spot, seed=seed)
@@ -316,59 +320,6 @@ class PaperGateway(Gateway):
         return out
 
 
-def check_gateway(gw: Gateway, symbol: str, far_price: float, timeout: float = 10.0, allow_live: bool = False) -> list:
-    """The checks a gateway plugin should pass (run it on a paper or test account): a resting limit order is reported
-    Working, cancelling it is reported Cancelled, a market order of 1 is filled with consistent Fill records and the
-    order ends Filled; the position is closed again at the end. far_price: a limit price that won't trade (far below
-    the market). Returns [(check, ok, detail)]."""
-    if not gw.paper and not allow_live:
-        raise Rejected("check_gateway sends real orders: use a paper / test account, or pass allow_live=True")
-    events: list = []
-    fills: list = []
-    lock = threading.Lock()
-
-    def on_order(o):
-        with lock:
-            events.append((o.id, o.status))
-
-    def on_fill(f):
-        with lock:
-            fills.append(f)
-
-    gw.subscribe(on_order=on_order, on_fill=on_fill)
-
-    def wait(pred) -> bool:
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            with lock:
-                if pred():
-                    return True
-            time.sleep(0.02)
-        return False
-
-    report = []
-
-    def note(name, ok, detail=""):
-        report.append((name, bool(ok), detail))
-
-    rest = Order(f"CHK-{int(time.time() * 1000)}-1", symbol, "buy", 1, float(far_price))
-    gw.submit(rest)
-    note("resting limit order reported Working", wait(lambda: (rest.id, "Working") in events), f"events: {events[-3:]}")
-    gw.cancel(rest.id)
-    note("cancel reported Cancelled", wait(lambda: (rest.id, "Cancelled") in events), f"events: {events[-3:]}")
-    mkt = Order(f"CHK-{int(time.time() * 1000)}-2", symbol, "buy", 1, None)
-    gw.submit(mkt)
-    got = wait(lambda: sum(f.qty for f in fills if f.order_id == mkt.id) >= 1)
-    note("market order filled", got, f"fills: {[(f.qty, f.price) for f in fills if f.order_id == mkt.id]}")
-    mine = [f for f in fills if f.order_id == mkt.id]
-    note("fills are consistent (symbol, side, qty > 0, price > 0)",
-         bool(mine) and all(f.symbol == symbol and f.side == "buy" and f.qty > 0 and f.price > 0 for f in mine))
-    note("order ends Filled", wait(lambda: (mkt.id, "Filled") in events), f"events: {[e for e in events if e[0] == mkt.id]}")
-    if mine:  # close the position again
-        gw.submit(Order(f"CHK-{int(time.time() * 1000)}-3", symbol, "sell", sum(f.qty for f in mine), None))
-    return report
-
-
 @dataclass
 class RiskLimits:
     """Pre-trade checks; 0 / None = no limit."""
@@ -387,7 +338,7 @@ class RiskLimits:
 def _mark(kind: str, text: str) -> None:
     """A marker on the recording's timeline (the time machine); nothing without a YCGrid connection."""
     try:
-        from . import replay
+        from yc import replay
 
         replay.mark(text, kind)
     except Exception:  # noqa: BLE001 - not connected (tests, offline research)
@@ -581,7 +532,7 @@ class OrderManager:
                 raise Rejected(f"the same order was sent {ago:.2f} s ago (a double-click?): send it again after "
                                f"{r.duplicate_window:g} s")
         if not self.gw.paper:
-            from . import replay, safety
+            from yc import replay, safety
 
             if replay.is_replaying():
                 raise Rejected("a replay is running: orders to a live gateway are refused")
@@ -626,7 +577,7 @@ class OrderManager:
         if not self.log_changes or o is None:
             return
         try:
-            from . import safety
+            from yc import safety
 
             safety.log(kind, o.id, after=text)
         except Exception:  # noqa: BLE001 - not connected (tests)

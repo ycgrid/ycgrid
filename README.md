@@ -8,7 +8,7 @@ any trading or research screen you describe, fast and tested, and you can still 
 builds the screen in YCGrid and checks it in the live window: a quote board, a market-watch screen with live charts,
 a statistical analysis, a backtest with its profit and loss, or any other screen you can put into words. The agent
 puts it together from YCGrid's building blocks (live tables fed through shared memory, charts of ten million points,
-record and replay, an order path with risk limits and a kill switch), and those blocks carry the speed and the
+record and replay, heartbeats, operator mode and a kill switch), and those blocks carry the speed and the
 stability, so every screen it makes runs on the same fast, tested engine instead of code written for the occasion.
 
 [繁體中文](README.zh-TW.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Support YCGrid](#support-ycgrid)
@@ -27,8 +27,8 @@ stability, so every screen it makes runs on the same fast, tested engine instead
   spreadsheet. A pandas DataFrame becomes a live table in one call.
 - **If you run a trading system (HFT, market making, algorithmic trading):** YCGrid is its trading UI. Live tables
   fed through shared memory reach the screen in as little as 12 ms (median) from Python, pushing never blocks your
-  engine, and an order manager with risk limits, heartbeats and a kill switch guard what the screen sends. Your
-  microsecond path stays in its own process; YCGrid shows its quotes, orders and positions.
+  engine, and heartbeats, operator mode and a kill switch guard what the screen sends. Your microsecond path, your
+  orders and your risk rules stay in your own code; YCGrid shows its quotes, orders and positions.
 - **If you do research (a quant research UI):** charts of ten million points, backtest reports, parameter sweeps,
   record and replay of a whole session, the Analysis ToolPak and Solver, pandas spilled into cells. All of it is
   building blocks you compose; the screens and the maths stay yours.
@@ -39,7 +39,8 @@ stability, so every screen it makes runs on the same fast, tested engine instead
 ## Screens built with YCGrid
 
 Every picture below is a sheet: cells, formats, formulas and tables, with charts docked beside them. Each one is an
-example project you can open, read and change (simulated data, a paper exchange); more are in
+example project you can open, read and change (simulated data and a paper exchange, both the example's own code);
+more are in
 [What people build with it](#what-people-build-with-it).
 
 **Multi-symbol quotes** (`market_watch`): prices colored against the previous close, change arrows, the 10% limit
@@ -191,9 +192,10 @@ restart = "always"
 
 YCGrid starts them with the workbook, restarts them if they exit, and passes `YCGRID_PID` so `yc.connect()` finds the
 right window. They run outside the Python host, so a feed never competes with your events for the GIL, and keeps
-pushing while the host reloads or sits at a breakpoint. YCGrid ships no broker connection of its own: `yc.feeds.Feed`
-(conflation, heartbeat, reconnects) and `yc.trading.Gateway` are the interfaces you implement over your broker's SDK,
-and every example runs on the built-in simulator (`yc.sim.Market`).
+pushing while the host reloads or sits at a breakpoint. YCGrid is the screen, not the trading system: it ships no broker
+connection, feed handler, order manager, risk manager or simulator, since every market's lots, ticks, positions and
+orders differ. Your feed calls `Topics.Push` or a table's `update`, your order code asks `yc.safety` and `yc.replay`
+before it sends, and the examples run on small simulators and order code of their own (`examples/lib`).
 
 ## What people build with it
 
@@ -206,11 +208,11 @@ the source of the one closest to what you want; they are code to copy, not an AP
 | `market_watch`: multi-symbol quotes as trading terminals show them, with category tabs and the selected symbol's intraday chart | `technical_chart`: candles, moving averages, Bollinger bands, volume, MACD and KD, linked to the bars in a table | `million_cells`: a million live cells |
 | `option_chain`: the T-style chain with expiry tabs, the smile of every expiry and the open interest by strike | `backtest_report`: statistics, monthly returns with a color scale, the trade list, candles with buy / sell marks, equity and drawdown linked to the table | `big_data`: tens of millions of rows in a Data View that sorts and filters in C++ |
 | `trading_desk`: watch list, order buttons, ladder, position and fills with live candles, on one sheet | `strategy_lab`: a parameter sweep as a heatmap, out-of-sample check, walk-forward | `tick_replay`, `history_playback`: a history file played into the screen with pause and seek |
-| `options_desk`: a live chain with an iron condor, its P&L at expiry and today, Greeks and a spot x volatility grid | `factor_research`, `pairs_trading`, `portfolio_optimizer`, `monte_carlo_var` | `live_candles`: ticks into 5-second bars with `yc.bars` |
+| `options_desk`: a live chain with an iron condor, its P&L at expiry and today, Greeks and a spot x volatility grid | `factor_research`, `pairs_trading`, `portfolio_optimizer`, `monte_carlo_var` | `live_candles`: ticks into live 5-second candles |
 | `dom_ladder`: a price ladder with click-to-trade and your orders shown in it | `vol_surface`: a 3-D surface from option quotes that updates live | `time_machine`: record everything, replay, pin a moment, compare |
 | `quote_board`: columns that draw size bars, change bars, volume heat and trend lines every frame | `option_payoff`, `risk_dashboard` | `quick_plot`: ten million points, a million-value histogram |
 | `order_flow`, `depth_heatmap`: footprint cells and a market-depth heatmap in price / time coordinates | `py_cells`: `=PY("x.describe()", A1:C200)` spills pandas into cells | |
-| `execution_algos`: TWAP and iceberg as ten-line classes over the order manager | | |
+| `execution_algos`: TWAP and iceberg as ten-line classes, their progress and fills on screen | | |
 | `live_strategy`: the backtest's own rule, trading on paper from the live bars | | |
 
 | | |
@@ -233,7 +235,6 @@ engine) or a guarantee Python on top can't give:
 | Topics | named live values pushed from any process or thread; `=QUOTE()`, `BindTopics`, `Subscribe` |
 | Per-cell `OnChange` and `Worksheet_LiveChange` | Python called only for the cells that changed, or once per publish cycle for live data |
 | `yc.replay` | record every frame reaching the tables and topics; replay into the same screen at 0.25x–50x with pause, seek, pin and compare; live frames are ignored meanwhile, so a strategy runs on yesterday's session unchanged |
-| `yc.trading` | an `OrderManager` with `RiskLimits` (size, position, price band, rate), `on_order` / `on_fill` callbacks, a `PaperGateway`, a `Gateway` interface for your broker |
 | `yc.safety` | parameter cells (typed, range-checked, confirmed, logged), heartbeats that turn the window red when late, stale-data alarms, operator / read-only mode with a PIN, a kill switch (Ctrl+Alt+K), a change log saved in the workbook |
 | `yc.interact`, `yc.alerts` | click actions and hotkeys on ranges (click-to-trade), threshold alerts that highlight, beep and call Python |
 | `yc.data.view`, `Axes.plot_files` | tens of millions of rows or points without passing through cells |
@@ -434,8 +435,8 @@ A screen that drives real orders needs more than speed, and these come with ever
   Python's writes go on.
 - **Kill switch** (Ctrl+Alt+K, the status bar chip, or `safety.kill()`): asks once, runs the handler you registered.
 - **Change log** saved in the workbook: parameters, modes, alarms, orders and whatever you `safety.log`.
-- **The order manager** refuses what the risk limits forbid, refuses live orders during a replay or outside operator
-  mode, and logs every order, cancel, fill and rejection.
+- **Guards for your order code**: `yc.replay.is_replaying()` and `yc.safety.operator_mode()` say when live orders must
+  be refused, `safety.log` and `replay.mark` put every order and fill in the change log and the recording.
 
 ## Compared with the alternatives
 

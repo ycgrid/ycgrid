@@ -38,7 +38,7 @@ Status marks: **done** (shipped and tested), **partial** (some of it exists; the
 | Research plots | Excel charts saved in the workbook, fed by cells (PLAN §9) | Both: `yc.plot` figures are session windows fed by arrays, not saved; Excel charts stay the workbook's charts (ADR 0008). |
 | Windows and Python only | Same | Same. |
 | Notebook (research step by step) | Project code lives in project files (PLAN §13.2); people work in VS Code with an agent (§13.12) | Removed ([ADR 0011](adr/0011-the-notebook-is-removed.md)): the Immediate window, Debug in VS Code, hot reload and `yc.connect()` cover it; the former window's cells stay in `NBOK` ([ADR 0010](adr/0010-notebook-cells-in-the-workbook.md)) and `yc.notebook.export_ipynb()` writes them out. |
-| Execution algorithms, research to live (the examples) | Every order goes through the OrderManager: risk limits, operator mode, refusal during replay, the change log (Phase 2) | They only submit through the OrderManager, so every safety check applies unchanged; nothing talks to a market directly. |
+| Execution algorithms, research to live (the examples) | Every order goes through the examples' own order code (`examples/lib/ex_orders.py`), which asks YCGrid's guards: operator mode, refusal during replay, the change log (Phase 2) | The order code is the examples', not YCGrid's ([ADR 0015](adr/0015-trading-code-is-the-developers.md)); nothing talks to a market directly. |
 
 ### Hard rules checked against the roadmap work (2026-10-25)
 
@@ -52,7 +52,7 @@ Every addition was reviewed against PLAN §0.2. Conflicts found and how they wer
 | 6. Every queue is bounded | New queues: snapshot release (64), live decision log (`keep_log`, 10,000), algo fills held during a submit (only while a submit is in flight), Run All (the cells) | Bounded as listed |
 | 8. Core modules without Win32 | The tile pool (`model/`) uses only the standard library | No conflict |
 | 11. Python outside the exe; bounded waits | Notebook runs are host jobs with a timeout; Interrupt is a notification handled on the host's reader thread | No conflict |
-| 12. Excel's names; [YC] marked | `yc.notebook`, `yc.trading`, `yc.plot` additions are the snake_case research layer of ADR 0007, documented as [YC] modules | No conflict |
+| 12. Excel's names; [YC] marked | `yc.notebook`, `yc.plot` additions are the snake_case research layer of ADR 0007, documented as [YC] modules | No conflict |
 | 13. Single source for interfaces | `mcp/tools.json` updated (42 tools, docs generated); the `BIND`, `SAFE` and `NBOK` chunks were missing from ycg-format.md | Chunks documented |
 | 15. Portable folders | Notebook code inside the `.ycg` instead of project files | ADR 0010 |
 | 19 / 20. ImPlot on the UI thread; Python never draws | Heatmap extents, scatter workers and inline matplotlib pictures: workers only compute arrays; drawing stays on the UI thread; Python sends data | No conflict |
@@ -169,12 +169,7 @@ machine installs with one command.
 
 Still in YCGrid:
 
-- **Paper trading and an order gateway interface**: `yc.trading` defines orders, fills, positions, a gateway interface
-  and pre-trade risk limits; `PaperGateway` on `yc.sim` drives the examples and tests. Real brokers plug in outside
-  this repository.
-- **Market data simulator**: `yc.sim` generates ticks, option chains (Black-Scholes with a smile) and order books for
-  the examples, demos and the benchmark.
-- **Live bars**: `yc.bars` turns ticks into live candles.
+- **Live bars in YCGrid**: `Axes.candles_live(topic, seconds)` builds candles from a topic's updates in C++.
 - **Latency monitor**: Trading > Latency Monitor plots Python-to-screen latency, frame CPU, engine load and cells
   written per second, live.
 - **Alert rules window**: Trading > Alert Rules adds rules for the selected cells, and turns rules and their actions
@@ -235,7 +230,7 @@ research from the pieces and numpy / pandas.
 | C2. Data off the cells | done | `yc.data.save_columns` / `view` (Data View: tens of millions of rows, parallel sort and filter, To Sheet) and `Axes.plot_files` (C++ reads `.npy` columns). Arrow data come as a pyarrow Table or an Arrow / Feather / Parquet file and are written to `.npy` columns once (no Arrow reader in C++); the virtual rows are the Data View, a window of its own rather than a bound table on a sheet (a sheet stops at 1,048,576 rows; To Sheet copies what is shown). |
 | C3. Time machine | done | `record(everything=True)`: every bound table, the figures and markers (orders, fills, alerts, `mark()`); markers on the replay bar, Pin / Compare two moments. |
 | D1. `.ycapp` apps | dropped | Built, then removed (ADR 0012): copying the project folder or cloning it does the same without an install flow. |
-| D2. Feed and gateway interfaces | done | `yc.feeds.Feed` (conflation, heartbeat, reconnect; `CsvTailFeed`, `WebSocketFeed`), `trading.check_gateway`, `OrderManager.on_order` / `on_fill`; the plugin registry was removed (a feed is a class you import). |
+| D2. Feed and gateway interfaces | dropped | Built (`yc.feeds.Feed`, `trading.check_gateway`, `OrderManager.on_order` / `on_fill`), then removed with `yc.trading`, `yc.sim` and `yc.bars` ([ADR 0015](adr/0015-trading-code-is-the-developers.md)): feeds and order code are the developer's; `[[python.feeds]]` processes, topics, bound tables and `yc.safety` are the blocks. |
 
 Examples: `order_flow` (B1-B3), `quote_board` (B4), `big_data` (C2), `py_cells` (C1), `time_machine` (C3).
 
@@ -249,12 +244,12 @@ examples and samples became one folder.)
 
 | Example | Shows | Status |
 |---|---|---|
-| `examples/txo_market_maker` | TXO chain, DOM, positions, limits, blotter, strategy console, built from the pieces through an OrderManager | done |
+| `examples/txo_market_maker` | TXO chain, DOM, positions, limits, blotter, strategy console, built from the pieces, trading through the examples' own order code | done |
 | `backtest_report` | statistics, monthly returns, trade list linked to price / equity / drawdown charts | done |
 | `vol_surface` | implied volatility from prices, SVI fit per expiry, 3-D surface, smiles | done |
 | `factor_research` | quintile portfolios, rank IC, ToolPak statistics, four linked charts | done |
 | `strategy_lab` | a parameter sweep with a Sharpe heatmap, the out-of-sample check, walk-forward, indicators (loops over a pandas backtest) | done |
-| `live_candles` | ticks into live 5-second candles with EMA, volume and RSI (`yc.bars`) | done |
+| `live_candles` | ticks into live 5-second candles with EMA, volume and RSI | done |
 | `live_strategy` | the backtest's rule, unchanged, trading on paper on each completed bar, with `signals` per order | done |
 | `pairs_trading` | hedge ratio by `Application.Run("ATPVBAEN.XLAM!Regress")`, half-life, z-score, backtest report | done |
 | `portfolio_optimizer` | ToolPak covariance, MMULT formulas, maximum Sharpe by Solver, frontier chart | done |

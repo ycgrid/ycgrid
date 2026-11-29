@@ -5,13 +5,14 @@ and the position's average price.
 
 Every piece is a building block composed here: the watch list and the fills are bound tables (flash on change), the
 buttons are formatted cells with click actions (yc.interact.on_click), the ladder is the examples' shared Ladder
-(../lib/ex_trading.py), orders go through an OrderManager with risk limits to a paper gateway (yc.sim: nothing
-reaches a real market), yc.bars makes 5-second candles from the gateway's market and yc.plot draws them, docked.
+(../lib/ex_trading.py), orders go through the examples' order code with risk limits to its paper gateway
+(../lib/ex_orders.py: nothing reaches a real market), their ex_bars makes 5-second candles from the gateway's
+market and yc.plot draws them, docked.
 Click Bid sizes in the ladder to buy at that price and Ask sizes to sell; BUY MKT / SELL MKT trade the quantity in the
 Qty cell; FLATTEN closes the position and cancels the working orders.
 
 Open trading_desk.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -20,9 +21,12 @@ import time
 
 import numpy as np
 
-from yc import bars, excel, plot, safety, sim, trading
+from yc import excel, plot, safety
 from yc.data import bind
 from yc.interact import on_click
+import ex_bars as bars
+import ex_orders as trading
+import ex_sim as sim
 
 import ex_math as qm
 from ex_trading import Ladder

@@ -2583,8 +2583,8 @@ YCGrid/
 │  └─ ycgrid/                  # the main program (ycgrid.exe): main loop, windows, ribbon commands, dialogs, panes,
 │                              #   the Python bridge (YCP), print, objects and charts
 ├─ python/
-│  ├─ yc/                      # distribution ycgrid (import yc): excel (object model), ui, host, data, plot, trading,
-│  │                           #   feeds, sim, replay, mcp/, examples/, gateways/, env, cli, scaffold
+│  ├─ yc/                      # distribution ycgrid (import yc): excel (object model), ui, host, data, plot,
+│  │                           #   replay, safety, interact, alerts, mcp/, env, cli, scaffold (no trading code: ADR 0015)
 │  ├─ tests/                   # unittest modules (hidden YCGrid instances for the live ones)
 │  └─ requirements-runtime.txt
 ├─ mcp/

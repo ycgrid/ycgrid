@@ -7,7 +7,7 @@ plots (zoom one and the others follow) docked beside the sheet, and the bars are
 charts mark that day. MACD crosses are marked on the candles. Colors follow Taiwanese terminals: red up, green down.
 
 Open technical_chart.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

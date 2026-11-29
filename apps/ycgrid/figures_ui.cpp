@@ -1445,7 +1445,7 @@ void TrimFront(PlotItem& it, size_t keep) {
   }
 }
 
-// the rules of yc.bars.BarBuilder: bars start at multiples of `seconds`; a late tick counts in the forming bar
+// time bars: a bar starts at a multiple of `seconds` (Unix time); a tick earlier than the forming bar counts in it
 void LivePrice(PlotItem& it, double t, double px) {
   auto& X = it.cols["x"];
   auto& O = it.cols["open"];

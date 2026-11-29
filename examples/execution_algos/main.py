@@ -1,22 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Execution algorithms: a TWAP and an iceberg working orders on a simulated futures market, written in the loop.
 
-The algorithms are a few lines each (Twap.step / Iceberg.step below): they send child orders through an OrderManager
-with risk limits (10 lots an order at most) to a paper gateway (yc.sim), so nothing reaches a real market. YCGrid
+The algorithms are a few lines each (Twap.step / Iceberg.step below): they send child orders through the examples' order
+code (../lib/ex_orders.py, 10 lots an order at most) to its paper gateway, so nothing reaches a real market. YCGrid
 shows them: a bound Algos table with each parent's progress, average price and slippage against the arrival price,
-the blotter (OrderManager.on_order), and a chart with the price, every fill as a buy / sell mark and the filled
+the blotter (on_order of the order code), and a chart with the price, every fill as a buy / sell mark and the filled
 quantity against the schedule.
 
 Open execution_algos.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
 import threading
 import time
 
-from yc import plot, safety, trading
+from yc import plot, safety
 from yc.data import bind
+import ex_orders as trading
 
 from ex_util import T, blotter, chart, dark_table, fresh_sheet, thread, title
 

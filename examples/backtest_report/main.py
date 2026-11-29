@@ -8,7 +8,7 @@ click a trade to mark it on the charts, click a chart to find the trade. report(
 strategy lab, pairs trading and live strategy examples use it.
 
 Open backtest_report.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

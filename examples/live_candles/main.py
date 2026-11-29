@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Live candles: simulated ticks aggregated into 5-second bars, drawn live with an EMA, volume and RSI.
 
-A market simulator (yc.sim) produces trades in a background thread; yc.bars builds the bars, the forming one
-included; yc.plot redraws four times a second and follows the last two minutes; pandas computes the indicators on the
+The examples' market simulator (../lib/ex_sim.py) produces trades in a background thread; their ex_bars builds
+the bars, the forming one included; yc.plot redraws four times a second and follows the last two minutes; pandas computes the indicators on the
 bars. The sheet shows the last trade and the current bar, updated in place.
 
 Open live_candles.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ import time
 
 import numpy as np
 
-from yc import bars, plot, safety, sim
+from yc import plot, safety
+import ex_bars as bars
+import ex_sim as sim
 
 import ex_math as qm
 from ex_util import T, chart, fresh_sheet, header, thread, title, write

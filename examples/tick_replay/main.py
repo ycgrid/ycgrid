@@ -7,7 +7,7 @@ does the same), then replays them at 4x into the same table and chart (yc.replay
 feed never stops: during the replay its frames are ignored, so the screen's code doesn't change.
 
 Open tick_replay.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 

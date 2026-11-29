@@ -7,6 +7,16 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- YCGrid is the screen, not the trading system: `yc.trading` (`OrderManager`, `RiskLimits`, `Gateway`,
+  `PaperGateway`, `check_gateway`), `yc.gateways`, `yc.sim`, `yc.bars` and `yc.feeds` are removed from the Python
+  package (ADR 0015). Market data feeds, bars, simulators, order management, risk limits and positions are your code;
+  every market's lots, ticks, positions and order types differ, and these modules traded whole lots of one contract
+  only. The blocks they used stay: `yc.replay.is_replaying()`, `yc.safety.operator_mode()`, `safety.log`,
+  `replay.mark`, heartbeats, the kill switch, `[[python.feeds]]` processes and `Axes.candles_live` for bars built in
+  YCGrid. The examples run on copies of their own in `examples/lib` (`ex_sim.py`, `ex_bars.py`, `ex_orders.py`): a
+  script that imported the modules copies one of these into its project's `lib\`.
+
 ### Fixed
 - Alt+F11 opens VS Code while the KeyTips show, and F11, F5 and the other function keys work then too, as in Excel:
   once Alt had brought the KeyTips up, every key went to them and Alt+F11 did nothing.

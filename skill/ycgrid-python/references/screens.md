@@ -1,9 +1,15 @@
 # Trading screens and research from the pieces
 
 YCGrid builds in the pieces only it has: live tables fed through shared memory, fast plots with events and handles,
-click actions, alerts, the safety layer, an order manager with risk checks, a market simulator, record and replay.
-Screens (option chains, ladders, blotters, reports) and research maths are made of those pieces plus numpy / pandas or
-any package (statsmodels, scipy, pandas-ta, vectorbt...): there are no ready-made screens to configure. The examples
+click actions, alerts, the safety layer, record and replay. Screens (option chains, ladders, blotters, reports) and
+research maths are made of those pieces plus numpy / pandas or any package (statsmodels, scipy, pandas-ta,
+vectorbt...): there are no ready-made screens to configure.
+
+**Trading itself is the developer's code, never YCGrid's**: market data feeds, bars, a simulator or backtester, order
+management, risk limits, positions and P&L. Every market differs (lot steps of 0.001 BTC or whole futures lots, tick
+tables, open / close positions, hedging accounts, order types, fees), so YCGrid ships no simulator, order manager,
+risk manager or feed handler: it shows and operates the screen that code drives. The examples carry small versions of
+their own in `examples/lib` (`ex_sim`, `ex_bars`, `ex_orders`) only so they have something to show. The examples
 (project folders in YCGrid's `examples` folder) show each screen in full; read the one closest to what the user wants
 before writing it.
 
@@ -20,10 +26,8 @@ before writing it.
 | Plot blocks | `candles`, `signals` (buy / sell marks), `rects` (footprint, profiles, zones), `barh`, `errorbar`, `polygon`, `arrows`, `annotate`, `line(tag=True)` | charts of any indicator or tool ([plot.md](plot.md)) |
 | Plot interaction | `drag_line` / `drag_point` handles, `fig.on("click" / "hover" / "select" / "drag" / "release")`, `sync_cursor`, `link_table` | order lines dragged on the chart, region statistics, linked crosshairs |
 | Big data | `yc.data.save_columns`, `yc.data.view` (Data View), `Axes.plot_files` | tens of millions of rows or points without passing through cells |
-| Orders | `yc.trading.OrderManager(gateway, risk=RiskLimits(...))`, `on_order` / `on_fill` callbacks | every order risk-checked and logged; screens follow the callbacks |
-| Live bars | `yc.bars.BarBuilder(seconds=5)`: `add(t, px, q)`, `frame()`, `draw(ax, volume_ax)` | ticks into candles |
-| Safety | `yc.safety.heartbeat`, operator mode, kill switch, parameter cells, change log ([safety.md](safety.md)) | live trading guards |
-| Simulator | `yc.sim.Market` (`step`, `option_chain`, `book`), `trading.PaperGateway` | demos and tests: never a real market |
+| Live candles | `Axes.candles_live(topic, seconds, volume_topic=...)` | candles YCGrid builds from a topic's updates, also while Python is busy |
+| Safety | `yc.safety.heartbeat`, operator mode, kill switch, parameter cells, change log, alarms ([safety.md](safety.md)) | live trading guards your order code asks |
 | Record / replay | `yc.replay.record(everything=True)`, `mark`, `pin`, `compare` | the time machine |
 | Python in cells | `=PY("x.describe()", A1:C200)` | pandas on ranges, spilled |
 
@@ -81,8 +85,9 @@ Each rule comes from a trader looking at a screen that "worked". Check them on a
 
 A bound table keyed by "Strike" with columns `C Delta, C IV, C Bid, C Ask, C Last, Strike, P Last, ...`; flash on
 Bid / Ask / Last; `stale_after=3`. The underlying goes in a cell above the strikes; conditional formats on the call
-and put blocks shade the in-the-money sides (`=strike < spot` / `> spot`) and mark the at-the-money row. `sim.Market.
-option_chain(strikes, days)` returns columns with these names, so `table.update(pd.DataFrame(...))` feeds it.
+and put blocks shade the in-the-money sides (`=strike < spot` / `> spot`) and mark the at-the-money row. The
+examples' simulator (`ex_sim.Market.option_chain(strikes, days)`) returns columns with these names, so
+`table.update(pd.DataFrame(...))` feeds it; your market data does the same with its own columns.
 `ActiveWindow.CenterColumns = <the strike column>` keeps the strike in the middle when the window is narrower than the
 chain: the call side scrolls outward on the left as the put side does on the right (set `SplitRow` first to keep the
 header rows on top).
@@ -91,13 +96,14 @@ header rows on top).
 
 A bound table keyed by "Price" (`My Bid | Bid | Price | Ask | My Ask`), recentred with `.replace({"Price": prices})`
 when the last trade comes near an edge; conditional formats for the last price's row and red / green prices above /
-below it; `interact.on_click` on the Bid column calls `om.submit("TXF", "buy", 1, price)`, on My Bid cancels. Click
+below it; `interact.on_click` on the Bid column sends a buy at that price through your order code (the example's
+`om.submit("TXF", "buy", 1, price)`), on My Bid cancels. Click
 actions run in the YCGrid host only (`_util.in_host()`).
 
-### Blotter and positions - `examples/_util.py`
+### Blotter and positions - `examples/lib/ex_util.py`
 
-`blotter(ws, om, at, name)`: a bound table keyed by order id, fed by `om.on_order.append(show)`, rows colored by status
-with conditional formats. `positions(ws, at, name)`: a bound table keyed by contract (Contract, Qty, Avg, Last, PnL) that
+`blotter(ws, om, at, name)`: a bound table keyed by order id, fed by the order code's `on_order` callback, rows colored
+by status with conditional formats. `positions(ws, at, name)`: a bound table keyed by contract (Contract, Qty, Avg, Last, PnL) that
 it only creates: the caller keeps it up to date with `.update(...)` (from `om.position` / `om.avg_cost`, e.g. in an
 `on_fill` callback).
 
@@ -110,13 +116,13 @@ and the trade list (a bound table), and opens candles with `signals`, equity and
 
 ### From research to live - `live_strategy.py`
 
-On each completed bar (`bb.add(...)` returns it), the backtest's own rule decides the target; the difference goes to
-`om.submit`. The decisions are a bound table; the chart shows the candles, the averages and `signals` per order.
+On each completed bar (the example's `ex_bars` returns it), the backtest's own rule decides the target; the difference
+goes to the order code. The decisions are a bound table; the chart shows the candles, the averages and `signals` per order.
 
 ### Execution algorithms - `execution_algos.py`
 
 A TWAP and an iceberg are classes of ten lines with a `step()` called from the loop; children go through the
-OrderManager; progress, average price and slippage are a bound table; fills are `signals` on the chart.
+example's order code; progress, average price and slippage are a bound table; fills are `signals` on the chart.
 
 ### Order flow and quote boards - `order_flow.py`, `quote_board.py`, `depth_heatmap.py`
 
@@ -133,60 +139,38 @@ Cornish-Fisher (`monte_carlo_var.py`), a long-only frontier and Excel's Solver f
 (`portfolio_optimizer.py`), a hedge ratio by the Analysis ToolPak and a half-life (`pairs_trading.py`), a scenario
 grid by full revaluation (`risk_dashboard.py`, `options_desk.py`), an implied volatility surface (`vol_surface.py`).
 
-## Orders, risk checks and gateways (`yc.trading`)
+## Orders, risk and market data: your code, YCGrid's guards
+
+YCGrid has no order manager: the code that sends orders is yours (your broker's SDK, your risk rules, your positions),
+and the screen follows it the way the examples follow theirs (`examples/lib/ex_orders.py`: read it, don't import it
+into a real screen). What it takes from YCGrid are the guards only YCGrid can give:
 
 ```python
-from yc import trading
-gw = trading.PaperGateway(spot=23000)              # simulated; a broker subclasses trading.Gateway
-om = trading.OrderManager(gw, risk=trading.RiskLimits(max_qty=5, max_position=10, price_band=0.01, max_orders_per_sec=5))
-om.on_order.append(lambda o: ...)                  # every order change (New, Pending, Working, PartiallyFilled, Filled, Cancelled, Rejected)
-om.on_fill.append(lambda f: ...)                   # every fill
-oid = om.buy("TXF", 2, 23010)                      # trading.Rejected("...reason...") when a check fails
-om.cancel(oid); om.cancel_all(); om.flatten()      # flatten: cancel all and close every position (the kill switch)
-om.position("TXF"), om.avg_cost("TXF"), om.orders(open_only=True), om.fills
-om.submit("TXF", "sell", 1, type="stop", stop=22928)   # when the gateway supports "stop" (stop_limit: a price too)
-om.modify(oid, price=23005)                           # when the gateway supports "modify"
+from yc import replay, safety
+
+def send(order):                                        # your order code, before anything leaves
+    if replay.is_replaying():                           # a replay owns the screen: recorded prices, never real orders
+        raise RuntimeError("a replay is running")
+    if not safety.operator_mode():                      # Trading > Operator Mode: the person unlocked live actions
+        raise RuntimeError("operator mode is off")
+    ...                                                 # your risk checks, then your broker's call
+    safety.log("order", order_id, after=f"buy 2 TXF @ 23010")   # Trading > Change Log
+    replay.mark(f"{order_id} buy 2 TXF @ 23010", "order")       # a marker in the recording, at this moment
+
+safety.on_kill("orders.flatten_all")                    # the KILL SWITCH button (Ctrl+Alt+K) runs your macro
+safety.alarm("reconcile", "broker shows 3 TXF, we have 2")      # a red alarm until safety.clear_alarm("reconcile")
 ```
 
-These are building blocks. Brackets, OCO groups, P&L with costs, order journals and reconciliation are a few lines of
-your own on top of `on_order` / `on_fill`, `Gateway.positions()` / `open_orders()` / `account()` and
-`safety.alarm(name, text)` (an alarm that shows until cleared) - YCGrid doesn't ship them.
-
-- `RiskLimits`: `max_qty` per order, `max_position` per symbol (counting working orders), `price_band` around the
-  gateway's reference price, `max_notional` (with `multiplier`), `max_orders_per_sec`, `symbols` allowed, and
-  `duplicate_window` (seconds: the same order as the last one sent, again within it, is refused; a click action runs
-  on every click, so a double-click on an order button sends two orders without it).
-- `on_fill` runs after the order manager has counted the fill: `position()` and `avg_cost()` there are the position
-  after it (no average once it is flat). A screen that works out each fill's realized profit keeps the position and
-  average before the fill itself, as `examples/trading_desk` does.
-- Orders to a non-paper gateway are refused during a replay and outside operator mode (`require_operator=True`).
-- Every order, cancel, fill and rejection goes to the change log; a callback that raises doesn't stop the orders.
-- Threads: `on_order` / `on_fill` run on the thread that reports the change - the caller of `submit` / `cancel` /
-  `modify` for the immediate New / Working / Cancelled reports, and the gateway's own thread for the rest
-  (`PaperGateway`: its matching thread; a broker: its SDK's callback thread). Keep them short, take your own lock
-  around shared state, and never wait inside one for another order event. `Topics.Subscribe` callbacks run on the
-  subscription's worker thread, macros and panel buttons on the host's event loop: a desk touched from all three
-  needs one lock, taken in one order.
-- A gateway implements `submit(order)`, `cancel(order_id)` and optionally `last_price(symbol)`, and reports with
-  `emit_order(order)` / `emit_fill(fill)` from its own threads (the OrderManager listens through
-  `gw.subscribe(on_order=None, on_fill=None)`; other listeners may subscribe too). `supports` names what it does itself (`"stop"`,
-  `"stop_limit"`, `"modify"` with `modify(order, price, qty, stop)`); the OrderManager refuses the rest rather than
-  emulating them. A real broker also answers `positions()`, `account()`, `open_orders()`, `connected()`.
-  `yc/gateways/template.py` is a skeleton (no SDK, no credentials); `trading.check_gateway(gw, symbol, far_price)`
-  tests one against a paper market before it is trusted.
-- `PaperGateway(spot, symbol, latency, step, seed, market, spread_ticks=0, slippage_ticks=0, fill_ratio=1.0,
-  queue=False)` matches orders itself: market orders at the bid / ask (`spread_ticks` around the last price) plus a
-  random adverse slippage (`slippage_ticks`: a number or `(low, high)`); limits when the price reaches them (`queue=True`:
-  only when it trades through) at their limit, but a limit that is marketable on arrival (a buy above the ask) fills
-  at the market, as on an exchange; `fill_ratio < 1` fills in parts; stops, stop-limits and modify are native.
-  Its simulated market is one contract (`symbol`, TXF by default). **Options and other contracts trade at the quotes
-  you give it**: `gw.quote("TXO202611C23000", bid, ask)` from the loop that shows the chain (every strike, call and
-  put); their market orders fill at the ask / bid and their limits when the ask / bid reaches them. An order for a
-  contract without a quote is rejected ("no price for ..."), never matched against the futures price.
-  `set_speed(2)` runs the market twice as fast, `pause()` / `resume()`, `close()`; `positions()` / `open_orders()`
-  answer like a broker's.
-- Feeds (`yc.feeds`): subclass `Feed` (conflation by key, heartbeat, reconnect); `CsvTailFeed` and `WebSocketFeed` are
-  references.
+- A click action runs on every click: an order button a double-click must not send twice refuses the same order
+  within a short window, in your code (the example's `RiskLimits.duplicate_window`).
+- Threads: your broker's callbacks run on its SDK's threads, `Topics.Subscribe` callbacks on the subscription's worker
+  thread, macros, click actions and panel buttons on the host's event loop. A desk touched from all three needs one
+  lock, taken in one order; never wait inside a callback for another order event.
+- Market data: a feed is your code too. Heavy data goes in its own process (`[[python.feeds]]` in `ycgrid.toml`, which
+  YCGrid starts with the host and restarts) that reads your API and calls `Topics.Push` or a bound table's `update` /
+  `sync`; it beats `safety.heartbeat(name, timeout)`, and the binding's `stale_after` turns the table red when the
+  data stop ([data-binding.md](data-binding.md)). A feed process starts with the project folder on its `sys.path`,
+  not `[python] paths`: add those itself (`yc.env.project_paths`), as `examples/txo_market_maker/feeds/market.py` does.
 
 ## Click actions and hotkeys (`yc.interact`, `Application.OnKey`)
 
@@ -232,27 +216,13 @@ beeps (`sound`), pops up inside YCGrid (`popup`), optionally flashes the taskbar
 Windows notification (`notify`), writes the change log and calls the handlers. Trading > Alert Rules shows the same
 rules in a window.
 
-## The simulator (`yc.sim`) and live bars (`yc.bars`)
+## Simulated data and bars in the examples
 
-```python
-from yc import sim, bars
-mkt = sim.Market(spot=23000, vol=0.18, seed=1)         # GBM with jumps, a smile, a book
-mkt.step(0.25); chain = mkt.option_chain(strikes, days=7); bids, asks = mkt.book(levels=10)
-bb = bars.BarBuilder(seconds=5, keep=1000)              # add(time, price, size) -> the bars it completed
-```
-
-- `sim.Market` attributes: `spot`, `last` (the futures' last trade, on the tick grid), `rate`, `tick`; `iv(strikes,
-  days)` is the smile it prices with. `option_chain(strikes, days=7.0, spread_ticks=1.0, opt_tick=0.1)` returns numpy
-  columns "Strike", "C Bid", "C Ask", "C Last", "C IV", "C Delta", "C Gamma", "C Vega", "C Theta", "C Vol", "C OI" and
-  the same for "P".
-- `sim.PaperExchange(mkt, latency=0.02, on_fill=None, on_order=None, fee=0.0, multiplier=200.0)` matches orders
-  against a `Market` without the OrderManager (benchmarks, simple demos): `submit(symbol, side, qty, price=None)` ->
-  order id (None = market), `cancel(id)`, `cancel_all()`, `poll()` after each `mkt.step()` returns the fills,
-  `flatten()`, `pnl(symbol, mark=None)`; `position`, `orders` dicts. Screens use `trading.PaperGateway`.
-- `bb.frame()` is a DataFrame (index: start time; Open, High, Low, Close, Volume, Ticks; the forming bar last unless
-  `include_forming=False`); `bb.draw(ax, volume_ax)` draws or redraws candles (and volume).
-
-Use the simulator for demos and tests; never point a screen at a live account without the user's consent.
+The examples run on `examples/lib/ex_sim.py` (`Market`: a random walk on a tick, `option_chain(strikes, days)` with a
+smile and Greeks, `book(levels)`) and build bars with `examples/lib/ex_bars.py` (`BarBuilder(seconds)`: time bars).
+Both are example code standing in for your market data: copy and change them, or use pandas (`resample`) and your
+own data. A chart fed by topics needs no bar code: `Axes.candles_live(topic, seconds)` builds the bars in YCGrid
+([plot.md](plot.md)). Never point a screen at a live account without the user's consent.
 
 ## Examples (`examples\<name>`)
 
@@ -267,6 +237,7 @@ screen on one sheet), `backtest_report`, `vol_surface`, `factor_research`, `stra
 `quick_plot`, `million_cells`, `order_flow`, `quote_board`, `big_data`, `py_cells`, `time_machine`. Read the closest
 one's `main.py` before writing a similar screen. The code several share is in `examples\lib` (`ex_util`: the trading
 look, sheet layout, blotter and positions tables; `ex_math`: Black-Scholes, implied volatility, SVI, performance
-statistics, indicators; `ex_backtest`: the backtest and its report; `ex_trading`: the ladder and the option chain),
+statistics, indicators; `ex_backtest`: the backtest and its report; `ex_trading`: the ladder and the option chain; `ex_sim`, `ex_bars`,
+`ex_orders`: the simulated market, bars and order code the screens run on),
 which each example's `ycgrid.toml` adds with `[python] paths = ["../lib"]`; a project of the user's own copies what it
 needs into its own `lib\` (or names a shared folder the same way).

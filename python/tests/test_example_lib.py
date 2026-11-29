@@ -1,14 +1,80 @@
 # SPDX-License-Identifier: Apache-2.0
-"""yc.trading: risk checks, positions and the kill switch with a fake gateway (no YCGrid needed)."""
+"""The examples' own trading code in examples/lib (no YCGrid needed): the simulated market (ex_sim), ticks to bars
+(ex_bars), and the order code (ex_orders: risk checks, positions, the paper gateway, flatten) with a fake gateway.
+None of it is YCGrid's: the examples' screens run on it, so it is tested like them."""
+import math
 import os
 import sys
 import time
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "examples", "lib"))
 
-from yc import trading  # noqa: E402
+import ex_bars as bars  # noqa: E402
+import ex_orders as trading  # noqa: E402
+import ex_sim as sim  # noqa: E402
+
+
+class SimMarketTest(unittest.TestCase):
+    def test_market_steps_and_stays_on_the_tick(self):
+        m = sim.Market(spot=100.0, vol=0.2, tick=0.5, seed=3)
+        last = [m.step(0.25) for _ in range(200)]
+        self.assertTrue(all(abs(x / 0.5 - round(x / 0.5)) < 1e-9 for x in last), "prices land on the tick")
+        self.assertTrue(all(x > 0 for x in last))
+        self.assertEqual(m.last, last[-1])
+        m2 = sim.Market(spot=100.0, vol=0.2, tick=0.5, seed=3)
+        self.assertEqual([m2.step(0.25) for _ in range(200)], last, "the same seed gives the same path")
+
+    def test_option_chain_prices_are_consistent(self):
+        m = sim.Market(spot=23000.0, vol=0.18, seed=1)
+        strikes = [22800, 23000, 23200]
+        chain = m.option_chain(strikes, days=7.0)
+        self.assertEqual(list(chain["Strike"]), strikes)
+        for cp in ("C", "P"):
+            self.assertTrue(all(chain[f"{cp} Bid"] <= chain[f"{cp} Ask"]), cp)
+            self.assertTrue(all(chain[f"{cp} IV"] > 0))
+            self.assertEqual(len(chain[f"{cp} OI"]), 3)
+        self.assertTrue(all(chain["C Delta"] > 0) and all(chain["P Delta"] < 0))
+        self.assertGreater(chain["C Last"][0], chain["C Last"][2], "a lower strike call is worth more")
+        ivs = m.iv(strikes, 7.0)
+        self.assertEqual(len(list(ivs)), 3)
+        self.assertTrue(all(0 < v < 2 for v in ivs))
+        book = m.book(levels=5, size=10)
+        self.assertEqual(len(book[0]), 5)
+        self.assertLess(book[0][0][0], book[1][0][0], "best bid under best ask")
+
+    def test_black_scholes_put_call_parity_and_greeks(self):
+        S, K, T, r, vol = 100.0, 100.0, 0.5, 0.01, 0.2
+        c = sim._bs_price(S, K, T, r, vol, "C")
+        p = sim._bs_price(S, K, T, r, vol, "P")
+        self.assertAlmostEqual(c - p, S - K * math.exp(-r * T), places=6)
+        g = sim._greeks(S, K, T, r, vol, "C")
+        self.assertTrue(0.4 < g["delta"] < 0.7)
+        self.assertGreater(g["gamma"], 0)
+        self.assertGreater(g["vega"], 0)
+        self.assertLess(g["theta"], 0)
+        gp = sim._greeks(S, K, T, r, vol, "P")
+        self.assertAlmostEqual(g["delta"] - gp["delta"], 1.0, places=6)
+        self.assertAlmostEqual(sim._black76_price(S, K, T, r, vol, "C"), sim._bs_price(S, K, T, r, vol, "C", q=r), places=6)
+        self.assertAlmostEqual(sim._norm_cdf(0.0), 0.5, places=9)
+        self.assertAlmostEqual(sim._norm_cdf(1.96), 0.975, places=3)
+
+
+class BarsTest(unittest.TestCase):
+    def test_time_bars_close_on_the_next_interval_and_take_late_ticks(self):
+        bb = bars.BarBuilder(seconds=1, keep=10)
+        self.assertEqual(bb.add(10.2, 100, 1), [])
+        self.assertEqual(bb.add(10.7, 103, 2), [])
+        self.assertEqual(bb.add(10.5, 99, 1), [], "a late tick counts in the forming bar")
+        done = bb.add(11.1, 101, 1)
+        self.assertEqual(len(done), 1)
+        b = done[0]
+        self.assertEqual((b.start, b.open, b.high, b.low, b.close, b.volume, b.ticks), (10.0, 100, 103, 99, 99, 4, 3))
+        self.assertEqual([x.start for x in bb.all()], [10.0, 11.0], "the forming bar comes last")
+        gaps = bars.BarBuilder(seconds=1, fill_gaps=True)
+        gaps.add(0.5, 5)
+        self.assertEqual([x.start for x in gaps.add(3.2, 6)], [0.0, 1.0, 2.0])
 
 
 class FakeGateway(trading.Gateway):
@@ -312,79 +378,6 @@ class PaperGatewayTest(unittest.TestCase):
         self.assertEqual(gw.positions(), {"TXF": 2})
         self.assertEqual(gw.positions(), om.positions())  # the broker's view and the local one agree
 
-
-class EcosystemTest(unittest.TestCase):
-    """yc.feeds (conflation, publishing, reconnecting) and trading.check_gateway."""
-
-    def test_feed_conflates_by_key_and_reconnects(self):
-        import time as _time
-
-        from yc.feeds import CsvTailFeed, Feed
-
-        class Table:
-            def __init__(self):
-                self.updates = []
-
-            def update(self, cols):
-                self.updates.append(cols)
-
-        class Flaky(Feed):
-            name = "flaky"
-            runs = 0
-
-            def run_source(self):
-                Flaky.runs += 1
-                if Flaky.runs == 1:
-                    raise ConnectionError("dropped")
-                self.emit({"Symbol": "TXF", "Bid": 1})
-                self.emit({"Symbol": "TXF", "Bid": 2})   # replaces the first before the publish
-                self.emit({"Symbol": "MXF", "Bid": 9})
-                while not self.stopping:
-                    _time.sleep(0.01)
-
-        t = Table()
-        f = Flaky(t, key="Symbol", interval=0.05, reconnect=[0.05]).start()
-        _time.sleep(0.6)
-        f.stop()
-        self.assertEqual(f.reconnects, 1)
-        self.assertIn("dropped", f.last_error)
-        merged = {}
-        for u in t.updates:
-            for i, sym in enumerate(u["Symbol"]):
-                merged[sym] = u["Bid"][i]
-        self.assertEqual(merged, {"TXF": 2, "MXF": 9})
-        self.assertEqual(sum(len(u["Symbol"]) for u in t.updates), 2)
-
-        # CsvTailFeed: rows appended by another program, a half-written line waits for its end
-        d = tempfile.mkdtemp()
-        path = os.path.join(d, "q.csv")
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write("Symbol,Last\nOLD,1\n")
-        got = []
-        tail = CsvTailFeed(path, key="Symbol", interval=0.02, on_rows=got.extend, convert=lambda r: {**r, "Last": float(r["Last"])}).start()
-        _time.sleep(0.3)
-        with open(path, "a", encoding="utf-8", newline="") as fh:
-            fh.write("TXF,230")
-            fh.flush()
-            _time.sleep(0.2)
-            fh.write("01\n")
-        _time.sleep(0.4)
-        tail.stop()
-        self.assertEqual(got, [{"Symbol": "TXF", "Last": 23001.0}])  # the old row is skipped (tail from the end)
-
-    def test_gateway_checks(self):
-        gw = trading.PaperGateway(step=0.02)
-        try:
-            report = trading.check_gateway(gw, "TXF", far_price=1000, timeout=10)
-        finally:
-            gw.close()
-        self.assertTrue(all(ok for _, ok, _ in report), report)
-
-        class Live(trading.Gateway):
-            paper = False
-
-        with self.assertRaises(trading.Rejected):
-            trading.check_gateway(Live(), "TXF", far_price=1)
 
 class RiskWorstCaseTest(unittest.TestCase):
     """The position limit counts each side's resting orders separately: a resting stop on the other side (it may
