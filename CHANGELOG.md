@@ -18,6 +18,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   column crosses a merged cell or the sheet is protected.
 - A workbook saved as `.xlsx` keeps a range whose two ends are `#REF!` (`=SUM(#REF!:#REF!)`, after a sheet and the
   cells were deleted): its colon was dropped, and the formula read back as `#REF!`.
+- Home > Borders > Draw Border, Draw Border Grid and Erase Border no longer select the cells the pen is dragged over:
+  the selection stays where it was, the lines to be drawn show while the mouse moves, and the pointer is a pencil (an
+  eraser for Erase Border), as in Excel. The dragged cells showed as a selection that jumped back when the button
+  went up.
 
 ## 0.11.0 (2026-11-29)
 

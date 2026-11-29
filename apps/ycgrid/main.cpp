@@ -649,6 +649,7 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
   if (app::RangePicking() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Escape)))
     opt.keyboard = false;
   opt.design_mode = g_app.design_mode;
+  opt.pen = app::BorderDrawMode();
   // a protected sheet offers no drags it would refuse (like Excel), and neither does read-only mode (no "There's already
   // data here" question for a move it then refuses); Application.CellDragAndDrop turns drag and drop off
   const model::SheetProtection& prot = *sh->protection;

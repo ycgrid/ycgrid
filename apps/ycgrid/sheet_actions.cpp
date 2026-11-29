@@ -3069,7 +3069,9 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
   }
   if (act.start_edit_typing) StartEdit(s, true, act.start_edit_text);
   if (act.clicked && s.format_painter) s.painter_armed = true;
-  if (act.clicked && BorderDrawOn()) BorderDrawArm(s);
+  // the border pen: the grid's own drag (the selection stays), or a click Page Layout view selected the cells for
+  if (act.pen_done) BorderDrawApply(s, act.pen_rect);
+  else if (act.clicked && BorderDrawOn() && !act.pen_started) BorderDrawArm(s);
 }
 
 }  // namespace yc::app
