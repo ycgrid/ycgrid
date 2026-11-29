@@ -1843,6 +1843,164 @@ bool LooksLikeFormula(std::string_view text) {
   return !ParseNumberInput(text, &amount);
 }
 
+std::string ProposeFormulaFix(std::string_view text) {
+  if (text.size() < 2 || text[0] != '=') return {};
+  std::string_view body = text.substr(1);
+  while (!body.empty() && body[0] == '=') body.remove_prefix(1);  // ==1+2
+  auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+  auto alpha = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
+  auto word = [&](char ch) { return digit(ch) || alpha(ch) || ch == '_' || ch == '.' || ch == '$' || static_cast<unsigned char>(ch) >= 0x80; };
+  // out ends with a number written on its own (1, 1.5), not the row of a reference or the end of a name
+  auto ends_number = [&](const std::string& s) {
+    size_t k = s.size();
+    if (k == 0 || !digit(s[k - 1])) return false;
+    while (k > 0 && (digit(s[k - 1]) || s[k - 1] == '.')) --k;
+    return k == 0 || !word(s[k - 1]);
+  };
+  std::string out;
+  out.reserve(body.size() + 4);
+  bool quoted = false;
+  const size_t n = body.size();
+  size_t i = 0;
+  while (i < n) {
+    const char ch = body[i];
+    if (quoted) {
+      out += ch;
+      if (ch == '"') quoted = false;
+      ++i;
+      continue;
+    }
+    if (ch == '"') {
+      quoted = true;
+      out += ch;
+      ++i;
+      continue;
+    }
+    if (ch == '=' && i + 1 < n && (body[i + 1] == '<' || body[i + 1] == '>')) {  // =< and =>
+      out += body[i + 1];
+      out += '=';
+      i += 2;
+      continue;
+    }
+    const bool starts_number = (digit(ch) || (ch == '.' && i + 1 < n && digit(body[i + 1]))) && (out.empty() || !word(out.back()));
+    if (starts_number) {
+      bool dot = false;
+      for (;;) {
+        while (i < n && (digit(body[i]) || body[i] == '.')) {
+          if (body[i] == '.') {
+            if (!dot) out += '.';  // a second decimal point is dropped
+            dot = true;
+          } else {
+            out += body[i];
+          }
+          ++i;
+        }
+        if (i < n && (body[i] == 'e' || body[i] == 'E') && i + 1 < n &&
+            (digit(body[i + 1]) || ((body[i + 1] == '+' || body[i + 1] == '-') && i + 2 < n && digit(body[i + 2])))) {
+          out += body[i++];
+          if (body[i] == '+' || body[i] == '-') out += body[i++];
+          while (i < n && digit(body[i])) out += body[i++];
+          break;
+        }
+        size_t j = i;
+        while (j < n && body[j] == ' ') ++j;
+        if (j > i && j < n && digit(body[j])) {  // =1 2 is =12
+          i = j;
+          continue;
+        }
+        break;
+      }
+      size_t j = i;
+      while (j < n && body[j] == ' ') ++j;
+      if (j < n && (body[j] == 'x' || body[j] == 'X')) {  // =2x3, =2 x 3
+        size_t k = j + 1;
+        while (k < n && body[k] == ' ') ++k;
+        if (k < n && digit(body[k])) {
+          out += '*';
+          i = k;
+          continue;
+        }
+      }
+      // =1A is =A1: a number with the column after it
+      size_t k = i;
+      while (k < n && alpha(body[k]) && k - i < 4) ++k;
+      const size_t letters = k - i;
+      if (letters >= 1 && letters <= 3 && (k >= n || !word(body[k])) && !(letters == 1 && (body[i] == 'x' || body[i] == 'X'))) {
+        size_t m = out.size();
+        while (m > 0 && digit(out[m - 1])) --m;
+        if (!dot && m < out.size()) {
+          out.insert(m, body.substr(i, letters));
+          i = k;
+        }
+      }
+      continue;
+    }
+    if (alpha(ch) && (out.empty() || !word(out.back()))) {  // =A 1 is =A1
+      size_t k = i;
+      while (k < n && alpha(body[k]) && k - i < 4) ++k;
+      size_t j = k;
+      while (j < n && body[j] == ' ') ++j;
+      if (k - i <= 3 && j > k && j < n && digit(body[j])) {
+        size_t m = j;
+        while (m < n && digit(body[m])) ++m;
+        if (m >= n || !word(body[m])) {
+          out.append(body.substr(i, k - i));
+          out.append(body.substr(j, m - j));
+          i = m;
+          continue;
+        }
+      }
+      out.append(body.substr(i, k - i));
+      i = k;
+      continue;
+    }
+    out += ch;
+    ++i;
+  }
+  if (quoted) return {};
+  // operators (and an x after a number) left at the end: =12+, =A1<>, =1+-, =3x
+  for (;;) {
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.empty()) return {};
+    const char last = out.back();
+    if (std::string_view("+-*/^&=<>").find(last) != std::string_view::npos) {
+      out.pop_back();
+      continue;
+    }
+    if (last == 'x' || last == 'X') {
+      std::string before = out.substr(0, out.size() - 1);
+      while (!before.empty() && before.back() == ' ') before.pop_back();
+      if (ends_number(before)) {
+        out = std::move(before);
+        continue;
+      }
+    }
+    break;
+  }
+  // parentheses: the closing ones past the last one opened go when only more of them follow (=1+2), =SUM(A1))), the
+  // ones left open are closed; one opened with nothing after it (=(, =SUM() is no typo Excel corrects
+  if (out.back() == '(') return {};
+  int depth = 0;
+  quoted = false;
+  for (size_t p = 0; p < out.size(); ++p) {
+    const char ch = out[p];
+    if (ch == '"') quoted = !quoted;
+    if (quoted) continue;
+    if (ch == '(') ++depth;
+    if (ch == ')' && --depth < 0) {
+      if (out.find_first_not_of(") ", p) != std::string::npos) return {};
+      out.erase(p);
+      while (!out.empty() && out.back() == ' ') out.pop_back();
+      depth = 0;
+      break;
+    }
+  }
+  if (out.empty()) return {};
+  out.append(static_cast<size_t>(depth), ')');
+  std::string fixed = "=" + out;
+  return fixed == text ? std::string() : fixed;
+}
+
 namespace {
 
 struct CellTok {

@@ -76,3 +76,62 @@ TEST_CASE("Round9: an entry that starts with a sign is a formula unless it is an
   CHECK(t.F("A5") == "-5");  // an amount stays a number
   CHECK(t.N("A5") == -5);
 }
+
+TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
+  // Excel 16, measured by keys posted to a hidden Excel 2026-11-29: the correction its "We found a typo in your
+  // formula" offers for each entry
+  const std::pair<const char*, const char*> cases[] = {
+      {"=12+", "=12"},
+      {"=12*", "=12"},
+      {"=12-", "=12"},
+      {"=12^", "=12"},
+      {"=12=", "=12"},
+      {"=12<", "=12"},
+      {"=12>", "=12"},
+      {"=1/", "=1"},
+      {"=A1+B1-", "=A1+B1"},
+      {"=A1&", "=A1"},
+      {"=A1<>", "=A1"},
+      {"=A1++", "=A1"},
+      {"=1+-", "=1"},
+      {"=1 + ", "=1"},
+      {"=+1+", "=+1"},
+      {"=1+2+", "=1+2"},
+      {"=1+2=", "=1+2"},
+      {"=SUM(A1:B1)+", "=SUM(A1:B1)"},
+      {"=2x3", "=2*3"},
+      {"=2X3", "=2*3"},
+      {"=2 x 3", "=2*3"},
+      {"=3x", "=3"},
+      {"=2x", "=2"},
+      {"=A1=<B1", "=A1<=B1"},
+      {"=A1=>B1", "=A1>=B1"},
+      {"=1=<2", "=1<=2"},
+      {"=SUM(A1:B1))", "=SUM(A1:B1)"},
+      {"=1+2)", "=1+2"},
+      {"=(1+2))", "=(1+2)"},
+      {"=((1+2)", "=((1+2))"},
+      {"=(1+2", "=(1+2)"},
+      {"=2*(3+4", "=2*(3+4)"},
+      {"=SUM((1+2)", "=SUM((1+2))"},
+      {"=SUM(1,(2+3", "=SUM(1,(2+3))"},
+      {"=SUM(A1,SUM(B1", "=SUM(A1,SUM(B1))"},
+      {"=1 2", "=12"},
+      {"=12 34", "=1234"},
+      {"=A 1", "=A1"},
+      {"=1..2", "=1.2"},
+      {"=1.2.3", "=1.23"},
+      {"=1A", "=A1"},
+      {"==1+2", "=1+2"},
+  };
+  for (const auto& [typed, fixed] : cases) {
+    INFO(typed);
+    CHECK(formula::ProposeFormulaFix(typed) == fixed);
+  }
+  // nothing a typo explains: Excel says what the problem is (measured) and nothing is offered
+  for (const char* typed : {"=1)+2", "=1*/2", "=A1:B1:", "=-", "=(", "=SUM(", "=A1", "=SUM(A1:B1)", "=\"a+\"", "=\"open", "=1E+5",
+                            "=A1 B1", "=Sheet1!A1", "=A1x2"}) {
+    INFO(typed);
+    CHECK(formula::ProposeFormulaFix(typed).empty());
+  }
+}

@@ -559,6 +559,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   its status bar entry (`ui.state()["error_log"]["refusal"]`), as read-only mode says its refusals on the status bar.
   A new refusal of that kind goes through it, not `ShowMessage` (a box at every touch of a locked cell, decided
   2026-11-25; kept on purpose in docs/excel-parity-backlog.md).
+- A hidden Excel's question that DisplayAlerts = False answers by itself (Formula AutoCorrect's "We found a typo in
+  your formula", Yes) is measured twice: with alerts off for what Yes makes, with them on for the question (its
+  NUIDialog, found by `EnumWindows` over Excel's process, not its thread, its text and buttons read through UI
+  Automation and answered by `InvokePattern`; a posted Enter doesn't reach it). With alerts off the corrections looked
+  silent, and YCGrid had closed every open parenthesis without asking where Excel asks about all but a function's.
 - A dialog's default choice is Excel's, measured, since Enter takes it: read which option a hidden Excel's dialog
   opens on through UI Automation (`SelectionItemPattern.IsSelected` of its radio buttons), over several selections
   and after an OK on another choice (does it remember?). Ctrl+-'s Delete dialog guessed Shift cells up from the

@@ -286,8 +286,10 @@ class FormulaParityTest(unittest.TestCase):
         self.assertEqual(self.edit_text(), "=1+42")
         self.keys("k:Escape|w:3")
         self.assertIsNone(ws.Range("D2").Formula or None)
-        self.keys("g:D3|w:2|t:=B2&\"x\"|w:2|k:F9|w:4")   # nothing selected: the whole formula
-        self.assertEqual(self.edit_text(), "=\"6x\"")
+        # nothing selected: the whole formula, its = too, becomes the value as typed (Excel 16, measured by keys
+        # 2026-11-29; this test had said ="6x", unmeasured)
+        self.keys("g:D3|w:2|t:=B2&\"x\"|w:2|k:F9|w:4")
+        self.assertEqual(self.edit_text(), "6x")
         self.keys("k:Escape|w:3")
 
     def test_tracer_arrows_go_when_rows_are_inserted_or_the_formula_changes(self):
