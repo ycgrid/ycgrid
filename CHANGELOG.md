@@ -39,6 +39,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   Advanced turns it off (`Application.ExtendList`).
 
 ### Fixed
+- Python: a text written down whole columns through a table (`Range("B:B").Value = "x"`) no longer freezes YCGrid: the
+  table grows once, to the sheet's end as Excel's does, instead of a row at a time; `Range.DataSeries` raises while a
+  filter hides rows, as Excel's.
 - Conditional formats and data validation follow the cells as in Excel: cells shifted through part of a rule's range
   move that part, inserted rows and columns join the rules of the neighbor they take their formats from, a fill keeps
   the rule on the cells it fills, and a sort leaves the rules on their cells and moves the notes with their rows.

@@ -1090,6 +1090,10 @@ class Document : public formula::SheetResolver {
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
   void GrowDeferredTables();
+  // a write over many cells whose table growth waited: the areas it wrote and their parts under each table, grown once
+  // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
+  void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
+  void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
   const model::ParameterDef* ParameterAt(uint32_t sheet, uint32_t r, uint32_t c) const;

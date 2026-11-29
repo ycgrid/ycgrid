@@ -9477,6 +9477,10 @@ class Range:
         longer side); Type xlDataSeriesLinear, xlGrowth, xlChronological (Date: xlDay, xlWeekday, xlMonth, xlYear) or
         xlAutoFill; Step; Stop (optional). Trend (linear or growth): the best fit through the values at the start of
         each row / column, written over the whole range (the starting values too), as Excel's Series > Trend."""
+        # a sheet whose filter hides rows takes no series, in the list or outside it (Excel 16 raises, measured 2026-11-29:
+        # B4 and G10:G12 with rows of A1:D6 filtered out); YCGrid filled the cells, hidden ones too
+        if Worksheet(self._sheet).FilterMode:
+            raise ApplicationDefinedError("DataSeries can't be used while a filter hides rows (ShowAllData first)")
         if len(self._areas) > 1:  # each area its own series, its direction its own (Excel 16, measured 2026-11-29)
             for ar in self._areas:
                 Range._from(self._sheet, [ar]).DataSeries(Rowcol, Type, Date, Step, Stop, Trend)

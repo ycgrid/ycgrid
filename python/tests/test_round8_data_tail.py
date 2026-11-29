@@ -2075,6 +2075,16 @@ class ExcelDiffMoreTest(_Live):
         self.assertEqual(self.col("E4:E5"), [91, 191])  # along the rows of D4:E5, from D4's 90 and D5's 190
         self.assertEqual(self.ws.Range("B2").Value2, 10)  # A1:B2 starts with text: nothing
 
+    def test_no_series_while_a_filter_hides_rows(self):
+        self.ws.Range("A1:E6").AutoFilter(2, ">15")
+        for addr in ("B2:C3", "G10:G12"):
+            with self.assertRaises(Exception):
+                self.ws.Range(addr).DataSeries()
+        self.assertEqual(self.ws.Range("C2").Value2, 1.5)
+        self.ws.ShowAllData()
+        self.ws.Range("B2:C3").DataSeries()
+        self.assertEqual(self.ws.Range("C2").Value2, 11)
+
     def test_an_advanced_filter_over_several_areas_is_refused(self):
         with self.assertRaises(Exception):
             self.ws.Range("A1:B2,D4:E5").AdvancedFilter(1, None, None, True)
@@ -2083,6 +2093,35 @@ class ExcelDiffMoreTest(_Live):
             with self.assertRaises(Exception):
                 self.ws.Range(one).AdvancedFilter(1, None, None, True)
         self.ws.Range("A1:A2").AdvancedFilter(1, None, None, True)
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class TextThroughATableTest(_Live):
+    """A text written down a whole column through a table (excel_diff's table state, Excel 16 measured 2026-11-29)."""
+
+    def setUp(self):
+        super().setUp()
+        rows = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004]]
+        self.ws.Range("A1:E6").Value = rows
+        self.ws.Range("D2:D6").Formula = "=B2*C2"
+        self.ws.ListObjects.Add(1, self.ws.Range("A1:E6"), None, 1)
+
+    def test_a_whole_column_grows_the_table_to_the_sheets_end_at_once(self):
+        # it grew a row a write, each growth rebuilding every index, and never ended
+        t0 = time.time()
+        self.ws.Range("B:B").Value2 = "'=1+1"
+        self.assertLess(time.time() - t0, 30)
+        self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A:$E")  # A1:E1048576, as Excel writes whole columns
+        self.assertEqual(self.ws.Range("B7").Value2, "=1+1")
+        self.assertEqual(self.ws.Range("D7").Formula, "=B7*C7")  # the calculated column goes on
+        self.assertEqual(self.ws.Range("D1048576").Formula, "=B1048576*C1048576")
+
+    def test_whole_rows_leave_the_table_as_wide_as_it_was(self):
+        self.ws.Range("2:3").Value2 = "'=1+1"
+        self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A$1:$E$6")
+        self.assertEqual(self.ws.Range("F2").Value2, "=1+1")
+        self.assertIsNone(self.ws.Range("F1").Value2)
 
 
 if __name__ == "__main__":

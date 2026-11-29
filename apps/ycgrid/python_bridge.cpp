@@ -1020,6 +1020,8 @@ void PythonBridge::ControllerLoop() {
     ::GetNamedPipeClientProcessId(h, &c->pid);
     std::lock_guard<std::mutex> lk(ctl_mu_);
     ctl_workers_.emplace_back([this, c] {
+      // named, so that scripts/ui_sampler.py --thread yc-request samples a request working long on this thread
+      ::SetThreadDescription(::GetCurrentThread(), L"yc-request");
       ServeController(c);
       ConnClosed(*c);
       ::CloseHandle(c->read);
@@ -3032,8 +3034,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         } else {
           if (merges_in.empty() && !s->protection->on) {
             // the cells at once, as Ctrl+Enter fills them: a paste a cell marked what read the range at every cell, and
-            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended
+            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended. A table beside
+            // them grows once, as for Ctrl+Enter
+            const bool grow_once = !d.defer_table_growth && !s->tables->empty();
+            if (grow_once) d.defer_table_growth = true;
             d.FillFrom(sheet, sr, sc, {r});
+            if (grow_once) {
+              d.DropDeferredGrowth();
+              d.NoteDeferredWrite(sheet, {r});
+              d.GrowDeferredTables();
+            }
           } else {
             const auto clip = d.Copy(sheet, Rect::Cell(sr, sc));
             for (uint32_t i = r.r0; i <= r.r1; ++i) {
@@ -3062,6 +3072,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
       } else {
+        // beside a table the cells' growth waits and is done once for the whole write (Range("B:B").Value = "'=1+1"
+        // through a table grew it a row at a time, each growth rebuilding every index: it never ended); Excel 16 grows
+        // it to the sheet's end (measured 2026-11-29, excel_diff's table state)
+        const bool grow_once = !d.defer_table_growth && r.Count() > 1 && s && !s->tables->empty();
+        if (grow_once) d.defer_table_growth = true;
         for (uint32_t i = 0; i < r.Rows() && err_code.empty(); ++i) {
           for (uint32_t j = 0; j < r.Cols(); ++j) {
             const MV* v = cell(i, j);
@@ -3093,6 +3108,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               }
             }
           }
+        }
+        if (grow_once) {
+          d.DropDeferredGrowth();
+          d.NoteDeferredWrite(sheet, {r});
+          d.GrowDeferredTables();
         }
       }
       if (err_code.empty()) {
