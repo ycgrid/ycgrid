@@ -148,7 +148,30 @@ RULES = [
     Rule("ps-null",
          "A probe releases COM objects with if ($null -ne $o): $o -ne $null on a Range makes PowerShell walk every cell.",
          r"-ne\s+\$null", files=["scripts/**/*.py", "scripts/**/*.ps1"]),
+    Rule("trading-code",
+         "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
+         "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "
+         "position and four order types, and could never fit every market; its examples' copy is in examples/lib.",
+         r"^\s*class\s+(\w*OrderManager|\w*Risk(Limits|Manager)|\w*Gateway|\w*Exchange|\w*BarBuilder|\w*Feed|Market"
+         r"|Order|Fill|Position|\w*Backtest\w*|\w*Simulator)\b",
+         files=["python/yc/**/*.py"]),
 ]
+
+TRADING_MODULES = ("trading-code", "A module of yc named after trading code (ADR 0015): that code is the developer's, "
+                   "and the examples carry theirs in examples/lib.")
+_TRADING_NAMES = {"trading", "sim", "simulator", "bars", "feeds", "gateways", "orders", "risk", "backtest", "positions",
+                  "broker", "brokers", "oms", "execution"}
+
+
+def trading_modules() -> list:
+    """The TRADING_MODULES lesson: python/yc/<name>.py or python/yc/<name>/ named after trading code."""
+    out = []
+    base = os.path.join(ROOT, "python", "yc")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        stem = name[:-3] if name.endswith(".py") else name
+        if stem in _TRADING_NAMES and (name.endswith(".py") or os.path.isdir(os.path.join(base, name))):
+            out.append(f"python/yc/{name}: [{TRADING_MODULES[0]}] {TRADING_MODULES[1]}")
+    return out
 
 
 def files_for(rule):
@@ -205,7 +228,7 @@ def main() -> int:
             print(f"{r.id}: {r.lesson}")
         print(f"{KEY_ONCE[0]}: {KEY_ONCE[1]}")
         return 0
-    problems = keys_in_two_files()
+    problems = keys_in_two_files() + trading_modules()
     for rule in RULES:
         ok_mark = re.compile(r"lesson-ok:\s*" + re.escape(rule.id) + r"\b")
         for rel in files_for(rule):

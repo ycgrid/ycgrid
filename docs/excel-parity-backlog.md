@@ -234,6 +234,11 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Trading code in YCGrid (decided 2026-11-29, [ADR 0015](adr/0015-trading-code-is-the-developers.md)): a market data
+  feed handler, a bar builder, a market simulator or backtester, an order manager, a risk manager, positions and P&L.
+  YCGrid is the screen and its speed; no one version fits every market (0.001 BTC or whole lots, tick tables,
+  open / close positions, hedging accounts, order types, fees), and none of it needs the C++ side. `yc.trading`,
+  `yc.sim`, `yc.bars` and `yc.feeds` were removed; the examples carry their own in `examples/lib`.
 - Amounts with the euro sign (U+20AC before 5) and digits of other scripts (Arabic-Indic U+0661 U+0662) typed or in a CSV: Excel 16
   reads them as numbers (measured 2026-11-19), YCGrid as text. The data traders and researchers here type and
   load is in dollars and ASCII digits.

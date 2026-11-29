@@ -35,7 +35,7 @@ scripts\build_wheel.cmd in the source tree (pip install ycgrid-*.whl).
 Folder contents
 ---------------
 ycgrid.exe          the program (the icon font embedded, no other DLLs needed)
-python\yc\         the Python package (Excel object model, yc.data, yc.plot, yc.replay, yc.trading...)
+python\yc\         the Python package (Excel object model, yc.data, yc.plot, yc.replay, yc.safety...)
 runtime\           (when packed with Python) portable Python 3.12; the Python on your system is not affected
 skill\, mcp\       the YCGrid skill and MCP tool definitions for AI agents
 examples\          the example projects: the demo, the trading screen and the research and trading screens

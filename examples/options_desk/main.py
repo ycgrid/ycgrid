@@ -9,7 +9,7 @@ scenario grid are cells, refreshed every two seconds. The chain itself is in ../
 txo_market_maker.
 
 Open options_desk.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ import time
 import numpy as np
 import pandas as pd
 
-from yc import excel, plot, safety, sim
+from yc import excel, plot, safety
 from yc.data import write_frame
+import ex_sim as sim
 
 import ex_math as qm
 from ex_trading import CALLS, PUTS, chain_table

@@ -2,12 +2,13 @@
 """Research to trading: the moving-average rule of the backtest runs live on paper, unchanged.
 
 The same crossover() the backtest uses decides on every completed 3-second bar of a simulated futures market; the
-difference between its target and the position goes to the paper gateway through an OrderManager with risk limits.
-The loop is a dozen lines (on_bar below): YCGrid supplies the bars, the bound Decisions table, the chart with buy /
-sell marks (Axes.signals) and the position, and the safety pieces (risk limits, heartbeat, change log).
+difference between its target and the position goes to a paper gateway through the examples' order code
+(../lib/ex_orders.py, with risk limits). The loop is a dozen lines (on_bar below): YCGrid supplies the bound
+Decisions table, the chart with buy / sell marks (Axes.signals) and the position, and the safety pieces (operator
+mode, heartbeat, change log); the bars, the orders and the risk limits are the examples' code.
 
 Open live_strategy.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -16,8 +17,10 @@ import time
 
 import numpy as np
 
-from yc import bars, plot, safety, trading
+from yc import plot, safety
 from yc.data import bind
+import ex_bars as bars
+import ex_orders as trading
 
 import ex_math as qm
 from ex_util import T, chart, dark_table, fresh_sheet, header, thread, title, write
@@ -36,7 +39,7 @@ def run(seconds: float = 0, bar_seconds: float = 3.0, fast: int = 5, slow: int =
     bb = bars.BarBuilder(seconds=bar_seconds, keep=2000)
     ws = fresh_sheet("Live Strategy", trading=True)
     title(ws, f"The backtest's MA {fast}/{slow} rule, live on paper ({bar_seconds:g}-second bars)",
-          "On each completed bar: target = crossover(bars); the difference to the position goes to the OrderManager.")
+          "On each completed bar: target = crossover(bars); the difference to the position is sent as an order.")
     header(write(ws, "A4", [["Last", "Position", "Avg cost", "Open P&L", "Bars", "Decisions"]]))
     decisions = bind(ws, None, key="Bar", name="LiveDecisions", at="A8",
                      columns=["Bar", "Time", "Close", "Target", "Position", "Order", "Note"],

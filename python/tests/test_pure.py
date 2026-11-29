@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Pure-Python parts of the package, without a running YCGrid: the paper market and exchange (yc.sim), the project
-environment scan (yc.env), the column frame codec (yc.data), the MCP tools' helpers and the command line's parsers."""
+"""Pure-Python parts of the package, without a running YCGrid: the project environment scan (yc.env), the column frame codec (yc.data), the MCP tools' helpers and the command line's parsers."""
 import io
-import math
 import os
 import sys
 import tempfile
@@ -11,80 +9,9 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from yc import data, env, sim  # noqa: E402
+from yc import data, env  # noqa: E402
 from yc._conn import YcError  # noqa: E402
 from yc.mcp import tools  # noqa: E402
-
-
-class SimMarketTest(unittest.TestCase):
-    def test_market_steps_and_stays_on_the_tick(self):
-        m = sim.Market(spot=100.0, vol=0.2, tick=0.5, seed=3)
-        last = [m.step(0.25) for _ in range(200)]
-        self.assertTrue(all(abs(x / 0.5 - round(x / 0.5)) < 1e-9 for x in last), "prices land on the tick")
-        self.assertTrue(all(x > 0 for x in last))
-        self.assertEqual(m.last, last[-1])
-        m2 = sim.Market(spot=100.0, vol=0.2, tick=0.5, seed=3)
-        self.assertEqual([m2.step(0.25) for _ in range(200)], last, "the same seed gives the same path")
-
-    def test_option_chain_prices_are_consistent(self):
-        m = sim.Market(spot=23000.0, vol=0.18, seed=1)
-        strikes = [22800, 23000, 23200]
-        chain = m.option_chain(strikes, days=7.0)
-        self.assertEqual(list(chain["Strike"]), strikes)
-        for cp in ("C", "P"):
-            self.assertTrue(all(chain[f"{cp} Bid"] <= chain[f"{cp} Ask"]), cp)
-            self.assertTrue(all(chain[f"{cp} IV"] > 0))
-            self.assertEqual(len(chain[f"{cp} OI"]), 3)
-        self.assertTrue(all(chain["C Delta"] > 0) and all(chain["P Delta"] < 0))
-        self.assertGreater(chain["C Last"][0], chain["C Last"][2], "a lower strike call is worth more")
-        ivs = m.iv(strikes, 7.0)
-        self.assertEqual(len(list(ivs)), 3)
-        self.assertTrue(all(0 < v < 2 for v in ivs))
-        book = m.book(levels=5, size=10)
-        self.assertEqual(len(book[0]), 5)
-        self.assertLess(book[0][0][0], book[1][0][0], "best bid under best ask")
-
-    def test_black_scholes_put_call_parity_and_greeks(self):
-        S, K, T, r, vol = 100.0, 100.0, 0.5, 0.01, 0.2
-        c = sim._bs_price(S, K, T, r, vol, "C")
-        p = sim._bs_price(S, K, T, r, vol, "P")
-        self.assertAlmostEqual(c - p, S - K * math.exp(-r * T), places=6)
-        g = sim._greeks(S, K, T, r, vol, "C")
-        self.assertTrue(0.4 < g["delta"] < 0.7)
-        self.assertGreater(g["gamma"], 0)
-        self.assertGreater(g["vega"], 0)
-        self.assertLess(g["theta"], 0)
-        gp = sim._greeks(S, K, T, r, vol, "P")
-        self.assertAlmostEqual(g["delta"] - gp["delta"], 1.0, places=6)
-        self.assertAlmostEqual(sim._black76_price(S, K, T, r, vol, "C"), sim._bs_price(S, K, T, r, vol, "C", q=r), places=6)
-        self.assertAlmostEqual(sim._norm_cdf(0.0), 0.5, places=9)
-        self.assertAlmostEqual(sim._norm_cdf(1.96), 0.975, places=3)
-
-    def test_paper_exchange_fills_tracks_positions_and_flattens(self):
-        m = sim.Market(spot=100.0, vol=0.0, tick=1.0, seed=1)
-        fills, orders = [], []
-        x = sim.PaperExchange(m, latency=0.0, on_fill=fills.append, on_order=orders.append, multiplier=1.0)
-        oid = x.submit("TXF", "buy", 2)
-        self.assertTrue(oid.startswith("P"))
-        self.assertEqual(x.poll()[0].qty, 2)
-        self.assertEqual(x.position["TXF"], 2)
-        self.assertEqual(len(fills), 1)
-        lim = x.submit("TXF", "sell", 1, price=m.last + 50)
-        self.assertEqual(x.poll(), [], "a limit above the market waits")
-        self.assertTrue(x.cancel(lim))
-        self.assertFalse(x.cancel(lim), "already cancelled")
-        self.assertEqual(x.orders[lim].status, "Cancelled")
-        self.assertEqual(x.pnl("TXF", mark=m.last + 3), 6.0)
-        closing = x.flatten()
-        self.assertEqual(len(closing), 1)
-        x.poll()
-        self.assertEqual(x.position["TXF"], 0)
-        with self.assertRaises(ValueError):
-            x.submit("TXF", "hold", 1)
-        with self.assertRaises(ValueError):
-            x.submit("TXF", "buy", 0)
-        self.assertEqual(x.cancel_all(), 0)
-        self.assertTrue(all(o.status in ("Filled", "Cancelled") for o in orders))
 
 
 class EnvScanTest(unittest.TestCase):

@@ -72,7 +72,7 @@ def in_host() -> bool:
 
 
 def blotter(ws, om, at: str, name: str):
-    """A blotter: a bound table keyed by order id, fed by the OrderManager's on_order; rows colored by status with
+    """A blotter: a bound table keyed by order id, fed by the order code's on_order (ex_orders); rows colored by status with
     conditional formats (working cyan, filled yellow, rejected / cancelled gray). Returns the table."""
     cols = ["Id", "Time", "Symbol", "Side", "Qty", "Price", "Filled", "AvgPx", "Status", "Note"]
     t = bind(ws, None, key="Id", name=name, at=at, columns=cols, record=False,

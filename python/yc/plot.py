@@ -528,7 +528,8 @@ class Axes:
     def candles_live(self, topic: str, seconds: float = 60, volume_topic: Optional[str] = None, keep: int = 3000,
                      volume_ax: Optional["Axes"] = None, label=None, cumulative_volume: bool = False) -> Item:
         """Candles YCGrid builds itself from a topic's updates (Topics.Push from a feed, a script, the host or a
-        replay): bars of `seconds` by the rules of yc.bars.BarBuilder (the forming bar included), the newest `keep`.
+        replay): bars of `seconds` starting at multiples of `seconds` (Unix time; a late update counts in the forming
+        bar, which is shown), the newest `keep`.
         volume_topic: the traded size of each update (cumulative_volume=True: a running total), drawn as bars on
         volume_ax in the candle colors. The chart follows live data and replays while Python is busy or paused.
         set_data(...) still loads history first; plot.item_data(item) reads the bars back (x, open, high, low,

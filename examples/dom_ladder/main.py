@@ -1,24 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Click-to-trade ladder: a depth-of-market ladder on a simulated futures book, trading through yc.trading.
+"""Click-to-trade ladder: a depth-of-market ladder on a simulated futures book, trading on paper.
 
 The ladder is built from the pieces: a bound table keyed by price (My Bid | Bid | Price | Ask | My Ask) recentred
 around the last trade, conditional formats for the last price's row and the prices above / below it, and click
 actions on its columns (yc.interact.on_click). Left click a size in the Bid column to buy at that price, in the Ask
-column to sell; click your own working order (My Bid / My Ask) to cancel it. Orders go through an OrderManager with
-pre-trade risk limits (at most 5 lots an order, a position of 10, prices within 1% of the market) to a paper gateway
-(yc.sim): nothing reaches a real market. The blotter follows OrderManager.on_order. The Ladder itself is in
-../lib/ex_trading.py, shared with time_machine and txo_market_maker.
+column to sell; click your own working order (My Bid / My Ask) to cancel it. Orders go through the examples' own order
+code (../lib/ex_orders.py: risk limits of 5 lots an order, a position of 10, prices within 1% of the market) to its
+paper gateway: nothing reaches a real market, and your screen sends them with your own code. The blotter follows
+the order code's on_order. The Ladder itself is in ../lib/ex_trading.py, shared with time_machine and
+txo_market_maker.
 
 Open dom_ladder.ycg in YCGrid: Workbook_Open below builds the screen, with simulated data. The code the examples
-share is in ../lib (ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+share is in ../lib, which ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
 import threading
 import time
 
-from yc import excel, safety, trading
+from yc import excel, safety
 from yc.interact import on_click
+import ex_orders as trading
 
 from ex_trading import Ladder
 from ex_util import blotter, fresh_sheet, in_host, positions, thread, title

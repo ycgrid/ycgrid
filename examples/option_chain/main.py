@@ -6,11 +6,11 @@ Prices are colored by their change (red up, green down) with arrows, volumes and
 in-the-money side of each strike shaded and the at-the-money strike lit; expiry tabs switch the series. The pieces:
 one bound table keyed by strike (its header hidden and drawn in two rows of cells, so both sides read Bid / Ask /
 Last), conditional formats against the underlying's cell, formatted cells with click actions for the tabs, and
-yc.plot for the smile and the open interest. Quotes come from yc.sim's option chain (Black-Scholes on a skewed
+yc.plot for the smile and the open interest. Quotes come from the examples' simulator (../lib/ex_sim.py) (Black-Scholes on a skewed
 smile) around a simulated TAIEX future: no real prices.
 
-Open option_chain.ycg in YCGrid: Workbook_Open below builds the screen. The code the examples share is in ../lib
-(ex_util, ex_math, ex_backtest, ex_trading), which ycgrid.toml's [python] paths adds.
+Open option_chain.ycg in YCGrid: Workbook_Open below builds the screen. The code the examples share is in ../lib, which
+ycgrid.toml's [python] paths adds.
 """
 from __future__ import annotations
 
@@ -19,9 +19,10 @@ import time
 
 import numpy as np
 
-from yc import excel, plot, safety, sim
+from yc import excel, plot, safety
 from yc.data import bind
 from yc.interact import on_click
+import ex_sim as sim
 
 from ex_util import DARK, T, add_rule, chart, col_letter, fresh_sheet, in_host, rgb, thread
 
