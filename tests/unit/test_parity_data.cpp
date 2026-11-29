@@ -586,4 +586,457 @@ TEST_CASE("A table's own filter: clearing and Fill Down leave the rows it hides,
   CHECK(t.T("C3") == "y");  // hidden: kept
   CHECK(t.T("C4") == "top");
   CHECK(t.T("C5") == "w");
+  // one row shown (C4 of C3:C5): it takes the row above, hidden or not, as Fill Down over one row does (Excel 16,
+  // measured 2026-11-28 over 25 ranges)
+  t.Set("C3", "hidden first");
+  CHECK(t.d.FillDownShown(sh, Rect{2, 2, 4, 2}));
+  CHECK(t.T("C4") == "hidden first");
+}
+
+TEST_CASE("Fill Right over a filtered list leaves the rows it hides, as Excel's Ctrl+R") {
+  // Excel 16 (measured 2026-11-29 by keys): A1:E6 holds r*10+c, the filter hides row 2 (B2 = 22); Ctrl+R over
+  // B2:C3 fills C3 only, over C2:C9 copies B into C on the shown rows, over B2:D4 fills C3:D4; row 2 keeps its cells
+  auto run = [](const char* sel, const char* want_row2, const char* want_row3) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c + 1));
+      }
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 4}));
+    yc::model::FilterColumn fc;
+    fc.field = 1;
+    fc.kind = 1;
+    fc.values = {"12", "32", "42", "52", "62"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+    CHECK(t.d.FillRightShown(sh, yctest::Doc::Range(sel)));
+    std::string row2, row3;
+    for (int c = 0; c < 5; ++c) {
+      row2 += t.T((std::string(1, static_cast<char>('A' + c)) + "2").c_str()) + ",";
+      row3 += t.T((std::string(1, static_cast<char>('A' + c)) + "3").c_str()) + ",";
+    }
+    CHECK(row2 == want_row2);
+    CHECK(row3 == want_row3);
+  };
+  run("B2:C3", "21,22,23,24,25,", "31,32,32,34,35,");
+  run("C2:C9", "21,22,23,24,25,", "31,32,32,34,35,");
+  run("B2:D4", "21,22,23,24,25,", "31,32,32,32,35,");
+  // no row hidden: the plain Fill Right's work
+  yctest::Doc t;
+  t.Set("A1", "1");
+  CHECK_FALSE(t.d.FillRightShown(t.sheet(), yctest::Doc::Range("A1:B1")));
+}
+
+TEST_CASE("Ctrl+D and Ctrl+R over merged cells repeat the block they make, or fill nothing, or refuse, as Excel's") {
+  // Excel 16 (measured by keys 2026-11-29): A1:E6 holds r*10+c, B3:C4 merged (32 kept); the selection as the grid
+  // keeps it, grown over the merged cells
+  auto doc = [](yctest::Doc& t, std::initializer_list<const char*> merges) {
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) {
+        t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c + 1));
+      }
+    }
+    for (const char* m : merges) t.d.Merge(sh, yctest::Doc::Range(m));
+    return sh;
+  };
+  auto R = yctest::Doc::Range;
+  {  // B4:C6 (grown to B3:C6): the merged block B3:C4 goes into B5:C6, merged there
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C6"), 0));
+    CHECK(t.T("B5") == "32");
+    CHECK(t.T("C5") == "");
+    CHECK(t.T("B6") == "");
+    CHECK(t.d.S(sh)->merges->size() == 2);
+  }
+  {  // C3:E3 (grown to B3:E4), Ctrl+R: B3:C4 into D3:E4
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:E4"), 1));
+    CHECK(t.T("D3") == "32");
+    CHECK(t.T("E3") == "");
+    CHECK(t.T("E4") == "");
+  }
+  {  // the block is the whole selection: nothing, and no refusal (Ctrl+R over B2:C4, Ctrl+D over B3:E4, the merge alone)
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    const uint64_t blocks = t.d.protect_blocks();
+    CHECK(t.d.FillKeysOverMerges(sh, R("B2:C4"), 1));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:E4"), 0));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C4"), 0));
+    CHECK(t.d.protect_blocks() == blocks);
+    CHECK(t.T("B2") == "22");
+    CHECK(t.T("E3") == "35");
+  }
+  {  // refused: B3:C5 (two rows into one), B2:C9 and B2:D4 (single cells into merged and unmerged ones), B2:D4 across
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    for (const char* sel : {"B3:C5", "B2:C9", "B2:D4"}) {
+      const uint64_t blocks = t.d.protect_blocks();
+      CHECK(t.d.FillKeysOverMerges(sh, R(sel), 0));
+      CHECK(t.d.protect_blocks() == blocks + 1);
+      CHECK(t.d.block_merge_size());
+    }
+    CHECK(t.d.FillKeysOverMerges(sh, R("B2:D4"), 1));
+    CHECK(t.d.block_merge_size());
+    CHECK(t.T("B5") == "52");
+    CHECK(t.T("D2") == "24");
+  }
+  {  // B3:C4 and B5:C6 merged: B3:C6 fills the second from the first; B3:C8 (merged and unmerged below) and B3:D6 refuse
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4", "B5:C6"});
+    const uint64_t blocks = t.d.protect_blocks();
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C8"), 0));
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:D6"), 0));
+    CHECK(t.d.protect_blocks() == blocks + 2);
+    CHECK(t.d.FillKeysOverMerges(sh, R("B3:C6"), 0));
+    CHECK(t.T("B5") == "32");
+    // B2:C6: one row of single cells over merged cells of one size covering the rest: the plain fill (it unmerges)
+    CHECK_FALSE(t.d.FillKeysOverMerges(sh, R("B2:C6"), 0));
+  }
+  {  // no merged cell in the selection: the plain fill
+    yctest::Doc t;
+    const uint32_t sh = doc(t, {"B3:C4"});
+    CHECK_FALSE(t.d.FillKeysOverMerges(sh, R("A1:A6"), 0));
+  }
+}
+
+TEST_CASE("Rows inserted at a table's first data row take its calculated column, as Excel's") {
+  // Excel 16 (measured 2026-11-29 through Range("2:3").Insert, A1:E6 a table with =B2*C2 down D): D2 and D3 get
+  // =B2*C2 and =B3*C3; they were left empty, while rows inserted further down took it
+  auto table = [](yctest::Doc& t, bool other_in_d3) {
+    const uint32_t sh = t.sheet();
+    const char* head[] = {"Name", "Qty", "Price", "Total", "When"};
+    for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), head[c]);
+    for (int r = 2; r <= 6; ++r) {
+      const std::string n = std::to_string(r);
+      t.Set(("B" + n).c_str(), std::to_string(r * 10));
+      t.Set(("C" + n).c_str(), "2");
+      t.Set(("D" + n).c_str(), other_in_d3 && r == 3 ? "=B3+C3" : "=B" + n + "*C" + n);
+    }
+    REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+    return sh;
+  };
+  {
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    t.d.InsertRows(sh, 1, 2);
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+    CHECK(t.F("D4") == "=B4*C4");
+    CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E8"));
+  }
+  {  // Ctrl+Shift+= on the table's first data row (a table row inserted above it) alike
+    yctest::Doc t;
+    const uint32_t sh = table(t, false);
+    REQUIRE(t.d.TableInsertRow(sh, t.d.S(sh)->tables->front().id, 0));
+    CHECK(t.F("D2") == "=B2*C2");
+    CHECK(t.F("D3") == "=B3*C3");
+  }
+  {  // the first two data rows hold different formulas: no calculated column to continue
+    yctest::Doc t;
+    const uint32_t sh = table(t, true);
+    t.d.InsertRows(sh, 1, 1);
+    CHECK(t.F("D2").empty());
+  }
+}
+
+TEST_CASE("The unlocked parts of a selection on a protected sheet, for Ctrl+Enter") {
+  // Excel 16 (measured by keys 2026-11-29): B2:C4 unlocked, 7 with Ctrl+Enter over B2:D4 fills B2:C4 and says the
+  // sheet is protected; over C2:C5 it fills C2:C4
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto R = yctest::Doc::Range;
+  t.d.ModifyStyle(sh, R("B2:C4"), [](yc::model::Style& s) { s.locked = false; });
+  // not protected: the areas as they are
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:D4")});
+  REQUIRE(t.d.ProtectSheet(sh, yc::model::SheetProtection{}, ""));
+  const uint32_t blocks = t.d.protect_blocks();
+  CHECK(t.d.UnlockedParts(sh, {R("B2:C4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks);
+  CHECK(t.d.UnlockedParts(sh, {R("B2:D4")}) == std::vector<yc::core::Rect>{R("B2:C4")});
+  CHECK(t.d.protect_blocks() == blocks + 1);
+  CHECK(t.d.UnlockedParts(sh, {R("C2:C5"), R("A3:E3")}) == std::vector<yc::core::Rect>{R("C2:C4"), R("B3:C3")});
+  CHECK(t.d.UnlockedParts(sh, {R("D5:E6")}).empty());
+}
+
+TEST_CASE("Ctrl+Enter over a table's column and the rows under it grows the table, as Excel's") {
+  // Excel 16 (measured by keys 2026-11-29): 7 with Ctrl+Enter over C2:C9 beside a table in A1:E6 makes it A1:E9, its
+  // calculated column =B2*2 filled down to row 9; the table stayed A1:E6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(),
+            r == 1 ? std::string("h") + std::to_string(c + 1) : std::to_string(r * 10 + c + 1));
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+  t.d.defer_table_growth = true;
+  t.d.Begin("Enter");
+  t.d.SetInput(sh, 1, 2, "7");
+  t.d.FillFrom(sh, 1, 2, {yctest::Doc::Range("C2:C9")});
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.S(sh)->tables->size() == 1);
+  CHECK(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:E9"));
+  CHECK(t.T("C9") == "7");
+}
+
+TEST_CASE("Fill Right copying a column part inside a table and part outside it is refused, as Excel's") {
+  // Excel 16 (measured 2026-11-29 by Ctrl+R, a table in A1:E6): C2:C9 copies B2:B9 and A5:B7 copies A5:A7, both
+  // refused with "...fill data in a way that tables don't support"; E2:F4 copies E2:E4, inside it, and fills
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(),
+            r == 1 ? std::string("h") + std::to_string(c + 1) : std::to_string(r * 10 + c + 1));
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2"));
+  const uint64_t blocks = t.d.protect_blocks();
+  t.d.FillRight(sh, yctest::Doc::Range("B2:C9"), false);
+  CHECK(t.d.block_table_fill());
+  t.d.FillRight(sh, yctest::Doc::Range("A5:B7"));
+  CHECK(t.d.protect_blocks() == blocks + 2);
+  CHECK(t.T("C2") == "23");
+  CHECK(t.T("B5") == "52");
+  t.d.FillRight(sh, yctest::Doc::Range("E2:F4"));
+  CHECK(t.d.protect_blocks() == blocks + 2);
+  CHECK(t.T("F3") == "35");
+}
+
+TEST_CASE("Fill Up over rows that hold a whole array entered with Ctrl+Shift+Enter writes over it") {
+  // Excel 16 (measured 2026-11-28): FillUp over rows 2:6 through {=B2:B4*2} in G2:G4 copies row 6 over all of it;
+  // each line met part of the array and was refused, the lines past it filled before the call raised
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 2; r <= 6; ++r) t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r * 10).c_str());
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("G2:G4"), "B2:B4*2", &err));
+  t.d.Begin("fill");
+  t.d.FillEdge(sh, Rect{1, 0, 5, yc::core::kMaxCols - 1}, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  for (int r = 2; r <= 5; ++r) {
+    INFO(r);
+    CHECK(t.N(("B" + std::to_string(r)).c_str()) == 60);
+    CHECK(t.d.GetFormulaA1(sh, static_cast<uint32_t>(r - 1), 6).empty());
+    CHECK(t.T(("G" + std::to_string(r)).c_str()).empty());
+  }
+  // a fill down from the array's first row cuts it: refused, nothing written
+  t.d.Undo();
+  t.d.Recalc();
+  t.d.Begin("fill");
+  t.d.FillEdge(sh, Rect{1, 0, 5, yc::core::kMaxCols - 1}, 0);
+  t.d.Commit();
+  CHECK(t.N("B5") == 50);
+  CHECK(t.d.GetFormulaA1(sh, 1, 6) == "=B2:B4*2");
+}
+
+TEST_CASE("Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along") {
+  // they followed whole rows and columns only: a note stayed at B3 when B2:C3 was deleted up (Excel 16 takes it with
+  // the cells and moves those below up, measured 2026-11-29 by scripts/excel_diff.py's rules state)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto note_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->notes->count((uint64_t{r} << 16) | c) > 0; };
+  auto link_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->links->count((uint64_t{r} << 16) | c) > 0; };
+  auto rich_at = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->rich->count((uint64_t{r} << 16) | c) > 0; };
+  t.Set("B3", "x");
+  t.d.SetNote(sh, 2, 1, "a", "in the deleted cells");  // B3
+  t.d.SetNote(sh, 4, 1, "a", "below them");            // B5
+  t.d.SetNote(sh, 4, 4, "a", "beside the band");       // E5
+  model::Hyperlink link;
+  link.address = "https://example.com/";
+  t.d.SetHyperlink(sh, 5, 2, link);  // C6
+  t.Set("B7", "ab");
+  model::RichText rt;
+  rt.text = "ab";
+  rt.runs.push_back(model::RichRun{});
+  rt.runs.push_back(model::RichRun{});
+  rt.runs.back().start = 1;
+  rt.runs.back().bold = 1;
+  t.d.SetRichText(sh, 6, 1, rt);  // B7
+  REQUIRE(note_at(2, 1));
+  REQUIRE(rich_at(6, 1));
+  t.d.Begin("delete");
+  t.d.DeleteCells(sh, Rect{1, 1, 2, 2}, true);  // B2:C3 up
+  t.d.Commit();
+  // B3's note went with the deleted cells, B5's moved up to B3, E5's (outside B:C) stayed
+  CHECK(t.d.S(sh)->notes->size() == 2);
+  REQUIRE(note_at(2, 1));
+  CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 1).text == "below them");
+  CHECK_FALSE(note_at(4, 1));
+  CHECK(note_at(4, 4));
+  CHECK(link_at(3, 2));  // C6 -> C4
+  CHECK_FALSE(link_at(5, 2));
+  CHECK(rich_at(4, 1));  // B7 -> B5
+  CHECK_FALSE(rich_at(6, 1));
+  REQUIRE(t.d.Undo());
+  CHECK(note_at(2, 1));
+  CHECK(note_at(4, 1));
+  CHECK(link_at(5, 2));
+  CHECK(rich_at(6, 1));
+  t.d.Begin("insert");
+  REQUIRE(t.d.InsertCells(sh, Rect{0, 1, 0, 2}, true));  // B1:C1 down
+  t.d.Commit();
+  CHECK(note_at(3, 1));  // B3 -> B4
+  CHECK(note_at(5, 1));  // B5 -> B6
+  CHECK(note_at(4, 4));  // E5 stays
+  CHECK(link_at(6, 2));  // C6 -> C7
+  CHECK(rich_at(7, 1));  // B7 -> B8
+}
+
+TEST_CASE("An area of the print area deleted with its cells takes the whole print area, as Excel's Print_Area name") {
+  // measured 2026-11-29: B3:B5,D1:D2 has no print area after rows 3:5, column B or B2:B6 shifted up are deleted;
+  // B4 deleted up leaves B3:B4,D1:D2; YCGrid dropped the deleted area alone and kept D1:D2
+  for (int op = 0; op < 4; ++op) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.UpdatePageSetup(sh, [](model::PageSetup& ps) {
+      ps.has_area = true;
+      ps.area = Rect{2, 1, 4, 1};
+      ps.more_areas = {Rect{0, 3, 1, 3}};
+    });
+    if (op == 0) t.d.DeleteRows(sh, 2, 3);
+    if (op == 1) t.d.DeleteCols(sh, 1, 1);
+    if (op == 2) t.d.DeleteCells(sh, Rect{1, 1, 5, 1}, true);
+    if (op == 3) t.d.DeleteCells(sh, Rect{3, 1, 3, 1}, true);
+    const auto& ps = *t.d.S(sh)->page_setup;
+    INFO(op);
+    if (op < 3) {
+      CHECK_FALSE(ps.has_area);
+      CHECK(ps.more_areas.empty());
+    } else {
+      REQUIRE(ps.has_area);
+      CHECK(ps.area == Rect{2, 1, 3, 1});
+      REQUIRE(ps.more_areas.size() == 1);
+      CHECK(ps.more_areas[0] == Rect{0, 3, 1, 3});
+    }
+  }
+}
+
+namespace {
+// which of A1:F8 hold validation (V), a conditional format (F) and a note (N): what excel_diff's rules state reads
+std::string RuleMarks(const engine::Document& d, uint32_t sh) {
+  const model::Sheet& s = *d.S(sh);
+  std::string out;
+  for (uint32_t r = 0; r < 8; ++r) {
+    for (uint32_t c = 0; c < 6; ++c) {
+      std::string m;
+      for (const auto& v : *s.validations)
+        if (std::any_of(v.ranges.begin(), v.ranges.end(), [&](const Rect& x) { return x.Contains(r, c); })) m += "V";
+      for (const auto& f : *s.cond_formats)
+        if (std::any_of(f.ranges.begin(), f.ranges.end(), [&](const Rect& x) { return x.Contains(r, c); })) m += "F";
+      if (s.notes->count((uint64_t{r} << 16) | c)) m += "N";
+      if (!m.empty()) out += yc::core::CellA1(r, c) + "=" + m + " ";
+    }
+  }
+  return out;
+}
+
+// excel_diff's list A1:E6 with validation on B2:B6, a rule on C2:C6 and a note on B3
+uint32_t RulesState(yctest::Doc& t) {
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"AAPL", "MSFT", "TSMC", "NVDA", "AMZN"};
+  t.Set("A1", "Name");
+  t.Set("B1", "Qty");
+  t.Set("C1", "Price");
+  for (uint32_t i = 0; i < 5; ++i) {
+    t.d.SetInput(sh, i + 1, 0, names[i]);
+    t.d.SetInput(sh, i + 1, 1, std::to_string((i + 1) * 10));
+    t.d.SetInput(sh, i + 1, 2, std::to_string(i + 1));
+  }
+  model::DvRule dv;
+  dv.type = model::DvType::List;
+  dv.formula1 = "10,20,30,40,50";
+  t.d.SetValidation(sh, Rect{1, 1, 5, 1}, dv);
+  model::CfRule cf;
+  cf.ranges = {Rect{1, 2, 5, 2}};
+  cf.formula1 = "2";
+  t.d.AddCondFormat(sh, cf);
+  t.d.SetNote(sh, 2, 1, "a", "n");
+  return sh;
+}
+}  // namespace
+
+TEST_CASE("Rules, notes and fills follow the cells as Excel's do (excel_diff's rules state, measured 2026-11-29)") {
+  SECTION("cells inserted right through part of a rule's range move that part") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    REQUIRE(t.d.InsertCells(sh, Rect{1, 1, 2, 2}, false));  // B2:C3 shifted right
+    CHECK(RuleMarks(t.d, sh) == "D2=V E2=F D3=VN E3=F B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("cells deleted left through part of a rule's range take that part") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.DeleteCells(sh, Rect{1, 1, 2, 2}, false);  // B2:C3 shifted left
+    CHECK(RuleMarks(t.d, sh) == "B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("a sort keeps the conditional formats on their cells and moves the notes with their lines") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.Sort(sh, Rect{0, 0, 5, 4}, {engine::SortKey{0, false}}, true);  // by name: AAPL AMZN MSFT NVDA TSMC
+    // MSFT (row 3, the note) is the third line now
+    CHECK(RuleMarks(t.d, sh) == "B2=V C2=F B3=V C3=F B4=VN C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("inserted lines join the rules of the neighbor they take their formats from") {
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertCols(sh, 2, 1);  // C: the rule moves to D, the new C takes B's validation
+      CHECK(RuleMarks(t.d, sh) == "B2=V C2=V D2=F B3=VN C3=V D3=F B4=V C4=V D4=F B5=V C5=V D5=F B6=V C6=V D6=F ");
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertRows(sh, 6, 1);  // row 7, under the list: B7 and C7 join
+      CHECK(RuleMarks(t.d, sh).find("B7=V C7=F ") != std::string::npos);
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      t.d.InsertCols(sh, 3, 1, 1);  // D taking its formats from the right (E): no rule
+      CHECK(RuleMarks(t.d, sh).find("D2") == std::string::npos);
+    }
+    {
+      yctest::Doc t;
+      const uint32_t sh = RulesState(t);
+      REQUIRE(t.d.InsertCells(sh, Rect{1, 3, 5, 3}, false));  // D2:D6 shifted right
+      CHECK(RuleMarks(t.d, sh).find("C2=F D2=F") != std::string::npos);
+    }
+  }
+  SECTION("a merge takes the rules and notes of the cells after its first") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.Begin("merge");
+    REQUIRE(t.d.Merge(sh, Rect{1, 1, 2, 2}));  // B2:C3
+    t.d.Commit();
+    CHECK(RuleMarks(t.d, sh) == "B2=V B4=V C4=F B5=V C5=F B6=V C6=F ");
+    REQUIRE(t.d.Undo());
+    CHECK(RuleMarks(t.d, sh) == "B2=V C2=F B3=VN C3=F B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("a fill right of a whole column repeats its validation") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.AutoFill(sh, Rect{0, 1, yc::core::kRowEnd, 1}, Rect{0, 1, yc::core::kRowEnd, 3}, 0);  // B:B to B:D
+    const std::string m = RuleMarks(t.d, sh);
+    INFO(m);
+    CHECK(m.find("C2=V D2=V") != std::string::npos);
+    CHECK(m.find("C6=V D6=V") != std::string::npos);
+  }
+  SECTION("a fill down keeps the rule on the cells it fills") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.AutoFill(sh, Rect{1, 1, 2, 2}, Rect{1, 1, 4, 2}, 0);  // B2:C3 to B2:C5
+    const std::string m = RuleMarks(t.d, sh);
+    CHECK(m.find("C4=F") != std::string::npos);
+    CHECK(m.find("C5=F") != std::string::npos);
+    CHECK(m.find("C6=F") != std::string::npos);
+  }
 }

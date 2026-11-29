@@ -4,6 +4,7 @@
 // give the same rows back.
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/dep_index.h"
 #include "engine/navigate.h"
 #include "engine/page_layout.h"
 #include "engine/pivot_engine.h"
@@ -1360,7 +1361,14 @@ TEST_CASE("Showing and hiding the levels of a group of all 1,048,576 rows is fas
   CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(21));
   t.d.ShowOutlineLevel(sh, true, 1);
   t0 = std::chrono::steady_clock::now();
-  t.d.SetGroupCollapsed(sh, true, 0, 1, false);  // expand the outer group: its own rows show, the inner stays
+  t.d.SetGroupCollapsed(sh, true, 0, 1, false);  // expand the outer group: the inner one, hidden by the level
+  CHECK(Seconds(t0) < Limit(1.0));                 // button and not closed by its own, opens with it (Excel 16)
+  CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(1048575));
+  CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(15));
+  t.d.ShowOutlineLevel(sh, true, 2);  // the level 2 button closes the inner group: it stays closed
+  t.d.SetGroupCollapsed(sh, true, 0, 1, true);
+  t0 = std::chrono::steady_clock::now();
+  t.d.SetGroupCollapsed(sh, true, 0, 1, false);
   CHECK(Seconds(t0) < Limit(1.0));
   CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(1048575));
   CHECK(t.d.wb().sheets[0]->rows->IsHidden(15));
@@ -1450,4 +1458,30 @@ TEST_CASE("a million formulas that each read their own cell are found circular i
   CHECK(t.F("G1048576") == "=G1048576+1");
   CHECK(t.N("G1048576") == 0);
   CHECK(!t.d.circular_cells.empty());
+}
+
+TEST_CASE("Changed cells are found across a row's whole width without walking every column band") {
+  // basics seq535050: AutoSum over B5:XFD1048576 wrote a million row totals reading B:XFC each, and finding which
+  // of them a change reached walked 1,024 column bands per formula (18 s); a wide rectangle walks its row bands
+  yc::engine::ChangedCells ch;
+  ch.Add(0, 5, 5000);
+  ch.Add(0, 70000, 3);
+  ch.Finish();
+  CHECK(ch.AnyIn(0, yc::core::Rect{5, 1, 5, 16382}));
+  CHECK_FALSE(ch.AnyIn(0, yc::core::Rect{6, 1, 6, 16382}));
+  CHECK_FALSE(ch.AnyIn(0, yc::core::Rect{5, 5001, 5, 16382}));
+  CHECK(ch.AnyIn(0, yc::core::Rect{0, 4990, 300, 5010}));
+  CHECK(ch.AnyIn(0, yc::core::Rect{69000, 0, 71000, 16383}));
+  CHECK_FALSE(ch.AnyIn(1, yc::core::Rect{5, 1, 5, 16382}));
+  // a change in every column band (row 0) and a million one-row rectangles across the sheet below it: each walked the
+  // 1,024 column bands (seconds); along its row band it is one lookup
+  yc::engine::ChangedCells wide;
+  for (uint32_t c = 0; c < 16384; c += 16) wide.Add(0, 0, c);
+  wide.Finish();
+  const auto t0 = std::chrono::steady_clock::now();
+  uint32_t hits = 0;
+  for (uint32_t r = 256; r < 256 + 1000000; ++r) hits += wide.AnyIn(0, yc::core::Rect{r, 1, r, 16382}) ? 1 : 0;
+  CHECK(hits == 0);
+  CHECK(Seconds(t0) < Limit(0.5));
+  CHECK(wide.AnyIn(0, yc::core::Rect{0, 1, 0, 16382}));
 }

@@ -7,6 +7,314 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.11.0 (2026-11-29)
+
+### Added
+- `RiskLimits(duplicate_window=seconds)`: an order the same as the last one sent, again within that time, is refused,
+  so a double-click on an order button sends one order. The `trading_desk` example uses it.
+- `plot.figures()` lists each plot's title and items (their kind and label), so a test checks what a figure shows,
+  and its view, its place on the screen, its drag lines and the date a linked row marks.
+- Excel 2003's menu keys after Alt (Alt, E, S, V for Paste Special, Values; Alt, O, C, A to AutoFit; Alt, D, F, F...)
+  run their commands, with Excel's hint while they are typed.
+- A dialog's range box takes a cell clicked or a range dragged on the sheet while it has the keyboard, as Excel's
+  RefEdit (Greater Than's value, a validation list, Goal Seek); its button still works too.
+- Excel's letters in the menus a person opens from the keyboard: Alt+Down, E, a few letters, Enter filters a list
+  (S and O sort, C clears); Shift+F10 (or the Menu key) then V pastes values, D deletes, I inserts; Ctrl+V, Ctrl, V
+  turns a paste into values (each Paste Options picture takes its letter, named in its tip: Values (V)).
+- Inserting a table, a chart or another object opens its tab (Table Design, Chart Design...), and the tab before it
+  comes back when the selection leaves the object, as in Excel.
+- Insert Table Rows Above, Insert Table Columns to the Left, Delete Table Rows and Delete Table Columns: in a table
+  the cell menu's Insert and Delete offer them (Shift+F10, I, A adds a row above), and Ctrl+- and Ctrl+Shift+= act on
+  the table's rows (its columns for a selection taller than wide) without a dialog, moving only the table's cells, as
+  in Excel.
+- Use table names in formulas (File > Options > Formulas, `Application.GenerateTableRefs`, on by default): pointing at
+  a table's cells while typing a formula writes structured references, as in Excel: `=[@Px]*[@Qty]` in the table,
+  `Table1[Px]` for a column's data, `Table1[#All]`, `Table1[[#Headers],[Qty]]`; part of a column or another row stays
+  cells.
+- Scrolled down in a table with its header row out of view, the column headings show the table's column names instead
+  of the letters, as in Excel.
+- AutoFormat As You Type: a web or e-mail address typed into a cell (`http://`, `https://`, `ftp://`, `www.`, `a@b.com`)
+  becomes a link with the Hyperlink style, as in Excel; the first Ctrl+Z takes back the link and keeps the text.
+  File > Options > Proofing turns it off (`Application.AutoFormatAsYouTypeReplaceHyperlinks`).
+- Extend data range formats and formulas: a row typed under a list takes the format the rows above share and, once
+  the cells it reads are typed, their formula (`=B6*C6` under four rows of `=B*C`), as in Excel. File > Options >
+  Advanced turns it off (`Application.ExtendList`).
+
+### Fixed
+- The command search in the title bar (Search, Alt+Q) closes when you click outside it. It opened itself again at
+  once, and every later click and key went to it: nothing but Escape worked, not even closing YCGrid.
+- Python: a text written down whole columns through a table (`Range("B:B").Value = "x"`) no longer freezes YCGrid: the
+  table grows once, to the sheet's end as Excel's does, instead of a row at a time; `Range.DataSeries` raises while a
+  filter hides rows, as Excel's.
+- Conditional formats and data validation follow the cells as in Excel: cells shifted through part of a rule's range
+  move that part, inserted rows and columns join the rules of the neighbor they take their formats from, a fill keeps
+  the rule on the cells it fills, and a sort leaves the rules on their cells and moves the notes with their rows.
+  Merging takes the rules and notes of the cells after the first, and a fill right of whole columns repeats their
+  validation, as Excel's.
+- AutoSum over a selection to the sheet's end that holds a million values took 18 s to recalculate its row totals;
+  finding which formulas a change reached walked every column band of each one.
+- Cells inserted or deleted with a shift take their notes, hyperlinks and fonts inside the text along (a note stayed
+  where the deleted cell was), and the print area and a PivotTable's source move with them, as in Excel; an area of
+  the print area deleted with its cells takes the whole print area, as Excel's.
+- Python: `Range("B:B").EntireRow.Insert()` inserts the rows (it did nothing); `Range.DataSeries` over several areas
+  fills each; `AdvancedFilter` over several areas or over one row raises, as Excel's; `Cells(0)` is the cell before the first in its
+  row (`Range("B2:C3").Cells(0)` is A2), as in Excel.
+- `Range("B:B").Formula = "=SUM(B:B)"` (one formula over whole columns or rows, read by every cell it writes) no
+  longer freezes YCGrid: the cells are written at once, as Ctrl+Enter writes them.
+- A circular reference on a sheet whose calculation is off stays reported when rows or columns are inserted or
+  deleted there, and Undo gives a formula reading a circular reference back the value it showed before the step.
+- Volatile formulas (NOW, RAND, OFFSET) are calculated again after a change, as in Excel, not after every request
+  that only reads: a million NOW() formulas made each script call and the status bar wait seconds.
+- `Range.Precedents`, `Dependents` and their `Direct` forms raise on a protected sheet, as Excel's do.
+- With Set precision as displayed on, a formula's result and a dynamic array's spilled values follow a new number
+  format of their cells (and its Undo and Redo); a value rounded to the old format stayed until the file was
+  opened again.
+- Rows inserted at a table's first data row (Insert, Ctrl+Shift+=) take its calculated column's formula, as rows
+  inserted further down did and as in Excel.
+- Go To Special (and `Range.SpecialCells`) returns the whole merged cell when it finds a cell inside one, as Excel
+  does.
+- Bold, Italic, the font, its size, the number formats, the borders and Format Cells over a filtered list go to the
+  rows it shows, each run of them outlined on its own, as Excel does; the rows the filter hid took them.
+- Ctrl+Enter on a protected sheet fills the unlocked cells of the selection and says the sheet is protected for the
+  others, as Excel does; it filled the active cell only. Ctrl+' under a dynamic array's spilled value copies the
+  array's formula, as Excel does; it copied the value.
+- Ctrl+Enter writes only the first cell of each merged cell in the selection, leaves an active cell that a filter
+  hides as it was, and grows a table when the selection runs past its last row, as Excel does.
+- Ctrl+' and Ctrl+Shift+" copy from the nearest cell above that a filter shows.
+- Ctrl+D and Ctrl+R over merged cells work as in Excel: a merged cell crossing the first row or column is copied
+  as a block, a selection that is only that block fills nothing, and merged cells of another size are refused with
+  Excel's message; they wrote into the merged cells.
+- Ctrl+R copying a column that is part inside a table and part below it is refused with Excel's message.
+- Ctrl+R over a filtered list fills the rows it shows and leaves the rows the filter hides, as Excel does; it
+  filled the hidden rows too.
+- Enter and Tab leave an active cell in a hidden row or column where it is, as Excel does; they moved to the next
+  cell shown.
+- A cell picked inside a merged cell makes the merged cell's first cell active, so the arrows, Home and
+  Shift+arrows go on from it as in Excel; Shift+Space and Ctrl+Space take every line a merged cell they cross spans.
+- Ctrl+A from an empty cell right of or under data selects the whole sheet, as Excel does; one inside the data or
+  on its first row or column takes the data, and keeps it when pressed again.
+- Python: `Hidden` over rows or columns whose first is shown reads False, as Excel's (some hidden read None), and
+  `MergeArea` raises for more than one cell or one merged cell.
+- Remove Duplicates refused (merged cells, a table's edge, a protected sheet) says only why, without "No duplicate
+  values found." beside it; Set Print Area and Add to Print Area over areas a script selected keep their order
+  (A1:B2,D5:E6 was set as D5:E6,A1:B2).
+- Remove Duplicates is refused on a protected sheet, across a table's edge and over merged cells of different
+  sizes, as in Excel. From Python: a first `Find` looks in formulas, as a new Excel does; `RowHeight` over a
+  filtered list leaves the rows it hides hidden and reads back over whole columns and several areas; ClearFormats,
+  FormulaArray and AutoFill over part of a merged cell raise; RemoveDuplicates on one cell takes its region; and
+  `Hyperlinks.Add` gives each area of its anchor a link.
+- A formula that would point past the sheet's edge in some row (`=C1` typed in the last row) no longer fills a
+  table's calculated column, which showed #REF! in its first rows; cells of a table's header row deleted left,
+  short of its height, are refused instead of deleting the column; from Python, cell deletes over several areas
+  in a table follow Excel's rules (up when no two share a row, never left).
+- Python over a filtered list: `Copy` copies the rows it shows, closed up and formulas as values; Delete of several
+  areas over the same rows deletes them once; EntireColumn.Insert over several areas through it raises; a fill
+  over areas the filter cuts no longer raises for a run at the top. Cells deleted over several areas go area by
+  area up to one refused, as Excel's.
+- Python: whole rows inserted over a filtered list are as many as the rows it shows there, as Excel's (`Rows("2:6")`
+  with row 2 filtered out inserts 4).
+- Cells inserted or deleted across a table's edge, part inside it and part outside, are refused as in Excel (an
+  insertion down as wide as the table goes in and grows it); deleting A5:E8 left under a table in A1:E6 deleted the
+  table. From Python, AutoFilter across a table's edge and a fill across from a column that crosses it raise.
+- Python: one formula written over one row of a table replaces each calculated column it writes in, as a formula
+  typed in one of its cells does (`Range("B2:D2").Formula`); only the row's cells changed.
+- Function Arguments keeps one size, five argument boxes and the rest scrolling, as Excel's: Shift+F3 on
+  `=SUM(A1,B1)` added a box after it opened and pushed OK and Cancel under its edge.
+- Go To Special and `SpecialCells`: an array's values are no constants, every cell of an array entered with
+  Ctrl+Shift+Enter is a formula, and areas that end on different rows no longer split the next ones (G2:G4 came
+  out G2:G3,G4). From Python, `Locked` over part of such an array raises, Fill Right / Left over whole columns of
+  a filtered list leaves the rows it hides, and `AutoFilter()` over several areas turns a filter that is on off.
+- Python: a fill over several areas follows Excel's rule: areas over the same columns take the first area's line,
+  others each fill from their own first line, and a one-line area at the sheet's edge raises.
+- Python: a Top 10 `AutoFilter` over a column that holds an error value raises, as Excel's does.
+- A fill over rows that hold a whole array entered with Ctrl+Shift+Enter writes over it, as Excel's; each row was
+  refused on its own and the rows past the array were filled. From Python, Insert and Delete over several areas
+  refuse all of them when one is refused (the last area was done first), whole rows or columns in several areas
+  through a table are refused, and `Merge` refuses a table's cells, as Excel's object model does.
+- Python: `Range.Next` and `Previous` on a protected sheet go to the unlocked cells, as Tab does; formats read over
+  several areas are None where the areas differ (the first area was read), and a mixed fill's `Interior.Color`
+  reads 0, as Excel's. A defined name can't be `_xlfn` or hold an ideographic space.
+- Python: `SpecialCells` over several areas takes a single cell among them as that cell (it searched the whole sheet),
+  and `Locked` and `FormulaHidden` raise over part of a merged cell and change nothing, as Excel's do.
+- Python: `Validation.Add` and `Modify` raise for a formula that gives an error at the range's first cell, as Excel's
+  do (a list that refers to cells is taken whatever they hold); YCGrid kept a rule that never let a value in.
+- An array entered with Ctrl+Shift+Enter that reads its own cell is calculated after the cells it reads further on:
+  `=TRANSPOSE(A1:B2)` beside `{=A1:B2*2}` in B1 showed 0 without spilling until something else calculated it again.
+- Python: one formula written over whole rows through a table's header row is relative to the first cell it
+  writes (cells past the table got 0), `Range.Text` over several areas is None when they show different text, and
+  `AddComment` over several one-cell areas puts the note on the first, as Excel's object model does.
+- Fill Down and Fill Up over a filtered list act on the cells the filter shows, as Excel does: one row shown takes the
+  row beside it (hidden or not), several take the first row shown; from Python, several areas take the cells shown
+  of each, and Fill Left or Right over one column the filter splits changes nothing.
+- Python against Excel's object model (`scripts/excel_diff.py`): a value written to whole rows or columns leaves a
+  merged cell they cut alone, `Select` takes in the merged cells it cuts, a fill over several areas on a protected
+  sheet changes nothing when one target is locked, and `HasArray` over a range an array covers in part is None.
+- A script can name a sheet History, as Excel's object model allows (the name stays reserved when a person renames a tab).
+- Color scales give Excel's colors to the unit: each channel's step toward the end color is cut toward zero (they were rounded, one unit off in most cells).
+- Conditional formats: Text that Does Not Contain highlights error cells, and a standard deviation rule over a range holding an error highlights nothing, as in Excel.
+- `Range.DisplayFormat`, `yc.data.read_range` / `read_table`, the Analysis ToolPak's input and a chart's linked texts read right after a script writes a formula see its value; they read it uncalculated (empty, and the conditional format not applied).
+- Properties Excel can set are set from Python too: `PivotCache.SourceData`, `SparklineGroup.SourceData` and
+  `Location`, `Scenario.Name` and `Comment`, `HPageBreak.Location` and `Type` raised. `scripts/check_excel_parity.py`
+  fails on a property Excel sets that YCGrid only reads, unless `[read_only]` gives the reason.
+- Flash Fill reads initials as the words' first letters (J.S. gives M.J. for Mary Jones, not M.S.) and takes what follows a separator (the domain after @), as Excel does.
+- A multi-area `Range.Select` (and `SpecialCells(...).Select`) makes the first area's first cell active, and
+  `Selection.Address` after it, after Go To Special or Ctrl+Shift+O lists the areas in Excel's order: the last
+  area's cell was active and the areas came round.
+- Python's methods take Excel's arguments in Excel's order: `Workbook.Close(SaveChanges, Filename)` saves under
+  Filename (and `Window.Close` with a Filename no longer raises), `Shapes.AddChart` takes the chart type first,
+  `Areas.Item(Index=...)` works, and `SaveAs`, `ExportAsFixedFormat`, `Hyperlink.Follow` and `AddPicture2` take
+  Excel's last arguments. `scripts/check_excel_parity.py` checks every method against Excel's own list.
+- `Range.Sort` takes Excel's arguments by position (MatchCase, Orientation, SortMethod and the DataOptions after OrderCustom), so a call written for Excel with all of them no longer raises.
+- Whole rows and columns copied and pasted bring their heights and widths (hidden ones stay hidden), and a cut of
+  whole rows or columns moves them, as in Excel; only the cells came along.
+- AutoFit Column Width leaves wrapped text and text with line breaks at the width it is laid out in, as Excel does,
+  instead of widening the column to its longest line.
+- A row that sizes itself shrinks back when its text is cleared (Delete, Clear Contents, Clear All,
+  `Range.ClearContents`) or a script writes a shorter value (`Range.Value`), as in Excel: two lines typed with
+  Alt+Enter left the row two lines high after Delete.
+- Increase and Decrease Font Size step through Excel's sizes (6, then the Font Size list) and change nothing past 72 or under 6, where they went on by 10 or 1.
+- Increase Indent over several cells makes every one left-aligned (Right ones too), and Decrease Indent over
+  several cells changes nothing while one of them is at 0, as in Excel; `Range.IndentLevel` and `InsertIndent` on
+  several cells do the same.
+- Arrow keys move a selected shape, chart or control one screen pixel (Ctrl too), and Shift+arrows make it 10% wider,
+  narrower, taller or lower about its center (Ctrl+Shift: 1%), as in Excel; an object a script selected
+  (`Shape.Select`) takes the keys before any click.
+- Go To Special > Data validation > Same takes every cell whose rule has the same settings, as Excel does, not only the cells the rule was first given to.
+- Find with Look in: Values passes over hidden rows and columns, as Excel does; Look in: Formulas still finds them.
+- Top 10 Percent filters show the whole part of the share (25% of 11 numbers shows 2, not 3), at least one, as Excel does.
+- Sorting by a custom list: descending puts the values not in the list first, as Excel does, and Case sensitive
+  takes only the list's items as they are written.
+- On a sheet protected without "Select locked cells", the keys walk the unlocked cells as in Excel: Right and Left
+  in reading order, Down, Up and Enter in column order, all the way round, Home to the first; Home, Ctrl+Home, Page
+  Down and Shift with an arrow no longer select locked cells.
+- Outlines remember which groups a person closed, as Excel does: closing and opening a grand total's group no longer
+  leaves its subtotals' groups closed when they were open, and a subtotal closed by its own button (or the level 2
+  button) stays closed. The state is saved in the workbook.
+- Auto Outline groups totals above their details (and left of them) as Excel does, setting Summary rows above
+  (columns to the left); the first total in reading order picks the side. `Range.AutoOutline` raises "Cannot create
+  an outline." when nothing can be grouped.
+- Ctrl+Shift+A after a function's name types its argument names without brackets around the optional ones
+  (`=SUM(number1,number2,...)`), as Excel does.
+- Hyperlinks follow their cells as in Excel: Delete, an empty entry and Clear Contents take a cell's link away (its
+  formats stay); a copy, Fill Down, the fill handle, a sort and Remove Duplicates bring the links with the cells, and
+  a plain cell pasted over a link removes it. `Hyperlinks.Add` and Insert Hyperlink give the cell the Hyperlink
+  style, and `Hyperlink.Delete` takes the cell's formats too, as Remove Hyperlinks does.
+- A sort kept the fonts inside a cell's text (part of it bold or red) where the cell was, not with its row.
+- `market_watch` example: rows clicked quickly while the quotes streamed drew the intraday chart twice at once, and
+  each click could add another copy of every line (every price tag shown twice or more).
+- `trading_desk` example: a round trip's realized profit stayed 0 (a fill that closed the position read the average
+  after the fill); a quantity typed wrong sent one lot instead of nothing; a double-click on BUY MKT sent two orders.
+- Click actions (`yc.interact.on_click`, click-to-trade) run on a press and a release on the same cell, as a button:
+  a drag that began on a ladder's size, to select cells, sent an order.
+- The click-to-trade ladder (`dom_ladder`, `trading_desk`, `txo_market_maker`) shows the total of every working
+  order at a price, not the last one's size; a double-click on `txo_market_maker`'s Start no longer starts and stops it.
+- `demo`: pausing and resuming live updates within a second added a second update chain each time, and a sorted
+  quote table measured every change against another stock's open.
+- `order_flow`: the working order's line stays in view and says when the order filled; `time_machine` shows the
+  ladder it replays; `quick_plot`, `strategy_lab`, `pairs_trading` and the other screens dock their charts beside the
+  sheet instead of floating them over its cells, so the tables and trade lists they show can be read and clicked.
+- A daily chart marks the clicked bar with its date, not "00:00"; a heatmap's long column labels no longer run
+  together.
+- Escape closes Insert Symbol and Mark Parameter's windows, as every dialog.
+- The mouse wheel scrolls the sheet while a drag selects cells; Ctrl+wheel zooms 10% for every notch, also in Page
+  Layout view, where it zoomed twice.
+- Alt held with a tab's letter (Alt+W pressed together) opens that tab's KeyTips; Alt in a dialog no longer lights
+  the ribbon's KeyTips behind it; KeyTips work in the Traditional Chinese UI (Alt, H, L, H, G reached nothing).
+- 12.5% typed into a percent cell by a Chinese IME (the whole text at once) is 12.5%, not the text "12.5%%".
+- `yc.launch(path)` raises when the file can't be opened, instead of handing back a blank workbook.
+- F5, Enter after a Go To selects again everything that was selected (all its areas), not only its active cell.
+- Shift+F2 on a cell with a note goes on typing after the note's text, not in front of it.
+- Function Arguments' OK enters the formula when it was opened while typing (Ctrl+A after =SUM), as Excel's does.
+- Esc in Goal Seek Status and Solver Results puts the original values back, as their Cancel; on Solver's and the
+  Scenario Manager's other pages it goes back a page instead of closing the dialog.
+- In the Traditional Chinese UI, sheets, tables, their headers and PivotTables added later are named in Chinese like
+  the first sheet (Sheet2, Table1 and Column1 were English).
+- A double-click on a chart's column formats its series (Format Data Series), as Excel's, not the single point.
+- Figures docked one after another no longer split a pane down to a few pixels (a splitter dragged there stopped a
+  debug build): a pane too small to split takes the figure as a tab.
+- The Clipboard, Format and Selection panes open beside the sheets instead of floating over their cells.
+- The Sort dialog selects the cells it sorts, without the header row while My data has headers is on.
+- A formula typed with a full-width = (a Chinese IME in full-width mode) is entered as a formula, as in Excel.
+- Typing beside a table grows it only over a line that holds nothing else, as Excel does: a total under the table
+  was taken in and became a circular reference. A refused formula no longer grows the table.
+- A click on a status bar statistic (Sum, Average...) copies its value, as in Excel 365.
+- A hidden YCGrid whose TEMP folder is missing no longer ends while starting.
+- An array formula entered with Ctrl+Shift+Enter that reads its own cells no longer leaves what reads it uncalculated
+  (`{=A1:B3*2}` beside `=VLOOKUP(A1,A1:C9,2,FALSE)` kept 0 where Excel shows #N/A).
+- Tab in a table goes from its last column to the next row's first, and from its last cell adds a row, as in Excel;
+  Tab ending an entry on a protected sheet goes to the next unlocked cell, as Tab on the sheet does.
+- Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PgDn and Ctrl+PgUp move between a dialog's tabs (Format Cells, Find and Replace,
+  Page Setup...).
+- Holding Ctrl and then dragging a sheet tab copies the sheet, as Excel's help describes.
+- Menus over the cells (the filter menu, Paste Options, Auto Fill Options, error checking, Quick Analysis, a
+  PivotTable field's filter, a slicer's menu) keep the UI's size at any zoom.
+- (Select All) in a filter list and Chart Filters shows a mixed box while some values are ticked.
+- Flash Fill takes a word at either end, as Excel does: "2330" out of "Taiwan Semi (2330)" gives "2454" for
+  "MediaTek (2454)".
+- Find All highlights the row clicked.
+- A validation's input message floats over the circles and objects on the cells.
+- Renaming a sheet to a name in use says Excel's message ("That name is already taken. Try a different one.").
+- Excel's letters in the dialogs people drive from the keyboard: Insert and Delete (Ctrl+-, R, Enter deletes the
+  row), Text to Columns, Go To's Special button (Alt+S) and Go To Special (F5, Alt+S, K, Enter selects the blanks; K
+  did nothing, and the = Up Ctrl+Enter after it wrote a formula over the data), Find and Replace (Alt+A replaces all).
+  Alt and a letter in a dialog that leaves the sheet usable stay with the dialog instead of the ribbon behind it.
+- Ribbon drop-downs open under their button: opened from the KeyTips (Alt, H, N) they showed wherever the mouse was.
+  The arrows and Enter pick an entry in them, and that Enter no longer moves the active cell; Alt, H, H and Alt, H,
+  F, C open the color palette instead of applying the last color.
+- Greater Than, Less Than, Equal To and Between start with Excel's values (halfway between the lowest and the highest
+  number; a quarter and three quarters of the way, rounded), and Text That Contains with the active cell's text.
+- Cancelling the Sort dialog puts the selection back, as in Excel; OK keeps the sorted cells selected.
+- Home > Fill > Series from one cell with a Stop value fills down (or across) to it, as in Excel.
+- Ctrl+PgDn and Ctrl+PgUp no longer page the sheet they leave a screen down; Alt+Enter, Ctrl+Enter and Alt+Home
+  outside an entry leave the active cell where it is, as in Excel.
+- Customize Status Bar names Minimum and Maximum in full, as Excel's menu.
+- Alt+Down, Down, Enter on a cell takes the first entry of its pick list: the Down of Alt+Down moved it one further.
+- Ctrl+\ and Ctrl+Shift+| (Row and Column Differences) make the first cell found active, and find none with
+  one cell selected, as in Excel; Ctrl+/ selects an array entered with Ctrl+Shift+Enter from its first cell and says
+  "No cells were found." on a dynamic array's spill, as in Excel.
+- End, Enter goes to the last column of the used area in the row (with Shift, selects up to it), and Escape
+  leaves End mode on, as in Excel.
+- In a table, Ctrl+Space selects the column's data, then the column with its header and totals, then the sheet's
+  column; Shift+Space the table's row before the sheet's; Ctrl+A (and Ctrl+Shift+Space) the data, then the whole
+  table, then the sheet, as in Excel.
+- Ctrl+Enter over a column beside a table, its header cell included, types the data cells as entered: they were
+  all the header's text.
+- A formula in a table keeps its table's name in references other than one column's (`Table1[[#Headers],[Qty]]`,
+  `Table1[[Qty]:[Px]]`), as Excel writes them.
+- A value typed, entered with Ctrl+Enter or filled right beside a table grows it in an Undo step of its own: the first
+  Ctrl+Z takes back the growth and keeps the value, as in Excel (Table AutoExpansion).
+- A formula typed into an empty table column fills it in an Undo step of its own (Calculated Column): the first
+  Ctrl+Z keeps the typed formula, as in Excel; typed beside a table, the fill, the growth and the typing are three steps.
+- A data validation Warning answers No to Enter, as Excel's (back to the entry), instead of taking the value; an alert
+  without a message of its own says Excel's "This value doesn't match the data validation restrictions defined for
+  this cell."
+- A row hidden by a height of 0 (`RowHeight = 0`) is left out of SUBTOTAL at once: the formula kept counting it.
+- Create Table (Ctrl+T) and `ListObjects.Add` guess a header row as Excel does: a list all of text gets a header row
+  added, a header row with a year or set in bold over text is taken as the header.
+- Data > Sort, `Range.Sort(Header=xlGuess)` and `RemoveDuplicates(Header=xlGuess)` guess the header row the same way,
+  as Excel's: a header row with a blank in it is sorted with the data.
+- A formula typed or written right under a table makes that row the table's totals row, as in Excel, and AutoSum there
+  writes `=SUBTOTAL(109,[Qty])`: the table grew over it as data, and `=SUM(C3:C6)` became the circular `=SUM(C3:C7)`.
+  Under a totals row AutoSum proposes `Table1[[#Data],[#Totals],[Qty]]`, as Excel's.
+- A formula typed into a table's totals row stays when an option of the table changes: Banded Rows cleared it.
+- A row a table grows over takes a column's format only when all of the column's data has it, as in Excel.
+- Convert to Range writes the references that replace the table's names with their sheet (`Sheet1!$C3`), as Excel does.
+- Tab in a table's last data cell adds a row above its totals row too, as in Excel: it left the table.
+- Conditional formats and data validation on a table's columns grow with the table when a row is added under it, as in
+  Excel.
+- Go To, the Name Box, `Application.Goto` and `Range()` take a table's name (its data) and its structured references
+  (`Trades[Qty]`, `Trades[#All]`), as in Excel.
+- Conditional formatting and data validation refuse a structured reference in their formulas (`=Trades[Sym]`), as
+  Excel does; `INDIRECT("Trades[Sym]")` and a name on the table still work.
+- A table's totals row shows its totals in the number format the column's data shares ($22.50), as Excel does.
+- Ctrl+Backspace in the cell editor deletes nothing, as in Excel: it deleted the word before the caret.
+- Typing into a data table's result says only "Cannot change part of a data table.", as Excel does: an empty formula
+  error came first.
+- A note made with Shift+F2 and left empty, or emptied in its box, stays on its cell, as in Excel (Delete Note takes it
+  away).
+- The filter menu's search box takes `*` and `?` as Excel does: `t?` finds TE, `*x` finds MTX (the whole value); text
+  without them is still found inside the values.
+
 ## 0.10.3 (2026-11-25)
 
 ### Changed

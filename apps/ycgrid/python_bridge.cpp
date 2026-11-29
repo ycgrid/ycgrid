@@ -17,6 +17,7 @@
 #include "core/decimal.h"
 #include "core/paths.h"
 #include "engine/custom_lists.h"
+#include "model/table.h"
 #include "engine/navigate.h"
 #include "engine/rule_eval.h"
 #include "engine/tile_iter.h"
@@ -61,6 +62,7 @@ std::string RefusalText(int reason) {
     case engine::BlockReason::TableShift: return "The operation would shift cells in a table on the worksheet";
     case engine::BlockReason::Array: return "You can't change part of an array: change, clear or delete the whole array formula (CurrentArray)";
     case engine::BlockReason::TableMerge: return "Cells in a table can't be merged (Excel 16 refuses Range.Merge over a table)";
+    case engine::BlockReason::TableFill: return "The fill copies a line that is part inside a table and part outside it, which tables don't support";
     case engine::BlockReason::TooLarge: return "The fill would write more than 20,000,000 cells: fill fewer cells";
     case engine::BlockReason::OffSheet:
       return "To prevent possible loss of data, nonblank cells can't be shifted off the worksheet: delete the data at the sheet's end first";
@@ -100,10 +102,7 @@ std::vector<Rect> AreasOf(const MV& p) {
 
 // before a request reads what cells show (Go To Special's kinds, a sort's order): formulas just written by this
 // connection have their values (with manual calculation, the entered ones, as Excel shows them)
-void Settle(Document& d) {
-  if (d.auto_calc) d.Recalc();
-  else d.CalcEntered();
-}
+void Settle(Document& d) { d.SettleForRead(); }
 
 // clamp entire columns (r1 = ROW_END) to the sheet's current row count
 Rect Clamp(const model::Sheet& s, Rect r) {
@@ -112,27 +111,6 @@ Rect Clamp(const model::Sheet& s, Rect r) {
   if (r.r0 > r.r1) r.r0 = r.r1;
   if (r.c0 > r.c1) r.c0 = r.c1;
   return r;
-}
-
-// the hidden rows (columns) of [a, b] that are in a group: Excel keeps them hidden when they leave it (Ungroup,
-// Clear Outline, OutlineLevel = 1), while Document::GroupOutline shows a row that leaves its last group
-std::vector<uint32_t> HiddenGrouped(const model::Sheet& s, bool rows, uint32_t a, uint32_t b) {
-  std::vector<uint32_t> out;
-  const auto& dim = rows ? *s.rows : *s.cols;
-  const auto& lv = dim.Levels();
-  for (auto it = lv.lower_bound(a); it != lv.end() && it->first <= b; ++it) {
-    if (dim.IsHidden(it->first)) out.push_back(static_cast<uint32_t>(it->first));
-  }
-  return out;
-}
-
-void HideAgain(Document& d, uint32_t sheet, bool rows, const std::vector<uint32_t>& hidden) {
-  for (const uint32_t i : hidden) {
-    const model::Sheet* s = d.S(sheet);
-    if (!s || (rows ? *s->rows : *s->cols).IsHidden(i)) continue;
-    if (rows) d.HideRows(sheet, i, i, true);
-    else d.HideCols(sheet, i, i, true);
-  }
 }
 
 MV ValueToMV(const core::Value& v) {
@@ -344,9 +322,13 @@ void ApplyStyleProps(model::Style& x, const MV& pr, uint32_t font_id, bool has_n
   if (pr.Has("shrink")) x.shrink = pr.GetBool("shrink");
   if (pr.Has("indent")) {
     x.indent = static_cast<uint8_t>(std::clamp<int64_t>(pr.GetInt("indent"), 0, 15));
-    // Excel: an indent on a cell aligned otherwise than Left, Right or Distributed makes it Left (General, Center)
+    // Excel: an indent on a cell aligned otherwise than Left, Right or Distributed makes it Left (General, Center);
+    // given to several cells at once (indent_block) it makes every one Left, Right ones too (Excel 16, measured
+    // 2026-11-28: Range("A3:A4").IndentLevel = 1, InsertIndent)
     using H = model::HAlign;
-    if (x.indent && !pr.Has("halign") && x.halign != H::Left && x.halign != H::Right && x.halign != H::Distributed) x.halign = H::Left;
+    if (x.indent && !pr.Has("halign") && x.halign != H::Left &&
+        (pr.GetBool("indent_block") || (x.halign != H::Right && x.halign != H::Distributed)))
+      x.halign = H::Left;
   }
   if (pr.Has("rotation")) x.rotation = static_cast<int16_t>(pr.GetInt("rotation"));
   // a named style's borders (Style.Borders(...).LineStyle / Color)
@@ -1038,6 +1020,8 @@ void PythonBridge::ControllerLoop() {
     ::GetNamedPipeClientProcessId(h, &c->pid);
     std::lock_guard<std::mutex> lk(ctl_mu_);
     ctl_workers_.emplace_back([this, c] {
+      // named, so that scripts/ui_sampler.py --thread yc-request samples a request working long on this thread
+      ::SetThreadDescription(::GetCurrentThread(), L"yc-request");
       ServeController(c);
       ConnClosed(*c);
       ::CloseHandle(c->read);
@@ -1993,7 +1977,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
         return true;
       }
-      if (m == "sheet.rename") return d.RenameSheet(id, p.GetStr("name"), &err);
+      if (m == "sheet.rename") return d.RenameSheet(id, p.GetStr("name"), &err, /*reserved_ok=*/true);
       if (m == "sheet.move") return d.MoveSheet(id, static_cast<int32_t>(p.GetInt("index")));
       if (m == "sheet.visible") {
         if (!d.SetSheetVisible(id, p.GetBool("visible", true), p.GetBool("very", false))) {
@@ -2129,6 +2113,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // Range.DisplayFormat: the first cell's format as the sheet shows it, its conditional formats applied (the font's
     // color and style, the fill and its pattern, the number format)
     return eng.Call([&](Document& d) {
+      d.SettleForRead();  // a formula written just before has its value, and the rules read it (Settle)
       const model::Sheet* s = d.S(sheet);
       if (!s) return MV();
       const auto& t = *d.wb().styles;
@@ -2307,6 +2292,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return x;
     });
   }
+  // xlGuess (Range.Sort, RemoveDuplicates): whether the range's first row is its header, Excel's one guess
+  if (m == "range.guess_header") {
+    return eng.Call([&](Document& d) {
+      if (d.auto_calc) d.Recalc();
+      else d.CalcEntered();
+      const model::Sheet* s = d.S(sheet);
+      const MV* rect = p.Get("rect");
+      return MV::Bool(s && rect && engine::GuessHeaderRow(*d.wb().styles, *s, RectOf(*rect)));
+    });
+  }
   if (m == "range.current_region") {
     return eng.Call([&](Document& d) {
       if (d.auto_calc) d.Recalc();  // manual calculation: read what the cells show (Excel), new formulas computed
@@ -2328,6 +2323,74 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
   }
   // Range.MergeCells of a range: 0 no cell merged, 1 every cell in a merged area, 2 some (Excel's Null)
+  if (m == "range.next_unlocked") {
+    // Range.Next / Previous on a protected sheet (Excel 16, measured 2026-11-28): one cell goes to the next (previous)
+    // unlocked cell in reading order over the used range and the cell, wrapping, as Tab does; a range of several cells
+    // walks its own cells, area after area, and stays on its first cell when none is unlocked
+    std::vector<Rect> areas;
+    if (const MV* a = p.Get("areas")) {
+      for (const MV& x : a->a) areas.push_back(RectOf(x));
+    }
+    const bool back = p.GetBool("back", false);
+    return eng.Call([&](Document& d) -> MV {
+      const model::Sheet* s = d.S(sheet);
+      if (!s || areas.empty()) return MV();
+      std::function<bool(uint32_t, uint32_t)> unlocked, selectable;
+      ProtectionCellRules(*s, &d.wb().styles.get(), &unlocked, &selectable);
+      auto cell = [](uint32_t r, uint32_t c) {
+        MV x = MV::Array();
+        x.Push(MV::Int(r));
+        x.Push(MV::Int(c));
+        return x;
+      };
+      for (Rect& a : areas) a = Rect{a.r0, a.c0, std::min(a.r1, s->row_limit - 1), std::min(a.c1, core::kMaxCols - 1)};
+      const Rect& first = areas[0];
+      if (!unlocked) return cell(first.r0, first.c0);
+      if (areas.size() == 1 && first.IsCell()) {
+        uint32_t nr = first.r0, nc = first.c0;
+        int64_t add_row = -1;
+        render::TabTarget(*s, first.r0, first.c0, back, unlocked, nullptr, &nr, &nc, &add_row);
+        return cell(nr, nc);
+      }
+      // the range's own cells in reading order, area after area, from its first cell (bounded: a whole column with no
+      // unlocked cell is a million steps)
+      uint64_t total = 0;
+      for (const Rect& a : areas) total += a.Count();
+      size_t ai = 0;
+      uint32_t r = first.r0, c = first.c0;
+      for (uint64_t k = 0; k < total && k < 4000000; ++k) {
+        const Rect& a = areas[ai];
+        if (!back) {
+          if (c < a.c1) ++c;
+          else if (r < a.r1) c = a.c0, ++r;
+          else ai = (ai + 1) % areas.size(), r = areas[ai].r0, c = areas[ai].c0;
+        } else {
+          if (c > a.c0) --c;
+          else if (r > a.r0) c = a.c1, --r;
+          else ai = (ai + areas.size() - 1) % areas.size(), r = areas[ai].r1, c = areas[ai].c1;
+        }
+        if (unlocked(r, c)) return cell(r, c);
+      }
+      return cell(first.r0, first.c0);
+    });
+  }
+  if (m == "range.cuts_merge") {  // a merged cell the range holds part of (arrays: or an array entered with Ctrl+Shift+Enter)
+    const Rect want = RectOf(*p.Get("rect"));
+    const bool arrays = p.GetBool("arrays", false);
+    return MV::Bool(eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return false;
+      for (const Rect& mr : *s->merges) {
+        if (mr.Intersects(want) && !want.Contains(mr)) return true;
+      }
+      if (arrays) {
+        for (const auto& [k, sp] : *s->spills) {
+          if (sp.cse && sp.rect.Intersects(want) && !want.Contains(sp.rect)) return true;
+        }
+      }
+      return false;
+    }));
+  }
   if (m == "range.merge_state") {
     const MV* rv = p.Get("rect");
     if (!rv) return MV::Int(0);
@@ -2345,6 +2408,25 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     }));
   }
   // dynamic array / array formula covering a cell: {anchor: [r, c], rect: [r0, c0, r1, c1], cse} or nil
+  if (m == "range.has_array") {
+    // Range.HasArray over several cells: True when an array entered with Ctrl+Shift+Enter covers every one, False
+    // when none, Null (nil) when some (Excel 16, measured 2026-11-28: Range("2:3").HasArray through G2:G4 is Null)
+    const Rect req = RectOf(*p.Get("rect"));
+    return eng.Call([&](Document& d) {
+      const model::Sheet* sh = d.S(sheet);
+      if (!sh) return MV::Bool(false);
+      const Rect r = Clamp(*sh, req);
+      uint64_t in = 0;
+      for (const auto& [k, sp] : *sh->spills) {
+        if (!sp.cse || !sp.rect.Intersects(r)) continue;
+        const Rect x{std::max(sp.rect.r0, r.r0), std::max(sp.rect.c0, r.c0), std::min(sp.rect.r1, r.r1), std::min(sp.rect.c1, r.c1)};
+        in += x.Count();
+      }
+      if (in == 0) return MV::Bool(false);
+      if (in >= r.Count()) return MV::Bool(true);
+      return MV();
+    });
+  }
   if (m == "range.spill") {
     return eng.Call([&](Document& d) {
       if (d.auto_calc) d.Recalc();  // manual calculation: read what the cells show (Excel), new formulas computed
@@ -2449,10 +2531,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         err = "Unable to get the Ungroup property of the Range class: the rows or columns are in no group";
         return;
       }
-      const std::vector<uint32_t> hidden = group ? std::vector<uint32_t>{} : HiddenGrouped(*s, rows, a, b);
       d.Begin(group ? "Group" : "Ungroup");
-      d.GroupOutline(sheet, rows, a, b, group);
-      HideAgain(d, sheet, rows, hidden);
+      d.GroupOutline(sheet, rows, a, b, group);  // hidden rows that leave their groups stay hidden, as Excel's
       d.Commit();
     });
     if (!err.empty()) return Err(ec, em, "E_APP", err), MV();
@@ -2530,6 +2610,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     if (const MV* set = p.Get("set")) {
       const int lv = static_cast<int>((set->t == MV::T::Double ? static_cast<int64_t>(set->d) : set->i));
       const uint32_t b_in = static_cast<uint32_t>(p.GetInt("b", index));
+      const bool clear = p.GetBool("clear", false);  // Clear Outline rather than OutlineLevel = 1
       if (lv < 1 || lv > model::DimIndex::kMaxOutline + 1) {
         return Err(ec, em, "E_APP", "Unable to set the OutlineLevel property of the Range class: the level goes from 1 to 8"), MV();
       }
@@ -2539,9 +2620,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // a whole column's end marker (0xFFFFFFFF) walked four billion lines
         const uint32_t b = std::min<uint32_t>(b_in, rows ? s0->row_limit - 1 : core::kMaxCols - 1);
         if (index > b) return;
-        const std::vector<uint32_t> hidden = HiddenGrouped(*s0, rows, index, b);
-        d.Begin("OutlineLevel");
-        if (lv == 1) {
+        d.Begin(clear ? "Clear Outline" : "OutlineLevel");
+        if (clear) {
+          // Range.ClearOutline: the lines leave every group and collapsed ones are shown (Excel 16, measured)
+          d.ClearOutline(sheet, rows, index, b);
+        } else if (lv == 1) {
           // Clear Outline: only the grouped rows change (a whole sheet's rows are not walked one by one)
           for (int k = 0; k <= model::DimIndex::kMaxOutline; ++k) {
             const model::Sheet* s = d.S(sheet);
@@ -2590,7 +2673,6 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             for (int k = run.level; k > lv - 1; --k) d.GroupOutline(sheet, rows, run.a, run.b, false);
           }
         }
-        HideAgain(d, sheet, rows, hidden);
         d.Commit();
       });
       return {};
@@ -2710,7 +2792,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("chars", MV::Double(render::ColPxToChars(px)));
       if (p.Has("last")) {
         // several rows / columns: whether their sizes and hidden states differ (Python reads them as None, Excel's Null)
-        const int64_t last = std::max<int64_t>(i, p.GetInt("last"));
+        // a whole column's end marker is the sheet's last row (last column): past it the rows counted as default ones,
+        // and RowHeight of B:B after RowHeight = 30 read Null where Excel 16 reads 30 (measured 2026-11-28)
+        const int64_t edge = col ? int64_t{core::kMaxCols} - 1 : int64_t{s->row_limit} - 1;
+        const int64_t last = std::max<int64_t>(i, std::min<int64_t>(p.GetInt("last"), edge));
         const int64_t count = last - i + 1;
         int64_t customs = 0, hidden = 0;
         bool same = true;
@@ -2773,6 +2858,55 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool events = p.GetBool("events", true);
     const MV* vals = p.Get("values");
     std::string err_code, err;
+    // rows that size themselves fit what is written, as Excel 16's Range.Value does (measured 2026-11-28: two lines
+    // replaced by "c" put the row back at the standard height). Asked of the UI only when the write may change a
+    // height: a text with a line break, or a row of the range that isn't at the standard height; a script streaming
+    // numbers into standard rows waits for nothing
+    std::vector<std::pair<uint32_t, int32_t>> fit;
+    if (kind != "formula" && req.r1 != kRowEnd && req.r1 >= req.r0 && req.c1 >= req.c0 && req.Rows() <= 2000 && req.Count() <= 20000) {
+      const bool scalar0 = !vals || vals->t != MV::T::Array;
+      auto at = [&](uint32_t i, uint32_t j) -> const MV* {
+        if (scalar0) return vals;
+        if (i >= vals->a.size()) return nullptr;
+        const MV& row = vals->a[i];
+        if (row.t != MV::T::Array) return j == 0 ? &row : nullptr;
+        return j < row.a.size() ? &row.a[j] : nullptr;
+      };
+      bool may = false;
+      for (uint32_t i = 0; i < req.Rows() && !may; ++i) {
+        for (uint32_t j = 0; j < req.Cols() && !may; ++j) {
+          const MV* v = at(i, j);
+          may = v && v->t == MV::T::Str && v->s.find('\n') != std::string::npos;
+        }
+      }
+      if (!may) {
+        // a taller row may shrink: when a cell written over holds lines or wraps (the snapshot is enough to tell)
+        eng.Sync();
+        const auto snap = eng.Current();
+        if (const model::Sheet* s0 = snap ? snap->Sheet(sheet) : nullptr) {
+          for (uint32_t r = req.r0; r <= req.r1 && !may; ++r) {
+            if (s0->rows->Size(r) == s0->rows->default_size()) continue;
+            for (uint32_t cc = req.c0; cc <= req.c1 && !may; ++cc) {
+              const core::Value& old = s0->GetValue(r, cc);
+              may = (old.IsString() && old.str().find('\n') != std::string_view::npos) || snap->wb.styles->Get(s0->GetStyle(r, cc)).wrap;
+            }
+          }
+        }
+      }
+      if (may) {
+        std::map<uint64_t, std::string> texts;
+        for (uint32_t i = 0; i < req.Rows(); ++i) {
+          for (uint32_t j = 0; j < req.Cols(); ++j) {
+            const MV* v = at(i, j);
+            texts[(uint64_t{req.r0 + i} << 16) | (req.c0 + j)] = v && v->t == MV::T::Str ? v->s : (v && v->t != MV::T::Nil ? std::string("0") : std::string());
+          }
+        }
+        OnUi([&](AppState& s) {
+          fit = FitRowsForWrite(s, sheet, req, texts);
+          return MV();
+        });
+      }
+    }
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       const model::Sheet* s = d.S(sheet);
@@ -2814,9 +2948,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const Rect& mg : *s->merges) {
         if (mg.Intersects(r)) merges_in.push_back(mg);
       }
+      // and whole rows or columns that take only part of a merged cell leave it alone, its first cell too (Excel 16,
+      // measured 2026-11-28: Range("B:B").Value = 5 and Range("2:3").Value = 5 over the merged B3:C4 keep B3's value,
+      // where Range("B2:C3").Value = 5 and Range("B3").Value = 5 write it)
+      const bool whole_lines = (r.r0 == 0 && r.r1 >= s->row_limit - 1) || (r.c0 == 0 && r.c1 >= core::kMaxCols - 1);
       auto covered = [&](uint32_t rr, uint32_t cc) {
         for (const Rect& mg : merges_in) {
-          if (mg.Contains(rr, cc) && (rr != mg.r0 || cc != mg.c0)) return true;
+          if (!mg.Contains(rr, cc)) continue;
+          if (rr != mg.r0 || cc != mg.c0) return true;
+          if (whole_lines && !r.Contains(mg)) return true;
         }
         return false;
       };
@@ -2844,6 +2984,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
         if (scalar) break;
       }
+      // a merged cell the range cuts keeps its first cell's value (above); one holding a formula is left by the
+      // cell-by-cell path below, as a block write would replace it
+      for (const Rect& mg : merges_in) {
+        if (fast && whole_lines && !r.Contains(mg) && r.Contains(mg.r0, mg.c0) && s->GetFormula(mg.r0, mg.c0)) fast = false;
+      }
       if (fast) {
         std::vector<core::Value> buf;
         buf.reserve(static_cast<size_t>(r.Count()));
@@ -2851,7 +2996,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           for (uint32_t j = 0; j < r.Cols(); ++j) {
             const MV* v = cell(i, j);
             int dk;
-            if (!merges_in.empty() && covered(r.r0 + i, r.c0 + j)) buf.emplace_back();
+            const uint32_t rr = r.r0 + i, cc = r.c0 + j;
+            if (!merges_in.empty() && covered(rr, cc)) buf.push_back(s->GetValue(rr, cc));  // (empty under a merge)
             else buf.push_back(v ? MVToValue(*v, &dk) : MVToValue(kNA, &dk));
           }
         }
@@ -2861,29 +3007,49 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // one formula for many cells: parse at the upper-left cell, offset relative references for the others (like Excel's Range.Formula)
         const model::Sheet* sb = d.S(sheet);
         const uint32_t fmt_before = sb ? d.wb().styles->Get(sb->GetStyle(r.r0, r.c0)).numfmt : 0;
-        // the cell the others are pasted from is not a table's header, which makes a formula text at once:
-        // Range("B:B").Formula through a table pasted the header's "0" into every cell
-        uint32_t sr = r.r0;
-        auto header = [&](uint32_t rr) {
+        // the cell the others are pasted from is not a table's header, which makes a formula text at once: the first
+        // cell in reading order that isn't one. Range("B:B").Formula through a table pasted the header's "0" into
+        // every cell, and Range("1:1").Formula through a header row into F1:J1 beside the table too
+        uint32_t sr = r.r0, sc = r.c0;
+        auto header = [&](uint32_t rr, uint32_t cc) {
           for (const auto& tb : *sb->tables) {
-            if (tb.header && rr == tb.range.r0 && r.c0 >= tb.range.c0 && r.c0 <= tb.range.c1) return true;
+            if (tb.header && rr == tb.range.r0 && cc >= tb.range.c0 && cc <= tb.range.c1) return true;
           }
           return false;
         };
-        while (sb && sr < r.r1 && header(sr)) ++sr;
+        bool found = !sb || !header(sr, sc);
+        for (uint32_t i = r.r0; !found && i <= r.r1 && i - r.r0 < 64; ++i) {
+          for (uint32_t j = r.c0; !found && j <= r.c1 && j - r.c0 < 16384; ++j) {
+            if (!header(i, j)) sr = i, sc = j, found = true;
+          }
+        }
         std::string text(std::string_view(vals->s).substr(1));
-        if (sr != r.r0) {
+        if (sr != r.r0 || sc != r.c0) {
           formula::ParseResult pr = formula::Parse(text, core::CellPos{r.r0, r.c0}, &d);
-          if (pr.ok) text = formula::ToA1(pr.root, core::CellPos{sr, r.c0}, &d);
+          if (pr.ok) text = formula::ToA1(pr.root, core::CellPos{sr, sc}, &d);
         }
         const std::string inferred = d.InferredFormat(sheet, r.r0, r.c0, std::string_view(vals->s).substr(1));
-        if (!d.SetFormula(sheet, sr, r.c0, text, &err, engine::kSrcPython)) {
+        if (!d.SetFormula(sheet, sr, sc, text, &err, engine::kSrcPython)) {
           err_code = "E_FORMULA";
         } else {
-          const auto clip = d.Copy(sheet, Rect::Cell(sr, r.c0));
-          for (uint32_t i = r.r0; i <= r.r1; ++i) {
-            for (uint32_t j = r.c0; j <= r.c1; ++j) {
-              if ((i != sr || j != r.c0) && !covered(i, j)) d.Paste(sheet, i, j, clip, engine::PasteMode::Formulas);
+          if (merges_in.empty() && !s->protection->on) {
+            // the cells at once, as Ctrl+Enter fills them: a paste a cell marked what read the range at every cell, and
+            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended. A table beside
+            // them grows once, as for Ctrl+Enter
+            const bool grow_once = !d.defer_table_growth && !s->tables->empty();
+            if (grow_once) d.defer_table_growth = true;
+            d.FillFrom(sheet, sr, sc, {r});
+            if (grow_once) {
+              d.DropDeferredGrowth();
+              d.NoteDeferredWrite(sheet, {r});
+              d.GrowDeferredTables();
+            }
+          } else {
+            const auto clip = d.Copy(sheet, Rect::Cell(sr, sc));
+            for (uint32_t i = r.r0; i <= r.r1; ++i) {
+              for (uint32_t j = r.c0; j <= r.c1; ++j) {
+                if ((i != sr || j != sc) && !covered(i, j)) d.Paste(sheet, i, j, clip, engine::PasteMode::Formulas);
+              }
             }
           }
           // the format the first cell's formula gives its result goes to every cell without a format, whether or
@@ -2896,8 +3062,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               if (st.numfmt == 0) st.numfmt = fmt;
             });
           }
+          // one row: each table column it writes one cell of takes the formula as a typed one does, a calculated
+          // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
+          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more)
+          if (r.r0 == r.r1 && sb && !sb->tables->empty()) {
+            for (uint32_t j = r.c0; j <= r.c1 && j < core::kMaxCols; ++j) {
+              if (!covered(r.r0, j)) d.FillCalculatedColumn(sheet, r.r0, j, true);
+            }
+          }
         }
       } else {
+        // beside a table the cells' growth waits and is done once for the whole write (Range("B:B").Value = "'=1+1"
+        // through a table grew it a row at a time, each growth rebuilding every index: it never ended); Excel 16 grows
+        // it to the sheet's end (measured 2026-11-29, excel_diff's table state)
+        const bool grow_once = !d.defer_table_growth && r.Count() > 1 && s && !s->tables->empty();
+        if (grow_once) d.defer_table_growth = true;
         for (uint32_t i = 0; i < r.Rows() && err_code.empty(); ++i) {
           for (uint32_t j = 0; j < r.Cols(); ++j) {
             const MV* v = cell(i, j);
@@ -2930,6 +3109,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             }
           }
         }
+        if (grow_once) {
+          d.DropDeferredGrowth();
+          d.NoteDeferredWrite(sheet, {r});
+          d.GrowDeferredTables();
+        }
+      }
+      if (err_code.empty()) {
+        for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
       }
       // Application.EnableEvents = False: the recalculation this write causes fires no Calculate either (Excel
       // calculates during the write, while events are off)
@@ -2964,6 +3151,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     }
     const int what = static_cast<int>(p.GetInt("what"));
     const bool events = p.GetBool("events", true);
+    // rows that size themselves fit what is left, as after Delete (Excel 16's ClearContents, measured): measured on
+    // the UI thread, which has the fonts
+    std::vector<std::pair<uint32_t, int32_t>> fit;
+    if (what != 1) {
+      OnUi([&](AppState& s) {
+        fit = FitRowsAfterClear(s, sheet, areas, what == 2);
+        return MV();
+      });
+    }
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       struct SrcBits {  // restored even when the write throws: later changes must raise their events again
@@ -2980,6 +3176,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         else if (what == 1) d.ClearFormats(sheet, r);
         else d.ClearAll(sheet, r, engine::kSrcPython, /*everything=*/true);
       }
+      for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
       if (!events) d.RecalcWithoutEvents();  // (as range.set)
       d.extra_src_bits = 0;
     });
@@ -3278,6 +3475,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         return MV();
       });
     }
+    // a number format that shows numbers wider than their column widens a column nobody sized (Excel 16's
+    // Range.NumberFormat, measured), as the ribbon's formats do
+    std::vector<std::pair<uint32_t, int32_t>> widen;
+    if (pr.Has("numfmt") && pr.GetStr("numfmt") != "General" && !pr.GetStr("numfmt").empty()) {
+      OnUi([&](AppState& s) {
+        widen = ColumnsToWidenForFormat(s, sheet, areas, pr.GetStr("numfmt"));
+        for (const auto& [c, px] : widen) s.auto_widened[{sheet, c}] = px;
+        return MV();
+      });
+    }
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       auto& tbl = d.wb_mut().styles.mut();
@@ -3291,6 +3498,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         });
       }
       for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+      for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
       // a bigger font grows rows without a height of their own, empty cells too (SetFontSize, the ribbon's)
       const model::Sheet* sh = d.S(sheet);
       if (!pr.Has("font_size") || !sh) return;
@@ -3389,17 +3597,37 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       d.ClearUndo();
       const bool ins = m == "range.insert";
+      // a whole column's end marker counts as the sheet's last row: Range("B:B").EntireRow.Insert counted 2^32 rows,
+      // which wrapped to 0, and nothing was inserted or refused where Excel 16 refuses (measured 2026-11-29)
+      if (const model::Sheet* s = d.S(sheet)) r = Clamp(*s, r);
       if (mode == "left_auto") {  // Delete without Shift: up where a filter hides rows in it (Excel 16, measured)
         const model::Sheet* s = d.S(sheet);
         const std::vector<Rect> runs = s ? engine::FilterShownRuns(*s, {r}) : std::vector<Rect>{r};
         mode = runs.size() == 1 && runs[0] == r ? "left" : "up";
+      }
+      if (p.GetBool("check", false)) {
+        // only whether it is refused (an area of several, asked before any is done: Excel refuses them all at once)
+        if (mode == "rows") d.RefuseRowsCols(sheet, true, ins, r.r0, static_cast<uint32_t>(r.Rows()));
+        else if (mode == "cols") d.RefuseRowsCols(sheet, false, ins, r.c0, static_cast<uint32_t>(r.Cols()));
+        else if (ins) d.RefuseInsertCells(sheet, r, mode == "down");
+        else d.RefuseDeleteCells(sheet, r, mode == "up");
+        return;
       }
       if (mode == "rows") {
         // whole rows of a filtered list deleted: the rows it shows, bottom up (Excel 16's object model, measured)
         std::vector<Rect> runs{r};
         // every row (EntireRow of a whole column) too: its end marker kept the filter out and the hidden rows went
         if (const model::Sheet* s = d.S(sheet); s && !ins) runs = engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}});
-        if (ins) d.InsertRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()), origin);
+        // inserted over a filtered list: as many rows as it shows of them, at the first (Excel 16, measured
+        // 2026-11-28: Rows("2:6").Insert with row 2 filtered out inserts 4, Rows("3:6") with row 4 out 3; all hidden,
+        // the rows themselves); every row was inserted
+        uint32_t count = static_cast<uint32_t>(r.Rows());
+        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit) {
+          uint64_t shown = 0;
+          for (const Rect& run : engine::FilterShownRuns(*s, {r})) shown += run.Rows();
+          if (shown > 0) count = static_cast<uint32_t>(shown);
+        }
+        if (ins) d.InsertRows(sheet, r.r0, count, origin);
         else
           for (size_t i = runs.size(); i-- > 0;) d.DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
       } else if (mode == "cols") {
@@ -3754,9 +3982,27 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return x;
     });
   }
+  if (m == "range.shown_runs") {  // the parts of a range a filter shows (FilterShownRuns): Python's fills over areas
+    const Rect r = RectOf(*p.Get("rect"));
+    return eng.Call([&](Document& d) {
+      MV out = MV::Array();
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return out;
+      const Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1};
+      for (const Rect& run : engine::FilterShownRuns(*s, {in})) {
+        MV x = MV::Array();  // a run to the range's end keeps its end (a whole column's end marker)
+        for (const uint32_t v : {run.r0, run.c0, run.r1 == in.r1 ? r.r1 : run.r1, run.c1}) x.Push(MV::Int(static_cast<int64_t>(v)));
+        out.Push(std::move(x));
+      }
+      return out;
+    });
+  }
   if (m == "range.fill") {
     const Rect r = RectOf(*p.Get("rect"));
     const int dir = static_cast<int>(p.GetInt("dir"));
+    // the range the script gave, before a line beside it was taken in (FillDown on B3 fills B2:B3): what a filter
+    // shows of it decides the fill
+    const Rect orig = p.Get("orig") ? RectOf(*p.Get("orig")) : r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       // a fill over a merged cell does nothing, as Excel 16's FillDown (measured: B2:B5 through B2:C3), and so does one
@@ -3769,11 +4015,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       // a filtered list: the rows it shows (Excel 16, measured: FillDown and FillUp)
-      if ((dir == 0 || dir == 2) && d.FillDownShown(sheet, r, dir == 2)) return;
+      if ((dir == 0 || dir == 2) && d.FillDownShown(sheet, orig, dir == 2)) return;
       if (dir == 1 || dir == 3) {  // right / left: each run of rows it shows (Excel 16's FillRight, measured)
         const model::Sheet* s = d.S(sheet);
-        std::vector<Rect> runs = s && r.r1 < s->row_limit ? engine::FilterShownRuns(*s, {r}) : std::vector<Rect>{r};
+        // whole columns too, their end marker cut to the sheet's rows (Excel 16, measured 2026-11-28: FillRight over B:C
+        // of a filtered list leaves the rows it hides; the marker kept the filter out)
+        std::vector<Rect> runs = s ? engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}}) : std::vector<Rect>{r};
         if (runs.empty()) runs = {r};  // rows the filter all hides: the cells themselves (Excel 16 fills A2:C2 left, measured)
+        // one column the filter cuts into several runs is several areas one column wide: nothing to fill from (Excel
+        // 16, measured 2026-11-28: FillLeft over A:A of a filtered list changes nothing; it copied column B in)
+        if (orig.c0 == orig.c1 && runs.size() > 1) return;
         for (const Rect& run : runs) d.FillEdge(sheet, run, dir);
         return;
       }
@@ -4015,7 +4266,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return x;
         }
       }
-      if (!d.ResolveNameRef(p.GetStr("name"), sheet, &sid, &r, nullptr, at)) return MV();
+      if (!d.ResolveNameRef(p.GetStr("name"), sheet, &sid, &r, nullptr, at)) {
+        // a table and its structured references (Range("Trades[Qty]"), Goto "Trades"): Excel 16's object model takes
+        // them, the table's name alone being its data (measured: Goto "Trades" selects $B$3:$D$6)
+        const std::string text = p.GetStr("name");
+        const size_t br = text.find('[');
+        if (!model::FindTable(d.wb(), std::string_view(text).substr(0, br))) return MV();
+        if (!d.EvaluateRef(sheet, text, &sid, &r)) return MV();
+      }
       MV x = MV::Map();
       x.Set("sheet", MV::Int(sid));
       x.Set("rect", rect4(r));
@@ -4095,7 +4353,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       MV out = MV::Array();
       if (!s) return out;
       Rect w = Clamp(*s, req);
-      const bool one = w.IsCell();
+      // a cell that is one area of several is that cell (Excel 16, measured 2026-11-28: B2:C3,E5's constants are
+      // $B$2:$C$3,$E$5); it searched the whole sheet
+      const bool one = w.IsCell() && !p.GetBool("part", false);
       // a single cell = the whole sheet (like Excel); notes, rules and validation can sit on empty cells outside the used
       // range, so for them the whole grid, as Go To Special does
       const bool on_empty = kind == -4144 || kind == -4172 || kind == -4173 || kind == -4174 || kind == -4175;
@@ -4126,7 +4386,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (kind == -4173) {
           for (const auto& rule : *s->cond_formats) take(rule.ranges);
         } else {
-          for (const auto& rule : *s->validations) take(rule.ranges);
+          take(engine::SameValidationAreas(*s, ar, ac, &d));
         }
         std::sort(areas.begin(), areas.end(), [](const Rect& x, const Rect& y) { return x.r0 != y.r0 ? x.r0 < y.r0 : x.c0 < y.c0; });
         areas.erase(std::unique(areas.begin(), areas.end()), areas.end());
@@ -4399,7 +4659,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // the headers become the text their cells show: formulas this connection just wrote have their values first
         // (=SUM(B2:B5) became "0" and the next formulas "02", "03"; Excel 16 makes them "70", "2.69", measured)
         if (areas.size() == 1) Settle(d);
-        const uint32_t nid = areas.size() != 1 ? 0 : d.AddTable(sheet, areas[0], p.GetBool("headers", true), p.Has("style") ? p.GetStr("style") : model::DefaultTableStyle(*d.wb().store), &error);
+        // xlGuess: Excel's guess of a header row, the Create Table dialog's (engine::GuessHeaderRow)
+        const bool headers = p.GetBool("guess", false) && areas.size() == 1 && d.S(sheet) ? engine::GuessHeaderRow(*d.wb().styles, *d.S(sheet), areas[0])
+                                                                                            : p.GetBool("headers", true);
+        const uint32_t nid = areas.size() != 1 ? 0 : d.AddTable(sheet, areas[0], headers, p.Has("style") ? p.GetStr("style") : model::DefaultTableStyle(*d.wb().store), &error);
         if (nid && p.Get("name") && !p.GetStr("name").empty()) d.RenameTable(sheet, nid, p.GetStr("name"), &error);
         r = nid ? table_mv(*d.TableById(sheet, nid)) : MV();
       } else if (m == "table.update") {
@@ -4631,6 +4894,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       flag("move_after_return", &c.move_after_return);
       flag("edit_directly_in_cell", &c.edit_directly_in_cell);
       flag("enable_autocomplete", &c.enable_autocomplete);
+      flag("extend_list", &c.extend_list);
       flag("auto_flash_fill", &c.auto_flash_fill);
       flag("show_quick_analysis", &c.show_quick_analysis);
       flag("alert_before_overwriting", &c.alert_before_overwriting);
@@ -4640,6 +4904,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       flag("calculate_before_save", &c.calculate_before_save);
       flag("format_stale_values", &c.format_stale_values);
       flag("generate_getpivotdata", &c.generate_getpivotdata);
+      flag("generate_table_refs", &c.generate_table_refs);
+      flag("autoformat_hyperlinks", &c.autoformat_hyperlinks);
       const bool threads_were = c.multi_threaded_calc;
       const int count_was = c.calc_thread_count;
       flag("multi_threaded_calc", &c.multi_threaded_calc);
@@ -4662,6 +4928,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("direction", MV::Int(c.move_after_return_dir));
       x.Set("edit_directly_in_cell", MV::Bool(c.edit_directly_in_cell));
       x.Set("enable_autocomplete", MV::Bool(c.enable_autocomplete));
+      x.Set("extend_list", MV::Bool(c.extend_list));
       x.Set("auto_flash_fill", MV::Bool(c.auto_flash_fill));
       x.Set("show_quick_analysis", MV::Bool(c.show_quick_analysis));
       x.Set("alert_before_overwriting", MV::Bool(c.alert_before_overwriting));
@@ -4672,6 +4939,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("calculate_before_save", MV::Bool(c.calculate_before_save));
       x.Set("format_stale_values", MV::Bool(c.format_stale_values));
       x.Set("generate_getpivotdata", MV::Bool(c.generate_getpivotdata));
+      x.Set("generate_table_refs", MV::Bool(c.generate_table_refs));
+      x.Set("autoformat_hyperlinks", MV::Bool(c.autoformat_hyperlinks));
       x.Set("multi_threaded_calc", MV::Bool(c.multi_threaded_calc));
       x.Set("calc_thread_count", MV::Int(c.calc_thread_count));
       x.Set("pool_threads", MV::Int(static_cast<int64_t>(core::PoolSize())));
@@ -4926,7 +5195,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // whole columns (Ctrl+Space, a column header) are full-height areas: Python's whole-column form, so Selection reads
       // "$C:$C" as in Excel (it read "$C$1:$C$1048576")
       const model::Sheet* vs = s.snap ? s.snap->Sheet(sid) : nullptr;
-      for (Rect a : v.sel.areas) {
+      for (Rect a : render::AreasInExcelOrder(v.sel)) {  // as Excel lists them (the active one first after a Select)
         if (vs && a.r0 == 0 && vs->row_limit > 0 && a.r1 >= vs->row_limit - 1) a.r1 = 0xFFFFFFFFu;
         areas.Push(rect4(a));
       }
@@ -4982,18 +5251,31 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* sh = s.snap->Sheet(sid);
       if (!sh) return MV();
       if (const MV* sel = params.Get("select")) {
-        v.sel.areas.clear();
+        // the first area's first cell is active, as Excel's Range("B2,D5").Select makes B2 active (measured)
+        std::vector<Rect> given;
         for (const MV& a : sel->a) {
           Rect r = RectOf(a);
           if (r.r1 >= sh->row_limit) r.r1 = sh->row_limit - 1;
-          v.sel.areas.push_back(r);
+          given.push_back(r);
         }
-        if (v.sel.areas.empty()) v.sel.areas.push_back(Rect{});
-        const Rect& f = v.sel.areas.back();
-        v.sel.act_r = v.sel.anc_r = f.r0;
-        v.sel.act_c = v.sel.anc_c = f.c0;
-        v.sel.mode = render::SelectMode::Cells;
+        if (given.empty()) given.push_back(Rect{});
+        // an area takes in the merged cells it cuts, as Excel's Select does (Excel 16, measured 2026-11-28:
+        // Range("B:B").Select over the merged B3:C4 selects $B:$C, Range("2:3") $2:$4)
+        for (Rect& g : given) {
+          for (bool grew = true; grew;) {
+            grew = false;
+            for (const Rect& mg : *sh->merges) {
+              if (mg.Intersects(g) && !g.Contains(mg)) g = g.Union(mg), grew = true;
+            }
+          }
+        }
+        render::SetAreasActiveFirst(v.sel, given);
         render::NormalizeWholeSelection(v, *sh);  // Range("C:C").Select(): whole columns, as in Excel
+        if (v.sel.areas.size() > 1) {  // Excel's order again, over the areas as normalized
+          v.sel.excel_order.assign(1, v.sel.areas.back());
+          v.sel.excel_order.insert(v.sel.excel_order.end(), v.sel.areas.begin(), v.sel.areas.end() - 1);
+        }
+        const Rect f = v.sel.areas.back();
         render::EnsureVisible(*sh, v, f.r0, f.c0);
       }
       if (const MV* a = params.Get("active")) {

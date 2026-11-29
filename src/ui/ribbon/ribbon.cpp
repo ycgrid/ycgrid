@@ -81,9 +81,13 @@ bool g_peek_opened = false;  // the temporary ribbon's popup was opened (it open
 
 Command* Cmd(const std::string& id) { return Commands().Find(id); }
 
+// the label a person sees: an ImGui id after "##" (Group##spark, which keeps two commands' labels apart) is never
+// drawn, as ImGui's own widgets hide it (the Sparkline tab showed "Group##spark")
 std::string LabelOf(const std::string& id) {
   Command* c = Cmd(id);
-  return c ? c->label : id;
+  std::string label = c ? c->label : id;
+  if (const size_t at = label.find("##"); at != std::string::npos) label.resize(at);
+  return label;
 }
 
 const char* IconOf(const Item& it, bool large) {
@@ -149,7 +153,10 @@ std::string FirstLine(const std::string& s) {
 }
 
 // joining a two-line label into one line: CJK characters join directly, otherwise a space is inserted
-std::string OneLine(const std::string& s) {
+// a label as a person sees it on one line: an ImGui id after "##" is never drawn (ImGui's widgets hide it; the ribbon
+// draws its labels itself, and the Sparkline tab showed "Group##spark", its Axis menu "...Sparkline##min")
+std::string OneLine(const std::string& s_in) {
+  const std::string_view s = std::string_view(s_in).substr(0, s_in.find("##"));
   std::string out;
   out.reserve(s.size());
   for (size_t i = 0; i < s.size(); ++i) {
@@ -422,7 +429,8 @@ std::string KeyTipFor(const std::string& cmd) {
     for (const auto& c : rest) {
       if (g_kt_keys.count(c)) continue;
       std::string letters;
-      for (char ch : OneLine(LabelOf(c))) {
+      // the English label's letters, in every language (a Chinese label has none: its KeyTips were AA, AB...)
+      for (char ch : OneLine(i18n::SourceOf(LabelOf(c).c_str()))) {
         if (std::isalnum(static_cast<unsigned char>(ch))) letters += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
       }
       if (letters.empty()) letters = "Y";
@@ -457,10 +465,18 @@ void DrawKeyTipBadge(const std::string& key, ImVec2 at) {
 }
 
 // after an item is drawn (inside its ID scope): its KeyTip, a drop-down a KeyTip asked for, the right-click menu
+// a drop-down opens under its button, left-aligned with it, as Excel's do: set before the popup's Begin. Without it
+// ImGui opens a popup where the mouse is, and one opened from the KeyTips (Alt, H, N) showed in the screen's corner
+void PopupBelow(const ImRect& r) { ImGui::SetNextWindowPos(ImVec2(r.Min.x, r.Max.y + S(2)), ImGuiCond_Appearing); }
+// called inside every drop-down the ribbon shows
+void NoteMenuShown() { g_state.menu_frame = ImGui::GetFrameCount(); }
+
 void ItemExtras(const Item& it, const ImRect& r, const char* popup, bool* check = nullptr) {
   // a drop-down ("##menu", "##gallery"), a combo box ("##fonts", "##sizes", "##formats") or a plain button
   Seen(it.cmd, r, !popup ? "ribbon" : (std::strcmp(popup, "##menu") == 0 || std::strcmp(popup, "##gallery") == 0) ? "dropdown" : "combo");
   if (!popup) popup = "";
+  // a color button's KeyTip opens its palette, as Excel's (Alt, H, H: Fill Color); a click on its face applies the color
+  if (!*popup && it.kind == ItemKind::ColorSplit && it.color) popup = "##palette";
   if (g_kt_open == it.cmd && *popup) {
     ImGui::OpenPopup(popup);
     g_kt_open.clear();
@@ -485,6 +501,34 @@ void ItemExtras(const Item& it, const ImRect& r, const char* popup, bool* check 
     if (g_state.item_menu) g_state.item_menu(it.cmd);
     ImGui::EndPopup();
   }
+}
+
+// Excel 2003's menu keys, which Excel still takes after Alt when no tab has the letter: Alt, E, S, V is Paste Special
+// and its Values, Alt, O, C, A AutoFits columns. People who learned them type them without looking.
+const std::map<std::string, std::string>& LegacyKeys() {
+  static const std::map<std::string, std::string> k = {
+      {"ES", "PasteSpecial"},  {"ED", "DeleteCells"},     {"EL", "DeleteSheet"},     {"EM", "CopySheet"},
+      {"EIS", "FillSeries"},   {"EF", "Find"},            {"EE", "Replace"},         {"EG", "GoTo"},
+      {"EAA", "ClearAll"},     {"EAF", "ClearFormats"},   {"EAC", "ClearContents"},  {"IR", "InsertRows"},
+      {"IC", "InsertColumns"}, {"IW", "InsertSheet"},     {"IE", "InsertCells"},     {"IF", "InsertFunction"},
+      {"IND", "DefineName"},   {"OE", "FormatCellsDialog"}, {"OCA", "AutoFitColumns"}, {"OCW", "ColumnWidth"},
+      {"OCH", "HideColumns"},  {"OCU", "UnhideColumns"},  {"ORA", "AutoFitRows"},    {"ORE", "RowHeight"},
+      {"ORH", "HideRows"},     {"ORU", "UnhideRows"},     {"OHR", "RenameSheet"},    {"DS", "CustomSort"},
+      {"DFF", "ToggleFilter"}, {"DE", "TextToColumns"},   {"DL", "DataValidation"},  {"DB", "Subtotal"},
+      {"DP", "InsertPivotTable"}, {"DGG", "GroupOutline"}, {"DGU", "UngroupOutline"}, {"VZ", "ZoomDialog"}};
+  return k;
+}
+// 0: no such sequence, 1: the start of one, 2: a whole one (cmd set)
+int LegacyMatch(const std::string& typed, std::string* cmd) {
+  int m = 0;
+  for (const auto& [key, c] : LegacyKeys()) {
+    if (key == typed) {
+      *cmd = c;
+      return 2;
+    }
+    if (key.compare(0, typed.size(), typed) == 0) m = 1;
+  }
+  return m;
 }
 
 // typed KeyTip letters: run the match (previous frame's KeyTips); returns true while KeyTips stay on
@@ -537,18 +581,17 @@ void KeyTipInput() {
   }
   if (ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false) || ImGui::IsKeyPressed(ImGuiKey_RightAlt, false)) alt_tap = true;
   if (other || ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)) alt_tap = alt_tap && !other && !ImGui::IsMouseClicked(0) && !ImGui::IsMouseClicked(1);
-  // Alt + a letter (no Ctrl) goes straight to that tab's KeyTips, like Excel's Alt+H
+  // Alt + a letter (no Ctrl) goes straight to that tab's KeyTips, like Excel's Alt+H, or starts Excel 2003's menu keys
+  // (Alt+E). The tabs register their KeyTips only while KeyTips show, so the letter is matched on the next frame, once
+  // they do: matched at once against none, a held Alt+W did nothing and the F, F that followed were typed into a cell
+  static bool defer = false;
   if (alt_now && !io.KeyCtrl && g_state.keytip_level == 0 && !io.WantTextInput) {
     for (int k = ImGuiKey_A; k <= ImGuiKey_Z; ++k) {
       if (k == ImGuiKey_Q || !ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) continue;
-      const char ch = static_cast<char>('A' + (k - ImGuiKey_A));
-      for (const auto& t : g_kt_prev) {
-        if (t.tab >= 0 && t.key == std::string(1, ch)) {
-          g_state.selected_tab = t.tab;
-          g_state.keytip_level = 2;
-          g_kt_typed.clear();
-        }
-      }
+      g_state.keytip_level = 1;
+      g_kt_typed = std::string(1, static_cast<char>('A' + (k - ImGuiKey_A)));
+      io.InputQueueCharacters.resize(0);
+      defer = true;
     }
   }
   if (!alt_now && alt_tap && (ImGui::IsKeyReleased(ImGuiKey_LeftAlt) || ImGui::IsKeyReleased(ImGuiKey_RightAlt))) {
@@ -560,14 +603,26 @@ void KeyTipInput() {
     g_state.keytip_level = g_state.keytip_level ? 0 : 1;
     g_kt_typed.clear();
   }
-  if (!g_state.keytip_level) return;
+  if (!g_state.keytip_level) {
+    g_state.legacy_keys.clear();
+    return;
+  }
   if (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || g_state.backstage) {
     g_state.keytip_level = 0;
+    g_state.legacy_keys.clear();
     return;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-    if (!g_kt_typed.empty()) g_kt_typed.clear();
+    if (!g_state.legacy_keys.empty()) g_state.keytip_level = 0;  // Excel: Esc cancels the 2003 keys
+    else if (!g_kt_typed.empty()) g_kt_typed.clear();
     else g_state.keytip_level = g_state.keytip_level == 2 ? 1 : 0;
+    g_kt_typed.clear();
+    g_state.legacy_keys.clear();
+    io.InputQueueCharacters.resize(0);
+    return;
+  }
+  if (defer) {  // a held Alt's letter: the tabs' KeyTips are registered by the time it is matched
+    defer = false;
     io.InputQueueCharacters.resize(0);
     return;
   }
@@ -609,6 +664,27 @@ void KeyTipInput() {
     }
     if (t.key.compare(0, g_kt_typed.size(), g_kt_typed) == 0) partial = true;
   }
+  if (!partial && g_state.keytip_level == 1) {  // no tab: Excel 2003's menu keys
+    std::string cmd;
+    const int m = LegacyMatch(g_kt_typed, &cmd);
+    if (m == 2) {
+      g_kt_typed.clear();
+      g_state.legacy_keys.clear();
+      g_state.keytip_level = 0;
+      Exec(cmd);
+      return;
+    }
+    if (m == 1) {
+      g_state.legacy_keys = g_kt_typed;
+      return;
+    }
+    if (!g_state.legacy_keys.empty()) {  // a letter no sequence has: Excel leaves the keys, as Esc
+      g_state.legacy_keys.clear();
+      g_kt_typed.clear();
+      g_state.keytip_level = 0;
+      return;
+    }
+  }
   if (!partial) g_kt_typed.clear();  // no such KeyTip: start over
 }
 
@@ -628,7 +704,9 @@ void MenuKeyTip(const std::string& target, const std::string& label, ImVec2 at) 
   std::string key;
   const auto f = MenuKeyTips().find(id);
   if (f != MenuKeyTips().end() && !taken(f->second)) key = f->second;
-  for (char ch : label) {
+  // the first free letter of the English label, in every language: a Chinese label has none, and Alt, H, L, H, G
+  // reached nothing in the Chinese UI
+  for (char ch : std::string(i18n::SourceOf(label.c_str()))) {
     if (!key.empty()) break;
     const std::string k(1, static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
     if (std::isalnum(static_cast<unsigned char>(ch)) && !taken(k) && !g_kt_reserved.count(k)) key = k;
@@ -847,6 +925,7 @@ void MenuPopup(const char* popup_id, const std::vector<std::string>& menu) {
   }
   if (shown > 24) ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, ImGui::GetMainViewport()->Size.y * 0.7f));
   if (ImGui::BeginPopup(popup_id)) {
+    NoteMenuShown();
     MenuPopupBody(menu);
     ImGui::EndPopup();
   }
@@ -938,6 +1017,7 @@ namespace {
 void ColorPalettePopup(const char* popup_id, ImU32* color, uint32_t* theme_ref, const std::string& cmd) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(8), S(8)));
   if (ImGui::BeginPopup(popup_id)) {
+    NoteMenuShown();
     // Fill Color starts with No Fill, Font Color with Automatic (that is how a fill or a color is taken off)
     const char* none = cmd == "FillColor" ? TR("No Fill") : cmd == "FontColor" ? TR("Automatic") : nullptr;
     uint32_t ref = 0;
@@ -1047,6 +1127,7 @@ void GalleryPopup(const char* popup_id, const std::string& id) {
   // a gallery of pictures taller than the window scrolls (Format as Table)
   if (g_gallery_layouts.count(id)) ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, ImGui::GetMainViewport()->Size.y * 0.75f));
   if (ImGui::BeginPopup(popup_id)) {
+    NoteMenuShown();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const auto lay = g_gallery_layouts.find(id);
     const int ncols = lay != g_gallery_layouts.end() ? lay->second.cols : kPopupCols;
@@ -1424,6 +1505,7 @@ void DrawLarge(const Item& it, ImRect r) {
     ImGui::SetNextWindowPos(ImVec2(r.Min.x, r.Max.y + S(2)), ImGuiCond_Appearing);
     GalleryPopup("##menu", it.gallery);
   } else {
+    PopupBelow(r);
     MenuPopup("##menu", it.menu);
   }
   ItemExtras(it, r, (split || menu) ? "##menu" : nullptr);
@@ -1501,6 +1583,7 @@ void DrawStackItem(const Item& it, ImRect r, bool labels) {
                 OneLine(LabelOf(it.cmd)).c_str());
   }
   g_menu_ran.clear();
+  PopupBelow(r);
   MenuPopup("##menu", it.menu);
   NoteSplitChoice(it);
   ItemExtras(it, r, (split || menu) ? "##menu" : nullptr);
@@ -1553,7 +1636,9 @@ void DrawFontCombo(const Item& it, ImRect r) {
   DrawCaret(dl, ImVec2(r.Max.x - S(kArrowW) * 0.5f - S(1), r.GetCenter().y), T().btn_text);
   if (h.clicked) ImGui::OpenPopup("##fonts");
   ImGui::SetNextWindowSize(ImVec2(S(280), S(380)));
+  PopupBelow(r);
   if (ImGui::BeginPopup("##fonts")) {
+    NoteMenuShown();
     static char filter[128] = "";
     if (ImGui::IsWindowAppearing()) {
       filter[0] = 0;
@@ -1643,7 +1728,9 @@ void DrawSizeCombo(const Item& it, ImRect r) {
   FillState(dl, ImRect(ra.Min + ImVec2(0, S(1)), ra.Max - ImVec2(S(1), S(1))), ha, false);
   DrawCaret(dl, ra.GetCenter(), T().btn_text);
   if (ha.clicked) ImGui::OpenPopup("##sizes");
+  PopupBelow(r);
   if (ImGui::BeginPopup("##sizes")) {
+    NoteMenuShown();
     static const char* kSizes[] = {"8", "9", "10", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"};
     for (const char* s : kSizes) {
       if (ImGui::Selectable(s, g_state.font_size == s, 0, ImVec2(S(60), 0))) {
@@ -1669,7 +1756,9 @@ void DrawFormatCombo(const Item& it, ImRect r) {
   dl->PopClipRect();
   DrawCaret(dl, ImVec2(r.Max.x - S(kArrowW) * 0.5f - S(1), r.GetCenter().y), T().btn_text);
   if (h.clicked) ImGui::OpenPopup("##formats");
+  PopupBelow(r);
   if (ImGui::BeginPopup("##formats")) {
+    NoteMenuShown();
     static const char* kFormats[] = {TR("General"), TR("Number"), TR("Currency"), TR("Accounting"), TR("Short Date"), TR("Long Date"), TR("Time"),
                                      TR("Percentage"), TR("Fraction"), TR("Scientific"), TR("Text"), TR("Timestamp (ns)")};
     // each format with the active cell's value in it underneath, as Excel's list shows them
@@ -1750,8 +1839,12 @@ void DrawRowItem(const Item& it, ImRect r, bool compact) {
     else Exec(face.cmd);
   }
   if (ha.clicked) ImGui::OpenPopup(it.kind == ItemKind::ColorSplit ? "##palette" : "##menu");
-  if (it.kind == ItemKind::ColorSplit && it.color) ColorPalettePopup("##palette", it.color, it.theme_ref, it.cmd);
+  if (it.kind == ItemKind::ColorSplit && it.color) {
+    PopupBelow(r);
+    ColorPalettePopup("##palette", it.color, it.theme_ref, it.cmd);
+  }
   g_menu_ran.clear();
+  PopupBelow(r);
   MenuPopup("##menu", it.menu);
   NoteSplitChoice(it);
   ItemExtras(it, r, it.kind == ItemKind::Menu || it.kind == ItemKind::Split ? "##menu" : nullptr);
@@ -1889,7 +1982,7 @@ std::vector<ItemRect> VisibleItems() {
   std::vector<ItemRect> out;
   const int now = ImGui::GetFrameCount();
   for (const auto& [key, s] : g_seen) {
-    if (now - s.frame <= 2) out.push_back(ItemRect{s.cmd, s.rect, s.where});
+    if (now - s.frame <= 2) out.push_back(ItemRect{s.cmd, s.rect, s.where, OneLine(LabelOf(s.cmd))});
   }
   return out;
 }
@@ -2000,15 +2093,45 @@ ContextState& Context() {
 void DrawTabRow(const ImRect& r) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   g_executed = false;
-  // a contextual tab that went away: back to Home
+  // a contextual tab that went away: back to the tab selected before it opened by itself, else Home
   if (g_state.selected_tab >= 0 && g_state.selected_tab < static_cast<int>(g_tabs.size())) {
     const Tab& sel = g_tabs[static_cast<size_t>(g_state.selected_tab)];
-    if (sel.visible && !*sel.visible) g_state.selected_tab = 1;
+    if (sel.visible && !*sel.visible) {
+      const int before = g_state.tab_before_contextual;
+      const bool usable = before >= 0 && before < static_cast<int>(g_tabs.size()) && !g_tabs[static_cast<size_t>(before)].backstage &&
+                          (!g_tabs[static_cast<size_t>(before)].visible || *g_tabs[static_cast<size_t>(before)].visible);
+      g_state.selected_tab = usable ? before : 1;
+      g_state.tab_before_contextual = -1;
+    }
+  }
+  // an object just inserted brings its contextual tab: selected as it appears, as Excel's (the first one: Chart
+  // Design before Format)
+  g_state.tab_was_visible.resize(g_tabs.size(), 0);
+  for (size_t i = 0; i < g_tabs.size(); ++i) {
+    const bool now = g_tabs[i].visible && *g_tabs[i].visible;
+    if (now && g_tabs[i].visible && !g_state.tab_was_visible[i] && ImGui::GetFrameCount() <= g_state.open_contextual_until) {
+      const int cur = g_state.selected_tab;
+      const bool cur_contextual = cur >= 0 && cur < static_cast<int>(g_tabs.size()) && g_tabs[static_cast<size_t>(cur)].visible;
+      if (!cur_contextual) g_state.tab_before_contextual = cur;
+      g_state.selected_tab = static_cast<int>(i);
+      g_state.open_contextual_until = 0;
+    }
+    g_state.tab_was_visible[i] = now ? 1 : 0;
   }
   g_state.hovered_tile.clear();  // set again by the tile under the mouse (the ribbon body and its popups are drawn after this)
   g_kt_prev = std::move(g_kt);
   g_kt.clear();
-  KeyTipInput();
+  // a modal dialog owns the keyboard: Alt + a letter there is the dialog's (Excel's underlined keys), never the
+  // ribbon's KeyTips behind it, which took the letters typed next and ran Home's commands under the dialog
+  // (the ribbon draws before the dialog: "visible" reads false here; a dialog that isn't modal says it had the keyboard
+  // last frame)
+  if (ImGui::GetTopMostPopupModal() || ImGui::GetFrameCount() - g_state.dialog_keys_frame <= 1) {
+    g_state.keytip_level = 0;
+    g_state.legacy_keys.clear();
+    g_kt_typed.clear();
+  } else {
+    KeyTipInput();
+  }
   dl->AddRectFilled(r.Min, r.Max, T().ribbon_bg);
   ImGui::PushFont(F().ui, F().ui_size + 0.5f);
   float x = r.Min.x + S(6);
@@ -2052,6 +2175,11 @@ void DrawTabRow(const ImRect& r) {
     if (h.hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !tab.backstage) {
       g_state.collapsed = !g_state.collapsed;
       g_state.peek = false;
+    }
+    if (g_state.keytip_level == 1 && i == 0 && !g_state.legacy_keys.empty()) {
+      std::string typed = "ALT";
+      for (char ch : g_state.legacy_keys) typed += std::string(", ") + ch;
+      ImGui::SetTooltip("%s", (TR("Office 2003 access key: ") + typed + TR(", continue typing the menu key sequence, or press Esc to cancel.")).c_str());
     }
     if (g_state.keytip_level == 1) {
       // File F, Home H, Insert N, Page Layout P, Formulas M, Data A, Review R, View W, Developer L, contextual tabs J + a letter
@@ -2946,8 +3074,11 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
     t.groups.push_back({TR("Group##ctx_spark"), icon::SparkLine,
                         {large({btn("SparkAxisMenu", K::Menu)}), stack({btn("SparkGroup"), btn("SparkUngroup"), split("SparkClear", {"SparkClear", "SparkClearGroups"})})},
                         ""});
-    t.groups.back().blocks[0].items[0].menu = {"SparkAxisGeneral", "SparkAxisDate", "SparkAxis", "SparkRightToLeft", "-", "SparkMinAuto", "SparkMinSame",
-                                               "SparkMinCustom", "-", "SparkMaxAuto", "SparkMaxSame", "SparkMaxCustom"};
+    // Excel's headings over the three parts: the two Automatic / Same / Custom sets looked the same without them
+    t.groups.back().blocks[0].items[0].menu = {std::string("~") + TR("Horizontal Axis Options"), "SparkAxisGeneral", "SparkAxisDate", "SparkAxis",
+                                               "SparkRightToLeft", std::string("~") + TR("Vertical Axis Minimum Value Options"), "SparkMinAuto",
+                                               "SparkMinSame", "SparkMinCustom", std::string("~") + TR("Vertical Axis Maximum Value Options"),
+                                               "SparkMaxAuto", "SparkMaxSame", "SparkMaxCustom"};
     g_tabs.push_back(std::move(t));
   }
   {

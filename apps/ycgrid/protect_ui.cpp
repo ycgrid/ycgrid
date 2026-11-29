@@ -373,6 +373,12 @@ void CheckProtectBlocks(AppState& s) {
     s.ShowError("YCGrid", TR("To do this, all the merged cells need to be the same size."));
     return;
   }
+  if (s.snap->block_table_fill) {
+    s.ShowError("YCGrid", TR("This operation can't be completed for one of these reasons:\n\n- The selection includes cells inside a table "
+                             "and below it, so it can't be copied and inserted into the table. Select cells outside the table and try "
+                             "inserting the data again.\n- You tried to fill data in a way that tables don't support."));
+    return;
+  }
   if (s.snap->block_table_merge) {
     s.ShowError("YCGrid", TR("Cells in a table can't be merged."));
     return;

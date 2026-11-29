@@ -42,6 +42,7 @@ struct Snapshot {
   bool block_table_merge = false;  // the last refused merge was over a table  // the last refused fill would write past 20,000,000 cells
   bool block_off_sheet = false;  // the last refused insertion would push nonblank cells off the sheet
   bool block_merge_size = false;  // the last refused sort met merged cells of different sizes
+  bool block_table_fill = false;  // the last refused fill across copied a line part inside a table
   bool block_table_shift = false;  // the last refused deletion took a table's header row
   bool block_pivot_shift = false;
   bool block_filter_shift = false;  // the last refused insertion would shift a filtered list's cells  // the last refused insertion or deletion went through a PivotTable report

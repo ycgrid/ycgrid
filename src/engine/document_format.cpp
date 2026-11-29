@@ -543,6 +543,29 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
       if (!s->GetValue(r, c).IsEmpty()) s->SetValue(r, c, Value());
     }
   }
+  // the cells after the first lose their conditional formats, data validation and notes, the first keeps its own
+  // (Excel 16, measured 2026-11-29: B2:C3 merged over validation on B2:B6, a rule on C2:C6 and a note on B3 leaves
+  // validation on B2 and B4:B6, the rule on C4:C6 and no note; an UnMerge brings none back)
+  for (const Rect& b : blocks) {
+    auto meets = [&](const auto& rules) {
+      return std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
+        return std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(b); });
+      });
+    };
+    if (meets(*S(sheet)->cond_formats)) ClearCondFormats(sheet, b);
+    if (meets(*S(sheet)->validations)) ClearValidation(sheet, b);
+  }
+  if (Sheet* ns = M(sheet); ns && !ns->notes->empty()) {
+    auto in_blocks = [&](uint64_t k) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
+    };
+    if (std::any_of(ns->notes->begin(), ns->notes->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
+      NoteTouched();
+      std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
+    }
+  }
+  s = M(sheet);
   s->Touch(rect.r0, rect.c0);
   s->Touch(rect.r1, rect.c1);
   if (center) {
@@ -584,13 +607,25 @@ void Document::SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px
   if (r0 > r1) return;
   // the same height again (a click on a row border without a drag) changes nothing and leaves no Undo step: a
   // double-click to AutoFit made two, "Row Height" and "AutoFit Row Height" (Excel: one)
-  bool same = true;
-  for (uint32_t r = r0; r <= r1 && same; ++r) same = s->rows->Size(r) == std::max(0, px);
+  bool same = true, hides = false;  // hides: a row goes from shown to hidden (height 0) or back
+  for (uint32_t r = r0; r <= r1; ++r) {
+    const int32_t was = s->rows->Size(r);
+    same = same && was == std::max(0, px);
+    hides = hides || ((was == 0) != (px <= 0));
+    if (!same && hides) break;
+  }
   if (same) return;
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Set(r, std::max(0, px));
   NoteDims(sheet, true, r0, r1);
-  changes_.push_back(CellChange{sheet, Rect{r0, 0, r1, core::kMaxCols - 1}, kSrcUser});
+  const Rect band{r0, 0, r1, core::kMaxCols - 1};
+  // a height of 0 hides the row as Hide does: SUBTOTAL 101-111 and AGGREGATE read it (Excel 16, measured: =SUBTOTAL(
+  // 103,B3) is 0 once row 3's RowHeight is 0); a row that stays shown changes nothing a formula reads
+  if (hides) {
+    MarkRowsColsChanged(sheet, band);
+    return;
+  }
+  changes_.push_back(CellChange{sheet, band, kSrcUser});
   wb_.dirty = true;
 }
 

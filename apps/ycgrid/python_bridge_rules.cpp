@@ -2,6 +2,7 @@
 // python_bridge_rules.cpp - YCP: conditional formatting (FormatConditions), data validation (Validation), AutoFilter
 #include "app_state.h"
 
+#include "engine/navigate.h"
 #include "engine/rule_eval.h"
 #include "formula/numfmt.h"
 #include "io/msgvalue.h"
@@ -170,8 +171,11 @@ void ApplyCf(model::CfRule& c, const MV& p) {
   }
   if (const MV* v = p.Get("type")) c.type = static_cast<model::CfType>(v->i);
   if (const MV* v = p.Get("op")) c.op = static_cast<model::CmpOp>(v->i);
-  if (const MV* v = p.Get("formula1")) c.formula1 = v->s;
-  if (const MV* v = p.Get("formula2")) c.formula2 = v->s;
+  // a rule keeps its formulas without the =, as the dialogs write them: FormatConditions.Add(..., "=10") kept it, and
+  // Edit Rule showed ==10 (Formula1 reads the = back either way)
+  auto bare = [](const std::string& f) { return !f.empty() && f[0] == '=' ? f.substr(1) : f; };
+  if (const MV* v = p.Get("formula1")) c.formula1 = bare(v->s);
+  if (const MV* v = p.Get("formula2")) c.formula2 = bare(v->s);
   if (const MV* v = p.Get("text")) c.text = v->s;
   if (const MV* v = p.Get("fill")) {
     c.fmt.has_fill = !v->IsNil();
@@ -365,13 +369,23 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       return a;
     });
   }
+  // a structured reference ([@Qty], Trades[Qty]) in a rule's formula: Excel 16 refuses it in conditional formatting
+  // and in a validation's list or formula (measured through FormatConditions.Add and Validation.Add: error 1004;
+  // INDIRECT("Trades[Qty]") and a name defined on it are taken)
+  auto names_table = [](Document&, const std::string& text, core::CellPos) { return engine::HasStructuredRef(text); };
   if (m == "cf.add") {
     const MV* rule = p.Get("rule");
     if (!rule) return err("E_ARG", "rule is required");
-    return eng.Call([&](Document& d) {
+    bool refused_table_ref = false;
+    MV out = eng.Call([&](Document& d) {
       model::CfRule c;
       ApplyCf(c, *rule);
       if (c.ranges.empty() || d.RefuseProtectedSheet(sheet)) return MV();
+      const core::CellPos at{c.ranges.front().r0, c.ranges.front().c0};
+      if (names_table(d, c.formula1, at) || names_table(d, c.formula2, at)) {
+        refused_table_ref = true;
+        return MV();
+      }
       // "last": after the sheet's other rules, as Excel's FormatConditions.Add (the UI puts a new rule on top)
       if (p.GetBool("last")) c.priority = -1;
       const uint32_t id = d.AddCondFormat(sheet, c);
@@ -381,6 +395,8 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       }
       return MV();
     });
+    if (refused_table_ref) return err("E_APP", "This type of reference can't be used in a conditional formatting formula: use a cell reference, or a function such as INDIRECT(\"Table1[Qty]\")");
+    return out;
   }
   if (m == "cf.set" || m == "cf.delete") {
     const uint32_t id = static_cast<uint32_t>(p.GetInt("id"));
@@ -432,10 +448,17 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       return r ? DvToMV(*r) : MV();
     });
   }
+  if (m == "dv.formula_fails") {  // Validation.Add / Modify: the formula gives an error at the rule's first cell
+    const std::string text = p.GetStr("formula");
+    const core::CellPos at{static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))};
+    const bool list = p.GetBool("list", false);
+    return MV::Bool(eng.Call([&](Document& d) { return d.S(sheet) && d.ValidationFormulaFails(sheet, at, text, list); }));
+  }
   if (m == "dv.set" || m == "dv.clear" || m == "dv.modify") {
     const MV* rr = p.Get("rect");
     if (!rr) return err("E_ARG", "rect is required");
     const Rect rect = RectFromMV(*rr);
+    bool refused_table_ref = false;
     eng.Call([&](Document& d) {
       if (m == "dv.clear") {
         d.ClearValidation(sheet, rect);
@@ -447,10 +470,16 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
           }
         }
         if (const MV* props = p.Get("rule")) ApplyDv(rule, *props);
+        const core::CellPos at{rect.r0, rect.c0};
+        if (names_table(d, rule.formula1, at) || names_table(d, rule.formula2, at)) {
+          refused_table_ref = true;
+          return;
+        }
         d.SetValidation(sheet, rect, rule);
       }
       d.ForeignWrite();
     });
+    if (refused_table_ref) return err("E_APP", "This type of reference can't be used in a data validation formula: use a cell reference, or a function such as INDIRECT");
     return MV::Bool(true);
   }
   if (m == "dv.check") {
@@ -754,12 +783,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
         if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
-        if (p.GetBool("style", true)) {
-          d.ModifyStyle(sheet, Rect::Cell(r, c), [](model::Style& x) {
-            x.font_color = model::Rgb(0x05, 0x63, 0xC1);
-            x.underline = model::Underline::Single;
-          });
-        }
+        // Hyperlinks.Add gives the cell the Hyperlink style: its font (a red or bold one too), its number format kept
+        // (Excel 16, measured 2026-11-28)
+        if (p.GetBool("style", true)) d.ApplyCellStyle(sheet, Rect::Cell(r, c), "Hyperlink");
         d.SetHyperlink(sheet, r, c, l);
       }
       d.ForeignWrite();
@@ -771,8 +797,21 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     if (!rr) return err("E_ARG", "rect is required");
     const Rect area = RectFromMV(*rr);
     eng.Call([&](Document& d) {
-      if (m == "note.clear") d.ClearNotes(sheet, area);
-      else d.ClearHyperlinks(sheet, area);
+      if (m == "note.clear") {
+        d.ClearNotes(sheet, area);
+      } else {
+        // Hyperlink(s).Delete is Remove Hyperlinks: the cells that had a link lose their formats too, where
+        // Range.ClearHyperlinks keeps them (Excel 16, measured 2026-11-28)
+        std::vector<Rect> cells;
+        if (const model::Sheet* sh = p.GetBool("formats") ? d.S(sheet) : nullptr) {
+          for (const auto& [k, l] : *sh->links) {
+            const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+            if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
+          }
+        }
+        d.ClearHyperlinks(sheet, area);
+        for (const Rect& cell : cells) d.ClearFormats(sheet, cell, false);
+      }
       d.ForeignWrite();
     });
     return MV::Bool(true);

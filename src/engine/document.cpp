@@ -637,6 +637,27 @@ void Document::RoundShownIn(const std::vector<CellChange>& regions) {
   }
 }
 
+void Document::CalculateUnderNewFormats(const std::vector<CellChange>& regions) {
+  // a formula's result, and an array's spilled values, are its next calculation's under the formats the cells have
+  // now: a value rounded to an old format came back only when a calculation from the file spilled it again (doc_fuzz
+  // --xlsx --gaps seed 24006751937: 2 kept as 0 from #,##0.0, after the cell took # ?/?), and Undo of that format
+  // left 2 under #,##0.0,
+  for (const CellChange& rg : regions) {
+    const Sheet* s = S(rg.sheet);
+    if (!s || !s->has_used) continue;
+    const Rect rect{rg.rect.r0, rg.rect.c0, std::min(rg.rect.r1, s->used.r1), std::min(rg.rect.c1, s->used.c1)};
+    if (rect.r0 > rect.r1 || rect.c0 > rect.c1) continue;
+    std::vector<uint64_t> again;
+    ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) again.push_back(Key(rg.sheet, r, c));
+    });
+    for (const auto& [k, sp] : *s->spills) {
+      if (!sp.cse && sp.rect.Intersects(rect)) again.push_back(Key(rg.sheet, sp.rect.r0, sp.rect.c0));
+    }
+    for (const uint64_t k : again) AddPending(k);
+  }
+}
+
 void Document::SetPrecisionAsDisplayed(bool on) {
   if (wb_.precision_as_displayed == on) return;
   Begin(TR("Set precision as displayed"));
@@ -920,12 +941,39 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     SetValue(sheet, r, c, Value::String(text), src);
     return true;
   }
+  // a formula typed with a full-width = (an IME in full-width mode) is the formula in half-width (Excel 16, measured)
+  std::string folded;
+  if (text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) {
+    folded = formula::FoldFullWidthFormula(text);
+    text = folded;
+  }
   // typing (or code writing) next to a table grows it; a formula in an empty table column fills the column
   const bool table_rules = PolicyFor(src).table_rules;
-  if (table_rules) AutoExpandTable(sheet, r, c);
+  // ...but a formula that is refused changes nothing, as in Excel: F2, 9, Enter on =SUM(B2:B6) under a table grew
+  // the table over it, its range followed to =SUM(B2:B7), a circular reference, and left an Undo step (basics
+  // seq470822). One with a structured reference ([@Qty]) may need the table grown first to read
+  if (table_rules && text[0] == '=' && text.size() > 1 && text.find('[') == std::string_view::npos) {
+    const formula::ParseResult pre = formula::Parse(text.substr(1), core::CellPos{r, c}, this, r1c1);
+    if (!pre.ok) {
+      if (error) *error = pre.error;
+      return false;
+    }
+  }
+  if (table_rules) {
+    // a formula with a structured reference grows the table at once ([@Qty] beside it reads the grown table); the
+    // rest may wait (defer_table_growth)
+    const bool keep = defer_table_growth;
+    if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
+    AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    defer_table_growth = keep;
+  }
   if (text[0] == '=' && text.size() > 1) {
     if (!SetFormula(sheet, r, c, text.substr(1), error, src, r1c1)) return false;
-    if (table_rules) FillCalculatedColumn(sheet, r, c);
+    if (table_rules) {
+      // the formula's own table loses its name at once; the column's fill may wait as a step of its own
+      FillCalculatedColumn(sheet, r, c, !defer_table_growth);
+      if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+    }
     return true;
   }
   if (formula::LooksLikeFormula(text)) {
@@ -982,6 +1030,10 @@ void Document::SetValue(uint32_t sheet, uint32_t r, uint32_t c, Value v, uint8_t
     UnregisterFormulaCell(sheet, r, c);
     s->SetFormula(r, c, 0);
   }
+  if (v.IsEmpty()) {
+    EraseLinksIn(sheet, Rect::Cell(r, c));
+    s = M(sheet);
+  }
   if (wb_.precision_as_displayed) RoundShown(sheet, r, c, &v);  // Set precision as displayed: what is written too
   s->SetValue(r, c, std::move(v));
   MarkChanged(sheet, Rect::Cell(r, c), src);
@@ -1021,6 +1073,15 @@ void Document::SetValues(uint32_t sheet, const Rect& rect, const std::vector<Val
       }
       s->SetValue(r, c, values[i]);
     }
+  }
+  if (!S(sheet)->links->empty()) {  // the cells emptied lose their hyperlinks (Excel): a walk of the links, not the cells
+    std::vector<uint32_t> rows, cols;
+    for (const auto& [k, l] : *S(sheet)->links) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      if (!rect.Contains(r, c)) continue;
+      if (values[static_cast<size_t>(r - rect.r0) * rect.Cols() + (c - rect.c0)].IsEmpty()) rows.push_back(r), cols.push_back(c);
+    }
+    for (size_t k = 0; k < rows.size(); ++k) EraseLinksIn(sheet, Rect::Cell(rows[k], cols[k]));
   }
   MarkChanged(sheet, rect, src);
 }
@@ -1267,6 +1328,7 @@ void Document::ClearContents(uint32_t sheet, const Rect& rect, uint8_t src) {
   });
   for (auto [r, c] : cells) s->SetValue(r, c, Value());
   EraseRich(sheet, rect);
+  EraseLinksIn(sheet, rect);
   MarkChanged(sheet, rect, src);
 }
 
@@ -1446,6 +1508,25 @@ Value Document::EvaluateFormula(uint32_t sheet, std::string_view text, std::stri
   }
   current_cell_ = saved;
   return v;
+}
+
+bool Document::ValidationFormulaFails(uint32_t sheet, core::CellPos at, std::string_view text, bool list) {
+  if (!text.empty() && text[0] == '=') text.remove_prefix(1);
+  formula::ParseResult pr = formula::Parse(text, at, this);
+  if (!pr.ok) return true;
+  SettleForRead();
+  const uint64_t saved = current_cell_;
+  current_cell_ = Key(sheet, at.row, at.col);
+  bool fails = false;
+  try {
+    const int32_t sh = static_cast<int32_t>(sheet);
+    if (!(list && pr.root.kind != formula::NK::Name && formula::EvaluatesToReference(pr.root, *host_, sh, at)))
+      fails = formula::EvaluateCell(pr.root, *host_, sh, at).IsError();
+  } catch (const formula::NeedCell&) {
+    fails = false;  // reads a cell a cycle keeps uncalculated: not an error it gives
+  }
+  current_cell_ = saved;
+  return fails;
 }
 
 Value Document::EvaluateAt(uint32_t sheet, const formula::Node& root, core::CellPos at) {
@@ -1650,13 +1731,17 @@ void Document::Recalc() {
   } clear_interrupt{interrupt};
   if (!spill_anchor_.empty()) DropOrphanSpills();
   RecheckBlockedSpills();
-  MarkAllVolatileDirty();
+  // volatile formulas are calculated again when something changed since the last calculation, as Excel's: a command
+  // that only read (a status bar's sum, Python's ui.state, a selection) calculated them all, and a million
+  // =TEXT(NOW(),"yyyy") down a column made every such request wait 3 s (chaos seed 8248)
+  if (!changes_.empty()) MarkAllVolatileDirty();
   BeginCycles(-1, only_rect_);
   stats_.circular = static_cast<uint32_t>(circular_cells.size());
   if (pending_.empty()) {
     cycle_block_.clear();
     fresh_formulas_.clear();
     restored_formulas_.clear();
+    restored_version_.reset();
     respill_checked_.clear();
     if (tables_dirty_ && !in_tables_ && auto_data_tables) RecalcDataTables();
     return;
@@ -1729,6 +1814,7 @@ void Document::Recalc() {
   new_pending_.clear();
   fresh_formulas_.clear();
   restored_formulas_.clear();
+  restored_version_.reset();
   respill_checked_.clear();
   stats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   // data tables follow the cells they depend on (like Excel's "Automatic" calculation; not with "Automatic except
@@ -1821,6 +1907,7 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     const model::SpillRange* sp = restored_formulas_.count(k) ? S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
     if (i < from && fresh_formulas_.count(k)) fresh_aborted_.push_back(k);  // a reader of the cycle just entered
     if (fresh_formulas_.count(k) || (sp && !sp->cse)) StoreResult(k, Value::Number(0), nullptr);
+    else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
   }
   stack.clear();
@@ -1846,6 +1933,17 @@ void Document::ResolveCycles() {
       const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
       if (!ksp || !ksp->cse || !tried.insert(k).second) continue;
       if (SettleArrayReadingItself(k)) settled_keys.insert(k);
+    }
+    // arrays that read each other's cells, every member of the cycle one: settled together
+    if (settled_keys.empty() && members.size() >= 2 && std::all_of(members.begin(), members.end(), [&](uint64_t k) {
+          const Sheet* ks = S(KeySheet(k));
+          const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
+          return ksp && ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
+        })) {
+      std::vector<uint64_t> anchors(members.begin(), members.end());
+      std::sort(anchors.begin(), anchors.end());
+      anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
+      if (SettleArraysTogether(anchors)) settled_keys.insert(anchors.begin(), anchors.end());
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
@@ -1926,7 +2024,7 @@ void Document::ResolveCycles() {
   }
 }
 
-bool Document::SettleArrayReadingItself(uint64_t key) {
+bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
   Sheet* s = M(sheet);
   const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
@@ -1961,11 +2059,13 @@ bool Document::SettleArrayReadingItself(uint64_t key) {
   const bool blocked = cycle_block_.erase(key) > 0;
   const bool was_pending = IsPending(key);
   if (was_pending) ErasePending(key);
+  uint64_t need = ~0ull;
   auto evaluate = [&](Value* v, std::shared_ptr<formula::Array>* arr) {
     try {
       *v = EvaluateFormulaCell(key, arr);
       return true;
-    } catch (const formula::NeedCell&) {  // it reads a cell still waiting (another cycle's)
+    } catch (const formula::NeedCell& n) {  // it reads a cell still waiting (another cycle's, or one not calculated yet)
+      need = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
       return false;
     } catch (const std::exception&) {
       return false;
@@ -2016,12 +2116,128 @@ bool Document::SettleArrayReadingItself(uint64_t key) {
   if (!ok) {
     if (blocked) cycle_block_.insert(key);
     if (was_pending) AddPending(key);
+    if (waits_for) *waits_for = need;
     return false;
   }
   StoreResult(key, std::move(v), std::move(arr));
   // its values marked what reads them, itself among them: it is calculated, what reads it isn't yet
   ErasePending(key);
   std::erase(new_pending_, key);
+  return true;
+}
+
+bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
+  struct Arr {
+    uint64_t key;
+    uint32_t sheet;
+    Rect rect;
+    std::vector<Value> before;
+    std::vector<char> done;
+    Value v;
+    std::shared_ptr<formula::Array> arr;
+    bool blocked, pending;
+  };
+  std::vector<Arr> list;
+  uint64_t cells = 0;
+  for (const uint64_t key : anchors) {
+    const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
+    const Sheet* s = S(sheet);
+    const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
+    if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
+    cells += sp->rect.Count();
+    if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
+    Arr a{key, sheet, sp->rect, {}, std::vector<char>(static_cast<size_t>(sp->rect.Count()), 0), {}, nullptr, false, false};
+    for (uint32_t i = sp->rect.r0; i <= sp->rect.r1; ++i) {
+      for (uint32_t j = sp->rect.c0; j <= sp->rect.c1; ++j) a.before.push_back(s->GetValue(i, j));
+    }
+    list.push_back(std::move(a));
+  }
+  if (list.size() < 2) return false;
+  // a value of a result where UpdateSpill puts it (one row or column repeats, the rest is #N/A, empty is 0)
+  auto value_at = [](const Value& v, const formula::Array* arr, uint32_t i, uint32_t j) -> Value {
+    if (!arr) return v;
+    const uint32_t ii = arr->rows == 1 ? 0 : i, jj = arr->cols == 1 ? 0 : j;
+    if (ii >= arr->rows || jj >= arr->cols) return Value::Error(core::Err::NA);
+    Value x = arr->At(ii, jj);
+    if (x.IsEmpty()) x = Value::Number(0);
+    return x;
+  };
+  auto evaluate = [&](Arr& a) {
+    try {
+      a.v = EvaluateFormulaCell(a.key, &a.arr);
+      return true;
+    } catch (const formula::NeedCell&) {  // it reads a cell still waiting (of a cycle outside these arrays)
+      return false;
+    } catch (const std::exception&) {
+      return false;
+    }
+  };
+  // every cell of them reads as a value nothing calculates to until it is settled
+  const Value unset = Value::Error(core::Err::Blocked);
+  for (Arr& a : list) {
+    a.blocked = cycle_block_.erase(a.key) > 0;
+    a.pending = IsPending(a.key);
+    if (a.pending) ErasePending(a.key);
+    Sheet* ms = M(a.sheet);
+    for (uint32_t i = a.rect.r0; i <= a.rect.r1; ++i) {
+      for (uint32_t j = a.rect.c0; j <= a.rect.c1; ++j) ms->SetValue(i, j, unset);
+    }
+  }
+  bool ok = true;
+  for (size_t left = cells; ok && left > 0;) {
+    size_t now = 0;
+    for (Arr& a : list) {
+      if (std::all_of(a.done.begin(), a.done.end(), [](char x) { return x != 0; })) continue;
+      if (!evaluate(a)) {
+        ok = false;
+        break;
+      }
+      ++stats_.evaluated;
+      Sheet* ms = M(a.sheet);
+      const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+      for (uint32_t i = 0; i < rows; ++i) {
+        for (uint32_t j = 0; j < cols; ++j) {
+          const size_t at = size_t{i} * cols + j;
+          if (a.done[at]) continue;
+          Value x = value_at(a.v, a.arr.get(), i, j);
+          if (x.IsError() && x.error() == core::Err::Blocked) continue;
+          ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
+          a.done[at] = 1;
+          ++now;
+        }
+      }
+    }
+    if (now == 0) ok = false;  // the rest wait for each other: a circular reference
+    left -= std::min(left, now);
+  }
+  // calculated once more from the values settled, each gives them again
+  for (size_t n = 0; ok && n < list.size(); ++n) {
+    Arr& a = list[n];
+    ok = evaluate(a);
+    const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+    for (uint32_t i = 0; ok && i < rows; ++i) {
+      for (uint32_t j = 0; ok && j < cols; ++j) ok = value_at(a.v, a.arr.get(), i, j).SameAs(S(a.sheet)->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+    }
+  }
+  for (const Arr& a : list) {  // the values from before: StoreResult compares with them and marks what reads them
+    Sheet* ms = M(a.sheet);
+    size_t at = 0;
+    for (uint32_t i = a.rect.r0; i <= a.rect.r1; ++i) {
+      for (uint32_t j = a.rect.c0; j <= a.rect.c1; ++j) ms->SetValue(i, j, a.before[at++]);
+    }
+  }
+  if (!ok) {
+    for (const Arr& a : list) {
+      if (a.blocked) cycle_block_.insert(a.key);
+      if (a.pending) AddPending(a.key);
+    }
+    return false;
+  }
+  for (Arr& a : list) {
+    StoreResult(a.key, std::move(a.v), std::move(a.arr));
+    ErasePending(a.key);
+    std::erase(new_pending_, a.key);
+  }
   return true;
 }
 
@@ -2236,6 +2452,32 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
           // it read its own cell: a circular reference, as the NeedCell for it is below
           ++stats_.retries;
           ++stats_.self_reads;
+          // an array entered with Ctrl+Shift+Enter that read only its own cells is settled here when no value of it
+          // waits for itself, as ResolveCycles settles it after the pass, and what waits for it below on the stack
+          // goes on. Left to ResolveCycles, the readers set aside with it were marked again, marked the array again
+          // through what they feed, and met it pending pass after pass: {=A1:B3*2} in C2:D2 kept D2 at 0 after
+          // B1 =VLOOKUP(A1,A1:C9,...) beside {=A1:B3*2} in B3:B5 (doc_fuzz --xlsx seed 24000181430)
+          if (!iterate) {
+            host_->record = nullptr;
+            host_->soft_self = false;
+            host_->ResetSelf();
+            in_progress_.erase(top);
+            uint64_t need = ~0ull;
+            if (SettleArrayReadingItself(top, &need)) {
+              stack.pop_back();
+              continue;
+            }
+            in_progress_.insert(top);
+            // its values read a cell not calculated yet (the read of its own cell stopped the formula before it got
+            // there): that cell is calculated first and the array settled again, as any formula waits for what it
+            // reads. Taken for a cycle, B1 {=A1:B2*2} met B2 still waiting at every pass, B1 was reported circular
+            // or set aside what read it, and =TRANSPOSE(A1:B2) in B4 showed 0 unspilled (doc_fuzz --xlsx seed 2400534)
+            if (need != ~0ull && need != top && IsPending(need) && !in_progress_.count(need)) {
+              stack.push_back(need);
+              in_progress_.insert(need);
+              continue;
+            }
+          }
           AbortStack(stack, top);
           continue;
         }
@@ -3051,8 +3293,21 @@ std::shared_ptr<const std::vector<uint64_t>> Document::SharedCircular() {
   return circular_shared_;
 }
 
+const Value* Document::RestoredValue(uint64_t key) const {
+  // the value a formula had in the version Undo / Redo put back (the same formula there, not an array's anchor)
+  if (!restored_version_ || (!spill_anchor_.empty() && spill_anchor_.count(key))) return nullptr;
+  const int32_t i = restored_version_->IndexOfId(KeySheet(key));
+  const Sheet* now = S(KeySheet(key));
+  if (i < 0 || !now) return nullptr;
+  const Sheet& was = *restored_version_->sheets[static_cast<size_t>(i)];
+  const uint32_t r = KeyRow(key), c = KeyCol(key);
+  if (r >= was.row_limit || !was.GetFormula(r, c) || was.GetFormula(r, c) != now->GetFormula(r, c)) return nullptr;
+  return &was.GetValue(r, c);
+}
+
 void Document::Begin(std::string label) {
   if (txn_depth_++ == 0) {
+    restored_version_.reset();
     pending_undo_ = UndoEntry{};
     pending_undo_.label = std::move(label);
     pending_undo_.wb = wb_;  // COW copy
@@ -3082,7 +3337,10 @@ void Document::Commit() {
     }
     for (const uint32_t sid : sheets) SyncTableHeaders(sid);
     // Set precision as displayed: what the step wrote or formatted keeps only the digits its format shows
-    if (wb_.precision_as_displayed) RoundShownIn(pending_undo_.regions);
+    if (wb_.precision_as_displayed) {
+      CalculateUnderNewFormats(pending_undo_.regions);
+      RoundShownIn(pending_undo_.regions);
+    }
     // a grown header that no sync reached takes its format now: none waits into another step
     for (const auto& g : grown_header_styles_) {
       if (Sheet* ms = M(g[0])) ms->ShowStyle(g[1], g[2], g[3]);
@@ -3289,6 +3547,7 @@ void Document::CopyDimsFrom(const model::Workbook& from, const DimSpan& d) {
 
 void Document::RestoreSelective(const UndoEntry& e) {
   const model::Workbook leaving = wb_;  // copy on write: cheap
+  restored_version_ = e.settled ? std::make_shared<const model::Workbook>(e.wb) : nullptr;
   // arrays spilled from an anchor in the restored cells go first: copying the cells takes their spill records, and the
   // values spilled outside the cells stayed behind as typed values (=SEQUENCE(1,3) typed, then undone, left 2 and 3)
   // and so do the arrays outside them that spill over them: cleared after the copy, they took the values it put back
@@ -3550,6 +3809,7 @@ bool Document::Undo() {
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
+  if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
   redo_.push_back(std::move(redo));
   return true;
@@ -3584,6 +3844,7 @@ bool Document::Redo() {
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
+  if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
   undo_.push_back(std::move(undo));
   return true;

@@ -1745,3 +1745,177 @@ TEST_CASE("doc_fuzz --gaps seed 26: an array reading its own cells and another c
   t.Set("A2", "=SUM(C2:C3)");  // what reads it waits too
   CHECK(t.N("A2") == 0);
 }
+
+TEST_CASE("doc_fuzz --xlsx seed 24000181430: an array value that reads a formula entered later is calculated") {
+  // C2:D2 {=A1:B3*2} is A1*2, B1*2; B1's VLOOKUP reads A1:C9, which holds C2, but C2's value doesn't read B1, so no
+  // value waits for itself: D2 follows B1 (#N/A). After the step's Redo it kept 0 until a full calculation (Undo of
+  // the next step) gave #N/A, so Undo didn't give back what was there
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::string err;
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("B3:B5"), "A1:B3*2", &err)); });
+  CheckStep(t, [&] { REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("C2:D2"), "A1:B3*2", &err)); });
+  CheckStep(t, [&] { REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("E6:F8"), "A1:B3*2", &err)); });
+  CheckStep(t, [&] { t.d.SetInput(sh, 0, 1, "=VLOOKUP(A1,A1:C9,2,FALSE)"); });
+  CHECK(t.T("B1") == "#N/A");
+  CHECK(t.N("C2") == 0);
+  CHECK(t.T("D2") == "#N/A");
+  CHECK(t.T("F6") == "#N/A");
+  CheckStep(t, [&] { t.d.ModifyStyle(sh, yctest::Doc::Range("A1"), [](model::Style& x) { x.bold = true; }); });
+}
+
+
+TEST_CASE("doc_fuzz --xlsx seed 24002581569: a formula filled beside an array follows a cell the next array writes") {
+  // B3 {=A1:B3*2} (one cell: A1*2), A4 177, C1 =SUMIF(A1:A10,">2") filled to C4 (=SUMIF(A4:A13,">2")), then
+  // A2:A4 {=A1:B3*2} wrote 0 over A4: C4 kept 177 (only a full calculation gave 0)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("B3"), "A1:B3*2", &err));
+  t.Set("A4", "177");
+  t.Set("C1", "=SUMIF(A1:A10,\">2\")");
+  t.d.AutoFill(sh, yctest::Doc::Range("C1:D3"), yctest::Doc::Range("C1:D6"));
+  t.d.Recalc();
+  CHECK(t.N("C4") == 177);
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2:A4"), "A1:B3*2", &err));
+  t.d.Recalc();
+  CHECK(t.N("A4") == 0);
+  CHECK(t.N("C4") == 0);
+}
+
+
+TEST_CASE("doc_fuzz --xlsx seed 24004181633: a formula under a table doesn't make a totals row over another table") {
+  // a formula in the row under a table makes that row its totals row (Excel 16, measured), but the row was the next
+  // table's header: the first table took it and the two overlapped
+  yctest::Doc t;
+  t.Set("A1", "Qty");
+  t.Set("A2", "5");
+  t.Set("A3", "Px");
+  t.Set("A4", "7");
+  std::string err;
+  const uint32_t first = t.d.AddTable(t.sheet(), Rect{0, 0, 1, 0}, true, "", &err);
+  const uint32_t second = t.d.AddTable(t.sheet(), Rect{2, 0, 3, 0}, true, "", &err);
+  REQUIRE(first);
+  REQUIRE(second);
+  t.Set("A3", "=1+1");
+  t.d.Recalc();
+  CHECK(t.d.TableById(t.sheet(), first)->range == Rect{0, 0, 1, 0});
+  CHECK_FALSE(t.d.TableById(t.sheet(), first)->totals);
+  CHECK(t.d.TableById(t.sheet(), second)->range == Rect{2, 0, 3, 0});
+}
+
+
+TEST_CASE("doc_fuzz --xlsx seed 2400534: an array reads a lookup that never reads the cells it spills over") {
+  // B1 {=A1:B2*2} reads its own cell but its value doesn't (A1*2): settled, no cycle. B4 =TRANSPOSE(A1:B2) reads B1
+  // and B2 =VLOOKUP(#REF!,A1:C7,2,FALSE), whose table holds B4's spill, but VLOOKUP stops at its error before it reads
+  // the table: no cycle, B4 spills (Excel 16, measured 2026-11-28). Each pass met B1 unsettled, set B4 aside, and the
+  // next pass marked B1 again through B2: B4 showed 0 unspilled until Undo of the next step calculated it again.
+  // (A sort made the two formulas; header or not, they land one row apart.)
+  for (const bool header : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    std::string err;
+    CheckStep(t, [&] { REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("B2"), "A1:B3*2", &err)); });
+    CheckStep(t, [&] { t.d.SetInput(sh, 3, 1, "=VLOOKUP(A1,A1:C9,2,FALSE)"); });
+    CheckStep(t, [&] { t.d.Sort(sh, yctest::Doc::Range("B1:B4"), {yc::engine::SortKey{1}}, header); });
+    CheckStep(t, [&] { t.d.SetInput(sh, 3, 1, "=TRANSPOSE(A1:B2)"); });
+    std::string cyc;
+    for (const uint64_t k : t.d.circular_cells) cyc += yc::core::CellA1(yc::engine::KeyRow(k), yc::engine::KeyCol(k)) + " ";
+    INFO("circular: " << cyc << "\n" << Dump(t));
+    CHECK(t.d.circular_cells.empty());
+    const model::SpillRange* sp = t.d.S(sh)->SpillOf(3, 1);
+    REQUIRE(sp);
+    CHECK(yc::core::RectA1(sp->rect) == "B4:C5");
+    CHECK(t.T("C5") == (header ? "0" : "#REF!"));
+  }
+  // =SUM(A1:C7) there reads the spill: a cycle, and B4 shows 0 without spilling (measured)
+  yctest::Doc u;
+  u.Set("A1", "1");
+  u.Set("B2", "=SUM(A1:C7)");
+  u.Set("B4", "=TRANSPOSE(A1:B2)");
+  u.d.Recalc();
+  CHECK_FALSE(u.d.circular_cells.empty());
+  CHECK(u.N("B4") == 0);
+  CHECK(u.T("C4").empty());
+}
+
+TEST_CASE("Fuzz found: with precision as displayed, a new format on a spilled value takes it back from the array") {
+  // doc_fuzz --xlsx --gaps seed 24006751937: =SEQUENCE(3) in D9, D10:D11 in #,##0.0, (2 shows 0.0, kept as 0), then
+  // # ?/?: D10 kept 0 until a calculation from the file spilled 2 again. A format a value was rounded to goes with the
+  // array's next result, as a formula's own cell is calculated again under its new format
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "=1+1");
+  t.Set("D9", "=SEQUENCE(3)");
+  t.d.Recalc();
+  t.d.SetPrecisionAsDisplayed(true);
+  auto format = [&](const char* range, const char* code) {
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(code);
+    t.d.Begin("format");
+    t.d.ModifyStyle(sh, yctest::Doc::Range(range), [nf](model::Style& s) { s.numfmt = nf; });
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  format("A1", "#,##0.0,");
+  format("D10:D11", "#,##0.0,");
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("D10") == 0);
+  format("A1", "# ?/?");
+  format("D10:D11", "# ?/?");
+  const double a1 = t.N("A1"), d10 = t.N("D10"), d11 = t.N("D11");
+  t.d.RecalcAll();
+  CHECK(t.N("A1") == a1);
+  CHECK(t.N("D10") == d10);
+  CHECK(t.N("D11") == d11);
+  CHECK(d10 == 2);
+  CHECK(d11 == 3);
+  // Undo of the format: the values under #,##0.0, again
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.N("D10") == 0);
+  REQUIRE(t.d.Redo());
+  t.d.Recalc();
+  CHECK(t.N("D10") == 2);
+}
+
+TEST_CASE("Chaos found: a calculation with nothing changed leaves volatile formulas alone, as Excel's") {
+  // chaos seed 8248: a million =TEXT(NOW(),"yyyy") down a column, and every command that only read (the status bar's
+  // sum, Python's ui.state) calculated them all again: 3 s a request. Excel calculates them after a change, or F9
+  yctest::Doc t;
+  t.Set("A1", "=RAND()");
+  t.d.Recalc();
+  (void)t.d.TakeChanges();
+  const double first = t.N("A1");
+  t.d.Recalc();  // what the engine does after a command that changed nothing
+  CHECK(t.N("A1") == first);
+  t.Set("B1", "5");  // a change: the volatile formulas are calculated again
+  t.d.Recalc();
+  const double second = t.N("A1");
+  CHECK(second != first);
+  (void)t.d.TakeChanges();
+  t.d.CalculateNow();  // F9 calculates them whatever changed
+  CHECK(t.N("A1") != second);
+}
+
+TEST_CASE("doc_fuzz --gaps seed 24006993036: a circular reference on a sheet whose calculation is off stays one when columns move") {
+  // inserting a column there dropped the cycle (it is found again only by calculating it, and that sheet isn't), so a
+  // later step's Undo calculated a formula reading it as if no cycle were there: 0 became #DIV/0!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  t.d.SetInput(data, 0, 0, "=TRANSPOSE(A1:B2)");
+  t.d.Recalc();
+  t.Set("F10", "=SUM(Data!A1:A3)/0");
+  t.d.Recalc();
+  REQUIRE(t.N("F10") == 0);  // typed while it reads a cycle: 0
+  t.d.SetSheetCalculation(data, false);
+  t.d.Begin("insert");
+  t.d.InsertCols(data, 4, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(std::find(t.d.circular_cells.begin(), t.d.circular_cells.end(), yc::engine::Key(data, 0, 0)) != t.d.circular_cells.end());
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.d.MoveCells(sh, Rect{11, 5, 12, 6}, data, 0, 0)); });
+  CHECK(t.N("F10") == 0);
+}

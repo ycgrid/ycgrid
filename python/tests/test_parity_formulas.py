@@ -324,6 +324,8 @@ class FormulaParityTest(unittest.TestCase):
         self.keys("g:C1|w:2|t:=ROUND(SUM(A1:A2|w:2|k:s-F3|w:8")
         self.assertTrue(self.state().get("dialog"))
         self.assertTrue(any(t.startswith("Number1:") for t in self.labels()))   # SUM's first argument
+        # OK enters the formula as Excel's does; ROUND still short of an argument gets Enter's message and the entry
+        # stays, its caret at the end, so the typing goes on
         self.keys("k:c-A|t:A1:A3|w:2|k:Enter|w:4|t:,0)|k:Enter|w:4")
         self.assertEqual(ws.Range("C1").Formula, "=ROUND(SUM(A1:A3),0)")
         ws.Range("C2").Formula = "=SUM(A1:A2)*2"
@@ -332,12 +334,24 @@ class FormulaParityTest(unittest.TestCase):
         self.keys("k:c-A|t:A1:A3|w:2|k:Enter|w:6")
         self.assertEqual(ws.Range("C2").Formula, "=SUM(A1:A3)*2")
         self.assertEqual(ws.Range("C2").Value, 12)
-        # Ctrl+Shift+A after a function's name types its argument names; Ctrl+A opens its Function Arguments
+        # Ctrl+Shift+A after a function's name types its argument names, without the optional ones' brackets (Excel
+        # 16, measured by keys 2026-11-28: =SUM(number1,number2,...)); Ctrl+A opens its Function Arguments
         self.keys("g:C3|w:2|t:=SUM|w:2|k:c-s-A|w:3")
-        self.assertEqual(self.edit_text(), "=SUM(number1,[number2],...)")
+        self.assertEqual(self.edit_text(), "=SUM(number1,number2,...)")
+        self.keys("k:Escape|w:3|g:C3|w:2|t:=ROUND(|w:2|k:c-s-A|w:3")
+        self.assertEqual(self.edit_text(), "=ROUND(number,num_digits)")
+        self.keys("k:Escape|w:3|g:C3|w:2|t:=VLOOKUP|w:2|k:c-s-A|w:3")
+        self.assertEqual(self.edit_text(), "=VLOOKUP(lookup_value,table_array,col_index_num,range_lookup)")
         self.keys("k:Escape|w:3|g:C4|w:2|t:=ROUND(|w:2|k:c-A|w:8")
         self.assertTrue(self.state().get("dialog"))
         self.keys("k:Escape|w:3|k:Escape|w:3")
+        # OK enters the formula, as Excel's Function Arguments does: the call went back into the editor and the
+        # entry waited for another Enter
+        self.keys("g:C5|w:2|t:=SUM|w:2|k:c-A|w:8|t:A1:A3|w:2|k:Enter|w:6")
+        self.assertFalse(self.state().get("dialog"))
+        self.assertIsNone(self.state().get("edit"), "the entry is over")
+        self.assertEqual(ws.Range("C5").Formula, "=SUM(A1:A3)")
+        self.assertEqual(ws.Range("C5").Value, 6)
 
     def test_function_library_menus_open_function_arguments(self):
         # M7: the Function Library had no category menus
@@ -442,8 +456,9 @@ class FormulaParityTest(unittest.TestCase):
         self.assertGreater(blue, 0)
 
     def test_ctrl_slash_selects_the_current_array(self):
-        # L7: no Ctrl+/
-        self.ws.Range("A1").Formula = "=SEQUENCE(3)"
+        # L7: no Ctrl+/. It selects an array entered with Ctrl+Shift+Enter; a dynamic array's spill finds no cells
+        # (Excel 16, measured by keys)
+        self.ws.Range("A1:A3").FormulaArray = "=ROW(A1:A3)"
         self.keys("g:A2|w:2|k:c-Slash|w:3")
         self.assertEqual(self.state()["selection"], "A1:A3")
 

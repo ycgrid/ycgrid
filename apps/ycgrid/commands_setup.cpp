@@ -83,7 +83,7 @@ void AppState::ShowError(std::string title, std::string text) {
 
 void AppState::NoteRefusal(std::string text, std::string brief) {
   if (text.empty()) return;
-  ReportError("YCGrid", "YCGrid", text, true);
+  ReportRefusal(text);
   refusal = brief.empty() ? text.substr(0, text.find('\n')) : std::move(brief);
   refusal_until = ImGui::GetTime() + 6.0;
 }
@@ -103,7 +103,7 @@ std::wstring AppState::LayoutPath() const {
   if (local) ::CoTaskMemFree(local);
   // a hidden instance (tests, agents) keeps its window layout to itself: containers and zoom made in a test must not
   // open in the user's next YCGrid
-  if (!UserStateSaved()) dir = (std::filesystem::temp_directory_path() / (L"YCGrid-hidden-" + std::to_wstring(::GetCurrentProcessId()))).wstring();
+  if (!UserStateSaved()) dir = (std::filesystem::path(TempFolder()) / (L"YCGrid-hidden-" + std::to_wstring(::GetCurrentProcessId()))).wstring();
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   return dir + L"\\default_layout.json";
@@ -168,7 +168,7 @@ const NamedFormat kFormats[] = {
 bool Editing(AppState& s) { return s.edit.active; }
 
 void SetFontName(AppState& s, const std::string& name) {
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   s.engine->PostUser(TR("Font"), [=](Document& d) {
     const uint32_t id = d.wb_mut().styles.mut().InternString(name);
@@ -180,7 +180,7 @@ void SetFontSize(AppState& s, float pt) {
   if (pt < 1 || pt > 409) return;
   if (!s.engine) return;
   EndCopyMode(s);  // Excel: formatting cells ends cut / copy mode
-  const auto areas = SelAreas(s);
+  const auto areas = FormatAreas(s);
   const uint32_t sheet = s.focus_sheet;
   const std::function<void(model::Style&)> fn = [pt](model::Style& x) { x.font_size = pt; };
   const auto fit = FitRowsForStyle(s, sheet, areas, fn, nullptr);
@@ -205,18 +205,21 @@ void SetFontSize(AppState& s, float pt) {
   });
 }
 
+// Increase / Decrease Font Size go to the next size of Excel's steps, 6 then the Font Size list; past 72 (under 6) they
+// change nothing (Excel 16, measured 2026-11-28 through ExecuteMso: 1 grows to 6, 8 shrinks to 6, 72 and 80 stay, 100
+// shrinks to 72, 5 stays)
 float StepFontSize(float pt, int dir) {
-  static const float kSizes[] = {8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72};
+  static const float kSizes[] = {6, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72};
   if (dir > 0) {
     for (float s : kSizes) {
       if (s > pt + 0.01f) return s;
     }
-    return pt + 10;
+    return pt;
   }
   for (int i = static_cast<int>(std::size(kSizes)) - 1; i >= 0; --i) {
     if (kSizes[i] < pt - 0.01f) return kSizes[i];
   }
-  return std::max(1.0f, pt - 1);
+  return pt;
 }
 
 const model::Style* ActiveStyle(AppState& s) {
@@ -280,6 +283,9 @@ void SyncCommandState(AppState& s) {
     enable("DeleteRows", !pr || pr->delete_rows);
     enable("DeleteColumns", !pr || pr->delete_columns);
     enable("DeleteCells", !pr || pr->delete_rows || pr->delete_columns);
+    // a table's rows and columns: only while the selection is in one (a protected sheet's tables don't change)
+    const bool sel_table = !pr && SelectionTable(s) != nullptr;
+    for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
     for (const char* id : {"SortAscending", "SortDescending", "CustomSort", "SortCellColorTop", "SortFontColorTop", "SortIconTop"}) enable(id, !pr || pr->sort);
     for (const char* id : {"NewComment", "InsertComment"}) enable(id, !pr || pr->objects);
   }
@@ -475,6 +481,9 @@ void RegisterCommands(AppState& s) {
       "FillRight", "FillUp", "FillLeft"};
   R.on_run = [&s](const std::string& id) {
     if (id == "Repeat" || id == "Undo" || id == "Redo") return;
+    // an object inserted opens its contextual tab once it is there (the engine answers a few frames later)
+    if (id.rfind("Insert", 0) == 0 || id.rfind("FormatAsTable", 0) == 0 || id.rfind("PivotTable", 0) == 0)
+      ui::ribbon::St().open_contextual_until = ImGui::GetFrameCount() + 60;
     for (const char* k : kRepeatable) {
       if (id != k) continue;
       s.repeat_id = id;
@@ -598,7 +607,9 @@ void RegisterCommands(AppState& s) {
   auto border = [&s](engine::BorderPreset p, model::LineStyle ls = model::LineStyle::Thin) {
     return [&s, p, ls](Command&) {
       if (Editing(s)) return;
-      const auto areas = SelAreas(s);
+      // a filtered list: each run of rows it shows gets the borders as a range of its own (Excel 16: Outside Borders
+      // over B2:C5 with row 2 filtered out outlines B3:C5, measured by keys 2026-11-29)
+      const auto areas = FormatAreas(s);
       const uint32_t sheet = s.focus_sheet;
       const uint32_t color = BorderPenColor();  // Line Color colors the menu's borders too (Excel)
       s.engine->PostUser(TR("Borders"), [=](Document& d) {
@@ -675,14 +686,46 @@ void RegisterCommands(AppState& s) {
   orient("VerticalText", TR("Vertical Text"), 255);
   orient("RotateTextUp", TR("Rotate Text Up"), 90);
   orient("RotateTextDown", TR("Rotate Text Down"), -90);
-  add(Make("IndentDecrease", TR("Decrease Indent"), icon::IndentDecrease)).execute = style_set(TR("Decrease Indent"), [](model::Style& x) {
-    if (x.indent) --x.indent;
-  });
-  add(Make("IndentIncrease", TR("Increase Indent"), icon::IndentIncrease)).execute = style_set(TR("Increase Indent"), [](model::Style& x) {
-    if (x.indent < 15) ++x.indent;
-    // Excel: centered (filled, justified) text becomes left-aligned with the indent; Right and Distributed keep theirs
-    if (x.halign != model::HAlign::Right && x.halign != model::HAlign::Distributed) x.halign = model::HAlign::Left;
-  });
+  // more than one cell selected (a merged cell is one): Excel's indent buttons act on them as a block (Excel 16,
+  // measured 2026-11-28 through ExecuteMso): Increase makes every cell Left-aligned, Right ones too, and Decrease
+  // changes nothing while any of them is at 0
+  auto many_cells = [&s] {
+    const auto areas = SelAreas(s);
+    if (areas.size() != 1) return true;
+    if (areas[0].IsCell()) return false;
+    const model::Sheet* sh = s.FocusSheet();
+    return !sh || std::none_of(sh->merges->begin(), sh->merges->end(), [&](const Rect& m) { return m == areas[0]; });
+  };
+  add(Make("IndentDecrease", TR("Decrease Indent"), icon::IndentDecrease)).execute = [&s, many_cells](Command&) {
+    if (Editing(s)) return;
+    if (many_cells()) {
+      const model::Sheet* sh = s.FocusSheet();
+      if (!sh || !s.snap) return;
+      const auto& styles = *s.snap->wb.styles;
+      for (const Rect& a0 : SelAreas(s)) {
+        const Rect a{a0.r0, a0.c0, std::min(a0.r1, sh->row_limit - 1), std::min(a0.c1, core::kMaxCols - 1)};
+        if (a.Count() > 1'000'000) return;  // a block that large holds cells nobody indented
+        for (uint32_t r = a.r0; r <= a.r1; ++r) {
+          for (uint32_t c = a.c0; c <= a.c1; ++c) {
+            if (styles.Get(sh->GetStyle(r, c)).indent == 0) return;
+          }
+        }
+      }
+    }
+    ApplyStyle(s, TR("Decrease Indent"), [](model::Style& x) {
+      if (x.indent) --x.indent;
+    });
+  };
+  add(Make("IndentIncrease", TR("Increase Indent"), icon::IndentIncrease)).execute = [&s, many_cells](Command&) {
+    if (Editing(s)) return;
+    const bool many = many_cells();
+    ApplyStyle(s, TR("Increase Indent"), [many](model::Style& x) {
+      if (x.indent < 15) ++x.indent;
+      // centered (filled, justified) text becomes left-aligned with the indent; one cell aligned Right or Distributed
+      // keeps it, several cells don't
+      if (many || (x.halign != model::HAlign::Right && x.halign != model::HAlign::Distributed)) x.halign = model::HAlign::Left;
+    });
+  };
   auto merge = [&s](bool across, bool center, bool unmerge) {
     return [&s, across, center, unmerge](Command&) {
       if (Editing(s)) return;
@@ -776,10 +819,15 @@ void RegisterCommands(AppState& s) {
   // Excel's Comma Style applies the Comma cell style (Accounting without a symbol: zero as "-", negatives in parentheses)
   add(Make("CommaStyle", TR("Comma Style"), icon::Comma)).execute = [&s](Command&) {
     if (Editing(s) || !s.engine) return;
-    const auto areas = SelAreas(s);
+    const auto areas = FormatAreas(s);  // a filtered list: the rows it shows, as the other formats
     const uint32_t sheet = s.focus_sheet;
+    // the Comma style's code widens a column nobody sized, as the other number formats do (Excel 16, measured: a
+    // default column holding 1234567.891 became 13 wide)
+    const auto widen = ColumnsToWidenForFormat(s, sheet, areas, "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)");
+    for (const auto& [c, px] : widen) s.auto_widened[{sheet, c}] = px;
     s.engine->PostUser(TR("Comma Style"), [=](Document& d) {
       for (const Rect& a : areas) d.ApplyCellStyle(sheet, a, "Comma");
+      for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
     });
   };
   // Excel's number format keys (Ctrl+Shift+~ ! @ # ^)
@@ -806,6 +854,15 @@ void RegisterCommands(AppState& s) {
   add(Make("DeleteCells", TR("Delete"), icon::DeleteCells, "Ctrl+-")).execute = [&s](Command&) { InsertOrDelete(s, false, 0); };
   add(Make("DeleteRows", TR("Delete Sheet Rows"))).execute = [&s](Command&) { InsertOrDelete(s, false, 1); };
   add(Make("DeleteColumns", TR("Delete Sheet Columns"))).execute = [&s](Command&) { InsertOrDelete(s, false, 2); };
+  // a table's own rows and columns (Excel's menus show them while the selection is in a table)
+  add(Make("InsertTableRowsAbove", TR("Insert Table Rows Above"), nullptr, "", TR("Insert table rows above the selected ones; the cells beside the table stay."))).execute =
+      [&s](Command&) { TableRowsCols(s, true, 1); };
+  add(Make("InsertTableColumnsLeft", TR("Insert Table Columns to the Left"), nullptr, "", TR("Insert table columns left of the selected ones; the cells above and below the table stay."))).execute =
+      [&s](Command&) { TableRowsCols(s, true, 2); };
+  add(Make("DeleteTableRows", TR("Delete Table Rows"), nullptr, "", TR("Delete the table rows of the selection; the cells beside the table stay."))).execute =
+      [&s](Command&) { TableRowsCols(s, false, 1); };
+  add(Make("DeleteTableColumns", TR("Delete Table Columns"), nullptr, "", TR("Delete the table columns of the selection; the cells above and below the table stay."))).execute =
+      [&s](Command&) { TableRowsCols(s, false, 2); };
   // like Excel: Shift+F11, Home > Insert > Insert Sheet and the tab menu put the new sheet before the active one; the
   // (+) button after it (NewSheetAfter)
   auto insert_sheet = [&s](bool after) {
@@ -957,9 +1014,19 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       const auto& sel = s.FocusView().sel;
       if (!sh || sel.act_r == 0 || Editing(s)) return;
-      const uint32_t r = sel.act_r - 1, c = sel.act_c;
+      // the cell above that a filter shows: rows a filter hides are passed over, rows hidden by hand aren't (Excel 16,
+      // measured by keys 2026-11-29: C3 under C2 filtered out takes C1, under C2 hidden by hand takes C2)
+      uint32_t r = sel.act_r - 1;
+      while (r > 0 && engine::FilterHidRow(*sh, r)) --r;
+      const uint32_t c = sel.act_c;
       std::string text;
-      if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+      // a value a dynamic array spilled shows its anchor's formula, and Ctrl+' copies that (Excel 16, measured by keys
+      // 2026-11-29: D4 under D3 of =SEQUENCE(2,2) in C3 takes =SEQUENCE(2,2)); it copied the value
+      uint32_t ar = r, ac = c;
+      if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c) &&
+          !ArrayFormulaAt(s, s.focus_sheet, r, c)) {
+        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
+      } else if (!value) text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
       else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) text = engine::DisplayTextOf(v, "General");
       StartEdit(s, true, text);
       s.edit.enter_mode = false;  // Edit mode, as in Excel: the arrows move the caret
@@ -1002,18 +1069,20 @@ void RegisterCommands(AppState& s) {
     Config().formula_bar_lines = Config().formula_bar_lines > 1 ? 1 : 3;
     SaveSettings();
   };
-  // Ctrl+/: the whole array of the active cell (a spill range or an array formula), as in Excel
+  // Ctrl+/: the array formula entered with Ctrl+Shift+Enter the active cell belongs to, its first cell active; a
+  // dynamic array's spill isn't one (Excel 16: "No cells were found.", measured by keys)
   add(Make("SelectCurrentArray", TR("Select Current Array"), nullptr, "Ctrl+/")).execute = [&s](Command&) {
     const model::Sheet* sh = s.FocusSheet();
+    if (!sh || s.edit.active) return;
     auto& v = s.FocusView();
-    const model::SpillRange* sp = sh && !sh->spills->empty() ? sh->SpillAt(v.sel.act_r, v.sel.act_c) : nullptr;
-    if (!sp) {
-      s.SetStatus(TR("The active cell isn't part of an array"));
+    const model::SpillRange* sp = !sh->spills->empty() ? sh->SpillAt(v.sel.act_r, v.sel.act_c) : nullptr;
+    if (!sp || !sp->cse) {
+      s.ShowMessage("YCGrid", TR("No cells were found."));
       return;
     }
-    const uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
     render::SelectRange(v, sp->rect);
-    v.sel.act_r = ar, v.sel.act_c = ac;
+    v.sel.anc_r = v.sel.act_r = sp->rect.r0;
+    v.sel.anc_c = v.sel.act_c = sp->rect.c0;
   };
   // a #SPILL! formula's error button: the cells in the range it wants that hold something
   add(Make("SelectObstructingCells", TR("Select Obstructing Cells"))).execute = [&s](Command&) {

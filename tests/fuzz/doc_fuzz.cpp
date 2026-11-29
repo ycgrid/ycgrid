@@ -133,6 +133,22 @@ std::string CutRefTails(std::string text) {
   return text;
 }
 
+// a newer error held as a constant (#SPILL! pasted as a value): an Excel copy writes it #VALUE!, and what reads it
+// is calculated from that after the open (doc_fuzz --xlsx --more seed 24007453917: =A1:B3*2 read a #SPILL! in A1)
+bool HoldsNewerErrorConstant(const model::Workbook& wb) {
+  for (const auto& sp : wb.sheets) {
+    bool found = false;
+    sp->values.ForEach([&](uint32_t rt, uint32_t ct, const model::ValueTile& t) {
+      for (uint32_t i = 0; i < model::kTileCells && !found; ++i) {
+        if (!t.v[i].IsError() || t.v[i].error() <= yc::core::Err::NA) continue;
+        found = !sp->GetFormula(rt * model::kTileRows + i % model::kTileRows, ct * model::kTileCols + i / model::kTileRows);
+      }
+    });
+    if (found) return true;
+  }
+  return false;
+}
+
 // the cells as an Excel copy keeps them: input text and value, and the merged areas
 std::string CellsDump(const model::Workbook& wb) {
   std::string out;
@@ -716,6 +732,13 @@ struct Fuzz {
       const std::string after = io::ContentDump(d.wb());
       if (g_verbose) {
         std::printf("  %s\n", log.back().c_str());
+        // the circular references the step leaves: a value check is skipped while there are any, so a cycle lost on
+        // the way is a step whose checks ran over cells a cycle still kept uncalculated
+        if (!d.circular_cells.empty()) {
+          std::string cyc;
+          for (const uint64_t k : d.circular_cells) cyc += " " + std::to_string(engine::KeySheet(k)) + ":" + yc::core::CellA1(engine::KeyRow(k), engine::KeyCol(k));
+          std::printf("    circular:%s\n", cyc.c_str());
+        }
         std::fflush(stdout);  // the step a stuck run is in, when it is stopped
       }
       // the checks after a step hold several dumps of the workbook and, every sixth step, a saved and reopened copy:
@@ -849,7 +872,8 @@ struct Fuzz {
         // what a copy leaves out that the cells depend on (structured references, a report's cells, links); rules,
         // notes, charts and the like don't change a cell's formula or value
         const io::XlsxSkipped sk = g_xlsx ? io::XlsxExportSkipped(d.wb()) : io::XlsxSkipped{};
-        const bool xlsx_now = g_xlsx && sk.tables == 0 && sk.pivot_tables == 0 && sk.external_links == 0 && sk.queries == 0;
+        const bool xlsx_now = g_xlsx && sk.tables == 0 && sk.pivot_tables == 0 && sk.external_links == 0 && sk.queries == 0 &&
+                              !HoldsNewerErrorConstant(d.wb());
         if (g_xlsx) ++(xlsx_now ? g_xlsx_checked : g_xlsx_skipped);
         if (xlsx_now) {
           const std::string xbytes = io::ExportXlsxBytes(d.wb());

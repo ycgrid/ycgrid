@@ -218,6 +218,35 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.T("C3") == "B. LEE");
 }
 
+TEST_CASE("Flash Fill takes a token at either end over one counted to the middle (Excel 16, measured)") {
+  // one example each, the sources of different lengths: Range.FlashFill in Excel 16 gave these
+  struct Case {
+    std::vector<std::string> src;
+    std::string example;
+    std::vector<std::string> want;
+  };
+  const Case cases[] = {
+      {{"Taiwan Semi (2330)", "Hon Hai (2317)", "MediaTek (2454)", "Delta Electronics Inc (2308)"}, "2330", {"2317", "2454", "2308"}},
+      {{"John Smith", "Mary Ann Lee", "Bob Jones", "Al B Cee Dee"}, "Smith", {"Lee", "Jones", "Dee"}},
+      {{"John Smith", "Mary Ann Lee", "Bob Jones", "Al B Cee Dee"}, "John", {"Mary", "Bob", "Al"}},
+      {{"a-b-c", "d-e", "f-g-h-i", "j"}, "c", {"e", "i", "j"}},
+      // measured 2026-11-28: initials are the words' first letters, not J and a constant ".S."; a domain is what
+      // follows "@", where the tokens read d.tw from c.d@mail.tw
+      {{"John Smith", "Mary Jones", "Alan Turing", "Ada Lovelace"}, "J.S.", {"M.J.", "A.T.", "A.L."}},
+      {{"a@x.com", "bob@yc.org", "c.d@mail.tw", "e@f.net"}, "x.com", {"yc.org", "mail.tw", "f.net"}},
+      {{"2330.TW", "AAPL.US", "0700.HK", "7203.T"}, "TW", {"US", "HK", "T"}},
+  };
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (size_t i = 0; i < k.src.size(); ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), k.src[i]);
+    t.Set("B1", k.example);
+    std::string err;
+    CHECK(t.d.FlashFill(sh, 0, 1, &err) == k.want.size());
+    for (size_t i = 0; i < k.want.size(); ++i) CHECK(t.T(("B" + std::to_string(i + 2)).c_str()) == k.want[i]);
+  }
+}
+
 TEST_CASE("Solver: linear, nonlinear, integer, evolutionary") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

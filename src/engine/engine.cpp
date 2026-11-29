@@ -406,6 +406,7 @@ void Engine::Publish(std::vector<CellChange> changes) {
   s->block_too_large = doc_->block_too_large();
   s->block_table_merge = doc_->block_table_merge();
   s->block_merge_size = doc_->block_merge_size();
+  s->block_table_fill = doc_->block_table_fill();
   s->block_table_shift = doc_->block_table_shift();
   s->block_pivot_shift = doc_->block_pivot_shift();
   s->block_filter_shift = doc_->block_filter_shift();

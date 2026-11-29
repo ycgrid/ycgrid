@@ -588,7 +588,7 @@ class RangeObjectModelRound8Test(unittest.TestCase):
                        lambda: setattr(ws.Range("A:A").EntireRow, "Hidden", False)):
             ws.Rows(7).Hidden = True
             ws.Columns(3).Hidden = True
-            self.assertIsNone(ws.Rows.Hidden)  # some hidden, some not: Excel's Null
+            self.assertFalse(ws.Rows.Hidden)  # the first row shown: False whatever follows (Excel 16, measured 2026-11-28)
             unhide()
             self.assertFalse(ws.Rows(7).Hidden)
             self.assertTrue(ws.Columns(3).Hidden)  # rows only

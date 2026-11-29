@@ -445,6 +445,33 @@ std::vector<RectSlot> RectSlots() {
                          const auto& v = *d.wb().parameters;
                          return v.empty() ? std::string() : A1(Rect::Cell(v[0].row, v[0].col));
                        }});
+  // what is kept per cell beside its contents (keyed by the cell): a note, a hyperlink, fonts inside the text
+  auto keyed = [](const auto& m) {
+    if (m.empty()) return std::string();
+    const uint64_t k = m.begin()->first;
+    return A1(Rect::Cell(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+  };
+  v.push_back(RectSlot{"notes (its first cell)", 1,
+                       [](engine::Document& d, uint32_t data, uint32_t, const Rect& r) { d.SetNote(data, r.r0, r.c0, "a", "n"); },
+                       [keyed](const engine::Document& d, uint32_t data, uint32_t) { return keyed(*d.S(data)->notes); }});
+  v.push_back(RectSlot{"links (its first cell)", 1,
+                       [](engine::Document& d, uint32_t data, uint32_t, const Rect& r) {
+                         model::Hyperlink h;
+                         h.address = "https://example.com/";
+                         d.SetHyperlink(data, r.r0, r.c0, h);
+                       },
+                       [keyed](const engine::Document& d, uint32_t data, uint32_t) { return keyed(*d.S(data)->links); }});
+  v.push_back(RectSlot{"rich (its first cell)", 1,
+                       [](engine::Document& d, uint32_t data, uint32_t, const Rect& r) {
+                         d.SetInput(data, r.r0, r.c0, "ab");
+                         model::RichText rt;
+                         rt.text = "ab";
+                         rt.runs.resize(2);
+                         rt.runs[1].start = 1;
+                         rt.runs[1].bold = 1;
+                         d.SetRichText(data, r.r0, r.c0, rt);
+                       },
+                       [keyed](const engine::Document& d, uint32_t data, uint32_t) { return keyed(*d.S(data)->rich); }});
   return v;
 }
 
@@ -463,6 +490,12 @@ TEST_CASE("Every rectangle kept for cells moves with its cells, as in Excel, and
       {"delete the first row", [](engine::Document& d, uint32_t s) { d.DeleteRows(s, 0, 1); }, "B2:B4", "B2"},
       {"insert a column at A", [](engine::Document& d, uint32_t s) { d.InsertCols(s, 0, 1); }, "C3:C5", "C3"},
       {"delete rows 3:5", [](engine::Document& d, uint32_t s) { d.DeleteRows(s, 2, 3); }, "", ""},
+      // cells shifted: what is in the band moves as the cells do (Excel 16 takes a note with its cells, measured
+      // 2026-11-29); only whole rows and columns were checked, and notes, links and fonts inside a text stayed put
+      {"insert cells B1:B2 shifted down", [](engine::Document& d, uint32_t s) { d.InsertCells(s, Rect{0, 1, 1, 1}, true); }, "B5:B7", "B5"},
+      {"delete cell B1 shifted up", [](engine::Document& d, uint32_t s) { d.DeleteCells(s, Rect{0, 1, 0, 1}, true); }, "B2:B4", "B2"},
+      {"insert cells A3:A5 shifted right", [](engine::Document& d, uint32_t s) { d.InsertCells(s, Rect{2, 0, 4, 0}, false); }, "C3:C5", "C3"},
+      {"delete cells B3:B5 shifted up", [](engine::Document& d, uint32_t s) { d.DeleteCells(s, Rect{2, 1, 4, 1}, true); }, "", ""},
   };
   for (const RectSlot& slot : RectSlots()) {
     for (const Case& c : cases) {
@@ -535,6 +568,10 @@ TEST_CASE("A cell read from a file next to a table leaves the table as the file 
   REQUIRE(t.d.AddTable(sh, Rect{0, 0, 1, 1}, true, "TableStyleMedium2") != 0);
   t.d.SetValue(sh, 2, 0, yc::core::Value::Number(5), engine::kSrcFile);  // A3, under the table
   CHECK(t.d.S(sh)->tables->at(0).range == (Rect{0, 0, 1, 1}));
-  t.d.SetValue(sh, 2, 1, yc::core::Value::Number(6), engine::kSrcPython);  // code writing there grows it, as Excel's
-  CHECK(t.d.S(sh)->tables->at(0).range == (Rect{0, 0, 2, 1}));
+  // code writing beside a table grows it over a line that holds nothing else, as Excel's (measured: Range.Value of C7
+  // under A1:C6 grows it while row 7 is empty); row 3 holds the file's A3, so B3 doesn't
+  t.d.SetValue(sh, 2, 1, yc::core::Value::Number(6), engine::kSrcPython);
+  CHECK(t.d.S(sh)->tables->at(0).range == (Rect{0, 0, 1, 1}));
+  t.d.SetValue(sh, 1, 2, yc::core::Value::Number(7), engine::kSrcPython);  // C2, beside the table's empty column
+  CHECK(t.d.S(sh)->tables->at(0).range == (Rect{0, 0, 1, 2}));
 }

@@ -86,7 +86,8 @@ def ping() -> bool:
 
 def errors(errors_only: bool = False, after: int = 0) -> list:
     """[YC] What the Error Log window lists (View > Error Log), oldest first: dicts with id, time (Unix seconds), source
-    ("YCGrid", "Python", "VS Code"...), title, text and error (False: a message YCGrid showed). after: only newer ids."""
+    ("YCGrid", "Python", "VS Code"...), title, text and error (False: a message YCGrid showed), and refusal (True: what
+    a protected sheet or workbook refused, which Excel says in a message box). after: only newer ids."""
     return list(_rq("errors.list", errors_only=bool(errors_only), after=int(after)))
 
 
@@ -105,9 +106,10 @@ def resolve_errors(ids, note: str = "") -> int:
 def items(window: str = "") -> list:
     """[YC] Tests: the labelled controls on the screen now (buttons, check boxes, radio buttons, text boxes, menu items,
     list entries...) as dicts {label, id, window, rect [x0, y0, x1, y1], disabled} (id: the label with its "##" part,
-    for controls with no visible text); window filters by part of the window title and then lists its unlabelled
-    controls too (color swatches, drawn buttons: label and id ""), in no particular order. Click one with ui.input
-    "c:x,y" as a person does. The first call turns the recording on."""
+    for controls with no visible text), and for a check box, an option button or a checkable menu item `checked`:
+    True, False or "mixed" (a (Select All) over some ticked items); window filters by part of the window title and
+    then lists its unlabelled controls too (color swatches, drawn buttons: label and id ""), in no particular order.
+    Click one with ui.input "c:x,y" as a person does. The first call turns the recording on."""
     got = _rq("ui.items", window=str(window))
     if got is None:  # recording just started: let a frame be drawn
         _rq("ui.input", script="w:2")
@@ -117,8 +119,9 @@ def items(window: str = "") -> list:
 
 def ribbon_items() -> list:
     """[YC] Tests: the ribbon buttons, open menu entries, gallery tiles and Backstage entries on the screen now, as
-    dicts {cmd, where, rect [x0, y0, x1, y1] in window pixels}: where is "ribbon" (a button), "dropdown" (opens a menu
-    or gallery: click its arrow), "combo", "menu" (an entry of the open menu), "tile" or "backstage". Click them
+    dicts {cmd, where, label, rect [x0, y0, x1, y1] in window pixels}: where is "ribbon" (a button), "dropdown" (opens
+    a menu or gallery: click its arrow), "combo", "menu" (an entry of the open menu), "tile" or "backstage"; label is
+    the text shown for it, on one line. Click them
     with ui.input "c:x,y" as a person does. Only what the last frames drew: switch to a tab or open a menu first."""
     return list(_rq("ui.ribbon_items"))
 
@@ -5676,7 +5679,10 @@ class Shapes:
         co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType)
         return _Shape(co)
 
-    AddChart = AddChart2
+    def AddChart(self, XlChartType=None, Left=None, Top=None, Width=None, Height=None, NewLayout=None):  # noqa: N802,N803
+        """Excel's older Shapes.AddChart: the chart type first (AddChart2 puts a chart style before it); a clustered
+        column chart by default."""
+        return self.AddChart2(-1, 51 if XlChartType is None else XlChartType, Left, Top, Width, Height)
 
     def _add(self, **p) -> Shape:
         d = _rq("shape.add", sheet=self._sheet, **p)
@@ -5688,7 +5694,9 @@ class Shapes:
             data = f.read()
         return self._add(kind=_KIND_PICTURE, image=data, left=float(Left), top=float(Top), width=float(Width), height=float(Height))
 
-    AddPicture2 = AddPicture
+    def AddPicture2(self, Filename, LinkToFile=False, SaveWithDocument=True, Left=0, Top=0, Width=-1, Height=-1, Compress=None):  # noqa: N802,N803
+        """AddPicture with Excel's Compress argument after it (a picture compression choice YCGrid takes and ignores)."""
+        return self.AddPicture(Filename, LinkToFile, SaveWithDocument, Left, Top, Width, Height)
 
     def AddShape(self, Type, Left, Top, Width, Height):  # noqa: N802,N803
         """A preset shape of Excel's Shapes gallery by its msoAutoShapeType (msoShapeRectangle 1, msoShapeOval 9,

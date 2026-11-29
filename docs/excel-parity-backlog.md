@@ -18,9 +18,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   split into areas another way: Excel's `Areas` (and `Address`) list the areas by their last row and may join
   cells down a column where YCGrid joins them along a row (`B3:B4,B5:C6` where YCGrid gives `B3:B5,C5:C6`), so a
   macro's `For Each a In r.Areas` meets the same cells in another grouping.
-- Python: `Range("E1:E2,G1:G2").Select()` makes G1 the active cell; Excel's is E1, the first area's first cell, and
-  typing with Enter then goes E1, E2, G1, G2 (YCGrid: G1, G2, E1, E2). The selection keeps its active area last, so the
-  fix is a selection that knows which area is active (measured 2026-11-11).
+- Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
+  B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
+  UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
+  in YCGrid. Measured 2026-11-28 through scripts/excel_diff.py: to decide whether to copy them.
 - Data > tables: cells deleted inside a table across part of its width delete its whole rows (columns), as in Excel,
   and the cells end the same; but Excel's table then also takes in the row (column) of cells that moved up next to
   it (C9 deleted up in C7:D10 with `below` in C11 leaves the table C7:D10 holding `below`; YCGrid's is C7:D9).
@@ -31,10 +32,21 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Formulas: a name read through a sheet (`Data!Rate`, or `Data!A` a Replace made of `Data!A1`) whose sheet is deleted
   is the workbook's name in Excel 16 (`=SUM(Book1!A:A3)`, #NAME? while no such name exists; measured 2026-11-21);
   YCGrid makes it #REF! (`=SUM(#REF!:A3)`).
-- Data > Data Validation without an error message of its own: YCGrid's Stop alert names the reason ("You must enter a
-  whole number.", "The value is outside the allowed range."); Excel 16 refuses the same entries (measured 2026-11-17)
-  with a text of its own, not yet read (a hidden Excel's alert is a NUIDialog without readable text: measuring it
-  needs a visible Excel).
+- Table Design > Total Row off and on again: Excel 16 brings back a formula typed into the totals row (`=MAX(D3:D6)`,
+  its `totalsRowFunction` "custom"), measured 2026-11-28; YCGrid brings back the functions chosen in the row's lists
+  and the labels, and puts the column's default (`SUBTOTAL(109,...)`) where a typed formula was. Keeping it needs the
+  formula in `TableColumn` (a `.ycg` field) walked by `model/ref_texts.h` as the table's cells move: to decide.
+- Review > New Note (Shift+F2): Excel 16 starts the note's text with the author's name in bold and a line break
+  (`UserName:` then the typing), and `Comment.Text` reads it back with that line (measured by keys 2026-11-28; a note made
+  by `AddComment("abc")` has none, its `Author` still the user). YCGrid keeps the author apart (`CellNote::author`) and
+  draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
+  line and the line can't be edited away. Matching it needs the author line kept as the note's own text, with its
+  bold run, in the model and the `.ycg` file: to decide.
+- Home > Fill and `Range.AutoFill` without a type, filled sideways from one column (each line a single cell): Excel 16
+  copies a number from one cell (`B2` to `B2:D2`, `B2:B6` to `B2:D6`, `B1:B6` with a text in B1) but makes a series
+  when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
+  without text in B1); YCGrid copies in every case. Measured 2026-11-29 (excel_diff `--ops more`); the rule behind
+  Excel's choice isn't found yet: to measure more before matching it.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard
@@ -43,6 +55,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 ## Kept on purpose (YCGrid extras)
 
 These are not differences to fix; they stay:
+
+- `Range.Text` gives a number's formatted text whatever its column's width: Excel's gives what the cell shows
+  there (`1E+09`, `####` in a narrow column, measured 2026-11-27). What fits depends on the window's fonts, zoom and
+  screen scale, and a script reads `Text` for the formatted value; the sheet itself shows Excel's text.
 
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
@@ -107,6 +123,11 @@ These are not differences to fix; they stay:
 - `Range.Formula` is `Formula2` (dynamic arrays): `B3.Formula = "=A1:A5"` spills, where Excel's legacy `Formula`
   writes `=@A1:A5`. Scripts written for YCGrid get one meaning; `Formula2` is there for Excel's own scripts.
 - A dynamic array spilling past row 1,048,576 grows the sheet (rows grow on demand); Excel shows #SPILL!.
+- Fill Left (and Up) of a formula whose references fall off the sheet in the farthest cell: Excel fills that cell
+  first and the ones beside the source from it, so `=B2*C2` in D2 filled left over B2:D2 gives C2 `=#REF!*B2`
+  (measured 2026-11-28); YCGrid moves each cell's formula from the source, `=A2*B2`, as a copy does.
+- A defined name that reads as a cell past row 1,048,576 (`Z9999999`, `XFD1048577`) is refused: Excel takes it, as
+  no cell has that row, where a YCGrid sheet's rows go on and `=Z9999999` is a cell (measured 2026-11-28).
 - A whole row or column in a dynamic array formula is cut to the used area: `=2:2` in E1 spills row 2's filled cells,
   where Excel's 16,384 columns don't fit from column E and show #SPILL! (measured 2026-11-11). A whole column is a
   million cells; formulas that take one (`=SUM(B:B)`, `=B:B*2` beside the data) stay fast.
@@ -140,6 +161,9 @@ YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windo
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 
+- A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'
+  own designators there; YCGrid takes US Excel's `AM` / `PM` / `a` / `p` (measured 2026-11-27). The word before the
+  time (`上午 9:30`, as Taiwan's Excel shows times) is text in both.
 - `Application.International` reads what YCGrid reads and writes, US Excel's separators and order (country 1, `.`
   and `,`, month first, currency `$`), where Excel reads the machine's (Taiwan's: 886, year first, General in the UI's language;
   measured 2026-11-22).
@@ -171,6 +195,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   PivotTable, Text to Columns' dates and a validation's date or time read back use the region's short forms.
   Typed month names follow it too (measured 2026-11-09): Taiwan's Excel takes `Jan5`, `5Mar` and `Mar2024` as dates
   and keeps `Mon Jan 5`, `Jan. 5` and `Mar 5 2024` as text; YCGrid reads them the US way.
+- A new workbook's Normal style is the region's (measured 2026-11-28): Taiwan's Excel uses 新細明體 12 pt with cells
+  centered vertically, so its rows are 17 points and its columns 8.09 characters, and `NumberFormat` of a General cell
+  reads `G/通用格式`; YCGrid's Normal is US Excel's, Calibri 11 pt at the bottom (15 points, 8.43 characters, `General`).
 - AutoCorrect's list is the UI language's: Taiwan's Excel keeps a lone i typed into a cell, YCGrid makes it I as US
   Excel's list does (measured 2026-11-11).
 - Currency marks other than the region's: Taiwan's Excel reads `€5`, `5 €` and `US$5` as numbers; YCGrid takes `$`

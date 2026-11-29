@@ -544,3 +544,102 @@ TEST_CASE("A data table and its input cell move with inserted rows and columns, 
   CHECK(t.N("E4") == 50);
   CHECK(t.F("E4") == "{=TABLE(,B2)}");
 }
+
+TEST_CASE("Cells shifted across a table's edge are refused, an insertion down as wide as the table goes in") {
+  // Excel 16 (measured 2026-11-28, table A1:E6): E1:E9, A5:E8, D2:F3 and A6:E7 deleted up or left and inserted right
+  // are refused, E1:E9 and D2:F3 inserted down too; A5:E8 inserted down grows the table. A5:E8 deleted left took in the
+  // table's whole height and deleted the table
+  auto make = [](yctest::Doc& t) {
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), r == 1 ? "h" + std::to_string(c) : std::to_string(r * 10 + c));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), R("A1:E6"), true, "TableStyleMedium2", &err));
+  };
+  auto table = [](yctest::Doc& t) { return t.d.S(t.sheet())->tables->empty() ? Rect{} : (*t.d.S(t.sheet())->tables)[0].range; };
+  for (const char* rg : {"E1:E9", "A5:E8", "D2:F3", "A6:E7"}) {
+    for (const bool up : {true, false}) {
+      INFO(rg << (up ? " up" : " left"));
+      yctest::Doc t;
+      make(t);
+      t.d.DeleteCells(t.sheet(), R(rg), up);
+      CHECK(table(t) == R("A1:E6"));
+      CHECK(t.T("A5") == "50");
+    }
+    INFO(rg << " right");
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), R(rg), false));
+    CHECK(table(t) == R("A1:E6"));
+  }
+  for (const char* rg : {"E1:E9", "D2:F3"}) {
+    INFO(rg << " down");
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), R(rg), true));
+  }
+  yctest::Doc t;
+  make(t);
+  CHECK(t.d.InsertCells(t.sheet(), R("A5:E8"), true));
+  CHECK(table(t) == R("A1:E10"));
+}
+
+TEST_CASE("A formula that would fall off the sheet in some row doesn't fill a calculated column") {
+  // Excel 16 (measured 2026-11-28, table A1:D6 with D =[@Qty]*[@Px]): =C1 typed in D6 or D3 and =SUM(C2:C4) in D4 stay in
+  // their cell; =C3+C2 in D3 and =C5 in D6 fill the column. Filled, the first rows showed #REF!
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    t.Set("C1", "Px");
+    t.Set("D1", "Tot");
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), ("n" + std::to_string(r)).c_str());
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r).c_str());
+      t.Set(("C" + std::to_string(r)).c_str(), std::to_string(10 * r).c_str());
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), R("A1:D6"), true, "TableStyleMedium2", &err));
+    t.Set("D2", "=[@Qty]*[@Px]");
+  };
+  auto col = [](yctest::Doc& t) {
+    std::string out;
+    for (uint32_t r = 1; r <= 5; ++r) out += t.d.GetFormulaA1(t.sheet(), r, 3) + ";";
+    return out;
+  };
+  const std::string calc = "=[@Qty]*[@Px];";
+  struct Case {
+    const char* cell;
+    const char* f;
+    std::string want;
+  } cases[] = {
+      {"D6", "=C1", calc + calc + calc + calc + "=C1;"},
+      {"D3", "=C1", calc + "=C1;" + calc + calc + calc},
+      {"D4", "=SUM(C2:C4)", calc + calc + "=SUM(C2:C4);" + calc + calc},
+      {"D3", "=C3+C2", "=C2+C1;=C3+C2;=C4+C3;=C5+C4;=C6+C5;"},
+      {"D6", "=C5", "=C1;=C2;=C3;=C4;=C5;"},
+  };
+  for (const Case& k : cases) {
+    INFO(k.cell << " " << k.f);
+    yctest::Doc t;
+    make(t);
+    t.Set(k.cell, k.f);
+    CHECK(col(t) == k.want);
+  }
+}
+
+TEST_CASE("Cells of a table's header row deleted left, short of its height, are refused") {
+  // Excel 16 (measured 2026-11-28, table A1:E6): A1, B1, A1:A3 and A1:E1 deleted left raise; A1:A6 and A2 delete the
+  // table's column. The header's cell was taken with the column's data cells and the table lost a column
+  for (const char* rg : {"A1", "B1", "A1:A3", "A1:E1", "A1:A6", "A2"}) {
+    INFO(rg);
+    yctest::Doc t;
+    for (int r = 1; r <= 6; ++r) {
+      for (int c = 0; c < 5; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), r == 1 ? "h" + std::to_string(c) : std::to_string(r * 10 + c));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), R("A1:E6"), true, "TableStyleMedium2", &err));
+    t.d.DeleteCells(t.sheet(), R(rg), false);
+    const bool goes = std::string(rg) == "A1:A6" || std::string(rg) == "A2";
+    CHECK((*t.d.S(t.sheet())->tables)[0].range == (goes ? R("A1:D6") : R("A1:E6")));
+  }
+}

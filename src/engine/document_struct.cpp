@@ -260,8 +260,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     }
   }
   for (const auto& [k, want] : spill_blocked_) again_old.push_back(k);  // #SPILL! anchors: room may have changed
-  // circular references are found again at their new places
-  again_old.insert(again_old.end(), circular_cells.begin(), circular_cells.end());
+  // circular references are found again at their new places, except on a sheet whose calculation is off: nothing
+  // there is calculated again, so its cycles are kept at their new places (dropped, what read them was calculated as
+  // if no cycle were there, and Undo of a later step changed a formula's value: doc_fuzz --gaps seed 24006993036)
+  std::vector<uint64_t> kept_cycles;
+  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : again_old).push_back(k);
   circular_cells.clear();
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
@@ -538,7 +541,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       if (sc->pivots->empty()) continue;
       const bool here = sc->id == sheet;
       bool touched = false;
-      for (const auto& p : *sc->pivots) touched = touched || here || (!band && p.src_sheet == sheet);
+      for (const auto& p : *sc->pivots) touched = touched || here || p.src_sheet == sheet;
       if (!touched) continue;
       auto& v = sc.mut().pivots.mut();
       for (auto it = v.begin(); it != v.end();) {
@@ -565,9 +568,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
             if (p.has_output && !(rows ? span(p.output.r0, p.output.r1) : span(p.output.c0, p.output.c1))) p.has_output = false;
           }
         }
-        if (!band && p.src_sheet == sheet && p.src_table.empty()) {
-          if (rows) span(p.src.r0, p.src.r1);
-          else span(p.src.c0, p.src.c1);
+        // its source follows cells shifted across all of it too, and stays as it was when they are deleted (Excel 16,
+        // measured 2026-11-29: Data!R3C2:R5C2 is R5C2:R7C2 after B1:B2 inserted down, R3C2:R4C2 after B4 deleted up)
+        if (p.src_sheet == sheet && p.src_table.empty() && InBand(sp, rows ? p.src.c0 : p.src.r0, rows ? p.src.c1 : p.src.r1)) {
+          uint32_t lo = rows ? p.src.r0 : p.src.c0, hi = rows ? p.src.r1 : p.src.c1;
+          if (span(lo, hi)) (rows ? p.src.r0 : p.src.c0) = lo, (rows ? p.src.r1 : p.src.c1) = hi;
         }
         ++it;
       }
@@ -583,36 +588,39 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       }
     }
   }
-  // page setup: the print area, print titles and manual page breaks follow whole inserted / deleted rows and columns
-  if (!band) {
-    if (Sheet* pss = M(sheet)) {
-      model::PageSetup ps = *pss->page_setup;
-      auto span = [&](uint32_t& lo, uint32_t& hi, bool& has) {
-        if (!has) return;
-        int64_t a = lo, b = hi;
-        if (!MapSpan(sp, lo, hi, &a, &b)) {
-          has = false;
-          return;
-        }
-        lo = static_cast<uint32_t>(a);
-        hi = static_cast<uint32_t>(b);
-      };
-      if (rows) {
-        span(ps.area.r0, ps.area.r1, ps.has_area);
-        span(ps.title_r0, ps.title_r1, ps.has_title_rows);
-      } else {
-        span(ps.area.c0, ps.area.c1, ps.has_area);
-        span(ps.title_c0, ps.title_c1, ps.has_title_cols);
+  // page setup: the print area follows inserted / deleted rows, columns and cells shifted across all of an area (Excel's
+  // Print_Area is a name), and an area deleted with its cells takes the whole print area (Excel 16, measured
+  // 2026-11-29: B3:B5,D1:D2 has none after rows 3:5, column B or B2:B6 shifted up); print titles and manual page
+  // breaks, whole rows and columns, follow whole rows and columns only
+  if (Sheet* pss = M(sheet)) {
+    model::PageSetup ps = *pss->page_setup;
+    auto span = [&](uint32_t& lo, uint32_t& hi, bool& has) {
+      if (!has) return;
+      int64_t a = lo, b = hi;
+      if (!MapSpan(sp, lo, hi, &a, &b)) {
+        has = false;
+        return;
       }
-      // the print area's other areas too (Excel's Print_Area name holds them all)
-      std::vector<core::Rect> more;
-      for (core::Rect m : ps.more_areas) {
-        bool has = true;
-        if (rows) span(m.r0, m.r1, has);
-        else span(m.c0, m.c1, has);
-        if (has) more.push_back(m);
-      }
-      ps.more_areas = std::move(more);
+      lo = static_cast<uint32_t>(a);
+      hi = static_cast<uint32_t>(b);
+    };
+    // one area of the print area: false when it went with the cells
+    auto area = [&](core::Rect& m) {
+      if (!InBand(sp, rows ? m.c0 : m.r0, rows ? m.c1 : m.r1)) return true;
+      bool has = true;
+      if (rows) span(m.r0, m.r1, has);
+      else span(m.c0, m.c1, has);
+      return has;
+    };
+    bool kept = !ps.has_area || area(ps.area);
+    for (core::Rect& m : ps.more_areas) kept = area(m) && kept;
+    if (!kept) {
+      ps.has_area = false;
+      ps.more_areas.clear();
+    }
+    if (!band) {
+      if (rows) span(ps.title_r0, ps.title_r1, ps.has_title_rows);
+      else span(ps.title_c0, ps.title_c1, ps.has_title_cols);
       std::vector<uint32_t>& br = rows ? ps.row_breaks : ps.col_breaks;
       std::vector<uint32_t> nb;
       for (const uint32_t b : br) {
@@ -620,8 +628,8 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
         if (MapIdx(sp, b, &m) && m > 0) nb.push_back(static_cast<uint32_t>(m));
       }
       br = std::move(nb);
-      if (!(ps == *pss->page_setup)) pss->page_setup.mut() = std::move(ps);
     }
+    if (!(ps == *pss->page_setup)) pss->page_setup.mut() = std::move(ps);
   }
 
   // 3. write back the formula ids (at the moved positions)
@@ -708,18 +716,27 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (fsh && fsh->GetFormula(r, c)) AddPending(Key(fs, r, c));
   };
   for (uint64_t k : again) add(KeySheet(k), KeyRow(k), KeyCol(k));
-  for (uint64_t k : again_old) {
-    uint32_t r = KeyRow(k), c = KeyCol(k);
+  auto moved_to = [&](uint64_t k, uint32_t* r, uint32_t* c) {
+    *r = KeyRow(k), *c = KeyCol(k);
     if (KeySheet(k) == sheet) {
-      const int64_t main = rows ? r : c, other = rows ? c : r;
+      const int64_t main = rows ? *r : *c, other = rows ? *c : *r;
       if (InBand(sp, other, other)) {
         int64_t m;
-        if (!MapIdx(sp, main, &m)) continue;  // deleted with its row / column
-        if (rows) r = static_cast<uint32_t>(m);
-        else c = static_cast<uint32_t>(m);
+        if (!MapIdx(sp, main, &m)) return false;  // deleted with its row / column
+        if (rows) *r = static_cast<uint32_t>(m);
+        else *c = static_cast<uint32_t>(m);
       }
     }
-    add(KeySheet(k), r, c);
+    return true;
+  };
+  for (uint64_t k : again_old) {
+    uint32_t r, c;
+    if (moved_to(k, &r, &c)) add(KeySheet(k), r, c);
+  }
+  for (uint64_t k : kept_cycles) {
+    uint32_t r, c;
+    const Sheet* fsh = S(KeySheet(k));
+    if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) circular_cells.push_back(Key(KeySheet(k), r, c));
   }
   MarkAllVolatileDirty();
 }
@@ -919,9 +936,32 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     *res = m;
     return true;
   };
+  // a rule's cells are cells, not one rectangle: a range that the band crosses is split, the part in the band moving
+  // (or going) with its cells and the rest staying (Excel 16, measured 2026-11-29 by excel_diff's rules state:
+  // validation on B2:B6 is D2:D3,B4:B6 after B2:C3 is inserted shifted right; B4:B6 after B2:C3 is deleted left).
+  // Mapped whole, a range the band crossed stayed put and kept its rule on the cells that moved away
   auto map_ranges = [&](std::vector<Rect>& v) {
     std::vector<Rect> out;
     for (const Rect& m : v) {
+      if (band) {
+        const uint32_t olo = rows ? m.c0 : m.r0, ohi = rows ? m.c1 : m.r1;
+        const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
+        const uint32_t hi = rows ? m.r1 : m.c1;
+        if (ohi >= b0 && olo <= b1 && (olo < b0 || ohi > b1) && hi >= at) {
+          auto part = [&](uint32_t from, uint32_t to) {
+            Rect x = m;
+            (rows ? x.c0 : x.r0) = from;
+            (rows ? x.c1 : x.r1) = to;
+            return x;
+          };
+          // in reading order, so the part holding the range's first cell stays first (a rule's formulas are relative to it)
+          if (olo < b0) out.push_back(part(olo, b0 - 1));
+          Rect r2;
+          if (map_rect(part(std::max(olo, b0), std::min(ohi, b1)), &r2)) out.push_back(r2);
+          if (ohi > b1) out.push_back(part(b1 + 1, ohi));
+          continue;
+        }
+      }
       Rect r2;
       if (map_rect(m, &r2)) out.push_back(r2);
     }
@@ -1068,46 +1108,30 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
     }
-    // notes
-    if (!s->notes->empty()) {
-      std::map<uint64_t, model::CellNote> o;
-      for (auto& [k, v] : *s->notes) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->notes.reset(std::move(o));
-    }
-    // hyperlinks
-    if (!s->links->empty()) {
-      std::map<uint64_t, model::Hyperlink> o;
-      for (auto& [k, v] : *s->links) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->links.reset(std::move(o));
-    }
-    // fonts inside cell texts
-    if (!s->rich->empty()) {
-      std::map<uint64_t, model::RichText> o;
-      for (auto& [k, v] : *s->rich) {
-        uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-        int64_t x;
-        if (!MapIdx(sp, rows ? r : c, &x)) continue;
-        if (rows) r = static_cast<uint32_t>(x);
-        else c = static_cast<uint32_t>(x);
-        o[(uint64_t{r} << 16) | c] = v;
-      }
-      s->rich.reset(std::move(o));
-    }
   }
+  // what is kept per cell beside the tiles (notes, hyperlinks, fonts inside a text) moves with its cell: with a band
+  // (cells shifted), only what is in it, and what the deleted cells held goes with them. They followed whole rows and
+  // columns only, and a note stayed at B3 when B2:C3 was deleted up (Excel 16 takes it with the cells, measured
+  // 2026-11-29 by excel_diff's rules state)
+  auto shift_cells = [&](auto& cow) {
+    if (cow->empty()) return;
+    std::remove_cvref_t<decltype(*cow)> o;
+    for (const auto& [k, v] : *cow) {
+      uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      const uint32_t other = rows ? c : r;
+      if (!band || (rows ? other >= band->c0 && other <= band->c1 : other >= band->r0 && other <= band->r1)) {
+        int64_t x;
+        if (!MapIdx(sp, rows ? r : c, &x)) continue;
+        if (rows) r = static_cast<uint32_t>(x);
+        else c = static_cast<uint32_t>(x);
+      }
+      o[(uint64_t{r} << 16) | c] = v;
+    }
+    cow.reset(std::move(o));
+  };
+  shift_cells(s->notes);
+  shift_cells(s->links);
+  shift_cells(s->rich);
   // rows grow on demand (PLAN 5.1): what the inserted rows push past the sheet's last row grows the sheet, merged
   // areas and tables as the cells do (a table or a merged area on whole columns ran past the sheet: doc_fuzz --wide)
   if (rows && delta > 0) {
@@ -1123,6 +1147,54 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
 }
 
 namespace {
+
+// the conditional formats and data validation of the neighbor line come with its formats: the inserted lines join
+// each rule that covers the neighbor there (Excel 16, measured 2026-11-29: a rule on C2:C6 is C2:D6 after column D is
+// inserted, C2:C7 after row 7, C2:D6 after D2:D6 inserted shifted right; column D inserted taking the formats from the
+// right gets none). from, first, count, lo, hi as CopyNeighborFormats below.
+void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
+  if (count == 0) return;
+  const uint32_t last = first + count - 1;
+  auto grow = [&](std::vector<core::Rect>& ranges) {
+    std::vector<core::Rect> add;
+    for (const core::Rect& x : ranges) {
+      const uint32_t xlo = rows ? x.r0 : x.c0, xhi = rows ? x.r1 : x.c1, olo = rows ? x.c0 : x.r0, ohi = rows ? x.c1 : x.r1;
+      if (from < xlo || from > xhi || ohi < lo || olo > hi) continue;
+      if (xlo <= first && xhi >= last) continue;  // already over the new lines (inserted inside it)
+      const uint32_t a = std::max(olo, lo), b = std::min(ohi, hi);
+      add.push_back(rows ? core::Rect{first, a, last, b} : core::Rect{a, first, b, last});
+    }
+    if (add.empty()) return false;
+    for (const core::Rect& n : add) {
+      // beside a range as high (wide) as it: that range grows, as Excel shows the rule's Applies To
+      bool joined = false;
+      for (core::Rect& x : ranges) {
+        if (rows && x.c0 == n.c0 && x.c1 == n.c1 && (uint64_t{x.r1} + 1 == n.r0 || uint64_t{n.r1} + 1 == x.r0)) {
+          x.r0 = std::min(x.r0, n.r0), x.r1 = std::max(x.r1, n.r1), joined = true;
+          break;
+        }
+        if (!rows && x.r0 == n.r0 && x.r1 == n.r1 && (uint64_t{x.c1} + 1 == n.c0 || uint64_t{n.c1} + 1 == x.c0)) {
+          x.c0 = std::min(x.c0, n.c0), x.c1 = std::max(x.c1, n.c1), joined = true;
+          break;
+        }
+      }
+      if (!joined) ranges.push_back(n);
+    }
+    return true;
+  };
+  auto touches = [&](const std::vector<core::Rect>& ranges) {
+    return std::any_of(ranges.begin(), ranges.end(), [&](const core::Rect& x) {
+      const uint32_t xlo = rows ? x.r0 : x.c0, xhi = rows ? x.r1 : x.c1, olo = rows ? x.c0 : x.r0, ohi = rows ? x.c1 : x.r1;
+      return from >= xlo && from <= xhi && ohi >= lo && olo <= hi && !(xlo <= first && xhi >= last);
+    });
+  };
+  if (std::any_of(s.cond_formats->begin(), s.cond_formats->end(), [&](const model::CfRule& r) { return touches(r.ranges); })) {
+    for (auto& r : s.cond_formats.mut()) grow(r.ranges);
+  }
+  if (std::any_of(s.validations->begin(), s.validations->end(), [&](const model::DvRule& r) { return touches(r.ranges); })) {
+    for (auto& r : s.validations.mut()) grow(r.ranges);
+  }
+}
 
 // Excel: inserted rows / columns / cells take the formats of their neighbor (the row above or the column on the left,
 // or below / right); a row height or column width set by hand comes along. band: the inserted cells; from: the
@@ -1224,6 +1296,7 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{s->row_limit}) {
     CopyNeighborFormats(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
+    CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
   }
   FillCalculatedColumns(sheet, at, count);
@@ -1237,16 +1310,30 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
 void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || count == 0) return;
-  std::vector<std::pair<uint32_t, uint32_t>> cols;  // (column, the row above) to fill
+  std::vector<std::pair<uint32_t, uint32_t>> cols;  // (column, the row copied) to fill
+  // the formula at (from, c) is the one at (to, c), moved there
+  auto same = [&](uint32_t c, uint32_t from, uint32_t to) {
+    const std::string fa = GetFormulaA1(sheet, from, c), fb = GetFormulaA1(sheet, to, c);
+    if (fa.empty() || fb.empty()) return false;
+    formula::ParseResult pr = formula::Parse(std::string_view(fa).substr(1), core::CellPos{from, c}, this);
+    return pr.ok && "=" + formula::ToA1(pr.root, core::CellPos{to, c}, this) == fb;
+  };
   for (const auto& tb : *s->tables) {
     const Rect body = tb.Data();
-    if (at == 0 || at - 1 < body.r0 || uint64_t{at} + count > body.r1) continue;  // not between two of its data rows
-    const uint32_t above = at - 1, below = at + count;
+    if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
+    const uint32_t below = at + count;
+    if (at > body.r0) {  // between two of its data rows
+      for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        if (same(c, at - 1, below)) cols.emplace_back(c, at - 1);
+      }
+      continue;
+    }
+    // at its first data row (under the header): the column's formula from the rows under them, one formula down to
+    // the second of them or the only one (Excel 16, measured 2026-11-29: rows 2:3 inserted into A1:E6 with =B2*C2
+    // down D get =B2*C2 and =B3*C3); they were left empty
     for (uint32_t c = body.c0; c <= body.c1; ++c) {
-      const std::string fa = GetFormulaA1(sheet, above, c), fb = GetFormulaA1(sheet, below, c);
-      if (fa.empty() || fb.empty()) continue;
-      formula::ParseResult pr = formula::Parse(std::string_view(fa).substr(1), core::CellPos{above, c}, this);
-      if (pr.ok && "=" + formula::ToA1(pr.root, core::CellPos{below, c}, this) == fb) cols.emplace_back(c, above);
+      if (GetFormulaA1(sheet, below, c).empty()) continue;
+      if (below == body.r1 || same(c, below, below + 1)) cols.emplace_back(c, below);
     }
   }
   for (const auto& [c, above] : cols) {
@@ -1280,6 +1367,7 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{core::kMaxCols}) {
     CopyNeighborFormats(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
+    CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
   }
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
@@ -1345,8 +1433,12 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
   if (Sheet* s = M(sheet); s && origin != 2) {
     const uint32_t n = static_cast<uint32_t>(shift_down ? rect.Rows() : rect.Cols());
     const int64_t from = shift_down ? (origin == 0 ? int64_t{rect.r0} - 1 : int64_t{rect.r1} + 1) : (origin == 0 ? int64_t{rect.c0} - 1 : int64_t{rect.c1} + 1);
-    if (from >= 0) CopyNeighborFormats(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
-                                       shift_down ? rect.c1 : rect.r1);
+    if (from >= 0) {
+      CopyNeighborFormats(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
+                          shift_down ? rect.c1 : rect.r1);
+      CopyNeighborRules(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
+                        shift_down ? rect.c1 : rect.r1);
+    }
   }
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
@@ -1360,6 +1452,27 @@ bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift
   if (RefuseArrayShift(sheet, shift_up, shift_up ? rect.r0 : rect.c0, static_cast<uint32_t>(shift_up ? rect.Rows() : rect.Cols()), false, &rect)) return true;
   if (RefusePivotShift(sheet, shift_up, shift_up ? rect.r0 : rect.c0, static_cast<uint32_t>(shift_up ? rect.Rows() : rect.Cols()), false, &rect)) return true;
   if (shift_up && RefuseTableHeaderDelete(sheet, rect.r0, rect.r1, rect.c0, rect.c1)) return true;
+  // cells across a table's edge are refused as they are given (Excel 16, measured 2026-11-28: A5:E8 of a table in
+  // A1:E6 deleted left), before the table's whole rows are taken in below, which made them hold all of it and deleted
+  // the table
+  for (const auto& t : *S(sheet)->tables) {
+    if (t.range.Intersects(rect_in) && !t.range.Contains(rect_in) && !rect_in.Contains(t.range)) return RefuseTablePartShift(sheet, rect_in, shift_up, false);
+    // cells of its header row deleted left, short of its whole height: refused (Excel 16, measured 2026-11-28, table
+    // A1:E6: A1, B1, A1:A3 and A1:E1 deleted left raise; A1:A6 and A2 delete column A of it). The header's cell was
+    // taken with the column's data cells, and the table lost a column
+    const Rect& g = t.range;
+    if (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1) {
+      CountBlock(BlockReason::TableShift);
+      block_sheet_ = sheet;
+      block_cells_ = g;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = false;
+      block_table_shift_ = true;
+      block_filter_shift_ = false;
+      return true;
+    }
+  }
   // cells deleted inside a table across part of its width (height) delete its whole rows (columns), as Excel 16 does
   // (measured: C9 of C7:D10 deleted up takes D9 too, D9 deleted left empties column D): shifted alone they put a
   // formula into its header row (doc_fuzz seed 10260083)
@@ -1416,7 +1529,7 @@ void Document::DeleteCells(uint32_t sheet, const Rect& rect_in, bool shift_up) {
 // ---- Sheets ----
 
 namespace {
-bool ValidSheetName(std::string_view n, std::string* error) {
+bool ValidSheetName(std::string_view n, std::string* error, bool reserved_ok = false) {
   if (n.empty()) {
     if (error) *error = TR("The sheet name can't be blank.");
     return false;
@@ -1429,7 +1542,9 @@ bool ValidSheetName(std::string_view n, std::string* error) {
     if (error) *error = TR("Sheet names can't contain : \\ / ? * [ ] and can't begin or end with an apostrophe.");
     return false;
   }
-  if (n.size() == 7 && Lower(n) == "history") {  // Excel keeps it for the change history sheet
+  // Excel keeps it for the change history sheet: its UI refuses it, its object model takes it (Excel 16, measured
+  // 2026-11-28: Worksheet.Name = "History" names the sheet)
+  if (!reserved_ok && n.size() == 7 && Lower(n) == "history") {
     if (error) *error = TR("History is a reserved name. Type a different name.");
     return false;
   }
@@ -1439,8 +1554,10 @@ bool ValidSheetName(std::string_view n, std::string* error) {
 
 uint32_t Document::AddSheet(std::string name, int32_t index) {
   if (RefuseStructure()) return 0;
-  if (name.empty()) name = wb_.NextSheetName();
-  if (wb_.FindSheet(name) >= 0 || !ValidSheetName(name, nullptr)) name = wb_.NextSheetName();
+  // a new sheet is named in the UI's language, as a new workbook's first sheet is (Excel names it with
+  // the translated word too); the Chinese UI named the first sheet in Chinese and every later one Sheet<n>
+  if (name.empty()) name = wb_.NextSheetName(TR("Sheet"));
+  if (wb_.FindSheet(name) >= 0 || !ValidSheetName(name, nullptr)) name = wb_.NextSheetName(TR("Sheet"));
   Sheet s;
   s.id = wb_.next_sheet_id++;
   s.name = std::move(name);
@@ -1591,15 +1708,15 @@ bool Document::DeleteSheet(uint32_t id) {
   return true;
 }
 
-bool Document::RenameSheet(uint32_t id, std::string_view name, std::string* error) {
+bool Document::RenameSheet(uint32_t id, std::string_view name, std::string* error, bool reserved_ok) {
   if (RefuseStructure()) {
     if (error) *error = "The workbook is protected";
     return false;
   }
-  if (!ValidSheetName(name, error)) return false;
+  if (!ValidSheetName(name, error, reserved_ok)) return false;
   const int32_t other = wb_.FindSheet(name);
   if (other >= 0 && wb_.sheets[static_cast<size_t>(other)]->id != id) {
-    if (error) *error = TR("A sheet with that name already exists.");
+    if (error) *error = TR("That name is already taken. Try a different one.");  // Excel 16's message, measured
     return false;
   }
   Sheet* s = M(id);
@@ -1820,7 +1937,7 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
     p.id = wb_.next_object_id++;
     p.name = NextPivotName();  // PivotTable names are unique in the workbook
     for (int k = 2; std::any_of(copy.pivots->begin(), copy.pivots->end(), [&](const model::PivotTable& o) { return &o != &p && o.name == p.name; }); ++k) {
-      p.name = "PivotTable" + std::to_string(k);
+      p.name = TR("PivotTable") + std::to_string(k);
     }
   }
   std::unordered_map<std::string, std::string> table_names;  // the source's table (lowered) -> the copy's
@@ -1829,7 +1946,7 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
     t.id = wb_.next_object_id++;
     t.name = NextTableName();  // table names are unique in the workbook
     for (int k = 2; std::any_of(copy.tables->begin(), copy.tables->end(), [&](const model::Table& o) { return &o != &t && o.name == t.name; }); ++k) {
-      t.name = "Table" + std::to_string(k);
+      t.name = TR("Table") + std::to_string(k);
     }
     table_names[was] = t.name;
   }

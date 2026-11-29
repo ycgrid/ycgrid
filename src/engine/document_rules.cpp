@@ -98,7 +98,7 @@ bool MatchCriterion(const std::string& crit, const core::Value& v, const std::st
 // Read-only mode refuses each change of notes, comments, rules, validation and filters below (RefuseReadOnly);
 // protection keeps its own checks where Excel has them
 
-void Document::SetNote(uint32_t sheet, uint32_t r, uint32_t c, const std::string& author, const std::string& text) {
+void Document::SetNote(uint32_t sheet, uint32_t r, uint32_t c, const std::string& author, const std::string& text, bool keep_empty) {
   // a note is one of the sheet's objects: protection refuses it unless editing objects is allowed (Excel 16, measured
   // 2026-11-20: AddComment raises on a protected sheet, locked cell or not)
   if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Objects)) return;
@@ -106,7 +106,7 @@ void Document::SetNote(uint32_t sheet, uint32_t r, uint32_t c, const std::string
   if (!s) return;
   NoteTouched();
   const uint64_t key = (uint64_t{r} << 16) | c;
-  if (text.empty()) {
+  if (text.empty() && !keep_empty) {
     s->notes.mut().erase(key);
   } else {
     auto it = s->notes->find(key);
@@ -322,6 +322,54 @@ void Document::ClearHyperlinks(uint32_t sheet, const Rect& area) {
   if (EraseInRect(s->links.mut(), area)) wb_.dirty = true;
 }
 
+// a cell emptied loses its hyperlink and keeps its formats (Excel 16, measured 2026-11-28: Delete, Backspace and Enter,
+// Range.ClearContents, Value = "" or Empty, Formula = ""); a value written over it keeps the link. A paste or a fill
+// takes the links under it away too, the copied cells' own put in their place (PutLinks)
+void Document::EraseLinksIn(uint32_t sheet, const Rect& rect) {
+  const Sheet* s = S(sheet);
+  if (!s || s->links->empty()) return;
+  const bool hit = std::any_of(s->links->begin(), s->links->end(), [&](const auto& kv) {
+    return rect.Contains(static_cast<uint32_t>(kv.first >> 16), static_cast<uint32_t>(kv.first & 0xFFFF));
+  });
+  if (!hit) return;
+  NoteTouched();
+  if (EraseInRect(M(sheet)->links.mut(), rect)) wb_.dirty = true;
+}
+
+void Document::PutLineSizes(uint32_t sheet, bool rows, uint32_t at, const std::vector<int32_t>& sizes) {
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  const uint64_t limit = rows ? s->row_limit : core::kMaxCols;
+  for (size_t k = 0; k < sizes.size() && at + k < limit; ++k) {
+    const uint32_t i = static_cast<uint32_t>(at + k);
+    const bool hidden = sizes[k] < 0;
+    if (!hidden) {
+      if (rows) {
+        if (S(sheet)->rows->IsHidden(i)) HideRows(sheet, i, i, false);
+        SetRowHeight(sheet, i, i, sizes[k]);
+      } else {
+        if (S(sheet)->cols->IsHidden(i)) HideCols(sheet, i, i, false);
+        SetColWidth(sheet, i, i, sizes[k]);
+      }
+    } else if (rows) {
+      HideRows(sheet, i, i, true);
+    } else {
+      HideCols(sheet, i, i, true);
+    }
+  }
+}
+
+void Document::PutLinks(uint32_t sheet, const std::vector<std::pair<uint64_t, model::Hyperlink>>& links) {
+  if (links.empty() || !S(sheet)) return;
+  NoteTouched();
+  auto& m = M(sheet)->links.mut();
+  for (const auto& [k, l] : links) {
+    if (m.size() >= kMaxSheetLinks && !m.count(k)) break;  // Excel's limit a worksheet
+    m[k] = l;
+  }
+  wb_.dirty = true;
+}
+
 // ---- Conditional formatting ----
 
 uint32_t Document::AddCondFormat(uint32_t sheet, model::CfRule rule) {
@@ -436,10 +484,17 @@ void Document::SetValidation(uint32_t sheet, const Rect& area, const model::DvRu
 // repeats: the rule grows by the cells it reaches (no new rules, so relative formulas keep their meaning from the
 // rule's first cell), and the lanes that take it join. src: the source lines; target: the cells filled, beyond src
 // along the fill (reverse: up or left); n source cells a lane.
-void Document::FillValidations(uint32_t sheet, const Rect& src, const Rect& target, bool vertical, bool reverse) {
-  if (target.r0 > target.r1 || target.c0 > target.c1) return;
+void Document::FillValidations(uint32_t sheet, const Rect& src_in, const Rect& target_in, bool vertical, bool reverse) {
   const Sheet* s0 = S(sheet);
   if (!s0 || s0->validations->empty()) return;
+  // whole columns (rows) end at the sheet's last row (column): the end marker made 2^32 lanes, which wrapped to 0, and
+  // B:B filled right to D took no validation (Excel 16 repeats it, measured 2026-11-29 by excel_diff's rules state)
+  Rect src = src_in, target = target_in;
+  for (Rect* x : {&src, &target}) {
+    x->r1 = std::min(x->r1, s0->row_limit - 1);
+    x->c1 = std::min<uint32_t>(x->c1, core::kMaxCols - 1);
+  }
+  if (target.r0 > target.r1 || target.c0 > target.c1 || src.r0 > src.r1 || src.c0 > src.c1) return;
   ClearValidation(sheet, target);
   Sheet* s = M(sheet);
   if (!s || s->validations->empty()) return;
@@ -677,7 +732,9 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
       if (v.IsNumeric()) nums.push_back(v.AsDouble());
     }
     if (nums.empty()) continue;
-    size_t n = fc.percent ? static_cast<size_t>(std::ceil(nums.size() * std::clamp(fc.count, 0, 100) / 100.0)) : static_cast<size_t>(std::max(0, fc.count));
+    // Top 10 Percent shows the whole part of that share of the numbers, at least one, and the ties of the last one
+    // (Excel 16, measured 2026-11-28: 25% of 11 numbers shows 2, 9% shows 1, 55% shows 6)
+    size_t n = fc.percent ? nums.size() * static_cast<size_t>(std::clamp(fc.count, 0, 100)) / 100 : static_cast<size_t>(std::max(0, fc.count));
     n = std::clamp<size_t>(n, 1, nums.size());
     std::sort(nums.begin(), nums.end());
     thresholds_[i] = fc.top ? nums[nums.size() - n] : nums[n - 1];

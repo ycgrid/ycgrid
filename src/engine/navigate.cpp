@@ -2,11 +2,15 @@
 #include "engine/navigate.h"
 
 #include "engine/tile_iter.h"
+#include "formula/parser.h"
 
 #include <algorithm>
+#include <cctype>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
+#include <unordered_set>
 
 namespace yc::engine {
 
@@ -143,6 +147,58 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   return a;
 }
 
+bool HasStructuredRef(std::string_view v) {
+  if (v.find('[') == std::string_view::npos) return false;
+  if (!v.empty() && v.front() == '=') v.remove_prefix(1);
+  const formula::ParseResult pr = formula::Parse(v, core::CellPos{0, 0}, nullptr);
+  if (!pr.ok) return false;
+  bool found = false;
+  std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
+    if (n.kind == formula::NK::StructRef) found = true;
+    for (const auto& k : n.kids) walk(k);
+  };
+  walk(pr.root);
+  return found;
+}
+
+std::string AutoLinkAddress(std::string_view t) {
+  if (t.empty() || t.size() > 2000 || t.find_first_of(" \t\r\n") != std::string_view::npos) return {};
+  std::string low(t);
+  for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  auto starts = [&](std::string_view p) { return low.size() > p.size() && low.compare(0, p.size(), p) == 0; };
+  for (std::string_view scheme : {"http://", "https://", "ftp://"}) {
+    if (!starts(scheme)) continue;
+    const std::string_view rest = t.substr(scheme.size());
+    return std::string(t) + (rest.find('/') == std::string_view::npos ? "/" : "");
+  }
+  if (starts("www.")) return "http://" + std::string(t) + (t.find('/') == std::string_view::npos ? "/" : "");
+  if (starts("mailto:")) return std::string(t);
+  const size_t at = t.find('@');
+  if (at != std::string_view::npos && at > 0 && at + 1 < t.size() && t.find('@', at + 1) == std::string_view::npos) return "mailto:" + std::string(t);
+  return {};
+}
+
+bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r) {
+  if (r.r1 <= r.r0) return false;
+  const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + 1000);
+  auto filled = [&](uint32_t rr, uint32_t cc) { return s.GetFormula(rr, cc) != 0 || !s.GetValue(rr, cc).IsEmpty(); };
+  // text (a string) or not: a formula counts by its value, a date is a number
+  auto text = [&](uint32_t rr, uint32_t cc) { return s.GetValue(rr, cc).IsString(); };
+  for (uint32_t c = r.c0; c <= c1; ++c) {
+    if (!filled(r.r0, c) || !filled(r.r0 + 1, c)) return false;
+  }
+  for (uint32_t c = r.c0; c <= c1; ++c) {
+    const bool head = text(r.r0, c);
+    for (uint32_t rr = r.r0 + 1; rr <= last; ++rr) {
+      if (filled(rr, c) && text(rr, c) != head) return true;
+    }
+    const model::Style& a = styles.Get(s.GetStyle(r.r0, c));
+    const model::Style& b = styles.Get(s.GetStyle(r.r0 + 1, c));
+    if (a.bold != b.bold || a.italic != b.italic || a.underline != b.underline || a.fill_color != b.fill_color || a.font_color != b.font_color) return true;
+  }
+  return false;
+}
+
 core::CellPos LastCell(const model::Sheet& s) {
   if (!s.has_used) return core::CellPos{0, 0};
   return core::CellPos{s.used.r1, s.used.c1};
@@ -185,20 +241,29 @@ std::vector<core::Rect> CellsToRects(std::vector<core::CellPos> cells) {
     runs.push_back(core::Rect{cells[i].row, cells[i].col, cells[i].row, cells[j].col});
     i = j + 1;
   }
+  // a run goes on the rect of the same columns that ends on the row before. Looked up by its columns: a search back
+  // through the rects stopped at one that had ended earlier, and {=B2:B4*2} in G2:G4 beside I2 came out G2:G3,G4
   std::vector<core::Rect> out;
+  std::unordered_map<uint64_t, size_t> open, next;  // a run's columns -> its rect in out, ending on the row before / this row
+  bool any = false;
+  uint32_t row = 0;
   for (const core::Rect& r : runs) {
-    bool merged = false;
-    // only compare with the runs of the previous row (sorted by row, so search backwards until the previous row)
-    for (size_t k = out.size(); k-- > 0;) {
-      core::Rect& o = out[k];
-      if (o.r1 + 1 < r.r0) break;
-      if (o.r1 + 1 == r.r0 && o.c0 == r.c0 && o.c1 == r.c1) {
-        o.r1 = r.r0;
-        merged = true;
-        break;
-      }
+    if (!any || r.r0 != row) {
+      if (any && r.r0 == row + 1) open.swap(next);
+      else open.clear();
+      next.clear();
+      row = r.r0;
+      any = true;
     }
-    if (!merged) out.push_back(r);
+    const uint64_t key = (uint64_t{r.c0} << 32) | r.c1;
+    auto it = open.find(key);
+    if (it != open.end()) {
+      out[it->second].r1 = r.r0;
+      next[key] = it->second;
+    } else {
+      out.push_back(r);
+      next[key] = out.size() - 1;
+    }
   }
   return out;
 }
@@ -278,6 +343,32 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       core::Rect w;
       if (!clip(core::Rect{0, 0, s.used.r1, s.used.c1}, &w)) return out;
       const bool want_f = kind == Special::Formulas;
+      // the values an array shows are no constants, a dynamic array's or one entered with Ctrl+Shift+Enter, and every
+      // cell of one entered with Ctrl+Shift+Enter is a formula, of a dynamic array only its anchor (Excel 16, measured
+      // 2026-11-28: beside {=B2:B4*2} in G2:G4 and =SEQUENCE(3) in I2, A1:J6's constants are A1:B4, its formulas
+      // I2,G2:G4); the spilled values were listed as constants
+      std::vector<core::Rect> arrays, cse;
+      for (const auto& [k, sp] : *s.spills) {
+        if (!sp.rect.Intersects(w)) continue;
+        arrays.push_back(sp.rect);
+        if (sp.cse) cse.push_back(sp.rect);
+      }
+      std::unordered_set<uint64_t> covered;  // many arrays: their cells in a set, not a walk of every array a cell
+      if (arrays.size() > 64) {
+        for (const core::Rect& a : arrays) {
+          for (uint32_t r = std::max(a.r0, w.r0); r <= std::min(a.r1, w.r1) && covered.size() < kMax; ++r) {
+            for (uint32_t c = std::max(a.c0, w.c0); c <= std::min(a.c1, w.c1); ++c) covered.insert((uint64_t{r} << 16) | c);
+          }
+        }
+      }
+      auto in_array = [&](uint32_t r, uint32_t c) {
+        if (arrays.empty()) return false;
+        if (arrays.size() > 64) return covered.count((uint64_t{r} << 16) | c) > 0;
+        for (const core::Rect& a : arrays) {
+          if (a.Contains(r, c)) return true;
+        }
+        return false;
+      };
       auto scan = [&](uint32_t rt, uint32_t ct) {
         const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
         for (uint32_t r = std::max(br, w.r0); r <= std::min(br + model::kTileRows - 1, w.r1); ++r) {
@@ -285,10 +376,20 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
             const core::Value& v = s.GetValue(r, c);
             const bool f = s.GetFormula(r, c) != 0;
             if (f != want_f || (!f && v.IsEmpty())) continue;
+            if (!f && in_array(r, c)) continue;
             if (type_ok(v) && cells.size() < kMax) cells.push_back(core::CellPos{r, c});
           }
         }
       };
+      if (want_f) {
+        for (const core::Rect& a : cse) {
+          for (uint32_t r = std::max(a.r0, w.r0); r <= std::min(a.r1, w.r1) && cells.size() < kMax; ++r) {
+            for (uint32_t c = std::max(a.c0, w.c0); c <= std::min(a.c1, w.c1); ++c) {
+              if ((r != a.r0 || c != a.c0) && type_ok(s.GetValue(r, c))) cells.push_back(core::CellPos{r, c});
+            }
+          }
+        }
+      }
       // formulas go through MetaTile (a formula cell's value may be empty); constants through ValueTile
       if (want_f) {
         ForEachTileInRect(s.meta, w, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
@@ -298,6 +399,25 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
         ForEachTileInRect(s.values, w, [&](uint32_t rt, uint32_t ct, const model::ValueTile&) { scan(rt, ct); });
       }
       break;
+    }
+  }
+  // a cell found inside a merged cell brings all of it, past the range asked too (Excel 16, measured 2026-11-29 with
+  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone
+  if (!s.merges->empty() && !cells.empty()) {
+    std::unordered_set<uint64_t> have;
+    for (const core::CellPos& p : cells) have.insert((uint64_t{p.row} << 16) | p.col);
+    for (const core::Rect& m : *s.merges) {
+      if (m.IsCell() || m.Count() > kMax) continue;
+      bool hit = false;
+      for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
+      }
+      if (!hit) continue;
+      for (uint32_t r = m.r0; r <= m.r1 && cells.size() < kMax; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1; ++c) {
+          if (have.insert((uint64_t{r} << 16) | c).second) cells.push_back(core::CellPos{r, c});
+        }
+      }
     }
   }
   return CellsToRects(std::move(cells));

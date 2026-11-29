@@ -169,7 +169,13 @@ struct ClipData {
   std::vector<ClipCell> cells;  // row-major
   std::vector<Rect> merges;     // relative to the upper-left corner
   std::vector<int32_t> col_widths;
+  // whole rows (columns) copied: each one's height (width) in px, -1 hidden, from the copy area's first one; a paste
+  // with All of the clipboard's copy gives them to the rows (columns) it pastes onto (Excel 16, measured 2026-11-28)
+  std::vector<int32_t> line_heights, line_widths;
   std::vector<std::pair<size_t, model::RichText>> rich;  // index into cells -> its fonts inside the text
+  // index into cells -> its hyperlink: pasted with All and by fills, which take the destination's links away (Excel 16,
+  // measured 2026-11-28: Copy Destination, FillDown, AutoFill and a cut bring them, a plain or empty cell removes one)
+  std::vector<std::pair<size_t, model::Hyperlink>> links;
   // the conditional formatting of the copied cells: each rule clipped to the copy, its ranges relative to the upper-left
   // corner, its formulas relative to base (the rule's first cell on the source sheet). Pasted with All / Formats /
   // All except borders, as Excel's paste and Format Painter do.
@@ -186,7 +192,7 @@ struct ClipData {
     core::CellPos base;
   };
   std::vector<Validation> validations;
-  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills and sorts don't)
+  bool carry_notes = false;  // the clipboard's copy: All pastes the notes and validation too (fills don't; a sort moves its notes itself)
   bool cut = false;
   // the parts of arrays entered with Ctrl+Shift+Enter in the copy (relative to the upper-left corner) with their
   // array's formula: pasted with the formulas, each part is an array of its own, its formula moved from the array's
@@ -336,7 +342,8 @@ bool BuildSparklines(uint32_t data_sheet, const Rect& data, const Rect& loc, std
 // why an operation was refused (Python gets an E_PROTECTED error saying which)
 // OffSheet: an insertion would push nonblank cells off the sheet (appended: the numbers are read by other threads)
 // Array: a change would cut an array formula (Ctrl+Shift+Enter): "You can't change part of an array."
-enum class BlockReason { None, ReadOnly, Pivot, DataTable, Parameter, Protection, Structure, OffSheet, MergeSize, TableShift, Array, TooLarge, TableMerge };
+enum class BlockReason { None, ReadOnly, Pivot, DataTable, Parameter, Protection, Structure, OffSheet, MergeSize, TableShift, Array, TooLarge, TableMerge,
+                         TableFill };
 
 class Document : public formula::SheetResolver {
  public:
@@ -417,6 +424,11 @@ class Document : public formula::SheetResolver {
   // a parsed formula worked out as if it stood in (sheet, at): its relative references count from there (the
   // computed criteria of Advanced Filter, one record at a time); a cell not calculated yet gives #CALC!
   Value EvaluateAt(uint32_t sheet, const formula::Node& root, core::CellPos at);
+  // a data validation formula (Formula1 / Formula2, "=..."), worked out at the rule's first cell, gives an error:
+  // Excel's Validation.Add and Modify refuse it (Excel 16, measured 2026-11-28: =1/0, =NA(), =B1 over an error, a
+  // name, a formula that can't be read). A list takes a reference whatever its cells hold (=B1, =OFFSET(B1,0,0)), but
+  // not through a name (=ErrCell over B1 is refused, measured)
+  bool ValidationFormulaFails(uint32_t sheet, core::CellPos at, std::string_view text, bool list);
   std::string GetFormulaA1(uint32_t sheet, uint32_t r, uint32_t c) const;  // "=SUM(A1:A3)"; "" when there is no formula
   std::string GetInputText(uint32_t sheet, uint32_t r, uint32_t c) const;  // text shown in the formula bar
 
@@ -429,6 +441,11 @@ class Document : public formula::SheetResolver {
   bool UnlockEditRange(uint32_t sheet, size_t index, std::string_view password);  // for this session
   // a cell of r is locked by the sheet's protection; *range_needing_password: an edit range whose password would open it
   bool IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password = nullptr) const;
+  // the cells of areas a protected sheet lets people change (unlocked, or in an edit range open to them), as
+  // rectangles, the locked ones counted as refused (the protected sheet's message): Ctrl+Enter over locked and
+  // unlocked cells fills the unlocked ones and says why it left the others (Excel 16, measured by keys 2026-11-29).
+  // Areas as they are when the sheet isn't protected, nothing is locked, or past a million cells
+  std::vector<Rect> UnlockedParts(uint32_t sheet, const std::vector<Rect>& areas);
   bool LockedByLines(const model::Sheet& s, Rect r) const;  // a large range without allowed ranges: by its styles
   uint32_t protect_blocks() const { return protect_blocks_; }  // operations refused so far
   uint32_t block_sheet() const { return block_sheet_; }
@@ -440,6 +457,7 @@ class Document : public formula::SheetResolver {
   bool block_too_large() const { return block_too_large_; }  // the last refused fill would write past 20,000,000 cells
   bool block_off_sheet() const { return block_off_sheet_; }  // the last refused insertion would push cells off the sheet
   bool block_merge_size() const { return block_merge_size_; }  // the last refused sort met merged cells of other sizes
+  bool block_table_fill() const { return block_table_fill_; }  // the last refused fill across copied a line part in a table
   bool block_table_shift() const { return block_table_shift_; }  // the last refused deletion took a table's header row
   bool block_filter_shift() const { return block_table_shift_ && block_filter_shift_; }  // ... cells of a filtered list
   bool block_array() const { return block_array_; }  // the last refused change would cut an array formula
@@ -550,6 +568,9 @@ class Document : public formula::SheetResolver {
   // widths set by hand come along
   void InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
+  // a formula written in (r, c) of a table: the column takes it as a typed one (a calculated column; fill: also fill
+  // the column, without it only the formula's own table loses its name)
+  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true);
   void DeleteRows(uint32_t sheet, uint32_t at, uint32_t count);
   void InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void DeleteCols(uint32_t sheet, uint32_t at, uint32_t count);
@@ -570,7 +591,8 @@ class Document : public formula::SheetResolver {
 
   uint32_t AddSheet(std::string name = {}, int32_t index = -1);  // returns the id
   bool DeleteSheet(uint32_t id);
-  bool RenameSheet(uint32_t id, std::string_view name, std::string* error = nullptr);
+  // reserved_ok: the name History is taken (a script's Worksheet.Name, as Excel's object model takes it)
+  bool RenameSheet(uint32_t id, std::string_view name, std::string* error = nullptr, bool reserved_ok = false);
   bool MoveSheet(uint32_t id, int32_t new_index);
   uint32_t CopySheet(uint32_t id, int32_t new_index = -1);
   // false when refused: the last visible sheet can't be hidden. very: xlSheetVeryHidden (not offered by Unhide)
@@ -646,7 +668,9 @@ class Document : public formula::SheetResolver {
   bool SetSheetBackground(uint32_t sheet, std::string image);
 
   // ---- Notes and hyperlinks ----
-  void SetNote(uint32_t sheet, uint32_t r, uint32_t c, const std::string& author, const std::string& text);  // empty text = delete
+  // empty text deletes the note, unless keep_empty: a note emptied in its box, or made and left empty, stays (Excel 16,
+  // measured by keys: Shift+F2, Backspace over all of it, Escape keeps the note)
+  void SetNote(uint32_t sheet, uint32_t r, uint32_t c, const std::string& author, const std::string& text, bool keep_empty = false);
   // a note's box: its size, place and Format Comment look (false: no note there)
   bool SetNoteLook(uint32_t sheet, uint32_t r, uint32_t c, const model::CellNote::Look& look);
   // fonts inside a cell's text (runs that change nothing remove the entry); the cell keeps its value
@@ -751,7 +775,9 @@ class Document : public formula::SheetResolver {
   uint32_t TextToColumns(uint32_t sheet, const Rect& src, uint32_t dest_r, uint32_t dest_c, const TextToColumnsOptions& o);
   // outline: group (level + 1) or ungroup rows / columns a..b; show levels; collapse / expand the group around index
   void GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b, bool group);
-  void ClearOutline(uint32_t sheet, bool rows);
+  // Clear Outline: the lines of [a, b] (all of them by default) leave every group and are shown (Excel 16, measured:
+  // Range.ClearOutline and Data > Ungroup > Clear Outline both show collapsed rows; Ungroup keeps them hidden)
+  void ClearOutline(uint32_t sheet, bool rows, uint32_t a = 0, uint32_t b = 0xFFFFFFFFu);
   // Data > Outline settings: summary rows below detail, summary columns right of detail, automatic styles
   void SetOutlineSettings(uint32_t sheet, bool summary_below, bool summary_right, bool automatic_styles);
   int AutoOutline(uint32_t sheet, const Rect& area);  // groups the rows / columns SUM and SUBTOTAL formulas add up; returns the groups made
@@ -760,6 +786,8 @@ class Document : public formula::SheetResolver {
   void HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pair<int64_t, bool>>& lines);
   bool OutlineBlock(uint32_t sheet, bool rows, uint32_t index, int level, uint32_t* a, uint32_t* b) const;
   void SetGroupCollapsed(uint32_t sheet, bool rows, uint32_t index, int level, bool collapse);
+  // the summary line of the group over lines [a, b] (the outline settings' side); -1 off the sheet
+  int64_t SummaryLine(uint32_t sheet, bool rows, int64_t a, int64_t b) const;
   // moves cells like Excel's drag and drop / cut and paste: formulas that point at the moved cells follow them
   bool MoveCells(uint32_t src_sheet, const Rect& src, uint32_t dst_sheet, uint32_t dst_r, uint32_t dst_c);
   // Evaluate Formula: every step of the formula in (r,c), innermost part first, the result last
@@ -776,6 +804,16 @@ class Document : public formula::SheetResolver {
   // theirs (Excel 16: Ctrl+D and Range.FillDown, measured); false when the filter hides none of rect's rows
   // Fill Down (up: Fill Up) over a filtered list: the top (bottom) row it shows goes into the other rows it shows
   bool FillDownShown(uint32_t sheet, const Rect& rect, bool up = false);
+  // Fill Right over a filtered list: each run of rows it shows filled as a range of its own, the hidden rows keep
+  // their cells (Excel 16's Ctrl+R, measured 2026-11-29); one column takes the column to its left. False when the
+  // filter hides none of rect's rows (or all of them: Excel fills the cells themselves then)
+  bool FillRightShown(uint32_t sheet, const Rect& rect);
+  // Ctrl+D (dir 0) / Ctrl+R (dir 1) over a selection that holds merged cells (grown over them, as the grid keeps it),
+  // Excel 16's rule measured by keys 2026-11-29: the first row (column) grown over the merged cells that cross out of
+  // it is the block repeated over the rest; a block that is the whole selection fills nothing; a destination that
+  // holds merged cells other than ones of one size covering all of it, or doesn't take the block a whole number of
+  // times, is refused ("all the merged cells need to be the same size"). False: no merged cell matters, fill as usual
+  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir);
   // Delete cells (shifting up or left) over a filtered list: the cells it shows, each run of rows bottom up (Excel 16's
   // object model, measured: C3:C4 under a filter hiding row 3 deletes C4 only)
   void DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up);
@@ -871,6 +909,12 @@ class Document : public formula::SheetResolver {
   // in Excel (which calculates during the write). Only when nothing else was waiting to be calculated.
   void RecalcWithoutEvents();
   void CalcEntered();  // manual calculation: just the formulas entered since the last call (Excel computes those)
+  // before a request reads what the cells show (values, the formats rules give them): the formulas just written have
+  // their values, as Excel's object model calculates after each write (manual calculation: the ones entered)
+  void SettleForRead() {
+    if (auto_calc) Recalc();
+    else CalcEntered();
+  }
   void RecalcAll();  // every formula (Ctrl+Alt+F9)
   // F9 (Calculate Now): what waits and the volatile formulas, and the data tables also when they are left out of
   // automatic calculation (Automatic except for data tables)
@@ -883,6 +927,9 @@ class Document : public formula::SheetResolver {
   void RecalcRange(uint32_t sheet, const Rect& rect);
   // Range.Dirty: the formulas of rect wait to be calculated again (calculated at the next Recalc)
   void MarkDirty(uint32_t sheet, const Rect& rect);
+  // precision as displayed: the formulas of regions and the arrays spilling into them wait to be calculated under
+  // the formats the cells show now (a step's formats, Undo and Redo of them)
+  void CalculateUnderNewFormats(const std::vector<CellChange>& regions);
   // the Python host is ready or registered its functions: every distinct call of a Python function (or WEBSERVICE)
   // is asked again by one of its formulas; the cells show their values until the answer comes, and the other
   // formulas of the call are calculated again only when it differs. Formulas calculated without a host are all
@@ -1037,6 +1084,17 @@ class Document : public formula::SheetResolver {
   // parameter cells: the user changes them only by typing (the UI checks and confirms, then sets param_commit for
   // that one edit); Python changes them freely. Every change of their values goes to the change log.
   bool param_commit = false;
+  // What a table does by itself after a write is a step of its own, for the UI's typing, Ctrl+Enter and Fill Right:
+  // its growth (Table AutoExpansion), then a formula filling its empty column (Calculated Column); Excel 16's first
+  // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
+  // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
+  bool defer_table_growth = false;
+  void GrowDeferredTables();
+  // a write over many cells whose table growth waited: the areas it wrote and their parts under each table, grown once
+  // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
+  void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
+  void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
+  void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
   const model::ParameterDef* ParameterAt(uint32_t sheet, uint32_t r, uint32_t c) const;
   bool SetParameter(model::ParameterDef def, std::string* error);  // adds, or replaces the one of the same cell
@@ -1197,6 +1255,12 @@ class Document : public formula::SheetResolver {
   void CopyDimsFrom(const model::Workbook& from, const DimSpan& d);
   void RestoreSelective(const UndoEntry& e);
   void EraseRich(uint32_t sheet, const Rect& rect);
+  void EraseLinksIn(uint32_t sheet, const Rect& rect);  // a cell emptied, pasted or filled over loses its hyperlink (Excel)
+  // the links a paste or a fill brings (key: row << 16 | col), up to Excel's 65,530 a worksheet
+  void PutLinks(uint32_t sheet, const std::vector<std::pair<uint64_t, model::Hyperlink>>& links);
+  // rows (columns) from `at` take the sizes of a whole-row (whole-column) copy: px, -1 hidden
+  void PutLineSizes(uint32_t sheet, bool rows, uint32_t at, const std::vector<int32_t>& sizes);
+  static constexpr size_t kMaxSheetLinks = 65530;
   // the style ids of the cells in rect whose text has fonts of its own (before a format change, for RunsFollowFont)
   std::vector<std::pair<uint64_t, uint32_t>> RichStyleIds(uint32_t sheet, const Rect& rect) const;
   // Excel: a font set on a cell is set for every character of its text: the runs drop their own value of each font
@@ -1239,13 +1303,25 @@ class Document : public formula::SheetResolver {
   // changed it); the formulas changed are put back on their cells (`skip`: a sheet whose cells are left alone)
   void RewriteThreeDCells(uint32_t id, const std::function<bool(formula::RefSpec&)>& fix, uint32_t skip);
   void ForEachReferenceText(const std::function<void(std::string&)>& fn);  // names, charts, rules and validation
-  void AutoExpandTable(uint32_t sheet, uint32_t r, uint32_t c) { AutoExpandTable(sheet, Rect::Cell(r, c)); }
-  void AutoExpandTable(uint32_t sheet, const Rect& w);  // w: the cells being written
+  void AutoExpandTable(uint32_t sheet, uint32_t r, uint32_t c, bool formula = false) { AutoExpandTable(sheet, Rect::Cell(r, c), formula); }
+  // w: the cells being written; formula: a formula is (one under a table makes its row the totals row)
+  void AutoExpandTable(uint32_t sheet, const Rect& w, bool formula = false);
   // a table on `sheet` (columns c0..c1, first row first) grew down from its last row old_last to new_last: the ranges
   // that end at old_last inside it grow with it (cell formulas, names, rules, objects)
   void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1);
-  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c);
+
+ public:
+  // Extend data range formats and formulas (Application.ExtendList), after a value typed at (r, c) in the row under a
+  // list (Excel 16, measured by keys on 30 layouts): the typed cell takes the format of a run of three or more rows
+  // that share it among the five above; an empty cell of the row takes the formula of the row above when four of the
+  // five rows above (the row above among them) hold it and every cell of the new row it reads holds something
+  void ExtendList(uint32_t sheet, uint32_t r, uint32_t c);
+
+ private:
   bool syncing_tables_ = false;
+  std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
+  std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
+  const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
   // header cells a table grew over and the format each takes once SyncTableHeaders made it text: {sheet, r, c, style}
   std::vector<std::array<uint32_t, 4>> grown_header_styles_;
 
@@ -1268,7 +1344,10 @@ class Document : public formula::SheetResolver {
   bool block_table_merge_ = false;
   // Excel sorts merged cells only when they all have one size ("To do this, all the merged cells need to be the same size")
   bool RefuseMergedSort(uint32_t sheet, const Rect& rect);
+  void NoteMergeSizeBlock(uint32_t sheet, const Rect& rect);
   bool block_merge_size_ = false;
+  void NoteTableFillBlock(uint32_t sheet, const Rect& rect);
+  bool block_table_fill_ = false;
   // Excel refuses deleting rows that hold a table's header row but not the whole table ("...attempting to shift
   // cells in a table"): the first data row became the header
   bool RefuseTableHeaderDelete(uint32_t sheet, uint32_t r0, uint32_t r1, uint32_t c0, uint32_t c1);
@@ -1428,13 +1507,22 @@ class Document : public formula::SheetResolver {
   // circular reference shows 0, the others keep their values (Excel)
   std::unordered_set<uint64_t> fresh_formulas_;
   std::unordered_set<uint64_t> restored_formulas_;
+  // the version a selective Undo / Redo put back, until the calculation after it: a formula a cycle leaves
+  // uncalculated shows the value it had there, not the one the step left (doc_fuzz --gaps seed 24006993036)
+  std::shared_ptr<const model::Workbook> restored_version_;
   uint64_t steps_made_ = 0;  // put back by Undo / Redo since the last calculation
+  const Value* RestoredValue(uint64_t key) const;  // its value in restored_version_, when it is the same formula
   void AbortStack(std::vector<uint64_t>& stack, uint64_t needed);  // the stack waits for a cycle: not calculated
   void BeginCycles(int64_t sheet, const Rect& rect);  // before a pass: iteration cells pending again, cycles blocked
   void ResolveCycles();  // after a pass: the cycles it met (iterated, or reported)
   // an array entered with Ctrl+Shift+Enter that met itself as a cycle by reading its own cells: calculated when no
   // value of it reads itself (true), as in Excel; else its cells are as they were (false)
-  bool SettleArrayReadingItself(uint64_t anchor);
+  // *waits_for: the cell not calculated yet that it read, when that is why it didn't settle
+  bool SettleArrayReadingItself(uint64_t anchor, uint64_t* waits_for = nullptr);
+  // several arrays entered with Ctrl+Shift+Enter that read each other's cells (and nothing else of the cycle): their
+  // values settled together, each read of the others' cells waiting until that value is set (doc_fuzz --xlsx seed
+  // 24002581569: B3 {=A1:B3*2} and A2:A4 {=A1:B3*2} met as a cycle in one order of calculation, not in another)
+  bool SettleArraysTogether(const std::vector<uint64_t>& anchors);
   void RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula);  // RecalcSheet / RecalcRange
   std::unordered_map<uint64_t, uint32_t> pending_tiles_;  // tile key -> number of pending cells
   // (sheet << 32 | column) -> number of pending cells: a range of a column beside pending ones in the same tiles
@@ -1509,5 +1597,8 @@ class Document : public formula::SheetResolver {
 // a name's Refers To as Excel shows it: a union kept as ((A,B)) (Document::DefineName) loses the two pairs again
 // (=A,B); any other text, with or without its leading =, comes back as it is
 std::string ShownNameUnion(const std::string& refers_to, const formula::SheetResolver* sheets);
+// Go To Special > Data validation > Same: the ranges of every rule with the settings of the one at (r, c), its formulas
+// read through sheets
+std::vector<Rect> SameValidationAreas(const model::Sheet& s, uint32_t r, uint32_t c, const formula::SheetResolver* sheets);
 
 }  // namespace yc::engine
