@@ -996,8 +996,7 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     const size_t slash = text.find('/');
     const bool two = slash != std::string_view::npos && text.size() - slash > 2 && std::isdigit(static_cast<unsigned char>(text[slash + 2]));
     const std::string fmt = two ? "# ??/??" : "# ?/?";
-    if (formula::TypedFormatReplaces(cell_code, fmt))
-      ModifyStyle(sheet, Rect::Cell(r, c), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString(fmt); });
+    if (formula::TypedFormatReplaces(cell_code, fmt)) EntryFormat(sheet, r, c, fmt);
     return true;
   }
   formula::InputParse p = formula::ParseInput(text, excel_15_digit_input);
@@ -1005,10 +1004,18 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   // the entry's own format: on a General cell, and over a built-in format of another kind (Excel: 5% typed into a
   // m/d/yyyy cell shows 5%, not 1/0/1900; a custom format stays)
   if (!p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format)) {
-    const std::string fmt = p.format;
-    ModifyStyle(sheet, Rect::Cell(r, c), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString(fmt); });
+    EntryFormat(sheet, r, c, p.format);
   }
   return true;
+}
+
+// the number format an entry carries, written as part of the entry (entry_format): on a protected sheet the entry
+// was let into an unlocked cell already
+void Document::EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt) {
+  const bool was = entry_format;
+  entry_format = true;
+  ModifyStyle(sheet, Rect::Cell(r, c), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString(fmt); });
+  entry_format = was;
 }
 
 bool Document::IsTextFormatted(uint32_t sheet, uint32_t r, uint32_t c) const {

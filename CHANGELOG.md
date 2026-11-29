@@ -7,6 +7,18 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- On a protected sheet, a date, time, percent or amount typed into an unlocked cell (2026/1/5, 9:30, 12.5%, $5) takes
+  its format as in Excel: it showed a number (46027) and said the sheet is protected, and Python's write raised.
+- Ctrl+T (Insert > Table) leaves a last row of totals (=SUM, =AVERAGE, =SUBTOTAL... of the column above) out of the
+  table it proposes, and refuses a list its AutoFilter is filtering with Excel's message, as Excel does: the totals
+  became a data row, and a table over a filtered list took the filter over.
+- AutoSum over a selection to the sheet's end no longer freezes YCGrid when the sheet's last cell holds a value.
+- Python: one formula written down a whole column (`Range("B:B").Formula = ...`) no longer freezes YCGrid when the
+  column crosses a merged cell or the sheet is protected.
+- A workbook saved as `.xlsx` keeps a range whose two ends are `#REF!` (`=SUM(#REF!:#REF!)`, after a sheet and the
+  cells were deleted): its colon was dropped, and the formula read back as `#REF!`.
+
 ## 0.11.0 (2026-11-29)
 
 ### Added

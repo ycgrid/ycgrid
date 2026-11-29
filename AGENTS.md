@@ -599,6 +599,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   open when the mode comes on asks `RefuseReadOnlyUi` at OK and never shows an empty `err`: the engine's refusal (0,
   false, "") read as a result said "No duplicate values found." or showed a blank message box. An in-place box (a
   tab's name, a note) doesn't open in read-only mode and closes unsaved when it comes on.
+- What an entry does besides its value is part of the entry, not a command of its own: the number format a typed
+  date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
+  input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
+  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
+  entry writes (a table's growth, a link) whether its own check is the entry's.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
@@ -694,7 +699,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape to its `EXCEL7` window ends the edit, so the probe could read what was written. Each of a command's cases
   is measured on them, not only its first: whole columns whose last one is empty got a row total in every row (a
   million again, chaos seed 5643), where Excel writes them as far as the data (`CommandBars.ExecuteMso("AutoSum")`
-  in a hidden Excel writes a range's totals, readable through COM).
+  in a hidden Excel writes a range's totals, readable through COM). Clamping a walk to the used range is no bound:
+  a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
+  whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
+  something (`ForEachCellInTiles`), never each cell of a rectangle.
+- A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
+  refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
+  `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
+  object model's rule, and the totals row became a data row.
 - A key the grid handles checks the modifiers a shortcut adds to it: Ctrl+PgDn switched the sheet (main.cpp) and the
   grid's PageDown, which asked only about Alt, paged the sheet it left a screen down at every switch, unseen until a
   person came back to it. Alt+Enter moved down as Enter and Alt+Home went to column A, where Excel 16 does nothing
@@ -1114,7 +1126,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   back as the same formula too, not only the same text: what the writer adds for the parser's sake (the parentheses
   in `(A):Data!E13`) the parser drops again, or the text read back is another formula with another key, and two
   cells of one text are two formulas until a save and an open (doc_fuzz seed 35490977; `--verbose` lists each
-  formula's id and key).
+  formula's id and key). So does what the .xlsx writer makes of the text (`AddPrefixes`): cutting the cells after
+  every `#REF!` took the colon of `#REF!:#REF!` too, and `SUM(#REF!#REF!)` in the file read back as #REF! (doc_fuzz
+  seed 24007573843). A rewrite of formula text cuts only what it means to (the cell part of `#REF!A1:B2`).
 - A defined name's relative references are kept relative to A1 and wrap around the sheet (Excel's files do the
   same): text a person or Python types is relative to the active cell and goes through `formula::MoveRelativeText`
   before it is kept, and back before it is shown; evaluating a name parses it at A1 and calls `RelativeTo` for the

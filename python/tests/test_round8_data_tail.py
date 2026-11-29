@@ -2045,6 +2045,135 @@ class OneFormulaOverWholeLinesTest(_Live):
         self.assertEqual(self.ws.Range("A2").Formula, "=SUM(B:B)")
         self.assertEqual(self.ws.Range("C3").Formula, "=SUM(D:D)")
 
+    def test_down_a_column_through_a_merged_cell(self):
+        # the same write went a cell at a time when the column crossed a merged cell, and froze again (excel_diff's
+        # merged state); Excel 16 leaves the merged cell the column cuts alone, its first cell's value too
+        self.put({"B2": 10, "B3": 20})
+        self.ws.Range("B3:C4").Merge()
+        t0 = time.time()
+        self.ws.Range("B:B").Formula = "=SUM(B:B)"
+        self.assertLess(time.time() - t0, 60)
+        for addr in ("B1", "B2", "B5", "B1048576"):
+            self.assertEqual(self.ws.Range(addr).Formula, "=SUM(B:B)", addr)
+        self.assertEqual(self.ws.Range("B3").Value2, 20)
+        self.assertEqual(self.ws.Range("B4").Formula, "")
+
+    def test_down_an_unlocked_column_of_a_protected_sheet(self):
+        # and on a protected sheet whose column B is unlocked (excel_diff's protected state): Excel 16 writes it
+        self.put({"B2": 10})
+        self.ws.Range("B:D").Locked = False
+        self.ws.Protect()
+        try:
+            t0 = time.time()
+            self.ws.Range("B:B").Formula = "=SUM(B:B)"
+            self.assertLess(time.time() - t0, 60)
+            self.assertEqual(self.ws.Range("B2").Formula, "=SUM(B:B)")
+            self.assertEqual(self.ws.Range("B1048576").Formula, "=SUM(B:B)")
+            with self.assertRaises(Exception):  # A1 is locked
+                self.ws.Range("A1:B1").Formula = "=1"
+        finally:
+            self.ws.Unprotect()
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class CreateTableOverAFilterTest(_Live):
+    """Ctrl+T on a list with a totals row and an AutoFilter (Excel 16, measured by keys 2026-11-29; basics seq537951)."""
+
+    def setUp(self):
+        super().setUp()
+        rows = [["Name", "Qty", "Price", "Total", "When"], ["AAPL", 10, 1.5, None, 45000], ["MSFT", 20, 2.25, None, 45001],
+                ["TSMC", 30, 3, None, 45002], ["NVDA", 40, 4.75, None, 45003], ["AMZN", 50, 5, None, 45004],
+                ["Sum", None, None, None, None]]
+        self.ws.Range("A1:E7").Value = rows
+        self.ws.Range("D2:D6").Formula = "=B2*C2"
+        self.ws.Range("B7").Formula = "=SUM(B2:B6)"
+
+    def ctrl_t(self, cell):
+        from yc import ui
+
+        before = len(ui.errors())
+        self.conn.request("ui.input", {"script": f"g:{cell}|w:2|k:c-T|w:8|k:Enter|w:4|m:2,2"})
+        return [e.get("text", "") for e in ui.errors()[before:]]
+
+    def test_a_filtered_list_is_refused(self):
+        # the table took the filter over, and Ctrl+Shift+= in it then said "shift cells in a filtered range"
+        self.ws.Range("A1:E6").AutoFilter(1, "<>MSFT")
+        for cell in ("B3", "B4"):  # B3 is hidden by the filter
+            said = self.ctrl_t(cell)
+            self.assertEqual(self.ws.ListObjects.Count, 0, cell)
+            self.assertTrue(any("change a filtered range" in t for t in said), said)
+        self.assertTrue(self.ws.AutoFilterMode)
+        self.assertTrue(self.ws.Rows(3).Hidden)
+
+    def test_a_last_row_of_totals_is_left_out(self):
+        # row 7's =SUM(B2:B6) is a totals row: Ctrl+T proposes A1:E6, from B7 too, with or without filter buttons;
+        # YCGrid proposed the region A1:E7 and the totals became a data row
+        for cell, filt in (("B4", False), ("B7", False), ("B4", True)):
+            if filt:
+                self.ws.Range("A1:E6").AutoFilter()
+            self.assertEqual(self.ctrl_t(cell), [])
+            self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A$1:$E$6", (cell, filt))
+            self.ws.ListObjects(1).Unlist()
+        # a number there (no formula) or a formula that isn't one function of the column above is data
+        for b7 in (150, "=B2*2", "=MAX(B2:B6)+1", "=SUM(C2:C6)"):
+            self.put({"B7": b7})
+            self.ctrl_t("B4")
+            self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A$1:$E$7", b7)
+            self.ws.ListObjects(1).Unlist()
+
+    def test_the_object_model_takes_the_list_over(self):
+        # ListObjects.Add is Excel's other rule (measured 2026-11-16), unchanged
+        self.ws.Range("A1:E6").AutoFilter(1, "<>MSFT")
+        self.ws.ListObjects.Add(1, self.ws.Range("A1:E7"), None, 1)
+        self.assertEqual(self.ws.ListObjects(1).Range.Address, "$A$1:$E$7")
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class ProtectedEntryTest(_Live):
+    """What an entry carries into an unlocked cell of a protected sheet (Excel 16, measured 2026-11-29)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ws.Range("B:D").Locked = False
+        self.ws.Protect()
+
+    def tearDown(self):
+        self.ws.Unprotect()
+
+    def test_typed_dates_and_percents_keep_their_formats(self):
+        # 2026/12/25 showed 46381 in General, the column stayed narrow and the sheet "is protected" was said
+        from yc import ui
+
+        w0 = self.ws.Range("B2").ColumnWidth
+        before = len(ui.errors())
+        self.conn.request("ui.input", {"script": "g:B2|w:2|t:2026/12/25|k:Enter|w:3|g:C3|w:2|t:12.5%|k:Enter|w:3"})
+        self.assertEqual([e.get("text") for e in ui.errors()[before:]], [])
+        self.assertEqual(self.ws.Range("B2").Value2, 46381)
+        self.assertNotEqual(self.ws.Range("B2").NumberFormat, "General")
+        self.assertGreater(self.ws.Range("B2").ColumnWidth, w0)  # widened as Excel's (8.09 to 9.73)
+        self.assertIn("%", self.ws.Range("C3").NumberFormat)
+
+    def test_python_writes_them_too(self):
+        for v in ("2026/1/5", "12.5%", "$5", "9:30"):
+            self.ws.Range("D2").Value2 = v  # raised "on a protected sheet"
+            self.assertNotEqual(self.ws.Range("D2").NumberFormat, "General", v)
+        with self.assertRaises(Exception):
+            self.ws.Range("A2").Value2 = "2026/1/5"  # a locked cell still refuses
+
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class AutoSumToTheSheetsEndTest(_Live):
+    def test_autosum_over_empty_cells_to_the_sheets_end(self):
+        # basics seq539251: a value in XFD1048576 makes the used range the whole sheet, and AutoSum over D5:XFD1048576
+        # asked every one of its 17 billion cells whether it held a number: the UI stood still
+        self.put({"B2": 10, "B3": 20, "XFD1048576": "far"})
+        self.conn.request("ui.input", {"script": "g:D5:XFD1048576|w:2|k:Enter|w:2"})
+        t0 = time.time()
+        self.conn.request("ui.input", {"script": "k:a-Equal|w:3|k:Escape|w:2|k:Escape|w:2", "timeout_ms": 30000}, timeout=60)
+        self.assertLess(time.time() - t0, 10)
+        self.assertEqual(self.ws.Range("XFD1048576").Value2, "far")
+        self.assertIsNone(self.ws.Range("D1048576").Value2)
+
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")
 class ExcelDiffMoreTest(_Live):
