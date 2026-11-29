@@ -557,6 +557,14 @@ class ShortcutsTest(HabitsBase):
         self.keys("k:c-T|w:4|k:c-K|w:4")
         self.assertFalse(self.dialog(), "Ctrl+T and Ctrl+K do nothing")
         self.assertEqual(ws.ListObjects.Count, 0)
+        # one area again: they come back (they stayed grayed for the rest of the session, and Ctrl+T on another
+        # sheet later did nothing)
+        fresh("A1")
+        enabled = {c["id"]: c["enabled"] for c in ui.commands()}
+        self.assertEqual([enabled[k] for k in ("FormatAsTable", "InsertTable", "InsertHyperlink")], [True, True, True])
+        self.keys("k:c-T|w:6")
+        self.assertTrue(self.dialog(), "Ctrl+T opens Create Table again")
+        self.keys("k:Escape|w:4")
 
     def test_alt_apostrophe_opens_the_style_dialog(self):
         self.keys("g:B2|w:2|k:a-Apostrophe|w:6")

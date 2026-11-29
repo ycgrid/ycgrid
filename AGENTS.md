@@ -591,6 +591,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`SetClipboardData(CF_UNICODETEXT, nullptr)`, written in `WM_RENDERFORMAT`) and keeps out of Windows' clipboard
   history, whose service would ask for it at once; the Clipboard pane collects only while it is shown, as Excel's
   Office Clipboard. Time a new command over a million rows (`trader_session.py`'s big workbook) before calling it done.
+- A command grayed for a state of the selection (several areas, a table, grouped sheets) comes back when the state
+  ends: `SyncCommandState` grays it through `gray()`, which puts it back the next frame. Format as Table, Table and
+  Link grayed by `enable(id, false)` over A1:B2,D4:E5 stayed grayed for the session, and Ctrl+T did nothing on every
+  sheet after (`check_lessons.py`'s `gray-once`). Test a grayed command in the state and again after it.
 
 ### The sheet: selection, editing, objects
 

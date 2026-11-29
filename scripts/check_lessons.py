@@ -148,6 +148,11 @@ RULES = [
     Rule("ps-null",
          "A probe releases COM objects with if ($null -ne $o): $o -ne $null on a Range makes PowerShell walk every cell.",
          r"-ne\s+\$null", files=["scripts/**/*.py", "scripts/**/*.ps1"]),
+    Rule("gray-once",
+         "A rule of SyncCommandState that grays a command for a state of the selection goes through gray(), which puts "
+         "it back the next frame: enable(id, false) alone left Format as Table, Table and Link grayed for the rest of "
+         "the session after one selection of several areas, and Ctrl+T did nothing on every sheet after.",
+         r"\benable\([^;]*,\s*false\s*\)", files=["apps/ycgrid/commands_setup.cpp"]),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "

@@ -1569,7 +1569,7 @@ class UserFlowTest(unittest.TestCase):
         self.assertLess(busy("g:BusyRate|w:4"), 400, "a name in the Name Box")
         self.assertEqual(excel.Selection.Address, "$K$1")
         self.assertLess(busy("g:S2|t:=K1+1|k:F9|w:3"), 400, "F9 in the editor")
-        self.assertEqual((ui.state().get("edit") or {}).get("text"), "=6")
+        self.assertEqual((ui.state().get("edit") or {}).get("text"), "6", "F9 over the whole formula: its value")
         self.keys("k:Escape|w:2")
         self.assertLess(busy("g:P1|x:FormatPainter|w:4"), 400, "Format Painter")
         x, y = [int(v) for v in ui.cell_rect("S8")[:2]]

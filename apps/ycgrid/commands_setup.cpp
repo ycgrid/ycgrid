@@ -238,11 +238,18 @@ void SyncCommandState(AppState& s) {
   auto enable = [](const char* id, bool v) {
     if (auto* c = Commands().Find(id)) c->enabled = v;
   };
-  // what grouped sheets grayed out last frame comes back first; the rules below (protection) and the group's own at
-  // the end decide again
-  static std::vector<Command*> off_for_group;
-  for (Command* c : off_for_group) c->enabled = true;
-  off_for_group.clear();
+  // what a rule of the selection's (several areas, grouped sheets) grayed out last frame comes back first; the rules
+  // below decide again. A rule that only grays, without this list, leaves the command off for good: Ctrl+T did
+  // nothing for the rest of the session after one selection of several areas
+  static std::vector<Command*> off_this_frame;
+  for (Command* c : off_this_frame) c->enabled = true;
+  off_this_frame.clear();
+  auto gray = [](const char* id) {
+    Command* c = Commands().Find(id);
+    if (!c || !c->enabled) return;
+    c->enabled = false;
+    off_this_frame.push_back(c);
+  };
   if (s.snap) {
     // the frame's version can be behind the engine (an undo still running, edits queued): Ctrl+Z / Ctrl+Y pressed
     // quickly stay enabled and the engine decides (an empty list does nothing), or the keys were lost
@@ -271,7 +278,7 @@ void SyncCommandState(AppState& s) {
       const Rect sel = SelRect(s);
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
-        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) enable(id, false);
+        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);
@@ -291,7 +298,7 @@ void SyncCommandState(AppState& s) {
     // several areas: Excel 16 grays Format as Table, Table and Link (measured through GetEnabledMso 2026-11-29 over
     // A1:B2,D4:E5 and A1:B2,A4:B5), so Ctrl+T and Ctrl+K do nothing; they opened their dialogs for the active area
     if (s.FocusView().sel.areas.size() > 1) {
-      for (const char* id : {"FormatAsTable", "InsertTable", "InsertHyperlink"}) enable(id, false);
+      for (const char* id : {"FormatAsTable", "InsertTable", "InsertHyperlink"}) gray(id);
     }
   }
   if (s.group_sheets.size() > 1 && std::find(s.group_sheets.begin(), s.group_sheets.end(), s.focus_sheet) != s.group_sheets.end()) {
@@ -314,7 +321,7 @@ void SyncCommandState(AppState& s) {
       off = off || std::any_of(std::begin(kFamilies), std::end(kFamilies), [&](const char* x) { return id.rfind(x, 0) == 0; });
       if (!off) continue;
       c->enabled = false;
-      off_for_group.push_back(c.get());
+      off_this_frame.push_back(c.get());
     }
   }
   {
