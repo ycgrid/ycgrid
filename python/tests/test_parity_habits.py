@@ -248,9 +248,9 @@ class ContextualTabTest(HabitsBase):
 
 class KeyTipsTest(HabitsBase):
     def test_function_keys_work_while_keytips_show(self):
-        """Excel 16, measured by keys 2026-11-29: with the KeyTips up (Alt tapped), F11 still makes a chart sheet and F5
-        opens Go To; YCGrid took every key while they showed, so Alt+F11 never opened VS Code once Alt had shown them
-        (reported by a user)."""
+        """With the KeyTips up (Alt tapped), a function key ends them and does its own work: Alt+F11 opens VS Code, F11
+        makes a chart sheet, F5 opens Go To. YCGrid took every key while they showed, so Alt+F11 never opened VS Code
+        once Alt had shown them (reported by a user)."""
         from yc import excel, ui
 
         self.keys("m:2,2|w:2|k:LeftAlt|w:4")
