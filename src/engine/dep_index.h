@@ -48,6 +48,9 @@ class ChangedCells {
   std::unordered_map<uint64_t, size_t> index_;  // tile key -> position in tiles_
   // per column band (sheet, ct): (rt, position) sorted by rt, for tall rectangles
   std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> bands_;
+  // per row band (sheet, rt): (ct, position) sorted by ct, for wide ones: a row's SUM across the sheet walked 1,024
+  // column bands, and a million of them (AutoSum's row totals) took 18 s to propagate (basics seq535050)
+  std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> row_bands_;
 };
 
 class DepIndex {

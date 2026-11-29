@@ -1011,6 +1011,25 @@ TEST_CASE("Rules, notes and fills follow the cells as Excel's do (excel_diff's r
       CHECK(RuleMarks(t.d, sh).find("C2=F D2=F") != std::string::npos);
     }
   }
+  SECTION("a merge takes the rules and notes of the cells after its first") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.Begin("merge");
+    REQUIRE(t.d.Merge(sh, Rect{1, 1, 2, 2}));  // B2:C3
+    t.d.Commit();
+    CHECK(RuleMarks(t.d, sh) == "B2=V B4=V C4=F B5=V C5=F B6=V C6=F ");
+    REQUIRE(t.d.Undo());
+    CHECK(RuleMarks(t.d, sh) == "B2=V C2=F B3=VN C3=F B4=V C4=F B5=V C5=F B6=V C6=F ");
+  }
+  SECTION("a fill right of a whole column repeats its validation") {
+    yctest::Doc t;
+    const uint32_t sh = RulesState(t);
+    t.d.AutoFill(sh, Rect{0, 1, yc::core::kRowEnd, 1}, Rect{0, 1, yc::core::kRowEnd, 3}, 0);  // B:B to B:D
+    const std::string m = RuleMarks(t.d, sh);
+    INFO(m);
+    CHECK(m.find("C2=V D2=V") != std::string::npos);
+    CHECK(m.find("C6=V D6=V") != std::string::npos);
+  }
   SECTION("a fill down keeps the rule on the cells it fills") {
     yctest::Doc t;
     const uint32_t sh = RulesState(t);
