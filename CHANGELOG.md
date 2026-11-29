@@ -35,6 +35,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   grow the area of the active cell where it is, Shift+Space, Ctrl+Space and Ctrl+A change the active area only, and
   Enter goes on from the last area to the first. They acted on one area, or grew the wrong one after a script's
   `Activate`.
+- Home commands over several areas act as Excel's: Fill Up and Fill Left fill every area, Sort says it can't be used
+  on multiple selections, and Format as Table, Table (Ctrl+T) and Link (Ctrl+K) are grayed out. They acted on the
+  active area alone.
 - The Delete and Insert dialogs (Ctrl+- and Ctrl+Shift+=) open on Shift cells left and Shift cells right, as Excel's
   do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
   the shape of the selection.

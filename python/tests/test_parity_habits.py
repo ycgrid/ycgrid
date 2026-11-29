@@ -504,6 +504,43 @@ class ShortcutsTest(HabitsBase):
         self.keys("k:c-Z|w:5")
         self.assertEqual([ws.Range(a).Formula for a in ("A3", "D6")], ["", ""], "one step")
 
+    def test_ribbon_commands_over_several_areas(self):
+        """Excel 16, measured through ExecuteMso and GetEnabledMso 2026-11-29 over A1:B2,D4:E5: Fill Up fills each area
+        (the same columns: one block from the bottom area's last row), Merge & Center merges each area, Sort sorts
+        nothing, and Format as Table, Table (Ctrl+T) and Link (Ctrl+K) are grayed. YCGrid filled and sorted the active
+        area and opened the table and link dialogs for it."""
+        from yc import excel, ui
+
+        ws = self.ws
+
+        def fresh(sel):
+            self.keys("k:Escape|w:2")
+            ws.Range("A1:E6").UnMerge()
+            ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+            ws.Range(sel).Select()
+            self.keys("w:2")
+
+        fresh("A1:B2,D4:E5")
+        self.keys("x:FillUp|w:5")
+        self.assertEqual([ws.Range(a).Value2 for a in ("A1", "B1", "D4", "E4")], [21, 22, 54, 55])
+        fresh("A1:B2,A4:B5")
+        self.keys("x:FillUp|w:5")
+        self.assertEqual([ws.Range(a).Value2 for a in ("A1", "A3", "A4", "B5")], [51, 31, 51, 52], "the same columns: one block")
+        fresh("A1:B2,D4:E5")
+        ui.clear_errors()
+        self.keys("x:SortDescending|w:5")
+        self.assertEqual(ws.Range("A1").Value2, 11, "nothing sorted")
+        self.assertIn("multiple selections", " ".join(e.get("text", "") for e in ui.errors()))
+        fresh("A1:B2,D4:E5")
+        self.keys("x:MergeCenter|w:4|k:Enter|w:5")
+        self.assertEqual([ws.Range(a).MergeArea.Address(False, False) for a in ("B2", "E5")], ["A1:B2", "D4:E5"])
+        fresh("A1:B2,D4:E5")
+        enabled = {c["id"]: c["enabled"] for c in ui.commands()}
+        self.assertEqual([enabled[k] for k in ("FormatAsTable", "InsertTable", "InsertHyperlink")], [False, False, False])
+        self.keys("k:c-T|w:4|k:c-K|w:4")
+        self.assertFalse(self.dialog(), "Ctrl+T and Ctrl+K do nothing")
+        self.assertEqual(ws.ListObjects.Count, 0)
+
     def test_alt_apostrophe_opens_the_style_dialog(self):
         self.keys("g:B2|w:2|k:a-Apostrophe|w:6")
         self.assertTrue(self.dialog(), "Alt+' opens Style")

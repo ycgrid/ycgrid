@@ -2294,38 +2294,46 @@ void FillSelection(AppState& s, int dir) {
   EndCopyMode(s);  // Excel: Ctrl+D / Ctrl+R end cut / copy mode
   const uint32_t focus = s.focus_sheet;
   const std::vector<uint32_t> group = GroupTargets(s, focus);  // grouped sheets fill too (Excel)
-  // several areas (Excel 16, measured by keys 2026-11-29): when every area takes the same columns (Ctrl+D; the same
-  // rows for Ctrl+R) they are one block, filled from the first row (column) of the topmost (leftmost) area, the rows
-  // between them left (A1:B2,A4:B5: A4:B5 takes row 1); otherwise each area is filled on its own. Only the active
-  // area was filled.
+  // several areas (Excel 16, measured by keys and through ExecuteMso 2026-11-29): when every area takes the same
+  // columns (Fill Down / Up; the same rows for Right / Left) they are one block, filled from the first row (column)
+  // of the topmost (leftmost) area, going up from the last row of the bottom one, the rows between them left
+  // (A1:B2,A4:B5: A4:B5 takes row 1); otherwise each area is filled on its own. Only the active area was filled.
   const std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
-  if ((dir == 0 || dir == 1) && areas.size() > 1) {
+  const bool down_up = dir == 0 || dir == 2;
+  if (areas.size() > 1) {
     // afterwards Excel lists the areas by place, top to bottom, then left to right (A4:B5,A1:B2 reads A1:B2,A4:B5),
-    // the active cell where it was
+    // the active cell where it was (measured for Fill Down and Right)
     std::vector<Rect> by_place = areas;
     std::stable_sort(by_place.begin(), by_place.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0) < std::tie(y.r0, y.c0); });
     s.FocusView().sel.excel_order = by_place;
     bool same = true;
-    for (const Rect& x : areas) same = same && (dir == 0 ? x.c0 == areas[0].c0 && x.c1 == areas[0].c1 : x.r0 == areas[0].r0 && x.r1 == areas[0].r1);
+    for (const Rect& x : areas) same = same && (down_up ? x.c0 == areas[0].c0 && x.c1 == areas[0].c1 : x.r0 == areas[0].r0 && x.r1 == areas[0].r1);
     if (same) {
-      uint32_t first = UINT32_MAX;
-      for (const Rect& x : areas) first = std::min(first, dir == 0 ? x.r0 : x.c0);
+      // the line copied: the first row (column) of all, or the last going up (left)
+      uint32_t at = dir < 2 ? UINT32_MAX : 0;
+      for (const Rect& x : areas) {
+        const uint32_t lo = down_up ? x.r0 : x.c0, hi = down_up ? x.r1 : x.c1;
+        at = dir < 2 ? std::min(at, lo) : std::max(at, hi);
+      }
       s.engine->PostUser(TR("Fill"), [=](Document& d) {
         for (const uint32_t sheet : group) {
-          const Rect line = dir == 0 ? Rect{first, areas[0].c0, first, areas[0].c1} : Rect{areas[0].r0, first, areas[0].r1, first};
+          const Rect line = down_up ? Rect{at, areas[0].c0, at, areas[0].c1} : Rect{areas[0].r0, at, areas[0].r1, at};
           const engine::ClipData clip = d.Copy(sheet, line);
           for (Rect x : areas) {
-            if (dir == 0 && x.r0 == first) x.r0 += 1;  // the area the line is in: below it
-            if (dir == 1 && x.c0 == first) x.c0 += 1;
+            // the area the line is in: the rest of it
+            if (dir == 0 && x.r0 == at) x.r0 += 1;
+            if (dir == 2 && x.r1 == at) x.r1 = at == 0 ? 0 : at - 1, x.r0 = at == 0 ? 1 : x.r0;
+            if (dir == 1 && x.c0 == at) x.c0 += 1;
+            if (dir == 3 && x.c1 == at) x.c1 = at == 0 ? 0 : at - 1, x.c0 = at == 0 ? 1 : x.c0;
             if (x.r0 > x.r1 || x.c0 > x.c1) continue;
-            d.PasteRepeated(sheet, x.r0, x.c0, dir == 0 ? x.r1 - x.r0 + 1 : 1u, dir == 1 ? x.c1 - x.c0 + 1 : 1u, clip);
+            d.PasteRepeated(sheet, x.r0, x.c0, down_up ? x.r1 - x.r0 + 1 : 1u, down_up ? 1u : x.c1 - x.c0 + 1, clip);
           }
         }
       });
       return;
     }
   }
-  const std::vector<Rect> each = (dir == 0 || dir == 1) && areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
+  const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    for (const uint32_t sheet : group) {
    for (const Rect& a : each) {
@@ -2363,6 +2371,11 @@ void FillSelection(AppState& s, int dir) {
 
 void SortSelection(AppState& s, bool descending) {
   if (!s.FocusSheet() || !s.engine) return;
+  // several areas: Excel 16 sorts nothing (measured through ExecuteMso 2026-11-29); the active area was sorted
+  if (SelAreas(s).size() > 1) {
+    s.ShowError("YCGrid", TR("This command can't be used on multiple selections."));
+    return;
+  }
   RunDataAction(s, descending ? 1 : 0, FindDataRange(s));
 }
 
