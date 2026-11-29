@@ -124,10 +124,15 @@ double CpuSeconds() {
 }
 
 // a reference to a deleted sheet (#REF!A1) is written #REF!, which Excel opens (xlsx.cpp AddPrefixes)
+// (the cells after it go, a range operator after a bare #REF! stays: #REF!:#REF!)
 std::string CutRefTails(std::string text) {
+  auto cell_part = [&](size_t k) {
+    while (k < text.size() && (std::isalnum(static_cast<unsigned char>(text[k])) || text[k] == '$')) ++k;
+    return k;
+  };
   for (size_t at = text.find("#REF!"); at != std::string::npos; at = text.find("#REF!", at + 5)) {
-    size_t e = at + 5;
-    while (e < text.size() && (std::isalnum(static_cast<unsigned char>(text[e])) || text[e] == '$' || text[e] == ':')) ++e;
+    size_t e = cell_part(at + 5);
+    if (e > at + 5 && e < text.size() && text[e] == ':' && cell_part(e + 1) > e + 1) e = cell_part(e + 1);
     text.erase(at + 5, e - at - 5);
   }
   return text;
@@ -297,6 +302,23 @@ struct Fuzz {
     uint32_t id = v[b.Pick(static_cast<uint32_t>(v.size()))]->id;
     for (int i = 0; i < 4 && d.S(id) && d.S(id)->chart_sheet; ++i) id = v[b.Pick(static_cast<uint32_t>(v.size()))]->id;
     return id;
+  }
+
+  // --verbose: each formula cell's formula id and key. Two cells of one text with two keys are two formulas, which a
+  // save and an open makes one (the FMLA chunk differs while every cell reads the same); the key also shows what a
+  // text that doesn't read back was made of
+  void PrintFormulaKeys() const {
+    for (const auto& sp : d.wb().sheets) {
+      sp->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+        for (uint32_t i = 0; i < model::kTileCells; ++i) {
+          if (!t.formula[i]) continue;
+          const uint32_t r = rt * model::kTileRows + i % model::kTileRows, c = ct * model::kTileCols + i / model::kTileRows;
+          const auto* f = d.Formula(t.formula[i]);
+          std::printf("FORMULA %s r%u c%u id %u key %s text %s\n", sp->name.c_str(), r, c, t.formula[i], f ? f->key.c_str() : "?",
+                      d.GetInputText(sp->id, r, c).c_str());
+        }
+      });
+    }
   }
 
   // one operation; returns false for Undo / Redo (they aren't checked as steps of their own)
@@ -854,19 +876,8 @@ struct Fuzz {
             std::printf("--- before the save:\n%s--- after the open:\n%s---\n", after.c_str(), reopened.c_str());
             // the cells as text, to see which formula or value differs (the dump above holds hashes)
             std::printf("--- cells before the save:\n%s--- cells after the open:\n%s---\n", CellsDump(d.wb()).c_str(), CellsDump(fresh.wb()).c_str());
-            // each formula cell's formula id and key: two cells of one text with two keys are two formulas, which a
-            // save and an open makes one (the FMLA chunk differs while every cell reads the same)
-            for (const auto& sp : d.wb().sheets) {
-              sp->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
-                for (uint32_t i = 0; i < model::kTileCells; ++i) {
-                  if (!t.formula[i]) continue;
-                  const uint32_t r = rt * model::kTileRows + i % model::kTileRows, c = ct * model::kTileCols + i / model::kTileRows;
-                  const auto* f = d.Formula(t.formula[i]);
-                  std::printf("FORMULA %s r%u c%u id %u key %s text %s\n", sp->name.c_str(), r, c, t.formula[i], f ? f->key.c_str() : "?",
-                              d.GetInputText(sp->id, r, c).c_str());
-                }
-              });
-            }          }
+            PrintFormulaKeys();
+          }
           return Fail("saved and opened (and calculated again), the workbook differs:\n    " + Diff(after, reopened));
         }
         // what a copy leaves out that the cells depend on (structured references, a report's cells, links); rules,
@@ -888,6 +899,7 @@ struct Fuzz {
               std::printf("--- before the Excel copy:\n%s--- the copy opened:\n%s---\n", had.c_str(), got.c_str());
               std::ofstream("doc_fuzz_copy.xlsx", std::ios::binary).write(xbytes.data(), static_cast<std::streamsize>(xbytes.size()));
               std::printf("(the copy: doc_fuzz_copy.xlsx)\n");
+              PrintFormulaKeys();
             }
             return Fail("saved as an Excel copy and opened, the cells differ:\n    " + Diff(had, got));
           }

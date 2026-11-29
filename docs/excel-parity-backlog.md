@@ -21,7 +21,16 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
-  in YCGrid. Measured 2026-11-28 through scripts/excel_diff.py: to decide whether to copy them.
+  in YCGrid. Measured 2026-11-28 through scripts/excel_diff.py: to decide whether to copy them. Also there (excel_diff
+  `--ops more`, 2026-11-29): `DataSeries` and `SpecialCells` raise on any range in Excel 16 and `ClearNotes` over
+  locked cells, where YCGrid does them; `Replace` changes nothing, the unlocked cells' text and formulas too, where
+  YCGrid replaces in unlocked cells; `AdvancedFilter` in place and `ClearFormats` of unlocked cells work in Excel and
+  are refused in YCGrid.
+- Python over a merged cell a range cuts (B3:C4 merged, excel_diff `--ops more`, 2026-11-29): setting `WrapText`,
+  `Orientation`, `Font.Italic`, `Font.Underline` or `Interior.ColorIndex` on `B:B` or `2:3` reads back Null in Excel 16
+  and the value set in YCGrid; `DataSeries` over B2:C3 and `Sort` of 2:3 with a header raise in Excel and run in YCGrid,
+  where `AutoFill` of B2:C3 to the right raises in YCGrid and works in Excel. To measure what each does to the merged
+  cell before matching it.
 - Data > tables: cells deleted inside a table across part of its width delete its whole rows (columns), as in Excel,
   and the cells end the same; but Excel's table then also takes in the row (column) of cells that moved up next to
   it (C9 deleted up in C7:D10 with `below` in C11 leaves the table C7:D10 holding `below`; YCGrid's is C7:D9).

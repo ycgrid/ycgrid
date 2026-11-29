@@ -1089,6 +1089,12 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // the number format an entry carries (2026/1/5 typed is a date, 12.5% a percent, a datetime from Python, a formula's
+  // format from its references) is part of the entry: on a protected sheet it goes into an unlocked cell the entry
+  // was let into, where Format Cells isn't allowed (Excel 16, measured 2026-11-29 by excel_diff's protected state: the
+  // cell took the value and showed General, and Python's write raised). Set around the format's write only
+  bool entry_format = false;
+  void EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt);
   void GrowDeferredTables();
   // a write over many cells whose table growth waited: the areas it wrote and their parts under each table, grown once
   // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)

@@ -494,6 +494,8 @@ ALLOWED = [
      "Excel 16 refuses inserting cells while an AutoFilter filters, and inside its list with buttons only (measured: data16_, 2026-11-21)"),
     ("spill", "*", r"part of an array|spill", "Excel: you can't change part of an array"),
     ("array", "*", r"part of an array", "Excel: you can't change part of an array"),
+    ("filtered", "table_create", r"change a filtered range",
+     "Excel 16 refuses Ctrl+T over a list its AutoFilter filters with this message (measured by keys 2026-11-29, seq537951)"),
     ("array", "table_create", r"Multi-cell array formulas aren't allowed in tables",
      "Excel 16 refuses a table over any of a multi-cell array with this message (measured: ListObjects.Add)"),
     ("*", "type_ref_formula", r"circular", "a formula pointing at its own cell is a circular reference, as in Excel"),

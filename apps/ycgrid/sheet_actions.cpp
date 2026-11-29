@@ -765,6 +765,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         if (FillSourceCell(d, g, areas, text, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
       }
     }
+    // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
+    // entry: an unlocked cell of a protected sheet gets it too (Excel 16, measured by keys 2026-11-29: 2026/12/25 widens
+    // B from 8.09 to 9.73 either way); YCGrid refused the width and said the sheet is protected
+    const bool was_entry_format = d.entry_format;
+    d.entry_format = r_ok && !array;
     // fonts inside the text: follow the edits, or go away when the cell no longer holds text
     if (r_ok && !array) {
       const model::Sheet* ds = d.S(sheet);
@@ -786,6 +791,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       if (wrap_on) d.ModifyStyle(sheet, Rect::Cell(r, c), [](model::Style& x) { x.wrap = true; });
       for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
     }
+    d.entry_format = was_entry_format;
     if (r_ok && array) {
       // a protected sheet: the unlocked cells take the entry, the locked ones are refused with the sheet's message
       // (Excel 16, measured by keys 2026-11-29: 7 over B2:D4 with B2:C4 unlocked fills B2:C4); only the active cell did
@@ -2082,26 +2088,23 @@ void AutoSum(AppState& s, const char* fn) {
 
   // ---- a range (Excel 16, measured) ----
   const auto& v = s.FocusView().sel;
-  auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) {
-    if (r > used_r1) return false;
-    for (uint32_t c = c0; c <= std::min(c1, used_c1); ++c) {
-      if (pred(r, c)) return true;
-    }
-    return false;
+  // whether a cell of the rectangle answers pred, asked only of the tiles that hold values or formulas: a walk of
+  // every cell met 17 billion of them over D5:XFD1048576 when the sheet's last cell held a value (the used range is
+  // then the whole sheet), and the UI stood still (basics seq539251)
+  auto any_in = [&](Rect q, auto&& pred) {
+    q.r1 = std::min(q.r1, used_r1);
+    q.c1 = std::min(q.c1, used_c1);
+    if (!sh->has_used || q.r0 > q.r1 || q.c0 > q.c1) return false;
+    bool hit = false;
+    engine::ForEachCellInTiles(sh->values, q, [&](uint32_t rr, uint32_t cc, const auto&, uint32_t) { hit = hit || pred(rr, cc); });
+    if (!hit) engine::ForEachCellInTiles(sh->meta, q, [&](uint32_t rr, uint32_t cc, const auto&, uint32_t) { hit = hit || pred(rr, cc); });
+    return hit;
   };
-  auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) {
-    if (c > used_c1) return false;
-    for (uint32_t r = r0; r <= std::min(r1, used_r1); ++r) {
-      if (pred(r, c)) return true;
-    }
-    return false;
-  };
+  auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) { return any_in(Rect{r, c0, r, c1}, pred); };
+  auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) { return any_in(Rect{r0, c, r1, c}, pred); };
   auto taken = [&](uint32_t r, uint32_t c) { return !sh->IsEmptyCell(r, c) && !is_total(r, c); };  // not free for a total
-  bool any_filled = false, any_numeric = false;
-  for (uint32_t r = sel.r0; r <= std::min(sel.r1, used_r1) && !any_numeric; ++r) {
-    any_filled = any_filled || row_any(r, sel.c0, sel.c1, taken);  // (earlier totals count as empty: they are redone)
-    any_numeric = row_any(r, sel.c0, sel.c1, numeric);
-  }
+  // (earlier totals count as empty: they are redone)
+  const bool any_numeric = any_in(sel, numeric), any_filled = any_numeric || any_in(sel, taken);
   // empty cells: a row or a column of them gets the first cell's proposal, moved for each cell; a block of them, or
   // a first cell without a proposal, the editor as for one cell (and so do cells with no number at all)
   if (!any_filled && (sel.r0 == sel.r1 || sel.c0 == sel.c1)) {

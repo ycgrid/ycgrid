@@ -6,6 +6,7 @@
 #include "test_helpers.h"
 
 #include "io/content_dump.h"
+#include "io/xlsx.h"
 #include "io/ycg.h"
 
 #include <string>
@@ -1919,3 +1920,26 @@ TEST_CASE("doc_fuzz --gaps seed 24006993036: a circular reference on a sheet who
   CheckStep(t, [&] { REQUIRE(t.d.MoveCells(sh, Rect{11, 5, 12, 6}, data, 0, 0)); });
   CHECK(t.N("F10") == 0);
 }
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24007573843: a range of #REF! parts reads back from an Excel copy") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  // Replace of A1 by b made =SUM(Data!A1:A3) the range from the name b on Data to this sheet's A3
+  REQUIRE(t.Set("F4", "=SUM(Data!b:A3)", sh));
+  t.d.DeleteSheet(data);
+  t.d.Recalc();
+  CHECK(t.F("F4", sh) == "=SUM(#REF!:A3)");
+  // copied three columns left, A3 is off the sheet
+  t.d.Paste(sh, 10, 2, t.d.Copy(sh, yctest::Doc::Range("F4")));
+  t.d.Recalc();
+  CHECK(t.F("C11", sh) == "=SUM(#REF!:#REF!)");
+  model::Workbook wb;
+  std::string err;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(t.d.wb()), &wb, &err, nullptr));
+  yc::engine::Document back(std::move(wb));
+  const uint32_t s = back.wb().sheets[0]->id;
+  CHECK(back.GetInputText(s, 3, 5) == "=SUM(#REF!:A3)");
+  CHECK(back.GetInputText(s, 10, 2) == "=SUM(#REF!:#REF!)");  // was the text SUM(#REF!#REF!) in the file: #REF!
+}
+

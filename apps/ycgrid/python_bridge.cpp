@@ -3017,10 +3017,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
           return false;
         };
-        bool found = !sb || !header(sr, sc);
+        // nor a cell under a merged cell the write leaves alone (Range("B:B") over the merged B1:C2)
+        bool found = !sb || (!header(sr, sc) && !covered(sr, sc));
         for (uint32_t i = r.r0; !found && i <= r.r1 && i - r.r0 < 64; ++i) {
           for (uint32_t j = r.c0; !found && j <= r.c1 && j - r.c0 < 16384; ++j) {
-            if (!header(i, j)) sr = i, sc = j, found = true;
+            if (!header(i, j) && !covered(i, j)) sr = i, sc = j, found = true;
           }
         }
         std::string text(std::string_view(vals->s).substr(1));
@@ -3032,13 +3033,31 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (!d.SetFormula(sheet, sr, sc, text, &err, engine::kSrcPython)) {
           err_code = "E_FORMULA";
         } else {
-          if (merges_in.empty() && !s->protection->on) {
+          if (!d.IsLockedRange(sheet, r)) {
             // the cells at once, as Ctrl+Enter fills them: a paste a cell marked what read the range at every cell, and
-            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended. A table beside
-            // them grows once, as for Ctrl+Enter
+            // Range("B:B").Formula = "=SUM(B:B)" (a million readers of a million cells) never ended, also over a
+            // merged cell or on a protected sheet's unlocked columns (excel_diff's merged and protected states). The
+            // cells a merged cell keeps (`covered`) are cut out of the areas. A table beside them grows once, as for
+            // Ctrl+Enter. Locked cells among them go cell by cell below: Excel writes the unlocked ones and raises
+            std::vector<Rect> areas{r};
+            for (const Rect& mg : merges_in) {
+              std::vector<Rect> skip;
+              if (whole_lines && !r.Contains(mg)) {
+                skip.push_back(mg);
+              } else {
+                if (mg.c1 > mg.c0) skip.push_back(Rect{mg.r0, mg.c0 + 1, mg.r0, mg.c1});
+                if (mg.r1 > mg.r0) skip.push_back(Rect{mg.r0 + 1, mg.c0, mg.r1, mg.c1});
+              }
+              for (const Rect& k : skip) {
+                std::vector<Rect> next;
+                for (const Rect& a : areas)
+                  for (const Rect& p : engine::SubtractRect(a, k)) next.push_back(p);
+                areas.swap(next);
+              }
+            }
             const bool grow_once = !d.defer_table_growth && !s->tables->empty();
             if (grow_once) d.defer_table_growth = true;
-            d.FillFrom(sheet, sr, sc, {r});
+            d.FillFrom(sheet, sr, sc, areas);
             if (grow_once) {
               d.DropDeferredGrowth();
               d.NoteDeferredWrite(sheet, {r});
@@ -3058,9 +3077,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           (void)fmt_before;
           if (!inferred.empty()) {
             const uint32_t fmt = d.wb_mut().styles.mut().InternString(inferred);
+            // part of the entry on a protected sheet's unlocked cells (Document::entry_format)
+            const bool was = d.entry_format;
+            d.entry_format = !d.IsLockedRange(sheet, r);
             d.ModifyStyle(sheet, r, [fmt](model::Style& st) {
               if (st.numfmt == 0) st.numfmt = fmt;
             });
+            d.entry_format = was;
           }
           // one row: each table column it writes one cell of takes the formula as a typed one does, a calculated
           // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
@@ -3103,8 +3126,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               if (d.wb().styles->Get(s2->GetStyle(rr, cc)).numfmt == 0) {  // read it fresh: a mut() above may have copied the table
                 const double x = v->s.size() == 8 ? [&] { double t; std::memcpy(&t, v->s.data(), 8); return t; }() : 0.0;
                 const char* code = dk == 2 ? "h:mm:ss" : (x == std::floor(x) ? "yyyy/m/d" : "yyyy/m/d h:mm");
-                const uint32_t id = d.wb_mut().styles.mut().InternString(code);
-                d.ModifyStyle(sheet, Rect::Cell(rr, cc), [id](model::Style& st) { st.numfmt = id; });
+                // part of the entry on a protected sheet's unlocked cell (Document::entry_format)
+                if (!d.IsLockedRange(sheet, Rect::Cell(rr, cc))) {
+                  d.EntryFormat(sheet, rr, cc, code);
+                } else {
+                  const uint32_t id = d.wb_mut().styles.mut().InternString(code);
+                  d.ModifyStyle(sheet, Rect::Cell(rr, cc), [id](model::Style& st) { st.numfmt = id; });
+                }
               }
             }
           }
