@@ -2149,5 +2149,25 @@ class CommandSearchTest(_Live):
             self.assertEqual(self.ws.Range("C5").Value2, 42, keys)
 
 
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class DialogInASmallWindowTest(unittest.TestCase):
+    def test_a_dialog_held_to_a_small_window_is_not_called_clipped(self):
+        # chaos seed 5093 made YCGrid's window 237 x 330 pixels and opened Function Arguments, which scrolled there:
+        # the window holds it, its own size doesn't cut it, and ui_sweep / chaos must not report it
+        from yc import ui
+
+        p = yc.launch(hidden=True, exe=EXE, lang="zh-TW", size=(240, 330))
+        try:
+            yc.connect(target=p.pid)
+            ui.command("InsertFn_CHISQ.DIST")
+            c = yc.connect(target=p.pid)
+            c.request("ui.input", {"script": "w:8"})
+            st = ui.state()
+            self.assertTrue(st.get("dialog"))
+            self.assertEqual(st.get("clipped_windows"), [])
+        finally:
+            p.kill()
+
+
 if __name__ == "__main__":
     unittest.main()

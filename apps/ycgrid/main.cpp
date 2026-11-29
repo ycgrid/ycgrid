@@ -2639,10 +2639,16 @@ void RenderFrame() {
                                       (w->Flags & ImGuiWindowFlags_AlwaysAutoResize) != 0, (w->Flags & ImGuiWindowFlags_Popup) != 0});
       // a dialog sized once (resizable, BeginDlg) that grows a scroll bar has contents taller than it: the Name
       // Manager's question pushed Close and Yes / No under its edge, and the right-edge check below never saw it
+      // A dialog as tall (wide) as YCGrid's window is held to it, not cut by its own size: a person who made the window
+      // smaller than the dialog sees it scroll, and chaos seed 5093 (the window at 237 x 330 pixels) reported Function
+      // Arguments as clipped
+      const ImVec2 room_max = w->Viewport ? w->Viewport->WorkSize : ImGui::GetMainViewport()->WorkSize;
+      const bool held_y = w->SizeFull.y >= room_max.y - ImGui::GetStyle().DisplaySafeAreaPadding.y * 2.0f - 2.0f;
+      const bool held_x = w->SizeFull.x >= room_max.x - ImGui::GetStyle().DisplaySafeAreaPadding.x * 2.0f - 2.0f;
       if (w->Active && (w->Flags & ImGuiWindowFlags_Modal) && !(w->Flags & ImGuiWindowFlags_AlwaysAutoResize)) {
         static std::unordered_map<ImGuiID, int> tall_run;
         int& tr = tall_run[w->ID];
-        tr = !w->Appearing && w->ScrollbarY ? tr + 1 : 0;
+        tr = !w->Appearing && w->ScrollbarY && !held_y ? tr + 1 : 0;
         if (tr >= 3) g_app.clipped_windows.insert(w->Name);
       }
       if (!w->Active || !(w->Flags & ImGuiWindowFlags_AlwaysAutoResize) || (w->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip))) continue;
@@ -2654,7 +2660,7 @@ void RenderFrame() {
       static std::unordered_map<ImGuiID, int> clipped_run;
       const float room = w->SizeFull.x - w->WindowPadding.x * 2.0f - (w->ScrollbarY ? w->ScrollbarSizes.x : 0.0f);
       int& cr = clipped_run[w->ID];
-      cr = (w->Flags & ImGuiWindowFlags_Modal) && !w->Appearing && w->ContentSizeIdeal.x > room + 1.0f ? cr + 1 : 0;
+      cr = (w->Flags & ImGuiWindowFlags_Modal) && !w->Appearing && !held_x && w->ContentSizeIdeal.x > room + 1.0f ? cr + 1 : 0;
       if (cr >= 3) g_app.clipped_windows.insert(w->Name);
       last = w->SizeFull.x;
     }
