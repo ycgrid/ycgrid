@@ -1636,6 +1636,11 @@ bool IsPercentFormat(std::string_view code) {
 }
 
 std::string PercentEntry(std::string_view text, std::string_view cell_code) {
+  // a fraction typed into a percent cell is that many percent: 1/2 (the % automatic percent entry put after it) is
+  // 0.5% (Excel 16, measured by keys 2026-11-29 in 0% and 0.00% cells); it was the text 1/2%
+  if (text.size() > 1 && text.back() == '%' && IsPercentFormat(cell_code)) {
+    if (double frac = 0; FractionForNumberFormat(text.substr(0, text.size() - 1), "0", &frac)) return NumberToText(frac) + "%";
+  }
   if (text.empty() || text.find('%') != std::string_view::npos || !IsPercentFormat(cell_code)) return std::string(text);
   InputParse p;
   const std::string with = std::string(text) + "%";

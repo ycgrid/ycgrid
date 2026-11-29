@@ -1347,6 +1347,7 @@ class Document : public formula::SheetResolver {
   bool RefuseOffSheet(uint32_t sheet, bool rows, uint32_t count, const Rect* band);
   bool block_off_sheet_ = false;
   bool block_too_large_ = false;
+  bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
   bool block_table_merge_ = false;
   // Excel sorts merged cells only when they all have one size ("To do this, all the merged cells need to be the same size")
   bool RefuseMergedSort(uint32_t sheet, const Rect& rect);

@@ -244,6 +244,9 @@ class PercentEntryTest(TypingTest):
         self.assertEqual(self.typed("0%", "t:5", "k:Tab")[1], 0.05)
         self.assertEqual(self.typed("0.00%", "t:7", "k:Enter", value=0.5)[1], 0.07)
         self.assertEqual(self.ws.Range("E1").NumberFormat, "0.00%")
+        # a fraction is that many percent: 1/2 is 0.5% (Excel 16, measured by keys 2026-11-29); it was the text 1/2%
+        self.assertEqual(self.typed("0%", "t:1", "t:/", "t:2", "k:Enter")[1], 0.005)
+        self.assertEqual(self.ws.Range("E1").NumberFormat, "0%")
 
     def test_what_is_not_a_number_keeps_its_percent_sign_or_stays_as_typed(self):
         self.assertEqual(self.typed("0%", "t:5", "t:a", "k:Enter"), ("5a%", "5a%"))

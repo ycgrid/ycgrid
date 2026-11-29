@@ -247,6 +247,27 @@ class ContextualTabTest(HabitsBase):
 
 
 class KeyTipsTest(HabitsBase):
+    def test_function_keys_work_while_keytips_show(self):
+        """Excel 16, measured by keys 2026-11-29: with the KeyTips up (Alt tapped), F11 still makes a chart sheet and F5
+        opens Go To; YCGrid took every key while they showed, so Alt+F11 never opened VS Code once Alt had shown them
+        (reported by a user)."""
+        from yc import excel, ui
+
+        self.keys("m:2,2|w:2|k:LeftAlt|w:4")
+        self.assertEqual(ui.state()["ribbon"]["keytips"], 1)
+        self.keys("k:a-F11|w:6")
+        st = ui.state()
+        self.assertEqual(st["ribbon"]["keytips"], 0)
+        self.assertTrue(st.get("vscode_request"), "Alt+F11 opens VS Code (a hidden instance notes it)")
+        n = excel.ActiveWorkbook.Sheets.Count
+        self.keys("k:Escape|w:2|g:A1|w:2|k:LeftAlt|w:4|k:F11|w:6")
+        self.assertEqual(excel.ActiveWorkbook.Sheets.Count, n + 1, "F11 makes a chart sheet")
+        excel.ActiveWorkbook.Sheets(excel.ActiveWorkbook.Sheets.Count).Delete() if excel.ActiveWorkbook.ActiveSheet.Name.startswith("Chart") else None
+        self.ws.Activate()
+        self.keys("k:Escape|w:2|g:A1|w:2|k:LeftAlt|w:4|k:F5|w:6")
+        self.assertTrue(self.dialog(), "F5 opens Go To")
+        self.keys("k:Escape|w:4")
+
     def test_alt_h_l_opens_conditional_formatting(self):
         # Excel's fixed KeyTips named ids the ribbon doesn't use (CondFormatMenu): Alt, H, L got two other letters
         self.keytips("HL")

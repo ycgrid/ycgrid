@@ -59,6 +59,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
   without text in B1); YCGrid copies in every case. Measured 2026-11-29 (excel_diff `--ops more`); the rule behind
   Excel's choice isn't found yet: to measure more before matching it.
+- Typing an amount into a percent cell (`$7` into a `0%` cell): Excel 16 divides it too and gives it the currency
+  format (0.07, shown `$0`; `-$5` is -0.05), measured by keys 2026-11-29; YCGrid stores 7 in the currency format, as
+  typed into any other cell. Rare, and Excel's result looks like an accident of its automatic percent entry: to decide.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard

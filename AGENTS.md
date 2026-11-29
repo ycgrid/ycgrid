@@ -517,6 +517,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `NoteDialogKeyboard()` after its Begin, or Alt+A (Replace All) opened the Data tab's KeyTips behind it. Its options
   take Excel's letters through `DlgKey` (the letter alone off a text box, Alt+letter always): Ctrl+-, R, Enter and
   F5, Alt+S, K, Enter are how people delete a row and select the blanks.
+- A state that takes the keys (the KeyTips) lets through what Excel lets through: with the KeyTips up, Excel 16 still
+  runs the function keys (Alt, then F11 makes a chart sheet, F5 opens Go To, measured), while YCGrid returned before
+  every shortcut, and Alt+F11 never opened VS Code for a person whose Alt brought the KeyTips up first. Test a
+  shortcut with the KeyTips showing too.
 - KeyTips register while they show: a held Alt + a letter (Alt+W pressed together) turns them on and is matched the
   next frame, once the tabs' are there; matched at once against none, it did nothing. ui.input's chords hold the
   modifier keys too (`ImGuiKey_LeftAlt`), as Windows sends them: with only the flag, no test pressed Alt as a person.

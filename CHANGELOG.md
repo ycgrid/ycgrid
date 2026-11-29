@@ -8,6 +8,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ## Unreleased
 
 ### Fixed
+- Alt+F11 opens VS Code while the KeyTips show, and F11, F5 and the other function keys work then too, as in Excel:
+  once Alt had brought the KeyTips up, every key went to them and Alt+F11 did nothing.
 - On a protected sheet, a date, time, percent or amount typed into an unlocked cell (2026/1/5, 9:30, 12.5%, $5) takes
   its format as in Excel: it showed a number (46027) and said the sheet is protected, and Python's write raised.
 - Ctrl+T (Insert > Table) leaves a last row of totals (=SUM, =AVERAGE, =SUBTOTAL... of the column above) out of the
@@ -41,6 +43,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - The Delete and Insert dialogs (Ctrl+- and Ctrl+Shift+=) open on Shift cells left and Shift cells right, as Excel's
   do whatever is selected, so Ctrl+-, Enter deletes the cell shifting left: they guessed Shift cells up (down) from
   the shape of the selection.
+- A fraction typed into a percent cell is that many percent, as in Excel: 1/2 is 0.5%, where it was the text 1/2%.
+- Ctrl+D under merged cells down to the sheet's end (B9:C10 merged, Ctrl+Shift+Down, Ctrl+D) no longer freezes YCGrid:
+  the merged block is repeated half a million times in a moment.
 
 ## 0.11.0 (2026-11-29)
 
