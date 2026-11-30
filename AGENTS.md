@@ -526,6 +526,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe checks that it reached the state it measures before reading a result: keys posted to a hidden Excel don't
   bring its KeyTips up (an Alt tap, then H, 1 left the cell plain), so "Alt, then F11 makes a chart sheet" measured only
   F11 and was written down as Excel's KeyTips rule. Try a key whose effect in that state is known first.
+- What a key does is compared with Excel by random sequences, not key by key: `scripts\key_diff.py` sends the same keys
+  (and clicks: `--clicks`) to a hidden Excel and a hidden YCGrid and compares the cells, the selection, the hidden lines
+  and the formats after every step. Its first 1,500 sequences differed in 40%, after 28 rounds of keys measured by hand:
+  each hand-made matrix starts from a selected range with the active cell in its corner, and what people do comes after
+  other keys (a Tab inside the selection, a merged cell entered from the side, whole rows, a filter). Run new seeds after
+  a change to what keys do, and measure a difference as a matrix before fixing it; `tests.test_excel_keys` replays what
+  was measured. Posting keys: `Application.Ready` after each is the barrier (it is refused while a cell is edited),
+  `EnableAnimations = False` (the animation of inserted rows crashed a hidden Excel while the screen was off), clicks work
+  by posted mouse messages, drags don't (they follow the real pointer), and an Excel whose script was stopped is ended by
+  hand (`/automation` on its command line).
 - KeyTips register while they show: a held Alt + a letter (Alt+W pressed together) turns them on and is matched the
   next frame, once the tabs' are there; matched at once against none, it did nothing. ui.input's chords hold the
   modifier keys too (`ImGuiKey_LeftAlt`), as Windows sends them: with only the flag, no test pressed Alt as a person.
@@ -750,6 +760,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Where Tab goes from one cell is `render::TabTarget`, for Tab on the sheet and Tab ending an entry (`MoveActive`)
   alike: a protected sheet's next unlocked cell, a table's next row from its last column, a row added from its last
   cell. Tab after an entry kept a rule of its own and went to the locked cell beside it, and neither knew tables.
+- Enter and Tab move by one function (`render::StepInSelection`) on the sheet and after an entry, and Shift's keys by one
+  (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
+  Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
+  outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
+  through `CameIn`, cleared by `SelectCell`).
+- A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
+  typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
   (`GridActions::nav_key`, replayed through `GridView::nav_replay` once the editor is gone): the sheet's key code is
   the one place a move is made, never a copy of it in the editor (Ctrl+Home moved the caret, Shift+Right moved one
@@ -1114,6 +1131,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
   cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
   carries the source cell's rules (Excel 16, measured 2026-11-29).
+- What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
+  moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
+  (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every

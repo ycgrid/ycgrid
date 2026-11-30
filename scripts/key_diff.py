@@ -120,7 +120,34 @@ EDITS = {
     "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",
     "type 7 c-Down": "'7 c-Down", "type 7 Home": "'7 Home", "type 7 c-Home": "'7 c-Home", "type 7 s-Right": "'7 s-Right",
     }
-OPS = {**MOVES, **EDITS}
+# clicks: M:<what>:<where>[:<modifiers>] (a drag can't be measured in a hidden Excel: it follows the real pointer)
+CLICKS = {}
+for _a in ("A1", "B3", "D4", "E5", "F2", "C7", "B6"):
+    CLICKS[f"click {_a}"] = f"M:cell:{_a}"
+    CLICKS[f"c-click {_a}"] = f"M:cell:{_a}:c"
+    CLICKS[f"s-click {_a}"] = f"M:cell:{_a}:s"
+    CLICKS[f"7 click {_a}"] = f"'7 M:cell:{_a}"
+    CLICKS[f"= click {_a}"] = f"'= M:cell:{_a} Enter"
+    CLICKS[f"dbl {_a}"] = f"M:dbl:{_a} '5 Enter"
+for _a in ("B", "D", "F"):
+    CLICKS[f"col {_a}"] = f"M:col:{_a}"
+    CLICKS[f"s-col {_a}"] = f"M:col:{_a}:s"
+    CLICKS[f"c-col {_a}"] = f"M:col:{_a}:c"
+    CLICKS[f"sum col {_a}"] = f"'=sum( M:col:{_a} ') Enter"
+for _a in ("2", "4", "7"):
+    CLICKS[f"row {_a}"] = f"M:row:{_a}"
+    CLICKS[f"s-row {_a}"] = f"M:row:{_a}:s"
+    CLICKS[f"c-row {_a}"] = f"M:row:{_a}:c"
+    CLICKS[f"sum row {_a}"] = f"'=sum( M:row:{_a} ') Enter"
+CLICKS |= {
+    "corner": "M:corner:A1", "=sum click s-click": "'=sum( M:cell:B3 M:cell:D5:s ') Enter", "=sum click c-click": "'=sum( M:cell:B3 M:cell:D5:c ') Enter",
+    "= click + click": "'= M:cell:B2 '+ M:cell:C3 Enter", "= click F4": "'= M:cell:B2 F4 Enter", "= click Down": "'= M:cell:B2 Down Enter",
+    "=sum click s-Down": "'=sum( M:cell:B2 s-Down s-Down ') Enter", "F2 = click": "F2 '+ M:cell:C3 Enter", "= click click": "'= M:cell:B2 M:cell:D4 Enter",
+    "= click Esc": "'= M:cell:B2 Escape", "=sum col s-col": "'=sum( M:col:B M:col:D:s ') Enter", "7 col D": "'7 M:col:D", "7 row 4": "'7 M:row:4",
+    "dbl fill": "M:dblfill:", "dbl edge down": "M:dbledge:down", "dbl edge right": "M:dbledge:right", "dbl edge up": "M:dbledge:up", "dbl edge left": "M:dbledge:left",
+    "s-dbl edge down": "M:dbledge:down:s", "s-dbl edge right": "M:dbledge:right:s",
+}
+OPS = {**MOVES, **EDITS, **CLICKS}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
 REPEATABLE = {"Delete", "c-B", "c-5", "c-D", "c-R", "row del", "row ins", "col del", "col ins", "c-9", "c-0", "c-s-7"}
@@ -134,7 +161,7 @@ MISSING = None
 EXT = {"Left", "Up", "Right", "Down", "Home", "End", "Delete"}
 
 
-def case_for(seed, n, k):
+def case_for(seed, n, k, clicks=False):
     rng = random.Random(f"{seed}:{n}")
     sheet = rng.choice(list(SHEETS))
     start = rng.choice(["A1", "B2", "B3", "C5", "D4", "E2", "F3", "A7", "B2:C4", "D2:D6", "A3:C3", "G9"])
@@ -142,7 +169,7 @@ def case_for(seed, n, k):
         start = rng.choice(["A1", "B3", "D3", "E5", "F3", "A7", "A5:B6", "D5:D6"])
     ops = []
     for _ in range(k):
-        op = rng.choice(list(MOVES) if rng.random() < 0.45 else list(EDITS))
+        op = rng.choice(list(CLICKS)) if clicks and rng.random() < 0.5 else rng.choice(list(MOVES) if rng.random() < 0.45 else list(EDITS))
         while op == "c-Z c-Y" and not (ops and ops[-1].startswith(("type 7", "type a", "point", "Delete", "c-B", "c-5"))):
             op = rng.choice(list(EDITS))  # with nothing undone, Excel's Ctrl+Y repeats an earlier case's command
         while op == "F4" and not (ops and ops[-1] in REPEATABLE):  # F4 would repeat an earlier case's command
@@ -205,7 +232,64 @@ class Keys:
         u.SetKeyboardState((ctypes.c_ubyte * 256)(*old))
         u.AttachThreadInput(self.me, self.tid, False)
 
+    def mouse(self, tok):
+        """A click of the sheet window, hidden as it is: its pixels are 96 dpi ones, the headers 30 x 24 of them."""
+        what, where, mods = (tok.split(":") + ["", ""])[1:4]
+        u = self.u
+        x, y = self.places[tok]
+        lp = ctypes.c_void_p((int(y) << 16) | (int(x) & 0xFFFF))
+        u.AttachThreadInput(self.me, self.tid, True)
+        st = (ctypes.c_ubyte * 256)()
+        u.GetKeyboardState(st)
+        old = bytes(st)
+        st[0x11] = st[0xA2] = 0x80 if "c" in mods else 0
+        st[0x10] = st[0xA0] = 0x80 if "s" in mods else 0
+        u.SetKeyboardState(st)
+        flags = (8 if "c" in mods else 0) | (4 if "s" in mods else 0)
+        posts = [(0x200, flags), (0x201, flags | 1), (0x202, flags)]
+        if what.startswith("dbl"):
+            posts += [(0x203, flags | 1), (0x202, flags)]
+        for m, wp in posts:
+            u.PostMessageW(ctypes.c_void_p(self.hwnd), m, ctypes.c_void_p(wp), lp)
+            time.sleep(0.04)
+            self.ready()
+        u.SetKeyboardState((ctypes.c_ubyte * 256)(*old))
+        u.AttachThreadInput(self.me, self.tid, False)
+        time.sleep(0.6 if what.startswith("dbl") else 0.02)  # (the next click is no double-click)
+
+    def prepare(self, tokens):
+        """Where the clicks of an operation go, asked before it starts: Excel answers nothing while a cell is edited."""
+        self.places = {}
+        k = 4 / 3
+        ws, win = self.xl.ActiveSheet, self.xl.ActiveWindow
+        for tok in tokens:
+            if not tok.startswith("M:"):
+                continue
+            if win.ScrollRow != 1 or win.ScrollColumn != 1:
+                win.ScrollRow = win.ScrollColumn = 1
+            what, where, _ = (tok.split(":") + ["", ""])[1:4]
+            if what in ("cell", "dbl"):
+                c = ws.Range(where)
+                x, y = 30 + (c.Left + c.Width / 2) * k, 24 + (c.Top + c.Height / 2) * k
+            elif what == "col":
+                c = ws.Range(where + "1")
+                x, y = 30 + (c.Left + c.Width / 2) * k, 12
+            elif what == "row":
+                c = ws.Range("A" + where)
+                x, y = 12, 24 + (c.Top + c.Height / 2) * k
+            elif what == "corner":
+                x, y = 10, 10
+            else:
+                c = self.xl.Selection
+                right, bottom = 30 + (c.Left + c.Width) * k, 24 + (c.Top + c.Height) * k
+                x, y = {"down": ((30 + c.Left * k + right) / 2, bottom - 2), "up": ((30 + c.Left * k + right) / 2, 24 + c.Top * k + 1),
+                        "left": (30 + c.Left * k + 1, (24 + c.Top * k + bottom) / 2), "right": (right - 2, (24 + c.Top * k + bottom) / 2)}.get(where, (right - 1, bottom - 1))
+            self.places[tok] = (x, y)
+
     def token(self, tok):
+        if tok.startswith("M:"):
+            self.mouse(tok)
+            return
         if tok.startswith("'"):
             for ch in tok[1:].replace("_", " "):
                 if ch in CHARS:
@@ -317,6 +401,7 @@ def excel_session(cases, out, results):
                 SHEETS[c["sheet"]](ws)
                 ws.Range(c["start"]).Select()
                 for n_op, op in enumerate(c["ops"]):
+                    k.prepare(OPS[op].split())
                     for tok in OPS[op].split():
                         k.token(tok)
                     time.sleep(0.03)
@@ -365,6 +450,30 @@ def run_ycgrid(cases, out, exe):
         p.kill()
 
 
+def click_steps(tok, ui):
+    """A click token as ui.input steps (pixels of the window, its sheet scrolled to A1)."""
+    what, where, mods = (tok.split(":") + ["", ""])[1:4]
+    if what in ("cell", "dbl"):
+        x0, y0, x1, y1 = ui.cell_rect(where)
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    elif what == "col":
+        x0, y0, x1, _ = ui.cell_rect(where + "1")
+        x, y = (x0 + x1) / 2, y0 - 8
+    elif what == "row":
+        x0, y0, _, y1 = ui.cell_rect("A" + where)
+        x, y = x0 - 8, (y0 + y1) / 2
+    elif what == "corner":
+        x0, y0, _, _ = ui.cell_rect("A1")
+        x, y = x0 - 8, y0 - 8
+    else:
+        from yc import excel
+        x0, y0, x1, y1 = ui.cell_rect(excel.Selection.Address(False, False).split(",")[0])
+        x, y = {"down": ((x0 + x1) / 2, y1 - 1), "up": ((x0 + x1) / 2, y0), "left": (x0, (y0 + y1) / 2), "right": (x1 - 1, (y0 + y1) / 2)}.get(where, (x1 - 1, y1 - 1))
+    at = f"{int(x)},{int(y)}"
+    hold = [f"H:{m}" for m in (["ctrl"] if "c" in mods else []) + (["shift"] if "s" in mods else [])]
+    return [f"m:{at}", "w:3", *hold, ("D:" if what.startswith("dbl") else "c:") + at, "w:2", *(["h:"] if hold else []), "w:2"]
+
+
 def replay(c, last_only=False):
     """One case in the YCGrid connected to: the record after each operation, or after the last alone."""
     import yc
@@ -382,7 +491,9 @@ def replay(c, last_only=False):
         for n_op, op in enumerate(c["ops"]):
             steps = []
             for tok in OPS[op].split():
-                if tok.startswith("'"):
+                if tok.startswith("M:"):
+                    steps += click_steps(tok, ui)
+                elif tok.startswith("'"):
                     steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
                 else:
                     pre = ""
@@ -401,6 +512,10 @@ def replay(c, last_only=False):
                     avail, redo = avail + 1, redo - 1
                 keep.append(st_)
             steps = keep or ["w:1"]
+            if any(x.startswith("m:") for x in steps) and excel.ActiveWindow.ScrollRow + excel.ActiveWindow.ScrollColumn != 2:
+                excel.ActiveWindow.ScrollRow = excel.ActiveWindow.ScrollColumn = 1
+                steps = [x for tok in OPS[op].split() for x in (click_steps(tok, ui) if tok.startswith("M:") else
+                         ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
             conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
             st = ui.state()
             if st["undo"]["made"] > made:
@@ -522,6 +637,7 @@ def main():
     ap.add_argument("--ops", type=int, default=8)
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--only", default="")
+    ap.add_argument("--clicks", action="store_true", help="half of the random operations are clicks")
     ap.add_argument("--keys", default="", help="operations by name, separated by commas, instead of random ones")
     ap.add_argument("--sheets", default="", help="with --keys: the sheets to run them on (all)")
     ap.add_argument("--starts", default="B3", help="with --keys: the cells to start from, separated by |")
@@ -541,7 +657,7 @@ def main():
                 for seq in args.keys.split("|"):
                     cases.append({"n": len(cases), "sheet": sh, "start": st, "ops": seq.split(",")})
     else:
-        cases = [case_for(args.seed, n, args.ops) for n in range(args.first, args.first + args.cases)]
+        cases = [case_for(args.seed, n, args.ops, args.clicks) for n in range(args.first, args.first + args.cases)]
     if args.only:
         keep = set(args.only.split(","))
         cases = [c for c in cases if str(c["n"]) in keep]

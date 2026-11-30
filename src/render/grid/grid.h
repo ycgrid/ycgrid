@@ -121,6 +121,7 @@ struct EditState {
   bool ref_dragging = false;
   int comma_at = -1;  // Ctrl+click while pointing: where its comma is, kept until the mouse is released
   uint32_t ref_r0 = 0, ref_c0 = 0;
+  int ref_header = 0, ref_header_end = -1;  // the last header reference pointed (1 columns, 2 rows) and where its text ends
   int ref_whole = 0;  // the reference being pointed is whole columns (1) or whole rows (2): a header click or drag
   // a colored box's handle or border is being dragged (Excel: resize or move the reference): 1 resize, 2 move
   int box_drag = 0;

@@ -1255,7 +1255,8 @@ void RegisterRuleCommands(AppState& s) {
       return;
     }
     Rect r = SelRect(s);
-    const bool one = r.IsCell();
+    bool one = r.IsCell();
+    for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
     if (one) r = engine::CurrentRegion(*sh, r.r0, r.c0);
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
     // nothing in it: no filter, as Excel's message says; one blank cell beside a list filters the list, without the

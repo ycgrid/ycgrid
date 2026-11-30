@@ -3143,24 +3143,31 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       view.pen_rect = Rect::Cell(r, c);
       act.pen_started = true;
     } else if (over_fill_handle && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-      // a double-click on the fill handle fills down as far as the data in the column beside it go (Excel: the
-      // column on the left, else the one on the right), stopping before a cell that already holds something
+      // a double-click on the fill handle (Excel 16, measured by clicks posted to its sheet window 2026-12-01 over 275
+      // cases): cells under every selected column fill as far as those go on, over what is there (the shortest column
+      // ends it); none under any fill to the last row of the region, up to a cell that holds something; some but not
+      // all, or nothing selected to fill with, do nothing. It went as far as the column beside went and never over cells
       const Rect s = sel_areas.back();
-      auto run_end = [&](int64_t col) -> int64_t {
-        if (col < 0 || col >= col_limit) return -1;
-        const uint32_t cc = static_cast<uint32_t>(col);
-        int64_t end = -1;
-        for (int64_t rr = int64_t{s.r1} + 1; rr < row_limit && !sheet.IsEmptyCell(static_cast<uint32_t>(rr), cc); ++rr) end = rr;
-        return end;
-      };
-      int64_t end = run_end(int64_t{s.c0} - 1);
-      if (end < 0) end = run_end(int64_t{s.c1} + 1);
-      for (int64_t rr = int64_t{s.r1} + 1; rr <= end; ++rr) {
-        bool filled = false;
-        for (uint32_t cc = s.c0; cc <= s.c1 && !filled; ++cc) filled = !sheet.IsEmptyCell(static_cast<uint32_t>(rr), cc);
-        if (filled) {
-          end = rr - 1;
-          break;
+      bool any = false;
+      uint64_t under = 0;
+      for (uint32_t cc = s.c0; cc <= s.c1; ++cc) {
+        for (uint32_t rr = s.r0; rr <= s.r1 && !any; ++rr) any = !sheet.IsEmptyCell(rr, cc);
+        if (int64_t{s.r1} + 1 < row_limit && !sheet.IsEmptyCell(s.r1 + 1, cc)) ++under;
+      }
+      int64_t end = -1;
+      if (any && under == s.Cols()) {
+        end = row_limit;
+        for (uint32_t cc = s.c0; cc <= s.c1; ++cc) {
+          int64_t rr = int64_t{s.r1} + 1;
+          while (rr + 1 <= end && rr + 1 < row_limit && !sheet.IsEmptyCell(static_cast<uint32_t>(rr + 1), cc)) ++rr;
+          end = std::min(end, rr);
+        }
+      } else if (any && under == 0) {
+        end = engine::CurrentRegion(sheet, s.r1, s.c0).r1;
+        for (int64_t rr = int64_t{s.r1} + 1; rr <= end; ++rr) {
+          bool filled = false;
+          for (uint32_t cc = s.c0; cc <= s.c1 && !filled; ++cc) filled = !sheet.IsEmptyCell(static_cast<uint32_t>(rr), cc);
+          if (filled) end = rr - 1;
         }
       }
       view.fill_dragging = false;
@@ -3478,15 +3485,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.box_drag = 0;
         edit.kpoint = false;
         edit.ref_dragging = true;
+        // (Shift+click: the columns (rows) from the one clicked before on, =SUM(B:D))
+        const bool grow = io.KeyShift && edit.ref_begin >= 0 && edit.ref_header == edit.ref_whole && edit.ref_header_end == edit.ref_end;
         if (cols) {
           const uint32_t c = static_cast<uint32_t>(hit_col(*pane_at(ImVec2(io.MousePos.x, cells.Min.y + 1)), io.MousePos.x));
-          edit.ref_c0 = c;
-          insert_ref(0, c, 0, c, 1);
+          if (!grow) edit.ref_c0 = c;
+          insert_ref(0, edit.ref_c0, 0, c, 1);
         } else {
           const uint32_t r = static_cast<uint32_t>(hit_row(*pane_at(ImVec2(cells.Min.x + 1, io.MousePos.y)), io.MousePos.y));
-          edit.ref_r0 = r;
-          insert_ref(r, 0, r, 0, 2);
+          if (!grow) edit.ref_r0 = r;
+          insert_ref(edit.ref_r0, 0, r, 0, 2);
         }
+        edit.ref_header = edit.ref_whole;
+        edit.ref_header_end = edit.ref_end;
         act.clicked = true;
       }
     }
@@ -3510,8 +3521,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (colhdr_hover && edge_col < 0 && view.resize_kind == 0) ImGui::SetMouseCursor(kCursorColHeader);
     if ((edge_col >= 0 && colhdr_hover) || view.resize_kind == 1)
       ImGui::SetMouseCursor((view.resize_kind == 1 ? view.resize_hidden : edge_col_hidden) ? kCursorColUnhide : ImGuiMouseCursor_ResizeEW);
-    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
+      if (edit.active && edge_col < 0) act.commit_edit = true;  // a click on a header ends an entry, as one on a cell does
       if (edge_col >= 0) {
         view.resize_kind = 1;
         view.resize_hidden = edge_col_hidden;
@@ -3529,13 +3541,18 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       } else {
         const Pane* p = pane_at(ImVec2(io.MousePos.x, cells.Min.y + 1));
         const uint32_t c = static_cast<uint32_t>(hit_col(*p, io.MousePos.x));
-        if (!io.KeyShift) {
-          selst.anc_c = c;
-          selst.anc_r = static_cast<uint32_t>(view.v.first);
+        // Shift+click takes the columns from the active cell's on, the active cell staying; a plain click selects the
+        // column alone, also after a Ctrl+click selected others (Excel 16, measured by clicks 2026-12-01)
+        if (io.KeyShift) {
+          selst.anc_c = selst.act_c;
+          selst.anc_r = selst.act_r;
+        } else {
+          selst.anc_c = selst.act_c = c;
+          selst.anc_r = selst.act_r = static_cast<uint32_t>(view.v.first);
         }
+        selst.in_r = selst.in_c = UINT32_MAX;
         if (io.KeyCtrl) selst.areas.push_back(Rect{0, c, static_cast<uint32_t>(row_limit - 1), c});
-        selst.act_c = c;
-        selst.act_r = static_cast<uint32_t>(view.v.first);
+        else if (!io.KeyShift) selst.areas.assign(1, Rect{0, c, static_cast<uint32_t>(row_limit - 1), c});
         selst.mode = SelectMode::Cols;
         selst.areas.back() = Rect{0, std::min(selst.anc_c, c), static_cast<uint32_t>(row_limit - 1), std::max(selst.anc_c, c)};
         view.dragging = true;
@@ -3594,8 +3611,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (rowhdr_hover && edge_row < 0 && view.resize_kind == 0) ImGui::SetMouseCursor(kCursorRowHeader);
     if ((edge_row >= 0 && rowhdr_hover) || view.resize_kind == 2)
       ImGui::SetMouseCursor((view.resize_kind == 2 ? view.resize_hidden : edge_row_hidden) ? kCursorRowUnhide : ImGuiMouseCursor_ResizeNS);
-    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
+      if (edit.active && edge_row < 0) act.commit_edit = true;
       if (edge_row >= 0) {
         view.resize_kind = 2;
         view.resize_hidden = edge_row_hidden;
@@ -3613,13 +3631,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       } else {
         const Pane* p = pane_at(ImVec2(cells.Min.x + 1, io.MousePos.y));
         const uint32_t r = static_cast<uint32_t>(hit_row(*p, io.MousePos.y));
-        if (!io.KeyShift) {
-          selst.anc_r = r;
-          selst.anc_c = static_cast<uint32_t>(view.h.first);
+        if (io.KeyShift) {
+          selst.anc_r = selst.act_r;
+          selst.anc_c = selst.act_c;
+        } else {
+          selst.anc_r = selst.act_r = r;
+          selst.anc_c = selst.act_c = static_cast<uint32_t>(view.h.first);
         }
+        selst.in_r = selst.in_c = UINT32_MAX;
         if (io.KeyCtrl) selst.areas.push_back(Rect{r, 0, r, static_cast<uint32_t>(col_limit - 1)});
-        selst.act_r = r;
-        selst.act_c = static_cast<uint32_t>(view.h.first);
+        else if (!io.KeyShift) selst.areas.assign(1, Rect{r, 0, r, static_cast<uint32_t>(col_limit - 1)});
         selst.mode = SelectMode::Rows;
         selst.areas.back() = Rect{std::min(selst.anc_r, r), 0, std::max(selst.anc_r, r), static_cast<uint32_t>(col_limit - 1)};
         view.dragging = true;

@@ -2456,10 +2456,15 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
 
 }  // namespace
 
-static bool FilterHidesIn(const Document& d, uint32_t sheet, const Rect& a) {
+// a filter hides rows between two rows of a it shows
+static bool FilterSplits(const Document& d, uint32_t sheet, const Rect& a) {
   const model::Sheet* s = d.S(sheet);
+  bool shown = false, gap = false;
   for (uint32_t r = a.r0; s && r <= std::min(a.r1, s->row_limit - 1); ++r) {
-    if (engine::FilterHidRow(*s, r)) return true;
+    const bool hid = engine::FilterHidRow(*s, r);
+    if (!hid && gap) return true;
+    if (hid && shown) gap = true;
+    if (!hid) shown = true;
   }
   return false;
 }
@@ -2519,9 +2524,9 @@ void FillSelection(AppState& s, int dir) {
                                                                  : a;
     if (dir == 0 && d.FillDownShown(sheet, a)) {
       // a filtered list: the top row went into the rows it shows only (Excel)
-    } else if (dir == 1 && !(with_src == a) && a.r0 < a.r1 && FilterHidesIn(d, sheet, a)) {
-      // one column over rows a filter hides some of: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R over B1:B6 or
-      // E1:E6 with row 2 filtered out; over E3:E6 it fills)
+    } else if (dir == 1 && !(with_src == a) && a.r0 < a.r1 && FilterSplits(d, sheet, a)) {
+      // one column over two runs of rows a filter shows: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R over B1:B6
+      // or E1:E6 with row 2 filtered out; over E3:E6, or C2:C9, it fills)
     } else if (!(with_src == a) && d.CutsMerge(sheet, dir == 0 ? Rect{with_src.r0, a.c0, with_src.r0, a.c1} : Rect{a.r0, with_src.c0, a.r1, with_src.c0})) {
       // the line before it is part of a merged cell: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R in D3 beside
       // B3:C4, Ctrl+D in B5 under it; they emptied the cell)
