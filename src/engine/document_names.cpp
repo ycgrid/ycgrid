@@ -5,6 +5,7 @@
 #include "engine/tile_iter.h"
 
 #include <algorithm>
+#include <tuple>
 #include <functional>
 #include <cctype>
 
@@ -296,8 +297,14 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
     if (!o.empty() && (std::isdigit(static_cast<unsigned char>(o[0])) || o[0] == '.')) o = "_" + o;
     // a label that reads as a cell or an R1C1 reference (Row1, C) gets an underscore after it (Excel 16, measured:
     // Row1_, C_)
+    // (R1C1 itself one before it: _R1C1)
     core::CellPos p;
-    if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
+    size_t k = 1;
+    while (k < o.size() && std::isdigit(static_cast<unsigned char>(o[k]))) ++k;
+    bool r1c1 = k < o.size() && (o[0] == 'R' || o[0] == 'r') && (o[k] == 'C' || o[k] == 'c');
+    for (size_t i = k + 1; r1c1 && i < o.size(); ++i) r1c1 = std::isdigit(static_cast<unsigned char>(o[i])) != 0;
+    if (r1c1) o = "_" + o;
+    else if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
     return o;
   };
   auto text = [&](uint32_t row, uint32_t col) {
@@ -316,9 +323,13 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
     out.push_back(NameDef{label, ref, -1});
   };
   if (top) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r0, c, a1(dr0, c, dr1, c));
-  if (bottom) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r1, c, a1(dr0, c, dr1, c));
   if (left) for (uint32_t row = dr0; row <= dr1; ++row) add(row, r.c0, a1(row, dc0, row, dc1));
+  if (bottom) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r1, c, a1(dr0, c, dr1, c));
   if (right) for (uint32_t row = dr0; row <= dr1; ++row) add(row, r.c1, a1(row, dc0, row, dc1));
+  // a label in a corner names all the cells between (Excel 16, measured); the last definition of a name is the one kept
+  for (const auto& [on, row, col] : {std::tuple{top && left, r.r0, r.c0}, {top && right, r.r0, r.c1}, {bottom && left, r.r1, r.c0}, {bottom && right, r.r1, r.c1}}) {
+    if (on) add(row, col, a1(dr0, dc0, dr1, dc1));
+  }
   return out;
 }
 

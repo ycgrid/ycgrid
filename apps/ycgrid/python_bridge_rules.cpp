@@ -298,6 +298,7 @@ void ApplyDv(model::DvRule& d, const MV& p) {
 MV AfToMV(const model::AutoFilter& a) {
   MV x = MV::Map();
   x.Set("on", MV::Bool(a.on));
+  x.Set("adv", MV::Bool(a.adv_range.r1 > a.adv_range.r0));
   x.Set("range", RectMV(a.range));
   MV cols = MV::Array();
   for (const auto& c : a.columns) {

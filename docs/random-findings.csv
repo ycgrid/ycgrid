@@ -528,3 +528,8 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,data_diff,-,real,data-loss,fixed,The fill handle wrote through part of a merged cell; Excel 16 refuses,python:test_excel_data
 2026-12-01,data_diff,-,real,wrong-result,fixed,"A typed validation list with spaces (AAPL, MSFT) refused MSFT; a blank passed a list of cells with a blank one",tests/unit/test_key_rules.cpp
 2026-12-01,data_diff,-,real,wrong-result,fixed,"Sorted left to right with Header=xlYes the first column stayed; Find of a whole $5 missed $#,##0_); duplicates ignored wildcards; Top 10 of a text column hid every row; AutoFilter.Range left out rows typed under it",python:test_excel_data
+2026-12-01,data_diff,-,real,wrong-result,fixed,"A chart's automatic axis bounds: columns and areas always from zero, a line's lowest bound too close and the top rounded otherwise than Excel 16's (500 charts); Axis.MinimumScale / MaximumScale / MajorUnit read 0, 1, 0 while automatic",python:test_excel_data
+2026-12-01,data_diff,-,real,wrong-result,fixed,"Subtotal over the column grouped by wrote no total for it, and totals under blank keys (Excel 16 measured)",python:test_excel_data
+2026-12-01,data_diff,-,real,wrong-result,fixed,"Create Names from Selection left out corner labels and R1C1, and bottom labels lost to left ones",python:test_excel_data
+2026-12-01,data_diff,-,real,wrong-result,fixed,A PivotTable with column fields alone left out the data field's label column; dates mixed with texts sorted first and other numbers showed as dates,python:test_excel_data
+2026-12-01,data_diff,-,real,wrong-result,fixed,Interior.ColorIndex read xlNone for a color outside the palette (Excel: the nearest); FilterMode was False after an Advanced Filter in place,python:test_excel_data

@@ -975,6 +975,18 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       if (sh->GetValue(row, r.c0 + c).IsNumeric()) fmt = wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c)));
     }
     out->numfmts.push_back(fmt == "General" ? std::string() : fmt);
+    out->plain_numbers.emplace_back();
+    // dates and other numbers in one field: the dates' format is the field's
+    auto format_at = [&](uint32_t row) -> const std::string& { return wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c))); };
+    for (uint32_t row = r.r0 + 1; row <= r.r1 && !formula::IsDateFormat(fmt); ++row) {
+      if (sh->GetValue(row, r.c0 + c).IsNumber() && formula::IsDateFormat(format_at(row))) out->numfmts.back() = fmt = format_at(row);
+    }
+    if (formula::IsDateFormat(fmt)) {
+      for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+        const Value& v = sh->GetValue(row, r.c0 + c);
+        if (v.IsNumber() && !formula::IsDateFormat(format_at(row))) out->plain_numbers.back().insert(v.number());
+      }
+    }
   }
   for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
     std::vector<Value> rec(nf);
@@ -1200,7 +1212,13 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
     v.reserve(uniq.size());
     for (auto& [k, tv] : uniq) v.push_back(Entry{k, std::move(tv.first), std::move(tv.second)});
     const bool custom = pt.custom_lists;
-    std::stable_sort(v.begin(), v.end(), [custom](const Entry& a, const Entry& b) { return ItemLess(a.val, b.val, custom); });
+    // dates among texts come after them, other numbers before (Excel 16, measured)
+    const bool dates_last = formula::IsDateFormat(out->numfmts[f]) && std::any_of(v.begin(), v.end(), [](const Entry& e) { return e.val.IsString(); });
+    std::stable_sort(v.begin(), v.end(), [custom, dates_last, out, f](const Entry& a, const Entry& b) {
+      const bool da = a.val.IsNumber() && !out->PlainNumber(f, a.val), db = b.val.IsNumber() && !out->PlainNumber(f, b.val);
+      if (dates_last && da != db && (a.val.IsString() || b.val.IsString() || (a.val.IsNumber() && b.val.IsNumber()))) return db;
+      return ItemLess(a.val, b.val, custom);
+    });
     std::unordered_map<std::string, int>& index = key_index[f];
     // calculated items come after the field's own items
     std::stable_partition(v.begin(), v.end(), [&](const Entry& e) {
@@ -1212,7 +1230,7 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       out->items[f].push_back(t);
       // shown in the source's format; numbers and dates stay numbers in the report's cells
       if (val.IsNumeric()) {
-        out->display[f].push_back(fmt.empty() ? t : DisplayTextOf(val, fmt));
+        out->display[f].push_back(fmt.empty() || out->PlainNumber(f, val) ? t : DisplayTextOf(val, fmt));
         out->item_values[f].push_back(val);
       } else {
         out->display[f].push_back(t);
@@ -1921,7 +1939,9 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
 
   // ---- geometry ----
   const size_t col_levels = C + (vals_in_cols ? 1 : 0);
-  rep.label_cols = R == 0 ? (vals_in_rows ? 1u : 0u) : lcol[R - 1] + 1;
+  // (column fields alone with one data field: its name labels the row of values, as in Excel 16, measured)
+  const bool one_value_row = R == 0 && C > 0 && D == 1 && !vals_in_rows;
+  rep.label_cols = R == 0 ? (vals_in_rows || one_value_row ? 1u : 0u) : lcol[R - 1] + 1;
   rep.page_rows = P ? static_cast<uint32_t>(P + 1) : 0;
   rep.header_rows = C > 0 ? static_cast<uint32_t>(1 + col_levels) : 1;
   rep.cols = std::max<uint32_t>(rep.label_cols + static_cast<uint32_t>(cols.size()), P ? 2u : 1u);
@@ -1983,7 +2003,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     }
     const Value& v = cache.item_values[fld][static_cast<size_t>(item)];
     put(r, c, kind, v, bold, indent);
-    if (r < rep.rows && c < rep.cols && v.IsNumeric() && fld < cache.numfmts.size()) rep.at(r, c).numfmt = cache.numfmts[fld];
+    if (r < rep.rows && c < rep.cols && v.IsNumeric() && fld < cache.numfmts.size() && !cache.PlainNumber(fld, v)) rep.at(r, c).numfmt = cache.numfmts[fld];
   };
   auto caption = [&](int field) { return PivotFieldCaption(pt, cache, field); };
   const bool captions = pt.field_captions;
@@ -2003,7 +2023,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
   }
   const uint32_t last_header = h0 + rep.header_rows - 1;
   if (C > 0) {
-    put(h0, 0, PivotCell::Header, D == 1 ? text(PivotDataCaption(pt, cache, 0)) : Value(), true);
+    put(h0, 0, PivotCell::Header, D == 1 && !one_value_row ? text(PivotDataCaption(pt, cache, 0)) : Value(), true);
     // compact form: "Column Labels"; outline / tabular: the column field's name (Excel)
     if (captions) put(h0, rep.label_cols, PivotCell::Header, text(layout == 0 ? std::string(TR("Column Labels")) : caption(pt.cols[0].field)), true);
   }
@@ -2084,7 +2104,9 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     if (rep.label_cols > 0 && e.kind != 5) {
       uint32_t lc = 0;
       uint8_t indent = 0;
-      if (e.kind == 2) {
+      if (one_value_row) {
+        put(r, 0, PivotCell::RowLabel, text(PivotDataCaption(pt, cache, 0)), bold);
+      } else if (e.kind == 2) {
         put(r, 0, PivotCell::Grand, text(pt.grand_name.empty() ? std::string(TR("Grand Total")) : pt.grand_name), bold);
       } else if (e.kind == 4) {
         if (R == 0) {

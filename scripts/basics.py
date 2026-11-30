@@ -500,6 +500,8 @@ ALLOWED = [
      "Excel 16 refuses a table over any of a multi-cell array with this message (measured: ListObjects.Add)"),
     ("*", "type_ref_formula", r"circular", "a formula pointing at its own cell is a circular reference, as in Excel"),
     ("*", "f4_in_edit", r"circular", "=$E$9 typed in E9 (the active cell after a Ctrl+drag copy) is its own cell: Excel warns too (seq310230)"),
+    ("*", "insert_row_keys", r"entire rows or columns, and also other cells", "Excel 16 refuses Ctrl+Shift+= over whole rows among other cells (measured by keys 2026-12-01)"),
+    ("*", "delete_row_keys", r"entire rows or columns, and also other cells", "Excel 16 refuses Ctrl+- over whole rows among other cells (measured by keys 2026-12-01)"),
     ("*", "filter_toggle", r"can't be applied to the selected range",
      "Excel 16 makes no filter on blank cells with nothing beside them and shows this message (measured by keys 2026-12-01)"),
     ("*", "find", r"couldn't find", "Find searches the selection when several cells are selected: Excel says so too"),

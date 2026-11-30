@@ -1012,6 +1012,9 @@ void InsertPictureBytes(AppState& s, std::string bytes);
 bool BuildSeriesFromRange(const model::Workbook& wb, const model::Sheet& sh, Rect r, model::ChartType type, model::ChartObj* ch, bool by_rows);
 // the same from several areas (Ctrl+selected columns side by side, rows one above the other), as Excel lays them out
 bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, model::ChartType type, model::ChartObj* ch, bool by_rows);
+// a chart's value axis (0), secondary one (1) or scatter X axis (2) as last drawn: lowest, highest, major unit; the frame it
+// was drawn in, -1 never
+int ChartAxisDrawn(uint32_t chart, int axis, double out[3]);
 bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas);  // Excel's choice of series in rows or in columns
 // a rebuilt chart keeps each series' formatting (colors, labels, trendlines...) by position
 void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<model::ChartSeries>* fresh);

@@ -63,7 +63,7 @@ class Round10Test(unittest.TestCase):
         ws = self.ws
         ws.Range("A1:B3").Value = [["x", "y"], [1, 2], [3, 4]]
         co = ws.ChartObjects().Add(100, 100, 300, 200)
-        co.Chart.SetSourceData(ws.Range("A1:B3"))
+        co.Chart.SetSourceData(ws.Range("A1:B3"), 2)  # (2 x 2 numbers are plotted by rows otherwise, as Excel does)
         n = ws.Name
         ws.Rows(1).Insert()  # Excel 16: the name moves with the values
         self.assertEqual(co.Chart.SeriesCollection(1).Formula, f"=SERIES({n}!$A$2,,{n}!$A$3:$A$4,1)")

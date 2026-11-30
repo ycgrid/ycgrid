@@ -7484,7 +7484,7 @@ class Worksheet:
     @property
     def FilterMode(self):  # noqa: N802
         af = _rq("af.get", sheet=self._id)
-        return bool(af and af["on"] and af["hidden_rows"] > 0)
+        return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
 
     def ShowAllData(self):  # noqa: N802
         _rq("af.show_all", sheet=self._id)
@@ -10148,6 +10148,15 @@ _PALETTE = [0x000000, 0xFFFFFF, 0x0000FF, 0x00FF00, 0xFF0000, 0x00FFFF, 0xFF00FF
             0xFFCC99, 0xCC99FF, 0xFF99CC, 0x99CCFF, 0xFF6633, 0xCCCC33, 0x00CC99, 0x00CCFF, 0x0099FF, 0x0066FF, 0x996666, 0x969696,
             0x663300, 0x669933, 0x003300, 0x003333, 0x003399, 0x663399, 0x993333, 0x333333]
 
+
+def _palette_index(bgr):
+    """The index of the palette's nearest color, the first of equals (Excel 16, measured on 400 colors; a color not in the
+    palette read xlNone, as if there were no fill)."""
+    ch = lambda c: (c & 255, (c >> 8) & 255, (c >> 16) & 255)  # noqa: E731
+    rgb = ch(int(bgr))
+    return 1 + min(range(len(_PALETTE)), key=lambda k: sum(abs(a - b) for a, b in zip(rgb, ch(_PALETTE[k]))))
+
+
 _HALIGN_IN = {xlGeneral: 0, xlLeft: 1, xlCenter: 2, xlRight: 3, xlFill: 4, xlJustify: 5, xlCenterAcrossSelection: 6, xlDistributed: 7}
 _HALIGN_OUT = {v: k for k, v in _HALIGN_IN.items()}
 _VALIGN_IN = {xlBottom: 0, xlCenter: 1, xlTop: 2, xlJustify: 3, xlDistributed: 4}
@@ -10341,7 +10350,7 @@ class Font(_StyleObj):
         c = self.Color
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        return _palette_index(c)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
@@ -10608,7 +10617,7 @@ class Interior(_StyleObj):
         if not c:
             return xlNone
         bgr = _argb_to_bgr(c)
-        return _PALETTE.index(bgr) + 1 if bgr in _PALETTE else xlNone
+        return _palette_index(bgr)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
@@ -10662,7 +10671,7 @@ class Interior(_StyleObj):
         c = self.PatternColor
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        return _palette_index(c)
 
     @PatternColorIndex.setter
     def PatternColorIndex(self, v):  # noqa: N802

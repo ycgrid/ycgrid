@@ -312,7 +312,7 @@ def run_chart(ws, q, M):
     out = []
     n = ch.SeriesCollection().Count
     for i in range(1, n + 1):
-        out.append(ch.SeriesCollection(i).Formula.replace("'", "").replace("工作表1!", "").replace("Sheet1!", ""))
+        out.append(ch.SeriesCollection(i).Formula.replace("'", "").replace("\u5de5\u4f5c\u88681!", "").replace("Sheet1!", ""))
     out.append(int(ch.PlotBy))
     sh.Delete()
     return out
@@ -445,6 +445,155 @@ def run_region(ws, q, M):
     return out
 
 
+def mk_axis(rng):
+    lo, span = rng.choice([0, 0, 1, 10, 95, 100, 998, -5, -100, 0.001, 1e6, 23.4, 17500]), rng.choice([0, 0.5, 1, 3, 7, 10, 25, 99, 400, 1e4, 0.002])
+    v = [round(lo + span * rng.random(), rng.choice([0, 1, 2, 4])) for _ in range(rng.choice([1, 2, 4, 6]))]
+    return {"v": v, "type": rng.choice([51, 51, 4, 65, -4169, 1, 57, 52, 53, 63]), "two": rng.random() < .3, "x": [round(rng.uniform(0, rng.choice([1, 10, 250])), 1) for _ in range(6)]}
+
+
+def run_axis(ws, q, M):
+    n = len(q["v"])
+    for i, v in enumerate(q["v"]):
+        ws.Cells(1 + i, 1).Value2 = q["x"][i]
+        ws.Cells(1 + i, 2).Value2 = v
+        if q["two"]:
+            ws.Cells(1 + i, 3).Value2 = v / 2 + 1
+    ws.Range("K20").Select()
+    sh = ws.Shapes.AddChart2(-1, q["type"], 100, 100, 360, 216)
+    ch = sh.Chart
+    if q["type"] == -4169:
+        ch.SetSourceData(ws.Range(ws.Cells(1, 1), ws.Cells(n, 2)), 2)
+    else:
+        ch.SetSourceData(ws.Range(ws.Cells(1, 2), ws.Cells(n, 3 if q["two"] else 2)), 2)
+    a = ch.Axes(2)
+    out = [num(a.MinimumScale), num(a.MaximumScale), num(a.MajorUnit)]
+    if q["type"] == -4169:
+        a = ch.Axes(1)
+        out += [num(a.MinimumScale), num(a.MaximumScale), num(a.MajorUnit)]
+    return out
+
+
+def mk_pivot(rng):
+    n = rng.randint(3, 9)
+    g = [["Sym", "Side", "Qty"]] + [[rng.choice(["AAPL", "MSFT", "TSM", "aapl", "", "10", "1/5/2026"]), rng.choice(["B", "S", "S", ""]), rng.choice(["10", "20", "5", "", "a", "1.5"])] for _ in range(n)]
+    return {"g": g, "rows": rng.choice([["Sym"], ["Side"], ["Sym", "Side"], []]), "col": rng.choice(["", "", "Side"]), "fn": rng.choice([-4157, -4157, -4112, -4106, -4136]),
+            "layout": rng.choice([0, 1, 2])}
+
+
+def run_pivot(ws, q, M):
+    put(ws, q["g"])
+    wb = ws.Parent
+    pc = wb.PivotCaches().Create(1, ws.Range(ws.Cells(1, 1), ws.Cells(len(q["g"]), 3)))
+    pt = pc.CreatePivotTable(ws.Range("E3"), "PT")
+    try:
+        for i, f in enumerate(q["rows"]):
+            pf = pt.PivotFields(f)
+            pf.Orientation = 1
+            pf.Position = i + 1
+        if q["col"] and q["col"] not in q["rows"]:
+            pt.PivotFields(q["col"]).Orientation = 2
+        pt.AddDataField(pt.PivotFields("Qty"), "V", q["fn"])
+        pt.RowAxisLayout(q["layout"])
+        a = pt.TableRange1
+        out = [a.Address()]
+        for r in range(a.Row, a.Row + a.Rows.Count):
+            out.append([val(ws.Cells(r, c).Value2) for c in range(a.Column, a.Column + a.Columns.Count)])
+        return [x if isinstance(x, str) else [label(y) for y in x] for x in out]
+    finally:
+        pt.TableRange2.Clear()
+
+
+# a Chinese Excel's labels, in English
+LABELS = {"\u5217\u6a19\u7c64": "Row Labels", "\u6b04\u6a19\u7c64": "Column Labels", "\u7e3d\u8a08": "Grand Total", "(\u7a7a\u767d)": "(blank)", "\u5408\u8a08": "Total"}
+
+
+def label(x):
+    if not isinstance(x, str):
+        return x
+    if x.startswith("VARIANT("):
+        return "#DIV/0!"
+    for k, v in LABELS.items():
+        x = x.replace(k, v)
+    return x
+
+
+def mk_subtotal(rng):
+    n = rng.randint(3, 8)
+    ks = sorted(rng.choice(["A", "B", "C", ""]) for _ in range(n)) if rng.random() < .7 else [rng.choice(["A", "B"]) for _ in range(n)]
+    g = [["K", "L", "V"]] + [[k, rng.choice(["x", "y"]), rng.choice(["10", "20", "5", "", "a"])] for k in ks]
+    return {"g": g, "by": rng.choice([1, 1, 2]), "fn": rng.choice([-4157, -4112, -4106, -4136]), "cols": rng.choice([[3], [3], [2, 3], [1]]), "above": rng.choice([1, 1, 0])}
+
+
+def run_subtotal(ws, q, M):
+    put(ws, q["g"])
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(len(q["g"]), 3))
+    r.Subtotal(q["by"], q["fn"], tuple(q["cols"]) if len(q["cols"]) > 1 else (q["cols"][0],), True, False, q["above"])
+    names = [("\u7e3d\u8a08\u6700\u5927\u503c", "Grand Max"), ("\u7e3d\u8a08\u5e73\u5747\u6578", "Grand Average"), ("\u7e3d\u8a08\u5e73\u5747\u503c", "Grand Average"), ("\u7e3d\u8a08\u6578", "Grand Count"), ("\u7e3d\u8a08", "Grand Total"), ("\u6700\u5927\u503c", "Max"), ("\u6700\u5927", "Max"), ("\u5e73\u5747\u503c", "Average"), ("\u5e73\u5747", "Average"), ("\u8a08\u6578", "Count"), ("\u5408\u8a08", "Total")]
+
+    def en(x):
+        for a, b in names:
+            x = x.replace(a, b)
+        return x
+
+    f = formulas(ws, len(q["g"]) * 2 + 4, 4)
+    return [[en(x) for x in row] for row in f] + [int(ws.Rows(i).OutlineLevel) for i in range(1, len(f) + 1)]
+
+
+def mk_names(rng):
+    g = [[rng.choice(["Price", "Qty", "2024", "A1", "a b", "", "x-y", "10", "Total", "R1C1", "c"]) for _ in range(3)] for _ in range(3)]
+    return {"g": g, "t": rng.random() < .6, "l": rng.random() < .6, "b": rng.random() < .2, "r": rng.random() < .2}
+
+
+def run_names(ws, q, M):
+    put(ws, q["g"])
+    wb = ws.Parent
+    ws.Range("A1:C3").CreateNames(q["t"], q["l"], q["b"], q["r"])
+    out = []
+    for i in range(wb.Names.Count, 0, -1):
+        n = wb.Names(i)
+        out.append([n.Name, n.RefersTo.replace("\u5de5\u4f5c\u88681", "Sheet1")])
+        n.Delete()
+    return sorted(out)
+
+
+def mk_scale(rng):
+    return {"g": grid(rng, 6, 1), "three": rng.random() < .5, "t1": rng.choice([1, 0, 3, 5]), "t2": rng.choice([2, 0, 3, 5]), "v1": rng.choice([0, 5, 10, 20]), "v2": rng.choice([80, 90, 50])}
+
+
+def run_scale(ws, q, M):
+    put(ws, q["g"])
+    r = ws.Range("A1:A6")
+    cs = r.FormatConditions.AddColorScale(3 if q["three"] else 2)
+    n = 3 if q["three"] else 2
+    if q["t1"] != 1:
+        cs.ColorScaleCriteria(1).Type = q["t1"]
+        cs.ColorScaleCriteria(1).Value = q["v1"]
+    if q["t2"] != 2:
+        cs.ColorScaleCriteria(n).Type = q["t2"]
+        cs.ColorScaleCriteria(n).Value = q["v2"]
+    for i, c in enumerate([0x0000FF, 0x00FF00, 0xFF0000][:n]):
+        cs.ColorScaleCriteria(i + 1).FormatColor.Color = c
+    return [int(ws.Cells(i, 1).DisplayFormat.Interior.Color) if ws.Cells(i, 1).DisplayFormat.Interior.ColorIndex != -4142 else None for i in range(1, 7)]
+
+
+def mk_advfilter(rng):
+    g = [["Sym", "Qty"]] + [[rng.choice(["AAPL", "MSFT", "aapl", "AAPLX", ""]), rng.choice(["10", "20", "5", "", "a"])] for _ in range(7)]
+    crit = [rng.choice([["Sym", "Qty"], ["Qty", "Sym"], ["Sym", ""], ["Qty", "Qty"]])] + [[rng.choice(["AAPL", "=\"=AAPL\"", ">5", "a*", "<>AAPL", "", "10", "="]) for _ in range(2)] for _ in range(rng.randint(1, 2))]
+    return {"g": g, "c": crit, "copy": rng.random() < .5, "uniq": rng.random() < .4}
+
+
+def run_advfilter(ws, q, M):
+    put(ws, q["g"])
+    put(ws, q["c"], 1, 5)
+    n = len(q["g"])
+    r, c = ws.Range(ws.Cells(1, 1), ws.Cells(n, 2)), ws.Range(ws.Cells(1, 5), ws.Cells(len(q["c"]), 6))
+    if q["copy"]:
+        r.AdvancedFilter(2, c, ws.Range("H1"), q["uniq"])
+    else:
+        r.AdvancedFilter(1, c, M, q["uniq"])
+    return formulas(ws, n, 9) + [bool(ws.Rows(i).Hidden) for i in range(1, n + 1)]
+
+
 SECTIONS = {n[3:]: (globals()[n], globals()["run_" + n[3:]]) for n in list(globals()) if n.startswith("mk_")}
 
 
@@ -471,7 +620,7 @@ def run(side, out, args):
         from yc import excel
 
         os.environ.setdefault("YCGRID_EXE", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))), "ycgrid.exe"))
-        proc = yc.launch(hidden=True)
+        proc = yc.launch(hidden=True, lang="en")
         missing = None
         ws = excel.ActiveSheet
     res = {}
@@ -525,6 +674,9 @@ def save_cases(out, cases):
 def reset(ws):
     if ws.AutoFilterMode:
         ws.AutoFilterMode = False
+    if ws.FilterMode:
+        ws.ShowAllData()
+    ws.Cells.ClearOutline()
     ws.Cells.Clear()
     ws.Cells.EntireRow.Hidden = False
 

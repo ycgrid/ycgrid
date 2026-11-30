@@ -111,12 +111,26 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   if (func < 1 || func > 11) func = 9;
   if (Refuse(sheet, &list, Allow::InsertRows)) return false;
   if (replace) list.r1 -= RemoveSubtotal(sheet, list);
+  // the column grouped by is a subtotal of its own too: the labels go in the column before it, a new one when it is the
+  // list's first (Excel 16, measured: the labels took the column's totals' place)
+  uint32_t label_col = group_col;
+  if (std::find(cols.begin(), cols.end(), group_col) != cols.end()) {
+    if (group_col == list.c0) {
+      if (RefuseRowsCols(sheet, false, true, list.c0, 1)) return false;
+      InsertCols(sheet, list.c0, 1);
+      ++list.c1, ++group_col;
+      for (uint32_t& c : cols) ++c;
+    }
+    label_col = group_col - 1;
+  }
   s = S(sheet);
   // the groups: runs of one value in the group column; rows of an earlier subtotal end a run (nested subtotals)
   struct Grp {
     uint32_t a, b;
     Value key;
     int level;
+    uint32_t before = 0;  // the total rows put in before it
+    bool total = true;
   };
   std::vector<Grp> groups;
   bool nested = false, open = false;
@@ -127,10 +141,12 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       continue;
     }
     const Value& v = s->GetValue(r, group_col);
-    if (open && SameKey(groups.back().key, v)) {
+    // blank keys: no total under them, one over each (Excel 16, measured)
+    if (open && SameKey(groups.back().key, v) && (summary_below || !v.IsEmpty())) {
       groups.back().b = r;
     } else {
       groups.push_back(Grp{r, r, v, s->rows->Level(r)});
+      groups.back().total = !summary_below || !v.IsEmpty();
       open = true;
     }
   }
@@ -143,10 +159,9 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   std::vector<std::string> labels;
   for (const Grp& g : groups) labels.push_back(key_text(g) + " " + word);
   auto write_total = [&](uint32_t row, const std::string& label, uint32_t a, uint32_t b) {
-    SetValue(sheet, row, group_col, Value::String(label));
-    ModifyStyle(sheet, Rect::Cell(row, group_col), [](model::Style& st) { st.bold = true; });
+    SetValue(sheet, row, label_col, Value::String(label));
+    ModifyStyle(sheet, Rect::Cell(row, label_col), [](model::Style& st) { st.bold = true; });
     for (uint32_t c : cols) {
-      if (c == group_col) continue;
       std::string e;
       SetFormula(sheet, row, c, "SUBTOTAL(" + fn + "," + core::CellA1(a, c) + ":" + core::CellA1(b, c) + ")", &e);
     }
@@ -155,18 +170,26 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // places (a formula written before a later insertion above it would wait for a recalculation at its old place)
   // (summaries above their detail: a new row takes the formats of the detail under it, not of the last group's row
   // above, as Excel 16 does, measured)
-  const uint32_t n = static_cast<uint32_t>(groups.size());
-  for (uint32_t i = n; i-- > 0;) InsertRows(sheet, summary_below ? groups[i].b + 1 : groups[i].a, 1, summary_below ? 0 : 1);
+  uint32_t n = 0;  // the totals
+  for (Grp& g : groups) {
+    g.before = n;
+    if (g.total) ++n;
+  }
+  for (size_t i = groups.size(); i-- > 0;) {
+    if (groups[i].total) InsertRows(sheet, summary_below ? groups[i].b + 1 : groups[i].a, 1, summary_below ? 0 : 1);
+  }
   // the grand row goes under the list, or right above the grand total of an earlier subtotal kept (Replace off: the
   // list's last row), as Excel 16 does (measured: the Max grand total above the Sum one, under the last group's totals)
-  const uint32_t last_detail = groups.back().b + n - 1;  // the last group's last row, once the totals are in
+  const uint32_t last_detail = groups.back().b + groups.back().before;  // the last group's last row, once the totals are in
   const uint32_t grand_row = !summary_below ? list.r0 + 1 : nested ? list.r1 + n : list.r1 + n + 1;
   InsertRows(sheet, grand_row, 1, summary_below ? 0 : 1);
   const uint32_t shift = summary_below ? 0 : 1;  // summaries above: everything under the grand row moved down by one
-  for (uint32_t i = 0; i < n; ++i) {
-    const Grp& g = groups[i];
-    if (summary_below) write_total(g.b + i + 1, labels[i], g.a + i, g.b + i);
-    else write_total(g.a + i + shift, labels[i], g.a + i + shift + 1, g.b + i + 1 + shift);
+  for (uint32_t gi = 0; gi < groups.size(); ++gi) {
+    const Grp& g = groups[gi];
+    if (!g.total) continue;
+    const uint32_t i = g.before;
+    if (summary_below) write_total(g.b + i + 1, labels[gi], g.a + i, g.b + i);
+    else write_total(g.a + i + shift, labels[gi], g.a + i + shift + 1, g.b + i + 1 + shift);
   }
   // the grand row: below the list, or above it (under the header) when the summaries sit above their detail
   // (below: down to the last row of detail, the last group's total left out, as Excel writes it: =SUBTOTAL(9,C2:C10)
@@ -180,8 +203,15 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   auto& dim = ms->rows.mut();
   const uint32_t shift_all = shift;
   uint32_t first = UINT32_MAX, last = 0;
-  for (uint32_t i = 0; i < n; ++i) {
-    const Grp& g = groups[i];
+  for (const Grp& g : groups) {
+    const uint32_t i = g.before;
+    if (!g.total) {  // rows with a blank key stay beside the totals
+      const int tl = std::min(nested ? g.level : g.level + 1, model::DimIndex::kMaxOutline);
+      for (uint32_t r = g.a + i; r <= g.b + i; ++r) dim.SetLevel(r, tl);
+      first = std::min(first, g.a + i);
+      last = std::max(last, g.b + i);
+      continue;
+    }
     const uint32_t total = summary_below ? g.b + i + 1 : g.a + i + shift_all;
     const uint32_t d0 = summary_below ? g.a + i : total + 1, d1 = summary_below ? g.b + i : g.b + i + 1 + shift_all;
     const int base = g.level;
@@ -197,10 +227,12 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   SetOutlineSettings(sheet, summary_below, ms->outline_right, ms->outline_styles);
   if (page_breaks && n > 1) {
     UpdatePageSetup(sheet, [&](model::PageSetup& ps) {
-      for (uint32_t i = 0; i + 1 < n; ++i) {
-        const Grp& g = groups[i];
+      for (uint32_t gi = 0; gi + 1 < groups.size(); ++gi) {
+        const Grp& g = groups[gi];
+        if (!g.total) continue;
+        const uint32_t i = g.before;
         // a new page starts with the next group (its first row, or its summary row when summaries are above)
-        const uint32_t at = summary_below ? g.b + i + 2 : groups[i + 1].a + i + 1 + shift_all;
+        const uint32_t at = summary_below ? g.b + i + 2 : groups[gi + 1].a + i + 1 + shift_all;
         if (std::find(ps.row_breaks.begin(), ps.row_breaks.end(), at) == ps.row_breaks.end()) ps.row_breaks.push_back(at);
       }
       std::sort(ps.row_breaks.begin(), ps.row_breaks.end());
