@@ -49,7 +49,7 @@ What in them needed YCGrid were four calls that are blocks already: `yc.replay.i
   `examples/lib` into the project's `lib\` (`ex_orders` takes `yc.replay`, `yc.safety` and, for its paper gateway,
   `ex_sim`), or use the project's own.
   Nothing in a `.ycg` refers to them, so workbooks open unchanged.
-- A feed process (`[[python.feeds]]`) starts with the project folder on `sys.path`, not the `[python] paths` of
-  `ycgrid.toml`: one that imports shared code adds those paths itself (`yc.env.project_paths`), as
-  `examples/txo_market_maker/feeds/market.py` does.
+- A feed process (`[[python.feeds]]`) finds the project's code as the host does: the project folder, its `lib\`
+  and the `[python] paths` of `ycgrid.toml` come first on its `sys.path` (`yc.env.add_project_paths`, 0.12.1), so
+  `examples/txo_market_maker/feeds/market.py` imports `ex_sim` from `examples/lib` like the screen's own code.
 - The examples that need numpy now reach it through their own `ex_sim`, so the package bar offers it before they run.

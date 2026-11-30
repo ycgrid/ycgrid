@@ -137,7 +137,10 @@ void PythonBridge::RunFeed(Feed* f, const std::wstring& ycdir, const std::wstrin
     HANDLE rd = nullptr, wr = nullptr;
     if (!::CreatePipe(&rd, &wr, &sa, 0)) return;
     ::SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    const std::wstring boot = L"import sys,runpy;sys.path[0:0]=[r'" + app_dir + L"',r'" + ycdir + L"'];sys.argv=[r'" + f->script +
+    // the project's folders first, as the Python host puts them (yc.env.add_project_paths: the project, its lib\, the
+    // [python] paths of ycgrid.toml): a feed started with the project folder alone couldn't import examples\lib
+    const std::wstring boot = L"import sys,runpy;sys.path[0:0]=[r'" + app_dir + L"',r'" + ycdir +
+                              L"'];from yc import env;env.add_project_paths(r'" + app_dir + L"');sys.argv=[r'" + f->script +
                               L"'];runpy.run_path(r'" + f->script + L"',run_name='__main__')";
     std::wstring cmd = L"\"" + python_exe_ + L"\" -E -s -X utf8 -u -c \"" + boot + L"\"";
     std::wstring env;
