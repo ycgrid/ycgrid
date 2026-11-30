@@ -434,8 +434,37 @@ void ApplyUndoMove(AppState& s) {
   if (!sh || !sh->visible) return;
   if (m->sheet != s.focus_sheet) ActivateSheet(s, m->sheet);
   auto& v = s.Win(m->sheet).view;
+  if (m->sel && !m->sel->areas.empty()) {
+    // what was selected when the step was made (Excel); the cells the step changed are in it or beside it
+    v.sel.areas = m->sel->areas;
+    v.sel.excel_order = m->sel->excel_order;
+    v.sel.act_r = v.sel.anc_r = m->sel->act_r;
+    v.sel.act_c = v.sel.anc_c = m->sel->act_c;
+    v.sel.mode = static_cast<render::SelectMode>(m->sel->mode);
+    v.sel.tab_from = UINT32_MAX;
+    render::EnsureVisible(*sh, v, v.sel.act_r, v.sel.act_c);
+    return;
+  }
   render::SelectRange(v, m->rect);
   render::EnsureVisible(*sh, v, m->rect.r0, m->rect.c0);
+}
+
+// what is selected now, for the step a command posted from the UI makes (Engine::selection_context); Python's requests
+// carry none: their steps select the cells they changed
+std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s) {
+  static std::shared_ptr<const engine::Document::StepSelection> last;
+  if (s.in_request || !s.FocusSheet()) return nullptr;
+  const auto& sel = s.FocusView().sel;
+  if (sel.areas.size() > 1000) return nullptr;
+  engine::Document::StepSelection now;
+  now.sheet = s.focus_sheet;
+  now.areas = sel.areas;
+  now.excel_order = sel.excel_order;
+  now.act_r = sel.act_r;
+  now.act_c = sel.act_c;
+  now.mode = static_cast<uint8_t>(sel.mode);
+  if (!last || !(*last == now)) last = std::make_shared<const engine::Document::StepSelection>(std::move(now));
+  return last;
 }
 
 void RegisterCommands(AppState& s) {
@@ -466,6 +495,8 @@ void RegisterCommands(AppState& s) {
     s.undo_move = m;
     s.engine->Post([redo, m](Document& d) {
       m->ok = d.UndoTarget(redo, &m->sheet, &m->rect);
+      m->sel = d.UndoSelection(redo);
+      if (m->sel) m->sheet = m->sel->sheet, m->ok = true;
       if (!(redo ? d.Redo() : d.Undo())) m->ok = false;
       m->done = true;
     });
@@ -940,7 +971,26 @@ void RegisterCommands(AppState& s) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Unhide Rows"), [=](Document& d) {
-      for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, false);
+      for (const Rect& r : areas) {
+        // the rows a filter hides stay hidden (Excel 16, measured by keys 2026-12-01: Ctrl+Shift+9 over a filtered list)
+        const model::Sheet* sh = d.S(sheet);
+        if (!sh) return;
+        const uint32_t last = std::min(r.r1, sh->row_limit - 1);
+        std::vector<uint32_t> keep;
+        if (sh->autofilter->on) {
+          for (auto it = sh->autofilter->hidden.lower_bound(r.r0); it != sh->autofilter->hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
+        }
+        for (const model::Table& t : *sh->tables) {
+          for (auto it = t.filter.hidden.lower_bound(r.r0); it != t.filter.hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
+        }
+        std::sort(keep.begin(), keep.end());
+        uint32_t from = r.r0;
+        for (const uint32_t k : keep) {
+          if (k > from) d.HideRows(sheet, from, k - 1, false);
+          if (k >= from) from = k + 1;
+        }
+        if (from <= last) d.HideRows(sheet, from, last, false);
+      }
     });
   };
   add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s](Command&) {

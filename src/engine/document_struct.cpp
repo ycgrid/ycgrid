@@ -1251,6 +1251,19 @@ void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t fir
     }
     return;
   }
+  // cells beside a formatted line (a bold row above them) show its format too, as cells of their own lines
+  if (!whole) {
+    if (const auto it = dim_styles->find(from); it != dim_styles->end()) {
+      for (uint32_t k = lo; k <= hi; ++k) {
+        const uint32_t id = rows ? s.GetStyle(from, k) : s.GetStyle(k, from);
+        for (uint32_t i = 0; i < count; ++i) {
+          if (rows) s.ShowStyle(first + i, k, id);
+          else s.ShowStyle(k, first + i, id);
+        }
+      }
+      return;
+    }
+  }
   for (uint32_t k = lo; s.has_used && k <= end; ++k) {
     const uint32_t id = rows ? s.GetOwnStyle(from, k) : s.GetOwnStyle(k, from);
     if (!id) continue;
@@ -1402,6 +1415,8 @@ bool Document::RefuseInsertCells(uint32_t sheet, const Rect& rect, bool shift_do
     const uint32_t hi = std::min(shift_down ? rect.c1 : rect.r1, shift_down ? s->used.c1 : s->used.r1);
     uint64_t styled = 0;
     for (uint32_t k = lo; k <= hi; ++k) styled += (shift_down ? s->GetOwnStyle(from - 1, k) : s->GetOwnStyle(k, from - 1)) != 0;
+    const auto& line = shift_down ? *s->row_styles : *s->col_styles;
+    if (line.count(from - 1)) styled = shift_down ? rect.Cols() : rect.Rows();
     if (styled * static_cast<uint64_t>(shift_down ? rect.Rows() : rect.Cols()) > 20'000'000) {
       CountBlock(BlockReason::TooLarge);
       block_sheet_ = sheet;

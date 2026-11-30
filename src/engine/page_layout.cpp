@@ -42,7 +42,7 @@ double ColPt(const model::Sheet& sh, uint32_t c) { return sh.cols->Size(c) * kPt
 
 Rect PrintableRange(const model::Sheet& sh, bool* empty) {
   model::Sheet tmp = sh;  // copying a sheet copies pointers only
-  tmp.ComputeUsedRange();
+  tmp.ComputeUsedRange(/*with_lines=*/false);
   bool any = tmp.has_used;
   Rect r = tmp.used;
   auto add_box = [&](double left, double top, double w, double h, bool visible) {

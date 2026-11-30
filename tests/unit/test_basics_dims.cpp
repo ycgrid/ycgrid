@@ -547,7 +547,7 @@ TEST_CASE("Clear Formats over whole columns and whole rows takes their own forma
   t.d.ModifyStyle(sh, yc::core::Rect{1000, 0, 1999, yc::core::kMaxCols - 1}, red);  // rows 1001:2000, rows' own styles
   REQUIRE(fill("C9") == 0xFFFF0000);
   REQUIRE(fill("H1500") == 0xFFFF0000);
-  REQUIRE(t.d.S(sh)->row_styles->size() == 1000);
+  REQUIRE(t.d.S(sh)->row_styles->size() == 1001);  // row 5 too, however few rows take a format
   t.d.Begin("Clear Formats");
   t.d.ClearFormats(sh, yc::core::Rect{0, 2, last, 2}, false);  // C:C
   t.d.Commit();

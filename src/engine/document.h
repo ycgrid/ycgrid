@@ -813,6 +813,7 @@ class Document : public formula::SheetResolver {
   // it is the block repeated over the rest; a block that is the whole selection fills nothing; a destination that
   // holds merged cells other than ones of one size covering all of it, or doesn't take the block a whole number of
   // times, is refused ("all the merged cells need to be the same size"). False: no merged cell matters, fill as usual
+  bool CutsMerge(uint32_t sheet, const Rect& rect) const;  // a merged cell lies partly in rect
   bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir);
   // Delete cells (shifting up or left) over a filtered list: the cells it shows, each run of rows bottom up (Excel 16's
   // object model, measured: C3:C4 under a filter hiding row 3 deletes C4 only)
@@ -884,6 +885,21 @@ class Document : public formula::SheetResolver {
   // where the next Undo (redo: Redo) changes cells: the sheet of its first change and the range around its changes
   // there (Excel shows and selects it); false when it changes no cells (sheets, names, themes...)
   bool UndoTarget(bool redo, uint32_t* sheet, Rect* rect) const;
+  // what was selected when a person's action was made: its Undo and Redo select that again (Excel 16, measured by keys
+  // and ExecuteMso 2026-12-01: an entry in C3 of C3:D5, Delete, formats, inserted rows, hidden columns; a sort selects
+  // the cells it sorted). Set by the Engine from the action posted (step_selection); a step without one (Python's, a
+  // paste, the fill handle) selects the cells it changed, UndoTarget's
+  struct StepSelection {
+    uint32_t sheet = 0;
+    std::vector<Rect> areas, excel_order;
+    uint32_t act_r = 0, act_c = 0;
+    uint8_t mode = 0;  // render::SelectMode
+    friend bool operator==(const StepSelection&, const StepSelection&) = default;
+  };
+  std::shared_ptr<const StepSelection> step_selection;
+  std::shared_ptr<const StepSelection> UndoSelection(bool redo) const;
+  void UndoSelects(const Rect& rect);  // the step being made: Undo selects rect, the active cell staying when it is in it
+  void UndoSelectsChanged();           // the step being made: Undo selects the cells it changed
   bool CanRedo() const { return !redo_.empty(); }
   size_t UndoDepth() const { return undo_.size(); }
   // every step an action has put on the undo list, ever: at the list's limit the depth stays when a step is added
@@ -1202,6 +1218,7 @@ class Document : public formula::SheetResolver {
     bool structural = false;
     bool touched = false;  // a change without cells to name (themes, names, rules...): undone with the whole version
     std::vector<StructOp> ops;  // its structural changes (co-authoring sends their inverses on undo)
+    std::shared_ptr<const StepSelection> sel;  // what was selected when it was made (nothing: the cells it changed)
     bool settled = false;  // nothing waited for calculation when wb was taken: its values are complete
     // the #SPILL! anchors of wb and the ranges they want (spill_blocked_ when wb was taken): the version's values come
     // back without a calculation, so its anchors must still wake when the cells in their way change. Shared by the

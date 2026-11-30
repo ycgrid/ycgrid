@@ -797,6 +797,12 @@ void DrawStaleOverlay(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
 std::string TableRefFor(AppState& s, uint32_t sheet, const Rect& rr, int64_t formula_row) {
   if (!Config().generate_table_refs || !s.snap) return {};
   if (formula_row < 0 && (!s.edit.active || s.edit.sheet != sheet)) return {};  // (another sheet's: not measured)
+  // a formula typed with several cells selected gets the cells' own references (Excel 16, measured by keys 2026-12-01:
+  // over D2:D6 of a table, = then Up is =D1, over D2 alone =Table1[[#Headers],[Total]])
+  if (formula_row < 0 && s.edit.sheet == s.focus_sheet) {
+    const auto areas = SelAreas(s);
+    if (areas.size() > 1 || (!areas.empty() && !areas[0].IsCell())) return {};
+  }
   const int64_t own_row = formula_row >= 0 ? formula_row : int64_t{s.edit.r};
   const model::Sheet* sh = s.snap->Sheet(sheet);
   if (!sh || sh->tables->empty()) return {};

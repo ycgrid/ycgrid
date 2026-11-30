@@ -297,7 +297,7 @@ class Sheet {
       used = used.Union(core::Rect::Cell(r, c));
     }
   }
-  void ComputeUsedRange();
+  void ComputeUsedRange(bool with_lines = true);  // with_lines: the rows that have a style of their own too
 
   // call before publishing a snapshot (finishes deferred computations)
   void Finalize() const {

@@ -681,6 +681,15 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   return true;
 }
 
+bool Document::CutsMerge(uint32_t sheet, const Rect& rect) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  for (const Rect& m : *s->merges) {
+    if (m.Intersects(rect) && !rect.Contains(m)) return true;
+  }
+  return false;
+}
+
 bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir) {
   const Sheet* s = S(sheet);
   if (!s || s->merges->empty() || (dir != 0 && dir != 1)) return false;
@@ -2040,6 +2049,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   if (RefuseReadOnly(sheet)) return;
   const Sheet* s0 = S(sheet);
   if (!s0) return;
+  UndoSelects(dest.Union(src));
   // direction
   int dir;  // 0 down, 1 right, 2 up, 3 left
   if (dest.r1 > src.r1) dir = 0;
@@ -2530,6 +2540,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     if (!visible_only || !hidden) slots.push_back(i);
   }
   if (slots.size() < 2) return;
+  UndoSelects(rect);  // the cells it sorts (Excel 16, measured: A2:D6, the active cell staying)
   std::vector<uint32_t> order = slots;
   auto rank = [](const Value& v) {
     if (v.IsNumeric()) return 0;

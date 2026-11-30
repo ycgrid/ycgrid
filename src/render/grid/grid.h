@@ -447,6 +447,12 @@ void SetFormulaCompletions(std::vector<Completion> items);
 // make the active cell visible (also used by Python's ScrollIntoView and Goto)
 void EnsureVisible(const model::Sheet& sheet, GridView& view, uint32_t r, uint32_t c);
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend = false);
+// Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
+// shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);
+// the walk over the cells a protected sheet lets be selected (Protect Sheet without "Select locked cells"), wrapping: the
+// next one that way (dir as above), or the first (home)
+void WalkSelectable(const model::Sheet& sheet, GridView& view, int dir, bool home, const std::function<bool(uint32_t, uint32_t)>& selectable);
 // where Tab / Shift+Tab from one active cell go by the sheet's own rules (Excel), on the sheet and after an entry
 // alike: a protected sheet's next unlocked cell (unlocked set; selectable when locked cells can't be selected), in
 // reading order and wrapping, or a table's next row from its last column (the previous row's last from its first).

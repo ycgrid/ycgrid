@@ -215,6 +215,7 @@ struct AppState {
     bool ok = false;
     uint32_t sheet = 0;
     Rect rect{};
+    std::shared_ptr<const engine::Document::StepSelection> sel;  // what was selected when the step was made
   };
   std::shared_ptr<UndoMove> undo_move;
   // an entry handed to a busy engine (CommitEdit) and its result (ApplyPendingCommit, each frame)
@@ -539,6 +540,7 @@ inline const char* const kChartWindow = TR("Chart###yc_chart");
 
 // commands_setup.cpp
 void RegisterCommands(AppState& s);
+std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s);  // what is selected, for Undo
 void ApplyUndoMove(AppState& s);  // each frame: the cells the last Undo / Redo changed, once done
 void RedoOrRepeat(AppState& s);   // Ctrl+Y and F4: Redo after an Undo, otherwise Repeat (Excel)
 void ApplyPendingCommit(AppState& s);  // each frame: an entry a busy engine refused comes back to the editor
