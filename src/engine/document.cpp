@@ -964,7 +964,8 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     // rest may wait (defer_table_growth)
     const bool keep = defer_table_growth;
     if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
-    AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
+    if (!text.empty()) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
     defer_table_growth = keep;
   }
   if (text[0] == '=' && text.size() > 1) {
@@ -1007,6 +1008,11 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     return true;
   }
   formula::InputParse p = formula::ParseInput(text, excel_15_digit_input);
+  // a number, date or percent typed into a table's header is the text its own format shows (Excel 16, measured by keys
+  // 2026-12-01: 12.5% is "12.50%", 1e3 "1.00E+03"); it was made text before its format came, a date a bare number
+  if (p.value.IsNumber() && !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format)) {
+    if (const model::Table* ht = TableAt(sheet, r, c); ht && ht->header && r == ht->range.r0) p.value = Value::String(DisplayTextOf(p.value, p.format));
+  }
   SetValue(sheet, r, c, p.value, src);
   // the entry's own format: on a General cell, and over a built-in format of another kind (Excel: 5% typed into a
   // m/d/yyyy cell shows 5%, not 1/0/1900; a custom format stays)
@@ -1253,6 +1259,12 @@ bool Document::SetArrayFormula(uint32_t sheet, const Rect& rect, std::string_vie
   }
   const Sheet* cs = S(sheet);
   if (!cs) return false;
+  for (const Rect& m : *cs->merges) {
+    // (Excel 16, measured by keys 2026-12-01: refused over B2:C4 with B3:C4 merged and in one merged cell)
+    if (!m.Intersects(rect)) continue;
+    if (error) *error = TR("Array formulas are not valid in merged cells.");
+    return false;
+  }
   for (const auto& [k, sp] : *cs->spills) {
     if (sp.cse && sp.rect.Intersects(rect) && !rect.Contains(sp.rect)) {
       if (error) *error = TR("You can't change part of an array.");

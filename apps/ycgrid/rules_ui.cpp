@@ -1255,8 +1255,30 @@ void RegisterRuleCommands(AppState& s) {
       return;
     }
     Rect r = SelRect(s);
-    if (r.IsCell()) r = engine::CurrentRegion(*sh, r.r0, r.c0);
+    const bool one = r.IsCell();
+    if (one) r = engine::CurrentRegion(*sh, r.r0, r.c0);
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
+    // nothing in it: no filter, as Excel's message says; one blank cell beside a list filters the list, without the
+    // blank row or column the cell adds (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
+    auto blank = [&](bool row, uint32_t at) {
+      const uint32_t lo = row ? r.c0 : r.r0, hi = row ? r.c1 : r.r1;
+      for (uint32_t k = lo; k <= hi; ++k) {
+        if (!(row ? sh->IsEmptyCell(at, k) : sh->IsEmptyCell(k, at))) return false;
+      }
+      return true;
+    };
+    while (one && r.r0 < r.r1 && blank(true, r.r0)) ++r.r0;
+    while (one && r.r1 > r.r0 && blank(true, r.r1)) --r.r1;
+    while (one && r.c0 < r.c1 && blank(false, r.c0)) ++r.c0;
+    while (one && r.c1 > r.c0 && blank(false, r.c1)) --r.c1;
+    bool any = false;
+    Rect ask = r;
+    if (ask.r1 + 1 < sh->row_limit && !blank(true, ask.r1 + 1)) ++ask.r1;  // (cells with data right under them filter that)
+    engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any) {
+      s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+      return;
+    }
     s.engine->PostUser(TR("Filter"), [sheet, r](Document& d) { d.SetAutoFilter(sheet, r); });
   };
   Rg.Add(make("ClearFilter", TR("Clear"), ui::icon::FilterClear, "", TR("Clear all filters and show all data."))).execute = [&s](ui::Command&) {

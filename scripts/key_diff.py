@@ -4,6 +4,7 @@ r"""Random sequences of the keys a person presses, in a hidden Excel of the scri
     <YCGrid>\runtime\python\python.exe -E -s scripts\key_diff.py excel  OUT.json --comtypes DIR [--seed S] [--cases N] [--ops K]
     <YCGrid>\runtime\python\python.exe -E -s scripts\key_diff.py ycgrid OUT.json [--seed S] [--cases N] [--ops K]
     <YCGrid>\runtime\python\python.exe -E -s scripts\key_diff.py compare EXCEL.json YCGRID.json
+    <YCGrid>\runtime\python\python.exe -E -s scripts\key_diff.py fixture tests\data\excel_keys_measured.json EXCEL.json...
 
 Each case is a sheet set up in a state (SHEETS) and a sequence of operations (OPS: a key, an entry typed and ended with
 Enter, Tab or Ctrl+Enter, a formula made by pointing with the arrows). After every operation both sides record the
@@ -101,7 +102,7 @@ MOVES = {
 EDITS = {
     "type 7": "'7 Enter", "type 7 Tab": "'7 Tab", "type 7 c-Enter": "'7 c-Enter", "type ab": "'ab Enter",
     "type 7 s-Enter": "'7 s-Enter", "type 7 s-Tab": "'7 s-Tab", "type 7 Down": "'7 Down", "type 7 Right": "'7 Right",
-    "type 7 Esc": "'7 Escape", "type a": "'a Enter", "type 12.5%": "'12.5% Enter", "type -3": "'-3 Enter",
+    "type 7 Esc": "'7 Escape", "type a": "'a Enter", "type t": "'t Enter", "type 12.5%": "'12.5% Enter", "type -3": "'-3 Enter",
     "point up": "'= Up '+ Left Enter", "point sum": "'=sum( Up s-Up Enter", "point c-Up": "'=sum( Up c-s-Up ') Enter",
     "point F4": "'= Left F4 Enter", "type =1+2": "'=1+2 Enter", "type =a1 c-Enter": "'=a1*2 c-Enter",
     "F2 append": "F2 '5 Enter", "F2 Home": "F2 Home '1 Enter", "F2 bs": "F2 Backspace Enter", "F2 Esc": "F2 '9 Escape",
@@ -112,6 +113,12 @@ EDITS = {
     "row del": "s-Space c-Minus", "row ins": "s-Space c-s-Equal", "col del": "c-Space c-Minus", "col ins": "c-Space c-s-Equal",
     "c-s-L": "c-s-L", "arr": "'=a1:a2*2 c-s-Enter", "spill": "'=a1:a2 Enter", "a-Enter": "'a a-Enter 'b Enter",
     "c-Z c-Z": "c-Z c-Z", "c-Z c-Y": "c-Z c-Y", "c-s-7": "c-s-7", "c-s-Minus": "c-s-Minus", "c-5": "c-5",
+    "c-I": "c-I", "c-U": "c-U", "c-s-5": "c-s-5", "c-s-6": "c-s-6", "F2 c-Left": "F2 c-Left '3 Enter", "F2 c-s-Left": "F2 c-s-Left Delete '6 Enter",
+    "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
+    "type ='x": "'' '007 Enter", "type TRUE": "'true Enter", "group rows": "s-Space a-s-Right", "ungroup rows": "s-Space a-s-Left",
+    "c-[": "c-[", "c-]": "c-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
+    "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",
+    "type 7 c-Down": "'7 c-Down", "type 7 Home": "'7 Home", "type 7 c-Home": "'7 c-Home", "type 7 s-Right": "'7 s-Right",
     }
 OPS = {**MOVES, **EDITS}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
@@ -120,7 +127,7 @@ REPEATABLE = {"Delete", "c-B", "c-5", "c-D", "c-R", "row del", "row ins", "col d
 
 VK = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0x2E, "Space": 0x20, "Left": 0x25, "Up": 0x26,
       "Right": 0x27, "Down": 0x28, "Home": 0x24, "End": 0x23, "F2": 0x71, "F4": 0x73, "F8": 0x77, "Period": 0xBE, "Quote": 0xDE,
-      "Semicolon": 0xBA, "Equal": 0xBB, "Minus": 0xBD}
+      "Semicolon": 0xBA, "Equal": 0xBB, "Minus": 0xBD, "[": 0xDB, "]": 0xDD}
 CHARS = {"=": (0, 0xBB), "+": (1, 0xBB), "-": (0, 0xBD), "*": (1, 0x38), "(": (1, 0x39), ")": (1, 0x30), ".": (0, 0xBE), ",": (0, 0xBC),
          ":": (1, 0xBA), "%": (1, 0x35), "/": (0, 0xBF), "'": (0, 0xDE), "$": (1, 0x34), "&": (1, 0x37), " ": (0, 0x20), '"': (1, 0xDE)}
 MISSING = None
@@ -190,8 +197,8 @@ class Keys:
         down, up = (0x104, 0x105) if alt else (0x100, 0x101)
         bits = (0x20000000 if alt else 0) | (0x01000000 if ext else 0) | 1
         u.PostMessageW(ctypes.c_void_p(self.hwnd), down, ctypes.c_void_p(vk), ctypes.c_void_p(bits))
+        time.sleep(0.12 if vk in (0xBB, 0xBD) and ctrl else 0.04)  # a COM call inside a row's insertion crashed Excel itself
         self.ready()
-        time.sleep(0.03)
         u.PostMessageW(ctypes.c_void_p(self.hwnd), up, ctypes.c_void_p(vk), ctypes.c_void_p(bits | 0xC0000000))
         self.ready()
         time.sleep(0.01)
@@ -214,7 +221,11 @@ class Keys:
         self.chord(VK[tok] if tok in VK else ord(tok), c, s, a, tok in EXT)
 
 
-def record(ws, app, side):
+def plain_format(code):
+    return "General" if code.startswith("G/") else code
+
+
+def record(ws, app, side, formats=False):
     """What both sides are compared by after an operation."""
     out = {}
     try:
@@ -251,7 +262,21 @@ def record(ws, app, side):
     for j in range(1, 9):
         if ws.Columns(j).Hidden:
             hid.append(f"c{j}")
+    try:  # the AutoFilter's range, and whether it filters
+        hid.append("af " + ws.AutoFilter.Range.Address(False, False) + (" filtering" if ws.FilterMode else "") if ws.AutoFilterMode else "no af")
+    except Exception:  # noqa: BLE001
+        hid.append("af ?")
     out["hidden"] = hid
+    if formats:  # the number formats and fonts, a call a cell: at a case's end only
+        fm = {}
+        for i in range(1, 9):
+            for j in range(1, 8):
+                c = ws.Cells(i, j)
+                f = c.Font
+                got = [c.NumberFormat if side == "ycgrid" else plain_format(c.NumberFormat), bool(f.Bold), bool(f.Italic), f.Underline not in (None, -4142), bool(f.Strikethrough)]
+                if got != ["General", False, False, False, False]:
+                    fm[chr(64 + j) + str(i)] = got
+        out["formats"] = fm
     return out
 
 
@@ -272,11 +297,12 @@ def excel_session(cases, out, results):
     xl = comtypes.client.CreateObject("Excel.Application", dynamic=True)
     pid = ctypes.c_ulong()
     ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(xl.Hwnd), ctypes.byref(pid))
-    fac, ftt = xl.DisplayFormulaAutoComplete, xl.DisplayFunctionToolTips
+    # (the animation of inserted cells crashed a hidden Excel while the screen was off; every one of these is put back)
+    kept = {n: getattr(xl, n) for n in ("DisplayFormulaAutoComplete", "DisplayFunctionToolTips", "DisplayInsertOptions", "DisplayPasteOptions", "EnableAnimations")}
     try:
         xl.DisplayAlerts = False
-        xl.DisplayFormulaAutoComplete = False
-        xl.DisplayFunctionToolTips = False
+        for n in kept:
+            setattr(xl, n, False)
         wb = xl.Workbooks.Add()
         k = Keys(xl, xl.Hwnd)
         for i, c in enumerate(cases):
@@ -290,7 +316,7 @@ def excel_session(cases, out, results):
                 k.chord(0x1B)
                 SHEETS[c["sheet"]](ws)
                 ws.Range(c["start"]).Select()
-                for op in c["ops"]:
+                for n_op, op in enumerate(c["ops"]):
                     for tok in OPS[op].split():
                         k.token(tok)
                     time.sleep(0.03)
@@ -299,7 +325,7 @@ def excel_session(cases, out, results):
                         k.chord(0x1B)
                         k.chord(0x1B)
                         note = {"note": "escaped"}
-                    rec.append(note | record(ws, xl, "excel"))
+                    rec.append(note | record(ws, xl, "excel", n_op + 1 == len(c["ops"])))
             except Exception as e:  # noqa: BLE001
                 rec.append({"error": str(e)[:200]})
                 stuck = True
@@ -313,7 +339,8 @@ def excel_session(cases, out, results):
     finally:
         if not results or "error" not in list(results.values())[-1]["rec"][-1]:
             try:
-                xl.DisplayFormulaAutoComplete, xl.DisplayFunctionToolTips = fac, ftt
+                for n, v in kept.items():
+                    setattr(xl, n, v)
                 xl.Quit()
             except Exception:  # noqa: BLE001
                 pass
@@ -326,63 +353,70 @@ def run_ycgrid(cases, out, exe):
     import yc
     p = yc.launch(hidden=True, exe=exe, lang="en", size=(1400, 900))
     yc.connect(target=p.pid)
-    conn = yc._conn.current()
-    from yc import excel, ui
     results = {}
-    names = {"Quote": "Apostrophe", "Minus": "Minus"}
     try:
-        excel.Application.DisplayAlerts = False
         for c in cases:
-            rec = []
-            try:
-                old = excel.ActiveWorkbook.ActiveSheet
-                ws = excel.ActiveWorkbook.Worksheets.Add()
-                old.Delete()
-                SHEETS[c["sheet"]](ws)
-                ws.Range(c["start"]).Select()
-                made, avail, redo = ui.state()["undo"]["made"], 0, 0  # the case's own steps, and those it undid
-                for op in c["ops"]:
-                    steps = []
-                    for tok in OPS[op].split():
-                        if tok.startswith("'"):
-                            steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
-                        else:
-                            pre = ""
-                            while len(tok) > 2 and tok[1] == "-" and tok[0] in "csa":
-                                pre, tok = pre + tok[:2], tok[2:]
-                            steps.append("k:" + pre + names.get(tok, tok))
-                    keep = []
-                    for st_ in steps:  # Excel's COM writes end its undo list, YCGrid's are steps: undo only the case's own
-                        if st_ == "k:c-Z":
-                            if avail < 1:
-                                continue
-                            avail, redo = avail - 1, redo + 1
-                        elif st_ == "k:c-Y":
-                            if redo < 1:
-                                continue
-                            avail, redo = avail + 1, redo - 1
-                        keep.append(st_)
-                    steps = keep or ["w:1"]
-                    conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
-                    st = ui.state()
-                    if st["undo"]["made"] > made:
-                        avail, redo, made = avail + st["undo"]["made"] - made, 0, st["undo"]["made"]
-                    note = {}
-                    if st.get("dialog") or st.get("dialog_text"):
-                        note = {"note": "dialog " + str(st.get("dialog_text") or st.get("dialog"))[:120]}
-                        conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
-                    elif st.get("edit"):  # a refused entry stays in the editor: Escape, as on the Excel side
-                        note = {"note": "escaped"}
-                        conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)
-                    rec.append(note | record(ws, excel, "ycgrid"))
-            except Exception as e:  # noqa: BLE001
-                rec.append({"error": str(e)[:200]})
+            rec = replay(c)
             results[str(c["n"])] = {**c, "rec": rec}
             print(c["n"], c["sheet"], len(rec), rec[-1].get("error", ""), flush=True)
             with open(out, "w", encoding="utf-8") as fh:
                 json.dump(results, fh)
     finally:
         p.kill()
+
+
+def replay(c, last_only=False):
+    """One case in the YCGrid connected to: the record after each operation, or after the last alone."""
+    import yc
+    from yc import excel, ui
+    conn = yc._conn.current()
+    excel.Application.DisplayAlerts = False
+    rec = []
+    try:
+        old = excel.ActiveWorkbook.ActiveSheet
+        ws = excel.ActiveWorkbook.Worksheets.Add()
+        old.Delete()
+        SHEETS[c["sheet"]](ws)
+        ws.Range(c["start"]).Select()
+        made, avail, redo = ui.state()["undo"]["made"], 0, 0  # the case's own steps, and those it undid
+        for n_op, op in enumerate(c["ops"]):
+            steps = []
+            for tok in OPS[op].split():
+                if tok.startswith("'"):
+                    steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
+                else:
+                    pre = ""
+                    while len(tok) > 2 and tok[1] == "-" and tok[0] in "csa":
+                        pre, tok = pre + tok[:2], tok[2:]
+                    steps.append("k:" + pre + {"Quote": "Apostrophe"}.get(tok, tok))
+            keep = []
+            for st_ in steps:  # Excel's COM writes end its undo list, YCGrid's are steps: undo only the case's own
+                if st_ == "k:c-Z":
+                    if avail < 1:
+                        continue
+                    avail, redo = avail - 1, redo + 1
+                elif st_ == "k:c-Y":
+                    if redo < 1:
+                        continue
+                    avail, redo = avail + 1, redo - 1
+                keep.append(st_)
+            steps = keep or ["w:1"]
+            conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
+            st = ui.state()
+            if st["undo"]["made"] > made:
+                avail, redo, made = avail + st["undo"]["made"] - made, 0, st["undo"]["made"]
+            note = {}
+            if st.get("dialog") or st.get("dialog_text"):
+                note = {"note": "dialog " + str(st.get("dialog_text") or st.get("dialog"))[:120]}
+                conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+            elif st.get("edit"):  # a refused entry stays in the editor: Escape, as on the Excel side
+                note = {"note": "escaped"}
+                conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)
+            if not last_only or n_op + 1 == len(c["ops"]):
+                rec.append(note | record(ws, excel, "ycgrid", n_op + 1 == len(c["ops"])))
+    except Exception as e:  # noqa: BLE001
+        rec.append({"error": str(e)[:200]})
+    return rec
 
 
 def plain(x):
@@ -400,7 +434,35 @@ def close(a, b):
     return a == b
 
 
-def compare(fa, fb, verbose):
+def differences(x, y):
+    """What differs between two records (x Excel's), as texts."""
+    if "error" in y:
+        return [f"error excel={x.get('error')} yc={y.get('error')}"]
+    if "error" in x:
+        return ["Excel shows a dialog or a message"]
+    why = []
+    if x["sel"] != y["sel"] or x["act"] != y["act"]:
+        why.append(f"selection excel={x['sel']} ({x['act']}) yc={y['sel']} ({y['act']})")
+    hx, hy = x["hidden"], y["hidden"]
+    if not any("af" in h for h in hx):  # measured before the AutoFilter was recorded
+        hy = [h for h in hy if "af" not in h]
+    if hx != hy:
+        why.append(f"hidden excel={hx} yc={hy}")
+    if x.get("formats") is not None and x["formats"] != y.get("formats"):
+        fx, fy = x["formats"], y.get("formats") or {}
+        fd = [f"{k}: excel={fx.get(k)} yc={fy.get(k)}" for k in sorted(set(fx) | set(fy)) if fx.get(k) != fy.get(k)]
+        why.append("formats " + "; ".join(fd[:4]))
+    d = []
+    for k in sorted(set(x["cells"]) | set(y["cells"])):
+        p, q = x["cells"].get(k), y["cells"].get(k)
+        if p is None or q is None or plain(p[0]) != plain(q[0]) or not close(p[1], q[1]):
+            d.append(f"{k}: excel={p} yc={q}")
+    if d:
+        why.append("cells " + "; ".join(d[:4]) + (f" (+{len(d) - 4})" if len(d) > 4 else ""))
+    return why
+
+
+def compare(fa, fb):
     with open(fa, encoding="utf-8") as fh:
         a = json.load(fh)
     with open(fb, encoding="utf-8") as fh:
@@ -411,27 +473,9 @@ def compare(fa, fb, verbose):
         if cb is None or any(cb[q] != ca[q] for q in ("ops", "sheet", "start")):
             continue
         for i, (x, y) in enumerate(zip(ca["rec"], cb["rec"])):
-            why = []
-            if str(y.get("note", "")).startswith("dialog"):
+            if str(y.get("note", "")).startswith("dialog") or ("error" in x and y.get("note")):
                 break  # a dialog or a question: Excel's answered itself with DisplayAlerts off
-            if "error" in x and "error" not in y:
-                if y.get("note"):
-                    break  # a dialog on both sides
-                why.append("Excel shows a dialog or a message")
-            elif "error" in y:
-                why.append(f"error excel={x.get('error')} yc={y.get('error')}")
-            else:
-                if x["sel"] != y["sel"] or x["act"] != y["act"]:
-                    why.append(f"selection excel={x['sel']} ({x['act']}) yc={y['sel']} ({y['act']})")
-                if x["hidden"] != y["hidden"]:
-                    why.append(f"hidden excel={x['hidden']} yc={y['hidden']}")
-                d = []
-                for k in sorted(set(x["cells"]) | set(y["cells"])):
-                    p, q = x["cells"].get(k), y["cells"].get(k)
-                    if p is None or q is None or plain(p[0]) != plain(q[0]) or not close(p[1], q[1]):
-                        d.append(f"{k}: excel={p} yc={q}")
-                if d:
-                    why.append("cells " + "; ".join(d[:4]) + (f" (+{len(d) - 4})" if len(d) > 4 else ""))
+            why = differences(x, y)
             if why:
                 n += 1
                 print(f"#{key} {ca['sheet']} {ca['start']} ops {ca['ops'][:i]} -> [{ca['ops'][i]}] before={cb['rec'][i - 1]['sel'] if i else ca['start']} "
@@ -440,9 +484,38 @@ def compare(fa, fb, verbose):
     print("cases that differ:", n, "of", len(a))
 
 
+def fixture(out, files):
+    """The measured cases for tests.test_excel_keys: each one's last record, without those that ended in a dialog or a
+    refusal. `known` marks the ones YCGrid doesn't match yet (written by the test run with YC_KEYS_MARK=1)."""
+    cases, seen = [], set()
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for c in data.values():
+            if any("error" in r or r.get("note") for r in c["rec"]) or any(op not in OPS for op in c["ops"]):
+                continue
+            key = (c["sheet"], c["start"], tuple(c["ops"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            r = c["rec"][-1]
+            cells = {k: [plain(v[0]), plain(v[1])] for k, v in r["cells"].items()}
+            one = {"sheet": c["sheet"], "start": c["start"], "ops": c["ops"], "sel": r["sel"], "act": r["act"], "hidden": r["hidden"], "cells": cells}
+            if r.get("formats") is not None:
+                one["formats"] = r["formats"]
+            cases.append(one)
+    save_cases(out, cases)
+    print(len(cases), "cases")
+
+
+def save_cases(out, cases):
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("[\n" + ",\n".join(json.dumps(c, ensure_ascii=True, separators=(",", ":")) for c in cases) + "\n]\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("side", choices=("excel", "ycgrid", "compare"))
+    ap.add_argument("side", choices=("excel", "ycgrid", "compare", "fixture"))
     ap.add_argument("files", nargs="+")
     ap.add_argument("--seed", default="1")
     ap.add_argument("--cases", type=int, default=20)
@@ -456,7 +529,10 @@ def main():
     ap.add_argument("--exe", default=os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     args = ap.parse_args()
     if args.side == "compare":
-        compare(args.files[0], args.files[1], False)
+        compare(args.files[0], args.files[1])
+        return
+    if args.side == "fixture":
+        fixture(args.files[0], args.files[1:])
         return
     if args.keys:
         cases = []

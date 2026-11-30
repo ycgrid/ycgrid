@@ -81,9 +81,14 @@ struct Selection {
   // active). The grid keeps the active area last; this is read only while it holds the same areas (AreasInExcelOrder)
   std::vector<Rect> excel_order;
   uint32_t TabFrom() const { return tab_from != UINT32_MAX && tab_r == act_r && tab_c == act_c ? tab_from : UINT32_MAX; }
+  // where the keys came into the merged cell that is active: they leave it along that row or column (Excel 16, measured by
+  // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other
+  // selection (SelectCell, SelectRange); read through CameIn
+  uint32_t in_r = UINT32_MAX, in_c = UINT32_MAX;
   // call before a Tab moves the active cell (from_c = the column it leaves), and NoteTabDone after. A Shift+Tab keeps
   // a chain going but never starts one (Excel 16, measured: Shift+Tab, then Enter goes straight down)
-  void NoteTab(bool forward) { tab_from = TabFrom() != UINT32_MAX ? tab_from : forward ? act_c : UINT32_MAX; }
+  // from_c: the column left (a merged cell's last)
+  void NoteTab(bool forward, uint32_t from_c = UINT32_MAX) { tab_from = TabFrom() != UINT32_MAX ? tab_from : !forward ? UINT32_MAX : from_c != UINT32_MAX ? from_c : act_c; }
   void NoteTabDone() { tab_r = act_r, tab_c = act_c; }
 };
 
@@ -447,6 +452,10 @@ void SetFormulaCompletions(std::vector<Completion> items);
 // make the active cell visible (also used by Python's ScrollIntoView and Goto)
 void EnsureVisible(const model::Sheet& sheet, GridView& view, uint32_t r, uint32_t c);
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend = false);
+// the cell the keys move from: the active one, or the cell of its merged cell they came in through (Selection::in_r)
+core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel);
+// the one cell selected becomes (r, c), or the merged cell it is part of
+void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t c);
 // Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
 // shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
 void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);

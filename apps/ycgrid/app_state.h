@@ -287,6 +287,7 @@ struct AppState {
   bool focus_cell = false;  // View > Focus Cell: the active cell's row and column tinted (Excel)
   bool hide_objects = false;  // Ctrl+6 / Workbook.DisplayDrawingObjects = xlHide: shapes, charts and controls aren't shown
   // the command F4 / Ctrl+Y repeat (Repeat): the last repeatable command run, kept over Undo, Redo and typing
+  bool repeat_pressed = false;  // a toggle command's state as it ran (F4 sets it again)
   std::string repeat_id;
   struct LastFill {
     bool active = false, date = false;

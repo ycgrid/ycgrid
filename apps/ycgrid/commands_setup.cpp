@@ -530,6 +530,7 @@ void RegisterCommands(AppState& s) {
     for (const char* k : kRepeatable) {
       if (id != k) continue;
       s.repeat_id = id;
+      if (const Command* c = Commands().Find(id)) s.repeat_pressed = c->pressed;
       // Insert / Delete on whole rows or columns repeat as Insert / Delete Sheet Rows (Columns), as Excel's F4 does
       if ((id == "InsertCells" || id == "DeleteCells") && !s.repeat_command.empty() && s.repeat_command.rfind(id.substr(0, 6), 0) == 0)
         s.repeat_id = s.repeat_command;
@@ -539,7 +540,11 @@ void RegisterCommands(AppState& s) {
   };
   add(Make("Repeat", TR("Repeat"), nullptr, "F4", TR("Repeat the last formatting, insert, delete, fill or clear command on the selection."))).execute = [&s](Command&) {
     const std::string id = s.repeat_id;  // (running it notes it again)
-    if (!Editing(s) && !id.empty()) Commands().Execute(id);
+    if (Editing(s) || id.empty()) return;
+    // a toggle (Bold, Strikethrough, Wrap Text) is set as the first one set it, not switched: F4 on the same cells, or on
+    // a cell already bold, stays bold (Excel 16, measured by keys 2026-12-01: Ctrl+5, F4)
+    if (Command* c = Commands().Find(id); c && c->toggle) c->pressed = !s.repeat_pressed;
+    Commands().Execute(id);
   };
   add(Make("FileNew", TR("New"), icon::New, "Ctrl+N")).execute = [&s](Command&) {
     // like Excel: a new workbook gets a window of its own
@@ -1093,7 +1098,13 @@ void RegisterCommands(AppState& s) {
       } else if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c)) {
         text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
       } else if (!value) {
-        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+        // a constant as Range.Formula has it, typed: 0.125 of a 12.5% cell, 007 of the text '007, which is 7 then (Excel
+        // 16, measured by keys 2026-12-01); it came in its own cell's format, with the apostrophe
+        text = engine::FormulaTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+        if (text.empty()) {
+          text = engine::InputTextOf(sh->GetValue(r, c), "General");
+          if (text.size() > 1 && text[0] == '\'') text.erase(0, 1);
+        }
       } else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) {
         // the text the cell shows in its own format, typed (Excel 16, measured by keys 2026-11-29: a date comes as a
         // date, 1.6 in "0" as 2, $1.50 with its currency format, 1234.5 in "#,##0" as 1235); it took the bare number

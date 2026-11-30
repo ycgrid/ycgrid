@@ -310,7 +310,9 @@ namespace {
 
 void MoveActive(AppState& s, int move) {
   if (move == 0) return;
-  const model::Sheet* sh = s.FocusSheet();
+  // the sheet with the entry in it: Shift+Tab after typing under a table goes back in the row it grew (measured)
+  const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
+  const model::Sheet* sh = now ? now->Sheet(s.focus_sheet) : nullptr;
   if (!sh) return;
   // every row or every column hidden: Enter and Tab after an entry leave the active cell where it is, and with every
   // row hidden no arrow moves it either (Excel 16, measured); with every column hidden Down and Up still go on
@@ -328,11 +330,12 @@ void MoveActive(AppState& s, int move) {
   };
   if (move >= 5) {
     // an arrow key ends the entry like a move (Excel): one cell that way, the selection collapses to it, no Tab chain
-    int64_t r = anchor.r0, c = anchor.c0;
+    const core::CellPos came = render::CameIn(*sh, sel);
+    int64_t r = came.row, c = came.col;
     step(move - 4, &r, &c);
-    if (r < 0) r = anchor.r0;
-    if (c < 0) c = anchor.c0;
-    render::SelectCell(v, static_cast<uint32_t>(r), static_cast<uint32_t>(c), false);
+    if (r < 0) r = came.row;
+    if (c < 0) c = came.col;
+    render::SelectLanding(*sh, v, r, c);
     sel.tab_from = UINT32_MAX;
     render::EnsureVisible(*sh, v, sel.act_r, sel.act_c);
     return;
@@ -348,7 +351,7 @@ void MoveActive(AppState& s, int move) {
   }
   const Rect a = SelRect(s);
   std::function<bool(uint32_t, uint32_t)> unlocked, selectable;
-  ProtectionCellRules(*sh, s.snap ? &s.snap->wb.styles.get() : nullptr, &unlocked, &selectable);
+  ProtectionCellRules(*sh, &now->wb.styles.get(), &unlocked, &selectable);
   if (tab && sel.areas.size() == 1 && (a.IsCell() || a == anchor)) {
     // the sheet's own rules for Tab (a protected sheet's unlocked cells, a table's rows), as Tab on the sheet does
     uint32_t tr = 0, tc = 0;
@@ -1783,6 +1786,7 @@ void ClearSelection(AppState& s, int what) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) {
         if (what != 1) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
+        if (what != 1) d.ClearFilterIn(g, a);  // and an AutoFilter whose header is
         if (what == 0) d.ClearContents(g, a);
         else if (what == 1) d.ClearFormats(g, a);
         else d.ClearAll(g, a, engine::kSrcUser, /*everything=*/true);
@@ -2002,6 +2006,20 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   }
   // rows of a filtered list: only the rows it shows are deleted, the ones it hides between them stay (Excel); every
   // row picked hidden (the Name Box): those rows themselves. Python's Rows(...).Delete deletes them all, as Excel's
+  if (insert && what == 1 && sh) {
+    // rows inserted over rows a filter hides: as many as it shows (Excel 16, measured by keys 2026-12-01: rows 1:6 with
+    // row 2 filtered out insert five; rows hidden by hand count)
+    for (Rect& x : order) {
+      uint32_t hid = 0;
+      for (uint32_t r = x.r0; r <= std::min(x.r1, sh->row_limit - 1); ++r) hid += engine::FilterHidRow(*sh, r) ? 1 : 0;
+      if (hid && hid < x.Rows()) x.r1 -= hid;
+    }
+    if (order.size() == 1 && areas.size() == 1 && !(order[0] == a) && s.FocusView().sel.mode == render::SelectMode::Rows) {
+      auto& rsel = s.FocusView().sel;
+      rsel.areas[0].r1 = order[0].r1;
+      if (rsel.act_r > order[0].r1) rsel.act_r = order[0].r0;
+    }
+  }
   if (!insert && what == 1 && sh) {
     std::vector<Rect> shown = engine::FilterShownRuns(*sh, order);
     if (!shown.empty()) order = std::move(shown);
@@ -2227,7 +2245,15 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
     std::string text = proposal_text(p, 0, 0);
     // a column's part of a table, written as the table's (Excel 16, measured: Alt+= under a totals row proposes
     // =SUM(Table1[[#Data],[#Totals],[Qty]]))
-    if (p.up && p.totals.empty()) {
+    // in a table's data an upward total is SUBTOTAL(109,...), as its totals row's (Excel 16, measured by keys
+    // 2026-12-01: Alt+= in B3 of A1:D6 proposes =SUBTOTAL(109,B2), in D2 =SUM(Table1[@[Qty]:[Price]]))
+    const model::Table* in_t = nullptr;
+    for (const model::Table& t : *sh->tables) {
+      if (t.Data().Contains(r, c)) in_t = &t;
+    }
+    if (in_t && sub_total && p.up && p.totals.empty() && text.compare(0, f.size() + 2, "=" + f + "(") == 0) {
+      text = "=SUBTOTAL(" + std::to_string(sub_total) + "," + text.substr(f.size() + 2);
+    } else if (p.totals.empty()) {
       const std::string a1 = ref(p.range.r0, p.range.c0, p.range.r1, p.range.c1);
       if (const std::string st = TableRefFor(s, sheet, p.range, r); !st.empty() && text.find("(" + a1 + ")") != std::string::npos) {
         text.replace(text.find("(" + a1 + ")") + 1, a1.size(), st);
@@ -2250,7 +2276,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
     s.edit.pending_caret = s.edit.sel_end = s.edit.caret = s.edit.ref_end;
     s.edit.cursor_to_end = false;
   };
-  if (sel.IsCell()) return edit_cell(sel.r0, sel.c0);
+  if (sel.IsCell() || sel == AnchorOf(*sh, sel.r0, sel.c0)) return edit_cell(sel.r0, sel.c0);  // (a merged cell is one cell)
   // the whole sheet: no row below it and no column beside it for totals, and Excel 16 writes none (measured
   // 2026-11-15: it starts editing the active cell, and Escape leaves the sheet as it was); whole columns get their totals
   // in the last row and whole rows in the last column, as below. Totals in both wrote a million formulas (chaos 5324)
@@ -2367,14 +2393,17 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
     if (tr >= 0) {
       const uint32_t sr1 = last_row_in ? a.r1 - 1 : a.r1;
       for (uint32_t c = a.c0; c <= data_c1; ++c) {
-        if (whole_cols && !col_any(c, a.r0, sr1, numeric)) continue;  // an empty column to the sheet's end: no total (measured)
+        if (c != a.c0 && !col_any(c, a.r0, sr1, numeric)) continue;  // a column without a number: no total (measured)
         out.push_back({core::CellPos{static_cast<uint32_t>(tr), c}, col_total(c, a.r0, sr1)});
       }
       if (!last_row_in) grown.r1 = a.r1 + 1;
     }
     if (tc >= 0) {
       const uint32_t sc1 = last_col_in ? a.c1 - 1 : a.c1;
-      for (uint32_t r = a.r0; r <= data_r1; ++r) out.push_back({core::CellPos{r, static_cast<uint32_t>(tc)}, row_total(r, a.c0, sc1)});
+      for (uint32_t r = a.r0; r <= data_r1; ++r) {
+        if (r != a.r0 && !row_any(r, a.c0, sc1, numeric)) continue;  // a row without a number: no total (measured)
+        out.push_back({core::CellPos{r, static_cast<uint32_t>(tc)}, row_total(r, a.c0, sc1)});
+      }
       if (!last_col_in) grown.c1 = a.c1 + 1;
     }
     if (tr >= 0 && tc >= 0) out.push_back({core::CellPos{static_cast<uint32_t>(tr), static_cast<uint32_t>(tc)}, row_total(static_cast<uint32_t>(tr), a.c0, static_cast<uint32_t>(tc) - 1)});
@@ -2393,6 +2422,17 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
   }
   grown.r1 = static_cast<uint32_t>(std::min<int64_t>(grown.r1, row_limit - 1));
   grown.c1 = static_cast<uint32_t>(std::min<int64_t>(grown.c1, col_limit - 1));
+  // never into a merged cell's hidden cells (Excel 16, measured by keys 2026-12-01: Alt+= over B2:C4 with B3:C4 merged
+  // writes nothing, A2:G6 with F2:G3 merged no total in G2 and G3; they were written over what nobody sees)
+  if (!sh->merges->empty()) {
+    std::erase_if(out, [&](const auto& x) {
+      const Rect m = AnchorOf(*sh, x.first.row, x.first.col);
+      return m.r0 != x.first.row || m.c0 != x.first.col;
+    });
+  }
+  // whole rows and columns stay whole, as selected
+  if (whole_cols && sel.r0 == 0) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
+  if (whole_rows && sel.c0 == 0) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
   if (out.empty()) return;
   if (collect) {
     collect->cells = out;
@@ -2410,10 +2450,19 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect)
   auto& gv = s.FocusView().sel;
   const uint32_t ar = gv.act_r, ac = gv.act_c;
   render::SelectRange(s.FocusView(), grown);
-  if (grown.Contains(ar, ac)) gv.act_r = ar, gv.act_c = ac;
+  render::NormalizeWholeSelection(s.FocusView(), *sh);
+  if (grown.Contains(ar, ac)) gv.act_r = gv.anc_r = ar, gv.act_c = gv.anc_c = ac;
 }
 
 }  // namespace
+
+static bool FilterHidesIn(const Document& d, uint32_t sheet, const Rect& a) {
+  const model::Sheet* s = d.S(sheet);
+  for (uint32_t r = a.r0; s && r <= std::min(a.r1, s->row_limit - 1); ++r) {
+    if (engine::FilterHidRow(*s, r)) return true;
+  }
+  return false;
+}
 
 void FillSelection(AppState& s, int dir) {
   if (!s.engine) return;
@@ -2470,6 +2519,9 @@ void FillSelection(AppState& s, int dir) {
                                                                  : a;
     if (dir == 0 && d.FillDownShown(sheet, a)) {
       // a filtered list: the top row went into the rows it shows only (Excel)
+    } else if (dir == 1 && !(with_src == a) && a.r0 < a.r1 && FilterHidesIn(d, sheet, a)) {
+      // one column over rows a filter hides some of: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R over B1:B6 or
+      // E1:E6 with row 2 filtered out; over E3:E6 it fills)
     } else if (!(with_src == a) && d.CutsMerge(sheet, dir == 0 ? Rect{with_src.r0, a.c0, with_src.r0, a.c1} : Rect{a.r0, with_src.c0, a.r1, with_src.c0})) {
       // the line before it is part of a merged cell: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R in D3 beside
       // B3:C4, Ctrl+D in B5 under it; they emptied the cell)

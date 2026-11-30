@@ -629,6 +629,16 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   return true;
 }
 
+void Document::ClearFilterIn(uint32_t sheet, const Rect& rect) {
+  const Sheet* s = S(sheet);
+  if (!s || !s->autofilter->on) return;
+  const Rect f = s->autofilter->range;
+  for (const Table& t : *s->tables) {
+    if (TableOwnsSheetFilter(*s, t)) return;  // a table keeps its header, and its buttons
+  }
+  if (rect.Contains(Rect{f.r0, f.c0, f.r0, f.c1})) ClearAutoFilter(sheet);
+}
+
 void Document::ClearTablesIn(uint32_t sheet, const Rect& rect) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty()) return;
@@ -813,7 +823,8 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
   const Rect reg{top, c0, r, c1};
   // the typed cell's format: a run of three or more rows above that share one (A2:A4 bold over A5, A6: bold), the
   // nearest one; rows that differ in between break a run (A2, A4, A6 bold: none)
-  if (s->GetOwnStyle(r, c) == 0) {
+  // (a cell that shows a format already, its row's or column's too, keeps it: typed in bold column A under a plain list)
+  if (s->GetStyle(r, c) == 0) {
     int64_t run = 0, run_end = -1;
     uint32_t style = 0;
     for (int64_t rr = int64_t{r} - 1; rr >= int64_t{top}; --rr) {
@@ -990,6 +1001,8 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
           if (!below && !(had_header && r == nr.r0)) continue;
           const uint32_t st = below ? ms->GetStyle(old.r1, c) : ms->GetStyle(r, old.c1);
           if (ms->GetStyle(r, c) == st) continue;
+          // a column without a format gives none: a 0% cell under it keeps its 0% (Excel 16, measured by keys 2026-12-01)
+          if (below && (st == 0 || st == model::kStyleOwnNormal)) continue;
           // under it, only a format every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
           // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys)
           if (below) {

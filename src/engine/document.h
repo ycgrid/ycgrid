@@ -500,6 +500,9 @@ class Document : public formula::SheetResolver {
   // (measured): what named it is #REF!. Called by the UI's Delete / Clear and Python's Range.Clear / ClearContents
   // before they clear, not by ClearContents itself (a cut table moved elsewhere stays a table)
   void ClearTablesIn(uint32_t sheet, const Rect& rect);
+  // the sheet's AutoFilter whose whole header row is cleared goes away and its rows show again (Excel 16, measured by
+  // keys 2026-12-01: Delete over A1:D1 of A1:D6, or all of it)
+  void ClearFilterIn(uint32_t sheet, const Rect& rect);
   // options (style, banding, header / totals row...); turning the totals row on or off adds or removes that row
   bool UpdateTable(uint32_t sheet, uint32_t id, const std::function<void(model::Table&)>& fn);
   bool SetTableTotal(uint32_t sheet, uint32_t id, uint32_t column, int func, const std::string& label);  // func: SUBTOTAL number
@@ -1300,6 +1303,7 @@ class Document : public formula::SheetResolver {
   // formula offsets for structural changes: f maps old coordinates to new ones (-1 = deleted)
   using MapFn = std::function<int64_t(int64_t)>;
   void ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
+  uint8_t filter_shift_ = 0;  // what ShiftSheet did to a filter: 1 a criterion's column went, 2 the filter itself
   void AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
 
   Value EvaluateFormulaCell(uint64_t key, std::shared_ptr<formula::Array>* spill = nullptr);
