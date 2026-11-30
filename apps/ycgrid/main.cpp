@@ -3153,6 +3153,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   // ---- Engine ----
   g_app.engine = std::make_unique<engine::Engine>(app::NewUserWorkbook());
+  g_app.engine->selection_context = [ui_thread = std::this_thread::get_id()]() -> std::shared_ptr<const engine::Document::StepSelection> {
+    return std::this_thread::get_id() == ui_thread ? app::SelectionContext(g_app) : nullptr;
+  };
   g_app.engine->SetPublishInterval(app::Config().publish_interval_ms);
   g_app.engine->Post([cfg = app::Config()](engine::Document& d) {
     d.auto_calc = cfg.auto_calc;

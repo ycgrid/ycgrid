@@ -46,6 +46,8 @@ class Engine {
 
   std::shared_ptr<const Snapshot> Current() const { return current_.load(std::memory_order_acquire); }
 
+  // what is selected as a command is posted (the app's, on the UI thread; nothing elsewhere): Document::step_selection
+  std::function<std::shared_ptr<const Document::StepSelection>()> selection_context;
   // asynchronous command
   void Post(Task fn);
   // user action: wrapped in one undo step (label is shown in the Undo tooltip)
@@ -138,6 +140,7 @@ class Engine {
     std::function<void()> on_published;  // Sync(): called after the publish that includes this command
     BlockSink blocks;                    // from a BlockScope: counts this command's protection refusals
     std::shared_ptr<std::function<void()>> after;  // Call(): hands the result back once the refusals are counted
+    std::shared_ptr<const Document::StepSelection> sel;  // what was selected as it was posted (selection_context)
   };
   // Post, with `after` run on the engine thread right after the command's refusals are added to its BlockScope:
   // Call() answers from there, so a caller that reads its sink when Call returns sees every refusal of the call

@@ -63,7 +63,10 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
     ModifyAllButRows(sheet, rect, fn);
     return;
   }
-  if (whole_rows && rect.Count() > 1000000) {
+  // whole rows: their own style, however few. Up to 61 rows took a style cell by cell, 16,384 a row, so a bold header row
+  // sent Ctrl+End to XFD, made the scroll bar's thumb tiny and printed hundreds of empty pages (Excel 16, measured: row 12
+  // bold under A1:D6 makes the used range A1:D12)
+  if (whole_rows) {
     ModifyRowStyle(sheet, rect.r0, rect.r1, fn);
     return;
   }
@@ -193,23 +196,61 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
   auto& table = wb_.styles.mut();
-  auto& rs = s->row_styles.mut();
-  for (uint32_t r = r0; r <= r1; ++r) {
-    Style st = table.Get(rs.count(r) ? rs[r] : 0);
-    fn(st);
-    rs[r] = table.Intern(st);
-  }
-  // cells with their own style need changing too
-  std::vector<std::pair<uint32_t, uint32_t>> cells;
+  r1 = std::min(r1, s->row_limit - 1);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
+  // the columns that show another style than most in a row without one: that style is the row's now, the others' cells
+  // keep theirs, changed, as styles of their own
+  std::vector<std::pair<uint32_t, uint32_t>> crossing;  // column, the style it shows
+  uint32_t base = 0;
+  if (!s->col_styles->empty()) {
+    std::unordered_map<uint32_t, uint32_t> count;
+    count[0] = core::kMaxCols - static_cast<uint32_t>(s->col_styles->size());
+    for (const auto& [c, sid] : *s->col_styles) ++count[sid];
+    for (const auto& [sid, n] : count) {
+      if (n > count[base] || (n == count[base] && sid < base)) base = sid;
+    }
+    if (count.size() > 1) {
+      for (uint32_t c = 0; c < core::kMaxCols; ++c) {
+        const auto it = s->col_styles->find(c);
+        const uint32_t sid = it == s->col_styles->end() ? 0 : it->second;
+        if (sid != base) crossing.emplace_back(c, sid);
+      }
+    }
+  }
+  if (crossing.size() * (uint64_t{r1} - r0 + 1) > 20'000'000) crossing.clear();
+  // cells with their own style need changing too (found before the crossing cells get theirs)
+  std::vector<std::pair<uint32_t, uint32_t>> cells;
   ForEachCellInTiles(s->meta, band, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
     if (t.style[idx]) cells.emplace_back(r, c);
   });
+  std::unordered_map<uint32_t, uint32_t> changed;  // a style and what fn makes of it
+  auto after = [&](uint32_t sid) {
+    auto [it, made] = changed.try_emplace(sid, 0);
+    if (made) {
+      Style st = table.Get(sid);
+      fn(st);
+      it->second = table.Intern(st);
+    }
+    return it->second;
+  };
+  auto& rs = s->row_styles.mut();
+  for (uint32_t r = r0; r <= r1; ++r) {
+    const auto it = rs.find(r);
+    if (it != rs.end()) {
+      it->second = after(it->second);
+      continue;
+    }
+    for (const auto& [c, sid] : crossing) {
+      if (!s->GetOwnStyle(r, c)) s->SetStyle(r, c, after(sid) == 0 ? model::kStyleOwnNormal : after(sid));
+    }
+    rs[r] = after(base);
+  }
   for (auto [r, c] : cells) {
     Style st = table.Get(s->GetOwnStyle(r, c));
     fn(st);
     s->ShowStyle(r, c, table.Intern(st));
   }
+  if (s->has_used) s->Touch(r1, s->used.c0);
   RunsFollowFont(sheet, rich_before, fn);
   NoteDims(sheet, true, r0, r1);
   NoteFormat(sheet, band);

@@ -470,6 +470,7 @@
  "Arrange the open windows: tiled, horizontal, vertical or cascade.": "重新排列開啟的視窗：並排、水平、垂直或重疊顯示。",
  "Arrange\\nAll": "並排\\n顯示",
  "Array constants can only contain numbers, text, logical values or errors": "陣列常數只能包含數字、文字、邏輯值或錯誤值",
+ "Array formulas are not valid in merged cells.": "陣列公式在合併儲存格中無效。",
  "Arrow": "箭號",
  "Arrow at Beginning": "開頭箭號",
  "Arrow at End": "結尾箭號",

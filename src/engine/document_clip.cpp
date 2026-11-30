@@ -597,8 +597,11 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     paste_validation();
     s = M(sheet);
   }
-  s->Touch(dest.r0, dest.c0);
-  s->Touch(dest.r1, dest.c1);
+  // blank cells without formats pasted are nothing used (F2, Ctrl+Enter in an empty XFD5 made it the last cell)
+  if (std::any_of(clip.cells.begin(), clip.cells.end(), [](const ClipCell& x) { return x.formula || !x.value.IsEmpty() || !(x.style == model::Style{}); })) {
+    s->Touch(dest.r0, dest.c0);
+    s->Touch(dest.r1, dest.c1);
+  }
   if (clip.cut && clip.src_sheet == sheet && !clip.src.Intersects(dest)) {
     ClearAll(clip.src_sheet, clip.src, kSrcUser, false, /*to_lines=*/true);
   } else if (clip.cut) {
@@ -679,6 +682,15 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
     PasteRepeated(sheet, run.r0, a.c0, run.r1 - run.r0 + 1, 1, top);
   }
   return true;
+}
+
+bool Document::CutsMerge(uint32_t sheet, const Rect& rect) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  for (const Rect& m : *s->merges) {
+    if (m.Intersects(rect) && !rect.Contains(m)) return true;
+  }
+  return false;
 }
 
 bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir) {
@@ -1258,7 +1270,7 @@ void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vecto
   const ClipCell& cell = one.cells[0];
   const auto* f = cell.formula ? static_cast<const formula::CompiledFormula*>(cell.formula.get()) : nullptr;
   // Ctrl+Enter beside a table whose growth waits (defer_table_growth): the cells filled are the entry's too
-  if (defer_table_growth) NoteDeferredWrite(sheet, areas);
+  if (defer_table_growth && (cell.formula || !cell.value.IsEmpty())) NoteDeferredWrite(sheet, areas);
   uint64_t total = 0;
   for (const Rect& a : areas) total += a.Count();
   // undone with the whole version: undoing millions of cells one region at a time took the screen for a second
@@ -1306,16 +1318,17 @@ void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vecto
           if (FixOutOfBounds(copy, core::CellPos{dr, dc}, s->row_limit)) id = InternFormula(std::move(copy));
           s = M(sheet);
         }
-        s->SetValue(dr, dc, cell.value);
+        s->SetValue(dr, dc, cell.formula ? Value() : cell.value);  // (entered, not copied: 0 in a cycle, Excel 16, measured)
         s->SetFormula(dr, dc, id);
         RegisterFormulaCell(sheet, dr, dc, id);
-        fresh_formulas_.erase(Key(sheet, dr, dc));  // a copy: shows the copied value while a cycle keeps it (see Paste)
         if (!auto_calc) entered_.push_back(Key(sheet, dr, dc));
       }
     }
     s = M(sheet);
-    s->Touch(a.r0, a.c0);
-    s->Touch(a.r1, a.c1);
+    if (cell.formula || !cell.value.IsEmpty()) {
+      s->Touch(a.r0, a.c0);
+      s->Touch(a.r1, a.c1);
+    }
     MarkChanged(sheet, a, kSrcUser);
   }
 }
@@ -2040,6 +2053,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   if (RefuseReadOnly(sheet)) return;
   const Sheet* s0 = S(sheet);
   if (!s0) return;
+  UndoSelects(dest.Union(src));
   // direction
   int dir;  // 0 down, 1 right, 2 up, 3 left
   if (dest.r1 > src.r1) dir = 0;
@@ -2530,6 +2544,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     if (!visible_only || !hidden) slots.push_back(i);
   }
   if (slots.size() < 2) return;
+  UndoSelects(rect);  // the cells it sorts (Excel 16, measured: A2:D6, the active cell staying)
   std::vector<uint32_t> order = slots;
   auto rank = [](const Value& v) {
     if (v.IsNumeric()) return 0;

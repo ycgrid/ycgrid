@@ -66,6 +66,23 @@ uint32_t CalculatedFormula(const Sheet& s, uint32_t c, uint32_t r0, uint32_t r1,
   return id;
 }
 
+// the row whose formula a calculated column goes on with: the formula more than half of the column's data cells hold
+// (cells typed over are Excel's exceptions, the column stays calculated), or -1
+int64_t CalculatedRow(const Sheet& s, uint32_t c, uint32_t r0, uint32_t r1) {
+  std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> held;  // formula -> cells, its last row
+  for (uint32_t r = r0; r <= r1; ++r) {
+    if (const uint32_t f = s.GetFormula(r, c)) {
+      auto& h = held[f];
+      ++h.first;
+      h.second = r;
+    }
+  }
+  for (const auto& [f, h] : held) {
+    if (h.first * 2 > uint64_t{r1} - r0 + 1) return h.second;
+  }
+  return -1;
+}
+
 // a formula that may name a table: a structured reference, or a name alone (=ROWS(Table1))
 bool MayNameTable(const formula::CompiledFormula* f, bool bare_names) {
   return f && (f->key.find("T'") != std::string::npos || (bare_names && f->key.find("N'") != std::string::npos));
@@ -476,8 +493,9 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
     const Rect od = before.Data(), nd = nt->Data();
     if (od.r0 <= od.r1 && nd.r1 > od.r1) {
       for (uint32_t c = std::max(nd.c0, od.c0); c <= std::min(nd.c1, od.c1); ++c) {
-        if (!CalculatedFormula(*S(sheet), c, od.r0, od.r1)) continue;
-        const ClipData one = Copy(sheet, Rect::Cell(od.r1, c));
+        const int64_t from = CalculatedRow(*S(sheet), c, od.r0, od.r1);
+        if (from < 0) continue;
+        const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
         for (uint32_t r = od.r1 + 1; r <= nd.r1; ++r) {
           if (S(sheet)->IsEmptyCell(r, c)) Paste(sheet, r, c, one, PasteMode::Formulas);
         }
@@ -609,6 +627,16 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   changes_.push_back(CellChange{sheet, copy.range, kSrcUser});
   wb_.dirty = true;
   return true;
+}
+
+void Document::ClearFilterIn(uint32_t sheet, const Rect& rect) {
+  const Sheet* s = S(sheet);
+  if (!s || !s->autofilter->on) return;
+  const Rect f = s->autofilter->range;
+  for (const Table& t : *s->tables) {
+    if (TableOwnsSheetFilter(*s, t)) return;  // a table keeps its header, and its buttons
+  }
+  if (rect.Contains(Rect{f.r0, f.c0, f.r0, f.c1})) ClearAutoFilter(sheet);
 }
 
 void Document::ClearTablesIn(uint32_t sheet, const Rect& rect) {
@@ -795,7 +823,8 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
   const Rect reg{top, c0, r, c1};
   // the typed cell's format: a run of three or more rows above that share one (A2:A4 bold over A5, A6: bold), the
   // nearest one; rows that differ in between break a run (A2, A4, A6 bold: none)
-  if (s->GetOwnStyle(r, c) == 0) {
+  // (a cell that shows a format already, its row's or column's too, keeps it: typed in bold column A under a plain list)
+  if (s->GetStyle(r, c) == 0) {
     int64_t run = 0, run_end = -1;
     uint32_t style = 0;
     for (int64_t rr = int64_t{r} - 1; rr >= int64_t{top}; --rr) {
@@ -972,6 +1001,8 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
           if (!below && !(had_header && r == nr.r0)) continue;
           const uint32_t st = below ? ms->GetStyle(old.r1, c) : ms->GetStyle(r, old.c1);
           if (ms->GetStyle(r, c) == st) continue;
+          // a column without a format gives none: a 0% cell under it keeps its 0% (Excel 16, measured by keys 2026-12-01)
+          if (below && (st == 0 || st == model::kStyleOwnNormal)) continue;
           // under it, only a format every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
           // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys)
           if (below) {
@@ -992,9 +1023,12 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
       // of a column that holds others (values, other formulas) isn't one: Excel 16 leaves the new row empty there
       // (measured, rand3_054: =A2&B2 in F9 only of E6:G9 was copied into F10 under a write in E10)
       for (uint32_t cc = nr.c0; cc <= nr.c1; ++cc) {
-        if ((cc >= w.c0 && cc <= w.c1) || !S(sheet)->GetFormula(old.r1, cc)) continue;
-        if (body0 <= old.r1 && !CalculatedFormula(*S(sheet), cc, body0, old.r1)) continue;
-        const ClipData one = Copy(sheet, Rect::Cell(old.r1, cc));
+        if (cc >= w.c0 && cc <= w.c1) continue;
+        // (a cell of the column typed over is an exception: Tab in the last cell after 7 over its =B6*C6 still fills the
+        // new row, Excel 16, measured by keys 2026-12-01)
+        const int64_t from = body0 <= old.r1 ? CalculatedRow(*S(sheet), cc, body0, old.r1) : -1;
+        if (from < 0) continue;
+        const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), cc));
         // a run of empty cells at a time: a fill down a whole column grew the table by a million rows
         for (uint32_t rr = w.r0; rr <= w.r1;) {
           if (!S(sheet)->IsEmptyCell(rr, cc)) {
@@ -1199,7 +1233,9 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   const Table* t3 = TableById(sheet, id);
   if (t3 && at > t3->Data().r0) {
     for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
-      if (S(sheet)->GetFormula(at - 1, c)) Paste(sheet, at, c, Copy(sheet, Rect::Cell(at - 1, c)), PasteMode::Formulas);
+      const Rect body = t3->Data();  // (the new row, empty, counted among them)
+      const int64_t from = S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+      if (from >= 0) Paste(sheet, at, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c)), PasteMode::Formulas);
     }
   } else if (t3 && at == t3->Data().r0) {
     FillCalculatedColumns(sheet, at, 1);  // at the first data row: the column's formula from the rows under it (Excel)

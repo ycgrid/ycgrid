@@ -215,6 +215,7 @@ struct AppState {
     bool ok = false;
     uint32_t sheet = 0;
     Rect rect{};
+    std::shared_ptr<const engine::Document::StepSelection> sel;  // what was selected when the step was made
   };
   std::shared_ptr<UndoMove> undo_move;
   // an entry handed to a busy engine (CommitEdit) and its result (ApplyPendingCommit, each frame)
@@ -286,6 +287,7 @@ struct AppState {
   bool focus_cell = false;  // View > Focus Cell: the active cell's row and column tinted (Excel)
   bool hide_objects = false;  // Ctrl+6 / Workbook.DisplayDrawingObjects = xlHide: shapes, charts and controls aren't shown
   // the command F4 / Ctrl+Y repeat (Repeat): the last repeatable command run, kept over Undo, Redo and typing
+  bool repeat_pressed = false;  // a toggle command's state as it ran (F4 sets it again)
   std::string repeat_id;
   struct LastFill {
     bool active = false, date = false;
@@ -539,6 +541,7 @@ inline const char* const kChartWindow = TR("Chart###yc_chart");
 
 // commands_setup.cpp
 void RegisterCommands(AppState& s);
+std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s);  // what is selected, for Undo
 void ApplyUndoMove(AppState& s);  // each frame: the cells the last Undo / Redo changed, once done
 void RedoOrRepeat(AppState& s);   // Ctrl+Y and F4: Redo after an Undo, otherwise Repeat (Excel)
 void ApplyPendingCommit(AppState& s);  // each frame: an entry a busy engine refused comes back to the editor

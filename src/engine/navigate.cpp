@@ -72,6 +72,17 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
     }
     return static_cast<uint32_t>(i);
   }
+  // down from a table's blank cells: not past the table's last row (Excel 16, measured by keys 2026-12-01: E4 of A1:E6
+  // with E3:E6 blank goes to E6, not to the sheet's last row)
+  if (vertical && dir > 0) {
+    for (const model::Table& t : *s.tables) {
+      if (!t.range.Contains(r, c) || r >= t.range.r1) continue;
+      int64_t last = t.range.r1;
+      while (last > r && dims.IsHidden(last)) --last;
+      uint32_t found = 0;
+      if (last > r && (!NextNonEmpty(s, r, c, true, 1, &found) || found > t.range.r1)) return static_cast<uint32_t>(last);
+    }
+  }
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
     if (!dims.IsHidden(out)) return out;

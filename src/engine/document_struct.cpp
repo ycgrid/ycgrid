@@ -739,6 +739,16 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) circular_cells.push_back(Key(KeySheet(k), r, c));
   }
   MarkAllVolatileDirty();
+  // what the shift did to a filter (ShiftSheet): its rows shown when it went, filtered again without a deleted criterion
+  if (const uint8_t change = filter_shift_) {
+    filter_shift_ = 0;
+    if (Sheet* fs = M(sheet); fs && (change & 2)) {
+      auto& fd = fs->rows.mut();
+      for (const auto& [r, h] : fs->autofilter->hidden) fd.Hide(r, false);
+      fs->autofilter.mut() = model::AutoFilter{};
+    }
+    if (change & 1) ApplyAutoFilter(sheet);
+  }
 }
 
 void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
@@ -1031,14 +1041,36 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     }
     hidden = std::move(o);
   };
+  // a filter's criteria and sort levels stay on their columns: a column put in before one moves it, a deleted one takes
+  // its criterion along, and the rows it hid are shown again. Deleting the header row ends the filter (Excel 16, measured
+  // by keys 2026-12-01; a criterion stayed on its number and filtered another column, and the rows a deleted filter
+  // column had hidden stayed hidden with nothing filtering them)
+  auto shift_fields = [&](model::AutoFilter& af, const Rect& before, const Rect& after) {
+    if (rows || (band && (band->r0 > before.r0 || band->r1 < before.r1))) return;
+    const size_t had = af.columns.size();
+    auto moved = [&](uint32_t field, uint32_t* to) {
+      int64_t x;
+      if (!MapIdx(sp, before.c0 + field, &x) || x < after.c0 || x > after.c1) return false;
+      *to = static_cast<uint32_t>(x - after.c0);
+      return true;
+    };
+    std::erase_if(af.columns, [&](model::FilterColumn& c) { return !moved(c.field, &c.field); });
+    std::erase_if(af.sort_levels, [&](model::SortLevel& l) { return !moved(l.col, &l.col); });
+    if (af.columns.size() != had) filter_shift_ |= 1;
+  };
   if (s->autofilter->on || !s->autofilter->hidden.empty()) {
     Rect r2;
-    if (!s->autofilter->on || map_rect(s->autofilter->range, &r2)) {
-      model::AutoFilter& af = s->autofilter.mut();
-      if (af.on) af.range = r2;
-      shift_hidden(af.hidden);
-    } else {
-      s->autofilter.mut() = model::AutoFilter{};
+    const Rect before = s->autofilter->range;
+    const bool header_gone = s->autofilter->on && rows && delta < 0 && before.r0 >= at && before.r0 < at - delta &&
+                             (!band || (band->c0 <= before.c0 && band->c1 >= before.c1));
+    model::AutoFilter& af = s->autofilter.mut();
+    const bool left = !af.on || map_rect(before, &r2);
+    shift_hidden(af.hidden);
+    if (!left || header_gone) {
+      filter_shift_ |= 2;
+    } else if (af.on) {
+      af.range = r2;
+      shift_fields(af, before, r2);
     }
   }
   // an advanced filter's list (filtered in place) moves with its cells whether or not it hides rows now, and is
@@ -1060,6 +1092,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       model::Table nt = t;
       nt.range = r2;
       shift_hidden(nt.filter.hidden);
+      shift_fields(nt.filter, t.range, r2);
       // its columns deleted (whole columns, or cells shifted left across all its rows): their entries go, so the
       // others keep their names, and what points at them becomes #REF! once the cells have moved (Excel 16, measured:
       // =SUM(Table1[w]) is =SUM(#REF!) however the column went, and a column named w later doesn't take it over)
@@ -1251,6 +1284,19 @@ void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t fir
     }
     return;
   }
+  // cells beside a formatted line (a bold row above them) show its format too, as cells of their own lines
+  if (!whole) {
+    if (const auto it = dim_styles->find(from); it != dim_styles->end()) {
+      for (uint32_t k = lo; k <= hi; ++k) {
+        const uint32_t id = rows ? s.GetStyle(from, k) : s.GetStyle(k, from);
+        for (uint32_t i = 0; i < count; ++i) {
+          if (rows) s.ShowStyle(first + i, k, id);
+          else s.ShowStyle(k, first + i, id);
+        }
+      }
+      return;
+    }
+  }
   for (uint32_t k = lo; s.has_used && k <= end; ++k) {
     const uint32_t id = rows ? s.GetOwnStyle(from, k) : s.GetOwnStyle(k, from);
     if (!id) continue;
@@ -1324,7 +1370,21 @@ void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count
     const uint32_t below = at + count;
     if (at > body.r0) {  // between two of its data rows
       for (uint32_t c = body.c0; c <= body.c1; ++c) {
-        if (same(c, at - 1, below)) cols.emplace_back(c, at - 1);
+        if (same(c, at - 1, below)) {
+          cols.emplace_back(c, at - 1);
+          continue;
+        }
+        // a cell of the column typed over next to them is an exception, the column stays calculated (Excel 16, measured
+        // by keys 2026-12-01: text typed over D3's =B3*C3, then a row inserted above it, =B3*C3 in the new D3)
+        uint32_t lo = body.r0, hi = body.r1;
+        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> held;  // formula -> cells, its last row
+        for (uint32_t r = lo; r <= hi; ++r) {
+          if (r >= at && r < below) continue;
+          if (const uint32_t f = s->GetFormula(r, c)) ++held[f].first, held[f].second = r;
+        }
+        for (const auto& [f, h] : held) {
+          if (uint64_t{h.first} * 2 > uint64_t{hi} - lo + 1 - count) cols.emplace_back(c, h.second);
+        }
       }
       continue;
     }
@@ -1402,6 +1462,8 @@ bool Document::RefuseInsertCells(uint32_t sheet, const Rect& rect, bool shift_do
     const uint32_t hi = std::min(shift_down ? rect.c1 : rect.r1, shift_down ? s->used.c1 : s->used.r1);
     uint64_t styled = 0;
     for (uint32_t k = lo; k <= hi; ++k) styled += (shift_down ? s->GetOwnStyle(from - 1, k) : s->GetOwnStyle(k, from - 1)) != 0;
+    const auto& line = shift_down ? *s->row_styles : *s->col_styles;
+    if (line.count(from - 1)) styled = shift_down ? rect.Cols() : rect.Rows();
     if (styled * static_cast<uint64_t>(shift_down ? rect.Rows() : rect.Cols()) > 20'000'000) {
       CountBlock(BlockReason::TooLarge);
       block_sheet_ = sheet;

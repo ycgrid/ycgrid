@@ -60,7 +60,7 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     py = [PY, "-E", "-s"]
     par = []
     for m in MODULES:
-        if m == "test_live":
+        if m in ("test_live", "test_excel_keys"):
             for c in test_classes(m):
                 par.append((f"python:{m}.{c}", py + ["-m", "unittest", f"tests.{m}.{c}"], os.path.join(ROOT, "python")))
         else:

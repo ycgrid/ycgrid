@@ -790,7 +790,18 @@ void RegisterDataCommands(AppState& s) {
       const uint32_t sid = s.focus_sheet;
       // every area of the selection: Ctrl+[ again after Ctrl+[ on =B4+C3 goes on from B4 and C3 (Excel 16, measured
       // by keys 2026-11-29); only the active area's cell was asked, and a value there found nothing
-      const std::vector<Rect> srcs = s.FocusView().sel.areas;
+      const auto& audit_sel = s.FocusView().sel;
+      std::vector<Rect> srcs = audit_sel.areas;
+      for (Rect& src : srcs) {  // a spilled value's formula is its anchor's (Excel, measured)
+        uint32_t ar = 0, ac = 0;
+        if (prec && src.IsCell() && !sh->spills->empty() && sh->SpillAt(src.r0, src.c0, &ar, &ac)) src = Rect::Cell(ar, ac);
+      }
+      // Ctrl+[ with a value or a blank active does nothing, whatever else is selected (Excel 16, measured by keys
+      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2)
+      if (prec && !sh->GetFormula(audit_sel.act_r, audit_sel.act_c) && !(!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr))) {
+        s.SetStatus(TR("No cells were found."));
+        return;
+      }
       std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
         std::vector<Rect> out;
         for (const Rect& src : srcs) {
