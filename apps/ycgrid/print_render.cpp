@@ -81,6 +81,18 @@ class Gdi {
     RECT r{Tw(x) - w / 2, Tw(y0), Tw(x) - w / 2 + w, Tw(y1)};
     Band(r, c);
   }
+  // 45 degree stripes inside a rectangle
+  void Stripes(double x0, double y0, double x1, double y1, bool down, bool up, double step, double w_pt, COLORREF c) {
+    const int saved = ::SaveDC(dc_);
+    ::IntersectClipRect(dc_, Tw(x0), Tw(y0), Tw(x1), Tw(y1));
+    const double h = y1 - y0;
+    for (double k = -h; k < x1 - x0; k += step) {
+      if (down) Line(x0 + k, y0, x0 + k + h, y1, w_pt, Ink(c));
+      if (up) Line(x0 + k, y1, x0 + k + h, y0, w_pt, Ink(c));
+    }
+    ::RestoreDC(dc_, saved);
+  }
+
   void Line(double x0, double y0, double x1, double y1, double w_pt, COLORREF c) {
     LOGBRUSH lb{BS_SOLID, c, 0};
     HPEN pen = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT, static_cast<DWORD>(std::max(min_tw_, Tw(w_pt))), &lb, 0, nullptr);
@@ -253,12 +265,6 @@ void FillCell(Gdi& g, double x0, double y0, double x1, double y1, const model::S
     case FillPattern::Gray125: mix = 0.125; break;
     case FillPattern::Gray0625: mix = 0.0625; break;
     case FillPattern::SemiGray75: mix = 0.6; break;
-    case FillPattern::Down:
-    case FillPattern::Up:
-    case FillPattern::Checker: mix = 0.4; break;
-    case FillPattern::LightDown:
-    case FillPattern::LightUp:
-    case FillPattern::CrissCross: mix = 0.25; break;
     default: break;
   }
   g.Fill(x0, y0, x1, y1, mix > 0 ? Mix(c1, pc, mix) : c1);
@@ -270,6 +276,10 @@ void FillCell(Gdi& g, double x0, double y0, double x1, double y1, const model::S
   if (st.pattern == FillPattern::Vertical || st.pattern == FillPattern::LightVertical || st.pattern == FillPattern::Grid) {
     for (double x = x0; x < x1; x += step) g.Fill(x, y0, std::min(x1, x + w), y1, pc);
   }
+  // diagonal stripes, as on the screen (they printed as a flat tint)
+  const bool down = st.pattern == FillPattern::Down || st.pattern == FillPattern::LightDown || st.pattern == FillPattern::Checker || st.pattern == FillPattern::CrissCross;
+  const bool up = st.pattern == FillPattern::Up || st.pattern == FillPattern::LightUp || st.pattern == FillPattern::Checker || st.pattern == FillPattern::CrissCross;
+  if (down || up) g.Stripes(x0, y0, x1, y1, down, up, step * 1.4, w, pc);
 }
 
 // one row or column printed on the page: its index, position and size in points (paper coordinates)
@@ -312,19 +322,33 @@ void DrawBorder(Gdi& g, model::LineStyle ls, COLORREF c, double x0, double y0, d
       else g.VLine(x0, y0 + t, y0 + e, w, c);
     }
   };
+  // a dash and one or two dots (Excel's dash-dot and dash-dot-dot)
+  auto dash_dots = [&](int dots, double w) {
+    const double len = horizontal ? x1 - x0 : y1 - y0;
+    auto seg = [&](double t, double n) {
+      if (t >= len) return;
+      const double e = std::min(len, t + n);
+      if (horizontal) g.HLine(x0 + t, x0 + e, y0, w, c);
+      else g.VLine(x0, y0 + t, y0 + e, w, c);
+    };
+    for (double t = 0; t < len; t += 9.0 + 4.5 * dots) {
+      seg(t, 6.75);
+      for (int k = 0; k < dots; ++k) seg(t + 9.0 + 4.5 * k, 2.25);
+    }
+  };
   switch (ls) {
     case LineStyle::None: break;
     case LineStyle::Thin: solid(thin, 0); break;
     case LineStyle::Hair: dashed(0.75, 0.75, thin); break;
     case LineStyle::Dotted: dashed(thin, thin * 2, thin); break;
     case LineStyle::Dashed: dashed(2.25, 0.75, thin); break;
-    case LineStyle::DashDot: dashed(4.5, 1.5, thin); break;
-    case LineStyle::DashDotDot: dashed(4.5, 2.25, thin); break;
+    case LineStyle::DashDot: dash_dots(1, thin); break;
+    case LineStyle::DashDotDot: dash_dots(2, thin); break;
     case LineStyle::Medium: solid(med, 0); break;
-    case LineStyle::MediumDashed:
+    case LineStyle::MediumDashed: dashed(6.75, 2.25, med); break;
     case LineStyle::MediumDashDot:
-    case LineStyle::MediumDashDotDot:
-    case LineStyle::SlantDashDot: dashed(4.5, 1.5, med); break;
+    case LineStyle::SlantDashDot: dash_dots(1, med); break;
+    case LineStyle::MediumDashDotDot: dash_dots(2, med); break;
     case LineStyle::Thick: solid(thick, 0); break;
     case LineStyle::Double:
       solid(thin, -thin);
@@ -542,13 +566,14 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       ang -= sweep;
     }
     if (ch.type == ChartType::Doughnut) {
+      const double hole = std::clamp(ch.hole_size, 10, 90) / 100.0;
       HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, RGB(255, 255, 255));
-      ::Ellipse(g.dc(), Tw(cx - r * 0.5), Tw(cy - r * 0.5), Tw(cx + r * 0.5), Tw(cy + r * 0.5));
+      ::Ellipse(g.dc(), Tw(cx - r * hole), Tw(cy - r * hole), Tw(cx + r * hole), Tw(cy + r * hole));
       g.Restore(op, ob);
     }
     return;
   }
-  // value range
+  // what each series is drawn at: its values, on top of the ones before them when stacked, shares when 100% stacked
   const bool horizontal = engine::IsHorizontalBar(ch.type), stock = engine::IsStockType(ch.type);
   const size_t ns = v.series.size();
   std::vector<ChartType> types(ns);
@@ -562,45 +587,116 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     }
   }
   const bool scatter = engine::IsScatterType(ch.type) && nbars == 0;
+  auto shown = [&](size_t si) { return si >= ch.series.size() || !ch.series[si].filtered; };
   size_t n = 0;
-  double lo = 1e300, hi = -1e300, xlo = 1e300, xhi = -1e300;
-  std::vector<double> stack_pos, stack_neg;
+  for (size_t si = 0; si < ns; ++si) n = std::max(n, static_cast<size_t>(std::max(0, v.series[si].N())));
+  std::vector<std::vector<double>> tops(ns), bases(ns);
+  double xlo = 1e300, xhi = -1e300;
   const bool vstock = ch.type == ChartType::StockVHLC || ch.type == ChartType::StockVOHLC;  // the volume has its own scale
-  for (size_t si = 0; si < ns; ++si) {
-    const auto& se = v.series[si];
-    const int m = se.N();
-    n = std::max(n, static_cast<size_t>(std::max(0, m)));
-    if (vstock && si == 0) continue;
-    const bool st = stacked && engine::IsBarType(types[si]);
-    for (int i = 0; i < m; ++i) {
-      const double y = se.Y()[i];
-      if (!std::isfinite(y)) continue;
-      if (st) {
-        if (stack_pos.size() <= static_cast<size_t>(i)) stack_pos.resize(static_cast<size_t>(i) + 1, 0), stack_neg.resize(static_cast<size_t>(i) + 1, 0);
-        (y >= 0 ? stack_pos[static_cast<size_t>(i)] : stack_neg[static_cast<size_t>(i)]) += y;
-      } else {
-        lo = std::min(lo, y);
-        hi = std::max(hi, y);
+  {
+    auto family = [&](size_t si) { return engine::IsBarType(types[si]) ? 0 : engine::IsAreaType(types[si]) ? 1 : 2; };
+    std::vector<double> total[3][2], up[3][2], down[3][2];
+    for (size_t si = 0; si < ns; ++si) {
+      if (!shown(si) || !engine::IsPercentType(types[si])) continue;
+      auto& t = total[family(si)][v.series[si].axis == 1];
+      t.resize(n, 0.0);
+      for (int i = 0; i < v.series[si].N(); ++i) {
+        if (std::isfinite(v.series[si].Y()[i])) t[static_cast<size_t>(i)] += std::fabs(v.series[si].Y()[i]);
       }
-      const double x = se.X()[i];
-      if (std::isfinite(x)) xlo = std::min(xlo, x), xhi = std::max(xhi, x);
+    }
+    for (size_t si = 0; si < ns; ++si) {
+      const auto& se = v.series[si];
+      const int m = se.N();
+      tops[si].assign(static_cast<size_t>(std::max(0, m)), std::nan(""));
+      bases[si].assign(static_cast<size_t>(std::max(0, m)), 0.0);
+      if (!shown(si)) continue;
+      const int f = family(si), gr = se.axis == 1 ? 1 : 0;
+      auto &u = up[f][gr], &d = down[f][gr];
+      u.resize(n, 0.0), d.resize(n, 0.0);
+      for (int i = 0; i < m; ++i) {
+        const size_t k = static_cast<size_t>(i);
+        double y = se.Y()[i];
+        const double x = se.X()[i];
+        if (std::isfinite(y) && std::isfinite(x)) xlo = std::min(xlo, x), xhi = std::max(xhi, x);
+        if (!engine::IsStackedType(types[si])) {
+          if (std::isfinite(y)) tops[si][k] = y;
+          continue;
+        }
+        if (!std::isfinite(y)) y = 0;
+        if (engine::IsPercentType(types[si])) y = k < total[f][gr].size() && total[f][gr][k] > 0 ? y / total[f][gr][k] : 0;
+        auto& acc = y >= 0 || f != 0 ? u : d;
+        bases[si][k] = acc[k];
+        acc[k] += y;
+        tops[si][k] = acc[k];
+      }
     }
   }
-  for (double s : stack_pos) hi = std::max(hi, s);
-  for (double s : stack_neg) lo = std::min(lo, s);
-  if (n == 0 || lo > hi) return;
-  if (nbars || ch.type == ChartType::Area) lo = std::min(lo, 0.0), hi = std::max(hi, 0.0);
-  if (!ch.val_axis.min_auto) lo = ch.val_axis.min;
-  if (!ch.val_axis.max_auto) hi = ch.val_axis.max;
-  if (hi <= lo) hi = lo + 1;
-  const double step = ch.val_axis.major > 0 && (hi - lo) / ch.val_axis.major <= 60 ? ch.val_axis.major : NiceStep(hi - lo);
-  if (ch.val_axis.min_auto) lo = std::floor(lo / step) * step;
-  if (ch.val_axis.max_auto) hi = std::ceil(hi / step) * step;
-  if (scatter && (xhi <= xlo)) xlo = 1, xhi = static_cast<double>(n);
+  // the primary and the secondary value axis, as on the screen (engine::NiceAxis)
+  const double chart_h = (y1 - y0) / std::max(0.01, sc), chart_w = (x1 - x0) / std::max(0.01, sc);
+  auto divisions = [&](bool across) {
+    return across ? static_cast<int>(std::clamp(std::round((chart_w - 45) / 36), 1.0, 10.0)) : static_cast<int>(std::clamp(std::floor((chart_h - 75) / 10.5), 1.0, 10.0));
+  };
+  struct Scale {
+    double lo = 0, hi = 1, step = 0.2;
+    bool on = false, pct = false;
+  };
+  auto plan = [&](const model::ChartAxisFormat& a, int group) {
+    Scale sv;
+    double dlo = 1e300, dhi = -1e300;
+    for (size_t si = 0; si < ns; ++si) {
+      if ((v.series[si].axis == 1) != (group == 1) && !stock) continue;
+      if (vstock && si == 0) continue;
+      sv.pct = sv.pct || engine::IsPercentType(types[si]);
+      for (double t : tops[si]) {
+        if (std::isfinite(t)) dlo = std::min(dlo, t), dhi = std::max(dhi, t);
+      }
+    }
+    if (dlo > dhi) return sv;
+    sv.on = true;
+    if (sv.pct) {
+      engine::PercentAxis(dlo, dhi, &sv.lo, &sv.hi, &sv.step, divisions(horizontal));
+    } else {
+      engine::NiceAxis(dlo, dhi, &sv.lo, &sv.hi, &sv.step, scatter ? 0.05 : 0.5, divisions(horizontal));
+    }
+    if (!a.min_auto) sv.lo = a.min;
+    if (!a.max_auto) sv.hi = a.max;
+    if (sv.hi <= sv.lo) sv.hi = sv.lo + 1;
+    if (a.major > 0 && (sv.hi - sv.lo) / a.major <= 60) sv.step = a.major;
+    while ((sv.hi - sv.lo) / sv.step > 60) sv.step *= 2;
+    return sv;
+  };
+  const Scale s1 = plan(ch.val_axis, 0), s2 = stock ? Scale{} : plan(ch.val_axis2, 1);
+  if (n == 0 || (!s1.on && !s2.on)) return;
+  const double lo = s1.lo, hi = s1.hi, step = s1.step;
+  double xstep = 1;
+  if (scatter && xhi >= xlo) {
+    double a = 0, b = 1;
+    engine::NiceAxis(xlo, xhi, &a, &b, &xstep, 0.05, divisions(true));
+    xlo = ch.cat_axis.min_auto ? a : ch.cat_axis.min;
+    xhi = ch.cat_axis.max_auto ? b : ch.cat_axis.max;
+    if (ch.cat_axis.major > 0 && (xhi - xlo) / ch.cat_axis.major <= 60) xstep = ch.cat_axis.major;
+  }
+  if (xhi <= xlo) xlo = 1, xhi = static_cast<double>(std::max<size_t>(2, n));
   // plot area: room for the value labels
-  double label_w = 0;
-  for (double t = lo; t <= hi + step * 0.01 && ch.val_axis.visible; t += step)
-    label_w = std::max(label_w, g.Width(ch.val_axis.number_format.empty() ? Num(t) : Wide(engine::FormatChartNumber(t, ch.val_axis.number_format))));
+  auto axis_text = [&](const model::ChartAxisFormat& a, const Scale& sv, double t) {
+    if (std::fabs(t) < sv.step * 1e-9) t = 0;
+    const double du = a.display_unit > 0 ? a.display_unit : 1;
+    std::string fmt = a.number_format;
+    if (fmt.empty() && sv.pct) fmt = "0%";
+    if (fmt.empty()) {
+      for (const auto& se : v.series) {
+        if ((se.axis == 1) == (&a == &ch.val_axis2) && !se.fmt.empty()) {
+          fmt = se.fmt;
+          break;
+        }
+      }
+    }
+    return Wide(engine::FormatChartNumber(t / du, fmt));
+  };
+  double label_w = 0, label_w2 = 0;
+  for (double t = lo; t <= hi + step * 0.01 && ch.val_axis.visible; t += step) label_w = std::max(label_w, g.Width(axis_text(ch.val_axis, s1, t)));
+  const bool axis2 = s2.on && !horizontal;
+  for (double t = s2.lo; axis2 && t <= s2.hi + s2.step * 0.01 && ch.val_axis2.visible; t += s2.step) label_w2 = std::max(label_w2, g.Width(axis_text(ch.val_axis2, s2, t)));
   // Multi-level Category Labels: the inner labels by the axis, the outer levels in rows below (columns beside)
   const std::vector<std::vector<std::string>> levels = scatter ? std::vector<std::vector<std::string>>{} : engine::ChartCategoryLevels(ch, v, n);
   size_t nlev = 0;
@@ -627,17 +723,22 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
   const std::string& bottom_text = horizontal ? v.val_title : v.cat_title;
   const bool left_title = left_axis.has_title && !left_text.empty(), bottom_title = bottom_axis.has_title && !bottom_text.empty();
   const double title_room = lh * 1.2;
-  const double px0 = x0 + pad + (left_title ? title_room : 0) + (horizontal ? std::min(cat_w, (x1 - x0) / 3) + 4 * sc : label_w + 4 * sc), px1 = x1 - pad,
+  const double px0 = x0 + pad + (left_title ? title_room : 0) + (horizontal ? std::min(cat_w, (x1 - x0) / 3) + 4 * sc : label_w + 4 * sc), px1 = x1 - pad - (axis2 ? label_w2 + 4 * sc : 0),
                py0 = top + lh * 0.5, py1 = bottom - lh - 2 * sc - (bottom_title ? title_room : 0) - (horizontal || nlev < 2 ? 0.0 : lh * static_cast<double>(nlev - 1));
   if (px1 <= px0 || py1 <= py0) return;
   if (left_title) g.RotatedText(Wide(left_text), x0 + pad, py0, x0 + pad + lh, py1, 1, 1, 90, text, nullptr);
   if (bottom_title) g.Text(Wide(bottom_text), px0, py1 + lh + 4 * sc, px1, py1 + lh + 4 * sc + lh, 1, 0, false, text);
   if (ch.plot_fill) g.Fill(px0, py0, px1, py1, g.Ink(ArgbRef(ch.plot_fill, RGB(255, 255, 255))));
-  auto val_text = [&](double t) { return ch.val_axis.number_format.empty() ? Num(t) : Wide(engine::FormatChartNumber(t, ch.val_axis.number_format)); };
-  auto vy = [&](double t) { return py1 - (t - lo) / (hi - lo) * (py1 - py0); };
-  auto vx = [&](double t) { return px0 + (t - lo) / (hi - lo) * (px1 - px0); };
+  auto val_text = [&](double t) { return axis_text(ch.val_axis, s1, t); };
+  // values kept inside the plot area
+  auto vy = [&](double t) { return py1 - std::clamp((t - lo) / (hi - lo), 0.0, 1.0) * (py1 - py0); };
+  auto vx = [&](double t) { return px0 + std::clamp((t - lo) / (hi - lo), 0.0, 1.0) * (px1 - px0); };
+  auto vy2 = [&](double t) { return py1 - std::clamp((t - s2.lo) / (s2.hi - s2.lo), 0.0, 1.0) * (py1 - py0); };
+  auto on2 = [&](size_t si) { return axis2 && v.series[si].axis == 1; };
+  for (double t = s2.lo; axis2 && ch.val_axis2.visible && t <= s2.hi + s2.step * 0.01; t += s2.step)
+    g.Text(axis_text(ch.val_axis2, s2, t), px1 + 4 * sc, vy2(t) - lh / 2, px1 + 4 * sc + label_w2 + 2, vy2(t) + lh / 2, 0, 1, false, text);
   // gridlines and value labels
-  for (double t = lo; t <= hi + step * 0.01; t += step) {
+  for (double t = lo; s1.on && t <= hi + step * 0.01; t += step) {
     if (horizontal) {
       if (ch.val_axis.gridlines) g.VLine(vx(t), py0, py1, 0.5, RGB(0xD9, 0xD9, 0xD9));
       if (ch.val_axis.visible) g.Text(val_text(t), vx(t) - 30 * sc, py1 + 2 * sc, vx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
@@ -660,7 +761,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       const double f = i - static_cast<double>(k);
       at = date_at(k) + (f > 0 ? (date_at(k + 1) - date_at(k)) * f : 0.0);
     }
-    return (horizontal ? py0 : px0) + slot * (at + 0.5);
+    return horizontal ? (ch.cat_axis.reverse ? py0 + slot * (at + 0.5) : py1 - slot * (at + 0.5)) : px0 + slot * (at + 0.5);  // (bars go up, as on the screen)
   };
   auto sx = [&](double x) { return px0 + (x - xlo) / (xhi - xlo) * (px1 - px0); };
   // category labels (at most ~12)
@@ -724,8 +825,8 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     }
   }
   if (scatter) {
-    const double xs = NiceStep(xhi - xlo);
-    for (double t = std::ceil(xlo / xs) * xs; t <= xhi + xs * 0.01; t += xs) g.Text(Num(t), sx(t) - 30 * sc, py1 + 2 * sc, sx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
+    const double xs = xstep;
+    for (double t = std::ceil(xlo / xs - 1e-9) * xs; t <= xhi + xs * 0.01; t += xs) g.Text(Num(std::fabs(t) < xs * 1e-9 ? 0.0 : t), sx(t) - 30 * sc, py1 + 2 * sc, sx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
   }
   if (stock) {  // [volume,] [open,] high, low, close: as on the screen (up / down bars, high-low lines, ticks)
     const bool ohlc = ch.type == ChartType::StockOHLC || ch.type == ChartType::StockVOHLC;
@@ -773,53 +874,57 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     double a;
     if (scatter || v.series[si].numeric_x) a = sx(x_data);
     else a = cat(i0);
-    const double b = horizontal ? vx(y) : vy(y);
+    const double b = horizontal ? vx(y) : on2(si) ? vy2(y) : vy(y);
     return std::pair<double, double>{horizontal ? b : a, horizontal ? a : b};
   };
-  std::vector<double> acc_pos(n, 0), acc_neg(n, 0);
-  const double group = slot * 0.7, bw = stacked ? group : group / static_cast<double>(std::max<size_t>(1, nbars));
+  // Gap Width and Series Overlap, as on the screen
+  const double gap = std::clamp(ch.gap_width, 0, 500) / 100.0, ov = stacked ? 1.0 : std::clamp(ch.overlap, -100, 100) / 100.0;
+  size_t drawn_bars = 0;
+  for (size_t si = 0; si < ns; ++si) drawn_bars += engine::IsBarType(types[si]) ? 1 : 0;
+  const double span = stacked ? 1.0 : 1.0 + static_cast<double>(std::max<size_t>(1, drawn_bars) - 1) * (1 - ov);
+  const double bw = slot / (span + gap), group = bw * span;
   size_t bar_k = 0;
   // bars first, then lines on top
   for (int pass = 0; pass < 2; ++pass) {
     for (size_t si = 0; si < ns; ++si) {
       const auto& se = v.series[si];
       const bool bar = engine::IsBarType(types[si]);
-      if ((pass == 0) != bar) continue;
+      if ((pass == 0) != bar || !shown(si)) continue;
       const COLORREF c = g.Ink(color_of(si));
       const int m = se.N();
       const model::ChartSeries* def = si < ch.series.size() ? &ch.series[si] : nullptr;
       std::vector<std::pair<double, double>> centers(static_cast<size_t>(std::max(0, m)), {std::nan(""), std::nan("")});  // drawn point (x, y) for labels / error bars
       if (bar) {
-        const double off = stacked ? -group / 2 : -group / 2 + bw * static_cast<double>(bar_k++);
+        const double off = stacked ? -bw / 2 : -group / 2 + bw * (1 - ov) * static_cast<double>(bar_k);
+        ++bar_k;
         for (int i = 0; i < m && static_cast<size_t>(i) < n; ++i) {
-          const double val = se.Y()[i];
-          if (!std::isfinite(val)) continue;
-          double a = 0, b = val;
-          if (stacked) {
-            double& base = val >= 0 ? acc_pos[static_cast<size_t>(i)] : acc_neg[static_cast<size_t>(i)];
-            a = base;
-            b = base + val;
-            base = b;
-          }
-          const double c0 = cat(i) + off;
+          const double b = tops[si][static_cast<size_t>(i)], a = stacked ? bases[si][static_cast<size_t>(i)] : 0.0;
+          if (!std::isfinite(b)) continue;
+          // the first series of a group of bars is the lowest one
+          const double c0 = horizontal && !ch.cat_axis.reverse ? cat(i) - off - bw : cat(i) + off;
           if (horizontal) g.Fill(vx(std::min(a, b)), c0, vx(std::max(a, b)), c0 + bw, c);
+          else if (on2(si)) g.Fill(c0, vy2(std::max(a, b)), c0 + bw, vy2(std::min(a, b)), c);
           else g.Fill(c0, vy(std::max(a, b)), c0 + bw, vy(std::min(a, b)), c);
           const double mid = stacked ? (a + b) / 2 : b;
-          centers[static_cast<size_t>(i)] = horizontal ? std::pair<double, double>{vx(mid), c0 + bw / 2} : std::pair<double, double>{c0 + bw / 2, vy(mid)};
+          centers[static_cast<size_t>(i)] = horizontal ? std::pair<double, double>{vx(mid), c0 + bw / 2} : std::pair<double, double>{c0 + bw / 2, on2(si) ? vy2(mid) : vy(mid)};
         }
       } else {
         std::vector<POINT> pts;
         for (int i = 0; i < m; ++i) {
-          if (!std::isfinite(se.Y()[i])) continue;
-          const auto p = place(si, se.X()[i], i, se.Y()[i]);
+          const double top_y = tops[si][static_cast<size_t>(i)];
+          if (!std::isfinite(top_y)) continue;
+          const auto p = place(si, se.X()[i], i, top_y);
           centers[static_cast<size_t>(i)] = p;
           pts.push_back(POINT{Tw(p.first), Tw(p.second)});
         }
         if (!pts.empty()) {
-          if (types[si] == ChartType::Area) {
+          if (engine::IsAreaType(types[si])) {
             std::vector<POINT> poly = pts;
-            poly.push_back(POINT{pts.back().x, Tw(vy(std::max(lo, 0.0)))});
-            poly.push_back(POINT{pts.front().x, Tw(vy(std::max(lo, 0.0)))});
+            for (int i = m; i-- > 0;) {  // back along what it stands on
+              if (!std::isfinite(tops[si][static_cast<size_t>(i)])) continue;
+              const auto p = place(si, se.X()[i], i, engine::IsStackedType(types[si]) ? bases[si][static_cast<size_t>(i)] : 0.0);
+              poly.push_back(POINT{Tw(p.first), Tw(p.second)});
+            }
             HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, c);
             ::Polygon(g.dc(), poly.data(), static_cast<int>(poly.size()));
             g.Restore(op, ob);
@@ -1757,7 +1862,9 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     o.numeric = fr.numeric || v.IsNumeric();
     o.centered = v.IsBool() || v.IsError();  // General centers TRUE, FALSE and errors, and they never overflow
     o.color = fr.color;
-    if (fr.fill_at >= 0 && !fr.fill.empty() && fr.fill_at <= static_cast<int>(fr.text.size())) {
+    const bool wide = (o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 2 * pad;
+    if (wide) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
+    if (!wide && fr.fill_at >= 0 && !fr.fill.empty() && fr.fill_at <= static_cast<int>(fr.text.size())) {
       // *x: x repeats until the text spans the cell (an accounting format's $ at the left, the number at the right)
       const double w = g.Width(o.text), fw = g.Width(Wide(fr.fill)), room = cell_w - 2 * pad;
       if (fw > 0 && w < room) {
@@ -1766,7 +1873,6 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         o.text = Wide(fr.text.substr(0, static_cast<size_t>(fr.fill_at)) + run + fr.text.substr(static_cast<size_t>(fr.fill_at)));
       }
     }
-    if ((o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
     return o;
   };
   auto text_color = [&](const model::Style& st, const CellOut& o) -> COLORREF {
@@ -1872,7 +1978,18 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         const double m = 1.5 * sc;
         const double w = cs.size - 2 * m, axis = cs.pos + m + w * vis.bar_axis, len = w * vis.bar;
         const double x0 = vis.bar_negative ? axis - len : axis, x1 = vis.bar_negative ? axis : axis + len;
-        g.Fill(x0, rs.pos + m, x1, rs.pos + rs.size - m, Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color));
+        const COLORREF bc = Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color);
+        if (vis.bar_gradient) {
+          const int steps = 24;  // from the axis out, to white
+          for (int k = 0; k < steps; ++k) {
+            const double f0 = static_cast<double>(k) / steps, f1 = static_cast<double>(k + 1) / steps;
+            const COLORREF cc = Mix(bc, RGB(255, 255, 255), 0.9 * (f0 + f1) / 2);
+            if (vis.bar_negative) g.Fill(x1 - (x1 - x0) * f1, rs.pos + m, x1 - (x1 - x0) * f0, rs.pos + rs.size - m, cc);
+            else g.Fill(x0 + (x1 - x0) * f0, rs.pos + m, x0 + (x1 - x0) * f1, rs.pos + rs.size - m, cc);
+          }
+        } else {
+          g.Fill(x0, rs.pos + m, x1, rs.pos + rs.size - m, bc);
+        }
       }
       if (vis.icon >= 0) {
         const int n = model::IconSetCount(vis.icon_style);

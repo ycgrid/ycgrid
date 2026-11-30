@@ -626,19 +626,33 @@ void DrawBorderLine(ImDrawList* dl, model::LineStyle ls, ImU32 col, ImVec2 a, Im
     }
   };
   const float one = std::max(1.0f, std::floor(s));
+  // a dash of nine and one or two dots of three, three apart (Excel's dash-dot and dash-dot-dot)
+  auto dash_dots = [&](int dots, float w0, float w1) {
+    const float len = horizontal ? b.x - a.x : b.y - a.y;
+    auto seg = [&](float t, float n) {
+      if (t >= len) return;
+      const float e = std::min(len, t + n);
+      if (horizontal) dl->AddRectFilled(ImVec2(a.x + t, a.y + w0), ImVec2(a.x + e, a.y + w1), col);
+      else dl->AddRectFilled(ImVec2(a.x + w0, a.y + t), ImVec2(a.x + w1, a.y + e), col);
+    };
+    for (float t = 0; t < len; t += (12.0f + 6.0f * static_cast<float>(dots)) * one) {
+      seg(t, 9 * one);
+      for (int k = 0; k < dots; ++k) seg(t + (12.0f + 6.0f * static_cast<float>(k)) * one, 3 * one);
+    }
+  };
   switch (ls) {
     case LineStyle::None: break;
     case LineStyle::Thin: rect(0, one); break;
     case LineStyle::Hair: dashed(1, 1, 0, 1); break;
     case LineStyle::Dotted: dashed(one, one * 2, 0, one); break;
     case LineStyle::Dashed: dashed(3 * one, one, 0, one); break;
-    case LineStyle::DashDot: dashed(6 * one, 2 * one, 0, one); break;
-    case LineStyle::DashDotDot: dashed(6 * one, 3 * one, 0, one); break;
+    case LineStyle::DashDot: dash_dots(1, 0, one); break;
+    case LineStyle::DashDotDot: dash_dots(2, 0, one); break;
     case LineStyle::Medium: rect(-one, one); break;
-    case LineStyle::MediumDashed:
+    case LineStyle::MediumDashed: dashed(9 * one, 3 * one, -one, one); break;
     case LineStyle::MediumDashDot:
-    case LineStyle::MediumDashDotDot:
-    case LineStyle::SlantDashDot: dashed(6 * one, 2 * one, -one, one); break;
+    case LineStyle::SlantDashDot: dash_dots(1, -one, one); break;
+    case LineStyle::MediumDashDotDot: dash_dots(2, -one, one); break;
     case LineStyle::Thick: rect(-one, 2 * one); break;
     case LineStyle::Double:
       rect(-one, 0);
@@ -657,8 +671,13 @@ void DrawCellBorders(const Ctx& c, const model::Style& st, float x0, float y0, f
   if (bottom && B[model::kBottom].style != model::LineStyle::None) DrawBorderLine(c.dl, B[model::kBottom].style, col(B[model::kBottom]), ImVec2(x0 - 1, y1 - 1), ImVec2(x1, y1 - 1), true, s);
   if (left && B[model::kLeft].style != model::LineStyle::None) DrawBorderLine(c.dl, B[model::kLeft].style, col(B[model::kLeft]), ImVec2(x0 - 1, y0 - 1), ImVec2(x0 - 1, y1), false, s);
   if (right && B[model::kRight].style != model::LineStyle::None) DrawBorderLine(c.dl, B[model::kRight].style, col(B[model::kRight]), ImVec2(x1 - 1, y0 - 1), ImVec2(x1 - 1, y1), false, s);
-  if (B[model::kDiagDown].style != model::LineStyle::None) c.dl->AddLine(ImVec2(x0, y0), ImVec2(x1 - 1, y1 - 1), col(B[model::kDiagDown]), std::max(1.0f, s));
-  if (B[model::kDiagUp].style != model::LineStyle::None) c.dl->AddLine(ImVec2(x0, y1 - 1), ImVec2(x1 - 1, y0), col(B[model::kDiagUp]), std::max(1.0f, s));
+  auto weight = [&](const model::BorderSide& b) {
+    using model::LineStyle;
+    const bool medium = b.style == LineStyle::Medium || b.style == LineStyle::MediumDashed || b.style == LineStyle::MediumDashDot || b.style == LineStyle::MediumDashDotDot || b.style == LineStyle::SlantDashDot;
+    return std::max(1.0f, s) * (b.style == LineStyle::Thick ? 3.0f : medium ? 2.0f : 1.0f);
+  };
+  if (B[model::kDiagDown].style != model::LineStyle::None) c.dl->AddLine(ImVec2(x0, y0), ImVec2(x1 - 1, y1 - 1), col(B[model::kDiagDown]), weight(B[model::kDiagDown]));
+  if (B[model::kDiagUp].style != model::LineStyle::None) c.dl->AddLine(ImVec2(x0, y1 - 1), ImVec2(x1 - 1, y0), col(B[model::kDiagUp]), weight(B[model::kDiagUp]));
 }
 
 ImU32 Blend(ImU32 a, ImU32 b, float f) {

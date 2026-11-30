@@ -148,6 +148,11 @@ struct SunSegment {
 };
 std::vector<SunSegment> SunburstLayout(const std::vector<std::vector<std::string>>& paths, const std::vector<double>& values, int* levels);
 
+// Excel's automatic axis: the bounds and the major unit for values lo..hi (chart_layout.cpp); margin: the part of their
+// spread left below them (0.5, a scatter chart 0.05), divisions: the most major units
+void NiceAxis(double lo, double hi, double* a, double* b, double* step, double margin = 0.5, int divisions = 10);
+// ... of a 100% stacked chart's shares
+void PercentAxis(double lo, double hi, double* a, double* b, double* step, int divisions = 10);
 double NiceStep(double range);  // about 5 steps of 1, 2 or 5 x 10^n
 
 // ---- scene ----
