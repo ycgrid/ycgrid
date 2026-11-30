@@ -2007,10 +2007,17 @@ class _Axis:
     def MajorUnitScale(self, v):  # noqa: N802
         self._c._set(major_unit_scale=int(v))
 
+    def _drawn(self, which, key, auto, default):
+        """A bound or the major unit: the one set, else what the chart is drawn with (Excel's automatic one)."""
+        if auto is not None and not self._get(auto, True):
+            return self._get(key, default)
+        v = _rq("chart.axis_drawn", sheet=self._c._sheet, name=self._c._name, axis=1 if self._p == "val2" else 0 if self._p == "val" else 2)
+        return v[which] if v else self._get(key, default)
+
     # Bounds: each end automatic or fixed (setting a bound fixes it)
     @property
     def MinimumScale(self):  # noqa: N802
-        return self._get("min", 0.0)
+        return self._drawn(0, "min", "min_auto", 0.0)
 
     @MinimumScale.setter
     def MinimumScale(self, v):  # noqa: N802
@@ -2018,7 +2025,7 @@ class _Axis:
 
     @property
     def MaximumScale(self):  # noqa: N802
-        return self._get("max", 1.0)
+        return self._drawn(1, "max", "max_auto", 1.0)
 
     @MaximumScale.setter
     def MaximumScale(self, v):  # noqa: N802
@@ -2043,7 +2050,7 @@ class _Axis:
     # Units (0 in the model: automatic)
     @property
     def MajorUnit(self):  # noqa: N802
-        return self._get("major", 0.0)
+        return self._get("major", 0.0) or self._drawn(2, "major", None, 0.0)
 
     @MajorUnit.setter
     def MajorUnit(self, v):  # noqa: N802

@@ -26,6 +26,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -147,6 +148,8 @@ CLICKS |= {
     "dbl fill": "M:dblfill:", "dbl edge down": "M:dbledge:down", "dbl edge right": "M:dbledge:right", "dbl edge up": "M:dbledge:up", "dbl edge left": "M:dbledge:left",
     "s-dbl edge down": "M:dbledge:down:s", "s-dbl edge right": "M:dbledge:right:s",
 }
+# (not drawn: what an edge double-click or a caret placed by a click does depends on pixels and fonts)
+RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
 OPS = {**MOVES, **EDITS, **CLICKS}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
@@ -169,7 +172,7 @@ def case_for(seed, n, k, clicks=False):
         start = rng.choice(["A1", "B3", "D3", "E5", "F3", "A7", "A5:B6", "D5:D6"])
     ops = []
     for _ in range(k):
-        op = rng.choice(list(CLICKS)) if clicks and rng.random() < 0.5 else rng.choice(list(MOVES) if rng.random() < 0.45 else list(EDITS))
+        op = rng.choice(RANDOM_CLICKS) if clicks and rng.random() < 0.5 else rng.choice(list(MOVES) if rng.random() < 0.45 else list(EDITS))
         while op == "c-Z c-Y" and not (ops and ops[-1].startswith(("type 7", "type a", "point", "Delete", "c-B", "c-5"))):
             op = rng.choice(list(EDITS))  # with nothing undone, Excel's Ctrl+Y repeats an earlier case's command
         while op == "F4" and not (ops and ops[-1] in REPEATABLE):  # F4 would repeat an earlier case's command
@@ -236,6 +239,8 @@ class Keys:
         """A click of the sheet window, hidden as it is: its pixels are 96 dpi ones, the headers 30 x 24 of them."""
         what, where, mods = (tok.split(":") + ["", ""])[1:4]
         u = self.u
+        if self.places[tok] is None:
+            return
         x, y = self.places[tok]
         lp = ctypes.c_void_p((int(y) << 16) | (int(x) & 0xFFFF))
         u.AttachThreadInput(self.me, self.tid, True)
@@ -284,7 +289,9 @@ class Keys:
                 right, bottom = 30 + (c.Left + c.Width) * k, 24 + (c.Top + c.Height) * k
                 x, y = {"down": ((30 + c.Left * k + right) / 2, bottom - 2), "up": ((30 + c.Left * k + right) / 2, 24 + c.Top * k + 1),
                         "left": (30 + c.Left * k + 1, (24 + c.Top * k + bottom) / 2), "right": (right - 2, (24 + c.Top * k + bottom) / 2)}.get(where, (right - 1, bottom - 1))
-            self.places[tok] = (x, y)
+            hidden = what in ("cell", "dbl", "col", "row") and (c.Width == 0 or c.Height == 0)
+            # (a whole row's far edge is off the window; a hidden line has no place, a click there drags its border)
+            self.places[tok] = (x, y) if 0 < x < 1500 and 0 < y < 800 and not hidden else None
 
     def token(self, tok):
         if tok.startswith("M:"):
@@ -392,6 +399,8 @@ def excel_session(cases, out, results):
         for i, c in enumerate(cases):
             rec = []
             stuck = False
+            watchdog = threading.Timer(60, lambda: os.system(f"taskkill /F /PID {pid.value} >nul 2>&1"))  # a modal loop answers nothing
+            watchdog.start()
             try:
                 old = wb.ActiveSheet
                 ws = wb.Worksheets.Add()
@@ -414,6 +423,7 @@ def excel_session(cases, out, results):
             except Exception as e:  # noqa: BLE001
                 rec.append({"error": str(e)[:200]})
                 stuck = True
+            watchdog.cancel()
             results[str(c["n"])] = {**c, "rec": rec}
             print(c["n"], c["sheet"], len(rec), "stuck" if stuck else "", flush=True)
             with open(out, "w", encoding="utf-8") as fh:
@@ -457,10 +467,12 @@ def click_steps(tok, ui):
         x0, y0, x1, y1 = ui.cell_rect(where)
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
     elif what == "col":
-        x0, y0, x1, _ = ui.cell_rect(where + "1")
+        x0, y0, x1, y1 = ui.cell_rect(where + "1")
+        y1 = y0 + 9
         x, y = (x0 + x1) / 2, y0 - 8
     elif what == "row":
-        x0, y0, _, y1 = ui.cell_rect("A" + where)
+        x0, y0, x1, y1 = ui.cell_rect("A" + where)
+        x1 = x0 + 9
         x, y = x0 - 8, (y0 + y1) / 2
     elif what == "corner":
         x0, y0, _, _ = ui.cell_rect("A1")
@@ -469,6 +481,10 @@ def click_steps(tok, ui):
         from yc import excel
         x0, y0, x1, y1 = ui.cell_rect(excel.Selection.Address(False, False).split(",")[0])
         x, y = {"down": ((x0 + x1) / 2, y1 - 1), "up": ((x0 + x1) / 2, y0), "left": (x0, (y0 + y1) / 2), "right": (x1 - 1, (y0 + y1) / 2)}.get(where, (x1 - 1, y1 - 1))
+    if what in ("cell", "dbl", "col", "row") and (x1 - x0 < 2 or y1 - y0 < 2):
+        return ["w:1"]  # hidden
+    if what in ("dblfill", "dbledge") and not (0 < x < 1350 and 0 < y < 800):
+        return ["w:1"]
     at = f"{int(x)},{int(y)}"
     hold = [f"H:{m}" for m in (["ctrl"] if "c" in mods else []) + (["shift"] if "s" in mods else [])]
     return [f"m:{at}", "w:3", *hold, ("D:" if what.startswith("dbl") else "c:") + at, "w:2", *(["h:"] if hold else []), "w:2"]

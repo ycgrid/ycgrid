@@ -189,20 +189,57 @@ std::string AutoLinkAddress(std::string_view t) {
   return {};
 }
 
-bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r) {
+bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth) {
   if (r.r1 <= r.r0) return false;
-  const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + 1000);
+  const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + depth - 1);
   auto filled = [&](uint32_t rr, uint32_t cc) { return s.GetFormula(rr, cc) != 0 || !s.GetValue(rr, cc).IsEmpty(); };
-  // text (a string) or not: a formula counts by its value, a date is a number
-  auto text = [&](uint32_t rr, uint32_t cc) { return s.GetValue(rr, cc).IsString(); };
-  for (uint32_t c = r.c0; c <= c1; ++c) {
-    if (!filled(r.r0, c) || !filled(r.r0 + 1, c)) return false;
+  // what a cell holds: text, a number of one number format (a date, a percent and 10 are three kinds), a logical or an
+  // error; a formula counts by its value
+  auto same = [&](uint32_t ra, uint32_t rb, uint32_t cc) {
+    const core::Value &a = s.GetValue(ra, cc), &b = s.GetValue(rb, cc);
+    if (a.IsNumber() && b.IsNumber()) return styles.NumberFormat(styles.Get(s.GetStyle(ra, cc))) == styles.NumberFormat(styles.Get(s.GetStyle(rb, cc)));
+    return a.IsString() == b.IsString() && a.IsNumber() == b.IsNumber() && a.IsBool() == b.IsBool() && a.IsError() == b.IsError();
+  };
+  auto capitals = [&](uint32_t rr, uint32_t cc) {
+    const core::Value& v = s.GetValue(rr, cc);
+    if (!v.IsString()) return false;
+    bool any = false;
+    for (const char ch : v.str()) {
+      if ((ch >= 'a' && ch <= 'z') || static_cast<unsigned char>(ch) >= 0x80) return false;
+      any = any || (ch >= 'A' && ch <= 'Z');
+    }
+    return any;
+  };
+  // a blank inside a row: between its first and last column
+  auto inner_blank = [&](uint32_t rr) {
+    for (uint32_t c = r.c0 + 1; c < c1; ++c) {
+      if (!filled(rr, c)) return true;
+    }
+    return false;
+  };
+  // Excel 16's rule, measured 2026-12-01 (3,422 blocks, every one): only the first three rows (a sort's two) count, up to one with a
+  // blank inside; a first row with a blank inside is passed over; a column's blank second cell leaves the column out;
+  // a column whose cells there aren't of one kind makes the first row a header
+  uint32_t start = r.r0, end = r.r0;
+  if (inner_blank(start)) {
+    ++start;
+    if (inner_blank(start)) return false;
+  }
+  for (end = start; end < last; ++end) {
+    if (end > start && inner_blank(end)) break;
   }
   for (uint32_t c = r.c0; c <= c1; ++c) {
-    const bool head = text(r.r0, c);
-    for (uint32_t rr = r.r0 + 1; rr <= last; ++rr) {
-      if (filled(rr, c) && text(rr, c) != head) return true;
+    if (start == r.r0 && !filled(r.r0 + 1, c)) continue;
+    uint32_t first = UINT32_MAX, prev = UINT32_MAX;
+    for (uint32_t rr = start; rr <= end; ++rr) {
+      if (!filled(rr, c)) continue;
+      if (first == UINT32_MAX) first = rr;
+      else if (!same(first, rr, c)) return true;
+      // a text in capitals over one that isn't (TOTAL over Mon; measured on 361 pairs)
+      else if (capitals(prev, c) && !capitals(rr, c)) return true;
+      prev = rr;
     }
+    if (start != r.r0 || !filled(r.r0, c)) continue;
     const model::Style& a = styles.Get(s.GetStyle(r.r0, c));
     const model::Style& b = styles.Get(s.GetStyle(r.r0 + 1, c));
     if (a.bold != b.bold || a.italic != b.italic || a.underline != b.underline || a.fill_color != b.fill_color || a.font_color != b.font_color) return true;

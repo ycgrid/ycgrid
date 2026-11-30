@@ -1691,12 +1691,13 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
     const std::shared_ptr<const engine::ClipData> held = s.clip;  // (shared: the step below and Paste Options hold it)
     const engine::ClipData& clip = *held;
     const uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
-    // paste repeatedly where the target is a whole multiple of the clipboard's size, each direction on its own (Excel:
-    // a column of two pasted on I1:J1 fills I1:J2, two copies side by side)
-    uint32_t tile_r = 1, tile_c = 1;
-    if (rows && cols && dst.Count() < 1000000) {
-      if (dst.Rows() % rows == 0) tile_r = static_cast<uint32_t>(dst.Rows() / rows);
-      if (dst.Cols() % cols == 0) tile_c = static_cast<uint32_t>(dst.Cols() / cols);
+    // paste repeatedly where the target is a whole multiple of the clipboard's size (Excel: a column of two pasted on
+    // I1:J1 fills I1:J2, two copies side by side)
+    const engine::PasteTiles tiles = engine::TilePaste(rows, cols, dst, clip.src_sheet == sheet && clip.rows * clip.cols ? &clip.src : nullptr);
+    const uint32_t tile_r = tiles.r, tile_c = tiles.c;
+    if (tiles.overlaps) {
+      s.ShowError("YCGrid", TR("The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."));
+      return;
     }
     // the copy area runs past the sheet's last row or column from here: Excel refuses (measured), YCGrid pasted the
     // used part and selected cells past XFD (basics seq 268656)
@@ -1952,6 +1953,17 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   // whole rows / columns selected any way (header, Name Box, Go To, Python) insert and delete rows / columns
   const Rect sa = areas.back();
   const bool all_rows = sh && sa.r0 == 0 && sa.r1 >= sh->row_limit - 1, all_cols = sh && sa.c0 == 0 && sa.c1 >= sh->col_limit - 1;
+  // whole rows or columns among other cells (Ctrl+Space after Ctrl+clicks): refused (Excel 16, measured by keys
+  // 2026-12-01); the columns of every area were inserted or deleted
+  if (what == 0 && sh && areas.size() > 1) {
+    size_t lines = 0;
+    for (const Rect& x : areas) lines += (x.r0 == 0 && x.r1 >= sh->row_limit - 1) || (x.c0 == 0 && x.c1 >= sh->col_limit - 1) ? 1 : 0;
+    if (lines && lines < areas.size()) {
+      s.ShowMessage("YCGrid", TR("This command cannot be used with selections that contain entire rows or columns, and also other cells. "
+                       "Try selecting only entire rows, entire columns, or just groups of cells."));
+      return;
+    }
+  }
   // cells copied or cut (outlined): Insert becomes Insert Copied Cells / Insert Cut Cells
   const bool paste_in = insert && CopyModeOn(s) && sh;
   const model::Sheet* src_sh = paste_in && s.snap ? s.snap->Sheet(s.marquee_sheet) : nullptr;
@@ -2518,6 +2530,9 @@ void FillSelection(AppState& s, int dir) {
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    for (const uint32_t sheet : group) {
    for (const Rect& a : each) {
+    // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
+    // A5:C5,4:4 changes nothing); each took the line before it and wrote over what it held
+    if (each.size() > 1 && (dir == 0 || dir == 2 ? a.r0 == a.r1 : a.c0 == a.c1)) continue;
     // one line takes the line before it (Ctrl+D on a single row copies the row above)
     const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
                           : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}
@@ -3250,7 +3265,16 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
       else d.DeleteCells(sheet_id, band, down);
     });
   }
+  bool fill_cut = false;
   if (act.autofill && s.engine) {
+    const model::Sheet* msh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
+    fill_cut = msh && engine::FillCutsMerge(*msh, act.autofill_src, act.autofill_dest);
+    if (fill_cut) {
+      render::SelectRange(s.FocusView(), act.autofill_src);
+      s.ShowError("YCGrid", TR("We can't do that to a merged cell."));
+    }
+  }
+  if (act.autofill && s.engine && !fill_cut) {
     const Rect src = act.autofill_src, dst = act.autofill_dest;
     NoteAutoFill(s, sheet_id, src, dst);
     // Ctrl as the button goes up: the other kind of fill (a copy becomes a series and a series copies), as in Excel

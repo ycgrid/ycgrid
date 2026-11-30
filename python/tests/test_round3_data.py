@@ -112,7 +112,7 @@ class DataRound3Test(unittest.TestCase):
 
     # ---- Sort Options: case sensitive, left to right; Sort On icon ----
     def test_sort_options_case_sensitive_from_the_sort_dialog(self):
-        self.ws.Range("A1:A4").Value = [["B"], ["a"], ["A"], ["b"]]
+        self.ws.Range("A1:A4").Value = [["b"], ["a"], ["A"], ["B"]]  # (capitals over a word in small letters are a header)
         self.keys("g:A2|w:2|x:CustomSort|w:6")
         self.click("Options...", wait=6)
         self.assertIn("Case sensitive", self.labels())

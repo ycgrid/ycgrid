@@ -1736,7 +1736,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   };
   struct CellOut {
     std::wstring text;
-    bool numeric = false;
+    bool numeric = false, centered = false;
     uint32_t color = 0;
   };
   auto cell_text = [&](const model::Style& st, const core::Value& v, double cell_w) {
@@ -1753,22 +1753,23 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     formula::FormatResult fr = formula::FormatValue(v, fmt, max_chars);
     o.text = Wide(fr.text);
     o.numeric = fr.numeric || v.IsNumeric();
+    o.centered = v.IsBool() || v.IsError();  // General centers TRUE, FALSE and errors, and they never overflow
     o.color = fr.color;
-    if (o.numeric && max_chars < 0 && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
+    if ((o.numeric || o.centered) && max_chars < 0 && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
     return o;
   };
   auto text_color = [&](const model::Style& st, const CellOut& o) -> COLORREF {
     if (o.color) return Cr(o.color);
     return (st.font_color >> 24) ? Cr(st.font_color) : RGB(0, 0, 0);
   };
-  auto halign_of = [&](const model::Style& st, bool numeric) {
+  auto halign_of = [&](const model::Style& st, bool numeric, bool centered) {
     switch (st.halign) {
       case model::HAlign::Right: return 2;
       case model::HAlign::Center:
       case model::HAlign::CenterAcross:
       case model::HAlign::Distributed:
       case model::HAlign::Justify: return 1;
-      case model::HAlign::General: return (numeric != (st.reading_order == 2)) ? 2 : 0;  // Right-to-Left mirrors General
+      case model::HAlign::General: return centered ? 1 : (numeric != (st.reading_order == 2)) ? 2 : 0;  // Right-to-Left mirrors General
       default: return 0;
     }
   };
@@ -1790,7 +1791,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       faces[i] = g.Font(fonts[i].name, fonts[i].size * sc * (fonts[i].script ? 0.65 : 1.0), fonts[i].bold, fonts[i].italic,
                         fonts[i].underline != model::Underline::None, fonts[i].strike);
     }
-    const int ha = halign_of(st, numeric), va = valign_of(st);
+    const int ha = halign_of(st, numeric, false), va = valign_of(st);
     const bool wrap = st.wrap && !numeric;
     const model::RichLayout lay = model::LayoutRich(rt, wrap, static_cast<float>(x1 - x0), ha, static_cast<float>(styles.FontSize(st) * sc * 1.2),
                                                     [&](const std::string& t, size_t i) {
@@ -1860,8 +1861,8 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     const CellOut o = cell_text(st, v, x1 - x0);
     const model::RichText* mrt = rich_of(m.r0, m.c0, v);
     if (!st.rotation && (mrt || st.script)) draw_rich(st, mrt ? *mrt : model::RichText{ToUtf8(o.text), {}}, o.numeric, x0 + pad, y0, x1 - pad, y1, text_color(st, o), &page_clip);
-    else if (st.rotation) g.RotatedText(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric), valign_of(st), st.rotation, text_color(st, o), &page_clip);
-    else g.Text(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric), valign_of(st), st.wrap && !o.numeric, text_color(st, o), &page_clip);
+    else if (st.rotation) g.RotatedText(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric, o.centered), valign_of(st), st.rotation, text_color(st, o), &page_clip);
+    else g.Text(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric, o.centered), valign_of(st), st.wrap && !o.numeric, text_color(st, o), &page_clip);
   }
   // ---- text (overflowing into empty cells on the page) ----
   auto empty_at = [&](uint32_t r, uint32_t c) { return sh.IsEmptyCell(r, c) && !merge_at(r, c); };
@@ -1879,7 +1880,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       double x0 = cs.pos, x1 = cs.pos + cs.size;
       if (vis.icon >= 0) x0 += std::min(rs.size - 3 * sc, 11.0 * sc) + 1.5 * sc;
       RECT clip{Tw(x0), Tw(rs.pos), Tw(x1), Tw(rs.pos + rs.size)};
-      const int ha = halign_of(st, o.numeric);
+      const int ha = halign_of(st, o.numeric, o.centered);
       const bool wrap = st.wrap && !o.numeric;
       if (const model::RichText* rt = rich_of(rs.index, cs.index, v); !st.rotation && (rt || st.script)) {
         draw_rich(st, rt ? *rt : model::RichText{ToUtf8(o.text), {}}, o.numeric, x0 + pad, rs.pos, x1 - pad, rs.pos + rs.size - 0.5 * sc, text_color(st, o), &clip);

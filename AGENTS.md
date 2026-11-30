@@ -334,6 +334,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   list, a table, merged cells, a protected sheet, arrays) and lists what differs. Its first runs found 40-odd
   differences the random rounds, converged, never reached (a fill over a merged cell emptying it, a whole column's
   formula through a table writing "0", Validation.Add on a protected sheet): run it for every state a new feature adds.
+- An operation is measured over many kinds of data, not over one list: `scripts\data_diff.py` runs fills, sorts, filters,
+  charts, tables, copies and rules over random cells (numbers, texts, dates, percents, blanks, errors, formulas, merged
+  cells) in Excel and YCGrid. Its first run found the row "AAPL, 10" filled down repeating 10 and a chart's series guessed
+  wrong in 72% of the blocks, both behind hundreds of cases over one clean list. A rule behind a guess (headers, a chart's
+  labels) is found by measuring every combination of a few kinds (n, t, d, blank) and fitting a model to all of it until
+  nothing is left over; one that fits 90% is the wrong rule. `tests.test_excel_data` replays what was measured.
+- How Excel draws something is read from a PDF (`Worksheet.ExportAsFixedFormat`) while its windows can't be captured (the
+  screen off, a hidden Excel): alignment, overflow, fonts. Two places that answer the same question ask one function
+  (a typed list's items were split in the bridge and in the rule engine, and the fix reached one).
 - A probe script releases COM objects with `if ($null -ne $o)`: `$o -ne $null` on a Range makes PowerShell walk
   every cell (a whole column: Excel hung for two hours at 1 GB). Run each probe with a time limit, a progress log
   and `Start-Process ... WaitForExit`, write values a row or column at a time (one `object[,]` for a block ran out

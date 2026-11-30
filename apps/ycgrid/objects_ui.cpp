@@ -121,6 +121,7 @@ struct ChartCache {
     // the value axes' bounds and major unit as drawn (Format Axis shows them while they are automatic): 0 the value
     // axis, 1 the secondary one, 2 a scatter chart's X axis
     double axis_lo[3] = {0, 0, 0}, axis_hi[3] = {1, 1, 1}, axis_step[3] = {0.2, 0.2, 0.2};
+    int axis_frame = -1;  // ... and the frame they were drawn in
     ImVec2 pie_c;
     float pie_r = 0, pie_r0 = 0;
     bool scene = false;
@@ -677,7 +678,16 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
       uint32_t sid;
       Rect r;
       if (ResolveRangeText(wb, sheet, se.name, &sid, &r)) {
-        if (const model::Sheet* sh = snap.Sheet(sid)) b.name = CellDisplay(snap, *sh, r.r0, r.c0);
+        if (const model::Sheet* sh = snap.Sheet(sid)) {
+          // several cells (two header rows): their texts with a space between, as Excel's
+          b.name.clear();
+          for (uint32_t row = r.r0; row <= std::min(r.r1, r.r0 + 15); ++row) {
+            for (uint32_t col = r.c0; col <= std::min(r.c1, r.c0 + 15); ++col) {
+              const std::string t = CellDisplay(snap, *sh, row, col);
+              if (!t.empty()) b.name += (b.name.empty() ? "" : " ") + t;
+            }
+          }
+        }
       }
     }
     if (b.name.empty()) b.name = TR("Series") + std::to_string(out->series.size() + 1);
@@ -1106,18 +1116,36 @@ int ImPlotMarkerOf(int m) {
   }
 }
 
-// Excel-like automatic value axis bounds: round steps (1, 2, 5 x 10^n) with a little room above the data; starts at zero
-// unless the values are far from it. *step: the major unit
-void NiceAxis(double lo, double hi, double* a, double* b, double* step_out = nullptr) {
-  if (!(hi > lo)) hi = lo + 1;
-  const double span = hi - lo;
-  const double raw = span / 10;
-  const double mag = std::pow(10.0, std::floor(std::log10(raw)));
+// Excel 16's automatic bounds and major unit (measured 2026-12-01 on 500 charts: every one but a scatter's of one value):
+// zero is in when the values spread over more than a sixth of the largest, else the axis starts half their spread below
+// (a scatter chart's a twentieth); a twentieth of the span is left above; the unit is the smallest 1, 2 or 5 x 10^n that
+// makes at most `divisions` steps (10, fewer on a small chart)
+void NiceAxis(double lo, double hi, double* a, double* b, double* step_out, double margin, int divisions) {
+  if (lo == 0 && hi == 0) {
+    *a = 0, *b = 1;
+    if (step_out) *step_out = 0.1;
+    return;
+  }
+  const bool neg = hi <= 0;
+  if (neg) {
+    const double t = lo;
+    lo = -hi, hi = -t;
+  }
+  double bottom = 0, top = 0;
+  if (lo >= 0) {
+    bottom = hi == lo || (hi - lo) / hi > 1.0 / 6 ? 0 : lo - (hi - lo) * margin;
+    top = hi + 0.05 * (hi - bottom);
+  } else {
+    bottom = lo - 0.05 * (hi - lo);
+    top = hi + 0.05 * (hi - lo);
+  }
+  const double raw = (top - bottom) / std::max(1, divisions);
+  const double mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12));
   const double f = raw / mag;
-  const double step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag;
-  *b = hi <= 0 && lo < 0 ? 0 : std::ceil((hi + span * 0.05) / step) * step;
-  *a = lo >= 0 && lo < hi * 5 / 6 ? 0 : std::floor((lo - span * 0.05) / step) * step;
-  if (hi <= 0 && lo < 0) *a = std::floor((lo - span * 0.05) / step) * step;
+  const double step = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
+  const double x0 = std::floor(bottom / step + 1e-9) * step, x1 = std::ceil(top / step - 1e-9) * step;
+  *a = neg ? -x1 : x0;
+  *b = neg ? (x0 == 0 ? 0 : -x0) : x1;
   if (step_out) *step_out = step;
 }
 
@@ -2233,6 +2261,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       }
     }
     // ---- the value axes' ranges ----
+    auto blank_bar = [&](size_t i, int j) { return i < ns && (j >= series[i].N() || !std::isfinite(series[i].Y()[j])); };
     auto extent = [&](int group, double* lo, double* hi) {
       *lo = 1e300;
       *hi = -1e300;
@@ -2241,16 +2270,16 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         if (series[i].axis != group || filtered(i)) continue;
         for (int j = 0; j < groups; ++j) {
           const size_t at = k * static_cast<size_t>(groups) + static_cast<size_t>(j);
-          *lo = std::min(*lo, blo[at]);
-          *hi = std::max(*hi, bhi[at]);
+          if (blank_bar(i, j)) continue;
+          // the far end, not the base: columns of near values don't start at zero (Excel 16, measured)
+          const double far_end = cc.bars[at] >= (bar_stacked ? 0.0 : bar_base) ? bhi[at] : blo[at];
+          *lo = std::min(*lo, far_end);
+          *hi = std::max(*hi, far_end);
         }
       }
       for (size_t i = 0; i < ns; ++i) {
         if (engine::IsBarType(types[i]) || filtered(i) || (StockAxisOf(ct, i, series[i].axis) != group && (!stock || VolumeStock(ct)))) continue;
         for (double y : dy[i]) {
-          if (std::isfinite(y)) *lo = std::min(*lo, y), *hi = std::max(*hi, y);
-        }
-        for (double y : dlo[i]) {
           if (std::isfinite(y)) *lo = std::min(*lo, y), *hi = std::max(*hi, y);
         }
       }
@@ -2267,7 +2296,13 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       std::vector<std::string> labels;
     };
     // round bounds like Excel's, each end automatic or fixed; units, log scale and display units
-    auto plan_axis = [&](const model::ChartAxisFormat& a, double dlo0, double dhi0, bool zero, bool pct, const std::string& data_fmt) {
+    // how many major units fit: on a 216 point chart the ten Excel makes, on a smaller one fewer (measured by its sizes)
+    auto divisions = [&](bool across) {
+      const double k = size0.y > 0 && ch.height > 0 ? ch.height / size0.y : 0.75;
+      return across ? static_cast<int>(std::clamp(std::round((size.x * k - 30) / 36), 1.0, 10.0))
+                    : static_cast<int>(std::clamp(std::floor((size.y * k - 35) / 10.5), 1.0, 10.0));
+    };
+    auto plan_axis = [&](const model::ChartAxisFormat& a, double dlo0, double dhi0, bool zero, bool pct, const std::string& data_fmt, bool across) {
       AxisPlan p;
       double dlo1 = dlo0, dhi1 = dhi0;
       if (!(dhi1 >= dlo1)) dlo1 = 0, dhi1 = 1;
@@ -2288,10 +2323,10 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         double a0 = 0, b0 = 1, step = 1;
         if (pct) {
           a0 = dlo1 < -1e-12 ? -1 : 0;
-          b0 = 1;
-          step = 0.1;
+          b0 = dhi1 > 1e-12 || a0 == 0 ? 1 : 0;
+          step = a0 < 0 && b0 > 0 ? 0.2 : 0.1;
         } else {
-          NiceAxis(dlo1, dhi1, &a0, &b0, &step);
+          NiceAxis(dlo1, dhi1, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
         }
         p.lo = a.min_auto ? a0 : a.min;
         p.hi = a.max_auto ? b0 : a.max;
@@ -2329,7 +2364,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
     if (!interactive) {
       double lo = 0, hi = 0;
       if (extent(0, &lo, &hi) || nb) {
-        vplan = plan_axis(ch.val_axis, lo, hi, nb > 0 || any_area || VolumeStock(ct), any_pct, data_fmt);
+        vplan = plan_axis(ch.val_axis, lo, hi, VolumeStock(ct), any_pct, data_fmt, engine::IsHorizontalBar(ct));
         vplan_ok = true;
       }
       if (y2 && extent(1, &lo, &hi)) {
@@ -2340,9 +2375,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
             break;
           }
         }
-        bool zero2 = false;
-        for (size_t i = 0; i < ns; ++i) zero2 = zero2 || (series[i].axis == 1 && (engine::IsBarType(types[i]) || engine::IsAreaType(types[i])));
-        v2plan = plan_axis(ch.val_axis2, lo, hi, zero2, false, f2);
+        v2plan = plan_axis(ch.val_axis2, lo, hi, false, false, f2, engine::IsHorizontalBar(ct));
         v2plan_ok = true;
       }
       // a scatter chart's X axis is a value axis too
@@ -2357,13 +2390,14 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         }
         if (xhi >= xlo) {
           std::string xf;
-          xplan = plan_axis(ch.cat_axis, xlo, xhi, false, false, xf);
+          xplan = plan_axis(ch.cat_axis, xlo, xhi, false, false, xf, true);
           xplan_ok = true;
         }
       }
     }
     if (vplan_ok) hit.axis_lo[0] = vplan.lo, hit.axis_hi[0] = vplan.hi, hit.axis_step[0] = vplan.step;
     if (v2plan_ok) hit.axis_lo[1] = v2plan.lo, hit.axis_hi[1] = v2plan.hi, hit.axis_step[1] = v2plan.step;
+    hit.axis_frame = ImGui::GetFrameCount();
     if (xplan_ok) hit.axis_lo[2] = xplan.lo, hit.axis_hi[2] = xplan.hi, hit.axis_step[2] = xplan.step;
     // columns and lines on categories: each category takes one slot (a gap before the first and after the last)
     int slots = 0;
@@ -6767,23 +6801,11 @@ bool ResolveAreasText(const model::Workbook& wb, uint32_t default_sheet, std::st
   return true;
 }
 
-bool PlotByRows(const std::vector<Rect>& areas) {
-  // Excel: series in rows when the block is wider than it is tall
-  if (areas.empty()) return false;
-  bool same_rows = true;
-  for (const Rect& r : areas) same_rows = same_rows && r.r0 == areas[0].r0 && r.r1 == areas[0].r1;
-  uint32_t rows = 0, cols = 0;
-  if (same_rows) {
-    rows = areas[0].r1 - areas[0].r0 + 1;
-    for (const Rect& r : areas) cols += r.c1 - r.c0 + 1;
-  } else {
-    cols = areas[0].c1 - areas[0].c0 + 1;
-    for (const Rect& r : areas) rows += r.r1 - r.r0 + 1;
-  }
-  return cols > rows;
-}
+namespace {
 
-bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, ChartType type, ChartObj* ch, bool by_rows) {
+// the block of rows and columns a chart's data range takes (cut to the used range)
+bool ChartBlock(const model::Sheet& sh, std::vector<Rect>* areas_io, std::vector<uint32_t>* rows, std::vector<uint32_t>* cols) {
+  std::vector<Rect>& areas = *areas_io;
   for (Rect& r : areas) {
     if (sh.has_used) {
       r.r1 = std::min(r.r1, sh.used.r1);
@@ -6799,28 +6821,111 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
     same_rows = same_rows && r.r0 == areas[0].r0 && r.r1 == areas[0].r1;
     same_cols = same_cols && r.c0 == areas[0].c0 && r.c1 == areas[0].c1;
   }
-  std::vector<uint32_t> rows, cols;
   // the rows and columns the areas take, each once: a find per index made a chart over whole columns, with a value in
   // the sheet's last row, take a million squared steps (25 s; scale_sweep)
   auto span = [](std::vector<uint32_t>& v, uint32_t a, uint32_t b) {
     for (uint32_t k = a; k <= b; ++k) v.push_back(k);
   };
   if (same_rows) {
-    span(rows, areas[0].r0, areas[0].r1);
-    for (const Rect& r : areas) span(cols, r.c0, r.c1);
+    span(*rows, areas[0].r0, areas[0].r1);
+    for (const Rect& r : areas) span(*cols, r.c0, r.c1);
   } else if (same_cols) {
-    span(cols, areas[0].c0, areas[0].c1);
-    for (const Rect& r : areas) span(rows, r.r0, r.r1);
+    span(*cols, areas[0].c0, areas[0].c1);
+    for (const Rect& r : areas) span(*rows, r.r0, r.r1);
   } else {
     Rect b = areas[0];
     for (const Rect& r : areas) b = Rect{std::min(b.r0, r.r0), std::min(b.c0, r.c0), std::max(b.r1, r.r1), std::max(b.c1, r.c1)};
-    span(rows, b.r0, b.r1);
-    span(cols, b.c0, b.c1);
+    span(*rows, b.r0, b.r1);
+    span(*cols, b.c0, b.c1);
   }
-  for (auto* v : {&rows, &cols}) {
+  for (auto* v : {rows, cols}) {
     std::sort(v->begin(), v->end());
     v->erase(std::unique(v->begin(), v->end()), v->end());
   }
+  return true;
+}
+
+// what Excel makes of a block (16, measured 2026-12-01: 1,416 blocks through SetSourceData, 1,411 of them so): how many
+// of its first rows and columns are labels, and whether its series run along the rows
+struct ChartGuess {
+  uint32_t header = 0, labels = 0;
+  bool by_rows = false;
+};
+
+ChartGuess GuessChart(const model::Workbook& wb, const model::Sheet& sh, const std::vector<uint32_t>& rows, const std::vector<uint32_t>& cols) {
+  enum Kind : char { Blank, Text, Date, Num };
+  auto kind = [&](uint32_t i, uint32_t j) {
+    const core::Value& v = sh.GetValue(rows[i], cols[j]);
+    if (v.IsEmpty()) return Blank;
+    if (v.IsString()) return Text;
+    if (v.IsNumber() && formula::IsDateFormat(wb.styles->NumberFormat(wb.styles->Get(sh.GetStyle(rows[i], cols[j]))))) return Date;
+    return Num;
+  };
+  const uint32_t R = static_cast<uint32_t>(rows.size()), C = static_cast<uint32_t>(cols.size());
+  ChartGuess g;
+  if (!R || !C) return g;
+  // the labels at the front of the last row (the last column): up to its last text, or date before something else than
+  // a date; all but one cell when its last is text
+  auto labels = [&](uint32_t n, bool alone, auto&& at) -> uint32_t {
+    if (n < 2) return 0;
+    const Kind last = at(n - 1);
+    if (alone && at(0) == Blank) return 1;
+    if (last == Text) {
+      if (alone) {
+        for (uint32_t i = 0; i < n; ++i) {
+          if (at(i) != Text && at(i) != Date) return 0;
+        }
+      }
+      return n - 1;
+    }
+    for (uint32_t i = n - 1; i-- > 0;) {
+      const Kind k = at(i);
+      if (k == Text || (k == Date && last != Date)) return i + 1;
+    }
+    return 0;
+  };
+  if (R > 1 && C > 1 && kind(0, 0) == Blank) {
+    // a blank corner: the blanks under and beside it tell the labels, also when those are numbers (years)
+    while (g.header < R - 1 && kind(g.header, 0) == Blank) ++g.header;
+    while (g.labels < C - 1 && kind(0, g.labels) == Blank) ++g.labels;
+    g.by_rows = R <= C;
+  } else {
+    g.labels = labels(C, R == 1, [&](uint32_t j) { return kind(R - 1, j); });
+    g.header = labels(R, C == 1, [&](uint32_t i) { return kind(i, C - 1); });
+    g.by_rows = R - g.header <= C - g.labels;
+    // dates on one side only are the categories
+    const bool down = kind(std::min(g.header, R - 1), 0) == Date, along = kind(0, std::min(g.labels, C - 1)) == Date;
+    if (down != along) g.by_rows = along;
+  }
+  if (C == 1 && R > 1) g.by_rows = false;
+  if (R == 1) g.by_rows = true;
+  // a text in the sheet's last cell makes every row and column before it a label; over millions of cells that is no chart
+  if (uint64_t{R} * C > 8000000) {
+    g.header = std::min(g.header, 1u);
+    g.labels = std::min(g.labels, 1u);
+    g.by_rows = false;
+  }
+  return g;
+}
+
+}  // namespace
+
+int ChartAxisDrawn(uint32_t chart, int axis, double out[3]) {
+  const auto it = U().charts.find(chart);
+  if (it == U().charts.end() || it->second.hit.axis_frame < 0 || axis < 0 || axis > 2) return -1;
+  const ChartCache::Hit& h = it->second.hit;
+  out[0] = h.axis_lo[axis], out[1] = h.axis_hi[axis], out[2] = h.axis_step[axis];
+  return h.axis_frame;
+}
+
+bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas) {
+  std::vector<uint32_t> rows, cols;
+  return ChartBlock(sh, &areas, &rows, &cols) && GuessChart(wb, sh, rows, cols).by_rows;
+}
+
+bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, ChartType type, ChartObj* ch, bool by_rows) {
+  std::vector<uint32_t> rows, cols;
+  if (!ChartBlock(sh, &areas, &rows, &cols)) return false;
   const std::string sheet_ref = core::QuoteSheetName(sh.name) + "!";
   auto is_text = [&](uint32_t row, uint32_t col) {
     const core::Value v = sh.GetValue(row, col);
@@ -6832,30 +6937,25 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   auto row_of = [&](uint32_t i, uint32_t j) { return by_rows ? across[j] : along[i]; };
   auto col_of = [&](uint32_t i, uint32_t j) { return by_rows ? along[i] : across[j]; };
   auto at_text = [&](uint32_t i, uint32_t j) { return is_text(row_of(i, j), col_of(i, j)); };
-  // dates label the categories too (a Date | Open | High | Low | Close block), as in Excel
-  auto at_date = [&](uint32_t i, uint32_t j) {
-    const uint32_t row = row_of(i, j), col = col_of(i, j);
-    return sh.GetValue(row, col).IsNumber() && formula::IsDateFormat(wb.styles->NumberFormat(wb.styles->Get(sh.GetStyle(row, col))));
-  };
   const uint32_t R = static_cast<uint32_t>(along.size()), C = static_cast<uint32_t>(across.size());
   // more than 8 million points (the whole sheet with a value in its last cell: 255 series of a million points) is an
   // empty chart, as a selection with nothing to chart, and Select Data picks its range: drawn, such a chart took
   // every frame for seconds, and Excel 16 didn't answer for minutes (measured)
   constexpr uint64_t kMaxChartPoints = 8000000;
   if (uint64_t{R} * std::min<uint64_t>(C, 255) > kMaxChartPoints) return false;
-  bool header = R > 1;
-  for (uint32_t j = (C > 1 ? 1 : 0); j < C && header; ++j) header = at_text(0, j);
-  bool cats = C > 1;
-  for (uint32_t i = header ? 1 : 0; i < R && cats; ++i) cats = at_text(i, 0) || at_date(i, 0) || engine::IsScatterType(type);
-  if (engine::IsScatterType(type) && C > 1) cats = true;
-  // a blank top-left cell: the first row names the series and the first column labels the categories, also when they
-  // hold numbers (years across the top), as in Excel
-  if (R > 1 && C > 1 && sh.GetValue(row_of(0, 0), col_of(0, 0)).IsEmpty()) header = cats = true;
+  const ChartGuess guess = GuessChart(wb, sh, rows, cols);
+  // the labels along the series' points (names before the data) and across them (categories)
+  const uint32_t d0 = by_rows ? guess.labels : guess.header;
+  uint32_t cat_n = by_rows ? guess.header : guess.labels;
+  // a scatter or bubble chart of numbers alone takes its first column (row) for X
+  if (engine::IsScatterType(type) && cat_n == 0 && C > 1) cat_n = 1;
+  const bool header = d0 > 0;
+  bool cats = cat_n > 0;
   // a stock chart has four price series (open, high, low, close): a fifth column in front labels the points, also
   // when its dates aren't formatted as dates (Excel refused such a block; it is a Date | O | H | L | C table)
   if (type == ChartType::StockOHLC && C == 5) cats = true;
   if ((type == ChartType::StockVHLC && C == 5) || (type == ChartType::StockVOHLC && C == 6)) cats = true;  // Date | Volume | (Open) | High...
-  const uint32_t d0 = header ? 1 : 0;
+  if (cats) cat_n = std::max(cat_n, 1u);
   if (d0 >= R) return false;
   ch->type = type;
   ch->series.clear();
@@ -6890,11 +6990,21 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   // at most 255 series, Excel's limit for a chart (over the whole sheet: 16,383 columns of a million points; Excel 16
   // didn't answer for minutes there, measured)
   constexpr size_t kMaxSeries = 255;
-  for (uint32_t j = cats ? 1 : 0; j < C && ch->series.size() < kMaxSeries; ++j) {
+  std::string cat_text;
+  if (cat_n > 1 && uint64_t{cat_n} * R <= 1000000 && across[cat_n - 1] - across[0] == cat_n - 1 && along.back() - along[d0] == R - 1 - d0) {
+    // several rows or columns of labels: levels of categories
+    cat_text = sheet_ref + core::CellA1(row_of(d0, 0), col_of(d0, 0), true, true) + ":" + core::CellA1(row_of(R - 1, cat_n - 1), col_of(R - 1, cat_n - 1), true, true);
+  } else if (cats) {
+    cat_text = line(cat_n - 1);
+  }
+  for (uint32_t j = cat_n; j < C && ch->series.size() < kMaxSeries; ++j) {
     model::ChartSeries se;
     se.values = line(j);
-    if (cats) se.x_values = line(0);
-    if (header) se.name = "=" + cell(0, j);
+    se.x_values = cat_text;
+    if (header) {
+      se.name = "=" + cell(0, j);
+      if (d0 > 1 && along[d0 - 1] - along[0] == d0 - 1) se.name += ":" + core::CellA1(row_of(d0 - 1, j), col_of(d0 - 1, j), true, true);
+    }
     // a bubble chart: X in the first column, then each series' Y values and its bubble sizes
     if (type == ChartType::Bubble && j + 1 < C) se.bubble_sizes = line(++j);
     ch->series.push_back(std::move(se));
@@ -6910,7 +7020,7 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   }
   // a new chart has a title: one series' name linked to its cell, otherwise "Chart Title" (an empty title)
   ch->has_title = true;
-  ch->title = ch->series.size() == 1 && header ? "=" + cell(0, cats ? 1 : 0) : std::string();
+  ch->title = ch->series.size() == 1 && header ? "=" + cell(0, cat_n) : std::string();
   return true;
 }
 
@@ -6986,7 +7096,7 @@ bool BuildChartFromSelection(AppState& s, ChartType type, ChartObj* ch, Rect* an
   uint64_t filled = 0;
   for (const Rect& a : areas) filled += engine::ComputeStats(*sh, a).count;
   // a stock table (Date | Open | High | Low | Close) keeps its prices in columns, also when it has few rows
-  const bool by_rows = engine::IsStockType(type) ? false : PlotByRows(areas);  // (a stock table keeps its prices in columns)
+  const bool by_rows = engine::IsStockType(type) ? false : PlotByRows(s.snap->wb, *sh, areas);  // (a stock table keeps its prices in columns)
   if (filled == 0 || !BuildSeriesFromAreas(s.snap->wb, *sh, areas, type, ch, by_rows)) {
     // nothing to chart there: an empty chart, filled with Select Data (like Excel)
     *ch = ChartObj{};
@@ -11415,7 +11525,7 @@ void RegisterChartCommands(AppState& s) {
     ChartObj ch;
     std::vector<Rect> areas = SelAreas(s);
     if (areas.size() <= 1) areas = {ExpandToRegion(*sh, SelRect(s))};
-    if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, ChartType::ColumnClustered, &ch, PlotByRows(areas))) {
+    if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, ChartType::ColumnClustered, &ch, PlotByRows(s.snap->wb, *sh, areas))) {
       s.SetStatus(TR("The selection has no data that can be charted"));
       return;
     }
@@ -12250,7 +12360,7 @@ bool PasteCellsIntoChart(AppState& s) {
   ChartObj tmp;
   tmp.type = ch->type;
   const std::vector<Rect> areas{s.clip->src};
-  if (!BuildSeriesFromAreas(s.snap->wb, *src, areas, ch->type, &tmp, PlotByRows(areas)) || tmp.series.empty()) return true;
+  if (!BuildSeriesFromAreas(s.snap->wb, *src, areas, ch->type, &tmp, PlotByRows(s.snap->wb, *src, areas)) || tmp.series.empty()) return true;
   const std::vector<model::ChartSeries> add = tmp.series;
   s.engine->PostUser(TR("Paste"), [o, add](Document& d) {
     d.UpdateChart(o.sheet, o.id, [&](ChartObj& c) {

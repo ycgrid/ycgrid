@@ -110,6 +110,22 @@ Rect CopyAreaOf(const model::Sheet& s, const Rect& rect) {
   return a;
 }
 
+PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect* src) {
+  PasteTiles t;
+  if (!rows || !cols || dest.Count() >= 1000000) return t;
+  const bool by_r = dest.Rows() % rows == 0, by_c = dest.Cols() % cols == 0;
+  if ((by_r || dest.Rows() == 1) && (by_c || dest.Cols() == 1)) {
+    if (by_r) t.r = static_cast<uint32_t>(dest.Rows() / rows);
+    if (by_c) t.c = static_cast<uint32_t>(dest.Cols() / cols);
+  }
+  if (src && t.r * t.c > 1) {
+    const Rect out{dest.r0, dest.c0, dest.r0 + rows * t.r - 1, dest.c0 + cols * t.c - 1};
+    const bool one = out.Contains(*src) && (src->r0 - out.r0) % rows == 0 && (src->c0 - out.c0) % cols == 0;
+    t.overlaps = out.Intersects(*src) && !one;
+  }
+  return t;
+}
+
 bool AreaRunsOffSheet(const Rect& area, uint32_t r, uint32_t c, bool transpose) {
   const uint64_t rows = transpose ? area.Cols() : area.Rows(), cols = transpose ? area.Rows() : area.Cols();
   return uint64_t{r} + rows > core::kMaxRows || uint64_t{c} + cols > core::kMaxCols;
@@ -620,6 +636,27 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
 bool CutsMerge(const model::Sheet& s, const Rect& area) {
   for (const Rect& mg : *s.merges) {
     if (mg.Intersects(area) && !area.Contains(mg)) return true;
+  }
+  return false;
+}
+
+bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest) {
+  if (s.merges->empty() || !dest.Contains(src) || dest == src) return false;
+  const bool vertical = dest.r0 != src.r0 || dest.r1 != src.r1;
+  Rect target = dest;
+  if (dest.r1 > src.r1) target.r0 = src.r1 + 1;
+  else if (dest.c1 > src.c1) target.c0 = src.c1 + 1;
+  else if (dest.r0 < src.r0) target.r1 = src.r0 - 1;
+  else target.c1 = src.c0 - 1;
+  const uint64_t n = vertical ? src.Rows() : src.Cols(), left = (vertical ? target.Rows() : target.Cols()) % n;
+  const bool back = dest.r0 < src.r0 || dest.c0 < src.c0;
+  for (const Rect& m : *s.merges) {
+    if (m.Intersects(target) && !target.Contains(m)) return true;
+    if (!m.Intersects(src)) continue;
+    const uint32_t m0 = vertical ? m.r0 : m.c0, m1 = vertical ? m.r1 : m.c1, s0 = vertical ? src.r0 : src.c0, s1 = vertical ? src.r1 : src.c1;
+    if (m0 < s0 || m1 > s1) return true;  // the source cut along the fill (across it, it goes ahead)
+    // the last repeat ends inside the merged cell
+    if (left && (back ? m0 < s0 + (n - left) && m1 >= s0 + (n - left) : m0 < s0 + left && m1 >= s0 + left)) return true;
   }
   return false;
 }
@@ -1351,7 +1388,7 @@ bool SplitTrailingNumber(const std::string& s, std::string* prefix, int64_t* n, 
   if (v > 2147483647) return false;
   *prefix = s.substr(0, i);
   *n = v;
-  *width = e - i;
+  *width = s[i] == '0' ? e - i : 0;  // only a number written with leading zeros keeps its digits (Item10 up is Item9)
   if (suffix) *suffix = s.substr(e);
   return true;
 }
@@ -1423,6 +1460,16 @@ struct TextSeries {
   double base = 0, step = 0;        // the position (list index, quarter, number) at the first cell, per cell
 };
 
+bool SameWords(std::string_view a, std::string_view b) {
+  auto trim = [](std::string_view x) {
+    while (!x.empty() && (x.front() == ' ' || x.front() == '-')) x.remove_prefix(1);
+    while (!x.empty() && (x.back() == ' ' || x.back() == '-')) x.remove_suffix(1);
+    return x;
+  };
+  a = trim(a), b = trim(b);
+  return a == b || Lower(std::string(a)) == Lower(std::string(b));
+}
+
 bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, std::vector<double>* positions = nullptr) {
   const size_t n = seq.size();
   if (n < 2) return false;
@@ -1460,8 +1507,10 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
       cycle = kind == 1 ? static_cast<int64_t>(ts.items.size()) : kind == 2 ? 4 : 0;
       pos[0] = static_cast<double>(num);
     } else {
-      if (kind != ts.kind || list != list0 || affix != ts.affix || suffix != ts.suffix) return false;
-      ts.width = std::min(ts.width, width);
+      // the words around the number are compared without case and the spaces beside it (Excel 16, measured: Item1,
+      // item2 -> Item3; Item1, Item 3 -> Item5), the first cell's are written
+      if (kind != ts.kind || list != list0 || !SameWords(affix, ts.affix) || !SameWords(suffix, ts.suffix)) return false;
+      ts.width = std::max(ts.width, width);  // the digits of the one with leading zeros (Item10, Item07 -> Item04)
       if (cycle > 0) {  // the shorter way round the list: Nov, Dec, Jan count on by one
         int64_t d = ((num - prev) % cycle + cycle) % cycle;
         if (d * 2 > cycle) d -= cycle;
@@ -2073,6 +2122,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     else target.c1 = src.c0 - 1;
     if (target.r0 <= target.r1 && target.c0 <= target.c1 && Refuse(sheet, &target)) return;
   }
+  if (FillCutsMerge(*s0, src, dest)) return;
   // whole rows (columns) filled down (right): only the columns (rows) that hold something anywhere have lanes; Copy
   // cut whole rows down to the used range and the lanes past it read outside the copy (a crash, dragging rows 3:4)
   Rect lanes_src = src;
@@ -2084,6 +2134,49 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   const uint32_t total = vertical ? static_cast<uint32_t>(dest.Rows()) : static_cast<uint32_t>(dest.Cols());
   const ClipData clip = Copy(sheet, lanes_src);
   if (clip.rows * clip.cols == 0 || (vertical ? clip.cols : clip.rows) != lanes || (vertical ? clip.rows : clip.cols) != n) return;
+  // cells beside each other across the fill that belong to one series (10 and 20, Jan and Feb, Item1 and Item2; blanks
+  // between them don't part them) are a row of headers or values: each repeats where it would count on alone
+  // (Excel 16, measured 2026-12-01: 1,035 fills). A number alone in its lane beside other kinds counts on: AAPL, 10
+  // filled down is AAPL, 11; each number repeated
+  std::vector<char> joined(clip.cells.size(), 0);
+  if (lanes > 1) {
+    for (uint32_t k = 0; k < n; ++k) {
+      auto at = [&](uint32_t lane) { return vertical ? static_cast<size_t>(k) * clip.cols + lane : static_cast<size_t>(lane) * clip.cols + k; };
+      std::vector<size_t> run;
+      FillKind kind = FillKind::General;
+      auto end_run = [&] {
+        if (run.size() > 1) {
+          for (size_t x : run) joined[x] = 1;
+        }
+        run.clear();
+      };
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        const ClipCell& cc = clip.cells[at(lane)];
+        if (cc.value.IsEmpty() && !cc.formula) continue;
+        if (cc.formula || (!cc.value.IsNumber() && !cc.value.IsString())) {
+          end_run();
+          continue;
+        }
+        bool same = false;
+        FillKind mine = FillKind::General;
+        if (cc.value.IsNumber()) {
+          mine = cc.has_style ? KindOfFormat(wb_.styles->Str(cc.style.numfmt)) : FillKind::General;
+          same = !run.empty() && clip.cells[run.back()].value.IsNumber() && SameFillKind(kind, mine);
+        } else if (!run.empty()) {
+          TextSeries ts;
+          same = LaneTextSeries({&clip.cells[run.back()], &cc}, &ts);
+        }
+        if (!same) {
+          end_run();
+          kind = mine;
+        } else if (kind == FillKind::General) {
+          kind = mine;
+        }
+        run.push_back(at(lane));
+      }
+      end_run();
+    }
+  }
 
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     // source sequence
@@ -2137,7 +2230,13 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       break;
     }
     std::vector<Value> planned;
-    const bool plan = !mixed_kinds && PlanFillLane(seq, fmt_item, type, total, dir >= 2, &planned);
+    auto joined_at = [&](uint32_t k) { return (type == 0 || type == 4) && joined[vertical ? static_cast<size_t>(k) * clip.cols + lane : static_cast<size_t>(lane) * clip.cols + k] != 0; };
+    size_t filled = 0, only = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+      if (!seq[k]->value.IsEmpty()) ++filled, only = k;
+    }
+    if (filled == 1 && n == 1 && all_num && lanes > 1 && (type == 0 || type == 4) && !joined_at(0)) all_num = false;  // counts on by one
+    const bool plan = !mixed_kinds && !(filled == 1 && joined_at(static_cast<uint32_t>(only))) && PlanFillLane(seq, fmt_item, type, total, dir >= 2, &planned);
     // growth trend: a least-squares fit of log(y): the values follow the fitted curve a * ratio^x (Excel: 1, 3, 4 go
     // on with 9.1577, 18.3154), not the last value times the ratio
     double ratio = 0, growth_a = 0;
@@ -2192,6 +2291,10 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           }
           const double slope = (L * sxy - sx * sy) / (L * sxx - sx * sx);
           for (uint32_t k2 : run) run_step[k2] = slope * L;
+        } else if (joined_at(i)) {
+          run_step[i] = 0;  // beside its like across the fill: repeats
+        } else if (type == 9 && (kinds[i] == FillKind::Date || kinds[i] == FillKind::Time)) {
+          run_step[i] = 0;  // a linear trend leaves one date or time among other cells (measured)
         } else if (kinds[i] == FillKind::Time) {
           run_step[i] = 1.0 / 24;  // 9:30, a -> 10:30, a
         } else if (kinds[i] == FillKind::Date && seq[i]->has_style && !FormatShowsDay(wb_.styles->Str(seq[i]->style.numfmt))) {
@@ -2338,7 +2441,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
         } else if (text_run_of[k] >= 0) {
           const TextSeries& ts = text_runs[static_cast<size_t>(text_run_of[k])];
           v = Value::String(TextSeriesAt(ts, text_run_pos[k] + text_run_len[k] * static_cast<double>(rounds)));
-        } else if (base.value.IsString()) {
+        } else if (base.value.IsString() && !joined_at(k)) {
           const std::string str(base.value.str());
           int list, idx;
           std::string prefix;
@@ -3040,6 +3143,7 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
       const Value& v = s->GetValue(r, c);
       if (v.IsEmpty()) return false;
       text = DisplayTextOf(v, wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))));
+      while (v.IsNumeric() && !text.empty() && text.back() == ' ') text.pop_back();  // ($#,##0_) leaves a space: $5 is whole)
     }
     if (text.empty()) return false;
     if (!match_case) text = Lower(text);

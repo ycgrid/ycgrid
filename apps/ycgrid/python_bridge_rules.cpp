@@ -4,6 +4,7 @@
 
 #include "engine/navigate.h"
 #include "engine/rule_eval.h"
+#include "engine/tile_iter.h"
 #include "formula/numfmt.h"
 #include "io/msgvalue.h"
 
@@ -297,6 +298,7 @@ void ApplyDv(model::DvRule& d, const MV& p) {
 MV AfToMV(const model::AutoFilter& a) {
   MV x = MV::Map();
   x.Set("on", MV::Bool(a.on));
+  x.Set("adv", MV::Bool(a.adv_range.r1 > a.adv_range.r0));
   x.Set("range", RectMV(a.range));
   MV cols = MV::Array();
   for (const auto& c : a.columns) {
@@ -495,20 +497,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     std::string_view f1 = rule ? std::string_view(rule->formula1) : std::string_view();
     while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
     if (rule && rule->type == model::DvType::List && !f1.empty() && f1.front() != '=' && text.size() > 1 && text[0] == '\'') {
-      // Validation.Value of a typed list (Excel, measured): the text without the spaces around it is one of the items
-      // exactly; case counts and an item keeps its own spaces (in a,b,c 'A' fails, ' a' and 'b ' pass; in a, b ,c 'b'
-      // fails). A list of cells, and what a person types (ValidateInput), match without case
-      std::string_view v = std::string_view(text).substr(1);
-      while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
-      while (!v.empty() && v.back() == ' ') v.remove_suffix(1);
-      bool found = false;
-      std::string_view rest = rule->formula1;
-      while (!found) {
-        const size_t comma = rest.find(',');
-        found = !v.empty() && rest.substr(0, comma) == v;
-        if (comma == std::string_view::npos) break;
-        rest.remove_prefix(comma + 1);
-      }
+      const bool found = engine::InTypedList(rule->formula1, std::string_view(text).substr(1));
       x.Set("valid", MV::Bool(found));
       return x;
     }
@@ -539,6 +528,8 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         bool owned = false;
         for (const auto& t : *s->tables) owned = owned || engine::TableOwnsSheetFilter(*s, t);
         if (x.t == MV::T::Map) x.Set("table_owned", MV::Bool(owned));
+        // rows typed right under the list are part of it (Excel 16: AutoFilter.Range reads A1:D7 after an entry in A7)
+        if (x.t == MV::T::Map && !owned && s->autofilter->on) x.Set("range", RectMV(engine::AutoFilterExtent(*s, s->autofilter->range)));
         return x;
       }
       for (const auto& t : *s->tables) {
@@ -603,6 +594,16 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       if (fc.field > fr.c1 - fr.c0) {
         e = "Field is outside the filter range";
         return;
+      }
+      // the top or bottom items, above and below average: of a column without numbers Excel raises (measured)
+      if ((fc.kind == 3 || (fc.kind == 6 && (fc.dynamic == 33 || fc.dynamic == 34))) && fr.r1 > fr.r0) {
+        bool any = false;
+        engine::ForEachValueRowMajor(*s, Rect{fr.r0 + 1, fr.c0 + fc.field, engine::AutoFilterExtent(*s, fr).r1, fr.c0 + fc.field},
+                                     [&](uint32_t, uint32_t, const core::Value& v) { return !(any = v.IsNumeric()); });
+        if (!any) {
+          e = "The column has no numbers";
+          return;
+        }
       }
       if (own) d.SetTableFilterColumn(sheet, table, fc);
       else d.SetFilterColumn(sheet, fc);

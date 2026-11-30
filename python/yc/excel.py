@@ -2534,7 +2534,7 @@ class SortObj:
             raise ApplicationDefinedError("Sort.SetRange first")
         ltr = self.Orientation == xlLeftToRight
         a = self._rng._a
-        header = self.Header == xlYes or (self.Header == xlGuess and not ltr and _guess_header(self._rng._sheet, a))
+        header = not ltr and (self.Header == xlYes or (self.Header == xlGuess and _guess_header(self._rng._sheet, a)))
         keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
@@ -7484,7 +7484,7 @@ class Worksheet:
     @property
     def FilterMode(self):  # noqa: N802
         af = _rq("af.get", sheet=self._id)
-        return bool(af and af["on"] and af["hidden_rows"] > 0)
+        return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
 
     def ShowAllData(self):  # noqa: N802
         _rq("af.show_all", sheet=self._id)
@@ -9208,9 +9208,9 @@ class Range:
     def AutoFill(self, Destination, Type=0):  # noqa: N802,N803
         """Type: xlFillDefault, xlFillCopy, xlFillSeries, xlFillFormats, xlFillValues, xlFillDays, xlFillWeekdays, xlFillMonths,
         xlFillYears, xlLinearTrend, xlGrowthTrend."""
-        # a fill over part of a merged cell: refused (Excel 16, measured 2026-11-28: B2:C3 to B2:C5 through B3:C4 merged)
-        self._no_cut_merge("AutoFill", method=True)  # the source too (rows 2:3 through it, measured)
-        Destination._no_cut_merge("AutoFill", method=True)
+        # a fill over part of a merged cell raises (FillCutsMerge in the engine, the fill handle's rule too)
+        if tuple(self._a) == tuple(Destination._a):
+            raise ApplicationDefinedError("AutoFill method of Range class failed")  # (Excel: the destination is the source)
         _rq("range.autofill", sheet=self._sheet, src=list(self._a), dest=list(Destination._a), type=int(Type or 0))
 
     def FillDown(self):  # noqa: N802
@@ -9366,7 +9366,8 @@ class Range:
             keys = [[self._a[0] if ltr else self._a[1], Order1 == xlDescending]]
         if OrderCustom and int(OrderCustom) > 1:  # Excel 16, measured: OrderCustom n + 1 orders by list n
             keys[0].append(int(OrderCustom) - 2)
-        header = Header == xlYes or (Header == xlGuess and not ltr and _guess_header(self._sheet, self._a))
+        # (sorted left to right a list has no headers, whatever Header says: Excel 16, measured)
+        header = not ltr and (Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, self._a)))
         _rq("range.sort", sheet=self._sheet, rect=list(self._a), keys=keys, header=header, match_case=MatchCase, left_to_right=ltr)
 
     def Subtotal(self, GroupBy, Function, TotalList, Replace=True, PageBreaks=False, SummaryBelowData=1):  # noqa: N802,N803
@@ -10147,6 +10148,15 @@ _PALETTE = [0x000000, 0xFFFFFF, 0x0000FF, 0x00FF00, 0xFF0000, 0x00FFFF, 0xFF00FF
             0xFFCC99, 0xCC99FF, 0xFF99CC, 0x99CCFF, 0xFF6633, 0xCCCC33, 0x00CC99, 0x00CCFF, 0x0099FF, 0x0066FF, 0x996666, 0x969696,
             0x663300, 0x669933, 0x003300, 0x003333, 0x003399, 0x663399, 0x993333, 0x333333]
 
+
+def _palette_index(bgr):
+    """The index of the palette's nearest color, the first of equals (Excel 16, measured on 400 colors; a color not in the
+    palette read xlNone, as if there were no fill)."""
+    ch = lambda c: (c & 255, (c >> 8) & 255, (c >> 16) & 255)  # noqa: E731
+    rgb = ch(int(bgr))
+    return 1 + min(range(len(_PALETTE)), key=lambda k: sum(abs(a - b) for a, b in zip(rgb, ch(_PALETTE[k]))))
+
+
 _HALIGN_IN = {xlGeneral: 0, xlLeft: 1, xlCenter: 2, xlRight: 3, xlFill: 4, xlJustify: 5, xlCenterAcrossSelection: 6, xlDistributed: 7}
 _HALIGN_OUT = {v: k for k, v in _HALIGN_IN.items()}
 _VALIGN_IN = {xlBottom: 0, xlCenter: 1, xlTop: 2, xlJustify: 3, xlDistributed: 4}
@@ -10340,7 +10350,7 @@ class Font(_StyleObj):
         c = self.Color
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        return _palette_index(c)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
@@ -10607,7 +10617,7 @@ class Interior(_StyleObj):
         if not c:
             return xlNone
         bgr = _argb_to_bgr(c)
-        return _PALETTE.index(bgr) + 1 if bgr in _PALETTE else xlNone
+        return _palette_index(bgr)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
@@ -10661,7 +10671,7 @@ class Interior(_StyleObj):
         c = self.PatternColor
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        return _palette_index(c)
 
     @PatternColorIndex.setter
     def PatternColorIndex(self, v):  # noqa: N802

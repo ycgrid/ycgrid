@@ -486,11 +486,10 @@ void DrawWatchWindow(AppState& s) {
 
 // ---- The range Sort and Remove Duplicates work on ----
 
-// the Sort dialog's My data has headers: Excel's one guess, Create Table's and xlGuess's too (engine::GuessHeaderRow;
-// measured on 13 layouts through the Sort dialog's check box, which agree)
+// the Sort dialog's My data has headers, Range.Sort's xlGuess: the first two rows tell (engine::GuessHeaderRow)
 bool GuessHeader(AppState& s, const model::Sheet& sh, const Rect& a) {
   if (a.Rows() < 2 || !s.snap) return false;
-  return engine::GuessHeaderRow(*s.snap->wb.styles, sh, a);
+  return engine::GuessHeaderRow(*s.snap->wb.styles, sh, a, 2);
 }
 
 DataRange FindDataRange(AppState& s) {

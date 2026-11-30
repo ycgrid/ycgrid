@@ -73,9 +73,9 @@ class FormatAndFilterRound5Test(unittest.TestCase):
         self.assertEqual((f(1).Criteria1, f(1).Criteria2), ("=AAPL", "=NVDA"))
         ws.Range("A1:C5").AutoFilter(Field=2, Criteria1=">0", Operator=xlAnd, Criteria2="<11")
         self.assertEqual((f.Item(2).Operator, f.Item(2).Criteria1, f.Item(2).Criteria2), (xlAnd, ">0", "<11"))
-        ws.Range("A1:C5").AutoFilter(Field=3, Criteria1="2", Operator=xlTop10Items)
-        self.assertEqual((f(3).Operator, f(3).Criteria1), (xlTop10Items, 2))
-        self.assertEqual(len(f), 3)  # the filtered columns' settings, as before
+        ws.Range("A1:C5").AutoFilter(Field=2, Criteria1="2", Operator=xlTop10Items)  # (a column of text raises, as Excel's)
+        self.assertEqual((f(2).Operator, f(2).Criteria1), (xlTop10Items, 2))
+        self.assertEqual(len(f), 2)  # the filtered columns' settings, as before
         with self.assertRaises(IndexError):
             f(4)
 

@@ -17,6 +17,8 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
+#include <thread>
+#include <chrono>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -36,6 +38,12 @@ using model::ControlKind;
 using model::Placement;
 
 namespace {
+
+// Chart.SetSourceData's PlotBy: Excel's choice when it is left out
+bool ChartByRows(const MV& p, const model::Workbook& wb, const model::Sheet& sh, const std::vector<Rect>& areas, model::ChartType type) {
+  const int64_t by = p.GetInt("plot_by", 0);
+  return by ? by == 1 : !engine::IsStockType(type) && PlotByRows(wb, sh, areas);
+}
 
 std::string LowerStr(std::string s) {
   for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -2135,7 +2143,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         }
         const bool keep_title = p.Has("title");
         const std::string title = c.title;
-        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, c.type, &c, p.GetInt("plot_by", 2) == 1);
+        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, c.type, &c, ChartByRows(p, d.wb(), *d.S(sid), areas, c.type));
         if (c.series.size() != 1 && c.title.empty()) c.has_title = false;
         if (keep_title) c.title = title, c.has_title = !title.empty();
       }
@@ -2188,6 +2196,38 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     }
     return r;
   }
+  // an axis' automatic bounds and major unit are what it is drawn with: wait for the frame that draws what the script just
+  // set (a chart out of the window keeps what it had; none drawn yet answers nothing)
+  if (m == "chart.axis_drawn") {
+    const std::string name = p.GetStr("name");
+    const int axis = static_cast<int>(p.GetInt("axis"));
+    const uint32_t id = eng.Call([&](Document& d) -> uint32_t {
+      const model::Sheet* s = d.S(sheet);
+      const ChartObj* c = s ? FindChart(*s, name) : nullptr;
+      return c ? c->id : 0;
+    });
+    eng.Sync();
+    MV x;
+    int from = -1;
+    for (int i = 0; i < 30; ++i) {
+      bool done = false;
+      x = OnUi([&](AppState&) {
+        double v[3];
+        const int at = ChartAxisDrawn(id, axis, v), now = ImGui::GetFrameCount();
+        if (from < 0) from = now;
+        MV r;
+        if (at >= 0) {
+          r = MV::Array();
+          for (double q : v) r.Push(MV::Double(q));
+        }
+        done = at > from;
+        return r;
+      });
+      if (done) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return x;
+  }
   // Charts.Add: a chart sheet with the selected data (or a source range)
   if (m == "chartsheet.add") {
     const std::string name = p.GetStr("name"), source = p.GetStr("source");
@@ -2200,9 +2240,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       uint32_t sid = 0;
       Rect rr;
       if (!source.empty()) {
-        if (ResolveRangeText(s.snap->wb, s.focus_sheet, source, &sid, &rr) && s.snap->Sheet(sid)) BuildSeriesFromRange(s.snap->wb, *s.snap->Sheet(sid), rr, ch.type, &ch, false);
+        if (ResolveRangeText(s.snap->wb, s.focus_sheet, source, &sid, &rr) && s.snap->Sheet(sid)) BuildSeriesFromRange(s.snap->wb, *s.snap->Sheet(sid), rr, ch.type, &ch, PlotByRows(s.snap->wb, *s.snap->Sheet(sid), {rr}));
       } else if (const model::Sheet* sh = s.FocusSheet(); sh && !sh->chart_sheet) {
-        BuildSeriesFromRange(s.snap->wb, *sh, ExpandToRegion(*sh, SelRect(s)), ch.type, &ch, false);
+        const Rect region = ExpandToRegion(*sh, SelRect(s));
+        BuildSeriesFromRange(s.snap->wb, *sh, region, ch.type, &ch, PlotByRows(s.snap->wb, *sh, {region}));
       }
       const int32_t idx = index >= 0 ? static_cast<int32_t>(index) : s.snap->wb.IndexOfId(s.focus_sheet);
       const uint32_t id = s.engine->Call([&](Document& d) {
@@ -2302,7 +2343,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         }
         d.UpdateChart(sheet, id, [&](ChartObj& x) { x.pivot.clear(); });
         ChartObj tmp = *c;
-        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, p.GetInt("plot_by", 2) == 1);
+        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, ChartByRows(p, d.wb(), *d.S(sid), areas, tmp.type));
         if (tmp.series.size() != 1 && tmp.title.empty()) tmp.has_title = false;
         KeepSeriesFormat(c->series, &tmp.series);
         d.UpdateChart(sheet, id, [&](ChartObj& x) {

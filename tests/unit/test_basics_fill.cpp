@@ -479,3 +479,70 @@ TEST_CASE("Fill Down, Fill Right and the fill handle carry data validation and n
   // one rule each: the rules grew, none was added (C20's went with its cell)
   CHECK(t.d.S(sh)->validations->size() == 5);
 }
+
+namespace {
+
+struct BlockFill {
+  const char* dir;
+  int type;
+  const char* src;
+  const char* excel;
+};
+
+const BlockFill kBlockFills[] = {
+#include "excel_measured_fills.inc"
+};
+
+std::vector<std::vector<std::string>> Rows(const std::string& text) {
+  std::vector<std::vector<std::string>> out;
+  std::stringstream rows(text + ";");
+  for (std::string row; std::getline(rows, row, ';');) {
+    out.emplace_back();
+    std::stringstream cells(row + "|");
+    for (std::string x; std::getline(cells, x, '|');) out.back().push_back(x);
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("autofill: blocks of several lanes as Excel 16 fills them") {
+  for (const BlockFill& c : kBlockFills) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const auto src = Rows(c.src), want = Rows(c.excel);
+    const std::string dir = c.dir;
+    const uint32_t n = static_cast<uint32_t>(src.size()), m = static_cast<uint32_t>(src[0].size());
+    for (uint32_t r = 0; r < n; ++r) {
+      for (uint32_t k = 0; k < m; ++k) {
+        if (!src[r][k].empty()) t.d.SetInput(sh, 2 + r, 2 + k, src[r][k]);
+      }
+    }
+    const Rect from{2, 2, 1 + n, 1 + m};
+    Rect to = from;
+    if (dir == "down") to.r1 += 3;
+    else if (dir == "right") to.c1 += 3;
+    else if (dir == "up") to.r0 -= 2;
+    else to.c0 -= 2;
+    t.d.AutoFill(sh, from, to, c.type);
+    std::string got;
+    for (uint32_t r = to.r0; r <= to.r1; ++r) {
+      if (r > to.r0) got += ";";
+      for (uint32_t k = to.c0; k <= to.c1; ++k) {
+        if (k > to.c0) got += "|";
+        const std::string f = t.d.GetFormulaA1(sh, r, k);
+        const Value& v = t.d.GetValue(sh, r, k);
+        if (!f.empty()) got += f;
+        else if (v.IsNumber()) {
+          std::ostringstream o;
+          o.precision(15);
+          o << v.number();
+          got += o.str();
+        } else if (v.IsBool()) got += v.boolean() ? "TRUE" : "FALSE";
+        else if (v.IsString()) got += v.str();
+      }
+    }
+    INFO(c.dir << " " << c.type << " " << c.src);
+    CHECK(got == c.excel);
+  }
+}

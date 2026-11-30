@@ -194,6 +194,8 @@ void Document::SyncTableHeaders(uint32_t sheet) {
         // a formula written into a header becomes its value before it is calculated: =1+1 is "0" (Excel)
         given[j] = has_formula && IsPending(Key(sheet, hr, hc)) ? std::string("0") : DisplayTextOf(v, tbl.NumberFormat(tbl.Get(s->GetStyle(hr, hc))));
         not_text[j] = has_formula || (!v.IsEmpty() && !v.IsString());
+        // the space a format leaves for a closing parenthesis isn't part of the name ($5 in $#,##0_) is "$5", measured)
+        while (not_text[j] && !given[j].empty() && given[j].back() == ' ') given[j].pop_back();
       } else {
         given[j] = cols[j].name;
       }

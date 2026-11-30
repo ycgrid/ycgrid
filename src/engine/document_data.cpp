@@ -6,6 +6,7 @@
 
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/numfmt.h"
 #include "model/ref_texts.h"
 
 #include <algorithm>
@@ -39,7 +40,10 @@ void CarryKeptLinks(const ClipData& all, const std::vector<uint32_t>& keep, Clip
 // text "1" or #N/A and the text "#N/A" are not (Excel 16, measured)
 void ValueKey(const Value& v, std::string_view numfmt, std::string& k) {
   k += v.IsNumeric() ? 'n' : (v.IsString() || v.IsBool()) ? 's' : v.IsError() ? 'e' : '_';
-  if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
+  // in General every digit counts, not the eleven characters shown (10 and 10.0000000001 are two, measured: the second
+  // row was deleted)
+  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) k += formula::NumberToText(v.number());
+  else if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
   k += '\x1f';
 }
 

@@ -287,7 +287,7 @@ void ApplyRange(AppState& s, SelectData& d) {
   }
   const bool fresh = d.started_empty;
   ChartObj tmp = d.work;
-  const bool by_rows = fresh || d.work.series.empty() || d.work.source.empty() ? PlotByRows(areas) : d.work.source_by_rows;
+  const bool by_rows = fresh || d.work.series.empty() || d.work.source.empty() ? PlotByRows(s.snap->wb, *sh, areas) : d.work.source_by_rows;
   if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, d.work.type, &tmp, by_rows)) {
     d.range_bad = true;
     return;

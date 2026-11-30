@@ -6,6 +6,7 @@
 #include "engine/document.h"
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/fn_util.h"
 #include "formula/datetime.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
@@ -465,7 +466,14 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       if (v.IsEmpty()) return false;
       const Stats& st = stats();
       auto it = st.counts.find(KeyOf(v));
-      const int n = it == st.counts.end() ? 0 : it->second;
+      int n = it == st.counts.end() ? 0 : it->second;
+      // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
+      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
+        n = 0;
+        for (const auto& [key, count] : st.counts) {
+          if (key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+        }
+      }
       if (rule.duplicate ? n < 2 : n != 1) return false;
       Apply(rule.fmt, out);
       return true;
@@ -734,6 +742,22 @@ size_t Utf16Units(const std::string& s) {
 }
 }  // namespace
 
+bool InTypedList(std::string_view list, std::string_view entry) {
+  auto trim_front = [](std::string_view x) {
+    while (!x.empty() && x.front() == ' ') x.remove_prefix(1);
+    return x;
+  };
+  entry = trim_front(entry);
+  while (!entry.empty() && entry.back() == ' ') entry.remove_suffix(1);
+  if (entry.empty()) return false;
+  for (;;) {
+    const size_t comma = list.find(',');
+    if (trim_front(list.substr(0, comma)) == entry) return true;
+    if (comma == std::string_view::npos) return false;
+    list.remove_prefix(comma + 1);
+  }
+}
+
 bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message) {
   auto fail = [&](const std::string& why) {
     if (message) *message = rule.error_message.empty() ? why : rule.error_message;
@@ -773,24 +797,16 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       std::vector<Value> item_values;
       const auto items = ValidationList(wb, sheet, rule, r, c, &item_values);
       // the value is checked, not the text that produced it (="b" is b, '1 is the text 1)
-      if (v.IsError()) return fail(TR("The value isn't in the list."));
+      // a blank (with Ignore blank off) is in no list, a list of cells with a blank one neither (measured)
+      if (v.IsError() || v.IsEmpty()) return fail(TR("The value isn't in the list."));
       std::string_view f1 = rule.formula1;
       while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
       const bool from_cells = !f1.empty() && f1.front() == '=';
       if (!v.IsNumeric() && !from_cells) {
-        // a typed list matches with case, its items as written: spaces around the entry don't count, spaces around an
-        // item do (Excel 16, measured: "aapl" isn't in "AAPL,MSFT" and " AAPL" is; nothing is in " AAPL , MSFT ")
-        const std::string entry = formula::Evaluator::ToText(v);
-        std::string_view t = entry;
-        while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
-        while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
-        std::string_view rest = rule.formula1;
-        for (;;) {
-          const size_t comma = rest.find(',');
-          if (rest.substr(0, comma) == t) return true;
-          if (comma == std::string_view::npos) break;
-          rest.remove_prefix(comma + 1);
-        }
+        // a typed list matches with case: spaces around the entry and before an item don't count, those after an item
+        // do (Excel 16, measured: "aapl" isn't in "AAPL,MSFT", " AAPL" is and MSFT is in "AAPL, MSFT"; AAPL isn't in
+        // "AAPL ,MSFT")
+        if (InTypedList(rule.formula1, formula::Evaluator::ToText(v))) return true;
         return fail(TR("The value isn't in the list."));
       }
       if (!v.IsNumeric()) {
