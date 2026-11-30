@@ -6,16 +6,12 @@ calls and puts) into the bound table "Chain" four times a second, and beats a he
 stops, YCGrid turns red and names it. Replace the simulator (../../lib/ex_sim.py) with your market data API to go
 live.
 """
-import os
-import sys
 import time
 
 import yc
-from yc import data, env, excel, safety
+from yc import data, excel, safety
 
-# a feed process starts with the project folder on its path, not the [python] paths of ycgrid.toml: add them
-sys.path[1:1] = [p for p in env.project_paths(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) if p not in sys.path]
-import ex_sim as sim  # noqa: E402
+import ex_sim as sim  # ../../lib, on the path through ycgrid.toml's [python] paths
 
 yc.connect()
 mkt = sim.Market(spot=23000, vol=0.18, seed=11)

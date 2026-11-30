@@ -1432,6 +1432,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A method of a sheet object (bound to its own YCGrid window) asks through that object, never the global
   `ActiveWorkbook` or `data.write_frame`'s channel: `Worksheet.SaveAs` of a sheet `Workbooks.OpenText` had opened in
   another window saved the first window's empty sheet.
+- Every process that runs a project's code finds it the same way: the host and each `[[python.feeds]]` process call
+  `yc.env.add_project_paths` (the project, its `lib\`, the `[python] paths`). The feed process's start line in
+  python_feeds.cpp put the project folder alone on `sys.path`, so a feed couldn't import its `lib\` or the shared
+  `examples\lib` modules, and the TXO example worked around it in its own code. A new process that runs project code
+  calls the same function, and a test imports through it (`test_live.FeedPathsTest`).
 - Python's warnings are messages, not errors: the host sends them as `log` of kind `warning` (`warnings.showwarning`),
   which the Error Log keeps with its messages. Left on stderr, numpy's RuntimeWarning from a PY cell fed zeros was
   logged as an error (chaos seed 5111).

@@ -7,6 +7,14 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.12.1 (2026-11-30)
+
+### Fixed
+- A data feed process (`[[python.feeds]]` in `ycgrid.toml`) imports what the project's code imports: the project's
+  `lib\` and the `[python] paths` folders come first on its `sys.path`, as in the Python host. A feed started with the
+  project folder alone, so importing its own `lib\` modules or the shared code failed with ModuleNotFoundError (the
+  TXO example's feed added the paths itself).
+
 ## 0.12.0 (2026-11-30)
 
 ### Changed

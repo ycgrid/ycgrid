@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="YCGrid.App" version="0.12.0.0"/>
+  <assemblyIdentity type="win32" name="YCGrid.App" version="0.12.1.0"/>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <!-- Per-Monitor DPI Aware v2 (PLAN §8.9) -->

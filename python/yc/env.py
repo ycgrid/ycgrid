@@ -98,6 +98,18 @@ def project_paths(app_dir: str) -> list[str]:
     return out
 
 
+def add_project_paths(app_dir: str) -> list[str]:
+    """Put a project's code first on sys.path, in the order its imports are found: the project folder, its lib\\,
+    then the [python] paths folders, before everything else. The Python host and every [[python.feeds]] process call
+    it, so a feed imports what the project's code imports (a feed started with the project folder alone couldn't
+    import the shared examples\\lib modules). Returns the folders it put first."""
+    app_dir = os.path.abspath(app_dir)
+    head = [app_dir, os.path.join(app_dir, "lib")] + project_paths(app_dir)
+    head = [p for i, p in enumerate(head) if p not in head[:i]]
+    sys.path[:] = head + [p for p in sys.path if p not in head]
+    return head
+
+
 def _project_modules(app_dir: str) -> set[str]:
     mods = set()
     for d in [os.path.join(app_dir, sub) for sub in ("", "lib", "modules", "sheets")] + project_paths(app_dir):

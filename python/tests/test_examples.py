@@ -150,6 +150,28 @@ class ProjectPathsTest(unittest.TestCase):
         self.assertEqual(env.project_paths(os.path.join(d2, "app")), [])
         self.assertEqual(env.find_missing(os.path.join(d2, "app")), ["helper-mod"])  # without paths it is unknown
 
+    def test_the_host_and_feed_processes_put_the_project_first(self):
+        """A [[python.feeds]] process put only the project folder on sys.path, so a feed couldn't import the shared code
+        its project's [python] paths name (txo_market_maker's feed added them itself): the host and every feed process
+        call env.add_project_paths, which puts the project, its lib\\ and those folders first, in that order."""
+        import sys
+
+        from yc import env
+
+        d = self.project('[python]\npaths = ["../shared"]\n')
+        app = os.path.join(d, "app")
+        saved = list(sys.path)
+        try:
+            sys.path[:] = ["C:\\elsewhere", os.path.join(d, "shared")] + saved
+            head = env.add_project_paths(app)
+            self.assertEqual(head, [app, os.path.join(app, "lib"), os.path.join(d, "shared")])
+            self.assertEqual(sys.path[:4], head + ["C:\\elsewhere"])
+            self.assertEqual(sys.path.count(os.path.join(d, "shared")), 1, "moved first, not repeated")
+            self.assertEqual(env.add_project_paths(app), head)
+            self.assertEqual(sys.path[:4], head + ["C:\\elsewhere"], "a second call changes nothing")
+        finally:
+            sys.path[:] = saved
+
     def test_only_the_shared_modules_the_project_imports_count(self):
         """A shared folder holds code for many projects: only the modules this project imports (and what they import)
         say which packages it needs, or every example was offered numpy because one module beside its own needs it."""

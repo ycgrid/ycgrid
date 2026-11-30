@@ -847,6 +847,64 @@ class FeedRestartTest(unittest.TestCase):
 
 
 @unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
+class FeedPathsTest(unittest.TestCase):
+    """A [[python.feeds]] process imports what the project's code imports: its lib\\ and the [python] paths of
+    ycgrid.toml. It started with the project folder alone, and a feed importing the shared code failed with
+    ImportError (txo_market_maker's feed added the paths itself)."""
+
+    def test_a_feed_imports_the_shared_code_and_the_projects_lib(self):
+        tmp = tempfile.mkdtemp(prefix="ycfeedpath_")
+        proj = os.path.join(tmp, "proj")
+        py = os.path.join(os.path.dirname(EXE), "runtime", "python", "python.exe")
+        subprocess.run([py, "-E", "-s", "-c", f"import sys;sys.path.insert(0,r'{os.path.join(ROOT, 'python')}');from yc.cli import main;sys.exit(main())",
+                        "init", proj], check=True, capture_output=True)
+        os.makedirs(os.path.join(tmp, "shared"), exist_ok=True)
+        with open(os.path.join(tmp, "shared", "shared_feed_mod.py"), "w", encoding="utf-8") as f:
+            f.write("VALUE = 'shared'\n")
+        os.makedirs(os.path.join(proj, "lib"), exist_ok=True)
+        with open(os.path.join(proj, "lib", "own_feed_mod.py"), "w", encoding="utf-8") as f:
+            f.write("VALUE = 'own'\n")
+        os.makedirs(os.path.join(proj, "feeds"), exist_ok=True)
+        marker = os.path.join(proj, "feed_result.txt")
+        with open(os.path.join(proj, "feeds", "imports.py"), "w", encoding="utf-8") as f:
+            f.write("import time\ntry:\n    import own_feed_mod, shared_feed_mod\n    out = own_feed_mod.VALUE + ',' + shared_feed_mod.VALUE\n"
+                    "except Exception as e:\n    out = repr(e)\n"
+                    f"open(r'{marker}', 'w').write(out)\nwhile True:\n    time.sleep(0.2)\n")
+        with open(os.path.join(proj, "ycgrid.toml"), "r", encoding="utf-8") as f:
+            toml = f.read()
+        if "[python]" in toml:
+            toml = toml.replace("[python]", '[python]\npaths = ["../shared"]', 1)
+        else:
+            toml += '\n[python]\npaths = ["../shared"]\n'
+        toml += '\n[[python.feeds]]\nname = "imports"\nscript = "feeds/imports.py"\n'
+        with open(os.path.join(proj, "ycgrid.toml"), "w", encoding="utf-8") as f:
+            f.write(toml)
+        book = os.path.join(proj, "Book.ycg")
+        p0 = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=p0.pid)
+            from yc import excel
+
+            excel.ThisWorkbook.SaveAs(book)
+        finally:
+            p0.terminate()
+            p0.wait(10)
+        proc = yc.launch(book, hidden=True, exe=EXE, lang="en")
+        try:
+            yc.connect(target=proc.pid)
+            end = time.time() + 30
+            while time.time() < end and not os.path.exists(marker):
+                time.sleep(0.2)
+            time.sleep(0.3)
+            with open(marker, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "own,shared")
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipIf(EXE is None or os.environ.get("YC_NO_LIVE") == "1", "no built ycgrid.exe")
 class StreamReloadTest(unittest.TestCase):
     """An @stream behind =STREAM(name, topic): it was never found (the host looked for the function's own name),
     and after a reload of Python the formula kept the old host's subscription and stopped updating."""
