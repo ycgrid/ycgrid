@@ -594,6 +594,143 @@ def run_advfilter(ws, q, M):
     return formulas(ws, n, 9) + [bool(ws.Rows(i).Hidden) for i in range(1, n + 1)]
 
 
+def mso(ws, excel_id, yc_id, M):
+    """A ribbon command over the selection."""
+    if M is None:
+        from yc import ui
+
+        ui.command(yc_id)
+        return
+    ws.Application.CommandBars.ExecuteMso(excel_id)
+
+
+NUMFMT = ["General", "0", "0.00", "#,##0", "#,##0.00", "0%", "0.0%", "$#,##0.00", "m/d/yyyy", "h:mm", "0.00E+00", "# ?/?", "@", "0.0;-0", "0.0\" kg\"", "0.###", "#,##0_);(#,##0)"]
+
+
+def en_format(f):
+    """A number format as US Excel writes it (a Chinese Excel: General's own name, its color names, minus signs for
+    parentheses)."""
+    f = str(f).replace("G/"+"".join(map(chr, (0x901A, 0x7528, 0x683C, 0x5F0F))), "General").replace(chr(0x7D05) + chr(0x8272), "Red")
+    f = f.replace('_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)', '_-* #,##0.00_-;-* #,##0.00_-;_-* "-"??_-;_-@_-')
+    for d in ("", ".0", ".00", ".000", ".0000"):
+        f = f.replace(f"$#,##0{d}_);[Red]($#,##0{d})", f"$#,##0{d};[Red]-$#,##0{d}")
+        f = f.replace(f'_(* #,##0{d}_);_(* (#,##0{d});_(* "-"??_);_(@_)', f'_-* #,##0{d}_-;-* #,##0{d}_-;_-* "-"??_-;_-@_-')
+    return f
+
+
+def mk_entry(rng):
+    return {"e": [[rng.choice(NUMFMT + ["m/d/yy h:mm", "mmm-yy", "$#,##0", "0.00%", "# ??/??", "##0.0E+0"]),
+                   rng.choice(["5", "1.50", "1e-6", "12%", "12.5%", "$5", "$5.25", "1/5/2026", "Jan-26", "8:30", "1 1/2", "1,234", "1,234.5", "(5)", "-3", "TRUE", "abc", "-b", "+1+2", "=1+1", "=A9", "1/5/2026 8:30", "0.5", "007", "1e3"])]
+                  for _ in range(6)]}
+
+
+def run_entry(ws, q, M):
+    out = []
+    for i, (f, v) in enumerate(q["e"]):
+        ws.Cells(1 + i, 1).NumberFormat = f
+        ws.Cells(1 + i, 1).Formula = v
+        out.append([en_format(ws.Cells(1 + i, 1).NumberFormat), str(ws.Cells(1 + i, 1).Formula)])
+    return out
+
+
+def mk_numcmd(rng):
+    return {"v": [rng.choice(["1", "1.5", "0.333", "1234.5", "-2.25", "12%", "$5", "0", "abc", "1e-6", "=1/3", "100", ""]) for _ in range(3)], "f": [rng.choice(NUMFMT + ["", "", ""]) for _ in range(3)],
+            "cmd": [rng.choice(["inc", "inc", "dec", "dec", "pct", "comma"]) for _ in range(rng.randint(1, 4))], "sel": rng.choice(["A1", "A1:A3", "A2:A3"])}
+
+
+def run_numcmd(ws, q, M):
+    for i in range(3):
+        if q["f"][i]:
+            ws.Cells(1 + i, 1).NumberFormat = q["f"][i]
+        if q["v"][i]:
+            ws.Cells(1 + i, 1).Formula = q["v"][i]
+    ws.Range(q["sel"]).Select()
+    for c in q["cmd"]:
+        mso(ws, {"inc": "DecimalsIncrease", "dec": "DecimalsDecrease", "pct": "PercentStyle", "comma": "CommaStyle"}[c],
+            {"inc": "DecimalIncrease", "dec": "DecimalDecrease", "pct": "PercentStyle", "comma": "CommaStyle"}[c], M)
+    return [en_format(ws.Cells(i, 1).NumberFormat) for i in range(1, 4)]
+
+
+def mk_flash(rng):
+    first, last = ["Ann", "Bob", "Carl", "Dee", "Eve"], ["Lee", "Wang", "Chen", "Ng", "Smith"]
+    kind = rng.randrange(6)
+    rows = []
+    for i in range(5):
+        f, l, n = rng.choice(first), rng.choice(last), rng.randint(1, 999)
+        rows.append([[f"{f} {l}", f], [f"{f} {l}", l], [f"{f} {l}", f"{l}, {f}"], [f"{l}-{n:03d}", f"{n:03d}"], [f"{f.lower()}.{l.lower()}@x.com", f], [f"2026/{1 + i}/{n % 28 + 1:02d} {f}", f]][kind])
+    return {"g": rows, "ex": rng.choice([1, 1, 2])}
+
+
+def run_flash(ws, q, M):
+    for i, (a, b) in enumerate(q["g"]):
+        ws.Cells(1 + i, 1).Value2 = a
+        if i < q["ex"]:
+            ws.Cells(1 + i, 2).NumberFormat = "@"
+            ws.Cells(1 + i, 2).Value2 = b
+    ws.Range(f"B{q['ex'] + 1}").Select()
+    if M is None:
+        mso(ws, "FlashFill", "FlashFill", M)
+    else:
+        ws.Range(ws.Cells(q["ex"] + 1, 2), ws.Cells(5, 2)).FlashFill()
+    return formulas(ws, 6, 2)
+
+
+def mk_addr(rng):
+    c = lambda: rng.choice(["A1", "b2", "$C$3", "D$4", "E5", "XFD1"])  # noqa: E731
+    k = rng.randrange(9)
+    return {"t": [f"{c()}:{c()}", f"{c()},{c()}", f"{c()}:{c()} {c()}:{c()}", "B:D", "3:5", f"{c()}:{c()}:{c()}", f"{c()},B:B", "C:A", f"({c()},{c()})"][k], "op": rng.choice(["", "", "offset", "resize", "entirerow", "cells", "union", "rows", "end"]),
+            "n": [rng.randint(-1, 3), rng.randint(-1, 3)]}
+
+
+def run_addr(ws, q, M):
+    r = ws.Range(q["t"])
+    a, b = q["n"]
+    o = q["op"]
+    if o == "offset":
+        r = r.Offset(a, b)
+    elif o == "resize":
+        r = r.Resize(a, b)
+    elif o == "entirerow":
+        r = r.EntireRow
+    elif o == "cells":
+        r = r.Cells(a, b)
+    elif o == "union":
+        r = ws.Application.Union(r, ws.Range("B2:B3"))
+    elif o == "rows":
+        r = r.Rows(a)
+    elif o == "end":
+        r = r.Cells(1, 1).End(-4121)
+    return [r.Address(), r.Address(False, False), int(r.Areas.Count), int(r.Row), int(r.Column)]
+
+
+def mk_dates(rng):
+    return {"f": rng.choice(["DATE", "EDATE", "EOMONTH", "WORKDAY", "NETWORKDAYS", "DATEDIF", "WEEKNUM", "YEARFRAC", "TEXT"]), "a": [rng.randint(1890, 2100), rng.randint(-3, 15), rng.randint(-5, 40)], "k": rng.randint(-400, 400),
+            "t": rng.choice(["yyyy-mm-dd", "dddd", "mmm d", "m/d/yy h:mm AM/PM", "[h]:mm", "q", "0.00", "ddd", "e"])}
+
+
+def run_dates(ws, q, M):
+    y, m, d = q["a"]
+    base = f"DATE({y},{m},{d})"
+    k = q["k"]
+    f = {"DATE": base, "EDATE": f"EDATE({base},{k})", "EOMONTH": f"EOMONTH({base},{k % 30})", "WORKDAY": f"WORKDAY({base},{k})", "NETWORKDAYS": f"NETWORKDAYS({base},{base}+{k})",
+         "DATEDIF": f"DATEDIF({base},{base}+{abs(k)},\"ym\")", "WEEKNUM": f"WEEKNUM({base},{[1, 2, 11, 15, 21][k % 5]})", "YEARFRAC": f"YEARFRAC({base},{base}+{k},{k % 5})", "TEXT": f"TEXT({base}+{abs(k) / 800},\"{q['t']}\")"}[q["f"]]
+    ws.Range("A1").Formula = "=" + f
+    v = ws.Range("A1").Value2
+    return [num(v) if not isinstance(v, (str, type(None))) and not hasattr(v, "_") else str(v)]
+
+
+def mk_sortlist(rng):
+    return {"v": [rng.choice(["Mon", "Wed", "Fri", "Sun", "Tue", "Jan", "Mar", "a10", "a2", "A2", "z", "10", "9", "TRUE", "", "#N/A", "_x", "-b", "b-c", "bc", "b c", "\u4e2d", "\u5317"]) for _ in range(8)], "o": rng.choice([1, 2]), "case": rng.choice([False, True]), "list": rng.choice([1, 1, 2, 4])}
+
+
+def run_sortlist(ws, q, M):
+    for i, v in enumerate(q["v"]):
+        if v:
+            ws.Cells(1 + i, 1).Formula = "=NA()" if v == "#N/A" else v
+    ws.Range("A1:A8").Sort(ws.Range("A1"), q["o"], M, M, M, M, M, 2, q["list"], q["case"])
+    return [x[0] for x in formulas(ws, 8, 1)]
+
+
 SECTIONS = {n[3:]: (globals()[n], globals()["run_" + n[3:]]) for n in list(globals()) if n.startswith("mk_")}
 
 

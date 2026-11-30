@@ -375,7 +375,7 @@ members = [
   "Workbook.UseWholeCellCriteria", "Workbook.UseWildcards", "Worksheet.CustomProperties",
   "Worksheet.PrintedCommentPages", "Window.DisplayWhitespace", "Window.EnableResize", "Window.Hwnd",
   "Window.PointsToScreenPixelsX", "Window.PointsToScreenPixelsY", "Window.RangeFromPoint", "Window.ScrollWorkbookTabs",
-  "Window.SplitHorizontal", "Window.SplitVertical", "Window.WindowNumber", "Range.AddIndent",
+  "Window.SplitHorizontal", "Window.SplitVertical", "Window.WindowNumber",
   "Range.ApplyOutlineStyles", "Range.AutoComplete", "Range.CalculateRowMajorOrder", "Range.Formula2Local",
   "Range.Formula2R1C1Local", "Range.FunctionWizard", "Range.ListHeaderRows", "Range.LocationInTable", "Range.Parse",
   "Range.SavedAsArray", "Range.AllowEdit", "PageSetup.PrintNotes", "PageSetup.PrintQuality", "Font.Background",

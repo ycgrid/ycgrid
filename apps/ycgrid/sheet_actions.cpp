@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // sheet_actions.cpp - engine operations on the current selection (shared by the ribbon, shortcuts, context menus and the grid)
 #include "app_state.h"
+#include "model/cell_layout.h"
 #include "commands/command_registry.h"
 #include "core/utf8.h"
 #include "frame/frame_context.h"
@@ -136,7 +137,7 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
       // a font name chosen in Format Cells may not be in the table yet: measured by its name
       ImFont* font = ui::CellFont(changed && new_font ? *new_font : styles.FontName(st), st.bold, st.italic);
       const float px = styles.FontSize(st) * (96.0f / 72.0f);
-      const float wrap_w = st.wrap && !numeric ? std::max(1.0f, static_cast<float>(sh->cols->Size(col)) - 8.0f) : 0.0f;
+      const float wrap_w = (st.wrap || model::SpreadsText(st)) && !numeric ? std::max(1.0f, static_cast<float>(sh->cols->Size(col)) - 8.0f) : 0.0f;
       best = std::max(best, TextBlockHeight(font, px, wrap_w, text, changed && new_font ? *new_font : styles.FontName(st), st.bold, st.italic));
     };
     if (sh->has_used) {
@@ -3094,7 +3095,7 @@ int32_t MeasureColumn(AppState& s, const model::Sheet& sh, uint32_t c, const std
     // wrapped text, or text with line breaks, fits its widest line as it is laid out in the column now: AutoFit never
     // widens a column for it (Excel 16, measured 2026-11-28: "ab" and a 24-letter line wrapped, or not wrapped but on
     // two lines, leave the column near its standard width, where one line of 26 letters widens it to 26)
-    const bool lines = !v.IsNumeric() && (st.wrap || text.find('\n') != std::string::npos);
+    const bool lines = !v.IsNumeric() && (st.wrap || model::SpreadsText(st) || text.find('\n') != std::string::npos);
     const float wrap_w = lines ? std::max(1.0f, static_cast<float>(sh.cols->Size(col)) - 8.0f) : 0.0f;
     float w = font->CalcTextSizeA(px, FLT_MAX, wrap_w, text.c_str()).x;
     // AutoFilter header cells also hold the 17 px drop-down button (rules_ui.cpp), keep the text clear of it
@@ -3130,7 +3131,7 @@ int32_t MeasureRow(AppState& s, const model::Sheet& sh, uint32_t row) {
       const float a = static_cast<float>(st.rotation) * 3.14159265f / 180.0f;
       h = std::fabs(ts.x * std::sin(a)) + std::fabs(ts.y * std::cos(a));
     } else {
-      const float wrap_w = st.wrap && !v.IsNumeric() ? std::max(1.0f, static_cast<float>(sh.cols->Size(col)) - 8.0f) : 0.0f;
+      const float wrap_w = (st.wrap || model::SpreadsText(st)) && !v.IsNumeric() ? std::max(1.0f, static_cast<float>(sh.cols->Size(col)) - 8.0f) : 0.0f;
       h = TextBlockHeight(font, px, wrap_w, text, s.snap->wb.styles->FontName(st), st.bold, st.italic);
     }
     best = std::max(best, h);

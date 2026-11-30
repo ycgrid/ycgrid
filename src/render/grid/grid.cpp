@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // grid.cpp - the grid: drawing (panes, formats, borders, merged cells, overflowing text) and input (selection, editing, scrolling)
 #include "grid/grid.h"
+#include "model/cell_layout.h"
 #include "core/i18n.h"
 
 #include "engine/error_check.h"
@@ -942,6 +943,23 @@ struct CellText {
   formula::ImageSpec img;
 };
 
+// the last column a centered-across or filled cell takes: on over the blank cells beside it that are aligned so too
+uint32_t AlignSpan(Ctx& c, uint32_t r, uint32_t col, const model::Style& st) {
+  if (st.halign != model::HAlign::CenterAcross && st.halign != model::HAlign::Fill) return col;
+  uint32_t k = col;
+  while (k + 1 < c.sheet.col_limit && k - col < 2000 && c.sheet.IsEmptyCell(r, k + 1) && !MergeContaining(c, r, k + 1) && StyleAt(c, r, k + 1).halign == st.halign) ++k;
+  return k;
+}
+
+// Fill: the text as many times as it fits the width (once at least)
+void RepeatText(CellText* ct, ImFont* font, float px, float room) {
+  const float w = font->CalcTextSizeA(px, FLT_MAX, 0.0f, ct->text.c_str()).x;
+  if (w <= 0) return;
+  const int n = std::min(2048, static_cast<int>((room + 0.5f) / w));
+  const std::string one = ct->text;
+  for (int i = 1; i < n; ++i) ct->text += one;
+}
+
 // General's alignment: numbers right, text left (Right-to-Left mirrors them), TRUE, FALSE and errors centered
 model::HAlign GeneralAlign(bool numeric, bool centered, const model::Style& st) {
   if (centered) return model::HAlign::Center;
@@ -1097,7 +1115,9 @@ void DrawRotatedText(const Ctx& c, const model::Style& st, const CellText& ct, I
   // the rotated text's bounding box, aligned in the cell
   const float bw = std::fabs(ts.x * ca) + std::fabs(ts.y * sa), bh = std::fabs(ts.x * sa) + std::fabs(ts.y * ca);
   model::HAlign ha = st.halign;
-  if (ha == model::HAlign::General) ha = GeneralAlign(ct.numeric, ct.centered, st);
+  // General: text turned up starts at the left, turned down it ends at the right, upright it is the other way round,
+  // numbers as text (Excel 16, measured on its PDF: 15, 30, 60, 90, -30, -60, -90)
+  if (ha == model::HAlign::General) ha = st.rotation == 90 || (st.rotation < 0 && st.rotation > -90) ? model::HAlign::Right : model::HAlign::Left;
   float cx;
   switch (ha) {
     case model::HAlign::Right: cx = cell.Max.x - pad - 1 - bw * 0.5f; break;
@@ -1118,7 +1138,9 @@ void DrawRotatedText(const Ctx& c, const model::Style& st, const CellText& ct, I
   // draw horizontally around the center, then turn the new vertices (counterclockwise on screen)
   const int v0 = c.dl->VtxBuffer.Size;
   const ImVec2 pos(cx - ts.x * 0.5f, cy - ts.y * 0.5f);
-  c.dl->AddText(font, px, pos, col, ct.text.c_str());
+  // (not cut where it would leave the cell lying flat: AddText leaves out the glyphs past the clip rectangle before they
+  // are turned, and upright text in a narrow column lost its last character)
+  font->RenderText(c.dl, px, pos, col, ImVec4(-1e9f, -1e9f, 1e9f, 1e9f), ct.text.c_str(), ct.text.c_str() + ct.text.size());
   if (st.underline != model::Underline::None || st.strike) {
     const float th = std::max(1.0f, std::floor(px / 14.0f));
     if (st.underline != model::Underline::None) c.dl->AddRectFilled(ImVec2(pos.x, pos.y + ts.y - th - 1), ImVec2(pos.x + ts.x, pos.y + ts.y - 1), col);
@@ -1217,8 +1239,38 @@ void DrawText(const Ctx& c, const model::Style& st, const CellText& ct, ImFont* 
   const float avail_w = cell.GetWidth() - 2 * c.pad - 1;
   const bool wrap = st.wrap && !ct.numeric;
   const float wrap_w = wrap ? std::max(1.0f, avail_w) : 0.0f;
-  const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, wrap_w, ct.text.c_str());
   const float indent = st.indent * px * 0.75f;
+  if (model::SpreadsText(st)) {
+    // Justify, Distributed: words and lines spread over the cell
+    model::CellLayoutOptions lo;
+    lo.halign = ha == model::HAlign::Fill ? model::HAlign::Left : ha;
+    lo.valign = st.valign;
+    lo.width = avail_w;
+    lo.height = cell.GetHeight() - 1 - 2 * std::max(1.0f, S(1) * c.zoom);
+    lo.line = px;
+    lo.indent = indent;
+    lo.last_line = st.justify_last_line;
+    const float ox = cell.Min.x + c.pad, oy = cell.Min.y + std::max(1.0f, S(1) * c.zoom);
+    const float th = std::max(1.0f, std::floor(px / 14.0f));
+    for (const model::CellPiece& pc : model::LayoutCell(ct.text, lo, [&](const std::string& t) { return font->CalcTextSizeA(px, FLT_MAX, 0.0f, t.c_str()).x; })) {
+      const ImVec2 pos(IM_ROUND(ox + pc.x), IM_ROUND(oy + pc.y));
+      c.dl->AddText(font, px, pos, col, pc.text.c_str(), nullptr, 0.0f, &clip);
+      auto hline = [&](float yy) {
+        const float a = std::max(pos.x, clip.x), b = std::min(pos.x + pc.w, clip.z);
+        if (b > a && yy >= clip.y && yy <= clip.w) c.dl->AddRectFilled(ImVec2(a, yy), ImVec2(b, yy + th), col);
+      };
+      if (st.underline != model::Underline::None) hline(pos.y + px - th - 1);
+      if (st.strike) hline(pos.y + px * 0.55f);
+    }
+    ++c.stats.texts_drawn;
+    return;
+  }
+  ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, wrap_w, ct.text.c_str());
+  if (st.shrink && !wrap && ha != model::HAlign::Fill && ts.x > avail_w - indent && ts.x > 0) {
+    // Shrink to Fit: the font that fits
+    px = std::max(1.0f, px * std::max(1.0f, avail_w - indent) / ts.x);
+    ts = font->CalcTextSizeA(px, FLT_MAX, 0.0f, ct.text.c_str());
+  }
   float x;
   switch (ha) {
     case model::HAlign::Right: x = cell.Max.x - c.pad - 1 - ts.x - indent; break;
@@ -1240,15 +1292,18 @@ void DrawText(const Ctx& c, const model::Style& st, const CellText& ct, ImFont* 
   ++c.stats.texts_drawn;
   if ((st.underline != model::Underline::None || st.strike) && !wrap) {
     const float th = std::max(1.0f, std::floor(px / 14.0f));
+    // an accounting underline goes across the cell under text, under the digits alone under a number, and lies lower
+    const bool accounting = st.underline == model::Underline::SingleAccounting || st.underline == model::Underline::DoubleAccounting;
     const float x1 = pos.x + ts.x;
-    auto hline = [&](float yy) {
-      const float a = std::max(pos.x, clip.x), b = std::min(x1, clip.z);
+    auto hline = [&](float yy, bool across = false) {
+      const float a = across ? std::max(cell.Min.x + c.pad, clip.x) : std::max(pos.x, clip.x), b = std::min(across ? cell.Max.x - 1 - c.pad : x1, clip.z);
       if (b > a && yy >= clip.y && yy <= clip.w) c.dl->AddRectFilled(ImVec2(a, yy), ImVec2(b, yy + th), col);
     };
     if (st.underline != model::Underline::None) {
-      const float uy = pos.y + ts.y - th - 1;
-      hline(uy);
-      if (st.underline == model::Underline::Double || st.underline == model::Underline::DoubleAccounting) hline(uy - 2 * th);
+      const bool two = st.underline == model::Underline::Double || st.underline == model::Underline::DoubleAccounting;
+      const float uy = accounting ? std::min(pos.y + ts.y + (two ? th : 0), clip.w - th) : pos.y + ts.y - th - 1;
+      hline(uy, accounting && !ct.numeric);
+      if (two) hline(uy - 2 * th, accounting && !ct.numeric);
     }
     if (st.strike) hline(pos.y + ts.y * 0.55f);
   }
@@ -1390,7 +1445,24 @@ void DrawPane(Ctx& c, const Pane& p) {
       if (v.IsEmpty() || !v.IsString() || MergeContaining(c, r, col)) continue;
       if (!v.str().empty() && v.str()[0] == '\x1b') continue;  // IMAGE() value
       const model::Style& st = StyleAt(c, r, col);
-      if (st.wrap || st.rotation || (st.halign != model::HAlign::General && st.halign != model::HAlign::Left)) continue;
+      if (st.halign == model::HAlign::CenterAcross || st.halign == model::HAlign::Fill) {
+        // centered (or filled) across into the window
+        const uint32_t end = AlignSpan(c, r, col, st);
+        if (st.wrap || st.rotation || end < static_cast<uint32_t>(p.cols.front().index)) continue;
+        ImFont* font = FontFor(c, st);
+        const float px = FontPxFor(c, st), x0 = ColX(c, p, col), x1 = ColX(c, p, end + 1);
+        CellText ct = MakeText(c, st, v, x1 - x0, font, px, r, col);
+        if (st.halign == model::HAlign::Fill) RepeatText(&ct, font, px, x1 - x0 - 2 * c.pad);
+        for (const Line& ol : p.cols) {
+          if (ol.pos + ol.size >= x1 - 1) break;
+          if (!StyleAt(c, r, static_cast<uint32_t>(ol.index)).HasFill() && !c.opt.background)
+            dl->AddRectFilled(ImVec2(ol.pos + ol.size - 1, rl.pos), ImVec2(ol.pos + ol.size, rl.pos + rl.size - 1), t.cell_bg);
+        }
+        DrawText(c, st, ct, font, px, ImRect(x0, rl.pos, x1, rl.pos + rl.size), ImVec4(p.rect.Min.x, rl.pos, std::min(x1, p.rect.Max.x) - 1, rl.pos + rl.size - 1),
+                 RichFor(c, r, col, v));
+        continue;
+      }
+      if (st.wrap || st.rotation || st.shrink || model::SpreadsText(st) || (st.halign != model::HAlign::General && st.halign != model::HAlign::Left)) continue;
       ImFont* font = FontFor(c, st);
       const float px = FontPxFor(c, st);
       const float x0 = ColX(c, p, col);
@@ -1423,45 +1495,52 @@ void DrawPane(Ctx& c, const Pane& p) {
       if (cfv && cfv->bar >= 0 && cfv->bar_only) continue;    // data bar "Show Bar Only"
       ImFont* font = FontFor(c, st);
       const float px = FontPxFor(c, st);
-      CellText ct = MakeText(c, st, v, cl.size, font, px, r, col);
+      const uint32_t span_end = c.opt.show_formulas ? col : AlignSpan(c, r, col, st);
+      const float span_w = span_end == col ? cl.size : ColX(c, p, span_end + 1) - cl.pos;
+      CellText ct = MakeText(c, st, v, span_w, font, px, r, col);
+      if (st.halign == model::HAlign::Fill && !st.wrap && !st.rotation && !ct.hashes && !c.opt.show_formulas) RepeatText(&ct, font, px, span_w - 2 * c.pad);
       if (!c.opt.show_formulas && r == c.view.sel.act_r && col == c.view.sel.act_c) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
       if (ct.image && DrawCellImage(c, ct, ImRect(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size),
                                     ImVec4(cl.pos, rl.pos, cl.pos + cl.size - 1, rl.pos + rl.size - 1)))
         continue;
       if (ct.text.empty()) continue;
-      ImRect cell(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size);
+      ImRect cell(cl.pos, rl.pos, cl.pos + span_w, rl.pos + rl.size);
       if (cfv && cfv->icon >= 0) cell.Min.x += std::min(rl.size - 4.0f, 16.0f * c.zoom * Dpi()) + 2.0f;  // after the icon
-      ImVec4 clip(cl.pos, rl.pos, cl.pos + cl.size - 1, rl.pos + rl.size - 1);
+      ImVec4 clip(cl.pos, rl.pos, cl.pos + span_w - 1, rl.pos + rl.size - 1);
+      auto no_gridlines = [&](float left, float right) {
+        for (const Line& ol : p.cols) {
+          const float gx = ol.pos + ol.size - 1;
+          if (gx <= left || gx >= right - 1) continue;
+          const uint32_t oc = static_cast<uint32_t>(ol.index);
+          const uint32_t osid = c.sheet.GetStyle(r, oc);
+          if (!osid || !c.styles.Get(osid).HasFill()) dl->AddRectFilled(ImVec2(gx, rl.pos), ImVec2(gx + 1, rl.pos + rl.size - 1), t.cell_bg);
+        }
+      };
+      if (span_end != col) no_gridlines(cl.pos, cl.pos + span_w);  // (no lines between the cells centered or filled across)
       // text overflows into blank cells to the right (left-aligned), the left (right-aligned) or both sides (centered)
-      if (!ct.numeric && !ct.centered && !st.wrap && !st.rotation && !c.opt.show_formulas) {
+      if (!ct.numeric && !ct.centered && !st.wrap && !st.rotation && !st.shrink && st.halign != model::HAlign::Fill && !model::SpreadsText(st) && !c.opt.show_formulas) {
         const float w = font->CalcTextSizeA(px, FLT_MAX, 0.0f, ct.text.c_str()).x + 2 * c.pad;
-        if (w > cl.size) {
+        if (w > span_w) {
           model::HAlign ha = st.halign == model::HAlign::General ? model::HAlign::Left : st.halign;
-          float right = cl.pos + cl.size, left = cl.pos;
+          float right = cl.pos + span_w, left = cl.pos;
           if (ha == model::HAlign::Left || ha == model::HAlign::Center || ha == model::HAlign::CenterAcross) {
-            const float need = ha == model::HAlign::Left ? cl.pos + w : (cl.pos + cl.size * 0.5f + w * 0.5f);
-            uint32_t k = col + 1;
+            const float need = ha == model::HAlign::Left ? cl.pos + w : (cl.pos + span_w * 0.5f + w * 0.5f);
+            uint32_t k = span_end + 1;
             while (right < need && k < c.sheet.col_limit && empty_at(r, k)) {
               right = ColX(c, p, k + 1);
               ++k;
             }
           }
           if (ha == model::HAlign::Right || ha == model::HAlign::Center || ha == model::HAlign::CenterAcross) {
-            const float need = ha == model::HAlign::Right ? cl.pos + cl.size - w : (cl.pos + cl.size * 0.5f - w * 0.5f);
+            const float need = ha == model::HAlign::Right ? cl.pos + cl.size - w : (cl.pos + span_w * 0.5f - w * 0.5f);
             int64_t k = static_cast<int64_t>(col) - 1;
             while (left > need && k >= 0 && empty_at(r, static_cast<uint32_t>(k))) {
               left = ColX(c, p, k);
               --k;
             }
           }
-          if (right > cl.pos + cl.size || left < cl.pos) {
-            for (const Line& ol : p.cols) {
-              const float gx = ol.pos + ol.size - 1;
-              if (gx <= left || gx >= right - 1) continue;
-              const uint32_t oc = static_cast<uint32_t>(ol.index);
-              const uint32_t osid = c.sheet.GetStyle(r, oc);
-              if (!osid || !c.styles.Get(osid).HasFill()) dl->AddRectFilled(ImVec2(gx, rl.pos), ImVec2(gx + 1, rl.pos + rl.size - 1), t.cell_bg);
-            }
+          if (right > cl.pos + span_w || left < cl.pos) {
+            no_gridlines(left, right);
             if (ha == model::HAlign::Left) cell.Max.x = std::max(cell.Max.x, cl.pos + w + 1);
             clip = ImVec4(left, rl.pos, right - 1, rl.pos + rl.size - 1);
           }

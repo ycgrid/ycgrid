@@ -977,7 +977,7 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     }
     return true;
   }
-  if (formula::LooksLikeFormula(text)) {
+  if (PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text)) {
     std::string err;
     // a + that starts a formula before a number goes (Excel 16, measured: +1+2 is =1+2; -1-2 stays =-1-2, +B2 =+B2)
     std::string_view body = text;

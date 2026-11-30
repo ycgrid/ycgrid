@@ -70,6 +70,8 @@ struct WritePolicy {
   bool table_rules = false;   // a value next to a table grows it; a formula in an empty table column fills it
   bool infer_format = false;  // a formula in a General cell shows in its references' format (typing and code, as Excel)
   bool foreign = false;       // outside Undo: written outside a step, it drops the user's undo history (ADR 0013)
+  bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
+                               // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -79,6 +81,7 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.input = !calc;
   p.table_rules = !calc && !file && (src & (kSrcUser | kSrcPython)) != 0;
   p.infer_format = base == kSrcUser || base == kSrcPython;
+  p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";

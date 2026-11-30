@@ -5,6 +5,7 @@
 #include "print.h"
 
 #include "app_state.h"
+#include "model/cell_layout.h"
 
 #include "engine/chart_layout.h"
 #include "engine/page_layout.h"
@@ -1732,8 +1733,9 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   FmtCache fmts;
   const double pad = 2.0 * sc;
   auto font_of = [&](const model::Style& st) {
-    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline != model::Underline::None, st.strike);
+    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike);
   };
+  auto accounting = [](const model::Style& st) { return st.underline == model::Underline::SingleAccounting || st.underline == model::Underline::DoubleAccounting; };
   struct CellOut {
     std::wstring text;
     bool numeric = false, centered = false;
@@ -1755,7 +1757,16 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     o.numeric = fr.numeric || v.IsNumeric();
     o.centered = v.IsBool() || v.IsError();  // General centers TRUE, FALSE and errors, and they never overflow
     o.color = fr.color;
-    if ((o.numeric || o.centered) && max_chars < 0 && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
+    if (fr.fill_at >= 0 && !fr.fill.empty() && fr.fill_at <= static_cast<int>(fr.text.size())) {
+      // *x: x repeats until the text spans the cell (an accounting format's $ at the left, the number at the right)
+      const double w = g.Width(o.text), fw = g.Width(Wide(fr.fill)), room = cell_w - 2 * pad;
+      if (fw > 0 && w < room) {
+        std::string run;
+        for (int k = std::min(4096, static_cast<int>((room - w) / fw)); k > 0; --k) run += fr.fill;
+        o.text = Wide(fr.text.substr(0, static_cast<size_t>(fr.fill_at)) + run + fr.text.substr(static_cast<size_t>(fr.fill_at)));
+      }
+    }
+    if ((o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
     return o;
   };
   auto text_color = [&](const model::Style& st, const CellOut& o) -> COLORREF {
@@ -1763,6 +1774,9 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     return (st.font_color >> 24) ? Cr(st.font_color) : RGB(0, 0, 0);
   };
   auto halign_of = [&](const model::Style& st, bool numeric, bool centered) {
+    // rotated text's General, as on the screen
+    if (st.halign == model::HAlign::General && st.rotation == 255) return 1;
+    if (st.halign == model::HAlign::General && st.rotation) return st.rotation == 90 || (st.rotation < 0 && st.rotation > -90) ? 2 : 0;
     switch (st.halign) {
       case model::HAlign::Right: return 2;
       case model::HAlign::Center:
@@ -1807,6 +1821,43 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       double y = by + pc.y;
       if (f.script == 2) y += pc.h * 0.4;
       g.Text(Wide(pc.text), bx + pc.x, y, bx + pc.x + pc.w + 1, y + pc.h, 0, 0, false, f.color ? Cr(f.color) : def, clip);
+    }
+  };
+
+  // a cell's text in [x0, x1]: spread (Justify, Distributed), shrunk to fit, with an accounting underline, or as it is
+  auto draw_text = [&](const model::Style& st, const CellOut& o, double x0, double x1, double y0, double y1, const RECT* clip) {
+    const COLORREF c = text_color(st, o);
+    const int ha = halign_of(st, o.numeric, o.centered);
+    const bool wrap = st.wrap && !o.numeric;
+    const double indent = st.indent * styles.FontSize(st) * sc * 0.75;
+    if (model::SpreadsText(st)) {
+      model::CellLayoutOptions lo;
+      lo.halign = st.halign == model::HAlign::Justify || st.halign == model::HAlign::Distributed ? st.halign
+                  : ha == 2 ? model::HAlign::Right : ha == 1 ? model::HAlign::Center : model::HAlign::Left;
+      lo.valign = st.valign;
+      lo.width = static_cast<float>(x1 - x0);
+      lo.height = static_cast<float>(y1 - y0);
+      lo.line = static_cast<float>(g.LineHeight());
+      lo.indent = static_cast<float>(indent);
+      lo.last_line = st.justify_last_line;
+      for (const model::CellPiece& pc : model::LayoutCell(ToUtf8(o.text), lo, [&](const std::string& t) { return static_cast<float>(g.Width(Wide(t))); }))
+        g.Text(Wide(pc.text), x0 + pc.x, y0 + pc.y, x0 + pc.x + pc.w + 1, y0 + pc.y + lo.line, 0, 0, false, c, clip);
+      return;
+    }
+    double w = wrap ? 0 : g.Width(o.text);
+    if (st.shrink && !wrap && st.halign != model::HAlign::Fill && w > x1 - x0 - indent && w > 0) {
+      const double k = std::max(0.02, (x1 - x0 - indent) / w);
+      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike));
+      w *= k;
+    }
+    const double tx0 = x0 + (ha == 0 ? indent : 0), tx1 = x1 - (ha == 2 ? indent : 0);
+    g.Text(o.text, tx0, y0, tx1, y1, ha, valign_of(st), wrap, c, clip);
+    if (accounting(st) && !wrap) {
+      const double lh = g.LineHeight(), top = valign_of(st) == 0 ? y0 : valign_of(st) == 1 ? (y0 + y1 - lh) / 2 : y1 - lh;
+      const double uy = std::min(y1, top + lh);
+      const double a = o.numeric ? (ha == 2 ? tx1 - w : ha == 1 ? (tx0 + tx1 - w) / 2 : tx0) : x0, b = o.numeric ? a + w : x1;
+      g.HLine(a, b, uy, 0.5 * sc, g.Ink(c));
+      if (st.underline == model::Underline::DoubleAccounting) g.HLine(a, b, uy - 1.5 * sc, 0.5 * sc, g.Ink(c));
     }
   };
 
@@ -1862,7 +1913,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     const model::RichText* mrt = rich_of(m.r0, m.c0, v);
     if (!st.rotation && (mrt || st.script)) draw_rich(st, mrt ? *mrt : model::RichText{ToUtf8(o.text), {}}, o.numeric, x0 + pad, y0, x1 - pad, y1, text_color(st, o), &page_clip);
     else if (st.rotation) g.RotatedText(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric, o.centered), valign_of(st), st.rotation, text_color(st, o), &page_clip);
-    else g.Text(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric, o.centered), valign_of(st), st.wrap && !o.numeric, text_color(st, o), &page_clip);
+    else draw_text(st, o, x0 + pad, x1 - pad, y0, y1, &page_clip);
   }
   // ---- text (overflowing into empty cells on the page) ----
   auto empty_at = [&](uint32_t r, uint32_t c) { return sh.IsEmptyCell(r, c) && !merge_at(r, c); };
@@ -1875,9 +1926,23 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       const model::Style st = style_at(rs.index, cs.index, &vis);
       if (vis.icon >= 0 && vis.icon_only) continue;
       ::SelectObject(dc, font_of(st));
-      const CellOut o = cell_text(st, v, cs.size);
+      // centered or filled across: on over the blank cells beside it aligned so too
+      size_t span = ci;
+      if (st.halign == model::HAlign::CenterAcross || st.halign == model::HAlign::Fill) {
+        while (span + 1 < cols.size() && cols[span + 1].index == cols[span].index + 1 && empty_at(rs.index, cols[span + 1].index) && style_at(rs.index, cols[span + 1].index, nullptr).halign == st.halign) ++span;
+      }
+      const double span_w = cols[span].pos + cols[span].size - cs.pos;
+      CellOut o = cell_text(st, v, span_w);
       if (o.text.empty()) continue;
-      double x0 = cs.pos, x1 = cs.pos + cs.size;
+      if (st.halign == model::HAlign::Fill && !st.wrap && !st.rotation) {
+        const double w1 = g.Width(o.text);
+        const std::wstring one = o.text;
+        for (int k = w1 > 0 ? std::min(2048, static_cast<int>((span_w - 2 * pad + 0.5) / w1)) : 1; k > 1; --k) o.text += one;
+      }
+      if (span > ci && ps.gridlines && !ps.draft) {
+        for (size_t k = ci; k < span; ++k) g.VLine(cols[k].pos + cols[k].size, rs.pos + 0.3, rs.pos + rs.size - 0.3, 0.5, RGB(255, 255, 255));
+      }
+      double x0 = cs.pos, x1 = cs.pos + span_w;
       if (vis.icon >= 0) x0 += std::min(rs.size - 3 * sc, 11.0 * sc) + 1.5 * sc;
       RECT clip{Tw(x0), Tw(rs.pos), Tw(x1), Tw(rs.pos + rs.size)};
       const int ha = halign_of(st, o.numeric, o.centered);
@@ -1890,30 +1955,28 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         g.RotatedText(o.text, x0 + pad, rs.pos, x1 - pad, rs.pos + rs.size - 0.5 * sc, ha, valign_of(st), st.rotation, text_color(st, o), &clip);
         continue;
       }
-      if (!o.numeric && !wrap) {
+      if (!o.numeric && !o.centered && !wrap && !st.shrink && st.halign != model::HAlign::Fill && !model::SpreadsText(st)) {
         const double w = g.Width(o.text) + 2 * pad;
-        if (w > cs.size) {
+        if (w > span_w) {
           double left = x0, right = x1;
           if (ha == 0 || ha == 1) {
-            const double need = ha == 0 ? cs.pos + w : cs.pos + cs.size / 2 + w / 2;
-            for (size_t k = ci + 1; k < cols.size() && right < need && empty_at(rs.index, cols[k].index) && cols[k].pos <= right + 0.01; ++k) right = cols[k].pos + cols[k].size;
+            const double need = ha == 0 ? cs.pos + w : cs.pos + span_w / 2 + w / 2;
+            for (size_t k = span + 1; k < cols.size() && right < need && empty_at(rs.index, cols[k].index) && cols[k].pos <= right + 0.01; ++k) right = cols[k].pos + cols[k].size;
           }
           if (ha == 2 || ha == 1) {
-            const double need = ha == 2 ? cs.pos + cs.size - w : cs.pos + cs.size / 2 - w / 2;
+            const double need = ha == 2 ? cs.pos + cs.size - w : cs.pos + span_w / 2 - w / 2;
             for (size_t k = ci; k-- > 0 && left > need && empty_at(rs.index, cols[k].index);) left = cols[k].pos;
           }
           clip = RECT{Tw(left), Tw(rs.pos), Tw(right), Tw(rs.pos + rs.size)};
           if (ha == 0) x1 = std::max(x1, cs.pos + w);
           if (ha == 1) {
-            x0 = cs.pos + cs.size / 2 - w / 2;
-            x1 = cs.pos + cs.size / 2 + w / 2;
+            x0 = cs.pos + span_w / 2 - w / 2;
+            x1 = cs.pos + span_w / 2 + w / 2;
           }
           if (ha == 2) x0 = std::min(x0, cs.pos + cs.size - w);
         }
       }
-      const double indent = st.indent * styles.FontSize(st) * sc * 0.75;
-      g.Text(o.text, x0 + pad + (ha == 0 ? indent : 0), rs.pos, x1 - pad - (ha == 2 ? indent : 0), rs.pos + rs.size - 0.5 * sc, ha, valign_of(st), wrap,
-             text_color(st, o), &clip);
+      draw_text(st, o, x0 + pad, x1 - pad, rs.pos, rs.pos + rs.size - 0.5 * sc, &clip);
     }
   }
   // ---- borders ----
