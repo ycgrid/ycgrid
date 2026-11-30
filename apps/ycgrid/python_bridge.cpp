@@ -2292,14 +2292,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return x;
     });
   }
-  // xlGuess (Range.Sort, RemoveDuplicates): whether the range's first row is its header, Excel's one guess
+  // xlGuess (Range.Sort, RemoveDuplicates): whether the range's first row is its header
   if (m == "range.guess_header") {
     return eng.Call([&](Document& d) {
       if (d.auto_calc) d.Recalc();
       else d.CalcEntered();
       const model::Sheet* s = d.S(sheet);
       const MV* rect = p.Get("rect");
-      return MV::Bool(s && rect && engine::GuessHeaderRow(*d.wb().styles, *s, RectOf(*rect)));
+      return MV::Bool(s && rect && engine::GuessHeaderRow(*d.wb().styles, *s, RectOf(*rect), 2));
     });
   }
   if (m == "range.current_region") {
@@ -3724,10 +3724,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "range.autofill") {
     const Rect src = RectOf(*p.Get("src")), dst = RectOf(*p.Get("dest"));
     const int type = static_cast<int>(p.GetInt("type"));
+    bool cuts = false;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      if (const model::Sheet* s = d.S(sheet); s && (cuts = engine::FillCutsMerge(*s, src, dst))) return;
       d.AutoFill(sheet, src, dst, type);
     });
+    if (cuts) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     return {};
   }
   // ---- several workbooks: each YCGrid window holds one (Workbooks.Open / Add, Workbook.Close / Activate) ----
@@ -4067,7 +4070,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool cut = p.GetBool("cut");
     // the whole destination (older clients send only its top-left cell)
     const Rect dest = p.Has("dest") ? RectOf(*p.Get("dest")) : Rect::Cell(row, col);
-    bool off_sheet = false, cuts_merge = false, size_mismatch = false;
+    bool off_sheet = false, cuts_merge = false, size_mismatch = false, overlaps = false;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       // the copy area would run past the sheet's end from the destination: Excel raises (measured), nothing changes
@@ -4088,11 +4091,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
       // a destination that is a whole multiple of the source gets the source repeated (Excel behavior)
-      uint32_t tile_r = 1, tile_c = 1;
-      if (clip.rows && clip.cols && dest.Rows() % clip.rows == 0 && dest.Cols() % clip.cols == 0 && dest.Count() < 1000000) {
-        tile_r = static_cast<uint32_t>(dest.Rows() / clip.rows);
-        tile_c = static_cast<uint32_t>(dest.Cols() / clip.cols);
+      const engine::PasteTiles tiles = engine::TilePaste(clip.rows, clip.cols, dest, dsheet == sheet ? &clip.src : nullptr);
+      if (tiles.overlaps) {
+        overlaps = true;
+        return;
       }
+      const uint32_t tile_r = tiles.r, tile_c = tiles.c;
       // a merged area the pasted cells cover part of: Excel 16 refuses the copy (measured: J2:K3 merged copied to E4
       // over F3:G5 merged, "We can't do that to a merged cell"), as YCGrid's own paste does; a cut goes through
       if (const model::Sheet* ds = d.S(dsheet)) {
@@ -4115,6 +4119,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.PasteRepeated(dsheet, dest.r0, dest.c0, tile_r, tile_c, clip);
     });
     if (cuts_merge) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
+    if (overlaps) return Err(ec, em, "E_APP", "The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."), MV();
     if (size_mismatch) {
       return Err(ec, em, "E_APP", "We can't paste here because the Copy area and paste area aren't the same size: the rows the filter shows are fewer"), MV();
     }

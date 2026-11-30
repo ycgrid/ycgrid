@@ -1,0 +1,590 @@
+# SPDX-License-Identifier: Apache-2.0
+r"""The same operation over random data in a hidden Excel of the script's own and in a hidden YCGrid, compared.
+
+    <YCGrid>\runtime\python\python.exe -E -s scripts\data_diff.py excel  OUT.json [--sections a,b] [--seed N] [--cases N]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\data_diff.py ycgrid OUT.json [--sections a,b] [--seed N] [--cases N]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\data_diff.py compare EXCEL.json YCGRID.json
+    <YCGrid>\runtime\python\python.exe -E -s scripts\data_diff.py fixture tests\data\excel_data_measured.json EXCEL.json...
+
+excel_diff.py runs many calls over one list; this runs one operation over many lists: the kinds of data in the cells
+(numbers, texts, blanks, dates, percents, logicals, errors, formulas), the headers, the settings. What a fill did with
+"AAPL, 10" filled down (11, 12; YCGrid repeated 10) no call over one list ever showed.
+
+Sections: fill (Range.AutoFill of blocks), filter (AutoFilter criteria), find (Find and Replace), sort (headers guessed,
+two keys, orders, orientation), cf (conditional formats read through DisplayFormat), dv (Validation.Value), chart (which
+series a range becomes), table (ListObjects.Add's headers), dedupe (RemoveDuplicates), ttc (TextToColumns), copy
+(Range.Copy Destination), series (Range.DataSeries), region (CurrentRegion, End, SpecialCells).
+
+The Excel side needs comtypes in a folder given with --comtypes (see excel_diff.py). It uses no clipboard.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(ROOT, "python"))
+
+# typed as a person types them (the Excel side types in en-US through Range.Formula)
+NUMS = ["10", "20", "5", "-3", "0", "12.5", "1000", "7", "3.14159", "1e6"]
+TEXTS = ["AAPL", "MSFT", "aapl", "abc", "ab", "a*c", "b", "Item1", "Item2", "x y", "10a", "Mon", "~q", "Total"]
+DATES = ["1/5/2026", "2/5/2026", "12/31/2025", "1/5/2026 8:30"]
+OTHERS = ["12%", "$5", "8:30", "TRUE", "FALSE", "'10", "'20"]
+FORMULAS = ["=1+9", "=\"AA\"&\"PL\"", "=1/0", "=NA()", "=\"\"", "=10>5", "=ROW()"]
+
+
+def cell(rng, kinds):
+    k = rng.choice(kinds)
+    if k == "n":
+        return rng.choice(NUMS)
+    if k == "t":
+        return rng.choice(TEXTS)
+    if k == "d":
+        return rng.choice(DATES)
+    if k == "o":
+        return rng.choice(OTHERS)
+    if k == "f":
+        return rng.choice(FORMULAS)
+    return ""
+
+
+def kinds_of(rng):
+    return rng.choice([["n"], ["t"], ["n", "n", "n", ""], ["t", "t", ""], ["n", "t"], ["n", "t", "", "o"], ["d"], ["d", "n", ""],
+                       ["n", "t", "d", "o", "f", ""], ["f", "n"], ["o", "n"]])
+
+
+def grid(rng, rows, cols):
+    ks = [kinds_of(rng) for _ in range(cols)]
+    return [[cell(rng, ks[c]) for c in range(cols)] for _ in range(rows)]
+
+
+def headed(rng, rows, cols):
+    return [[f"H{c + 1}" for c in range(cols)]] + grid(rng, rows, cols)
+
+
+def put(ws, g, r0=1, c0=1):
+    for r, row in enumerate(g):
+        for c, v in enumerate(row):
+            if v != "":
+                ws.Cells(r0 + r, c0 + c).Formula = v
+
+
+def formulas(ws, rows, cols):
+    f = ws.Range(ws.Cells(1, 1), ws.Cells(rows, cols)).Formula
+    return [[str(x) for x in row] for row in f]
+
+
+def num(v):
+    return float(f"{v:.12g}") if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def val(v):
+    return num(v) if isinstance(v, (int, float, bool, str)) or v is None else str(v)
+
+
+# ---- sections: (make a case from rng, run it) --------------------------------------------------------------------
+def mk_fill(rng):
+    pool = NUMS[:6] + TEXTS + DATES[:3] + OTHERS[:3] + ["", "=A1", "Jan", "Q1", "1st", "Item10", "Item07", "Mon", "Tue"]
+    r, c = rng.choice([(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (3, 1), (3, 2), (1, 4), (4, 1)])
+    return {"g": [[rng.choice(pool) for _ in range(c)] for _ in range(r)], "dir": rng.choice(["down", "down", "right", "up", "left"]),
+            "n": rng.randint(1, 5)}
+
+
+def run_fill(ws, q, M):
+    g, n = q["g"], q["n"]
+    put(ws, g, 7, 7)
+    r, c = len(g), len(g[0])
+    a, b, x, y = 7, 7, 6 + r, 6 + c
+    A, B, X, Y = a, b, x, y
+    if q["dir"] == "down":
+        X += n
+    elif q["dir"] == "right":
+        Y += n
+    elif q["dir"] == "up":
+        A -= n
+    else:
+        B -= n
+    ws.Range(ws.Cells(a, b), ws.Cells(x, y)).AutoFill(ws.Range(ws.Cells(A, B), ws.Cells(X, Y)), 0)
+    return formulas(ws, 14, 14)
+
+
+def mk_fillm(rng):
+    """A fill and a copy over merged cells."""
+    g = [[str(10 * r + c) if rng.random() < .8 else rng.choice(["", "a", "Mon"]) for c in range(6)] for r in range(8)]
+    m = []
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        r, c = rng.randint(1, 7), rng.randint(1, 5)
+        x = [r, c, r + rng.randint(0, 2), c + rng.randint(0, 2)]
+        if (x[2] > r or x[3] > c) and all(x[0] > y[2] or x[2] < y[0] or x[1] > y[3] or x[3] < y[1] for y in m):
+            m.append(x)
+    r, c = rng.randint(1, 4), rng.randint(1, 4)
+    src = [r, c, r + rng.randint(0, 1), c + rng.randint(0, 1)]
+    dst = list(src)
+    d = rng.choice([0, 1, 2, 3])
+    dst[[2, 3, 0, 1][d]] += [1, 1, -1, -1][d] * rng.randint(1, 4)
+    dst[0], dst[1] = max(1, dst[0]), max(1, dst[1])
+    return {"g": g, "m": m, "src": src, "dst": dst, "op": rng.choice(["fill", "fill", "copy", "down", "right"]), "to": [rng.randint(1, 7), rng.randint(1, 5)]}
+
+
+def run_fillm(ws, q, M):
+    put(ws, q["g"])
+    for a, b, c, d in q["m"]:
+        ws.Range(ws.Cells(a, b), ws.Cells(c, d)).Merge()
+    rg = lambda x: ws.Range(ws.Cells(x[0], x[1]), ws.Cells(x[2], x[3]))  # noqa: E731
+    src, dst = rg(q["src"]), rg(q["dst"])
+    err = False
+    try:
+        if q["op"] == "fill":
+            src.AutoFill(dst, 0)
+        elif q["op"] == "copy":
+            src.Copy(ws.Cells(q["to"][0], q["to"][1]))
+        elif q["op"] == "down":
+            dst.FillDown()
+        else:
+            dst.FillRight()
+    except Exception:  # noqa: BLE001
+        err = True
+    out = formulas(ws, 9, 8)
+    return [err, sorted({ws.Cells(i, j).MergeArea.Address() for i in range(1, 10) for j in range(1, 9) if ws.Cells(i, j).MergeCells})] + out
+
+
+CRIT = ["=10", ">5", "<>10", "<>", "=", "a*", "=*c", "<>aapl", "=1/5/2026", ">=1/5/2026", "=AAPL", ">=b", "=a~*c", "=?b", "<=12.5", "=TRUE", "=#N/A",
+        "=12%", ">0", "<0", "10", "aapl", "=*1*", "<>*a*", "=$5", "=8:30", ""]
+
+
+def mk_filter(rng):
+    q = {"g": [["H"]] + [[x[0]] for x in grid(rng, 10, 1)], "op": rng.choice([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 11]), "c1": rng.choice(CRIT), "c2": rng.choice(CRIT[:20])}
+    if q["op"] in (3, 4):
+        q["c1"] = rng.choice(["1", "3", "5"])
+    elif q["op"] in (5, 6):
+        q["c1"] = rng.choice(["10", "30", "50"])
+    elif q["op"] == 7:
+        q["c1"] = rng.sample(["10", "AAPL", "aapl", "=", "20", "TRUE", "5", "1/5/2026", "12.5", "Mon"], rng.randint(1, 4))
+    elif q["op"] == 11:
+        q["c1"] = rng.choice([33, 34])
+    return q
+
+
+def run_filter(ws, q, M):
+    put(ws, q["g"])
+    n = len(q["g"])
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(n, 1))
+    op = q["op"]
+    if op == 0:
+        r.AutoFilter(1, q["c1"])
+    elif op in (1, 2):
+        r.AutoFilter(1, q["c1"], op, q["c2"])
+    else:
+        r.AutoFilter(1, q["c1"], op)
+    return [bool(ws.Rows(i).Hidden) for i in range(1, n + 1)]
+
+
+def mk_find(rng):
+    return {"g": grid(rng, 5, 4), "what": rng.choice(["10", "a", "AAPL", "*a*", "?b", "~*", "1", "TRUE", "5/2026", "=", "0", "", "a*c", "12%", "$5", "#", "%", "x y", "10 "]),
+            "lookin": rng.choice([-4163, -4123]), "lookat": rng.choice([1, 2]), "order": rng.choice([1, 2]), "dir": rng.choice([1, 2]), "case": rng.choice([True, False]),
+            "after": rng.choice(["A1", "B2", "D5", "C3"]), "to": rng.choice(["", "Z", "99", "=1", "1/6/2026"])}
+
+
+def run_find(ws, q, M):
+    put(ws, q["g"])
+    r = ws.Range("A1:D5")
+    f = r.Find(q["what"], ws.Range(q["after"]), q["lookin"], q["lookat"], q["order"], q["dir"], q["case"], False)
+    out = [None if f is None else f.Address()]
+    if q["what"]:
+        r.Replace(q["what"], q["to"], q["lookat"], q["order"], q["case"], False)
+    return out + formulas(ws, 5, 4)
+
+
+def mk_sort(rng):
+    rows, cols = rng.randint(3, 7), rng.randint(1, 3)
+    g = grid(rng, rows, cols)
+    h = rng.random()
+    if h < 0.5:
+        g = [[rng.choice(["Name", "Qty", "2024", "", "10"]) for _ in range(cols)]] + g
+    return {"g": g, "header": rng.choice([0, 1, 2]), "o1": rng.choice([1, 2]), "o2": rng.choice([1, 2]), "k1": rng.randint(1, cols), "k2": rng.choice([0, rng.randint(1, cols)]),
+            "case": rng.choice([False, False, True]), "orient": rng.choice([1, 1, 1, 2])}
+
+
+def run_sort(ws, q, M):
+    g = q["g"]
+    put(ws, g)
+    n, m = len(g), len(g[0])
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(n, m))
+    k = lambda i: ws.Cells(1, i) if q["orient"] == 1 else ws.Cells(min(i, n), 1)  # noqa: E731
+    r.Sort(k(q["k1"]), q["o1"], k(q["k2"]) if q["k2"] else M, M, q["o2"], M, M, q["header"], 1, q["case"], q["orient"])
+    return formulas(ws, n, m)
+
+
+def mk_cf(rng):
+    kind = rng.choice(["cell", "cell", "cell", "expr", "top", "avg", "uniq", "text", "blank", "noblank", "err", "noerr"])
+    v = lambda: rng.choice(["10", "5", "12.5", "\"AAPL\"", "\"b\"", "=$C$1", "0", "=A1", "TRUE", "46027"])  # noqa: E731
+    return {"g": grid(rng, 9, 1), "kind": kind, "op": rng.randint(1, 8), "a": v(), "b": v(), "c1": rng.choice(["10", "AAPL", ""]),
+            "rank": rng.choice([1, 3, 5]), "pct": rng.random() < .4, "bottom": rng.random() < .4, "avg": rng.choice([0, 1, 2, 3, 4, 5]), "dup": rng.choice([0, 1]),
+            "text": rng.choice(["a", "AAPL", "1", "10", "x y", "T"]), "top_": rng.choice([0, 1, 2, 3]), "expr": rng.choice(["=A1>5", "=A1=\"AAPL\"", "=ISNUMBER(A1)", "=MOD(ROW(),2)=0", "=A1", "=LEN(A1)", "=A1<>\"\""])}
+
+
+def run_cf(ws, q, M):
+    put(ws, q["g"])
+    ws.Range("C1").Formula = q["c1"]
+    r = ws.Range("A1:A9")
+    r.Select()
+    k = q["kind"]
+    fc = r.FormatConditions
+    if k == "cell":
+        f = fc.Add(1, q["op"], "=" + q["a"].lstrip("="), "=" + q["b"].lstrip("=")) if q["op"] in (1, 2) else fc.Add(1, q["op"], "=" + q["a"].lstrip("="))
+    elif k == "expr":
+        f = fc.Add(2, M, q["expr"])
+    elif k == "top":
+        f = fc.AddTop10()
+        f.TopBottom = 0 if q["bottom"] else 1
+        f.Rank = q["rank"]
+        f.Percent = q["pct"]
+    elif k == "avg":
+        f = fc.AddAboveAverage()
+        f.AboveBelow = q["avg"]
+    elif k == "uniq":
+        f = fc.AddUniqueValues()
+        f.DupeUnique = q["dup"]
+    elif k == "text":
+        f = fc.Add(9, M, M, M, q["text"], q["top_"])
+    else:
+        f = fc.Add({"blank": 10, "noblank": 13, "err": 16, "noerr": 17}[k])
+    f.Interior.Color = 255
+    return [int(ws.Cells(i, 1).DisplayFormat.Interior.Color) == 255 for i in range(1, 10)]
+
+
+def mk_dv(rng):
+    t = rng.choice([1, 2, 3, 3, 4, 5, 6, 7])
+    a = {1: ["1", "5", "0"], 2: ["1", "5.5", "0"], 3: ["10,20,AAPL", "AAPL, b,abc", "=$C$1:$C$4"], 4: ["=DATE(2026,1,1)", "=DATE(2025,12,1)"], 5: ["8:00", "0.1"], 6: ["2", "3", "0"],
+         7: ["=A1>5", "=ISNUMBER(A1)", "=LEN(A1)=2", "=A1=\"AAPL\""]}[t]
+    b = {1: "12", 2: "12.5", 4: "=DATE(2026,3,1)", 5: "9:00", 6: "4"}.get(t, "")
+    return {"g": grid(rng, 8, 1), "c": grid(rng, 4, 1), "t": t, "op": rng.randint(1, 8), "a": rng.choice(a), "b": b, "blank": rng.choice([True, False])}
+
+
+def run_dv(ws, q, M):
+    put(ws, q["g"])
+    put(ws, q["c"], 1, 3)
+    r = ws.Range("A1:A8")
+    ws.Range("A1").Select()
+    if q["t"] in (3, 7):
+        r.Validation.Add(q["t"], 1, 1, q["a"])
+    elif q["op"] in (1, 2):
+        r.Validation.Add(q["t"], 1, q["op"], q["a"], q["b"])
+    else:
+        r.Validation.Add(q["t"], 1, q["op"], q["a"])
+    r.Validation.IgnoreBlank = q["blank"]
+    return [bool(ws.Cells(i, 1).Validation.Value) for i in range(1, 9)]
+
+
+def mk_chart(rng):
+    rows, cols = rng.choice([(1, 1), (1, 4), (4, 1), (5, 2), (2, 5), (4, 4), (3, 6), (6, 3), (5, 3), (3, 3), (2, 2), (8, 2)])
+    body = lambda: rng.choice(["10", "20", "5", "12.5", "7", "100"])  # noqa: E731
+    g = [[body() for _ in range(cols)] for _ in range(rows)]
+    top = rng.choice(["", "text", "text", "year", "date", "blank0"])
+    left = rng.choice(["", "text", "text", "year", "date"])
+    if top and rows > 1:
+        for c in range(cols):
+            g[0][c] = {"text": f"H{c}", "year": str(2020 + c), "date": f"1/{c + 1}/2026", "blank0": f"H{c}"}[top]
+    if left and cols > 1:
+        for r in range(rows):
+            if r == 0 and top:
+                continue
+            g[r][0] = {"text": f"R{r}", "year": str(2020 + r), "date": f"2/{r + 1}/2026"}[left]
+    if rng.random() < .5 and top and left:
+        g[0][0] = ""
+    if rng.random() < .15:
+        g[rng.randrange(rows)][rng.randrange(cols)] = ""
+    if rng.random() < .1:
+        g[rng.randrange(rows)][rng.randrange(cols)] = "n/a"
+    return {"g": g, "type": rng.choice([51, 4, 57, 5, -4169, 1, 65, 52, 15])}
+
+
+def run_chart(ws, q, M):
+    g = q["g"]
+    put(ws, g)
+    ws.Range("K20").Select()
+    sh = ws.Shapes.AddChart2(-1, q["type"], 100, 100, 300, 200)
+    ch = sh.Chart
+    ch.SetSourceData(ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0]))))
+    out = []
+    n = ch.SeriesCollection().Count
+    for i in range(1, n + 1):
+        out.append(ch.SeriesCollection(i).Formula.replace("'", "").replace("工作表1!", "").replace("Sheet1!", ""))
+    out.append(int(ch.PlotBy))
+    sh.Delete()
+    return out
+
+
+def mk_table(rng):
+    rows, cols = rng.randint(1, 5), rng.randint(1, 4)
+    g = grid(rng, rows, cols)
+    if rng.random() < .6:
+        g = [[rng.choice(["Name", "Name", "Qty", "2024", "", "10", "1/5/2026", "TRUE", "=1+1", "12%"]) for _ in range(cols)]] + g
+    return {"g": g, "yes": rng.choice([0, 1, 1, 2])}
+
+
+def run_table(ws, q, M):
+    g = q["g"]
+    put(ws, g)
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
+    lo = ws.ListObjects.Add(1, r, M, q["yes"])
+    en = lambda x: x.replace(chr(0x6B04), "Column") if isinstance(x, str) else x  # noqa: E731 - a Chinese Excel's Column1
+    out = [lo.Range.Address(), [en(val(lo.ListColumns(i).Name)) for i in range(1, lo.ListColumns.Count + 1)]]
+    out += [[en(x) for x in row] for row in formulas(ws, len(g) + 2, len(g[0]))]
+    lo.Delete()
+    return out
+
+
+def mk_dedupe(rng):
+    cols = rng.randint(1, 3)
+    pool = ["10", "20", "AAPL", "aapl", "", "12%", "0.12", "1/5/2026", "46027", "'10", "TRUE", "=1+9", "10.0000000001"]
+    g = [[rng.choice(pool) for _ in range(cols)] for _ in range(rng.randint(3, 9))]
+    if rng.random() < .4:
+        g = [["H"] * cols] + g
+    return {"g": g, "cols": sorted(rng.sample(range(1, cols + 1), rng.randint(1, cols))), "header": rng.choice([0, 1, 2])}
+
+
+def run_dedupe(ws, q, M):
+    g = q["g"]
+    put(ws, g)
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
+    r.RemoveDuplicates(q["cols"][0] if len(q["cols"]) == 1 else tuple(q["cols"]), q["header"])
+    return formulas(ws, len(g), len(g[0]))
+
+
+def mk_ttc(rng):
+    pool = ["a,b", "a, b", "1,2,3", "\"x,y\",z", "2026/1/5,5", "a;b", "a  b", "12%,$5", "a,,b", ",a", "5-", "'x',1", "a\tb", "(5),-3", "00123,4", "1 2 3", ""]
+    return {"g": [[rng.choice(pool)] for _ in range(4)], "type": rng.choice([1, 1, 1, 2]), "q": rng.choice([1, 2, -4142]), "consec": rng.choice([True, False]),
+            "tab": rng.choice([True, False]), "semi": rng.choice([True, False]), "comma": rng.choice([True, True, False]), "space": rng.choice([True, False]),
+            "other": rng.choice(["", "-", "/"])}
+
+
+def run_ttc(ws, q, M):
+    put(ws, q["g"])
+    r = ws.Range("A1:A4")
+    if q["type"] == 1:
+        r.TextToColumns(ws.Range("A1"), 1, q["q"], q["consec"], q["tab"], q["semi"], q["comma"], q["space"], bool(q["other"]), q["other"] or M, M, M, M, True)
+    else:
+        r.TextToColumns(ws.Range("A1"), 2, q["q"], False, False, False, False, False, False, M, ((0, 1), (2, 1), (4, 1)), M, M, True)
+    return formulas(ws, 4, 8)
+
+
+def mk_copy(rng):
+    r, c = rng.randint(1, 3), rng.randint(1, 3)
+    pool = ["10", "a", "=A1", "=$A$1", "=SUM(A1:B2)", "", "=A$1+$B2", "12%", "1/5/2026", "=Z99"]
+    d0, d1 = rng.randint(1, 8), rng.randint(1, 8)
+    return {"g": [[rng.choice(pool) for _ in range(c)] for _ in range(r)], "at": [d0, d1], "size": [rng.randint(1, 6), rng.randint(1, 6)], "cut": rng.random() < .3}
+
+
+def run_copy(ws, q, M):
+    g = q["g"]
+    put(ws, g, 3, 3)
+    s = ws.Range(ws.Cells(3, 3), ws.Cells(2 + len(g), 2 + len(g[0])))
+    a, b = q["at"]
+    d = ws.Range(ws.Cells(a, b), ws.Cells(a + q["size"][0] - 1, b + q["size"][1] - 1))
+    if q["cut"]:
+        s.Cut(ws.Cells(a, b))
+    else:
+        s.Copy(d)
+    return formulas(ws, 16, 16)
+
+
+def mk_series(rng):
+    return {"v": [rng.choice(["1", "2", "5", "1/5/2026", "1/31/2026", "", "a", "8:30", "3"]) for _ in range(rng.randint(1, 3))], "rc": rng.choice([1, 2]), "type": rng.choice([-4132, 2, 3, 4]),
+            "unit": rng.choice([1, 2, 3, 4]), "step": rng.choice([1, 2, -1, 0.5, 7]), "stop": rng.choice([None, None, 20, 46100]), "trend": False,
+            "block": rng.random() < .4}
+
+
+def run_series(ws, q, M):
+    v = q["v"]
+    for i, x in enumerate(v):
+        if q["rc"] == 2:
+            ws.Cells(1 + i, 1).Formula = x
+        else:
+            ws.Cells(1, 1 + i).Formula = x
+        if q["block"]:
+            (ws.Cells(1 + i, 2) if q["rc"] == 2 else ws.Cells(2, 1 + i)).Formula = "4"
+    k = 2 if q["block"] else 1
+    r = ws.Range(ws.Cells(1, 1), ws.Cells(8, k)) if q["rc"] == 2 else ws.Range(ws.Cells(1, 1), ws.Cells(k, 8))
+    r.DataSeries(q["rc"], q["type"], q["unit"], q["step"], M if q["stop"] is None else q["stop"], q["trend"])
+    return formulas(ws, 9, 9)
+
+
+def cells_of(address):
+    """The cells of an address of several areas: Excel lists them joined down the columns first, YCGrid across."""
+    import re
+    for part in address.replace("$", "").split(","):
+        a = re.fullmatch(r"([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?", part)
+        if not a:
+            yield part
+            continue
+        c0, r0, c1, r1 = a[1], int(a[2]), a[3] or a[1], int(a[4] or a[2])
+        for c in range(ord(c0), ord(c1) + 1):
+            for r in range(r0, r1 + 1):
+                yield f"{chr(c)}{r}"
+
+
+def mk_region(rng):
+    g = [[cell(rng, ["n", "t", "", "", "f"]) for _ in range(6)] for _ in range(8)]
+    return {"g": g, "at": [rng.randint(1, 8), rng.randint(1, 6)]}
+
+
+def run_region(ws, q, M):
+    put(ws, q["g"])
+    c = ws.Cells(*q["at"])
+    out = [c.CurrentRegion.Address()] + [c.End(d).Address() for d in (-4162, -4121, -4159, -4161)]
+    for kind, v in ((2, 1), (2, 2), (2, 4), (2, 16), (-4123, 1), (-4123, 2), (-4123, 16), (4, None)):
+        try:
+            x = ws.Range("A1:F8").SpecialCells(kind, v) if v else ws.Range("A1:F8").SpecialCells(kind)
+            out.append(sorted({a for a in cells_of(x.Address())}))
+        except Exception:  # noqa: BLE001 - no cells
+            out.append("none")
+    return out
+
+
+SECTIONS = {n[3:]: (globals()[n], globals()["run_" + n[3:]]) for n in list(globals()) if n.startswith("mk_")}
+
+
+def cases_of(section, seed, count):
+    return [SECTIONS[section][0](random.Random(f"{section}/{seed}/{i}")) for i in range(count)]
+
+
+def run(side, out, args):
+    xl = proc = None
+    if side == "excel":
+        sys.path.insert(0, args.comtypes)
+        import comtypes.client
+        from comtypes.automation import VARIANT
+
+        missing = VARIANT.missing
+        xl = comtypes.client.CreateObject("Excel.Application", dynamic=True)
+        xl.DisplayAlerts = False
+        xl.EnableAnimations = False
+        wb = xl.Workbooks.Add()
+        ws = wb.Worksheets(1)
+        hwnd = int(xl.Hwnd)
+    else:
+        import yc
+        from yc import excel
+
+        os.environ.setdefault("YCGRID_EXE", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))), "ycgrid.exe"))
+        proc = yc.launch(hidden=True)
+        missing = None
+        ws = excel.ActiveSheet
+    res = {}
+    try:
+        for section in args.sections:
+            rec = []
+            for q in cases_of(section, args.seed, args.cases):
+                rec.append({"q": q, "r": one(ws, section, q, missing)})
+            res[section] = rec
+            print(section, len(rec), flush=True)
+            with open(out, "w", encoding="utf-8") as fh:
+                json.dump(res, fh)
+    finally:
+        if xl is not None:
+            try:
+                wb.Close(False)
+                xl.Quit()
+            except Exception:  # noqa: BLE001
+                import ctypes
+
+                pid = ctypes.c_ulong()
+                ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+                os.system(f"taskkill /F /PID {pid.value} >nul 2>nul")
+        elif proc is not None:
+            proc.terminate()
+
+
+def fixture(out, files):
+    """Measured cases for tests.test_excel_data: section, case, Excel's result. `known` marks those YCGrid doesn't match
+    (or a regional setting decides); written by the test run with YC_DATA_MARK=1."""
+    cases, seen = [], set()
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for section, rec in data.items():
+            for x in rec:
+                key = section + json.dumps(x["q"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                cases.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
+    save_cases(out, cases)
+    print(len(cases), "cases")
+
+
+def save_cases(out, cases):
+    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("[\n" + ",\n".join(json.dumps(c, ensure_ascii=True, separators=(",", ":")) for c in cases) + "\n]\n")
+
+
+def reset(ws):
+    if ws.AutoFilterMode:
+        ws.AutoFilterMode = False
+    ws.Cells.Clear()
+    ws.Cells.EntireRow.Hidden = False
+
+
+def one(ws, section, q, missing):
+    """One case on a sheet cleared first: its result, or {"error": text}."""
+    reset(ws)
+    try:
+        r = SECTIONS[section][1](ws, q, missing)
+    except Exception as e:  # noqa: BLE001 - a refusal is a result
+        r = {"error": str(e)[:160]}
+    for k in range(ws.ListObjects.Count, 0, -1):
+        ws.ListObjects(k).Delete()
+    for k in range(ws.Shapes.Count, 0, -1):
+        ws.Shapes(k).Delete()
+    return r
+
+
+def same(a, b):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return "error" in a and "error" in b
+    return a == b
+
+
+def compare(a, b, limit, width):
+    ea, yb = (json.load(open(p, encoding="utf-8")) for p in (a, b))
+    for section in ea:
+        if section not in yb:
+            continue
+        diff = [(x["q"], x["r"], y["r"]) for x, y in zip(ea[section], yb[section]) if not same(x["r"], y["r"])]
+        print(f"== {section}: {len(diff)} of {len(ea[section])} differ")
+        for q, x, y in diff[:limit]:
+            print("  ", json.dumps(q, ensure_ascii=False)[:width])
+            if isinstance(x, list) and isinstance(y, list) and len(x) == len(y):
+                for i, (u, v) in enumerate(zip(x, y)):
+                    if u != v:
+                        print("      ", i, "excel", json.dumps(u, ensure_ascii=False)[:width], "yc", json.dumps(v, ensure_ascii=False)[:width])
+            else:
+                print("       excel", json.dumps(x, ensure_ascii=False)[:width], "\n       yc   ", json.dumps(y, ensure_ascii=False)[:width])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("side", choices=("excel", "ycgrid", "compare", "fixture"))
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--sections", default=",".join(SECTIONS))
+    ap.add_argument("--seed", default="1")
+    ap.add_argument("--cases", type=int, default=60)
+    ap.add_argument("--comtypes", default="")
+    ap.add_argument("--limit", type=int, default=12)
+    ap.add_argument("--width", type=int, default=200)
+    args = ap.parse_args()
+    args.sections = args.sections.split(",")
+    if args.side == "compare":
+        compare(args.files[0], args.files[1], args.limit, args.width)
+    elif args.side == "fixture":
+        fixture(args.files[0], args.files[1:])
+    else:
+        run(args.side, args.files[0], args)
+
+
+if __name__ == "__main__":
+    main()

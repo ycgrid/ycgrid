@@ -156,6 +156,15 @@ struct ClipData;
 // 2026-11-16 through Range.Copy Destination), where YCGrid pasted the used part and selected cells past XFD
 bool PasteRunsOffSheet(const ClipData& clip, uint32_t r, uint32_t c, bool transpose = false);
 bool AreaRunsOffSheet(const Rect& area, uint32_t r, uint32_t c, bool transpose = false);
+// how a copied block of rows x cols fills a destination: each direction repeats it when its size is a multiple, as long
+// as the other's is a multiple too or one row / column (a row of three on G7:G9 fills G7:I9; on E2:E5 x 2 columns that
+// don't divide, the block once). `overlaps`: repeated over part of its own source, which Excel refuses unless the source
+// is one of the repeats (Excel 16, measured 2026-12-01: 500 copies of random blocks)
+struct PasteTiles {
+  uint32_t r = 1, c = 1;
+  bool overlaps = false;
+};
+PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect* src = nullptr);
 // the copy area of a selection: whole rows / columns (to the sheet's row_limit) run to Excel's last row / column
 Rect CopyAreaOf(const model::Sheet& s, const Rect& rect);
 
@@ -287,6 +296,10 @@ bool WildFind(std::string_view pattern, std::string_view text, size_t from, bool
 std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas);
 // does an area take part of a merged cell without all of it (Excel's object model refuses or skips such a write)
 bool CutsMerge(const model::Sheet& s, const Rect& area);
+// a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
+// along the fill, or a last repeat that ends inside one. Excel refuses it (16, measured: 49 fills; the fill handle changes
+// nothing), where YCGrid's fill handle wrote through the merged cells
+bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest);
 // a number format with a time but no date part (h:mm, [h]:mm:ss): AutoFill steps it by hours
 bool IsTimeOnlyFormat(std::string_view code);
 // text that AutoFill continues as a series on its own (Item1, Q1, 1st, Mon, January), not copies

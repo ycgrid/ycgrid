@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "engine/navigate.h"
+#include "engine/rule_eval.h"
 #include "test_helpers.h"
 
 using yc::core::Rect;
@@ -215,4 +216,49 @@ TEST_CASE("a plain list's format isn't carried over a typed cell's bold column")
   t.Set("A7", "x");
   t.d.ExtendList(sh, 6, 0);
   CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(6, 0)).bold);
+}
+
+TEST_CASE("paste: a block repeats over a destination as in Excel 16: 500 measured copies") {
+  struct Copy {
+    uint32_t rows, cols, r, c, h, w, out_rows, out_cols;
+  };
+  static const Copy copies[] = {
+#include "excel_measured_pastes.inc"
+  };
+  for (const Copy& k : copies) {
+    const Rect src{4, 4, 3 + k.rows, 3 + k.cols}, dest{k.r - 1, k.c - 1, k.r + k.h - 2, k.c + k.w - 2};
+    const auto t = yc::engine::TilePaste(k.rows, k.cols, dest, &src);
+    INFO(k.rows << "x" << k.cols << " to " << k.r << "," << k.c << " " << k.h << "x" << k.w);
+    CHECK(t.overlaps == (k.out_rows == 0));
+    if (!k.out_rows) continue;
+    // (measured on the sheet: a paste that touches the source's own cells can look longer than it is)
+    if (Rect{dest.r0, dest.c0, dest.r0 + t.r * k.rows, dest.c0 + t.c * k.cols}.Intersects(src)) continue;
+    CHECK(t.r * k.rows == k.out_rows);
+    CHECK(t.c * k.cols == k.out_cols);
+  }
+}
+
+TEST_CASE("remove duplicates: numbers that show alike in General are two") {
+  yctest::Doc t;
+  t.Set("A1", "10");
+  t.Set("A2", "10.0000000001");
+  t.Set("A3", "10");
+  CHECK(t.d.RemoveDuplicates(t.sheet(), yctest::Doc::Range("A1:A3"), {0}, false) == 1);
+  CHECK(t.V("A2").number() == 10.0000000001);
+}
+
+TEST_CASE("validation: spaces before an item of a typed list don't count") {
+  yctest::Doc t;
+  yc::model::DvRule d;
+  d.type = yc::model::DvType::List;
+  d.formula1 = "AAPL, MSFT,TSM ";
+  d.ranges = {yctest::Doc::Range("A1:A4")};
+  auto ok = [&](const char* v) {
+    std::string err;
+    return yc::engine::ValidateInput(t.d.wb(), t.sheet(), 0, 0, v, d, &err);
+  };
+  CHECK(ok("MSFT"));
+  CHECK(ok(" AAPL"));
+  CHECK_FALSE(ok("TSM"));  // (a space after it counts)
+  CHECK_FALSE(ok("msft"));
 }

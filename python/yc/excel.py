@@ -2534,7 +2534,7 @@ class SortObj:
             raise ApplicationDefinedError("Sort.SetRange first")
         ltr = self.Orientation == xlLeftToRight
         a = self._rng._a
-        header = self.Header == xlYes or (self.Header == xlGuess and not ltr and _guess_header(self._rng._sheet, a))
+        header = not ltr and (self.Header == xlYes or (self.Header == xlGuess and _guess_header(self._rng._sheet, a)))
         keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
@@ -9208,9 +9208,9 @@ class Range:
     def AutoFill(self, Destination, Type=0):  # noqa: N802,N803
         """Type: xlFillDefault, xlFillCopy, xlFillSeries, xlFillFormats, xlFillValues, xlFillDays, xlFillWeekdays, xlFillMonths,
         xlFillYears, xlLinearTrend, xlGrowthTrend."""
-        # a fill over part of a merged cell: refused (Excel 16, measured 2026-11-28: B2:C3 to B2:C5 through B3:C4 merged)
-        self._no_cut_merge("AutoFill", method=True)  # the source too (rows 2:3 through it, measured)
-        Destination._no_cut_merge("AutoFill", method=True)
+        # a fill over part of a merged cell raises (FillCutsMerge in the engine, the fill handle's rule too)
+        if tuple(self._a) == tuple(Destination._a):
+            raise ApplicationDefinedError("AutoFill method of Range class failed")  # (Excel: the destination is the source)
         _rq("range.autofill", sheet=self._sheet, src=list(self._a), dest=list(Destination._a), type=int(Type or 0))
 
     def FillDown(self):  # noqa: N802
@@ -9366,7 +9366,8 @@ class Range:
             keys = [[self._a[0] if ltr else self._a[1], Order1 == xlDescending]]
         if OrderCustom and int(OrderCustom) > 1:  # Excel 16, measured: OrderCustom n + 1 orders by list n
             keys[0].append(int(OrderCustom) - 2)
-        header = Header == xlYes or (Header == xlGuess and not ltr and _guess_header(self._sheet, self._a))
+        # (sorted left to right a list has no headers, whatever Header says: Excel 16, measured)
+        header = not ltr and (Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, self._a)))
         _rq("range.sort", sheet=self._sheet, rect=list(self._a), keys=keys, header=header, match_case=MatchCase, left_to_right=ltr)
 
     def Subtotal(self, GroupBy, Function, TotalList, Replace=True, PageBreaks=False, SummaryBelowData=1):  # noqa: N802,N803

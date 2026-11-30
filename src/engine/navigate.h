@@ -20,11 +20,9 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
 
 // current region (Ctrl+Shift+*): grow from (r,c) until surrounded by blank rows and columns
 core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
-// Create Table's and ListObjects.Add(xlGuess)'s guess that the range's first row is its header (Excel 16, measured
-// on 13 layouts, the dialog and the object model alike): no blank in the first two rows, and some column whose first
-// cell is text over a number below it (or a number over text), or a first row formatted apart from the second (bold,
-// italic, a fill, a font color)
-bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r);
+// whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
+// rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
+bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);
 // AutoFormat As You Type's link for typed text, "" when it isn't an address (Excel 16, measured by keys): http://,
 // https://, ftp:// followed by a host (a "/" added when there is no path), www. (http:// in front), mailto:, and
 // text with one @ (mailto: in front); nothing with a space or a line break in it

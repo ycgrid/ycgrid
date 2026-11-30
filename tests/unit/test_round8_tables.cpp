@@ -4,6 +4,9 @@
 // for text, header texts and repeated names, references to deleted columns and tables, Resize with a totals row and
 // calculated columns, a table without data rows, escaped and spaced column names, Sheet!Table1[...] and the text
 // Excel writes for structured references
+#include <array>
+#include <map>
+#include <tuple>
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.h"
@@ -799,6 +802,45 @@ TEST_CASE("Create Table guesses a header row as Excel does", "[table][round8]") 
   }
   t.d.ModifyStyle(t.sheet(), Rect{1, 1, 1, 3}, [](yc::model::Style& x) { x.bold = true; });
   CHECK(yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), Rect{1, 1, 5, 3}));
+}
+
+TEST_CASE("a header row is guessed as Excel guesses it: 3,422 measured blocks", "[table]") {
+  struct Block {
+    const char* rows;
+    bool header;
+  };
+  static const Block blocks[] = {
+#include "excel_measured_headers.inc"
+  };
+  static const std::map<char, std::array<const char*, 2>> kTyped = {
+      {'n', {"10", "20"}}, {'t', {"ab", "cd"}}, {'d', {"1/5/2026", "2/6/2026"}}, {'p', {"12%", "5%"}}, {'c', {"$5", "$7"}}, {'h', {"8:30", "9:15"}}, {'b', {"TRUE", "FALSE"}},
+      {'e', {"=1/0", "=NA()"}}, {'T', {"=\"a\"&\"b\"", "=\"c\""}}, {'N', {"=1+9", "=2*3"}}, {'m', {"1,234", "5,678"}}, {'D', {"1/5/2026 8:30", "2/6/2026 9:00"}}};
+  int bad = 0;
+  yctest::Doc t;
+  for (const Block& b : blocks) {
+    t.d.ClearContents(t.sheet(), Rect{0, 0, 9, 9});
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 9, 9}, [](yc::model::Style& x) { x = yc::model::Style{}; });
+    uint32_t r = 2, c = 2, c1 = 2;
+    for (const char* p = b.rows; *p; ++p) {
+      if (*p == '/') {
+        ++r, c = 2;
+        continue;
+      }
+      if (*p != '_') t.d.SetInput(t.sheet(), r, c, kTyped.at(*p)[(r + c) % 2]);
+      c1 = std::max(c1, c++);
+    }
+    t.d.Recalc();
+    if (yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), Rect{2, 2, r, c1}) == b.header) continue;
+    if (++bad < 10) FAIL_CHECK(b.rows << (b.header ? " is a header" : " is no header"));
+  }
+  CHECK(bad == 0);
+  // capitals over other text (measured)
+  for (const auto& [a, b, header] : {std::tuple{"AAPL", "Aapl", true}, {"A-B", "10a", true}, {"AAPL", "X", false}, {"Aapl", "AAPL", false}, {"iPhone", "x", false}}) {
+    yctest::Doc d;
+    d.Set("A1", a);
+    d.Set("A2", b);
+    CHECK(yc::engine::GuessHeaderRow(*d.d.wb().styles, *d.d.S(d.sheet()), Rect{0, 0, 1, 0}) == header);
+  }
 }
 
 TEST_CASE("AutoFormat As You Type knows a typed address as Excel does", "[hyperlink][round8]") {

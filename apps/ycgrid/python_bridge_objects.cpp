@@ -37,6 +37,12 @@ using model::Placement;
 
 namespace {
 
+// Chart.SetSourceData's PlotBy: Excel's choice when it is left out
+bool ChartByRows(const MV& p, const model::Workbook& wb, const model::Sheet& sh, const std::vector<Rect>& areas, model::ChartType type) {
+  const int64_t by = p.GetInt("plot_by", 0);
+  return by ? by == 1 : !engine::IsStockType(type) && PlotByRows(wb, sh, areas);
+}
+
 std::string LowerStr(std::string s) {
   for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   return s;
@@ -2135,7 +2141,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         }
         const bool keep_title = p.Has("title");
         const std::string title = c.title;
-        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, c.type, &c, p.GetInt("plot_by", 2) == 1);
+        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, c.type, &c, ChartByRows(p, d.wb(), *d.S(sid), areas, c.type));
         if (c.series.size() != 1 && c.title.empty()) c.has_title = false;
         if (keep_title) c.title = title, c.has_title = !title.empty();
       }
@@ -2302,7 +2308,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         }
         d.UpdateChart(sheet, id, [&](ChartObj& x) { x.pivot.clear(); });
         ChartObj tmp = *c;
-        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, p.GetInt("plot_by", 2) == 1);
+        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, ChartByRows(p, d.wb(), *d.S(sid), areas, tmp.type));
         if (tmp.series.size() != 1 && tmp.title.empty()) tmp.has_title = false;
         KeepSeriesFormat(c->series, &tmp.series);
         d.UpdateChart(sheet, id, [&](ChartObj& x) {
