@@ -309,13 +309,40 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
   wb_.dirty = true;
 }
 
+// the line between two cells is one (Excel): an edge just set takes the place of what the cell across it had there, inside
+// the rectangle too when only one of its two sides was set. B1's thin bottom line stayed under B2's new medium top
+void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides) {
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  const int64_t row_lim = s->row_limit, col_lim = s->col_limit;
+  auto has = [&](int e) { return std::any_of(sides.begin(), sides.end(), [&](const auto& x) { return x.first == e; }); };
+  auto clear = [&](int64_t r0, int64_t c0, int64_t r1, int64_t c1, int edge, int set) {
+    model::BorderSide now;  // (the same line on the other side stays: both cells hold it, as in Excel)
+    for (const auto& [e, b] : sides) {
+      if (e == set) now = b;
+    }
+    r0 = std::max<int64_t>(r0, 0), c0 = std::max<int64_t>(c0, 0);
+    r1 = std::min(r1, row_lim - 1), c1 = std::min(c1, col_lim - 1);
+    if (r0 > r1 || c0 > c1) return;
+    ModifyStyle(sheet, Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)},
+                [edge, now](Style& st) {
+                  if (!(st.border[edge] == now)) st.border[edge] = {};
+                });
+  };
+  const int64_t r0 = a.r0, c0 = a.c0, r1 = a.r1, c1 = a.c1;
+  if (has(model::kTop)) clear(r0 - 1, c0, has(model::kBottom) ? r0 - 1 : r1 - 1, c1, model::kBottom, model::kTop);
+  if (has(model::kBottom)) clear(has(model::kTop) ? r1 + 1 : r0 + 1, c0, r1 + 1, c1, model::kTop, model::kBottom);
+  if (has(model::kLeft)) clear(r0, c0 - 1, r1, has(model::kRight) ? c0 - 1 : c1 - 1, model::kRight, model::kLeft);
+  if (has(model::kRight)) clear(r0, has(model::kLeft) ? c1 + 1 : c0 + 1, r1, c1 + 1, model::kLeft, model::kRight);
+}
+
 void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, model::LineStyle line, uint32_t color) {
   if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
   using model::BorderSide;
   using model::LineStyle;
   const BorderSide thin{line, color};
   const BorderSide none{LineStyle::None, 0};
-  const BorderSide thick{LineStyle::Thick, color};
+  const BorderSide thick{LineStyle::Medium, color};  // Excel 16's "thick" presets are medium lines (measured through ExecuteMso 2026-12-01)
   const BorderSide dbl{LineStyle::Double, color};
   Sheet* s = M(sheet);
   if (!s) return;
@@ -332,6 +359,7 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
     ModifyStyle(sheet, a, [sides](Style& st) {
       for (const auto& [e, b] : sides) st.border[e] = b;
     });
+    ClearFacingBorders(sheet, a, sides);
   };
   const Rect top_row{rc.r0, rc.c0, rc.r0, rc.c1}, bottom_row{rc.r1, rc.c0, rc.r1, rc.c1};
   const Rect left_col{rc.r0, rc.c0, rc.r1, rc.c0}, right_col{rc.r0, rc.c1, rc.r1, rc.c1};
@@ -340,11 +368,6 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
       Sides all;
       for (int e = 0; e < model::kEdgeCount; ++e) all.emplace_back(e, none);
       apply(rc, all);
-      // also clear the facing edges of neighbouring cells (in Excel a border belongs to both cells)
-      if (rc.r0 > 0) apply(Rect{rc.r0 - 1, rc.c0, rc.r0 - 1, rc.c1}, {{model::kBottom, none}});
-      if (rc.c0 > 0) apply(Rect{rc.r0, rc.c0 - 1, rc.r1, rc.c0 - 1}, {{model::kRight, none}});
-      if (rc.r1 + 1 < s->row_limit) apply(Rect{rc.r1 + 1, rc.c0, rc.r1 + 1, rc.c1}, {{model::kTop, none}});
-      if (rc.c1 + 1 < s->col_limit) apply(Rect{rc.r0, rc.c1 + 1, rc.r1, rc.c1 + 1}, {{model::kLeft, none}});
       break;
     }
     case BorderPreset::All:
@@ -610,7 +633,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   s->Touch(rect.r0, rect.c0);
   s->Touch(rect.r1, rect.c1);
   if (center) {
-    ModifyStyle(sheet, rect, [](Style& st) { st.halign = model::HAlign::Center; });
+    ModifyStyle(sheet, rect, [](Style& st) { st.halign = model::HAlign::Center, st.indent = 0; });
   }
   NoteFormat(sheet, rect);
   MarkChanged(sheet, rect, kSrcUser);

@@ -501,7 +501,7 @@ workbook or sheet level (sheet level first), `"Sheet1!Price"`, dynamic names (`=
 | `VerticalAlignment` | `xlTop`, `xlCenter`, `xlBottom`, `xlJustify`, `xlDistributed` |
 | `WrapText`, `ShrinkToFit`, `IndentLevel`, `Orientation` | wrap text, shrink to fit, indent, text angle (`Orientation`: -90..90 degrees counterclockwise, `xlHorizontal`, `xlUpward`, `xlDownward`, `xlVertical` for stacked letters) |
 | `ReadingOrder` | Format Cells > Alignment > Text direction: `xlContext`, `xlLTR`, `xlRTL` (Right-to-Left mirrors General alignment) |
-| `JustifyLastLine` | [YC] Alignment > Justify distributed (with `HorizontalAlignment = xlDistributed`; the file formats' justifyLastLine) |
+| `AddIndent`, `JustifyLastLine` | Alignment > Justify distributed (Excel's name, and [YC] the file formats'; with `HorizontalAlignment = xlDistributed`; the file formats' justifyLastLine) |
 | `Characters(Start=1, Length=None)` | part of the (top-left) cell's text: `Text` (settable: replaces those characters), `Caption`, `Count`, `Insert(String)`, `Delete()`, `Font` (`Name`, `Size`, `Bold`, `Italic`, `Underline`, `Strikethrough`, `Color`, `Superscript`, `Subscript`, `FontStyle`; reads `None` when the characters differ). The fonts follow the text when it is copied, moved or saved (also to `.xlsx`); a new value drops them |
 | `MergeCells` | whether its cells are merged (`None` when only some are); can be set: `True` merges as Excel's property does (the first value goes to the upper-left cell, which keeps its own formats; the other cells go back to Normal, unlike `Merge()`) |
 | `Locked`, `FormulaHidden` | protection related |

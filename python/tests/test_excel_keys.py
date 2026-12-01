@@ -18,7 +18,7 @@ import yc  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
 FIXTURE = os.path.join(ROOT, "tests", "data", "excel_keys_measured.json")
-SHARDS = 4
+SHARDS = 8
 
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
@@ -78,6 +78,22 @@ class Keys2(_Keys, unittest.TestCase):
 
 class Keys3(_Keys, unittest.TestCase):
     shard = 3
+
+
+class Keys4(_Keys, unittest.TestCase):
+    shard = 4
+
+
+class Keys5(_Keys, unittest.TestCase):
+    shard = 5
+
+
+class Keys6(_Keys, unittest.TestCase):
+    shard = 6
+
+
+class Keys7(_Keys, unittest.TestCase):
+    shard = 7
 
 
 if __name__ == "__main__":

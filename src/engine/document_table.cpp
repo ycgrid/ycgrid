@@ -678,6 +678,31 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
     for (uint32_t c = r.c0; c <= r.c1; ++c) busy = busy || !S(sheet)->IsEmptyCell(r.r1 + 1, c);
     return busy;
   };
+  // whether the cells under the table can move a row: nothing that owns cells reaches into them from beside
+  const auto shift_below = [&](const Rect& r) {
+    const Sheet* sh = S(sheet);
+    if (!sh->has_used || sh->used.r1 <= r.r1) return false;
+    const Rect under{r.r1 + 1, r.c0, sh->row_limit - 1, r.c1};
+    bool any = false;
+    ForEachCellInTiles(sh->values, Rect{under.r0, under.c0, sh->used.r1, under.c1}, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any) return false;
+    const auto part = [&](const Rect& o) { return o.Intersects(under) && !under.Contains(o); };
+    for (const Table& t : *sh->tables) {
+      if (t.id != id && part(t.range)) return false;
+    }
+    for (const Rect& m : *sh->merges) {
+      if (part(m)) return false;
+    }
+    for (const auto& [k, sp] : *sh->spills) {
+      if (part(sp.rect)) return false;
+    }
+    for (const auto& p : *sh->pivots) {
+      if (p.has_output && p.output.Intersects(under)) return false;
+    }
+    if (sh->autofilter->on && !(sh->autofilter->range == before.range) && part(sh->autofilter->range)) return false;
+    return true;
+  };
+  bool close_up = false;
   {
     const Rect& r = before.range;
     if (after.header && !before.header && !room_above(r) && RefuseInsertCells(sheet, Rect{r.r0, r.c0, r.r0, r.c1}, true)) return false;
@@ -721,8 +746,9 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
           text = text || !v.IsEmpty();
         }
       }
-      // make room when the row below isn't empty
-      if (busy_below(r) && !InsertCells(sheet, Rect{r.r1 + 1, r.c0, r.r1 + 1, r.c1}, true)) return false;
+      // what is under the table moves down a row, also when the row right under it is empty (Excel 16, measured
+      // 2026-12-01), and up again when the totals row goes
+      if ((busy_below(r) || shift_below(r)) && !InsertCells(sheet, Rect{r.r1 + 1, r.c0, r.r1 + 1, r.c1}, true)) return false;
       r.r1 += 1;
       after.range = r;
       if (after.columns.size() == r.Cols() && !after.columns.empty()) {
@@ -737,9 +763,11 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
       ClearContents(sheet, Rect{r.r1, r.c0, r.r1, r.c1});
       r.r1 -= 1;
       after.range = r;
+      close_up = shift_below(before.range);
     }
   }
   *MutTable(sheet, id) = after;
+  if (close_up) DeleteCells(sheet, Rect{after.range.r1 + 1, after.range.c0, after.range.r1 + 1, after.range.c1}, true);
   if (write_headers) {
     for (uint32_t j = 0; j < after.columns.size() && j < after.range.Cols(); ++j) {
       SetValue(sheet, after.range.r0, after.range.c0 + j, Value::String(after.columns[j].name), kSrcCalc);

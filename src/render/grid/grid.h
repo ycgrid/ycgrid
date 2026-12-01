@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
+#include <algorithm>
 #include <unordered_set>
 #include <cstdint>
 #include <functional>
@@ -80,6 +81,10 @@ struct Selection {
   // Range.Select, Go To Special's cells (Excel 16, measured 2026-11-28: Range("B2,D5").Select is "$B$2,$D$5" with B2
   // active). The grid keeps the active area last; this is read only while it holds the same areas (AreasInExcelOrder)
   std::vector<Rect> excel_order;
+  // the areas kept as they were made though they cut merged cells: a Shift+click's and those a Ctrl+click's deselection
+  // leaves (Excel 16, measured by clicks 2026-12-01); every other area takes the merged cells it touches whole
+  std::vector<Rect> as_is;
+  bool AsIs(const Rect& a) const { return std::find(as_is.begin(), as_is.end(), a) != as_is.end(); }
   uint32_t TabFrom() const { return tab_from != UINT32_MAX && tab_r == act_r && tab_c == act_c ? tab_from : UINT32_MAX; }
   // where the keys came into the merged cell that is active: they leave it along that row or column (Excel 16, measured by
   // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other

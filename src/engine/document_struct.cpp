@@ -1232,7 +1232,29 @@ void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first
 // Excel: inserted rows / columns / cells take the formats of their neighbor (the row above or the column on the left,
 // or below / right); a row height or column width set by hand comes along. band: the inserted cells; from: the
 // neighbor's first row (rows) or column (!rows); lo..hi: the columns (rows) of the band.
-void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
+// The borders the cells on both sides of the insertion don't have alike stay out (Excel 16, measured 2026-12-01 over every
+// combination: a row inserted under a header with a bottom line gets none, one inside a grid all of them).
+void CopyNeighborFormats(model::Sheet& s, model::StyleTable& styles, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
+  const int64_t other = from < first ? int64_t{first} + count : int64_t{first} - 1;
+  auto other_at = [&](uint32_t k) -> uint32_t {
+    if (other < 0 || other >= (rows ? int64_t{s.row_limit} : int64_t{s.col_limit})) return 0;
+    return rows ? s.GetStyle(static_cast<uint32_t>(other), k) : s.GetStyle(k, static_cast<uint32_t>(other));
+  };
+  std::unordered_map<uint64_t, uint32_t> trimmed;
+  auto trim = [&](uint32_t id, uint32_t beside) -> uint32_t {
+    if (id == beside || id == 0 || id == model::kStyleOwnNormal) return id;
+    const uint64_t key = (uint64_t{id} << 32) | beside;
+    if (const auto it = trimmed.find(key); it != trimmed.end()) return it->second;
+    model::Style st = styles.Get(id);
+    const model::Style& by = styles.Get(beside);
+    bool cut = false;
+    for (int e = model::kLeft; e <= model::kBottom; ++e) {
+      if (st.border[e].style == model::LineStyle::None || st.border[e] == by.border[e]) continue;
+      st.border[e] = {};
+      cut = true;
+    }
+    return trimmed[key] = cut ? styles.Intern(st) : id;
+  };
   if (!s.has_used && s.row_styles->empty() && s.col_styles->empty()) return;
   const uint32_t end = s.has_used ? (rows ? std::min(hi, s.used.c1) : std::min(hi, s.used.r1)) : lo;
   const bool whole = rows ? (lo == 0 && hi >= core::kMaxCols - 1) : (lo == 0 && hi >= s.row_limit - 1);
@@ -1248,7 +1270,7 @@ void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t fir
     std::vector<uint32_t> shows(n);
     std::unordered_map<uint32_t, uint32_t> tally;
     for (uint32_t k = 0; k < n; ++k) {
-      uint32_t id = rows ? s.GetStyle(from, k) : s.GetStyle(k, from);
+      uint32_t id = trim(rows ? s.GetStyle(from, k) : s.GetStyle(k, from), other_at(k));
       if (id == model::kStyleOwnNormal) id = 0;
       shows[k] = id;
       ++tally[id];
@@ -1288,7 +1310,7 @@ void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t fir
   if (!whole) {
     if (const auto it = dim_styles->find(from); it != dim_styles->end()) {
       for (uint32_t k = lo; k <= hi; ++k) {
-        const uint32_t id = rows ? s.GetStyle(from, k) : s.GetStyle(k, from);
+        const uint32_t id = trim(rows ? s.GetStyle(from, k) : s.GetStyle(k, from), other_at(k));
         for (uint32_t i = 0; i < count; ++i) {
           if (rows) s.ShowStyle(first + i, k, id);
           else s.ShowStyle(k, first + i, id);
@@ -1297,21 +1319,25 @@ void CopyNeighborFormats(model::Sheet& s, bool rows, uint32_t from, uint32_t fir
       return;
     }
   }
-  for (uint32_t k = lo; s.has_used && k <= end; ++k) {
-    const uint32_t id = rows ? s.GetOwnStyle(from, k) : s.GetOwnStyle(k, from);
-    if (!id) continue;
-    for (uint32_t i = 0; i < count; ++i) {
-      if (rows) s.SetStyle(first + i, k, id);
-      else s.SetStyle(k, first + i, id);
-    }
-  }
   // entire-row / entire-column formats (only for whole rows / columns)
   if (whole) {
     auto it = dim_styles->find(from);
     if (it != dim_styles->end()) {
-      const uint32_t id = it->second;
+      const auto by = other < 0 ? dim_styles->end() : dim_styles->find(static_cast<uint32_t>(other));
+      const uint32_t id = trim(it->second, by != dim_styles->end() ? by->second : 0);
       auto& m = dim_styles.mut();
       for (uint32_t i = 0; i < count; ++i) m[first + i] = id;
+    }
+  }
+  for (uint32_t k = lo; s.has_used && k <= end; ++k) {
+    const uint32_t own = rows ? s.GetOwnStyle(from, k) : s.GetOwnStyle(k, from);
+    if (!own) continue;
+    const uint32_t id = trim(own, other_at(k));
+    for (uint32_t i = 0; i < count; ++i) {
+      if (id != own && rows) s.ShowStyle(first + i, k, id);
+      else if (id != own) s.ShowStyle(k, first + i, id);
+      else if (rows) s.SetStyle(first + i, k, id);
+      else s.SetStyle(k, first + i, id);
     }
   }
 }
@@ -1341,7 +1367,7 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
   // the new rows take the formats (and a height set by hand) of the row above, or below
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{s->row_limit}) {
-    CopyNeighborFormats(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
+    CopyNeighborFormats(*s, wb_.styles.mut(), true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
   }
@@ -1426,7 +1452,7 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
   AdjustFormulas(sheet, false, at, count, nullptr);
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{core::kMaxCols}) {
-    CopyNeighborFormats(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
+    CopyNeighborFormats(*s, wb_.styles.mut(), false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
   }
@@ -1496,7 +1522,7 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
     const uint32_t n = static_cast<uint32_t>(shift_down ? rect.Rows() : rect.Cols());
     const int64_t from = shift_down ? (origin == 0 ? int64_t{rect.r0} - 1 : int64_t{rect.r1} + 1) : (origin == 0 ? int64_t{rect.c0} - 1 : int64_t{rect.c1} + 1);
     if (from >= 0) {
-      CopyNeighborFormats(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
+      CopyNeighborFormats(*s, wb_.styles.mut(), shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
                           shift_down ? rect.c1 : rect.r1);
       CopyNeighborRules(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
                         shift_down ? rect.c1 : rect.r1);

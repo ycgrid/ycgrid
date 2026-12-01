@@ -1116,39 +1116,6 @@ int ImPlotMarkerOf(int m) {
   }
 }
 
-// Excel 16's automatic bounds and major unit (measured 2026-12-01 on 500 charts: every one but a scatter's of one value):
-// zero is in when the values spread over more than a sixth of the largest, else the axis starts half their spread below
-// (a scatter chart's a twentieth); a twentieth of the span is left above; the unit is the smallest 1, 2 or 5 x 10^n that
-// makes at most `divisions` steps (10, fewer on a small chart)
-void NiceAxis(double lo, double hi, double* a, double* b, double* step_out, double margin, int divisions) {
-  if (lo == 0 && hi == 0) {
-    *a = 0, *b = 1;
-    if (step_out) *step_out = 0.1;
-    return;
-  }
-  const bool neg = hi <= 0;
-  if (neg) {
-    const double t = lo;
-    lo = -hi, hi = -t;
-  }
-  double bottom = 0, top = 0;
-  if (lo >= 0) {
-    bottom = hi == lo || (hi - lo) / hi > 1.0 / 6 ? 0 : lo - (hi - lo) * margin;
-    top = hi + 0.05 * (hi - bottom);
-  } else {
-    bottom = lo - 0.05 * (hi - lo);
-    top = hi + 0.05 * (hi - lo);
-  }
-  const double raw = (top - bottom) / std::max(1, divisions);
-  const double mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12));
-  const double f = raw / mag;
-  const double step = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
-  const double x0 = std::floor(bottom / step + 1e-9) * step, x1 = std::ceil(top / step - 1e-9) * step;
-  *a = neg ? -x1 : x0;
-  *b = neg ? (x0 == 0 ? 0 : -x0) : x1;
-  if (step_out) *step_out = step;
-}
-
 int FormatTick(double value, char* buff, int size, void* data) {
   const std::string t = engine::FormatChartNumber(value, *static_cast<const std::string*>(data));
   return std::snprintf(buff, static_cast<size_t>(size), "%s", t.c_str());
@@ -2322,11 +2289,9 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       } else {
         double a0 = 0, b0 = 1, step = 1;
         if (pct) {
-          a0 = dlo1 < -1e-12 ? -1 : 0;
-          b0 = dhi1 > 1e-12 || a0 == 0 ? 1 : 0;
-          step = a0 < 0 && b0 > 0 ? 0.2 : 0.1;
+          engine::PercentAxis(dlo1, dhi1, &a0, &b0, &step, divisions(across));
         } else {
-          NiceAxis(dlo1, dhi1, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
+          engine::NiceAxis(dlo1, dhi1, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
         }
         p.lo = a.min_auto ? a0 : a.min;
         p.hi = a.max_auto ? b0 : a.max;
@@ -2718,7 +2683,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       ImPlotSpec sp;
       sp.LineColor = ImGui::ColorConvertU32ToFloat4(line_col(i, b));
       sp.FillColor = ImGui::ColorConvertU32ToFloat4(color_of(i, b));
-      sp.LineWeight = 2.0f;
+      sp.LineWeight = 2.25f * kPtPx * font_scale * ui::Dpi();  // Excel's 2.25 points
       if (i < ch.series.size() && ch.series[i].line_weight > 0) sp.LineWeight = ch.series[i].line_weight * kPtPx * font_scale * ui::Dpi();
       return sp;
     };
@@ -3009,6 +2974,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         }
       }
       if (sp.Marker != ImPlotMarker_None) {
+        sp.LineWeight = 1.0f;  // (the markers' outlines; as thick as the line they were stars)
         if (horizontal) ImPlot::PlotScatter(b.name.c_str(), Y, X, cnt, sp);
         else ImPlot::PlotScatter(b.name.c_str(), X, Y, cnt, sp);
       } else if (!line || d.no_line) {

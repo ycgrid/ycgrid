@@ -70,6 +70,8 @@ struct WritePolicy {
   bool table_rules = false;   // a value next to a table grows it; a formula in an empty table column fills it
   bool infer_format = false;  // a formula in a General cell shows in its references' format (typing and code, as Excel)
   bool foreign = false;       // outside Undo: written outside a step, it drops the user's undo history (ADR 0013)
+  bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
+                               // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -79,6 +81,7 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.input = !calc;
   p.table_rules = !calc && !file && (src & (kSrcUser | kSrcPython)) != 0;
   p.infer_format = base == kSrcUser || base == kSrcPython;
+  p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";
@@ -560,6 +563,8 @@ class Document : public formula::SheetResolver {
   static constexpr uint32_t kFewRowsLeft = 16;
   void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn);
   void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn);
+  // after the sides of a rectangle's cells were set: what the cells across those edges had there goes
+  void ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides);
   void SetBorders(uint32_t sheet, const Rect& rect, BorderPreset preset, model::LineStyle line = model::LineStyle::Thin, uint32_t color = 0);
   // property: Range.MergeCells = True (Excel 16, measured): the first value still goes to the upper-left cell, which
   // keeps its own formats; the other cells go back to Normal (Merge gives them all the value cell's formats)
@@ -567,6 +572,10 @@ class Document : public formula::SheetResolver {
   // a merged area as a file saved it (importers): the cells keep their values and formats, unlike Merge
   void AddMergedArea(uint32_t sheet, const Rect& rect);
   void Unmerge(uint32_t sheet, const Rect& rect);
+  // a row that sizes itself fits its text: one hidden since the height was worked out stays hidden
+  void FitRowHeight(uint32_t sheet, uint32_t row, int32_t px) {
+    if (const model::Sheet* s = S(sheet); s && !s->rows->IsHidden(row)) SetRowHeight(sheet, row, row, px);
+  }
   void SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px);
   void SetColWidth(uint32_t sheet, uint32_t c0, uint32_t c1, int32_t px);
   // a change of widths (heights) the sheet's protection refuses (counted as a refusal, as SetColWidth's)

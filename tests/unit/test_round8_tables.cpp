@@ -989,3 +989,27 @@ TEST_CASE("A rule's formula with a structured reference is known for Excel's ref
   CHECK_FALSE(HasStructuredRef("=$A$1:$A$5"));
   CHECK_FALSE(HasStructuredRef("Buy,Sell"));
 }
+
+TEST_CASE("Round8 tables: what is under a table moves down for its totals row and up again (Excel 16, measured)") {
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  t.Set("B7", "x");
+  t.Set("E7", "y");
+  t.Set("F1", "=B7");
+  auto totals = [&](bool on) { return t.d.UpdateTable(t.sheet(), id, [on](yc::model::Table& x) { x.totals = on; }); };
+  t.d.Begin("on");
+  REQUIRE(totals(true));
+  t.d.Commit();
+  CHECK(t.F("B7").empty());
+  CHECK(t.F("B8") == "x");
+  CHECK(t.F("E7") == "y");
+  CHECK(t.F("F1") == "=B8");
+  REQUIRE(totals(false));
+  CHECK(t.F("B7") == "x");
+  CHECK(t.F("B8").empty());
+  CHECK(t.F("A5").empty());
+  // a merged cell that reaches in from beside stays, and so does the rest
+  t.d.Merge(t.sheet(), Rect{8, 2, 9, 3});
+  REQUIRE(totals(true));
+  CHECK(t.F("B7") == "x");
+}

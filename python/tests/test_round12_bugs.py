@@ -222,6 +222,48 @@ class Round12Test(unittest.TestCase):
         finally:
             win.Split = False
 
+    def test_a_bigger_font_leaves_hidden_rows_hidden(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [["a"], ["b"], ["c"], ["d"], ["e"]]
+        ws.Rows(3).Hidden = True
+        ws.Range("A1:A5").Font.Size = 20
+        self.assertTrue(ws.Rows(3).Hidden)  # (Excel; the row came back, fitted to the font)
+        ws.Range("A1:A5").Select()
+        ui.command("FontSizeIncrease")
+        time.sleep(0.3)
+        self.assertTrue(ws.Rows(3).Hidden)
+        self.assertGreater(ws.Rows(2).RowHeight, 20)
+
+    def test_a_border_takes_the_place_of_the_one_across_the_line(self):
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B2").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous
+        ws.Range("B3").Borders(excel.xlEdgeTop).LineStyle = excel.xlContinuous
+        ws.Range("B3").Borders(excel.xlEdgeTop).Weight = excel.xlThick
+        self.assertEqual(ws.Range("B2").Borders(excel.xlEdgeBottom).Weight, excel.xlThick)
+        # a row inserted under a header with a line under it gets none of it (Excel 16, measured)
+        ws.Range("A6:C6").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous
+        ws.Rows(7).Insert()
+        self.assertEqual(ws.Range("B7").Borders(excel.xlEdgeBottom).LineStyle, excel.xlNone)
+        ws.Range("A10:C13").Borders.LineStyle = excel.xlContinuous
+        ws.Rows(12).Insert()
+        self.assertEqual(ws.Range("B12").Borders(excel.xlEdgeBottom).LineStyle, excel.xlContinuous)
+
+    def test_fill_up_of_one_row_takes_the_row_below(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:B3").Value = [[1, 2], [3, 4], [5, 6]]
+        ws.Range("A1:B1").Select()
+        ui.command("FillUp")
+        ws.Range("A3").Select()
+        ui.command("FillLeft")
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A1:B3").Value, [[3, 4], [3, 4], [6, 6]])
+
 
 if __name__ == "__main__":
     unittest.main()

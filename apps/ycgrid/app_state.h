@@ -263,6 +263,7 @@ struct AppState {
   float tab_scroll = 0.0f;
 
   render::EditState edit;
+  std::shared_ptr<const engine::Document::StepSelection> edit_selection;  // what was selected when it started
   model::RichText edit_rich;  // fonts inside the text being edited (runs refer to edit_rich.text)
 
   // clipboard (engine-internal format + system clipboard sequence number, to tell whether we wrote it)

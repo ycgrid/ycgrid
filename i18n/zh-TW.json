@@ -784,6 +784,7 @@
  "Cannot group that selection.": "無法將這個選取範圍組成群組。",
  "Cannot justify: the cells hold numbers or formulas.": "無法左右對齊：儲存格中有數字或公式。",
  "Cannot run the macro '": "無法執行巨集 '",
+ "Cannot use that command on overlapping selections.": "無法在重疊的選取範圍上使用該命令。",
  "Cap": "端點",
  "Cap type": "端點類型",
  "Capitalizes the first letter of each word.": "把每個英文字的第一個字母轉成大寫。",

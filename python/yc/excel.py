@@ -7531,6 +7531,10 @@ def _resolve_ref(sheet_id, part: str):
     try:
         return sheet_id, _parse_area(rest)
     except ApplicationDefinedError:
+        if rest.count(":") > 1 and "!" not in rest:  # A1:B2:C3: the box around all of them, as in Excel
+            got = [_resolve_ref(sheet_id, x) for x in rest.split(":")]
+            if all(g[0] == got[0][0] for g in got):
+                return got[0][0], (min(g[1][0] for g in got), min(g[1][1] for g in got), max(g[1][2] for g in got), max(g[1][3] for g in got))
         n = _rq("names.resolve", name=rest, sheet=sheet_id)
         if not n:
             raise ApplicationDefinedError(f"Invalid address or name: {part.strip()}") from None
@@ -7564,6 +7568,8 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
     text = _re.sub(r"\s*:\s*", ":", Cell1.strip())
     if text.startswith("="):
         text = text[1:]
+    if text.startswith("(") and text.endswith(")") and len(_split_top(text[1:-1], ")")) == 1:
+        text = text[1:-1]  # ("(A1,C3)", as a formula writes a union)
     areas = []
     sheet = None
     for part in _split_top(text, ","):
@@ -7615,6 +7621,8 @@ class Range:
 
     @classmethod
     def _from(cls, sheet_id: int, areas) -> "Range":
+        if any(x[0] < 0 or x[1] < 0 for x in areas):  # above row 1 or left of column A: Rows(0) of row 1 (Excel raises)
+            raise ApplicationDefinedError("Application-defined or object-defined error")
         r = object.__new__(cls)
         object.__setattr__(r, "_sheet", sheet_id)
         object.__setattr__(r, "_areas", [tuple(a) for a in areas])
@@ -8808,6 +8816,16 @@ class Range:
     @JustifyLastLine.setter
     def JustifyLastLine(self, v):  # noqa: N802
         self._style(justify_last_line=bool(v))
+
+    @property
+    def AddIndent(self):  # noqa: N802
+        """Excel's name for JustifyLastLine: room at both ends of distributed text."""
+        return self.JustifyLastLine
+
+    @AddIndent.setter
+    def AddIndent(self, v):  # noqa: N802
+        if v is not None:
+            self.JustifyLastLine = v
 
     @property
     def Orientation(self):  # noqa: N802

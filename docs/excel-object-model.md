@@ -15,7 +15,7 @@ macros commonly read or set; **low**: the rest.
 
 ## Summary
 
-1149 of Excel's 1996 members are YCGrid's, 439 are not planned and 408 are open gaps (24 high, 100 medium, 284 low).
+1150 of Excel's 1996 members are YCGrid's, 439 are not planned and 407 are open gaps (24 high, 100 medium, 283 low).
 
 | Object | Excel's members | YCGrid has | Not planned | Gaps: high | medium | low |
 |---|---|---|---|---|---|---|
@@ -28,7 +28,7 @@ macros commonly read or set; **low**: the rest.
 | Windows | 10 | 8 | 1 | 0 | 0 | 1 |
 | Pane | 13 | 9 | 1 | 0 | 2 | 1 |
 | Panes | 5 | 3 | 1 | 0 | 0 | 1 |
-| Range | 199 | 147 | 34 | 0 | 6 | 12 |
+| Range | 199 | 148 | 34 | 0 | 6 | 11 |
 | Areas | 5 | 3 | 1 | 0 | 0 | 1 |
 | Font | 18 | 14 | 1 | 0 | 1 | 2 |
 | Interior | 14 | 9 | 1 | 0 | 0 | 4 |
@@ -72,7 +72,7 @@ macros commonly read or set; **low**: the rest.
 | SlicerCache | 29 | 18 | 4 | 0 | 0 | 7 |
 | SparklineGroup | 21 | 17 | 1 | 0 | 0 | 3 |
 | Scenario | 13 | 10 | 1 | 0 | 0 | 2 |
-| **All** | 1996 | 1149 | 439 | 24 | 100 | 284 |
+| **All** | 1996 | 1150 | 439 | 24 | 100 | 283 |
 
 ## Open gaps
 
@@ -166,13 +166,13 @@ macros commonly read or set; **low**: the rest.
 - **SparklineGroup**: `Parent`
 - **Scenario**: `Parent`
 
-### Low: Rarely used members of objects YCGrid has (227)
+### Low: Rarely used members of objects YCGrid has (226)
 
 - **Application**: `ActiveProtectedViewWindow`, `ClipboardFormats`, `DoubleClick`, `PivotTableSelection`, `PreviousSelections`, `UserControl`
 - **Workbook**: `ActiveSlicer`, `CaseSensitive`, `Colors`, `CommandBars`, `DefaultSlicerStyle`, `DefaultTimelineStyle`, `ExternalCodeServiceTimeout`, `Final`, `InactiveListBorderVisible`, `PivotTables`, `ResetColors`, `ShowPivotChartActiveFields`, `ToggleFormsDesign`, `UpdateFromFile`, `UseWholeCellCriteria`, `UseWildcards`
 - **Worksheet**: `CustomProperties`, `PrintedCommentPages`
 - **Window**: `DisplayWhitespace`, `EnableResize`, `Hwnd`, `PointsToScreenPixelsX`, `PointsToScreenPixelsY`, `RangeFromPoint`, `ScrollWorkbookTabs`, `SplitHorizontal`, `SplitVertical`, `WindowNumber`
-- **Range**: `AddIndent`, `AllowEdit`, `ApplyOutlineStyles`, `AutoComplete`, `CalculateRowMajorOrder`, `Formula2Local`, `Formula2R1C1Local`, `FunctionWizard`, `ListHeaderRows`, `LocationInTable`, `Parse`, `SavedAsArray`
+- **Range**: `AllowEdit`, `ApplyOutlineStyles`, `AutoComplete`, `CalculateRowMajorOrder`, `Formula2Local`, `Formula2R1C1Local`, `FunctionWizard`, `ListHeaderRows`, `LocationInTable`, `Parse`, `SavedAsArray`
 - **Font**: `Background`
 - **Interior**: `InvertIfNegative`, `PatternThemeColor`, `PatternTintAndShade`
 - **Name**: `ValidWorkbookParameter`

@@ -319,11 +319,11 @@ TEST_CASE("a million whole rows inserted under a row with a border in every cell
   t.d.InsertRows(sh, 1, 1048575, 0);
   t.d.Commit();
   CHECK(Seconds(t0) < Limit(5.0));
-  // the new rows show what row 1 shows: its top border along the row, the left and right borders at its ends
+  // the new rows show what row 1 and the row after them share: the left and right borders at their ends, not row 1's top
   for (const uint32_t r : {1u, 500000u, 1048575u}) {
-    CHECK(side(r, 0, yc::model::kTop) == LS::Thin);
+    CHECK(side(r, 0, yc::model::kTop) == LS::None);
     CHECK(side(r, 0, yc::model::kLeft) == LS::Thin);
-    CHECK(side(r, 7, yc::model::kTop) == LS::Thin);
+    CHECK(side(r, 7, yc::model::kTop) == LS::None);
     CHECK(side(r, 7, yc::model::kLeft) == LS::None);
     CHECK(side(r, 16383, yc::model::kRight) == LS::Thin);
   }
@@ -404,7 +404,13 @@ TEST_CASE("borders over the whole sheet and whole columns are set in a moment, o
   CHECK(side2("B2", yc::model::kBottom) == LS::Thin);
   u.d.SetBorders(sh2, yctest::Doc::Range("F6:G6"), BorderPreset::TopThickBottom, LS::Thin, 0);
   CHECK(side2("G6", yc::model::kTop) == LS::Thin);
-  CHECK(side2("G6", yc::model::kBottom) == LS::Thick);
+  CHECK(side2("G6", yc::model::kBottom) == LS::Medium);  // (Excel 16's thick presets are medium, measured)
+  // a line set on one side of an edge takes the place of the other side's (Excel: one line between two cells)
+  u.d.SetBorders(sh2, yctest::Doc::Range("J5:K5"), BorderPreset::Bottom, LS::Thin, 0);
+  u.d.SetBorders(sh2, yctest::Doc::Range("J6"), BorderPreset::ThickOutside, LS::Thin, 0);
+  CHECK(side2("J5", yc::model::kBottom) == LS::None);
+  CHECK(side2("J6", yc::model::kTop) == LS::Medium);
+  CHECK(side2("K5", yc::model::kBottom) == LS::Thin);
 }
 
 TEST_CASE("a page layout over the whole sheet makes its first pages only, in a moment") {
@@ -1026,9 +1032,13 @@ TEST_CASE("cells inserted down most of the sheet under a row with a style in eve
   CHECK(Seconds(t0) < Limit(5.0));
   CHECK(t.d.protect_blocks() == refused + 1);
   CHECK(t.d.block_too_large());
-  // a few rows of it go in, taking the formats above them
+  // a few rows of it go in (row 1's top border isn't theirs: the row under them has none, as in Excel)
   CHECK(t.d.InsertCells(sh, yc::core::Rect{1, 1, 3, yc::core::kMaxCols - 1}, true));
-  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, 7)).border[yc::model::kTop].style == LS::Thin);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, 7)).border[yc::model::kTop].style == LS::None);
+  // inside a grid every border is theirs
+  t.d.SetBorders(sh, yc::core::Rect{9, 1, 12, 3}, yc::engine::BorderPreset::All, LS::Thin, 0);
+  t.d.InsertRows(sh, 11, 2, 0);
+  for (int e = yc::model::kLeft; e <= yc::model::kBottom; ++e) CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(11, 2)).border[e].style == LS::Thin);
 }
 
 TEST_CASE("cells inserted with a shift right over a sheet grown past a million rows are checked in a moment") {

@@ -736,7 +736,7 @@ class FormatConditions:
 
     def AddColorScale(self, ColorScaleType=3):  # noqa: N802,N803
         n = int(ColorScaleType)
-        cols = [0x6B69F8, 0x84EBFF, 0x7BBE63] if n == 3 else [0x6B69F8, 0x7BBE63, 0x7BBE63]
+        cols = [0x6B69F8, 0x84EBFF, 0x7BBE63] if n == 3 else [0x2871FF, 0x9CEFFF, 0x9CEFFF]  # (two points: Excel's orange to yellow)
         return self._add(type=3, points=n, colors=cols)
 
     def AddDatabar(self):  # noqa: N802
