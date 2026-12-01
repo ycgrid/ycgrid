@@ -303,7 +303,7 @@ class _BarPoint:
     @property
     def Type(self):  # noqa: N802
         t = self._b()[self._i][0]
-        return (7 if self._i == 0 else 6) if t < 0 else t  # xlConditionValueAutomaticMin / Max
+        return (6 if self._i == 0 else 7) if t < 0 else t  # xlConditionValueAutomaticMin / Max
 
     @property
     def Value(self):  # noqa: N802
@@ -826,6 +826,17 @@ class Validation:
     def _modify(self, **rule):
         for a in self._rng._areas:
             _rq("dv.modify", sheet=self._sheet, rect=list(a), rule=rule)
+
+    @property
+    def IMEMode(self):  # noqa: N802
+        """The input method's mode (xlIMEModeNoControl): YCGrid leaves the input method as it is. A recorded macro sets
+        it with every rule."""
+        self._get()
+        return 0
+
+    @IMEMode.setter
+    def IMEMode(self, v):  # noqa: N802
+        self._get()
 
     def Add(self, Type, AlertStyle=1, Operator=1, Formula1=None, Formula2=None):  # noqa: N802,N803
         """Like Excel, raises 1004 when a cell of the range already has data validation (Delete it first) or the rule

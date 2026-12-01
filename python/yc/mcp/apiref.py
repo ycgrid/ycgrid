@@ -67,7 +67,8 @@ def _introspect(query: str):
              "ChartObjects": ui.ChartObjects, "ChartObject": ui.ChartObject, "Chart": ui.Chart, "Series": ui.Series,
              "SeriesCollection": ui.SeriesCollection, "Panel": ui.Panel, "Panels": type(ui.Panels), "PanelControl": ui.PanelControl,
              "Containers": type(ui.Containers), "Container": ui.Container, "Layout": type(ui.Layout), "Shapes": ui.Shapes,
-             "Store": excel.Store}
+             "Store": excel.Store, "Cells": excel.Range, "Rows": excel.Range, "Columns": excel.Range, "ActiveCell": excel.Range,
+             "Selection": excel.Range, "ActiveSheet": excel.Worksheet, "ActiveWindow": excel.Window}
     head = parts[0]
     obj = None
     kind = None

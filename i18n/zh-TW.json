@@ -5154,6 +5154,7 @@
  "This Week": "本週",
  "This Worksheet": "這個工作表",
  "This Year": "今年",
+ "This action won't work on multiple selections.": "這個動作無法在多重選取範圍中使用。",
  "This can't be applied to the selected range. Select a single cell in a range and try again.": "無法套用到選取的範圍。請選取範圍內的單一儲存格，然後再試一次。",
  "This cell can't be blank.": "這個儲存格不可空白。",
  "This cell has a note. Convert it to a comment to reply to it.": "此儲存格有附註。轉換成註解後即可回覆。",

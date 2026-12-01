@@ -237,7 +237,13 @@ TEST_CASE("round8 data tail: a group closed by its own button stays closed when 
   CHECK(hidden() == ".hhhhhh..");
   t.d.SetGroupCollapsed(sh, true, 3, 1, false);
   CHECK(hidden() == ".hh.hh...");
-  // the level 1 button: the subtotals' groups open with the grand total's
+  // the level 1 button leaves the subtotals' groups as they were (measured 2026-12-02: closed by the level 2 button, they
+  // stay closed; open before it, they open with the grand total's)
+  t.d.ShowOutlineLevel(sh, true, 1);
+  t.d.SetGroupCollapsed(sh, true, 3, 1, false);
+  CHECK(hidden() == ".hh.hh...");
+  t.d.ShowOutlineLevel(sh, true, 3);
+  CHECK(hidden() == ".........");
   t.d.ShowOutlineLevel(sh, true, 1);
   t.d.SetGroupCollapsed(sh, true, 3, 1, false);
   CHECK(hidden() == ".........");

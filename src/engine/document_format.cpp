@@ -754,6 +754,7 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
   NoteDims(sheet, true, r0, r1);
+  NoteOutlineHidden(sheet, true, r0, r1, hidden);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay)
   MarkRowsColsChanged(sheet, band);
@@ -768,6 +769,7 @@ void Document::HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden) {
   auto& d = s->cols.mut();
   for (uint32_t c = c0; c <= c1; ++c) d.Hide(c, hidden);
   NoteDims(sheet, false, c0, c1);
+  NoteOutlineHidden(sheet, false, c0, c1, hidden);
   changes_.push_back(CellChange{sheet, Rect{0, c0, s->row_limit - 1, c1}, kSrcUser});
   wb_.dirty = true;
 }

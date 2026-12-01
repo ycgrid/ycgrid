@@ -785,7 +785,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         if (const model::Sheet* s = d.S(sheet); s && !p.Has("author")) {
           if (const auto it = s->notes->find((uint64_t{r} << 16) | c); it != s->notes->end()) author = it->second.author;
         }
-        d.SetNote(sheet, r, c, author, p.GetStr("text"));
+        d.SetNote(sheet, r, c, author, p.GetStr("text"), p.GetBool("keep_empty"));
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
         if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);

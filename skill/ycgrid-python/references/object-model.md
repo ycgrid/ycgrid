@@ -95,10 +95,10 @@ proc.terminate()
 |---|---|
 | `Application` | the application object (§4); every object has it too (`ws.Application`, `rng.Application`), as in Excel |
 | `ThisWorkbook`, `ActiveWorkbook` | the current workbook (§5); one YCGrid instance has one workbook, so both are the same |
-| `ActiveSheet`, `ActiveCell`, `Selection`, `ActiveWindow` | the current value on every access (keep one with `ws = Application.ActiveSheet`: `ws = ActiveSheet` follows later activations). `Selection` may be a Range, or the button selected in Design Mode |
+| `ActiveSheet`, `ActiveCell`, `Selection`, `ActiveWindow`, `ActiveChart` | the current value on every access (keep one with `ws = Application.ActiveSheet`: `ws = ActiveSheet` follows later activations), taken wherever a Range, Worksheet or Chart is (`Range(Selection, Selection.End(xlDown))`). `Selection` is the selected cells, or the selected shape, button or part of a chart (`Selection.ShapeRange.Fill`); `ActiveWindow.RangeSelection` is the cells under it. `ActiveChart` is the chart selected on the sheet, or the active chart sheet (`if ActiveChart:` tells whether there is one) |
 | `Workbooks`, `Worksheets`, `Sheets`, `Names` | collections |
 | `Range(Cell1, Cell2=None)` | a range on the active sheet; in sheet modules the template makes it refer to that sheet (§6) |
-| `Cells(RowIndex, ColumnIndex)`, `Cells` | cells; `ColumnIndex` may be a number or a column name (`Cells(5, "B")`). `Cells` without arguments is every cell |
+| `Cells(RowIndex, ColumnIndex)`, `Cells` | cells; `ColumnIndex` may be a number or a column name (`Cells(5, "B")`). `Cells` without arguments is every cell, `Rows` and `Columns` every row and column (`Cells.ClearFormats()`, `Columns.AutoFit()`, `Rows.Count`) |
 | `Rows`, `Rows(Index)`, `Columns`, `Columns(Index)` | entire rows and columns: `Rows(5)`, `Columns("A:C")`, `Rows.Count` |
 | `Intersect(*Ranges)` | intersection; `None` when there is none (Excel's Nothing) |
 | `Union(*Ranges)` | union (a multi-area Range), tidied as Excel's: an area inside another adds nothing (`Union(A1:A3, A2)` is `$A$1:$A$3`), areas that make one rectangle together join, also when they overlap (`Union(A1, A2)` is `$A$1:$A$2`, `Union(A1:B2, B1:C2)` `$A$1:$C$2`), others stay as they are (`Union(A1:B2, B2:C3)` counts B2 twice); a repeated area, or the area holding the new one, moves to the end (`Union(A1, C3, A1)` is `$C$3,$A$1`, `Union(C4:J7, A3:F9, D4:G4)` `$A$3:$F$9,$C$4:$J$7`) |

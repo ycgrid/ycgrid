@@ -11669,6 +11669,17 @@ void SelectChartElement(AppState& s, uint32_t sheet, uint32_t chart_id, int elem
   if (format) U().show_props = true;
 }
 
+bool SelectedChartPart(uint32_t* chart_id, int* elem, int* series, int* point) {
+  const UiState& u = U();
+  if (u.sel.kind != 2) return false;
+  *chart_id = u.sel.id;
+  const bool part = u.elem_of.kind == 2 && u.elem_of.id == u.sel.id && u.elem_of.sheet == u.sel.sheet;
+  *elem = part ? static_cast<int>(u.elem) : 0;
+  *series = part ? u.elem_series : 0;
+  *point = part ? u.elem_point : -1;
+  return true;
+}
+
 void DrawMoveChartDialog(AppState& s) {
   if (s.dialog != Dialog::MoveChart) return;
   const char* title = TR("Move Chart");

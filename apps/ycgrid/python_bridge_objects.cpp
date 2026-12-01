@@ -2515,6 +2515,42 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     const bool cut = p.GetBool("cut");
     return OnUi([sheet, name, cut](AppState& s) { return MV::Bool(CopySlicerNamed(s, sheet, name, cut)); });
   }
+  if (m == "ui.selected") {
+    // Application.Selection: the selected objects (kind 1 control, 2 chart, 3 shape) and the part of a chart
+    return OnUi([](AppState& s) {
+      const auto ids = SelectedObjectIds();
+      const model::Sheet* sh = s.snap ? s.snap->Sheet(s.focus_sheet) : nullptr;
+      if (!sh || ids.empty()) return MV();
+      MV list = MV::Array();
+      for (const auto& [kind, id] : ids) {
+        std::string name;
+        if (kind == 3) {
+          for (const auto& x : *sh->shapes) name = x.id == id ? x.name : name;
+        } else if (kind == 2) {
+          for (const auto& x : *sh->charts) name = x.id == id ? x.name : name;
+        } else {
+          for (const auto& x : *sh->controls) name = x.id == id ? x.name : name;
+        }
+        if (name.empty()) continue;  // (selected on another sheet)
+        MV o = MV::Array();
+        o.Push(MV::Int(kind));
+        o.Push(MV::Str(name));
+        list.Push(o);
+      }
+      if (list.a.empty()) return MV();
+      MV x = MV::Map();
+      x.Set("sheet", MV::Int(s.focus_sheet));
+      x.Set("objects", list);
+      uint32_t chart = 0;
+      int elem = 0, series = 0, point = -1;
+      if (SelectedChartPart(&chart, &elem, &series, &point)) {
+        x.Set("elem", MV::Int(elem));
+        x.Set("series", MV::Int(series));
+        x.Set("point", MV::Int(point));
+      }
+      return x;
+    });
+  }
   if (m == "shape.selection") {
     // the selected objects' names, the primary first
     return OnUi([](AppState& s) {

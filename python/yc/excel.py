@@ -36,6 +36,7 @@ from .constants import (xlBottom, xlCenter, xlCenterAcrossSelection, xlDistribut
                         xlCalculationManual, xlCalculationSemiautomatic, xlValues, xlFormulas, xlWhole, xlByRows, xlNext, vbOKOnly, ycUser, ycPython)
 from .errors import (ApplicationDefinedError, CodeInterruptedError, FormulaError, ProtectedError, SubscriptOutOfRangeError, TypeMismatchError,  # noqa: F401
                      UnsupportedError)
+from ._guard import guard as _guard
 from . import ui as _ui_mod
 from .types import PENDING, Pending, XlError, datetime_to_serial, serial_to_datetime
 
@@ -1042,9 +1043,77 @@ class _Application:
 
     @property
     def ActiveChart(self):  # noqa: N802
-        """The active chart sheet's chart (selected embedded charts: ChartObjects(...).Chart)."""
+        """The chart selected on the sheet, or the active chart sheet; None when there is none."""
         sh = self.ActiveSheet
-        return sh if isinstance(sh, ChartSheet) else None
+        return sh if isinstance(sh, ChartSheet) else _ui_mod.selected_chart()
+
+    def Range(self, Cell1, Cell2=None):  # noqa: N802,N803
+        return globals()["Range"](Cell1, Cell2) if Cell2 is not None else globals()["Range"](Cell1)
+
+    @property
+    def Cells(self):  # noqa: N802
+        return _CellsAccessor(_active_sheet_id(), None)
+
+    @property
+    def Rows(self):  # noqa: N802
+        return _RowsAccessor(_active_sheet_id())
+
+    @property
+    def Columns(self):  # noqa: N802
+        return _ColsAccessor(_active_sheet_id())
+
+    @property
+    def Windows(self):  # noqa: N802
+        return Windows
+
+    @property
+    def PathSeparator(self):  # noqa: N802
+        return _os.sep
+
+    @property
+    def OperatingSystem(self):  # noqa: N802
+        """"Windows (64-bit) NT 10.00", as Excel writes it."""
+        import sys
+
+        v = sys.getwindowsversion()
+        return f"Windows (64-bit) NT {v.major}.{v.minor:02d}"
+
+    @property
+    def Visible(self):  # noqa: N802
+        """Whether YCGrid shows a window (False: started hidden). It can't be changed: setting it does nothing, as macros
+        set it on the Excel they run in."""
+        return not _rq("hello", role="query").get("headless", False)
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        pass
+
+    # settings macros turn off for speed or quiet that have nothing to turn off here
+    @property
+    def EnableAnimations(self):  # noqa: N802
+        return False
+
+    @EnableAnimations.setter
+    def EnableAnimations(self, v):  # noqa: N802
+        pass
+
+    @property
+    def AskToUpdateLinks(self):  # noqa: N802
+        return False
+
+    @AskToUpdateLinks.setter
+    def AskToUpdateLinks(self, v):  # noqa: N802
+        pass
+
+    @property
+    def PrintCommunication(self):  # noqa: N802
+        """Whether PageSetup's changes go to the printer at once: YCGrid has nothing to hold back. A recorded Page Setup
+        turns it off and on around its properties."""
+        return True
+
+    @PrintCommunication.setter
+    def PrintCommunication(self, v):  # noqa: N802
+        pass
 
     @property
     def ActiveWindow(self):  # noqa: N802
@@ -1058,6 +1127,11 @@ class _Application:
 
     @property
     def Selection(self):  # noqa: N802
+        """The selected cells, or the selected shape, button or part of a chart, as in Excel (Window.RangeSelection: the
+        cells selected under it)."""
+        return _ui_mod.selected_object() or self._range_selection()
+
+    def _range_selection(self):
         v = _rq("view.get")
         return Range._from(v["focus_sheet"], [tuple(a) for a in v["areas"]])
 
@@ -3319,6 +3393,30 @@ class _SheetGroup:
         else:
             _rq("cells.group_set", ids=ids, add=True)
 
+    def Delete(self):  # noqa: N802
+        for s in self._sheets:
+            s.Delete()
+
+    def Move(self, Before=None, After=None):  # noqa: N802,N803
+        for s in self._sheets:
+            s.Move(Before=Before) if Before is not None else s.Move(After=After)
+            After = None if Before is not None else s
+
+    def Copy(self, Before=None, After=None):  # noqa: N802,N803
+        for s in self._sheets:
+            s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
+            After = None if Before is not None else Application.ActiveSheet
+
+    @property
+    def Visible(self):  # noqa: N802
+        v = {s.Visible for s in self._sheets}
+        return v.pop() if len(v) == 1 else None
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        for s in self._sheets:
+            s.Visible = v
+
     def FillAcrossSheets(self, Range, Type=xlFillWithAll):  # noqa: N802,N803
         kind = {xlFillWithAll: 0, xlFillWithContents: 1, xlFillWithFormats: 2}.get(Type)
         if kind is None:
@@ -3344,6 +3442,15 @@ Charts = _Worksheets(kind="chart")
 class _Tab:
     def __init__(self, ws):
         self._ws = ws
+
+    @property
+    def TintAndShade(self):  # noqa: N802
+        """The tab color's shade: its Color is the color as shown, so 0. Recorded with every tab color."""
+        return 0
+
+    @TintAndShade.setter
+    def TintAndShade(self, v):  # noqa: N802
+        pass
 
     @property
     def Color(self):  # noqa: N802
@@ -6235,6 +6342,15 @@ class _PageSetup:
     def _get(self):
         return _rq("page.get", sheet=self._sheet)
 
+    @property
+    def PrintQuality(self):  # noqa: N802
+        """Dots per inch; the printer's own setting decides. Every recorded Page Setup sets it."""
+        return 600
+
+    @PrintQuality.setter
+    def PrintQuality(self, v):  # noqa: N802
+        pass
+
     def _set(self, **props):
         return _rq("page.set", sheet=self._sheet, props=props)
 
@@ -7140,6 +7256,10 @@ class Worksheet:
         return _Tab(self)
 
     @property
+    def Type(self):  # noqa: N802
+        return xlWorksheet
+
+    @property
     def StandardWidth(self):  # noqa: N802
         """The standard column width in characters (Home > Format > Default Width): every column not sized by hand."""
         return round(float(self._info().get("standard_width", 8.43)), 2)
@@ -7168,13 +7288,13 @@ class Worksheet:
     def Next(self):  # noqa: N802
         sheets = _sheets_info()
         i = self.Index
-        return Worksheet(sheets[i]["id"]) if i < len(sheets) else None
+        return Sheets(i + 1) if i < len(sheets) else None
 
     @property
     def Previous(self):  # noqa: N802
         sheets = _sheets_info()
         i = self.Index
-        return Worksheet(sheets[i - 2]["id"]) if i > 1 else None
+        return Sheets(i - 1) if i > 1 else None
 
     @property
     def UsedRange(self):  # noqa: N802
@@ -7527,14 +7647,15 @@ class Worksheet:
 # Range
 # ---------------------------------------------------------------------------
 def _split_top(text: str, sep: str):
-    """Split at sep (not inside single-quoted sheet names or parentheses). sep=None: split at whitespace."""
+    """Split at sep (not inside single-quoted sheet names, parentheses or a table's brackets: Table1[[#Totals],[Qty]]).
+    sep=None: split at whitespace."""
     parts, cur, quote, depth = [], "", False, 0
     for ch in text:
         if ch == "'":
             quote = not quote
-        elif not quote and ch == "(":
+        elif not quote and ch in "([":
             depth += 1
-        elif not quote and ch == ")":
+        elif not quote and ch in ")]":
             depth -= 1
         hit = (ch.isspace() if sep is None else ch == sep) and not quote and depth == 0
         if hit:
@@ -7594,6 +7715,8 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
     if isinstance(Cell1, Range):
         if Cell2 is None:
             return Cell1
+        if not isinstance(Cell2, Range):  # Range(ActiveCell, "C2")
+            Cell2 = _make_range(sheet_id, Cell2)
         a, b = Cell1._areas[0], Cell2._areas[-1]
         return Range._from(Cell1._sheet, [(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))])
     if not isinstance(Cell1, str):
@@ -7881,7 +8004,8 @@ class Range:
         qual = {xlTextQualifierDoubleQuote: '"', xlTextQualifierSingleQuote: "'"}.get(TextQualifier, "")
         breaks, types = [], []
         if FieldInfo:
-            items = sorted([list(x) for x in FieldInfo], key=lambda x: x[0])
+            one = not any(isinstance(x, (list, tuple)) for x in FieldInfo)  # Array(1, 1): one column's, as recorded
+            items = sorted([list(x) for x in ([FieldInfo] if one else FieldInfo)], key=lambda x: x[0])
             if DataType == xlFixedWidth:
                 breaks = [int(x[0]) for x in items if int(x[0]) > 0]
                 types = [int(x[1]) for x in items]
@@ -7975,19 +8099,12 @@ class Range:
         (above with Outline.SummaryRow = xlSummaryAbove), the summary column right of it (left with xlSummaryOnLeft);
         any other row or column reads True, as in Excel."""
         rows, lo, hi = self._outline_dim()
-        st = _rq("outline.settings", sheet=self._sheet) or {}
-        nb = lo - 1 if st.get("below" if rows else "right", True) else lo + 1
-        if nb < 0:
-            return True
-        if _rq("outline.level", sheet=self._sheet, rows=rows, index=nb) <= _rq("outline.level", sheet=self._sheet, rows=rows, index=lo):
-            return True
-        detail = Range._from(self._sheet, [(nb, 0, nb, 0) if rows else (0, nb, 0, nb)])
-        return not (detail.EntireRow.Hidden if rows else detail.EntireColumn.Hidden)
+        return _rq("outline.detail", sheet=self._sheet, rows=rows, index=lo)
 
     @ShowDetail.setter
     def ShowDetail(self, v):  # noqa: N802
         """Collapse (False) or expand (True) the group this summary row (column) sums up, or the group a row inside it
-        belongs to; a row in no group raises, as in Excel."""
+        belongs to; a row in no group raises, and so does a group that is collapsed (expanded) already, as in Excel."""
         a = self._a
         if v and a[0] == a[2] and a[1] == a[3]:
             # a value of a PivotTable report: its records on a new sheet (Show Details)
@@ -7995,7 +8112,7 @@ class Range:
                 return
         rows, lo, hi = self._outline_dim()
         if not _rq("outline.detail", sheet=self._sheet, rows=rows, index=lo, show=bool(v)):
-            raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: the row or column is in no group")
+            raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: the row or column is in no group, or its group is as asked already")
 
     @property
     def OutlineLevel(self):  # noqa: N802
@@ -8149,7 +8266,15 @@ class Range:
             self.Formula = v  # a constant goes into every cell, as Excel enters it (no array formula)
             return
         self._no_cut_merge("FormulaArray")  # part of a merged cell: refused (Excel 16, measured 2026-11-28)
-        _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=str(v))
+        try:
+            _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=str(v))
+        except FormulaError:
+            from . import _r1c1
+
+            a1 = _r1c1.r1c1_to_a1(str(v), self._a[0], self._a[1])  # R1C1, as macros are recorded ("=R1C1:R3C1")
+            if a1 == v:
+                raise
+            _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=a1)
 
     @property
     def HasSpill(self):  # noqa: N802
@@ -9201,7 +9326,8 @@ class Range:
             Destination.Resize(a[2] - a[0] + 1, a[3] - a[1] + 1).FormulaR1C1 = data
             return
         d = Destination._a
-        _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False)
+        more = {"dests": [list(a) for a in Destination._areas]} if len(Destination._areas) > 1 else {}
+        _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False, **more)
 
     def _copy_areas(self, Destination):  # noqa: N803
         """Copy of several areas, as Excel's: areas that share their columns (rows) are pasted one under (beside) the
@@ -9222,9 +9348,17 @@ class Range:
         w = first[3] - first[1] + 1 if down else at
         d = Destination._a
         dh, dw = Destination._nrows(d), d[3] - d[1] + 1
-        # a destination that is a whole multiple of the copy gets it repeated (as one area's copy does)
-        tiles_r, tiles_c = (dh // h, dw // w) if dh % h == 0 and dw % w == 0 and dh * dw < 1_000_000 else (1, 1)
+        # a destination that is a whole multiple of the copy gets it repeated (as one area's copy does); several areas
+        # don't take it, nor does one over part of the copied areas (Excel 16, measured 2026-12-02)
+        fits = (dh % h == 0 or dh == 1) and (dw % w == 0 or dw == 1) and dh * dw < 1_000_000
+        tiles_r, tiles_c = (max(1, dh // h) if dh % h == 0 else 1, max(1, dw // w) if dw % w == 0 else 1) if fits else (1, 1)
         other = getattr(Destination, "_cx", None) is not getattr(self, "_cx", None)
+        if len(Destination._areas) > 1:
+            raise ApplicationDefinedError("This action won't work on multiple selections.")
+        end = (d[0] + tiles_r * h - 1, d[1] + tiles_c * w - 1)
+        if not other and Destination._sheet == self._sheet and any(
+                a[0] <= end[0] and d[0] <= a[2] and a[1] <= end[1] and d[1] <= a[3] for a in self._areas):
+            raise ApplicationDefinedError("The selection isn't valid. Make sure the copy and paste areas don't overlap.")
         for a, (oy, ox) in zip(areas, places):
             rows, cols = self._nrows(a), a[3] - a[1] + 1
             values = _rq("range.get", sheet=self._sheet, rect=list(a), what="value2")["values"]
@@ -9416,7 +9550,7 @@ class Range:
                 i = j + 1
 
     def Replace(self, What, Replacement, LookAt=None, SearchOrder=None, MatchCase=False, MatchByte=None, SearchFormat=False,  # noqa: N802,N803
-                ReplaceFormat=False):
+                ReplaceFormat=False, FormulaVersion=None):
         """SearchFormat=True: only cells with Application.FindFormat; ReplaceFormat=True: Application.ReplaceFormat is
         written into each replaced cell (What="" with SearchFormat: every cell with the format, its contents kept).
         Returns True, as Excel's Replace does, whether or not anything was replaced."""
@@ -9511,7 +9645,7 @@ class Range:
         if _rq("note.get", sheet=self._sheet, row=self._a[0], col=self._a[1]):
             # Excel refuses a second note (error 1004): change it with Comment.Text, or ClearComments first
             raise ApplicationDefinedError("The cell already has a comment (use Comment.Text to change it)")
-        _rq("note.set", sheet=self._sheet, row=self._a[0], col=self._a[1], text=str(Text))
+        _rq("note.set", sheet=self._sheet, row=self._a[0], col=self._a[1], text="" if Text is None else str(Text), keep_empty=True)
         return self.Comment
 
     @property
@@ -9820,8 +9954,40 @@ def _to_ns(v):
     return v
 
 
-class _CellsAccessor:
+class _AsRange:
+    """What stands for a range without being one (Cells, Rows, Columns, rng.Cells, rng.Rows): a Range wherever one is
+    taken (Range(Cells, ...), Sum(rng.Rows), Copy Destination:=ws.Cells), as in Excel, where each is a Range."""
+
+    @property
+    def __class__(self):
+        return Range
+
+    def __eq__(self, other):
+        return self._as_range() == other
+
+    def __hash__(self):
+        return hash(self._as_range())
+
+    def __iter__(self):
+        return iter(self._as_range())
+
+    def __repr__(self):
+        return repr(self._as_range())
+
+    def __getattr__(self, name):
+        # what the object itself holds and what Python or the workbook binding (_cx) look for aren't the range's; the
+        # other private members are what the range's own methods ask a range for (asked here, not in a method of its
+        # own: every method is bound, and the binding asks for _cx first)
+        if name.startswith("__") or name in ("_cx", "_sheet", "_base", "_r"):
+            raise AttributeError(name)
+        return getattr(self._as_range(), name)
+
+
+class _CellsAccessor(_AsRange):
     """Cells, Cells(r, c), Cells(Rows.Count, 1)."""
+
+    def _as_range(self):
+        return self()
 
     def __init__(self, sheet_id, base):
         self._sheet = sheet_id
@@ -9848,11 +10014,6 @@ class _CellsAccessor:
         return Range._from(self._sheet, [(r, c, r, c)])
 
     Item = __call__
-
-    def __getattr__(self, name):
-        if name.startswith("_"):  # private names (the workbook binding looks up _cx) aren't the range's
-            raise AttributeError(name)
-        return getattr(self(), name)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9893,7 +10054,7 @@ class _RangeCells(_CellsAccessor):
         return self.Count
 
 
-class _RowsAccessor:
+class _RowsAccessor(_AsRange):
     def __init__(self, sheet_id):
         self._sheet = sheet_id
 
@@ -9922,10 +10083,8 @@ class _RowsAccessor:
         object.__setattr__(rng, "_by", "rows")
         return rng
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._all(), name)
+    def _as_range(self):
+        return self._all()
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9934,7 +10093,7 @@ class _RowsAccessor:
             setattr(self._all(), name, value)
 
 
-class _ColsAccessor:
+class _ColsAccessor(_AsRange):
     def __init__(self, sheet_id):
         self._sheet = sheet_id
 
@@ -9962,10 +10121,8 @@ class _ColsAccessor:
         object.__setattr__(rng, "_by", "cols")
         return rng
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._all(), name)
+    def _as_range(self):
+        return self._all()
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9974,7 +10131,7 @@ class _ColsAccessor:
             setattr(self._all(), name, value)
 
 
-class _RangeLines:
+class _RangeLines(_AsRange):
     """Range.Rows / Range.Columns: the range itself, counted, indexed and walked by rows (columns). Excel's
     Range("B2:C3").Rows.Delete deletes B2:C3 (the cells shift as for Range.Delete), its Address is $B$2:$C$3 and
     Rows.Value2 reads B2:C3; only the members that act on whole rows (columns) take them: Hidden, Group, Ungroup,
@@ -9985,6 +10142,9 @@ class _RangeLines:
 
     def __init__(self, rng):
         object.__setattr__(self, "_r", rng)
+
+    def _as_range(self):
+        return self._r
 
     def _target(self, name):
         if name in ("Group", "Ungroup"):  # the range's own lines decide first (Range._outline_dim)
@@ -10239,6 +10399,16 @@ _PALETTE = [0x000000, 0xFFFFFF, 0x0000FF, 0x00FF00, 0xFF0000, 0x00FFFF, 0xFF00FF
             0x663300, 0x669933, 0x003300, 0x003333, 0x003399, 0x663399, 0x993333, 0x333333]
 
 
+def _index_argb(v) -> int:
+    """ColorIndex: 1 to 56 of the palette; xlAutomatic, xlNone and 0 (as macros are recorded) are 0, no color of its own."""
+    v = int(v)
+    if v in (0, -4105, -4142):
+        return 0
+    if not 1 <= v <= len(_PALETTE):
+        raise ApplicationDefinedError(f"Unable to set the ColorIndex property: {v} isn't a color of the palette (1 to 56)")
+    return _color_to_argb(_PALETTE[v - 1])
+
+
 def _palette_index(bgr):
     """The index of the palette's nearest color, the first of equals (Excel 16, measured on 400 colors; a color not in the
     palette read xlNone, as if there were no fill)."""
@@ -10365,6 +10535,32 @@ class _DisplayFormat:
 
 
 class Font(_StyleObj):
+    # Macintosh's outline and shadow fonts, which Excel for Windows keeps and never shows: every recorded font sets them
+    @property
+    def OutlineFont(self):  # noqa: N802
+        return False
+
+    @OutlineFont.setter
+    def OutlineFont(self, v):  # noqa: N802
+        pass
+
+    @property
+    def Shadow(self):  # noqa: N802
+        return False
+
+    @Shadow.setter
+    def Shadow(self, v):  # noqa: N802
+        pass
+
+    @property
+    def ThemeFont(self):  # noqa: N802
+        """xlThemeFontNone: a font's name is its own in YCGrid (setting xlThemeFontMinor / Major leaves the name)."""
+        return 0
+
+    @ThemeFont.setter
+    def ThemeFont(self, v):  # noqa: N802
+        pass
+
     @property
     def Name(self):  # noqa: N802
         return self._g()["font_name"]
@@ -10450,7 +10646,7 @@ class Font(_StyleObj):
     def ColorIndex(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(font_color=0 if v in (xlAutomatic, xlNone) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(font_color=_index_argb(v))
 
     @property
     def Superscript(self):  # noqa: N802
@@ -10691,6 +10887,15 @@ class _CharFont:
 
 class Interior(_StyleObj):
     @property
+    def PatternTintAndShade(self):  # noqa: N802
+        """The pattern color's shade: 0, as YCGrid's pattern colors have none. Every recorded fill sets it."""
+        return 0
+
+    @PatternTintAndShade.setter
+    def PatternTintAndShade(self, v):  # noqa: N802
+        pass
+
+    @property
     def Color(self):  # noqa: N802
         c = self._g()["fill_color"]
         if c is None:
@@ -10717,7 +10922,7 @@ class Interior(_StyleObj):
     def ColorIndex(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(fill_color=0 if v in (xlNone, xlAutomatic) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(fill_color=_index_argb(v))
 
     @property
     def Pattern(self):  # noqa: N802
@@ -10765,13 +10970,15 @@ class Interior(_StyleObj):
         c = self.PatternColor
         if c is None:
             return None
-        return _palette_index(c)
+        if self.Pattern == xlNone:
+            return xlNone
+        return _palette_index(c) if self._g().get("pattern_color") else xlAutomatic
 
     @PatternColorIndex.setter
     def PatternColorIndex(self, v):  # noqa: N802
         if v is None:
             return
-        self._s(pattern_color=0 if v in (xlAutomatic, xlNone) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(pattern_color=_index_argb(v))
 
     @property
     def Gradient(self):  # noqa: N802
@@ -11038,10 +11245,12 @@ class Border:
     @property
     def TintAndShade(self):  # noqa: N802
         g = self._get()
-        return g[2][1] if len(g) > 2 and g[2] else 0.0
+        return None if not g[0] else g[2][1] if len(g) > 2 and g[2] else 0.0
 
     @TintAndShade.setter
     def TintAndShade(self, v):  # noqa: N802
+        if v is None:
+            return
         g = self._get()
         t = g[2] if len(g) > 2 else None
         if t:
@@ -11051,17 +11260,38 @@ class Border:
 
     @property
     def ColorIndex(self):  # noqa: N802
-        return xlAutomatic
+        """xlColorIndexNone (no line), xlColorIndexAutomatic, or the palette's nearest color."""
+        st, c = self._get()[:2]
+        return xlNone if not st else _palette_index(_argb_to_bgr(c)) if c else xlAutomatic
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
-        if v not in (xlAutomatic, xlNone):
-            self.Color = _PALETTE[int(v) - 1]
+        if v is None:
+            return
+        if int(v) == xlNone:
+            self.LineStyle = xlNone
+        else:
+            self._r._border_set(list(self._edges), self._get()[0] or 1, _index_argb(v))
+
+    @property
+    def Value(self):  # noqa: N802
+        return self.LineStyle
+
+    @Value.setter
+    def Value(self, v):  # noqa: N802
+        self.LineStyle = v
 
 
 class Borders:
     def __init__(self, rng):
-        self._r = rng
+        object.__setattr__(self, "_r", rng)
+
+    def __setattr__(self, name, value):
+        prop = getattr(type(self), name, None)
+        if isinstance(prop, property) and prop.fset is not None:
+            prop.fset(self, value)
+        else:
+            raise AttributeError(f"Borders has no settable property {name}")
 
     def __call__(self, Index):  # noqa: N803
         if Index not in _EDGE_IN:
@@ -11077,29 +11307,41 @@ class Borders:
     def _all(self):
         return Border(self._r, ["left", "top", "right", "bottom", "inside_v", "inside_h"])
 
-    @property
-    def LineStyle(self):  # noqa: N802
-        return self(xlEdgeLeft).LineStyle
+    def _edges(self):
+        """The range's edges, outer and (several rows or columns) inside: [style, color, theme] of each."""
+        edges = [xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight]
+        rows, cols = getattr(self._r, "Rows", None), getattr(self._r, "Columns", None)
+        edges += [xlInsideVertical] if cols is not None and cols.Count > 1 else []
+        edges += [xlInsideHorizontal] if rows is not None and rows.Count > 1 else []
+        return [self(e)._get() for e in edges]
 
-    @LineStyle.setter
-    def LineStyle(self, v):  # noqa: N802
-        self._all().LineStyle = v
+    def _read(self, name):
+        got = self._edges()
+        same = got[0] if all(list(g) == list(got[0]) for g in got) else None
+        if name in ("LineStyle", "Weight"):
+            return getattr(self(xlEdgeLeft), name) if len({g[0] for g in got}) == 1 else None
+        color = len({tuple(g[1:2]) for g in got}) == 1 and all(g[0] for g in got)
+        if same is None and not color:
+            return {"Color": 0, "ColorIndex": xlNone}.get(name)
+        return getattr(self(xlEdgeLeft), name)
 
-    @property
-    def Weight(self):  # noqa: N802
-        return self(xlEdgeLeft).Weight
+    def _prop(name, doc=None):  # noqa: N805
+        def get(self):
+            return self._read(name)
 
-    @Weight.setter
-    def Weight(self, v):  # noqa: N802
-        self._all().Weight = v
+        def put(self, v):
+            setattr(self._all(), name, v)
 
-    @property
-    def Color(self):  # noqa: N802
-        return self(xlEdgeLeft).Color
+        return property(get, put, doc=doc or f"{name} of every edge of the range; None (Excel's Null) when they differ.")
 
-    @Color.setter
-    def Color(self, v):  # noqa: N802
-        self._all().Color = v
+    LineStyle = _prop("LineStyle")
+    Value = _prop("LineStyle")
+    Weight = _prop("Weight")
+    Color = _prop("Color", "Color of every edge of the range; 0 when they differ.")
+    ColorIndex = _prop("ColorIndex", "ColorIndex of every edge of the range; xlNone when they differ.")
+    ThemeColor = _prop("ThemeColor")
+    TintAndShade = _prop("TintAndShade")
+    del _prop
 
 
 # ---------------------------------------------------------------------------
@@ -11348,7 +11590,14 @@ class Window:
     def Selection(self):  # noqa: N802
         return Application.Selection
 
-    RangeSelection = Selection
+    @property
+    def RangeSelection(self):  # noqa: N802
+        """The selected cells, whatever object is selected over them."""
+        return Application._range_selection()
+
+    @property
+    def ActiveChart(self):  # noqa: N802
+        return Application.ActiveChart
 
     @property
     def ActiveSheet(self):  # noqa: N802
@@ -12238,7 +12487,7 @@ class _CellFormatInterior:
             cf._d["fill_color"] = _color_to_argb(v)
             cf._d.setdefault("pattern", 0)
         elif name == "ColorIndex":
-            cf._d["fill_color"] = 0 if v in (xlNone, xlAutomatic) else _color_to_argb(_PALETTE[int(v) - 1])
+            cf._d["fill_color"] = _index_argb(v)
         elif name == "Pattern":
             cf._d["pattern"] = 0 if v in (xlSolid, xlPatternAutomatic) else _PATTERN_IN.get(v, 0)
             if v in (xlNone, None):
@@ -13012,10 +13261,19 @@ def _resolve(obj):
 
 
 class _ActiveProxy:
-    """ActiveSheet, ActiveCell, Selection, ActiveWindow: the current value on every access."""
+    """ActiveSheet, ActiveCell, Selection, ActiveWindow, Cells, Rows, Columns: the current value on every access, and an
+    object of its class wherever one is taken: Range(Selection, Selection.End(xlDown)), as every recorded macro writes,
+    raised while isinstance(Selection, Range) was False."""
 
     def __init__(self, getter):
         object.__setattr__(self, "_getter", getter)
+
+    @property
+    def __class__(self):
+        try:
+            return self._getter().__class__
+        except Exception:  # no YCGrid to ask
+            return _ActiveProxy
 
     def __getattr__(self, name):
         return getattr(self._getter(), name)
@@ -13025,6 +13283,15 @@ class _ActiveProxy:
 
     def __call__(self, *a, **kw):
         return self._getter()(*a, **kw)
+
+    def __bool__(self):  # if ActiveChart: ...
+        return self._getter() is not None
+
+    def __len__(self):
+        return len(self._getter())
+
+    def __getitem__(self, key):
+        return self._getter()[key]
 
     def __iter__(self):
         return iter(self._getter())
@@ -13042,31 +13309,14 @@ class _ActiveProxy:
 ActiveSheet = _ActiveProxy(lambda: Application.ActiveSheet)
 ActiveCell = _ActiveProxy(lambda: Application.ActiveCell)
 Selection = _ActiveProxy(lambda: Application.Selection)
+ActiveChart = _ActiveProxy(lambda: Application.ActiveChart)
 ActiveWindow = _ActiveProxy(lambda: Window(_rq("view.get")["focus_sheet"]))
 
 
-def Cells(RowIndex=None, ColumnIndex=None):  # noqa: N802,N803
-    return _CellsAccessor(_active_sheet_id(), None)(RowIndex, ColumnIndex)
-
-
-class _GlobalRows:
-    def __call__(self, Index):  # noqa: N803
-        return _RowsAccessor(_active_sheet_id())(Index)
-
-    @property
-    def Count(self):  # noqa: N802
-        return Worksheet(_active_sheet_id()).RowLimit
-
-
-class _GlobalCols:
-    def __call__(self, Index):  # noqa: N803
-        return _ColsAccessor(_active_sheet_id())(Index)
-
-    Count = MAX_COLS
-
-
-Rows = _GlobalRows()
-Columns = _GlobalCols()
+# the active sheet's: Cells(1, 2), Cells.Clear(), Rows("2:3").Delete(), Columns.AutoFit(), Rows.Count
+Cells = _ActiveProxy(lambda: _CellsAccessor(_active_sheet_id(), None))
+Rows = _ActiveProxy(lambda: _RowsAccessor(_active_sheet_id()))
+Columns = _ActiveProxy(lambda: _ColsAccessor(_active_sheet_id()))
 
 
 def Evaluate(Name):  # noqa: N802,N803
@@ -13287,6 +13537,14 @@ class _NoteShape:
 
     def Text(self):  # noqa: N802
         return self._n.Text()
+
+    @property
+    def Visible(self):  # noqa: N802
+        return -1 if self._n.Visible else 0
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        self._n.Visible = bool(v)
 
     def _cell(self):
         return self._n.Parent
@@ -14145,7 +14403,7 @@ def _bind_classes():
     import inspect
 
     skip = {"__init__", "__new__", "__setattr__", "__getattr__", "__getattribute__", "__eq__", "__hash__", "__init_subclass__", "__class_getitem__",
-            "__slots__", "__del__", "__enter__", "__exit__"}
+            "__slots__", "__del__", "__enter__", "__exit__", "__class__"}
     for obj in list(globals().values()):
         if not inspect.isclass(obj) or obj.__module__ != __name__ or issubclass(obj, BaseException):
             continue
@@ -14198,6 +14456,16 @@ class ChartSheet(_ui_mod.Chart):
     @property
     def Index(self):  # noqa: N802
         return self._info()["index"]
+
+    @property
+    def Next(self):  # noqa: N802
+        i = self.Index
+        return Sheets(i + 1) if i < len(_sheets_info()) else None
+
+    @property
+    def Previous(self):  # noqa: N802
+        i = self.Index
+        return Sheets(i - 1) if i > 1 else None
 
     @property
     def Type(self):  # noqa: N802
@@ -14257,6 +14525,8 @@ def _add_application():
 
 _add_application()
 _bind_classes()
+_guard(globals(), __name__)
+_guard(vars(_ui_mod), _ui_mod.__name__)
 
 from .forms import Unload, UserForm, vbModal, vbModeless  # noqa: E402
 

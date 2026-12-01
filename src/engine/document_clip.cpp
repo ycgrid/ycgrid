@@ -112,7 +112,7 @@ Rect CopyAreaOf(const model::Sheet& s, const Rect& rect) {
 
 PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect* src) {
   PasteTiles t;
-  if (!rows || !cols || dest.Count() >= 1000000) return t;
+  if (!rows || !cols) return t;
   const bool by_r = dest.Rows() % rows == 0, by_c = dest.Cols() % cols == 0;
   if ((by_r || dest.Rows() == 1) && (by_c || dest.Cols() == 1)) {
     if (by_r) t.r = static_cast<uint32_t>(dest.Rows() / rows);
@@ -124,6 +124,33 @@ PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect*
     t.overlaps = out.Intersects(*src) && !one;
   }
   return t;
+}
+
+bool TileAreas(uint32_t rows, uint32_t cols, const std::vector<Rect>& dests, const Rect* src, std::vector<PasteTiles>* out) {
+  out->clear();
+  for (const Rect& d : dests) {
+    if ((d.Rows() % rows != 0 && d.Rows() != 1) || (d.Cols() % cols != 0 && d.Cols() != 1)) return false;
+    const PasteTiles t = TilePaste(rows, cols, d, src);
+    const Rect all{d.r0, d.c0, d.r0 + rows * t.r - 1, d.c0 + cols * t.c - 1};
+    const bool one = src && all.Contains(*src) && (src->r0 - all.r0) % rows == 0 && (src->c0 - all.c0) % cols == 0;
+    if (t.overlaps || (src && all.Intersects(*src) && !one)) return false;
+    out->push_back(t);
+  }
+  return true;
+}
+
+void PasteSize(const ClipData& clip, const model::Sheet& dest, bool transpose, uint32_t* rows, uint32_t* cols) {
+  uint32_t h = clip.rows, w = clip.cols;
+  if (clip.cut_down && h && w && !transpose) {
+    h = clip.area.r1 >= core::kMaxRows - 1 ? dest.row_limit - std::min(clip.area.r0, dest.row_limit - 1) : static_cast<uint32_t>(clip.area.Rows());
+    w = static_cast<uint32_t>(clip.area.Cols());
+  }
+  *rows = transpose ? w : h;
+  *cols = transpose ? h : w;
+}
+
+bool PasteTooLarge(const ClipData& clip, const PasteTiles& t) {
+  return uint64_t{t.r} * t.c > 1 && uint64_t{clip.rows} * clip.cols * t.r * t.c > 20'000'000;
 }
 
 bool AreaRunsOffSheet(const Rect& area, uint32_t r, uint32_t c, bool transpose) {
@@ -156,6 +183,7 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
   clip.src_sheet = sheet;
   clip.src = rect;
   clip.area = CopyAreaOf(*s, rect_in);
+  clip.cut_down = to_end;
   clip.rows = static_cast<uint32_t>(rect.Rows());
   clip.cols = static_cast<uint32_t>(rect.Cols());
   if (uint64_t{clip.rows} * clip.cols > 20000000) {
@@ -188,11 +216,15 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
     clip.arrays.push_back(ClipData::ArrayPart{Rect{in.r0 - rect.r0, in.c0 - rect.c0, in.r1 - rect.r0, in.c1 - rect.c0}, wb_.formulas->Share(fid)});
   }
   for (uint32_t c = rect.c0; c <= rect.c1; ++c) clip.col_widths.push_back(s->cols->Size(c));
-  if (clip.area.c0 == 0 && clip.area.c1 >= core::kMaxCols - 1 && clip.area.Rows() <= 65536) {
-    for (uint32_t r = clip.area.r0; r <= clip.area.r1; ++r) clip.line_heights.push_back(s->rows->IsHidden(r) ? -1 : s->rows->Size(r));
+  if (clip.area.c0 == 0 && clip.area.c1 >= core::kMaxCols - 1) {
+    clip.line_rows = LinesOf(sheet, true, clip.area.r0, std::min(clip.area.r1, s->row_limit - 1));
   }
-  if (clip.area.r0 == 0 && clip.area.r1 >= core::kMaxRows - 1) {
-    for (uint32_t c = clip.area.c0; c <= clip.area.c1; ++c) clip.line_widths.push_back(s->cols->IsHidden(c) ? -1 : s->cols->Size(c));
+  if (clip.area.r0 == 0 && clip.area.r1 >= core::kMaxRows - 1) clip.line_cols = LinesOf(sheet, false, clip.area.c0, clip.area.c1);
+  if (clip.line_cols.count && !clip.line_rows.count) {
+    for (const auto& [r, id] : *s->row_styles) clip.cross_rows.emplace_back(r, id);
+  }
+  if (clip.line_rows.count && !clip.line_cols.count) {
+    for (const auto& [c, id] : *s->col_styles) clip.cross_cols.emplace_back(c, id);
   }
   for (const auto& [k, rt] : *s->rich) {
     const uint32_t rr = static_cast<uint32_t>(k >> 16), cc = static_cast<uint32_t>(k & 0xFFFF);
@@ -234,10 +266,20 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
 
 void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t tile_r, uint32_t tile_c, const ClipData& clip, PasteMode mode,
                              bool transpose, bool skip_blanks, PasteOp op) {
-  const uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
-  if (!rows || !cols || !tile_r || !tile_c) return;
   const Sheet* s = S(sheet);
-  if (s && rows == 1 && cols == 1 && tile_r > 1) {
+  if (!clip.rows || !clip.cols || !tile_r || !tile_c || !s) return;
+  uint32_t rows, cols;  // a tile's, as selected: rows 2:3 repeat every two rows whatever the used range holds of them
+  PasteSize(clip, *s, transpose, &rows, &cols);
+  if (PasteTooLarge(clip, PasteTiles{tile_r, tile_c, false})) {
+    CountBlock(BlockReason::TooLarge);
+    block_too_large_ = true;
+    block_sheet_ = sheet;
+    block_cells_ = Rect{r, c, r, c};
+    block_range_ = -1;
+    block_python_ = python_call;
+    return;
+  }
+  if (rows == 1 && cols == 1 && tile_r > 1 && !clip.cut_down) {
     const Rect dst{r, c, r + tile_r - 1, c + tile_c - 1};
     const std::vector<Rect> shown = FilterShownRuns(*s, {dst});
     if (shown.size() != 1 || !(shown[0] == dst)) {
@@ -248,6 +290,43 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
       }
       return;
     }
+  }
+  // many tiles of plain cells (a cell pasted on a whole column: a million) go as larger blocks of them, not a paste a tile
+  const bool plain = !clip.cut_down && !transpose && clip.merges.empty() && clip.rich.empty() && clip.links.empty() && clip.rules.empty() &&
+                     clip.arrays.empty() && clip.notes.empty() && clip.validations.empty();
+  if (plain && uint64_t{tile_r} * tile_c > 256) {
+    constexpr uint64_t kBlock = 65536;
+    ClipData big = clip;
+    auto widen = [&](const ClipData& one, uint32_t k) {  // k tiles side by side
+      ClipData out = one;
+      out.cols = one.cols * k;
+      out.cells.clear();
+      out.cells.reserve(static_cast<size_t>(out.rows) * out.cols);
+      for (uint32_t i = 0; i < one.rows; ++i) {
+        for (uint32_t x = 0; x < k; ++x) {
+          out.cells.insert(out.cells.end(), one.cells.begin() + static_cast<std::ptrdiff_t>(i) * one.cols, one.cells.begin() + static_cast<std::ptrdiff_t>(i + 1) * one.cols);
+        }
+      }
+      return out;
+    };
+    big = widen(clip, tile_c);
+    const uint64_t per = uint64_t{big.rows} * big.cols;
+    const uint32_t down = static_cast<uint32_t>(std::clamp<uint64_t>(kBlock / std::max<uint64_t>(per, 1), 1, tile_r));
+    ClipData block = big;
+    for (uint32_t k = 1; k < down; ++k) block.cells.insert(block.cells.end(), big.cells.begin(), big.cells.end());
+    block.rows = big.rows * down;
+    const bool was = syncing_tables_;
+    syncing_tables_ = true;
+    uint32_t done = 0;
+    for (; done + down <= tile_r; done += down) Paste(sheet, r + done * rows, c, block, mode, transpose, skip_blanks, op);
+    if (done < tile_r) {
+      block.rows = big.rows * (tile_r - done);
+      block.cells.resize(static_cast<size_t>(block.rows) * block.cols);
+      Paste(sheet, r + done * rows, c, block, mode, transpose, skip_blanks, op);
+    }
+    syncing_tables_ = was;
+    if (!was) SyncTableHeaders(sheet);
+    return;
   }
   // a table's headers made text once after the tiles, not after each (a paste per tile over a wide table synced every
   // header at each one, as Fill Right did: basics seq308046)
@@ -279,8 +358,22 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
 }
 
 Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& clip, PasteMode mode, bool transpose, bool skip_blanks, PasteOp op) {
+  // whole rows / columns of the clipboard's copy (or a block cut down to the used range) paste as selected: the cells past
+  // the used range are blanks that empty the destination's. Only the used part was pasted, so a column of 5 rows pasted on
+  // one of 20 left its rows 6:20, and a whole sheet copied onto another left the rest of that one (Excel 16, measured
+  // 2026-12-02)
+  Rect whole{r, c, r + std::max<uint32_t>(1, transpose ? clip.cols : clip.rows) - 1, c + std::max<uint32_t>(1, transpose ? clip.rows : clip.cols) - 1};
+  const bool to_end = clip.cut_down && clip.carry_notes && !clip.cut && !transpose && clip.rows && clip.cols && S(sheet);
+  if (to_end) {
+    uint32_t h, w;
+    PasteSize(clip, *S(sheet), false, &h, &w);
+    whole.r1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{r} + h, S(sheet)->row_limit) - 1);
+    whole.c1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{c} + w, core::kMaxCols) - 1);
+    whole.r1 = std::max(whole.r1, r + clip.rows - 1);
+    whole.c1 = std::max(whole.c1, c + clip.cols - 1);
+  }
   {
-    const Rect want{r, c, r + std::max<uint32_t>(1, transpose ? clip.cols : clip.rows) - 1, c + std::max<uint32_t>(1, transpose ? clip.rows : clip.cols) - 1};
+    const Rect& want = whole;
     if (Refuse(sheet, &want) || (clip.cut && Refuse(clip.src_sheet, &clip.src))) return Rect::Cell(r, c);
     // an operation or Skip Blanks writes the array's cells one by one, or only some of them (doc_fuzz --more seed
     // 22650345: Skip Blanks over all of an array wrote one cell of it, and the array stayed over the rest)
@@ -317,7 +410,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     wb_.dirty = true;
   };
   auto paste_validation = [&] {
-    ClearValidation(sheet, dest);
+    ClearValidation(sheet, whole);
     if (clip.validations.empty()) return;
     NoteTouched();
     for (const ClipData::Validation& cv : clip.validations) {
@@ -380,6 +473,58 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     // existing merged areas at the destination are removed (PasteRepeated did it for all its tiles at once)
     auto& m = s->merges.mut();
     m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(dest); }), m.end());
+  }
+  const bool line_styles = to_end && want_styles && !numfmt_only && mode != PasteMode::NoBorders;
+  if (to_end && whole.Count() > dest.Count()) {
+    if (line_styles) {
+      auto& m = M(sheet)->merges.mut();
+      m.erase(std::remove_if(m.begin(), m.end(), [&](const Rect& x) { return x.Intersects(whole); }), m.end());
+    }
+    if (want_values && op == PasteOp::None && !skip_blanks) {
+      std::vector<Rect> arrays;  // an array it covers goes whole, not in parts
+      for (const auto& [k, sp] : *S(sheet)->spills) {
+        if (sp.cse && whole.Contains(sp.rect) && sp.rect.Intersects(dest)) arrays.push_back(sp.rect);
+      }
+      for (const Rect& a : arrays) ClearContents(sheet, a);
+      if (whole.r1 > dest.r1) ClearContents(sheet, Rect{dest.r1 + 1, whole.c0, whole.r1, whole.c1});
+      if (whole.c1 > dest.c1) ClearContents(sheet, Rect{dest.r0, dest.c1 + 1, dest.r1, whole.c1});
+    }
+    if (line_styles) ClearFormats(sheet, whole, mode != PasteMode::AllMergingCf);
+    s = M(sheet);
+  }
+  if (line_styles) {
+    if (clip.line_rows.count && c == 0) {
+      PutLines(sheet, true, r, clip.line_rows, false, true);
+      // over the columns that have a format of their own too
+      for (const ClipLines::Line& l : clip.line_rows.lines) {
+        if (!l.style || clip.line_cols.count || uint64_t{r} + l.off >= S(sheet)->row_limit) continue;
+        for (const auto& [cc, id] : *S(sheet)->col_styles) M(sheet)->ShowStyle(r + l.off, cc, l.style);
+      }
+    }
+    if (clip.line_cols.count && r == 0) {
+      PutLines(sheet, false, c, clip.line_cols, false, true);
+      // where a row has a format of its own the cells show the column's, or none
+      for (const ClipLines::Line& l : clip.line_cols.lines) {
+        if (!l.style || clip.line_rows.count || c + l.off >= core::kMaxCols) continue;
+        for (const auto& [rr, id] : *S(sheet)->row_styles) M(sheet)->ShowStyle(rr, c + l.off, l.style);
+      }
+    }
+    // the cells past the copied ones show the formats of the rows (columns) that crossed the copied lines there
+    if (uint64_t{clip.cross_rows.size()} * whole.Cols() <= 1'000'000 && r == 0) {
+      for (const auto& [rr, id] : clip.cross_rows) {
+        for (uint32_t cc = rr <= dest.r1 ? dest.c1 + 1 : whole.c0; cc <= whole.c1; ++cc) M(sheet)->ShowStyle(rr, cc, id);
+      }
+    }
+    if (uint64_t{clip.cross_cols.size()} * whole.Rows() <= 1'000'000 && c == 0) {
+      const auto& own = *S(sheet)->row_styles;
+      for (uint32_t rr = whole.r0; rr <= whole.r1 && !clip.cross_cols.empty(); ++rr) {
+        if (const auto it = own.find(rr); it != own.end() && it->second != model::kStyleOwnNormal) continue;
+        for (const auto& [cc, id] : clip.cross_cols) {
+          if (cc > dest.c1 || rr > dest.r1) M(sheet)->ShowStyle(rr, cc, id);
+        }
+      }
+    }
+    s = M(sheet);
   }
   auto& table = wb_.styles.mut();
   for (uint32_t i = 0; i < clip.rows; ++i) {
@@ -534,7 +679,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   // rule is placed on the pasted cells, and a rule that is the same as one already there grows that one
   if (want_styles && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose && (!clip.rules.empty() || !s->cond_formats->empty())) {
     // All merging conditional formats: the destination's rules stay and the copied ones are added
-    if (mode != PasteMode::AllMergingCf) ClearCondFormats(sheet, dest);
+    if (mode != PasteMode::AllMergingCf) ClearCondFormats(sheet, whole);
     auto rebased = [&](model::CfRule x, core::CellPos from, core::CellPos to) {
       x.formula1 = moved(x.formula1, from, to);
       x.formula2 = moved(x.formula2, from, to);
@@ -578,7 +723,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   }
   // fonts inside the texts come with values + formats
   if (want_values && want_styles) {
-    EraseRich(sheet, dest);
+    EraseRich(sheet, whole);
     if (!clip.rich.empty()) {
       NoteRegion(sheet, dest);
       auto& rich = M(sheet)->rich.mut();
@@ -591,7 +736,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     s = M(sheet);
   }
   if (all_like) {  // the copied cells' hyperlinks, in place of those under the paste (Excel); Skip Blanks keeps them
-    if (!skip_blanks) EraseLinksIn(sheet, dest);
+    if (!skip_blanks) EraseLinksIn(sheet, whole);
     std::vector<std::pair<uint64_t, model::Hyperlink>> put;
     for (const auto& [idx, l] : clip.links) {
       const uint32_t i = static_cast<uint32_t>(idx / clip.cols), j = static_cast<uint32_t>(idx % clip.cols);
@@ -604,8 +749,8 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   // whole rows (columns) from the clipboard bring their heights (widths), hidden ones hidden (Excel 16, measured
   // 2026-11-28: Rows(1).Copy Rows(5), Columns(1).Copy Columns(4), one row over two)
   if (all_like && clip.carry_notes && !transpose) {
-    if (c == 0 && !clip.line_heights.empty()) PutLineSizes(sheet, true, r, clip.line_heights);
-    if (r == 0 && !clip.line_widths.empty()) PutLineSizes(sheet, false, c, clip.line_widths);
+    if (c == 0 && clip.line_rows.count) PutLines(sheet, true, r, clip.line_rows, true, false);
+    if (r == 0 && clip.line_cols.count) PutLines(sheet, false, c, clip.line_cols, true, false);
     s = M(sheet);
   }
   if (all_like && !clip.cut && clip.carry_notes) {
@@ -629,7 +774,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       }
     }
   }
-  MarkChanged(sheet, dest, kSrcUser);
+  MarkChanged(sheet, to_end ? whole : dest, kSrcUser);
   return dest;
 }
 
@@ -867,7 +1012,13 @@ ClipData Document::CopyShown(uint32_t sheet, const Rect& rect) const {
     for (auto& [idx, l] : part.links) out.links.emplace_back(base + idx, std::move(l));
     for (auto& [k, n] : part.notes) out.notes.emplace_back(k + (uint64_t{out.rows} << 16), std::move(n));
     out.cells.insert(out.cells.end(), std::make_move_iterator(part.cells.begin()), std::make_move_iterator(part.cells.end()));
+    // whole rows of the list: each row's size goes with it, the rows as many as shown
+    for (ClipLines::Line l : part.line_rows.lines) {
+      l.off += out.rows;
+      out.line_rows.lines.push_back(l);
+    }
     out.rows += part.rows;
+    if (out.line_rows.count) out.line_rows.count = out.area.r1 - out.area.r0 + 1 + part.rows, out.area.r1 += part.rows;
   }
   out.src_sheet = sheet;
   out.src = rect;
@@ -1106,6 +1257,9 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     }
   }
   FillValidations(sheet, edge, dest, vertical, dir == 2 || dir == 3);
+  s0 = S(sheet);
+  if (vertical && rect.c0 == 0 && rect.c1 >= s0->col_limit - 1) FillLineSizes(sheet, true, edge.r0, edge.r0, dest.r0, dest.r1);
+  if (!vertical && rect.r0 == 0 && rect.r1 >= s0->row_limit - 1) FillLineSizes(sheet, false, edge.c0, edge.c0, dest.c0, dest.c1);
   if (whole_target) MarkChanged(sheet, edge, kSrcUser);
 }
 
@@ -2547,7 +2701,14 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   // to C7 merges B4:C5 and B6:C7); Fill Without Formatting leaves them
   if (type == 4) return;
   const Sheet* s1 = S(sheet);
-  if (!s1 || s1->merges->empty()) return;
+  if (!s1) return;
+  {
+    const bool whole = vertical ? src.c0 == 0 && src.c1 >= s1->col_limit - 1 : src.r0 == 0 && src.r1 >= s1->row_limit - 1;
+    if (whole && vertical) FillLineSizes(sheet, true, src.r0, src.r1, dir == 0 ? src.r1 + 1 : dest.r0, dir == 0 ? dest.r1 : src.r0 - 1);
+    if (whole && !vertical) FillLineSizes(sheet, false, src.c0, src.c1, dir == 1 ? src.c1 + 1 : dest.c0, dir == 1 ? dest.c1 : src.c0 - 1);
+    s1 = S(sheet);
+  }
+  if (s1->merges->empty()) return;
   std::vector<Rect> from;
   for (const Rect& m : *s1->merges) {
     if (src.Contains(m)) from.push_back(m);

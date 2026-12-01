@@ -985,6 +985,8 @@ void UpdateChartContext(AppState& s);
 void DrawMoveChartDialog(AppState& s);
 // select a chart and one of its elements (a model::ChartElem); format: also open the Format pane
 void SelectChartElement(AppState& s, uint32_t sheet, uint32_t chart_id, int elem, int series, bool format, int point = -1);
+// the part of a chart that is selected (Selection, ActiveChart); false: none
+bool SelectedChartPart(uint32_t* chart_id, int* elem, int* series, int* point);
 void InsertChartFromSelection(AppState& s, model::ChartType type, bool combo = false);
 // the chart the selection makes (false: no data there; *ch is an empty chart of that type) and the cells it comes from
 bool BuildChartFromSelection(AppState& s, model::ChartType type, model::ChartObj* ch, Rect* anchor);

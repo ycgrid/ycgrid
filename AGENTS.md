@@ -1384,6 +1384,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
+- A copy cut down to the used range (whole rows, whole columns, the whole sheet) is still the block that was selected:
+  `ClipData::area` / `PasteSize` say how many rows and columns it pastes over, and what is past the used part empties the
+  destination. A column of 5 rows pasted on one of 20 left rows 6:20, a row pasted on three repeated across all 16,384
+  columns. Test a copy onto a sheet that holds more than the source, and onto several times its size.
 - A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
   single (Excel 16), and YCGrid took it away.
 
@@ -1454,6 +1458,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`tests.test_live_packages`; every example in a runtime without numpy and pandas: `scripts\example_packages.py`,
   which found an example that needs numpy only at run time and got an error without the bar), and open the examples with the YCGrid they ship with: an older YCGrid registered for
   .ycg files offered their shared `examples/lib` modules as packages to install (`FolderExeFor` hands them over).
+- An object refuses a member it doesn't have (`yc/_guard.py`, every plain class of `excel` and `ui`): `Borders.ColorIndex
+  = 3` was kept as a Python attribute and did nothing. What every recorded macro sets and YCGrid has nothing for
+  (`PatternTintAndShade`, `Font.Shadow`, `PrintCommunication`) is a property that takes it, or the macro stops there.
+  `tests.test_recorded_macros` runs 500 lines as the recorder and people write them: a new member of that kind adds its.
+- What stands for an object is one wherever the object is taken (`ActiveCell`, `Selection`, `Cells`, `rng.Rows`:
+  `__class__` in `_ActiveProxy` / `_AsRange`): `Range(Selection, Selection.End(xlDown))`, in every recorded macro, raised,
+  and nothing met it because every test wrote `excel.Range("A1")`. Write tests as macros are written (`from yc.excel import *`,
+  the active objects passed as arguments), not only through full addresses.
 - A property takes back what it reads: `None` (Excel's Null: not set, not a theme color, no outline), Mixed (-2) and
   text written back change nothing. `tests.test_object_sweep` writes every read-write property back on a hidden
   YCGrid; it found `FormulaArray` rewriting a whole table as one array formula, a rule's `Underline = None`

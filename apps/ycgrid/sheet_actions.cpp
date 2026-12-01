@@ -1758,10 +1758,46 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
   if (CopyModeOn(s)) {
     const std::shared_ptr<const engine::ClipData> held = s.clip;  // (shared: the step below and Paste Options hold it)
     const engine::ClipData& clip = *held;
-    const uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
+    // the block as selected: whole rows / columns, though the clip holds only their used part
+    uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
+    const model::Sheet* dsh = s.snap->Sheet(sheet);
+    if (dsh) engine::PasteSize(clip, *dsh, transpose, &rows, &cols);
+    Rect into = dst;
+    if (dsh) into.r1 = std::min(into.r1, dsh->row_limit - 1);
+    const auto end_at = [&](uint32_t tiles_r, uint32_t tiles_c) {  // the cells the paste covers, cut to the sheet
+      Rect out{dst.r0, dst.c0, 0, 0};
+      out.r1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{dst.r0} + uint64_t{rows} * tiles_r, dsh ? dsh->row_limit : core::kMaxRows) - 1);
+      out.c1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{dst.c0} + uint64_t{cols} * tiles_c, core::kMaxCols) - 1);
+      return out;
+    };
+    Rect from = clip.area.Cols() > 1 || clip.area.Rows() > 1 ? clip.area : clip.src;
+    if (!clip.cut_down) from = clip.src;
+    // several areas selected: the block in each of them, or Excel's refusal (Excel 16, measured 2026-12-02: a cell copied
+    // and pasted on A2,A5 fills both; only the last area was)
+    if (areas.size() > 1 && clip.rows && clip.cols) {
+      std::vector<Rect> dests = areas;
+      for (Rect& a : dests) a.r1 = std::min(a.r1, dsh ? dsh->row_limit - 1 : a.r1);
+      std::vector<engine::PasteTiles> each;
+      bool fits = !clip.cut && engine::TileAreas(rows, cols, dests, clip.src_sheet == sheet ? &from : nullptr, &each);
+      for (const engine::PasteTiles& t : each) fits = fits && !engine::PasteTooLarge(clip, t);
+      if (!fits) {
+        s.ShowError("YCGrid", TR("This action won't work on multiple selections."));
+        return;
+      }
+      const std::vector<uint32_t> group = GroupTargets(s, sheet);
+      s.engine->PostUser(TR("Paste"), [=](Document& d) {
+        for (const uint32_t g : group) {
+          for (size_t k = 0; k < dests.size(); ++k) {
+            d.PasteRepeated(g, dests[k].r0, dests[k].c0, each[k].r, each[k].c, *held, mode, transpose, skip_blanks, op);
+            if (PastesContents(mode)) d.GrowTablesOver(g, dests[k]);
+          }
+        }
+      });
+      return;
+    }
     // paste repeatedly where the target is a whole multiple of the clipboard's size (Excel: a column of two pasted on
     // I1:J1 fills I1:J2, two copies side by side)
-    const engine::PasteTiles tiles = engine::TilePaste(rows, cols, dst, clip.src_sheet == sheet && clip.rows * clip.cols ? &clip.src : nullptr);
+    const engine::PasteTiles tiles = engine::TilePaste(rows, cols, into, clip.src_sheet == sheet && clip.rows * clip.cols ? &from : nullptr);
     const uint32_t tile_r = tiles.r, tile_c = tiles.c;
     if (tiles.overlaps) {
       s.ShowError("YCGrid", TR("The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."));
@@ -1774,9 +1810,13 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
                                "paste area or an area that's the same size, and try pasting again."));
       return;
     }
+    if (engine::PasteTooLarge(clip, tiles)) {
+      s.ShowError("YCGrid", TR("The selection is too large: it would write more than 20,000,000 cells. Select fewer cells."));
+      return;
+    }
     // a merged cell cut by the paste's edge: Excel refuses ("We can't do that to a merged cell."), YCGrid split it
-    if (const model::Sheet* dsh = s.snap->Sheet(sheet)) {
-      const Rect out{dst.r0, dst.c0, dst.r0 + rows * tile_r - 1, dst.c0 + cols * tile_c - 1};
+    if (dsh) {
+      const Rect out = end_at(tile_r, tile_c);
       for (const Rect& m : *dsh->merges) {
         if (m.Intersects(out) && !(m.r0 >= out.r0 && m.c0 >= out.c0 && m.r1 <= out.r1 && m.c1 <= out.c1)) {
           s.ShowError("YCGrid", TR("We can't do that to a merged cell."));
@@ -1786,18 +1826,18 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
     }
     if (clip.cut && mode == engine::PasteMode::All && !transpose && !skip_blanks && op == engine::PasteOp::None) {
       const uint32_t src_sheet = clip.src_sheet;
-      const Rect src = clip.src;
+      const Rect src = clip.cut_down ? clip.area : clip.src, cut_to = end_at(1, 1);  // whole rows / columns move whole, with their sizes
       s.engine->PostUser(TR("Cut"), [=](Document& d) {
-        if (d.MoveCells(src_sheet, src, sheet, dst.r0, dst.c0)) d.GrowTablesOver(sheet, Rect{dst.r0, dst.c0, dst.r0 + rows - 1, dst.c0 + cols - 1});
+        if (d.MoveCells(src_sheet, src, sheet, dst.r0, dst.c0)) d.GrowTablesOver(sheet, cut_to);
       });
-      render::SelectRange(s.FocusView(), Rect{dst.r0, dst.c0, dst.r0 + rows - 1, dst.c0 + cols - 1});
+      render::SelectRange(s.FocusView(), cut_to);
       // the cut cells are used up: has_clip stays, so a second Ctrl+V pastes nothing, as in Excel (it pasted the
       // copied text from the system clipboard again, formulas as values)
       s.marquee = false;
       return;
     }
     const std::vector<uint32_t> group = clip.cut ? std::vector<uint32_t>{sheet} : GroupTargets(s, sheet);  // grouped sheets (Excel)
-    const Rect pasted{dst.r0, dst.c0, dst.r0 + rows * tile_r - 1, dst.c0 + cols * tile_c - 1};
+    const Rect pasted = end_at(tile_r, tile_c);
     s.engine->PostUser(clip.cut ? TR("Cut") : TR("Paste"), [=](Document& d) {
       d.UndoSelects(pasted);
       for (const uint32_t g : group) {
@@ -1806,13 +1846,13 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
       }
     });
     auto& v = s.FocusView();
-    render::SelectRange(v, Rect{dst.r0, dst.c0, dst.r0 + rows * tile_r - 1, dst.c0 + cols * tile_c - 1});
+    render::SelectRange(v, pasted);
     // the Paste Options button: the same cells can be pasted again another way (values, formulas, transposed...)
     if (!clip.cut && mode == engine::PasteMode::All && !transpose && !skip_blanks && op == engine::PasteOp::None && tile_r == 1 && tile_c == 1) {
       s.last_paste = AppState::LastPaste{};
       s.last_paste.active = true;
       s.last_paste.sheet = sheet;
-      s.last_paste.dest = Rect{dst.r0, dst.c0, dst.r0 + rows - 1, dst.c0 + cols - 1};
+      s.last_paste.dest = pasted;
       s.last_paste.clip = held;
     }
     if (clip.cut) s.marquee = false;  // used up (see above)

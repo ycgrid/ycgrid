@@ -2620,27 +2620,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return {};
   }
   if (m == "outline.detail") {
-    const bool rows = p.GetBool("rows", true), show = p.GetBool("show", true);
+    const bool rows = p.GetBool("rows", true), show = p.GetBool("show", true), set = p.Has("show");
     const uint32_t index = static_cast<uint32_t>(p.GetInt("index"));
     return MV::Bool(eng.Call([&](Document& d) {
-      const model::Sheet* s = d.S(sheet);
-      if (!s) return false;
-      const auto& dim = rows ? *s->rows : *s->cols;
-      // the summary row of the group next to it: the group above it (Outline.SummaryRow = xlSummaryBelow, the
-      // default) or below it (xlSummaryAbove); columns follow SummaryColumn. Otherwise the group the row is in.
-      const bool after = rows ? s->outline_below : s->outline_right;
-      const uint32_t limit = rows ? s->row_limit : s->col_limit;
-      uint32_t i = index;
-      int level = dim.Level(i);
-      if (after && i > 0 && dim.Level(i - 1) > level) {
-        i = i - 1;
-        level += 1;
-      } else if (!after && i + 1 < limit && dim.Level(i + 1) > level) {
-        i = i + 1;
-        level += 1;
-      }
-      if (level <= 0) return false;
-      d.SetGroupCollapsed(sheet, rows, i, level, !show);
+      Document::OutlineGroup g;
+      if (!set) return !(d.OutlineGroupAt(sheet, rows, index, false, &g) && g.summary == int64_t{index} && g.closed);
+      // a group already as asked raises, as does a line in no group
+      if (!d.OutlineGroupAt(sheet, rows, index, !show, &g) || g.summary < 0 || g.closed != show) return false;
+      d.SetGroupCollapsed(sheet, rows, g.a, g.level, !show);
       return true;
     }));
   }
@@ -4145,7 +4132,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool cut = p.GetBool("cut");
     // the whole destination (older clients send only its top-left cell)
     const Rect dest = p.Has("dest") ? RectOf(*p.Get("dest")) : Rect::Cell(row, col);
-    bool off_sheet = false, cuts_merge = false, size_mismatch = false, overlaps = false;
+    bool off_sheet = false, cuts_merge = false, size_mismatch = false, overlaps = false, too_large = false;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       // the copy area would run past the sheet's end from the destination: Excel raises (measured), nothing changes
@@ -4166,16 +4153,43 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
       // a destination that is a whole multiple of the source gets the source repeated (Excel behavior)
-      const engine::PasteTiles tiles = engine::TilePaste(clip.rows, clip.cols, dest, dsheet == sheet ? &clip.src : nullptr);
+      // the block as selected: whole rows / columns, though the clip holds only their used part
+      uint32_t rows = clip.rows, cols = clip.cols;
+      const model::Sheet* ts = d.S(dsheet);
+      if (ts) engine::PasteSize(clip, *ts, false, &rows, &cols);
+      const Rect from = clip.cut_down ? clip.area : clip.src;
+      if (const MV* more = p.Get("dests"); more && ts) {
+        // several areas: the block in each, or nothing (Excel 16, measured 2026-12-02)
+        std::vector<Rect> dests;
+        for (const MV& a : more->a) dests.push_back(Clamp(*ts, RectOf(a)));
+        std::vector<engine::PasteTiles> each;
+        if (!engine::TileAreas(rows, cols, dests, dsheet == sheet ? &from : nullptr, &each)) {
+          overlaps = true;
+          return;
+        }
+        for (const engine::PasteTiles& t : each) too_large = too_large || engine::PasteTooLarge(clip, t);
+        for (size_t k = 0; k < dests.size() && !too_large; ++k) {
+          d.PasteRepeated(dsheet, dests[k].r0, dests[k].c0, each[k].r, each[k].c, clip);
+          d.GrowTablesOver(dsheet, dests[k]);
+        }
+        return;
+      }
+      const engine::PasteTiles tiles = engine::TilePaste(rows, cols, ts ? Clamp(*ts, dest) : dest, dsheet == sheet ? &from : nullptr);
       if (tiles.overlaps) {
         overlaps = true;
         return;
       }
+      if (engine::PasteTooLarge(clip, tiles)) {
+        too_large = true;
+        return;
+      }
       const uint32_t tile_r = tiles.r, tile_c = tiles.c;
+      Rect out{dest.r0, dest.c0, 0, 0};
+      out.r1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{dest.r0} + uint64_t{std::max<uint32_t>(rows, 1)} * tile_r, ts ? ts->row_limit : core::kMaxRows) - 1);
+      out.c1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{dest.c0} + uint64_t{std::max<uint32_t>(cols, 1)} * tile_c, core::kMaxCols) - 1);
       // a merged area the pasted cells cover part of: Excel 16 refuses the copy (measured: J2:K3 merged copied to E4
       // over F3:G5 merged, "We can't do that to a merged cell"), as YCGrid's own paste does; a cut goes through
       if (const model::Sheet* ds = d.S(dsheet)) {
-        const Rect out{dest.r0, dest.c0, dest.r0 + std::max<uint32_t>(clip.rows, 1) * tile_r - 1, dest.c0 + std::max<uint32_t>(clip.cols, 1) * tile_c - 1};
         if (engine::CutsMerge(*ds, out)) {
           cuts_merge = true;
           return;
@@ -4192,8 +4206,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       d.PasteRepeated(dsheet, dest.r0, dest.c0, tile_r, tile_c, clip);
-      d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + std::max<uint32_t>(clip.rows, 1) * tile_r - 1, dest.c0 + std::max<uint32_t>(clip.cols, 1) * tile_c - 1});
+      d.GrowTablesOver(dsheet, out);
     });
+    if (too_large) return Err(ec, em, "E_APP", "The selection is too large to copy."), MV();
     if (cuts_merge) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     if (overlaps) return Err(ec, em, "E_APP", "The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."), MV();
     if (size_mismatch) {
@@ -5359,6 +5374,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       auto& v = s.ViewFor(sid);  // the active window's, as Excel's Select
       const model::Sheet* sh = s.snap->Sheet(sid);
       if (!sh) return MV();
+      if (sid == s.focus_sheet && (params.Has("select") || params.Has("active"))) ClearObjectSelection();  // Excel: a selected chart or shape lets go
       if (const MV* sel = params.Get("select")) {
         // the first area's first cell is active, as Excel's Range("B2,D5").Select makes B2 active (measured)
         std::vector<Rect> given;
