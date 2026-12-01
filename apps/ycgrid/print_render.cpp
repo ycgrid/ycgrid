@@ -879,7 +879,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     return std::pair<double, double>{horizontal ? b : a, horizontal ? a : b};
   };
   // Gap Width and Series Overlap, as on the screen
-  const double gap = std::clamp(ch.gap_width, 0, 500) / 100.0, ov = stacked ? 1.0 : std::clamp(ch.overlap, -100, 100) / 100.0;
+  const double gap = engine::GapOf(ch) / 100.0, ov = stacked ? 1.0 : engine::OverlapOf(ch) / 100.0;
   size_t drawn_bars = 0;
   for (size_t si = 0; si < ns; ++si) drawn_bars += engine::IsBarType(types[si]) ? 1 : 0;
   const double span = stacked ? 1.0 : 1.0 + static_cast<double>(std::max<size_t>(1, drawn_bars) - 1) * (1 - ov);

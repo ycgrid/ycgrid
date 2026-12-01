@@ -264,6 +264,33 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(ws.Range("A1:B3").Value, [[3, 4], [3, 4], [6, 6]])
 
+    def test_a_charts_defaults_are_its_types(self):
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["m", "a", "b"], ["x", 1, 2], ["y", 3, 4], ["z", 5, 6]]
+        ws.Range("A1:C4").Select()
+        made = {}
+        for t in (excel.xlColumnClustered, excel.xlBarClustered, excel.xlColumnStacked, excel.xlBarStacked100):
+            ch = ws.Shapes.AddChart2(-1, t).Chart  # (the selected cells, as Excel's)
+            self.assertEqual(ch.SeriesCollection().Count, 2)
+            made[t] = (ch.ChartGroups(1).GapWidth, ch.ChartGroups(1).Overlap)
+        self.assertEqual(list(made.values()), [(219, -27), (182, 0), (150, 100), (150, 100)])  # Excel 16, measured
+        ch.ChartGroups(1).GapWidth = 40
+        self.assertEqual(ch.ChartGroups(1).GapWidth, 40)
+        ch = ws.Shapes.AddChart2(-1, 69).Chart  # xlPieExploded: a pie (it was a column chart)
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (69, 25))
+        self.assertFalse(ch.HasAxis(excel.xlCategory))
+        ch.ChartType = excel.xlPie
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (excel.xlPie, 0))
+        ch = ws.Shapes.AddChart2(-1, excel.xlAreaStacked100).Chart
+        self.assertEqual(ch.Axes(2).TickLabels.NumberFormat, "0%")
+        self.assertFalse(ch.Axes(1).AxisBetweenCategories)
+        ws.Range("H20").Select()
+        self.assertEqual(ws.Shapes.AddChart2(-1, excel.xlLine).Chart.SeriesCollection().Count, 0)
+        for k in range(ws.ChartObjects().Count, 0, -1):
+            ws.ChartObjects(k).Delete()
+
 
 if __name__ == "__main__":
     unittest.main()

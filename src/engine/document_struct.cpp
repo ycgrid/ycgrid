@@ -2297,6 +2297,8 @@ uint32_t Document::AddChart(uint32_t sheet, model::ChartObj c) {
   if (!s) return 0;
   NoteTouched();
   c.id = wb_.next_object_id++;
+  // a radar chart's legend starts on top (Excel 16, measured)
+  if (c.legend_pos == 0 && (c.type == model::ChartType::Radar || c.type == model::ChartType::RadarMarkers || c.type == model::ChartType::RadarFilled)) c.legend_pos = 2;
   if (c.name.empty()) {
     for (int n = 1;; ++n) {
       const std::string name = TR("Chart ") + std::to_string(n);

@@ -187,6 +187,10 @@ bool IsBarType(model::ChartType t);  // clustered / stacked column, clustered ba
 // the families of the chart types ImPlot draws
 bool IsHorizontalBar(model::ChartType t);  // clustered, stacked and 100% stacked bars
 bool IsStackedType(model::ChartType t);    // stacked and 100% stacked columns, bars, lines and areas
+// the gap and the overlap a chart is drawn with: the model's 219% and -27% are Excel's for clustered columns and mean
+// "as it came" (Excel 16, measured on every type: clustered bars 182% and 0%, stacked columns and bars 150%)
+int GapOf(const model::ChartObj& ch);
+int OverlapOf(const model::ChartObj& ch);
 bool IsPercentType(model::ChartType t);    // 100% stacked
 bool IsLineType(model::ChartType t);       // lines (with or without markers, stacked or not)
 bool IsAreaType(model::ChartType t);       // area, stacked area, 100% stacked area

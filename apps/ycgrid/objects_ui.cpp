@@ -1769,7 +1769,7 @@ void DrawStockBody(ImDrawList* pdl, ChartCache& cc, const ChartObj& ch, const Da
     ImPlot::SetAxes(ImAxis_X1, ImAxis_Y1);
     const SeriesBuf& v = series[0];
     const ImU32 vc = v.color ? ExcelColor(v.color) : static_cast<ImU32>(engine::ChartPalette(0));
-    const double vw = 0.5 / (1.0 + std::clamp(ch.gap_width, 0, 500) / 100.0);
+    const double vw = 0.5 / (1.0 + engine::GapOf(ch) / 100.0);
     const bool skip = !ch.series.empty() && ch.series[0].filtered;
     for (int i = 0; i < v.N() && i < 20000 && !skip; ++i) {
       const double y = v.Y()[i];
@@ -2764,7 +2764,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
     };
     ImPlot::PushPlotClipRect();
     // ---- columns and bars (behind the lines): drawn rectangle by rectangle (each point's own fill, borders) ----
-    const double gap = std::clamp(ch.gap_width, 0, 500) / 100.0, ov = bar_stacked ? 1.0 : std::clamp(ch.overlap, -100, 100) / 100.0;
+    const double gap = engine::GapOf(ch) / 100.0, ov = bar_stacked ? 1.0 : engine::OverlapOf(ch) / 100.0;
     const double nbars = nb ? static_cast<double>(nb) : 1.0;
     const double span = bar_stacked ? 1.0 : nbars - (nbars - 1) * ov;
     const double bar_w = 1.0 / (span + gap), group_w = bar_w * span;
@@ -8446,12 +8446,19 @@ bool EditSeriesOptions(ChartObj& m, model::ChartSeries& se) {
     if (ImGui::SliderInt(label, v, lo, hi, fmt, ImGuiSliderFlags_AlwaysClamp)) changed = true;
   };
   if (bars) {
-    if (!engine::IsStackedType(st)) slider(TR("Series Overlap"), &m.overlap, -100, 100, "%d%%");
-    slider(TR("Gap Width"), &m.gap_width, 0, 500, "%d%%");
+    int overlap = engine::OverlapOf(m), gap = engine::GapOf(m);
+    const int overlap0 = overlap, gap0 = gap;
+    if (!engine::IsStackedType(st)) slider(TR("Series Overlap"), &overlap, -100, 100, "%d%%");
+    slider(TR("Gap Width"), &gap, 0, 500, "%d%%");
+    if (overlap != overlap0) m.overlap = overlap;
+    if (gap != gap0) m.gap_width = gap;
   }
   if (waterfall) {
     changed |= ImGui::Checkbox(TR("Show connector lines"), &m.connectors);
-    slider(TR("Gap Width"), &m.gap_width, 0, 500, "%d%%");
+    int gap = engine::GapOf(m);
+    const int gap0 = gap;
+    slider(TR("Gap Width"), &gap, 0, 500, "%d%%");
+    if (gap != gap0) m.gap_width = gap;
   }
   if (lines && st != CT::Bubble) changed |= ImGui::Checkbox(TR("Smoothed line"), &se.smooth);
   if (pie) {
@@ -11205,7 +11212,7 @@ void DrawChartPresetPicture(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, int n,
     return;
   }
   if (hbars) {  // bars: two series across three categories, from the left
-    const float slot = (B - T) / 3, bar = slot / (2 + std::clamp(c.gap_width, 0, 500) / 100.0f);
+    const float slot = (B - T) / 3, bar = slot / (2 + static_cast<float>(engine::GapOf(c)) / 100.0f);
     for (int k = 0; k < 3; ++k) {
       for (int i = 0; i < 2; ++i) {
         const float y0 = T + slot * k + (slot - 2 * bar) / 2 + i * bar, right = L + (R - L - 3 * u) * kY[i][k + 1];
@@ -11217,7 +11224,7 @@ void DrawChartPresetPicture(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, int n,
   }
   // three categories of two columns; the gap width sets how wide they are
   static const float kH[3][2] = {{0.55f, 0.35f}, {0.75f, 0.5f}, {0.95f, 0.65f}};
-  const float slot = (R - L) / 3, col = slot / (2 + std::clamp(c.gap_width, 0, 500) / 100.0f);
+  const float slot = (R - L) / 3, col = slot / (2 + static_cast<float>(engine::GapOf(c)) / 100.0f);
   const int alpha = 255 - 255 * std::clamp(c.series[0].transparency, 0, 100) / 100;
   for (int k = 0; k < 3; ++k) {
     for (int i = 0; i < 2; ++i) {

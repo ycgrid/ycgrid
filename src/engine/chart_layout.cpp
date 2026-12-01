@@ -639,7 +639,7 @@ void SceneWaterfall(S& s, const model::ChartObj& ch, const ChartValues& v, float
   const Cart c = MakeCart(s, ch, L, T, R, B, lo, hi, v.cats, bars.size(), se->fmt, false);
   const uint32_t cols[3] = {ChartPalette(0), ChartPalette(1), ChartPalette(2)};
   // Gap Width: the space between columns in % of a column's width (Excel's waterfall default is 50%)
-  const float gap = static_cast<float>(std::clamp(ch.gap_width == 219 ? 50 : ch.gap_width, 0, 500)) / 100.0f;
+  const float gap = static_cast<float>(GapOf(ch)) / 100.0f;
   const float bw = c.slot / (1.0f + gap);
   s.Tag(kElemSeries, static_cast<int>(si));
   for (size_t i = 0; i < bars.size(); ++i) {
@@ -2531,6 +2531,17 @@ bool IsBarType(model::ChartType t) {
 bool IsHorizontalBar(model::ChartType t) {
   using T = model::ChartType;
   return t == T::BarClustered || t == T::BarStacked || t == T::BarStacked100;
+}
+
+int GapOf(const model::ChartObj& ch) {
+  if (ch.gap_width != 219) return std::clamp(ch.gap_width, 0, 500);
+  if (ch.type == model::ChartType::Waterfall) return 50;
+  return IsStackedType(ch.type) ? 150 : IsHorizontalBar(ch.type) ? 182 : 219;
+}
+
+int OverlapOf(const model::ChartObj& ch) {
+  if (IsStackedType(ch.type)) return 100;
+  return ch.overlap == -27 && IsHorizontalBar(ch.type) ? 0 : std::clamp(ch.overlap, -100, 100);
 }
 
 bool IsStackedType(model::ChartType t) {
