@@ -720,6 +720,8 @@ def run_dates(ws, q, M):
          "DATEDIF": f"DATEDIF({base},{base}+{abs(k)},\"ym\")", "WEEKNUM": f"WEEKNUM({base},{[1, 2, 11, 15, 21][k % 5]})", "YEARFRAC": f"YEARFRAC({base},{base}+{k},{k % 5})", "TEXT": f"TEXT({base}+{abs(k) / 800},\"{q['t']}\")"}[q["f"]]
     ws.Range("A1").Formula = "=" + f
     v = ws.Range("A1").Value2
+    if hasattr(v, "vt") or type(v).__name__ == "XlError":
+        return [ws.Range("A1").Text]  # an error value
     return [num(v) if not isinstance(v, (str, type(None))) and not hasattr(v, "_") else str(v)]
 
 
@@ -843,7 +845,7 @@ def run(side, out, args):
             res[section] = rec
             print(section, len(rec), flush=True)
             with open(out, "w", encoding="utf-8") as fh:
-                json.dump(res, fh)
+                json.dump(res, fh, default=str)
     finally:
         if xl is not None:
             try:

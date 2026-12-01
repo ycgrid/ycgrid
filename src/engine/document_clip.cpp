@@ -640,7 +640,8 @@ bool CutsMerge(const model::Sheet& s, const Rect& area) {
   return false;
 }
 
-bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest) {
+bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, bool* sizes) {
+  if (sizes) *sizes = false;
   if (s.merges->empty() || !dest.Contains(src) || dest == src) return false;
   const bool vertical = dest.r0 != src.r0 || dest.r1 != src.r1;
   Rect target = dest;
@@ -649,14 +650,29 @@ bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest) {
   else if (dest.r0 < src.r0) target.r1 = src.r0 - 1;
   else target.c1 = src.c0 - 1;
   const uint64_t n = vertical ? src.Rows() : src.Cols(), left = (vertical ? target.Rows() : target.Cols()) % n;
-  const bool back = dest.r0 < src.r0 || dest.c0 < src.c0;
   for (const Rect& m : *s.merges) {
     if (m.Intersects(target) && !target.Contains(m)) return true;
     if (!m.Intersects(src)) continue;
     const uint32_t m0 = vertical ? m.r0 : m.c0, m1 = vertical ? m.r1 : m.c1, s0 = vertical ? src.r0 : src.c0, s1 = vertical ? src.r1 : src.c1;
     if (m0 < s0 || m1 > s1) return true;  // the source cut along the fill (across it, it goes ahead)
-    // the last repeat ends inside the merged cell
-    if (left && (back ? m0 < s0 + (n - left) && m1 >= s0 + (n - left) : m0 < s0 + left && m1 >= s0 + left)) return true;
+    if (left) return true;  // the last repeat isn't whole (wherever the merged cell is in it, measured)
+  }
+  // merged cells among those filled: refused unless they cover them all and are of one size (Excel 16, 144 fills measured
+  // 2026-12-02; they were unmerged)
+  uint64_t covered = 0;
+  const Rect* first = nullptr;
+  for (const Rect& m : *s.merges) {
+    if (!m.Intersects(target)) continue;
+    if (first && (m.Rows() != first->Rows() || m.Cols() != first->Cols())) {
+      if (sizes) *sizes = true;
+      return true;
+    }
+    if (!first) first = &m;
+    covered += m.Count();
+  }
+  if (first && covered != target.Count()) {
+    if (sizes) *sizes = true;
+    return true;
   }
   return false;
 }

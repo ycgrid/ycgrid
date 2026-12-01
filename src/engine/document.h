@@ -306,7 +306,7 @@ bool CutsMerge(const model::Sheet& s, const Rect& area);
 // a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
 // along the fill, or a last repeat that ends inside one. Excel refuses it (16, measured: 49 fills; the fill handle changes
 // nothing), where YCGrid's fill handle wrote through the merged cells
-bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest);
+bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, bool* sizes = nullptr);  // sizes: merged cells of several sizes (its own message)
 // a number format with a time but no date part (h:mm, [h]:mm:ss): AutoFill steps it by hours
 bool IsTimeOnlyFormat(std::string_view code);
 // text that AutoFill continues as a series on its own (Item1, Q1, 1st, Mon, January), not copies

@@ -3487,10 +3487,11 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
   bool fill_cut = false;
   if (act.autofill && s.engine) {
     const model::Sheet* msh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
-    fill_cut = msh && engine::FillCutsMerge(*msh, act.autofill_src, act.autofill_dest);
+    bool sizes = false;
+    fill_cut = msh && engine::FillCutsMerge(*msh, act.autofill_src, act.autofill_dest, &sizes);
     if (fill_cut) {
       render::SelectRange(s.FocusView(), act.autofill_src);
-      s.ShowError("YCGrid", TR("We can't do that to a merged cell."));
+      s.ShowError("YCGrid", sizes ? TR("To do this, all the merged cells need to be the same size.") : TR("We can't do that to a merged cell."));
     }
   }
   if (act.autofill && s.engine && !fill_cut) {

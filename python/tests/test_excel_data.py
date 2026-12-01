@@ -87,6 +87,30 @@ class ExcelRulesTest(ExcelDataBase):
                 bad.append((op, dst, merges, (err, merged, changed), (raised, areas, diff)))
         self.assertEqual(bad[:5], [], f"{len(bad)} of {len(cases)} fills differ from Excel")
 
+    def test_autofills_over_merged_cells(self):
+        """AutoFill over merged cells, 141 measured in Excel 16 2026-12-02 (the grid is 10 * row + column)."""
+        from yc import excel
+
+        with open(os.path.join(ROOT, "tests", "data", "excel_merge_autofills.json"), encoding="utf-8") as fh:
+            cases = json.load(fh)
+        ws = excel.ActiveWorkbook.Worksheets.Add()
+        bad = []
+        for src, dst, merges, err, merged, changed in cases:
+            ws.Cells.Clear()
+            ws.Range("A1:E7").Value = [[10 * i + j for j in range(5)] for i in range(7)]
+            for m in merges:
+                ws.Range(m).Merge()
+            raised = False
+            try:
+                ws.Range(src).AutoFill(ws.Range(dst), 1)
+            except Exception:  # noqa: BLE001
+                raised = True
+            diff = [f"{'ABCDE'[j]}{i + 1}={'' if v is None else int(v)}" for i, row in enumerate(ws.Range("A1:E7").Value) for j, v in enumerate(row) if v != 10 * i + j]
+            areas = sorted({ws.Cells(i, j).MergeArea.Address(False, False) for i in range(1, 8) for j in range(1, 6) if ws.Cells(i, j).MergeCells})
+            if (raised, areas, diff) != (err, merged, changed):
+                bad.append((src, dst, merges, (err, merged, changed), (raised, areas, diff)))
+        self.assertEqual(bad[:5], [], f"{len(bad)} of {len(cases)} fills differ from Excel")
+
     def test_offset_steps_over_merged_cells(self):
         # Excel 16, measured 2026-12-01 (macros walk a sheet with ActiveCell.Offset)
         from yc import excel
