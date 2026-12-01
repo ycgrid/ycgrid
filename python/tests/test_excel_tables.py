@@ -184,6 +184,62 @@ class ExcelTablesTest(unittest.TestCase):
                 bad.append((texts, expected, got))
         self.assertEqual(bad, [], "\n" + "\n".join(map(str, bad)))
 
+    GROWTH = (  # how, what is written beside or under the table in B2:D7, the table after
+        ("v", "E3:E7", "B2:E7"), ("v", "E3:E8", "B2:D7"), ("v", "E2:E7", "B2:E7"), ("v", "E1:E7", "B2:D7"),
+        ("v", "E1:E1", "B2:D7"), ("v", "E3:E9", "B2:D7"), ("v", "E3:F7", "B2:F7"), ("v", "E3:E12", "B2:D7"),
+        ("v", "E2:E8", "B2:D7"), ("v", "E4:E5", "B2:E7"), ("v", "E7:E8", "B2:D7"), ("v", "E8:E8", "B2:D7"),
+        ("v", "E6:E9", "B2:D7"), ("v", "B8:D9", "B2:D9"), ("v", "B8:E8", "B2:D7"), ("v", "C8:E8", "B2:D7"),
+        ("v", "C8", "B2:D8"), ("v", "B8:D12", "B2:D12"), ("v", "A8:B8", "B2:D7"), ("v", "B8:B12", "B2:D12"),
+        ("v", "D8:E9", "B2:D7"), ("v", "E2", "B2:E7"), ("v", "E1:E2", "B2:D7"), ("v", "A3:A7", "B2:D7"),
+        ("v", "B8:F9", "B2:D7"), ("v", "D7:E8", "B2:D8"), ("v", "D3:E7", "B2:E7"), ("v", "D3:E8", "B2:D8"),
+        ("f", "E3:E7", "B2:E7"), ("c", "E3:E7", "B2:E7"), ("f", "E3:E8", "B2:D7"), ("c", "E3:E8", "B2:D7"),
+        ("f", "E2:E8", "B2:D7"), ("c", "E2:E8", "B2:D7"), ("f", "B8:D9", "B2:D9"), ("c", "B8:D9", "B2:D9"),
+        ("f", "B8:E8", "B2:D7"), ("c", "B8:E8", "B2:D7"), ("f", "E3:F7", "B2:F7"), ("c", "E3:F7", "B2:F7"),
+        ("c", "D7:E8", "B2:D8"), ("f", "C8:E9", "B2:D7"), ("c", "C8:E9", "B2:D7"),
+    )
+
+    def list_table(self):
+        from yc import excel
+
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        w.Range("B2:D7").Value = [["h1", "h2", "h3"], ["b", 3, "x"], ["a", 1, "x"], ["b", 2, "y"], ["a", 1, "x"], ["d", 4, "x"]]
+        return w, w.ListObjects.Add(1, w.Range("B2:D7"), None, 1)
+
+    def test_blocks_written_beside_a_table(self):
+        # a block grows the table only within its columns or its rows, or from inside it (Excel 16, measured 2026-12-02)
+        bad = []
+        for how, where, after in self.GROWTH:
+            w, lo = self.list_table()
+            if how == "v":
+                w.Range(where).Value = 7
+            elif how == "f":
+                w.Range(where).Formula = "=1+1"
+            else:
+                w.Range("M20").Value = 3
+                w.Range("M20").Copy(w.Range(where))
+            if lo.Range.Address(False, False) != after:
+                bad.append((how, where, after, lo.Range.Address(False, False)))
+        self.assertEqual(bad, [])
+
+    def test_remove_duplicates_in_a_table(self):
+        # any part of a table is the whole table's data, the columns counted from its first; the table gets shorter and the
+        # cells under it stay (Excel 16, measured 2026-12-02)
+        left = {1: "bad", 2: "babd", 3: "bb"}
+        for where in ("C3:C7", "C4", "D3:D7", "C2:D7", "D2:D7", "B2:D7", "B4:C6"):
+            for column in (1, 2, 3):
+                for header in (1, 2):
+                    w, lo = self.list_table()
+                    w.Range("B9:D10").Value = 5
+                    w.Range(where).RemoveDuplicates(Columns=column, Header=header)
+                    n = len(left[column])
+                    self.assertEqual((lo.Range.Address, "".join(v[0] for v in w.Range(f"B3:B{n + 2}").Value)),
+                                     (f"$B$2:$D${n + 2}", left[column]), (where, column, header))
+                    self.assertEqual((w.Range("B9").Value, w.Range("B10").Value, w.Range("B8").Value), (5, 5, None))
+        w, lo = self.list_table()
+        lo.ShowTotals = True
+        w.Range("B4").RemoveDuplicates(Columns=1, Header=1)
+        self.assertEqual((lo.Range.Address, w.Range("D6").Formula), ("$B$2:$D$6", "=SUBTOTAL(103,[h3])"))
+
     def test_undo_of_a_paste_under_a_table(self):
         from yc import _conn
 

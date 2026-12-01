@@ -573,6 +573,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   std::vector<std::pair<core::CellPos, std::string>> named;
   ForEachCellInTiles(S(sheet)->meta, old, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
     if (!t.formula[idx] || rect.Contains(r, c)) return;
+    if (before.totals && r == old.r1 && rect.r1 != old.r1 && c >= keep_c0 && c <= keep_c1) return;  // (the totals row moves with the table)
     const formula::CompiledFormula* f = Formula(t.formula[idx]);
     if (!f) return;
     formula::Node root = f->root;
@@ -1070,8 +1071,8 @@ void Document::GrowTablesOver(uint32_t sheet, const Rect& w) {
   for (const Table& t : *s->tables) {
     const Rect& r = t.range;
     Rect band;
-    if (!t.totals && w.c0 >= r.c0 && w.c1 <= r.c1 && w.r0 >= r.r0 && w.r0 <= r.r1 + 1 && w.r1 > r.r1) {
-      band = Rect{r.r1 + 1, w.c0, std::min(w.r1, s->row_limit - 1), w.c1};
+    if (!t.totals && w.c0 >= r.c0 && (w.c1 <= r.c1 || (w.r0 <= r.r1 && w.c0 <= r.c1)) && w.r0 >= r.r0 && w.r0 <= r.r1 + 1 && w.r1 > r.r1) {
+      band = Rect{r.r1 + 1, w.c0, std::min(w.r1, s->row_limit - 1), std::min(w.c1, r.c1)};
     } else if (w.r0 >= r.r0 && w.r1 <= r.r1 && w.c0 >= r.c0 && w.c0 <= r.c1 + 1 && w.c1 > r.c1) {
       band = Rect{w.r0, r.c1 + 1, w.r1, std::min(w.c1, core::kMaxCols - 1)};
     } else {
@@ -1126,8 +1127,17 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     return;
   }
   for (const Table& t : *s->tables) {
-    const bool below = !t.totals && w.r0 == t.range.r1 + 1 && w.c0 >= t.range.c0 && w.c0 <= t.range.c1;
-    const bool right = w.c0 == t.range.c1 + 1 && w.r0 >= t.range.r0 && w.r0 <= t.range.r1;
+    // what is written under it lies within its columns, what is written beside it within its rows (Excel 16, measured
+    // 2026-12-02: E3:E12 beside a table in B2:D7, or B8:E8 under it, grows nothing)
+    const bool below = !t.totals && w.r0 == t.range.r1 + 1 && w.c0 >= t.range.c0 && w.c1 <= t.range.c1;
+    const bool right = w.c0 == t.range.c1 + 1 && w.r0 >= t.range.r0 && w.r1 <= t.range.r1;
+    // a block that begins inside the table grows it by the rows it goes on under it, else by the columns beside it (D7:E8
+    // makes it B2:D8, D3:E7 B2:E7)
+    if (!formula && !below && !right && t.range.Contains(w.r0, w.c0) && (w.r1 > t.range.r1 || w.c1 > t.range.c1)) {
+      if (w.r1 > t.range.r1) AutoExpandTable(sheet, Rect{t.range.r1 + 1, w.c0, w.r1, std::min(w.c1, t.range.c1)}, false, keep_formats);
+      else AutoExpandTable(sheet, Rect{w.r0, t.range.c1 + 1, w.r1, w.c1}, false, keep_formats);
+      return;
+    }
     if (!below && !right) continue;
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;

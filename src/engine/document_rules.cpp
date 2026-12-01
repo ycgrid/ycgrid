@@ -664,10 +664,12 @@ void Document::ClearValidation(uint32_t sheet, const Rect& area) {
 
 // ---- AutoFilter ----
 
-bool Document::SetAutoFilter(uint32_t sheet, const Rect& range) {
+bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
   if (Refuse(sheet, nullptr, Allow::AutoFilter)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
+  // whole columns come with an end marker: the sheet's last row (kept as it was, AutoFilter.Range read $B:$B, Excel's B1:B6)
+  const Rect range{range_in.r0, range_in.c0, std::min(range_in.r1, s->row_limit - 1), std::min(range_in.c1, core::kMaxCols - 1)};
   // a table's buttons that use the sheet's AutoFilter keep their criteria and hidden rows as the table's own, and the
   // sheet's AutoFilter is free for the new list (Excel: one AutoFilter a sheet, besides every table's buttons)
   uint32_t owner = 0;

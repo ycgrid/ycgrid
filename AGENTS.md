@@ -340,6 +340,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   named arguments, active objects) in Excel and YCGrid and compares the state after each, random sequences or a file of
   one's own. The first files of recorded lines found what no case by full addresses had: theme colors the wrong way
   round, a copied sheet without its frozen panes, borders moved by a sort, constants that didn't exist.
+- What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
+  looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
+  `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
+  one is checked through another path before either is believed.
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
@@ -1405,6 +1409,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
   is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
   still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
+- A count that depends on how the range was made (Columns("B").Count is 1) is no test for one cell: `Columns("B").Sort`
+  sorted the whole list around it, and `AddChart2` with a column selected plotted its region. Ask for one cell by its
+  cells (`_one_cell`, `_cell_count`).
 - A sheet's filter and a table's filter are told apart by where the range is, in every call (`af.owner`): Range.AutoFilter on
   a list beside a table turned the table's buttons off, the mistake the UI's key had been fixed for.
 
