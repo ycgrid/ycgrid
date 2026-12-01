@@ -1644,8 +1644,11 @@ uint32_t Document::AddSheet(std::string name, int32_t index) {
   if (RefuseStructure()) return 0;
   // a new sheet is named in the UI's language, as a new workbook's first sheet is (Excel names it with
   // the translated word too); the Chinese UI named the first sheet in Chinese and every later one Sheet<n>
-  if (name.empty()) name = wb_.NextSheetName(TR("Sheet"));
-  if (wb_.FindSheet(name) >= 0 || !ValidSheetName(name, nullptr)) name = wb_.NextSheetName(TR("Sheet"));
+  if (name.empty() || wb_.FindSheet(name) >= 0 || !ValidSheetName(name, nullptr)) {
+    // (a number taken by a sheet renamed so is passed over for good)
+    while (wb_.FindSheet(TR("Sheet") + std::to_string(std::max<uint32_t>(wb_.next_sheet_id, 2))) >= 0) wb_.next_sheet_id = std::max<uint32_t>(wb_.next_sheet_id, 2) + 1;
+    name = wb_.NextSheetName(TR("Sheet"));
+  }
   Sheet s;
   s.id = wb_.next_sheet_id++;
   s.name = std::move(name);

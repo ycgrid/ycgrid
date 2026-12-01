@@ -264,6 +264,23 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(ws.Range("A1:B3").Value, [[3, 4], [3, 4], [6, 6]])
 
+    def test_a_new_sheets_number_goes_on_from_every_sheet_made(self):
+        from yc import excel
+
+        a = excel.Worksheets.Add()
+        n = int(a.Name.replace("Sheet", ""))
+        excel.Application.DisplayAlerts = False
+        a.Delete()
+        b = excel.Worksheets.Add()
+        self.assertEqual(b.Name, f"Sheet{n + 1}")  # (Excel 16, measured: the deleted sheet's number isn't used again)
+        b.Copy(Before=b)
+        c = excel.Worksheets(b.Name + " (2)")
+        d = excel.Worksheets.Add()
+        self.assertEqual(d.Name, f"Sheet{n + 3}")
+        for x in (b, c, d):
+            x.Delete()
+        self.ws.Activate()
+
     def test_a_charts_defaults_are_its_types(self):
         from yc import excel
 

@@ -7341,6 +7341,8 @@ class Worksheet:
         else:
             return
         _rq("sheet.move", id=self._id, index=index)
+        if self.Visible == xlSheetVisible:  # (Excel activates the sheet moved, also to where it was)
+            self.Activate()
 
     def Calculate(self):  # noqa: N802
         """Calculates this sheet only (Shift+F9): with manual calculation the other sheets keep waiting."""
