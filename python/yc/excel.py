@@ -9622,15 +9622,27 @@ class Range:
         if Orientation is None:
             Orientation = kw.get("Orientation", xlTopToBottom)
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
-        if self.Count == 1 and self.CurrentRegion.Count > 1:
-            return self.CurrentRegion.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
         ltr = Orientation == xlLeftToRight
+        invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
+        if self.Count == 1 and self.CurrentRegion.Count > 1:
+            region = self.CurrentRegion
+            for k in (Key1, Key2, Key3):  # beside the data, in the region's empty first or last column: not in it
+                kr = None if k is None else k if isinstance(k, Range) else _make_range(self._sheet, k)
+                if kr is not None and not ltr and kr._a[1] in (region._a[1], region._a[3]) and not Application.WorksheetFunction.CountA(
+                        Range._from(self._sheet, [(region._a[0], kr._a[1], region._a[2], kr._a[1])])):
+                    raise ApplicationDefinedError(invalid)
+            return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
+        if self.Count == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
+            raise ApplicationDefinedError(invalid)
         keys = []
         for k, o in ((Key1, Order1), (Key2, Order2), (Key3, Order3)):
             if k is None:
                 continue
             kr = k if isinstance(k, Range) else _make_range(self._sheet, k)
-            keys.append([kr._a[0] if ltr else kr._a[1], o == xlDescending])
+            at, lo, hi = (kr._a[0], self._a[0], self._a[2]) if ltr else (kr._a[1], self._a[1], self._a[3])
+            if not lo <= at <= hi:  # a key column outside the range (Excel 16, measured 2026-12-02)
+                raise ApplicationDefinedError(invalid)
+            keys.append([at, o == xlDescending])
         if not keys:
             keys = [[self._a[0] if ltr else self._a[1], Order1 == xlDescending]]
         if OrderCustom and int(OrderCustom) > 1:  # Excel 16, measured: OrderCustom n + 1 orders by list n

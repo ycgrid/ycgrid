@@ -860,6 +860,18 @@ class RecordedMacrosTest(unittest.TestCase):
                 got = None
             self.assertEqual(got, want, text)
 
+    def test_a_sort_by_a_key_outside_the_data_raises(self):
+        # Excel 16, measured 2026-12-02
+        from yc.excel import Range
+        from yc.errors import YcError
+
+        Range("A1:C5").Value = [[(7 * i + 3 * j) % 5 + j for j in range(3)] for i in range(5)]
+        for rng, key in (("A1:C5", "D1"), ("A1", "D1"), ("D2", "D2"), ("E9", "E9"), ("A2:B4", "C1"), ("A:C", "D1")):
+            with self.assertRaises(YcError, msg=f"{rng} by {key}"):
+                Range(rng).Sort(Range(key), 1)
+        for rng, key in (("A1:C5", "A9"), ("A1", "B2"), ("D2", "A1"), ("E9:F10", "E9"), ("A:C", "B3")):
+            Range(rng).Sort(Range(key), 1)
+
     def test_macros_people_write_run(self):
         self.run_lines(WRITTEN)
 

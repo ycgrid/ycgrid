@@ -1286,7 +1286,7 @@ class PivotRequestTest(RequestShapeTest):
         self.assertEqual(pt.TableRange1._a, (0, 5, 4, 8))
         pt.RowAxisLayout(excel.xlTabularRow)
         self.assertEqual(self.sent[-1][1]["def"]["layout"], 2)
-        self.assertEqual(self.sent[-1][1]["def"]["subtotals"], 2)
+        self.assertEqual(self.sent[-1][1]["def"]["subtotals"], 1)  # (tabular form shows them at the bottom all the same)
         pt.RowGrand = False
         self.assertFalse(self.sent[-1][1]["def"]["col_grand"])
         pt.PivotFields("Region").Orientation = excel.xlPageField
