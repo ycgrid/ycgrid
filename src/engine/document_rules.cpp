@@ -672,7 +672,8 @@ void Document::ShowAllData(uint32_t sheet) {
 Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   Rect r = range;
   if (!s.has_used) return r;
-  if (r.r1 > s.used.r1) r.r1 = std::max(r.r0, s.used.r1);  // a range given as whole columns: up to the data
+  // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
+  if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
   if (r.c1 > s.used.c1) r.c1 = std::max(r.c0, s.used.c1);  // whole rows: up to the data's last column
   auto has_data = [&](uint32_t row) {
     for (uint32_t c = r.c0; c <= r.c1; ++c) {

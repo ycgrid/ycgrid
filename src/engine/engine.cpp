@@ -55,6 +55,11 @@ std::string InputTextOf(const model::Workbook& wb, uint32_t sheet, uint32_t r, u
   }
   if (!s) return {};
   const model::Style& st = wb.styles->Get(s->GetStyle(r, c));
+  if (s->GetValue(r, c).IsString() && !s->tables->empty()) {
+    for (const model::Table& t : *s->tables) {  // a table's header is edited as it is (Document::GetInputText)
+      if (t.header && r == t.range.r0 && c >= t.range.c0 && c <= t.range.c1) return std::string(s->GetValue(r, c).str());
+    }
+  }
   return InputTextOf(s->GetValue(r, c), wb.styles->NumberFormat(st));
 }
 

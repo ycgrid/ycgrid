@@ -906,21 +906,11 @@ CellText MakeText(const Ctx& c, const model::Style& st, const core::Value& v, fl
   // (a column w characters wide is w digits and 5 pixels at 96 DPI: render::CharsToColPx), at the zoom and DPI shown
   const float s = Dpi() * c.zoom;
   const float digit_w = std::max(1.0f, std::floor(font->CalcTextSizeA(px, FLT_MAX, 0.0f, "0").x / s)) * s;
-  const double max_chars = v.IsNumeric() && numfmt == 0 ? std::floor((cell_w - 5.0f * s) / digit_w + 0.01) : -1;
+  // the minus takes its own width, every other character a digit's (Excel 16, measured over 16 widths: -123456.8 where a
+  // ninth digit doesn't fit)
+  const float minus = v.IsNumeric() && numfmt == 0 && v.AsDouble() < 0 ? font->CalcTextSizeA(px, FLT_MAX, 0.0f, "-").x : 0.0f;
+  const double max_chars = v.IsNumeric() && numfmt == 0 ? std::max(1.0, std::floor((cell_w - 5.0f * s - minus) / digit_w + 0.01) + (minus > 0 ? 1 : 0)) : -1;
   formula::FormatResult fr = formula::FormatValue(v, fmt, max_chars);
-  if (max_chars > 0 && max_chars < 11) {
-    // the budget counts every character as a digit, but "." and "-" are narrower: one or two more characters may fit
-    // (Excel shows 0.333333 and -12000.8 in a default column, not 0.33333 and -12001)
-    const float room = cell_w - 2 * c.pad;
-    for (double extra = 2; extra >= 1; --extra) {
-      formula::FormatResult wider = formula::FormatValue(v, fmt, max_chars + extra);
-      if (wider.hashes || (!fr.hashes && wider.text.size() <= fr.text.size())) continue;
-      if (font->CalcTextSizeA(px, FLT_MAX, 0.0f, wider.text.c_str()).x <= room) {
-        fr = std::move(wider);
-        break;
-      }
-    }
-  }
   ++c.stats.formats;
   out.text = std::move(fr.text);
   out.numeric = fr.numeric || v.IsNumeric();
@@ -1583,8 +1573,8 @@ static SelectMode ModeOfAreas(const std::vector<Rect>& areas, int64_t row_limit,
 
 // the selection becomes these areas, the last one's first cell the active one wherever it was before (Excel 16, measured)
 static void ReplaceAreas(Selection& sel, std::vector<Rect> areas, int64_t row_limit, int64_t col_limit) {
-  sel.excel_order.clear();
   sel.areas = std::move(areas);
+  sel.excel_order = sel.areas.size() > 1 ? sel.areas : std::vector<Rect>{};
   sel.act_r = sel.anc_r = sel.areas.back().r0;
   sel.act_c = sel.anc_c = sel.areas.back().c0;
   sel.in_r = sel.in_c = UINT32_MAX;
@@ -3476,7 +3466,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     } else if (view.dragging) {
       selst.act_r = r;
       selst.act_c = c;
-      selst.areas.back() = Rect{std::min(selst.anc_r, r), std::min(selst.anc_c, c), std::max(selst.anc_r, r), std::max(selst.anc_c, c)};
+      // (a Shift+click's area stays as it made it while the mouse is still on the cell clicked)
+      const bool held = selst.AsIs(selst.areas.back()) && Rect::Cell(selst.anc_r, selst.anc_c).Union(merge_at(r, c)) == selst.areas.back();
+      if (!held) selst.areas.back() = Rect{std::min(selst.anc_r, r), std::min(selst.anc_c, c), std::max(selst.anc_r, r), std::max(selst.anc_c, c)};
       // the active cell stays at the anchor while dragging (Excel behavior)
       selst.act_r = selst.anc_r;
       selst.act_c = selst.anc_c;

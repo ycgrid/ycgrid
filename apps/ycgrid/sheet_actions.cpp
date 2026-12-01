@@ -2007,7 +2007,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
       return;
     }
   }
-  if (what == 0 && !insert) {
+  if (what == 0) {
     for (size_t i = 0; i < areas.size(); ++i) {
       for (size_t k = i + 1; k < areas.size(); ++k) {
         if (areas[i].Intersects(areas[k])) return s.ShowMessage("YCGrid", TR("Cannot use that command on overlapping selections."));

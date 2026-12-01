@@ -802,9 +802,13 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       auto run = [&s, areas, sheet, across, center, unmerge] {
         s.engine->PostUser(unmerge ? TR("Unmerge") : TR("Merge"), [=](Document& d) {
+          bool any_merged = false;  // (a merged cell in one of several areas: all are unmerged, measured)
           for (const Rect& a : areas) {
-            bool merged = false;
-            if (!unmerge && center) {
+            for (const Rect& m : *d.S(sheet)->merges) any_merged = any_merged || a.Contains(m);
+          }
+          for (const Rect& a : areas) {
+            bool merged = center && any_merged;
+            if (!unmerge && center && !merged) {
               // (an area that holds a merged cell is unmerged too: measured through ExecuteMso 2026-12-01)
               for (const Rect& m : *d.S(sheet)->merges) merged = merged || a.Contains(m);
             }

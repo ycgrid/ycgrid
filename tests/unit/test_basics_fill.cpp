@@ -546,3 +546,30 @@ TEST_CASE("autofill: blocks of several lanes as Excel 16 fills them") {
     CHECK(got == c.excel);
   }
 }
+
+TEST_CASE("Basics fill: a growth that goes down, a date with no such year and a filter's rows given by their cells (Excel 16, measured)") {
+  yctest::Doc t;
+  t.Set("A1", "2");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A8"), true, 1, 0, 0.5, true, 46100);  // Growth, step 0.5, stop 46100
+  CHECK(t.V("A2").IsEmpty());
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A4"), true, 1, 0, 0.5, true, 0.3);
+  CHECK(t.N("A2") == 1);
+  CHECK(t.N("A3") == 0.5);
+  CHECK(t.V("A4").IsEmpty());
+  t.Set("B1", "3");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("B1:B8"), true, 2, 3, -1, true, 46100);  // Date, Year, step -1: before 1900
+  CHECK(t.V("B2").IsEmpty());
+  t.Set("D1", "h");
+  t.Set("D2", "1");
+  t.d.SetAutoFilter(t.sheet(), yctest::Doc::Range("D1:D4"));
+  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D4"));
+}
+
+TEST_CASE("Basics: a table's header that looks like a number is edited without an apostrophe (Excel 16, measured)") {
+  yctest::Doc t;
+  t.Set("A1", "7");
+  t.Set("A2", "1");
+  std::string err;
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:A2"), true, "TableStyleMedium2", &err) != 0);
+  CHECK(t.F("A1") == "7");
+}

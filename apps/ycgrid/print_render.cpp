@@ -1856,15 +1856,18 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       return o;
     }
     const formula::NumberFormat& fmt = fmts.Get(styles, st.numfmt);
-    const double digit = g.Width(L"0");
-    const double max_chars = v.IsNumeric() && st.numfmt == 0 ? std::floor((cell_w - 2 * pad) / std::max(0.1, digit)) : -1;
+    // the digits a column holds are the screen's (Excel's printout shows what the screen does): its width in pixels less
+    // five, a digit's taken in whole pixels; the printer's own wider digits left 12345678 as 1.2E+07 in a default column
+    const double px = 0.75 * sc, digit = std::max(1.0, std::floor(g.Width(L"0") / px + 0.01)) * px;
+    const double minus = v.IsNumeric() && st.numfmt == 0 && v.AsDouble() < 0 ? g.Width(L"-") : 0;
+    const double max_chars = v.IsNumeric() && st.numfmt == 0 ? std::max(1.0, std::floor((cell_w - 5 * px - minus) / digit + 0.01) + (minus > 0 ? 1 : 0)) : -1;
     formula::FormatResult fr = formula::FormatValue(v, fmt, max_chars);
     o.text = Wide(fr.text);
     o.numeric = fr.numeric || v.IsNumeric();
     o.centered = v.IsBool() || v.IsError();  // General centers TRUE, FALSE and errors, and they never overflow
     o.color = fr.color;
-    const bool wide = (o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 2 * pad;
-    if (wide) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
+    const bool wide = (o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 1.5 * pad;
+    if (wide || fr.hashes) o.text.assign(static_cast<size_t>(std::max(1.0, std::floor((cell_w - 5 * px) / digit + 0.01))), L'#');
     if (!wide && fr.fill_at >= 0 && !fr.fill.empty() && fr.fill_at <= static_cast<int>(fr.text.size())) {
       // *x: x repeats until the text spans the cell (an accounting format's $ at the left, the number at the right)
       const double w = g.Width(o.text), fw = g.Width(Wide(fr.fill)), room = cell_w - 2 * pad;
