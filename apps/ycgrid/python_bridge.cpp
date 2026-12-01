@@ -3675,7 +3675,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         bool up = mode == "up_auto";
         const bool in_table = s && std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return t.range.Contains(r); });
         if (s && engine::FilterHidesRows(*s) && !in_table) up = true;
-        else if (s && OtherWayMoves(*s, r, up, /*insert=*/false)) up = !up;
+        else if (s && !p.GetBool("by_shape", false) && OtherWayMoves(*s, r, up, /*insert=*/false)) up = !up;
         mode = up ? "up" : "left";
       } else if (mode == "up") {
         // shifted up inside a table whose filter hides rows: refused (Excel 16, measured)
@@ -4074,6 +4074,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* s = d.S(sheet);
       if (!s) return out;
       const Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1};
+      if (p.GetBool("hidden_out", false) && engine::FilterHidRow(*s, in.r0)) {  // (rows all hidden: nothing)
+        uint32_t rr = in.r0;
+        while (rr <= in.r1 && engine::FilterHidRow(*s, rr)) ++rr;
+        if (rr > in.r1) return out;
+      }
       for (const Rect& run : engine::FilterShownRuns(*s, {in})) {
         MV x = MV::Array();  // a run to the range's end keeps its end (a whole column's end marker)
         for (const uint32_t v : {run.r0, run.c0, run.r1 == in.r1 ? r.r1 : run.r1, run.c1}) x.Push(MV::Int(static_cast<int64_t>(v)));

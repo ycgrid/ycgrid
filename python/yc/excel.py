@@ -7650,6 +7650,14 @@ class Range:
     def _a(self):
         return self._areas[0]
 
+    def _shown_areas(self):
+        """The areas a write reaches: of several, those a filter hides whole stay out while it shows any (Excel 16, measured
+        2026-12-02: A2,A4,A6 with row 2 filtered out is A4,A6 for values, fills, Copy and Delete)."""
+        if len(self._areas) < 2 or not self.Worksheet.FilterMode:
+            return self._areas
+        shown = [a for a in self._areas if _rq("range.shown_runs", sheet=self._sheet, rect=list(a), hidden_out=True)]
+        return shown or self._areas
+
     def __repr__(self):
         try:
             return f"<Range {self.Worksheet.Name}!{self.Address(False, False)}>"
@@ -8412,7 +8420,7 @@ class Range:
             return
         if not 0 <= float(v) <= 409:  # Excel refuses it rather than clamp it
             raise ApplicationDefinedError("Unable to set the RowHeight property: the height must be from 0 to 409 points")
-        areas = self._areas
+        areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
@@ -8476,7 +8484,7 @@ class Range:
             from . import _r1c1
 
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
-            for area in self._areas:
+            for area in self._shown_areas():
                 Range._from(self._sheet, [area])._set(kind, _r1c1.r1c1_to_a1(rel, area[0], area[1]))
             return
         rows, cols = self._nrows(a), a[3] - a[1] + 1
@@ -8488,7 +8496,7 @@ class Range:
                 payload = payload * rows
             if cols > 1 and all(len(r) == 1 for r in payload):
                 payload = [r * cols for r in payload]
-        for area in self._areas:
+        for area in self._shown_areas():
             _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
 
     @property
@@ -8609,7 +8617,7 @@ class Range:
             return
         if isinstance(v, str) and v.startswith("="):
             # the same R1C1 formula for every area: converted to A1 at each area's upper-left cell; YCGrid offsets the other cells
-            for area in self._areas:
+            for area in self._shown_areas():
                 Range._from(self._sheet, [area]).Formula = _legacy_at(_r1c1.r1c1_to_a1(v, area[0], area[1]))
             return
         self._set("formula", v)
@@ -8661,6 +8669,9 @@ class Range:
     @property
     def NumberFormat(self):  # noqa: N802
         # one format for the whole range, as Excel reads it: None (Null) when the cells differ (it gave a list per cell)
+        if len(self._areas) > 1:  # every area's (the first one's alone was read)
+            each = {Range._from(self._sheet, [a]).NumberFormat for a in self._areas}
+            return each.pop() if len(each) == 1 else None
         v = self._get("numfmt")
         if isinstance(v, list):
             codes = {x for row in v for x in (row if isinstance(row, list) else [row])}
@@ -9007,6 +9018,9 @@ class Range:
         return sorted(areas, key=lambda a: (a[0], a[1]), reverse=True)
 
     def Delete(self, Shift=None):  # noqa: N802,N803
+        shown = self._shown_areas()
+        if len(shown) != len(self._areas):
+            return Range._from(self._sheet, shown).Delete(Shift)
         areas = self._areas_last_first()
         self._no_lines_through_table(areas, Shift, False)
         # several areas of whole rows or columns: each is asked before any is deleted, as Excel 16 refuses them all at
@@ -9034,7 +9048,8 @@ class Range:
         if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False) not in ("rows", "cols", "left") for a in areas):
             areas = [(areas[0][0], min(a[1] for a in areas), areas[0][2], max(a[3] for a in areas))]
         for a in areas:
-            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False))
+            # (several areas go by their shape alone: A2,A4,A6 all shift up, measured 2026-12-02)
+            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), by_shape=len(areas) > 1)
 
     def Insert(self, Shift=None, CopyOrigin=None):  # noqa: N802,N803
         areas = self._areas_last_first()
@@ -9149,7 +9164,7 @@ class Range:
         # runs, as a copy of several areas (Excel 16, measured 2026-11-28: C:E with row 2 filtered out copied to H1
         # gives I2 45, D3's value; the hidden row and the formulas went across)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
             if runs and runs != [tuple(a) for a in self._areas]:
                 # whole columns: what lies past the used range is empty and stays out (pasted closed up, a million
                 # rows ran past the sheet and filled #N/A)
@@ -9318,7 +9333,7 @@ class Range:
         # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
         # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
             if runs and runs != [tuple(a) for a in self._areas]:
                 return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)

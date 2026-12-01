@@ -599,3 +599,4 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,excel_diff,1,real,wrong-result,fixed,"Replace skipped array formulas and made one of a single cell a plain formula; it and DataSeries changed a protected sheet",tests/test_excel_data.py
 2026-12-01,key_diff,313,real,wrong-result,fixed,"Enter after Ctrl+click went on from the wrong area; a filtered list didn't take in rows its region reaches diagonally; Ctrl+Shift+L on whole columns started at the column's first value",tests/test_excel_keys.py
 2026-12-02,data_diff fillm,912,real,data-loss,fixed,"The fill handle and AutoFill over merged cells unmerged them; Excel refuses unless they cover the cells and are of one size (141 fills measured)",tests/test_excel_data.py
+2026-12-02,excel_diff,2,real,wrong-result,fixed,"Values, fills, Copy, Delete and row heights over several areas of a filtered list reached the areas it hides; NumberFormat read the first area's alone",tests/test_excel_data.py

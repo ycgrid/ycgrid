@@ -111,6 +111,27 @@ class ExcelRulesTest(ExcelDataBase):
                 bad.append((src, dst, merges, (err, merged, changed), (raised, areas, diff)))
         self.assertEqual(bad[:5], [], f"{len(bad)} of {len(cases)} fills differ from Excel")
 
+    def test_several_areas_of_a_filtered_list(self):
+        # an area the filter hides whole stays out while it shows any (Excel 16, measured 2026-12-02: A2,A4,A6, row 2 hidden)
+        from yc import excel
+
+        def make():
+            ws = excel.ActiveWorkbook.Worksheets.Add()
+            ws.Range("A1:C6").Value = [["Name", "Qty", "Price"], ["AAPL", 10, 1.5], ["MSFT", 20, 2.25], ["TSMC", 30, 3], ["NVDA", 40, 4.75], ["AMZN", 50, 5]]
+            ws.Range("A1:C6").AutoFilter(2, ">15")
+            return ws
+
+        for f, want in ((lambda r: setattr(r, "Value", 5), ["AAPL", "MSFT", 5, "NVDA", 5]), (lambda r: r.FillDown(), ["AAPL", "MSFT", "TSMC", "NVDA", "TSMC"]),
+                        (lambda r: r.Delete(), ["AAPL", "MSFT", "NVDA", None, None]), (lambda r: setattr(r, "Formula", "=A1"), ["AAPL", "MSFT", "MSFT", "NVDA", "NVDA"])):
+            ws = make()
+            f(ws.Range("A2,A4,A6"))
+            self.assertEqual([x[0] for x in ws.Range("A2:A6").Value], want)
+        ws = make()
+        ws.Range("A2,A4,A6").Copy(ws.Range("H1"))
+        self.assertEqual([x[0] for x in ws.Range("H1:H3").Value], ["TSMC", "AMZN", None])
+        ws.Range("A2,A4,A6").NumberFormat = "0.00"
+        self.assertEqual([ws.Range("A2").NumberFormat, ws.Range("A4").NumberFormat, ws.Range("A2,A4,A6").NumberFormat], ["General", "0.00", None])
+
     def test_offset_steps_over_merged_cells(self):
         # Excel 16, measured 2026-12-01 (macros walk a sheet with ActiveCell.Offset)
         from yc import excel
