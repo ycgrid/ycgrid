@@ -3144,7 +3144,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       if (err_code.empty()) {
-        for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+        for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       }
       // Application.EnableEvents = False: the recalculation this write causes fires no Calculate either (Excel
       // calculates during the write, while events are off)
@@ -3204,7 +3204,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         else if (what == 1) d.ClearFormats(sheet, r);
         else d.ClearAll(sheet, r, engine::kSrcPython, /*everything=*/true);
       }
-      for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+      for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       if (!events) d.RecalcWithoutEvents();  // (as range.set)
       d.extra_src_bits = 0;
     });
@@ -3525,7 +3525,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           ApplyStyleProps(x, pr, font_id, has_numfmt, numfmt_id);
         });
       }
-      for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+      for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
       // a bigger font grows rows without a height of their own, empty cells too (SetFontSize, the ribbon's)
       const model::Sheet* sh = d.S(sheet);
@@ -3538,7 +3538,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         for (uint32_t r = a.r0; r <= a.r1; ++r) {
           if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
           const model::Sheet* cur = d.S(sheet);  // SetRowHeight may give the document a sheet of its own
-          if (!cur->rows->IsCustom(r) && h > cur->rows->default_size() && cur->rows->Size(r) < h) d.SetRowHeight(sheet, r, r, h);
+          if (!cur->rows->IsCustom(r) && h > cur->rows->default_size() && cur->rows->Size(r) < h) d.FitRowHeight(sheet, r, h);
         }
       }
     });
@@ -3558,29 +3558,27 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (!s) break;
         const Rect r = Clamp(*s, r0);
         const uint32_t row_lim = s->row_limit, col_lim = s->col_limit;  // s may be replaced by the first write
-        auto set = [&](const Rect& sub, int edge) { d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; }); };
+        // the other side of the line set goes with it (Excel: one line between two cells)
+        auto set = [&](const Rect& sub, int edge) {
+          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
+          if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}});
+        };
         for (const auto& e : edges) {
           if (e == "left") {
             set(Rect{r.r0, r.c0, r.r1, r.c0}, model::kLeft);
-            if (side.style == model::LineStyle::None && r.c0 > 0) set(Rect{r.r0, r.c0 - 1, r.r1, r.c0 - 1}, model::kRight);
           } else if (e == "right") {
             set(Rect{r.r0, r.c1, r.r1, r.c1}, model::kRight);
-            if (side.style == model::LineStyle::None && r.c1 + 1 < col_lim) set(Rect{r.r0, r.c1 + 1, r.r1, r.c1 + 1}, model::kLeft);
           } else if (e == "top") {
             set(Rect{r.r0, r.c0, r.r0, r.c1}, model::kTop);
-            if (side.style == model::LineStyle::None && r.r0 > 0) set(Rect{r.r0 - 1, r.c0, r.r0 - 1, r.c1}, model::kBottom);
           } else if (e == "bottom") {
             set(Rect{r.r1, r.c0, r.r1, r.c1}, model::kBottom);
-            if (side.style == model::LineStyle::None && r.r1 + 1 < row_lim) set(Rect{r.r1 + 1, r.c0, r.r1 + 1, r.c1}, model::kTop);
           } else if (e == "inside_v" && r.c0 == 0 && r.c1 == col_lim - 1) {
             // whole rows: every cell's left and right (Excel 16, measured), as whole columns' horizontal lines below
-            set(r, model::kLeft);
-            set(r, model::kRight);
+            d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kLeft] = x.border[model::kRight] = side; });
           } else if (e == "inside_v" && r.c1 > r.c0) {
             set(Rect{r.r0, r.c0, r.r1, r.c1 - 1}, model::kRight);
           } else if (e == "inside_h" && r.r0 == 0 && r.r1 == row_lim - 1) {
-            set(r, model::kTop);
-            set(r, model::kBottom);
+            d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kTop] = x.border[model::kBottom] = side; });
           } else if (e == "inside_h" && r.r1 > r.r0) {
             set(Rect{r.r0, r.c0, r.r1 - 1, r.c1}, model::kBottom);
           } else if (e == "diag_down") {

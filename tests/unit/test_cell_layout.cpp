@@ -3,6 +3,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "model/cell_layout.h"
+#include "model/cf_icons.h"
+#include "model/rules.h"
 
 #include <cmath>
 
@@ -75,4 +77,27 @@ TEST_CASE("cell layout: lines spread over the height, one line at the top or in 
   CHECK(Lay("one", HAlign::Left, VAlign::Justify, 40)[0].y == 0);
   CHECK(Lay("one", HAlign::Left, VAlign::Distributed, 40)[0].y == 45);
   CHECK(Lay("", HAlign::Justify, VAlign::Justify, 40).empty());
+}
+
+TEST_CASE("An icon set's icons: each set has shapes of its own, filled as Excel 16 fills them") {
+  using namespace yc::model;
+  auto filled = [](int style, int index, uint32_t color) {
+    int n = 0;
+    for (const IconPart& p : CfIconParts(style, index)) n += p.color == color;
+    return n;
+  };
+  const uint32_t blue = 0xFF3F7AB5;
+  for (int i = 0; i < 4; ++i) CHECK(filled(kIcon4Ratings, i, blue) == i + 1);
+  for (int i = 0; i < 5; ++i) CHECK(filled(kIcon5Ratings, i, blue) == i);
+  for (int i = 0; i < 5; ++i) CHECK(filled(kIcon5Boxes, i, blue) == i);
+  for (int style = kIcon3Arrows; style <= kIcon5Boxes; ++style) {
+    for (int i = 0; i < IconSetCount(style); ++i) {
+      const auto parts = CfIconParts(style, i);
+      REQUIRE_FALSE(parts.empty());
+      for (const IconPart& p : parts) {
+        REQUIRE(p.points.size() >= 3);
+        for (const auto& [x, y] : p.points) CHECK((x >= -1.2f && x <= 1.2f && y >= -1.2f && y <= 1.2f));
+      }
+    }
+  }
 }

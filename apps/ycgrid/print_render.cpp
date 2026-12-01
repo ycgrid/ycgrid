@@ -6,6 +6,7 @@
 
 #include "app_state.h"
 #include "model/cell_layout.h"
+#include "model/cf_icons.h"
 
 #include "engine/chart_layout.h"
 #include "engine/page_layout.h"
@@ -1992,12 +1993,14 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         }
       }
       if (vis.icon >= 0) {
-        const int n = model::IconSetCount(vis.icon_style);
-        const COLORREF c = vis.icon == 0 ? RGB(0xE0, 0x3C, 0x31) : vis.icon == n - 1 ? RGB(0x2E, 0x9E, 0x44) : RGB(0xF4, 0xB4, 0x00);
-        const double sz = std::min(rs.size - 3 * sc, 11.0 * sc), ix = vis.icon_only ? cs.pos + (cs.size - sz) / 2 : cs.pos + 1.5 * sc, iy = rs.pos + (rs.size - sz) / 2;
-        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(c));
-        ::Ellipse(dc, Tw(ix), Tw(iy), Tw(ix + sz), Tw(iy + sz));
-        g.Restore(op, ob);
+        const double sz = std::min(rs.size - 3 * sc, 11.0 * sc), ix = vis.icon_only ? cs.pos + (cs.size - sz) / 2 : cs.pos + 1.5 * sc, iy = st.valign == model::VAlign::Top ? rs.pos + 1.5 * sc : st.valign == model::VAlign::Bottom ? rs.pos + rs.size - sz - 1.5 * sc : rs.pos + (rs.size - sz) / 2;
+        for (const model::IconPart& part : model::CfIconParts(vis.icon_style, vis.icon)) {
+          std::vector<POINT> pts;
+          for (const auto& [x, y] : part.points) pts.push_back(POINT{Tw(ix + sz / 2 + x * sz / 2), Tw(iy + sz / 2 + y * sz / 2)});
+          HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(part.color)));
+          ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
+          g.Restore(op, ob);
+        }
       }
     }
   }

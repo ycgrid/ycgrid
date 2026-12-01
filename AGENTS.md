@@ -334,6 +334,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   list, a table, merged cells, a protected sheet, arrays) and lists what differs. Its first runs found 40-odd
   differences the random rounds, converged, never reached (a fill over a merged cell emptying it, a whole column's
   formula through a table writing "0", Validation.Add on a protected sheet): run it for every state a new feature adds.
+- A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
+  commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
+  differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
+  indent) that each had a test of its own saying it worked. A command that opens a dialog, or one Excel runs for
+  minutes over whole columns (Merge Across), hangs the probe: `YC_DATA_DIFF_LOG=1` prints the case it waits in.
 - An operation is measured over many kinds of data, not over one list: `scripts\data_diff.py` runs fills, sorts, filters,
   charts, tables, copies and rules over random cells (numbers, texts, dates, percents, blanks, errors, formulas, merged
   cells) in Excel and YCGrid. Its first run found the row "AAPL, 10" filled down repeating 10 and a chart's series guessed
@@ -675,6 +680,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
+- A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
+  (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
+  and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
+  (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
+  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
 - A selection has one shape: whole rows / columns are stored as full-width / full-height rectangles with the matching
   `SelectMode` (header click, Shift+Space, Name Box, Python alike), so the keys that extend them see the same thing.
 - What a person does to the selection of a filtered list acts on the rows it shows (`engine::FilterShownRuns`):
@@ -734,6 +744,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   that state once per frame (`TrackSheetEvents`), not fired from each code path: a click, the Name Box and Python's
   `Select` each missed `SelectionChange`. A Before* event never makes the UI thread wait for Python: `AskThenAct`
   acts on the host's answer a few frames later (2 s at most), and runs at once when no handler exists.
+- A total belongs to a row or to a column: AutoSum asks which (`total_of`), since a row's total is a plain number to the
+  column it stands in (E7 under E2:E6 of =SUM(B2:D2) is =SUM(E2:E6)). A command people use from many places (one cell,
+  cells picked one by one, under totals, beside numbers) is measured from each of them, not from its first case.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -1425,6 +1438,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   text written back change nothing. `tests.test_object_sweep` writes every read-write property back on a hidden
   YCGrid; it found `FormulaArray` rewriting a whole table as one array formula, a rule's `Underline = None`
   underlining and a chart title's text turned into a formula. A new property keeps that test passing.
+- A height worked out for a row (a bigger font, wrapped text) is set through `Document::FitRowHeight`, which leaves a
+  hidden row hidden: a hidden row's size is 0, less than any font needs, and `Font.Size = 20` over a list brought the
+  rows its user had hidden back.
+- A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
+  keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - A border is the line between two cells, kept on either: a read of an edge takes the facing edge of the cell beside it
   when the cell has none (`shown_borders` in `range.style_get`, as Merge's `shown` does), and clearing it clears both
   sides. B3's top read None under B2's bottom line, where Excel reads the line.
@@ -1523,6 +1541,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Build only through `scripts\build.cmd` (it sets `chcp 65001`): ninja run from a console in another code page reads
   no header dependencies from cl's localized `/showIncludes` lines, those objects never rebuild when a header changes,
   and the app crashes in unrelated code (garbage vectors). Delete objects that `ninja -t deps` lists without deps.
+- `LNK1318` (PDB error; LIMIT) on ycgrid.exe: its release pdb grows with every build and stops past 6 GB; delete
+  `build\msvc-release\apps\ycgrid\ycgrid.pdb` and build again.
 - `LNK1104` on the unit test exe with nobody holding it: the incremental link of that large binary with its manifest
   resource fails (MSVC 14.51), so `yc_unit_tests` links with `/INCREMENTAL:NO`; link to another name to tell such a
   toolchain failure from a locked file.

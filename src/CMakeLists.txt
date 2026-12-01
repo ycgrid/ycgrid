@@ -24,6 +24,7 @@ add_library(yc_model STATIC
   model/style.cpp
   model/rich_text.cpp
   model/cell_layout.cpp
+  model/cf_icons.cpp
   model/theme.cpp
   model/cell_styles.cpp
   model/sheet.cpp

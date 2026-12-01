@@ -192,14 +192,14 @@ void SetFontSize(AppState& s, float pt) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) d.ModifyStyle(g, a, fn);
     }
-    for (const auto& [row, rh] : fit) d.SetRowHeight(sheet, row, row, rh);
+    for (const auto& [row, rh] : fit) d.FitRowHeight(sheet, row, rh);
     const model::Sheet* sh = d.S(sheet);
     if (!sh) return;
     for (const Rect& a : areas) {
       if (a.Rows() > 100000) continue;
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
-        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.SetRowHeight(sheet, r, r, h);
-        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.SetRowHeight(sheet, r, r, sh->rows->default_size());
+        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.FitRowHeight(sheet, r, h);  // (a hidden row stays hidden)
+        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.FitRowHeight(sheet, r, sh->rows->default_size());
       }
     }
   });
@@ -337,7 +337,7 @@ void SyncCommandState(AppState& s) {
     set("Bold", st->bold);
     set("Italic", st->italic);
     set("Underline", st->underline != model::Underline::None);
-    set("UnderlineDouble", st->underline == model::Underline::Double);
+    set("UnderlineDouble", st->underline == model::Underline::Double || st->underline == model::Underline::DoubleAccounting);
     set("Strikethrough", st->strike);
     set("LockCell", st->locked);
     set("WrapText", st->wrap);
@@ -463,6 +463,11 @@ std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState
   now.act_r = sel.act_r;
   now.act_c = sel.act_c;
   now.mode = static_cast<uint8_t>(sel.mode);
+  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured)
+  const auto& e = s.edit;
+  if (e.active && s.edit_selection && (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }))) {
+    return s.edit_selection;
+  }
   if (!last || !(*last == now)) last = std::make_shared<const engine::Document::StepSelection>(std::move(now));
   return last;
 }
@@ -640,15 +645,27 @@ void RegisterCommands(AppState& s) {
   add(Make("Italic", TR("Italic"), icon::Italic, "Ctrl+I", TR("Italicize your text."), true)).execute =
       char_toggle(TR("Italic"), [](model::Style& x, bool on) { x.italic = on; }, [](const model::RunFont& f) { return f.italic; },
                   [](model::RichRun& r, bool on) { r.italic = on ? 1 : 0; });
-  add(Make("Underline", TR("Underline"), icon::Underline, "Ctrl+U", TR("Underline your text."), true)).execute =
-      char_toggle(TR("Underline"), [](model::Style& x, bool on) { x.underline = on ? model::Underline::Single : model::Underline::None; },
+  // an active cell in an accounting format (Comma Style) is underlined the accounting way (Excel 16, measured through
+  // ExecuteMso 2026-12-01)
+  auto accounting = [&s] {
+    const model::Style* st = ActiveStyle(s);
+    if (!st) return false;
+    const std::string& code = s.snap->wb.styles->NumberFormat(*st);
+    return code.find("* #") != std::string::npos || code.find("$* ") != std::string::npos;
+  };
+  add(Make("Underline", TR("Underline"), icon::Underline, "Ctrl+U", TR("Underline your text."), true)).execute = [char_toggle, accounting](Command& c) {
+    const model::Underline u = accounting() ? model::Underline::SingleAccounting : model::Underline::Single;
+    char_toggle(TR("Underline"), [u](model::Style& x, bool on) { x.underline = on ? u : model::Underline::None; },
                   [](const model::RunFont& f) { return f.underline != model::Underline::None; },
-                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Single : model::Underline::None); });
+                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Single : model::Underline::None); })(c);
+  };
   // a toggle like Underline (Excel): Double Underline on a double-underlined cell takes it off
-  add(Make("UnderlineDouble", TR("Double Underline"), icon::Underline, "", "", true)).execute =
-      char_toggle(TR("Double Underline"), [](model::Style& x, bool on) { x.underline = on ? model::Underline::Double : model::Underline::None; },
+  add(Make("UnderlineDouble", TR("Double Underline"), icon::Underline, "", "", true)).execute = [char_toggle, accounting](Command& c) {
+    const model::Underline u = accounting() ? model::Underline::DoubleAccounting : model::Underline::Double;
+    char_toggle(TR("Double Underline"), [u](model::Style& x, bool on) { x.underline = on ? u : model::Underline::None; },
                   [](const model::RunFont& f) { return f.underline == model::Underline::Double; },
-                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Double : model::Underline::None); });
+                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Double : model::Underline::None); })(c);
+  };
   add(Make("Strikethrough", TR("Strikethrough"), nullptr, "Ctrl+5", "", true)).execute =
       char_toggle(TR("Strikethrough"), [](model::Style& x, bool on) { x.strike = on; }, [](const model::RunFont& f) { return f.strike; },
                   [](model::RichRun& r, bool on) { r.strike = on ? 1 : 0; });
@@ -706,7 +723,10 @@ void RegisterCommands(AppState& s) {
 
   // ---- Home -> Alignment ----
   auto halign = [&](const char* id, const char* label, const char* ic, model::HAlign a) {
-    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) { x.halign = on ? a : model::HAlign::General; });
+    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) {
+      x.halign = on ? a : model::HAlign::General;
+      if (x.halign == model::HAlign::General || x.halign == model::HAlign::Center) x.indent = 0;  // (Excel 16, measured)
+    });
   };
   auto valign = [&](const char* id, const char* label, const char* ic, model::VAlign a) {
     add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) { x.valign = on ? a : model::VAlign::Bottom; });
@@ -785,7 +805,12 @@ void RegisterCommands(AppState& s) {
           for (const Rect& a : areas) {
             bool merged = false;
             if (!unmerge && center) {
-              for (const Rect& m : *d.S(sheet)->merges) merged = merged || m == a;
+              // (an area that holds a merged cell is unmerged too: measured through ExecuteMso 2026-12-01)
+              for (const Rect& m : *d.S(sheet)->merges) merged = merged || a.Contains(m);
+            }
+            if (!unmerge && center && a.IsCell()) {  // one cell is centered (Excel 16, measured through ExecuteMso 2026-12-01)
+              d.ModifyStyle(sheet, a, [](model::Style& x) { x.halign = model::HAlign::Center, x.indent = 0; });
+              continue;
             }
             if (unmerge || merged) d.Unmerge(sheet, a);  // Merge & Center again = unmerge
             else d.Merge(sheet, a, across, center);
@@ -799,7 +824,7 @@ void RegisterCommands(AppState& s) {
         for (const Rect& a : areas) {
           if (a.Count() > 1000000) continue;
           bool already = false;
-          for (const Rect& m : *sh->merges) already = already || m == a;
+          for (const Rect& m : *sh->merges) already = already || (center ? a.Contains(m) : m == a);
           if (already && center) continue;  // Merge & Center on a merged area unmerges it
           // Merge Across merges each row on its own
           int count = 0;

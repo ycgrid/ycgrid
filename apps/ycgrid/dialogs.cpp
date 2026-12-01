@@ -1585,9 +1585,9 @@ void DrawFormatCells(AppState& s) {
         put(Rect{a.r1, a.c0, a.r1, a.c1}, model::kBottom, 1);
         put(Rect{a.r0, a.c0, a.r1, a.c0}, model::kLeft, 2);
         put(Rect{a.r0, a.c1, a.r1, a.c1}, model::kRight, 3);
-        // a cleared outline edge also comes off the neighbour that draws the same line
+        // an outline edge set or cleared takes the place of the neighbour's on the same line
         auto clear_outside = [&](const Rect& r, int edge, int e) {
-          if (edges[e] == 2) d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[edge] = {}; });
+          if (edges[e]) d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[edge] = {}; });
         };
         if (a.r0 > 0) clear_outside(Rect{a.r0 - 1, a.c0, a.r0 - 1, a.c1}, model::kBottom, 0);
         clear_outside(Rect{a.r1 + 1, a.c0, a.r1 + 1, a.c1}, model::kTop, 1);
@@ -1595,7 +1595,7 @@ void DrawFormatCells(AppState& s) {
         clear_outside(Rect{a.r0, a.c1 + 1, a.r1, a.c1 + 1}, model::kLeft, 3);
         // a single cell row / column: no inside line was asked for, its outline edges came from the rim passes
       }
-      for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+      for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
     });
   }

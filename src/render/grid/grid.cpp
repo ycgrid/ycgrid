@@ -2,6 +2,7 @@
 // grid.cpp - the grid: drawing (panes, formats, borders, merged cells, overflowing text) and input (selection, editing, scrolling)
 #include "grid/grid.h"
 #include "model/cell_layout.h"
+#include "model/cf_icons.h"
 #include "core/i18n.h"
 
 #include "engine/error_check.h"
@@ -393,116 +394,14 @@ const model::Style& BaseStyle(Ctx& c, uint32_t r, uint32_t col) {
 // effective style (with conditional formatting); vis returns the conditional-format result (nullptr when none)
 // an icon of a conditional-format icon set in box b (index 0 = the lowest icon of the set)
 void DrawCfIcon(ImDrawList* dl, const ImRect& b, int style, int index) {
-  const int n = model::IconSetCount(style);
-  const ImU32 red = IM_COL32(0xE0, 0x3C, 0x31, 255), yellow = IM_COL32(0xF4, 0xB4, 0x00, 255), green = IM_COL32(0x2E, 0x9E, 0x44, 255);
-  const ImU32 gray = IM_COL32(0x80, 0x80, 0x80, 255), black = IM_COL32(0x30, 0x30, 0x30, 255), pink = IM_COL32(0xF0, 0x9A, 0x9A, 255);
-  const ImU32 blue = IM_COL32(0x2F, 0x6E, 0xC4, 255);
   const ImVec2 c = b.GetCenter();
   const float s = std::min(b.GetWidth(), b.GetHeight()) * 0.5f;
-  // color from red (lowest) to green (highest)
-  auto ryg = [&](int i) { return n == 3 ? (i == 0 ? red : i == 1 ? yellow : green) : (i == 0 ? red : i == n - 1 ? green : yellow); };
-  // arrow pointing at angle (radians, 0 = right, -pi/2 = up)
-  auto arrow = [&](float ang, ImU32 col) {
-    const ImVec2 d(std::cos(ang), std::sin(ang)), nrm(-d.y, d.x);
-    const ImVec2 tip(c.x + d.x * s, c.y + d.y * s), base(c.x - d.x * s, c.y - d.y * s);
-    const ImVec2 neck(c.x + d.x * s * 0.05f, c.y + d.y * s * 0.05f);
-    dl->AddTriangleFilled(tip, ImVec2(neck.x + nrm.x * s * 0.85f, neck.y + nrm.y * s * 0.85f), ImVec2(neck.x - nrm.x * s * 0.85f, neck.y - nrm.y * s * 0.85f), col);
-    dl->AddLine(base, neck, col, std::max(2.0f, s * 0.55f));
-  };
-  const float pi = 3.14159265f;
-  switch (style) {
-    case model::kIcon3Arrows: case model::kIcon3ArrowsGray: case model::kIcon4Arrows: case model::kIcon4ArrowsGray: case model::kIcon5Arrows: case model::kIcon5ArrowsGray: {
-      const bool g = style == model::kIcon3ArrowsGray || style == model::kIcon4ArrowsGray || style == model::kIcon5ArrowsGray;
-      const float ang = n == 3 ? (index == 0 ? pi / 2 : index == 1 ? 0.0f : -pi / 2) : (pi / 2 - pi * static_cast<float>(index) / static_cast<float>(n - 1));
-      arrow(ang, g ? gray : ryg(index));
-      break;
-    }
-    case model::kIcon3Flags: {
-      const ImU32 col = ryg(index);
-      dl->AddLine(ImVec2(c.x - s * 0.6f, c.y - s), ImVec2(c.x - s * 0.6f, c.y + s), black, std::max(1.0f, s * 0.15f));
-      dl->AddTriangleFilled(ImVec2(c.x - s * 0.55f, c.y - s), ImVec2(c.x + s * 0.9f, c.y - s * 0.45f), ImVec2(c.x - s * 0.55f, c.y + s * 0.1f), col);
-      break;
-    }
-    case model::kIcon3TrafficLights1: case model::kIcon3TrafficLights2: case model::kIcon4TrafficLights: case model::kIcon4RedToBlack: {
-      ImU32 col = ryg(index);
-      if (style == model::kIcon4TrafficLights) col = index == 0 ? black : index == 1 ? red : index == 2 ? yellow : green;
-      if (style == model::kIcon4RedToBlack) col = index == 0 ? black : index == 1 ? gray : index == 2 ? pink : red;
-      if (style == model::kIcon3TrafficLights2) dl->AddRectFilled(ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y + s), black, s * 0.35f);
-      dl->AddCircleFilled(c, s * (style == model::kIcon3TrafficLights2 ? 0.72f : 0.95f), col);
-      break;
-    }
-    case model::kIcon3Signs: {
-      if (index == 2) dl->AddCircleFilled(c, s * 0.95f, green);
-      else if (index == 1) dl->AddTriangleFilled(ImVec2(c.x, c.y - s), ImVec2(c.x + s, c.y + s * 0.85f), ImVec2(c.x - s, c.y + s * 0.85f), yellow);
-      else dl->AddQuadFilled(ImVec2(c.x, c.y - s), ImVec2(c.x + s, c.y), ImVec2(c.x, c.y + s), ImVec2(c.x - s, c.y), red);
-      break;
-    }
-    case model::kIcon3Symbols: case model::kIcon3Symbols2: {
-      const bool circled = style == model::kIcon3Symbols;
-      const ImU32 col = ryg(index), mark = circled ? IM_COL32_WHITE : col;
-      if (circled) dl->AddCircleFilled(c, s * 0.95f, col);
-      const float w = std::max(1.5f, s * 0.28f), k = s * 0.45f;
-      if (index == 2) {
-        dl->AddLine(ImVec2(c.x - k, c.y), ImVec2(c.x - k * 0.2f, c.y + k * 0.8f), mark, w);
-        dl->AddLine(ImVec2(c.x - k * 0.2f, c.y + k * 0.8f), ImVec2(c.x + k, c.y - k * 0.8f), mark, w);
-      } else if (index == 1) {
-        dl->AddLine(ImVec2(c.x, c.y - k), ImVec2(c.x, c.y + k * 0.3f), mark, w);
-        dl->AddCircleFilled(ImVec2(c.x, c.y + k * 0.85f), w * 0.6f, mark);
-      } else {
-        dl->AddLine(ImVec2(c.x - k, c.y - k), ImVec2(c.x + k, c.y + k), mark, w);
-        dl->AddLine(ImVec2(c.x - k, c.y + k), ImVec2(c.x + k, c.y - k), mark, w);
-      }
-      break;
-    }
-    case model::kIcon4Ratings: case model::kIcon5Ratings: {
-      // signal bars: index + 1 of n bars filled
-      const int bars = n - 1;
-      const float bw = s * 2 / static_cast<float>(bars * 2 - 1);
-      for (int i = 0; i < bars; ++i) {
-        const float x0 = c.x - s + bw * 2 * static_cast<float>(i), h = s * 2 * static_cast<float>(i + 1) / static_cast<float>(bars);
-        dl->AddRectFilled(ImVec2(x0, c.y + s - h), ImVec2(x0 + bw, c.y + s), i < index ? blue : IM_COL32(0xC8, 0xC8, 0xC8, 255));
-      }
-      break;
-    }
-    case model::kIcon5Quarters: {
-      dl->AddCircle(c, s * 0.9f, black, 0, std::max(1.0f, s * 0.12f));
-      if (index > 0) {
-        dl->PathLineTo(c);
-        dl->PathArcTo(c, s * 0.9f, -pi / 2, -pi / 2 + 2 * pi * static_cast<float>(index) / 4.0f, 24);
-        dl->PathFillConvex(black);
-      }
-      break;
-    }
-    case model::kIcon3Stars: {
-      ImVec2 pts[10];
-      for (int i = 0; i < 10; ++i) {
-        const float a = -pi / 2 + pi * static_cast<float>(i) / 5.0f, rr = i % 2 ? s * 0.42f : s;
-        pts[i] = ImVec2(c.x + std::cos(a) * rr, c.y + std::sin(a) * rr);
-      }
-      const ImU32 gold = IM_COL32(0xF4, 0xB4, 0x00, 255);
-      if (index > 0) {
-        if (index == 1) dl->PushClipRect(ImVec2(c.x - s, c.y - s), ImVec2(c.x, c.y + s), true);
-        dl->AddConcavePolyFilled(pts, 10, gold);
-        if (index == 1) dl->PopClipRect();
-      }
-      dl->AddPolyline(pts, 10, gold, std::max(1.0f, s * 0.1f), ImDrawFlags_Closed);
-      break;
-    }
-    case model::kIcon3Triangles: {
-      if (index == 2) dl->AddTriangleFilled(ImVec2(c.x, c.y - s * 0.8f), ImVec2(c.x + s * 0.8f, c.y + s * 0.5f), ImVec2(c.x - s * 0.8f, c.y + s * 0.5f), green);
-      else if (index == 1) dl->AddRectFilled(ImVec2(c.x - s * 0.7f, c.y - s * 0.18f), ImVec2(c.x + s * 0.7f, c.y + s * 0.18f), yellow);
-      else dl->AddTriangleFilled(ImVec2(c.x - s * 0.8f, c.y - s * 0.5f), ImVec2(c.x + s * 0.8f, c.y - s * 0.5f), ImVec2(c.x, c.y + s * 0.8f), red);
-      break;
-    }
-    case model::kIcon5Boxes: {
-      const float q = s * 0.95f;
-      for (int i = 0; i < 4; ++i) {
-        const float x0 = i % 2 ? c.x + 0.5f : c.x - q, y0 = i / 2 ? c.y + 0.5f : c.y - q;
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + q - 0.5f, y0 + q - 0.5f), i < index ? blue : IM_COL32(0xC8, 0xC8, 0xC8, 255));
-      }
-      break;
-    }
-    default: dl->AddCircleFilled(c, s * 0.9f, ryg(index)); break;
+  std::vector<ImVec2> pts;
+  for (const model::IconPart& p : model::CfIconParts(style, index)) {
+    pts.clear();
+    for (const auto& [x, y] : p.points) pts.emplace_back(c.x + x * s, c.y + y * s);
+    if (p.convex) dl->AddConvexPolyFilled(pts.data(), static_cast<int>(pts.size()), ToCol(p.color));
+    else dl->AddConcavePolyFilled(pts.data(), static_cast<int>(pts.size()), ToCol(p.color));
   }
 }
 
@@ -1405,7 +1304,8 @@ void DrawPane(Ctx& c, const Pane& p) {
         // icon set: the icon at the left of the cell (centered when the value is hidden)
         const float sz = std::min(rl.size - 4.0f, 16.0f * c.zoom * Dpi());
         if (sz >= 4.0f) {
-          const float x0 = cfv->icon_only ? cl.pos + (cl.size - sz) * 0.5f : cl.pos + 2.0f, y0 = rl.pos + (rl.size - sz) * 0.5f;
+          const float x0 = cfv->icon_only ? cl.pos + (cl.size - sz) * 0.5f : cl.pos + 2.0f;  // (beside the text, where it is)
+          const float y0 = st.valign == model::VAlign::Top ? rl.pos + 2.0f : st.valign == model::VAlign::Bottom ? rl.pos + rl.size - sz - 2.0f : rl.pos + (rl.size - sz) * 0.5f;
           DrawCfIcon(dl, ImRect(x0, y0, x0 + sz, y0 + sz), cfv->icon_style, cfv->icon);
         }
       }
@@ -1670,6 +1570,17 @@ static std::vector<Rect> CutAreas(const std::vector<Rect>& areas, const Rect& cu
   return kept;
 }
 
+// the mode the areas make: whole rows or columns only when every area is (whole rows beside cells are cells: taken as
+// rows, what came next was done to the other areas' whole rows, data nobody selected)
+static SelectMode ModeOfAreas(const std::vector<Rect>& areas, int64_t row_limit, int64_t col_limit) {
+  bool rows_all = true, cols_all = true;
+  for (const Rect& a : areas) {
+    rows_all = rows_all && a.c0 == 0 && a.c1 >= col_limit - 1;
+    cols_all = cols_all && a.r0 == 0 && a.r1 >= row_limit - 1;
+  }
+  return rows_all && cols_all ? SelectMode::All : rows_all ? SelectMode::Rows : cols_all ? SelectMode::Cols : SelectMode::Cells;
+}
+
 // the selection becomes these areas, the last one's first cell the active one wherever it was before (Excel 16, measured)
 static void ReplaceAreas(Selection& sel, std::vector<Rect> areas, int64_t row_limit, int64_t col_limit) {
   sel.excel_order.clear();
@@ -1677,12 +1588,8 @@ static void ReplaceAreas(Selection& sel, std::vector<Rect> areas, int64_t row_li
   sel.act_r = sel.anc_r = sel.areas.back().r0;
   sel.act_c = sel.anc_c = sel.areas.back().c0;
   sel.in_r = sel.in_c = UINT32_MAX;
-  bool rows_all = true, cols_all = true;
-  for (const Rect& a : sel.areas) {
-    rows_all = rows_all && a.c0 == 0 && a.c1 >= col_limit - 1;
-    cols_all = cols_all && a.r0 == 0 && a.r1 >= row_limit - 1;
-  }
-  sel.mode = rows_all && cols_all ? SelectMode::All : rows_all ? SelectMode::Rows : cols_all ? SelectMode::Cols : SelectMode::Cells;
+  sel.mode = ModeOfAreas(sel.areas, row_limit, col_limit);
+  sel.as_is = sel.areas;
 }
 
 core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel) {
@@ -1711,6 +1618,7 @@ void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
   if (!extend) {
     s.anc_r = r;
     s.anc_c = c;
+    s.as_is.clear();
     s.areas.assign(1, Rect::Cell(r, c));
   }
   s.act_r = r;
@@ -1721,6 +1629,7 @@ void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
 
 void SelectRange(GridView& view, const Rect& r) {
   view.sel.in_r = view.sel.in_c = UINT32_MAX;
+  view.sel.as_is.clear();
   view.sel.areas.assign(1, r);
   view.sel.anc_r = r.r0;
   view.sel.anc_c = r.c0;
@@ -1740,12 +1649,29 @@ void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet) {
   if (rows_all && cols_all) s.mode = SelectMode::All;
   else if (rows_all) s.mode = SelectMode::Cols;
   else if (cols_all) s.mode = SelectMode::Rows;
+  // whole rows or columns given by their address (Go To, the Name Box, Select) take in the merged cells they cross, where a
+  // click on their header doesn't (Excel 16, measured 2026-12-01: Range("4:4").Select beside B3:C4 merged is 2:4)
+  for (Rect& a : s.areas) {
+    const bool rows = a.c0 == 0 && a.c1 >= sheet.col_limit - 1, cols = a.r0 == 0 && a.r1 >= sheet.row_limit - 1;
+    if (rows == cols) continue;
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (const Rect& m : *sheet.merges) {
+        uint32_t &lo = rows ? a.r0 : a.c0, &hi = rows ? a.r1 : a.c1;
+        const uint32_t m0 = rows ? m.r0 : m.c0, m1 = rows ? m.r1 : m.c1;
+        if (m1 < lo || m0 > hi || (m0 >= lo && m1 <= hi)) continue;
+        lo = std::min(lo, m0), hi = std::max(hi, m1);
+        grew = true;
+      }
+    }
+  }
 }
 
 void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
   if (areas.empty()) return;
   sel.excel_order = areas.size() > 1 ? areas : std::vector<Rect>{};
   std::rotate(areas.begin(), areas.begin() + 1, areas.end());
+  sel.as_is.clear();
   sel.areas = std::move(areas);
   sel.anc_r = sel.act_r = sel.areas.back().r0;
   sel.anc_c = sel.act_c = sel.areas.back().c0;
@@ -1863,7 +1789,10 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
   // an area whose rows or columns are all hidden has no cell to land on
   if (sel.areas.size() == 1 && (shown(*sheet.rows, a.r0, 1, a.r0, a.r1) < 0 || shown(*sheet.cols, a.c0, 1, a.c0, a.c1) < 0)) return;
   for (int guard = 0; guard < 100000; ++guard) {
-    const Rect m = merge_at(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
+    // backwards the cells are passed one by one, a merged cell taken at its first one (measured by keys 2026-12-01: Shift+Tab
+    // over B2:D5 with B3:C4 merged: D5 C5 B5 D4 D3 B3 D2); from its first cell the step leaves it whole
+    const Rect mm = merge_at(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
+    const Rect m = fwd || (mm.r0 == r && mm.c0 == c) ? mm : Rect::Cell(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
     bool wrap = false;
     if (down) {
       int64_t n = shown(*sheet.rows, fwd ? int64_t{m.r1} + 1 : int64_t{m.r0} - 1, fwd ? 1 : -1, a.r0, a.r1);
@@ -1899,7 +1828,9 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     }
     if (r == sel.act_r && c == sel.act_c) break;  // all the way round: nothing else to land on
     const Rect dm = merge_at(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
-    if (dm.r0 == r && dm.c0 == c && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
+    // a merged cell the area cuts is passed over whole (measured by keys 2026-12-01: F:F over F2:G3 merged, Enter from F1 is F4)
+    const bool cut = !a.Contains(dm);
+    if (dm.r0 == r && dm.c0 == c && !cut && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
   }
   sel.act_r = static_cast<uint32_t>(r);
   sel.act_c = static_cast<uint32_t>(c);
@@ -2517,11 +2448,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   if (selst.mode == SelectMode::Cells && !sheet.merges->empty()) {
     // the selection kept takes in the merged cells it touches, whole, however it was made (a drag, Shift+arrows, the
     // Name Box): Excel's Selection over A1 and a merged B2:C3 is A1:C3
-    for (Rect& a : selst.areas) {
-      if ((a.r0 == 0 && a.r1 >= row_limit - 1) || (a.c0 == 0 && a.c1 >= col_limit - 1)) continue;  // (whole lines stay as they are)
-      a = expand_merges(a);
-    }
+    auto grow = [&](Rect& a) {
+      if ((a.r0 == 0 && a.r1 >= row_limit - 1) || (a.c0 == 0 && a.c1 >= col_limit - 1)) return;  // (whole lines stay as they are)
+      if (!selst.AsIs(a)) a = expand_merges(a);
+    };
+    for (Rect& a : selst.areas) grow(a);
+    for (Rect& a : selst.excel_order) grow(a);
   }
+  if (!selst.as_is.empty()) {
+    std::erase_if(selst.as_is, [&](const Rect& a) { return std::find(selst.areas.begin(), selst.areas.end(), a) == selst.areas.end(); });
+  }
+  // the order Excel lists the areas in follows the active area while keys change it: read only when it mattered, it was
+  // lost once Enter had moved on from a changed area (Shift+Home, then Enter)
+  if (!selst.excel_order.empty() && selst.areas.size() <= 256) selst.excel_order = AreasInExcelOrder(selst);
   if (!sheet.merges->empty() && !edit.active) {
     // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
     // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
@@ -2545,7 +2484,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       a.r1 = static_cast<uint32_t>(row_limit - 1);
     }
     const bool lines = (a.r0 == 0 && a.r1 >= row_limit - 1) || (a.c0 == 0 && a.c1 >= col_limit - 1);
-    sel_areas.push_back(selst.mode == SelectMode::Cells && !lines ? expand_merges(a) : a);
+    sel_areas.push_back(selst.mode == SelectMode::Cells && !lines && !selst.AsIs(a) ? expand_merges(a) : a);
   }
   Rect act_cell = Rect::Cell(selst.act_r, selst.act_c);
   for (const Rect& mm : *sheet.merges) {
@@ -3027,6 +2966,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     *c = static_cast<uint32_t>(hit_col(*p, m.x));
   };
 
+  auto merge_at = [&](uint32_t r, uint32_t c) {
+    for (const Rect& m : *sheet.merges) {
+      if (m.Contains(r, c)) return m;
+    }
+    return Rect::Cell(r, c);
+  };
+
   // point mode: clicking a cell while typing a formula inserts a reference
   const bool pointing = edit.active && CanInsertRef(edit);
   // whole: 1 whole columns (B:D), 2 whole rows (3:5), as a header click inserts them
@@ -3075,7 +3021,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (sheet.id != edit.sheet) ref = core::QuoteSheetName(sheet.name) + "!" + ref;
     // a PivotTable's value (GETPIVOTDATA), a table's part (Table1[Px]): the app's text for what is pointed at; a box
     // dragged keeps its kind of reference
-    if (whole == 0 && !edit.box_drag && opt.point_text) {
+    // (one added by Ctrl+click is plain A1, in a table too: Excel 16, measured by clicks 2026-12-01)
+    if (whole == 0 && !edit.box_drag && edit.comma_at < 0 && opt.point_text) {
       if (std::string t = opt.point_text(sheet.id, rr); !t.empty()) ref = std::move(t);
     }
     // Ctrl+click's comma: the edit box writes back its own text the frame the click takes its focus, dropping the
@@ -3178,6 +3125,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.kp_c = c;
         insert_ref(edit.kp_ar, edit.kp_ac, r, c);
       } else {
+        const Rect whole = merge_at(r, c);  // a merged cell is pointed at by its first cell (measured by clicks)
+        r = whole.r0, c = whole.c0;
         ctrl_comma();
         edit.ref_dragging = true;
         edit.ref_r0 = r;
@@ -3210,6 +3159,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       const uint32_t nr = static_cast<uint32_t>(std::clamp<int64_t>(int64_t{r} - edit.box_grab_r, 0, std::max<int64_t>(0, row_limit - 1 - edit.box_h)));
       const uint32_t nc = static_cast<uint32_t>(std::clamp<int64_t>(int64_t{c} - edit.box_grab_c, 0, std::max<int64_t>(0, col_limit - 1 - edit.box_w)));
       insert_ref(nr, nc, nr + edit.box_h, nc + edit.box_w);
+    } else if (const Rect from = merge_at(edit.ref_r0, edit.ref_c0); from.Contains(r, c) && !from.IsCell()) {
+      insert_ref(edit.ref_r0, edit.ref_c0, edit.ref_r0, edit.ref_c0);  // still on the merged cell the drag began on
     } else {
       edit.kp_r = r;
       edit.kp_c = c;
@@ -3363,6 +3314,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     } else if (pointed_now) {
       // already handled above
     } else if (pointing && (edit.sheet != sheet.id || !(r == edit.r && c == edit.c))) {
+      const Rect whole = merge_at(r, c);
+      r = whole.r0, c = whole.c0;
       edit.ref_dragging = true;
       edit.ref_r0 = r;
       edit.ref_c0 = c;
@@ -3378,7 +3331,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // add a selection area (Ctrl+click, or Shift+F8's Add to Selection); a Ctrl+click on selected cells takes
         // them out of the selection when the button goes up (Excel)
         bool on_selected = false;
-        for (const Rect& sa : sel_areas) on_selected = on_selected || sa.Contains(r, c);
+        for (const Rect& sa : sel_areas) on_selected = on_selected || sa.Contains(merge_at(r, c));  // (a merged cell: all of it)
         view.deselecting = on_selected && io.KeyCtrl && !view.add_mode;
         // the areas are listed in the order they were picked, whichever is the active one (Excel 16, measured by clicks)
         std::vector<Rect> order = AreasInExcelOrder(selst);
@@ -3394,6 +3347,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // Shift+click extends from the active cell (Excel), also one Tab or Enter moved inside the selection
         if (io.KeyShift || view.extend_mode) selst.anc_r = selst.act_r, selst.anc_c = selst.act_c;
         SelectCell(view, r, c, io.KeyShift || view.extend_mode);
+        if (io.KeyShift && !view.extend_mode && !sheet.merges->empty()) {
+          // to the merged cell clicked, whole, without growing over the merged cells it cuts (Excel 16, measured by clicks)
+          selst.areas.back() = Rect::Cell(selst.anc_r, selst.anc_c).Union(merge_at(r, c));
+          selst.as_is.push_back(selst.areas.back());
+        }
       }
       if (!opt.selectable || opt.selectable(r, c)) {
         view.dragging = true;
@@ -3710,9 +3668,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.areas.assign(1, line);
         }
         if (!off) {
-          selst.mode = SelectMode::Cols;
+          const Rect old = selst.areas.back();
           selst.areas.back() = Rect{0, std::min(selst.anc_c, c), static_cast<uint32_t>(row_limit - 1), std::max(selst.anc_c, c)};
-          if (selst.excel_order.size() == selst.areas.size()) selst.excel_order.back() = selst.areas.back();
+          // (a Shift+click's area keeps its place in the list, whichever it is: the active one is the grid's last)
+          if (selst.excel_order.size() == selst.areas.size()) {
+            for (Rect& x : selst.excel_order) {
+              if (x == old) x = selst.areas.back();
+            }
+          }
+          selst.mode = ModeOfAreas(selst.areas, row_limit, col_limit);
           view.dragging = true;
         }
         act.selection_changed = true;
@@ -3725,7 +3689,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetTooltip("%s", tip);
       const float x = view.resize_start_mouse + static_cast<float>((view.resize_preview - view.resize_start_size) * sc);
       dl->AddRectFilled(ImVec2(x - 1, cells.Min.y), ImVec2(x, cells.Max.y), IM_COL32(0x40, 0x40, 0x40, 255));
-    } else if (ImGui::IsItemActive() && selst.mode == SelectMode::Cols && view.dragging) {
+    } else if (ImGui::IsItemActive() && view.dragging) {
       const Pane* p = pane_at(ImVec2(io.MousePos.x, cells.Min.y + 1));
       const uint32_t c = static_cast<uint32_t>(hit_col(*p, io.MousePos.x));
       selst.areas.back() = Rect{0, std::min(selst.anc_c, c), static_cast<uint32_t>(row_limit - 1), std::max(selst.anc_c, c)};
@@ -3812,9 +3776,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.areas.assign(1, line);
         }
         if (!off) {
-          selst.mode = SelectMode::Rows;
+          const Rect old = selst.areas.back();
           selst.areas.back() = Rect{std::min(selst.anc_r, r), 0, std::max(selst.anc_r, r), static_cast<uint32_t>(col_limit - 1)};
-          if (selst.excel_order.size() == selst.areas.size()) selst.excel_order.back() = selst.areas.back();
+          // (a Shift+click's area keeps its place in the list, whichever it is: the active one is the grid's last)
+          if (selst.excel_order.size() == selst.areas.size()) {
+            for (Rect& x : selst.excel_order) {
+              if (x == old) x = selst.areas.back();
+            }
+          }
+          selst.mode = ModeOfAreas(selst.areas, row_limit, col_limit);
           view.dragging = true;
         }
         act.selection_changed = true;
@@ -3825,7 +3795,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetTooltip(TR("Height: %.2f (%d pixels)"), view.resize_preview * 0.75, view.resize_preview);
       const float y = view.resize_start_mouse + static_cast<float>((view.resize_preview - view.resize_start_size) * sc);
       dl->AddRectFilled(ImVec2(cells.Min.x, y - 1), ImVec2(cells.Max.x, y), IM_COL32(0x40, 0x40, 0x40, 255));
-    } else if (ImGui::IsItemActive() && selst.mode == SelectMode::Rows && view.dragging) {
+    } else if (ImGui::IsItemActive() && view.dragging) {
       const Pane* p = pane_at(ImVec2(cells.Min.x + 1, io.MousePos.y));
       const uint32_t r = static_cast<uint32_t>(hit_row(*p, io.MousePos.y));
       selst.areas.back() = Rect{std::min(selst.anc_r, r), 0, std::max(selst.anc_r, r), static_cast<uint32_t>(col_limit - 1)};
@@ -3955,14 +3925,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     };
     // the mode the areas make: whole rows or columns only when every area is (one area of whole rows beside cells is
     // cells, so commands on rows don't take the other areas' rows)
-    auto mode_of_areas = [&] {
-      bool rows_all = true, cols_all = true;
-      for (const Rect& a : selst.areas) {
-        rows_all = rows_all && a.c0 == 0 && a.c1 >= col_limit - 1;
-        cols_all = cols_all && a.r0 == 0 && a.r1 >= row_limit - 1;
-      }
-      return rows_all && cols_all ? SelectMode::All : rows_all ? SelectMode::Rows : cols_all ? SelectMode::Cols : SelectMode::Cells;
-    };
+    auto mode_of_areas = [&] { return ModeOfAreas(selst.areas, row_limit, col_limit); };
     const bool jump = key_ctrl || view.end_mode;  // End, then an arrow: as Ctrl+arrow
     // target: where the moving edge (the argument) goes; the area's columns (rows) stay
     auto extend = [&](bool rows_dim, int dir, const std::function<int64_t(uint32_t)>& target) {
@@ -4028,12 +3991,6 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     const bool end_before_keys = view.end_mode;
     bool arrow = false;
     // a merged cell is one cell for the keys: a step starts from its far edge, and lands on a merge's top-left cell
-    auto merge_at = [&](uint32_t mr, uint32_t mc) {
-      for (const Rect& mm : *sheet.merges) {
-        if (mm.Contains(mr, mc)) return mm;
-      }
-      return Rect::Cell(mr, mc);
-    };
     const Rect am = merge_at(r, c);
     const core::CellPos came = CameIn(sheet, selst);  // out of a merged cell along the row or column the keys came in by
     auto step_to = [&](int64_t nr, int64_t nc) {
@@ -4635,10 +4592,25 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
             return Rect::Cell(static_cast<uint32_t>(mr), static_cast<uint32_t>(mc));
           };
           const Rect from = act.point_extend ? Rect::Cell(kr, kc) : merged(nr, nc);
-          if (dirn == 1) nr = step(*sheet.rows, from.r1, +1, row_limit);
-          if (dirn == 2) nr = step(*sheet.rows, from.r0, -1, row_limit);
-          if (dirn == 3) nc = step(*sheet.cols, from.c1, +1, col_limit);
-          if (dirn == 4) nc = step(*sheet.cols, from.c0, -1, col_limit);
+          auto move = [&](const Rect& f) {
+            if (dirn == 1) nr = step(*sheet.rows, f.r1, +1, row_limit);
+            if (dirn == 2) nr = step(*sheet.rows, f.r0, -1, row_limit);
+            if (dirn == 3) nc = step(*sheet.cols, f.c1, +1, col_limit);
+            if (dirn == 4) nc = step(*sheet.cols, f.c0, -1, col_limit);
+          };
+          move(from);
+          if (dirn <= 4 && act.point_extend && !sheet.merges->empty()) {
+            // the reference grows over the merged cells it touches, and the key goes on past them (measured by keys:
+            // =SUM( B2, Shift+Down twice beside B3:C4 merged is SUM(B2:C5))
+            auto grown = [&](int64_t er, int64_t ec) {
+              return expand_merges(Rect::Cell(edit.kp_ar, edit.kp_ac).Union(Rect::Cell(static_cast<uint32_t>(er), static_cast<uint32_t>(ec))));
+            };
+            const Rect before = grown(kr, kc);
+            for (int64_t pr = -1, pc = -1; grown(nr, nc) == before && (pr != nr || pc != nc);) {
+              pr = nr, pc = nc;
+              move(Rect::Cell(static_cast<uint32_t>(nr), static_cast<uint32_t>(nc)));
+            }
+          }
           if (dirn <= 4 && !act.point_extend) {
             const Rect to = merged(nr, nc);
             nr = to.r0, nc = to.c0;
@@ -4676,6 +4648,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           const Rect td = point_table->Data();
           if (dirn == 8) insert_ref(td.r0, edit.kp_ac, td.r1, edit.kp_c);
           else insert_ref(edit.kp_ar, td.c0, edit.kp_r, td.c1);
+        } else if (const Rect g = expand_merges(Rect::Cell(edit.kp_ar, edit.kp_ac).Union(Rect::Cell(edit.kp_r, edit.kp_c)));
+                   dirn <= 4 && act.point_extend && !sheet.merges->empty() && !(g == merge_at(edit.kp_ar, edit.kp_ac))) {
+          insert_ref(g.r0, g.c0, g.r1, g.c1);
         } else {
           insert_ref(edit.kp_ar, edit.kp_ac, edit.kp_r, edit.kp_c, dirn == 8 ? 1 : dirn == 9 ? 2 : 0);
         }

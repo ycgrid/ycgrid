@@ -1255,10 +1255,34 @@ void RegisterRuleCommands(AppState& s) {
       return;
     }
     Rect r = SelRect(s);
+    if (SelAreas(s).size() > 1) {  // (Excel 16, measured by keys 2026-12-01: refused, cells and whole rows alike)
+      s.ShowError("YCGrid", TR("This command can't be used on multiple selections."));
+      return;
+    }
+    const bool r_rows = r.c0 == 0 && r.c1 >= sh->col_limit - 1, r_cols = r.r0 == 0 && r.r1 >= sh->row_limit - 1, lines = r_rows || r_cols;
     bool one = r.IsCell();
     for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
     if (one) r = engine::CurrentRegion(*sh, r.r0, r.c0);
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
+    if (sh->has_used && lines) {
+      // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
+      r = engine::AutoFilterExtent(*sh, r);
+      auto empty_row = [&](uint32_t at) {
+        for (uint32_t k = r.c0; k <= r.c1; ++k) {
+          if (!sh->IsEmptyCell(at, k)) return false;
+        }
+        return true;
+      };
+      auto empty_col = [&](uint32_t at) {
+        for (uint32_t k = r.r0; k <= r.r1; ++k) {
+          if (!sh->IsEmptyCell(k, at)) return false;
+        }
+        return true;
+      };
+      while (r.r0 < r.r1 && r_cols && empty_row(r.r0)) ++r.r0;
+      while (r.c0 < r.c1 && r_rows && empty_col(r.c0)) ++r.c0;
+      while (r.c1 > r.c0 && r_rows && empty_col(r.c1)) --r.c1;
+    }
     // nothing in it: no filter, as Excel's message says; one blank cell beside a list filters the list, without the
     // blank row or column the cell adds (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
     auto blank = [&](bool row, uint32_t at) {

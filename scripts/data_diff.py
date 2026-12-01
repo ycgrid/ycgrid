@@ -600,6 +600,10 @@ def mso(ws, excel_id, yc_id, M):
         from yc import ui
 
         ui.command(yc_id)
+        if ui.state().get("dialog_text"):  # a question: its default, as Excel's with DisplayAlerts off
+            from yc import _conn
+
+            _conn.current().request("ui.input", {"script": "k:Enter|w:3"})
         return
     ws.Application.CommandBars.ExecuteMso(excel_id)
 
@@ -731,6 +735,76 @@ def run_sortlist(ws, q, M):
     return [x[0] for x in formulas(ws, 8, 1)]
 
 
+# ribbon commands over a selection: Excel's name, YCGrid's
+CMDS = {
+    "Bold": "Bold", "Italic": "Italic", "Underline": "Underline", "UnderlineDouble": "UnderlineDouble", "Strikethrough": "Strikethrough",
+    "BordersAll": "BorderAll", "BorderOutside": "BorderOutside", "BorderNone": "BorderNone", "BorderBottomNoToggle": "BorderBottom",
+    "BorderTopNoToggle": "BorderTop", "BorderLeftNoToggle": "BorderLeft", "BorderRightNoToggle": "BorderRight", "BorderThickOutside": "BorderThickOutside",
+    "BorderDoubleBottom": "BorderDoubleBottom", "BorderThickBottom": "BorderThickBottom", "BorderTopAndBottom": "BorderTopBottom",
+    "BorderTopAndThickBottom": "BorderTopThickBottom", "BorderTopAndDoubleBottom": "BorderTopDoubleBottom",
+    "AlignLeft": "AlignLeft", "AlignCenter": "AlignCenter", "AlignRight": "AlignRight", "AlignTopExcel": "AlignTop", "AlignMiddleExcel": "AlignMiddle",
+    "AlignBottomExcel": "AlignBottom", "WrapText": "WrapText", "IndentIncreaseExcel": "IndentIncrease", "IndentDecreaseExcel": "IndentDecrease",
+    "MergeCenter": "MergeCenter", "MergeCellsAcross": "MergeAcross", "MergeCells": "MergeCells", "UnmergeCells": "UnmergeCells",
+    "FontSizeIncrease": "FontSizeIncrease", "FontSizeDecrease": "FontSizeDecrease", "PercentStyle": "PercentStyle", "CommaStyle": "CommaStyle",
+    "DecimalsIncrease": "DecimalIncrease", "DecimalsDecrease": "DecimalDecrease", "SheetRowsInsert": "InsertRows", "SheetColumnsInsert": "InsertColumns",
+    "SheetRowsDelete": "DeleteRows", "SheetColumnsDelete": "DeleteColumns", "FillDown": "FillDown", "FillRight": "FillRight", "FillUp": "FillUp", "FillLeft": "FillLeft",
+    "RowsHide": "HideRows", "ColumnsHide": "HideColumns", "RowsUnhide": "UnhideRows", "ColumnsUnhide": "UnhideColumns",
+}
+CMD_FORMAT = [c for c in CMDS if not c.startswith(("Sheet", "Fill", "Rows", "Columns"))]
+
+
+def mk_cmd(rng):
+    n = rng.randint(1, 4)
+    steps = []
+    for _ in range(n):
+        c = rng.choice(list(CMDS) if rng.random() < 0.5 else CMD_FORMAT)
+        sels = ["B2", "B2:C4", "A1:D6", "C3", "B2:B5", "A3:D3", "E5:F6", "B3:C4", "A1:D1", "B2,D4", "A1:A2,C1:C2"]
+        steps.append([rng.choice(sels if c.startswith("Merge") else sels + ["2:3", "B:C"]), c])  # (Excel merges a million rows for minutes)
+    return {"state": rng.choice(["list", "list", "merged", "table", "filter", "fmt"]), "steps": steps}
+
+
+def run_cmd(ws, q, M):
+    for i, row in enumerate([["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, "=B2*C2"], ["MSFT", 20, 2.25, "=B3*C3"], ["TSMC", 30, 3, "=B4*C4"], ["NVDA", 40, 4.75, "=B5*C5"], ["AMZN", 50, 5, "=B6*C6"]]):
+        for j, v in enumerate(row):
+            ws.Cells(1 + i, 1 + j).Formula = v
+    ws.Cells.EntireColumn.Hidden = False
+    area = ws.Range("A1:P20")
+    area.Font.Size = 11
+    area.VerticalAlignment = -4107
+    area.ColumnWidth = 12
+    st = q["state"]
+    if st == "merged":
+        ws.Range("B3:C4").Merge()
+    elif st == "table":
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), M, 1)
+    elif st == "filter":
+        ws.Range("A1:D6").AutoFilter(2, ">15")
+    elif st == "fmt":
+        ws.Range("B2:C3").Font.Bold = True
+        ws.Range("B2").HorizontalAlignment = -4108
+        ws.Range("C2:D4").NumberFormat = "0.0%"
+        ws.Range("A1:D1").Borders(9).LineStyle = 1
+        ws.Range("C4").IndentLevel = 1
+    for sel, c in q["steps"]:
+        ws.Range(sel).Select()
+        mso(ws, c, CMDS[c], M)
+    out = []
+    for i in range(1, 9):
+        for j in range(1, 8):
+            x = ws.Cells(i, j)
+            b = [int(x.Borders(k).LineStyle or 0) if x.Borders(k).LineStyle != -4142 else 0 for k in (7, 8, 9, 10)]
+            w = [int(x.Borders(k).Weight) if b[n] else 0 for n, k in enumerate((7, 8, 9, 10))]
+            f = x.Formula
+            f = formula_text(f) if "formula_text" in globals() else str(f if f is not None else "")
+            out.append(f"{x.Address(False, False) if M is None else 'ABCDEFGH'[j - 1] + str(i)} {f}|{en_format(x.NumberFormat)}|{int(bool(x.Font.Bold))}{int(bool(x.Font.Italic))}{int(bool(x.Font.Strikethrough))} u{x.Font.Underline} s{num(x.Font.Size)}"
+                       f"|h{x.HorizontalAlignment} v{x.VerticalAlignment} w{int(bool(x.WrapText))} i{x.IndentLevel} o{x.Orientation}|{b}{w}|{int(bool(x.MergeCells))}")
+    plain = "|General|000 u-4142 s11.0|h1 v-4107 w0 i0 o-4128|[0, 0, 0, 0][0, 0, 0, 0]|0"
+    out = [x.replace(plain, "") for x in out]
+    out.append("rows " + ",".join(str(i) for i in range(1, 9) if ws.Rows(i).Hidden))
+    out.append("cols " + ",".join(str(i) for i in range(1, 8) if ws.Columns(i).Hidden))
+    return out
+
+
 SECTIONS = {n[3:]: (globals()[n], globals()["run_" + n[3:]]) for n in list(globals()) if n.startswith("mk_")}
 
 
@@ -820,6 +894,8 @@ def reset(ws):
 
 def one(ws, section, q, missing):
     """One case on a sheet cleared first: its result, or {"error": text}."""
+    if os.environ.get("YC_DATA_DIFF_LOG"):
+        print(section, q, flush=True)  # (the case a hung Excel waits in)
     reset(ws)
     try:
         r = SECTIONS[section][1](ws, q, missing)
