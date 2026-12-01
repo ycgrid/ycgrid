@@ -1279,7 +1279,8 @@ void RegisterRuleCommands(AppState& s) {
         }
         return true;
       };
-      while (r.r0 < r.r1 && r_cols && empty_row(r.r0)) ++r.r0;
+      const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
+      while (r.r0 < last && empty_row(r.r0)) ++r.r0;
       while (r.c0 < r.c1 && r_rows && empty_col(r.c0)) ++r.c0;
       while (r.c1 > r.c0 && r_rows && empty_col(r.c1)) --r.c1;
     }

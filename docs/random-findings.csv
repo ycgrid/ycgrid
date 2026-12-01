@@ -552,3 +552,5 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,data_diff,21,real,wrong-result,fixed,"A growth series by a factor below 1 ran past its Stop value; a year back from 1900 was the year 3799",tests/unit/test_basics_fill.cpp
 2026-12-01,key_diff,304,real,wrong-result,fixed,"A table's header that looks like a number was edited with an apostrophe; an AutoFilter over a range ending in blank rows lost them",tests/unit/test_basics_fill.cpp
 2026-12-01,sheet_ops,3,real,wrong-result,fixed,"A new sheet's number started again from the sheets there are, not from every sheet made; a sheet moved to where it was wasn't activated",python:test_round8_sheets
+2026-12-01,data_diff,7,real,wrong-result,fixed,"Goal Seek gave up on =EXP(A1), =A1^3 and =1/A1 from many starts where Excel solves them; Consolidate put a later source's new labels at the end",tests/unit/test_basics_fill.cpp
+2026-12-01,key_diff,306,real,data-loss,fixed,"Ctrl+R over several areas, one a row that cuts a merged cell, wrote the first value over the whole row (Excel: nothing); Fill Left and Up over merged cells unmerged them",python:test_excel_keys

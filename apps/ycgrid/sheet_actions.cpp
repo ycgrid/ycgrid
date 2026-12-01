@@ -2591,7 +2591,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
   auto& gv = s.FocusView().sel;
   const uint32_t ar = gv.act_r, ac = gv.act_c;
   render::SelectRange(s.FocusView(), grown);
-  render::NormalizeWholeSelection(s.FocusView(), *sh);
+  render::NormalizeWholeSelection(s.FocusView(), *sh, false);
   if (grown.Contains(ar, ac)) gv.act_r = gv.anc_r = ar, gv.act_c = gv.anc_c = ac;
 }
 
@@ -2639,6 +2639,8 @@ void FillSelection(AppState& s, int dir) {
       }
       s.engine->PostUser(TR("Fill"), [=](Document& d) {
         for (const uint32_t sheet : group) {
+          // (one of them cuts a merged cell: nothing at all, as below)
+          if (std::any_of(areas.begin(), areas.end(), [&](const Rect& x) { return d.CutsMerge(sheet, x); })) continue;
           const Rect line = down_up ? Rect{at, areas[0].c0, at, areas[0].c1} : Rect{areas[0].r0, at, areas[0].r1, at};
           const engine::ClipData clip = d.Copy(sheet, line);
           for (Rect x : areas) {
@@ -2662,6 +2664,9 @@ void FillSelection(AppState& s, int dir) {
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
     // A5:C5,4:4 changes nothing); each took the line before it and wrote over what it held
     if (each.size() > 1 && (dir == 0 || dir == 2 ? a.r0 == a.r1 : a.c0 == a.c1)) continue;
+    // an area that cuts a merged cell (a row among others, a Shift+click's): nothing (Excel 16, measured by clicks 2026-12-01:
+    // Ctrl+R over F4 and row 4 beside B3:C4 merged wrote A4 over the whole row)
+    if ((each.size() > 1 || dir >= 2) && d.CutsMerge(sheet, a)) continue;
     // one line takes the line before it (Ctrl+D on a single row copies the row above)
     const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
                           : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}
@@ -2690,7 +2695,7 @@ void FillSelection(AppState& s, int dir) {
       d.defer_table_growth = false;
     } else if (dir == 2 && d.FillDownShown(sheet, a, true)) {
       // a filtered list: the bottom row went into the rows it shows only (Excel, as Fill Down)
-    } else if (dir >= 2 && d.S(sheet) && std::find(d.S(sheet)->merges->begin(), d.S(sheet)->merges->end(), a) != d.S(sheet)->merges->end()) {
+    } else if (dir >= 2 && d.S(sheet) && std::any_of(d.S(sheet)->merges->begin(), d.S(sheet)->merges->end(), [&](const Rect& m) { return m.Intersects(a); })) {
       // merged cells: nothing (Excel 16 leaves one merged cell as it is, measured through ExecuteMso 2026-12-01)
     } else if (dir == 2 && a.r0 == a.r1 && a.r1 + 1 < core::kMaxRows) {
       // one row takes the row below it, one column the column right of it (Excel 16, measured through ExecuteMso 2026-12-01)

@@ -478,7 +478,7 @@ bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, con
 void SelectRange(GridView& view, const Rect& r);
 // a selection of whole columns (rows, the whole sheet) however it was made (Name Box, Go To, Python) is shown and
 // handled as one (Excel: C:C typed in the Name Box, then Ctrl+- deletes the column)
-void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet);
+void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet, bool by_address = true);
 // select areas listed with the active one first (its first cell active), as Excel's multi-area Select and Go To Special
 // do; the grid keeps the active area last and the order Excel lists them in excel_order
 void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas);

@@ -1628,7 +1628,7 @@ void SelectRange(GridView& view, const Rect& r) {
   view.sel.mode = SelectMode::Cells;
 }
 
-void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet) {
+void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet, bool by_address) {
   Selection& s = view.sel;
   if (s.areas.empty() || s.mode != SelectMode::Cells) return;
   bool rows_all = true, cols_all = true;  // every area spans all rows / all columns
@@ -1641,6 +1641,7 @@ void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet) {
   else if (cols_all) s.mode = SelectMode::Rows;
   // whole rows or columns given by their address (Go To, the Name Box, Select) take in the merged cells they cross, where a
   // click on their header doesn't (Excel 16, measured 2026-12-01: Range("4:4").Select beside B3:C4 merged is 2:4)
+  if (!by_address) return;
   for (Rect& a : s.areas) {
     const bool rows = a.c0 == 0 && a.c1 >= sheet.col_limit - 1, cols = a.r0 == 0 && a.r1 >= sheet.row_limit - 1;
     if (rows == cols) continue;
