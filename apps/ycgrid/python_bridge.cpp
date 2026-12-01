@@ -3070,7 +3070,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (pr.ok) text = formula::ToA1(pr.root, core::CellPos{sr, sc}, &d);
         }
         const std::string inferred = d.InferredFormat(sheet, r.r0, r.c0, std::string_view(vals->s).substr(1));
-        if (!d.SetFormula(sheet, sr, sc, text, &err, engine::kSrcPython)) {
+        if (!found && covered(sr, sc)) {
+          // only cells a merged cell hides: nothing (Excel 16, measured 2026-12-02: C3:C4 of B3:C4 merged)
+        } else if (!d.SetFormula(sheet, sr, sc, text, &err, engine::kSrcPython)) {
           err_code = "E_FORMULA";
         } else {
           if (!d.IsLockedRange(sheet, r)) {

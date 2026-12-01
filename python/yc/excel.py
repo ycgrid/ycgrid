@@ -13573,6 +13573,9 @@ class _Hyperlinks:
         # one link an area of the anchor (Excel 16, measured 2026-11-28: A1:B2,D4:E5 as the anchor gives the range two
         # links); only the first area got one
         for a in Anchor._areas:
+            if _has_merges(Anchor._sheet):  # a cell a merged cell hides: the merged cell
+                m = _rq("range.merge_area", sheet=Anchor._sheet, row=a[0], col=a[1])
+                a = (m[0], m[1], max(a[2], m[0]), max(a[3], m[1]))
             p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=str(Address or ""), sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
             if TextToDisplay is not None:
                 p["text"] = str(TextToDisplay)
