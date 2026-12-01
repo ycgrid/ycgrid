@@ -10328,7 +10328,14 @@ def _theme_tag(index, tint=0.0) -> int:
     if not 1 <= index <= 12:
         raise ApplicationDefinedError(f"ThemeColor must be 1..12: {index}")
     t = int(round(max(-1.0, min(1.0, float(tint))) * 10000)) & 0xFFFF
-    return 0xFE000000 | ((index - 1) << 16) | t
+    return 0xFE000000 | (_theme_slot(index - 1) << 16) | t
+
+
+def _theme_slot(i: int) -> int:
+    """Excel's order of the theme's colors (background 1, text 1, background 2, text 2, accents) and the model's (text 1
+    first) each in the other's: xlThemeColorDark1 is white and xlThemeColorLight1 black (Excel 16, measured 2026-12-02;
+    both were the wrong way round, and every recorded font color is xlThemeColorLight1)."""
+    return i ^ 1 if 0 <= i < 4 else i
 
 
 def _apply_tint(rgb: int, tint: float) -> int:
@@ -10347,13 +10354,12 @@ def _theme_props(cls, color_key, theme_key):
 
     def get_theme(self):
         t = self._g().get(theme_key)
-        return None if t is None else t[0] + 1
+        return None if t is None else _theme_slot(t[0]) + 1
 
     def set_theme(self, v):
         if v is None:  # read from a color that isn't a theme color: nothing to change
             return
-        t = self._g().get(theme_key)
-        self._s(**{color_key: _theme_tag(v, t[1] if t else 0.0)})
+        self._s(**{color_key: _theme_tag(v, 0.0)})  # (with no tint: Excel 16, measured)
 
     def get_tint(self):
         t = self._g().get(theme_key)
@@ -10363,7 +10369,7 @@ def _theme_props(cls, color_key, theme_key):
         g = self._g()
         t = g.get(theme_key)
         if t:
-            self._s(**{color_key: _theme_tag(t[0] + 1, v)})
+            self._s(**{color_key: _theme_tag(_theme_slot(t[0]) + 1, v)})
         elif g[color_key]:
             self._s(**{color_key: 0xFF000000 | _apply_tint(g[color_key] & 0xFFFFFF, float(v))})
 
@@ -11232,15 +11238,13 @@ class Border:
     @property
     def ThemeColor(self):  # noqa: N802
         t = self._get()[2] if len(self._get()) > 2 else None
-        return None if t is None else t[0] + 1
+        return None if t is None else _theme_slot(t[0]) + 1
 
     @ThemeColor.setter
     def ThemeColor(self, v):  # noqa: N802
         if v is None:
             return
-        g = self._get()
-        t = g[2] if len(g) > 2 else None
-        self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(v, t[1] if t else 0.0))
+        self._r._border_set(list(self._edges), self._get()[0] or 1, _theme_tag(v, 0.0))
 
     @property
     def TintAndShade(self):  # noqa: N802
@@ -11254,7 +11258,7 @@ class Border:
         g = self._get()
         t = g[2] if len(g) > 2 else None
         if t:
-            self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(t[0] + 1, v))
+            self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(_theme_slot(t[0]) + 1, v))
         elif g[1]:
             self._r._border_set(list(self._edges), g[0] or 1, 0xFF000000 | _apply_tint(g[1] & 0xFFFFFF, float(v)))
 

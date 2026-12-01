@@ -2035,6 +2035,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.ClearUndo();
       return d.CopySheet(id, index);
     });
+    OnUi([id, nid](AppState& s) {
+      CopySheetWin(s, id, nid);
+      return MV();
+    });
     MV r = MV::Map();
     r.Set("id", MV::Int(nid));
     return r;

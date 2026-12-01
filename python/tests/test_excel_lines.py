@@ -56,6 +56,50 @@ class ExcelLinesTest(unittest.TestCase):
     def test_several_areas_copy_and_paste_as_excels(self):
         self.check("areas")
 
+    def test_a_sort_leaves_the_borders_on_their_cells(self):
+        # Excel 16, measured 2026-12-02: fills, fonts, number formats and notes move with their lines, borders don't
+        from yc import excel
+
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        w.Range("A1:B3").Value = [["b", 2], ["c", 3], ["a", 1]]
+        w.Range("A1").Interior.Color = 255
+        w.Range("A1:B1").Borders(9).LineStyle = 1
+        w.Range("B3").Borders(7).LineStyle = 1
+        w.Range("A1:B3").Sort(w.Range("A1"), 1)
+        self.assertEqual([w.Range(f"A{i}").Value for i in (1, 2, 3)], ["a", "b", "c"])
+        self.assertEqual(w.Range("A2").Interior.Color, 255)
+        self.assertEqual([w.Range(f"A{i}").Borders(9).LineStyle for i in (1, 2)], [1, -4142])
+        self.assertEqual([w.Range(f"B{i}").Borders(7).LineStyle for i in (1, 3)], [-4142, 1])
+
+    def test_a_copied_sheet_looks_as_its_source(self):
+        from yc import excel
+
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        w.Range("C5").Value = 1
+        w.Range("B3").Select()
+        excel.ActiveWindow.FreezePanes = True
+        excel.ActiveWindow.Zoom = 80
+        excel.ActiveWindow.DisplayGridlines = False
+        w.Range("C5:D6").Select()
+        w.Copy(After=w)
+        v = excel.ActiveWindow
+        self.assertNotEqual(excel.ActiveSheet.Name, w.Name)
+        self.assertEqual((v.FreezePanes, v.SplitRow, v.SplitColumn, v.Zoom, v.DisplayGridlines, excel.Selection.Address), (True, 2, 1, 80, False, "$C$5:$D$6"))
+
+    def test_a_row_grown_under_a_table_takes_what_its_column_shares(self):
+        # red in every row and bold in one: the new row is red; Resize gives it too (Excel 16, measured 2026-12-02)
+        from yc import excel
+
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        w.Range("A1:B4").Value = [["h", "k"], [1, 2], [3, 4], [5, 6]]
+        lo = w.ListObjects.Add(1, w.Range("A1:B4"), None, 1)
+        w.Range("A2:A4").Interior.Color = 255
+        w.Range("A3").Font.Bold = True
+        w.Range("A5").Value = 7
+        self.assertEqual((lo.Range.Address, w.Range("A5").Interior.Color, w.Range("A5").Font.Bold), ("$A$1:$B$5", 255, False))
+        lo.Resize(w.Range("A1:B7"))
+        self.assertEqual([w.Range(f"A{i}").Interior.Color for i in (6, 7)], [255, 255])
+
     def test_whole_lines_pasted_by_keys(self):
         # Ctrl+C / Ctrl+V as a person does it: the whole rows and columns selected afterwards, as Excel
         from yc import excel

@@ -15,7 +15,7 @@ macros commonly read or set; **low**: the rest.
 
 ## Summary
 
-1175 of Excel's 1996 members are YCGrid's, 439 are not planned and 382 are open gaps (14 high, 91 medium, 277 low).
+1176 of Excel's 1996 members are YCGrid's, 439 are not planned and 381 are open gaps (14 high, 91 medium, 276 low).
 
 | Object | Excel's members | YCGrid has | Not planned | Gaps: high | medium | low |
 |---|---|---|---|---|---|---|
@@ -58,7 +58,7 @@ macros commonly read or set; **low**: the rest.
 | ListObject | 41 | 25 | 12 | 0 | 0 | 4 |
 | ListColumn | 11 | 8 | 2 | 0 | 0 | 1 |
 | ListRow | 6 | 4 | 1 | 0 | 0 | 1 |
-| Chart | 98 | 53 | 13 | 0 | 3 | 29 |
+| Chart | 98 | 54 | 13 | 0 | 3 | 28 |
 | ChartObject | 30 | 21 | 1 | 0 | 1 | 7 |
 | Series | 64 | 34 | 11 | 0 | 5 | 14 |
 | Axis | 53 | 40 | 1 | 0 | 0 | 12 |
@@ -72,7 +72,7 @@ macros commonly read or set; **low**: the rest.
 | SlicerCache | 29 | 18 | 4 | 0 | 0 | 7 |
 | SparklineGroup | 21 | 17 | 1 | 0 | 0 | 3 |
 | Scenario | 13 | 10 | 1 | 0 | 0 | 2 |
-| **All** | 1996 | 1175 | 439 | 14 | 91 | 277 |
+| **All** | 1996 | 1176 | 439 | 14 | 91 | 276 |
 
 ## Open gaps
 
@@ -113,7 +113,7 @@ macros commonly read or set; **low**: the rest.
 - **Series**: `FormulaLocal`, `FormulaR1C1`, `FormulaR1C1Local`, `PlotOrder`, `Type`
 - **Shape**: `Chart`, `Child`, `ControlFormat`, `FormControlType`, `GroupItems`, `ParentGroup`
 
-### Low: Parent and Application on every object (the object each one belongs to, and the Application) (57)
+### Low: Parent and Application on every object (the object each one belongs to, and the Application) (56)
 
 - **Application**: `Parent`
 - **Workbook**: `Parent`
@@ -149,7 +149,6 @@ macros commonly read or set; **low**: the rest.
 - **ListObjects**: `Parent`
 - **ListColumn**: `Parent`
 - **ListRow**: `Parent`
-- **Chart**: `Parent`
 - **ChartObject**: `Application`, `Parent`
 - **Series**: `Application`, `Parent`
 - **Axis**: `Application`, `Parent`

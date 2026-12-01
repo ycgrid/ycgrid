@@ -2440,6 +2440,7 @@ void DrawMoveCopySheet(AppState& s) {
     });
     s.engine->Sync();
     s.snap = s.engine->Current();
+    if (made && copy) CopySheetWin(s, id, made);
     if (made) ActivateSheet(s, made);
     close = true;
   }

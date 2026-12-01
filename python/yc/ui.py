@@ -1237,8 +1237,8 @@ _ELEM_VAL_AXIS2, _ELEM_POINT, _ELEM_CAT_TITLE, _ELEM_VAL_TITLE, _ELEM_GRIDLINES,
 _LABEL_POS_IN = {-4108: 0, 3: 1, 4: 2, 2: 3, -4131: 4, -4152: 5, 0: 6, 1: 7, 5: 8}
 _LABEL_POS_OUT = {v: k for k, v in _LABEL_POS_IN.items()}
 # LineFormat.DashStyle (MsoLineDashStyle) <-> the model's dash type
-_DASH_IN = {1: 0, 3: 1, 2: 2, 4: 3, 5: 4, 7: 5}
-_DASH_OUT = {v: k for k, v in _DASH_IN.items()}
+_DASH_OUT = {0: 1, 1: 3, 2: 2, 3: 4, 4: 5, 5: 7}
+_DASH_IN = {**{v: k for k, v in _DASH_OUT.items()}, 6: 4, 8: 4, 9: 4, 10: 2, 11: 1, 12: 4}  # (the others as the nearest of the six)
 # LineFormat.Style (MsoLineStyle) <-> the model's compound type
 _COMPOUND_IN = {1: 0, 2: 1, 4: 2, 3: 3, 5: 4}
 _COMPOUND_OUT = {v: k for k, v in _COMPOUND_IN.items()}
@@ -1332,6 +1332,39 @@ class _ChartFont:
     @Name.setter
     def Name(self, v):  # noqa: N802
         self._c._set(**{self._k + "_name": str(v)})
+
+    @property
+    def Fill(self):  # noqa: N802
+        """TextFrame2 style: Font.Fill.ForeColor.RGB."""
+        return _ChartFontFill(self)
+
+
+class _ChartFontColor:
+    def __init__(self, font):
+        self._f = font
+
+    @property
+    def RGB(self):  # noqa: N802
+        return self._f.Color
+
+    @RGB.setter
+    def RGB(self, v):  # noqa: N802
+        self._f.Color = v
+
+
+class _ChartFontFill:
+    def __init__(self, font):
+        self._f = font
+
+    @property
+    def ForeColor(self):  # noqa: N802
+        return _ChartFontColor(self._f)
+
+    Visible = property(lambda self: -1, lambda self, v: None, doc="A text's fill is always there.")
+    Transparency = property(lambda self: 0.0, lambda self, v: None, doc="Text is opaque.")
+
+    def Solid(self):  # noqa: N802
+        pass
 
 
 class _ChartColor:
@@ -1486,6 +1519,11 @@ class ChartArea:
 
     def Select(self):  # noqa: N802
         _select_elem(self._c, _ELEM_CHART_AREA)
+
+    @property
+    def ShapeRange(self):  # noqa: N802
+        """[YC] The chart's own shape (Selection.ShapeRange.Height, with the chart selected)."""
+        return ShapeRange(self._c._sheet, [self._c._name])
 
     def ClearContents(self):  # noqa: N802
         """Remove the chart's data (its series and title); the chart stays."""
@@ -1793,6 +1831,16 @@ class _TickLabels:
             self._a._c._set(**{self._a._p + "_format": "General"})
 
     @property
+    def Orientation(self):  # noqa: N802
+        """xlTickLabelOrientationAutomatic: the labels turn when there is no room for them."""
+        return -4105
+
+    @Orientation.setter
+    def Orientation(self, v):  # noqa: N802
+        if int(v) not in (-4105, -4128):  # (automatic, horizontal)
+            raise UnsupportedError("Tick labels turn by themselves: only xlTickLabelOrientationAutomatic is supported")
+
+    @property
     def Font(self):  # noqa: N802
         """This axis' own font (Format Axis > Text Options)."""
         return _ChartFont(self._a._c, self._a._p + "_font", 9)
@@ -1923,6 +1971,16 @@ class _TitleTextRange:
     @property
     def Font(self):  # noqa: N802
         return self._t.Font
+
+    @property
+    def ParagraphFormat(self):  # noqa: N802
+        return _TitleParagraph()
+
+
+class _TitleParagraph:
+    """A title is centered in its box, which is as wide as its text."""
+
+    Alignment = property(lambda self: 2, lambda self, v: None)
 
 
 class _Gridlines:
@@ -3059,6 +3117,10 @@ class _SeriesFormat:
 class _LabelsTextRange:
     def __init__(self, labels):
         self._l = labels
+
+    @property
+    def Font(self):  # noqa: N802
+        return self._l.Font
 
     def InsertChartField(self, ChartFieldType, Formula=None, Position=None):  # noqa: N802,N803
         """msoChartFieldRange with Formula "=Sheet1!$C$2:$C$5": the labels show those cells (Value From Cells)."""
@@ -4496,6 +4558,14 @@ class Chart:
         return out
 
     @property
+    def Parent(self):  # noqa: N802
+        """The ChartObject the chart is in (a chart sheet's: the workbook)."""
+        from . import excel
+
+        info = [x for x in excel._sheets_info() if x["id"] == self._sheet]
+        return excel.ActiveWorkbook if info and info[0].get("chart_sheet") else ChartObject(self._sheet, self._name)
+
+    @property
     def FullSeriesCollection(self):  # noqa: N802
         """Every series, as SeriesCollection (a YCGrid chart hides none of its own): what Excel records."""
         return self.SeriesCollection
@@ -4840,6 +4910,8 @@ def selected_object():
                 _ELEM_VAL_TITLE: lambda: c.Axes(2).AxisTitle, _ELEM_VAL2_TITLE: lambda: c.Axes(2, 2).AxisTitle,
                 _ELEM_GRIDLINES: lambda: c.Axes(2).MajorGridlines, _ELEM_MINOR_GRIDLINES: lambda: c.Axes(2).MinorGridlines,
                 _ELEM_LABELS: lambda: c.FullSeriesCollection(i + 1).DataLabels(),
+                _ELEM_TREND: lambda: c.FullSeriesCollection(i + 1).Trendlines(max(0, sel.get("point", 0)) + 1),
+                _ELEM_ERRBARS: lambda: c.FullSeriesCollection(i + 1).ErrorBars,
                 _ELEM_POINT: lambda: c.FullSeriesCollection(i + 1).Points(sel.get("point", 0) + 1)}.get(e)
         return part() if part else c.ChartArea
     return _shape_of(sheet, name)
@@ -5783,6 +5855,9 @@ class ShapeRange:
     def ShapeRange(self):  # noqa: N802
         return self
 
+    def __call__(self, Index):  # noqa: N803
+        return self.Item(Index)
+
     @property
     def Count(self):  # noqa: N802
         return len(self._names)
@@ -5797,6 +5872,9 @@ class ShapeRange:
         return len(self._names)
 
     def Select(self, Replace=True):  # noqa: N802,N803
+        if len(self._names) == 1 and isinstance(getattr(self._shapes()[0], "_o", None), ChartObject):
+            self._shapes()[0].Select()
+            return
         _rq("shape.select", sheet=self._sheet, names=self._names, replace=bool(Replace))
 
     def Group(self):  # noqa: N802
@@ -6742,3 +6820,60 @@ def _png_to_pdf(png_path, pdf_path):
     with open(pdf_path, "wb") as f:
         f.write(bytes(out))
 
+
+
+# every color object takes Excel's theme colors, as they are recorded (ForeColor.ObjectThemeColor = msoThemeColorAccent2,
+# Brightness = -0.25): the color the theme has now, which a later change of theme doesn't follow
+_MSO_THEME = {13: 1, 14: 2, 15: 3, 16: 4}  # msoThemeColorText1, Background1, Text2, Background2
+
+
+def _theme_color_members(cls):
+    def get_theme(self):
+        return 0  # msoThemeColorMixed: a color of its own
+
+    def set_theme(self, v):
+        from . import excel
+
+        i = _MSO_THEME.get(int(v), int(v))
+        if not 1 <= i <= 12:
+            return  # msoNotThemeColor, msoThemeColorMixed read back: nothing to change
+        self.RGB = excel._ThemeColor(i).RGB
+
+    def get_tint(self):
+        return 0.0
+
+    def set_tint(self, v):
+        from . import excel
+
+        if float(v):
+            self.RGB = excel._argb_to_bgr(excel._apply_tint(excel._color_to_argb(self.RGB) & 0xFFFFFF, float(v)))
+
+    for name, prop in (("ObjectThemeColor", property(get_theme, set_theme, doc="msoThemeColorAccent1...: the theme's color now.")),
+                       ("TintAndShade", property(get_tint, set_tint, doc="Lighter (> 0) or darker (< 0): the color changes.")),
+                       ("Brightness", property(get_tint, set_tint, doc="Lighter (> 0) or darker (< 0): the color changes."))):
+        if not hasattr(cls, name):
+            setattr(cls, name, prop)
+
+
+for _cls in list(globals().values()):
+    if isinstance(_cls, type) and _cls.__module__ == __name__ and isinstance(getattr(_cls, "RGB", None), property):
+        _theme_color_members(_cls)
+del _cls
+
+
+def _opaque_line(cls):
+    def get(self):
+        return 0.0
+
+    def put(self, v):
+        if float(v):
+            raise UnsupportedError("This line can't be transparent")
+
+    cls.Transparency = property(get, put, doc="0: these lines are opaque.")
+
+
+for _cls in list(globals().values()):
+    if (isinstance(_cls, type) and _cls.__module__ == __name__ and _cls.__name__.endswith("Line") and hasattr(_cls, "ForeColor") and
+            not hasattr(_cls, "Transparency")):
+        _opaque_line(_cls)
+del _cls

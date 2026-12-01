@@ -392,7 +392,6 @@ for lo in ws.ListObjects: x = lo.Name
 for sp in ws.Shapes: x = sp.Name
 for ch in ws.ChartObjects(): x = ch.Name
 for w in Application.Windows: x = w.Caption
-for b in Workbooks: x = b.Name
 arr = ws.Range("A1:D6").Value
 assert UBound(arr, 1) == 6, UBound(arr,1)
 assert LBound(arr, 1) == 1
@@ -665,6 +664,144 @@ x = ws.Index; x = ws.CodeName; x = ws.Type
 x = ws.Next.Name if ws.Next is not None else ""
 """
 
+CHARTS_AND_SHAPES = r"""
+Range("A1:C6").Value = [["m","v","w"],["a",1,10],["b",2,20],["c",3,30],["d",4,40],["e",5,50]]
+Range("A1:C6").Select()
+ActiveSheet.Shapes.AddChart2(201, xlColumnClustered).Select()
+ActiveChart.SetSourceData(Source=Range("Sheet1!$A$1:$C$6"))
+ActiveSheet.Shapes("Chart 1").Left = 200
+ActiveSheet.ChartObjects("Chart 1").Activate()
+ActiveChart.FullSeriesCollection(1).Select()
+Selection.Format.Fill.Visible = msoTrue
+Selection.Format.Fill.ForeColor.ObjectThemeColor = msoThemeColorAccent2
+Selection.Format.Fill.ForeColor.TintAndShade = 0
+Selection.Format.Fill.ForeColor.Brightness = 0
+Selection.Format.Fill.ForeColor.RGB = RGB(255, 0, 0)
+Selection.Format.Fill.Transparency = 0
+Selection.Format.Fill.Solid()
+Selection.Format.Line.Visible = msoTrue
+Selection.Format.Line.ForeColor.ObjectThemeColor = msoThemeColorAccent1
+Selection.Format.Line.ForeColor.RGB = RGB(0, 0, 255)
+Selection.Format.Line.Transparency = 0
+Selection.Format.Line.Weight = 2.25
+Selection.Format.Line.DashStyle = msoLineSysDash
+Selection.Format.Line.DashStyle = msoLineDash
+Selection.Format.Line.Visible = msoFalse
+ActiveChart.FullSeriesCollection(1).ApplyDataLabels()
+ActiveChart.FullSeriesCollection(1).HasDataLabels = True
+ActiveChart.FullSeriesCollection(1).DataLabels().Select()
+Selection.ShowValue = True
+Selection.ShowCategoryName = False
+Selection.ShowSeriesName = False
+Selection.NumberFormat = "0.0"
+Selection.Position = xlLabelPositionInsideEnd
+Selection.Format.TextFrame2.TextRange.Font.Size = 12
+Selection.Format.TextFrame2.TextRange.Font.Bold = msoTrue
+Selection.Format.TextFrame2.TextRange.Font.Fill.Visible = msoTrue
+Selection.Format.TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(255, 0, 0)
+ActiveChart.ChartGroups(1).GapWidth = 100
+ActiveChart.ChartGroups(1).Overlap = 10
+ActiveChart.Axes(xlValue).Select()
+Selection.TickLabels.NumberFormat = "#,##0"
+Selection.TickLabels.Font.Size = 8
+ActiveChart.Axes(xlValue).MinimumScaleIsAuto = True
+ActiveChart.Axes(xlValue).MajorUnitIsAuto = True
+ActiveChart.Axes(xlValue).MajorGridlines.Select()
+Selection.Delete()
+ActiveChart.Axes(xlCategory).Select()
+ActiveChart.Axes(xlCategory).TickLabelPosition = xlLow
+ActiveChart.Axes(xlCategory).ReversePlotOrder = True
+ActiveChart.Axes(xlCategory).CategoryType = xlCategoryScale
+ActiveChart.Axes(xlCategory).TickLabelSpacing = 1
+ActiveChart.Legend.Select()
+ActiveChart.Legend.Position = xlLegendPositionBottom
+Selection.Position = xlBottom
+Selection.Delete()
+ActiveChart.HasLegend = True
+ActiveChart.Legend.LegendEntries(1).Select()
+ActiveChart.SetElement(msoElementLegendRight)
+ActiveChart.SetElement(msoElementChartTitleAboveChart)
+ActiveChart.ChartTitle.Select()
+ActiveChart.ChartTitle.Text = "T"
+Selection.Format.TextFrame2.TextRange.Characters.Text = "T2"
+Selection.Format.TextFrame2.TextRange.Font.Size = 20
+Selection.Format.TextFrame2.TextRange.Characters(1, 1).Font.Bold = msoTrue
+Selection.Format.TextFrame2.TextRange.Characters(1, 2).ParagraphFormat.Alignment = msoAlignCenter
+Selection.Font.Size = 18
+Selection.Left = 10
+ActiveChart.PlotArea.Select()
+Selection.Format.Fill.ForeColor.RGB = RGB(240, 240, 240)
+Selection.Width = 200
+Selection.Height = 100
+ActiveChart.ChartArea.Select()
+Selection.Format.Fill.Visible = msoFalse
+Selection.Format.Line.Visible = msoFalse
+ActiveChart.FullSeriesCollection(2).ChartType = xlLine
+ActiveChart.FullSeriesCollection(2).AxisGroup = 2
+ActiveChart.FullSeriesCollection(2).MarkerStyle = 8
+ActiveChart.FullSeriesCollection(2).MarkerSize = 7
+ActiveChart.FullSeriesCollection(2).Smooth = True
+ActiveChart.FullSeriesCollection(2).Trendlines().Add(Type=xlLinear)
+ActiveChart.FullSeriesCollection(2).Trendlines(1).Select()
+Selection.DisplayEquation = True
+Selection.DisplayRSquared = True
+Selection.Type = xlMovingAvg
+Selection.Period = 2
+ActiveChart.FullSeriesCollection(2).Points(2).Select()
+Selection.Format.Fill.ForeColor.RGB = RGB(0, 255, 0)
+Selection.MarkerBackgroundColor = 255
+ActiveChart.FullSeriesCollection(2).Delete()
+ActiveChart.PlotBy = xlRows
+ActiveChart.PlotBy = xlColumns
+ActiveChart.ChartColor = 11
+ActiveChart.ChartStyle = 209
+ActiveChart.DisplayBlanksAs = xlNotPlotted
+ActiveChart.PlotVisibleOnly = True
+ActiveChart.Parent.Height = 200
+ActiveChart.Parent.Name = "Mine"
+ActiveSheet.ChartObjects("Mine").Placement = xlMoveAndSize
+ActiveSheet.Shapes.Range(Array("Mine")).Select()
+Selection.ShapeRange.Height = 220
+Range("E1").Select()
+ActiveSheet.Shapes.AddShape(msoShapeRoundedRectangle, 10, 150, 100, 50).Select()
+Selection.ShapeRange.Fill.ForeColor.ObjectThemeColor = msoThemeColorAccent6
+Selection.ShapeRange.Fill.ForeColor.Brightness = 0.4
+Selection.ShapeRange.Fill.Transparency = 0.5
+Selection.ShapeRange.Line.ForeColor.ObjectThemeColor = msoThemeColorText1
+Selection.ShapeRange.Line.Weight = 1.5
+Selection.ShapeRange.Line.DashStyle = msoLineSysDot
+Selection.ShapeRange(1).TextFrame2.TextRange.Characters.Text = "hi"
+Selection.ShapeRange(1).TextFrame2.TextRange.Characters(1, 2).Font.Size = 14
+Selection.ShapeRange.TextFrame2.VerticalAnchor = msoAnchorMiddle
+Selection.ShapeRange.TextFrame2.TextRange.ParagraphFormat.Alignment = msoAlignCenter
+Selection.ShapeRange.TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(1, 2, 3)
+Selection.ShapeRange.TextFrame2.WordWrap = msoTrue
+Selection.ShapeRange.TextFrame2.AutoSize = msoAutoSizeNone
+Selection.ShapeRange.ScaleWidth(1.5, msoFalse, msoScaleFromTopLeft)
+Selection.ShapeRange.IncrementLeft(10)
+Selection.ShapeRange.IncrementTop(-5)
+Selection.ShapeRange.Rotation = 0
+Selection.ShapeRange.ZOrder(msoBringToFront)
+Selection.ShapeRange.Name = "box"
+Selection.ShapeRange.AlternativeText = "alt"
+Selection.ShapeRange.LockAspectRatio = msoTrue
+Selection.Placement = xlMove
+Selection.PrintObject = msoTrue
+Selection.Locked = True
+ActiveSheet.Shapes("box").Select()
+ActiveSheet.Shapes.AddLine(10, 10, 100, 100).Select()
+Selection.ShapeRange.Line.EndArrowheadStyle = msoArrowheadTriangle
+ActiveSheet.Shapes.AddConnector(msoConnectorStraight, 10, 10, 50, 50).Select()
+ActiveSheet.Shapes.AddTextbox(msoTextOrientationHorizontal, 300, 10, 100, 30).Select()
+Selection.ShapeRange(1).TextFrame2.TextRange.Characters.Text = "tb"
+ActiveSheet.Shapes.Range(Array("box", "Mine")).Select()
+Selection.ShapeRange.Align(msoAlignLefts, msoFalse)
+Selection.ShapeRange.Group().Select()
+Selection.ShapeRange.Ungroup().Select()
+Selection.Delete()
+Range("A1").Select()
+"""
+
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
 class RecordedMacrosTest(unittest.TestCase):
@@ -691,6 +828,22 @@ class RecordedMacrosTest(unittest.TestCase):
 
     def test_recorded_macros_run(self):
         self.run_lines(RECORDED)
+
+    def test_recorded_charts_and_shapes_run(self):
+        self.run_lines(CHARTS_AND_SHAPES)
+
+    def test_theme_colors_are_excels(self):
+        from yc.excel import Range
+
+        # xlThemeColorDark1 (1) is the background, white, and xlThemeColorLight1 (2) the text, black (Excel 16, measured)
+        got = []
+        for i in (1, 2, 5):
+            Range("A1").Interior.ThemeColor = Range("A1").Font.ThemeColor = Range("A1").Borders(9).ThemeColor = i
+            got.append((Range("A1").Interior.Color, Range("A1").Font.Color, Range("A1").Borders(9).Color, Range("A1").Interior.ThemeColor))
+        self.assertEqual(got[:2], [(16777215, 16777215, 16777215, 1), (0, 0, 0, 2)])
+        Range("A1").Interior.TintAndShade = 0.4
+        Range("A1").Interior.ThemeColor = 5  # without the tint of the color before it
+        self.assertEqual((Range("A1").Interior.TintAndShade, Range("A1").Interior.Color), (0, got[2][0]))
 
     def test_macros_people_write_run(self):
         self.run_lines(WRITTEN)

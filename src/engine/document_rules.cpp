@@ -752,10 +752,22 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   if (!s.has_used) return r;
   // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
   if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
-  // whole rows: up to the last column in use, a row's own formats not counted (a row outlined by Ctrl+Shift+7, filtered)
-  Rect in_use;
-  const uint32_t last = UsedArea(s, &in_use) ? in_use.c1 : s.used.c1;
-  if (r.c1 > last) r.c1 = std::max(r.c0, last);
+  // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
+  // Ctrl+Shift+7, whose last cell has a border of its own, and filtered is A2:F6)
+  if (r.c1 > s.used.c1 || r.c1 >= core::kMaxCols - 1) {
+    uint32_t last = r.c0;
+    s.values.ForEach([&](uint32_t, uint32_t tc, const model::ValueTile& t) {
+      for (uint32_t c = model::kTileCols; c-- > 0;) {
+        const uint32_t col = tc * model::kTileCols + c;
+        if (col <= last) break;
+        bool any = false;
+        for (uint32_t k = 0; k < model::kTileRows && !any; ++k) any = t.Occupied(model::TileIndex(k, c));
+        if (any) last = col;
+        if (any) break;
+      }
+    });
+    r.c1 = std::min(r.c1, std::max(r.c0, last));
+  }
   // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
   // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)
   auto holds = [&](const Rect& x) {

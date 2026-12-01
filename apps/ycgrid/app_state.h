@@ -669,6 +669,8 @@ inline void UnfreezeView(render::GridView& v) {
   v.freeze_rows = v.freeze_cols = 0;
 }
 void Goto(AppState& s, const std::string& ref);
+// a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)
+void CopySheetWin(AppState& s, uint32_t from, uint32_t to);
 void ActivateSheet(AppState& s, uint32_t id);
 // ---- cells_ui.cpp: cells and sheets by mouse and keyboard as in Excel ----
 // grouped sheets: the sheets an edit made on `sheet` goes to (the group when sheet is its active sheet; else sheet)

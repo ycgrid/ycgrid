@@ -2994,6 +2994,14 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       if (x >= 0) line.links.emplace_back(static_cast<size_t>(x), l);
     }
   };
+  // the borders stay on their cells, every other format moves with its line (Excel 16, measured 2026-12-02)
+  auto keep_borders = [&](ClipCell& cc, const ClipCell& there) {
+    if (!cc.has_style && !there.has_style) return;
+    const Style at = there.has_style ? there.style : Style{};
+    if (!cc.has_style) cc.style = Style{};
+    for (int e = 0; e < model::kEdgeCount; ++e) cc.style.border[e] = at.border[e];
+    cc.has_style = true;
+  };
   for (size_t k = 0; k < slots.size(); ++k) {
     if (order[k] == slots[k]) continue;
     ClipData line;
@@ -3003,6 +3011,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       line.cols = 1;
       for (uint32_t i = 0; i < data.rows; ++i) line.cells.push_back(data.cells[static_cast<size_t>(i) * data.cols + order[k]]);
       for (auto& cc : line.cells) fit_line(cc, delta, int64_t{rect.c0} + static_cast<int64_t>(slots[k]));
+      for (uint32_t i = 0; i < data.rows; ++i) keep_borders(line.cells[i], data.cells[static_cast<size_t>(i) * data.cols + slots[k]]);
       for (const ClipData::ArrayPart& part : data.arrays) {  // a one-cell array stays an array (as below)
         if (part.rect.c0 != order[k] || !part.rect.IsCell()) continue;
         ClipCell tmp;
@@ -3017,6 +3026,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       line.cols = data.cols;
       line.cells.assign(data.cells.begin() + static_cast<ptrdiff_t>(order[k]) * data.cols, data.cells.begin() + static_cast<ptrdiff_t>(order[k] + 1) * data.cols);
       for (auto& cc : line.cells) fit_line(cc, delta, int64_t{rect.r0} + static_cast<int64_t>(slots[k]));
+      for (uint32_t j = 0; j < data.cols; ++j) keep_borders(line.cells[j], data.cells[static_cast<size_t>(slots[k]) * data.cols + j]);
       // a one-cell array of the line stays an array (the copy writes its cell as a value): pasted alone, it came back
       // as a plain formula, which spilled (#SPILL!) where Excel 16 shows the array's first value (measured)
       for (const ClipData::ArrayPart& part : data.arrays) {

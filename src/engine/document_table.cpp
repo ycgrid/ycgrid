@@ -449,6 +449,69 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   return t.id;
 }
 
+namespace {
+
+// `own` with the formats every cell of column c in rows [r0, r1] shares: all of a style they share, else what each of
+// them has of it (the number format, the font's parts, the fill, the alignment; not the borders)
+uint32_t SharedColumnStyle(const model::Sheet& s, model::StyleTable& table, uint32_t c, uint32_t r0, uint32_t r1, uint32_t own) {
+  const uint32_t first = s.GetStyle(r0, c);
+  bool same = true;
+  for (uint32_t r = r0 + 1; r <= r1 && same; ++r) same = s.GetStyle(r, c) == first;
+  if (same) return first == 0 || first == model::kStyleOwnNormal ? own : first;
+  const model::Style a = table.Get(first), plain;
+  bool font = true, size = true, color = true, bold = true, italic = true, fill = true, align = true, number = true, lock = true;
+  auto fills = [](const model::Style& x, const model::Style& y) {
+    return x.fill_color == y.fill_color && x.pattern == y.pattern && x.pattern_color == y.pattern_color && x.gradient == y.gradient &&
+           x.gradient_angle == y.gradient_angle && x.gradient_color2 == y.gradient_color2;
+  };
+  auto aligns = [](const model::Style& x, const model::Style& y) {
+    return x.halign == y.halign && x.valign == y.valign && x.indent == y.indent && x.wrap == y.wrap && x.shrink == y.shrink && x.rotation == y.rotation;
+  };
+  uint32_t seen = first;
+  for (uint32_t r = r0 + 1; r <= r1; ++r) {
+    const uint32_t id = s.GetStyle(r, c);
+    if (id == seen) continue;
+    seen = id;
+    const model::Style& x = table.Get(id);
+    font = font && x.font_name == a.font_name;
+    size = size && x.font_size == a.font_size;
+    color = color && x.font_color == a.font_color;
+    bold = bold && x.bold == a.bold;
+    italic = italic && x.italic == a.italic;
+    fill = fill && fills(x, a);
+    align = align && aligns(x, a);
+    number = number && x.numfmt == a.numfmt;
+    lock = lock && x.locked == a.locked && x.hidden == a.hidden;
+  }
+  model::Style out = table.Get(own);
+  if (font && a.font_name) out.font_name = a.font_name;
+  if (size && a.font_size > 0) out.font_size = a.font_size;
+  if (color && a.font_color != plain.font_color) out.font_color = a.font_color;
+  if (bold && a.bold) out.bold = true;
+  if (italic && a.italic) out.italic = true;
+  if (fill && !fills(a, plain)) {
+    out.fill_color = a.fill_color;
+    out.pattern = a.pattern;
+    out.pattern_color = a.pattern_color;
+    out.gradient = a.gradient;
+    out.gradient_angle = a.gradient_angle;
+    out.gradient_color2 = a.gradient_color2;
+  }
+  if (align && !aligns(a, plain)) {
+    out.halign = a.halign;
+    out.valign = a.valign;
+    out.indent = a.indent;
+    out.wrap = a.wrap;
+    out.shrink = a.shrink;
+    out.rotation = a.rotation;
+  }
+  if (number && a.numfmt) out.numfmt = a.numfmt;
+  if (lock && (a.locked != plain.locked || a.hidden != plain.hidden)) out.locked = a.locked, out.hidden = a.hidden;
+  return out == table.Get(own) ? own : table.Intern(out);
+}
+
+}  // namespace
+
 bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error) {
   if (Refuse(sheet, nullptr, Allow::Never)) return false;
   const Table* t = TableById(sheet, id);
@@ -490,10 +553,24 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   SyncTableHeaders(sheet);
   if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == old) M(sheet)->autofilter.mut().range = rect;
   if (move_totals) Paste(sheet, rect.r1, keep_c0, totals);
-  // calculated columns continue into the new data rows (Excel's Resize fills them)
+  // calculated columns continue into the new data rows (Excel's Resize fills them), and so do the formats a column's
+  // rows share (Excel 16, measured 2026-12-02)
   if (const Table* nt = TableById(sheet, id)) {
     const Rect od = before.Data(), nd = nt->Data();
     if (od.r0 <= od.r1 && nd.r1 > od.r1) {
+      const Rect fresh{od.r1 + 1, std::max(nd.c0, od.c0), nd.r1, std::min(nd.c1, od.c1)};
+      if (fresh.c0 <= fresh.c1 && fresh.Count() <= 1'000'000) {
+        NoteFormat(sheet, fresh);
+        Sheet* ms = M(sheet);
+        for (uint32_t c = fresh.c0; c <= fresh.c1; ++c) {
+          uint32_t was = UINT32_MAX, with = 0;  // (worked out once for the cells that look the same)
+          for (uint32_t r = fresh.r0; r <= fresh.r1; ++r) {
+            const uint32_t own = ms->GetStyle(r, c);
+            if (own != was) with = SharedColumnStyle(*ms, wb_.styles.mut(), c, od.r0, od.r1, was = own);
+            if (with != own) ms->ShowStyle(r, c, with);
+          }
+        }
+      }
       for (uint32_t c = std::max(nd.c0, od.c0); c <= std::min(nd.c1, od.c1); ++c) {
         const int64_t from = CalculatedRow(*S(sheet), c, od.r0, od.r1);
         if (from < 0) continue;
@@ -1062,12 +1139,14 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           if (ms->GetStyle(r, c) == st) continue;
           // a column without a format gives none: a 0% cell under it keeps its 0% (Excel 16, measured by keys 2026-12-01)
           if (below && (st == 0 || st == model::kStyleOwnNormal)) continue;
-          // under it, only a format every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
-          // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys)
+          // under it, only the formats every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
+          // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys); a
+          // bold cell among the red ones leaves the red shared
           if (below) {
-            bool shared = true;
-            for (uint32_t rr = body0; rr < old.r1 && shared; ++rr) shared = ms->GetStyle(rr, c) == st;
-            if (!shared) continue;
+            const uint32_t own = ms->GetStyle(r, c);
+            const uint32_t with = SharedColumnStyle(*ms, wb_.styles.mut(), c, body0, old.r1, own);
+            if (with != own) ms->ShowStyle(r, c, with);
+            continue;
           }
           // a header's format waits until its text is made from what the write put there (SyncTableHeaders, at the end
           // of the write: the grow comes before the write)

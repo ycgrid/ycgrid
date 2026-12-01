@@ -2936,6 +2936,30 @@ void FreezePanes(AppState& s, int kind) {
   s.SetStatus(TR("Panes frozen"));
 }
 
+void CopySheetWin(AppState& s, uint32_t from, uint32_t to) {
+  if (!to || from == to) return;
+  const SheetWin src = s.Win(from);
+  SheetWin& w = s.Win(to);
+  w.gridlines = src.gridlines;
+  w.headings = src.headings;
+  w.formulas = src.formulas;
+  w.outline = src.outline;
+  w.zeros = src.zeros;
+  w.gridline_color = src.gridline_color;
+  render::GridView& v = w.view;
+  v.v = src.view.v;
+  v.h = src.view.h;
+  v.sel = src.view.sel;
+  v.zoom = src.view.zoom;
+  v.page_view = src.view.page_view;
+  v.freeze_rows = src.view.freeze_rows;
+  v.freeze_cols = src.view.freeze_cols;
+  v.frozen_top = src.view.frozen_top;
+  v.frozen_left = src.view.frozen_left;
+  v.split = src.view.split;
+  v.mirror_left = src.view.mirror_left;
+}
+
 void ActivateSheet(AppState& s, uint32_t id) {
   if (!s.snap || !s.snap->Sheet(id)) return;
   if (!s.group_sheets.empty() && std::find(s.group_sheets.begin(), s.group_sheets.end(), id) == s.group_sheets.end()) SetSheetGroup(s, {}, id);
