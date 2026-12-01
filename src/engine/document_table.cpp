@@ -146,14 +146,14 @@ bool Document::ValidTableName(std::string_view name, uint32_t except_id, std::st
   return true;
 }
 
-std::string Document::TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id) const {
+std::string Document::TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id, bool merges) const {
   const Sheet* s = S(sheet);
   if (!s) return {};
   for (const Table& o : *s->tables) {
     if (o.id != table_id && o.range.Intersects(rect)) return TR("A table can't overlap another table.");
   }
   for (const Rect& m : *s->merges) {
-    if (m.Intersects(rect)) return TR("A table can't contain merged cells.");
+    if (merges && m.Intersects(rect)) return TR("A table can't contain merged cells.");
   }
   // nor any of an array entered over several cells with Ctrl+Shift+Enter (Excel 16, measured: refused with this
   // message, part or all of it; a one-cell array is taken in): its header held the array's value as text, and the
@@ -205,6 +205,7 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     // the names any header of the table holds: a, a, , A, a2 are a, a3, Column4, A5, a2. The names are kept in sets
     // (a scan of every header for each try was quadratic over a table of 16,384 columns)
     int counter = 1;
+    bool series = false;  // the column before was added and named by its series
     std::unordered_set<std::string> given_set, used_set;
     for (const std::string& g : given) given_set.insert(UpperAscii(g));
     auto taken = [&](const std::string& c) {
@@ -214,12 +215,31 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     for (uint32_t j = 0; j < n; ++j) {
       std::string name = given[j];
       bool generated = false;
+      // a column added to the table, right of one that has a name, goes on with its series: Q1 is followed by Q2, 2021 by
+      // 2022, Jan by Feb; a name the table has already gives the left one's with a number after it (h1, h2: h12 between)
+      // (Excel 16, measured 2026-12-02: 350 tables, columns typed beside, pasted, resized and inserted; a header emptied and
+      // those of a new table are ColumnN)
+      const bool added = name.empty() && j > 0 && (j >= t.columns.size() || t.columns[j].name.empty()) &&
+                         (series || (j - 1 < t.columns.size() && !t.columns[j - 1].name.empty()));
+      series = false;
+      if (added) {
+        const std::string& left = used.back();
+        name = NextFillText(left);
+        if (!name.empty()) {
+          series = generated = true;
+          if (taken(name)) {
+            counter = std::max(counter, 2);
+            do name = left + std::to_string(counter++);
+            while (taken(name));
+          }
+        }
+      }
       if (name.empty()) {
         // the first ColumnN no header has (a column added to Name, Qty, Price is Column1)
         do name = TR("Column") + std::to_string(counter++);  // in the UI's language, as Excel's
         while (taken(name));
         generated = true;
-      } else if (used_set.count(UpperAscii(name))) {
+      } else if (!generated && used_set.count(UpperAscii(name))) {
         // unique within the table
         const std::string base = name;
         counter = std::max(counter, 2);
@@ -404,7 +424,20 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   rect.r1 = std::min(rect.r1, s->row_limit - 1);
   rect.c1 = std::min(rect.c1, s->col_limit - 1);
   if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return 0;
-  if (const std::string why = TableCantHold(sheet, Rect{rect.r0, rect.c0, std::max(rect.r1, rect.r0 + 1), rect.c1}, 0); !why.empty()) {
+  // merged cells it holds or cuts are unmerged, the table grown over all of them (Excel 16, measured 2026-12-02: B2:C3 or
+  // A1:B1 merged in the list, A7:C7 below A1:C6 in A1:D8); they were refused
+  bool merged = false;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const Rect& m : *s->merges) {
+      if (!m.Intersects(rect)) continue;
+      merged = true;
+      if (rect.Contains(m)) continue;
+      rect = rect.Union(m);
+      grew = true;
+    }
+  }
+  if (const std::string why = TableCantHold(sheet, Rect{rect.r0, rect.c0, std::max(rect.r1, rect.r0 + 1), rect.c1}, 0, false); !why.empty()) {
     if (error) *error = why;
     return 0;
   }
@@ -425,10 +458,11 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   // the header row's insertion is asked before anything changes: refused after the rest, it left half a table
   if (!has_headers && RefuseInsertCells(sheet, header_row, true, drop_filter)) return 0;
   if (drop_filter) ClearAutoFilter(sheet);
+  if (merged) Unmerge(sheet, rect);
   if (!has_headers) {
     // a header row is inserted above the data (Column1, Column2...), shifting the cells down
     if (!InsertCells(sheet, header_row, true)) return 0;
-    rect.r1 += 1;
+    rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
   }
   if (rect.r1 == rect.r0) rect.r1 += 1;  // a header only: one empty data row
   TakeSpillsUnder(sheet, rect);
@@ -1435,23 +1469,11 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(cols) ? old.c1 + 1 : old.c0 + static_cast<uint32_t>(pos);
   const bool inside = at <= old.c1;
   const uint32_t index = at - old.c0;
-  if (inside && index > 0) {
-    // the new column's entry goes in first, so names and totals stay with their columns while the cells shift (the
-    // shift sizes the list to the table's new width from its end)
-    NoteStructural();
-    auto& v = MutTable(sheet, id)->columns;
-    if (v.size() < cols) v.resize(cols);
-    v.insert(v.begin() + index, model::TableColumn{});
-  }
   InsertCells(sheet, Rect{old.r0, at, old.r1, at}, false);
   const Table* t2 = TableById(sheet, id);
   if (!t2) return false;
   if (inside && index > 0) {
-    if (t2->range == old) {  // refused (protection, data pushed off the sheet): the list as it was
-      auto& v = MutTable(sheet, id)->columns;
-      v.erase(v.begin() + index);
-      return false;
-    }
+    if (t2->range == old) return false;  // refused (protection, data pushed off the sheet)
   } else if (inside) {
     // at the left edge the cells' shift moved the whole table right: the column made at its left is its first one,
     // as Excel's ListColumns.Add(1) makes it

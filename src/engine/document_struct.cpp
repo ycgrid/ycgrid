@@ -1113,6 +1113,10 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
         }
         nt.columns = std::move(keep);
       }
+      // columns inserted inside it: entries of their own, or every column after them had its neighbor's
+      if (!rows && delta > 0 && r2.Cols() > t.range.Cols() && at > t.range.c0 && at - t.range.c0 <= nt.columns.size()) {
+        nt.columns.insert(nt.columns.begin() + (at - t.range.c0), r2.Cols() - t.range.Cols(), model::TableColumn{});
+      }
       nt.columns.resize(r2.Cols());
       o.push_back(std::move(nt));
     }

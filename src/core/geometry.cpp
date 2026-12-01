@@ -159,17 +159,20 @@ std::string QuoteSheetName(std::string_view name, bool r1c1_text) {
   if (!needs) {
     // and text that reads as an R1C1 reference (R, C, RC, R1C1, R12, C3): in R1C1 mode R1C1!RC would lex as a name
     size_t i = 0;
-    bool r1c1 = true;
+    bool r1c1 = true, zero = false;
     for (char part : {'R', 'C'}) {
       if (i < name.size() && (name[i] == part || name[i] == static_cast<char>(part + 32))) {
         ++i;
+        const size_t digits = i;
         while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) ++i;
+        // R0 and C0 are no reference (Excel 16, measured 2026-12-02: =R0!A1)
+        if (i > digits && name.find_first_not_of('0', digits) >= i) zero = true;
       }
     }
     r1c1 = i > 0 && i == name.size();
     // and a name that starts with one followed by more text (R1C1x, C3PO): Excel quotes them
     if (!r1c1 && i > 1 && std::isdigit(static_cast<unsigned char>(name[i - 1]))) r1c1 = true;
-    if (r1c1) needs = true;
+    if (r1c1 && !zero) needs = true;
   }
   if (!needs) return std::string(name);
   std::string out = "'";

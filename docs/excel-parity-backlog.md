@@ -186,6 +186,8 @@ YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windo
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 
+- A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
+  quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'
   own designators there; YCGrid takes US Excel's `AM` / `PM` / `a` / `p` (measured 2026-11-27). The word before the
   time (`上午 9:30`, as Taiwan's Excel shows times) is text in both.

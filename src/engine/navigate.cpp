@@ -158,6 +158,20 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   return a;
 }
 
+core::Rect ListRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
+  const core::Rect a = CurrentRegion(sh, r, c);
+  if (!sh.IsEmptyCell(r, c)) return a;
+  core::Rect box{UINT32_MAX, UINT32_MAX, 0, 0};
+  auto add = [&](uint32_t rr, uint32_t cc) { box = core::Rect{std::min(box.r0, rr), std::min(box.c0, cc), std::max(box.r1, rr), std::max(box.c1, cc)}; };
+  ForEachCellInTiles(sh.values, a, [&](uint32_t rr, uint32_t cc, const model::ValueTile& t, uint32_t i) {
+    if (t.Occupied(i)) add(rr, cc);
+  });
+  ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t i) {
+    if (t.formula[i]) add(rr, cc);
+  });
+  return box.r0 == UINT32_MAX ? core::Rect::Cell(r, c) : box;
+}
+
 bool HasStructuredRef(std::string_view v) {
   if (v.find('[') == std::string_view::npos) return false;
   if (!v.empty() && v.front() == '=') v.remove_prefix(1);

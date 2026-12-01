@@ -2339,7 +2339,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       else d.CalcEntered();
       const model::Sheet* s = d.S(sheet);
       if (!s) return MV::Array();
-      return rect4(engine::CurrentRegion(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))));
+      const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
+      // lesson-ok: list-region Range.CurrentRegion itself
+      return rect4(p.GetBool("list", false) ? engine::ListRegion(*s, r, c) : engine::CurrentRegion(*s, r, c));
     });
   }
   if (m == "sheet.used_range") {
@@ -2543,12 +2545,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const MV& x : ty->a) o.types.push_back(static_cast<int>((x.t == MV::T::Double ? static_cast<int64_t>(x.d) : x.i)));
     }
     const uint32_t dr = static_cast<uint32_t>(p.GetInt("dest_row", areas[0].r0)), dc = static_cast<uint32_t>(p.GetInt("dest_col", areas[0].c0));
-    return MV::Int(eng.Call([&](Document& d) {
+    bool any = false;
+    const uint32_t n = eng.Call([&](Document& d) {
+      d.SettleForRead();
+      if (const model::Sheet* ts = d.S(sheet)) {
+        engine::ForEachCellInTiles(ts->values, areas[0], [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+      }
+      if (!any) return 0u;
       d.Begin("TextToColumns");
-      const uint32_t n = d.TextToColumns(sheet, areas[0], dr, dc, o);
+      const uint32_t k = d.TextToColumns(sheet, areas[0], dr, dc, o);
       d.Commit();
-      return n;
-    }));
+      return k;
+    });
+    if (!any) return Err(ec, em, "E_APP", "No data was selected to parse."), MV();  // Excel 16's, measured 2026-12-02
+    return MV::Int(n);
   }
   // outline: Range.Group / Ungroup / ShowDetail, Outline.ShowLevels, Range.OutlineLevel
   if (m == "outline.group") {
@@ -4458,6 +4468,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* s = d.S(sheet);
       if (!s) return out;
       Rect w = req;
+      // lesson-ok: list-region Range.RowDifferences compares the region
       if (w.IsCell()) w = engine::CurrentRegion(*s, w.r0, w.c0);
       for (const Rect& r : engine::DifferenceCells(*s, w, cr, cc, rows)) {
         MV x = MV::Array();
@@ -4787,10 +4798,26 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // the headers become the text their cells show: formulas this connection just wrote have their values first
         // (=SUM(B2:B5) became "0" and the next formulas "02", "03"; Excel 16 makes them "70", "2.69", measured)
         if (areas.size() == 1) Settle(d);
-        // xlGuess: Excel's guess of a header row, the Create Table dialog's (engine::GuessHeaderRow)
-        const bool headers = p.GetBool("guess", false) && areas.size() == 1 && d.S(sheet) ? engine::GuessHeaderRow(*d.wb().styles, *d.S(sheet), areas[0])
-                                                                                            : p.GetBool("headers", true);
-        const uint32_t nid = areas.size() != 1 ? 0 : d.AddTable(sheet, areas[0], headers, p.Has("style") ? p.GetStr("style") : model::DefaultTableStyle(*d.wb().store), &error);
+        // xlGuess: Excel's guess of a header row, the Create Table dialog's (engine::GuessHeaderRow), over the part of the
+        // range in the used range, which the table is then (Excel 16, measured 2026-12-02: B:D over B3:D8 makes B3:D8), unless
+        // a first row of one kind or with a blank already says there is no header
+        bool headers = p.GetBool("headers", true);
+        Rect rect = areas.empty() ? Rect{} : areas[0];
+        if (const model::Sheet* ts = d.S(sheet); ts && p.GetBool("guess", false) && areas.size() == 1) {
+          Rect box = rect, used;
+          const bool some = engine::UsedArea(*ts, &used) && used.Intersects(rect);
+          if (some) box = Rect{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
+          headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
+          bool text = false, number = false, blank = false;
+          for (uint32_t c = box.c0; c <= box.c1 && c - box.c0 < core::kMaxCols; ++c) {
+            text = text || ts->GetValue(box.r0, c).IsString();
+            number = number || ts->GetValue(box.r0, c).IsNumber();
+            blank = blank || ts->GetValue(box.r0, c).IsEmpty();
+          }
+          if (some && text && !blank && (headers || number)) rect = box;
+          else headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
+        }
+        const uint32_t nid = areas.size() != 1 ? 0 : d.AddTable(sheet, rect, headers, p.Has("style") ? p.GetStr("style") : model::DefaultTableStyle(*d.wb().store), &error);
         if (nid && p.Get("name") && !p.GetStr("name").empty()) d.RenameTable(sheet, nid, p.GetStr("name"), &error);
         r = nid ? table_mv(*d.TableById(sheet, nid)) : MV();
       } else if (m == "table.update") {

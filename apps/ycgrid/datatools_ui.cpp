@@ -160,7 +160,7 @@ void OpenSubtotal(AppState& s) {
     return;
   }
   Rect r = SelRect(s);
-  if (r.IsCell()) r = engine::CurrentRegion(*sh, r.r0, r.c0);
+  if (r.IsCell()) r = engine::ListRegion(*sh, r.r0, r.c0);
   if (sh->has_used) r.r1 = std::min(r.r1, std::max(r.r0, sh->used.r1)), r.c1 = std::min(r.c1, std::max(r.c0, sh->used.c1));
   if (r.Rows() < 2) {
     s.ShowMessage("YCGrid", TR("Select a cell in the list first: the list needs a header row and rows of data."));
@@ -296,7 +296,7 @@ void OpenForecast(AppState& s) {
   if (!sh || !s.snap) return;
   ToolsUi& u = U();
   Rect r = SelRect(s);
-  if (r.IsCell()) r = engine::CurrentRegion(*sh, r.r0, r.c0);
+  if (r.IsCell()) r = engine::ListRegion(*sh, r.r0, r.c0);
   if (sh->has_used) r.r1 = std::min(r.r1, std::max(r.r0, sh->used.r1));
   // Excel takes the selection's two columns: the timeline (dates or numbers) and the values
   if (r.Cols() < 2 || r.Rows() < 3) {

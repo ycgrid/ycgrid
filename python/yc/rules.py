@@ -1006,20 +1006,26 @@ _TOP = {3: (True, False), 4: (False, False), 5: (True, True), 6: (False, True)}
 def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None, VisibleDropDown=True):
     sheet = rng._sheet
     a0 = rng._areas[0]
-    # a table with buttons of its own (the sheet's AutoFilter is elsewhere): its filter, as in Excel
-    table = _rq("af.owner", sheet=sheet, row=a0[0], col=a0[1]) or 0
+    # a table holding the range: its own filter (the Filter Button turned on when it is off), and without arguments its
+    # Filter Button on or off; elsewhere the sheet's AutoFilter, which a table's buttons never are (Excel 16, measured
+    # 2026-12-02: a list beside a table gets its filter, the table keeps its own; the call turned the table's off)
+    table = _rq("af.owner", sheet=sheet, row=a0[0], col=a0[1], any=True, rect=list(a0)) or 0
     af = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
-    if table and not (Field is None and Criteria1 is None):
-        pass
-    elif Field is None and Criteria1 is None:
-        # no arguments: toggle
-        if af and af["on"]:
-            _rq("af.set", sheet=sheet, rect=None)
+    on = bool(af and af.get("on")) and (bool(table) or not af.get("table_owned"))
+    if Field is None and Criteria1 is None:
+        if table:
+            _rq("table.update", sheet=sheet, id=table, props={"filter_button": not on})
         else:
-            _rq("af.set", sheet=sheet, rect=_filter_rect(rng))
+            _rq("af.set", sheet=sheet, rect=None if on else _filter_rect(rng))
         return True
-    if not table and (not af or not af["on"]):
-        _rq("af.set", sheet=sheet, rect=_filter_rect(rng))
+    if not on:
+        if table:
+            _rq("table.update", sheet=sheet, id=table, props={"filter_button": True})
+        else:
+            rect = _filter_rect(rng)
+            if not 1 <= int(Field or 1) <= rect[3] - rect[1] + 1:  # no filter is left behind (Excel 16, measured 2026-12-02)
+                raise ApplicationDefinedError("AutoFilter method of Range class failed: Field is outside the range")
+            _rq("af.set", sheet=sheet, rect=rect)
     p = {"sheet": sheet, "field": int(Field or 1)}
     if table:
         p["table"] = table
@@ -1073,7 +1079,10 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
 def _filter_rect(rng):
     a = rng._areas[0]
     if a[0] == a[2] and a[1] == a[3]:
-        return list(rng.CurrentRegion._areas[0])
+        list_ = rng._list_region()
+        if list_._areas[0] == a and rng.Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
+            raise ApplicationDefinedError("AutoFilter method of Range class failed: there is no data around the cell")
+        return list(list_._areas[0])
     return list(a)
 
 

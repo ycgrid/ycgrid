@@ -1560,11 +1560,20 @@ namespace {
 
 // the last run of digits in a text counts on, as in Excel: "Item7" -> prefix "Item", number 7, 1 digit; "x1y" ->
 // "x", 1, suffix "y" ("Day1 PM" -> Day2 PM). A number past a long's range (Item99999999999) is no series: it repeats
-bool SplitTrailingNumber(const std::string& s, std::string* prefix, int64_t* n, size_t* width, std::string* suffix = nullptr) {
-  size_t e = s.size();
-  if (suffix) {
-    while (e > 0 && !std::isdigit(static_cast<unsigned char>(s[e - 1]))) --e;
+// - but a text that starts with a number and a space counts that one on, without its leading zeros (Excel 16, measured
+// 2026-12-02 over 90 texts: 2024 Q1 -> 2025 Q1, 12 of 20 -> 13 of 20, 007 agent -> 8 agent; 2024Q1 -> 2024Q2)
+bool SplitTrailingNumber(const std::string& s, std::string* prefix, int64_t* n, size_t* width, std::string* suffix) {
+  size_t lead = 0;
+  while (lead < s.size() && std::isdigit(static_cast<unsigned char>(s[lead]))) ++lead;
+  if (lead > 0 && lead < s.size() && s[lead] == ' ' && lead <= 10 && std::stoll(s.substr(0, lead)) <= 2147483647) {
+    *prefix = {};
+    *n = std::stoll(s.substr(0, lead));
+    *width = 0;
+    *suffix = s.substr(lead);
+    return true;
   }
+  size_t e = s.size();
+  while (e > 0 && !std::isdigit(static_cast<unsigned char>(s[e - 1]))) --e;
   size_t i = e;
   while (i > 0 && std::isdigit(static_cast<unsigned char>(s[i - 1]))) --i;
   if (i == e || e - i > 10) return false;
@@ -1573,20 +1582,41 @@ bool SplitTrailingNumber(const std::string& s, std::string* prefix, int64_t* n, 
   *prefix = s.substr(0, i);
   *n = v;
   *width = s[i] == '0' ? e - i : 0;  // only a number written with leading zeros keeps its digits (Item10 up is Item9)
-  if (suffix) *suffix = s.substr(e);
+  *suffix = s.substr(e);
   return true;
 }
 
-// "Q3", "Qtr3", "Qtr 3", "Quarter 3" (any case): the prefix (with its space) and the quarter 1-4
-bool SplitQuarter(const std::string& s, std::string* prefix, int* q) {
-  if (s.size() < 2) return false;
-  const char last = s.back();
-  if (last < '1' || last > '4') return false;
-  std::string head = Lower(std::string_view(s).substr(0, s.size() - 1));
-  while (!head.empty() && head.back() == ' ') head.pop_back();
+// "Q3", "Qtr3", "Qtr 3", "Quarter 3" (any case), and text without a number after it ("Q4 x" -> Q1 x): the prefix (with
+// its space), the quarter 1-4 and the rest
+bool SplitQuarter(const std::string& s, std::string* prefix, int* q, std::string* rest) {
+  size_t i = 0;
+  while (i < s.size() && std::isalpha(static_cast<unsigned char>(s[i]))) ++i;
+  const std::string head = Lower(std::string_view(s).substr(0, i));
   if (head != "q" && head != "qtr" && head != "quarter") return false;
-  *prefix = s.substr(0, s.size() - 1);
-  *q = last - '0';
+  while (i < s.size() && s[i] == ' ') ++i;
+  if (i >= s.size() || s[i] < '1' || s[i] > '4') return false;
+  for (size_t k = i + 1; k < s.size(); ++k) {
+    if (std::isdigit(static_cast<unsigned char>(s[k]))) return false;
+  }
+  *prefix = s.substr(0, i);
+  *q = s[i] - '0';
+  *rest = s.substr(i + 1);
+  return true;
+}
+
+// "4Q24", "1Q 2024": quarters of a year, 4Q24 followed by 1Q25 (Excel 16, measured 2026-12-02)
+bool SplitQuarterYear(const std::string& s, int64_t* n, std::string* middle, size_t* width) {
+  if (s.size() < 4 || s[0] < '1' || s[0] > '4' || (s[1] != 'Q' && s[1] != 'q')) return false;
+  size_t i = 2;
+  while (i < s.size() && s[i] == ' ') ++i;
+  const size_t digits = s.size() - i;
+  if (digits != 2 && digits != 4) return false;
+  for (size_t k = i; k < s.size(); ++k) {
+    if (!std::isdigit(static_cast<unsigned char>(s[k]))) return false;
+  }
+  *middle = s.substr(1, i - 1);
+  *width = digits;
+  *n = std::stoll(s.substr(i)) * 4 + (s[0] - '1');
   return true;
 }
 
@@ -1636,13 +1666,42 @@ void TrendLine(const std::vector<double>& ys, double* base, double* step) {
 // Mar, Apr; Jan, Apr -> Jul, Oct; Item 1, Item 3 -> Item 5. A lane of mixed kinds repeats, each cell counting on
 // by one (text1, textA -> text2, textA)
 struct TextSeries {
-  int kind = 0;                     // 0 none, 1 list item, 2 quarter, 3 ordinal, 4 trailing number
+  int kind = 0;                     // 0 none, 1 list item, 2 quarter, 3 ordinal, 4 number, 5 quarter of a year
   std::vector<std::string> items;   // the list
   std::string affix;                // the quarter's or trailing number's prefix, the ordinal's rest
   std::string suffix;               // what follows the number (x1y)
   size_t width = 0;                 // a trailing number keeps its leading zeros to this many digits
   double base = 0, step = 0;        // the position (list index, quarter, number) at the first cell, per cell
 };
+
+// what kind of series one text is in and its place there (the list's index, the quarter, the number); spaces after it
+// are not part of it (Excel 16, measured 2026-12-02: "Item 9 " is followed by "Item 10")
+bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int* list = nullptr) {
+  std::string s = text;
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  *ts = TextSeries{};
+  int at = -1, idx = 0, q = 0;
+  if (FindInFillLists(text, &at, &idx)) {
+    ts->kind = 1;
+    ts->items = AllFillLists()[static_cast<size_t>(at)];
+    *num = idx;
+  } else if (SplitQuarter(s, &ts->affix, &q, &ts->suffix)) {
+    ts->kind = 2;
+    *num = q - 1;
+  } else if (SplitQuarterYear(s, num, &ts->affix, &ts->width)) {
+    ts->kind = 5;
+  } else if (SplitOrdinal(s, num, &ts->affix)) {
+    ts->kind = 3;
+  } else if (SplitTrailingNumber(s, &ts->affix, num, &ts->width, &ts->suffix)) {
+    ts->kind = 4;
+  } else {
+    return false;
+  }
+  if (list) *list = at;
+  ts->base = static_cast<double>(*num);
+  ts->step = 1;
+  return true;
+}
 
 bool SameWords(std::string_view a, std::string_view b) {
   auto trim = [](std::string_view x) {
@@ -1663,38 +1722,20 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
   int64_t cycle = 0, prev = 0;
   for (size_t k = 0; k < n; ++k) {
     if (seq[k]->formula || !seq[k]->value.IsString()) return false;
-    const std::string str(seq[k]->value.str());
-    int kind = 0, list = -1, idx = 0, q = 0;
-    std::string affix, suffix;
+    TextSeries one;
+    int list = -1;
     int64_t num = 0;
-    size_t width = 0;
-    if (FindInFillLists(str, &list, &idx)) {
-      kind = 1;
-      num = idx;
-    } else if (SplitQuarter(str, &affix, &q)) {
-      kind = 2;
-      num = q - 1;
-    } else if (SplitOrdinal(str, &num, &affix)) {
-      kind = 3;
-    } else if (SplitTrailingNumber(str, &affix, &num, &width, &suffix)) {
-      kind = 4;
-    } else {
-      return false;
-    }
+    if (!SplitTextSeries(std::string(seq[k]->value.str()), &one, &num, &list)) return false;
     if (k == 0) {
-      ts.kind = kind;
-      ts.affix = affix;
-      ts.suffix = suffix;
-      ts.width = width;
+      ts = one;
       list0 = list;
-      if (kind == 1) ts.items = AllFillLists()[static_cast<size_t>(list)];
-      cycle = kind == 1 ? static_cast<int64_t>(ts.items.size()) : kind == 2 ? 4 : 0;
+      cycle = ts.kind == 1 ? static_cast<int64_t>(ts.items.size()) : ts.kind == 2 ? 4 : 0;
       pos[0] = static_cast<double>(num);
     } else {
       // the words around the number are compared without case and the spaces beside it (Excel 16, measured: Item1,
       // item2 -> Item3; Item1, Item 3 -> Item5), the first cell's are written
-      if (kind != ts.kind || list != list0 || !SameWords(affix, ts.affix) || !SameWords(suffix, ts.suffix)) return false;
-      ts.width = std::max(ts.width, width);  // the digits of the one with leading zeros (Item10, Item07 -> Item04)
+      if (one.kind != ts.kind || list != list0 || !SameWords(one.affix, ts.affix) || !SameWords(one.suffix, ts.suffix)) return false;
+      ts.width = std::max(ts.width, one.width);  // the digits of the one with leading zeros (Item10, Item07 -> Item04)
       if (cycle > 0) {  // the shorter way round the list: Nov, Dec, Jan count on by one
         int64_t d = ((num - prev) % cycle + cycle) % cycle;
         if (d * 2 > cycle) d -= cycle;
@@ -1719,8 +1760,14 @@ std::string TextSeriesAt(const TextSeries& ts, double x) {
       const int64_t cycle = static_cast<int64_t>(ts.items.size());
       return ts.items[static_cast<size_t>((p % cycle + cycle) % cycle)];
     }
-    case 2: return ts.affix + std::to_string((p % 4 + 4) % 4 + 1);
+    case 2: return ts.affix + std::to_string((p % 4 + 4) % 4 + 1) + ts.suffix;
     case 3: return Ordinal(p < 0 ? -p : p) + ts.affix;
+    case 5: {
+      const int64_t wrap = ts.width == 2 ? 400 : 40000, at = (p % wrap + wrap) % wrap;
+      std::string year = std::to_string(at / 4);
+      year.insert(0, ts.width - std::min(ts.width, year.size()), '0');
+      return std::to_string(at % 4 + 1) + ts.affix + year;
+    }
     default: {
       std::string digits = std::to_string(p < 0 ? -p : p);
       if (digits.size() < ts.width) digits.insert(0, ts.width - digits.size(), '0');
@@ -1778,13 +1825,15 @@ bool IsTimeOnlyFormat(std::string_view code) {
 }
 
 bool FillTextSeries(std::string_view text) {
-  const std::string str(text);
-  int list, idx, q;
-  std::string prefix, rest;
-  int64_t num;
-  size_t width;
-  return FindInFillLists(str, &list, &idx) || SplitQuarter(str, &prefix, &q) || SplitOrdinal(str, &num, &rest) ||
-         SplitTrailingNumber(str, &prefix, &num, &width, &rest);
+  TextSeries ts;
+  int64_t num = 0;
+  return SplitTextSeries(std::string(text), &ts, &num);
+}
+
+std::string NextFillText(std::string_view text) {
+  TextSeries ts;
+  int64_t num = 0;
+  return SplitTextSeries(std::string(text), &ts, &num) ? TextSeriesAt(ts, 1) : std::string();
 }
 
 namespace {
@@ -2627,33 +2676,9 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           v = Value::String(TextSeriesAt(ts, text_run_pos[k] + text_run_len[k] * static_cast<double>(rounds)));
         } else if (base.value.IsString() && !joined_at(k)) {
           const std::string str(base.value.str());
-          int list, idx;
-          std::string prefix;
-          int64_t num;
-          size_t width;
-          if (FindInFillLists(str, &list, &idx)) {
-            const auto L = AllFillLists()[static_cast<size_t>(list)];
-            const int64_t cycle = static_cast<int64_t>(L.size());
-            const int64_t inc = static_cast<int64_t>(t / n);
-            const int64_t ni = ((idx + sign * inc) % cycle + cycle) % cycle;
-            v = Value::String(L[static_cast<size_t>(ni)]);
-          } else if (int q = 0; SplitQuarter(str, &prefix, &q)) {
-            // quarters cycle Q1..Q4 (Qtr1, Quarter 1)
-            const int64_t inc = static_cast<int64_t>(t / n);
-            v = Value::String(prefix + std::to_string(((q - 1 + sign * inc) % 4 + 4) % 4 + 1));
-          } else if (std::string rest; SplitOrdinal(str, &num, &rest)) {
-            const int64_t inc = static_cast<int64_t>(t / n);
-            int64_t nv = num + sign * inc;
-            if (nv < 0) nv = -nv;
-            v = Value::String(Ordinal(nv) + rest);
-          } else if (std::string after; SplitTrailingNumber(str, &prefix, &num, &width, &after)) {
-            const int64_t inc = static_cast<int64_t>(t / n);
-            int64_t nv = num + sign * inc;
-            if (nv < 0) nv = -nv;
-            std::string digits = std::to_string(nv);
-            if (digits.size() < width) digits.insert(0, width - digits.size(), '0');
-            v = Value::String(prefix + digits + after);
-          }
+          int64_t num = 0;
+          TextSeries ts;
+          if (SplitTextSeries(str, &ts, &num)) v = Value::String(TextSeriesAt(ts, static_cast<double>(sign * static_cast<int64_t>(t / n))));
         }
         one.cells[0].value = v;
       }

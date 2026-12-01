@@ -337,6 +337,8 @@ bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, boo
 bool IsTimeOnlyFormat(std::string_view code);
 // text that AutoFill continues as a series on its own (Item1, Q1, 1st, Mon, January), not copies
 bool FillTextSeries(std::string_view text);
+// the text after it in its series (Jan: Feb, Q4: Q1, Week 9: Week 10), "" when it is in none
+std::string NextFillText(std::string_view text);
 // displayed cell text (number format applied, no column-width adjustment)
 std::string DisplayTextOf(const Value& v, std::string_view numfmt);
 // filter and COUNTIF-style criteria: ">100", "<>T*", "=" (blank); text is the displayed text
@@ -1469,7 +1471,7 @@ class Document : public formula::SheetResolver {
   bool RefuseTableOutsideList(uint32_t sheet, const Rect& rect);  // Sort / Remove Duplicates meeting a table they aren't inside
   // what a table over rect can't hold, as its message ("" when it can): another table, merged cells, any of a
   // multi-cell array. Asked by every way a table gets its cells: AddTable, ResizeTable and AutoExpandTable.
-  std::string TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id) const;
+  std::string TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id, bool merges = true) const;
   // a table keeps a data row: rows r0..r1 that hold every data row of a table (not its header or totals row) leave the
   // first one, its table cells emptied (Excel 16, measured); true when row r0 stays. exact_cols: cells deleted with a
   // shift up, which must span the table's columns exactly

@@ -651,6 +651,9 @@ struct DataRange {
   bool warn = false;
   Rect expanded{};      // the list around the selection (warn)
   bool expanded_header = false;
+  // the column a one-key sort sorts by: the active cell's, the first one when the cell is beside the list (Excel 16,
+  // measured 2026-12-02: A5, E5 and E9 beside B3:D8 all sort by column B)
+  uint32_t KeyColumn(uint32_t c) const { return c >= rect.c0 && c <= rect.c1 ? c : rect.c0; }
 };
 DataRange FindDataRange(AppState& s);
 bool GuessHeader(AppState& s, const model::Sheet& sh, const Rect& r);

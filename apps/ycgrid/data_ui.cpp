@@ -5,6 +5,7 @@
 #include "core/i18n.h"
 
 #include "commands/command_registry.h"
+#include "engine/tile_iter.h"
 #include "engine/error_check.h"
 #include "engine/navigate.h"
 #include "engine/rule_eval.h"
@@ -521,7 +522,7 @@ DataRange FindDataRange(AppState& s) {
     }
   }
   if (sel.IsCell()) {
-    out.rect = engine::CurrentRegion(*sh, sel.r0, sel.c0);
+    out.rect = engine::ListRegion(*sh, sel.r0, sel.c0);
     out.header = GuessHeader(s, *sh, out.rect);
     return out;
   }
@@ -529,7 +530,7 @@ DataRange FindDataRange(AppState& s) {
   out.header = GuessHeader(s, *sh, out.rect);
   // Sort Warning: the list around the selection is wider (data in the columns next to it)
   if (SelAreas(s).size() == 1 && sh->has_used) {
-    Rect reg = engine::CurrentRegion(*sh, out.rect.r0, out.rect.c0);
+    Rect reg = engine::CurrentRegion(*sh, out.rect.r0, out.rect.c0);  // lesson-ok: list-region the list around a selection of cells
     reg.r0 = std::min(reg.r0, out.rect.r0);
     reg.r1 = std::max(reg.r1, out.rect.r1);
     const bool left = out.rect.c0 > 0 && reg.c0 < out.rect.c0, right = reg.c1 > out.rect.c1;
@@ -646,6 +647,12 @@ void RegisterDataCommands(AppState& s) {
       return;
     }
     if (const model::Sheet* sh = s.FocusSheet(); sh && sh->has_used) d.tc_rect.r1 = std::min(d.tc_rect.r1, std::max(d.tc_rect.r0, sh->used.r1));
+    bool any = false;
+    engine::ForEachCellInTiles(s.FocusSheet()->values, d.tc_rect, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any) {
+      s.ShowError("YCGrid", TR("No data was selected to parse."));
+      return;
+    }
     std::snprintf(d.tc_dest, sizeof(d.tc_dest), "%s", core::CellA1(d.tc_rect.r0, d.tc_rect.c0).c_str());
     d.tc_types.clear();
     d.tc_step = 0;
@@ -686,7 +693,7 @@ void RegisterDataCommands(AppState& s) {
     const uint32_t c = sort_on == 1 ? st.fill_color : st.font_color;
     DataRange t = FindDataRange(s);
     if (t.warn) t.rect = t.expanded, t.header = t.expanded_header;
-    engine::SortKey key{std::clamp(sel.act_c, t.rect.c0, t.rect.c1), false};
+    engine::SortKey key{t.KeyColumn(sel.act_c), false};
     key.sort_on = sort_on;
     key.color = (c >> 24) ? c : 0u;
     const uint32_t sheet = s.focus_sheet;
@@ -709,7 +716,7 @@ void RegisterDataCommands(AppState& s) {
         if (ev.Empty() || !ev.Eval(sel.act_r, sel.act_c, &vis) || vis.icon < 0) return;  // the cell shows no icon
         DataRange t = FindDataRange(s);
         if (t.warn) t.rect = t.expanded, t.header = t.expanded_header;
-        engine::SortKey key{std::clamp(sel.act_c, t.rect.c0, t.rect.c1), false};
+        engine::SortKey key{t.KeyColumn(sel.act_c), false};
         key.sort_on = 3;
         key.icon_set = vis.icon_style;
         key.icon = vis.icon;

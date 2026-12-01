@@ -109,6 +109,33 @@ TEST_CASE("Round8 tables: ListColumns.Add(1) adds the table's first column inste
   CHECK(t.F("E5") == "=SUBTOTAL(109,[Price])");
 }
 
+TEST_CASE("Round8 tables: a sheet column inserted inside a table keeps the totals with their columns") {
+  // the list of columns was sized from its end: every column after the new one had its neighbor's totals function
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.Recalc();
+  t.d.InsertCols(t.sheet(), 2, 2);
+  REQUIRE(TableOf(t, id).columns.size() == 5);
+  CHECK(TableOf(t, id).columns[4].name == "Price");
+  CHECK(TableOf(t, id).columns[4].totals_func == 109);
+  CHECK(TableOf(t, id).columns[2].totals_func == 0);
+}
+
+TEST_CASE("Round8 tables: a filter on a table leaves the rows under it alone") {
+  // Excel 16, measured 2026-12-02: values right under the table were filtered with it
+  yctest::Doc t;
+  for (int r = 1; r <= 7; ++r) t.Set(("A" + std::to_string(r)).c_str(), r == 1 ? "v" : std::to_string(r));
+  REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, 4, 0}, true, "", nullptr));
+  yc::model::FilterColumn f;
+  f.kind = 2;
+  f.crit1 = ">100";
+  t.d.SetFilterColumn(t.sheet(), f);
+  CHECK(t.d.S(t.sheet())->rows->IsHidden(4));
+  CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(5));
+  CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(6));
+}
+
 TEST_CASE("Round8 tables: a formula typed over a calculated column replaces it in every row") {
   yctest::Doc t;
   SalesTable(t);

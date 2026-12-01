@@ -167,9 +167,16 @@ def _legacy_at(formula: str) -> str:
 
 
 def _quote_sheet(name: str) -> str:
-    if _re.match(r"^[A-Za-z_\u0080-￿][\w.\u0080-￿]*$", name) and not _CELL.match(name):
-        return name
-    return "'" + name.replace("'", "''") + "'"
+    # quoted as the engine quotes it (core::QuoteSheetName): S0!$A$1, 'S1'!$A$1, 'R'!$A$1, 'R1C1'!$A$1, 'TRUE'!$A$1 (Excel
+    # 16, measured 2026-12-02)
+    bare = _re.match(r"^[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*$", name) and name.upper() not in ("TRUE", "FALSE")
+    cell = _re.match(r"^([A-Za-z]{1,3})([0-9]+)$", name)
+    if cell and int(cell.group(2)) > 0 and (len(cell.group(1)) < 3 or cell.group(1).upper() <= "XFD"):
+        bare = None
+    r1c1 = _re.match(r"^([Rr][0-9]*)?([Cc][0-9]*)?", name)
+    if r1c1 and r1c1.group() and not _re.search(r"[RrCc]0+(?![0-9])", r1c1.group()) and (r1c1.group() == name or r1c1.group()[-1].isdigit()):
+        bare = None
+    return name if bare else "'" + name.replace("'", "''") + "'"
 
 
 # ---------------------------------------------------------------------------
@@ -6962,17 +6969,17 @@ class _ListObjects:
 
     def Add(self, SourceType=1, Source=None, LinkSource=None, XlListObjectHasHeaders=xlGuess, Destination=None,  # noqa: N802,N803
             TableStyleName=None):
-        """Create a table over Source (the current region of the active cell when omitted)."""
+        """Create a table over Source (omitted: the selected cells, or the list around one selected cell)."""
         if Source is None:
-            rng = Application.ActiveCell.CurrentRegion
+            # the selected cells, the list around one (Excel 16, measured 2026-12-02)
+            sel = Selection
+            rng = sel if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell() else ActiveCell._list_region()
         elif isinstance(Source, str):
             rng = _make_range(self._sheet, Source, None)
         else:
             rng = Source
         _one_area(rng)
-        a = rng._a
-        if a[0] == a[2] and a[1] == a[3]:
-            a = rng.CurrentRegion._a
+        a = rng._a  # (one cell given is a table of that cell, its list not looked for: Excel 16, measured 2026-12-02)
         headers = XlListObjectHasHeaders != xlNo
         # xlGuess: YCGrid guesses as Excel does (the Create Table dialog's guess: a blank in the first two rows says no
         # header; text over a number below, or a first row formatted apart, says one)
@@ -7652,22 +7659,47 @@ class Worksheet:
         if not v and self.AutoFilterMode:
             _rq("af.set", sheet=self._id, rect=None)
 
-    @property
-    def AutoFilter(self):  # noqa: N802
+    def _active_table_filter(self):
+        """The AutoFilter of the table the active cell is in, None when it is in none or its Filter Button is off."""
         from . import rules
 
-        return rules.AutoFilter(self._id) if self.AutoFilterMode else None
+        if ActiveSheet._id != self._id:
+            return None
+        cell = ActiveCell
+        table = _rq("af.owner", sheet=self._id, row=cell.Row - 1, col=cell.Column - 1, any=True) or 0
+        af = table and _rq("af.get", sheet=self._id, table=table)
+        return rules.AutoFilter(self._id, table) if af and af.get("on") else None
+
+    @property
+    def AutoFilter(self):  # noqa: N802
+        """The sheet's AutoFilter; with the active cell in a table, that table's (Excel 16, measured 2026-12-02: FilterMode
+        and ShowAllData are the table's then too)."""
+        from . import rules
+
+        return self._active_table_filter() or (rules.AutoFilter(self._id) if self.AutoFilterMode else None)
 
     @property
     def FilterMode(self):  # noqa: N802
+        own = self._active_table_filter()
+        if own is not None:
+            return bool(own.FilterMode)
         af = _rq("af.get", sheet=self._id)
-        return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
+        return bool(af and (af["on"] and not af.get("table_owned") or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
+
+    def _filtered(self):
+        """Whether a filter on the sheet hides rows: its AutoFilter, an Advanced Filter or a table's."""
+        af = _rq("af.get", sheet=self._id)
+        return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)
 
     def ShowAllData(self):  # noqa: N802
         """Shows the rows a filter hides; raises when there is none to show, as Excel."""
-        if not self.FilterMode and not self.ListObjects.Count:
+        if not self.FilterMode:
             raise ApplicationDefinedError("ShowAllData method of Worksheet class failed: no filter hides rows")
-        _rq("af.show_all", sheet=self._id)
+        own = self._active_table_filter()
+        if own is not None:
+            own.ShowAllData()
+        else:
+            _rq("af.show_all", sheet=self._id)
 
 
 # ---------------------------------------------------------------------------
@@ -7836,7 +7868,7 @@ class Range:
     def _shown_areas(self):
         """The areas a write reaches: of several, those a filter hides whole stay out while it shows any (Excel 16, measured
         2026-12-02: A2,A4,A6 with row 2 filtered out is A4,A6 for values, fills, Copy and Delete)."""
-        if len(self._areas) < 2 or not self.Worksheet.FilterMode:
+        if len(self._areas) < 2 or not self.Worksheet._filtered():
             return self._areas
         shown = [a for a in self._areas if _rq("range.shown_runs", sheet=self._sheet, rect=list(a), hidden_out=True)]
         return shown or self._areas
@@ -7967,6 +7999,11 @@ class Range:
     def CurrentRegion(self):  # noqa: N802
         return Range._from(self._sheet, [tuple(_rq("range.current_region", sheet=self._sheet, row=self._a[0], col=self._a[1]))])
 
+    def _list_region(self):
+        """The list a command takes around one cell: the current region without the blank row and column the cell itself
+        adds beside it, the cell alone when nothing is there (Excel 16, measured 2026-12-02)."""
+        return Range._from(self._sheet, [tuple(_rq("range.current_region", sheet=self._sheet, row=self._a[0], col=self._a[1], list=True))])
+
     @property
     def EntireRow(self):  # noqa: N802
         rng = Range._from(self._sheet, [(a[0], 0, a[2], MAX_COLS - 1) for a in self._areas])
@@ -8017,9 +8054,14 @@ class Range:
         """Delete the rows that repeat earlier rows in the given columns (1-based within the range; default all).
         Header: xlYes (the first row is a header), xlNo or xlGuess (a first row of text is a header)."""
         _one_area(self)
-        # one cell: its current region, as Excel 16 takes it (measured 2026-11-28: A1 beside B3:C4 merged in A1:E6
-        # raises for the merged cells of the region); the one cell was done
-        a = self.CurrentRegion._a if self._a[0] == self._a[2] and self._a[1] == self._a[3] else self._a
+        # one cell: the list around it, as Excel 16 takes it (measured 2026-11-28: A1 beside B3:C4 merged in A1:E6
+        # raises for the merged cells of the region); nothing there is refused (measured 2026-12-02; Excel looks around
+        # the active cell, whatever cell the range is)
+        a = self._a
+        if self._one_cell():  # (a merged cell is one)
+            a = self._list_region()._a
+            if a == self._a and self.Formula == "":
+                raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: there is no data around the cell")
         if Columns is None:
             cols = []
         elif isinstance(Columns, (list, tuple)):
@@ -8375,7 +8417,7 @@ class Range:
             return True
         if a[2] == ROW_END or (a[2] - a[0] + 1) * (a[3] - a[1] + 1) > 1000000:
             return False
-        return tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1])) == tuple(a)
+        return tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]) or ()) == tuple(a)
 
     def _whole_if_cell(self):
         """One cell searches the whole sheet, as Excel 16 does (measured 2026-11-20: Range("A1").Find("MSFT") finds A3,
@@ -9624,13 +9666,8 @@ class Range:
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
         ltr = Orientation == xlLeftToRight
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
-        if self.Count == 1 and self.CurrentRegion.Count > 1:
-            region = self.CurrentRegion
-            for k in (Key1, Key2, Key3):  # beside the data, in the region's empty first or last column: not in it
-                kr = None if k is None else k if isinstance(k, Range) else _make_range(self._sheet, k)
-                if kr is not None and not ltr and kr._a[1] in (region._a[1], region._a[3]) and not Application.WorksheetFunction.CountA(
-                        Range._from(self._sheet, [(region._a[0], kr._a[1], region._a[2], kr._a[1])])):
-                    raise ApplicationDefinedError(invalid)
+        region = self._list_region() if self.Count == 1 else self
+        if region.Count > 1 and self.Count == 1:
             return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
         if self.Count == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
             raise ApplicationDefinedError(invalid)
@@ -9659,7 +9696,7 @@ class Range:
         funcs = {xlAverage: 1, xlCountNums: 2, xlCount: 3, xlMax: 4, xlMin: 5, xlProduct: 6, xlStDev: 7, xlStDevP: 8, xlSum: 9, xlVar: 10, xlVarP: 11}
         if Function not in funcs:
             raise ApplicationDefinedError(f"Unknown subtotal function: {Function}")
-        rng = self.CurrentRegion if self.Count == 1 else self
+        rng = self._list_region() if self.Count == 1 else self
         a = rng._a
         totals = TotalList if isinstance(TotalList, (list, tuple)) else [TotalList]
         _rq("range.subtotal", sheet=self._sheet, rect=list(a), group=a[1] + int(GroupBy) - 1, func=funcs[Function],
@@ -9668,7 +9705,7 @@ class Range:
 
     def RemoveSubtotal(self):  # noqa: N802
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
-        rng = self.CurrentRegion if self.Count == 1 else self
+        rng = self._list_region() if self.Count == 1 else self
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
@@ -9761,7 +9798,7 @@ class Range:
         each row / column, written over the whole range (the starting values too), as Excel's Series > Trend."""
         # a sheet whose filter hides rows takes no series, in the list or outside it (Excel 16 raises, measured 2026-11-29:
         # B4 and G10:G12 with rows of A1:D6 filtered out); YCGrid filled the cells, hidden ones too
-        if Worksheet(self._sheet).FilterMode:
+        if Worksheet(self._sheet)._filtered():
             raise ApplicationDefinedError("DataSeries can't be used while a filter hides rows (ShowAllData first)")
         if len(self._areas) > 1:  # each area its own series, its direction its own (Excel 16, measured 2026-11-29)
             for ar in self._areas:
@@ -9861,8 +9898,10 @@ class Range:
 
     def CreateNames(self, Top=None, Left=None, Bottom=None, Right=None):  # noqa: N802,N803
         """Create names from the text in the top row, left column etc. (like Create from Selection). Detected from the contents when nothing is given (like Excel)."""
+        a = self._a
+        if a[0] == a[2] and a[1] == a[3]:  # one cell holds no names and values (Excel 16, measured 2026-12-02)
+            raise ApplicationDefinedError("CreateNames method of Range class failed: this selection isn't valid")
         if Top is None and Left is None and Bottom is None and Right is None:
-            a = self._a
             first_row = self.Cells(1, 2 if a[3] > a[1] else 1).Value
             first_col = self.Cells(2 if a[2] > a[0] else 1, 1).Value
             Top = isinstance(first_row, str)
@@ -11234,15 +11273,18 @@ class Border:
         idx = {"left": 0, "top": 1, "right": 2, "bottom": 3, "diag_down": 4, "diag_up": 5, "inside_v": 2, "inside_h": 3}[edge]
         r = self._r
         try:
+            if r.Areas.Count > 1:  # the edge the areas share (each area's own)
+                got = [Border(r.Areas(i), self._edges)._get() for i in range(1, min(r.Areas.Count, 64) + 1)]
+                return got[0] if all(list(g) == list(got[0]) for g in got) else [None, 0]
             nr, nc = r.Rows.Count, r.Columns.Count
-        except Exception:  # noqa: BLE001
+        except AttributeError:  # a style's borders
             nr = nc = 1
         # an outer edge is the line the cell shows: its own, or the facing edge of the cell beside it (Excel 16,
         # measured: B3's top is B2's bottom); an inside edge is the cells' own (G4:G5's inside line stays None there)
         key = "shown_borders" if edge in ("left", "top", "right", "bottom") else "borders"
 
         def side(st):
-            return (st.get(key) or st["borders"])[idx]
+            return (st.get(key) or st["borders"] or [[None, 0]] * 6)[idx]
 
         if (nr == 1 and nc == 1) or edge in ("diag_down", "diag_up"):
             return side(r._style_get())

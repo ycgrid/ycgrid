@@ -2840,7 +2840,7 @@ void SortDataRange(AppState& s, bool descending, const DataRange& t) {
   const Rect a = t.rect;
   const bool header = t.header;
   const auto& sel = s.FocusView().sel;
-  const uint32_t sheet = s.focus_sheet, key = std::clamp(sel.act_c, a.c0, a.c1);
+  const uint32_t sheet = s.focus_sheet, key = t.KeyColumn(sel.act_c);
   const model::AutoFilter& af = *s.FocusSheet()->autofilter;
   // sorting the AutoFilter's list (or a table's) records the sort: the column's button shows it, Reapply sorts again
   const bool in_filter = af.on && a.c0 == af.range.c0 && a.c1 == af.range.c1 && a.r0 == af.range.r0 + (header ? 0 : 1);

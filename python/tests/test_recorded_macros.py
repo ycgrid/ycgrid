@@ -872,6 +872,142 @@ class RecordedMacrosTest(unittest.TestCase):
         for rng, key in (("A1:C5", "A9"), ("A1", "B2"), ("D2", "A1"), ("E9:F10", "E9"), ("A:C", "B3")):
             Range(rng).Sort(Range(key), 1)
 
+    def test_the_list_around_a_blank_cell_beside_it(self):
+        # Excel 16, measured 2026-12-02: every command that looks for the list around one cell takes B3:D8 from the blank
+        # cells around it, without the blank row and column the cell adds (Remove Duplicates emptied the list from A3)
+        from yc import ui
+        from yc.errors import YcError
+        from yc.excel import ActiveSheet, Range, Sheets, xlYes
+
+        rows = [["h1", "h2", "h3"], ["b", 3, "x"], ["a", 1, "x"], ["b", 2, "y"], ["a", 1, "x"], ["d", 4, "x"]]
+
+        def sheet(cell):
+            Sheets.Add()
+            Range("B3:D8").Value = rows
+            Range(cell).Select()
+
+        def column(c):
+            return "".join(str(v[0] or ".") for v in Range(f"{c}3:{c}8").Value)
+
+        for cell in ("A3", "A5", "B2", "C2", "E5", "B9", "A2", "E9", "E2", "A9", "C5"):
+            sheet(cell)
+            Range(cell).RemoveDuplicates(Columns=1, Header=xlYes)
+            self.assertEqual(column("B"), "h1bad..", cell)
+            sheet(cell)
+            Range(cell).AutoFilter()
+            self.assertEqual(ActiveSheet.AutoFilter.Range.Address, "$B$3:$D$8", cell)
+            sheet(cell)
+            self.assertEqual(ActiveSheet.ListObjects.Add().Range.Address, "$B$3:$D$8", cell)
+            sheet(cell)
+            Range(cell).Subtotal(1, -4157, [2])
+            self.assertEqual(ActiveSheet.UsedRange.Address, "$B$3:$D$14", cell)
+            sheet(cell)
+            Range(cell).Sort(Range("B3"), 1, Header=xlYes)
+            self.assertEqual(column("B"), "h1aabbd", cell)
+            sheet(cell)
+            ch = ActiveSheet.Shapes.AddChart2(201, 51).Chart
+            self.assertEqual(ch.SeriesCollection(1).Formula.replace(ActiveSheet.Name + "!", ""), "=SERIES($B$8:$C$8,$D$3:$D$7,$D$8,1)", cell)
+            for command in ("SortAscending", "SortDescending"):  # the key is the active cell's column, else the list's first one
+                sheet(cell)
+                ui.command(command)
+                down = {"b": [3, 2], "a": [1, 1], "d": [4]}
+                keys = "aabbd" if command == "SortAscending" else "dbbaa"
+                if cell in ("C2", "C5"):
+                    self.assertEqual([v[0] for v in Range("C4:C8").Value], [1, 1, 2, 3, 4] if command == "SortAscending" else [4, 3, 2, 1, 1], cell)
+                else:
+                    self.assertEqual([v[0] for v in Range("B4:C8").Value], list(keys), cell)
+                self.assertEqual([v for v in Range("B3:D3").Value[0]], ["h1", "h2", "h3"], cell)
+                self.assertTrue(all(c in down[b] for b, c, _ in Range("B4:D8").Value))
+            sheet(cell)
+            ui.command("ToggleFilter")
+            self.assertEqual(ActiveSheet.AutoFilter.Range.Address, "$B$3:$D$8", cell)
+        for cell in ("F9", "A1"):  # nothing around it
+            sheet(cell)
+            for act in (lambda: Range(cell).AutoFilter(), lambda: Range(cell).RemoveDuplicates(1), lambda: Range(cell).TextToColumns(Range("H1")),
+                        lambda: Range(cell).CreateNames(Top=True)):
+                with self.assertRaises(YcError, msg=cell):
+                    act()
+            self.assertEqual(column("B"), "h1babad")
+        # one cell given as a table's source is that cell's table
+        sheet("C5")
+        self.assertEqual(ActiveSheet.ListObjects.Add(1, Range("C5")).Range.Address, "$C$5:$C$6")
+
+    def test_a_table_over_merged_cells_unmerges_them(self):
+        # Excel 16, measured 2026-12-02: the table grows over merged cells it cuts; they were refused
+        from yc.excel import ActiveSheet, Range, Sheets
+
+        rows = [["h1", "h2", "h3"], ["b", 3, "x"], ["a", 1, "x"], ["b", 2, "y"], ["a", 1, "x"], ["d", 4, "x"]]
+        for merged, source, table in (("B2:C3", None, "$A$1:$C$6"), ("B2:C3", "A1:C6", "$A$1:$C$6"), ("A1:B1", "A1:C6", "$A$1:$C$7"),
+                                      ("C2:D2", "A1:C6", "$A$1:$D$6"), ("A6:C8", "A1:C6", "$A$1:$C$8"), ("B:C", "A1:C6", "$A:$C")):
+            Sheets.Add()
+            Range("A1:C6").Value = rows
+            Range(merged).Merge()
+            t = ActiveSheet.ListObjects.Add() if source is None else ActiveSheet.ListObjects.Add(1, Range(source))
+            self.assertEqual((t.Range.Address, Range(merged).MergeCells), (table, False), merged)
+        # xlGuess looks at the part that is used: whole columns, and blank rows and columns around the list
+        for source, table in (("B:D", "$B$3:$D$8"), ("A1:F12", "$B$3:$D$8"), ("B3:E10", "$B$3:$D$8"), ("B4:E10", "$B$4:$D$9"), ("3:8", "$B$3:$D$8")):
+            Sheets.Add()
+            Range("B3:D8").Value = rows
+            self.assertEqual(ActiveSheet.ListObjects.Add(1, Range(source)).Range.Address, table, source)
+        Sheets.Add()
+        Range("B3:D8").Value = [[1, 2, 3]] * 6
+        self.assertEqual(ActiveSheet.ListObjects.Add(1, Range("B:D")).Range.Address, "$B:$D")
+
+    def test_filters_of_a_table_and_of_a_list_beside_it(self):
+        # Excel 16, measured 2026-12-02: Range.AutoFilter on the list gives the sheet's filter and leaves the table its own;
+        # AutoFilter, FilterMode and ShowAllData of the sheet are the table's with the active cell in it
+        from yc.errors import YcError
+        from yc.excel import ActiveSheet, Range, Rows, Sheets
+
+        rows = [["h1", "h2", "h3"], ["b", 3, "x"], ["a", 1, "x"], ["b", 2, "y"], ["a", 1, "x"], ["d", 4, "x"]]
+
+        def sheet():
+            Sheets.Add()
+            Range("A1:C6").Value = rows
+            Range("F1:H6").Value = rows
+            return ActiveSheet.ListObjects.Add(1, Range("A1:C6"), None, 1)
+
+        def hidden():
+            return "".join("x" if Rows(i).Hidden else "." for i in range(1, 8))
+
+        t = sheet()
+        for cell, has in (("A1", "$A$1:$C$6"), ("B3", "$A$1:$C$6"), ("J9", None)):
+            Range(cell).Select()
+            f = ActiveSheet.AutoFilter
+            self.assertEqual((f and f.Range.Address, ActiveSheet.AutoFilterMode), (has, False), cell)
+        Range("G3").AutoFilter(1, "a")
+        self.assertEqual((hidden(), ActiveSheet.AutoFilterMode, t.ShowAutoFilter), (".x.x.x.", True, True))
+        Range("A3").Select()
+        with self.assertRaises(YcError):  # the table's filter hides nothing
+            ActiveSheet.ShowAllData()
+        Range("G3").Select()
+        self.assertTrue(ActiveSheet.FilterMode)
+        ActiveSheet.ShowAllData()
+        self.assertEqual(hidden(), ".......")
+        Range("G3").AutoFilter()
+        self.assertEqual((ActiveSheet.AutoFilterMode, t.ShowAutoFilter), (False, True))
+        Range("A2").AutoFilter(1, "a")
+        self.assertEqual((hidden(), ActiveSheet.AutoFilterMode), (".x.x.x.", False))
+        Range("A2").Select()
+        self.assertTrue(ActiveSheet.FilterMode)
+        ActiveSheet.ShowAllData()
+        Range("A1:C6").AutoFilter()
+        self.assertFalse(t.ShowAutoFilter)
+        Range("A2").AutoFilter()
+        self.assertTrue(t.ShowAutoFilter)
+        with self.assertRaises(YcError):
+            Range("J20").AutoFilter()
+
+    def test_borders_of_several_areas(self):
+        from yc.excel import Range, xlContinuous, xlEdgeBottom, xlNone
+
+        Range("B2:C2").Borders(xlEdgeBottom).LineStyle = xlContinuous
+        for a in ("A1,C6", "A1:B2,D4:E5", "B2:C2,B4:C4", "A7:B8,D7"):
+            Range(a).Borders(xlEdgeBottom).LineStyle = xlContinuous
+            self.assertEqual(Range(a).Borders(xlEdgeBottom).LineStyle, xlContinuous, a)
+        self.assertIsNone(Range("A7:B8,H9").Borders(xlEdgeBottom).LineStyle)
+        self.assertEqual(Range("A20:B21,H19").Borders(xlEdgeBottom).LineStyle, xlNone)
+
     def test_macros_people_write_run(self):
         self.run_lines(WRITTEN)
 

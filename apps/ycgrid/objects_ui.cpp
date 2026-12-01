@@ -7057,10 +7057,10 @@ void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<mo
   }
 }
 
-// only one cell selected: expand to the current region (the block bounded by blank rows and columns, Excel's Ctrl+*)
+// only one cell selected: the list around it
 Rect ExpandToRegion(const model::Sheet& sh, Rect r) {
   if (!r.IsCell()) return r;
-  return engine::CurrentRegion(sh, r.r0, r.c0);
+  return engine::ListRegion(sh, r.r0, r.c0);
 }
 
 namespace {

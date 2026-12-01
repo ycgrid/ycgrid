@@ -1397,6 +1397,17 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
   single (Excel 16), and YCGrid took it away.
 
+- A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
+  the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
+  before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank
+  column and emptied the list, a sort from the cell above it moved its headers. A fix found in one command is looked
+  for in every command that asks the same question, the day it is found.
+- A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
+  is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
+  still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
+- A sheet's filter and a table's filter are told apart by where the range is, in every call (`af.owner`): Range.AutoFilter on
+  a list beside a table turned the table's buttons off, the mistake the UI's key had been fixed for.
+
 ### Charts
 
 - Rebuilding derived data (a chart's series from its range) keeps what the user formatted (`KeepSeriesFormat`).

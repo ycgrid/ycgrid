@@ -3053,6 +3053,7 @@
  "No chart is recommended for this selection.": "沒有適合此選取範圍的建議圖表。",
  "No comments on this sheet. Select a cell and choose New Comment (Ctrl+Alt+M) to start a conversation.": "此工作表沒有註解。選取儲存格後按「新增註解」（Ctrl+Alt+M）即可開始對話。",
  "No data selected: an empty chart is inserted; fill it with Select Data.": "沒有選取資料：將插入空白圖表，之後用「選取資料」填入。",
+ "No data was selected to parse.": "未選取要剖析的資料。",
  "No dates in this field": "此欄位沒有日期",
  "No duplicate values found.": "找不到重複的值。",
  "No error bars": "無誤差線",

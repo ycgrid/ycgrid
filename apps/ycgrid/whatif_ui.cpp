@@ -267,7 +267,7 @@ void RegisterWhatIfCommands(AppState& s) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
     Rect r = SelRect(s);
-    if (r.IsCell()) r = engine::CurrentRegion(*sh, r.r0, r.c0);
+    if (r.IsCell()) r = engine::ListRegion(*sh, r.r0, r.c0);
     Copy(w.af_list, sizeof(w.af_list), Abs(r));
     s.OpenDialog(Dialog::AdvancedFilter);
   };

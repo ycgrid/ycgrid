@@ -749,6 +749,11 @@ void Document::ShowAllData(uint32_t sheet) {
 
 Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   Rect r = range;
+  // a table's filter is the table's data rows, never what stands right under it (Excel 16, measured 2026-12-02: a filter on
+  // the table in A1:C5 over more values in A6:C7 hid those too)
+  for (const auto& t : *s.tables) {
+    if (r.r0 == t.range.r0 && r.c0 == t.range.c0 && r.c1 == t.range.c1) return TableFilterRange(t);
+  }
   if (!s.has_used) return r;
   // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
   if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);

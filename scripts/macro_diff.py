@@ -2,7 +2,7 @@
 r"""The same macro lines run in a hidden Excel of its own and in a hidden YCGrid, and the state after every line compared:
 the active sheet's cells, the selection, formats, tables, rules and reports.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py lines OUT.txt [--cases N] [--seed S]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py lines OUT.txt [--cases N] [--seed S] [--lists]
     <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py excel LINES.txt OUT.json --comtypes <dir>
     <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py ycgrid LINES.txt OUT.json [--exe ycgrid.exe]
     <YCGrid>\runtime\python\python.exe -s scripts\macro_diff.py compare EXCEL.json YCGRID.json
@@ -29,14 +29,15 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 
 COLS = "ABCDEFGHIJKLMNOP"
-SKIP = re.compile(r"\.(Copy|Cut|Paste|PasteSpecial|CopyPicture|Duplicate)\(\s*(Paste|xl|\))|ExportAs|SaveAs|SaveCopyAs|Print|CutCopyMode|Protect|SendKeys|WindowState")
+# (Range.Replace changes nothing in Excel through this Invoke, though it returns True: measure it apart)
+SKIP = re.compile(r"\.Replace\(|\.(Copy|Cut|Paste|PasteSpecial|CopyPicture|Duplicate)\(\s*(Paste|xl|\))|ExportAs|SaveAs|SaveCopyAs|Print|CutCopyMode|Protect|SendKeys|WindowState")
 GLOBALS = ("Range", "Cells", "Rows", "Columns", "ActiveCell", "Selection", "ActiveSheet", "ActiveWorkbook", "ActiveWindow", "ActiveChart", "Sheets",
            "Worksheets", "Workbooks", "Names", "WorksheetFunction", "Union", "Intersect", "Charts", "Evaluate")
 FORMATS = ("A1", "B1", "D1", "A2", "B2", "C3", "D4", "G1", "E2")
 
 
 # ---- random lines ----
-def make_lines(seed, cases):
+def make_lines(seed, cases, lists=False):
     r = random.Random(seed)
 
     def cell():
@@ -91,6 +92,30 @@ def make_lines(seed, cases):
         lambda: "Selection.RemoveDuplicates(Columns=1, Header=xlNo)", lambda: f'Range("{cell()}").Activate()', lambda: "Selection.Areas(1).Select()",
         lambda: f"Rows({r.randint(1, 9)}).Select()", lambda: f"Columns({r.randint(1, 6)}).Select()",
     ]
+    if lists:  # a list's commands: filters, tables, subtotals, outlines, names, notes, columns and rows
+        steps = steps[:12] + [
+            lambda: f'Selection.AutoFilter(Field={r.randint(1, 3)}, Criteria1={pick("1", chr(34) + ">2" + chr(34), chr(34) + "a" + chr(34), chr(34) + "x" + chr(34), chr(34) + "=" + chr(34))})',
+            lambda: "Selection.AutoFilter()", lambda: "ActiveSheet.ShowAllData()", lambda: "ActiveSheet.AutoFilterMode = False",
+            lambda: "ActiveSheet.ListObjects.Add()", lambda: f'ActiveSheet.ListObjects.Add(xlSrcRange, Range("A1:{pick("D6", "E6", "C4")}"), None, {pick("xlYes", "xlNo")})',
+            lambda: "ActiveSheet.ListObjects(1).ShowTotals = True", lambda: "ActiveSheet.ListObjects(1).ListRows.Add()", lambda: "ActiveSheet.ListObjects(1).ListColumns.Add()",
+            lambda: f"ActiveSheet.ListObjects(1).ListRows({r.randint(1, 4)}).Delete()", lambda: f"ActiveSheet.ListObjects(1).ListColumns({r.randint(1, 3)}).Delete()",
+            lambda: f'ActiveSheet.ListObjects(1).Range.AutoFilter(Field={r.randint(1, 3)}, Criteria1="{pick(">2", "a", "x")}")', lambda: "ActiveSheet.ListObjects(1).Unlist()",
+            lambda: "ActiveSheet.ListObjects(1).DataBodyRange.Select()", lambda: "ActiveSheet.ListObjects(1).HeaderRowRange.Select()",
+            lambda: f"Selection.Subtotal(GroupBy={r.randint(1, 2)}, Function={pick('xlSum', 'xlCount')}, TotalList={r.randint(2, 3)})", lambda: "Selection.RemoveSubtotal()",
+            lambda: "Selection.Rows.Group()", lambda: "Selection.Columns.Group()", lambda: "Selection.Rows.Ungroup()", lambda: "Cells.ClearOutline()",
+            lambda: f"ActiveSheet.Outline.ShowLevels({r.randint(1, 2)})", lambda: "Selection.EntireRow.Hidden = True", lambda: "Cells.EntireRow.Hidden = False",
+            lambda: f'Selection.Sort(Key1=ActiveCell, Order1={pick("xlAscending", "xlDescending")}, Header={pick("xlNo", "xlYes", "xlGuess")})',
+            lambda: f"Selection.RemoveDuplicates(Columns={r.randint(1, 2)}, Header={pick('xlNo', 'xlYes')})",
+            lambda: f'Selection.TextToColumns(Destination=ActiveCell, DataType=xlDelimited, Comma=True)',
+            lambda: 'Selection.AddComment("note")', lambda: "Selection.ClearComments()", lambda: "Selection.ClearNotes()",
+            lambda: f'Range("A1:B{r.randint(2, 5)}").Name = "nm"', lambda: "Selection.CreateNames(Top=True)",
+            lambda: f'ActiveCell.Formula = "={pick("SUM(nm)", "SUBTOTAL(9,B:B)", "SUBTOTAL(109,B2:B6)", "AGGREGATE(9,5,B2:B6)", "SUM(B2:B6)")}"',
+            lambda: "Selection.EntireRow.Delete()", lambda: "Selection.EntireRow.Insert()", lambda: "Selection.EntireColumn.Insert()", lambda: "Selection.EntireColumn.Delete()",
+            lambda: "Selection.SpecialCells(xlCellTypeVisible).Select()", lambda: "Selection.DataSeries()", lambda: "Selection.FillDown()", lambda: "Selection.ClearContents()",
+            lambda: 'Selection.FormatConditions.Add(Type=xlCellValue, Operator=xlGreater, Formula1="2")', lambda: "Selection.FormatConditions.Delete()",
+            lambda: 'Selection.Validation.Add(Type=xlValidateWholeNumber, AlertStyle=xlValidAlertStop, Operator=xlBetween, Formula1="1", Formula2="9")',
+            lambda: "Selection.Validation.Delete()", lambda: f"Selection.Copy(Destination=Range(\"{cell()}\"))", lambda: f"Selection.Cut(Destination=Range(\"{cell()}\"))",
+        ]
     out = []
     for k in range(cases):
         out.append(f'Sheets.Add().Name = "S{k}"')
@@ -293,6 +318,13 @@ def state(app, address):
             out[key] = int(val(get()))
         except Exception:  # noqa: BLE001
             out[key] = None
+    for key, get in (("filter", lambda: address(val(ws.AutoFilter.Range))), ("names", lambda: "|".join(sorted(str(val(n.RefersTo)) for n in ws.Parent.Names if val(n.Visible) and str(val(ws.Name)) + "!" in str(val(n.RefersTo))))),
+                     ("hidden", lambda: "".join("x" if bool(val(ws.Rows(i).Hidden)) else "." for i in range(1, 13))),
+                     ("levels", lambda: "".join(str(int(val(ws.Rows(i).OutlineLevel))) for i in range(1, 13))), ("notes", lambda: int(val(ws.Comments.Count)))):
+        try:
+            out[key] = get()
+        except Exception:  # noqa: BLE001 - no filter
+            out[key] = None
     for a in FORMATS:
         try:
             r = ws.Range(a)
@@ -369,7 +401,15 @@ def run(side, lines, out, comtypes_dir, exe):
         end()
 
 
+# the words Excel writes itself, in the UI language of this machine
+WORDS = (("\u6b04", "Column"), ("\u5408\u8a08", "Total"), ("\u7e3d\u8a08", "Grand Total"), ("\u8a08\u6578", "Count"), ("\u52a0\u7e3d", "Sum"))
+
+
 def same(a, b):
+    if isinstance(a, str):
+        for w, e in WORDS:
+            a = a.replace(w, e)
+        a = a.replace("Column ", "Column")
     try:
         return a == b or abs(float(a) - float(b)) < 1e-9
     except (TypeError, ValueError):
@@ -421,12 +461,13 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--cases", type=int, default=25)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--lists", action="store_true", help="lines: a list's commands (filters, tables, subtotals, outlines) instead of cells'")
     ap.add_argument("--comtypes", default="")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     if a.what == "lines":
         with open(a.files[0], "w", encoding="utf-8") as fh:
-            fh.write("\n".join(make_lines(a.seed, a.cases)) + "\n")
+            fh.write("\n".join(make_lines(a.seed, a.cases, a.lists)) + "\n")
     elif a.what == "compare":
         sys.stdout.reconfigure(encoding="utf-8")
         compare(a.files[0], a.files[1])
