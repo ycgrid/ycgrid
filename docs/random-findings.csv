@@ -589,3 +589,8 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,key_diff,312,real,wrong-result,fixed,"AutoComplete completed t to the TRUE above it; Excel never completes TRUE or FALSE",tests/test_excel_keys.py
 2026-12-01,data_diff fillm,909,real,wrong-result,fixed,"FillDown / Right / Up / Left over merged cells did nothing where Excel repeats the block or unmerges (374 fills measured); the ribbon's Fill Up and Left too",tests/test_excel_data.py
 2026-12-01,data_diff filter,909,real,wrong-result,fixed,"Range.AutoFilter with an empty criterion showed every row; Excel shows the blanks",tests/test_excel_data.py
+2026-12-01,excel_diff,0,real,wrong-result,fixed,"A paste, a cut, a drag or the fill handle beside a table didn't grow it (Excel does, measured over 61 cases); a copied header was a duplicate",tests/test_excel_tables.py
+2026-12-01,excel_diff,0,real,wrong-result,fixed,"Replace in a few formulas of a table's column changed the whole column; cells inserted across a table past its last row left its calculated columns empty",tests/test_excel_tables.py
+2026-12-01,excel_diff,0,real,wrong-result,fixed,"Range.Offset stepped into the merged cell it starts from; Excel steps over it (ActiveCell.Offset(1, 0))",tests/test_excel_data.py
+2026-12-01,excel_diff,0,real,data-loss,fixed,"DataSeries and Fill > Series wrote values into the cells a merged cell hides",tests/test_excel_data.py
+2026-12-01,excel_diff,0,real,display,fixed,"Hyperlinks.Add over several blank cells showed no text; SpecialCells(visible) of a merged cell was its first cell",tests/test_excel_data.py

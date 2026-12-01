@@ -405,7 +405,7 @@ struct Fuzz {
         const Rect r = PickRect(b);
         const uint32_t to = Sheet(b), dr = b.Pick(kRows), dc = b.Pick(kCols);
         note("cut " + A1(r) + " to sheet " + std::to_string(to) + " " + yc::core::CellA1(dr, dc));
-        d.MoveCells(sh, r, to, dr, dc);
+        if (d.MoveCells(sh, r, to, dr, dc)) d.GrowTablesOver(to, Rect{dr, dc, dr + static_cast<uint32_t>(r.Rows()) - 1, dc + static_cast<uint32_t>(r.Cols()) - 1});
         break;
       }
       case 12: {
@@ -414,6 +414,7 @@ struct Fuzz {
         note("copy " + A1(r) + " to " + yc::core::CellA1(dr, dc));
         const engine::ClipData clip = d.Copy(sh, r);
         d.Paste(sh, dr, dc, clip);
+        if (clip.rows && clip.cols) d.GrowTablesOver(sh, Rect{dr, dc, dr + clip.rows - 1, dc + clip.cols - 1});
         break;
       }
       case 13: {
@@ -532,6 +533,7 @@ struct Fuzz {
         dest.r1 += 1 + b.Pick(3);
         note("autofill " + A1(src) + " to " + A1(dest));
         d.AutoFill(sh, src, dest);
+        d.GrowTablesOver(sh, engine::FilledPart(src, dest));
         break;
       }
       // --more: what people do every day besides (the streams found with these replay only with --more)

@@ -87,6 +87,40 @@ class ExcelRulesTest(ExcelDataBase):
                 bad.append((op, dst, merges, (err, merged, changed), (raised, areas, diff)))
         self.assertEqual(bad[:5], [], f"{len(bad)} of {len(cases)} fills differ from Excel")
 
+    def test_offset_steps_over_merged_cells(self):
+        # Excel 16, measured 2026-12-01 (macros walk a sheet with ActiveCell.Offset)
+        from yc import excel
+
+        ws = excel.ActiveWorkbook.Worksheets.Add()
+        ws.Range("B3:C4").Merge()
+        ws.Range("F2:F3").Merge()
+        for a, by, to in (("B3", (1, 0), "B5"), ("B3", (0, 1), "D3"), ("B3", (-1, 0), "B2"), ("B3", (0, 0), "B3"), ("B3:C4", (1, 1), "D5"), ("B3:C4", (-1, 0), "B2"),
+                          ("B3:C4", (0, -1), "A3"), ("B3:C4", (0, 0), "B3"), ("C4", (1, 0), "C5"), ("C4", (-1, 0), "C3"), ("F2", (2, 0), "F5"), ("F2:F3", (0, 1), "G2"),
+                          ("A3", (0, 1), "B3"), ("B3:C5", (1, 0), "B4:C6"), ("A2:D6", (1, 1), "B3:E7")):
+            self.assertEqual(ws.Range(a).Offset(*by).Address(False, False), to, (a, by))
+        ws.Range("B3").Select()
+        self.assertEqual(excel.ActiveCell.Offset(1, 0).Address(False, False), "B5")
+        self.assertEqual(ws.Range("B3").Next.Address(False, False), "C3")
+        ws.Range("B3:C4").UnMerge()
+        self.assertEqual(ws.Range("B3").Offset(1, 0).Address(False, False), "B4")
+
+    def test_series_and_links_over_several_cells(self):
+        # Excel 16, measured 2026-12-01: DataSeries over part of a merged cell raises and changes nothing, a link over
+        # several cells shows its address in the first
+        from yc import excel
+
+        ws = excel.ActiveWorkbook.Worksheets.Add()
+        ws.Range("A1:C4").Value = [[10 * i + j for j in range(3)] for i in range(4)]
+        ws.Range("B3:C4").Merge()
+        before = ws.Range("A1:C4").Value
+        for a in ("A3:C4", "B2:C4"):
+            with self.assertRaises(Exception):
+                ws.Range(a).DataSeries(2, -4132, 1, 1)
+        ws.Range("B3:C4").DataSeries(2, -4132, 1, 1)
+        self.assertEqual(ws.Range("A1:C4").Value, before)
+        ws.Hyperlinks.Add(ws.Range("L3:L5"), "https://x.example/")
+        self.assertEqual([ws.Range("L3").Value, ws.Range("L4").Value], ["https://x.example/", None])
+
     def test_an_empty_criterion_is_the_blanks(self):
         # Excel 16, measured 2026-12-01: AutoFilter(1, "") shows the blank cells
         from yc import excel

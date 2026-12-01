@@ -1785,7 +1785,9 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
     if (clip.cut && mode == engine::PasteMode::All && !transpose && !skip_blanks && op == engine::PasteOp::None) {
       const uint32_t src_sheet = clip.src_sheet;
       const Rect src = clip.src;
-      s.engine->PostUser(TR("Cut"), [=](Document& d) { d.MoveCells(src_sheet, src, sheet, dst.r0, dst.c0); });
+      s.engine->PostUser(TR("Cut"), [=](Document& d) {
+        if (d.MoveCells(src_sheet, src, sheet, dst.r0, dst.c0)) d.GrowTablesOver(sheet, Rect{dst.r0, dst.c0, dst.r0 + rows - 1, dst.c0 + cols - 1});
+      });
       render::SelectRange(s.FocusView(), Rect{dst.r0, dst.c0, dst.r0 + rows - 1, dst.c0 + cols - 1});
       // the cut cells are used up: has_clip stays, so a second Ctrl+V pastes nothing, as in Excel (it pasted the
       // copied text from the system clipboard again, formulas as values)
@@ -1796,7 +1798,10 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
     const Rect pasted{dst.r0, dst.c0, dst.r0 + rows * tile_r - 1, dst.c0 + cols * tile_c - 1};
     s.engine->PostUser(clip.cut ? TR("Cut") : TR("Paste"), [=](Document& d) {
       d.UndoSelects(pasted);
-      for (const uint32_t g : group) d.PasteRepeated(g, dst.r0, dst.c0, tile_r, tile_c, *held, mode, transpose, skip_blanks, op);
+      for (const uint32_t g : group) {
+        d.PasteRepeated(g, dst.r0, dst.c0, tile_r, tile_c, *held, mode, transpose, skip_blanks, op);
+        if (PastesContents(mode)) d.GrowTablesOver(g, pasted);
+      }
     });
     auto& v = s.FocusView();
     render::SelectRange(v, Rect{dst.r0, dst.c0, dst.r0 + rows * tile_r - 1, dst.c0 + cols * tile_c - 1});
@@ -2143,8 +2148,12 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
             else d.DeleteCols(g, x.c0, static_cast<uint32_t>(x.Cols()));
             break;
           case 3:
-            if (insert) d.InsertCells(g, x, true);
-            else d.DeleteCells(g, x, true);
+            if (insert) {
+              const bool rows_of = d.CoversTableWidth(g, x);
+              if (d.InsertCells(g, x, true) && rows_of) d.FillCalculatedColumns(g, x.r0, static_cast<uint32_t>(x.Rows()));
+            } else {
+              d.DeleteCells(g, x, true);
+            }
             break;
           default:
             if (insert) d.InsertCells(g, x, false);
@@ -3428,9 +3437,14 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
     AppState* sp = &s;
     std::function<void()> drop;
     if (act.move_copy) {
-      drop = [sp, sheet_id, r, c, src]() { sp->engine->PostUser(TR("Copy"), [=](Document& d) { d.Paste(sheet_id, r, c, d.Copy(sheet_id, src)); }); };
+      drop = [sp, sheet_id, r, c, src]() { sp->engine->PostUser(TR("Copy"), [=](Document& d) {
+        d.Paste(sheet_id, r, c, d.Copy(sheet_id, src));
+        d.GrowTablesOver(sheet_id, Rect{r, c, r + static_cast<uint32_t>(src.Rows()) - 1, c + static_cast<uint32_t>(src.Cols()) - 1});
+      }); };
     } else if (!RefusePartOfArray(s, sheet_id, {src})) {
-      drop = [sp, sheet_id, r, c, src]() { sp->engine->PostUser(TR("Move"), [=](Document& d) { d.MoveCells(sheet_id, src, sheet_id, r, c); }); };
+      drop = [sp, sheet_id, r, c, src]() { sp->engine->PostUser(TR("Move"), [=](Document& d) {
+        if (d.MoveCells(sheet_id, src, sheet_id, r, c)) d.GrowTablesOver(sheet_id, Rect{r, c, r + static_cast<uint32_t>(src.Rows()) - 1, c + static_cast<uint32_t>(src.Cols()) - 1});
+      }); };
     }
     // Excel asks before dropping onto cells that hold something (outside the cells being moved)
     bool filled = false;
@@ -3504,6 +3518,7 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
           d.ClearAll(sheet_id, hidden[i], engine::kSrcUser, true);
           d.Paste(sheet_id, hidden[i].r0, hidden[i].c0, kept[i]);
         }
+        if (type != 3) d.GrowTablesOver(sheet_id, engine::FilledPart(src, dst));  // (3: formats only)
       } else {
         // dragged back inside the selection: only the cells dragged over are cleared (Excel)
         if (dst.r1 < src.r1) d.ClearContents(sheet_id, Rect{dst.r1 + 1, src.c0, src.r1, src.c1});

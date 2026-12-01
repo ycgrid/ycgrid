@@ -2121,7 +2121,7 @@ void DrawMiscDialogs(AppState& s) {
             if (type == 3) {
               // AutoFill: the first row (column) of the selection continued over the rest, as a drag of the fill handle
               const Rect src = dir == 1 ? Rect{a.r0, a.c0, a.r0, a.c1} : Rect{a.r0, a.c0, a.r1, a.c0};
-              if (!(src == a)) d.AutoFill(sheet, src, a, 0);
+              if (!(src == a)) d.AutoFill(sheet, src, a, 0), d.GrowTablesOver(sheet, engine::FilledPart(src, a));
             } else if (!trend || !d.FillTrend(sheet, a, dir == 1, type == 1)) {
               d.FillSeries(sheet, a, dir == 1, type, unit, step, has_stop, stop);
             }

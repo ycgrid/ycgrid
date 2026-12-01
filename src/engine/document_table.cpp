@@ -939,7 +939,36 @@ void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list) {
   Commit();
 }
 
-void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
+void Document::GrowTablesOver(uint32_t sheet, const Rect& w) {
+  const Sheet* s = S(sheet);
+  if (!s || s->tables->empty()) return;
+  for (const Table& t : *s->tables) {
+    const Rect& r = t.range;
+    Rect band;
+    if (!t.totals && w.c0 >= r.c0 && w.c1 <= r.c1 && w.r0 >= r.r0 && w.r0 <= r.r1 + 1 && w.r1 > r.r1) {
+      band = Rect{r.r1 + 1, w.c0, std::min(w.r1, s->row_limit - 1), w.c1};
+    } else if (w.r0 >= r.r0 && w.r1 <= r.r1 && w.c0 >= r.c0 && w.c0 <= r.c1 + 1 && w.c1 > r.c1) {
+      band = Rect{w.r0, r.c1 + 1, w.r1, std::min(w.c1, core::kMaxCols - 1)};
+    } else {
+      continue;
+    }
+    // blank cells grow nothing; a row of nothing but formulas under it is its totals row (measured)
+    bool any = false, plain = false;
+    ForEachCellInTiles(s->values, band, [&](uint32_t rr, uint32_t cc, const model::ValueTile& vt, uint32_t idx) {
+      if (!vt.Occupied(idx)) return;
+      any = true;
+      if (!s->GetFormula(rr, cc)) plain = true;
+    });
+    ForEachCellInTiles(s->meta, band, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t idx) {
+      if (mt.formula[idx]) any = true;
+    });
+    if (!any) continue;
+    AutoExpandTable(sheet, band, !plain && band.r0 > r.r1 && band.r0 == band.r1, /*keep_formats=*/true);
+    return;
+  }
+}
+
+void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool keep_formats) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || ProtectionApplies(sheet)) return;
   // a formula in the row under a table (typed, Alt+= or Range.Formula) makes that row the table's totals row, with
@@ -1021,7 +1050,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
     // than a million cells is a fill's, which writes its own formats
     const Rect grown = below ? Rect{old.r1 + 1, nr.c0, nr.r1, nr.c1} : Rect{nr.r0, old.c1 + 1, nr.r1, nr.c1};
     const Rect add{std::max(grown.r0, w.r0), std::max(grown.c0, w.c0), std::min(grown.r1, w.r1), std::min(grown.c1, w.c1)};
-    if (grown.Intersects(w) && add.Count() <= 1'000'000) {
+    if (!keep_formats && grown.Intersects(w) && add.Count() <= 1'000'000) {
       NoteFormat(sheet, add);
       Sheet* ms = M(sheet);
       for (uint32_t r = add.r0; r <= add.r1; ++r) {
@@ -1181,6 +1210,7 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
 // Table1[[Qty]:[Px]], Table1[[#Headers],[Qty]] (Excel 16, measured by keys); typed into an empty table column it fills the whole column (a calculated column), and typed over a
 // calculated column it replaces the column's formula in every row (Excel's default)
 void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill) {
+  if (no_column_fill_) fill = false;
   const Table* t = TableAt(sheet, r, c);
   if (!t) return;
   const uint32_t fid = S(sheet)->GetFormula(r, c);

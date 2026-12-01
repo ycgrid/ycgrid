@@ -284,7 +284,10 @@ void DrawFillOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom& 
         if (type == 11) {
           ui::Commands().Execute("FlashFill");
         } else {
-          s.engine->PostUser(TR("AutoFill"), [=](Document& d) { d.AutoFill(sht, src, dest, type); });
+          s.engine->PostUser(TR("AutoFill"), [=](Document& d) {
+            d.AutoFill(sht, src, dest, type);
+            if (type != 3) d.GrowTablesOver(sht, engine::FilledPart(src, dest));
+          });
         }
         ImGui::CloseCurrentPopup();
       }

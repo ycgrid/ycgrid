@@ -2320,6 +2320,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return rect4(engine::CurrentRegion(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))));
     });
   }
+  if (m == "sheet.has_merges") {
+    return eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      return MV::Bool(s && !s->merges->empty());
+    });
+  }
   if (m == "range.merge_area") {
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
@@ -3670,7 +3676,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         else d.DeleteCols(sheet, r.c0, static_cast<uint32_t>(r.Cols()));
       } else if (mode == "down" || mode == "up") {
         if (!ins) d.DeleteCellsShown(sheet, r, true);
-        else if (d.InsertCells(sheet, r, true, origin) && table_rows) d.FillCalculatedColumns(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
+        else if (d.InsertCells(sheet, r, true, origin) && (table_rows || d.CoversTableWidth(sheet, r))) d.FillCalculatedColumns(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
       } else {
         if (ins) d.InsertCells(sheet, r, false, origin);
         else d.DeleteCellsShown(sheet, r, false);
@@ -3736,6 +3742,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.ForeignWrite();
       if (const model::Sheet* s = d.S(sheet); s && (cuts = engine::FillCutsMerge(*s, src, dst))) return;
       d.AutoFill(sheet, src, dst, type);
+      if (type != 3) d.GrowTablesOver(sheet, engine::FilledPart(src, dst));  // (3: formats only)
     });
     if (cuts) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     return {};
@@ -4106,7 +4113,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return;
         }
         // like Excel: the cells move, and formulas that refer to them follow
-        d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0);
+        if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
         return;
       }
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
@@ -4138,6 +4145,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       d.PasteRepeated(dsheet, dest.r0, dest.c0, tile_r, tile_c, clip);
+      d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + std::max<uint32_t>(clip.rows, 1) * tile_r - 1, dest.c0 + std::max<uint32_t>(clip.cols, 1) * tile_c - 1});
     });
     if (cuts_merge) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     if (overlaps) return Err(ec, em, "E_APP", "The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."), MV();

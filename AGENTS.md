@@ -1381,6 +1381,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   looks: 24 styles had guessed lines, stripes and totals. What the definitions do to the cells is measured apart, by
   `DisplayFormat` over several layouts and options (`tests.test_pivot_looks`): the order of the elements and which of two
   cells' lines shows can't be read from them.
+- A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
+  it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
+  in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
 - A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
   single (Excel 16), and YCGrid took it away.
 

@@ -609,6 +609,11 @@ bool ClipboardHasText(HWND hwnd);  // without writing out the text of copied cel
 // (WM_RENDERFORMAT of CF_UNICODETEXT; all_formats: WM_RENDERALLFORMATS, the window closes), as Excel does
 void RenderClipboardText(AppState& s, bool all_formats);
 void ClipboardReleased();  // WM_DESTROYCLIPBOARD: another copy replaced this window's
+// whether a paste of that kind writes what cells hold (a table beside them grows over it), not only formats, widths or notes
+inline bool PastesContents(engine::PasteMode m) {
+  using M = engine::PasteMode;
+  return m != M::Formats && m != M::ColumnWidths && m != M::Comments && m != M::Validation;
+}
 void PasteClipboard(AppState& s, engine::PasteMode mode = engine::PasteMode::All, bool transpose = false, bool skip_blanks = false,
                     engine::PasteOp op = engine::PasteOp::None);
 void PasteLink(AppState& s);  // Paste Special > Paste Link: formulas that refer to the copied cells
