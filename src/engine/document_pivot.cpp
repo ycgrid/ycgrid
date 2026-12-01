@@ -397,8 +397,9 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
   const model::PivotStyleDef* look = model::BuiltinPivotStyle(opt.style);
   const uint32_t body0 = rep.page_rows + rep.header_rows;
   const uint32_t R = static_cast<uint32_t>(rep.row_field_col.size());
+  const uint32_t RV = R + (rep.values_col != UINT32_MAX ? 1 : 0);  // (values on rows: one more field, inside the others)
   // a row that heads the items below it (compact and outline form): the level it heads, -1 for any other
-  auto heads = [&](uint32_t r) { return (rep.row_kind[r] == 3 || rep.row_kind[r] == 6) && !rep.row_filter[r].empty() && rep.row_filter[r].size() < R ? static_cast<int>(rep.row_filter[r].size()) - 1 : -1; };
+  auto heads = [&](uint32_t r) { return (rep.row_kind[r] == 3 || rep.row_kind[r] == 6) && !rep.row_filter[r].empty() && rep.row_filter[r].size() < RV ? static_cast<int>(rep.row_filter[r].size()) - 1 : -1; };
   // the line between two cells is one line: each cell keeps what its last element says of its edge, and of the two Excel
   // shows the double one, else the heavier, else the darker (measured over 16 styles)
   std::vector<std::array<model::BorderSide, 4>> edges(look ? static_cast<size_t>(rep.rows) * rep.cols : 0);  // top, bottom, left, right
@@ -474,18 +475,21 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
         if (col_kind == 1 && level >= 0 && r >= sub_top) apply(13 + std::min(level, 2), sub_top, last_r, c, c);
         if (in_body && !grand && opt.style_row_headers) {
           if (const int h = heads(r); h >= 0) {
-            apply(23 + std::min(h, 2), r, r, 0, last_c);
-          } else if (c < rep.label_cols && (rep.row_kind[r] == 0 || rep.row_kind[r] == 1)) {
+            const uint32_t from = static_cast<size_t>(h) < rep.row_field_col.size() ? rep.row_field_col[static_cast<size_t>(h)] : 0;
+            if (c >= from) apply(23 + std::min(h, 2), r, r, from, last_c);
+          } else if (auto inner = [&](uint32_t q) { return rep.row_kind[q] == 1 ? 1u : 0u; }; c < rep.label_cols && (rep.row_kind[r] == 0 || rep.row_kind[r] == 1 || rep.row_kind[r] == 4)) {
             // tabular form: an outer item's label cells, down to its last row
-            for (uint32_t k = 0; k + 1 < R; ++k) {
-              if (rep.row_field_col[k] != c || rep.row_filter[r].size() <= k + rep.row_kind[r]) continue;  // (row_kind 1: a subtotal, of an inner item)
+            for (uint32_t k = 0; k + 1 < RV && k < R; ++k) {
+              if (rep.row_field_col[k] != c || rep.row_filter[r].size() <= k + inner(r)) continue;  // (row_kind 1: a subtotal, of an inner item)
               auto same = [&](uint32_t q) {
-                return (rep.row_kind[q] == 0 || rep.row_kind[q] == 1) && rep.row_filter[q].size() > k + rep.row_kind[q] && std::equal(rep.row_filter[r].begin(), rep.row_filter[r].begin() + k + 1, rep.row_filter[q].begin());
+                return (rep.row_kind[q] == 0 || rep.row_kind[q] == 1 || rep.row_kind[q] == 4) && rep.row_filter[q].size() > k + inner(q) && std::equal(rep.row_filter[r].begin(), rep.row_filter[r].begin() + k + 1, rep.row_filter[q].begin());
               };
               uint32_t a = r, b = r;
+              // (values on rows: each row is a range of its own, measured)
               while (a > body0 && same(a - 1)) --a;
               while (b + 1 < rep.rows && same(b + 1)) ++b;
               if (a > body0 && heads(a - 1) >= 0) continue;  // (headed by a row of its own)
+              if (RV > R) a = b = r;
               apply(23 + std::min<int>(static_cast<int>(k), 2), a, b, c, c);
             }
           }
@@ -495,7 +499,12 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
           const uint32_t from = k < R ? rep.row_field_col[k] : 0;
           if (c >= from) apply(16 + std::min<int>(static_cast<int>(k), 2), r, r, from, last_c);
         }
-        if (grand) apply(2, r, r, 0, last_c);
+        if (grand) {  // (a row a data field, values on rows)
+          uint32_t g0 = r, g1 = r;
+          while (g0 > body0 && rep.row_kind[g0 - 1] == 2) --g0;
+          while (g1 + 1 < rep.rows && rep.row_kind[g1 + 1] == 2) ++g1;
+          apply(2, g0, g1, 0, last_c);
+        }
       }
     }
   }
@@ -660,8 +669,8 @@ bool PivotChartSeries(const model::Workbook& wb, const model::PivotTable& pt_ref
           path.push_back(cache.display[static_cast<size_t>(f)][static_cast<size_t>(item)]);
           label += (label.empty() ? "" : " - ") + path.back();
         }
-        if (rep.row_kind[r] == 4 && rep.label_cols > 0) {
-          path.push_back(DisplayTextOf(rep.at(r, 0).v, "General"));
+        if (rep.row_kind[r] == 4 && rep.values_col < rep.label_cols) {
+          path.push_back(DisplayTextOf(rep.at(r, rep.values_col).v, "General"));
           label += (label.empty() ? "" : " - ") + path.back();
         }
         cats.push_back(label.empty() ? std::string(TR("Total")) : label);

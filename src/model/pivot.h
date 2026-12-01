@@ -152,7 +152,7 @@ struct PivotTable {
   // PivotTable Options
   bool merge_labels = false;
   int indent = 1;  // compact form: characters per level
-  bool show_error = false, show_null = false;
+  bool show_error = false, show_null = true;  // (For empty cells show: on, its text empty, as Excel's)
   std::string error_string, null_string;  // shown for error values / empty value cells when show_* is on
   bool autofit = true;              // Autofit column widths on update
   bool preserve_formatting = true;  // Preserve cell formatting on update

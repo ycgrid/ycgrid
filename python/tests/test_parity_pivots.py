@@ -349,7 +349,7 @@ class PivotParityTest(unittest.TestCase):
         self.keys("m:2,2|R:I6|w:6")
         self.click("PivotTable Options...")
         self.assertTrue(self.dialog())
-        self.click("For empty cells show:")
+        self.assertTrue(pt.DisplayNullString)  # on, as Excel's
         self.click(ident="##null", window="PivotTable Options")
         self.keys("t:0|w:2")
         self.click("OK", window="PivotTable Options")

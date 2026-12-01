@@ -7057,10 +7057,10 @@ void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<mo
   }
 }
 
-// only one cell selected: expand to the current region (the block bounded by blank rows and columns, Excel's Ctrl+*)
+// only one cell selected: the list around it
 Rect ExpandToRegion(const model::Sheet& sh, Rect r) {
   if (!r.IsCell()) return r;
-  return engine::CurrentRegion(sh, r.r0, r.c0);
+  return engine::ListRegion(sh, r.r0, r.c0);
 }
 
 namespace {
@@ -11667,6 +11667,17 @@ void SelectChartElement(AppState& s, uint32_t sheet, uint32_t chart_id, int elem
   // (a category's legend entry has no series of its own: -1)
   SelectElem(ObjSel{sheet, 2, chart_id}, e, std::max(e == model::ChartElem::LegendEntry ? -1 : 0, series), point);
   if (format) U().show_props = true;
+}
+
+bool SelectedChartPart(uint32_t* chart_id, int* elem, int* series, int* point) {
+  const UiState& u = U();
+  if (u.sel.kind != 2) return false;
+  *chart_id = u.sel.id;
+  const bool part = u.elem_of.kind == 2 && u.elem_of.id == u.sel.id && u.elem_of.sheet == u.sel.sheet;
+  *elem = part ? static_cast<int>(u.elem) : 0;
+  *series = part ? u.elem_series : 0;
+  *point = part ? u.elem_point : -1;
+  return true;
 }
 
 void DrawMoveChartDialog(AppState& s) {

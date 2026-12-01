@@ -651,6 +651,9 @@ struct DataRange {
   bool warn = false;
   Rect expanded{};      // the list around the selection (warn)
   bool expanded_header = false;
+  // the column a one-key sort sorts by: the active cell's, the first one when the cell is beside the list (Excel 16,
+  // measured 2026-12-02: A5, E5 and E9 beside B3:D8 all sort by column B)
+  uint32_t KeyColumn(uint32_t c) const { return c >= rect.c0 && c <= rect.c1 ? c : rect.c0; }
 };
 DataRange FindDataRange(AppState& s);
 bool GuessHeader(AppState& s, const model::Sheet& sh, const Rect& r);
@@ -669,6 +672,8 @@ inline void UnfreezeView(render::GridView& v) {
   v.freeze_rows = v.freeze_cols = 0;
 }
 void Goto(AppState& s, const std::string& ref);
+// a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)
+void CopySheetWin(AppState& s, uint32_t from, uint32_t to);
 void ActivateSheet(AppState& s, uint32_t id);
 // ---- cells_ui.cpp: cells and sheets by mouse and keyboard as in Excel ----
 // grouped sheets: the sheets an edit made on `sheet` goes to (the group when sheet is its active sheet; else sheet)
@@ -985,6 +990,8 @@ void UpdateChartContext(AppState& s);
 void DrawMoveChartDialog(AppState& s);
 // select a chart and one of its elements (a model::ChartElem); format: also open the Format pane
 void SelectChartElement(AppState& s, uint32_t sheet, uint32_t chart_id, int elem, int series, bool format, int point = -1);
+// the part of a chart that is selected (Selection, ActiveChart); false: none
+bool SelectedChartPart(uint32_t* chart_id, int* elem, int* series, int* point);
 void InsertChartFromSelection(AppState& s, model::ChartType type, bool combo = false);
 // the chart the selection makes (false: no data there; *ch is an empty chart of that type) and the cells it comes from
 bool BuildChartFromSelection(AppState& s, model::ChartType type, model::ChartObj* ch, Rect* anchor);

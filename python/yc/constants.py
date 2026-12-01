@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Excel constants (names and values as in the Excel type library) + [YC] extension constants."""
+"""Excel constants (names and values as in the Excel type library: excel_constants.py has every one) + the groups YCGrid's
+code names + [YC] extension constants."""
+from .excel_constants import *  # noqa: F401,F403
 
 # directions
 xlUp = -4162
@@ -894,7 +896,7 @@ xlDialogFunctionWizard = 450
 xlDialogDataValidation = 525
 xlDialogConditionalFormatting = 583
 xlDialogInsertHyperlink = 596
-xlDialogNameManager = 1026
+xlDialogNameManager = 977
 # CommandBars controls
 msoControlButton = 1
 msoControlPopup = 10
@@ -968,17 +970,17 @@ msoElementErrorBarStandardDeviation = 703
 msoElementPrimaryCategoryAxisTitleNone = 300
 msoElementPrimaryCategoryAxisTitleAdjacentToAxis = 301
 msoElementPrimaryValueAxisTitleNone = 306
-msoElementPrimaryValueAxisTitleRotated = 308
-msoElementPrimaryValueAxisTitleVertical = 309
-msoElementPrimaryValueAxisTitleHorizontal = 310
-msoElementPrimaryCategoryGridLinesNone = 328
-msoElementPrimaryCategoryGridLinesMinor = 329
-msoElementPrimaryCategoryGridLinesMajor = 330
-msoElementPrimaryCategoryGridLinesMinorMajor = 331
-msoElementPrimaryValueGridLinesNone = 332
-msoElementPrimaryValueGridLinesMinor = 333
-msoElementPrimaryValueGridLinesMajor = 334
-msoElementPrimaryValueGridLinesMinorMajor = 335
+msoElementPrimaryValueAxisTitleRotated = 309
+msoElementPrimaryValueAxisTitleVertical = 310
+msoElementPrimaryValueAxisTitleHorizontal = 311
+msoElementPrimaryCategoryGridLinesNone = 332
+msoElementPrimaryCategoryGridLinesMinor = 333
+msoElementPrimaryCategoryGridLinesMajor = 334
+msoElementPrimaryCategoryGridLinesMinorMajor = 335
+msoElementPrimaryValueGridLinesNone = 328
+msoElementPrimaryValueGridLinesMinor = 329
+msoElementPrimaryValueGridLinesMajor = 330
+msoElementPrimaryValueGridLinesMinorMajor = 331
 msoElementPrimaryCategoryAxisNone = 348
 msoElementPrimaryCategoryAxisShow = 349
 msoElementPrimaryValueAxisNone = 352
@@ -1010,8 +1012,8 @@ xlDataBarFillSolid = 0
 xlDataBarFillGradient = 1
 xlDataBarBorderNone = 0
 xlDataBarBorderSolid = 1
-xlConditionValueAutomaticMax = 6
-xlConditionValueAutomaticMin = 7
+xlConditionValueAutomaticMax = 7
+xlConditionValueAutomaticMin = 6
 # TableStyle.TableStyleElements(...)
 xlWholeTable = 0
 xlHeaderRow = 1
@@ -1420,5 +1422,5 @@ xl4DigitYears = 43
 xlMDY = 44
 xlTimeLeadingZero = 45
 
-__all__ = [n for n in dir() if n[:2] in ("xl", "vb", "ms", "fm", "yc")]
+__all__ = [n for n in dir() if n[:2] in ("xl", "vb", "ms", "fm", "yc") or n[:3] == "rgb"]
 

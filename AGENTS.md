@@ -253,6 +253,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   beside them died of an uncaught bad_alloc; the cause was one step (an array formula over the whole sheet, now
   refused past 20,000,000 cells), found by running the stream under the limit with `--verbose`, which names each
   operation before it runs.
+- So does an Excel a probe starts (`macro_diff.py`'s `cap_memory`: a job of 6 GB): a random macro that wrote a formula
+  over the whole sheet took 226 GB in it, Windows could start no process, and an example under test failed beside it.
 - Stop every background check before starting another, and make sure no hidden `ycgrid.exe` is left: a second run
   competing for the CPU makes timing tests fail at random.
 - UI tests never assume 4/3 pixels per point: a hidden instance may run at another screen scale; measure it from
@@ -334,6 +336,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   list, a table, merged cells, a protected sheet, arrays) and lists what differs. Its first runs found 40-odd
   differences the random rounds, converged, never reached (a fill over a merged cell emptying it, a whole column's
   formula through a table writing "0", Validation.Add on a protected sheet): run it for every state a new feature adds.
+- Macros are compared line by line: `scripts\macro_diff.py` runs the same lines (`Range(Selection, Selection.End(xlDown))`,
+  named arguments, active objects) in Excel and YCGrid and compares the state after each, random sequences or a file of
+  one's own. The first files of recorded lines found what no case by full addresses had: theme colors the wrong way
+  round, a copied sheet without its frozen panes, borders moved by a sort, constants that didn't exist.
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
@@ -1384,8 +1390,23 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
+- A copy cut down to the used range (whole rows, whole columns, the whole sheet) is still the block that was selected:
+  `ClipData::area` / `PasteSize` say how many rows and columns it pastes over, and what is past the used part empties the
+  destination. A column of 5 rows pasted on one of 20 left rows 6:20, a row pasted on three repeated across all 16,384
+  columns. Test a copy onto a sheet that holds more than the source, and onto several times its size.
 - A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
   single (Excel 16), and YCGrid took it away.
+
+- A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
+  the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
+  before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank
+  column and emptied the list, a sort from the cell above it moved its headers. A fix found in one command is looked
+  for in every command that asks the same question, the day it is found.
+- A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
+  is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
+  still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
+- A sheet's filter and a table's filter are told apart by where the range is, in every call (`af.owner`): Range.AutoFilter on
+  a list beside a table turned the table's buttons off, the mistake the UI's key had been fixed for.
 
 ### Charts
 
@@ -1454,6 +1475,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`tests.test_live_packages`; every example in a runtime without numpy and pandas: `scripts\example_packages.py`,
   which found an example that needs numpy only at run time and got an error without the bar), and open the examples with the YCGrid they ship with: an older YCGrid registered for
   .ycg files offered their shared `examples/lib` modules as packages to install (`FolderExeFor` hands them over).
+- An object refuses a member it doesn't have (`yc/_guard.py`, every plain class of `excel` and `ui`): `Borders.ColorIndex
+  = 3` was kept as a Python attribute and did nothing. What every recorded macro sets and YCGrid has nothing for
+  (`PatternTintAndShade`, `Font.Shadow`, `PrintCommunication`) is a property that takes it, or the macro stops there.
+  `tests.test_recorded_macros` runs 500 lines as the recorder and people write them: a new member of that kind adds its.
+- What stands for an object is one wherever the object is taken (`ActiveCell`, `Selection`, `Cells`, `rng.Rows`:
+  `__class__` in `_ActiveProxy` / `_AsRange`): `Range(Selection, Selection.End(xlDown))`, in every recorded macro, raised,
+  and nothing met it because every test wrote `excel.Range("A1")`. Write tests as macros are written (`from yc.excel import *`,
+  the active objects passed as arguments), not only through full addresses.
 - A property takes back what it reads: `None` (Excel's Null: not set, not a theme color, no outline), Mixed (-2) and
   text written back change nothing. `tests.test_object_sweep` writes every read-write property back on a hidden
   YCGrid; it found `FormulaArray` rewriting a whole table as one array formula, a rule's `Underline = None`

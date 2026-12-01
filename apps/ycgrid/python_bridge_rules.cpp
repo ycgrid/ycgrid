@@ -507,13 +507,19 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   }
   // a table's own AutoFilter (ListObject.AutoFilter): "table" names it; the sheet's otherwise
   const uint32_t table = static_cast<uint32_t>(p.GetInt("table", 0));
-  if (m == "af.owner") {  // the table whose own filter covers (row, col), else 0
+  if (m == "af.owner") {  // the table whose own filter covers (row, col), else 0; any: the table there with a header, holding rect
     const uint32_t row = static_cast<uint32_t>(p.GetInt("row")), col = static_cast<uint32_t>(p.GetInt("col"));
     return MV::Int(eng.Call([&](Document& d) -> int64_t {
       const model::Sheet* s = d.S(sheet);
       if (!s) return 0;
       for (const auto& t : *s->tables) {
-        if (engine::TableHasOwnFilter(*s, t) && t.range.Contains(row, col)) return t.id;
+        if (!t.range.Contains(row, col)) continue;
+        if (p.GetBool("any", false)) {
+          const MV* rr = p.Get("rect");
+          if (t.header && (!rr || t.range.Contains(RectFromMV(*rr)))) return t.id;
+        } else if (engine::TableHasOwnFilter(*s, t)) {
+          return t.id;
+        }
       }
       return 0;
     }));
@@ -534,10 +540,14 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       }
       for (const auto& t : *s->tables) {
         if (t.id != table) continue;
-        if (engine::TableOwnsSheetFilter(*s, t)) return AfToMV(*s->autofilter);
+        if (engine::TableOwnsSheetFilter(*s, t)) {
+          MV x = AfToMV(*s->autofilter);
+          if (x.t == MV::T::Map) x.Set("range", RectMV(t.range));  // (the totals row is in what Range reads: Excel 16, measured)
+          return x;
+        }
         model::AutoFilter a = t.filter;
         a.on = engine::TableHasOwnFilter(*s, t);
-        a.range = engine::TableFilterRange(t);
+        a.range = t.range;
         return AfToMV(a);
       }
       return MV();
@@ -785,7 +795,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         if (const model::Sheet* s = d.S(sheet); s && !p.Has("author")) {
           if (const auto it = s->notes->find((uint64_t{r} << 16) | c); it != s->notes->end()) author = it->second.author;
         }
-        d.SetNote(sheet, r, c, author, p.GetStr("text"));
+        d.SetNote(sheet, r, c, author, p.GetStr("text"), p.GetBool("keep_empty"));
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
         if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);

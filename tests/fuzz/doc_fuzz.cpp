@@ -412,7 +412,8 @@ struct Fuzz {
         const Rect r = PickRect(b);
         const uint32_t dr = b.Pick(kRows), dc = b.Pick(kCols);
         note("copy " + A1(r) + " to " + yc::core::CellA1(dr, dc));
-        const engine::ClipData clip = d.Copy(sh, r);
+        engine::ClipData clip = d.Copy(sh, r);
+        clip.carry_notes = clip.cut_down;  // whole lines as the clipboard's copy pastes them: past the used range too
         d.Paste(sh, dr, dc, clip);
         if (clip.rows && clip.cols) d.GrowTablesOver(sh, Rect{dr, dc, dr + clip.rows - 1, dc + clip.cols - 1});
         break;
@@ -552,7 +553,8 @@ struct Fuzz {
         const uint32_t mode = b.Pick(7), transpose = b.Pick(2), skip = b.Pick(2), pop = b.Pick(5);
         note("paste special " + A1(r) + " to sheet " + std::to_string(to) + " " + yc::core::CellA1(dr, dc) + " mode " +
              std::to_string(mode) + (transpose ? " transpose" : "") + (skip ? " skip blanks" : "") + " op " + std::to_string(pop));
-        const engine::ClipData clip = d.Copy(sh, r);
+        engine::ClipData clip = d.Copy(sh, r);
+        clip.carry_notes = clip.cut_down;
         d.Paste(to, dr, dc, clip, kModes[mode], transpose != 0, skip != 0, static_cast<engine::PasteOp>(pop));
         break;
       }

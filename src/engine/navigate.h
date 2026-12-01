@@ -20,6 +20,11 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
 
 // current region (Ctrl+Shift+*): grow from (r,c) until surrounded by blank rows and columns
 core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
+// the list a command takes around one cell (sort, Remove Duplicates, filter, Subtotal, Create Table, a chart): its current
+// region without the blank row and column the cell itself adds beside the list, the cell alone when nothing is there
+// (Excel 16, measured 2026-12-02: A3, B2, E9... around B3:D8 all take B3:D8). Taken with them, Remove Duplicates compared the
+// blank column and emptied every row, and a sort took the blank row for the header
+core::Rect ListRegion(const model::Sheet& s, uint32_t r, uint32_t c);
 // whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
 // rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);
@@ -32,7 +37,11 @@ std::string AutoLinkAddress(std::string_view text);
 // name defined on it are taken
 bool HasStructuredRef(std::string_view formula_text);
 
-// Ctrl+End: bottom-right corner of the used range
+// Excel's UsedRange: what holds a value, a formula or formats of its own now, a note, a merged cell, a formatted column, a
+// formatted or sized row; it shrinks as cells are cleared (Sheet::used only grows; Excel 16, 26 cases measured 2026-12-01).
+// false: nothing
+bool UsedArea(const model::Sheet& s, core::Rect* out);
+// Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
 
 // selection statistics (average, count, sum in the status bar); only visits tiles with values

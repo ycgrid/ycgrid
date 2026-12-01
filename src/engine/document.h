@@ -157,6 +157,8 @@ struct ClipData;
 // the copy area pasted (or moved) with its upper-left cell at (r, c) would run past the sheet's last row or column:
 // Excel refuses the paste ("We can't paste here because the Copy area and paste area aren't the same size", measured
 // 2026-11-16 through Range.Copy Destination), where YCGrid pasted the used part and selected cells past XFD
+// whether the sheet's AutoFilter or a table's filter hides rows
+bool FilterHidesRows(const model::Sheet& s);
 // the cells a fill of src over dest writes: dest without src
 Rect FilledPart(const Rect& src, const Rect& dest);
 bool PasteRunsOffSheet(const ClipData& clip, uint32_t r, uint32_t c, bool transpose = false);
@@ -169,9 +171,31 @@ struct PasteTiles {
   uint32_t r = 1, c = 1;
   bool overlaps = false;
 };
+// rows x cols: the copied block's size as selected (PasteSize), dest cut to the sheet
 PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect* src = nullptr);
+// a paste on several areas: each takes the block as many times as it holds it; false when one isn't a multiple of it, or
+// would take it over part of its source (Excel 16, measured 2026-12-02)
+bool TileAreas(uint32_t rows, uint32_t cols, const std::vector<Rect>& dests, const Rect* src, std::vector<PasteTiles>* out);
+// the rows and columns a paste of the clip covers on that sheet: the block copied, or the whole rows / columns (up to the
+// sheet's end) its cells were cut down from
+void PasteSize(const ClipData& clip, const model::Sheet& dest, bool transpose, uint32_t* rows, uint32_t* cols);
+// the cells that clip repeated in those tiles would write are more than a paste may (as a copy that large)
+bool PasteTooLarge(const ClipData& clip, const PasteTiles& t);
 // the copy area of a selection: whole rows / columns (to the sheet's row_limit) run to Excel's last row / column
 Rect CopyAreaOf(const model::Sheet& s, const Rect& rect);
+
+// What whole rows (columns) have besides their cells: their sizes, whether they are hidden, outline levels and formats
+struct ClipLines {
+  struct Line {
+    uint32_t off = 0;  // from the first one
+    bool sized = false;
+    int32_t size = 0, saved = 0;  // model::DimIndex::Entry's
+    uint8_t level = 0;
+    uint32_t style = 0;
+  };
+  uint32_t count = 0;       // 0: not whole rows (columns)
+  std::vector<Line> lines;  // those that have something, in order
+};
 
 struct ClipData {
   uint32_t rows = 0, cols = 0;
@@ -183,9 +207,13 @@ struct ClipData {
   std::vector<ClipCell> cells;  // row-major
   std::vector<Rect> merges;     // relative to the upper-left corner
   std::vector<int32_t> col_widths;
-  // whole rows (columns) copied: each one's height (width) in px, -1 hidden, from the copy area's first one; a paste
-  // with All of the clipboard's copy gives them to the rows (columns) it pastes onto (Excel 16, measured 2026-11-28)
-  std::vector<int32_t> line_heights, line_widths;
+  bool cut_down = false;  // src is area cut down to the used range
+  // whole rows (columns) copied: a paste with All of the clipboard's copy gives what they have to the rows (columns) it
+  // pastes onto (Excel 16, measured 2026-11-28 and 2026-12-02: sizes, hidden, outline levels, formats)
+  ClipLines line_rows, line_cols;
+  // whole columns (rows) copied: the formats the rows (columns) that cross them have, from the copy area's first one on;
+  // what the cells past the used range show there
+  std::vector<std::pair<uint32_t, uint32_t>> cross_rows, cross_cols;
   std::vector<std::pair<size_t, model::RichText>> rich;  // index into cells -> its fonts inside the text
   // index into cells -> its hyperlink: pasted with All and by fills, which take the destination's links away (Excel 16,
   // measured 2026-11-28: Copy Destination, FillDown, AutoFill and a cut bring them, a plain or empty cell removes one)
@@ -304,11 +332,13 @@ bool CutsMerge(const model::Sheet& s, const Rect& area);
 // a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
 // along the fill, or a last repeat that ends inside one. Excel refuses it (16, measured: 49 fills; the fill handle changes
 // nothing), where YCGrid's fill handle wrote through the merged cells
-bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest);
+bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, bool* sizes = nullptr);  // sizes: merged cells of several sizes (its own message)
 // a number format with a time but no date part (h:mm, [h]:mm:ss): AutoFill steps it by hours
 bool IsTimeOnlyFormat(std::string_view code);
 // text that AutoFill continues as a series on its own (Item1, Q1, 1st, Mon, January), not copies
 bool FillTextSeries(std::string_view text);
+// the text after it in its series (Jan: Feb, Q4: Q1, Week 9: Week 10), "" when it is in none
+std::string NextFillText(std::string_view text);
 // displayed cell text (number format applied, no column-width adjustment)
 std::string DisplayTextOf(const Value& v, std::string_view numfmt);
 // filter and COUNTIF-style criteria: ">100", "<>T*", "=" (blank); text is the displayed text
@@ -814,10 +844,26 @@ class Document : public formula::SheetResolver {
   void ShowOutlineLevel(uint32_t sheet, bool rows, int level);  // hides everything deeper than level
   // hides (true) or shows the lines given, a run of consecutive lines with one choice at a time
   void HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pair<int64_t, bool>>& lines);
+  // hiding or showing lines by hand collapses the groups it hides whole and opens those it shows part of (Excel 16,
+  // measured 2026-12-02)
+  void NoteOutlineHidden(uint32_t sheet, bool rows, uint32_t a, uint32_t b, bool hidden);
   bool OutlineBlock(uint32_t sheet, bool rows, uint32_t index, int level, uint32_t* a, uint32_t* b) const;
   void SetGroupCollapsed(uint32_t sheet, bool rows, uint32_t index, int level, bool collapse);
   // the summary line of the group over lines [a, b] (the outline settings' side); -1 off the sheet
   int64_t SummaryLine(uint32_t sheet, bool rows, int64_t a, int64_t b) const;
+  void ForEachOutlineGroup(uint32_t sheet, bool rows, int level, uint32_t from, uint32_t to,
+                           const std::function<void(uint32_t a, uint32_t b, int64_t summary)>& fn) const;
+  // Range.ShowDetail (Excel 16, measured 2026-12-02: 720 random sequences): the group a row (column) opens and closes.
+  // A summary line's is the group it sums up; any other line's the group it is in, or the next one out that has a
+  // summary line of its own. hide: a summary line of a closed group stands for the group it is in itself.
+  struct OutlineGroup {
+    uint32_t a = 0, b = 0;
+    int level = 0;
+    int64_t summary = -1;
+    bool closed = false;  // collapsed: every line hidden and its summary line says so
+  };
+  bool OutlineGroupAt(uint32_t sheet, bool rows, uint32_t index, bool hide, OutlineGroup* out) const;
+  bool OutlineGroupClosed(uint32_t sheet, bool rows, const OutlineGroup& g) const;
   // moves cells like Excel's drag and drop / cut and paste: formulas that point at the moved cells follow them
   bool MoveCells(uint32_t src_sheet, const Rect& src, uint32_t dst_sheet, uint32_t dst_r, uint32_t dst_c);
   // Evaluate Formula: every step of the formula in (r,c), innermost part first, the result last
@@ -886,7 +932,7 @@ class Document : public formula::SheetResolver {
   void SetTabsSelected(const std::vector<uint32_t>& ids);
   // Series (Home -> Fill -> Series): every column (by_cols) or row starts from its first cell
   // type: 0 linear, 1 growth, 2 date (unit: 0 day, 1 weekday, 2 month, 3 year); with has_stop it stops past stop
-  bool RefuseSeriesOverMerges(uint32_t sheet, const Rect& rect);
+  bool RefuseSeries(uint32_t sheet, const Rect& rect);
   void FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int type, int unit, double step, bool has_stop, double stop);
   // Series > Trend: each line's best-fit line (growth: exponential curve) through the values at its start, written over
   // the whole line (the starting values too, as in Excel); false when no line has two values to fit
@@ -1319,7 +1365,12 @@ class Document : public formula::SheetResolver {
   // the links a paste or a fill brings (key: row << 16 | col), up to Excel's 65,530 a worksheet
   void PutLinks(uint32_t sheet, const std::vector<std::pair<uint64_t, model::Hyperlink>>& links);
   // rows (columns) from `at` take the sizes of a whole-row (whole-column) copy: px, -1 hidden
-  void PutLineSizes(uint32_t sheet, bool rows, uint32_t at, const std::vector<int32_t>& sizes);
+  ClipLines LinesOf(uint32_t sheet, bool rows, uint32_t a, uint32_t b) const;
+  // gives `lines` to the rows (columns) from `at` on: sizes, hidden and outline levels, and / or their formats
+  void PutLines(uint32_t sheet, bool rows, uint32_t at, const ClipLines& lines, bool sizes, bool styles);
+  // a fill of whole rows (columns): the filled lines take the sizes, hidden states and outline levels of the source's,
+  // repeated (Excel 16, measured 2026-12-02: FillDown, FillUp, AutoFill with every type but Fill Without Formatting)
+  void FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b);
   static constexpr size_t kMaxSheetLinks = 65530;
   // the style ids of the cells in rect whose text has fonts of its own (before a format change, for RunsFollowFont)
   std::vector<std::pair<uint64_t, uint32_t>> RichStyleIds(uint32_t sheet, const Rect& rect) const;
@@ -1420,7 +1471,7 @@ class Document : public formula::SheetResolver {
   bool RefuseTableOutsideList(uint32_t sheet, const Rect& rect);  // Sort / Remove Duplicates meeting a table they aren't inside
   // what a table over rect can't hold, as its message ("" when it can): another table, merged cells, any of a
   // multi-cell array. Asked by every way a table gets its cells: AddTable, ResizeTable and AutoExpandTable.
-  std::string TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id) const;
+  std::string TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id, bool merges = true) const;
   // a table keeps a data row: rows r0..r1 that hold every data row of a table (not its header or totals row) leave the
   // first one, its table cells emptied (Excel 16, measured); true when row r0 stays. exact_cols: cells deleted with a
   // shift up, which must span the table's columns exactly

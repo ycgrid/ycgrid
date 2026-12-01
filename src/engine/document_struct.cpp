@@ -74,6 +74,10 @@ bool MapSpan(const ShiftSpec& sp, int64_t lo, int64_t hi, int64_t* olo, int64_t*
   return true;
 }
 
+// a formula's rows 1 to 1,048,576 are whole columns, which stay (=SUM(A$1:A1048576) after Rows(3).Insert: Excel 16, measured
+// 2026-12-02; it became A$1:A1048577, the sheet growing)
+bool WholeRows(bool row_dim, int64_t lo, int64_t hi) { return row_dim && lo == 0 && hi == int64_t{core::kDefaultRows} - 1; }
+
 bool InBand(const ShiftSpec& sp, int64_t lo, int64_t hi) { return !sp.has_band || (lo >= sp.b0 && hi <= sp.b1); }
 
 // an insertion pushes a reference past the sheet's edge: a cell (or a range's start) pushed off is #REF!, a range's end
@@ -153,7 +157,7 @@ bool SpecsChange(const std::vector<formula::RefSpec>& refs, uint32_t fsheet, cor
           const bool swapped = x0 > x1;
           int64_t lo = std::min(x0, x1), hi = std::max(x0, x1);
           if (ref.is_range) {
-            if (!MapSpan(sp, lo, hi, &lo, &hi)) return true;
+            if (!WholeRows(row_dim, lo, hi) && !MapSpan(sp, lo, hi, &lo, &hi)) return true;
           } else if (!MapIdx(sp, lo, &lo)) {
             return true;
           } else {
@@ -205,7 +209,7 @@ bool AdjustAst(formula::Node& root, uint32_t fsheet, core::CellPos old_o, core::
           const bool swapped = x0 > x1;
           int64_t lo = std::min(x0, x1), hi = std::max(x0, x1);
           if (ref.is_range) {
-            if (!MapSpan(sp, lo, hi, &lo, &hi)) {
+            if (!WholeRows(row_dim, lo, hi) && !MapSpan(sp, lo, hi, &lo, &hi)) {
               ref.bad = true;
               changed = true;
               return;
@@ -1109,6 +1113,10 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
         }
         nt.columns = std::move(keep);
       }
+      // columns inserted inside it: entries of their own, or every column after them had its neighbor's
+      if (!rows && delta > 0 && r2.Cols() > t.range.Cols() && at > t.range.c0 && at - t.range.c0 <= nt.columns.size()) {
+        nt.columns.insert(nt.columns.begin() + (at - t.range.c0), r2.Cols() - t.range.Cols(), model::TableColumn{});
+      }
       nt.columns.resize(r2.Cols());
       o.push_back(std::move(nt));
     }
@@ -1368,6 +1376,10 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
   // the new rows take the formats (and a height set by hand) of the row above, or below
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{s->row_limit}) {
+    // and its outline level (Excel 16, measured 2026-12-02: 210 inserts; below a group's last row they join the group)
+    if (!s->rows->Levels().empty()) {
+      for (uint32_t k = 0; k < count; ++k) s->rows.mut().SetLevel(int64_t{at} + k, s->rows->Level(from));
+    }
     CopyNeighborFormats(*s, wb_.styles.mut(), true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
@@ -1462,6 +1474,9 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
   AdjustFormulas(sheet, false, at, count, nullptr);
   const int64_t from = origin == 0 ? int64_t{at} - 1 : origin == 1 ? int64_t{at} + count : -1;
   if (Sheet* s = M(sheet); s && from >= 0 && from < int64_t{core::kMaxCols}) {
+    if (!s->cols->Levels().empty()) {
+      for (uint32_t k = 0; k < count; ++k) s->cols.mut().SetLevel(int64_t{at} + k, s->cols->Level(from));
+    }
     CopyNeighborFormats(*s, wb_.styles.mut(), false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));

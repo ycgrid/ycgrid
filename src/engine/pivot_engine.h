@@ -111,6 +111,7 @@ struct PivotReport {
   };
   std::vector<Toggle> toggles;
   // the label column of each row field (by level): fields in compact form share their column with the next field
+  uint32_t values_col = UINT32_MAX;  // values on rows: the column of the data fields' names (rows of kind 4)
   std::vector<uint32_t> row_field_col;
   // report rows where a new page starts (Field Settings > Insert page break after each item)
   std::vector<uint32_t> breaks;

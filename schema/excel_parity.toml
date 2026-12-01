@@ -303,16 +303,14 @@ members = [
 priority = "high"
 what = "Set in the first lines of ported macros (Application raises on a member it doesn't know, so the macro stops there)"
 members = [
-  "Application.PrintCommunication", "Application.EnableAnimations", "Application.AskToUpdateLinks",
-  "Application.DisplayCommentIndicator", "Application.Visible",
+  "Application.DisplayCommentIndicator",
 ]
 
 [[gap]]
 priority = "high"
 what = "Common in macros: the global cells and windows through Application, workbook and sheet commands YCGrid has in its UI"
 members = [
-  "Application.Range", "Application.Cells", "Application.Rows", "Application.Columns", "Application.Windows",
-  "Application.PathSeparator", "Workbooks.Close", "Workbook.NewWindow", "Workbook.CreateForecastSheet", "Sheets.Copy",
+  "Workbooks.Close", "Workbook.NewWindow", "Workbook.CreateForecastSheet", "Sheets.Copy",
   "Sheets.Delete", "Sheets.Move", "Sheets.Visible", "Sheets.PrintOut",
 ]
 
@@ -337,19 +335,19 @@ priority = "medium"
 what = "Commonly read or set by macros"
 members = [
   "Application.ConvertFormula", "Application.OnUndo", "Application.OnRepeat", "Application.Build",
-  "Application.OperatingSystem", "Application.OrganizationName", "Application.ProductCode", "Application.Value",
+  "Application.OrganizationName", "Application.ProductCode", "Application.Value",
   "Application.SendKeys", "Application.Hwnd", "Workbook.ActiveChart", "Workbook.ChangeFileAccess",
   "Workbook.FileFormat", "Workbook.OpenLinks", "Workbook.Windows", "Workbook.DeleteNumberFormat",
   "Workbook.ShowPivotTableFieldList", "Workbook.DefaultPivotTableStyle", "Worksheet.CheckSpelling",
-  "Worksheet.PasteSpecial", "Worksheet.StandardHeight", "Worksheet.Type", "Window.TabRatio", "Window.ActiveChart",
+  "Worksheet.PasteSpecial", "Worksheet.StandardHeight", "Window.TabRatio",
   "Window.PrintOut", "Window.PrintPreview", "Window.Index", "Window.Type", "Pane.PointsToScreenPixelsX",
   "Pane.PointsToScreenPixelsY", "Sheets.PrintPreview", "Sheets.HPageBreaks", "Sheets.VPageBreaks", "Range.PageBreak",
   "Range.PrintPreview", "Range.UseStandardHeight", "Range.UseStandardWidth", "Range.NavigateArrow",
-  "Range.SortSpecial", "Font.ThemeFont", "Borders.ColorIndex", "Borders.ThemeColor", "Borders.TintAndShade",
-  "Borders.Value", "Style.ShrinkToFit", "Style.Orientation", "Style.AddIndent", "Style.MergeCells",
+  "Range.SortSpecial",
+  "Style.ShrinkToFit", "Style.Orientation", "Style.AddIndent", "Style.MergeCells",
   "Style.NumberFormatLocal", "Style.Value", "CellFormat.HorizontalAlignment", "CellFormat.VerticalAlignment",
   "CellFormat.MergeCells", "CellFormat.Orientation", "CellFormat.AddIndent", "CellFormat.NumberFormatLocal",
-  "Chart.FullSeriesCollection", "Chart.PrintOut", "Chart.PrintPreview", "Chart.PageSetup", "Series.PlotOrder",
+  "Chart.PrintOut", "Chart.PrintPreview", "Chart.PageSetup", "Series.PlotOrder",
   "Series.FormulaR1C1", "Series.FormulaLocal", "Series.FormulaR1C1Local", "Series.Type", "ChartObject.Visible",
   "Shape.Chart", "Shape.GroupItems", "Shape.ParentGroup", "Shape.Child", "Shape.ControlFormat",
   "Shape.FormControlType",
@@ -378,15 +376,15 @@ members = [
   "Window.SplitHorizontal", "Window.SplitVertical", "Window.WindowNumber",
   "Range.ApplyOutlineStyles", "Range.AutoComplete", "Range.CalculateRowMajorOrder", "Range.Formula2Local",
   "Range.Formula2R1C1Local", "Range.FunctionWizard", "Range.ListHeaderRows", "Range.LocationInTable", "Range.Parse",
-  "Range.SavedAsArray", "Range.AllowEdit", "PageSetup.PrintNotes", "PageSetup.PrintQuality", "Font.Background",
-  "Interior.InvertIfNegative", "Interior.PatternThemeColor", "Interior.PatternTintAndShade",
-  "Name.ValidWorkbookParameter", "Validation.IMEMode", "FormatCondition.Modify", "FormatCondition.PTCondition",
+  "Range.SavedAsArray", "Range.AllowEdit", "PageSetup.PrintNotes", "Font.Background",
+  "Interior.InvertIfNegative", "Interior.PatternThemeColor",
+  "Name.ValidWorkbookParameter", "FormatCondition.Modify", "FormatCondition.PTCondition",
   "FormatCondition.ScopeType", "Hyperlink.CreateNewDocument", "Hyperlink.EmailSubject", "Hyperlink.Name",
   "Hyperlink.Shape", "Hyperlink.Type", "ListObject.Active", "ListObject.Comment", "ListObject.InsertRowRange",
   "ListObject.SourceType", "HPageBreak.DragOff", "AutoCorrect.CapitalizeNamesOfDays", "AutoCorrect.CorrectCapsLock",
   "AutoCorrect.CorrectSentenceCap", "AutoCorrect.TwoInitialCapitals", "AutoCorrect.DisplayAutoCorrectOptions",
   "Chart.SaveAs", "Chart.CategoryLabelLevel", "Chart.SeriesNameLevel", "Chart.ChartObjects", "Chart.CheckSpelling",
-  "Chart.ClearToMatchColorStyle", "Chart.Next", "Chart.Previous", "Chart.Evaluate", "Chart.GetChartElement",
+  "Chart.ClearToMatchColorStyle", "Chart.Evaluate", "Chart.GetChartElement",
   "Chart.GetProperty", "Chart.SetProperty", "Chart.Hyperlinks", "Chart.Paste", "Chart.PrintedCommentPages",
   "Chart.Protect", "Chart.ProtectContents", "Chart.ProtectData", "Chart.ProtectDrawingObjects",
   "Chart.ProtectFormatting", "Chart.ProtectSelection", "Chart.ProtectionMode", "Chart.Unprotect",
@@ -397,7 +395,7 @@ members = [
   "Series.MarkerForegroundColorIndex", "Series.LeaderLines", "Series.PlotColorIndex", "Series.Shadow",
   "Series.ValueSortOrder", "Axis.Border", "Axis.CategorySortOrder", "Axis.Height", "Axis.Left", "Axis.Top",
   "Axis.Width", "Axis.MinorUnitScale", "Axis.Type", "Axis.GetProperty", "Axis.SetProperty", "ChartObject.Index",
-  "ChartObject.ProtectChartObject", "ChartObject.RoundedCorners", "ChartObject.Shadow", "ChartObject.ShapeRange",
+  "ChartObject.ProtectChartObject", "ChartObject.RoundedCorners", "ChartObject.Shadow",
   "ChartObject.ZOrder", "Shape.Apply", "Shape.PickUp", "Shape.BackgroundStyle", "Shape.GraphicStyle",
   "Shape.ConnectionSiteCount", "Shape.RerouteConnections", "Shape.Hyperlink", "Shape.SetShapesDefaultProperties",
   "Shapes.AddLabel", "PivotTable.ActiveFilters", "PivotTable.AllowMultipleFilters", "PivotTable.ApplyLayout",

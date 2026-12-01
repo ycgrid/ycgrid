@@ -552,7 +552,7 @@ CellInfo InfoAt(AppState& s, const PivotTable& p, uint32_t ar, uint32_t ac) {
   }
   if (cell.kind == engine::PivotCell::RowLabel && r < rep.row_filter.size()) {
     const auto& rf = rep.row_filter[r];
-    if (rep.row_kind[r] == 4) {
+    if (rep.row_kind[r] == 4 && c == rep.values_col) {
       ci.data = rep.row_data[r];
       ci.caption = true;
       return ci;
@@ -1162,7 +1162,7 @@ bool PivotGroupCells(Document& d, uint32_t sheet, const Rect& sel, std::string* 
         if (rr >= rep.rows || cc >= rep.cols) continue;
         const auto& cell = rep.at(rr, cc);
         std::pair<int, int> fi{-1, -1};
-        if (cell.kind == engine::PivotCell::RowLabel && !rep.row_filter[rr].empty() && rep.row_kind[rr] != 4) {
+        if (cell.kind == engine::PivotCell::RowLabel && !rep.row_filter[rr].empty() && !(rep.row_kind[rr] == 4 && cc == rep.values_col)) {
           const auto& rf = rep.row_filter[rr];
           const int lv = engine::PivotLabelLevel(rep, rr, cc);
           fi = lv >= 0 && static_cast<size_t>(lv) < rf.size() ? rf[static_cast<size_t>(lv)] : rf.back();
@@ -1759,11 +1759,14 @@ void RegisterPivotCommands(AppState& s) {
       EditPivot(s, TR("Report Layout"), [v](PivotTable& x) {
         if (v >= 3) {
           for (auto& f : x.rows) f.repeat_labels = v == 3;
+          for (auto& f : x.cols) f.repeat_labels = v == 3;
           return;
         }
         x.layout = v;
-        for (auto& f : x.rows) f.form = -1;
-        if (v == 2 && x.subtotals == 1) x.subtotals = 2;  // tabular form has no group rows
+        for (auto& f : x.rows) f.form = -1, f.sub_top = -1;
+        // the subtotals go back to the top of their groups; tabular form shows them at the bottom all the same (Excel 16,
+        // measured 2026-12-02)
+        if (x.subtotals) x.subtotals = 1;
       });
     };
   }
@@ -4737,7 +4740,7 @@ void DrawPivotOverlay(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
         const engine::PivotCell& cell = rep.at(rr, rc);
         const ImRect cr = cell_rect(static_cast<uint32_t>(ar), static_cast<uint32_t>(ac));
         const float edge = S(5);
-        const bool row_lbl = cell.kind == engine::PivotCell::RowLabel && rep.row_kind[rr] != 4 && mp.x < cr.Min.x + edge;
+        const bool row_lbl = cell.kind == engine::PivotCell::RowLabel && !(rep.row_kind[rr] == 4 && rc == rep.values_col) && mp.x < cr.Min.x + edge;
         const bool col_lbl = cell.kind == engine::PivotCell::ColLabel && mp.y < cr.Min.y + edge;
         if (row_lbl || col_lbl) {
           const ImRect strip = row_lbl ? ImRect(cr.Min, ImVec2(cr.Min.x + edge, cr.Max.y)) : ImRect(cr.Min, ImVec2(cr.Max.x, cr.Min.y + edge));

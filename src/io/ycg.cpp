@@ -2455,7 +2455,7 @@ void WritePivotOptions(MsgWriter& w, const model::PivotTable& p, const model::St
     if (p.indent != 1) m.KInt(2, p.indent), ++n;
     if (p.show_error) m.KBool(3, true), ++n;
     if (!p.error_string.empty()) m.KStr(4, p.error_string), ++n;
-    if (p.show_null) m.KBool(5, true), ++n;
+    m.KBool(5, p.show_null), ++n;
     if (!p.null_string.empty()) m.KStr(6, p.null_string), ++n;
     if (!p.autofit) m.KBool(7, false), ++n;
     if (!p.preserve_formatting) m.KBool(8, false), ++n;
@@ -2499,6 +2499,7 @@ void WritePivotOptions(MsgWriter& w, const model::PivotTable& p, const model::St
 bool ReadPivotOptions(MsgReader& r, model::PivotTable* p, model::StyleTable& styles) {
   uint32_t n = 0;
   if (!r.Map(&n)) return false;
+  bool null_known = false;  // (files before 0.10.4 say it only when on; off there shows the same as on without a text)
   for (uint32_t i = 0; i < n; ++i) {
     int64_t k = 0;
     if (!r.Int(&k)) return false;
@@ -2508,7 +2509,7 @@ bool ReadPivotOptions(MsgReader& r, model::PivotTable* p, model::StyleTable& sty
       case 2: ok = r.IntAs(&p->indent); break;
       case 3: ok = r.Bool(&p->show_error); break;
       case 4: ok = r.Str(&p->error_string); break;
-      case 5: ok = r.Bool(&p->show_null); break;
+      case 5: ok = r.Bool(&p->show_null), null_known = true; break;
       case 6: ok = r.Str(&p->null_string); break;
       case 7: ok = r.Bool(&p->autofit); break;
       case 8: ok = r.Bool(&p->preserve_formatting); break;
@@ -2559,6 +2560,7 @@ bool ReadPivotOptions(MsgReader& r, model::PivotTable* p, model::StyleTable& sty
     if (!ok) return false;
   }
   p->indent = std::clamp(p->indent, 0, 15);
+  if (!null_known) p->show_null = p->null_string.empty();
   return true;
 }
 

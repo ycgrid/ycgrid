@@ -129,6 +129,61 @@ class ExcelTablesTest(unittest.TestCase):
         self.assertEqual(sorted(seen), sorted(expected))
         self.assertEqual(bad[:4], [], f"{len(bad)} of {len(expected)} differ from Excel")
 
+    def test_a_column_added_to_a_table_goes_on_with_the_headers_series(self):
+        # Q1 is followed by Q2, 2021 by 2022 (Excel 16, measured 2026-12-02: tests/data/excel_table_headers.json)
+        from yc import excel
+
+        with open(os.path.join(ROOT, "tests", "data", "excel_table_headers.json"), encoding="utf-8") as fh:
+            cases = json.load(fh)
+        bad = []
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        for names, how, where, expected in cases:
+            w.Cells.Clear()
+            n = len(names)
+            block = w.Range(w.Cells(1, 1), w.Cells(1, n))
+            block.NumberFormat = "@"
+            block.Value = [names]
+            w.Range(w.Cells(2, 1), w.Cells(4, n)).Value = [[i + 1] * n for i in range(3)]
+            lo = w.ListObjects.Add(1, w.Range(w.Cells(1, 1), w.Cells(4, n)), None, 1)
+            if how == "beside":
+                w.Cells(2, n + 1).Value2 = 9
+            elif how == "row3":
+                w.Cells(4, n + 1).Value2 = 9
+            elif how == "two":
+                w.Range("H2:I2").Value2 = 5
+                w.Range("H2:I2").Copy(w.Cells(2, n + 1))
+                w.Range("H2:I2").Clear()
+            elif how == "mid":
+                lo.ListColumns.Add(2)
+            elif how == "insertcol":
+                w.Columns(n).Insert()
+            else:
+                lo.Resize(w.Range(w.Cells(1, 1), w.Cells(4, n + int(how[-1]))))
+            got = [str(v) for v in w.Range("A1:G1").Value[0] if v is not None]
+            if (lo.Range.Address, got) != (where, expected):
+                bad.append((names, how, where, expected, lo.Range.Address, got))
+        self.assertEqual(bad, [], "\n" + "\n".join(map(str, bad)))
+
+    def test_texts_fill_as_excels(self):
+        # the fill handle over texts with numbers in them (Excel 16, measured 2026-12-02: tests/data/excel_text_fills.json)
+        from yc import excel
+
+        with open(os.path.join(ROOT, "tests", "data", "excel_text_fills.json"), encoding="utf-8") as fh:
+            cases = json.load(fh)
+        bad = []
+        w = excel.ActiveWorkbook.Worksheets.Add()
+        for texts, expected in cases:
+            w.Cells.Clear()
+            n = len(texts)
+            src = w.Range(w.Cells(1, 1), w.Cells(1, n))
+            src.NumberFormat = "@"
+            src.Value = [texts]
+            src.AutoFill(w.Range(w.Cells(1, 1), w.Cells(1, n * 2 + 2)))
+            got = [str(v) for v in w.Range(w.Cells(1, n + 1), w.Cells(1, n * 2 + 2)).Value[0]]
+            if got != expected:
+                bad.append((texts, expected, got))
+        self.assertEqual(bad, [], "\n" + "\n".join(map(str, bad)))
+
     def test_undo_of_a_paste_under_a_table(self):
         from yc import _conn
 

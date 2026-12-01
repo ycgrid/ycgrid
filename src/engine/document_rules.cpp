@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // document_rules.cpp - model operations for conditional formatting, data validation and AutoFilter (engine thread)
 #include "engine/document.h"
+#include "engine/navigate.h"
+#include "engine/tile_iter.h"
 #include "engine/rule_eval.h"
 
 #include "formula/collate.h"
@@ -336,27 +338,103 @@ void Document::EraseLinksIn(uint32_t sheet, const Rect& rect) {
   if (EraseInRect(M(sheet)->links.mut(), rect)) wb_.dirty = true;
 }
 
-void Document::PutLineSizes(uint32_t sheet, bool rows, uint32_t at, const std::vector<int32_t>& sizes) {
+ClipLines Document::LinesOf(uint32_t sheet, bool rows, uint32_t a, uint32_t b) const {
+  ClipLines out;
   const Sheet* s = S(sheet);
-  if (!s) return;
-  const uint64_t limit = rows ? s->row_limit : core::kMaxCols;
-  for (size_t k = 0; k < sizes.size() && at + k < limit; ++k) {
-    const uint32_t i = static_cast<uint32_t>(at + k);
-    const bool hidden = sizes[k] < 0;
-    if (!hidden) {
-      if (rows) {
-        if (S(sheet)->rows->IsHidden(i)) HideRows(sheet, i, i, false);
-        SetRowHeight(sheet, i, i, sizes[k]);
-      } else {
-        if (S(sheet)->cols->IsHidden(i)) HideCols(sheet, i, i, false);
-        SetColWidth(sheet, i, i, sizes[k]);
+  if (!s || b < a) return out;
+  const auto& d = rows ? *s->rows : *s->cols;
+  std::map<uint32_t, ClipLines::Line> at;
+  for (const model::DimIndex::Entry& e : d.Entries()) {
+    if (e.index < int64_t{a} || e.index > int64_t{b}) continue;
+    ClipLines::Line& l = at[static_cast<uint32_t>(e.index) - a];
+    l.sized = true;
+    l.size = e.size;
+    l.saved = e.saved;
+  }
+  for (auto it = d.Levels().lower_bound(a); it != d.Levels().end() && it->first <= int64_t{b}; ++it) {
+    if (it->second) at[static_cast<uint32_t>(it->first) - a].level = it->second;
+  }
+  const auto& styles = rows ? *s->row_styles : *s->col_styles;
+  for (auto it = styles.lower_bound(a); it != styles.end() && it->first <= b; ++it) at[it->first - a].style = it->second;
+  out.count = b - a + 1;
+  out.lines.reserve(at.size());
+  for (auto& [off, l] : at) {
+    l.off = off;
+    out.lines.push_back(l);
+  }
+  return out;
+}
+
+void Document::PutLines(uint32_t sheet, bool rows, uint32_t at, const ClipLines& in, bool sizes, bool styles) {
+  Sheet* s = M(sheet);
+  if (!s || in.count == 0 || s->protection->on) return;
+  const uint64_t limit = rows ? s->row_limit : s->col_limit;
+  if (at >= limit) return;
+  const uint32_t b = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{at} + in.count, limit) - 1);
+  NoteDims(sheet, rows, at, b);
+  if (sizes) {
+    const auto& now = rows ? *s->rows : *s->cols;
+    std::vector<model::DimIndex::Entry> entries;
+    bool levels = false, sized = false;
+    for (const ClipLines::Line& l : in.lines) {
+      if (uint64_t{at} + l.off > b) break;
+      if (l.sized) entries.push_back({int64_t{at} + l.off, l.size, l.saved});
+      levels = levels || l.level != 0;
+    }
+    for (const model::DimIndex::Entry& e : now.Entries()) {
+      if (e.index >= int64_t{at} && e.index <= int64_t{b}) sized = true;
+    }
+    auto lv = now.Levels().lower_bound(at);
+    levels = levels || (lv != now.Levels().end() && lv->first <= int64_t{b});
+    if (sized || !entries.empty()) {
+      (rows ? s->rows.mut() : s->cols.mut()).PutRange(at, b, entries);
+      if (rows) MarkRowsColsChanged(sheet, Rect{at, 0, b, core::kMaxCols - 1});  // SUBTOTAL 101-111 reads hidden rows
+    }
+    if (levels) {
+      NoteTouched();
+      auto& d = rows ? s->rows.mut() : s->cols.mut();
+      std::map<int64_t, uint8_t> next = d.Levels();
+      next.erase(next.lower_bound(at), next.upper_bound(b));
+      for (const ClipLines::Line& l : in.lines) {
+        if (uint64_t{at} + l.off > b) break;
+        if (l.level) next[int64_t{at} + l.off] = l.level;
       }
-    } else if (rows) {
-      HideRows(sheet, i, i, true);
-    } else {
-      HideCols(sheet, i, i, true);
+      d.LoadLevels(std::move(next));
     }
   }
+  if (styles) {
+    auto& m = rows ? s->row_styles.mut() : s->col_styles.mut();
+    m.erase(m.lower_bound(at), m.upper_bound(b));
+    for (const ClipLines::Line& l : in.lines) {
+      if (uint64_t{at} + l.off > b) break;
+      if (l.style) m[at + l.off] = l.style;
+    }
+    // a row without a format of its own shows Normal over the columns that have one
+    if (rows && !s->col_styles->empty() && in.count <= 65536) {
+      for (uint32_t r = at; r <= b; ++r) m.emplace(r, model::kStyleOwnNormal);
+    }
+  }
+  changes_.push_back(CellChange{sheet, rows ? Rect{at, 0, b, core::kMaxCols - 1} : Rect{0, at, s->row_limit - 1, b}, kSrcUser});
+  wb_.dirty = true;
+}
+
+void Document::FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b) {
+  if (b < a || src1 < src0) return;
+  const ClipLines from = LinesOf(sheet, rows, src0, src1);
+  ClipLines to;
+  to.count = b - a + 1;
+  if (!from.lines.empty()) {
+    std::vector<const ClipLines::Line*> by(from.count, nullptr);
+    for (const ClipLines::Line& l : from.lines) by[l.off] = &l;
+    for (uint32_t k = 0; k < to.count; ++k) {
+      const int64_t n = from.count, d = (int64_t{a} + k - src0) % n;
+      const ClipLines::Line* l = by[static_cast<size_t>(d < 0 ? d + n : d)];
+      if (!l || (!l->sized && !l->level)) continue;
+      to.lines.push_back(*l);
+      to.lines.back().off = k;
+    }
+  }
+  PutLines(sheet, rows, a, to, true, false);
 }
 
 void Document::PutLinks(uint32_t sheet, const std::vector<std::pair<uint64_t, model::Hyperlink>>& links) {
@@ -671,17 +749,51 @@ void Document::ShowAllData(uint32_t sheet) {
 
 Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   Rect r = range;
+  // a table's filter is the table's data rows, never what stands right under it (Excel 16, measured 2026-12-02: a filter on
+  // the table in A1:C5 over more values in A6:C7 hid those too)
+  for (const auto& t : *s.tables) {
+    if (r.r0 == t.range.r0 && r.c0 == t.range.c0 && r.c1 == t.range.c1) return TableFilterRange(t);
+  }
   if (!s.has_used) return r;
   // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
   if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
-  if (r.c1 > s.used.c1) r.c1 = std::max(r.c0, s.used.c1);  // whole rows: up to the data's last column
-  auto has_data = [&](uint32_t row) {
-    for (uint32_t c = r.c0; c <= r.c1; ++c) {
-      if (!s.GetValue(row, c).IsEmpty()) return true;
-    }
-    return false;
+  // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
+  // Ctrl+Shift+7, whose last cell has a border of its own, and filtered is A2:F6)
+  if (r.c1 > s.used.c1 || r.c1 >= core::kMaxCols - 1) {
+    uint32_t last = r.c0;
+    s.values.ForEach([&](uint32_t, uint32_t tc, const model::ValueTile& t) {
+      for (uint32_t c = model::kTileCols; c-- > 0;) {
+        const uint32_t col = tc * model::kTileCols + c;
+        if (col <= last) break;
+        bool any = false;
+        for (uint32_t k = 0; k < model::kTileRows && !any; ++k) any = t.Occupied(model::TileIndex(k, c));
+        if (any) last = col;
+        if (any) break;
+      }
+    });
+    r.c1 = std::min(r.c1, std::max(r.c0, last));
+  }
+  // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
+  // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)
+  auto holds = [&](const Rect& x) {
+    bool any = false;
+    ForEachCellInTiles(s.values, x, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+    return any;
   };
-  while (r.r1 < s.used.r1 && r.r1 + 1 < s.row_limit && has_data(r.r1 + 1)) ++r.r1;
+  Rect reg = r;
+  while (reg.r1 < s.used.r1 && reg.r1 + 1 < s.row_limit) {
+    const uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    if (holds(Rect{reg.r1 + 1, c0, reg.r1 + 1, c1})) {
+      ++reg.r1;
+      continue;
+    }
+    if (!holds(Rect{reg.r1 + 1, s.used.c0, reg.r1 + 1, s.used.c1})) break;  // (nothing in that row at all: the usual end)
+    bool grew = false;
+    if (c1 > reg.c1 && holds(Rect{reg.r0, c1, reg.r1, c1})) reg.c1 = c1, grew = true;
+    if (c0 < reg.c0 && holds(Rect{reg.r0, c0, reg.r1, c0})) reg.c0 = c0, grew = true;
+    if (!grew) break;
+  }
+  r.r1 = reg.r1;
   return r;
 }
 

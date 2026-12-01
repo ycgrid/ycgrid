@@ -2515,6 +2515,42 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     const bool cut = p.GetBool("cut");
     return OnUi([sheet, name, cut](AppState& s) { return MV::Bool(CopySlicerNamed(s, sheet, name, cut)); });
   }
+  if (m == "ui.selected") {
+    // Application.Selection: the selected objects (kind 1 control, 2 chart, 3 shape) and the part of a chart
+    return OnUi([](AppState& s) {
+      const auto ids = SelectedObjectIds();
+      const model::Sheet* sh = s.snap ? s.snap->Sheet(s.focus_sheet) : nullptr;
+      if (!sh || ids.empty()) return MV();
+      MV list = MV::Array();
+      for (const auto& [kind, id] : ids) {
+        std::string name;
+        if (kind == 3) {
+          for (const auto& x : *sh->shapes) name = x.id == id ? x.name : name;
+        } else if (kind == 2) {
+          for (const auto& x : *sh->charts) name = x.id == id ? x.name : name;
+        } else {
+          for (const auto& x : *sh->controls) name = x.id == id ? x.name : name;
+        }
+        if (name.empty()) continue;  // (selected on another sheet)
+        MV o = MV::Array();
+        o.Push(MV::Int(kind));
+        o.Push(MV::Str(name));
+        list.Push(o);
+      }
+      if (list.a.empty()) return MV();
+      MV x = MV::Map();
+      x.Set("sheet", MV::Int(s.focus_sheet));
+      x.Set("objects", list);
+      uint32_t chart = 0;
+      int elem = 0, series = 0, point = -1;
+      if (SelectedChartPart(&chart, &elem, &series, &point)) {
+        x.Set("elem", MV::Int(elem));
+        x.Set("series", MV::Int(series));
+        x.Set("point", MV::Int(point));
+      }
+      return x;
+    });
+  }
   if (m == "shape.selection") {
     // the selected objects' names, the primary first
     return OnUi([](AppState& s) {
@@ -3117,7 +3153,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       if (rr >= rep.rows || cc >= rep.cols) return MV();
       const auto& cell = rep.at(rr, cc);
       int field = -1;
-      if (cell.kind == engine::PivotCell::RowLabel && rr < rep.row_filter.size() && !rep.row_filter[rr].empty() && rep.row_kind[rr] != 4) {
+      if (cell.kind == engine::PivotCell::RowLabel && rr < rep.row_filter.size() && !rep.row_filter[rr].empty() && !(rep.row_kind[rr] == 4 && cc == rep.values_col)) {
         const auto& rf = rep.row_filter[rr];
         const int lv = engine::PivotLabelLevel(rep, rr, cc);
         field = (lv >= 0 && static_cast<size_t>(lv) < rf.size() ? rf[static_cast<size_t>(lv)] : rf.back()).first;
@@ -3168,28 +3204,41 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       MV x = MV::Map();
       for (size_t i = 0; i < pt->rows.size() && i < rep.row_field_col.size(); ++i) {
         if (pt->rows[i].field != field) continue;
-        uint32_t r0 = UINT32_MAX, r1 = 0;
+        // its rows, a run each: under two items of an outer field they are apart (Excel 16, measured 2026-12-02)
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
         for (uint32_t r = body0; r < rep.rows && r < rep.row_filter.size(); ++r) {
           if (r < rep.row_kind.size() && rep.row_kind[r] == 2) continue;
-          if (holds(rep.row_filter[r])) r0 = std::min(r0, r), r1 = std::max(r1, r);
+          if (!holds(rep.row_filter[r])) continue;
+          if (!runs.empty() && runs.back().second + 1 == r) runs.back().second = r;
+          else runs.emplace_back(r, r);
         }
-        if (r0 == UINT32_MAX) return MV();
+        if (runs.empty()) return MV();
         const uint32_t c = rep.row_field_col[i];
-        x.Set("label", at(r0, c, r0, c));
-        if (v0 != UINT32_MAX) x.Set("data", at(r0, v0, r1, v1));
+        x.Set("label", at(runs[0].first, c, runs[0].first, c));
+        if (v0 != UINT32_MAX) {
+          MV areas = MV::Array();
+          for (const auto& [a, b] : runs) areas.Push(at(a, v0, b, v1));
+          x.Set("data", areas);
+        }
         return x;
       }
       for (size_t j = 0; j < pt->cols.size(); ++j) {
         if (pt->cols[j].field != field) continue;
-        uint32_t c0 = UINT32_MAX, c1 = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
         for (uint32_t c = rep.label_cols; c < rep.cols && c < rep.col_filter.size(); ++c) {
           if (c < rep.col_kind.size() && rep.col_kind[c] == 2) continue;
-          if (holds(rep.col_filter[c])) c0 = std::min(c0, c), c1 = std::max(c1, c);
+          if (!holds(rep.col_filter[c])) continue;
+          if (!runs.empty() && runs.back().second + 1 == c) runs.back().second = c;
+          else runs.emplace_back(c, c);
         }
-        if (c0 == UINT32_MAX) return MV();
+        if (runs.empty()) return MV();
         const uint32_t r = rep.page_rows + 1 + static_cast<uint32_t>(j);
-        x.Set("label", at(r, c0, r, c0));
-        if (b0 != UINT32_MAX) x.Set("data", at(b0, c0, b1, c1));
+        x.Set("label", at(r, runs[0].first, r, runs[0].first));
+        if (b0 != UINT32_MAX) {
+          MV areas = MV::Array();
+          for (const auto& [a, b] : runs) areas.Push(at(b0, a, b1, b));
+          x.Set("data", areas);
+        }
         return x;
       }
       return MV();
@@ -3241,6 +3290,14 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         const uint32_t c = rep.row_field_col[i];
         if (b0 != UINT32_MAX) x.Set("data", at(b0, c, b1, c));
         x.Set("label", at(last_header, c, last_header, c));
+        MV items = MV::Array();  // the rows that show the field's own items, a run each (PivotSelect)
+        for (uint32_t r = body0; r < rep.rows && r < rep.row_filter.size(); ++r) {
+          if (rep.row_filter[r].empty() || rep.row_filter[r].back().first != field) continue;
+          if (r < rep.row_kind.size() && rep.row_kind[r] == 2) continue;
+          if (!items.a.empty() && items.a.back().a[2].i + 1 == static_cast<int64_t>(R0 + r)) items.a.back().a[2].i = R0 + r;
+          else items.Push(at(r, c, r, c));
+        }
+        x.Set("items", items);
         return x;
       }
       for (size_t j = 0; j < pt->cols.size(); ++j) {

@@ -3345,7 +3345,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // the areas are listed in the order they were picked, whichever is the active one (Excel 16, measured by clicks)
         std::vector<Rect> order = AreasInExcelOrder(selst);
         order.push_back(Rect::Cell(r, c));
-        selst.areas.push_back(Rect::Cell(r, c));
+        selst.areas = order;  // (the new one is last; Enter walks them on from it in that order, measured by keys 2026-12-01)
         selst.excel_order = std::move(order);
         selst.anc_r = r;
         selst.anc_c = c;
@@ -3673,7 +3673,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         } else if (io.KeyCtrl) {
           std::vector<Rect> order = AreasInExcelOrder(selst);
           order.push_back(line);
-          selst.areas.push_back(line);
+          selst.areas = order;
           selst.excel_order = std::move(order);
         } else if (!io.KeyShift) {
           selst.areas.assign(1, line);
@@ -3781,7 +3781,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         } else if (io.KeyCtrl) {
           std::vector<Rect> order = AreasInExcelOrder(selst);
           order.push_back(line);
-          selst.areas.push_back(line);
+          selst.areas = order;
           selst.excel_order = std::move(order);
         } else if (!io.KeyShift) {
           selst.areas.assign(1, line);

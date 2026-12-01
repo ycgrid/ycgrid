@@ -1352,6 +1352,19 @@ TEST_CASE("Trace Dependents of a cell an array formula over millions of cells re
   CHECK(took < Limit(0.2));
 }
 
+TEST_CASE("Rows 1 to 1,048,576 of a formula are whole columns: inserted and deleted rows leave them") {
+  // Excel 16, measured 2026-12-02
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("H8", "=SUM(A$1:A1048576)");
+  t.Set("I8", "=SUM(B1:C1048576)");
+  t.d.InsertRows(sh, 2, 1);
+  CHECK(t.F("H9") == "=SUM(A$1:A1048576)");
+  CHECK(t.F("I9") == "=SUM(B1:C1048576)");
+  t.d.DeleteRows(sh, 2, 1);
+  CHECK(t.F("H8") == "=SUM(A$1:A1048576)");
+}
+
 TEST_CASE("Showing and hiding the levels of a group of all 1,048,576 rows is fast") {
   // Outline.ShowLevels over the whole sheet's rows grouped hid and showed them a row at a time: 3 s and 8 s
   yctest::Doc t;
@@ -1371,10 +1384,10 @@ TEST_CASE("Showing and hiding the levels of a group of all 1,048,576 rows is fas
   CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(21));
   t.d.ShowOutlineLevel(sh, true, 1);
   t0 = std::chrono::steady_clock::now();
-  t.d.SetGroupCollapsed(sh, true, 0, 1, false);  // expand the outer group: the inner one, hidden by the level
-  CHECK(Seconds(t0) < Limit(1.0));                 // button and not closed by its own, opens with it (Excel 16)
+  t.d.SetGroupCollapsed(sh, true, 0, 1, false);  // expand the outer group: the inner one, closed by the level 2
+  CHECK(Seconds(t0) < Limit(1.0));                 // button, stays closed (Excel 16, measured 2026-12-02)
   CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(1048575));
-  CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(15));
+  CHECK(t.d.wb().sheets[0]->rows->IsHidden(15));
   t.d.ShowOutlineLevel(sh, true, 2);  // the level 2 button closes the inner group: it stays closed
   t.d.SetGroupCollapsed(sh, true, 0, 1, true);
   t0 = std::chrono::steady_clock::now();

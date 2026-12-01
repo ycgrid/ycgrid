@@ -1662,6 +1662,7 @@ void DrawMiscDialogs(AppState& s) {
         const bool prec = m.gs_kind == 9, direct = !m.gs_all_levels;
         areas = s.engine->Call([&](engine::Document& d) { return prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct); });
         for (Rect& a : areas) a.r1 = std::min(a.r1, sh.row_limit - 1);
+      // lesson-ok: list-region Go To Special > Current region is Excel's Ctrl+Shift+*
       } else if (m.gs_kind == 4) areas.push_back(engine::CurrentRegion(sh, view.sel.act_r, view.sel.act_c));
       else if (m.gs_kind == 12 || m.gs_kind == 13) {
         // Row / Column differences: each row (column) against its cell in the active cell's column (row); one cell
