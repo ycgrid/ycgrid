@@ -728,8 +728,38 @@ void RegisterCommands(AppState& s) {
       if (x.halign == model::HAlign::General || x.halign == model::HAlign::Center) x.indent = 0;  // (Excel 16, measured)
     });
   };
+  // cells aligned in more than one way: these commands take their indents away (Excel 16, measured through ExecuteMso 2026-12-01:
+  // Top Align over an indented cell and a plain one; two indented by 1 and 2 keep theirs)
+  auto mixed_halign = [&s]() -> bool {
+    const model::Sheet* sh = s.FocusSheet();
+    if (!sh || !s.snap) return false;
+    const auto& styles = *s.snap->wb.styles;
+    std::optional<model::HAlign> first;
+    for (const Rect& a0 : FormatAreas(s)) {
+      const Rect a{a0.r0, a0.c0, std::min(a0.r1, sh->row_limit - 1), std::min(a0.c1, core::kMaxCols - 1)};
+      if (a.Count() > 100'000) return false;  // (a block that large holds cells nobody indented)
+      for (uint32_t r = a.r0; r <= a.r1; ++r) {
+        for (uint32_t c = a.c0; c <= a.c1; ++c) {
+          const model::HAlign h = styles.Get(sh->GetStyle(r, c)).halign;
+          if (first && *first != h) return true;
+          first = h;
+        }
+      }
+    }
+    return false;
+  };
+  auto keeps_aligned = [&s, mixed_halign](const char* label, std::function<void(model::Style&, bool)> fn) {
+    return [&s, mixed_halign, label, fn](Command& c) {
+      if (Editing(s)) return;
+      const bool on = c.pressed, drop = mixed_halign();
+      ApplyStyle(s, label, [fn, on, drop](model::Style& x) {
+        fn(x, on);
+        if (drop) x.indent = 0;
+      });
+    };
+  };
   auto valign = [&](const char* id, const char* label, const char* ic, model::VAlign a) {
-    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) { x.valign = on ? a : model::VAlign::Bottom; });
+    add(Make(id, label, ic, "", "", true)).execute = keeps_aligned(label, [a](model::Style& x, bool on) { x.valign = on ? a : model::VAlign::Bottom; });
   };
   valign("AlignTop", TR("Top Align"), icon::AlignTop, model::VAlign::Top);
   valign("AlignMiddle", TR("Center##ctx_align"), icon::AlignMiddle, model::VAlign::Center);
@@ -737,7 +767,7 @@ void RegisterCommands(AppState& s) {
   halign("AlignLeft", TR("Align Left"), icon::AlignLeft, model::HAlign::Left);
   halign("AlignCenter", TR("Center"), icon::AlignCenter, model::HAlign::Center);
   halign("AlignRight", TR("Align Right"), icon::AlignRight, model::HAlign::Right);
-  add(Make("WrapText", TR("Wrap Text"), icon::WrapText, "", TR("Wrap extra-long text into multiple lines."), true)).execute = style_toggle(TR("Wrap Text"), [](model::Style& x, bool on) { x.wrap = on; });
+  add(Make("WrapText", TR("Wrap Text"), icon::WrapText, "", TR("Wrap extra-long text into multiple lines."), true)).execute = keeps_aligned(TR("Wrap Text"), [](model::Style& x, bool on) { x.wrap = on; });
   // Orientation menu: the same angle again turns it back to horizontal (like Excel)
   add(Make("TextOrientationMenu", TR("Orientation"), icon::Orientation, "", TR("Rotate your text diagonally or vertically."))).execute = [](Command&) {};
   auto orient = [&](const char* id, const char* label, int16_t deg) {
@@ -816,7 +846,14 @@ void RegisterCommands(AppState& s) {
               d.ModifyStyle(sheet, a, [](model::Style& x) { x.halign = model::HAlign::Center, x.indent = 0; });
               continue;
             }
-            if (unmerge || merged) d.Unmerge(sheet, a);  // Merge & Center again = unmerge
+            if (merged && !unmerge) {
+              // Merge & Center again: unmerged, and no longer centered (Excel 16, measured through ExecuteMso 2026-12-01: General
+              // whatever the merged cell's alignment was; Unmerge Cells keeps it)
+              for (const Rect& m : std::vector<Rect>(d.S(sheet)->merges->begin(), d.S(sheet)->merges->end())) {
+                if (m.Intersects(a)) d.ModifyStyle(sheet, m, [](model::Style& x) { x.halign = model::HAlign::General, x.indent = 0; });
+              }
+            }
+            if (unmerge || merged) d.Unmerge(sheet, a);
             else d.Merge(sheet, a, across, center);
           }
         });
