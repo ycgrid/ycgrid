@@ -157,6 +157,8 @@ struct ClipData;
 // the copy area pasted (or moved) with its upper-left cell at (r, c) would run past the sheet's last row or column:
 // Excel refuses the paste ("We can't paste here because the Copy area and paste area aren't the same size", measured
 // 2026-11-16 through Range.Copy Destination), where YCGrid pasted the used part and selected cells past XFD
+// whether the sheet's AutoFilter or a table's filter hides rows
+bool FilterHidesRows(const model::Sheet& s);
 // the cells a fill of src over dest writes: dest without src
 Rect FilledPart(const Rect& src, const Rect& dest);
 bool PasteRunsOffSheet(const ClipData& clip, uint32_t r, uint32_t c, bool transpose = false);
@@ -886,7 +888,7 @@ class Document : public formula::SheetResolver {
   void SetTabsSelected(const std::vector<uint32_t>& ids);
   // Series (Home -> Fill -> Series): every column (by_cols) or row starts from its first cell
   // type: 0 linear, 1 growth, 2 date (unit: 0 day, 1 weekday, 2 month, 3 year); with has_stop it stops past stop
-  bool RefuseSeriesOverMerges(uint32_t sheet, const Rect& rect);
+  bool RefuseSeries(uint32_t sheet, const Rect& rect);
   void FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int type, int unit, double step, bool has_stop, double stop);
   // Series > Trend: each line's best-fit line (growth: exponential curve) through the values at its start, written over
   // the whole line (the starting values too, as in Excel); false when no line has two values to fit

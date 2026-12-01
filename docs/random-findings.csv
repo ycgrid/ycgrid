@@ -594,3 +594,7 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,excel_diff,0,real,wrong-result,fixed,"Range.Offset stepped into the merged cell it starts from; Excel steps over it (ActiveCell.Offset(1, 0))",tests/test_excel_data.py
 2026-12-01,excel_diff,0,real,data-loss,fixed,"DataSeries and Fill > Series wrote values into the cells a merged cell hides",tests/test_excel_data.py
 2026-12-01,excel_diff,0,real,display,fixed,"Hyperlinks.Add over several blank cells showed no text; SpecialCells(visible) of a merged cell was its first cell",tests/test_excel_data.py
+2026-12-01,excel_diff,1,real,wrong-result,fixed,"Range.Delete on a filtered sheet shifted cells where Excel deletes the rows; Delete and Insert without Shift went by the shape alone (244 cases measured)",tests/test_excel_data.py
+2026-12-01,excel_diff,1,real,wrong-result,fixed,"Worksheet.UsedRange and the last cell never shrank after cells were cleared, and left out sized rows, formatted columns and notes",tests/test_excel_data.py
+2026-12-01,excel_diff,1,real,wrong-result,fixed,"Replace skipped array formulas and made one of a single cell a plain formula; it and DataSeries changed a protected sheet",tests/test_excel_data.py
+2026-12-01,key_diff,313,real,wrong-result,fixed,"Enter after Ctrl+click went on from the wrong area; a filtered list didn't take in rows its region reaches diagonally; Ctrl+Shift+L on whole columns started at the column's first value",tests/test_excel_keys.py

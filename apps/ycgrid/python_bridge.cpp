@@ -113,6 +113,24 @@ Rect Clamp(const model::Sheet& s, Rect r) {
   return r;
 }
 
+// Insert and Delete without Shift go by the area's shape, and the other way when nothing would move that way and cells
+// would the other (Excel 16, 62 of them measured 2026-12-01: A8.Delete with B8 filled and nothing under A8 shifts left).
+// vertical: what the shape says
+bool OtherWayMoves(const model::Sheet& s, const Rect& r, bool vertical, bool insert) {
+  for (const model::Table& t : *s.tables) {
+    if (t.range.Intersects(r)) return false;
+  }
+  auto holds = [&](const Rect& x) {
+    bool any = false;
+    if (x.r0 > x.r1 || x.c0 > x.c1) return false;
+    engine::ForEachCellInTiles(s.values, x, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+    engine::ForEachCellInTiles(s.meta, x, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t idx) { any = any || t.formula[idx] != 0; });
+    return any;
+  };
+  const bool below = holds(Rect{insert ? r.r0 : r.r1 + 1, r.c0, s.row_limit - 1, r.c1}), right = holds(Rect{r.r0, insert ? r.c0 : r.c1 + 1, r.r1, core::kMaxCols - 1});
+  return vertical ? !below && right : !right && below;
+}
+
 MV ValueToMV(const core::Value& v) {
   switch (v.type()) {
     case core::VType::Number: return MV::Double(v.number());
@@ -2320,6 +2338,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return rect4(engine::CurrentRegion(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))));
     });
   }
+  if (m == "sheet.used_range") {
+    return eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      Rect r;
+      return s && engine::UsedArea(*s, &r) ? rect4(r) : MV::Nil();
+    });
+  }
   if (m == "sheet.has_merges") {
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
@@ -3630,21 +3655,35 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (!body.Contains(r)) continue;
           r = down ? Rect{r.r0, tb.range.c0, r.r1, tb.range.c1} : Rect{tb.range.r0, r.c0, tb.range.r1, r.c1};
           table_rows = down;
-          break;
+          return;
         }
+        if (OtherWayMoves(*s, Clamp(*s, r), down, /*insert=*/true)) mode = down ? "right" : "down";
       });
     }
     const int origin = static_cast<int>(p.GetInt("origin", 0));  // CopyOrigin: 0 above / left, 1 below / right
+    bool refused_table_up = false;
     eng.Call([&](Document& d) {
       d.ClearUndo();
       const bool ins = m == "range.insert";
       // a whole column's end marker counts as the sheet's last row: Range("B:B").EntireRow.Insert counted 2^32 rows,
       // which wrapped to 0, and nothing was inserted or refused where Excel 16 refuses (measured 2026-11-29)
       if (const model::Sheet* s = d.S(sheet)) r = Clamp(*s, r);
-      if (mode == "left_auto") {  // Delete without Shift: up where a filter hides rows in it (Excel 16, measured)
+      if (mode == "left_auto" || mode == "up_auto") {
+        // Delete without Shift: rows where a filter hides some (Excel 16, measured), else by the area's shape, or the other
+        // way when nothing would move that way
         const model::Sheet* s = d.S(sheet);
-        const std::vector<Rect> runs = s ? engine::FilterShownRuns(*s, {r}) : std::vector<Rect>{r};
-        mode = runs.size() == 1 && runs[0] == r ? "left" : "up";
+        bool up = mode == "up_auto";
+        const bool in_table = s && std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return t.range.Contains(r); });
+        if (s && engine::FilterHidesRows(*s) && !in_table) up = true;
+        else if (s && OtherWayMoves(*s, r, up, /*insert=*/false)) up = !up;
+        mode = up ? "up" : "left";
+      } else if (mode == "up") {
+        // shifted up inside a table whose filter hides rows: refused (Excel 16, measured)
+        const model::Sheet* s = d.S(sheet);
+        if (s && std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return !t.range.Intersects(r) ? false : !t.filter.hidden.empty() || (s->autofilter->on && s->autofilter->range == t.range && !s->autofilter->hidden.empty()); })) {
+          refused_table_up = true;
+          return;
+        }
       }
       if (p.GetBool("check", false)) {
         // only whether it is refused (an area of several, asked before any is done: Excel refuses them all at once)
@@ -3688,6 +3727,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       EndCopyMode(s);
       return MV();
     });
+    if (refused_table_up) return Err(ec, em, "E_APP", "This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet."), MV();
     return {};
   }
   if (m == "range.sort") {

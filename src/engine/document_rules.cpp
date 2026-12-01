@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // document_rules.cpp - model operations for conditional formatting, data validation and AutoFilter (engine thread)
 #include "engine/document.h"
+#include "engine/tile_iter.h"
 #include "engine/rule_eval.h"
 
 #include "formula/collate.h"
@@ -675,13 +676,27 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
   if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
   if (r.c1 > s.used.c1) r.c1 = std::max(r.c0, s.used.c1);  // whole rows: up to the data's last column
-  auto has_data = [&](uint32_t row) {
-    for (uint32_t c = r.c0; c <= r.c1; ++c) {
-      if (!s.GetValue(row, c).IsEmpty()) return true;
-    }
-    return false;
+  // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
+  // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)
+  auto holds = [&](const Rect& x) {
+    bool any = false;
+    ForEachCellInTiles(s.values, x, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+    return any;
   };
-  while (r.r1 < s.used.r1 && r.r1 + 1 < s.row_limit && has_data(r.r1 + 1)) ++r.r1;
+  Rect reg = r;
+  while (reg.r1 < s.used.r1 && reg.r1 + 1 < s.row_limit) {
+    const uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    if (holds(Rect{reg.r1 + 1, c0, reg.r1 + 1, c1})) {
+      ++reg.r1;
+      continue;
+    }
+    if (!holds(Rect{reg.r1 + 1, s.used.c0, reg.r1 + 1, s.used.c1})) break;  // (nothing in that row at all: the usual end)
+    bool grew = false;
+    if (c1 > reg.c1 && holds(Rect{reg.r0, c1, reg.r1, c1})) reg.c1 = c1, grew = true;
+    if (c0 < reg.c0 && holds(Rect{reg.r0, c0, reg.r1, c0})) reg.c0 = c0, grew = true;
+    if (!grew) break;
+  }
+  r.r1 = reg.r1;
   return r;
 }
 

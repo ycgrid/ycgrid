@@ -1260,7 +1260,7 @@ void RegisterRuleCommands(AppState& s) {
       return;
     }
     const bool r_rows = r.c0 == 0 && r.c1 >= sh->col_limit - 1, r_cols = r.r0 == 0 && r.r1 >= sh->row_limit - 1, lines = r_rows || r_cols;
-    bool one = r.IsCell();
+    bool one = r.IsCell(), whole_cols = false;
     for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
     // the part of a rectangle that holds something (r0 and c0 UINT32_MAX, r1 and c1 0: nothing), from its tiles: asked cell
     // by cell, a column with a value in the sheet's last cell stood still for minutes (basics seq554339)
@@ -1279,11 +1279,19 @@ void RegisterRuleCommands(AppState& s) {
       r = engine::AutoFilterExtent(*sh, r);
       const Rect box = filled(r);
       const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
-      r.r0 = std::max(r.r0, std::min(last, box.r0));
-      if (r_rows) {
-        r.c0 = std::max(r.c0, std::min(r.c1, box.c0));
-        r.c1 = std::max(r.c0, std::min(r.c1, box.c1));
+      // columns over the used range's rows (D:D over B2:E6 is D2:D6, a blank column between others too), rows over its
+      // columns (Excel 16, measured by keys 2026-12-01)
+      Rect used;
+      if (!engine::UsedArea(*sh, &used)) used = sh->used;
+      if (r_cols) {
+        if (r.c0 <= used.c1 && r.c1 >= used.c0) {
+          r.r0 = used.r0, r.r1 = std::max(used.r0, used.r1);
+          whole_cols = true;
+        }
+      } else {
+        r.r0 = std::max(r.r0, std::min(last, box.r0));
       }
+      if (r_rows) r.c0 = used.c0, r.c1 = used.c1;
     }
     // nothing in it: no filter, as Excel's message says; one blank cell beside a list filters the list, without the
     // blank row or column the cell adds (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
@@ -1295,7 +1303,7 @@ void RegisterRuleCommands(AppState& s) {
     Rect ask = r;
     if (ask.r1 + 1 < sh->row_limit && filled(Rect{ask.r1 + 1, ask.c0, ask.r1 + 1, ask.c1}).r0 != UINT32_MAX) ++ask.r1;  // (cells with data right under them filter that)
     engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
-    if (!any) {
+    if (!any && !whole_cols) {
       s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
       return;
     }

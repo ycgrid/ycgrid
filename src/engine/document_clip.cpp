@@ -812,15 +812,17 @@ bool Document::FillRightShown(uint32_t sheet, const Rect& a_in) {
   return true;
 }
 
+bool FilterHidesRows(const Sheet& s) {
+  if (s.autofilter->on && !s.autofilter->hidden.empty()) return true;
+  return std::any_of(s.tables->begin(), s.tables->end(), [](const model::Table& t) { return !t.filter.hidden.empty(); });
+}
+
 void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up) {
   const Sheet* fs = S(sheet);
+  // shifting up on a sheet whose filter hides rows takes whole rows, those it shows, beside the list and below it too, as
+  // Excel 16 does (measured: C3:C4 deletes row 4, C8:C9 rows 8 and 9, G1 row 1): its records stay whole
+  const bool rows = shift_up && fs && FilterHidesRows(*fs);
   const std::vector<Rect> runs = fs && rect.r1 < fs->row_limit ? FilterShownRuns(*fs, {rect}) : std::vector<Rect>{rect};
-  // shifting up inside a filtered list takes the rows it shows whole, as Excel 16 does (measured: C3:C4 deletes row 4,
-  // C8:C9 rows 8 and 9): its records stay whole
-  bool rows = shift_up && fs && fs->autofilter->on && !fs->autofilter->hidden.empty() && fs->autofilter->range.Intersects(rect);
-  if (shift_up && fs) {  // a table's own filter likewise
-    for (const auto& t : *fs->tables) rows = rows || (!t.filter.hidden.empty() && t.range.Intersects(rect));
-  }
   for (size_t i = runs.size(); i-- > 0;) {
     if (rows) DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
     else DeleteCells(sheet, runs[i], shift_up);
@@ -2917,9 +2919,10 @@ void WriteLine(Document& d, uint32_t sheet, const Rect& line, const std::vector<
 }
 }  // namespace
 
-bool Document::RefuseSeriesOverMerges(uint32_t sheet, const Rect& rect) {
+bool Document::RefuseSeries(uint32_t sheet, const Rect& rect) {
   const Sheet* s = S(sheet);
   if (!s) return false;
+  if (ProtectionApplies(sheet)) return Refuse(sheet, nullptr, Allow::Never);  // (over unlocked cells too, measured)
   for (const Rect& m : *s->merges) {
     if (!m.Intersects(rect)) continue;
     if (!(m == rect)) NoteMergeSizeBlock(sheet, rect);  // (one merged cell: nothing to fill)
@@ -2934,7 +2937,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   if (!s0) return;
   // merged cells take no series (Excel 16 raises over a range that cuts one, measured 2026-12-01): it wrote values into
   // the cells a merged cell hides
-  if (RefuseSeriesOverMerges(sheet, rect)) return;
+  if (RefuseSeries(sheet, rect)) return;
   const uint32_t lines = static_cast<uint32_t>(by_cols ? rect.Cols() : rect.Rows());
   // a selection one cell long with a Stop value goes on past it to the Stop value, as far as the sheet's edge
   // (Excel 16, measured: 1 in A1, step 3, stop 10 fills A1:A4); a longer one stops at its end or the Stop value
@@ -3011,7 +3014,7 @@ bool Document::FillTrend(uint32_t sheet, const Rect& rect, bool by_cols, bool gr
   if (RefuseReadOnly(sheet)) return false;
   const Sheet* s0 = S(sheet);
   if (!s0) return false;
-  if (RefuseSeriesOverMerges(sheet, rect)) return true;
+  if (RefuseSeries(sheet, rect)) return true;
   const uint32_t lines = static_cast<uint32_t>(by_cols ? rect.Cols() : rect.Rows());
   const uint32_t len = static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
   bool any = false;
@@ -3260,13 +3263,31 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
     uint32_t r, c;
     std::string text;
     bool format_only;
+    Rect array{};  // an array entered with Ctrl+Shift+Enter: all its cells
+    bool is_array = false;
   };
+  std::unordered_map<uint64_t, Rect> in_array;  // the cells of such arrays -> all of the array's
+  for (const auto& [k, sp] : *s->spills) {
+    if (!sp.cse || !sp.rect.Intersects(within)) continue;
+    for (uint32_t rr = std::max(sp.rect.r0, within.r0); rr <= std::min(sp.rect.r1, within.r1); ++rr) {
+      for (uint32_t cc = std::max(sp.rect.c0, within.c0); cc <= std::min(sp.rect.c1, within.c1); ++cc) in_array.emplace((uint64_t{rr} << 16) | cc, sp.rect);
+    }
+  }
   std::vector<Change> todo;
   for (auto [r, c] : cells) {
     if (find_fmt && !FormatMatches(wb_.styles->Get(S(sheet)->GetStyle(r, c)), *wb_.styles, *find_fmt)) continue;
     if (what.empty()) {
       todo.push_back(Change{r, c, std::string(), true});
       continue;
+    }
+    // an array entered with Ctrl+Shift+Enter is one formula, changed where the range holds all of it (Excel 16, measured
+    // 2026-12-01); its cells were refused one by one, and one of a single cell became a plain formula
+    Rect array;
+    bool is_array = false;
+    if (const auto it = in_array.find((uint64_t{r} << 16) | c); it != in_array.end()) {
+      array = it->second;
+      if (array.r0 != r || array.c0 != c || !within.Contains(array)) continue;
+      is_array = true;
     }
     bool apostrophe = false;
     std::string text = SearchedInput(*this, sheet, r, c, &apostrophe);
@@ -3288,19 +3309,18 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
       if (!any) continue;
       out.append(text, pos, std::string::npos);
     }
-    todo.push_back(Change{r, c, std::move(out), false});
+    todo.push_back(Change{r, c, std::move(out), false, array, is_array});
   }
-  if (ProtectionApplies(sheet)) {
-    for (const Change& ch : todo) {
-      const Rect cell = Rect::Cell(ch.r, ch.c);
-      if (Refuse(sheet, &cell, ch.format_only ? Allow::FormatCells : Allow::Cells)) return 0;
-    }
+  // a protected sheet takes no Replace, over unlocked cells neither (Excel 16, measured 2026-12-01)
+  if (!todo.empty() && ProtectionApplies(sheet)) {
+    Refuse(sheet, nullptr, Allow::Never);
+    return 0;
   }
   // a formula Replace changes in a table's column isn't the column's new one (Excel 16, measured 2026-12-01: B replaced by C
   // in D3:D4 changed D2 and D5 too)
   no_column_fill_ = true;
   for (const Change& ch : todo) {
-    if (ch.format_only || SetInput(sheet, ch.r, ch.c, ch.text)) {
+    if (ch.is_array ? ch.text.size() > 1 && ch.text[0] == '=' && SetArrayFormula(sheet, ch.array, std::string_view(ch.text).substr(1)) : ch.format_only || SetInput(sheet, ch.r, ch.c, ch.text)) {
       reformat(ch.r, ch.c);
       ++count;
     }

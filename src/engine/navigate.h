@@ -32,7 +32,11 @@ std::string AutoLinkAddress(std::string_view text);
 // name defined on it are taken
 bool HasStructuredRef(std::string_view formula_text);
 
-// Ctrl+End: bottom-right corner of the used range
+// Excel's UsedRange: what holds a value, a formula or formats of its own now, a note, a merged cell, a formatted column, a
+// formatted or sized row; it shrinks as cells are cleared (Sheet::used only grows; Excel 16, 26 cases measured 2026-12-01).
+// false: nothing
+bool UsedArea(const model::Sheet& s, core::Rect* out);
+// Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
 
 // selection statistics (average, count, sum in the status bar); only visits tiles with values

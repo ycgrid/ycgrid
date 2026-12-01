@@ -247,6 +247,45 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
   return false;
 }
 
+bool UsedArea(const model::Sheet& s, core::Rect* out) {
+  bool any = false;
+  core::Rect r;
+  auto add = [&](const core::Rect& x) {
+    r = any ? r.Union(x) : x;
+    any = true;
+  };
+  // a tile inside what is known already says nothing new
+  auto tile = [&](uint32_t tr, uint32_t tc, auto holds) {
+    const uint32_t r0 = tr * model::kTileRows, c0 = tc * model::kTileCols;
+    const core::Rect all{r0, c0, r0 + model::kTileRows - 1, c0 + model::kTileCols - 1};
+    if (any && r.Contains(all)) return;
+    for (uint32_t c = 0; c < model::kTileCols; ++c) {
+      for (uint32_t k = 0; k < model::kTileRows; ++k) {
+        if (holds(model::TileIndex(k, c))) add(core::Rect::Cell(r0 + k, c0 + c));
+      }
+    }
+  };
+  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) { tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); }); });
+  s.meta.ForEach([&](uint32_t tr, uint32_t tc, const model::MetaTile& t) {
+    if (t.formula_count || t.style_count) tile(tr, tc, [&](uint32_t i) { return t.formula[i] != 0 || t.style[i] != 0; });
+  });
+  for (const auto& [k, n] : *s.notes) add(core::Rect::Cell(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+  for (const core::Rect& m : *s.merges) add(m);
+  if (any) {
+    int64_t last = r.r1;
+    if (!s.row_styles->empty()) last = std::max<int64_t>(last, s.row_styles->rbegin()->first);
+    for (const auto& e : s.rows->Entries()) {
+      if (e.size != s.rows->default_size()) last = std::max(last, e.index);
+    }
+    r.r1 = static_cast<uint32_t>(std::min<int64_t>(last, s.row_limit - 1));
+    for (const auto& [c, st] : *s.col_styles) {
+      if (st && c < core::kMaxCols - 1) r.c1 = std::max(r.c1, c);
+    }
+  }
+  *out = r;
+  return any;
+}
+
 core::CellPos LastCell(const model::Sheet& s) {
   if (!s.has_used) return core::CellPos{0, 0};
   return core::CellPos{s.used.r1, s.used.c1};

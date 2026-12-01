@@ -7158,7 +7158,7 @@ class Worksheet:
 
     @property
     def UsedRange(self):  # noqa: N802
-        u = self._info().get("used")
+        u = _rq("sheet.used_range", sheet=self._id)
         if not u:
             return Range._from(self._id, [(0, 0, 0, 0)])
         return Range._from(self._id, [tuple(u)])
@@ -8987,7 +8987,8 @@ class Range:
             return ("right" if sideways else "down") + ("_auto" if Shift is None else "")
         # left_auto: YCGrid shifts up where a filter hides rows in the area, as Excel 16 does (measured 2026-11-20:
         # B2:B6.Delete in a filtered list takes the rows it shows whole, and shifts left otherwise)
-        return ("left_auto" if Shift is None else "left") if sideways else "up"
+        # up_auto: and left where nothing under the area would move up but cells right of it would (measured 2026-12-01)
+        return ("left" if sideways else "up") + ("_auto" if Shift is None else "")
 
     def _areas_last_first(self):
         """The areas for Delete / Insert, the lowest (then rightmost) first, so that each one acts on the cells it named
@@ -9022,7 +9023,7 @@ class Range:
             # 2026-11-28, table A1:E6: B2,B4 and B2,D4 left raise, B2,D2 and B2:B4,D2:D4 up raise, B2,D4 up deletes
             # rows 2 and 4 of it)
             modes = [self._shift_mode(a, Shift, False) for a in areas]
-            rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m == "up")
+            rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m in ("up", "up_auto"))
             if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas)):
@@ -9651,6 +9652,9 @@ class Range:
         Value (constants and formulas only): a combination of xlNumbers + xlTextValues + xlLogical + xlErrors.
         A single cell searches the used range of the whole sheet (notes, rules and validation: the whole sheet, as Go To
         Special does; visible cells: that cell, or the whole sheet's once rows or columns are hidden); raises "No cells were found." when nothing matches."""
+        if int(Type) == xlCellTypeLastCell:  # the corner of UsedRange
+            u = self.Worksheet.UsedRange._a
+            return Range._from(self._sheet, [(u[2], u[3], u[2], u[3])])
         values = 1 | 2 | 4 | 16 if Value is None else int(Value)
         anchor = {}
         if int(Type) in (-4173, -4175):  # xlCellTypeSameFormatConditions, xlCellTypeSameValidation

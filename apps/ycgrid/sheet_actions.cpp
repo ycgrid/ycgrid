@@ -725,6 +725,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       s.engine->Post([pc, sheet, target, text, r1c1](Document& d) {
         d.Begin(TR("Enter"));
         pc->ok = d.SetArrayFormula(sheet, target, std::string_view(text).substr(1), &pc->error, engine::kSrcUser, r1c1);
+        if (pc->ok && target.IsCell()) d.GrowTablesOver(sheet, target);  // (beside a table, as a formula typed there)
         d.Commit();
         pc->done = true;
       });
@@ -734,6 +735,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     const bool ok = s.engine->Call([&](Document& d) {
       d.Begin(TR("Enter"));
       const bool r_ok = d.SetArrayFormula(sheet, target, std::string_view(text).substr(1), &error, engine::kSrcUser, r1c1);
+      if (r_ok && target.IsCell()) d.GrowTablesOver(sheet, target);
       d.Commit();
       return r_ok;
     });
