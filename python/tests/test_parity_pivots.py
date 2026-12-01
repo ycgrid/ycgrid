@@ -363,6 +363,7 @@ class PivotParityTest(unittest.TestCase):
         self.keys("m:2,2|A:H4|w:4|x:PivotStyleMedium9|w:6")
         self.assertEqual(pt.TableStyle2, "PivotStyleMedium9")
         self.assertNotEqual(self.ws.Range("H3").Interior.Color, before)
+        pt.TableStyle2 = "PivotStyleLight16"  # (Medium 9's stripes are lines)
         pt.ShowTableStyleRowStripes = True
         self.assertNotEqual(self.ws.Range("H5").Interior.Color, self.ws.Range("H4").Interior.Color)
 

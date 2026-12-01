@@ -2,6 +2,8 @@
 // pivot_engine.cpp - PivotTable reports: reading the source, grouping, aggregating and laying out the report
 #include "core/i18n.h"
 #include "engine/pivot_engine.h"
+#include "model/theme.h"
+#include "model/table_style.h"
 
 #include "engine/document.h"
 #include "model/sheet.h"
@@ -2327,112 +2329,25 @@ bool PivotLookup(const model::PivotTable& pt0, const PivotCache& cache, const st
 
 // ---- PivotTable styles ----
 
-namespace {
-uint32_t Mix(uint32_t c, uint32_t with, double t) {
-  auto ch = [&](int shift) {
-    const double a = (c >> shift) & 0xFF, b = (with >> shift) & 0xFF;
-    return static_cast<uint32_t>(std::lround(a + (b - a) * t)) & 0xFF;
-  };
-  return 0xFF000000u | (ch(16) << 16) | (ch(8) << 8) | ch(0);
-}
-uint32_t Tint(uint32_t c, double t) { return Mix(c, 0xFFFFFFFF, t); }
-uint32_t Shade(uint32_t c, double t) { return Mix(c, 0xFF000000, t); }
-}  // namespace
-
 PivotStyleLook PivotStyleFor(const std::string& name) {
   PivotStyleLook L;
-  std::string n = LowerStr(name);
-  if (n.rfind("pivotstyle", 0) == 0) n = n.substr(10);
-  int fam = -1;
-  for (const auto& [p, f] : {std::pair<const char*, int>{"light", 0}, {"medium", 1}, {"dark", 2}}) {
-    if (n.rfind(p, 0) == 0) {
-      fam = f;
-      n = n.substr(std::string(p).size());
-    }
-  }
-  int num = 0;
-  for (char ch : n) {
-    if (!std::isdigit(static_cast<unsigned char>(ch))) {
-      num = 0;
-      break;
-    }
-    num = num * 10 + (ch - '0');
-  }
-  if (fam < 0 || num < 1 || num > 28) {
+  const model::PivotStyleDef* d = model::BuiltinPivotStyle(name);
+  if (!d) {
     L.none = true;  // "None" (or a name YCGrid doesn't know): no formatting
     return L;
   }
-  // the seven colors of each row of the gallery: dark gray, then the theme's six accents
-  static const uint32_t kAccent[7] = {0xFF404040, 0xFF4472C4, 0xFFED7D31, 0xFFA5A5A5, 0xFFFFC000, 0xFF5B9BD5, 0xFF70AD47};
-  const uint32_t a = kAccent[(num - 1) % 7];
-  const int tier = (num - 1) / 7;
-  const uint32_t white = 0xFFFFFFFF;
-  if (fam == 0) {
-    switch (tier) {
-      case 0:
-        L.header_line = a;
-        L.grand_line = a;
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 1:
-        L.header_fill = a;
-        L.header_font = white;
-        L.grand_line = a;
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 2:
-        L.header_fill = Tint(a, 0.8);
-        L.header_line = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.8);
-        L.grand_line = Tint(a, 0.4);
-        L.band_fill = Tint(a, 0.9);
-        break;
-      default:
-        L.header_fill = Tint(a, 0.6);
-        L.body_line = Tint(a, 0.6);
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.85);
-        break;
-    }
-    if (num == 16) {  // the default: Excel's exact light blue
-      L.header_fill = L.grand_fill = 0xFFDDEBF7;
-      L.header_line = L.grand_line = 0xFF8EA9DB;
-    }
-  } else if (fam == 1) {
-    switch (tier) {
-      case 0:
-        L.header_fill = a;
-        L.header_font = white;
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 1:
-        L.header_fill = Shade(a, 0.25);
-        L.header_font = white;
-        L.subtotal_fill = Tint(a, 0.8);
-        L.grand_fill = Shade(a, 0.25);
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 2:
-        L.header_fill = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.4);
-        L.band_fill = Tint(a, 0.8);
-        break;
-      default:
-        L.header_fill = Tint(a, 0.6);
-        L.body_line = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.8);
-        break;
-    }
-  } else {
-    L.header_fill = Shade(a, tier % 2 ? 0.25 : 0.5);
-    L.header_font = white;
-    L.grand_fill = Shade(a, 0.5);
-    L.subtotal_fill = Tint(a, tier >= 2 ? 0.4 : 0.6);
-    L.band_fill = Tint(a, 0.6);
-    L.grand_line = white;
-  }
+  auto rgb = [](uint32_t c) { return c ? model::ResolveColor(c) | 0xFF000000u : 0u; };
+  const model::TableStyleElement &W = d->el[0], &H = d->el[1], &G = d->el[2], &S = d->el[16];
+  L.header_fill = rgb(H.fill ? H.fill : W.fill);
+  L.header_font = rgb(H.font_color ? H.font_color : W.font_color);
+  L.header_line = rgb(H.bottom.color);
+  L.grand_fill = rgb(G.fill ? G.fill : W.fill);
+  L.grand_line = rgb(G.top.color);
+  L.subtotal_fill = rgb(S.fill);
+  L.band_fill = rgb(W.fill ? W.fill : d->el[23].fill);
+  L.body_line = rgb(W.inner_h.color);
+  L.header_bold = H.bold == 1;
+  L.grand_bold = G.bold == 1;
   return L;
 }
 

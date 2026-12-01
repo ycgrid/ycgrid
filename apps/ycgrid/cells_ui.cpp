@@ -477,12 +477,17 @@ void DrawMoveMenu(AppState& s) {
   const Rect src = u.move_src;
   const Rect dest{r, c, r + (src.r1 - src.r0), c + (src.c1 - src.c0)};
   auto copy_as = [&](engine::PasteMode mode, const char* label) {
-    s.engine->PostUser(label, [=](Document& d) { d.Paste(sheet, r, c, d.Copy(sheet, src), mode); });
+    s.engine->PostUser(label, [=](Document& d) {
+      d.Paste(sheet, r, c, d.Copy(sheet, src), mode);
+      if (PastesContents(mode)) d.GrowTablesOver(sheet, dest);
+    });
     SelectAfter(s, sheet, dest);
   };
   if (ImGui::MenuItem(TR("Move Here"))) {
     if (!RefusePartOfArray(s, sheet, {src})) {
-      s.engine->PostUser(TR("Move"), [=](Document& d) { d.MoveCells(sheet, src, sheet, r, c); });
+      s.engine->PostUser(TR("Move"), [=](Document& d) {
+        if (d.MoveCells(sheet, src, sheet, r, c)) d.GrowTablesOver(sheet, dest);
+      });
       SelectAfter(s, sheet, dest);
     }
   }
@@ -545,7 +550,10 @@ void DrawFillMenu(AppState& s) {
   auto fill = [&](int type) {
     NoteAutoFill(s, sheet, src, dest);
     s.last_fill.type = type;
-    s.engine->PostUser(TR("AutoFill"), [=](Document& d) { d.AutoFill(sheet, src, dest, type); });
+    s.engine->PostUser(TR("AutoFill"), [=](Document& d) {
+      d.AutoFill(sheet, src, dest, type);
+      if (type != 3) d.GrowTablesOver(sheet, engine::FilledPart(src, dest));
+    });
     SelectAfter(s, sheet, dest);
   };
   if (ImGui::MenuItem(TR("Copy Cells"))) fill(1);

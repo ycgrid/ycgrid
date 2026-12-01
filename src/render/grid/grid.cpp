@@ -298,11 +298,11 @@ void DrawSparkline(ImDrawList* dl, const ImRect& cell, const model::SparklineGro
   const ImRect b(ImVec2(cell.Min.x + pad, cell.Min.y + pad), ImVec2(cell.Max.x - pad, cell.Max.y - pad));
   if (b.GetWidth() < 4 || b.GetHeight() < 3) return;
   double lo = 1e300, hi = -1e300;
-  size_t ilo = 0, ihi = 0, ifirst = SIZE_MAX, ilast = 0;
+  size_t ifirst = SIZE_MAX, ilast = 0;
   for (size_t i = 0; i < v.size(); ++i) {
     if (std::isnan(v[i])) continue;
-    if (v[i] < lo) lo = v[i], ilo = i;
-    if (v[i] > hi) hi = v[i], ihi = i;
+    lo = std::min(lo, v[i]);
+    hi = std::max(hi, v[i]);
     if (ifirst == SIZE_MAX) ifirst = i;
     ilast = i;
   }
@@ -312,15 +312,14 @@ void DrawSparkline(ImDrawList* dl, const ImRect& cell, const model::SparklineGro
   const double dlo = lo, dhi = hi;
   if (!std::isnan(lo_fix)) lo = lo_fix;
   if (!std::isnan(hi_fix)) hi = hi_fix;
-  (void)dlo, (void)dhi;
   const bool dated = xfrac && xfrac->size() == n;
   auto xat = [&](size_t i) {
     if (dated && !std::isnan((*xfrac)[i])) return b.Min.x + b.GetWidth() * static_cast<float>((*xfrac)[i]);
-    return n > 1 ? b.Min.x + b.GetWidth() * static_cast<float>(i) / static_cast<float>(n - 1) : b.GetCenter().x;
+    return b.Min.x + b.GetWidth() * (static_cast<float>(i) + 0.5f) / static_cast<float>(n);  // in the middle of its slot, as a column
   };
   auto special = [&](size_t i, uint32_t* col) {
-    if (g.high && i == ihi) return *col = g.high_color, true;
-    if (g.low && i == ilo) return *col = g.low_color, true;
+    if (g.high && v[i] == dhi) return *col = g.high_color, true;  // (every point as high)
+    if (g.low && v[i] == dlo) return *col = g.low_color, true;
     if (g.first && i == ifirst) return *col = g.first_color, true;
     if (g.last && i == ilast) return *col = g.last_color, true;
     if (g.negative && v[i] < 0) return *col = g.negative_color, true;
@@ -342,19 +341,23 @@ void DrawSparkline(ImDrawList* dl, const ImRect& cell, const model::SparklineGro
       if (std::isnan(v[i - 1]) || std::isnan(v[i])) continue;
       dl->AddLine(pt(i - 1), pt(i), ToCol(g.color), w);
     }
-    const float r = std::max(1.5f, 2.0f * scale);
+    // diamonds that grow with the line (Excel 16's PDF)
+    const float r = std::max(2.0f, (0.6f + g.line_weight) * 4.0f / 3.0f * scale);
     for (size_t i = 0; i < n; ++i) {
       if (std::isnan(v[i])) continue;
       uint32_t col = g.marker_color;
-      if (special(i, &col) || g.markers) dl->AddCircleFilled(pt(i), r, ToCol(col));
+      if (!special(i, &col) && !g.markers) continue;
+      const ImVec2 q = pt(i);
+      dl->AddQuadFilled(ImVec2(q.x, q.y - r), ImVec2(q.x + r, q.y), ImVec2(q.x, q.y + r), ImVec2(q.x - r, q.y), ToCol(col));
     }
     return;
   }
   // column / win-loss: bars from the zero line
   const float slot = b.GetWidth() / static_cast<float>(n), bw = std::max(1.0f, slot * 0.75f);
-  const double top = g.type == 2 ? 1.0 : std::isnan(hi_fix) ? std::max(hi, 0.0) : hi, bottom = g.type == 2 ? -1.0 : std::isnan(lo_fix) ? std::min(lo, 0.0) : lo;
+  double top = 0, bottom = 0;
+  engine::SparklineColumnAxis(g.type == 2, lo, hi, !std::isnan(lo_fix), !std::isnan(hi_fix), &bottom, &top);
   const double span = top > bottom ? top - bottom : 1.0;
-  const float y0 = b.Min.y + static_cast<float>(top / span) * b.GetHeight();
+  const float y0 = b.Min.y + static_cast<float>((top - std::clamp(0.0, bottom, top)) / span) * b.GetHeight();
   for (size_t i = 0; i < n; ++i) {
     if (std::isnan(v[i])) continue;
     const double x = g.type == 2 ? (v[i] > 0 ? 1.0 : v[i] < 0 ? -1.0 : 0.0) : v[i];
@@ -363,7 +366,10 @@ void DrawSparkline(ImDrawList* dl, const ImRect& cell, const model::SparklineGro
     uint32_t col = v[i] < 0 && g.type == 2 ? g.negative_color : g.color;
     special(i, &col);
     const float x0 = dated && !std::isnan((*xfrac)[i]) ? b.Min.x + (b.GetWidth() - bw) * static_cast<float>((*xfrac)[i]) : b.Min.x + slot * static_cast<float>(i) + (slot - bw) * 0.5f;
-    dl->AddRectFilled(ImVec2(x0, std::clamp(std::min(y, y0), b.Min.y, b.Max.y)), ImVec2(x0 + bw, std::clamp(std::max(y, y0) + (y == y0 ? 1.0f : 0.0f), b.Min.y, b.Max.y)), ToCol(col));
+    // (the value at the base is a sliver, above it when the base is the bottom)
+    float q0 = std::clamp(std::min(y, y0), b.Min.y, b.Max.y), q1 = std::clamp(std::max(y, y0), b.Min.y, b.Max.y);
+    if (q1 - q0 < 1.0f) q0 = std::min(q0, b.Max.y - 1.0f), q1 = q0 + 1.0f;
+    dl->AddRectFilled(ImVec2(x0, q0), ImVec2(x0 + bw, q1), ToCol(col));
   }
   if (g.axis) dl->AddLine(ImVec2(b.Min.x, y0), ImVec2(b.Max.x, y0), ToCol(g.axis_color), 1.0f);
 }
@@ -1249,6 +1255,48 @@ void DrawPane(Ctx& c, const Pane& p) {
   const Rect vis{static_cast<uint32_t>(p.rows.front().index), static_cast<uint32_t>(p.cols.front().index), static_cast<uint32_t>(p.rows.back().index),
                  static_cast<uint32_t>(p.cols.back().index)};
 
+  // a data bar and an icon in a cell's box (a merged cell's whole area)
+  auto cf_marks = [&](const ImRect& b, const model::Style& st, const engine::CfVisual* cfv) {
+    if (cfv->bar >= 0) {
+      const float m = std::max(1.0f, 2.0f * c.zoom * Dpi());
+      const float w = b.GetWidth() - 2 * m, axis = b.Min.x + m + w * cfv->bar_axis;
+      const float y0 = b.Min.y + m, y1 = b.Max.y - m - 1;
+      const float len = w * cfv->bar;
+      // positive bars grow right from the axis, negative ones left (red, gradient fading towards the axis);
+      // Right-to-Left mirrors the bar in its cell
+      float x0 = cfv->bar_negative ? axis - len : axis, x1 = cfv->bar_negative ? axis : axis + len;
+      if (cfv->bar_rtl) {
+        const float mid = (b.Min.x + b.Max.x) * 0.5f;
+        const float from = 2 * mid - x1, to = 2 * mid - x0;
+        x0 = from;
+        x1 = to;
+      }
+      const uint32_t argb = cfv->bar_negative ? 0xFFFF0000u : cfv->bar_color;
+      if (x1 > x0 + 0.5f) {
+        const ImU32 solid = ToCol(argb), fade = ToCol((argb & 0xFF000000u) | 0x00FFFFFFu);
+        const bool grow_left = cfv->bar_negative != cfv->bar_rtl;
+        const ImU32 left = grow_left ? fade : solid, right = grow_left ? solid : fade;
+        if (cfv->bar_gradient) dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), left, right, right, left);
+        else dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), solid);
+        // Excel: a gradient bar has a border in its color; a solid one only when Border is Solid Border
+        if (cfv->bar_border) dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), ToCol(cfv->bar_border));
+        else if (cfv->bar_gradient) dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), solid);
+      }
+      if (cfv->bar_axis > 0.0f && cfv->bar_axis < 1.0f) {
+        // the axis: a dashed black line
+        for (float y = y0; y < y1; y += 4.0f) dl->AddLine(ImVec2(axis, y), ImVec2(axis, std::min(y + 2.0f, y1)), IM_COL32(0, 0, 0, 255));
+      }
+    }
+    if (cfv->icon >= 0) {
+      // icon set: the icon at the left of the cell (centered when the value is hidden)
+      const float sz = std::min(b.GetHeight() - 4.0f, 16.0f * c.zoom * Dpi());
+      if (sz >= 4.0f) {
+        const float x0 = cfv->icon_only ? b.Min.x + (b.GetWidth() - sz) * 0.5f : b.Min.x + 2.0f;  // (beside the text, where it is)
+        const float y0 = st.valign == model::VAlign::Top ? b.Min.y + 2.0f : st.valign == model::VAlign::Bottom ? b.Max.y - sz - 2.0f : b.Min.y + (b.GetHeight() - sz) * 0.5f;
+        DrawCfIcon(dl, ImRect(x0, y0, x0 + sz, y0 + sz), cfv->icon_style, cfv->icon);
+      }
+    }
+  };
   // ---- Pass 1: fills (including conditional-format fills and data bars) ----
   for (const Line& rl : p.rows) {
     const uint32_t r = static_cast<uint32_t>(rl.index);
@@ -1260,79 +1308,49 @@ void DrawPane(Ctx& c, const Pane& p) {
       const engine::CfVisual* cfv = nullptr;
       const model::Style& st = StyleAt(c, r, col, &cfv);
       if (st.HasFill() && !MergeContaining(c, r, col)) DrawCellFill(dl, ImRect(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size), st, Dpi() * c.zoom, t.cell_bg);
-      if (cfv && cfv->bar >= 0) {
-        const float m = std::max(1.0f, 2.0f * c.zoom * Dpi());
-        const float w = cl.size - 2 * m, axis = cl.pos + m + w * cfv->bar_axis;
-        const float y0 = rl.pos + m, y1 = rl.pos + rl.size - m - 1;
-        const float len = w * cfv->bar;
-        // positive bars grow right from the axis, negative ones left (red, gradient fading towards the axis);
-        // Right-to-Left mirrors the bar in its cell
-        float x0 = cfv->bar_negative ? axis - len : axis, x1 = cfv->bar_negative ? axis : axis + len;
-        if (cfv->bar_rtl) {
-          const float mid = cl.pos + cl.size * 0.5f;
-          const float a = 2 * mid - x1, b = 2 * mid - x0;
-          x0 = a;
-          x1 = b;
-        }
-        const uint32_t argb = cfv->bar_negative ? 0xFFFF0000u : cfv->bar_color;
-        if (x1 > x0 + 0.5f) {
-          const ImU32 solid = ToCol(argb), fade = ToCol((argb & 0xFF000000u) | 0x00FFFFFFu);
-          const bool grow_left = cfv->bar_negative != cfv->bar_rtl;
-          const ImU32 left = grow_left ? fade : solid, right = grow_left ? solid : fade;
-          if (cfv->bar_gradient) dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), left, right, right, left);
-          else dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), solid);
-          // Excel: a gradient bar has a border in its color; a solid one only when Border is Solid Border
-          if (cfv->bar_border) dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), ToCol(cfv->bar_border));
-          else if (cfv->bar_gradient) dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), solid);
-        }
-        if (cfv->bar_axis > 0.0f && cfv->bar_axis < 1.0f) {
-          // the axis: a dashed black line
-          for (float y = y0; y < y1; y += 4.0f) dl->AddLine(ImVec2(axis, y), ImVec2(axis, std::min(y + 2.0f, y1)), IM_COL32(0, 0, 0, 255));
-        }
-      }
-      if (cfv && cfv->icon >= 0) {
-        // icon set: the icon at the left of the cell (centered when the value is hidden)
-        const float sz = std::min(rl.size - 4.0f, 16.0f * c.zoom * Dpi());
-        if (sz >= 4.0f) {
-          const float x0 = cfv->icon_only ? cl.pos + (cl.size - sz) * 0.5f : cl.pos + 2.0f;  // (beside the text, where it is)
-          const float y0 = st.valign == model::VAlign::Top ? rl.pos + 2.0f : st.valign == model::VAlign::Bottom ? rl.pos + rl.size - sz - 2.0f : rl.pos + (rl.size - sz) * 0.5f;
-          DrawCfIcon(dl, ImRect(x0, y0, x0 + sz, y0 + sz), cfv->icon_style, cfv->icon);
-        }
-      }
+      if (cfv && !MergeContaining(c, r, col)) cf_marks(ImRect(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size), st, cfv);
     }
   }
 
   // ---- Sparklines ----
-  for (const auto& g : *c.sheet.sparklines) {
-    double lo = NAN, hi = NAN;
-    bool axis_done = false;
-    for (const auto& it : g.items) {
-      if (it.r < vis.r0 || it.r > vis.r1 || it.c < vis.c0 || it.c > vis.c1) continue;
-      if (c.sheet.rows->IsHidden(it.r) || c.sheet.cols->IsHidden(it.c)) continue;
-      if (!axis_done) engine::SparklineAxis(c.snap.wb, g, &lo, &hi), axis_done = true;
-      std::vector<double> xfrac;
-      const std::vector<double> vals = engine::SparklineValues(c.snap.wb, g, it, &xfrac);
-      if (vals.empty()) continue;
-      const ImRect cell(ColX(c, p, it.c), RowY(c, p, it.r), ColX(c, p, static_cast<int64_t>(it.c) + 1), RowY(c, p, static_cast<int64_t>(it.r) + 1));
-      DrawSparkline(dl, cell, g, vals, c.zoom * Dpi(), lo, hi, &xfrac);
+  auto sparklines = [&](const Rect* merged) {  // of the cells shown, or of a merged cell across its whole area
+    for (const auto& g : *c.sheet.sparklines) {
+      double lo = NAN, hi = NAN;
+      bool axis_done = false;
+      for (const auto& it : g.items) {
+        if (merged ? it.r != merged->r0 || it.c != merged->c0 : it.r < vis.r0 || it.r > vis.r1 || it.c < vis.c0 || it.c > vis.c1 || MergeContaining(c, it.r, it.c)) continue;
+        if (c.sheet.rows->IsHidden(it.r) || c.sheet.cols->IsHidden(it.c)) continue;
+        if (!axis_done) engine::SparklineAxis(c.snap.wb, g, &lo, &hi), axis_done = true;
+        std::vector<double> xfrac;
+        const std::vector<double> vals = engine::SparklineValues(c.snap.wb, g, it, &xfrac);
+        if (vals.empty()) continue;
+        const uint32_t r1 = merged ? merged->r1 : it.r, c1 = merged ? merged->c1 : it.c;
+        const ImRect cell(ColX(c, p, it.c), RowY(c, p, it.r), ColX(c, p, static_cast<int64_t>(c1) + 1), RowY(c, p, static_cast<int64_t>(r1) + 1));
+        DrawSparkline(dl, cell, g, vals, c.zoom * Dpi(), lo, hi, &xfrac);
+      }
     }
-  }
+  };
+  sparklines(nullptr);
 
   // ---- Merged areas: background (covers the inner gridlines), text, outline ----
   for (const Rect& m : c.merges) {
     if (!m.Intersects(vis)) continue;
     const float x0 = ColX(c, p, m.c0), x1 = ColX(c, p, m.c1 + 1), y0 = RowY(c, p, m.r0), y1 = RowY(c, p, m.r1 + 1);
-    const model::Style& st = StyleAt(c, m.r0, m.c0);
+    const engine::CfVisual* cfv = nullptr;
+    const model::Style& st = StyleAt(c, m.r0, m.c0, &cfv);
     if (st.HasFill()) DrawCellFill(dl, ImRect(x0, y0, x1, y1), st, Dpi() * c.zoom, t.cell_bg);
     else if (!c.opt.background) dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1 - 1, y1 - 1), t.cell_bg);
+    if (cfv) cf_marks(ImRect(x0, y0, x1, y1), st, cfv);  // (the fill above covered what the first cell drew)
+    sparklines(&m);
     const core::Value& v = c.sheet.GetValue(m.r0, m.c0);
-    if (!v.IsEmpty()) {
+    if (!v.IsEmpty() && !(cfv && cfv->icon >= 0 && cfv->icon_only)) {
       ImFont* font = FontFor(c, st);
       const float px = FontPxFor(c, st);
       const CellText ct = MakeText(c, st, v, x1 - x0, font, px, m.r0, m.c0);
       if (!c.opt.show_formulas && m.Contains(c.view.sel.act_r, c.view.sel.act_c)) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
       const ImVec4 clip(std::max(x0, p.rect.Min.x), std::max(y0, p.rect.Min.y), std::min(x1 - 1, p.rect.Max.x), std::min(y1 - 1, p.rect.Max.y));
-      if (!ct.image || !DrawCellImage(c, ct, ImRect(x0, y0, x1, y1), clip)) DrawText(c, st, ct, font, px, ImRect(x0, y0, x1, y1), clip, RichFor(c, m.r0, m.c0, v));
+      const float icon_w = cfv && cfv->icon >= 0 ? std::min(y1 - y0 - 4.0f, 16.0f * c.zoom * Dpi()) + 2.0f : 0.0f;  // after the icon
+      if (!ct.image || !DrawCellImage(c, ct, ImRect(x0, y0, x1, y1), clip)) DrawText(c, st, ct, font, px, ImRect(x0 + icon_w, y0, x1, y1), clip, RichFor(c, m.r0, m.c0, v));
     }
     ++c.stats.merges_drawn;
   }
@@ -3938,9 +3956,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           grew = true;
         }
       }
-      const uint32_t mv = moving_edge(lo, hi, b0, b1, dir);
+      uint32_t mv = moving_edge(lo, hi, b0, b1, dir);
       const bool at_edge = b0 <= lo || b1 >= hi;  // else the active cell lies between: the far edge stays
-      const uint32_t fix0 = at_edge ? std::max(lo, b0) : mv == hi ? lo : hi, fix1 = at_edge ? std::min(hi, b1) : fix0;
+      uint32_t fix0 = at_edge ? std::max(lo, b0) : mv == hi ? lo : hi, fix1 = at_edge ? std::min(hi, b1) : fix0;
+      // on a sheet that has merged cells, wherever they are, an active cell between the edges moves the near one, and the
+      // active cell stays inside: A1:D6, A3 active, Shift+Down is A2:D6 (Excel 16, 200 cases measured by keys 2026-12-01)
+      if (!at_edge && !sheet.merges->empty()) {
+        if (rows_dim && dir < 0) {
+          if (lo == 0) return;
+          mv = hi, fix0 = lo, fix1 = b1;
+        } else {
+          mv = lo, fix0 = b0, fix1 = hi;
+        }
+      }
       const int64_t lim = rows_dim ? row_limit : col_limit;
       int64_t t = mv;
       for (int guard = 0; guard < 64; ++guard) {
@@ -4415,12 +4443,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   const bool editing_away = edit.active && edit.sheet != sheet.id && edit.view_id == opt.view_id && opt.host_away_edit;
   if (editing_here || editing_away) {
     // AutoComplete's words: the entries in the column above and below the cell, up to the first empty cell (as in
-    // Excel): text, a formula's text and TRUE / FALSE (they make an entry ambiguous: tr with Trade and TRUE completes
-    // nothing), without the list's header row (Item over Apple, 10 completes no i), measured in Excel 16
+    // Excel): text and a formula's text. TRUE / FALSE complete nothing and make an entry ambiguous (tr with Trade and TRUE;
+    // t under TRUE alone stays t, measured 2026-12-01). Without the list's header row (Item over Apple, 10 completes no i), measured in Excel 16
     const uint64_t key = (static_cast<uint64_t>(edit.sheet) << 52) ^ (static_cast<uint64_t>(edit.r) << 20) ^ edit.c;
     if (editing_here && edit.column_words_for != key + 1) {
       edit.column_words_for = key + 1;
       edit.column_words.clear();
+      edit.column_true = edit.column_false = false;
       // begun by typing (the text isn't the cell's own): the first character typed may already complete, as in Excel
       const core::Value cur = sheet.GetValue(edit.r, edit.c);
       edit.ac_first = !edit.text.empty() && !(cur.IsString() && cur.str() == edit.text) && sheet.GetFormula(edit.r, edit.c) == 0;
@@ -4433,7 +4462,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // t under a blank A7 with B7 filled completes TSMC of A4)
         if (v.IsEmpty()) return (edit.c > 0 && !sheet.IsEmptyCell(r, edit.c - 1)) || (edit.c + 1 < sheet.col_limit && !sheet.IsEmptyCell(r, edit.c + 1));
         if (v.IsString()) edit.column_words.emplace_back(v.str());
-        else if (v.IsBool()) edit.column_words.emplace_back(v.boolean() ? "TRUE" : "FALSE");
+        else if (v.IsBool()) (v.boolean() ? edit.column_true : edit.column_false) = true;
         return true;
       };
       for (uint32_t r = edit.r; r > 0 && edit.column_words.size() < 2000; --r) {

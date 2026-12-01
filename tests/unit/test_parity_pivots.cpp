@@ -506,10 +506,11 @@ TEST_CASE("pivot parity M11 M1: styles paint the report; the user's formats surv
     const auto pos = yctest::Doc::P(a1);
     return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(pos.row, pos.col)).fill_color;
   };
-  CHECK(fill("G1") == 0xFFDDEBF7u);
+  const uint32_t light = fill("G1");  // the theme's Accent 1, 80% lighter
+  CHECK(light == yc::model::MakeThemeColor(4, 0.8));
   REQUIRE(t.d.UpdatePivot(t.sheet(), id, [](PivotTable& x) { x.style = "PivotStyleMedium9"; }));
   const uint32_t medium = fill("G1");
-  CHECK(medium != 0xFFDDEBF7u);
+  CHECK(medium != light);
   REQUIRE(t.d.UpdatePivot(t.sheet(), id, [](PivotTable& x) {
     x.style = "PivotStyleLight16";
     x.style_banded_rows = true;

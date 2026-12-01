@@ -157,6 +157,8 @@ struct ClipData;
 // the copy area pasted (or moved) with its upper-left cell at (r, c) would run past the sheet's last row or column:
 // Excel refuses the paste ("We can't paste here because the Copy area and paste area aren't the same size", measured
 // 2026-11-16 through Range.Copy Destination), where YCGrid pasted the used part and selected cells past XFD
+// the cells a fill of src over dest writes: dest without src
+Rect FilledPart(const Rect& src, const Rect& dest);
 bool PasteRunsOffSheet(const ClipData& clip, uint32_t r, uint32_t c, bool transpose = false);
 bool AreaRunsOffSheet(const Rect& area, uint32_t r, uint32_t c, bool transpose = false);
 // how a copied block of rows x cols fills a destination: each direction repeats it when its size is a multiple, as long
@@ -592,6 +594,8 @@ class Document : public formula::SheetResolver {
   // xlFormatFromLeftOrAbove), of the row below / column to the right (1), or stay plain (2); row heights / column
   // widths set by hand come along
   void InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
+  // whether cells as wide as `r` take in the width of a table whose data its first row is in (inserted, they are its rows)
+  bool CoversTableWidth(uint32_t sheet, const Rect& r) const;
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
   // a formula written in (r, c) of a table: the column takes it as a typed one (a calculated column; fill: also fill
   // the column, without it only the formula's own table loses its name)
@@ -840,7 +844,7 @@ class Document : public formula::SheetResolver {
   // holds merged cells other than ones of one size covering all of it, or doesn't take the block a whole number of
   // times, is refused ("all the merged cells need to be the same size"). False: no merged cell matters, fill as usual
   bool CutsMerge(uint32_t sheet, const Rect& rect) const;  // a merged cell lies partly in rect
-  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir);
+  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir, bool quiet = false);
   // Delete cells (shifting up or left) over a filtered list: the cells it shows, each run of rows bottom up (Excel 16's
   // object model, measured: C3:C4 under a filter hiding row 3 deletes C4 only)
   void DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up);
@@ -882,6 +886,7 @@ class Document : public formula::SheetResolver {
   void SetTabsSelected(const std::vector<uint32_t>& ids);
   // Series (Home -> Fill -> Series): every column (by_cols) or row starts from its first cell
   // type: 0 linear, 1 growth, 2 date (unit: 0 day, 1 weekday, 2 month, 3 year); with has_stop it stops past stop
+  bool RefuseSeriesOverMerges(uint32_t sheet, const Rect& rect);
   void FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int type, int unit, double step, bool has_stop, double stop);
   // Series > Trend: each line's best-fit line (growth: exponential curve) through the values at its start, written over
   // the whole line (the starting values too, as in Excel); false when no line has two values to fit
@@ -1141,6 +1146,9 @@ class Document : public formula::SheetResolver {
   bool entry_format = false;
   void EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt);
   void GrowDeferredTables();
+  // after a paste, a move or a fill wrote `w` (as high and wide as it wrote): the table it leaves past the last row or
+  // column grows over it, as over a write there (Excel 16, 50 pastes, cuts and fills measured 2026-12-01)
+  void GrowTablesOver(uint32_t sheet, const Rect& w);
   // a write over many cells whose table growth waited: the areas it wrote and their parts under each table, grown once
   // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
   void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
@@ -1358,7 +1366,7 @@ class Document : public formula::SheetResolver {
   void ForEachReferenceText(const std::function<void(std::string&)>& fn);  // names, charts, rules and validation
   void AutoExpandTable(uint32_t sheet, uint32_t r, uint32_t c, bool formula = false) { AutoExpandTable(sheet, Rect::Cell(r, c), formula); }
   // w: the cells being written; formula: a formula is (one under a table makes its row the totals row)
-  void AutoExpandTable(uint32_t sheet, const Rect& w, bool formula = false);
+  void AutoExpandTable(uint32_t sheet, const Rect& w, bool formula = false, bool keep_formats = false);
   // a table on `sheet` (columns c0..c1, first row first) grew down from its last row old_last to new_last: the ranges
   // that end at old_last inside it grow with it (cell formulas, names, rules, objects)
   void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1);
@@ -1372,6 +1380,7 @@ class Document : public formula::SheetResolver {
 
  private:
   bool syncing_tables_ = false;
+  bool no_column_fill_ = false;  // Replace: a formula it changes isn't a calculated column's new one
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet

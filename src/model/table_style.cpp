@@ -6,6 +6,7 @@
 #include "model/theme.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -25,9 +26,6 @@ bool operator==(const TableStyleElement& a, const TableStyleElement& b) {
 
 namespace {
 
-// the style's color k: 0 Text 1 (black), 1-6 Accent 1-6
-uint32_t Tc(int k, double tint = 0) { return MakeThemeColor(k == 0 ? kDark1 : kAccent1 + k - 1, tint); }
-uint32_t White() { return MakeThemeColor(kLight1, 0); }
 BorderSide Line(uint32_t color, LineStyle ls = LineStyle::Thin) { return BorderSide{ls, color}; }
 
 TableStyleDef Make(const char* family, int n, int group) {
@@ -38,158 +36,49 @@ TableStyleDef Make(const char* family, int n, int group) {
   return d;
 }
 
-void Outline(TableStyleElement& e, BorderSide b) { e.top = e.bottom = e.left = e.right = b; }
+// Excel 16's own definitions (table_style_builtin.inc): a theme color with its tint, -1: not set
+struct ThemeRef {
+  int theme = -1;
+  double tint = 0;
+  uint32_t Color() const { return theme < 0 ? 0 : MakeThemeColor(theme, tint); }
+};
+struct LineRef {
+  LineStyle style = LineStyle::None;
+  ThemeRef color;
+  BorderSide Side() const { return style == LineStyle::None ? BorderSide{} : BorderSide{style, color.Color()}; }
+};
+struct BuiltinElement {
+  int style;  // in the order Light 1-21, Medium 1-28, Dark 1-11
+  int element;
+  ThemeRef fill, font;
+  int bold;
+  LineRef lines[6];  // top, bottom, left, right, inside horizontal, inside vertical
+};
+const BuiltinElement kBuiltinElements[] = {
+#include "model/table_style_builtin.inc"
+};
+const BuiltinElement kPivotElements[] = {
+#include "model/pivot_style_builtin.inc"
+};
+
+void Set(const BuiltinElement& e, TableStyleElement* x) {
+  x->fill = e.fill.Color();
+  x->font_color = e.font.Color();
+  x->bold = static_cast<int8_t>(e.bold);
+  x->top = e.lines[0].Side();
+  x->bottom = e.lines[1].Side();
+  x->left = e.lines[2].Side();
+  x->right = e.lines[3].Side();
+  x->inner_h = e.lines[4].Side();
+  x->inner_v = e.lines[5].Side();
+}
 
 std::vector<TableStyleDef> BuildBuiltins() {
   std::vector<TableStyleDef> v;
-  // ---- Light 1-21 ----
-  for (int n = 1; n <= 21; ++n) {
-    TableStyleDef d = Make("Light", n, 1);
-    const int k = (n - 1) % 7;
-    const double band = k == 0 ? 0.85 : 0.8;  // black's lightest shade is 85% lighter
-    auto& W = d.el[kTeWholeTable];
-    auto& H = d.el[kTeHeaderRow];
-    auto& T = d.el[kTeTotalRow];
-    if (n <= 7) {
-      // lines above and below, the text in a darker shade of the color, light stripes
-      W.top = W.bottom = Line(Tc(k));
-      if (k) W.font_color = Tc(k, -0.25);
-      H.bold = 1;
-      H.bottom = Line(Tc(k));
-      d.el[kTeFirstRowStripe].fill = Tc(k, band);
-      d.el[kTeFirstColumnStripe].fill = Tc(k, band);
-      T.bold = 1;
-      T.top = Line(Tc(k), LineStyle::Double);
-    } else if (n <= 14) {
-      // a filled header, an outline, lines around the stripes
-      Outline(W, Line(Tc(k)));
-      H.fill = Tc(k);
-      H.font_color = White();
-      H.bold = 1;
-      d.el[kTeFirstRowStripe].top = d.el[kTeFirstRowStripe].bottom = Line(Tc(k));
-      d.el[kTeFirstColumnStripe].left = d.el[kTeFirstColumnStripe].right = Line(Tc(k));
-      T.bold = 1;
-      T.top = Line(Tc(k), LineStyle::Double);
-    } else {
-      // every line, a heavier line under the header, light stripes
-      Outline(W, Line(Tc(k)));
-      W.inner_h = W.inner_v = Line(Tc(k));
-      H.bold = 1;
-      H.bottom = Line(Tc(k), LineStyle::Medium);
-      d.el[kTeFirstRowStripe].fill = Tc(k, band);
-      d.el[kTeFirstColumnStripe].fill = Tc(k, band);
-      T.bold = 1;
-      T.top = Line(Tc(k), LineStyle::Double);
-    }
-    d.el[kTeFirstColumn].bold = d.el[kTeLastColumn].bold = 1;
-    v.push_back(d);
-  }
-  // ---- Medium 1-28 ----
-  for (int n = 1; n <= 28; ++n) {
-    TableStyleDef d = Make("Medium", n, 2);
-    const int k = (n - 1) % 7;
-    const double band = k == 0 ? 0.85 : 0.8, light = k == 0 ? 0.5 : 0.4, mid = k == 0 ? 0.65 : 0.6;
-    auto& W = d.el[kTeWholeTable];
-    auto& H = d.el[kTeHeaderRow];
-    auto& T = d.el[kTeTotalRow];
-    if (n <= 7) {
-      // Medium 2 is Excel's default: a filled header, light lines between the rows, light stripes
-      Outline(W, Line(Tc(k, light)));
-      W.inner_h = Line(Tc(k, light));
-      H.fill = Tc(k);
-      H.font_color = White();
-      H.bold = 1;
-      d.el[kTeFirstRowStripe].fill = Tc(k, band);
-      d.el[kTeFirstColumnStripe].fill = Tc(k, band);
-      T.bold = 1;
-      T.top = Line(Tc(k), LineStyle::Double);
-      d.el[kTeFirstColumn].bold = d.el[kTeLastColumn].bold = 1;
-    } else if (n <= 14) {
-      // shaded body with white lines; header, total row and first / last column filled with the color
-      W.fill = Tc(k, band);
-      Outline(W, Line(White()));
-      W.inner_h = W.inner_v = Line(White());
-      H.fill = Tc(k);
-      H.font_color = White();
-      H.bold = 1;
-      H.bottom = Line(White(), LineStyle::Thick);
-      d.el[kTeFirstRowStripe].fill = Tc(k, mid);
-      d.el[kTeFirstColumnStripe].fill = Tc(k, mid);
-      T.fill = Tc(k);
-      T.font_color = White();
-      T.bold = 1;
-      T.top = Line(White(), LineStyle::Thick);
-      for (int e : {kTeFirstColumn, kTeLastColumn}) {
-        d.el[e].fill = Tc(k);
-        d.el[e].font_color = White();
-        d.el[e].bold = 1;
-      }
-    } else if (n <= 21) {
-      // a filled header over gray stripes, black lines above and below
-      W.top = W.bottom = Line(Tc(0));
-      H.fill = Tc(k);
-      H.font_color = White();
-      H.bold = 1;
-      H.bottom = Line(Tc(0));
-      d.el[kTeFirstRowStripe].fill = Tc(0, 0.85);
-      d.el[kTeFirstColumnStripe].fill = Tc(0, 0.85);
-      T.bold = 1;
-      T.top = Line(Tc(0), LineStyle::Double);
-      d.el[kTeFirstColumn].bold = d.el[kTeLastColumn].bold = 1;
-    } else {
-      // shaded body with every line in the color, a bold header
-      W.fill = Tc(k, band);
-      Outline(W, Line(Tc(k, light)));
-      W.inner_h = W.inner_v = Line(Tc(k, light));
-      H.bold = 1;
-      d.el[kTeFirstRowStripe].fill = Tc(k, mid);
-      d.el[kTeFirstColumnStripe].fill = Tc(k, mid);
-      T.bold = 1;
-      T.top = Line(Tc(k), LineStyle::Double);
-      d.el[kTeFirstColumn].bold = d.el[kTeLastColumn].bold = 1;
-    }
-    v.push_back(d);
-  }
-  // ---- Dark 1-11 ----
-  for (int n = 1; n <= 11; ++n) {
-    TableStyleDef d = Make("Dark", n, 3);
-    auto& W = d.el[kTeWholeTable];
-    auto& H = d.el[kTeHeaderRow];
-    auto& T = d.el[kTeTotalRow];
-    if (n <= 7) {
-      // dark body with white text; a black header
-      const int k = n - 1;
-      W.fill = k == 0 ? Tc(0, 0.35) : Tc(k);
-      W.font_color = White();
-      H.fill = Tc(0);
-      H.font_color = White();
-      H.bold = 1;
-      H.bottom = Line(White(), LineStyle::Medium);
-      d.el[kTeFirstRowStripe].fill = k == 0 ? Tc(0, 0.25) : Tc(k, -0.25);
-      d.el[kTeFirstColumnStripe].fill = k == 0 ? Tc(0, 0.25) : Tc(k, -0.25);
-      T.fill = k == 0 ? Tc(0, 0.15) : Tc(k, -0.5);
-      T.bold = 1;
-      T.top = Line(White(), LineStyle::Double);
-      for (int e : {kTeFirstColumn, kTeLastColumn}) {
-        d.el[e].fill = k == 0 ? Tc(0, 0.15) : Tc(k, -0.5);
-        d.el[e].bold = 1;
-      }
-    } else {
-      // two colors: light stripes of the first, the header in the second
-      static const int kPairs[4][2] = {{0, 0}, {1, 2}, {3, 4}, {5, 6}};
-      const int a = kPairs[n - 8][0], b = kPairs[n - 8][1];
-      W.fill = Tc(a, a == 0 ? 0.65 : 0.6);
-      H.fill = b == 0 ? Tc(0) : Tc(b);
-      H.font_color = White();
-      H.bold = 1;
-      d.el[kTeFirstRowStripe].fill = Tc(a, a == 0 ? 0.85 : 0.8);
-      d.el[kTeFirstColumnStripe].fill = Tc(a, a == 0 ? 0.85 : 0.8);
-      T.bold = 1;
-      T.top = Line(Tc(0), LineStyle::Double);
-      d.el[kTeFirstColumn].bold = d.el[kTeLastColumn].bold = 1;
-    }
-    v.push_back(d);
-  }
+  for (int n = 1; n <= 21; ++n) v.push_back(Make("Light", n, 1));
+  for (int n = 1; n <= 28; ++n) v.push_back(Make("Medium", n, 2));
+  for (int n = 1; n <= 11; ++n) v.push_back(Make("Dark", n, 3));
+  for (const BuiltinElement& e : kBuiltinElements) Set(e, &v[static_cast<size_t>(e.style)].el[e.element]);
   // [YC] the black trading look (Taiwanese trading terminals): black rows, light text, a dark header
   {
     TableStyleDef d;
@@ -335,6 +224,25 @@ std::vector<TableStyleDef> DecodeTableStyles(std::string_view stored) {
     out.push_back(std::move(d));
   }
   return out;
+}
+
+const PivotStyleDef* BuiltinPivotStyle(std::string_view name) {
+  static const std::vector<PivotStyleDef> kAll = [] {
+    std::vector<PivotStyleDef> v(84);
+    for (const BuiltinElement& e : kPivotElements) Set(e, &v[static_cast<size_t>(e.style)].el[e.element]);
+    return v;
+  }();
+  std::string n;
+  for (char ch : name) n += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  if (n.rfind("pivotstyle", 0) == 0) n = n.substr(10);
+  int base = -1;
+  for (const auto& [family, at] : {std::pair<const char*, int>{"light", 0}, {"medium", 28}, {"dark", 56}}) {
+    const size_t len = std::char_traits<char>::length(family);
+    if (n.compare(0, len, family) == 0) base = at, n = n.substr(len);
+  }
+  if (base < 0 || n.empty() || n.size() > 2 || !std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; })) return nullptr;
+  const int k = std::atoi(n.c_str());
+  return k >= 1 && k <= 28 ? &kAll[static_cast<size_t>(base + k - 1)] : nullptr;
 }
 
 const TableStyleDef* FindTableStyle(const std::map<std::string, std::string>& store, std::string_view name) {

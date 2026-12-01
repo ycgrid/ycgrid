@@ -28,6 +28,16 @@ void EachCell(const model::Sheet& s, const core::Rect& r, bool hidden_too, F&& f
 
 }  // namespace
 
+void SparklineColumnAxis(bool win_loss, double lo, double hi, bool lo_fixed, bool hi_fixed, double* bottom, double* top) {
+  if (win_loss) {
+    *bottom = -1, *top = 1;
+    return;
+  }
+  const bool same = lo >= hi;
+  *bottom = lo_fixed ? lo : same ? std::min(lo, 0.0) : lo;
+  *top = hi_fixed ? hi : same ? std::max(hi, 0.0) : hi;
+}
+
 std::vector<double> SparklineValues(const model::Workbook& wb, const model::SparklineGroup& g, const model::Sparkline& it, std::vector<double>* xfrac) {
   std::vector<double> v;
   if (xfrac) xfrac->clear();

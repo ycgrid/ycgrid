@@ -64,6 +64,17 @@ def _rq(method: str, **params) -> Any:
     return _conn().request(method, params)
 
 
+_MERGES: dict = {}  # (connection, sheet) -> (until, whether the sheet has merged cells): Offset asks at every call
+
+
+def _has_merges(sheet) -> bool:
+    key, now = (id(_conn()), sheet), _time.monotonic()
+    known = _MERGES.get(key)
+    if known is None or known[0] < now:
+        known = _MERGES[key] = (now + 0.05, bool(_rq("sheet.has_merges", sheet=sheet)))
+    return known[1]
+
+
 # ---------------------------------------------------------------------------
 # A1 addresses
 # ---------------------------------------------------------------------------
@@ -7676,6 +7687,21 @@ class Range:
         return _RangeCells(self)
 
     def Offset(self, RowOffset=0, ColumnOffset=0):  # noqa: N802,N803
+        # a cell of a merged cell, or one merged cell whole, steps over the merged cell and is one cell there (Excel 16,
+        # measured 2026-12-01, B3:C4 merged: B3 and B3:C4 moved by 1, 1 are D5, by -1, 0 B2; C4 by 1, 0 C5); macros walk
+        # a sheet so (ActiveCell.Offset(1, 0))
+        a = self._a
+        if len(self._areas) == 1 and a[2] != ROW_END and _has_merges(self._sheet):
+            m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]))
+            if m[:2] != m[2:] and (a[:2] == a[2:] or tuple(a) == m):
+                r = (m[2] if RowOffset > 0 else a[0]) + RowOffset
+                c = (m[3] if ColumnOffset > 0 else a[1]) + ColumnOffset
+                if r < 0 or c < 0 or c >= MAX_COLS or not _rows_fit(self._sheet, r):
+                    raise ApplicationDefinedError("Offset moves the range outside the sheet")
+                return Range._from(self._sheet, [(r, c, r, c)])
+        return self._moved(RowOffset, ColumnOffset)
+
+    def _moved(self, RowOffset, ColumnOffset):  # noqa: N803
         areas = [(a[0] + RowOffset, a[1] + ColumnOffset, (a[2] + RowOffset) if a[2] != ROW_END else ROW_END, a[3] + ColumnOffset)
                  for a in self._areas]
         # whole columns moved down end past the sheet (Excel: Range("C:D").Offset(4, 2) is an error, measured)
@@ -7721,6 +7747,9 @@ class Range:
         # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
         if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
             _one_area(self)
+        # "" is the blanks, as "=" (Excel 16, measured 2026-12-01)
+        if Field is not None:
+            Criteria1, Criteria2 = ("=" if isinstance(x, str) and x == "" else x for x in (Criteria1, Criteria2))
         self._not_across_table("AutoFilter")
         return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
 
@@ -8241,7 +8270,7 @@ class Range:
         a = self._a
         if self.Worksheet.ProtectContents:
             return self._next_unlocked(False)
-        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])]).Offset(0, 1)
+        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])])._moved(0, 1)
 
     @property
     def Previous(self):  # noqa: N802
@@ -8249,7 +8278,7 @@ class Range:
         a = self._a
         if self.Worksheet.ProtectContents:
             return self._next_unlocked(True)
-        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])]).Offset(0, -1)
+        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])])._moved(0, -1)
 
     def _next_unlocked(self, back):
         # a protected sheet: the next (previous) unlocked cell, as Tab goes there, or within the range's own cells
@@ -9215,10 +9244,12 @@ class Range:
                 raise ApplicationDefinedError("Merged cells aren't allowed in a table.")
         for a in self._areas:
             _rq("range.merge", sheet=self._sheet, rect=list(a), across=bool(Across))
+        _MERGES.clear()
 
     def UnMerge(self):  # noqa: N802
         for a in self._areas:
             _rq("range.unmerge", sheet=self._sheet, rect=list(a))
+        _MERGES.clear()
 
     def AutoFit(self):  # noqa: N802
         for a in self._areas:
@@ -9636,7 +9667,7 @@ class Range:
             anchor = {"anchor_row": r, "anchor_col": c}
         areas = []
         # one merged cell whole is one cell: the whole sheet, as a single cell (Excel 16, measured)
-        mine = [(self._a[0], self._a[1], self._a[0], self._a[1])] if len(self._areas) == 1 and self._one_cell() else self._areas
+        mine = [(self._a[0], self._a[1], self._a[0], self._a[1])] if len(self._areas) == 1 and int(Type) != 12 and self._one_cell() else self._areas
         for a in mine:
             areas += [tuple(x) for x in _rq("range.special", sheet=self._sheet, rect=list(a), kind=int(Type), values=values,
                                             part=len(mine) > 1, **anchor)]
@@ -10246,6 +10277,10 @@ class _DisplayFormat:
     @property
     def Interior(self):  # noqa: N802
         return Interior(self._dr)
+
+    @property
+    def Borders(self):  # noqa: N802
+        return Borders(self._dr)
 
     @property
     def NumberFormat(self):  # noqa: N802
@@ -13522,7 +13557,7 @@ class _Hyperlinks:
             p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=str(Address or ""), sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
             if TextToDisplay is not None:
                 p["text"] = str(TextToDisplay)
-            elif Range._from(Anchor._sheet, [a]).Value in (None, ""):
+            elif Range._from(Anchor._sheet, [(a[0], a[1], a[0], a[1])]).Value in (None, ""):  # (of several cells the first's)
                 p["text"] = str(Address or SubAddress)
             _rq("link.set", **p)
         a = Anchor._areas[0]

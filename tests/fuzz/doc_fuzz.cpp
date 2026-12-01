@@ -73,6 +73,7 @@ bool g_gaps = false;
 // a step that never ends (an endless loop) never returns to be checked: a watchdog thread writes the case's stream
 // and ends the process when a step has run for more than 120 s (a --wide round ran for its whole 50 minutes with
 // nothing kept, round 2340)
+std::atomic<bool> g_many_formulas{false};  // hundreds of thousands of formulas: a step is minutes of their work
 std::atomic<int64_t> g_step_since{0};  // steady-clock ms when the running step began, 0 between steps
 std::atomic<int64_t> g_case_since{0};  // ... when the running case began: this tool's own checks may stall too
 const std::vector<uint8_t>* g_case_bytes = nullptr;
@@ -90,8 +91,8 @@ void StartWatchdog() {
     for (;;) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
       const int64_t since = g_step_since.load(), case_since = g_case_since.load();
-      const bool step_stuck = since && NowMs() - since >= 120'000;
-      const bool case_stuck = case_since && NowMs() - case_since >= 600'000;  // the checks after the steps too
+      const bool step_stuck = since && NowMs() - since >= (g_many_formulas ? 1'800'000 : 120'000);
+      const bool case_stuck = case_since && NowMs() - case_since >= (g_many_formulas ? 3'600'000 : 600'000);  // the checks after the steps too
       if (!step_stuck && !case_stuck) continue;
       const uint64_t seed = g_case_seed.load();
       const std::string path = g_out_dir + "/doc_fuzz_" + std::to_string(seed) + ".bin";
@@ -99,7 +100,7 @@ void StartWatchdog() {
         std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(g_case_bytes->data()), static_cast<std::streamsize>(g_case_bytes->size()));
       }
       std::printf("seed %llu FAILED: %s\n  replay: yc_doc_fuzz%s%s%s%s --verbose --replay %s\n", static_cast<unsigned long long>(seed),
-                  step_stuck ? "a step has run for more than 120 s (it never ended)" : "the case has run for more than 10 minutes (a check after its steps never ended)", g_wide ? " --wide" : "", g_xlsx ? " --xlsx" : "", g_more ? " --more" : "", g_gaps ? " --gaps" : "", path.c_str());
+                  step_stuck ? "a step has run for more than 120 s (it never ended; 30 min with 200,000 formulas)" : "the case has run for more than 10 minutes (a check after its steps never ended)", g_wide ? " --wide" : "", g_xlsx ? " --xlsx" : "", g_more ? " --more" : "", g_gaps ? " --gaps" : "", path.c_str());
       std::fflush(stdout);
       std::_Exit(1);
     }
@@ -404,7 +405,7 @@ struct Fuzz {
         const Rect r = PickRect(b);
         const uint32_t to = Sheet(b), dr = b.Pick(kRows), dc = b.Pick(kCols);
         note("cut " + A1(r) + " to sheet " + std::to_string(to) + " " + yc::core::CellA1(dr, dc));
-        d.MoveCells(sh, r, to, dr, dc);
+        if (d.MoveCells(sh, r, to, dr, dc)) d.GrowTablesOver(to, Rect{dr, dc, dr + static_cast<uint32_t>(r.Rows()) - 1, dc + static_cast<uint32_t>(r.Cols()) - 1});
         break;
       }
       case 12: {
@@ -413,6 +414,7 @@ struct Fuzz {
         note("copy " + A1(r) + " to " + yc::core::CellA1(dr, dc));
         const engine::ClipData clip = d.Copy(sh, r);
         d.Paste(sh, dr, dc, clip);
+        if (clip.rows && clip.cols) d.GrowTablesOver(sh, Rect{dr, dc, dr + clip.rows - 1, dc + clip.cols - 1});
         break;
       }
       case 13: {
@@ -531,6 +533,7 @@ struct Fuzz {
         dest.r1 += 1 + b.Pick(3);
         note("autofill " + A1(src) + " to " + A1(dest));
         d.AutoFill(sh, src, dest);
+        d.GrowTablesOver(sh, engine::FilledPart(src, dest));
         break;
       }
       // --more: what people do every day besides (the streams found with these replay only with --more)
@@ -740,13 +743,14 @@ struct Fuzz {
       // each). CPU time, not the clock: rounds beside it made a step of 2 s take 14
       {
         const double took = CpuSeconds() - op_start;
+        uint64_t formulas = 0;
+        for (const auto& sc : d.wb().sheets) sc->meta.ForEach([&](uint32_t, uint32_t, const model::MetaTile& t) { formulas += t.formula_count; });
+        g_many_formulas = formulas >= 200'000;
         if (g_verbose && took > 2) std::printf("  (the step took %.1f s of CPU)\n", took);
         if (took > g_step_limit) {
           // a workbook of hundreds of thousands of formulas (a calculated column down a table as tall as the sheet,
           // each =COUNT(A:A)) is that many times a column's cells to calculate, in Excel too: the work, not a freeze
           // (seed 25000015, 211 s of CPU in 36 s). The watchdog still ends a step that never does
-          uint64_t formulas = 0;
-          for (const auto& sc : d.wb().sheets) sc->meta.ForEach([&](uint32_t, uint32_t, const model::MetaTile& t) { formulas += t.formula_count; });
           if (formulas < 200'000) return Fail("the step took " + std::to_string(static_cast<int>(took)) + " s of CPU");
           if (g_verbose) std::printf("  (%llu formulas: their work, not a freeze)\n", static_cast<unsigned long long>(formulas));
         }
@@ -1068,6 +1072,7 @@ int main(int argc, char** argv) {
     g_case_bytes = &bytes;
     g_case_seed = s;
     g_case_since = NowMs();
+    g_many_formulas = false;
     if (g_keep_case) {
       std::ofstream(g_out_dir + "/doc_fuzz_current_" + std::to_string(seed) + ".bin", std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }

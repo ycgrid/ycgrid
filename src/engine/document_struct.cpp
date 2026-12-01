@@ -1380,6 +1380,15 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
 // rows inserted inside a table's data take its calculated columns: a column whose rows above and below the new ones
 // hold one formula (the same in R1C1) gets it in the new rows too (Excel 16, measured 2026-11-20: rows 3:4 inserted
 // into A1:E6 with =B2*C2 down D get =B3*C3 and =B4*C4); they were left empty
+bool Document::CoversTableWidth(uint32_t sheet, const Rect& r) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  return std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
+    const Rect d = t.Data();
+    return d.r0 <= d.r1 && r.r0 >= d.r0 && r.r0 <= d.r1 && r.c0 <= d.c0 && r.c1 >= d.c1;
+  });
+}
+
 void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || count == 0) return;

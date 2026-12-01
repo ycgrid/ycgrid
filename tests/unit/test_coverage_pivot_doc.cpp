@@ -88,12 +88,23 @@ TEST_CASE("Pivot document coverage: every gallery style paints bands, subtotals 
       x.style_banded_rows = true;
       x.style_banded_cols = true;
     }));
-    const auto look = yc::engine::PivotStyleFor(name);
+    const yc::model::PivotStyleDef* def = yc::model::BuiltinPivotStyle(name);
+    if (!def) {
+      CHECK((name.empty() || name.find("None") != std::string::npos));
+      continue;
+    }
+    // what Excel's definition says of a part shows in the report (tests.test_pivot_looks compares each cell with Excel's)
     const Rect out = t.d.PivotById(t.sheet(), id)->output;
-    if (look.band_fill) CHECK(AnyFill(t, out, look.band_fill));
-    if (look.subtotal_fill) CHECK(AnyFill(t, out, look.subtotal_fill));
-    if (look.body_line) CHECK(AnyBottomLine(t, out, look.body_line));
-    if (look.header_line) CHECK(AnyBottomLine(t, out, look.header_line));
+    auto covered = [&](int e, std::initializer_list<int> over) {  // (an element later in Excel's order fills every cell of it)
+      for (int o : over) {
+        if (def->el[o].fill) return true;
+      }
+      return !def->el[e].fill;
+    };
+    if (!covered(1, {20, 21, 22})) CHECK(AnyFill(t, out, def->el[1].fill));
+    if (!covered(2, {})) CHECK(AnyFill(t, out, def->el[2].fill));
+    if (!covered(16, {})) CHECK(AnyFill(t, out, def->el[16].fill));
+    if (def->el[2].top.style == yc::model::LineStyle::Double) CHECK(AnyBottomLine(t, out, def->el[2].top.color));
   }
 }
 

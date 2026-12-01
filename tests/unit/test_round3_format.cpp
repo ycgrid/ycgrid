@@ -253,3 +253,27 @@ TEST_CASE("Round 3 format: a rule's number format, underline, pattern, lines and
   }
   CHECK(res.wb.styles->FindString("0.0%") != 0u);
 }
+
+TEST_CASE("round 3 format: indented, filled and centered-across text isn't rotated (Excel 16, measured)") {
+  yctest::Doc t;
+  using H = yc::model::HAlign;
+  auto set = [&](auto fn) { t.d.ModifyStyle(t.sheet(), yc::core::Rect::Cell(0, 0), fn); };
+  auto get = [&] { return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(0, 0)); };
+  set([](yc::model::Style& x) { x.halign = H::Left, x.indent = 2; });
+  set([](yc::model::Style& x) { x.rotation = 45; });
+  CHECK(get().rotation == 0);  // the indent stays
+  CHECK(get().indent == 2);
+  set([](yc::model::Style& x) { x.rotation = 255; });
+  CHECK(get().rotation == 255);  // vertical text takes the indent away
+  CHECK(get().indent == 0);
+  set([](yc::model::Style& x) { x.indent = 1; });
+  CHECK(get().rotation == 255);  // and takes one given to it
+  CHECK(get().indent == 1);
+  set([](yc::model::Style& x) { x.halign = H::Fill; });
+  CHECK(get().rotation == 0);
+  set([](yc::model::Style& x) { x = yc::model::Style{}, x.rotation = -45; });
+  set([](yc::model::Style& x) { x.indent = 1; });
+  CHECK(get().rotation == 0);
+  set([](yc::model::Style& x) { x.indent = 0, x.halign = H::CenterAcross, x.rotation = 90; });
+  CHECK(get().rotation == 0);
+}

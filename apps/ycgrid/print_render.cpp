@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 namespace yc::app {
@@ -136,15 +137,16 @@ class Gdi {
     brush_ = nullptr;
   }
 
-  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false) {
+  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false, bool twice = false) {
     const int h = std::max(1, Tw(size_pt));
-    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "");
+    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "") + (twice ? "2" : "");
     auto it = fonts_.find(key);
     if (it != fonts_.end()) return it->second;
     const std::wstring face = FromUtf8(name.empty() ? std::string("Calibri") : name);
     HFONT f = ::CreateFontW(-h, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, italic, underline, strike, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face.c_str());
     fonts_.emplace(key, f);
+    if (twice) double_.insert(f);
     return f;
   }
   // text width in points with the selected font
@@ -177,7 +179,49 @@ class Gdi {
     const int saved = ::SaveDC(dc_);
     if (clip) ::IntersectClipRect(dc_, clip->left, clip->top, clip->right, clip->bottom);
     ::DrawTextW(dc_, s.c_str(), static_cast<int>(s.size()), &r, fl | (clip ? DT_NOCLIP : 0));
+    if (double_.count(static_cast<HFONT>(::GetCurrentObject(dc_, OBJ_FONT)))) SecondUnderline(s, r, wrap, halign, valign, c);
     ::RestoreDC(dc_, saved);
+  }
+
+  // a double underline's second line: GDI's fonts have one (a double-underlined cell printed with a single line)
+  void SecondUnderline(const std::wstring& s, const RECT& r, bool wrap, int halign, int valign, COLORREF c) {
+    OUTLINETEXTMETRICW om{};
+    om.otmSize = sizeof om;
+    if (!::GetOutlineTextMetricsW(dc_, sizeof om, &om)) return;
+    const int lh = om.otmTextMetrics.tmHeight, th = std::max(1, om.otmsUnderscoreSize);
+    double y = (wrap || valign == 0 ? r.top : valign == 1 ? r.top + (r.bottom - r.top - lh) / 2 : r.bottom - lh) / kTw;
+    for (size_t at = 0; at < s.size();) {
+      size_t end = s.find(L'\n', at), next = end == std::wstring::npos ? s.size() : end + 1;
+      if (end == std::wstring::npos) end = s.size();
+      if (wrap) {
+        // what one line holds, broken where DrawText breaks it
+        auto fits = [&](size_t n) {
+          SIZE sz{};
+          ::GetTextExtentPoint32W(dc_, s.c_str() + at, static_cast<int>(n), &sz);
+          return sz.cx <= r.right - r.left;
+        };
+        size_t lo = 1, hi = end > at ? end - at : 1;
+        while (lo < hi) {
+          const size_t mid = (lo + hi + 1) / 2;
+          if (fits(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        if (at + lo < end) {
+          size_t cut = at + lo;
+          while (cut > at && s[cut] < 0x2E80 && s[cut] != L' ' && s[cut - 1] != L' ') --cut;
+          if (cut == at) cut = at + lo;
+          end = cut, next = cut;
+          while (next < s.size() && s[next] == L' ') ++next;
+        }
+      }
+      const std::wstring line = s.substr(at, end - at);
+      const double w = Width(line), x0 = r.left / kTw, x1 = r.right / kTw;
+      const double a = halign == 2 ? x1 - w : halign == 1 ? (x0 + x1 - w) / 2 : x0;
+      const double uy = y + (om.otmTextMetrics.tmAscent - om.otmsUnderscorePosition + 2 * th) / kTw;
+      Fill(a, uy, a + w, uy + th / kTw, Ink(c));
+      y += lh / kTw;
+      at = std::max(next, at + 1);
+    }
   }
 
   // rotated text (Orientation: -90..90 degrees counterclockwise, 255 = stacked) with the selected font
@@ -230,6 +274,7 @@ class Gdi {
   HPEN pen_ = nullptr;
   HBRUSH brush_ = nullptr;
   std::unordered_map<std::string, HFONT> fonts_;
+  std::set<HFONT> double_;  // the fonts of double-underlined text
 };
 
 // cell fill on paper: solid, patterns (grays as a mix of the two colors, stripes as lines) and gradients (bands)
@@ -1665,22 +1710,23 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
   x0 += pad, y0 += pad, x1 -= pad, y1 -= pad;
   if (v.empty() || x1 - x0 < 3 || y1 - y0 < 2) return;
   double lo = 1e300, hi = -1e300;
-  size_t ilo = 0, ihi = 0, ifirst = SIZE_MAX, ilast = 0;
+  size_t ifirst = SIZE_MAX, ilast = 0;
   for (size_t i = 0; i < v.size(); ++i) {
     if (std::isnan(v[i])) continue;
-    if (v[i] < lo) lo = v[i], ilo = i;
-    if (v[i] > hi) hi = v[i], ihi = i;
+    lo = std::min(lo, v[i]);
+    hi = std::max(hi, v[i]);
     if (ifirst == SIZE_MAX) ifirst = i;
     ilast = i;
   }
   if (ifirst == SIZE_MAX) return;
   const size_t n = v.size();
+  const double dlo = lo, dhi = hi;
   if (!std::isnan(lo_fix)) lo = lo_fix;
   if (!std::isnan(hi_fix)) hi = hi_fix;
   const bool dated = xfrac && xfrac->size() == n;
   auto special = [&](size_t i, uint32_t* col) {
-    if (sg.high && i == ihi) return *col = sg.high_color, true;
-    if (sg.low && i == ilo) return *col = sg.low_color, true;
+    if (sg.high && v[i] == dhi) return *col = sg.high_color, true;
+    if (sg.low && v[i] == dlo) return *col = sg.low_color, true;
     if (sg.first && i == ifirst) return *col = sg.first_color, true;
     if (sg.last && i == ilast) return *col = sg.last_color, true;
     if (sg.negative && v[i] < 0) return *col = sg.negative_color, true;
@@ -1690,7 +1736,7 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
     const double span = hi > lo ? hi - lo : 1.0;
     auto px = [&](size_t i) {
       if (dated && !std::isnan((*xfrac)[i])) return x0 + (x1 - x0) * (*xfrac)[i];
-      return n > 1 ? x0 + (x1 - x0) * static_cast<double>(i) / static_cast<double>(n - 1) : (x0 + x1) / 2;
+      return x0 + (x1 - x0) * (static_cast<double>(i) + 0.5) / static_cast<double>(n);
     };
     auto py = [&](size_t i) { return hi > lo ? y1 - (std::clamp(v[i], lo, hi) - lo) / span * (y1 - y0) : (y0 + y1) / 2; };
     if (sg.axis && lo < 0 && hi > 0) g.HLine(x0, x1, y1 - (0 - lo) / span * (y1 - y0), 0.5, RGB(0, 0, 0));
@@ -1698,21 +1744,23 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
       if (std::isnan(v[i - 1]) || std::isnan(v[i])) continue;
       g.Line(px(i - 1), py(i - 1), px(i), py(i), std::max(0.5, sg.line_weight * sc), g.Ink(Cr(sg.color)));
     }
-    const int r = Tw(1.5 * sc);
+    const int r = Tw((0.6 + sg.line_weight) * sc);  // diamonds, as on the screen
     for (size_t i = 0; i < n; ++i) {
       if (std::isnan(v[i])) continue;
       uint32_t col = sg.marker_color;
       if (!special(i, &col) && !sg.markers) continue;
       HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(col)));
-      ::Ellipse(g.dc(), Tw(px(i)) - r, Tw(py(i)) - r, Tw(px(i)) + r, Tw(py(i)) + r);
+      const POINT dq[4] = {{Tw(px(i)), Tw(py(i)) - r}, {Tw(px(i)) + r, Tw(py(i))}, {Tw(px(i)), Tw(py(i)) + r}, {Tw(px(i)) - r, Tw(py(i))}};
+      ::Polygon(g.dc(), dq, 4);
       g.Restore(op, ob);
     }
     return;
   }
   const double slot = (x1 - x0) / static_cast<double>(n), bw = std::max(0.5, slot * 0.75);
-  const double top = sg.type == 2 ? 1.0 : std::isnan(hi_fix) ? std::max(hi, 0.0) : hi, bottom = sg.type == 2 ? -1.0 : std::isnan(lo_fix) ? std::min(lo, 0.0) : lo;
+  double top = 0, bottom = 0;
+  engine::SparklineColumnAxis(sg.type == 2, lo, hi, !std::isnan(lo_fix), !std::isnan(hi_fix), &bottom, &top);
   const double span = top > bottom ? top - bottom : 1.0;
-  const double yz = y0 + top / span * (y1 - y0);
+  const double yz = y0 + (top - std::clamp(0.0, bottom, top)) / span * (y1 - y0);
   for (size_t i = 0; i < n; ++i) {
     if (std::isnan(v[i])) continue;
     const double x = sg.type == 2 ? (v[i] > 0 ? 1.0 : v[i] < 0 ? -1.0 : 0.0) : v[i];
@@ -1976,7 +2024,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   FmtCache fmts;
   const double pad = 2.0 * sc;
   auto font_of = [&](const model::Style& st) {
-    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike);
+    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double);
   };
   auto accounting = [](const model::Style& st) { return st.underline == model::Underline::SingleAccounting || st.underline == model::Underline::DoubleAccounting; };
   struct CellOut {
@@ -2050,7 +2098,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     for (size_t i = 0; i < nruns; ++i) {
       fonts[i] = model::ResolveRunFont(styles, st, rt.runs.empty() ? nullptr : &rt.runs[i]);
       faces[i] = g.Font(fonts[i].name, fonts[i].size * sc * (fonts[i].script ? 0.65 : 1.0), fonts[i].bold, fonts[i].italic,
-                        fonts[i].underline != model::Underline::None, fonts[i].strike);
+                        fonts[i].underline != model::Underline::None, fonts[i].strike, fonts[i].underline == model::Underline::Double || fonts[i].underline == model::Underline::DoubleAccounting);
     }
     const int ha = halign_of(st, numeric, false), va = valign_of(st);
     const bool wrap = st.wrap && !numeric;
@@ -2094,7 +2142,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     double w = wrap ? 0 : g.Width(o.text);
     if (st.shrink && !wrap && st.halign != model::HAlign::Fill && w > x1 - x0 - indent && w > 0) {
       const double k = std::max(0.02, (x1 - x0 - indent) / w);
-      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike));
+      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double));
       w *= k;
     }
     const double tx0 = x0 + (ha == 0 ? indent : 0), tx1 = x1 - (ha == 2 ? indent : 0);
@@ -2108,6 +2156,49 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     }
   };
 
+  // a data bar and an icon in a cell's box (a merged cell's whole area)
+  auto cf_marks = [&](double bx0, double by0, double bx1, double by1, const model::Style& st, const engine::CfVisual& vis) {
+    if (vis.bar >= 0 && !g.bw()) {
+      const double m = 1.5 * sc;
+      const double w = (bx1 - bx0) - 2 * m, axis = bx0 + m + w * vis.bar_axis, len = w * vis.bar;
+      double x0 = vis.bar_negative ? axis - len : axis, x1 = vis.bar_negative ? axis : axis + len;
+      if (vis.bar_rtl) {  // Right-to-Left mirrors the bar in its cell
+        const double a = bx0 + bx1 - x1, b = bx0 + bx1 - x0;
+        x0 = a, x1 = b;
+      }
+      const COLORREF bc = Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color);
+      if (vis.bar_gradient) {
+        const int steps = 24;  // from the axis out, to white
+        for (int k = 0; k < steps; ++k) {
+          const double f0 = static_cast<double>(k) / steps, f1 = static_cast<double>(k + 1) / steps;
+          const COLORREF cc = Mix(bc, RGB(255, 255, 255), 0.9 * (f0 + f1) / 2);
+          if (vis.bar_negative != vis.bar_rtl) g.Fill(x1 - (x1 - x0) * f1, by0 + m, x1 - (x1 - x0) * f0, by1 - m, cc);
+          else g.Fill(x0 + (x1 - x0) * f0, by0 + m, x0 + (x1 - x0) * f1, by1 - m, cc);
+        }
+      } else {
+        g.Fill(x0, by0 + m, x1, by1 - m, bc);
+      }
+      // a gradient bar has a border in its color, a solid one only its own; the axis dashed, as on the screen
+      if (x1 > x0 && (vis.bar_border || vis.bar_gradient)) {
+        const COLORREF lc = vis.bar_border ? Cr(vis.bar_border) : bc;
+        g.HLine(x0, x1, by0 + m, 0.5, lc), g.HLine(x0, x1, by1 - m, 0.5, lc);
+        g.VLine(x0, by0 + m, by1 - m, 0.5, lc), g.VLine(x1, by0 + m, by1 - m, 0.5, lc);
+      }
+      if (vis.bar_axis > 0 && vis.bar_axis < 1) {
+        for (double y = by0 + m; y < by1 - m; y += 3 * sc) g.VLine(axis, y, std::min(y + 1.5 * sc, by1 - m), 0.5, RGB(0, 0, 0));
+      }
+    }
+    if (vis.icon >= 0) {
+      const double sz = std::min((by1 - by0) - 3 * sc, 11.0 * sc), ix = vis.icon_only ? bx0 + ((bx1 - bx0) - sz) / 2 : bx0 + 1.5 * sc, iy = st.valign == model::VAlign::Top ? by0 + 1.5 * sc : st.valign == model::VAlign::Bottom ? by1 - sz - 1.5 * sc : by0 + ((by1 - by0) - sz) / 2;
+      for (const model::IconPart& part : model::CfIconParts(vis.icon_style, vis.icon)) {
+        std::vector<POINT> pts;
+        for (const auto& [x, y] : part.points) pts.push_back(POINT{Tw(ix + sz / 2 + x * sz / 2), Tw(iy + sz / 2 + y * sz / 2)});
+        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(part.color)));
+        ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
+        g.Restore(op, ob);
+      }
+    }
+  };
   // ---- fills, data bars, icons ----
   std::vector<uint8_t> has_fill(rows.size() * cols.size(), 0);  // the cells whose fill hides the gridlines around them
   for (const Slot& rs : rows) {
@@ -2119,33 +2210,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         FillCell(g, cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, sc);
         has_fill[static_cast<size_t>(&rs - rows.data()) * cols.size() + static_cast<size_t>(&cs - cols.data())] = 1;
       }
-      if (vis.bar >= 0 && !g.bw()) {
-        const double m = 1.5 * sc;
-        const double w = cs.size - 2 * m, axis = cs.pos + m + w * vis.bar_axis, len = w * vis.bar;
-        const double x0 = vis.bar_negative ? axis - len : axis, x1 = vis.bar_negative ? axis : axis + len;
-        const COLORREF bc = Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color);
-        if (vis.bar_gradient) {
-          const int steps = 24;  // from the axis out, to white
-          for (int k = 0; k < steps; ++k) {
-            const double f0 = static_cast<double>(k) / steps, f1 = static_cast<double>(k + 1) / steps;
-            const COLORREF cc = Mix(bc, RGB(255, 255, 255), 0.9 * (f0 + f1) / 2);
-            if (vis.bar_negative) g.Fill(x1 - (x1 - x0) * f1, rs.pos + m, x1 - (x1 - x0) * f0, rs.pos + rs.size - m, cc);
-            else g.Fill(x0 + (x1 - x0) * f0, rs.pos + m, x0 + (x1 - x0) * f1, rs.pos + rs.size - m, cc);
-          }
-        } else {
-          g.Fill(x0, rs.pos + m, x1, rs.pos + rs.size - m, bc);
-        }
-      }
-      if (vis.icon >= 0) {
-        const double sz = std::min(rs.size - 3 * sc, 11.0 * sc), ix = vis.icon_only ? cs.pos + (cs.size - sz) / 2 : cs.pos + 1.5 * sc, iy = st.valign == model::VAlign::Top ? rs.pos + 1.5 * sc : st.valign == model::VAlign::Bottom ? rs.pos + rs.size - sz - 1.5 * sc : rs.pos + (rs.size - sz) / 2;
-        for (const model::IconPart& part : model::CfIconParts(vis.icon_style, vis.icon)) {
-          std::vector<POINT> pts;
-          for (const auto& [x, y] : part.points) pts.push_back(POINT{Tw(ix + sz / 2 + x * sz / 2), Tw(iy + sz / 2 + y * sz / 2)});
-          HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(part.color)));
-          ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
-          g.Restore(op, ob);
-        }
-      }
+      cf_marks(cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, vis);
     }
   }
   // ---- gridlines (Draft quality leaves them out) ----
@@ -2175,13 +2240,35 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       }
     }
   }
+  // ---- sparklines (under the cells' text), and a merged cell's with its area below ----
+  auto sparklines = [&](uint32_t r, uint32_t c, double x0, double y0, double x1, double y1, bool all) {
+    for (const auto& sg : *sh.sparklines) {
+      for (const auto& it : sg.items) {
+        const Slot* rs = FindSlot(rows, it.r);
+        const Slot* cs = FindSlot(cols, it.c);
+        const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
+        if (!src || it.src.Count() > 10000) continue;
+        if (all ? !rs || !cs || merge_at(it.r, it.c) : it.r != r || it.c != c) continue;
+        double lo = NAN, hi = NAN;
+        engine::SparklineAxis(snap.wb, sg, &lo, &hi);
+        std::vector<double> xfrac;
+        const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        if (all) DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
+        else DrawSparklineGdi(g, x0, y0, x1, y1, sg, vals, sc, lo, hi, &xfrac);
+      }
+    }
+  };
+  sparklines(0, 0, 0, 0, 0, 0, true);
   // ---- merged areas ----
   for (const Rect& m : *sh.merges) {
     double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
     if (!SlotSpan(cols, m.c0, m.c1, &x0, &x1) || !SlotSpan(rows, m.r0, m.r1, &y0, &y1)) continue;
-    const model::Style st = style_at(m.r0, m.c0, nullptr);
+    engine::CfVisual mvis;
+    const model::Style st = style_at(m.r0, m.c0, &mvis);
     if (st.HasFill() && !g.bw()) FillCell(g, x0, y0, x1, y1, st, sc);
     else g.Fill(x0, y0, x1, y1, RGB(255, 255, 255));
+    cf_marks(x0, y0, x1, y1, st, mvis);
+    sparklines(m.r0, m.c0, x0, y0, x1, y1, false);
     if (ps.gridlines && !ps.draft && !(st.HasFill() && !g.bw())) {
       const COLORREF gc = Cr(job.gridline_rgb);
       const double gw = job.gridline_rgb ? 0.25 : 0.5;
@@ -2281,20 +2368,6 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       if (right && B[model::kRight].style != model::LineStyle::None) DrawBorder(g, B[model::kRight].style, col(B[model::kRight]), x1, y0, x1, y1, false, sc);
       if (B[model::kDiagDown].style != model::LineStyle::None) g.Line(x0, y0, x1, y1, 0.5 * sc, g.Ink(col(B[model::kDiagDown])));
       if (B[model::kDiagUp].style != model::LineStyle::None) g.Line(x0, y1, x1, y0, 0.5 * sc, g.Ink(col(B[model::kDiagUp])));
-    }
-  }
-  // ---- sparklines ----
-  for (const auto& sg : *sh.sparklines) {
-    for (const auto& it : sg.items) {
-      const Slot* rs = FindSlot(rows, it.r);
-      const Slot* cs = FindSlot(cols, it.c);
-      const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
-      if (!rs || !cs || !src || it.src.Count() > 10000) continue;
-      double lo = NAN, hi = NAN;
-      engine::SparklineAxis(snap.wb, sg, &lo, &hi);
-      std::vector<double> xfrac;
-      const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
-      DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
     }
   }
   // ---- headings ----

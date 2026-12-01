@@ -3,6 +3,7 @@
 #include "core/i18n.h"
 #include "engine/chart_layout.h"
 #include "engine/geo.h"
+#include "engine/sparkline.h"
 #include "engine/document.h"
 #include "io/ycg.h"
 
@@ -652,4 +653,17 @@ TEST_CASE("a trendline's equation is written as Excel 16 writes it (its PDF)") {
   CHECK(yc::engine::LabelPosDefault(ChartType::ColumnStacked) == 0);
   CHECK(yc::engine::LabelPosDefault(ChartType::ColumnClustered) == 3);
   CHECK(yc::engine::LabelPosDefault(ChartType::Pie) == 8);
+}
+
+TEST_CASE("a column sparkline stands on its lowest value (Excel 16's PDF)") {
+  double b = 0, t = 0;
+  auto axis = [&](double lo, double hi, bool lf = false, bool hf = false) {
+    yc::engine::SparklineColumnAxis(false, lo, hi, lf, hf, &b, &t);
+    return std::pair<double, double>(b, t);
+  };
+  CHECK(axis(10, 11) == std::pair<double, double>(10, 11));
+  CHECK(axis(-4, 5) == std::pair<double, double>(-4, 5));
+  CHECK(axis(-9, -2) == std::pair<double, double>(-9, -2));
+  CHECK(axis(5, 5) == std::pair<double, double>(0, 5));
+  CHECK(axis(0, 9, true) == std::pair<double, double>(0, 9));
 }

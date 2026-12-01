@@ -316,7 +316,12 @@ void ApplyStyleProps(model::Style& x, const MV& pr, uint32_t font_id, bool has_n
   if (pr.Has("gradient")) x.gradient = static_cast<model::FillGradient>(std::clamp<int64_t>(pr.GetInt("gradient"), 0, 3));
   if (pr.Has("gradient_angle")) x.gradient_angle = static_cast<int16_t>(pr.GetInt("gradient_angle"));
   if (pr.Has("gradient_color2")) x.gradient_color2 = static_cast<uint32_t>(pr.GetInt("gradient_color2"));
-  if (pr.Has("halign")) x.halign = static_cast<model::HAlign>(pr.GetInt("halign"));
+  if (pr.Has("halign")) {
+    using H = model::HAlign;
+    x.halign = static_cast<H>(pr.GetInt("halign"));
+    // only Left, Right and Distributed text is indented, and vertical text (Excel 16, measured 2026-12-01)
+    if (!pr.Has("indent") && x.rotation != 255 && x.halign != H::Left && x.halign != H::Right && x.halign != H::Distributed) x.indent = 0;
+  }
   if (pr.Has("valign")) x.valign = static_cast<model::VAlign>(pr.GetInt("valign"));
   if (pr.Has("wrap")) x.wrap = pr.GetBool("wrap");
   if (pr.Has("shrink")) x.shrink = pr.GetBool("shrink");
@@ -2119,6 +2124,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const auto& t = *d.wb().styles;
       const uint32_t r0 = static_cast<uint32_t>(p.GetInt("row")), c0 = static_cast<uint32_t>(p.GetInt("col"));
       model::Style st = t.Get(s->GetStyle(r0, c0));
+      // a table's style shows too (Excel's DisplayFormat of a table's header is bold)
+      for (const auto& tb : *s->tables) {
+        if (tb.range.Contains(r0, c0)) render::ApplyTableLook(tb, r0, c0, &st, &*d.wb().store);
+      }
       engine::CondFormatEval cf(d.wb(), sheet);
       engine::CfVisual v;
       std::string numfmt = t.NumberFormat(st);
@@ -2309,6 +2318,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* s = d.S(sheet);
       if (!s) return MV::Array();
       return rect4(engine::CurrentRegion(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))));
+    });
+  }
+  if (m == "sheet.has_merges") {
+    return eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      return MV::Bool(s && !s->merges->empty());
     });
   }
   if (m == "range.merge_area") {
@@ -3661,7 +3676,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         else d.DeleteCols(sheet, r.c0, static_cast<uint32_t>(r.Cols()));
       } else if (mode == "down" || mode == "up") {
         if (!ins) d.DeleteCellsShown(sheet, r, true);
-        else if (d.InsertCells(sheet, r, true, origin) && table_rows) d.FillCalculatedColumns(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
+        else if (d.InsertCells(sheet, r, true, origin) && (table_rows || d.CoversTableWidth(sheet, r))) d.FillCalculatedColumns(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
       } else {
         if (ins) d.InsertCells(sheet, r, false, origin);
         else d.DeleteCellsShown(sheet, r, false);
@@ -3727,6 +3742,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.ForeignWrite();
       if (const model::Sheet* s = d.S(sheet); s && (cuts = engine::FillCutsMerge(*s, src, dst))) return;
       d.AutoFill(sheet, src, dst, type);
+      if (type != 3) d.GrowTablesOver(sheet, engine::FilledPart(src, dst));  // (3: formats only)
     });
     if (cuts) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     return {};
@@ -4034,13 +4050,27 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const Rect orig = p.Get("orig") ? RectOf(*p.Get("orig")) : r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
-      // a fill over a merged cell does nothing, as Excel 16's FillDown (measured: B2:B5 through B2:C3), and so does one
-      // that holds a whole merged cell (measured 2026-11-20: FillUp over B3:C4 merged, or rows 3:4 through it, changes
-      // nothing; it emptied B3)
+      // a fill over merged cells: what Ctrl+D and Ctrl+R do (up and left mirrored), over the range grown at the side it is
+      // filled from over a merged cell that crosses it; one that crosses another side, or that the keys refuse, changes
+      // nothing (Excel 16, 374 fills measured 2026-12-01)
       if (const model::Sheet* s = d.S(sheet)) {
-        const Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), std::min(r.c1, core::kMaxCols - 1)};
-        for (const Rect& mg : *s->merges) {
-          if (mg.Intersects(in)) return;
+        Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), std::min(r.c1, core::kMaxCols - 1)};
+        bool met = false;
+        for (bool grew = true; grew;) {
+          grew = false;
+          for (const Rect& mg : *s->merges) {
+            if (!mg.Intersects(in)) continue;
+            met = true;
+            if (in.Contains(mg)) continue;
+            if (dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1) return;
+            if (dir == 0 ? mg.r1 > in.r1 : dir == 1 ? mg.c1 > in.c1 : dir == 2 ? mg.r0 < in.r0 : mg.c0 < in.c0) return;
+            in = in.Union(mg), grew = true;
+          }
+        }
+        if (met) {
+          if (d.FillKeysOverMerges(sheet, in, dir, true)) return;
+          d.FillEdge(sheet, in, dir);
+          return;
         }
       }
       // a filtered list: the rows it shows (Excel 16, measured: FillDown and FillUp)
@@ -4083,7 +4113,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return;
         }
         // like Excel: the cells move, and formulas that refer to them follow
-        d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0);
+        if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
         return;
       }
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
@@ -4115,6 +4145,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       d.PasteRepeated(dsheet, dest.r0, dest.c0, tile_r, tile_c, clip);
+      d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + std::max<uint32_t>(clip.rows, 1) * tile_r - 1, dest.c0 + std::max<uint32_t>(clip.cols, 1) * tile_c - 1});
     });
     if (cuts_merge) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
     if (overlaps) return Err(ec, em, "E_APP", "The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."), MV();
@@ -5290,6 +5321,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           given.push_back(r);
         }
         if (given.empty()) given.push_back(Rect{});
+        core::CellPos first{given[0].r0, given[0].c0};  // (A4:D8 over B3:C4 merged is A3:D8 with A4 active, measured 2026-12-01)
         // an area takes in the merged cells it cuts, as Excel's Select does (Excel 16, measured 2026-11-28:
         // Range("B:B").Select over the merged B3:C4 selects $B:$C, Range("2:3") $2:$4)
         for (Rect& g : given) {
@@ -5301,6 +5333,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         render::SetAreasActiveFirst(v.sel, given);
+        for (const Rect& mg : *sh->merges) {
+          if (mg.Contains(first.row, first.col)) first = {mg.r0, mg.c0};
+        }
+        v.sel.act_r = v.sel.anc_r = first.row;
+        v.sel.act_c = v.sel.anc_c = first.col;
         render::NormalizeWholeSelection(v, *sh);  // Range("C:C").Select(): whole columns, as in Excel
         if (v.sel.areas.size() > 1) {  // Excel's order again, over the areas as normalized
           v.sel.excel_order.assign(1, v.sel.areas.back());
