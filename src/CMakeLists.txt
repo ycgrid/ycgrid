@@ -87,6 +87,7 @@ add_library(yc_engine STATIC
   engine/document_table.cpp
   engine/document_shapes.cpp
   engine/shape_geometry.cpp
+  engine/polygon.cpp
   engine/sparkline.cpp
   engine/page_layout.cpp
   engine/pivot_engine.cpp

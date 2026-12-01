@@ -4,6 +4,7 @@
 // shape under the user's mouse); a handle dragged anywhere keeps the adjustments finite and the shape drawable.
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/polygon.h"
 #include "engine/shape_geometry.h"
 
 #include <cmath>
@@ -41,4 +42,29 @@ TEST_CASE("Shapes coverage: every handle dropped where it is changes nothing; dr
   CHECK(with_handles > 60);
   std::vector<double> none;
   CHECK_FALSE(eng::AutoShapeDragHandle(1, 99, 100, 100, {1, 1}, &none));
+}
+
+TEST_CASE("every preset shape's fills are cut into triangles that cover them once (ImGui's own cut filled a down arrow as a house)") {
+  for (const auto& e : yc::engine::ShapeGallery()) {
+    if (e.type <= 0) continue;
+    for (const auto& [w, h] : {std::pair{64.0, 48.0}, std::pair{30.0, 90.0}, std::pair{200.0, 20.0}}) {
+      yc::engine::ShapeGeom g;
+      if (!yc::engine::AutoShapeGeometry(e.type, w, h, &g)) continue;
+      for (const auto& f : g.fills) {
+        double area = 0, cut = 0;
+        for (size_t i = 0; i < f.pts.size(); ++i) {
+          const auto &a = f.pts[i], &b = f.pts[(i + 1) % f.pts.size()];
+          area += (a.x * b.y - b.x * a.y) / 2;
+        }
+        for (const auto& t : yc::engine::Triangulate(f.pts)) {
+          const auto &a = f.pts[t[0]], &b = f.pts[t[1]], &c = f.pts[t[2]];
+          cut += std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+        }
+        INFO(e.name << " " << w << " x " << h);
+        CHECK(std::fabs(std::fabs(area) - cut) <= 0.01 * std::fabs(area) + 0.01);
+      }
+      const auto tb = yc::engine::AutoShapeTextBox(e.type, w, h);
+      CHECK((tb.l >= 0 && tb.t >= 0 && tb.r <= w && tb.b <= h && tb.l <= tb.r && tb.t <= tb.b));
+    }
+  }
 }

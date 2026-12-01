@@ -9,6 +9,7 @@
 #include "trust.h"
 #include "engine/chart_layout.h"
 #include "engine/navigate.h"
+#include "engine/polygon.h"
 #include "engine/shape_geometry.h"
 #include "formula/datetime.h"
 #include "formula/numfmt.h"
@@ -3817,6 +3818,19 @@ std::vector<ImVec2> ConnectorScreen(const ShapeObj& sh, ImVec2 a, ImVec2 b) {
   return v;
 }
 
+// a polygon filled: its triangles without smoothed edges, which would show as seams between a shape's pieces (a donut's), then
+// its own edge smoothed with a thin line unless the shape's outline is drawn over it (or the color lets the cells through)
+void FillPoly(ImDrawList* dl, const std::vector<ImVec2>& pts, ImU32 col, bool edge) {
+  std::vector<engine::ShapePt> q;
+  q.reserve(pts.size());
+  for (const ImVec2& p : pts) q.push_back({p.x, p.y});
+  const ImDrawFlags was = dl->Flags;
+  dl->Flags &= ~ImDrawFlags_AAFill;
+  for (const auto& t : engine::Triangulate(q)) dl->AddTriangleFilled(pts[t[0]], pts[t[1]], pts[t[2]], col);
+  dl->Flags = was;
+  if (edge && (col >> IM_COL32_A_SHIFT) == 0xFF) dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, 1.0f, ImDrawFlags_Closed);
+}
+
 // a picture, shape or text box in r (screen); scale = screen pixels per sheet pixel
 void DrawShape(ImDrawList* dl, const ShapeObj& sh, const ImRect& r, float scale) {
   const int v0 = dl->VtxBuffer.Size;
@@ -3856,7 +3870,7 @@ void DrawShape(ImDrawList* dl, const ShapeObj& sh, const ImRect& r, float scale)
     for (const auto& f : geo.fills) {
       if (!fill) break;
       const std::vector<ImVec2> pts = CleanPoly(f.pts, r.Min);
-      if (pts.size() >= 3) dl->AddConcavePolyFilled(pts.data(), static_cast<int>(pts.size()), Shade(fill, f.shade));
+      if (pts.size() >= 3) FillPoly(dl, pts, Shade(fill, f.shade), geo.fills.size() == 1 && !line);
     }
     for (const auto& st : geo.strokes) {
       if (!line) break;
@@ -3881,7 +3895,7 @@ void DrawShape(ImDrawList* dl, const ShapeObj& sh, const ImRect& r, float scale)
   } else {
     const std::vector<ImVec2> pts = ShapeOutline(dl, sh, r);
     if (fill) {
-      if (sh.kind == ShapeKind::RightArrow) dl->AddConcavePolyFilled(pts.data(), static_cast<int>(pts.size()), fill);
+      if (sh.kind == ShapeKind::RightArrow) FillPoly(dl, pts, fill, !line);
       else dl->AddConvexPolyFilled(pts.data(), static_cast<int>(pts.size()), fill);
     }
     if (line) DashedPolyline(dl, pts, true, line, lw, sh.line_dash);
@@ -3900,9 +3914,14 @@ void DrawShape(ImDrawList* dl, const ShapeObj& sh, const ImRect& r, float scale)
     const float px = std::max(6.0f, sh.font_size * k);
     const float pl = static_cast<float>(sh.margin_l) * k, pr = static_cast<float>(sh.margin_r) * k, pt = static_cast<float>(sh.margin_t) * k,
                 pb = static_cast<float>(sh.margin_b) * k;
-    const float wrap = sh.wrap ? std::max(1.0f, r.GetWidth() - pl - pr) : 0.0f;
+    // inside the part of the shape Office gives its text (a right triangle's lower left), turned over with it
+    const engine::ShapeTextBox tb = engine::AutoShapeTextBox(sh.auto_type, r.GetWidth(), r.GetHeight());
+    ImRect tr(r.Min + ImVec2(static_cast<float>(tb.l), static_cast<float>(tb.t)), r.Min + ImVec2(static_cast<float>(tb.r), static_cast<float>(tb.b)));
+    if (sh.flip_h) tr = ImRect(ImVec2(c.x * 2 - tr.Max.x, tr.Min.y), ImVec2(c.x * 2 - tr.Min.x, tr.Max.y));
+    if (sh.flip_v) tr = ImRect(ImVec2(tr.Min.x, c.y * 2 - tr.Max.y), ImVec2(tr.Max.x, c.y * 2 - tr.Min.y));
+    const float wrap = sh.wrap ? std::max(1.0f, tr.GetWidth() - pl - pr) : 0.0f;
     const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, wrap, sh.text.c_str());
-    const float y = sh.valign == 0 ? r.Min.y + pt : sh.valign == 2 ? r.Max.y - pb - ts.y : (r.Min.y + pt + r.Max.y - pb) * 0.5f - ts.y * 0.5f;
+    const float y = sh.valign == 0 ? tr.Min.y + pt : sh.valign == 2 ? tr.Max.y - pb - ts.y : (tr.Min.y + pt + tr.Max.y - pb) * 0.5f - ts.y * 0.5f;
     dl->PushClipRect(clip.Min, clip.Max, true);
     // each line on its own, placed by the alignment (ImGui's own wrap puts every line at the left)
     const char* p = sh.text.c_str();
@@ -3915,7 +3934,7 @@ void DrawShape(ImDrawList* dl, const ShapeObj& sh, const ImRect& r, float scale)
       const char* e = wrap > 0 ? font->CalcWordWrapPosition(px, p, le, wrap) : le;
       if (e <= p) e = std::min(le, p + 1);
       const float w = font->CalcTextSizeA(px, FLT_MAX, 0.0f, p, e).x;
-      const float lx = sh.halign == 0 ? r.Min.x + pl : sh.halign == 2 ? r.Max.x - pr - w : (r.Min.x + pl + r.Max.x - pr) * 0.5f - w * 0.5f;
+      const float lx = sh.halign == 0 ? tr.Min.x + pl : sh.halign == 2 ? tr.Max.x - pr - w : (tr.Min.x + pl + tr.Max.x - pr) * 0.5f - w * 0.5f;
       const ImVec2 tp(std::floor(lx), std::floor(ly));
       // WordArt: a soft shadow below right, then the letters' outline around them
       if (sh.text_shadow) dl->AddText(font, px, tp + ImVec2(std::max(1.0f, px * 0.04f), std::max(1.0f, px * 0.04f)), IM_COL32(0, 0, 0, 90), p, e);

@@ -308,6 +308,26 @@ class Round12Test(unittest.TestCase):
         for k in range(ws.ChartObjects().Count, 0, -1):
             ws.ChartObjects(k).Delete()
 
+    def test_a_note_from_python_shows_its_text_alone(self):
+        ws = self.ws
+        ws.Range("A1").AddComment("a note")
+        note = ws.Range("A1").Comment
+        self.assertEqual(note.Text(), "a note")
+        self.assertEqual(note._d["author"], "")  # (the window drew a "Python:" line over it, Excel none)
+        self.assertEqual(note.Author, __import__("yc").excel.Application.UserName)
+        note.Text("another")
+        self.assertEqual((ws.Range("A1").Comment.Text(), ws.Range("A1").Comment._d["author"]), ("another", ""))
+
+    def test_a_shapes_text_is_aligned_by_its_paragraph_format(self):
+        ws = self.ws
+        sh = ws.Shapes.AddShape(1, 10, 10, 100, 50)
+        sh.TextFrame2.TextRange.Text = "text"
+        for v, h in ((1, -4131), (2, -4108), (3, -4152)):
+            sh.TextFrame2.TextRange.ParagraphFormat.Alignment = v
+            self.assertEqual(sh.TextFrame2.TextRange.ParagraphFormat.Alignment, v)
+            self.assertEqual(sh.TextFrame.HorizontalAlignment, h)
+        sh.Delete()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13063,7 +13063,7 @@ class _Note:
 
     @property
     def Author(self):  # noqa: N802
-        return self._d["author"]
+        return self._d["author"] or Application.UserName
 
     @property
     def Visible(self):  # noqa: N802

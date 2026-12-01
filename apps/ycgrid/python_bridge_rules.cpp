@@ -780,7 +780,12 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
     eng.Call([&](Document& d) {
       if (m == "note.set") {
-        d.SetNote(sheet, r, c, p.GetStr("author", "Python"), p.GetStr("text"));
+        // a script's note shows its text alone, as Excel's AddComment; one typed in the window keeps its author's line
+        std::string author = p.GetStr("author");
+        if (const model::Sheet* s = d.S(sheet); s && !p.Has("author")) {
+          if (const auto it = s->notes->find((uint64_t{r} << 16) | c); it != s->notes->end()) author = it->second.author;
+        }
+        d.SetNote(sheet, r, c, author, p.GetStr("text"));
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
         if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);

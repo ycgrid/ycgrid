@@ -235,6 +235,28 @@ void Can(Builder& b, double w, double h, double ry) {
 
 }  // namespace
 
+ShapeTextBox AutoShapeTextBox(int type, double w, double h) {
+  const double ss = std::min(w, h);
+  const double o = (1 - std::sqrt(0.5)) / 2;  // a circle's box: 45 degrees on it
+  switch (type) {
+    case 4: case 63: return {w / 4, h / 4, w * 3 / 4, h * 3 / 4};                                       // diamond, decision
+    case 5: return {ss / 6 * 0.29289, ss / 6 * 0.29289, w - ss / 6 * 0.29289, h - ss / 6 * 0.29289};    // rounded rectangle
+    case 7: return {w / 4, h / 2, w * 3 / 4, h};                                                        // triangle
+    case 8: return {w / 12, h * 7 / 12, w * 7 / 12, h * 11 / 12};                                       // right triangle
+    case 9: case 17: case 18: case 73: return {w * o, h * o, w * (1 - o), h * (1 - o)};                 // oval, smiley, donut, connector
+    case 13: return {0, ss / 4, w, h - ss / 8};                                                         // can
+    case 21: return {w / 6, h / 4, w * 5 / 6, h * 2 / 3};                                               // heart
+    case 23: return {w * 0.354, h * 0.354, w * 0.646, h * 0.646};                                       // sun
+    case 33: return {0, h / 4, w - ss / 4, h * 3 / 4};                                                  // block arrows: right,
+    case 34: return {ss / 4, h / 4, w, h * 3 / 4};                                                      // left,
+    case 35: return {w / 4, ss / 4, w * 3 / 4, h};                                                      // up,
+    case 36: return {w / 4, 0, w * 3 / 4, h - ss / 4};                                                  // down
+    case 51: return {0, 0, w - ss / 4, h};                                                              // pentagon arrow
+    case 92: return {w * 0.309, h * 0.382, w * 0.691, h * 0.764};                                       // five-pointed star
+    default: return {0, 0, w, h};
+  }
+}
+
 bool AutoShapeGeometry(int type, double w, double h, ShapeGeom* g, const std::vector<double>* adj) {
   g->fills.clear();
   g->strokes.clear();

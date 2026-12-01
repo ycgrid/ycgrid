@@ -4888,6 +4888,27 @@ class _TextRange:
     def Characters(self, Start=None, Length=None):  # noqa: N802,N803
         return self
 
+    @property
+    def ParagraphFormat(self):  # noqa: N802
+        return _ParagraphFormat(self._s)
+
+
+class _ParagraphFormat:
+    """TextRange.ParagraphFormat: the alignment of a shape's text (msoAlignLeft 1, msoAlignCenter 2, msoAlignRight 3)."""
+
+    def __init__(self, shape):
+        self._s = shape
+
+    @property
+    def Alignment(self):  # noqa: N802
+        return int(self._s._get()["halign"]) + 1
+
+    @Alignment.setter
+    def Alignment(self, v):  # noqa: N802
+        if int(v) not in (1, 2, 3):
+            raise UnsupportedError("A shape's text is aligned left (1), center (2) or right (3)")
+        self._s._set(halign=int(v) - 1)
+
 
 class _TextFrame:
     """Shape.TextFrame and TextFrame2 (the whole text; no per-character formatting)."""

@@ -36,6 +36,12 @@ struct ShapeGeom {
 // that isn't drawn this way
 bool AutoShapeGeometry(int type, double w, double h, ShapeGeom* g, const std::vector<double>* adj = nullptr);
 
+// where a preset's text goes in a w x h box, as Office's preset definitions put it (the whole box for those not listed)
+struct ShapeTextBox {
+  double l = 0, t = 0, r = 0, b = 0;
+};
+ShapeTextBox AutoShapeTextBox(int type, double w, double h);
+
 // Shape.Adjustments: Excel's default values of a preset's adjustments (empty: it has none), where its yellow handles are
 // in a w x h box, and the adjustments after handle k is dragged to p (box coordinates)
 std::vector<double> AutoShapeAdjustDefaults(int type);

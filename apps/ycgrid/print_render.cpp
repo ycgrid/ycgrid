@@ -104,10 +104,22 @@ class Gdi {
     ::DeleteObject(pen);
   }
   // pen + brush for shapes (nullopt-like: visible == false selects the null object)
-  HGDIOBJ UsePen(bool visible, COLORREF c, double w_pt) {
+  // dash: a shape's line_dash (1 dash, 2 and 3 dots, 4 dash dot, 5 long dash), in the line's width as on the screen
+  HGDIOBJ UsePen(bool visible, COLORREF c, double w_pt, int dash = 0) {
     if (!visible) return ::SelectObject(dc_, ::GetStockObject(NULL_PEN));
     LOGBRUSH lb{BS_SOLID, c, 0};
-    pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_JOIN_MITER, static_cast<DWORD>(std::max(min_tw_, Tw(w_pt))), &lb, 0, nullptr);
+    const DWORD w = static_cast<DWORD>(std::max(min_tw_, Tw(w_pt)));
+    if (dash > 0) {
+      static const DWORD kPat[6][4] = {{1, 0, 0, 0}, {4, 3, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0}, {4, 3, 1, 3}, {8, 3, 0, 0}};
+      const DWORD* pat = kPat[std::clamp(dash, 1, 5)];
+      const DWORD unit = std::max<DWORD>(w, static_cast<DWORD>(Tw(0.75)));
+      DWORD len[4];
+      const DWORD n = pat[2] ? 4 : 2;
+      for (DWORD i = 0; i < n; ++i) len[i] = pat[i] * unit;
+      pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_FLAT | PS_JOIN_MITER, w, &lb, n, len);
+    } else {
+      pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_JOIN_MITER, w, &lb, 0, nullptr);
+    }
     return ::SelectObject(dc_, pen_);
   }
   HGDIOBJ UseBrush(bool visible, COLORREF c) {
@@ -1155,7 +1167,8 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     }
     return;
   }
-  const COLORREF fill = Cr(s.fill_color), line = g.Ink(Cr(s.line_color));
+  // a fill that lets what is under it through is mixed with the paper's white
+  const COLORREF fill = Mix(Cr(s.fill_color), RGB(255, 255, 255), std::clamp(static_cast<double>(s.fill_transparency), 0.0, 1.0)), line = g.Ink(Cr(s.line_color));
   const bool fill_on = s.fill_visible && !g.bw(), line_on = s.line_visible && s.line_weight > 0;
   auto arrow_head = [&](double ax, double ay, double bx, double by) {  // an arrowhead at (bx, by) coming from (ax, ay)
     const double len = std::hypot(bx - ax, by - ay);
@@ -1172,7 +1185,7 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     const auto path = engine::ConnectorPath(s.connector, {ax, ay}, {bx, by});
     std::vector<POINT> pts;
     for (const auto& q : path) pts.push_back({Tw(q.x), Tw(q.y)});
-    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc), ob = g.UseBrush(false, 0);
+    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
     ::Polyline(dc, pts.data(), static_cast<int>(pts.size()));
     g.Restore(op, ob);
     const size_t n = path.size();
@@ -1191,7 +1204,8 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
       std::vector<POINT> pts;
       for (const auto& q : f.pts) pts.push_back(at(q));
       const COLORREF c = f.shade < 0 ? Mix(fill, RGB(0, 0, 0), -0.2 * f.shade) : f.shade > 0 ? Mix(fill, RGB(255, 255, 255), 0.3) : fill;
-      HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, c);
+      // (pieces of one shape meet: a hairline in the fill's color closes the seams a PDF viewer shows between them)
+      HGDIOBJ op = g.UsePen(geo.fills.size() > 1, c, 0.1), ob = g.UseBrush(true, c);
       ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
       g.Restore(op, ob);
     }
@@ -1200,7 +1214,7 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
       std::vector<POINT> pts;
       for (const auto& q : st.pts) pts.push_back(at(q));
       if (st.closed) pts.push_back(pts.front());
-      HGDIOBJ op = g.UsePen(true, line, s.line_weight * sc), ob = g.UseBrush(false, 0);
+      HGDIOBJ op = g.UsePen(true, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
       ::Polyline(dc, pts.data(), static_cast<int>(pts.size()));
       g.Restore(op, ob);
     }
@@ -1212,26 +1226,23 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     }
     if (!s.text.empty() && (s.path.empty() || s.path_closed)) {
       ::SelectObject(dc, g.Font(s.font_name.empty() ? "Calibri" : s.font_name, s.font_size * sc, s.bold, s.italic));
-      g.Text(Wide(s.text), x0 + s.margin_l * sc, y0 + s.margin_t * sc, x1 - s.margin_r * sc, y1 - s.margin_b * sc, s.halign, s.valign, true, Cr(s.font_color));
+      const engine::ShapeTextBox tb = engine::AutoShapeTextBox(s.auto_type, x1 - x0, y1 - y0);
+      const double tl = s.flip_h ? x1 - tb.r : x0 + tb.l, tr = s.flip_h ? x1 - tb.l : x0 + tb.r, tt = s.flip_v ? y1 - tb.b : y0 + tb.t, tbm = s.flip_v ? y1 - tb.t : y0 + tb.b;
+      g.Text(Wide(s.text), tl + s.margin_l * sc, tt + s.margin_t * sc, tr - s.margin_r * sc, tbm - s.margin_b * sc, s.halign, s.valign, true, Cr(s.font_color));
     }
     return;
   }
   if (s.kind == ShapeKind::Line || s.kind == ShapeKind::Arrow) {
     const double ax = s.flip_h ? x1 : x0, ay = s.flip_v ? y1 : y0, bx = s.flip_h ? x0 : x1, by = s.flip_v ? y0 : y1;
-    g.Line(ax, ay, bx, by, s.line_weight * sc, line);
-    if (s.kind == ShapeKind::Arrow) {
-      const double len = std::hypot(bx - ax, by - ay);
-      if (len > 0) {
-        const double ux = (bx - ax) / len, uy = (by - ay) / len, hl = std::max(4.0, static_cast<double>(s.line_weight) * 4) * sc;
-        POINT tri[3] = {{Tw(bx), Tw(by)}, {Tw(bx - ux * hl - uy * hl * 0.5), Tw(by - uy * hl + ux * hl * 0.5)}, {Tw(bx - ux * hl + uy * hl * 0.5), Tw(by - uy * hl - ux * hl * 0.5)}};
-        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, line);
-        ::Polygon(dc, tri, 3);
-        g.Restore(op, ob);
-      }
-    }
+    POINT ends[2] = {{Tw(ax), Tw(ay)}, {Tw(bx), Tw(by)}};
+    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
+    ::Polyline(dc, ends, 2);
+    g.Restore(op, ob);
+    if (s.kind == ShapeKind::Arrow || s.end_arrow) arrow_head(ax, ay, bx, by);
+    if (s.begin_arrow) arrow_head(bx, by, ax, ay);
     return;
   }
-  HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc), ob = g.UseBrush(fill_on, fill);
+  HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(fill_on, fill);
   const int l = Tw(x0), t = Tw(y0), r = Tw(x1), b = Tw(y1);
   switch (s.kind) {
     case ShapeKind::RoundedRectangle: {
