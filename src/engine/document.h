@@ -840,7 +840,7 @@ class Document : public formula::SheetResolver {
   // holds merged cells other than ones of one size covering all of it, or doesn't take the block a whole number of
   // times, is refused ("all the merged cells need to be the same size"). False: no merged cell matters, fill as usual
   bool CutsMerge(uint32_t sheet, const Rect& rect) const;  // a merged cell lies partly in rect
-  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir);
+  bool FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir, bool quiet = false);
   // Delete cells (shifting up or left) over a filtered list: the cells it shows, each run of rows bottom up (Excel 16's
   // object model, measured: C3:C4 under a filter hiding row 3 deletes C4 only)
   void DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up);

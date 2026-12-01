@@ -584,3 +584,8 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,data_diff cmd,8,real,wrong-result,fixed,"Underline (Ctrl+U) on double-underlined cells took the underline away; Excel makes it single",tests/test_parity_habits.py
 2026-12-01,data_diff cmd,8,real,wrong-result,fixed,"Indented, filled and centered-across text could be rotated (Excel keeps it horizontal and grays Orientation); HorizontalAlignment = General kept the indent",tests/unit/test_round3_format.cpp
 2026-12-01,visual,17,real,display,fixed,"Double underlines printed as single ones",the PDF beside Excel's
+2026-12-01,key_diff,311,real,wrong-result,fixed,"On a sheet with merged cells, Shift+arrows from an active cell between the selection's edges grew the far edge; Excel moves the near one (200 cases measured)",tests/test_excel_keys.py
+2026-12-01,key_diff,311,real,wrong-result,fixed,"Ctrl+B over A1 and a Ctrl+clicked column left the merged cells the column cuts alone; Range.Select over a cut merged cell made another cell active",tests/test_excel_keys.py
+2026-12-01,key_diff,312,real,wrong-result,fixed,"AutoComplete completed t to the TRUE above it; Excel never completes TRUE or FALSE",tests/test_excel_keys.py
+2026-12-01,data_diff fillm,909,real,wrong-result,fixed,"FillDown / Right / Up / Left over merged cells did nothing where Excel repeats the block or unmerges (374 fills measured); the ribbon's Fill Up and Left too",tests/test_excel_data.py
+2026-12-01,data_diff filter,909,real,wrong-result,fixed,"Range.AutoFilter with an empty criterion showed every row; Excel shows the blanks",tests/test_excel_data.py

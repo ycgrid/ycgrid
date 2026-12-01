@@ -7721,6 +7721,9 @@ class Range:
         # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
         if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
             _one_area(self)
+        # "" is the blanks, as "=" (Excel 16, measured 2026-12-01)
+        if Field is not None:
+            Criteria1, Criteria2 = ("=" if isinstance(x, str) and x == "" else x for x in (Criteria1, Criteria2))
         self._not_across_table("AutoFilter")
         return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
 

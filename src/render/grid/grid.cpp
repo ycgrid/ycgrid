@@ -3956,9 +3956,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           grew = true;
         }
       }
-      const uint32_t mv = moving_edge(lo, hi, b0, b1, dir);
+      uint32_t mv = moving_edge(lo, hi, b0, b1, dir);
       const bool at_edge = b0 <= lo || b1 >= hi;  // else the active cell lies between: the far edge stays
-      const uint32_t fix0 = at_edge ? std::max(lo, b0) : mv == hi ? lo : hi, fix1 = at_edge ? std::min(hi, b1) : fix0;
+      uint32_t fix0 = at_edge ? std::max(lo, b0) : mv == hi ? lo : hi, fix1 = at_edge ? std::min(hi, b1) : fix0;
+      // on a sheet that has merged cells, wherever they are, an active cell between the edges moves the near one, and the
+      // active cell stays inside: A1:D6, A3 active, Shift+Down is A2:D6 (Excel 16, 200 cases measured by keys 2026-12-01)
+      if (!at_edge && !sheet.merges->empty()) {
+        if (rows_dim && dir < 0) {
+          if (lo == 0) return;
+          mv = hi, fix0 = lo, fix1 = b1;
+        } else {
+          mv = lo, fix0 = b0, fix1 = hi;
+        }
+      }
       const int64_t lim = rows_dim ? row_limit : col_limit;
       int64_t t = mv;
       for (int guard = 0; guard < 64; ++guard) {
@@ -4433,12 +4443,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   const bool editing_away = edit.active && edit.sheet != sheet.id && edit.view_id == opt.view_id && opt.host_away_edit;
   if (editing_here || editing_away) {
     // AutoComplete's words: the entries in the column above and below the cell, up to the first empty cell (as in
-    // Excel): text, a formula's text and TRUE / FALSE (they make an entry ambiguous: tr with Trade and TRUE completes
-    // nothing), without the list's header row (Item over Apple, 10 completes no i), measured in Excel 16
+    // Excel): text and a formula's text. TRUE / FALSE complete nothing and make an entry ambiguous (tr with Trade and TRUE;
+    // t under TRUE alone stays t, measured 2026-12-01). Without the list's header row (Item over Apple, 10 completes no i), measured in Excel 16
     const uint64_t key = (static_cast<uint64_t>(edit.sheet) << 52) ^ (static_cast<uint64_t>(edit.r) << 20) ^ edit.c;
     if (editing_here && edit.column_words_for != key + 1) {
       edit.column_words_for = key + 1;
       edit.column_words.clear();
+      edit.column_true = edit.column_false = false;
       // begun by typing (the text isn't the cell's own): the first character typed may already complete, as in Excel
       const core::Value cur = sheet.GetValue(edit.r, edit.c);
       edit.ac_first = !edit.text.empty() && !(cur.IsString() && cur.str() == edit.text) && sheet.GetFormula(edit.r, edit.c) == 0;
@@ -4451,7 +4462,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // t under a blank A7 with B7 filled completes TSMC of A4)
         if (v.IsEmpty()) return (edit.c > 0 && !sheet.IsEmptyCell(r, edit.c - 1)) || (edit.c + 1 < sheet.col_limit && !sheet.IsEmptyCell(r, edit.c + 1));
         if (v.IsString()) edit.column_words.emplace_back(v.str());
-        else if (v.IsBool()) edit.column_words.emplace_back(v.boolean() ? "TRUE" : "FALSE");
+        else if (v.IsBool()) (v.boolean() ? edit.column_true : edit.column_false) = true;
         return true;
       };
       for (uint32_t r = edit.r; r > 0 && edit.column_words.size() < 2000; --r) {

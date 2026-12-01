@@ -730,32 +730,35 @@ bool Document::CutsMerge(uint32_t sheet, const Rect& rect) const {
   return false;
 }
 
-bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir) {
+bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir, bool quiet) {
   const Sheet* s = S(sheet);
-  if (!s || s->merges->empty() || (dir != 0 && dir != 1)) return false;
-  const bool down = dir == 0;
+  if (!s || s->merges->empty() || dir < 0 || dir > 3) return false;
+  const bool down = dir == 0 || dir == 2, back = dir >= 2;  // back: up and left, the block at the far end
   std::vector<Rect> in;
   for (const Rect& m : *s->merges) {
     if (m.Intersects(rect)) in.push_back(m);
   }
   if (in.empty()) return false;
   // the block copied: the first row (column), grown over the merged cells that cross out of it
-  const uint32_t first = down ? rect.r0 : rect.c0, last = down ? rect.r1 : rect.c1;
+  const uint32_t near_end = down ? rect.r0 : rect.c0, far_end = down ? rect.r1 : rect.c1;
+  const uint32_t first = back ? far_end : near_end, last = back ? near_end : far_end;
   uint32_t k = first;
   for (bool grew = true; grew;) {
     grew = false;
     for (const Rect& m : in) {
       const uint32_t lo = down ? m.r0 : m.c0, hi = down ? m.r1 : m.c1;
-      if (lo <= k && hi > k) {
-        k = hi;
+      if (lo <= k && hi >= k && (back ? lo < k : hi > k)) {
+        k = back ? lo : hi;
         grew = true;
       }
     }
   }
-  if (k >= last) return true;  // the block is the whole selection: nothing to fill (a merged cell alone too)
-  const Rect block = down ? Rect{rect.r0, rect.c0, k, rect.c1} : Rect{rect.r0, rect.c0, rect.r1, k};
-  const Rect dest = down ? Rect{k + 1, rect.c0, rect.r1, rect.c1} : Rect{rect.r0, k + 1, rect.r1, rect.c1};
-  const uint32_t h = k - first + 1, n = last - k;
+  if (back ? k <= last : k >= last) return true;  // the block is the whole selection: nothing to fill (a merged cell alone too)
+  const Rect block = back ? (down ? Rect{k, rect.c0, rect.r1, rect.c1} : Rect{rect.r0, k, rect.r1, rect.c1})
+                          : (down ? Rect{rect.r0, rect.c0, k, rect.c1} : Rect{rect.r0, rect.c0, rect.r1, k});
+  const Rect dest = back ? (down ? Rect{rect.r0, rect.c0, k - 1, rect.c1} : Rect{rect.r0, rect.c0, rect.r1, k - 1})
+                         : (down ? Rect{k + 1, rect.c0, rect.r1, rect.c1} : Rect{rect.r0, k + 1, rect.r1, rect.c1});
+  const uint32_t h = back ? first - k + 1 : k - first + 1, n = back ? k - last : last - k;
   bool block_merged = false;
   std::vector<Rect> dm;
   uint64_t covered = 0;
@@ -772,7 +775,7 @@ bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir) {
   for (const Rect& m : dm) ok = ok && dest.Contains(m) && m.Rows() == dm[0].Rows() && m.Cols() == dm[0].Cols();
   ok = ok && (dm.empty() || covered == dest.Rows() * dest.Cols());
   if (!ok) {
-    NoteMergeSizeBlock(sheet, rect);
+    if (!quiet) NoteMergeSizeBlock(sheet, rect);
     return true;
   }
   if (!block_merged) return false;  // one line without merged cells: the plain fill (it unmerges what it covers)

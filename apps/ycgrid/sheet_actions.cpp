@@ -229,7 +229,10 @@ std::vector<Rect> FormatAreas(AppState& s) {
   std::vector<Rect> areas = SelAreas(s);
   if (const model::Sheet* sh = s.snap ? s.snap->Sheet(s.focus_sheet) : nullptr; sh && !areas.empty()) {
     for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
-    areas = engine::FilterShownRuns(*sh, WithoutCutMerges(*sh, std::move(areas)));
+    // (cells selected before the lines: the lines cut merged cells as cells do, and they are formatted; Excel 16, measured
+    // by keys 2026-12-01: A1 and Ctrl+click on column B's header, Ctrl+B over B3:C4 merged makes B3:B4 bold)
+    const bool lines_first = areas.size() == 1 || areas[0].c1 >= core::kMaxCols - 1 || areas[0].r1 >= sh->row_limit - 1 || CutsMerge(*sh, {areas[0]});
+    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas));
   }
   return areas;
 }
@@ -2747,8 +2750,8 @@ void FillSelection(AppState& s, int dir) {
       d.defer_table_growth = false;
     } else if (dir == 2 && d.FillDownShown(sheet, a, true)) {
       // a filtered list: the bottom row went into the rows it shows only (Excel, as Fill Down)
-    } else if (dir >= 2 && d.S(sheet) && std::any_of(d.S(sheet)->merges->begin(), d.S(sheet)->merges->end(), [&](const Rect& m) { return m.Intersects(a); })) {
-      // merged cells: nothing (Excel 16 leaves one merged cell as it is, measured through ExecuteMso 2026-12-01)
+    } else if (dir >= 2 && d.FillKeysOverMerges(sheet, a, dir)) {
+      // merged cells: as Fill Down and Fill Right, mirrored (Excel 16, 238 fills measured through ExecuteMso 2026-12-01)
     } else if (dir == 2 && a.r0 == a.r1 && a.r1 + 1 < core::kMaxRows) {
       // one row takes the row below it, one column the column right of it (Excel 16, measured through ExecuteMso 2026-12-01)
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1}, dir);

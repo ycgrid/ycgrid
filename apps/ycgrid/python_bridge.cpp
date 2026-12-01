@@ -4043,13 +4043,27 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const Rect orig = p.Get("orig") ? RectOf(*p.Get("orig")) : r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
-      // a fill over a merged cell does nothing, as Excel 16's FillDown (measured: B2:B5 through B2:C3), and so does one
-      // that holds a whole merged cell (measured 2026-11-20: FillUp over B3:C4 merged, or rows 3:4 through it, changes
-      // nothing; it emptied B3)
+      // a fill over merged cells: what Ctrl+D and Ctrl+R do (up and left mirrored), over the range grown at the side it is
+      // filled from over a merged cell that crosses it; one that crosses another side, or that the keys refuse, changes
+      // nothing (Excel 16, 374 fills measured 2026-12-01)
       if (const model::Sheet* s = d.S(sheet)) {
-        const Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), std::min(r.c1, core::kMaxCols - 1)};
-        for (const Rect& mg : *s->merges) {
-          if (mg.Intersects(in)) return;
+        Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), std::min(r.c1, core::kMaxCols - 1)};
+        bool met = false;
+        for (bool grew = true; grew;) {
+          grew = false;
+          for (const Rect& mg : *s->merges) {
+            if (!mg.Intersects(in)) continue;
+            met = true;
+            if (in.Contains(mg)) continue;
+            if (dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1) return;
+            if (dir == 0 ? mg.r1 > in.r1 : dir == 1 ? mg.c1 > in.c1 : dir == 2 ? mg.r0 < in.r0 : mg.c0 < in.c0) return;
+            in = in.Union(mg), grew = true;
+          }
+        }
+        if (met) {
+          if (d.FillKeysOverMerges(sheet, in, dir, true)) return;
+          d.FillEdge(sheet, in, dir);
+          return;
         }
       }
       // a filtered list: the rows it shows (Excel 16, measured: FillDown and FillUp)
@@ -5299,6 +5313,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           given.push_back(r);
         }
         if (given.empty()) given.push_back(Rect{});
+        core::CellPos first{given[0].r0, given[0].c0};  // (A4:D8 over B3:C4 merged is A3:D8 with A4 active, measured 2026-12-01)
         // an area takes in the merged cells it cuts, as Excel's Select does (Excel 16, measured 2026-11-28:
         // Range("B:B").Select over the merged B3:C4 selects $B:$C, Range("2:3") $2:$4)
         for (Rect& g : given) {
@@ -5310,6 +5325,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         render::SetAreasActiveFirst(v.sel, given);
+        for (const Rect& mg : *sh->merges) {
+          if (mg.Contains(first.row, first.col)) first = {mg.r0, mg.c0};
+        }
+        v.sel.act_r = v.sel.anc_r = first.row;
+        v.sel.act_c = v.sel.anc_c = first.col;
         render::NormalizeWholeSelection(v, *sh);  // Range("C:C").Select(): whole columns, as in Excel
         if (v.sel.areas.size() > 1) {  // Excel's order again, over the areas as normalized
           v.sel.excel_order.assign(1, v.sel.areas.back());
