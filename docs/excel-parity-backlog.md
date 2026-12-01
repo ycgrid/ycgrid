@@ -65,6 +65,13 @@ These are not differences to fix; they stay:
   there (`1E+09`, `####` in a narrow column, measured 2026-11-27). What fits depends on the window's fonts, zoom and
   screen scale, and a script reads `Text` for the formatted value; the sheet itself shows Excel's text.
 
+- Dates grouped in a PivotTable keep the names of Excel 2016 to 2021: the field itself shows the finest period and the
+  others are `Quarters` and `Years`. The current Excel 16 makes a field a period (`Months (Date)`, `Years (Date)`) and
+  leaves the field ungrouped beside them (measured 2026-12-02); the items and totals are the same.
+- `Range.FillLeft` of formulas moves each by its own distance: `=B2*C2` in D2 filled over B2:D2 is `=A2*B2` in C2, where
+  Excel 16 writes `=#REF!*B2` there (measured 2026-11-29, whatever is beside it).
+- `Range.Sort` of a table without `Header` sorts its data rows; Excel 16 sorts the header row in with them.
+- Ties in a PivotTable's sort by values keep their label order; Excel 16's sort isn't stable.
 - AutoSum over some of a table's data cells (B3:D3 or B3:B5 of A1:D6) puts the totals beside or under them. Excel 16
   writes `=SUBTOTAL(109,B2)` over the data selected, a calculated column too (measured by keys 2026-12-01): the numbers
   are gone.
