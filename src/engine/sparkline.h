@@ -14,6 +14,9 @@ namespace yc::engine {
 // the values of one sparkline (NaN = a gap): hidden rows and columns left out unless the group shows them, empty
 // cells as gaps, zero or joined (a line), in reverse with Plot Data Right-to-Left. xfrac (optional): each point's
 // place across the cell (0..1) on a date axis, left empty otherwise
+// the scale of a column (or win / loss) sparkline: the lowest value stands on the bottom as a sliver, the highest reaches the top
+// (Excel 16's PDF), zero between them when they have both signs; fixed ends as they are, equal values from zero
+void SparklineColumnAxis(bool win_loss, double lo, double hi, bool lo_fixed, bool hi_fixed, double* bottom, double* top);
 std::vector<double> SparklineValues(const model::Workbook& wb, const model::SparklineGroup& g, const model::Sparkline& it, std::vector<double>* xfrac = nullptr);
 
 // the group's vertical axis bounds: *lo / *hi NaN when each sparkline uses its own minimum / maximum
