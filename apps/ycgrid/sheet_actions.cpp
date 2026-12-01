@@ -2226,7 +2226,8 @@ void AutoSum(AppState& s, const char* fn) {
 
 namespace {
 
-void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect, const AutoSumWritten& written) {
+void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* collect, const AutoSumWritten& written) {
+  Rect sel = selected;
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.engine || !s.snap) return;
   const uint32_t sheet = s.focus_sheet;
@@ -2459,6 +2460,21 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
   auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) { return any_in(Rect{r, c0, r, c1}, pred); };
   auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) { return any_in(Rect{r0, c, r1, c}, pred); };
   auto taken = [&](uint32_t r, uint32_t c) { return !sh->IsEmptyCell(r, c) && !is_total(r, c); };  // not free for a total
+  // whole columns end at the active cell's row, whole rows at its column, when that leaves two of them or more from the
+  // first number on (Excel 16, measured by keys 2026-12-01: A3 active, columns B:D of A1:D6 are =SUM(B2:B3) in B7, G4
+  // active in 4:4 is =SUM(B4:F4) in G4; from row 1 or 2 they go to the sheet's last row)
+  const bool full_cols = sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit, full_rows = sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit;
+  if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
+    Rect cut = sel;
+    if (full_cols) cut.r1 = v.act_r;
+    else cut.c1 = v.act_c;
+    uint32_t first = UINT32_MAX;
+    any_in(cut, [&](uint32_t rr, uint32_t cc) {
+      if (numeric(rr, cc)) first = std::min(first, full_cols ? rr : cc);
+      return false;
+    });
+    if (first < (full_cols ? cut.r1 : cut.c1)) sel = cut;
+  }
   // (earlier totals count as empty: they are redone; with a blank in the one row or column selected they are numbers unless
   // they total it, and those too when nothing else is there: E6:E7 with a total in E6 is =SUM(E6) in E7, measured)
   if (sel.r0 == sel.r1 || sel.c0 == sel.c1) {
@@ -2606,8 +2622,8 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     });
   }
   // whole rows and columns stay whole, as selected
-  if (whole_cols && sel.r0 == 0) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
-  if (whole_rows && sel.c0 == 0) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
+  if (full_cols) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
+  if (full_rows) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
   if (out.empty()) return;
   if (collect) {
     collect->cells = out;
@@ -2627,6 +2643,8 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
   render::SelectRange(s.FocusView(), grown);
   render::NormalizeWholeSelection(s.FocusView(), *sh, false);
   if (grown.Contains(ar, ac)) gv.act_r = gv.anc_r = ar, gv.act_c = gv.anc_c = ac;
+  // (in whole lines a label before the numbers gives way to the first number: B1 to B2, A4 to B4, measured)
+  if ((full_cols || full_rows) && !a.Contains(ar, ac) && ar <= a.r1 && ac <= a.c1) gv.act_r = gv.anc_r = a.r0, gv.act_c = gv.anc_c = a.c0;
 }
 
 }  // namespace

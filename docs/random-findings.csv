@@ -564,3 +564,6 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,key_diff,308,real,wrong-result,fixed,"Ctrl+arrows and End from a merged cell went along the row the keys came in by, not the cell's first; AutoSum under a table's column of text did nothing, beside a table it filled the whole new column",python:test_excel_keys
 2026-12-01,data_diff,21,real,wrong-result,fixed,"Fill Series added its step value after value, so 3 by 0.1 showed 3.3000000000000003 in the formula bar, and steps of 1.5 months or weekdays were cut to 1",tests/unit/test_basics_fill.cpp
 2026-12-01,visual,8,real,display,fixed,"Printed gridlines were light gray and crossed filled cells, printed headings gray boxes with gray lines (Excel: black lines on white, none beside a fill)",scripts/visual
+2026-12-01,key_diff,310,real,crash,fixed,"The status bar's sum of a column that overflows the largest number ended YCGrid (since the General format changes of the same day)",tests/unit/test_numfmt.cpp
+2026-12-01,key_diff,310,real,wrong-result,fixed,"AutoSum over whole columns or rows went to the sheet's end whatever row was active; Excel ends them at the active cell",python:test_excel_keys
+2026-12-01,basics,557300,tool,message,fixed,"The fill handle refuses to cut a merged cell made in the sequence, as Excel; ALLOWED had it for one state",scripts/basics.py

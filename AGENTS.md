@@ -1333,6 +1333,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An upper bound computed from a size (`row_limit - 1 - box_h`, `limit - s.Rows()`) can be below the lower one:
   `std::clamp` with lo > hi is undefined (a debug build stops on it, chaos seed 5099 in a drag). Floor it
   (`std::max<int64_t>(0, ...)`) before clamping.
+- Text made from a number is searched only after the number is known to be finite: `%E` of infinity has no `E`, and
+  `strchr(buf, 'E') + 1` read address 1 (the status bar's sum of a column past 1.8E+308). Test a function that formats numbers
+  with infinity and NaN in every format.
 - A number an argument gives is clamped before it becomes an index or a count: a `double` cast to an integer past
   its range is undefined, and `CHOOSEROWS({1;2;3},1E+300)` read rows that weren't there. Test every index and
   count argument with 1E+300, -1E+300 and 2^63, not only with numbers a little too large.
