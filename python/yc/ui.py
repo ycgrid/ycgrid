@@ -3161,7 +3161,14 @@ class _DataLabels:
     def Position(self):  # noqa: N802
         """xlLabelPositionCenter, InsideEnd, InsideBase, OutsideEnd, Left, Right, Above, Below, BestFit."""
         p = self._s._get().get("label_pos", -1)
-        return _LABEL_POS_OUT.get(p, 2 if p < 0 else -4108)
+        if p < 0:  # automatic: by the series' type (Excel 16, measured)
+            t = int(self._s.ChartType)
+            if t in (5, 69, -4102, 70):
+                return 5
+            if t in (-4120, 80, 1, 76, 77, 52, 53, 58, 59):
+                return -4108
+            return 2 if t in (51, 57, -4151, 81, 82) else -4152
+        return _LABEL_POS_OUT.get(p, -4108)
 
     @Position.setter
     def Position(self, v):  # noqa: N802

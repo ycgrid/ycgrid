@@ -568,27 +568,58 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     const auto& se = v.series[0];
     const int n = se.N();
     double total = 0;
-    for (int i = 0; i < n; ++i) total += std::isfinite(se.Y()[i]) && se.Y()[i] > 0 ? se.Y()[i] : 0;
+    for (int i = 0; i < n; ++i) total += std::isfinite(se.Y()[i]) ? std::fabs(se.Y()[i]) : 0;  // (a negative value takes its size, as on the screen)
     if (!(total > 0)) return;
-    const double cx = (x0 + x1) / 2, cy = (top + bottom) / 2, r = std::max(1.0, std::min(x1 - x0, bottom - top) / 2 - pad);
+    static const model::ChartSeries kNoSeries;
+    const model::ChartSeries& pd = ch.series.empty() ? kNoSeries : ch.series[0];
+    double maxe = pd.explosion;
+    for (const auto& q : pd.points) maxe = std::max(maxe, static_cast<double>(q.explosion));
+    maxe = std::clamp(maxe, 0.0, 400.0);
+    const bool dough = ch.type == ChartType::Doughnut, any_labels = !dough && pd.data_labels;
+    const double cx = (x0 + x1) / 2, cy = (top + bottom) / 2, r = std::max(1.0, std::min(x1 - x0, bottom - top) * (any_labels ? 0.38 : 0.45) / (1 + maxe / 100));
     const bool labels = !ch.series.empty();
-    double ang = 90;  // degrees, counterclockwise from 3 o'clock; slices go clockwise from 12 o'clock
+    constexpr double kPi = 3.14159265358979;
+    double ang = 90 - std::clamp(ch.first_slice_angle, 0, 360);  // degrees, counterclockwise from 3 o'clock; slices go clockwise from 12 o'clock
+    std::vector<std::function<void()>> texts;  // over every slice
     for (int i = 0; i < n; ++i) {
-      const double val = std::isfinite(se.Y()[i]) && se.Y()[i] > 0 ? se.Y()[i] : 0;
+      const double val = std::isfinite(se.Y()[i]) ? std::fabs(se.Y()[i]) : 0;
       if (val <= 0) continue;
       const double sweep = 360 * val / total;
-      HGDIOBJ op = g.UsePen(true, RGB(255, 255, 255), 0.75), ob = g.UseBrush(true, g.Ink(SceneInk(engine::ChartPalette(static_cast<size_t>(i)))));
-      const double a0 = ang * 3.14159265358979 / 180, a1 = (ang - sweep) * 3.14159265358979 / 180;
-      // Pie draws counterclockwise from the first radial to the second: start at the slice's end
-      ::Pie(g.dc(), Tw(cx - r), Tw(cy - r), Tw(cx + r), Tw(cy + r), Tw(cx + r * std::cos(a1)), Tw(cy - r * std::sin(a1)), Tw(cx + r * std::cos(a0)),
-            Tw(cy - r * std::sin(a0)));
+      const model::ChartPointFormat* pf = model::PointFormatOf(pd, i);
+      const COLORREF sf = pf && pf->fill ? Cr(pf->fill) : SceneInk(engine::ChartPalette(static_cast<size_t>(i)));
+      const double a0 = ang * kPi / 180, a1 = (ang - sweep) * kPi / 180, am = (a0 + a1) / 2;
+      const double e = std::clamp(pf && pf->explosion >= 0 ? pf->explosion : pd.explosion, 0, 400) / 100.0 * r;  // pulled out of the pie
+      const double ox = cx + e * std::cos(am), oy = cy - e * std::sin(am);
+      HGDIOBJ op = g.UsePen(true, RGB(255, 255, 255), 0.75), ob = g.UseBrush(true, g.Ink(sf));
+      if (sweep >= 359.99) {
+        ::Ellipse(g.dc(), Tw(ox - r), Tw(oy - r), Tw(ox + r), Tw(oy + r));
+      } else {
+        // Pie draws counterclockwise from the first radial to the second: start at the slice's end
+        ::Pie(g.dc(), Tw(ox - r), Tw(oy - r), Tw(ox + r), Tw(oy + r), Tw(ox + r * std::cos(a1)), Tw(oy - r * std::sin(a1)), Tw(ox + r * std::cos(a0)),
+              Tw(oy - r * std::sin(a0)));
+      }
       g.Restore(op, ob);
-      if (labels && label_on(ch.series[0], i)) {
-        const double am = (a0 + a1) / 2, lr = ch.type == ChartType::Doughnut ? r * 0.75 : r * 0.65;
+      if (labels && label_on(pd, i)) {
+        const std::wstring t = label_text(0, i, Wide(engine::LabelText(pd, se, v, i, se.Y()[i], val / total)));
+        const double tw = g.Width(t);
+        const int lp = engine::LabelPosOf(pd, i);
+        const double hole = std::clamp(ch.hole_size, 10, 90) / 100.0;
+        double lr = dough ? r * (1 + hole) / 2 : lp == 0 ? r * 0.5 : lp == 1 ? r - std::max(tw, lh) * 0.6 : r * 0.65;
+        bool out = !dough && lp == 3;
+        if (!dough && (lp < 0 || lp == 8)) {  // best fit: inside its slice when the text fits there
+          for (int q = 0; q < 4 && !out; ++q) {
+            const double qx = lr * std::cos(am) + (q & 1 ? 0.5 : -0.5) * tw, qy = lr * std::sin(am) + (q & 2 ? 0.5 : -0.5) * lh * 0.8;
+            double an = std::atan2(qy, qx) * 180 / kPi;  // clockwise from the slice's start
+            double from = std::fmod(ang - an + 720, 360);
+            out = std::hypot(qx, qy) > r || from > sweep;
+          }
+        }
+        if (out) lr = r + 3 * sc + std::max(tw, lh) / 2;
         double dx = 0, dy = 0;
-        label_shift(ch.series[0], i, &dx, &dy);
-        const double lx = cx + lr * std::cos(am) + dx, ly = cy - lr * std::sin(am) + dy;
-        g.Text(label_text(0, i, Wide(engine::FormatChartNumber(val, se.fmt))), lx - 40 * sc, ly - lh / 2, lx + 40 * sc, ly + lh / 2, 1, 1, false, RGB(255, 255, 255));
+        label_shift(pd, i, &dx, &dy);
+        const double lx = ox + lr * std::cos(am) + dx, ly = oy - lr * std::sin(am) + dy;
+        const COLORREF lc = ArgbRef(pd.label_font.color, RGB(0x40, 0x40, 0x40));
+        texts.push_back([=, &g] { g.Text(t, lx - 60 * sc, ly - lh / 2, lx + 60 * sc, ly + lh / 2, 1, 1, false, lc); });
       }
       ang -= sweep;
     }
@@ -598,6 +629,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       ::Ellipse(g.dc(), Tw(cx - r * hole), Tw(cy - r * hole), Tw(cx + r * hole), Tw(cy + r * hole));
       g.Restore(op, ob);
     }
+    for (const auto& f : texts) f();
     return;
   }
   // what each series is drawn at: its values, on top of the ones before them when stacked, shares when 100% stacked
@@ -981,7 +1013,22 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
           pts.push_back(POINT{Tw(p.first), Tw(p.second)});
         }
         if (!pts.empty()) {
-          if (engine::IsAreaType(types[si])) {
+          if (types[si] == ChartType::Bubble) {
+            // circles by the sizes, the largest a quarter of the plot's smaller side across (as on the screen)
+            double smax = 0;
+            for (double q : se.sizes) smax = std::isfinite(q) ? std::max(smax, std::fabs(q)) : smax;
+            const double rmax = std::min(px1 - px0, py1 - py0) * 0.125;
+            const COLORREF bf = g.Ink(Mix(color_of(si), RGB(255, 255, 255), (def && def->transparency ? def->transparency : 15) / 100.0));
+            HGDIOBJ op = g.UsePen(!(def && def->no_line), c, 0.75 * sc), ob = g.UseBrush(!(def && def->no_fill), bf);
+            for (int i = 0; i < m; ++i) {
+              const auto& q = centers[static_cast<size_t>(i)];
+              if (!std::isfinite(q.first)) continue;
+              const double sz = static_cast<size_t>(i) < se.sizes.size() && std::isfinite(se.sizes[static_cast<size_t>(i)]) ? std::fabs(se.sizes[static_cast<size_t>(i)]) : 0.0;
+              const double r = smax > 0 ? std::sqrt(sz / smax) * rmax : 4 * sc;
+              ::Ellipse(g.dc(), Tw(q.first - r), Tw(q.second - r), Tw(q.first + r), Tw(q.second + r));
+            }
+            g.Restore(op, ob);
+          } else if (engine::IsAreaType(types[si])) {
             std::vector<POINT> poly = pts;
             for (int i = m; i-- > 0;) {  // back along what it stands on
               if (!std::isfinite(tops[si][static_cast<size_t>(i)])) continue;
@@ -1006,7 +1053,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
                 for (size_t k = 0; k < ox.size(); ++k) curve.push_back(POINT{static_cast<LONG>(std::lround(ox[k])), static_cast<LONG>(std::lround(oy[k]))});
               }
               const std::vector<POINT>& line = curve.empty() ? pts : curve;
-              HGDIOBJ op = g.UsePen(true, def && def->line_color ? g.Ink(Cr(def->line_color)) : c, weight), ob = g.UseBrush(false, 0);
+              HGDIOBJ op = g.UsePen(true, def && def->line_color ? g.Ink(Cr(def->line_color)) : c, weight, def ? std::array<int, 6>{0, 2, 3, 1, 4, 5}[static_cast<size_t>(std::clamp(def->dash, 0, 5))] : 0), ob = g.UseBrush(false, 0);
               ::Polyline(g.dc(), line.data(), static_cast<int>(line.size()));
               g.Restore(op, ob);
             }
@@ -1084,19 +1131,16 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
               if (std::isfinite(y)) tp.push_back(to_paper(xd, y));
             }
             if ((def->trend_eq || def->trend_r2) && !tp.empty()) {
-              std::string t = def->trend_eq ? f.Equation() : std::string();
-              if (def->trend_r2) {
-                char r2[64];
-                std::snprintf(r2, sizeof r2, "R\xC2\xB2 = %.4f", f.r2);
-                t += (t.empty() ? "" : "  ") + std::string(r2);
-              }
               const double ex = tp.back().x / kTw, ey = tp.back().y / kTw;
-              g.Text(Wide(t), ex - 160 * sc, ey - lh - 2 * sc, ex, ey - 2 * sc, 2, 2, false, text);
+              const int lines = (def->trend_eq ? 1 : 0) + (def->trend_r2 ? 1 : 0);
+              double ly = ey - lh * lines - 2 * sc;
+              if (def->trend_eq) g.Text(Wide(f.Equation()), ex - 200 * sc, ly, ex, ly + lh, 2, 2, false, text), ly += lh;
+              if (def->trend_r2) g.Text(Wide(engine::RSquaredText(f.r2)), ex - 200 * sc, ly, ex, ly + lh, 2, 2, false, text);
             }
           }
         }
         if (tp.size() >= 2) {
-          HGDIOBJ op = g.UsePen(true, c, 1.25 * sc), ob = g.UseBrush(false, 0);
+          HGDIOBJ op = g.UsePen(true, c, 1.5 * sc, 2), ob = g.UseBrush(false, 0);
           ::Polyline(g.dc(), tp.data(), static_cast<int>(tp.size()));
           g.Restore(op, ob);
         }
@@ -1134,11 +1178,33 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
           const std::pair<double, double> p(centers[static_cast<size_t>(i)].first + dx, centers[static_cast<size_t>(i)].second + dy);
           const double y = se.Y()[i];
           if (!std::isfinite(p.first) || !std::isfinite(y)) continue;
-          const std::wstring t = label_text(si, i, Wide(engine::FormatChartNumber(y, se.fmt)));
-          if (bar && stacked) g.Text(t, p.first - 40 * sc, p.second - lh / 2, p.first + 40 * sc, p.second + lh / 2, 1, 1, false, RGB(255, 255, 255));
-          else if (horizontal) g.Text(t, p.first + 2 * sc, p.second - lh / 2, p.first + 80 * sc, p.second + lh / 2, 0, 1, false, text);
-          else if (y >= 0) g.Text(t, p.first - 40 * sc, p.second - lh - 2 * sc, p.first + 40 * sc, p.second - 2 * sc, 1, 2, false, text);
-          else g.Text(t, p.first - 40 * sc, p.second + 2 * sc, p.first + 40 * sc, p.second + lh + 2 * sc, 1, 0, false, text);
+          const double share = engine::IsPercentType(types[si]) ? tops[si][static_cast<size_t>(i)] - bases[si][static_cast<size_t>(i)] : -1;
+          const std::wstring t = label_text(si, i, Wide(engine::LabelText(*def, se, v, i, y, share)));
+          const int own = engine::LabelPosOf(*def, i), lp = own >= 0 ? own : engine::LabelPosDefault(types[si]);
+          const COLORREF lc = ArgbRef(def->label_font.color, RGB(0x40, 0x40, 0x40));
+          if (bar) {
+            // along the bar, from its base (where it stands) to its end (where the value is)
+            const double b0 = stacked ? bases[si][static_cast<size_t>(i)] : 0.0, b1 = tops[si][static_cast<size_t>(i)];
+            const double pb = (horizontal ? vx(b0) + dx : (on2(si) ? vy2(b0) : vy(b0)) + dy), pe = (horizontal ? vx(b1) + dx : (on2(si) ? vy2(b1) : vy(b1)) + dy);
+            const double dir = pe == pb ? (y < 0 ? (horizontal ? -1 : 1) : (horizontal ? 1 : -1)) : pe > pb ? 1 : -1;  // where the bar grows on paper
+            const double len = horizontal ? g.Width(t) : lh, gap2 = 2 * sc;
+            double c0 = (pb + pe) / 2;                                          // center
+            if (lp == 1) c0 = pe - dir * (gap2 + len / 2);                      // inside end
+            else if (lp == 2) c0 = pb + dir * (gap2 + len / 2);                 // inside base
+            else if (lp == 3) c0 = pe + dir * (gap2 + len / 2);                 // outside end
+            if (horizontal) g.Text(t, c0 - 60 * sc, p.second - lh / 2, c0 + 60 * sc, p.second + lh / 2, 1, 1, false, lc);
+            else g.Text(t, p.first - 60 * sc, c0 - lh / 2, p.first + 60 * sc, c0 + lh / 2, 1, 1, false, lc);
+          } else if (lp == 0) {
+            g.Text(t, p.first - 60 * sc, p.second - lh / 2, p.first + 60 * sc, p.second + lh / 2, 1, 1, false, lc);
+          } else if (lp == 4) {
+            g.Text(t, p.first - 120 * sc, p.second - lh / 2, p.first - 5 * sc, p.second + lh / 2, 2, 1, false, lc);
+          } else if (lp == 6) {
+            g.Text(t, p.first - 60 * sc, p.second - lh - 4 * sc, p.first + 60 * sc, p.second - 4 * sc, 1, 2, false, lc);
+          } else if (lp == 7) {
+            g.Text(t, p.first - 60 * sc, p.second + 4 * sc, p.first + 60 * sc, p.second + lh + 4 * sc, 1, 0, false, lc);
+          } else {
+            g.Text(t, p.first + 5 * sc, p.second - lh / 2, p.first + 120 * sc, p.second + lh / 2, 0, 1, false, lc);
+          }
         }
       }
     }

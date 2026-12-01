@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "engine/chart_layout.h"
+#include "formula/numfmt.h"
 
 #include "core/i18n.h"
 #include "engine/document.h"
@@ -2246,25 +2247,28 @@ double TrendFit::Eval(double x) const {
 std::string TrendFit::Equation() const {
   using K = model::TrendKind;
   if (!ok || c.size() < 2) return {};
-  auto num = [](double v) { return Short(v, 5); };
+  // numbers as General in six characters, a coefficient of 1 left out (Excel 16's PDF: y = 0.0065x\xC2\xB3 - 0.0358x\xC2\xB2 + 1.1648x,
+  // 1E+06x + 2E+07)
+  auto num = [](double v) { return formula::FormatGeneral(v, v < 0 ? 7 : 6); };
+  auto coef = [&](double v, const std::string& suffix) {
+    const std::string n = num(v);
+    return suffix.empty() ? n : n == "1" ? suffix : n == "-1" ? "-" + suffix : n + suffix;
+  };
   // " + 3" / " - 3" (nothing for a zero constant: a trendline with its intercept set to 0 reads "y = 2x")
-  auto term = [&](double v, const std::string& suffix) { return v == 0 && suffix.empty() ? std::string() : (v < 0 ? " - " : " + ") + num(std::fabs(v)) + suffix; };
+  auto term = [&](double v, const std::string& suffix) { return v == 0 && suffix.empty() ? std::string() : (v < 0 ? " - " : " + ") + coef(std::fabs(v), suffix); };
   switch (kind) {
-    case K::Linear: return "y = " + num(c[1]) + "x" + term(c[0], "");
+    case K::Linear: return "y = " + coef(c[1], "x") + term(c[0], "");
     case K::Exponential: return "y = " + num(c[0]) + "e^(" + num(c[1]) + "x)";
-    case K::Logarithmic: return "y = " + num(c[1]) + "ln(x)" + term(c[0], "");
-    case K::Power: return "y = " + num(c[0]) + "x^" + num(c[1]);
+    case K::Logarithmic: return "y = " + coef(c[1], "ln(x)") + term(c[0], "");
+    case K::Power: return "y = " + coef(c[0], "x^" + num(c[1]));
     case K::Polynomial: {
+      static const char* const kSup[] = {"", "", "\xC2\xB2", "\xC2\xB3", "\xE2\x81\xB4", "\xE2\x81\xB5", "\xE2\x81\xB6"};
       std::string s = "y = ";
       bool first = true;
       for (size_t k = c.size(); k-- > 0;) {
-        const std::string suf = k == 0 ? "" : (k == 1 ? "x" : "x^" + std::to_string(k));
-        if (first) {
-          s += num(c[k]) + suf;
-          first = false;
-        } else {
-          s += term(c[k], suf);
-        }
+        const std::string suf = k == 0 ? "" : k == 1 ? "x" : k <= 6 ? std::string("x") + kSup[k] : "x^" + std::to_string(k);
+        s += first ? coef(c[k], suf) : term(c[k], suf);
+        first = false;
       }
       return s;
     }
@@ -2563,6 +2567,43 @@ bool LegendReversed(const model::ChartObj& ch) {
   const bool beside = ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4;
   return beside && IsStackedType(ch.type) && (IsBarType(ch.type) || IsAreaType(ch.type));
 }
+
+int LabelShowOf(const model::ChartSeries& d, int point) {
+  const model::ChartPointFormat* pf = point >= 0 ? model::PointFormatOf(d, point) : nullptr;
+  return pf && pf->label_show >= 0 ? pf->label_show : d.label_show;
+}
+
+int LabelPosOf(const model::ChartSeries& d, int point) {
+  const model::ChartPointFormat* pf = point >= 0 ? model::PointFormatOf(d, point) : nullptr;
+  return pf && pf->label_pos >= 0 ? pf->label_pos : d.label_pos;
+}
+
+int LabelPosDefault(model::ChartType t) {
+  using T = model::ChartType;
+  if (t == T::Pie || t == T::Pie3D) return 8;
+  if (t == T::Doughnut || IsAreaType(t)) return 0;
+  if (IsBarType(t)) return IsStackedType(t) ? 0 : 3;
+  if (t == T::Radar || t == T::RadarMarkers || t == T::RadarFilled) return 3;
+  return 5;
+}
+
+// a data label's text: Value From Cells, Series Name, Category Name, Value, Percentage (Excel's order)
+std::string LabelText(const model::ChartSeries& d, const ChartSeriesValues& b, const ChartValues& v, int k, double value, double pct) {
+  std::string out;
+  auto add = [&](const std::string& t) {
+    if (!out.empty()) out += d.label_sep.empty() ? std::string(", ") : d.label_sep;
+    out += t;
+  };
+  const int show = LabelShowOf(d, k);
+  if ((show & 32) && k >= 0 && static_cast<size_t>(k) < b.label_texts.size()) add(b.label_texts[static_cast<size_t>(k)]);
+  if (show & 1) add(b.name);
+  if (show & 2) add(k >= 0 && static_cast<size_t>(k) < v.cats.size() ? v.cats[static_cast<size_t>(k)] : std::to_string(k + 1));
+  if ((show & 4) && std::isfinite(value)) add(FormatChartNumber(value, d.label_format.empty() ? b.fmt : d.label_format));
+  if ((show & 8) && pct >= 0) add(FormatChartNumber(pct, "0%"));
+  return out;
+}
+
+std::string RSquaredText(double r2) { return "R\xC2\xB2 = " + formula::FormatGeneral(r2, 6); }
 
 bool CrossInside(const model::ChartAxisFormat& a, double lo, double hi, double* at) {
   if (a.log || a.crosses == 2) return false;

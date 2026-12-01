@@ -90,6 +90,11 @@ RULES = [
          "nameless controls no test could find.",
          r"\bImGui::(Begin)?Combo\s*\(",
          files=["apps/**/*.cpp", "src/ui/**/*.cpp", "src/ui/**/*.h"]),
+    Rule("push-font-size",
+         "PushFont takes a size before the screen's scale (style.FontSizeBase); GetFontSize() is after it, so on a screen "
+         "at 150% or 200% the text or icon was that much too big (a pie's labels beside a column's).",
+         r"PushFont\([^;]*GetFontSize\(\)",
+         files=["apps/**/*.cpp", "src/ui/**/*.cpp"]),
     Rule("radio-state",
          "Option buttons go through ui::RadioButton (yc_ui_items.h), which tells ui.items which one is chosen "
          "(checked): ImGui::RadioButton tells the test hooks nothing, and no test could read a dialog's option.",

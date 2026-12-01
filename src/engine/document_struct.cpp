@@ -2301,6 +2301,7 @@ uint32_t Document::AddNewChart(uint32_t sheet, model::ChartObj c) {
   using T = model::ChartType;
   if (c.legend_pos == 0 && (c.type == T::Radar || c.type == T::RadarMarkers || c.type == T::RadarFilled)) c.legend_pos = 2;
   if (IsScatterType(c.type)) c.cat_axis.gridlines = true;
+  if (c.type == T::Doughnut && c.hole_size == 50) c.hole_size = 75;
   return AddChart(sheet, std::move(c));
 }
 

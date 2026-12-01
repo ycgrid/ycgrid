@@ -201,6 +201,14 @@ int AxisDivisions(const model::ChartObj& ch, double w, double h, bool across, bo
 // the legend lists the last series first: clustered bars (the last is on top), stacked columns and areas with the legend beside
 // them (Excel 16's PDF)
 bool LegendReversed(const model::ChartObj& ch);
+// a data label's own options, or its series'; its place when neither says (0 center, 3 outside end, 5 right, 8 best fit: by the
+// series' type, Excel 16's, measured), its text (Value From Cells, Series Name, Category Name, Value, Percentage: Excel's order)
+int LabelShowOf(const model::ChartSeries& d, int point);
+int LabelPosOf(const model::ChartSeries& d, int point);
+int LabelPosDefault(model::ChartType series_type);
+std::string LabelText(const model::ChartSeries& d, const ChartSeriesValues& b, const ChartValues& v, int k, double value, double pct);
+// a trendline's R squared as its equation's numbers are written
+std::string RSquaredText(double r2);
 // where the other axis crosses a value axis that goes from lo to hi, when that is inside it (0 unless crosses_at says otherwise):
 // the axis' line and its labels Next to Axis are there
 bool CrossInside(const model::ChartAxisFormat& a, double lo, double hi, double* at);

@@ -1617,7 +1617,7 @@ void PickFont(const Item& it, const std::string& fam) {
 // one font name in the Font box, drawn in its own typeface (Excel), so fonts are picked by how they look
 bool FontEntry(const std::string& fam, const std::string& shown, bool selected) {
   ImFont* f = CellFont(fam, false, false);
-  ImGui::PushFont(f ? f : ImGui::GetFont(), ImGui::GetFontSize() * 1.15f);
+  ImGui::PushFont(f ? f : ImGui::GetFont(), ImGui::GetStyle().FontSizeBase * 1.15f);
   const bool hit = ImGui::Selectable((shown + "##" + fam).c_str(), selected);
   ImGui::PopFont();
   return hit;

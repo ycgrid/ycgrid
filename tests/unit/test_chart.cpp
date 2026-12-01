@@ -91,7 +91,7 @@ TEST_CASE("Trendline fits match Excel's LINEST / LOGEST") {
   REQUIRE(po.ok);
   CHECK(po.c[2] == Approx(1));
   CHECK(po.c[1] == Approx(-3));
-  CHECK(po.Equation() == "y = 1x^2 - 3x + 1");
+  CHECK(po.Equation() == "y = x\xC2\xB2 - 3x + 1");
   // y = 3 x^1.5
   double yw[5];
   for (int i = 0; i < 5; ++i) yw[i] = 3 * std::pow(x[i], 1.5);
@@ -625,4 +625,31 @@ TEST_CASE("how many units a value axis gets by the chart's size, title and legen
   CHECK(yc::engine::MajorTickOf(ch, ch.cat_axis, true) == 0);
   ch.type = yc::model::ChartType::Area;
   CHECK(yc::engine::MajorTickOf(ch, ch.cat_axis, true) == 2);
+}
+
+TEST_CASE("a trendline's equation is written as Excel 16 writes it (its PDF)") {
+  yc::engine::TrendFit f;
+  f.ok = true;
+  f.kind = TrendKind::Linear;
+  auto eq = [&](std::vector<double> c) {
+    f.c = std::move(c);
+    return f.Equation();
+  };
+  CHECK(eq({-0.11643, 1.2948}) == "y = 1.2948x - 0.1164");
+  CHECK(eq({4883.6, 1294.8}) == "y = 1294.8x + 4883.6");
+  CHECK(eq({-0.00011643, 0.0012948}) == "y = 0.0013x - 0.0001");
+  CHECK(eq({-1.1643e-06, 1.2948e-05}) == "y = 1E-05x - 1E-06");
+  CHECK(eq({1.9884e7, 1.2948e6}) == "y = 1E+06x + 2E+07");
+  CHECK(eq({-101.44, 15.985}) == "y = 15.985x - 101.44");
+  CHECK(eq({3, 1}) == "y = x + 3");
+  CHECK(eq({0, -1}) == "y = -x");
+  f.kind = TrendKind::Polynomial;
+  CHECK(eq({0.335, 1.1648, -0.035844, 0.0064646}) == "y = 0.0065x\xC2\xB3 - 0.0358x\xC2\xB2 + 1.1648x + 0.335");
+  CHECK(eq({2.0335e7, 1.1648e6, -35844, 6464.6}) == "y = 6464.6x\xC2\xB3 - 35844x\xC2\xB2 + 1E+06x + 2E+07");
+  CHECK(yc::engine::RSquaredText(0.88371) == "R\xC2\xB2 = 0.8837");
+  CHECK(yc::engine::RSquaredText(1) == "R\xC2\xB2 = 1");
+  CHECK(yc::engine::LabelPosDefault(ChartType::Line) == 5);
+  CHECK(yc::engine::LabelPosDefault(ChartType::ColumnStacked) == 0);
+  CHECK(yc::engine::LabelPosDefault(ChartType::ColumnClustered) == 3);
+  CHECK(yc::engine::LabelPosDefault(ChartType::Pie) == 8);
 }

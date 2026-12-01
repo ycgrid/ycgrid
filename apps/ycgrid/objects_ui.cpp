@@ -1508,14 +1508,9 @@ const model::ChartFont& LabelFontOf(const model::ChartSeries& d, int pt) {
   const model::ChartPointFormat* pf = pt >= 0 ? PointFmt(d, pt) : nullptr;
   return pf && pf->label_font_set ? pf->label_font : d.label_font;
 }
-int LabelShowOf(const model::ChartSeries& d, int pt) {
-  const model::ChartPointFormat* pf = pt >= 0 ? PointFmt(d, pt) : nullptr;
-  return pf && pf->label_show >= 0 ? pf->label_show : d.label_show;
-}
-int LabelPosOf(const model::ChartSeries& d, int pt) {
-  const model::ChartPointFormat* pf = pt >= 0 ? PointFmt(d, pt) : nullptr;
-  return pf && pf->label_pos >= 0 ? pf->label_pos : d.label_pos;
-}
+using engine::LabelPosOf;
+using engine::LabelShowOf;
+using engine::LabelText;
 // a point's own format record (added when it has none yet)
 model::ChartPointFormat& PointFormatRef(model::ChartSeries& se, int point) {
   auto it = std::find_if(se.points.begin(), se.points.end(), [&](const model::ChartPointFormat& q) { return q.index == point; });
@@ -1574,22 +1569,6 @@ void DrawLabelAt(ImDrawList* dl, const model::ChartSeries& d, int pt, const std:
   ChartUnderline(dl, LabelFontOf(d, pt), ImVec2(p.x + key, p.y), ImVec2(ts.x - key, ts.y), col);
 }
 
-// a data label's text: Value From Cells, Series Name, Category Name, Value, Percentage (Excel's order)
-std::string LabelText(const model::ChartSeries& d, const SeriesBuf& b, const engine::ChartValues& v, int k, double value, double pct) {
-  std::string out;
-  auto add = [&](const std::string& t) {
-    if (!out.empty()) out += d.label_sep.empty() ? std::string(", ") : d.label_sep;
-    out += t;
-  };
-  const int show = LabelShowOf(d, k);
-  if ((show & 32) && k >= 0 && static_cast<size_t>(k) < b.label_texts.size()) add(b.label_texts[static_cast<size_t>(k)]);
-  if (show & 1) add(b.name);
-  if (show & 2) add(k >= 0 && static_cast<size_t>(k) < v.cats.size() ? v.cats[static_cast<size_t>(k)] : std::to_string(k + 1));
-  if ((show & 4) && std::isfinite(value)) add(engine::FormatChartNumber(value, d.label_format.empty() ? b.fmt : d.label_format));
-  if ((show & 8) && pct >= 0) add(engine::FormatChartNumber(pct, "0%"));
-  return out;
-}
-
 // pies and doughnuts, wedge by wedge: each slice's own color, explosion and label (Format Data Point); a doughnut has a
 // ring per series, the first innermost
 void DrawPies(ImDrawList* dl, ChartCache& cc, const ChartObj& ch, ImVec2 pos, ImVec2 size, const std::function<ImU32(size_t, int)>& slice_col) {
@@ -1612,7 +1591,9 @@ void DrawPies(ImDrawList* dl, ChartCache& cc, const ChartObj& ch, ImVec2 pos, Im
   }
   maxe = std::clamp(maxe, 0.0f, 400.0f);
   const ImVec2 c = pos + size * 0.5f;
-  const float R = std::min(size.x, size.y) * 0.45f / (1.0f + maxe / 100.0f);
+  bool labels = false;  // room for the labels that go outside
+  for (size_t i : rings) labels = labels || (!dough && i < ch.series.size() && ch.series[i].data_labels);
+  const float R = std::min(size.x, size.y) * (labels ? 0.38f : 0.45f) / (1.0f + maxe / 100.0f);
   const float hole = dough ? std::clamp(ch.hole_size, 10, 90) / 100.0f : 0.0f;
   hit.pie_c = c;
   hit.pie_r = R * (1.0f + maxe / 100.0f);
@@ -1675,7 +1656,7 @@ void DrawPies(ImDrawList* dl, ChartCache& cc, const ChartObj& ch, ImVec2 pos, Im
         if (!t.empty()) {
           const model::ChartFont& lf = LabelFontOf(d, k);
           const int lpos = LabelPosOf(d, k);
-          ImGui::PushFont(ChartFontOf(lf), ImGui::GetFontSize() * (lf.size > 0 ? lf.size / 9.0f : 1.0f));
+          ImGui::PushFont(ChartFontOf(lf), ImGui::GetStyle().FontSizeBase * (lf.size > 0 ? lf.size / 9.0f : 1.0f));
           const float key = (LabelShowOf(d, k) & 16) ? ImGui::GetFontSize() * 0.6f + S(3) : 0.0f;
           const ImVec2 ts = ImGui::CalcTextSize(t.c_str()) + ImVec2(key, 0);
           ImVec2 lc;
@@ -1683,11 +1664,24 @@ void DrawPies(ImDrawList* dl, ChartCache& cc, const ChartObj& ch, ImVec2 pos, Im
             case 0: lc = at(o, dough ? (r_in + r_out) * 0.5f : r_out * 0.5f, mid); break;                        // center
             case 1: lc = at(o, r_out - std::max(ts.x, ts.y) * 0.6f, mid); break;                              // inside end
             case 3: lc = at(o, r_out + S(4) + std::max(ts.x, ts.y) * 0.5f, mid); break;                         // outside end
-            default: lc = at(o, dough ? (r_in + r_out) * 0.5f : r_out * 0.65f, mid); break;                       // best fit
+            default: {                                                                                             // best fit
+              lc = at(o, dough ? (r_in + r_out) * 0.5f : r_out * 0.65f, mid);
+              if (dough) break;
+              // outside the slice when the text doesn't fit in it
+              bool fits = true;
+              for (int q = 0; q < 4 && fits; ++q) {
+                const ImVec2 v = lc + ImVec2((q & 1 ? 0.5f : -0.5f) * ts.x, (q & 2 ? 0.5f : -0.5f) * ts.y * 0.8f) - o;
+                const float rr = std::sqrt(v.x * v.x + v.y * v.y);
+                float an = std::atan2(v.x, -v.y);
+                while (an < a) an += kTau;
+                fits = rr <= r_out && an <= a + sweep;
+              }
+              if (!fits) lc = at(o, r_out + S(4) + std::max(ts.x, ts.y) * 0.5f, mid);
+              break;
+            }
           }
           const ImVec2 tp = ImFloor(lc - ts * 0.5f);
-          const bool outside = lpos == 3;
-          ImU32 tcol = outside ? IM_COL32(0x40, 0x40, 0x40, 255) : (lpos < 0 && !dough ? IM_COL32_WHITE : IM_COL32(0x40, 0x40, 0x40, 255));
+          ImU32 tcol = IM_COL32(0x40, 0x40, 0x40, 255);
           if (lf.color) tcol = ArgbCol(lf.color);
           const ImVec2 edge = at(o, r_out, mid);
           DrawLabelAt(dl, d, k, t, tp, ts, key, tcol, slice_col(i, k), ImRect(edge, edge), hit.frame);
@@ -2720,6 +2714,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       else ImPlot::PlotLine(label, xs, ys, cnt, sp);
     };
     // a data label beside a point or in a column (Format Data Labels > Label Position)
+    const ImRect outer_clip(cdl->GetClipRectMin(), cdl->GetClipRectMax());  // (the cells shown: a label under them was drawn over the status bar)
     auto put_label = [&](size_t i, const std::string& contents, ImRect box, bool bar, bool negative, int pos_default, int pt) {
       const std::string& t = LabelOwnText(cc.v, i, pt, contents);
       if (t.empty()) return;
@@ -2752,7 +2747,6 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
           else if (lp == 3) y = end + dir * g - (up ? ts.y : 0);
           tp = ImVec2(c.x - ts.x * 0.5f, y);
         }
-        if (lp == 0 || lp == 1 || lp == 2) col = IM_COL32_WHITE;
       } else {
         switch (lp) {
           case 0: tp = c - ts * 0.5f; break;                                   // center
@@ -2763,7 +2757,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         }
       }
       if (lf.color) col = ArgbCol(lf.color);
-      pdl->PushClipRect(hit.frame.Min, hit.frame.Max, false);  // a label dragged out of the plot area stays in the chart
+      pdl->PushClipRect(ImMax(hit.frame.Min, outer_clip.Min), ImMin(hit.frame.Max, outer_clip.Max), false);  // a label dragged out of the plot area stays in the chart (and in the cells)
       DrawLabelAt(pdl, ds, pt, t, tp, ts, key, col, color_of(i, series[i]), box, hit.frame);
       pdl->PopClipRect();
       if (i < hit.labels.size()) {
@@ -3055,12 +3049,10 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
             if ((t.eq || t.r2) && !tx.empty()) {
               std::string txt = t.eq ? f.Equation() : std::string();
               if (t.r2) {
-                char r2[64];
-                std::snprintf(r2, sizeof r2, "R\xC2\xB2 = %.4f", f.r2);
-                txt += (txt.empty() ? "" : "\n") + std::string(r2);
+                txt += (txt.empty() ? "" : "\n") + engine::RSquaredText(f.r2);
               }
               const double ax = horizontal ? ty.back() : tx.back(), ay = horizontal ? tx.back() : ty.back();
-              ImPlot::Annotation(ax, ay, ImVec4(1, 1, 1, 0.85f), ImVec2(-8, -8 - 30.0f * static_cast<float>(ti)), true, "%s", txt.c_str());
+              ImPlot::Annotation(ax, ay, ImVec4(0, 0, 0, 0), ImVec2(-8, -8 - 30.0f * static_cast<float>(ti)), true, "%s", txt.c_str());
             }
           }
         }
@@ -3069,7 +3061,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
           // Excel's trendline: a dotted line in the series' color
           std::vector<ImVec2> pts;
           for (size_t k = 0; k < tx.size(); ++k) pts.push_back(std::isfinite(ty[k]) ? px(tx[k], ty[k]) : ImVec2(NAN, NAN));
-          DashedPolyline(pdl, pts, col, 1.5f, 2);
+          DashedPolyline(pdl, pts, col, 1.5f * kPtPx * font_scale * ui::Dpi(), 2);
           for (size_t k = 0; k < tx.size(); k += 4) {
             if (!std::isfinite(ty[k])) continue;
             hit.trend[i].push_back(px(tx[k], ty[k]));
