@@ -1194,6 +1194,8 @@ _TYPE_TO_XL = {0: 4, 1: 65, 2: 51, 3: 52, 4: 57, 5: -4169, 6: 1, 7: 5, 8: -4120,
                20: -4100, 21: 54, 22: 55, 23: 60, 24: -4101, 25: -4098, 26: -4102, 27: 83, 28: 84, 29: 85, 30: 140,
                31: 53, 32: 58, 33: 59, 34: 63, 35: 64, 36: 66, 37: 67, 38: 76, 39: 77, 40: 74, 41: 75, 42: 72, 43: 73, 44: 15, 45: 88,
                46: 68, 47: 71, 48: 90, 49: 91}
+# exploded pies and doughnuts (xlPieExploded 69, xl3DPieExploded 70, xlDoughnutExploded 80): the plain type, its slices out
+_EXPLODED = {69: 7, 70: 26, 80: 8}
 _COMBO_TYPES = {0, 1, 2, 3, 5, 6}  # line, line with markers, columns, scatter and area combine in one chart
 # XlTrendlineType <-> TrendKind
 _TREND_IN = {-4132: 1, 5: 2, -4133: 3, 3: 4, 4: 5, 6: 6}
@@ -1765,7 +1767,9 @@ class _TickLabels:
 
     @property
     def NumberFormat(self):  # noqa: N802
-        return self._a._c._get()[self._a._p + "_format"] or "General"
+        d = self._a._c._get()
+        # (a 100% chart's value axis is in percent)
+        return d[self._a._p + "_format"] or ("0%" if self._a._p == "val" and d.get("type") in (31, 33, 35, 37, 39) else "General")
 
     @NumberFormat.setter
     def NumberFormat(self, v):  # noqa: N802
@@ -2232,6 +2236,8 @@ class _Axis:
 
     @property
     def AxisBetweenCategories(self):  # noqa: N802
+        if self._c._get().get("type") in (6, 38, 39):
+            return False  # area charts reach both edges of the plot
         return bool(self._get("between", True))
 
     @AxisBetweenCategories.setter
@@ -2796,7 +2802,7 @@ class _SeriesLine:
 
     @property
     def Weight(self):  # noqa: N802
-        return self._s._get().get("line_weight") or (0.75 if _filled(self._s) else 1.5)
+        return self._s._get().get("line_weight") or (0.75 if _filled(self._s) else 2.25)
 
     @Weight.setter
     def Weight(self, v):  # noqa: N802
@@ -4198,14 +4204,22 @@ class Chart:
 
     @property
     def ChartType(self):  # noqa: N802
-        return _TYPE_TO_XL.get(self._get()["type"], 4)
+        d = self._get()
+        if d["type"] in (7, 8, 26) and d["series"] and d["series"][0].get("explosion", 0) > 0:
+            return {t: x for x, t in _EXPLODED.items()}[d["type"]]
+        return _TYPE_TO_XL.get(d["type"], 4)
 
     @ChartType.setter
     def ChartType(self, v):  # noqa: N802
-        t = _XL_TO_TYPE.get(int(v))
+        t = _XL_TO_TYPE.get(int(v), _EXPLODED.get(int(v)))
         if t is None:
             raise UnsupportedError(f"Unsupported chart type: {v}")
+        out = t in (7, 8, 26) and self.ChartType in _EXPLODED
         self._set(type=t)
+        if out or int(v) in _EXPLODED:
+            # (Excel: an exploded type pulls every slice out by 25%, the plain one puts them back)
+            for i in range(len(self._get()["series"])):
+                Series(self, i).Explosion = 25 if int(v) in _EXPLODED else 0
 
     def ChartGroups(self, Index=None):  # noqa: N802,N803
         return ChartGroup(self)
@@ -4431,6 +4445,8 @@ class Chart:
         if int(Index1) == 2 and int(Index2) == 2:
             volume = d.get("type") in (48, 49) and len(d["series"]) >= 4  # a volume stock chart: the prices on it
             return bool(d.get("val2_visible", True)) and (volume or any(s.get("axis_group") == 1 for s in d["series"]))
+        if d.get("type") in (7, 8, 46, 47) or (d.get("type") in (10, 11, 12) and int(Index1) == 1):
+            return False  # a pie or doughnut has no axes, a radar chart a value axis only
         return bool(d[("val" if int(Index1) == 2 else "cat") + "_visible"])
 
     @property
@@ -4646,13 +4662,16 @@ class ChartObjects:
         if Name:
             p["name"] = str(Name)
         if ChartType is not None:
-            p["type"] = _XL_TO_TYPE.get(int(ChartType), 2)
+            p["type"] = _XL_TO_TYPE.get(int(ChartType), _EXPLODED.get(int(ChartType), 2))
         else:
             p["type"] = 2
         if Source is not None:
             p["source"] = _addr(Source)
         d = _rq("chart.add", sheet=self._sheet, **p)
-        return ChartObject(self._sheet, d["name"])
+        co = ChartObject(self._sheet, d["name"])
+        if ChartType is not None and int(ChartType) in _EXPLODED:
+            co.Chart.ChartType = ChartType
+        return co
 
     @property
     def Count(self):  # noqa: N802
@@ -4868,6 +4887,27 @@ class _TextRange:
 
     def Characters(self, Start=None, Length=None):  # noqa: N802,N803
         return self
+
+    @property
+    def ParagraphFormat(self):  # noqa: N802
+        return _ParagraphFormat(self._s)
+
+
+class _ParagraphFormat:
+    """TextRange.ParagraphFormat: the alignment of a shape's text (msoAlignLeft 1, msoAlignCenter 2, msoAlignRight 3)."""
+
+    def __init__(self, shape):
+        self._s = shape
+
+    @property
+    def Alignment(self):  # noqa: N802
+        return int(self._s._get()["halign"]) + 1
+
+    @Alignment.setter
+    def Alignment(self, v):  # noqa: N802
+        if int(v) not in (1, 2, 3):
+            raise UnsupportedError("A shape's text is aligned left (1), center (2) or right (3)")
+        self._s._set(halign=int(v) - 1)
 
 
 class _TextFrame:
@@ -5683,8 +5723,26 @@ class Shapes:
         return [o for _, o in sorted(items, key=lambda t: t[0])]
 
     def AddChart2(self, Style=-1, XlChartType=51, Left=None, Top=None, Width=None, Height=None, NewLayout=True):  # noqa: N802,N803
-        co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType)
+        co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType, Source=self._selected_data())
         return _Shape(co)
+
+    def _selected_data(self):
+        """The cells AddChart plots, as Excel's: the selection, the data around one cell; None when they are empty."""
+        from . import excel
+
+        try:
+            if excel.ActiveSheet._id != self._sheet:
+                return None
+            sel = excel.Selection
+            if not hasattr(sel, "CurrentRegion"):
+                return None
+            if int(sel.Areas.Count) == 1 and int(sel.CountLarge) == 1:
+                sel = sel.CurrentRegion
+            if not excel.Application.WorksheetFunction.CountA(sel):
+                return None
+            return sel
+        except Exception:  # noqa: BLE001 - no selection to plot (a chart sheet, a shape selected)
+            return None
 
     def AddChart(self, XlChartType=None, Left=None, Top=None, Width=None, Height=None, NewLayout=None):  # noqa: N802,N803
         """Excel's older Shapes.AddChart: the chart type first (AddChart2 puts a chart style before it); a clustered

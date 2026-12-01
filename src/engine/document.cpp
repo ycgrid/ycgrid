@@ -1613,6 +1613,13 @@ std::string Document::GetInputText(uint32_t sheet, uint32_t r, uint32_t c) const
     if (std::string t = DataTableText(*s, r, c); !t.empty()) return t;
   }
   const Value& v = s->GetValue(r, c);
+  if (v.IsString()) {
+    // a table's header is text whatever it looks like: edited as it is (Excel 16, measured by keys: 7 in a header, F2, Home,
+    // 1 is 17, it was 1'7)
+    for (const model::Table& t : *s->tables) {
+      if (t.header && r == t.range.r0 && c >= t.range.c0 && c <= t.range.c1) return std::string(v.str());
+    }
+  }
   const model::Style& st = wb_.styles->Get(s->GetStyle(r, c));
   const std::string& code = wb_.styles->NumberFormat(st);
   return InputTextOf(v, code);

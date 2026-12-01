@@ -264,6 +264,70 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(ws.Range("A1:B3").Value, [[3, 4], [3, 4], [6, 6]])
 
+    def test_a_new_sheets_number_goes_on_from_every_sheet_made(self):
+        from yc import excel
+
+        a = excel.Worksheets.Add()
+        n = int(a.Name.replace("Sheet", ""))
+        excel.Application.DisplayAlerts = False
+        a.Delete()
+        b = excel.Worksheets.Add()
+        self.assertEqual(b.Name, f"Sheet{n + 1}")  # (Excel 16, measured: the deleted sheet's number isn't used again)
+        b.Copy(Before=b)
+        c = excel.Worksheets(b.Name + " (2)")
+        d = excel.Worksheets.Add()
+        self.assertEqual(d.Name, f"Sheet{n + 3}")
+        for x in (b, c, d):
+            x.Delete()
+        self.ws.Activate()
+
+    def test_a_charts_defaults_are_its_types(self):
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["m", "a", "b"], ["x", 1, 2], ["y", 3, 4], ["z", 5, 6]]
+        ws.Range("A1:C4").Select()
+        made = {}
+        for t in (excel.xlColumnClustered, excel.xlBarClustered, excel.xlColumnStacked, excel.xlBarStacked100):
+            ch = ws.Shapes.AddChart2(-1, t).Chart  # (the selected cells, as Excel's)
+            self.assertEqual(ch.SeriesCollection().Count, 2)
+            made[t] = (ch.ChartGroups(1).GapWidth, ch.ChartGroups(1).Overlap)
+        self.assertEqual(list(made.values()), [(219, -27), (182, 0), (150, 100), (150, 100)])  # Excel 16, measured
+        ch.ChartGroups(1).GapWidth = 40
+        self.assertEqual(ch.ChartGroups(1).GapWidth, 40)
+        ch = ws.Shapes.AddChart2(-1, 69).Chart  # xlPieExploded: a pie (it was a column chart)
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (69, 25))
+        self.assertFalse(ch.HasAxis(excel.xlCategory))
+        ch.ChartType = excel.xlPie
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (excel.xlPie, 0))
+        ch = ws.Shapes.AddChart2(-1, excel.xlAreaStacked100).Chart
+        self.assertEqual(ch.Axes(2).TickLabels.NumberFormat, "0%")
+        self.assertFalse(ch.Axes(1).AxisBetweenCategories)
+        ws.Range("H20").Select()
+        self.assertEqual(ws.Shapes.AddChart2(-1, excel.xlLine).Chart.SeriesCollection().Count, 0)
+        for k in range(ws.ChartObjects().Count, 0, -1):
+            ws.ChartObjects(k).Delete()
+
+    def test_a_note_from_python_shows_its_text_alone(self):
+        ws = self.ws
+        ws.Range("A1").AddComment("a note")
+        note = ws.Range("A1").Comment
+        self.assertEqual(note.Text(), "a note")
+        self.assertEqual(note._d["author"], "")  # (the window drew a "Python:" line over it, Excel none)
+        self.assertEqual(note.Author, __import__("yc").excel.Application.UserName)
+        note.Text("another")
+        self.assertEqual((ws.Range("A1").Comment.Text(), ws.Range("A1").Comment._d["author"]), ("another", ""))
+
+    def test_a_shapes_text_is_aligned_by_its_paragraph_format(self):
+        ws = self.ws
+        sh = ws.Shapes.AddShape(1, 10, 10, 100, 50)
+        sh.TextFrame2.TextRange.Text = "text"
+        for v, h in ((1, -4131), (2, -4108), (3, -4152)):
+            sh.TextFrame2.TextRange.ParagraphFormat.Alignment = v
+            self.assertEqual(sh.TextFrame2.TextRange.ParagraphFormat.Alignment, v)
+            self.assertEqual(sh.TextFrame.HorizontalAlignment, h)
+        sh.Delete()
+
 
 if __name__ == "__main__":
     unittest.main()

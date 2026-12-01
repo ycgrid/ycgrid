@@ -44,16 +44,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Formulas: a name read through a sheet (`Data!Rate`, or `Data!A` a Replace made of `Data!A1`) whose sheet is deleted
   is the workbook's name in Excel 16 (`=SUM(Book1!A:A3)`, #NAME? while no such name exists; measured 2026-11-21);
   YCGrid makes it #REF! (`=SUM(#REF!:A3)`).
-- Table Design > Total Row off and on again: Excel 16 brings back a formula typed into the totals row (`=MAX(D3:D6)`,
-  its `totalsRowFunction` "custom"), measured 2026-11-28; YCGrid brings back the functions chosen in the row's lists
-  and the labels, and puts the column's default (`SUBTOTAL(109,...)`) where a typed formula was. Keeping it needs the
-  formula in `TableColumn` (a `.ycg` field) walked by `model/ref_texts.h` as the table's cells move: to decide.
-- Review > New Note (Shift+F2): Excel 16 starts the note's text with the author's name in bold and a line break
-  (`UserName:` then the typing), and `Comment.Text` reads it back with that line (measured by keys 2026-11-28; a note made
-  by `AddComment("abc")` has none, its `Author` still the user). YCGrid keeps the author apart (`CellNote::author`) and
-  draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
-  line and the line can't be edited away. Matching it needs the author line kept as the note's own text, with its
-  bold run, in the model and the `.ycg` file: to decide.
 - Home > Fill and `Range.AutoFill` without a type, filled sideways from one column (each line a single cell): Excel 16
   copies a number from one cell (`B2` to `B2:D2`, `B2:B6` to `B2:D6`, `B1:B6` with a text in B1) but makes a series
   when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
@@ -129,6 +119,16 @@ These are not differences to fix; they stay:
 - A range typed down 1,048,576 rows (`=SUM(B1:C1048576)`) stays as typed; Excel writes it back as whole columns
   (`=SUM(B:C)`, measured). A YCGrid sheet may grow past Excel's 1,048,576 rows, where the two mean different cells.
   (A range across the whole width does become whole rows, as in Excel: `A1:XFD2` is `1:2`.)
+- Table Design > Total Row off and on again: Excel 16 brings back a formula typed into the totals row (`=MAX(D3:D6)`,
+  its `totalsRowFunction` "custom"), measured 2026-11-28; YCGrid brings back the functions chosen in the row's lists
+  and the labels, and puts the column's default (`SUBTOTAL(109,...)`) where a typed formula was. Kept: a typed
+  formula in a totals row is rare, switching the row off and on rarer, and Undo brings it back.
+- Review > New Note (Shift+F2): Excel 16 starts the note's text with the author's name in bold and a line break
+  (`UserName:` then the typing), and `Comment.Text` reads it back with that line (measured by keys 2026-11-28; a note made
+  by `AddComment("abc")` has none, its `Author` still the user). YCGrid keeps the author apart (`CellNote::author`) and
+  draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
+  line and the line can't be edited away. Kept: the box looks the same, and a script
+  that reads a note gets what was typed.
 - Home > Share (screenshots of cells, sheets and windows) and Ctrl+Shift+S.
 - Page Layout > Print group (Print, Export to PDF).
 - View > Freeze Center Columns, the Python group, containers and layouts; the Trading and Developer > Code groups.
@@ -234,6 +234,11 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Access keys (Alt + a letter, or the letter alone off a text box) for the remaining options of dialogs (decided
+  2026-12-01): Paste Special, Insert and Delete, Go To and Go To Special, Find and Replace, Sort, Remove Duplicates, Text to
+  Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
+  about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
+  dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
 - Trading code in YCGrid (decided 2026-11-29, [ADR 0015](adr/0015-trading-code-is-the-developers.md)): a market data
   feed handler, a bar builder, a market simulator or backtester, an order manager, a risk manager, positions and P&L.
   YCGrid is the screen and its speed; no one version fits every market (0.001 BTC or whole lots, tick tables,

@@ -504,6 +504,7 @@ ALLOWED = [
     ("*", "delete_row_keys", r"entire rows or columns, and also other cells", "Excel 16 refuses Ctrl+- over whole rows among other cells (measured by keys 2026-12-01)"),
     ("*", "filter_toggle", r"can't be applied to the selected range",
      "Excel 16 makes no filter on blank cells with nothing beside them and shows this message (measured by keys 2026-12-01)"),
+    ("*", "cmd:ToggleFilter", r"can't be applied to the selected range", "Data > Filter on blank cells: the same message"),
     ("*", "filter_toggle", r"can't be used on multiple selections", "Excel 16 filters nothing over several areas (measured by keys 2026-12-01)"),
     ("*", "delete_row_keys", r"overlapping selections", "Excel 16 refuses Ctrl+- over areas that overlap (measured by keys 2026-12-01)"),
     ("*", "delete*", r"do that to a merged cell", "Excel 16 refuses Delete over whole rows or a Shift+click's area that cuts a merged cell (measured by clicks 2026-12-01)"),

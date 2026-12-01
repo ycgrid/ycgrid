@@ -597,8 +597,8 @@ MV ChartToMV(uint32_t sheet, const ChartObj& c) {
   manual("plot_rect", c.plot_rect);
   x.Set("z", MV::Int(c.z));
   x.Set("bin_width", MV::Double(c.bin_width));
-  x.Set("gap_width", MV::Int(c.gap_width));
-  x.Set("overlap", MV::Int(c.overlap));
+  x.Set("gap_width", MV::Int(engine::GapOf(c)));
+  x.Set("overlap", MV::Int(engine::OverlapOf(c)));
   x.Set("first_slice_angle", MV::Int(c.first_slice_angle));
   x.Set("hole_size", MV::Int(c.hole_size));
   x.Set("bin_count", MV::Int(c.bin_count));

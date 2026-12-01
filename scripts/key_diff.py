@@ -87,8 +87,22 @@ def sheet_empty(ws):
     pass
 
 
+def sheet_protected(ws):  # an order sheet: only B2:C4 may be typed into
+    put(ws, LIST)
+    ws.Range("B2:C4").Locked = False
+    ws.Protect()
+
+
+def sheet_validated(ws):  # a list and a range to type into
+    put(ws, LIST)
+    ws.Range("A2:A6").Validation.Add(3, 1, 1, "AAPL,MSFT,TSMC")
+    ws.Range("B2:B6").Validation.Add(1, 1, 1, "1", "100")
+
+
 SHEETS = {"list": sheet_list, "gaps": sheet_gaps, "holes": sheet_holes, "merged": sheet_merged, "hidden": sheet_hidden, "filter": sheet_filter,
           "table": sheet_table, "arrays": sheet_arrays, "empty": sheet_empty}
+# not drawn by seed (Excel answers a refused key with a message): given by --sheets
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -407,7 +421,7 @@ def excel_session(cases, out, results):
                 old.Delete()
                 k.chord(0x24, 1, 0, 0, True)  # Ctrl+Home: the first chord on a new sheet arrives without its modifiers
                 k.chord(0x1B)
-                SHEETS[c["sheet"]](ws)
+                {**SHEETS, **MORE_SHEETS}[c["sheet"]](ws)
                 ws.Range(c["start"]).Select()
                 for n_op, op in enumerate(c["ops"]):
                     k.prepare(OPS[op].split())
@@ -501,7 +515,7 @@ def replay(c, last_only=False):
         old = excel.ActiveWorkbook.ActiveSheet
         ws = excel.ActiveWorkbook.Worksheets.Add()
         old.Delete()
-        SHEETS[c["sheet"]](ws)
+        {**SHEETS, **MORE_SHEETS}[c["sheet"]](ws)
         ws.Range(c["start"]).Select()
         made, avail, redo = ui.state()["undo"]["made"], 0, 0  # the case's own steps, and those it undid
         for n_op, op in enumerate(c["ops"]):

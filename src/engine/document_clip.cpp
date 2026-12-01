@@ -2949,10 +2949,13 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
           const int add = static_cast<int>(k) * (unit == 2 ? static_cast<int>(step) : static_cast<int>(step) * 12);
           const int total = y * 12 + (mo - 1) + add;
           const int ny = total / 12, nm = total % 12 + 1;
+          if (total < 0 || ny < 1900 || ny > 9999) break;  // no such date (1/3/1900 a year back was year 3799)
           x = formula::DateSerial(ny, nm, std::min(dd, formula::DaysInMonth(ny, nm))) + frac;
         }
       }
-      if (has_stop && ((step >= 0 && x > stop) || (step < 0 && x < stop))) break;
+      // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
+      const bool up = type == 1 ? step > 1 : step >= 0;
+      if (has_stop && (up ? x > stop : x < stop)) break;
       // past the selection only while each value comes nearer the Stop value: step 0 or a growth by 1 fills nothing
       // (Excel 16, measured), where it would have filled the sheet down to its last row
       if (to_stop && std::fabs(stop - x) >= std::fabs(stop - (vals.empty() ? v0.AsDouble() : vals.back().AsDouble()))) break;

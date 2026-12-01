@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "model/workbook.h"
 
+#include <algorithm>
+
 #include <cctype>
 
 namespace yc::model {
@@ -38,7 +40,9 @@ const Sheet* Workbook::SheetById(uint32_t id) const { return SheetAt(IndexOfId(i
 Sheet* Workbook::MutSheetById(uint32_t id) { return MutSheetAt(IndexOfId(id)); }
 
 std::string Workbook::NextSheetName(const char* prefix) const {
-  for (int n = static_cast<int>(sheets.size()) + 1;; ++n) {
+  // the number goes on from every sheet made in the workbook, copies and deleted ones too (Excel 16, measured: Sheet2 added
+  // and deleted, then one added is Sheet3)
+  for (uint32_t n = std::max<uint32_t>(next_sheet_id, 2);; ++n) {
     std::string s = std::string(prefix) + std::to_string(n);
     if (FindSheet(s) < 0) return s;
   }

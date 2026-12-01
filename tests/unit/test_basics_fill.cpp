@@ -546,3 +546,83 @@ TEST_CASE("autofill: blocks of several lanes as Excel 16 fills them") {
     CHECK(got == c.excel);
   }
 }
+
+TEST_CASE("Basics fill: a growth that goes down, a date with no such year and a filter's rows given by their cells (Excel 16, measured)") {
+  yctest::Doc t;
+  t.Set("A1", "2");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A8"), true, 1, 0, 0.5, true, 46100);  // Growth, step 0.5, stop 46100
+  CHECK(t.V("A2").IsEmpty());
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A4"), true, 1, 0, 0.5, true, 0.3);
+  CHECK(t.N("A2") == 1);
+  CHECK(t.N("A3") == 0.5);
+  CHECK(t.V("A4").IsEmpty());
+  t.Set("B1", "3");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("B1:B8"), true, 2, 3, -1, true, 46100);  // Date, Year, step -1: before 1900
+  CHECK(t.V("B2").IsEmpty());
+  t.Set("D1", "h");
+  t.Set("D2", "1");
+  t.d.SetAutoFilter(t.sheet(), yctest::Doc::Range("D1:D4"));
+  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D4"));
+}
+
+TEST_CASE("Basics: a table's header that looks like a number is edited without an apostrophe (Excel 16, measured)") {
+  yctest::Doc t;
+  t.Set("A1", "7");
+  t.Set("A2", "1");
+  std::string err;
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:A2"), true, "TableStyleMedium2", &err) != 0);
+  CHECK(t.F("A1") == "7");
+}
+
+TEST_CASE("Goal Seek solves what Excel 16's solves (measured), from starts far from the solution too") {
+  struct Case {
+    const char* formula;
+    double target, start, want;
+  };
+  static const Case kCases[] = {
+      {"=EXP(A1)", 50, 0, 3.91201}, {"=A1^3-5", 25, 0.05, 3.10723}, {"=1/A1", 10, 5, 0.1},      {"=A1^3", 3.3, 0.05, 1.48881},
+      {"=SQRT(A1)+1", 25, 100, 576}, {"=A1*(1+2/10)^5", 3.3, 0, 1.3262}, {"=-3*A1+5", 3.3, 1, 0.566667}, {"=EXP(A1)", 0.5, 5, -0.692},
+      {"=A1^3", -5, 100, -1.71}, {"=SQRT(A1)-3", 10, 0.05, 169},
+  };
+  for (const Case& c : kCases) {
+    INFO(c.formula << " = " << c.target << " from " << c.start);
+    yctest::Doc t;
+    t.Set("A1", std::to_string(c.start));
+    t.Set("B1", c.formula);
+    const auto r = t.d.GoalSeek(t.sheet(), 0, 1, c.target, t.sheet(), 0, 0);
+    CHECK(r.found);
+    CHECK(std::fabs(t.N("A1") - c.want) < std::max(0.02, std::fabs(c.want) * 0.001));
+    CHECK(std::fabs(t.N("B1") - c.target) <= 0.001);
+  }
+  yctest::Doc t;  // no solution: the closest value found stays
+  t.Set("A1", "1");
+  t.Set("B1", "=SQRT(A1)+2");
+  CHECK_FALSE(t.d.GoalSeek(t.sheet(), 0, 1, 0, t.sheet(), 0, 0).found);
+}
+
+TEST_CASE("Consolidate puts a later source's new label before the one that follows it there (Excel 16, measured)") {
+  struct Case {
+    const char* a;
+    const char* b;
+    const char* want;
+  };
+  static const Case kCases[] = {{"fc", "dce", "fdce"}, {"cab", "afcc", "fcab"}, {"dcac", "fbca", "dfbca"}, {"fda", "aefd", "efda"}, {"cce", "daec", "cdae"}, {"bf", "adfb", "badf"}};
+  for (const Case& c : kCases) {
+    INFO(c.a << " and " << c.b);
+    yctest::Doc t;
+    auto put = [&](const char* s, uint32_t col) {
+      uint32_t n = 0;
+      for (; s[n]; ++n) {
+        t.d.SetInput(t.sheet(), n, col, std::string(1, s[n]));
+        t.d.SetInput(t.sheet(), n, col + 1, "1");
+      }
+      return yc::core::Rect{0, col, n - 1, col + 1};
+    };
+    const auto a = put(c.a, 0), b = put(c.b, 3);
+    std::string err;
+    REQUIRE(t.d.Consolidate(t.sheet(), 0, 10, {{t.sheet(), a}, {t.sheet(), b}}, 0, false, true, &err, false));
+    std::string got;
+    for (uint32_t r = 0; r < 12; ++r) got += t.d.GetInputText(t.sheet(), r, 10);
+    CHECK(got == c.want);
+  }
+}

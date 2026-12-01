@@ -112,7 +112,8 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
     return v.IsNumeric() ? v.AsDouble() - target : NAN;
   };
   const Value& v0 = GetValue(ch_sheet, ch_r, ch_c);
-  double x0 = v0.IsNumeric() ? v0.AsDouble() : 0;
+  const double start = v0.IsNumeric() ? v0.AsDouble() : 0;
+  double x0 = start;
   double f0 = f(x0);
   double best_x = x0, best_f = f0;
   if (std::isfinite(f0) && std::fabs(f0) <= tol) {
@@ -141,8 +142,48 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
       x1 = x2;
       f1 = f(x1);
     }
-    if (!res.found) f(best_x);  // leave the closest value found
-    else best_x = x1, best_f = f1;
+    if (res.found) best_x = x1, best_f = f1;
+    // The secant's steps left the solution (=EXP(A1) for 50 from 0 ran off to 1E+300, where Excel 16 finds 3.912): look for
+    // a change of sign on both sides of the start, farther and farther out, and halve the stretch that has one
+    if (!res.found) {
+      double lo = 0, flo = 0, hi = 0, fhi = 0;
+      bool bracket = false;
+      const double unit = std::max(0.01, std::fabs(start) * 0.1);
+      const double at_start = f(start);
+      double px[3] = {start, start, start}, pf[3] = {at_start, at_start, at_start};
+      for (int k = 0; k < 80 && !bracket && !res.found; ++k) {
+        for (int side = 0; side < (start != 0 ? 3 : 2) && !bracket; ++side) {  // above, below, and in toward 0
+          const double x = side == 2 ? start * std::pow(0.75, k + 1) : start + (side ? -1 : 1) * unit * std::pow(1.35, k);
+          const double y = f(x);
+          ++res.iterations;
+          if (!std::isfinite(y)) continue;
+          if (std::fabs(y) < std::fabs(best_f) || !std::isfinite(best_f)) best_x = x, best_f = y;
+          if (std::isfinite(pf[side]) && (y < 0) != (pf[side] < 0)) {
+            lo = px[side], flo = pf[side], hi = x, fhi = y;
+            bracket = true;
+          }
+          px[side] = x, pf[side] = y;
+        }
+        if (std::fabs(best_f) <= tol) res.found = true;
+      }
+      for (int it = 0; bracket && !res.found && it < 200; ++it) {
+        // (regula falsi when it lands well inside, else the middle)
+        double x = hi - fhi * (hi - lo) / (fhi - flo);
+        if (it % 2 || !(x > std::min(lo, hi) && x < std::max(lo, hi))) x = (lo + hi) / 2;
+        const double y = f(x);
+        ++res.iterations;
+        if (!std::isfinite(y)) break;
+        if (std::fabs(y) < std::fabs(best_f)) best_x = x, best_f = y;
+        if (std::fabs(y) <= tol) {
+          res.found = true;
+          break;
+        }
+        if ((y < 0) == (flo < 0)) lo = x, flo = y;
+        else hi = x, fhi = y;
+        if (lo == hi) break;
+      }
+      f(best_x);  // the solution, or the closest value found
+    }
   }
   res.value = best_x;
   res.result = (std::isfinite(best_f) ? best_f : 0) + target;
@@ -441,6 +482,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
     labels.push_back(key);
     return labels.size() - 1;
   };
+  // the labels in the order they show: one a later source adds goes before the label that follows it there, where that one is
+  // known already, else to the end (Excel 16, measured on 60 sets of sources: f,c with d,c,e is f,d,c,e)
+  std::vector<size_t> row_order, col_order;
+  auto place = [&](const std::vector<std::string>& list, bool first, std::vector<std::string>& labels, std::map<std::string, size_t>& idx, std::vector<size_t>& order) {
+    for (size_t i = 0; i < list.size(); ++i) {
+      if (idx.count(LowerAscii(list[i]))) continue;
+      auto at = order.end();
+      for (size_t k = i + 1; !first && k < list.size() && at == order.end(); ++k) {
+        if (auto it = idx.find(LowerAscii(list[k])); it != idx.end()) at = std::find(order.begin(), order.end(), it->second);
+      }
+      order.insert(at, slot(labels, idx, list[i]));
+    }
+  };
+  bool first_source = true;
   for (size_t si = 0; si < sources.size(); ++si) {
     const auto& [sh, rect0] = sources[si];
     const Sheet* s = S(sh);
@@ -451,6 +506,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       rect.c1 = std::min(rect.c1, std::max(rect.c0, s->used.c1));
     }
     const uint32_t r0 = rect.r0 + (top_row ? 1 : 0), c0 = rect.c0 + (left_col ? 1 : 0);
+    if (r0 <= rect.r1 && c0 <= rect.c1) {
+      std::vector<std::string> rows_here, cols_here;
+      for (uint32_t r = r0; r <= rect.r1; ++r) {
+        std::string l = left_col ? formula::FormatValue(s->GetValue(r, rect.c0), "General").text : std::to_string(r - r0);
+        if (!l.empty()) rows_here.push_back(std::move(l));
+      }
+      for (uint32_t c = c0; c <= rect.c1; ++c) {
+        std::string l = top_row ? formula::FormatValue(s->GetValue(rect.r0, c), "General").text : std::to_string(c - c0);
+        if (!l.empty()) cols_here.push_back(std::move(l));
+      }
+      place(rows_here, first_source, row_labels, row_index, row_order);
+      place(cols_here, first_source, col_labels, col_index, col_order);
+      first_source = false;
+    }
     for (uint32_t r = r0; r <= rect.r1; ++r) {
       const std::string rl = left_col ? formula::FormatValue(s->GetValue(r, rect.c0), "General").text : std::to_string(r - r0);
       if (left_col && rl.empty()) continue;
@@ -461,6 +530,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
         cells[{ri, ci}].push_back(Src{s->GetValue(r, c), sh, r, c, si});
       }
     }
+  }
+  {  // into the order they show
+    auto arrange = [](std::vector<std::string>& labels, const std::vector<size_t>& order, std::vector<size_t>* to) {
+      std::vector<std::string> out;
+      to->assign(labels.size(), 0);
+      for (const size_t k : order) (*to)[k] = out.size(), out.push_back(labels[k]);
+      labels = std::move(out);
+    };
+    std::vector<size_t> row_to, col_to;
+    arrange(row_labels, row_order, &row_to);
+    arrange(col_labels, col_order, &col_to);
+    std::map<std::pair<size_t, size_t>, std::vector<Src>> moved;
+    for (auto& [k, v] : cells) moved[{row_to[k.first], col_to[k.second]}] = std::move(v);
+    cells = std::move(moved);
   }
   auto aggregate = [&](const std::vector<Src>& vs) -> Value {
     std::vector<double> n;
