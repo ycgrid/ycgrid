@@ -253,6 +253,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   beside them died of an uncaught bad_alloc; the cause was one step (an array formula over the whole sheet, now
   refused past 20,000,000 cells), found by running the stream under the limit with `--verbose`, which names each
   operation before it runs.
+- So does an Excel a probe starts (`macro_diff.py`'s `cap_memory`: a job of 6 GB): a random macro that wrote a formula
+  over the whole sheet took 226 GB in it, Windows could start no process, and an example under test failed beside it.
 - Stop every background check before starting another, and make sure no hidden `ycgrid.exe` is left: a second run
   competing for the CPU makes timing tests fail at random.
 - UI tests never assume 4/3 pixels per point: a hidden instance may run at another screen scale; measure it from
@@ -334,6 +336,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   list, a table, merged cells, a protected sheet, arrays) and lists what differs. Its first runs found 40-odd
   differences the random rounds, converged, never reached (a fill over a merged cell emptying it, a whole column's
   formula through a table writing "0", Validation.Add on a protected sheet): run it for every state a new feature adds.
+- Macros are compared line by line: `scripts\macro_diff.py` runs the same lines (`Range(Selection, Selection.End(xlDown))`,
+  named arguments, active objects) in Excel and YCGrid and compares the state after each, random sequences or a file of
+  one's own. The first files of recorded lines found what no case by full addresses had: theme colors the wrong way
+  round, a copied sheet without its frozen panes, borders moved by a sort, constants that didn't exist.
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
