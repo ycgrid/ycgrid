@@ -251,7 +251,7 @@ void DrawReplayFrame(AppState& s) {
   ImGui::PopStyleColor(3);
   if (visible) {
     auto icon_button = [](const char* glyph, const char* id) {
-      ImGui::PushFont(ui::F().icons, ImGui::GetFontSize() * 1.15f);
+      ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase * 1.15f);
       const bool hit = ImGui::Button((std::string(glyph) + id).c_str());
       ImGui::PopFont();
       return hit;

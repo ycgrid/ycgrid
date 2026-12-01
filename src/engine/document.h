@@ -628,6 +628,7 @@ class Document : public formula::SheetResolver {
   uint32_t AddControl(uint32_t sheet, model::Control c);  // assigns an id and a name automatically (CommandButton1, ComboBox1...)
   bool UpdateControl(uint32_t sheet, uint32_t id, const std::function<void(model::Control&)>& fn);
   bool DeleteControl(uint32_t sheet, uint32_t id);
+  uint32_t AddNewChart(uint32_t sheet, model::ChartObj c);  // with what its type starts with
   uint32_t AddChart(uint32_t sheet, model::ChartObj c);   // named "Chart N"
   bool UpdateChart(uint32_t sheet, uint32_t id, const std::function<void(model::ChartObj&)>& fn);
   bool DeleteChart(uint32_t sheet, uint32_t id);

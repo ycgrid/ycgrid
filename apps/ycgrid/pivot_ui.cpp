@@ -1923,7 +1923,7 @@ void DrawPivotFieldList(AppState& s) {
     // Tools (the gear): the pane's layout and the order of the field list
     const float gw = ImGui::GetFrameHeight();
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), line_right - gw));
-    ImGui::PushFont(ui::F().icons, ImGui::GetFontSize() * 0.95f);  // the glyph is in the icon font (it showed as a box)
+    ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase * 0.95f);  // the glyph is in the icon font (it showed as a box)
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
     const bool tools = ImGui::Button(ui::icon::Options, ImVec2(gw, gw));
     ImGui::PopStyleVar();

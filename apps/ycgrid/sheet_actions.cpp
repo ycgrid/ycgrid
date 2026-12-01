@@ -2752,6 +2752,13 @@ void FillSelection(AppState& s, int dir) {
     } else if (dir == 2 && a.r0 == a.r1 && a.r1 + 1 < core::kMaxRows) {
       // one row takes the row below it, one column the column right of it (Excel 16, measured through ExecuteMso 2026-12-01)
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1}, dir);
+    } else if (const std::vector<Rect> runs = dir == 3 && d.S(sheet) && a.r0 < a.r1 && a.Rows() < core::kMaxRows ? engine::FilterShownRuns(*d.S(sheet), {a}) : std::vector<Rect>{a};
+               dir == 3 && !(runs.size() == 1 && runs[0] == a)) {
+      // a filtered list: each run of rows it shows filled on its own, the hidden rows left; one column over two runs nothing
+      // (Excel 16, measured through ExecuteMso 2026-12-01); the hidden rows were written over
+      if (a.c0 < a.c1 || runs.size() == 1) {
+        for (const Rect& r : runs) d.FillEdge(sheet, Rect{r.r0, r.c0, r.r1, a.c0 == a.c1 ? std::min(a.c1 + 1, core::kMaxCols - 1) : r.c1}, dir);
+      }
     } else if (dir == 3 && a.c0 == a.c1 && a.c1 + 1 < core::kMaxCols) {
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1, a.c1 + 1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1, a.c1 + 1}, dir);
     } else {

@@ -341,6 +341,50 @@ class Round12Test(unittest.TestCase):
             ws.AutoFilterMode = False
             self.assertLess(time.perf_counter() - t0, 8, a)
 
+    def test_merge_and_center_again_is_no_longer_centered(self):
+        from yc import ui
+
+        ws = self.ws
+        for h in (1, -4131, -4108, -4152):
+            ws.Range("B3:C4").Merge()
+            ws.Range("B3:C4").HorizontalAlignment = h
+            ws.Range("B3").Select()
+            ui.command("MergeCenter")
+            self.assertFalse(ws.Range("B3").MergeCells)
+            self.assertEqual([ws.Range(a).HorizontalAlignment for a in ("B3", "C4")], [1, 1])  # Excel 16, measured
+        ws.Range("B3:C4").Merge()
+        ws.Range("B3:C4").HorizontalAlignment = -4108
+        ui.command("UnmergeCells")
+        self.assertEqual(ws.Range("B3").HorizontalAlignment, -4108)
+
+    def test_vertical_alignment_over_cells_aligned_differently_takes_their_indents(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("C4").IndentLevel = 1
+        ws.Range("C4:D4").Select()
+        ui.command("AlignTop")
+        self.assertEqual((ws.Range("C4").IndentLevel, ws.Range("C4").HorizontalAlignment, ws.Range("C4").VerticalAlignment), (0, -4131, -4160))
+        ws.Range("C4").IndentLevel = 1
+        ws.Range("D4").IndentLevel = 2
+        ui.command("AlignMiddle")
+        self.assertEqual([ws.Range(a).IndentLevel for a in ("C4", "D4")], [1, 2])
+
+    def test_fill_left_in_a_filtered_list_leaves_the_hidden_rows(self):
+        from yc import ui
+
+        ws = self.ws
+        rows = [[f"h{j}" for j in range(4)]] + [[10 * i + j for j in range(4)] for i in range(1, 6)]
+        ws.Range("A1:D6").Value = rows
+        ws.Range("A1:D6").AutoFilter(1, "<>30")
+        ws.Range("B2:C5").Select()
+        ui.command("FillLeft")
+        self.assertEqual([ws.Cells(r, 2).Value for r in range(2, 7)], [12, 22, 31, 42, 51])
+        ws.Range("B2:B5").Select()
+        ui.command("FillLeft")  # one column over two runs of rows: nothing
+        self.assertEqual([ws.Cells(r, 2).Value for r in range(2, 7)], [12, 22, 31, 42, 51])
+        ws.AutoFilterMode = False
+
 
 if __name__ == "__main__":
     unittest.main()
