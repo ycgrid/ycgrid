@@ -18,7 +18,7 @@ struct PrintSheetJob {
   uint32_t sheet = 0;
   model::PageSetup ps;
   engine::PrintLayout layout;
-  uint32_t gridline_rgb = 0xA6A6A6;  // printed gridlines (a screenshot uses the screen's lighter gray)
+  uint32_t gridline_rgb = 0x000000;  // printed gridlines (a screenshot uses the screen's lighter gray)
   int chart = -1;  // Print Selected Chart: only this chart of the sheet (index in its charts), filling the page
 };
 

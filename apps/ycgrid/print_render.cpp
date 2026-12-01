@@ -1983,12 +1983,16 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   };
 
   // ---- fills, data bars, icons ----
+  std::vector<uint8_t> has_fill(rows.size() * cols.size(), 0);  // the cells whose fill hides the gridlines around them
   for (const Slot& rs : rows) {
     for (const Slot& cs : cols) {
       if (merge_at(rs.index, cs.index)) continue;
       engine::CfVisual vis;
       const model::Style st = style_at(rs.index, cs.index, &vis);
-      if (st.HasFill() && !g.bw()) FillCell(g, cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, sc);
+      if (st.HasFill() && !g.bw()) {
+        FillCell(g, cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, sc);
+        has_fill[static_cast<size_t>(&rs - rows.data()) * cols.size() + static_cast<size_t>(&cs - cols.data())] = 1;
+      }
       if (vis.bar >= 0 && !g.bw()) {
         const double m = 1.5 * sc;
         const double w = cs.size - 2 * m, axis = cs.pos + m + w * vis.bar_axis, len = w * vis.bar;
@@ -2021,10 +2025,29 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   // ---- gridlines (Draft quality leaves them out) ----
   if (ps.gridlines && !ps.draft) {
     const COLORREF gc = Cr(job.gridline_rgb);
-    g.HLine(gx0, gx1, gy0, 0.25, gc);
-    g.VLine(gx0, gy0, gy1, 0.25, gc);
-    for (const Slot& rs : rows) g.HLine(gx0, gx1, rs.pos + rs.size, 0.25, gc);
-    for (const Slot& cs : cols) g.VLine(cs.pos + cs.size, gy0, gy1, 0.25, gc);
+    // thin black lines on paper, none beside a filled cell (Excel 16's PDF)
+    const double gw = job.gridline_rgb ? 0.25 : 0.5;
+    auto filled = [&](size_t ri, size_t ci) { return ri < rows.size() && ci < cols.size() && has_fill[ri * cols.size() + ci]; };
+    for (size_t ri = 0; ri <= rows.size() && !rows.empty(); ++ri) {
+      const double y = ri < rows.size() ? rows[ri].pos : rows.back().pos + rows.back().size;
+      for (size_t a = 0; a < cols.size();) {
+        auto open = [&](size_t k) { return !filled(ri, k) && !(ri && filled(ri - 1, k)); };
+        size_t b = a;
+        while (b < cols.size() && open(b)) ++b;
+        if (b > a) g.HLine(cols[a].pos, cols[b - 1].pos + cols[b - 1].size, y, gw, gc);
+        a = std::max(b, a + 1);
+      }
+    }
+    for (size_t ci = 0; ci <= cols.size() && !cols.empty(); ++ci) {
+      const double x = ci < cols.size() ? cols[ci].pos : cols.back().pos + cols.back().size;
+      for (size_t a = 0; a < rows.size();) {
+        auto open = [&](size_t k) { return !filled(k, ci) && !(ci && filled(k, ci - 1)); };
+        size_t b = a;
+        while (b < rows.size() && open(b)) ++b;
+        if (b > a) g.VLine(x, rows[a].pos, rows[b - 1].pos + rows[b - 1].size, gw, gc);
+        a = std::max(b, a + 1);
+      }
+    }
   }
   // ---- merged areas ----
   for (const Rect& m : *sh.merges) {
@@ -2033,12 +2056,13 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     const model::Style st = style_at(m.r0, m.c0, nullptr);
     if (st.HasFill() && !g.bw()) FillCell(g, x0, y0, x1, y1, st, sc);
     else g.Fill(x0, y0, x1, y1, RGB(255, 255, 255));
-    if (ps.gridlines) {
+    if (ps.gridlines && !ps.draft && !(st.HasFill() && !g.bw())) {
       const COLORREF gc = Cr(job.gridline_rgb);
-      g.HLine(x0, x1, y0, 0.25, gc);
-      g.HLine(x0, x1, y1, 0.25, gc);
-      g.VLine(x0, y0, y1, 0.25, gc);
-      g.VLine(x1, y0, y1, 0.25, gc);
+      const double gw = job.gridline_rgb ? 0.25 : 0.5;
+      g.HLine(x0, x1, y0, gw, gc);
+      g.HLine(x0, x1, y1, gw, gc);
+      g.VLine(x0, y0, y1, gw, gc);
+      g.VLine(x1, y0, y1, gw, gc);
     }
     const core::Value& v = sh.GetValue(m.r0, m.c0);
     if (v.IsEmpty()) continue;
@@ -2149,22 +2173,26 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   }
   // ---- headings ----
   if (ps.headings) {
-    const COLORREF line = RGB(0x80, 0x80, 0x80), fill = RGB(0xF2, 0xF2, 0xF2);
-    ::SelectObject(dc, g.Font(styles.default_font, 10 * sc, false, false));
+    // on paper black lines on white, in the Normal style's font (Excel 16's PDF); a screenshot as the screen shows them
+    const bool paper = job.gridline_rgb == 0;
+    const COLORREF line = paper ? RGB(0, 0, 0) : RGB(0x80, 0x80, 0x80), fill = paper ? RGB(255, 255, 255) : RGB(0xF2, 0xF2, 0xF2);
+    const double lw = paper ? 1.0 : 0.25;
+    ::SelectObject(dc, g.Font(styles.default_font, (paper ? styles.default_font_size : 10.0f) * sc, false, false));
     g.Fill(ox, oy, gx1, gy0, g.bw() ? RGB(255, 255, 255) : fill);
     g.Fill(ox, gy0, gx0, gy1, g.bw() ? RGB(255, 255, 255) : fill);
     for (const Slot& cs : cols) {
       g.Text(Wide(core::ColumnName(cs.index)), cs.pos, oy, cs.pos + cs.size, gy0, 1, 1, false, RGB(0, 0, 0));
-      g.VLine(cs.pos + cs.size, oy, gy0, 0.25, line);
+      g.VLine(cs.pos + cs.size, oy, gy0, lw, line);
     }
     for (const Slot& rs : rows) {
       g.Text(std::to_wstring(rs.index + 1), ox, rs.pos, gx0, rs.pos + rs.size, 1, 1, false, RGB(0, 0, 0));
-      g.HLine(ox, gx0, rs.pos + rs.size, 0.25, line);
+      g.HLine(ox, gx0, rs.pos + rs.size, lw, line);
     }
-    g.HLine(ox, gx1, oy, 0.25, line);
-    g.HLine(ox, gx1, gy0, 0.25, line);
-    g.VLine(ox, oy, gy1, 0.25, line);
-    g.VLine(gx0, oy, gy1, 0.25, line);
+    g.HLine(ox, gx1, oy, lw, line);
+    g.HLine(ox, gx1, gy0, lw, line);
+    g.VLine(ox, oy, gy1, lw, line);
+    g.VLine(gx0, oy, gy1, lw, line);
+    if (paper) g.HLine(ox, gx1, gy1, lw, line), g.VLine(gx1, oy, gy1, lw, line);
   }
   // ---- shapes and charts (on the page's own cells, not the print titles); Draft quality leaves them out ----
   if (main_row0 < rows.size() && main_col0 < cols.size() && !ps.draft) {

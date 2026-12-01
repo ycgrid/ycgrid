@@ -1146,7 +1146,7 @@ const PrintSheetJob* JobFor(AppState& s, uint32_t sheet, bool view_gridlines = f
     j.ps = *sh->page_setup;
     j.layout = engine::LayoutPages(*sh, j.ps);
     AddNotesPages(*sh, &j);
-    if (view_gridlines && !j.ps.gridlines) {
+    if (view_gridlines) {  // the view shows the screen's gray lines, whether they print or not
       j.ps.gridlines = true;
       j.gridline_rgb = 0xD9D9D9;
     }

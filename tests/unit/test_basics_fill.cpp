@@ -626,3 +626,38 @@ TEST_CASE("Consolidate puts a later source's new label before the one that follo
     CHECK(got == c.want);
   }
 }
+
+TEST_CASE("a series works each value out from its start, to Excel 16's last bit; fractional steps of months and weekdays (measured)") {
+  struct Case {
+    int type, unit;
+    double step, start;
+    std::vector<double> want;
+  };
+  const std::vector<Case> cases = {
+      {0, 0, 0.1, 3, {3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0, 4.1}},
+      {0, 0, 1.1, 3, {4.1, 5.2, 6.300000000000001, 7.4, 8.5, 9.600000000000001, 10.700000000000001, 11.8}},
+      {1, 0, 0.3, 0.1, {0.03, 0.009, 0.0027, 0.00081, 0.000243, 7.29e-05, 2.187e-05, 6.5609999999999995e-06}},
+      {2, 0, 2.7, 46000, {46002.7, 46005.4, 46008.1, 46010.8, 46013.5}},
+      {2, 1, 1.5, 46000, {46001, 46003, 46006, 46008, 46009, 46013, 46014}},
+      {2, 1, 0.5, 46053, {46055, 46055, 46055, 46056, 46056, 46057, 46057}},
+      {2, 1, -1.5, 46000, {45996, 45995, 45993, 45992, 45988}},
+      {2, 2, 1.5, 46053, {46081, 46142, 46173, 46234, 46265}},
+      {2, 2, -0.5, 46053, {46022, 46022, 45991, 45991, 45961}},
+      {2, 3, 2.7, 45351, {46081, 47177, 48273, 49003}},
+  };
+  for (const Case& c : cases) {
+    yctest::Doc t;
+    t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::Number(c.start), yc::engine::kSrcUser);
+    t.d.Begin("Series");
+    t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, static_cast<uint32_t>(c.want.size()), 0}, true, c.type, c.unit, c.step, false, 0);
+    t.d.Commit();
+    for (size_t k = 0; k < c.want.size(); ++k) {
+      INFO(c.type << " unit " << c.unit << " step " << c.step << " from " << c.start << ", value " << k + 1);
+      CHECK(t.d.GetValue(t.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == c.want[k]);
+    }
+  }
+  yctest::Doc t;  // before 1900: #NUM!
+  t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::Number(4), yc::engine::kSrcUser);
+  t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, 3, 0}, true, 2, 2, -1, false, 0);
+  CHECK(t.d.GetValue(t.sheet(), 1, 0).IsError());
+}
