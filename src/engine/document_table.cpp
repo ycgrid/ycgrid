@@ -1204,7 +1204,7 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
     t = TableAt(sheet, r, c);
     if (!t) return;
   }
-  if (!fill) return;
+  if (!fill || no_calculated_fill) return;
   const Sheet* s = S(sheet);
   Rect d = t->Data();
   d.r1 = std::min(d.r1, s->row_limit - 1);  // a table kept to the end marker: the sheet's rows

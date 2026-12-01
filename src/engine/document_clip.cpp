@@ -2920,38 +2920,46 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
     const Value v0 = S(sheet)->GetValue(r0, c0);
     if (!v0.IsNumeric()) continue;
     const uint32_t style0 = S(sheet)->GetStyle(r0, c0);
-    double x = v0.AsDouble();
+    const double start = v0.AsDouble();
+    double x = start;
     // the line's values are written at once: a cell at a time, each one below a table grew it by a row (its
     // calculated columns copied, its headers synced), and a series down a whole column took minutes
     std::vector<Value> vals;
     for (uint32_t k = 1; k < len && k < 10000000; ++k) {
-      if (type == 0) {
-        x += step;
+      // the k-th value is worked out from the start, as Excel 16 does to the last bit (measured 2026-12-01: 3 by 0.1 is 3.3,
+      // 3.4, 3.5; step by step the errors added up and the formula bar showed 3.3000000000000003)
+      bool bad = false;
+      if (type == 0 || (type != 1 && unit == 0)) {
+        x = start + k * step;
       } else if (type == 1) {
-        x *= step;
-      } else if (unit == 0) {
-        x += step;
-      } else if (unit == 1) {
-        // weekdays: skip Saturday and Sunday
-        int n = static_cast<int>(std::max(1.0, std::fabs(step)));
-        const int sgn = step < 0 ? -1 : 1;
-        while (n > 0) {
-          x += sgn;
-          const int wd = formula::Weekday(std::floor(x));  // 1 = Sunday, 7 = Saturday
-          if (wd != 1 && wd != 7) --n;
+        double pow = 1, b = step;  // (its power by squaring, as Excel's)
+        for (uint32_t e = k; e; e >>= 1, b *= b) {
+          if (e & 1) pow *= b;
         }
+        x = start * pow;
       } else {
-        // months, years: the k-th step from the start (like EDATE: 1/31 -> 2/28 -> 3/31)
-        const double start = v0.AsDouble();
+        // weekdays, months, years: as many whole ones as the steps so far make (Excel 16, measured: months by 1.5 are 1, 3, 4,
+        // 6 on, by -0.5 1, 1, 2, 2 back); #NUM! from a negative date and to a date there isn't
+        const double steps = std::floor(k * step);
+        const double day = std::floor(start), frac = start - day;
         int y = 0, mo = 0, dd = 0;
-        const double frac = start - std::floor(start);
-        if (formula::SerialToYmd(std::floor(start), &y, &mo, &dd)) {
-          const int add = static_cast<int>(k) * (unit == 2 ? static_cast<int>(step) : static_cast<int>(step) * 12);
-          const int total = y * 12 + (mo - 1) + add;
+        if (start < 0 || std::fabs(steps) > 3e6) {
+          bad = true;
+        } else if (unit == 1) {
+          const int wd = formula::Weekday(day);  // 1 = Sunday, 7 = Saturday
+          x = (steps != 0 ? AddWeekdays(day, static_cast<int64_t>(steps)) : wd == 7 ? day + 2 : wd == 1 ? day + 1 : day) + frac;
+        } else if (formula::SerialToYmd(day, &y, &mo, &dd)) {
+          // like EDATE: 1/31 -> 2/28 -> 3/31
+          const int total = y * 12 + (mo - 1) + static_cast<int>(steps) * (unit == 2 ? 1 : 12);
           const int ny = total / 12, nm = total % 12 + 1;
-          if (total < 0 || ny < 1900 || ny > 9999) break;  // no such date (1/3/1900 a year back was year 3799)
-          x = formula::DateSerial(ny, nm, std::min(dd, formula::DaysInMonth(ny, nm))) + frac;
+          bad = total < 0 || ny < 1900 || ny > 9999;
+          if (!bad) x = formula::DateSerial(ny, nm, std::min(dd, formula::DaysInMonth(ny, nm))) + frac;
         }
+      }
+      if (bad) {
+        if (has_stop) break;
+        vals.push_back(Value::Error(core::Err::Num));
+        continue;
       }
       // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
       const bool up = type == 1 ? step > 1 : step >= 0;

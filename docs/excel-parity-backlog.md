@@ -65,6 +65,9 @@ These are not differences to fix; they stay:
   there (`1E+09`, `####` in a narrow column, measured 2026-11-27). What fits depends on the window's fonts, zoom and
   screen scale, and a script reads `Text` for the formatted value; the sheet itself shows Excel's text.
 
+- AutoSum over some of a table's data cells (B3:D3 or B3:B5 of A1:D6) puts the totals beside or under them. Excel 16
+  writes `=SUBTOTAL(109,B2)` over the data selected, a calculated column too (measured by keys 2026-12-01): the numbers
+  are gone.
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
   formula (CSV injection). A number of more than 15 significant digits opens as an exact Decimal (PLAN 5.2a),

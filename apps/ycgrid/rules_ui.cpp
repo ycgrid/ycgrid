@@ -1262,44 +1262,38 @@ void RegisterRuleCommands(AppState& s) {
     const bool r_rows = r.c0 == 0 && r.c1 >= sh->col_limit - 1, r_cols = r.r0 == 0 && r.r1 >= sh->row_limit - 1, lines = r_rows || r_cols;
     bool one = r.IsCell();
     for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
+    // the part of a rectangle that holds something (r0 and c0 UINT32_MAX, r1 and c1 0: nothing), from its tiles: asked cell
+    // by cell, a column with a value in the sheet's last cell stood still for minutes (basics seq554339)
+    auto filled = [&](const Rect& q) {
+      Rect box{UINT32_MAX, UINT32_MAX, 0, 0};
+      engine::ForEachCellInTiles(sh->values, q, [&](uint32_t rr, uint32_t cc, const model::ValueTile& t, uint32_t i) {
+        if (!t.Occupied(i)) return;
+        box = Rect{std::min(box.r0, rr), std::min(box.c0, cc), std::max(box.r1, rr), std::max(box.c1, cc)};
+      });
+      return box;
+    };
     if (one) r = engine::CurrentRegion(*sh, r.r0, r.c0);
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
     if (sh->has_used && lines) {
       // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
       r = engine::AutoFilterExtent(*sh, r);
-      auto empty_row = [&](uint32_t at) {
-        for (uint32_t k = r.c0; k <= r.c1; ++k) {
-          if (!sh->IsEmptyCell(at, k)) return false;
-        }
-        return true;
-      };
-      auto empty_col = [&](uint32_t at) {
-        for (uint32_t k = r.r0; k <= r.r1; ++k) {
-          if (!sh->IsEmptyCell(k, at)) return false;
-        }
-        return true;
-      };
+      const Rect box = filled(r);
       const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
-      while (r.r0 < last && empty_row(r.r0)) ++r.r0;
-      while (r.c0 < r.c1 && r_rows && empty_col(r.c0)) ++r.c0;
-      while (r.c1 > r.c0 && r_rows && empty_col(r.c1)) --r.c1;
+      r.r0 = std::max(r.r0, std::min(last, box.r0));
+      if (r_rows) {
+        r.c0 = std::max(r.c0, std::min(r.c1, box.c0));
+        r.c1 = std::max(r.c0, std::min(r.c1, box.c1));
+      }
     }
     // nothing in it: no filter, as Excel's message says; one blank cell beside a list filters the list, without the
     // blank row or column the cell adds (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
-    auto blank = [&](bool row, uint32_t at) {
-      const uint32_t lo = row ? r.c0 : r.r0, hi = row ? r.c1 : r.r1;
-      for (uint32_t k = lo; k <= hi; ++k) {
-        if (!(row ? sh->IsEmptyCell(at, k) : sh->IsEmptyCell(k, at))) return false;
-      }
-      return true;
-    };
-    while (one && r.r0 < r.r1 && blank(true, r.r0)) ++r.r0;
-    while (one && r.r1 > r.r0 && blank(true, r.r1)) --r.r1;
-    while (one && r.c0 < r.c1 && blank(false, r.c0)) ++r.c0;
-    while (one && r.c1 > r.c0 && blank(false, r.c1)) --r.c1;
+    if (one) {
+      const Rect box = filled(r);
+      r = box.r0 == UINT32_MAX ? Rect::Cell(r.r1, r.c1) : box;
+    }
     bool any = false;
     Rect ask = r;
-    if (ask.r1 + 1 < sh->row_limit && !blank(true, ask.r1 + 1)) ++ask.r1;  // (cells with data right under them filter that)
+    if (ask.r1 + 1 < sh->row_limit && filled(Rect{ask.r1 + 1, ask.c0, ask.r1 + 1, ask.c1}).r0 != UINT32_MAX) ++ask.r1;  // (cells with data right under them filter that)
     engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
     if (!any) {
       s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));

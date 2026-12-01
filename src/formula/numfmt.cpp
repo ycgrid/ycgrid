@@ -1320,6 +1320,7 @@ bool ValidFormatCode(std::string_view code) { return !CompileFormat(code)->bad; 
 
 std::string FormatGeneral(double v, int max_chars) {
   if (v == 0) return "0";
+  if (!std::isfinite(v)) return "#NUM!";  // (a sum past the largest number: its text has no exponent, and reading one ended YCGrid)
   const double av = std::fabs(v);
   char buf[64];
   const int budget = std::max(1, max_chars - (v < 0 ? 1 : 0));

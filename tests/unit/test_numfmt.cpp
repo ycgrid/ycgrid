@@ -382,3 +382,11 @@ TEST_CASE("General fits a number to its column as Excel 16 does (measured)") {
     else CHECK(r.text == c.text);
   }
 }
+
+TEST_CASE("a number past the largest is shown, never read for its exponent (the status bar's sum over =A1*25 filled down ended YCGrid)") {
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const double v : {inf, -inf, std::numeric_limits<double>::quiet_NaN()}) {
+    CHECK(yc::formula::FormatGeneral(v, 15) == "#NUM!");
+    for (const char* code : {"General", "0.00", "0.00E+00", "# ?/?", "yyyy/m/d", "h:mm:ss", "#,##0", "0%", "@", "##0.0E+0", "[h]:mm"}) yc::engine::DisplayTextOf(yc::core::Value::Number(v), code);
+  }
+}

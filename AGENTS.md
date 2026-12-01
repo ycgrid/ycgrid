@@ -758,7 +758,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape to its `EXCEL7` window ends the edit, so the probe could read what was written. Each of a command's cases
   is measured on them, not only its first: whole columns whose last one is empty got a row total in every row (a
   million again, chaos seed 5643), where Excel writes them as far as the data (`CommandBars.ExecuteMso("AutoSum")`
-  in a hidden Excel writes a range's totals, readable through COM). Clamping a walk to the used range is no bound:
+  in a hidden Excel writes a range's totals, readable through COM). So did the filter key's search for a list's first row
+  (Ctrl+Shift+L on whole columns, basics seq554339). Clamping a walk to the used range is no bound:
   a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
   whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
   something (`ForEachCellInTiles`), never each cell of a rectangle.
@@ -774,6 +775,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Typing is not a command: F4 / Ctrl+Y repeat the last command (`AppState::repeat_id`, noted by
   `CommandRegistry::on_run`), and an entry is neither repeated nor ends what they repeat. A "Repeat Typing" written
   as Excel's without a measurement typed a cell's old value over the next cell after F2, Enter, F4.
+- What a key does after an engine `Call` reads the sheet from before the call, or `Sync`s first: `Call` returns before its
+  snapshot is out, and `Engine::Current()` right after it is the old or the new one by the machine's load. Tab after an entry
+  that grew a table went along the table or past it, one time in five under load, and neither was Excel's rule for both
+  directions of growth (`SheetToMoveOver`). A measured case that fails only when other checks run beside it is such a race:
+  replay it from a dozen processes at once (`tests.test_excel_keys` 3101) before calling it a flake.
 - A key that acts on the selection asks whether the selection is in a table: Excel gives a table its own steps
   (Ctrl+Space its column's data, then the column with its header and totals; Ctrl+A its data, then the table;
   Ctrl+- and Ctrl+Shift+= its rows or columns without a dialog, `SelectionTable` / `TableRowsCols`), all measured by
@@ -1327,6 +1333,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An upper bound computed from a size (`row_limit - 1 - box_h`, `limit - s.Rows()`) can be below the lower one:
   `std::clamp` with lo > hi is undefined (a debug build stops on it, chaos seed 5099 in a drag). Floor it
   (`std::max<int64_t>(0, ...)`) before clamping.
+- Text made from a number is searched only after the number is known to be finite: `%E` of infinity has no `E`, and
+  `strchr(buf, 'E') + 1` read address 1 (the status bar's sum of a column past 1.8E+308). Test a function that formats numbers
+  with infinity and NaN in every format.
 - A number an argument gives is clamped before it becomes an index or a count: a `double` cast to an integer past
   its range is undefined, and `CHOOSEROWS({1;2;3},1E+300)` read rows that weren't there. Test every index and
   count argument with 1E+300, -1E+300 and 2^63, not only with numbers a little too large.

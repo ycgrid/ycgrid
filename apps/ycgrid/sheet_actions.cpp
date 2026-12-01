@@ -339,11 +339,33 @@ void ProtectionCellRules(const model::Sheet& sh, const model::StyleTable* styles
 
 namespace {
 
-void MoveActive(AppState& s, int move) {
-  if (move == 0) return;
-  // the sheet with the entry in it: Shift+Tab after typing under a table goes back in the row it grew (measured)
+// Before an entry ends: the sheet Enter and Tab move over after it. A table grows by the row the entry makes under it (A7
+// under A1:D6, Shift+Tab: D6; D7, Tab: A8), and not by a column it makes (E2, Tab: F2, Shift+Enter: E1; Excel 16, measured
+// by keys 2026-12-01). Worked out from the sheet before the entry: the snapshot with the entry is out or not yet, and the
+// move went one way or the other by that (found under load)
+std::shared_ptr<const model::Sheet> SheetToMoveOver(const AppState& s, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, bool* grew) {
   const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
-  const model::Sheet* sh = now ? now->Sheet(s.focus_sheet) : nullptr;
+  const model::Sheet* sh = now ? now->Sheet(sheet) : nullptr;
+  if (!sh) return nullptr;
+  auto out = std::make_shared<model::Sheet>(*sh);
+  if (text.empty() || text[0] == '=' || sh->protection->on) return out;
+  for (size_t k = 0; k < sh->tables->size(); ++k) {
+    const model::Table& t = (*sh->tables)[k];
+    if (t.totals || r != t.range.r1 + 1 || c < t.range.c0 || c > t.range.c1) continue;
+    bool free = true;
+    for (uint32_t x = t.range.c0; x <= t.range.c1 && free; ++x) free = x == c || sh->IsEmptyCell(r, x);
+    if (free) out->tables.mut()[k].range.r1 = r, *grew = true;
+    break;
+  }
+  return out;
+}
+
+// before: SheetToMoveOver, taken before the entry ended; grew: the entry makes a row of the table, whose last cell adds none more
+// (D7 under A1:D6, Tab: A8 and no row 8, measured)
+void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> before = nullptr, bool grew = false) {
+  if (move == 0) return;
+  const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
+  const model::Sheet* sh = before && before->id == s.focus_sheet ? before.get() : now ? now->Sheet(s.focus_sheet) : nullptr;
   if (!sh) return;
   // every row or every column hidden: Enter and Tab after an entry leave the active cell where it is, and with every
   // row hidden no arrow moves it either (Excel 16, measured); with every column hidden Down and Up still go on
@@ -394,7 +416,7 @@ void MoveActive(AppState& s, int move) {
       render::SelectCell(v, tr, tc, false);
       if (unlocked) sel.tab_from = UINT32_MAX;
       else sel.NoteTabDone();
-      AddTableRowAfterTab(s, sh->id, add_row);
+      AddTableRowAfterTab(s, sh->id, grew ? -1 : add_row);
       render::EnsureVisible(*sh, v, sel.act_r, sel.act_c);
       return;
     }
@@ -906,6 +928,8 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // over and the editor closes at once, instead of the screen waiting for the engine; a refused formula comes back
   // with its message and the editor (ApplyPendingCommit). Busy for any time at all: Enter a frame after a million
   // formulas were filled waited 1.5 s while the engine had been busy for less than the 0.1 s asked before
+  bool grew = false;
+  const std::shared_ptr<const model::Sheet> over = array ? nullptr : SheetToMoveOver(s, sheet, r, c, text, &grew);
   if (EngineBehind(s) && !s.in_request) {
     auto pc = std::make_shared<AppState::PendingCommit>();
     pc->edit = e;
@@ -915,7 +939,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       pc->done = true;
     });
     e.active = false;
-    if (!array) MoveActive(s, move);
+    if (!array) MoveActive(s, move, over, grew);
     return;
   }
   const bool ok = s.engine->Call([&](Document& d) { return work(d, &error); });
@@ -930,7 +954,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   }
   // (typing isn't repeated by F4 / Ctrl+Y and doesn't end what they repeat: Excel 16, measured)
   e.active = false;
-  if (!array) MoveActive(s, move);
+  if (!array) MoveActive(s, move, over, grew);
 }
 
 // an entry handed to a busy engine (CommitEdit): when it was refused, its message and the editor come back
@@ -2202,7 +2226,8 @@ void AutoSum(AppState& s, const char* fn) {
 
 namespace {
 
-void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect, const AutoSumWritten& written) {
+void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* collect, const AutoSumWritten& written) {
+  Rect sel = selected;
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.engine || !s.snap) return;
   const uint32_t sheet = s.focus_sheet;
@@ -2312,6 +2337,14 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     if (!above && beside) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);
+    // right under a table's column of text: its total all the same (Excel 16, measured by keys 2026-12-01: A7 under Name is
+    // =SUBTOTAL(109,[Name]), A7:D7 a total under each column)
+    if (!p.ok && sub_total) {
+      if (const model::Table* t = under_table(r, c)) {
+        p.ok = p.up = true;
+        p.range = Rect{t->Data().r0, c, t->Data().r1, c};
+      }
+    }
     return p;
   };
   // its formula for the cell (dr, dc) away: the same range moved, as a formula copied there (Excel: AutoSum over
@@ -2427,6 +2460,21 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
   auto row_any = [&](uint32_t r, uint32_t c0, uint32_t c1, auto&& pred) { return any_in(Rect{r, c0, r, c1}, pred); };
   auto col_any = [&](uint32_t c, uint32_t r0, uint32_t r1, auto&& pred) { return any_in(Rect{r0, c, r1, c}, pred); };
   auto taken = [&](uint32_t r, uint32_t c) { return !sh->IsEmptyCell(r, c) && !is_total(r, c); };  // not free for a total
+  // whole columns end at the active cell's row, whole rows at its column, when that leaves two of them or more from the
+  // first number on (Excel 16, measured by keys 2026-12-01: A3 active, columns B:D of A1:D6 are =SUM(B2:B3) in B7, G4
+  // active in 4:4 is =SUM(B4:F4) in G4; from row 1 or 2 they go to the sheet's last row)
+  const bool full_cols = sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit, full_rows = sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit;
+  if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
+    Rect cut = sel;
+    if (full_cols) cut.r1 = v.act_r;
+    else cut.c1 = v.act_c;
+    uint32_t first = UINT32_MAX;
+    any_in(cut, [&](uint32_t rr, uint32_t cc) {
+      if (numeric(rr, cc)) first = std::min(first, full_cols ? rr : cc);
+      return false;
+    });
+    if (first < (full_cols ? cut.r1 : cut.c1)) sel = cut;
+  }
   // (earlier totals count as empty: they are redone; with a blank in the one row or column selected they are numbers unless
   // they total it, and those too when nothing else is there: E6:E7 with a total in E6 is =SUM(E6) in E7, measured)
   if (sel.r0 == sel.r1 || sel.c0 == sel.c1) {
@@ -2470,7 +2518,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     }
     // entered as typed: a total under a table makes its row the totals row (as typing it does)
     s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
+      d.no_calculated_fill = out.front().first.row != out.back().first.row;
       for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, text);
+      d.no_calculated_fill = false;
     });
     return;
   }
@@ -2572,8 +2622,8 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     });
   }
   // whole rows and columns stay whole, as selected
-  if (whole_cols && sel.r0 == 0) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
-  if (whole_rows && sel.c0 == 0) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
+  if (full_cols) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
+  if (full_rows) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
   if (out.empty()) return;
   if (collect) {
     collect->cells = out;
@@ -2593,6 +2643,8 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
   render::SelectRange(s.FocusView(), grown);
   render::NormalizeWholeSelection(s.FocusView(), *sh, false);
   if (grown.Contains(ar, ac)) gv.act_r = gv.anc_r = ar, gv.act_c = gv.anc_c = ac;
+  // (in whole lines a label before the numbers gives way to the first number: B1 to B2, A4 to B4, measured)
+  if ((full_cols || full_rows) && !a.Contains(ar, ac) && ar <= a.r1 && ac <= a.c1) gv.act_r = gv.anc_r = a.r0, gv.act_c = gv.anc_c = a.c0;
 }
 
 }  // namespace
