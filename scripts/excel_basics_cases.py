@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 
 # Excel constants (the values of Excel's object model)
@@ -1115,6 +1116,9 @@ def _add_random_cases():
         add(f"rand2_{i:03d}", _random_steps2(random.Random(29000 + i)))
     for i in range(RANDOM3_CASES):
         add(f"rand3_{i:03d}", _random_steps3(random.Random(49000 + i)))
+    # more of them for a round (YC_RAND4=N, from YC_RAND4_SEED): measured, replayed, and those worth it kept as cases of their own
+    for i in range(int(os.environ.get("YC_RAND4", "0"))):
+        add(f"rand4_{i:03d}", _random_steps3(random.Random(int(os.environ.get("YC_RAND4_SEED", "69000")) + i)))
 
 
 # ---- Resolving a case (shared by the measuring script and the replay test) ----------------------------------------------

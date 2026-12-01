@@ -81,7 +81,6 @@ bool CallsTotalFunction(const formula::Node& n) {
 // ---- Remove Duplicates ----
 
 uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const std::vector<uint32_t>& cols, bool header) {
-  if (Refuse(sheet, &rect_in)) return 0;
   // a protected sheet refuses it whatever cells are unlocked (Excel 16, measured 2026-11-28: B2:C3 with B:D unlocked
   // raises)
   if (Refuse(sheet, nullptr, Allow::Never)) return 0;
@@ -111,6 +110,15 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
       }
     });
     if (total) --rect.r1;
+  }
+  // an array entered with Ctrl+Shift+Enter over several rows among those compared: refused, the total row left out, and when
+  // nothing would go too; one along a row moves with it (Excel 16, measured 2026-12-02)
+  if (Refuse(sheet, &rect)) return 0;
+  for (const auto& [key, sp] : *s->spills) {
+    if (sp.cse && sp.rect.r0 != sp.rect.r1 && sp.rect.Intersects(Rect{first, rect.c0, rect.r1, rect.c1})) {
+      RefuseArrayOperation(sheet, sp.rect, true);
+      return 0;
+    }
   }
   // the columns that hold something in the rows compared: an empty cell's key is the same in every row, so only those
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
