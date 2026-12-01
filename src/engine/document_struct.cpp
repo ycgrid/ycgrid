@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // document_struct.cpp - insert / delete rows, columns and cells (with formula reference offsets), sheets, defined names
+#include "engine/chart_layout.h"
 #include "engine/document.h"
 #include "formula/functions.h"
 #include "core/i18n.h"
@@ -2294,14 +2295,21 @@ bool Document::DeleteControl(uint32_t sheet, uint32_t id) {
   return true;
 }
 
+uint32_t Document::AddNewChart(uint32_t sheet, model::ChartObj c) {
+  // what a new chart of its type starts with (Excel 16, measured): a radar chart's legend on top, a scatter chart's gridlines
+  // both ways. A copied or pasted chart keeps its own
+  using T = model::ChartType;
+  if (c.legend_pos == 0 && (c.type == T::Radar || c.type == T::RadarMarkers || c.type == T::RadarFilled)) c.legend_pos = 2;
+  if (IsScatterType(c.type)) c.cat_axis.gridlines = true;
+  return AddChart(sheet, std::move(c));
+}
+
 uint32_t Document::AddChart(uint32_t sheet, model::ChartObj c) {
   if (Refuse(sheet, nullptr, Allow::Objects)) return 0;
   Sheet* s = M(sheet);
   if (!s) return 0;
   NoteTouched();
   c.id = wb_.next_object_id++;
-  // a radar chart's legend starts on top (Excel 16, measured)
-  if (c.legend_pos == 0 && (c.type == model::ChartType::Radar || c.type == model::ChartType::RadarMarkers || c.type == model::ChartType::RadarFilled)) c.legend_pos = 2;
   if (c.name.empty()) {
     for (int n = 1;; ++n) {
       const std::string name = TR("Chart ") + std::to_string(n);

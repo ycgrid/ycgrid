@@ -2210,6 +2210,8 @@ class _Axis:
     @property
     def MajorTickMark(self):  # noqa: N802
         t = self._get("major_tick", -1)
+        if t < 0:  # automatic: none, outside for an area chart's categories (Excel 16's new charts)
+            return 3 if self._p == "cat" and self._c._get().get("type") in (6, 38, 39) else -4142
         return _TICK_OUT.get(t, 3)
 
     @MajorTickMark.setter

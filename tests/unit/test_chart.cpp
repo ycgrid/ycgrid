@@ -589,3 +589,40 @@ TEST_CASE("Filled maps: region names in several languages, ISO codes, and which 
   CHECK(series >= 2);
   CHECK(legend > 0);
 }
+
+TEST_CASE("how many units a value axis gets by the chart's size, title and legend (Excel 16, measured over 336 charts)") {
+  yc::model::ChartObj ch;
+  auto div = [&](bool title, int legend, double h) {  // legend: 0 none, 1 below, 2 beside
+    ch.has_legend = legend != 0;
+    ch.legend_pos = legend == 2 ? 1 : 0;
+    return yc::engine::AxisDivisions(ch, 238, h, false, title);
+  };
+  CHECK(div(false, 0, 216) == 10);
+  CHECK(div(true, 1, 148) == 4);
+  CHECK(div(true, 1, 120) == 2);
+  CHECK(div(false, 1, 148) == 7);
+  CHECK(div(false, 2, 148) == 9);  // a legend beside takes no height
+  double at = -1;
+  yc::model::ChartAxisFormat a;
+  CHECK(yc::engine::CrossInside(a, -20, 40, &at));
+  CHECK(at == 0);
+  CHECK_FALSE(yc::engine::CrossInside(a, 0, 40, &at));
+  a.crosses = 1, a.crosses_at = 10;
+  CHECK((yc::engine::CrossInside(a, 0, 40, &at) && at == 10));
+  a.crosses = 2;
+  CHECK_FALSE(yc::engine::CrossInside(a, -20, 40, &at));
+  ch.type = yc::model::ChartType::BarClustered;
+  CHECK(yc::engine::LegendReversed(ch));
+  ch.type = yc::model::ChartType::ColumnStacked, ch.legend_pos = 0;
+  CHECK_FALSE(yc::engine::LegendReversed(ch));
+  ch.legend_pos = 1;
+  CHECK(yc::engine::LegendReversed(ch));
+  double lo = 0, hi = 0, step = 0;
+  yc::engine::PercentAxis(-0.4815, 1, &lo, &hi, &step, 4);  // (the margin doesn't move its lower bound)
+  CHECK((lo == -0.5 && hi == 1 && step == 0.5));
+  CHECK(yc::engine::AxisLineOf(ch, ch.val_axis, false) == 0);
+  CHECK(yc::engine::AxisLineOf(ch, ch.cat_axis, true) == 0xFFD9D9D9);
+  CHECK(yc::engine::MajorTickOf(ch, ch.cat_axis, true) == 0);
+  ch.type = yc::model::ChartType::Area;
+  CHECK(yc::engine::MajorTickOf(ch, ch.cat_axis, true) == 2);
+}

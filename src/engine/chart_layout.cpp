@@ -2027,7 +2027,7 @@ void PercentAxis(double lo, double hi, double* a, double* b, double* step, int d
   const double raw = (top - bottom) / std::max(1, divisions);
   const double mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12)), f = raw / mag;
   *step = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
-  *a = std::max(-1.0, std::floor(bottom / *step + 1e-9) * *step);
+  *a = std::max(-1.0, std::floor((lo < -1e-12 ? lo : 0) / *step + 1e-9) * *step);
   *b = top;
 }
 
@@ -2537,6 +2537,63 @@ int GapOf(const model::ChartObj& ch) {
   if (ch.gap_width != 219) return std::clamp(ch.gap_width, 0, 500);
   if (ch.type == model::ChartType::Waterfall) return 50;
   return IsStackedType(ch.type) ? 150 : IsHorizontalBar(ch.type) ? 182 : 219;
+}
+
+int MajorTickOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category) {
+  if (a.major_tick >= 0) return std::clamp(a.major_tick, 0, 3);
+  return category && IsAreaType(ch.type) ? 2 : 0;
+}
+
+uint32_t AxisLineOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category) {
+  if (a.no_line) return 0;
+  if (a.line_color) return a.line_color;
+  if (IsScatterType(ch.type)) return 0xFFBFBFBF;
+  return category ? 0xFFD9D9D9 : 0;
+}
+
+int AxisDivisions(const model::ChartObj& ch, double w, double h, bool across, bool titled) {
+  const bool beside = ch.has_legend && (ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4);
+  if (across) return static_cast<int>(std::clamp(std::round((w - 30 - (beside ? 36 : 0)) / 36), 1.0, 10.0));
+  const double room = h - 34.1 - (titled ? 27.2 : 0) - (ch.has_legend && !beside ? 22.9 : 0) - (ch.cat_axis.has_title ? 20 : 0);
+  return static_cast<int>(std::clamp(std::floor((room - 8.5) / 11.2), 1.0, 10.0));
+}
+
+bool LegendReversed(const model::ChartObj& ch) {
+  if (IsHorizontalBar(ch.type)) return !IsStackedType(ch.type);
+  const bool beside = ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4;
+  return beside && IsStackedType(ch.type) && (IsBarType(ch.type) || IsAreaType(ch.type));
+}
+
+bool CrossInside(const model::ChartAxisFormat& a, double lo, double hi, double* at) {
+  if (a.log || a.crosses == 2) return false;
+  *at = a.crosses == 1 ? a.crosses_at : 0.0;
+  return *at > lo && *at < hi;
+}
+
+// a smoothed line through the points (Excel's Smoothed line): Catmull-Rom segments, 8 steps between two points; a
+// point without a value breaks the line
+void SmoothCurve(const double* x, const double* y, int n, std::vector<double>* ox, std::vector<double>* oy) {
+  ox->clear();
+  oy->clear();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (int i = 0; i + 1 < n; ++i) {
+    if (!std::isfinite(y[i]) || !std::isfinite(y[i + 1])) {
+      ox->push_back(x[i]);
+      oy->push_back(nan);
+      continue;
+    }
+    const int i0 = i > 0 && std::isfinite(y[i - 1]) ? i - 1 : i, i3 = i + 2 < n && std::isfinite(y[i + 2]) ? i + 2 : i + 1;
+    for (int k = 0; k < 8; ++k) {
+      const double t = k / 8.0, t2 = t * t, t3 = t2 * t;
+      auto cr = [&](const double* p) {
+        return 0.5 * ((2 * p[i]) + (-p[i0] + p[i + 1]) * t + (2 * p[i0] - 5 * p[i] + 4 * p[i + 1] - p[i3]) * t2 + (-p[i0] + 3 * p[i] - 3 * p[i + 1] + p[i3]) * t3);
+      };
+      ox->push_back(cr(x));
+      oy->push_back(cr(y));
+    }
+  }
+  ox->push_back(x[n - 1]);
+  oy->push_back(y[n - 1]);
 }
 
 int OverlapOf(const model::ChartObj& ch) {

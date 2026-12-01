@@ -486,8 +486,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     *dy = fy * box_h;
   };
   const engine::PaletteScope palette(ch.color_scheme);  // the chart's colors (Change Colors)
-  const COLORREF axis = RGB(0x80, 0x80, 0x80);
-  const COLORREF text = ArgbRef(ch.axis_font.color, RGB(0x40, 0x40, 0x40));
+  const COLORREF text = ArgbRef(ch.axis_font.color, RGB(0x59, 0x59, 0x59));
   g.Fill(x0, y0, x1, y1, g.Ink(ArgbRef(ch.chart_fill, RGB(255, 255, 255))));
   if (!ch.chart_line_none) {
     const COLORREF border = ArgbRef(ch.chart_line, RGB(0xD9, 0xD9, 0xD9));
@@ -519,15 +518,30 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     const size_t n = pie ? static_cast<size_t>(std::max(0, v.series[0].N())) : v.series.size();
     double w = 0, wmax = 0;
     std::vector<std::wstring> names;
+    const bool reversed = !pie && engine::LegendReversed(ch);
+    auto entry = [&](size_t k) { return reversed ? std::min<size_t>(n, 30) - 1 - k : k; };  // the series of the k-th entry
     for (size_t i = 0; i < n && i < 30; ++i) {
-      names.push_back(pie ? cat_name(i) : Wide(v.series[i].name));
+      names.push_back(pie ? cat_name(i) : Wide(v.series[entry(i)].name));
       w += g.Width(names.back()) + llh * 1.6;
       wmax = std::max(wmax, g.Width(names.back()) + llh * 0.9);
     }
-    auto key = [&](size_t i, double x, double y) {
+    auto key = [&](size_t k, double x, double y) {
+      const size_t i = entry(k);
       const COLORREF c = pie ? SceneInk(engine::ChartPalette(i)) : color_of(i);
-      g.Fill(x, y + llh * 0.25, x + llh * 0.5, y + llh * 0.75, g.Ink(c));
-      g.Text(names[i], x + llh * 0.7, y, x + llh * 0.7 + g.Width(names[i]) + 2, y + llh, 0, 1, false, ltext);
+      // a line's key is its line, a marker series' its marker (as on the screen)
+      const ChartType kt = pie ? ch.type : engine::EffectiveSeriesType(ch, i);
+      const bool keyed = !pie && !engine::IsBarType(kt) && !engine::IsAreaType(kt) && !engine::IsStockType(kt) && kt != ChartType::Bubble;
+      const int own = i < ch.series.size() ? ch.series[i].marker : -1;
+      const bool mark = keyed && (own >= 0 ? own > 0 : engine::HasMarkers(kt));
+      if (keyed && kt != ChartType::Scatter) g.Fill(x - llh * 0.2, y + llh * 0.5 - 0.8 * sc, x + llh * 0.6, y + llh * 0.5 + 0.8 * sc, g.Ink(c));
+      if (mark) {
+        const double r = llh * 0.18, cx = x + llh * 0.2, cy = y + llh * 0.5;
+        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(c));
+        ::Ellipse(g.dc(), Tw(cx - r), Tw(cy - r), Tw(cx + r), Tw(cy + r));
+        g.Restore(op, ob);
+      }
+      if (!keyed) g.Fill(x, y + llh * 0.25, x + llh * 0.5, y + llh * 0.75, g.Ink(c));
+      g.Text(names[k], x + llh * 0.7, y, x + llh * 0.7 + g.Width(names[k]) + 2, y + llh, 0, 1, false, ltext);
     };
     if (ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4) {
       const double colw = wmax + pad;
@@ -645,10 +659,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     }
   }
   // the primary and the secondary value axis, as on the screen (engine::NiceAxis)
-  const double chart_h = (y1 - y0) / std::max(0.01, sc), chart_w = (x1 - x0) / std::max(0.01, sc);
-  auto divisions = [&](bool across) {
-    return across ? static_cast<int>(std::clamp(std::round((chart_w - 45) / 36), 1.0, 10.0)) : static_cast<int>(std::clamp(std::floor((chart_h - 75) / 10.5), 1.0, 10.0));
-  };
+  auto divisions = [&](bool across) { return engine::AxisDivisions(ch, box_w / std::max(0.01, sc), box_h / std::max(0.01, sc), across, ch.has_title && !v.title.empty()); };
   struct Scale {
     double lo = 0, hi = 1, step = 0.2;
     bool on = false, pct = false;
@@ -736,8 +747,10 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
   const std::string& bottom_text = horizontal ? v.val_title : v.cat_title;
   const bool left_title = left_axis.has_title && !left_text.empty(), bottom_title = bottom_axis.has_title && !bottom_text.empty();
   const double title_room = lh * 1.2;
+  double cross = 0;  // labels beside an axis line inside the plot need no room below it
+  const bool cat_low = horizontal || nlev > 1 || !(s1.on && ch.cat_axis.visible && ch.cat_axis.label_pos == 0 && engine::CrossInside(ch.val_axis, lo, hi, &cross));
   const double px0 = x0 + pad + (left_title ? title_room : 0) + (horizontal ? std::min(cat_w, (x1 - x0) / 3) + 4 * sc : label_w + 4 * sc), px1 = x1 - pad - (axis2 ? label_w2 + 4 * sc : 0),
-               py0 = top + lh * 0.5, py1 = bottom - lh - 2 * sc - (bottom_title ? title_room : 0) - (horizontal || nlev < 2 ? 0.0 : lh * static_cast<double>(nlev - 1));
+               py0 = top + lh * 0.5, py1 = bottom - (cat_low ? lh + 2 * sc : lh * 0.5) - (bottom_title ? title_room : 0) - (horizontal || nlev < 2 ? 0.0 : lh * static_cast<double>(nlev - 1));
   if (px1 <= px0 || py1 <= py0) return;
   if (left_title) g.RotatedText(Wide(left_text), x0 + pad, py0, x0 + pad + lh, py1, 1, 1, 90, text, nullptr);
   if (bottom_title) g.Text(Wide(bottom_text), px0, py1 + lh + 4 * sc, px1, py1 + lh + 4 * sc + lh, 1, 0, false, text);
@@ -757,15 +770,36 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       if (ch.val_axis.visible) g.Text(val_text(t), vx(t) - 30 * sc, py1 + 2 * sc, vx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
     } else {
       if (ch.val_axis.gridlines) g.HLine(px0, px1, vy(t), 0.5, RGB(0xD9, 0xD9, 0xD9));
-      if (ch.val_axis.visible) g.Text(val_text(t), x0 + pad, vy(t) - lh / 2, px0 - 4 * sc, vy(t) + lh / 2, 2, 1, false, text);
+      double vat = 0;
+      const bool in = scatter && ch.val_axis.label_pos == 0 && engine::CrossInside(ch.cat_axis, xlo, xhi, &vat);
+      const double right = in ? px0 + (vat - xlo) / (xhi - xlo) * (px1 - px0) : px0;
+      if (ch.val_axis.visible && ch.val_axis.label_pos != 3) g.Text(val_text(t), right - (px0 - x0 - pad), vy(t) - lh / 2, right - 4 * sc, vy(t) + lh / 2, 2, 1, false, text);
     }
   }
-  if (horizontal) g.VLine(vx(std::clamp(0.0, lo, hi)), py0, py1, 0.75, axis);
-  else g.HLine(px0, px1, vy(std::clamp(0.0, lo, hi)), 0.75, axis);
+  // the axes where they cross, as on the screen: the category axis' line at 0 and its labels beside it
+  double cat_at = 0, val_at = 0;
+  const bool cat_inside = s1.on && engine::CrossInside(ch.val_axis, lo, hi, &cat_at);
+  const bool val_inside = scatter && engine::CrossInside(ch.cat_axis, xlo, xhi, &val_at);
+  const double cat_line = horizontal ? (cat_inside ? vx(cat_at) : px0) : (cat_inside ? vy(cat_at) : py1);
+  const double val_line = val_inside ? px0 + (val_at - xlo) / (xhi - xlo) * (px1 - px0) : px0;
+  const double cat_label_y = cat_inside && ch.cat_axis.label_pos == 0 && nlev < 2 ? cat_line : py1;
+  if (const uint32_t lc = ch.cat_axis.visible ? engine::AxisLineOf(ch, ch.cat_axis, true) : 0) {
+    if (horizontal) g.VLine(cat_line, py0, py1, 0.75, ArgbRef(lc, 0));
+    else g.HLine(px0, px1, cat_line, 0.75, ArgbRef(lc, 0));
+  }
+  if (const uint32_t lc = ch.val_axis.visible ? engine::AxisLineOf(ch, ch.val_axis, false) : 0) {
+    if (horizontal) g.HLine(px0, px1, py1, 0.75, ArgbRef(lc, 0));
+    else g.VLine(val_line, py0, py1, 0.75, ArgbRef(lc, 0));
+  }
   // a date axis (as on the screen): each point at its date, the days (months, years) between them kept as gaps
   const engine::DatePlan dplan = !horizontal && !scatter ? engine::PlanDateAxis(ch, v, n) : engine::DatePlan{};
   const double slots = dplan.on ? static_cast<double>(dplan.u1 - dplan.u0 + 1) : static_cast<double>(n);
-  const double slot = ((horizontal ? py1 - py0 : px1 - px0)) / slots;
+  // on tick marks (areas, AxisBetweenCategories False): the first and last categories at the plot's edges
+  bool any_area = false;
+  for (size_t si = 0; si < ns; ++si) any_area = any_area || engine::IsAreaType(types[si]);
+  const bool on_marks = !horizontal && !scatter && slots > 1 && (!ch.cat_axis.between || (any_area && nbars == 0 && !stock));
+  const double edge = on_marks ? 0.0 : 0.5;
+  const double slot = ((horizontal ? py1 - py0 : px1 - px0)) / (on_marks ? slots - 1 : slots);
   auto date_at = [&](size_t k) { return k < dplan.pos.size() && std::isfinite(dplan.pos[k]) ? dplan.pos[k] - 1 : static_cast<double>(k); };
   auto cat = [&](double i) {  // 0-based point -> its center on paper
     double at = i;
@@ -774,7 +808,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       const double f = i - static_cast<double>(k);
       at = date_at(k) + (f > 0 ? (date_at(k + 1) - date_at(k)) * f : 0.0);
     }
-    return horizontal ? (ch.cat_axis.reverse ? py0 + slot * (at + 0.5) : py1 - slot * (at + 0.5)) : px0 + slot * (at + 0.5);  // (bars go up, as on the screen)
+    return horizontal ? (ch.cat_axis.reverse ? py0 + slot * (at + 0.5) : py1 - slot * (at + 0.5)) : px0 + slot * (at + edge);  // (bars go up, as on the screen)
   };
   auto sx = [&](double x) { return px0 + (x - xlo) / (xhi - xlo) * (px1 - px0); };
   // category labels (at most ~12)
@@ -793,15 +827,25 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       const double serial = engine::UnitSerial(t, tu);
       const double at = static_cast<double>(engine::DateUnit(serial, dplan.unit) - dplan.u0);
       if (at < 0 || at > slots) continue;
-      const double c = px0 + slot * (at + 0.5);
-      g.Text(Wide(engine::FormatChartNumber(serial, dfmt)), c - lw / 2, py1 + 2 * sc, c + lw / 2, py1 + 2 * sc + lh, 1, 0, false, text);
+      const double c = px0 + slot * (at + edge);
+      g.Text(Wide(engine::FormatChartNumber(serial, dfmt)), c - lw / 2, cat_label_y + 2 * sc, c + lw / 2, cat_label_y + 2 * sc + lh, 1, 0, false, text);
     }
   }
-  for (size_t i = 0; i < n && !scatter && !dplan.on && ch.cat_axis.visible; i += every) {
+  std::vector<std::function<void()>> over;  // the labels inside the plot, over the series
+  auto put = [&](bool inside, std::function<void()> f) {
+    if (inside) over.push_back(std::move(f));
+    else f();
+  };
+  for (size_t i = 0; i < n && !scatter && !dplan.on && ch.cat_axis.visible && ch.cat_axis.label_pos != 3; i += every) {
     const std::wstring t = inner_name(i);
     const double c = cat(static_cast<double>(i));
-    if (horizontal) g.Text(t, x0 + pad + outer_w, c - lh / 2, px0 - 2 * sc, c + lh / 2, 2, 1, false, text);
-    else g.Text(t, c - slot * every / 2.0, py1 + 2 * sc, c + slot * every / 2.0, py1 + 2 * sc + lh, 1, 0, false, text);
+    if (horizontal) {
+      const bool in = cat_inside && ch.cat_axis.label_pos == 0 && nlev < 2;
+      const double right = in ? cat_line : px0, left = in ? cat_line - std::min(cat_w, (x1 - x0) / 3) - 4 * sc : x0 + pad + outer_w;
+      put(in, [=, &g] { g.Text(t, left, c - lh / 2, right - 2 * sc, c + lh / 2, 2, 1, false, text); });
+    } else {
+      put(cat_label_y < py1, [=, &g] { g.Text(t, c - slot * static_cast<double>(every) / 2.0, cat_label_y + 2 * sc, c + slot * static_cast<double>(every) / 2.0, cat_label_y + 2 * sc + lh, 1, 0, false, text); });
+    }
   }
   // the outer levels: each group's label centered on it, lines between the groups (as on the screen)
   for (size_t k = 0; k + 1 < nlev && !dplan.on && ch.cat_axis.visible; ++k) {
@@ -839,7 +883,13 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
   }
   if (scatter) {
     const double xs = xstep;
-    for (double t = std::ceil(xlo / xs - 1e-9) * xs; t <= xhi + xs * 0.01; t += xs) g.Text(Num(std::fabs(t) < xs * 1e-9 ? 0.0 : t), sx(t) - 30 * sc, py1 + 2 * sc, sx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
+    for (double t = std::ceil(xlo / xs - 1e-9) * xs; t <= xhi + xs * 0.01; t += xs) {
+      if (ch.cat_axis.gridlines) g.VLine(sx(t), py0, py1, 0.5, RGB(0xD9, 0xD9, 0xD9));
+      if (!ch.cat_axis.visible || ch.cat_axis.label_pos == 3) continue;
+      const std::wstring label = Num(std::fabs(t) < xs * 1e-9 ? 0.0 : t);
+      const double at = sx(t);
+      put(cat_label_y < py1, [=, &g] { g.Text(label, at - 30 * sc, cat_label_y + 2 * sc, at + 30 * sc, cat_label_y + 2 * sc + lh, 1, 0, false, text); });
+    }
   }
   if (stock) {  // [volume,] [open,] high, low, close: as on the screen (up / down bars, high-low lines, ticks)
     const bool ohlc = ch.type == ChartType::StockOHLC || ch.type == ChartType::StockVOHLC;
@@ -943,12 +993,21 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
             g.Restore(op, ob);
           } else {
             // the series' marker: its own (Series.MarkerStyle) or the chart type's
-            int marker = types[si] == ChartType::Scatter || types[si] == ChartType::LineMarkers ? 1 : 0;
+            int marker = engine::HasMarkers(types[si]) ? 1 : 0;
             if (def && def->marker >= 0) marker = def->marker;
-            if (types[si] != ChartType::Scatter || marker == 0) {
+            const bool smooth = (def && def->smooth) || types[si] == ChartType::ScatterSmooth || types[si] == ChartType::ScatterSmoothNoMarkers;
+            if ((types[si] != ChartType::Scatter || marker == 0 || smooth) && !(def && def->no_line)) {
               const double weight = def && def->line_weight > 0 ? def->line_weight * sc : 2.25 * sc;
-              HGDIOBJ op = g.UsePen(true, c, weight), ob = g.UseBrush(false, 0);
-              ::Polyline(g.dc(), pts.data(), static_cast<int>(pts.size()));
+              std::vector<POINT> curve;
+              if (smooth && pts.size() >= 3 && pts.size() <= 20000) {
+                std::vector<double> lx, ly, ox, oy;
+                for (const POINT& q : pts) lx.push_back(q.x), ly.push_back(q.y);
+                engine::SmoothCurve(lx.data(), ly.data(), static_cast<int>(lx.size()), &ox, &oy);
+                for (size_t k = 0; k < ox.size(); ++k) curve.push_back(POINT{static_cast<LONG>(std::lround(ox[k])), static_cast<LONG>(std::lround(oy[k]))});
+              }
+              const std::vector<POINT>& line = curve.empty() ? pts : curve;
+              HGDIOBJ op = g.UsePen(true, def && def->line_color ? g.Ink(Cr(def->line_color)) : c, weight), ob = g.UseBrush(false, 0);
+              ::Polyline(g.dc(), line.data(), static_cast<int>(line.size()));
               g.Restore(op, ob);
             }
             if (marker > 0) {
@@ -1084,6 +1143,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       }
     }
   }
+  for (const auto& f : over) f();
 }
 
 // ---- pictures: decoded once per print job ----

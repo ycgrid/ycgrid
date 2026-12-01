@@ -2148,7 +2148,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         if (keep_title) c.title = title, c.has_title = !title.empty();
       }
       c.created_by_python = true;
-      const uint32_t id = d.AddChart(sheet, c);
+      const uint32_t id = d.AddNewChart(sheet, c);
       d.ForeignWrite();
       for (const auto& x : *d.S(sheet)->charts) {
         if (x.id == id) return ChartToMV(sheet, x);
