@@ -5265,6 +5265,7 @@
  "Top:": "上:",
  "Total": "合計",
  "Total ": "總計 ",
+ "Total %s": "%s 的加總",
  "Total Row": "合計列",
  "Total points (e.g. 1, 6)": "總計資料點（例如 1, 6）",
  "Total related rows of data by inserting subtotals and totals, and outline them.": "插入小計和總計來加總相關的資料列，並建立大綱。",

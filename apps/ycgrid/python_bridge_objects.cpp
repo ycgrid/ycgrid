@@ -3117,7 +3117,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       if (rr >= rep.rows || cc >= rep.cols) return MV();
       const auto& cell = rep.at(rr, cc);
       int field = -1;
-      if (cell.kind == engine::PivotCell::RowLabel && rr < rep.row_filter.size() && !rep.row_filter[rr].empty() && rep.row_kind[rr] != 4) {
+      if (cell.kind == engine::PivotCell::RowLabel && rr < rep.row_filter.size() && !rep.row_filter[rr].empty() && !(rep.row_kind[rr] == 4 && cc == rep.values_col)) {
         const auto& rf = rep.row_filter[rr];
         const int lv = engine::PivotLabelLevel(rep, rr, cc);
         field = (lv >= 0 && static_cast<size_t>(lv) < rf.size() ? rf[static_cast<size_t>(lv)] : rf.back()).first;

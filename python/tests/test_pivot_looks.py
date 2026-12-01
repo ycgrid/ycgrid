@@ -111,5 +111,150 @@ class PivotLooksTest(unittest.TestCase):
         self.assertNotEqual(band.Interior.Color, 0xFFFFFF)
 
 
+NAMES = ("Grand Total", "Row Labels", "Column Labels", "Values")
+
+
+@unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
+class PivotLayoutsTest(unittest.TestCase):
+    """What a report shows where, measured in Excel 16 2026-12-02 (tests/data/excel_pivot_layouts.json): values on rows in each
+    layout, items without data beside filters, the columns a value filter leaves, the captions over several column fields."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        yc.connect(target=cls.proc.pid)
+        from yc import excel
+
+        with open(os.path.join(ROOT, "tests", "data", "excel_pivot_layouts.json"), encoding="utf-8") as fh:
+            cls.fx = json.load(fh)
+        cls.wb = excel.ActiveWorkbook
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.kill()
+        cls.proc.wait(10)
+
+    def report(self, rows, at="B3"):
+        ws = self.wb.Worksheets.Add()
+        ws.Range("M1").Resize(len(rows), len(rows[0])).Value = rows
+        w = self.wb.Worksheets.Add()
+        pt = self.wb.PivotCaches().Create(1, ws.Range("M1").Resize(len(rows), len(rows[0]))).CreatePivotTable(w.Range(at))
+        return w, pt
+
+    @staticmethod
+    def text(w, pt, n, none, skip=0, rows=99):
+        a = pt.TableRange1
+        out = []
+        for r in range(a.Row + skip, a.Row + min(rows, a.Rows.Count)):
+            vals = [w.Cells(r, c).Value2 for c in range(a.Column, a.Column + a.Columns.Count)]
+            out.append("|".join(none if v is None else v if v in NAMES else str(v)[:n] for v in vals))
+        return a.Address(False, False), " / ".join(out)
+
+    def check(self, name, got):
+        want = self.fx[name]
+        bad = [(x, y) for x, y in zip(want, got) if x != y]
+        self.assertEqual((len(want), bad[:3]), (len(got), []), f"{len(bad)} of {len(want)} reports differ from Excel")
+
+    def test_values_on_rows(self):
+        got = []
+        data = [["k", "c", "d", "v", "w"], ["a", "X", "p", 10, 1], ["b", "Y", "q", 20, 2], ["b", "X", "p", 3, 3]]
+        for rows in ([], ["k"], ["k", "c"]):
+            for cols in ([], ["d"]):
+                for lay in (0, 1, 2):
+                    for var in ("", "sub2", "grand0", "rep", "blank"):
+                        w, pt = self.report(data)
+                        for f, o in [(f, 1) for f in rows] + [(f, 2) for f in cols]:
+                            pt.PivotFields(f).Orientation = o
+                        pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+                        pt.AddDataField(pt.PivotFields("w"), "Wal", -4157)
+                        pt.DataPivotField.Orientation = 1
+                        pt.RowAxisLayout(lay)
+                        if var == "sub2":
+                            pt.SubtotalLocation(2)
+                        if var == "grand0":
+                            pt.ColumnGrand = False
+                        if var == "rep":
+                            pt.RepeatAllLabels(2)
+                        if var == "blank" and rows:
+                            pt.PivotFields(rows[0]).LayoutBlankLine = True
+                        got.append(f"{rows} {cols} {lay} {var}  " + " ".join(self.text(w, pt, 12, ".")))
+        self.check("values_on_rows", got)
+
+    def test_items_without_data(self):
+        got = []
+        data = [["k", "c", "p", "v"], ["a", "X", "1", 10], ["a", "Y", "1", 20], ["b", "X", "2", 3], ["c", "Z", "1", 4], ["c", "X", "2", 5]]
+        for rows in (["k"], ["k", "c"], ["c", "k"]):
+            for pg in (None, "1", "2"):
+                for shown in (["k"], ["c"], ["k", "c"]):
+                    for extra in (None, "top", "vf"):
+                        w, pt = self.report(data, "B4")
+                        for f in rows:
+                            pt.PivotFields(f).Orientation = 1
+                        pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+                        pt.PivotFields("p").Orientation = 3
+                        if pg:
+                            pt.PivotFields("p").CurrentPage = pg
+                        for f in shown:
+                            if f in rows:
+                                pt.PivotFields(f).ShowAllItems = True
+                        if extra == "top":
+                            pt.PivotFields(rows[0]).PivotFilters.Add2(1, pt.DataFields(1), 1)
+                        if extra == "vf":
+                            pt.PivotFields(rows[-1]).PivotFilters.Add2(9, pt.DataFields(1), 4)
+                        got.append(f"{rows} {pg} {shown} {extra} " + self.text(w, pt, 4, "None", skip=1)[1])
+        self.check("no_data", got)
+
+    def test_value_filters_keep_the_other_axis(self):
+        got = []
+        data = [["k", "c", "v"], ["a", "X", 10], ["b", "Y", 20], ["c", "Z", 3], ["c", "X", 4], ["d", "W", 1]]
+        for name, f in (("gt8", lambda pt: pt.PivotFields("k").PivotFilters.Add2(9, pt.DataFields(1), 8)), ("gt15", lambda pt: pt.PivotFields("k").PivotFilters.Add2(9, pt.DataFields(1), 15)),
+                        ("gt99", lambda pt: pt.PivotFields("k").PivotFilters.Add2(9, pt.DataFields(1), 99)), ("hide", lambda pt: setattr(pt.PivotFields("k").PivotItems("b"), "Visible", False)),
+                        ("label", lambda pt: pt.PivotFields("k").PivotFilters.Add2(15, None, "a")), ("colv", lambda pt: pt.PivotFields("c").PivotFilters.Add2(9, pt.DataFields(1), 15)),
+                        ("colv99", lambda pt: pt.PivotFields("c").PivotFilters.Add2(9, pt.DataFields(1), 99)), ("top1", lambda pt: pt.PivotFields("k").PivotFilters.Add2(1, pt.DataFields(1), 1))):
+            w, pt = self.report(data)
+            pt.PivotFields("k").Orientation = 1
+            pt.PivotFields("c").Orientation = 2
+            pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+            f(pt)
+            got.append(f"{name}  " + " ".join(self.text(w, pt, 3, "Non", skip=1)))
+        self.check("value_filters", got)
+
+    def test_headers_over_column_fields(self):
+        got = []
+        data = [["k", "c", "d", "v", "w"], ["a", "X", "p", 10, 1], ["b", "Y", "q", 20, 2], ["c", "Z", "p", 3, 3], ["c", "X", "q", 4, 4]]
+        for cols in (["c"], ["c", "d"]):
+            for nd in (1, 2):
+                for lay in (0, 1, 2):
+                    for rows in ([], ["k"]):
+                        w, pt = self.report(data)
+                        for f, o in [(f, 1) for f in rows] + [(f, 2) for f in cols]:
+                            pt.PivotFields(f).Orientation = o
+                        pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+                        if nd == 2:
+                            pt.AddDataField(pt.PivotFields("w"), "Wal", -4157)
+                        pt.RowAxisLayout(lay)
+                        got.append(f"{cols} {nd} {lay} {rows} " + " ".join(self.text(w, pt, 6, "None", rows=4)))
+        self.check("headers", [x.replace("Val \u7684", "Total ") for x in got])
+
+    def test_ties_and_refusals(self):
+        # Top 10 takes every item that ties with the last, one filter a field, a name once (Excel 16, measured)
+        w, pt = self.report([["k", "v"], ["a", 1], ["b", 2], ["c", 2], ["d", 3]])
+        k = pt.PivotFields("k")
+        k.Orientation = 1
+        pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+        k.PivotFilters.Add2(1, pt.DataFields(1), 2)
+        self.assertEqual(self.text(w, pt, 9, ".", skip=1)[1], "b|2.0 / c|2.0 / d|3.0 / Grand Total|7.0")
+        with self.assertRaises(Exception):
+            k.PivotFilters.Add2(9, pt.DataFields(1), 1)
+        with self.assertRaises(Exception):
+            pt.AddDataField(pt.PivotFields("v"), "Val", -4157)
+        k.ClearAllFilters()
+        for item in ("a", "b", "c"):
+            k.PivotItems(item).Visible = False
+        with self.assertRaises(Exception):
+            k.PivotItems("d").Visible = False
+        self.assertTrue(pt.DisplayNullString)
+
+
 if __name__ == "__main__":
     unittest.main()

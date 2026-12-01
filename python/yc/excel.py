@@ -3961,6 +3961,9 @@ class PivotItem:
         if v and self._name in hidden:
             hidden.remove(self._name)
         elif not v and self._name not in hidden:
+            # the last item shown can't be hidden (Excel 16 raises, measured 2026-12-02)
+            if sum(1 for it in self._f.PivotItems() if it.Name not in hidden) <= 1:
+                raise ApplicationDefinedError("Unable to set the Visible property of the PivotItem class: one item of the field must stay visible")
             hidden.append(self._name)
         self._f._pt._put(d)
 
@@ -4085,6 +4088,16 @@ class _DataPivotField:
             return xlHidden
         return xlRowField if d.get("values_on_rows") else xlColumnField
 
+    @Orientation.setter
+    def Orientation(self, v):  # noqa: N802
+        if int(v) not in (xlRowField, xlColumnField):
+            raise ApplicationDefinedError("The Values field goes to rows or columns")
+        d = self._pt._get()
+        if len(d["data"]) < 2:
+            raise ApplicationDefinedError("Unable to set the Orientation property of the PivotField class: the report has one data field")
+        d["values_on_rows"] = int(v) == xlRowField
+        self._pt._put(d)
+
     def PivotItems(self, Index=None):  # noqa: N802,N803
         caps = list(self._pt._get().get("captions", []))
         items = [_DataPivotItem(self, c) for c in caps]
@@ -4194,6 +4207,9 @@ class _PivotFilters:
         found = self._f._find(d)
         if found is None:
             raise ApplicationDefinedError("Only fields on Rows or Columns can be filtered")
+        # one label or value filter a field: ClearLabelFilters, ClearValueFilters or ClearAllFilters first (Excel 16 raises)
+        if found[1]["value_filter"].get("type") or found[1]["label_filter"].get("type"):
+            raise ApplicationDefinedError("Add2 method of PivotFilters class failed: the field has a filter (ClearAllFilters first)")
         t = int(Type)
         data = 0
         if DataField is not None:
@@ -5842,7 +5858,7 @@ class PivotTable:
     def RepeatAllLabels(self, Repeat):  # noqa: N802,N803
         """xlRepeatLabels (2) or xlDoNotRepeatLabels (1) for every row field."""
         d = self._get()
-        for e in d["rows"]:
+        for e in d["rows"] + d["cols"]:
             e["repeat_labels"] = int(Repeat) == 2
         self._put(d)
 
@@ -5931,6 +5947,10 @@ class PivotTable:
         name = Field.SourceName if isinstance(Field, PivotField) else str(Field)
         f = PivotField(self, name)._index(d)
         func = 0 if Function is None else _pivot_func(Function)
+        # a name another field or data field has: refused (Excel 16, "PivotTable field name already exists", measured)
+        taken = {str(x).lower() for x in list(d["fields"]) + list(d.get("captions", []))}
+        if Caption and str(Caption).lower() in taken:
+            raise ApplicationDefinedError(f"AddDataField method of PivotTable class failed: the name {Caption} is already in use")
         d["data"].append({"field": f, "func": func, "show_as": 0, "caption": str(Caption or ""), "number_format": ""})
         self._put(d)
         return PivotField(self, name, len(d["data"]) - 1)
