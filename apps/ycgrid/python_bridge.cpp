@@ -316,7 +316,12 @@ void ApplyStyleProps(model::Style& x, const MV& pr, uint32_t font_id, bool has_n
   if (pr.Has("gradient")) x.gradient = static_cast<model::FillGradient>(std::clamp<int64_t>(pr.GetInt("gradient"), 0, 3));
   if (pr.Has("gradient_angle")) x.gradient_angle = static_cast<int16_t>(pr.GetInt("gradient_angle"));
   if (pr.Has("gradient_color2")) x.gradient_color2 = static_cast<uint32_t>(pr.GetInt("gradient_color2"));
-  if (pr.Has("halign")) x.halign = static_cast<model::HAlign>(pr.GetInt("halign"));
+  if (pr.Has("halign")) {
+    using H = model::HAlign;
+    x.halign = static_cast<H>(pr.GetInt("halign"));
+    // only Left, Right and Distributed text is indented, and vertical text (Excel 16, measured 2026-12-01)
+    if (!pr.Has("indent") && x.rotation != 255 && x.halign != H::Left && x.halign != H::Right && x.halign != H::Distributed) x.indent = 0;
+  }
   if (pr.Has("valign")) x.valign = static_cast<model::VAlign>(pr.GetInt("valign"));
   if (pr.Has("wrap")) x.wrap = pr.GetBool("wrap");
   if (pr.Has("shrink")) x.shrink = pr.GetBool("shrink");
@@ -2119,6 +2124,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const auto& t = *d.wb().styles;
       const uint32_t r0 = static_cast<uint32_t>(p.GetInt("row")), c0 = static_cast<uint32_t>(p.GetInt("col"));
       model::Style st = t.Get(s->GetStyle(r0, c0));
+      // a table's style shows too (Excel's DisplayFormat of a table's header is bold)
+      for (const auto& tb : *s->tables) {
+        if (tb.range.Contains(r0, c0)) render::ApplyTableLook(tb, r0, c0, &st, &*d.wb().store);
+      }
       engine::CondFormatEval cf(d.wb(), sheet);
       engine::CfVisual v;
       std::string numfmt = t.NumberFormat(st);

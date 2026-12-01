@@ -546,7 +546,7 @@ workbook or sheet level (sheet level first), `"Sheet1!Price"`, dynamic names (`=
 
 ### 7.6 Related objects and iteration
 
-`Range.DisplayFormat` (read-only): the first cell as the sheet shows it, conditional formats applied: `Font`, `Interior`, `NumberFormat`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `IndentLevel`... `Range.PivotCell` (`PivotCellType`, `PivotTable`, `PivotField`, `PivotItem`, `RowItems`, `ColumnItems`, `DataField`), `Range.PivotField`, `Range.PivotItem`: what a cell of a report is (Excel 16's types, measured).
+`Range.DisplayFormat` (read-only): the first cell as the sheet shows it, table style and conditional formats applied: `Font`, `Interior`, `Borders(i)`, `NumberFormat`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `IndentLevel`... `Range.PivotCell` (`PivotCellType`, `PivotTable`, `PivotField`, `PivotItem`, `RowItems`, `ColumnItems`, `DataField`), `Range.PivotField`, `Range.PivotItem`: what a cell of a report is (Excel 16's types, measured).
 
 | Member | Description |
 |---|---|

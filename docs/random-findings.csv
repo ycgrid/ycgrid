@@ -577,3 +577,10 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,visual,12,real,display,fixed,"Print drew exploded pies whole, percentage labels as values, bubbles as a line, dashed series solid; trendline equations in five digits with ^2",tests/unit/test_chart.cpp
 2026-12-01,visual,12,real,display,fixed,"Icons and some chart labels were sized after the screen's scale twice (too big at 150% and 200%)",scripts/check_lessons.py
 2026-12-01,visual,14,real,display,fixed,"A merged cell showed no sparkline, data bar or icon (its fill covered them); column sparklines stood on zero instead of their lowest value, lines ran to the cell's edges, markers were dots; print drew sparklines over the text",tests/unit/test_chart.cpp
+2026-12-01,visual,16,real,display,fixed,"PivotTable styles were guesses (fills, stripes, subtotal and heading rows, lines): all 84 are Excel's definitions now, applied in its order",tests/test_pivot_looks.py
+2026-12-01,visual,16,real,display,fixed,"Table styles Medium 15-21 and Dark 8-11 differed from Excel's (totals row, borders, stripes); all 60 are Excel's definitions",tests/unit/test_round3_format.cpp
+2026-12-01,visual,16,real,display,fixed,"Range.DisplayFormat left out the table style (a header read not bold) and had no Borders",tests/test_pivot_looks.py
+2026-12-01,doc_fuzz,2401040,tool,,fixed,"A step over a million formulas reading whole columns ran past the watchdog's 120 s: their work (30 minutes with 200,000 formulas or more)",tests/fuzz/doc_fuzz.cpp
+2026-12-01,data_diff cmd,8,real,wrong-result,fixed,"Underline (Ctrl+U) on double-underlined cells took the underline away; Excel makes it single",tests/test_parity_habits.py
+2026-12-01,data_diff cmd,8,real,wrong-result,fixed,"Indented, filled and centered-across text could be rotated (Excel keeps it horizontal and grays Orientation); HorizontalAlignment = General kept the indent",tests/unit/test_round3_format.cpp
+2026-12-01,visual,17,real,display,fixed,"Double underlines printed as single ones",the PDF beside Excel's

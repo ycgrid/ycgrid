@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 namespace yc::app {
@@ -136,15 +137,16 @@ class Gdi {
     brush_ = nullptr;
   }
 
-  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false) {
+  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false, bool twice = false) {
     const int h = std::max(1, Tw(size_pt));
-    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "");
+    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "") + (twice ? "2" : "");
     auto it = fonts_.find(key);
     if (it != fonts_.end()) return it->second;
     const std::wstring face = FromUtf8(name.empty() ? std::string("Calibri") : name);
     HFONT f = ::CreateFontW(-h, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, italic, underline, strike, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face.c_str());
     fonts_.emplace(key, f);
+    if (twice) double_.insert(f);
     return f;
   }
   // text width in points with the selected font
@@ -177,7 +179,49 @@ class Gdi {
     const int saved = ::SaveDC(dc_);
     if (clip) ::IntersectClipRect(dc_, clip->left, clip->top, clip->right, clip->bottom);
     ::DrawTextW(dc_, s.c_str(), static_cast<int>(s.size()), &r, fl | (clip ? DT_NOCLIP : 0));
+    if (double_.count(static_cast<HFONT>(::GetCurrentObject(dc_, OBJ_FONT)))) SecondUnderline(s, r, wrap, halign, valign, c);
     ::RestoreDC(dc_, saved);
+  }
+
+  // a double underline's second line: GDI's fonts have one (a double-underlined cell printed with a single line)
+  void SecondUnderline(const std::wstring& s, const RECT& r, bool wrap, int halign, int valign, COLORREF c) {
+    OUTLINETEXTMETRICW om{};
+    om.otmSize = sizeof om;
+    if (!::GetOutlineTextMetricsW(dc_, sizeof om, &om)) return;
+    const int lh = om.otmTextMetrics.tmHeight, th = std::max(1, om.otmsUnderscoreSize);
+    double y = (wrap || valign == 0 ? r.top : valign == 1 ? r.top + (r.bottom - r.top - lh) / 2 : r.bottom - lh) / kTw;
+    for (size_t at = 0; at < s.size();) {
+      size_t end = s.find(L'\n', at), next = end == std::wstring::npos ? s.size() : end + 1;
+      if (end == std::wstring::npos) end = s.size();
+      if (wrap) {
+        // what one line holds, broken where DrawText breaks it
+        auto fits = [&](size_t n) {
+          SIZE sz{};
+          ::GetTextExtentPoint32W(dc_, s.c_str() + at, static_cast<int>(n), &sz);
+          return sz.cx <= r.right - r.left;
+        };
+        size_t lo = 1, hi = end > at ? end - at : 1;
+        while (lo < hi) {
+          const size_t mid = (lo + hi + 1) / 2;
+          if (fits(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        if (at + lo < end) {
+          size_t cut = at + lo;
+          while (cut > at && s[cut] < 0x2E80 && s[cut] != L' ' && s[cut - 1] != L' ') --cut;
+          if (cut == at) cut = at + lo;
+          end = cut, next = cut;
+          while (next < s.size() && s[next] == L' ') ++next;
+        }
+      }
+      const std::wstring line = s.substr(at, end - at);
+      const double w = Width(line), x0 = r.left / kTw, x1 = r.right / kTw;
+      const double a = halign == 2 ? x1 - w : halign == 1 ? (x0 + x1 - w) / 2 : x0;
+      const double uy = y + (om.otmTextMetrics.tmAscent - om.otmsUnderscorePosition + 2 * th) / kTw;
+      Fill(a, uy, a + w, uy + th / kTw, Ink(c));
+      y += lh / kTw;
+      at = std::max(next, at + 1);
+    }
   }
 
   // rotated text (Orientation: -90..90 degrees counterclockwise, 255 = stacked) with the selected font
@@ -230,6 +274,7 @@ class Gdi {
   HPEN pen_ = nullptr;
   HBRUSH brush_ = nullptr;
   std::unordered_map<std::string, HFONT> fonts_;
+  std::set<HFONT> double_;  // the fonts of double-underlined text
 };
 
 // cell fill on paper: solid, patterns (grays as a mix of the two colors, stripes as lines) and gradients (bands)
@@ -1979,7 +2024,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   FmtCache fmts;
   const double pad = 2.0 * sc;
   auto font_of = [&](const model::Style& st) {
-    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike);
+    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double);
   };
   auto accounting = [](const model::Style& st) { return st.underline == model::Underline::SingleAccounting || st.underline == model::Underline::DoubleAccounting; };
   struct CellOut {
@@ -2053,7 +2098,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     for (size_t i = 0; i < nruns; ++i) {
       fonts[i] = model::ResolveRunFont(styles, st, rt.runs.empty() ? nullptr : &rt.runs[i]);
       faces[i] = g.Font(fonts[i].name, fonts[i].size * sc * (fonts[i].script ? 0.65 : 1.0), fonts[i].bold, fonts[i].italic,
-                        fonts[i].underline != model::Underline::None, fonts[i].strike);
+                        fonts[i].underline != model::Underline::None, fonts[i].strike, fonts[i].underline == model::Underline::Double || fonts[i].underline == model::Underline::DoubleAccounting);
     }
     const int ha = halign_of(st, numeric, false), va = valign_of(st);
     const bool wrap = st.wrap && !numeric;
@@ -2097,7 +2142,7 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     double w = wrap ? 0 : g.Width(o.text);
     if (st.shrink && !wrap && st.halign != model::HAlign::Fill && w > x1 - x0 - indent && w > 0) {
       const double k = std::max(0.02, (x1 - x0 - indent) / w);
-      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike));
+      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double));
       w *= k;
     }
     const double tx0 = x0 + (ha == 0 ? indent : 0), tx1 = x1 - (ha == 2 ? indent : 0);

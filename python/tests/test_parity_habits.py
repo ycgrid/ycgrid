@@ -365,6 +365,16 @@ class KeyTipsTest(HabitsBase):
 
 
 class ShortcutsTest(HabitsBase):
+    def test_ctrl_u_takes_off_a_single_underline_only(self):
+        # (Excel 16, measured by keys 2026-12-01: a double underline becomes single, the accounting kinds too)
+        a1 = self.ws.Range("A1")
+        for before, after in ((2, -4142), (-4119, 2), (4, -4142), (5, 2), (-4142, 2)):
+            a1.Font.Underline = before
+            a1.Select()
+            self.keys("k:c-U|w:3")
+            self.assertEqual(a1.Font.Underline, after, before)
+        a1.Clear()
+
     def test_f12_and_alt_f2_ask_where_to_save(self):
         # F12 was shown next to Save As but did nothing
         from yc import ui

@@ -336,7 +336,14 @@ void SyncCommandState(AppState& s) {
   if (const model::Style* st = ActiveStyle(s)) {
     set("Bold", st->bold);
     set("Italic", st->italic);
-    set("Underline", st->underline != model::Underline::None);
+    // (a double underline isn't Underline's: Ctrl+U on it makes it single; Excel 16, measured by keys 2026-12-01)
+    set("Underline", st->underline == model::Underline::Single || st->underline == model::Underline::SingleAccounting);
+    // an indented active cell isn't rotated (Excel 16 grays the Orientation commands, measured)
+    const bool across = st->halign == model::HAlign::Fill || st->halign == model::HAlign::CenterAcross;
+    if (st->indent > 0 || across) {
+      for (const char* id : {"AngleCounterclockwise", "AngleClockwise", "RotateTextUp", "RotateTextDown"}) gray(id);
+      if (st->indent > 0 && st->rotation != 255) gray("VerticalText");
+    }
     set("UnderlineDouble", st->underline == model::Underline::Double || st->underline == model::Underline::DoubleAccounting);
     set("Strikethrough", st->strike);
     set("LockCell", st->locked);
@@ -656,7 +663,7 @@ void RegisterCommands(AppState& s) {
   add(Make("Underline", TR("Underline"), icon::Underline, "Ctrl+U", TR("Underline your text."), true)).execute = [char_toggle, accounting](Command& c) {
     const model::Underline u = accounting() ? model::Underline::SingleAccounting : model::Underline::Single;
     char_toggle(TR("Underline"), [u](model::Style& x, bool on) { x.underline = on ? u : model::Underline::None; },
-                  [](const model::RunFont& f) { return f.underline != model::Underline::None; },
+                  [](const model::RunFont& f) { return f.underline == model::Underline::Single || f.underline == model::Underline::SingleAccounting; },
                   [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Single : model::Underline::None); })(c);
   };
   // a toggle like Underline (Excel): Double Underline on a double-underlined cell takes it off
@@ -775,6 +782,8 @@ void RegisterCommands(AppState& s) {
       if (Editing(s)) return;
       const model::Sheet* sh = s.FocusSheet();
       const auto& sel = s.FocusView().sel;
+      const model::Style* at = ActiveStyle(s);
+      if (at && (at->indent > 0 && at->rotation == 0)) return;  // (grayed)
       const bool same = sh && s.snap->wb.styles->Get(sh->GetStyle(sel.act_r, sel.act_c)).rotation == deg;
       ApplyStyle(s, label, [deg, same](model::Style& x) { x.rotation = same ? 0 : deg; });
     };
@@ -821,6 +830,8 @@ void RegisterCommands(AppState& s) {
       if (x.indent < 15) ++x.indent;
       // centered (filled, justified) text becomes left-aligned with the indent; one cell aligned Right or Distributed
       // keeps it, several cells don't
+      // (rotated text becomes horizontal and keeps its alignment; Excel 16, measured 2026-12-01)
+      if (x.rotation != 0 && !many) return;
       if (many || (x.halign != model::HAlign::Right && x.halign != model::HAlign::Distributed)) x.halign = model::HAlign::Left;
     });
   };

@@ -42,7 +42,29 @@ void RemapStyles(Sheet& s, const Rect& rect, model::StyleTable& table, Fn&& fn) 
 
 }  // namespace
 
-void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& fn) {
+namespace {
+
+// Indented text isn't rotated, and neither is text filled or centered across cells: an indent or a rotation set on such a cell
+// leaves it horizontal, and vertical text set on an indented cell takes the indent away (Excel 16, measured 2026-12-01: 224
+// cases through the object model, 163 through ExecuteMso)
+std::function<void(Style&)> KeepsRotationRules(const std::function<void(Style&)>& set) {
+  return [&set](Style& x) {
+    const bool vertical = x.rotation == 255;
+    set(x);
+    if (x.rotation == 0) return;
+    if (x.halign == model::HAlign::Fill || x.halign == model::HAlign::CenterAcross) {
+      x.rotation = 0;
+    } else if (x.indent > 0) {
+      if (x.rotation != 255) x.rotation = 0;
+      else if (!vertical) x.indent = 0;
+    }
+  };
+}
+
+}  // namespace
+
+void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
   Sheet* s = M(sheet);
   if (!s) return;
@@ -190,7 +212,8 @@ void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::fun
   }
 }
 
-void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& fn) {
+void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
@@ -258,7 +281,8 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
   wb_.dirty = true;
 }
 
-void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& fn) {
+void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
   Sheet* s = M(sheet);
   if (!s) return;

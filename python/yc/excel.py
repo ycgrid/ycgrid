@@ -10248,6 +10248,10 @@ class _DisplayFormat:
         return Interior(self._dr)
 
     @property
+    def Borders(self):  # noqa: N802
+        return Borders(self._dr)
+
+    @property
     def NumberFormat(self):  # noqa: N802
         return self._d()["numfmt"]
 
