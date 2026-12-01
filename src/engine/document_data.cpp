@@ -92,6 +92,18 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   Rect rect = rect_in;
   rect.r1 = std::min(rect.r1, s->used.r1);
   rect.c1 = std::min(rect.c1, s->used.c1);
+  if (rect_in.r1 >= s->row_limit - 1 && rect.r0 <= rect.r1) {
+    // whole columns: as far as their own cells go (Excel 16, measured 2026-12-02: empty merged cells below them in the used
+    // range aren't in the way)
+    uint32_t last = rect.r0;
+    ForEachCellInTiles(s->values, rect, [&](uint32_t r, uint32_t, const model::ValueTile& t, uint32_t idx) {
+      if (t.Occupied(idx)) last = std::max(last, r);
+    });
+    ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) last = std::max(last, r);
+    });
+    rect.r1 = last;
+  }
   if (RefuseTableOutsideList(sheet, rect)) return 0;
   // merged cells in it: refused as a sort is, unless all are of one size and inside it (measured: B2:C3 through
   // B3:C4 merged, and A1's region holding it, raise)

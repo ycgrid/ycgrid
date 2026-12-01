@@ -74,6 +74,10 @@ bool MapSpan(const ShiftSpec& sp, int64_t lo, int64_t hi, int64_t* olo, int64_t*
   return true;
 }
 
+// a formula's rows 1 to 1,048,576 are whole columns, which stay (=SUM(A$1:A1048576) after Rows(3).Insert: Excel 16, measured
+// 2026-12-02; it became A$1:A1048577, the sheet growing)
+bool WholeRows(bool row_dim, int64_t lo, int64_t hi) { return row_dim && lo == 0 && hi == int64_t{core::kDefaultRows} - 1; }
+
 bool InBand(const ShiftSpec& sp, int64_t lo, int64_t hi) { return !sp.has_band || (lo >= sp.b0 && hi <= sp.b1); }
 
 // an insertion pushes a reference past the sheet's edge: a cell (or a range's start) pushed off is #REF!, a range's end
@@ -153,7 +157,7 @@ bool SpecsChange(const std::vector<formula::RefSpec>& refs, uint32_t fsheet, cor
           const bool swapped = x0 > x1;
           int64_t lo = std::min(x0, x1), hi = std::max(x0, x1);
           if (ref.is_range) {
-            if (!MapSpan(sp, lo, hi, &lo, &hi)) return true;
+            if (!WholeRows(row_dim, lo, hi) && !MapSpan(sp, lo, hi, &lo, &hi)) return true;
           } else if (!MapIdx(sp, lo, &lo)) {
             return true;
           } else {
@@ -205,7 +209,7 @@ bool AdjustAst(formula::Node& root, uint32_t fsheet, core::CellPos old_o, core::
           const bool swapped = x0 > x1;
           int64_t lo = std::min(x0, x1), hi = std::max(x0, x1);
           if (ref.is_range) {
-            if (!MapSpan(sp, lo, hi, &lo, &hi)) {
+            if (!WholeRows(row_dim, lo, hi) && !MapSpan(sp, lo, hi, &lo, &hi)) {
               ref.bad = true;
               changed = true;
               return;

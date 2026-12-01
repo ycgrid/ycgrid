@@ -1352,6 +1352,19 @@ TEST_CASE("Trace Dependents of a cell an array formula over millions of cells re
   CHECK(took < Limit(0.2));
 }
 
+TEST_CASE("Rows 1 to 1,048,576 of a formula are whole columns: inserted and deleted rows leave them") {
+  // Excel 16, measured 2026-12-02
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("H8", "=SUM(A$1:A1048576)");
+  t.Set("I8", "=SUM(B1:C1048576)");
+  t.d.InsertRows(sh, 2, 1);
+  CHECK(t.F("H9") == "=SUM(A$1:A1048576)");
+  CHECK(t.F("I9") == "=SUM(B1:C1048576)");
+  t.d.DeleteRows(sh, 2, 1);
+  CHECK(t.F("H8") == "=SUM(A$1:A1048576)");
+}
+
 TEST_CASE("Showing and hiding the levels of a group of all 1,048,576 rows is fast") {
   // Outline.ShowLevels over the whole sheet's rows grouped hid and showed them a row at a time: 3 s and 8 s
   yctest::Doc t;
