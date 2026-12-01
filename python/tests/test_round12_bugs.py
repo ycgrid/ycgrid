@@ -328,6 +328,19 @@ class Round12Test(unittest.TestCase):
             self.assertEqual(sh.TextFrame.HorizontalAlignment, h)
         sh.Delete()
 
+    def test_the_filter_key_over_a_whole_sheets_lines_is_fast(self):
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("XFD1048576").Value = 1  # (the used range is the whole sheet: each blank cell was asked one by one)
+        for a in ("A:C", "2:4", "A1:XFD1048576", "B2", "D5:XFD1048576"):
+            ws.Range(a).Select()
+            t0 = time.perf_counter()
+            ui.command("ToggleFilter")
+            self.conn.request("ui.input", {"script": "w:3|k:Escape|w:2"})
+            ws.AutoFilterMode = False
+            self.assertLess(time.perf_counter() - t0, 8, a)
+
 
 if __name__ == "__main__":
     unittest.main()

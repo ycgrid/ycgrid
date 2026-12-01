@@ -558,3 +558,7 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-01,visual,7,real,display,fixed,"Printing left out arrowheads of lines, dashed outlines and transparent fills",tests/unit/test_coverage_shapes.cpp
 2026-12-01,visual,7,real,display,fixed,"Range.AddComment put a ""Python:"" line over the note's text, where Excel shows the text alone; TextRange.ParagraphFormat was missing",python/tests/test_round12_bugs.py
 2026-12-01,basics,0,tool,message,fixed,"basics_cmd: Data > Filter on blank merged cells shows Excel's own message, which ALLOWED had for the keys only",scripts/basics.py
+2026-12-01,basics,554339,real,freeze,fixed,"Ctrl+Shift+L on whole columns with a value in the sheet's last cell asked every cell and the UI stood still",python/tests/test_round12_bugs.py
+2026-12-01,basics,556027,tool,message,fixed,"Ctrl+- over whole columns among other cells shows Excel's own message, which ALLOWED had for one operation only",scripts/basics.py
+2026-12-01,key_diff,3101,real,wrong-result,fixed,"Tab after an entry that grew a table went by the snapshot that happened to be out: along the table or past it under load; the last cell of a row just made added another",python:test_excel_keys
+2026-12-01,key_diff,308,real,wrong-result,fixed,"Ctrl+arrows and End from a merged cell went along the row the keys came in by, not the cell's first; AutoSum under a table's column of text did nothing, beside a table it filled the whole new column",python:test_excel_keys

@@ -4023,9 +4023,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
             return jump ? engine::CtrlJump(sheet, rows_dim ? at : r, rows_dim ? c : at, rows_dim, dir) : next(dim, at, dir, lim);
           });
         } else if (rows_dim) {
-          step_to(jump ? engine::CtrlJump(sheet, r, came.col, true, dir) : next(dim, dir > 0 ? am.r1 : am.r0, dir, lim), came.col);
+          // (Ctrl and End jump from the merged cell's first row and column whatever the keys came in by: D4, Left into B3:C4,
+          // Ctrl+Left is A3, End Right D3, Ctrl+Down B5; measured by keys 2026-12-01)
+          step_to(jump ? engine::CtrlJump(sheet, r, c, true, dir) : next(dim, dir > 0 ? am.r1 : am.r0, dir, lim), jump ? c : came.col);
         } else {
-          step_to(came.row, jump ? engine::CtrlJump(sheet, came.row, c, false, dir) : next(dim, dir > 0 ? am.c1 : am.c0, dir, lim));
+          step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir) : next(dim, dir > 0 ? am.c1 : am.c0, dir, lim));
         }
       };
       if (key_pressed(ImGuiKey_DownArrow)) go(true, +1);

@@ -339,11 +339,33 @@ void ProtectionCellRules(const model::Sheet& sh, const model::StyleTable* styles
 
 namespace {
 
-void MoveActive(AppState& s, int move) {
-  if (move == 0) return;
-  // the sheet with the entry in it: Shift+Tab after typing under a table goes back in the row it grew (measured)
+// Before an entry ends: the sheet Enter and Tab move over after it. A table grows by the row the entry makes under it (A7
+// under A1:D6, Shift+Tab: D6; D7, Tab: A8), and not by a column it makes (E2, Tab: F2, Shift+Enter: E1; Excel 16, measured
+// by keys 2026-12-01). Worked out from the sheet before the entry: the snapshot with the entry is out or not yet, and the
+// move went one way or the other by that (found under load)
+std::shared_ptr<const model::Sheet> SheetToMoveOver(const AppState& s, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, bool* grew) {
   const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
-  const model::Sheet* sh = now ? now->Sheet(s.focus_sheet) : nullptr;
+  const model::Sheet* sh = now ? now->Sheet(sheet) : nullptr;
+  if (!sh) return nullptr;
+  auto out = std::make_shared<model::Sheet>(*sh);
+  if (text.empty() || text[0] == '=' || sh->protection->on) return out;
+  for (size_t k = 0; k < sh->tables->size(); ++k) {
+    const model::Table& t = (*sh->tables)[k];
+    if (t.totals || r != t.range.r1 + 1 || c < t.range.c0 || c > t.range.c1) continue;
+    bool free = true;
+    for (uint32_t x = t.range.c0; x <= t.range.c1 && free; ++x) free = x == c || sh->IsEmptyCell(r, x);
+    if (free) out->tables.mut()[k].range.r1 = r, *grew = true;
+    break;
+  }
+  return out;
+}
+
+// before: SheetToMoveOver, taken before the entry ended; grew: the entry makes a row of the table, whose last cell adds none more
+// (D7 under A1:D6, Tab: A8 and no row 8, measured)
+void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> before = nullptr, bool grew = false) {
+  if (move == 0) return;
+  const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
+  const model::Sheet* sh = before && before->id == s.focus_sheet ? before.get() : now ? now->Sheet(s.focus_sheet) : nullptr;
   if (!sh) return;
   // every row or every column hidden: Enter and Tab after an entry leave the active cell where it is, and with every
   // row hidden no arrow moves it either (Excel 16, measured); with every column hidden Down and Up still go on
@@ -394,7 +416,7 @@ void MoveActive(AppState& s, int move) {
       render::SelectCell(v, tr, tc, false);
       if (unlocked) sel.tab_from = UINT32_MAX;
       else sel.NoteTabDone();
-      AddTableRowAfterTab(s, sh->id, add_row);
+      AddTableRowAfterTab(s, sh->id, grew ? -1 : add_row);
       render::EnsureVisible(*sh, v, sel.act_r, sel.act_c);
       return;
     }
@@ -906,6 +928,8 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // over and the editor closes at once, instead of the screen waiting for the engine; a refused formula comes back
   // with its message and the editor (ApplyPendingCommit). Busy for any time at all: Enter a frame after a million
   // formulas were filled waited 1.5 s while the engine had been busy for less than the 0.1 s asked before
+  bool grew = false;
+  const std::shared_ptr<const model::Sheet> over = array ? nullptr : SheetToMoveOver(s, sheet, r, c, text, &grew);
   if (EngineBehind(s) && !s.in_request) {
     auto pc = std::make_shared<AppState::PendingCommit>();
     pc->edit = e;
@@ -915,7 +939,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       pc->done = true;
     });
     e.active = false;
-    if (!array) MoveActive(s, move);
+    if (!array) MoveActive(s, move, over, grew);
     return;
   }
   const bool ok = s.engine->Call([&](Document& d) { return work(d, &error); });
@@ -930,7 +954,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   }
   // (typing isn't repeated by F4 / Ctrl+Y and doesn't end what they repeat: Excel 16, measured)
   e.active = false;
-  if (!array) MoveActive(s, move);
+  if (!array) MoveActive(s, move, over, grew);
 }
 
 // an entry handed to a busy engine (CommitEdit): when it was refused, its message and the editor come back
@@ -2312,6 +2336,14 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     if (!above && beside) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);
+    // right under a table's column of text: its total all the same (Excel 16, measured by keys 2026-12-01: A7 under Name is
+    // =SUBTOTAL(109,[Name]), A7:D7 a total under each column)
+    if (!p.ok && sub_total) {
+      if (const model::Table* t = under_table(r, c)) {
+        p.ok = p.up = true;
+        p.range = Rect{t->Data().r0, c, t->Data().r1, c};
+      }
+    }
     return p;
   };
   // its formula for the cell (dr, dc) away: the same range moved, as a formula copied there (Excel: AutoSum over
@@ -2470,7 +2502,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect sel, AutoSumOut* collect,
     }
     // entered as typed: a total under a table makes its row the totals row (as typing it does)
     s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
+      d.no_calculated_fill = out.front().first.row != out.back().first.row;
       for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, text);
+      d.no_calculated_fill = false;
     });
     return;
   }

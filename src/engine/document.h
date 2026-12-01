@@ -1130,6 +1130,9 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
+  // a table are three formulas, Excel 16, measured by keys 2026-12-01). Set around the writes
+  bool no_calculated_fill = false;
   // the number format an entry carries (2026/1/5 typed is a date, 12.5% a percent, a datetime from Python, a formula's
   // format from its references) is part of the entry: on a protected sheet it goes into an unlocked cell the entry
   // was let into, where Format Cells isn't allowed (Excel 16, measured 2026-11-29 by excel_diff's protected state: the
