@@ -638,6 +638,7 @@ class Parser {
           return ref;
         }
         if (t.spill) throw Failure{TR("Only a single cell can be followed by # (spill range)"), t.pos};
+        if (t.text.find('$') != std::string::npos) throw Failure{TR("That name isn't valid."), t.pos};  // =$A$1$ (Excel 16 refuses it)
         Node n;
         n.kind = NK::Name;
         n.str = t.text;

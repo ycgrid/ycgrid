@@ -154,7 +154,7 @@ bool TypeEq(const Value& a, const Value& b) {
 }
 
 void RegisterLogic(std::vector<FuncInfo>& t) {
-  t.push_back({"IF", 1, 3, FIf});
+  t.push_back({"IF", 2, 3, FIf});
   t.push_back({"IFS", 2, 254, FIfs});
   t.push_back({"IFERROR", 2, 2, FIfError});
   t.push_back({"IFNA", 2, 2, FIfNa});

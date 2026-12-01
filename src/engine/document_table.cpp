@@ -535,6 +535,20 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   }
   // the totals row moves to the new last row with what it holds; the row it leaves is a data row now
   const uint32_t keep_c0 = std::max(old.c0, rect.c0), keep_c1 = std::min(old.c1, rect.c1);
+  // formulas it leaves name it: [@Qty] under the table is Trades[@Qty] (Excel 16, measured 2026-12-02)
+  std::vector<std::pair<core::CellPos, std::string>> named;
+  ForEachCellInTiles(S(sheet)->meta, old, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+    if (!t.formula[idx] || rect.Contains(r, c)) return;
+    const formula::CompiledFormula* f = Formula(t.formula[idx]);
+    if (!f) return;
+    formula::Node root = f->root;
+    bool own = false;
+    ForEachStructRef(root, [&](formula::Node& n) {
+      if (n.str.empty()) n.str = before.name, own = true;
+    });
+    if (own) named.emplace_back(core::CellPos{r, c}, formula::ToA1(root, core::CellPos{r, c}, this));
+  });
+  for (const auto& [at, text] : named) SetFormula(sheet, at.row, at.col, text);
   const bool move_totals = before.totals && rect.r1 != old.r1 && keep_c0 <= keep_c1;
   ClipData totals;
   if (move_totals) {

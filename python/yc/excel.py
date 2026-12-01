@@ -3975,7 +3975,8 @@ class PivotItem:
         r = _rq("pivot.item_ranges", sheet=pt._sheet, name=pt._name, field=self._f._index(), item=self._name)
         if not r or r.get(key) is None:
             raise ApplicationDefinedError(f"The item {self._name} isn't on the PivotTable report")
-        return Range._from(pt._sheet, [tuple(r[key])])
+        areas = r[key] if isinstance(r[key][0], (list, tuple)) else [r[key]]
+        return Range._from(pt._sheet, [tuple(a) for a in areas])
 
     @property
     def LabelRange(self):  # noqa: N802
@@ -4857,6 +4858,8 @@ class PivotField:
 
     @Subtotals.setter
     def Subtotals(self, v):  # noqa: N802
+        if v is None:
+            return
         d = self._pt._get()
         found = self._find(d)
         if found is not None:
@@ -4910,8 +4913,14 @@ class PivotField:
 
     @Function.setter
     def Function(self, v):  # noqa: N802
+        """Another summary names the field after it, a caption of its own too ("Total Qty" counted is "Count of Qty":
+        Excel 16, measured 2026-12-02)."""
         d = self._pt._get()
-        self._data_entry(d)["func"] = _pivot_func(v)
+        e = self._data_entry(d)
+        if e["func"] == _pivot_func(v):
+            return
+        e["func"] = _pivot_func(v)
+        e["caption"] = ""
         self._pt._put(d)
 
     @property
@@ -5987,6 +5996,16 @@ class PivotTable:
         if not o:
             return None
         top = o[0] + d["page_rows"]
+        field = str(Name or "").split("[")[0].strip("'")
+        if field:  # the field's items: their labels, values or both
+            f = self.PivotFields(field)
+            got = _rq("pivot.field_ranges", sheet=self._sheet, name=self._name, field=f._index()) or {}
+            if got.get("items"):
+                first = {xlDataOnly: o[1] + d["label_cols"]}.get(int(Mode))
+                last = None if int(Mode) == xlLabelOnly else o[3]
+                r = Range._from(self._sheet, [(a[0], a[1] if first is None else first, a[2], a[3] if last is None else last) for a in got["items"]])
+                r.Select()
+                return r
         if int(Mode) == xlDataOnly:
             r = self._range(top + d["header_rows"], o[1] + d["label_cols"], o[2], o[3])
         elif int(Mode) == xlLabelOnly:
@@ -6174,10 +6193,15 @@ class PivotTable:
     del _flag
 
     def RowAxisLayout(self, RowLayout):  # noqa: N802,N803
+        """Report Layout; the subtotals go back to the top of their groups (tabular form shows them at the bottom all the
+        same), as Excel 16 does (measured 2026-12-02)."""
         d = self._get()
         d["layout"] = {xlCompactRow: 0, xlOutlineRow: 1, xlTabularRow: 2}[int(RowLayout)]
-        if d["layout"] == 2 and d["subtotals"] == 1:
-            d["subtotals"] = 2
+        if d["subtotals"]:
+            d["subtotals"] = 1
+        for f in d["rows"]:
+            if "sub_top" in f:
+                f["sub_top"] = -1
         self._put(d)
 
     def SubtotalLocation(self, Location):  # noqa: N802,N803
@@ -7640,6 +7664,9 @@ class Worksheet:
         return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
 
     def ShowAllData(self):  # noqa: N802
+        """Shows the rows a filter hides; raises when there is none to show, as Excel."""
+        if not self.FilterMode and not self.ListObjects.Count:
+            raise ApplicationDefinedError("ShowAllData method of Worksheet class failed: no filter hides rows")
         _rq("af.show_all", sheet=self._id)
 
 
@@ -7758,6 +7785,19 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
 
 
 _last_find = None  # search settings of Range.Find (reused by FindNext / FindPrevious)
+
+
+def _entered_formula(text: str, row: int, col: int):
+    """A formula that isn't one as it is written, as Excel enters it; None when it refuses it too."""
+    if not text.startswith("="):
+        return None
+    plain = _re.sub(r'"[^"]*"', "", text)
+    if plain.count("(") == plain.count(")") + 1 and _re.search(r"[A-Za-z0-9_.]\([^()]*$", plain):
+        return text + ")"
+    from . import _r1c1
+
+    a1 = _r1c1.r1c1_to_a1(text, row, col)
+    return a1 if a1 != text else None
 
 
 class Range:
@@ -8642,7 +8682,15 @@ class Range:
             if cols > 1 and all(len(r) == 1 for r in payload):
                 payload = [r * cols for r in payload]
         for area in self._shown_areas():
-            _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
+            try:
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
+            except FormulaError:
+                # what Excel enters all the same: a function's last parenthesis left open (=SUM(A1:A3) and R1C1
+                # (=R1C1, =RC[-1]) written as A1 (Excel 16, measured 2026-12-02)
+                fixed = _entered_formula(payload, area[0], area[1]) if isinstance(payload, str) else None
+                if fixed is None:
+                    raise
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=fixed, events=Application.EnableEvents)
 
     @property
     def Value(self):  # noqa: N802

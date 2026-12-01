@@ -845,6 +845,21 @@ class RecordedMacrosTest(unittest.TestCase):
         Range("A1").Interior.ThemeColor = 5  # without the tint of the color before it
         self.assertEqual((Range("A1").Interior.TintAndShade, Range("A1").Interior.Color), (0, got[2][0]))
 
+    def test_formulas_are_entered_as_excel_enters_them(self):
+        # Excel 16, measured 2026-12-02: Range.Formula closes one function's parenthesis, takes R1C1, and refuses the rest
+        from yc.excel import Range
+        from yc.errors import YcError
+
+        for text, want in (("=SUM(A1:A3", "=SUM(A1:A3)"), ('=IF(A1=1,"x","y"', '=IF(A1=1,"x","y")'), ("=R1C1", "=$A$1"), ("=RC", "=H2"),
+                           ("=(1+2", None), ("=SUM((A1:A3", None), ("=1+", None), ("=$A$1$", None), ("=IF(1)", None)):
+            Range("H2").ClearContents()
+            try:
+                Range("H2").Formula = text
+                got = Range("H2").Formula
+            except YcError:
+                got = None
+            self.assertEqual(got, want, text)
+
     def test_macros_people_write_run(self):
         self.run_lines(WRITTEN)
 

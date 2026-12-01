@@ -1763,8 +1763,10 @@ void RegisterPivotCommands(AppState& s) {
           return;
         }
         x.layout = v;
-        for (auto& f : x.rows) f.form = -1;
-        if (v == 2 && x.subtotals == 1) x.subtotals = 2;  // tabular form has no group rows
+        for (auto& f : x.rows) f.form = -1, f.sub_top = -1;
+        // the subtotals go back to the top of their groups; tabular form shows them at the bottom all the same (Excel 16,
+        // measured 2026-12-02)
+        if (x.subtotals) x.subtotals = 1;
       });
     };
   }
