@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // document_clip.cpp - copy and paste, fill, AutoFill, sort, find and replace
+#include "engine/navigate.h"
 #include "engine/document.h"
 #include "core/i18n.h"
 
@@ -2815,6 +2816,24 @@ void Document::ShiftTableColumns(uint32_t sheet, uint32_t r, uint32_t c, uint32_
   RegisterFormulaCell(sheet, r, c, nid);
 }
 
+bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  const Rect rect = ClampToUsed(*s, rect_in);
+  const auto& lv = s->rows->Levels();
+  for (auto it = lv.lower_bound(rect.r0); it != lv.end() && it->first < int64_t{rect.r1}; ++it) {
+    const uint32_t r = static_cast<uint32_t>(it->first) + 1;
+    if (s->rows->Level(r) != 0) continue;
+    const Rect reg = CurrentRegion(*s, rect.r0, rect.c0);
+    if (!IsSubtotalRow(sheet, r, std::min(reg.c0, rect.c0), std::max(reg.c1, rect.c1))) continue;
+    for (uint32_t k = rect.r0; k <= rect.r1; ++k) {  // groups closed: they are sorted, not taken apart
+      if (s->rows->IsHidden(k)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortKey>& keys, bool has_header, bool visible_only, bool match_case,
                     bool left_to_right) {
   if (Refuse(sheet, &rect_in, Allow::Sort)) return;
@@ -2837,6 +2856,15 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     else ++rect.r0;
   }
   if (left_to_right ? rect.c0 >= rect.c1 : rect.r0 >= rect.r1) return;
+  // a list with Subtotal's totals, all of its rows shown: the totals go and its rows are sorted (Excel 16, measured
+  // 2026-12-02; the UI asks first); sorted as rows, the totals were mixed in with their own data
+  if (!left_to_right && SortRemovesSubtotals(sheet, rect)) {
+    const Rect reg = CurrentRegion(*s, rect.r0, rect.c0);
+    const uint32_t gone = RemoveSubtotal(sheet, Rect{rect.r0 ? rect.r0 - 1 : 0, std::min(reg.c0, rect.c0), rect.r1, std::max(reg.c1, rect.c1)});
+    s = S(sheet);
+    rect.r1 -= std::min(gone, rect.r1 - rect.r0);
+    if (rect.r0 >= rect.r1) return;
+  }
   if (RefuseMergedSort(sheet, rect)) return;  // the merges would be split up (Excel refuses too)
   // an array formula entered with Ctrl+Shift+Enter in the list, whole or in part: Excel 16 sorts nothing (measured
   // 2026-11-20: G:G, G2:G4 or A1:G4 over G2:G4's array raise). Whole, its cells were sorted as values and the array
@@ -2856,10 +2884,21 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   };
   const uint32_t k0 = left_to_right ? rect.r0 : rect.c0, k1 = left_to_right ? rect.r1 : rect.c1;
   // hidden rows (a filtered list) don't move, as in Excel: the visible rows are sorted among themselves
+  // rows in an outline move as their groups, each with its summary row's keys (below)
+  std::vector<int> level(left_to_right || lines > 1'000'000 ? 0 : lines, 0);
+  bool outline = false, outline_moves = false;
+  if (!level.empty() && !TableAt(sheet, rect.r0, rect.c0)) {
+    const auto& lv = s->rows->Levels();
+    for (auto it = lv.lower_bound(rect.r0); it != lv.end() && it->first <= int64_t{rect.r0} + lines - 1; ++it) level[static_cast<size_t>(it->first - rect.r0)] = it->second;
+    outline = std::any_of(level.begin(), level.end(), [&](int x) { return x != level[0]; });
+    for (uint32_t i = 0; i < lines && outline; ++i) {
+      if (s->rows->IsHidden(rect.r0 + i) && FilterHidRow(*s, rect.r0 + i)) outline = false;
+    }
+  }
   std::vector<uint32_t> slots;
   slots.reserve(lines);
   for (uint32_t i = 0; i < lines; ++i) {
-    const bool hidden = left_to_right ? s->cols->IsHidden(rect.c0 + i) : s->rows->IsHidden(rect.r0 + i);
+    const bool hidden = outline ? false : left_to_right ? s->cols->IsHidden(rect.c0 + i) : s->rows->IsHidden(rect.r0 + i);
     if (!visible_only || !hidden) slots.push_back(i);
   }
   if (slots.size() < 2) return;
@@ -2912,7 +2951,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       if (v.IsString()) low[line] = formula::fn::Lower(v.str());
     }
   }
-  std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+  auto before = [&](uint32_t a, uint32_t b) {
     for (size_t ki = 0; ki < keys.size(); ++ki) {
       const SortKey& k = keys[ki];
       if (k.col < k0 || k.col > k1) continue;
@@ -2972,7 +3011,72 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       if (cmp != 0) return k.descending ? cmp > 0 : cmp < 0;
     }
     return false;
-  });
+  };
+  if (!outline) {
+    std::stable_sort(order.begin(), order.end(), before);
+  } else {
+    // an outlined list: a group's rows stay together with their summary row, the groups are sorted by the summary rows'
+    // keys; what is in a group keeps its order, except in the only group there is, and rows whose summary row isn't in the
+    // range stay at its end (Excel 16, measured 2026-12-02: rows grouped by hand, and a Subtotal list whose details are
+    // closed, its groups inside the grand total's)
+    const bool below = s->outline_below;
+    outline_moves = true;
+    // lines [lo, hi); only: all of them are one group's
+    std::function<std::vector<uint32_t>(uint32_t, uint32_t, bool)> sorted = [&](uint32_t lo, uint32_t hi, bool only) {
+      std::vector<uint32_t> out;
+      const int base = *std::min_element(level.begin() + lo, level.begin() + hi);
+      struct Unit {
+        uint32_t key, lo, hi;
+      };
+      std::vector<Unit> units;
+      bool groups = false;
+      for (uint32_t i = lo; i < hi;) {
+        uint32_t e = i;
+        if (below) {
+          while (e < hi && level[e] > base) ++e;
+          if (e > i && e < hi) groups = true;
+          if (e < hi) ++e;  // its summary row
+          else if (e > i) break;  // (without one)
+          units.push_back(Unit{e - 1, i, e});
+        } else {
+          ++e;
+          while (e < hi && level[e] > base) ++e;
+          if (e > i + 1) groups = true;
+          units.push_back(Unit{i, i, e});
+        }
+        i = e;
+      }
+      if (!groups) {
+        if (lo == 0 && hi == lines) outline_moves = false;  // no group in the range: a plain sort, the outline stays
+        for (uint32_t i = lo; i < hi; ++i) out.push_back(i);
+        if (only) {  // the rows shown among themselves
+          std::vector<uint32_t> at, shown;
+          for (uint32_t i = lo; i < hi; ++i) {
+            if (!s->rows->IsHidden(rect.r0 + i)) at.push_back(i - lo), shown.push_back(i);
+          }
+          std::stable_sort(shown.begin(), shown.end(), before);
+          for (size_t k = 0; k < at.size(); ++k) out[at[k]] = shown[k];
+        }
+        return out;
+      }
+      const bool one = only && units.size() == 1;
+      std::stable_sort(units.begin(), units.end(), [&](const Unit& a, const Unit& b) { return before(a.key, b.key); });
+      for (const Unit& u : units) {
+        const uint32_t d0 = below ? u.lo : u.lo + 1, d1 = below ? (level[u.hi - 1] == base ? u.hi - 1 : u.hi) : u.hi;
+        if (!below) out.push_back(u.key);
+        if (one && d0 < d1) {
+          const std::vector<uint32_t> in = sorted(d0, d1, true);
+          out.insert(out.end(), in.begin(), in.end());
+        } else {
+          for (uint32_t i = d0; i < d1; ++i) out.push_back(i);
+        }
+        if (below && d1 < u.hi) out.push_back(u.key);
+      }
+      for (uint32_t i = units.empty() ? lo : std::max_element(units.begin(), units.end(), [](const Unit& a, const Unit& b) { return a.hi < b.hi; })->hi; i < hi; ++i) out.push_back(i);
+      return out;
+    };
+    order = sorted(0, lines, true);
+  }
   // a formula moves with its line as a copy does, except that its references to other sheets keep naming the same
   // cells, and a range moved partly past the sheet's edge is cut to it (Excel 16, measured: =A3 two rows down is =A5,
   // =Other!A2 stays =Other!A2, absolute parts stay; =SUM(B2:B4) two rows up is =SUM(B1:B2), =A2 there is #REF!)
@@ -3064,6 +3168,20 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
       Paste(sheet, rect.r0 + slots[k], rect.c0, line);
     }
+  }
+  if (outline_moves && order != slots) {  // the levels, the closed groups and their hidden rows go with the lines
+    const std::vector<uint32_t> at = order;
+    std::vector<std::pair<bool, bool>> was;  // hidden, collapsed
+    for (uint32_t i = 0; i < lines; ++i) was.emplace_back(S(sheet)->rows->IsHidden(rect.r0 + i), S(sheet)->rows->IsCollapsed(rect.r0 + i));
+    auto& dim = M(sheet)->rows.mut();
+    for (uint32_t k = 0; k < lines; ++k) {
+      const uint32_t r = rect.r0 + k;
+      if (dim.Level(r) != level[at[k]]) dim.SetLevel(r, level[at[k]]);
+      if (dim.IsHidden(r) != was[at[k]].first) dim.Hide(r, was[at[k]].first);
+      if (dim.IsCollapsed(r) != was[at[k]].second) dim.SetCollapsed(r, was[at[k]].second);
+    }
+    NoteTouched();
+    MarkRowsColsChanged(sheet, Rect{rect.r0, 0, rect.r1, core::kMaxCols - 1});
   }
   // conditional formats stay on their cells and notes move with their lines (Excel 16, measured 2026-11-29 by
   // excel_diff's rules state): the line pastes took the rules of every line that moved away, and left the notes

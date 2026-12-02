@@ -474,11 +474,11 @@ def keep(excel, out, skip):
     lines = []
     for k, e in enumerate(x):
         if e["line"].startswith("Sheets.Add"):
-            lines = []
+            lines = [e["line"]]  # (its name: a reference to the sheet reads it)
             continue
         lines.append(e["line"])
         last = k + 1 == len(x) or x[k + 1]["line"].startswith("Sheets.Add")
-        if not last or any(re.search(p, e["line"]) for p in skip) or "NotImplemented" in e["err"]:
+        if not last or any(re.search(p, line) for p in skip for line in lines) or "NotImplemented" in e["err"]:
             continue
         text = json.dumps(e["cells"])
         for w, en in WORDS:

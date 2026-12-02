@@ -8069,6 +8069,10 @@ class Range:
             cols = [int(x) for x in Columns]
         else:
             cols = [int(Columns)]
+        if cols and min(cols) < 1:  # Columns=0: nothing, without an error (Excel 16, measured 2026-12-02)
+            return 0
+        if cols and max(cols) > a[3] - a[1] + 1 and not (_rq("af.owner", sheet=self._sheet, row=a[0], col=a[1], any=True) or 0):
+            raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: the range has no such column")
         header = Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, a))
         return _rq("range.remove_duplicates", sheet=self._sheet, rect=list(a), cols=cols, header=header)
 

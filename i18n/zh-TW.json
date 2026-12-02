@@ -5185,6 +5185,7 @@
  "This parameter": "這個參數",
  "This picture can't be read.": "無法讀取這張圖片。",
  "This recording was made by a newer YCGrid": "這個錄製檔是較新版的 YCGrid 錄的",
+ "This removes the subtotals and sorts again. If you want to sort the subtotaled groups, choose No, collapse the outline so that only the subtotals show, and then sort again. Remove the subtotals and sort again?": "這會移除小計並重新排序。如果要排序小計群組，請選擇「否」，將大綱摺疊成只顯示小計後再排序。要移除小計並重新排序嗎？",
  "This ribbon control has no onAction: ": "這個功能區控制項沒有 onAction：",
  "This scope already has a name \\\"": "這個範圍已經有名稱「",
  "This screen lets you select each column and set the Data Format.": "這個畫面可讓您選取每一欄，並設定其資料格式。",

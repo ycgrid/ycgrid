@@ -144,6 +144,11 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
   // Over the whole sheet with a value in XFD1048576 every row was compared and copied across 16,384 columns (17
   // billion cells; scale_sweep: Remove Duplicates' OK never answered)
+  // a column outside the list is refused (Excel 16, measured 2026-12-02: Columns=2 of one column); compared as empty, every
+  // row but the first went
+  for (uint32_t c : cols) {
+    if (c < rect.c0 || c > rect.c1) return 0;
+  }
   const Rect rows_rect{first, rect.c0, rect.r1, rect.c1};
   std::set<uint32_t> with_values;
   std::map<uint32_t, uint32_t> with_cells;  // column -> its last row that holds something

@@ -464,7 +464,16 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
     if (!InsertCells(sheet, header_row, true)) return 0;
     rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
   }
-  if (rect.r1 == rect.r0) rect.r1 += 1;  // a header only: one empty data row
+  if (rect.r1 == rect.r0) {
+    // a header only: one empty data row, the cells under it moved down when they hold something (Excel 16, measured
+    // 2026-12-02: the row under it became its data)
+    const Rect next{rect.r0 + 1, rect.c0, rect.r0 + 1, rect.c1};
+    bool holds = false;
+    ForEachCellInTiles(S(sheet)->values, next, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { holds = holds || vt.Occupied(i); });
+    ForEachCellInTiles(S(sheet)->meta, next, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { holds = holds || mt.formula[i] != 0; });
+    if (holds && !InsertCells(sheet, next, true)) return 0;
+    rect.r1 += 1;
+  }
   TakeSpillsUnder(sheet, rect);
   Table t;
   t.id = wb_.next_object_id++;
@@ -1024,13 +1033,7 @@ void Document::NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas)
   if (!S(sheet) || S(sheet)->tables->empty()) return;
   for (const Rect& a : areas) {
     if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
-    // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
-    // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29; to the sheet's end for Range("B:B").Value, measured)
-    for (const auto& t : *S(sheet)->tables) {
-      if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
-          deferred_growth_.size() < 4096)
-        deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, std::min(a.r1, S(sheet)->row_limit - 1), a.c1});
-    }
+    // (an area through a table's last row grows it by the rows under it: AutoExpandTable)
   }
 }
 
@@ -1132,9 +1135,11 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     const bool below = !t.totals && w.r0 == t.range.r1 + 1 && w.c0 >= t.range.c0 && w.c1 <= t.range.c1;
     const bool right = w.c0 == t.range.c1 + 1 && w.r0 >= t.range.r0 && w.r1 <= t.range.r1;
     // a block that begins inside the table grows it by the rows it goes on under it, else by the columns beside it (D7:E8
-    // makes it B2:D8, D3:E7 B2:E7)
-    if (!formula && !below && !right && t.range.Contains(w.r0, w.c0) && (w.r1 > t.range.r1 || w.c1 > t.range.c1)) {
-      if (w.r1 > t.range.r1) AutoExpandTable(sheet, Rect{t.range.r1 + 1, w.c0, w.r1, std::min(w.c1, t.range.c1)}, false, keep_formats);
+    // makes it B2:D8, D3:E7 B2:E7), whole rows never by columns
+    const bool whole_rows = w.c0 == 0 && w.c1 >= core::kMaxCols - 1;
+    if (!formula && !below && !right && t.range.Contains(w.r0, w.c0) && (w.r1 > t.range.r1 || (w.c1 > t.range.c1 && !whole_rows))) {
+      if (w.r1 > t.range.r1 && t.totals) return;
+      if (w.r1 > t.range.r1) AutoExpandTable(sheet, Rect{t.range.r1 + 1, w.c0, std::min(w.r1, s->row_limit - 1), std::min(w.c1, t.range.c1)}, false, keep_formats);
       else AutoExpandTable(sheet, Rect{w.r0, t.range.c1 + 1, w.r1, w.c1}, false, keep_formats);
       return;
     }

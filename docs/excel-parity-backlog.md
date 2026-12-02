@@ -61,6 +61,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- Values or formulas written (or pasted from a corner outside it) over a whole table keep the table, which takes the new
+  headers and rows: Excel deletes the table there (measured 2026-12-02). Scripts refresh a table by writing its block
+  again, and formulas that name it, its slicers and its charts stay.
+- `Range.RemoveDuplicates` of one cell acts on the list around that cell: Excel's acts on the list around the active cell,
+  whatever cell the range is (measured 2026-12-02).
 - `Range.Text` gives a number's formatted text whatever its column's width: Excel's gives what the cell shows
   there (`1E+09`, `####` in a narrow column, measured 2026-11-27). What fits depends on the window's fonts, zoom and
   screen scale, and a script reads `Text` for the formatted value; the sheet itself shows Excel's text.

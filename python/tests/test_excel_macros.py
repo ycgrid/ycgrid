@@ -34,7 +34,8 @@ class ExcelMacrosTest(unittest.TestCase):
             for case in cases:
                 if only and not any(only in x for x in case["lines"]):
                     continue
-                sheets.Add()
+                if not case["lines"][0].startswith("Sheets.Add"):
+                    sheets.Add()
                 raised = ""
                 for line in case["lines"]:
                     raised = ""

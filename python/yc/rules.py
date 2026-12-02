@@ -546,12 +546,9 @@ class FormatCondition:
         self._set(duplicate=int(v) == 1)
 
     # color scales, data bars
-    def ColorScaleCriteria(self, Index):  # noqa: N802,N803
-        n = self._get()["points"]
-        i = int(Index) - 1
-        if not 0 <= i < n:
-            raise SubscriptOutOfRangeError("ColorScaleCriteria index out of range")
-        return _ScaleCriterion(self, 2 if (n == 2 and i == 1) else i)
+    @property
+    def ColorScaleCriteria(self):  # noqa: N802
+        return _Criteria(self, lambda fc: fc._get()["points"], lambda fc, i, n: _ScaleCriterion(fc, 2 if (n == 2 and i == 2) else i - 1), "ColorScaleCriteria")
 
     @property
     def BarColor(self):  # noqa: N802
@@ -610,7 +607,7 @@ class FormatCondition:
     @property
     def IconSet(self):  # noqa: N802
         """The icon set (an XlIconSet value such as xl3Arrows); also accepts Workbook.IconSets(n)."""
-        return self._get()["icon_style"]
+        return _IconSetNumber(self._get()["icon_style"])
 
     @IconSet.setter
     def IconSet(self, v):  # noqa: N802
@@ -632,13 +629,55 @@ class FormatCondition:
     def ShowIconOnly(self, v):  # noqa: N802
         self._set(icon_only=bool(v))
 
-    def IconCriteria(self, Index):  # noqa: N802,N803
+    @property
+    def IconCriteria(self):  # noqa: N802
         """IconCriteria(1) is the lowest icon (no threshold); 2..n set where each next icon starts."""
-        n = len(self._get()["icon_thresholds"]) + 1
-        i = int(Index)
+        return _Criteria(self, lambda fc: len(fc._get()["icon_thresholds"]) + 1, lambda fc, i, n: _IconCriterion(fc, i - 2), "IconCriteria")
+
+    @property
+    def PTCondition(self):  # noqa: N802
+        """Whether the rule is a PivotTable's (YCGrid's rules are on cells: False)."""
+        return False
+
+    def Modify(self, Type, Operator=None, Formula1=None, Formula2=None):  # noqa: N802,N803
+        """Another kind of rule in its place (xlCellValue with Operator and the formulas, xlExpression)."""
+        rule = {"type": int(Type)}
+        if Operator is not None:
+            rule["op"] = int(Operator)
+        if Formula1 is not None:
+            rule["formula1"] = _f(Formula1)
+        rule["formula2"] = "" if Formula2 is None else _f(Formula2)
+        self._set(**rule)
+
+
+class _IconSetNumber(int):
+    """An icon set's number, with the ID Excel's IconSet object has."""
+
+    @property
+    def ID(self):  # noqa: N802
+        return int(self)
+
+
+class _Criteria:
+    """ColorScaleCriteria, IconCriteria: Count, (i), Item(i) and a walk."""
+
+    def __init__(self, fc, count, item, name):
+        self._fc, self._n, self._make, self._name = fc, count, item, name
+
+    @property
+    def Count(self):  # noqa: N802
+        return self._n(self._fc)
+
+    def Item(self, Index):  # noqa: N802,N803
+        n, i = self.Count, int(Index)
         if not 1 <= i <= n:
-            raise SubscriptOutOfRangeError("IconCriteria index out of range")
-        return _IconCriterion(self, i - 2)
+            raise SubscriptOutOfRangeError(f"{self._name} index out of range")
+        return self._make(self._fc, i, n)
+
+    __call__ = Item
+
+    def __iter__(self):
+        return (self.Item(i) for i in range(1, self.Count + 1))
 
 
 # icon thresholds: engine type <-> XlConditionValueTypes
@@ -732,7 +771,8 @@ class FormatConditions:
             rule["time_period"] = int(DateOperator or 0)
         if t in (1, 2) and Formula1 is None:
             raise ApplicationDefinedError("FormatConditions.Add needs Formula1")
-        return self._add(**rule)
+        # StopIfTrue is True from here and from AddAboveAverage (Excel 16, measured 2026-12-02: recorded macros set it back)
+        return self._add(stop_if_true=True, **rule)
 
     def AddColorScale(self, ColorScaleType=3):  # noqa: N802,N803
         n = int(ColorScaleType)
@@ -740,7 +780,12 @@ class FormatConditions:
         return self._add(type=3, points=n, colors=cols)
 
     def AddDatabar(self):  # noqa: N802
-        return self._add(type=4)
+        """A data bar from the lowest to the highest value (MinPoint.Type xlConditionValueLowestValue, as Excel's method makes
+        it; the UI's bars are automatic)."""
+        fc = self._add(type=4)
+        fc.MinPoint.Modify(1)
+        fc.MaxPoint.Modify(2)
+        return fc
 
     def AddIconSetCondition(self):  # noqa: N802
         """An icon set (3 traffic lights by default); change IconSet, IconCriteria, ReverseOrder, ShowIconOnly."""
@@ -750,10 +795,10 @@ class FormatConditions:
         return self._add(type=5, rank=10, bottom=False)
 
     def AddAboveAverage(self):  # noqa: N802
-        return self._add(type=12, below=False)
+        return self._add(type=12, below=False, stop_if_true=True)
 
     def AddUniqueValues(self):  # noqa: N802
-        return self._add(type=8, duplicate=True)
+        return self._add(type=8, duplicate=False)  # (xlUnique until DupeUnique is set, as Excel's)
 
     @property
     def Count(self):  # noqa: N802
@@ -1023,7 +1068,7 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
             _rq("table.update", sheet=sheet, id=table, props={"filter_button": True})
         else:
             rect = _filter_rect(rng)
-            if not 1 <= int(Field or 1) <= rect[3] - rect[1] + 1:  # no filter is left behind (Excel 16, measured 2026-12-02)
+            if not 1 <= int(1 if Field is None else Field) <= rect[3] - rect[1] + 1:  # no filter is left behind (Excel 16, measured 2026-12-02)
                 raise ApplicationDefinedError("AutoFilter method of Range class failed: Field is outside the range")
             _rq("af.set", sheet=sheet, rect=rect)
     p = {"sheet": sheet, "field": int(Field or 1)}
