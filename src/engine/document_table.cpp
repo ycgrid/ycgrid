@@ -460,8 +460,21 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   if (drop_filter) ClearAutoFilter(sheet);
   if (merged) Unmerge(sheet, rect);
   if (!has_headers) {
-    // a header row is inserted above the data (Column1, Column2...), shifting the cells down
+    // a header row is inserted above the data (Column1, Column2...), shifting the cells down; when the row under the
+    // list is empty the list takes it and what lies further down stays (Excel 16, measured 2026-12-03: B8 under A1:D6
+    // stayed in B8, B7 went to B8)
+    bool below_empty = rect.r1 + 1 < S(sheet)->row_limit && rect.r1 + 1 < core::kMaxRows;
+    if (below_empty) {
+      const Rect below{rect.r1 + 1, rect.c0, rect.r1 + 1, rect.c1};
+      ForEachCellInTiles(S(sheet)->values, below, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { below_empty = below_empty && !vt.Occupied(i); });
+      ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { below_empty = below_empty && mt.formula[i] == 0; });
+      for (const Rect& m : *S(sheet)->merges) below_empty = below_empty && !m.Intersects(below);
+    }
     if (!InsertCells(sheet, header_row, true)) return 0;
+    if (below_empty) {
+      const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
+      if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);
+    }
     rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
   }
   if (rect.r1 == rect.r0) {
@@ -1484,7 +1497,9 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(cols) ? old.c1 + 1 : old.c0 + static_cast<uint32_t>(pos);
   const bool inside = at <= old.c1;
   const uint32_t index = at - old.c0;
+  table_column_insert_ = true;
   InsertCells(sheet, Rect{old.r0, at, old.r1, at}, false);
+  table_column_insert_ = false;
   const Table* t2 = TableById(sheet, id);
   if (!t2) return false;
   if (inside && index > 0) {

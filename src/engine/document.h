@@ -1459,6 +1459,7 @@ class Document : public formula::SheetResolver {
   bool block_off_sheet_ = false;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  bool table_column_insert_ = false;  // TableInsertColumn: the table's own filter doesn't refuse its column
   // the rules a copy repeated over several tiles made, by the rule copied: the tiles after the first join them (one rule over
   // the destination, as Excel 16 makes, measured 2026-12-02)
   std::unordered_map<uint32_t, uint32_t>* tile_rules_ = nullptr;
