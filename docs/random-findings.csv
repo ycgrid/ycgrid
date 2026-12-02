@@ -627,3 +627,4 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-02,macro_diff,16,real,wrong-result,fixed,"A block written over whole rows through a table grew it to every column; a formula written through a table's last row and beside it grew it both ways",tests/test_excel_macros.py
 2026-12-02,key_diff,7001,real,wrong-result,fixed,"Ctrl+End went to a hidden last column; Ctrl+Shift+L refused empty selected cells; Ctrl+' under an empty cell made an Undo step that moved the selection back; +A7 typed under a table grew it",tests/test_excel_keys.py
 2026-12-02,key_diff,7001,real,ui,fixed,"A digit typed before a reference (F2, Ctrl+Left, 1: =B6*1C6) was refused where Excel offers =B6*C16",tests/unit/test_round9_typing.cpp
+2026-12-02,gaps_fuzz,701128,tool,tool,fixed,"gaps_fuzz read a PivotItem's DataRange as one area; it is several since items in several places give theirs",scripts/gaps_fuzz.py
