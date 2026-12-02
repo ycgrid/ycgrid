@@ -58,3 +58,39 @@ TEST_CASE("Round9: Subtotal's grand total sums the detail rows, not the last gro
   CHECK(t.N("B8") == 100);
   yc::i18n::SetCurrent(was);
 }
+
+TEST_CASE("Round9: Subtotal over a filtered list totals only the groups it shows and makes no outline (Excel 16, measured 2026-12-02)") {
+  const yc::i18n::Lang was = yc::i18n::Current();
+  yc::i18n::SetCurrent(yc::i18n::Lang::En);
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Side");
+  t.Set("B1", "Px");
+  const char* const sides[] = {"B", "S", "S", "B", "S", "B"};
+  for (int i = 0; i < 6; ++i) {
+    t.Set(("A" + std::to_string(i + 2)).c_str(), sides[i]);
+    t.Set(("B" + std::to_string(i + 2)).c_str(), std::to_string(i + 1));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, 1}));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"B"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  REQUIRE(t.d.S(sh)->rows->IsHidden(2));
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 6, 1}, 0, 9, {1}, true, false, true, &err));
+  t.d.Recalc();
+  // B (row 2) | S S hidden: no total | B (row 5) | S hidden | B (row 7)
+  CHECK(t.T("A3") == "B Total");
+  CHECK(t.F("B3") == "=SUBTOTAL(9,B2:B2)");
+  CHECK(t.T("A4") == "S");
+  CHECK(t.T("A7") == "B Total");
+  CHECK(t.T("A8") == "S");
+  CHECK(t.T("A10") == "B Total");
+  CHECK(t.T("A11") == "Grand Total");
+  CHECK(t.F("B11") == "=SUBTOTAL(9,B2:B9)");
+  for (uint32_t r = 0; r < 12; ++r) CHECK(t.d.S(sh)->rows->Level(r) == 0);
+  yc::i18n::SetCurrent(was);
+}
