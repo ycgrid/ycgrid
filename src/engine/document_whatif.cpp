@@ -850,28 +850,59 @@ namespace {
 
 struct FfPart {
   // 0 constant, 1 token, 2 whole cell, 3 what follows a separator (text: it; index 0 its first, -1 its last one), 4 what
-  // comes before one
+  // comes before one, 5 what lies between a separator's first occurrence (text) and another's last one (text2), 6 the
+  // cell's capital letters
   int kind = 0;
-  std::string text;
+  std::string text, text2;
   int col = 0, index = 0;  // token index (negative = from the end)
   int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character
 };
 using FfProgram = std::vector<FfPart>;
 
+// Excel's words: runs of letters and runs of digits apart (1 from a1 gives 22 for b22), an apostrophe between letters
+// inside the word (o'neil), a comma or point between digits inside the number (1,000 and 7.5) (Excel 16, measured
+// 2026-12-02)
 std::vector<std::string> Tokens(const std::string& s) {
   std::vector<std::string> out;
   std::string cur;
-  auto word = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80; };
-  for (unsigned char c : s) {
-    if (word(c)) {
+  int cur_kind = 0;  // 1 letters, 2 digits
+  auto kind = [](unsigned char c) { return (c >= '0' && c <= '9') ? 2 : ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80) ? 1 : 0; };
+  for (size_t i = 0; i < s.size(); ++i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    int k = kind(c);
+    const int next = i + 1 < s.size() ? kind(static_cast<unsigned char>(s[i + 1])) : 0;
+    if (k == 0 && !cur.empty() && ((c == '\'' && cur_kind == 1 && next == 1) || ((c == ',' || c == '.') && cur_kind == 2 && next == 2))) k = cur_kind;
+    if (k != 0 && k == cur_kind) {
       cur += static_cast<char>(c);
-    } else if (!cur.empty()) {
-      out.push_back(cur);
-      cur.clear();
+      continue;
     }
+    if (!cur.empty()) out.push_back(cur);
+    cur.clear();
+    cur_kind = k;
+    if (k != 0) cur += static_cast<char>(c);
   }
   if (!cur.empty()) out.push_back(cur);
   return out;
+}
+
+// the capital letters of a text (ASCII): JS from John Smith, MJW from Mary Jane Watson, none from ann o'neil
+std::string Capitals(const std::string& s) {
+  std::string o;
+  for (const char ch : s) {
+    if (ch >= 'A' && ch <= 'Z') o += ch;
+  }
+  return o;
+}
+
+// what lies between the first `a` and the last `b` after it: acme from john.smith@acme.com, bank.com from
+// lee.chen@bank.com.tw (Excel 16, measured 2026-12-02)
+bool Between(const std::string& whole, const std::string& a, const std::string& b, std::string* out) {
+  const size_t i = whole.find(a);
+  if (i == std::string::npos) return false;
+  const size_t j = whole.rfind(b);
+  if (j == std::string::npos || j < i + a.size()) return false;
+  *out = whole.substr(i + a.size(), j - i - a.size());
+  return !out->empty();
 }
 
 std::string Xf(const std::string& s, int xf) {
@@ -922,6 +953,14 @@ bool RunProgram(const FfProgram& p, const std::vector<std::string>& src, std::st
       *out += Xf(src[static_cast<size_t>(part.col)], part.xf);
       continue;
     }
+    if (part.kind == 5 || part.kind == 6) {
+      std::string piece;
+      if (part.kind == 6) piece = Capitals(src[static_cast<size_t>(part.col)]);
+      else if (!Between(src[static_cast<size_t>(part.col)], part.text, part.text2, &piece)) return false;
+      if (piece.empty()) return false;
+      *out += Xf(piece, part.xf);
+      continue;
+    }
     if (part.kind == 3 || part.kind == 4) {
       const std::string& whole = src[static_cast<size_t>(part.col)];
       const size_t at = part.index == 0 ? whole.find(part.text) : whole.rfind(part.text);
@@ -953,7 +992,11 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
       const int n = static_cast<int>(toks.size());
       for (int xf = 0; xf <= 4; ++xf) {
         const std::string whole = Xf(src[static_cast<size_t>(col)], xf);
-        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, col, 0, xf}, whole.size()});
+        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
+        if (xf == 0) {
+          const std::string caps = Capitals(src[static_cast<size_t>(col)]);
+          if (caps.size() > 1 && out.compare(i, caps.size(), caps) == 0) at[i].push_back(Cand{FfPart{6, {}, {}, col, 0, 0}, caps.size()});
+        }
         // what follows (comes before) a separator's first or last occurrence: the domain after "@" (Excel 16, measured
         // 2026-11-28: x.com from a@x.com gives mail.tw for c.d@mail.tw, where tokens gave d.tw)
         const std::string& raw_src = src[static_cast<size_t>(col)];
@@ -965,15 +1008,25 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
             const size_t pos = which == 0 ? raw_src.find(sep) : raw_src.rfind(sep);
             for (const int kind : {3, 4}) {
               const std::string piece = Xf(kind == 3 ? raw_src.substr(pos + 1) : raw_src.substr(0, pos), xf);
-              if (!piece.empty() && out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{kind, sep, col, which, xf}, piece.size()});
+              if (!piece.empty() && out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{kind, sep, {}, col, which, xf}, piece.size()});
             }
+          }
+          // what lies between it and another separator's last occurrence
+          for (size_t q2 = 0; xf != 4 && q2 < raw_src.size(); ++q2) {
+            const auto ch2 = static_cast<unsigned char>(raw_src[q2]);
+            if (ch2 >= 0x80 || std::isalnum(ch2) || raw_src.find(raw_src[q2]) != q2) continue;
+            const std::string sep2(1, raw_src[q2]);
+            std::string piece;
+            if (!Between(raw_src, sep, sep2, &piece)) continue;
+            piece = Xf(piece, xf);
+            if (out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{5, sep, sep2, col, 0, xf}, piece.size()});
           }
         }
         for (int k = 0; k < n; ++k) {
           const std::string t = Xf(toks[static_cast<size_t>(k)], xf);
           if (t.empty() || out.compare(i, t.size(), t) != 0) continue;
-          at[i].push_back(Cand{FfPart{1, {}, col, k, xf}, t.size()});
-          at[i].push_back(Cand{FfPart{1, {}, col, k - n, xf}, t.size()});
+          at[i].push_back(Cand{FfPart{1, {}, {}, col, k, xf}, t.size()});
+          at[i].push_back(Cand{FfPart{1, {}, {}, col, k - n, xf}, t.size()});
         }
       }
     }
@@ -995,7 +1048,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
     while (i + n < out.size() && (static_cast<unsigned char>(out[i + n]) & 0xC0) == 0x80) ++n;
     const bool merge = !cur.empty() && cur.back().kind == 0;
     if (merge) cur.back().text += out.substr(i, n);
-    else cur.push_back(FfPart{0, out.substr(i, n), 0, 0, 0});
+    else cur.push_back(FfPart{0, out.substr(i, n), {}, 0, 0, 0});
     walk(i + n);
     if (merge) cur.back().text.resize(cur.back().text.size() - n);
     else cur.pop_back();
@@ -1013,6 +1066,10 @@ double Score(const FfProgram& p) {
       for (const char ch : part.text) s += std::isalnum(static_cast<unsigned char>(ch)) ? 3.0 : 2.0;
     }
     if (part.kind == 3 || part.kind == 4) s += 0.2;  // a token first when both read the example
+    // between two separators: before a token counted to the middle (example from mary@example.org, US from BRK/B US
+    // Equity, measured), after one at either end
+    if (part.kind == 5) s += 0.08;
+    if (part.kind == 6) s += 0.15;  // the capitals after a token that reads the same (TW from 2330.TW is the last token)
     // a token at either end beats one counted to the middle, and counting from the start beats counting from the end
     // (Excel 16, measured: "2330" from "Taiwan Semi (2330)" gives "2454" for "MediaTek (2454)", "Smith" from "John
     // Smith" gives "Lee" for "Mary Ann Lee", "John" gives "Mary")

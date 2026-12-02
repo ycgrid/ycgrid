@@ -235,6 +235,14 @@ TEST_CASE("Flash Fill takes a token at either end over one counted to the middle
       {{"John Smith", "Mary Jones", "Alan Turing", "Ada Lovelace"}, "J.S.", {"M.J.", "A.T.", "A.L."}},
       {{"a@x.com", "bob@yc.org", "c.d@mail.tw", "e@f.net"}, "x.com", {"yc.org", "mail.tw", "f.net"}},
       {{"2330.TW", "AAPL.US", "0700.HK", "7203.T"}, "TW", {"US", "HK", "T"}},
+      // measured 2026-12-02: words are runs of letters and runs of digits, an apostrophe inside a word, a point or comma
+      // inside a number; what lies between two separators; the capital letters
+      {{"John Smith", "Mary Jane Watson", "Lee Chen", "ann o'neil", "Bob  Ray"}, "Smith", {"Watson", "Chen", "o'neil", "Ray"}},
+      {{"John Smith", "Mary Jane Watson", "Lee Chen", "Bob  Ray"}, "JS", {"MJW", "LC", "BR"}},
+      {{"john.smith@acme.com", "mary@example.org", "lee.chen@bank.com.tw", "x_y@z.io"}, "acme", {"example", "bank.com", "z"}},
+      {{"AAPL US Equity", "2330 TT Equity", "MSFT US Equity", "BRK/B US Equity"}, "US", {"TT", "US", "US"}},
+      {{"a1", "b22", "c333", "d4444"}, "1", {"22", "333", "4444"}},
+      {{"Qty: 10 lots", "Qty: 250 lots", "Qty: 7.5 lots"}, "10 lots", {"250 lots", "7.5 lots"}},
   };
   for (const Case& k : cases) {
     yctest::Doc t;

@@ -70,6 +70,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- Flash Fill of a ticker from Bloomberg-style names: `AAPL` from `AAPL US Equity` gives `2330` for `2330 TT Equity`
+  (Excel 16 gives `2330 TT`, everything up to the first word in capitals), and a date's `05` finds no pattern where
+  Excel gives the date's last digit (measured 2026-12-02). Excel's answers there are of no use to a trader.
+
 - Values or formulas written (or pasted from a corner outside it) over a whole table keep the table, which takes the new
   headers and rows: Excel deletes the table there (measured 2026-12-02). Scripts refresh a table by writing its block
   again, and formulas that name it, its slicers and its charts stay.
