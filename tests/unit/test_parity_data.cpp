@@ -1040,3 +1040,31 @@ TEST_CASE("Rules, notes and fills follow the cells as Excel's do (excel_diff's r
     CHECK(m.find("C6=F") != std::string::npos);
   }
 }
+
+TEST_CASE("Remove Duplicates moves the notes with their rows, a removed row's after the kept ones (Excel 16, measured 2026-12-02)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"h1", "b", "a", "c", "a", "d", "a"};
+  for (int r = 0; r < 7; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+  t.Set("D1", "h4");  // the list's columns hold something, as in the measured A1:D6
+  t.d.SetNote(sh, 4, 2, "", "removed");  // C5, the second "a"
+  t.d.SetNote(sh, 6, 2, "", "removed too");  // C7
+  t.d.SetNote(sh, 5, 3, "", "kept");  // D6, "d"
+  t.d.SetNote(sh, 1, 1, "", "stays");  // B2, "b"
+  t.d.Begin("Remove Duplicates");
+  CHECK(t.d.RemoveDuplicates(sh, R("A1:D7"), {0}, true) == 2);
+  t.d.Commit();
+  auto at = [&](uint32_t r, uint32_t c) {
+    const auto& notes = *t.d.wb().sheets[0]->notes;
+    const auto it = notes.find((uint64_t{r} << 16) | c);
+    return it == notes.end() ? std::string() : it->second.text;
+  };
+  CHECK(t.d.wb().sheets[0]->notes->size() == 4);
+  CHECK(at(1, 1) == "stays");
+  CHECK(at(4, 3) == "kept");  // D6 up to D5 with its row
+  CHECK(at(5, 2) == "removed");  // C5 after the four kept rows: C6
+  CHECK(at(6, 2) == "removed too");  // C7 after it
+  t.d.Undo();
+  CHECK(at(4, 2) == "removed");
+  CHECK(at(5, 3) == "kept");
+}

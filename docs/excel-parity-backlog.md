@@ -21,6 +21,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
   of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
   with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
+- `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
+  added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
+  their cells, row by row; a macro that reads them by number meets them in another order.
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
