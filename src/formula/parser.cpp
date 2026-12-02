@@ -621,8 +621,9 @@ class Parser {
           return StructRef(t.text, b);
         }
         CellText probe;
-        if (IsOp(":") && Peek(1).t == TT::Sheet && !ParseCellText(t.text, &probe)) {
-          // Sheet1:Sheet3!A1 (3D reference)
+        // Sheet1:Sheet3!A1 (3D reference), also from a sheet whose name reads as a cell (Q1:Q1_b!A1, S1907:S1907_b!A1: Excel
+        // 16, measured 2026-12-02; it was the range Q1 to the sheet's cell)
+        if (IsOp(":") && Peek(1).t == TT::Sheet && (!ParseCellText(t.text, &probe) || (sheets_ && sheets_->FindSheet(t.text) >= 0))) {
           Next();
           const Tok last = Next();
           return SheetPrefixed(sheets_ ? sheets_->FindSheet(t.text) : -1, true, sheets_ ? sheets_->FindSheet(last.text) : -1);
@@ -1361,6 +1362,7 @@ struct A1Writer {
         lost = true;
       } else if (r.sheet2 >= 0) {
         // Sheet1:Sheet3! or 'Sheet 1:Sheet 3'! (one pair of quotes around both names)
+        // (quoted when either name reads as a cell too: Excel 16 writes 'Q1_b:Q1'!A1 and 'S3:Other'!A1, measured 2026-12-02)
         const std::string q1 = core::QuoteSheetName(nm, r1c1), q2 = core::QuoteSheetName(nm2, r1c1);
         if (q1[0] == '\'' || q2[0] == '\'') {
           std::string both = nm + ":" + nm2, esc;
