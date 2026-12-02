@@ -202,3 +202,15 @@ TEST_CASE("A plain formula reading a value of an array that reads it back is no 
   CHECK(t.N("A3") == 0);
   CHECK_FALSE(t.d.circular_cells.empty());
 }
+
+TEST_CASE("An array and a lookup reading each other's cells settle again after an edit (doc_fuzz seed 24012051213)") {
+  yctest::Doc t;
+  t.Set("A7", "=IF(A1>2,C1,D2)");
+  t.Set("B2", "=VLOOKUP(A1,A1:C9,2,FALSE)");  // reads B7:B9 of the arrays
+  REQUIRE(Array(t, "B9:C11", "A1:B3*2"));     // C10 reads B2
+  REQUIRE(Array(t, "B7:B8", "A1:B3*2"));
+  t.Set("A2", "x");  // text: A2*2 is #VALUE!
+  t.d.Recalc();
+  CHECK(t.T("B10") == "#VALUE!");
+  CHECK(t.d.circular_cells.empty());
+}

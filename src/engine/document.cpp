@@ -1987,7 +1987,22 @@ void Document::ResolveCycles() {
       std::vector<uint64_t> anchors(members.begin(), members.end());
       std::sort(anchors.begin(), anchors.end());
       anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
-      if (SettleArraysTogether(anchors)) settled_keys.insert(anchors.begin(), anchors.end());
+      // with what the cycle set aside first, when that is arrays and plain formulas too: one of them may close a cycle
+      // of its own through the same cells (B2 =VLOOKUP over B7:B9 read by {=A1:B3*2} in B7:B8 and in B9:C11), and
+      // settled without it the pass met the cycle again and again and left it uncalculated (doc_fuzz seed 24012051213)
+      std::vector<uint64_t> wider(anchors);
+      wider.insert(wider.end(), cells.begin(), cells.end());
+      std::sort(wider.begin(), wider.end());
+      wider.erase(std::unique(wider.begin(), wider.end()), wider.end());
+      // a cycle with a plain formula in it is settled only with all of it (else what is set aside closes it again at
+      // every pass: doc_fuzz seed 24012051213, a TRANSPOSE spill reading it); one of arrays alone as before
+      const bool all_kinds = std::all_of(wider.begin(), wider.end(), [&](uint64_t k) { return is_anchor(k) || is_plain(k); });
+      const bool any_plain = std::any_of(anchors.begin(), anchors.end(), is_plain);
+      if (any_plain) {
+        if (all_kinds && SettleArraysTogether(wider)) settled_keys.insert(wider.begin(), wider.end());
+      } else if (SettleArraysTogether(anchors)) {
+        settled_keys.insert(anchors.begin(), anchors.end());
+      }
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
