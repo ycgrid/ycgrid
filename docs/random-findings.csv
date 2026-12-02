@@ -632,3 +632,5 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-02,gaps_fuzz,701130,real,error,fixed,"Workbooks.OpenText of a file of empty lines raised: it split them with Text to Columns, which now refuses empty cells as Excel does",scripts/gaps_fuzz.py
 2026-12-02,macro_diff,26,real,error,fixed,"CreatePivotTable refused a TableName another sheet used (a recorded macro run again on a new sheet); Excel's names are unique per sheet",tests/test_excel_macros.py
 2026-12-02,macro_diff,29,real,wrong-result,fixed,"=SUM(Q1:Q1_b!A1) from a sheet whose name reads as a cell was the range from cell Q1, not the two sheets",tests/unit/test_3d.cpp
+2026-12-02,key_diff,7004,real,wrong-result,fixed,"AutoComplete did not complete the first letter typed over a cell holding a formula (a over =B5*C5 under a
+b stayed a)",tests/test_excel_keys.py

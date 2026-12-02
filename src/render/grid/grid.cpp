@@ -4452,7 +4452,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       edit.column_true = edit.column_false = false;
       // begun by typing (the text isn't the cell's own): the first character typed may already complete, as in Excel
       const core::Value cur = sheet.GetValue(edit.r, edit.c);
-      edit.ac_first = !edit.text.empty() && !(cur.IsString() && cur.str() == edit.text) && sheet.GetFormula(edit.r, edit.c) == 0;
+      // (typing over a formula completes too: Excel 16, measured by keys 2026-12-02; its F2 text starts with =)
+      edit.ac_first = !edit.text.empty() && !(cur.IsString() && cur.str() == edit.text) && !(sheet.GetFormula(edit.r, edit.c) != 0 && edit.text[0] == '=');
       edit.ac_prev_len = edit.ac_first ? 0 : static_cast<int>(edit.text.size());
       uint32_t top = edit.r;  // the list's first row
       int top_word = -1;      // its word, if it gave one
