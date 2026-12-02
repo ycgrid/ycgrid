@@ -828,6 +828,7 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<int32_t, Rect>> OtherSheetPrecedents(uint32_t sheet, uint32_t r, uint32_t c);
   std::vector<std::pair<int32_t, Rect>> OtherSheetDependents(uint32_t sheet, uint32_t r, uint32_t c);
   bool DeleteName(const std::string& name, int32_t scope = -1);
+  void MarkNameUsers(const std::vector<std::string>& changed);  // what uses these names (and names reading them) waits
 
   // ---- Data tools (document_data.cpp) ----
   // removes the rows whose values in cols (absolute column indexes; empty = all) repeat an earlier row; returns how many

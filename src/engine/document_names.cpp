@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <tuple>
 #include <functional>
+#include <unordered_map>
+#include <unordered_set>
 #include <cctype>
 
 namespace yc::engine {
@@ -143,6 +145,46 @@ std::string ShownNameUnion(const std::string& refers_to, const formula::SheetRes
   return refers_to.substr(0, eq) + std::string(body.substr(2, body.size() - 4));
 }
 
+// the formulas that use one of these names, or a name that reads one of them (at any depth, a LAMBDA's name as a
+// function too), wait to be calculated with the volatile ones. Defining a name calculated every formula of the
+// workbook: seconds a name on a workbook of hundreds of sheets (test_excel_macros' one instance, 5.5 s at 900 sheets)
+void Document::MarkNameUsers(const std::vector<std::string>& changed) {
+  std::unordered_set<std::string> hit;
+  auto base = [](std::string_view n) {  // Sheet1!qty is qty
+    const size_t bang = n.rfind('!');
+    return LowerStr(bang == std::string_view::npos ? n : n.substr(bang + 1));
+  };
+  for (const std::string& n : changed) hit.insert(base(n));
+  std::function<bool(const formula::Node&)> uses = [&](const formula::Node& n) {
+    if ((n.kind == formula::NK::Name || n.kind == formula::NK::Func) && hit.count(base(n.str))) return true;
+    return std::any_of(n.kids.begin(), n.kids.end(), [&](const formula::Node& k) { return uses(k); });
+  };
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto& n : *wb_.names) {
+      if (hit.count(base(n.name))) continue;
+      const formula::ParseResult pr = formula::Parse(n.refers_to, core::CellPos{0, 0}, this);
+      if (pr.ok && uses(pr.root)) hit.insert(base(n.name)), grew = true;
+    }
+  }
+  std::unordered_map<uint32_t, bool> by_id;  // a formula is shared by many cells: asked once
+  for (const auto& sp : wb_.sheets) {
+    const Sheet& s = *sp;
+    if (!s.has_used) continue;
+    ForEachCellInTiles(s.meta, s.used, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+      const uint32_t id = t.formula[idx];
+      if (!id) return;
+      auto [it, fresh] = by_id.try_emplace(id, false);
+      if (fresh) {
+        const formula::CompiledFormula* f = Formula(id);
+        it->second = f && uses(f->root);
+      }
+      if (it->second) AddPending(Key(s.id, r, c));
+    });
+  }
+  MarkAllVolatileDirty();
+}
+
 bool Document::DefineName(model::NameDef def, std::string* error) {
   if (RefuseReadOnly()) return false;  // read-only mode: names stay as they are (the UI says why)
   if (!ValidateName(def.name, error)) return false;
@@ -167,9 +209,10 @@ bool Document::DefineName(model::NameDef def, std::string* error) {
       found = true;
     }
   }
+  const std::string defined = def.name;
   if (!found) names.push_back(std::move(def));
-  MarkAllVolatileDirty();
-  RecalcAll();
+  MarkNameUsers({defined});
+  Recalc();
   wb_.dirty = true;
   return true;
 }
@@ -240,8 +283,8 @@ bool Document::UpdateName(const std::string& old_name, int32_t old_scope, model:
       for (const auto& [p, f] : edits) SetFormula(sid, p.row, p.col, f, nullptr, kSrcCalc | kSrcNoEvents);
     }
   }
-  MarkAllVolatileDirty();
-  RecalcAll();
+  MarkNameUsers({from, def.name});
+  Recalc();
   wb_.dirty = true;
   return true;
 }
