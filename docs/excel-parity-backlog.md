@@ -21,6 +21,15 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
   of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
   with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
+- `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
+  added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
+  their cells, row by row; a macro that reads them by number meets them in another order.
+- Cut of part of a conditional format's range: Excel 16 decides cell by cell whether a cell stays in the rule (its
+  formula read from it is still the rule's), so a rule `=A2>5` over A1:A10 with A1:A3 cut to E1 keeps E1:E2 and gives
+  E3 a rule of its own (and A3 one when A4:A5 is cut, measured 2026-12-02); YCGrid decides for the cut part as a whole.
+- Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
+  empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
+  (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work

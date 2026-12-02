@@ -280,15 +280,21 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     block_python_ = python_call;
     return;
   }
-  if (rows == 1 && cols == 1 && tile_r > 1 && !clip.cut_down) {
-    const Rect dst{r, c, r + tile_r - 1, c + tile_c - 1};
+  // one copied row (a cell, or a row of cells) repeated down rows a filter hides goes into the rows it shows; a block of
+  // several rows fills every row (Excel 16, measured: one cell all three ways, a row of cells by Copy Destination 2026-12-02)
+  if (rows == 1 && tile_r > 1 && !clip.cut_down) {
+    const Rect dst{r, c, r + tile_r - 1, static_cast<uint32_t>(std::min<uint64_t>(uint64_t{c} + uint64_t{cols} * tile_c, core::kMaxCols) - 1)};
     const std::vector<Rect> shown = FilterShownRuns(*s, {dst});
     if (shown.size() != 1 || !(shown[0] == dst)) {
+      std::unordered_map<uint32_t, uint32_t> made;
+      auto* const was_rules = tile_rules_;
+      if (!clip.rules.empty()) tile_rules_ = &made;
       for (const Rect& run : shown) {
         for (uint32_t rr = run.r0; rr <= run.r1; ++rr) {
-          for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j, clip, mode, transpose, skip_blanks, op);
+          for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, rr, c + j * cols, clip, mode, transpose, skip_blanks, op);
         }
       }
+      tile_rules_ = was_rules;
       return;
     }
   }
@@ -350,9 +356,13 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
       }
     }
   }
+  std::unordered_map<uint32_t, uint32_t> made;
+  auto* const was_rules = tile_rules_;
+  if (uint64_t{tile_r} * tile_c > 1 && !clip.rules.empty()) tile_rules_ = &made;
   for (uint32_t i = 0; i < tile_r; ++i) {
     for (uint32_t j = 0; j < tile_c; ++j) Paste(sheet, r + i * rows, c + j * cols, clip, mode, transpose, skip_blanks, op);
   }
+  tile_rules_ = was_rules;
   merges_cleared_ = was_cleared;
   syncing_tables_ = was;
   if (!was) SyncTableHeaders(sheet);
@@ -679,6 +689,18 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   // conditional formatting comes with the formats (not transposed): the destination's rules make way, each copied
   // rule is placed on the pasted cells, and a rule that is the same as one already there grows that one
   if (want_styles && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose && (!clip.rules.empty() || !s->cond_formats->empty())) {
+    // a copy (the clipboard's, Copy Destination) joins the rule it came from only when the pasted cells make one line
+    // with it (B2:B7 pasted on B8, B2:D2 on E2) or land on it; anywhere else it is a rule of its own, first, though an
+    // alike rule is there (Excel 16, measured 2026-12-02: 40 copies). A fill grows the alike rule that is there
+    const bool copy = clip.carry_notes && mode != PasteMode::AllMergingCf;
+    std::unordered_map<uint32_t, std::vector<Rect>> came_from;  // a copied rule's ranges before the destination made way
+    if (copy && clip.src_sheet == sheet) {
+      for (const ClipData::Rule& cr : clip.rules) {
+        for (const model::CfRule& ex : *s->cond_formats) {
+          if (ex.id == cr.rule.id) came_from[ex.id] = ex.ranges;
+        }
+      }
+    }
     // All merging conditional formats: the destination's rules stay and the copied ones are added
     if (mode != PasteMode::AllMergingCf) ClearCondFormats(sheet, whole);
     auto rebased = [&](model::CfRule x, core::CellPos from, core::CellPos to) {
@@ -687,6 +709,23 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       for (auto& t : x.icon_thresholds) t.formula = moved(t.formula, from, to);
       return x;
     };
+    // a rule's areas as Excel lists them (B2:B10, not B2,B3:B10), its formulas following its first cell
+    auto tidy = [&](model::CfRule& y) {
+      if (y.ranges.size() < 2 || y.ranges.size() > 64) return;
+      const core::CellPos ob{y.ranges.front().r0, y.ranges.front().c0};
+      core::TidyAreas(&y.ranges);
+      const core::CellPos tb{y.ranges.front().r0, y.ranges.front().c0};
+      if (ob.row != tb.row || ob.col != tb.col) y = rebased(std::move(y), ob, tb);
+    };
+    // the areas make one row or one column without a gap (none of them overlap: the pasted cells made way)
+    auto one_line = [](const std::vector<Rect>& a, const std::vector<Rect>& b) {
+      Rect box = a.empty() ? b.front() : a.front();
+      uint64_t cells = 0;
+      for (const auto* v : {&a, &b}) {
+        for (const Rect& x : *v) box = box.Union(x), cells += uint64_t{x.Rows()} * x.Cols();
+      }
+      return (box.r0 == box.r1 || box.c0 == box.c1) && cells == uint64_t{box.Rows()} * box.Cols();
+    };
     for (const ClipData::Rule& cr : clip.rules) {
       model::CfRule nr = cr.rule;
       for (Rect& x : nr.ranges) x = Rect{x.r0 + r, x.c0 + c, x.r1 + r, x.c1 + c};
@@ -694,6 +733,48 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       nr = rebased(nr, cr.base, nb);
       bool grown = false;
       Sheet* ws = M(sheet);
+      if (copy && tile_rules_) {  // a later tile of the same copy: the rule the first tile made
+        const auto t = tile_rules_->find(cr.rule.id);
+        if (t != tile_rules_->end()) {
+          for (auto& y : ws->cond_formats.mut()) {
+            if (y.id != t->second) continue;
+            y.ranges.insert(y.ranges.end(), nr.ranges.begin(), nr.ranges.end());
+            tidy(y);
+            grown = true;
+          }
+          if (grown) {
+            NoteTouched();
+            continue;
+          }
+        }
+      }
+      if (copy) {
+        const auto was = came_from.find(cr.rule.id);
+        for (const model::CfRule& ex : *ws->cond_formats) {
+          if (was == came_from.end() || ex.id != cr.rule.id || ex.ranges.empty()) continue;
+          const core::CellPos eb{ex.ranges.front().r0, ex.ranges.front().c0};
+          if (!model::SameRuleLook(rebased(nr, nb, eb), rebased(ex, eb, eb))) break;
+          const bool landed = std::any_of(nr.ranges.begin(), nr.ranges.end(), [&](const Rect& x) {
+            return std::any_of(was->second.begin(), was->second.end(), [&](const Rect& w) { return w.Intersects(x); });
+          });
+          if (!landed && !one_line(ex.ranges, nr.ranges)) break;
+          NoteTouched();
+          for (auto& y : ws->cond_formats.mut()) {
+            if (y.id != cr.rule.id) continue;
+            y.ranges.insert(y.ranges.end(), nr.ranges.begin(), nr.ranges.end());
+            tidy(y);
+          }
+          grown = true;
+          break;
+        }
+        if (grown && tile_rules_) tile_rules_->emplace(cr.rule.id, cr.rule.id);
+        if (!grown) {
+          nr.id = 0;
+          const uint32_t made = AddCondFormat(sheet, std::move(nr));
+          if (tile_rules_ && made) tile_rules_->emplace(cr.rule.id, made);
+        }
+        continue;
+      }
       for (const model::CfRule& ex : *ws->cond_formats) {
         if (ex.ranges.empty()) continue;
         const core::CellPos eb{ex.ranges.front().r0, ex.ranges.front().c0};
@@ -711,6 +792,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
             else if (last && last->c0 == x.c0 && last->c1 == x.c1 && uint64_t{last->r1} + 1 == x.r0) last->r1 = x.r1;
             else y.ranges.push_back(x);
           }
+          tidy(y);
         }
         grown = true;
         break;
@@ -1341,7 +1423,15 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
       const uint32_t eid = ex.id;
       NoteTouched();
       for (auto& y : ws->cond_formats.mut()) {
-        if (y.id == eid) y.ranges.insert(y.ranges.end(), nr.ranges.begin(), nr.ranges.end());
+        if (y.id != eid) continue;
+        y.ranges.insert(y.ranges.end(), nr.ranges.begin(), nr.ranges.end());
+        // listed as Excel lists them (B2:B10, not B2,B3:B10), the formulas following the first cell (measured 2026-12-02)
+        if (y.ranges.size() <= 64) {
+          const core::CellPos ob{y.ranges.front().r0, y.ranges.front().c0};
+          core::TidyAreas(&y.ranges);
+          const core::CellPos tb{y.ranges.front().r0, y.ranges.front().c0};
+          if (!(ob == tb)) y = RebasedRule(std::move(y), ob, tb);
+        }
       }
       grown = true;
       break;

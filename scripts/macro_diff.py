@@ -407,7 +407,7 @@ def run(side, lines, out, comtypes_dir, exe):
 
 
 # the words Excel writes itself, in the UI language of this machine
-WORDS = (("(\u5168\u90e8)", "(All)"), ("\u5217\u6a19\u7c64", "Row Labels"), ("\u6b04\u6a19\u7c64", "Column Labels"), ("\u6b04", "Column"), ("\u5408\u8a08", "Total"), ("\u7e3d\u8a08", "Grand Total"), ("\u8a08\u6578", "Count"), ("\u52a0\u7e3d", "Sum"))
+WORDS = (("(\u5168\u90e8)", "(All)"), ("\u5217\u6a19\u7c64", "Row Labels"), ("\u6b04\u6a19\u7c64", "Column Labels"), ("\u6b04", "Column"), ("\u5408\u8a08", "Total"), ("\u7e3d\u8a08\u6578", "Grand Count"), ("\u7e3d\u8a08", "Grand Total"), ("\u8a08\u6578", "Count"), ("\u52a0\u7e3d", "Sum"))
 
 
 def same(a, b):
@@ -472,13 +472,16 @@ def keep(excel, out, skip):
     with open(excel, encoding="utf-8") as fh:
         x = json.load(fh)
     lines = []
+    probe_failed = False
     for k, e in enumerate(x):
         if e["line"].startswith("Sheets.Add"):
             lines = [e["line"]]  # (its name: a reference to the sheet reads it)
+            probe_failed = False
             continue
         lines.append(e["line"])
+        probe_failed = probe_failed or "NotImplemented" in e["err"]  # a line the probe can't send: Excel never ran it
         last = k + 1 == len(x) or x[k + 1]["line"].startswith("Sheets.Add")
-        if not last or any(re.search(p, line) for p in skip for line in lines) or "NotImplemented" in e["err"]:
+        if not last or any(re.search(p, line) for p in skip for line in lines) or probe_failed:
             continue
         text = json.dumps(e["cells"])
         for w, en in WORDS:

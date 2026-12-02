@@ -180,6 +180,30 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   const uint32_t total = rect.r1 - first + 1;
   const uint32_t removed = total - static_cast<uint32_t>(keep.size());
   if (removed == 0) return 0;
+  // notes move with their rows as in a sort: the kept rows' up with them, the removed rows' after them in their order
+  // (Excel 16, measured 2026-12-02: a note on a removed row 5 of six went to row 6; formats stay on their cells)
+  std::vector<std::pair<uint64_t, model::CellNote>> notes_before;
+  for (const auto& [key, n] : *s->notes) {
+    if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
+  }
+  auto move_notes = [&] {
+    if (notes_before.empty()) return;
+    std::vector<uint32_t> to(total);  // a row's place after the removal, from `first`
+    std::vector<bool> kept(total, false);
+    for (uint32_t p = 0; p < keep.size(); ++p) to[keep[p]] = p, kept[keep[p]] = true;
+    uint32_t next = static_cast<uint32_t>(keep.size());
+    for (uint32_t i = 0; i < total; ++i) {
+      if (!kept[i]) to[i] = next++;
+    }
+    auto& notes = M(sheet)->notes.mut();
+    for (const auto& [key, n] : notes_before) notes.erase(key);
+    for (const auto& [key, n] : notes_before) {
+      const uint32_t r = first + to[static_cast<uint32_t>(key >> 16) - first];
+      notes[(uint64_t{r} << 16) | (key & 0xFFFF)] = n;
+    }
+    NoteTouched();
+    wb_.dirty = true;
+  };
   // inside a table's data body whole table rows go: the table gets shorter and its totals row moves up, the cells under
   // it stay where they are (Excel 16, measured 2026-12-02: they moved up with it)
   const model::Table* t = TableAt(sheet, first, rect.c0);
@@ -202,6 +226,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
     ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    move_notes();
     return removed;
   }
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
@@ -231,6 +256,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
     if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
   }
+  move_notes();
   return removed;
 }
 
@@ -1401,12 +1427,12 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
         std::vector<Rect> stay, moved;
         split(r.ranges, sid, &stay, &moved);
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
+        model::CfRule kept;
         if (!stay.empty()) {
-          model::CfRule k = r;
-          k.ranges = stay;
-          cf_texts(k, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
-          any = any || !(k == r);
-          out.push_back(std::move(k));
+          kept = r;
+          kept.ranges = stay;
+          cf_texts(kept, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
+          any = any || !(kept == r);
         } else {
           any = true;
         }
@@ -1414,11 +1440,27 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           model::CfRule k = r;
           k.ranges = moved;
           cf_texts(k, [&](std::string& f) { moved_text(f, o, sid, moved.front(), false); });
-          if (!stay.empty() || dst_sheet != sid) k.id = 0;  // another rule (SetCondFormats numbers it)
           any = true;
-          if (dst_sheet == sid) out.push_back(std::move(k));
-          else cf_across.push_back(std::move(k));
+          // part of a rule cut on its sheet stays in the rule, its range now of several areas, when its formulas read
+          // the same from the rule's first cell (Excel 16, measured 2026-12-02: B3:B4 of B2:B7 cut to G3 is one rule
+          // over $B$2,$B$5:$B$7,$G$3:$G$4); else it is a rule of its own
+          const core::CellPos kb{stay.empty() ? 0 : stay.front().r0, stay.empty() ? 0 : stay.front().c0};
+          const model::CfRule as_kept = stay.empty() ? model::CfRule{} : RebasedRule(k, core::CellPos{moved.front().r0, moved.front().c0}, kb);
+          if (!stay.empty() && dst_sheet == sid && as_kept.formula1 == kept.formula1 && as_kept.formula2 == kept.formula2 &&
+              std::equal(as_kept.icon_thresholds.begin(), as_kept.icon_thresholds.end(), kept.icon_thresholds.begin(), kept.icon_thresholds.end(),
+                         [](const auto& a, const auto& b) { return a.formula == b.formula; })) {
+            kept.ranges.insert(kept.ranges.end(), moved.begin(), moved.end());
+            out.push_back(std::move(kept));
+            stay.clear();
+          } else {
+            if (!stay.empty()) out.push_back(std::move(kept)), k.id = 0;  // another rule (SetCondFormats numbers it)
+            if (dst_sheet != sid) k.id = 0;
+            if (dst_sheet == sid) out.push_back(std::move(k));
+            else cf_across.push_back(std::move(k));
+          }
+          stay.clear();
         }
+        if (!stay.empty()) out.push_back(std::move(kept));
       }
       if (any) new_cf.emplace_back(sid, std::move(out));
     }

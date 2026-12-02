@@ -1458,6 +1458,9 @@ class Document : public formula::SheetResolver {
   bool block_off_sheet_ = false;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  // the rules a copy repeated over several tiles made, by the rule copied: the tiles after the first join them (one rule over
+  // the destination, as Excel 16 makes, measured 2026-12-02)
+  std::unordered_map<uint32_t, uint32_t>* tile_rules_ = nullptr;
   bool block_table_merge_ = false;
   // Excel sorts merged cells only when they all have one size ("To do this, all the merged cells need to be the same size")
   bool RefuseMergedSort(uint32_t sheet, const Rect& rect);

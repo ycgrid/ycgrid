@@ -4449,6 +4449,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (editing_here && edit.column_words_for != key + 1) {
       edit.column_words_for = key + 1;
       edit.column_words.clear();
+      edit.column_multi.clear();
       edit.column_true = edit.column_false = false;
       // begun by typing (the text isn't the cell's own): the first character typed may already complete, as in Excel
       const core::Value cur = sheet.GetValue(edit.r, edit.c);
@@ -4457,12 +4458,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       edit.ac_prev_len = edit.ac_first ? 0 : static_cast<int>(edit.text.size());
       uint32_t top = edit.r;  // the list's first row
       int top_word = -1;      // its word, if it gave one
+      bool seen_text = false;  // the nearest value above was met
+      std::string nearest;
       auto take = [&](uint32_t r) {
         const core::Value v = sheet.GetValue(r, edit.c);
         // a blank in the column ends it unless the row holds something beside it (Excel 16, measured by keys 2026-12-01:
         // t under a blank A7 with B7 filled completes TSMC of A4)
         if (v.IsEmpty()) return (edit.c > 0 && !sheet.IsEmptyCell(r, edit.c - 1)) || (edit.c + 1 < sheet.col_limit && !sheet.IsEmptyCell(r, edit.c + 1));
-        if (v.IsString()) edit.column_words.emplace_back(v.str());
+        if (r < edit.r && !seen_text) seen_text = true, nearest = v.IsString() ? v.str() : std::string();  // the nearest value above
+        if (v.IsString() && v.str().find(static_cast<char>(10)) == std::string::npos) edit.column_words.emplace_back(v.str());
         else if (v.IsBool()) (v.boolean() ? edit.column_true : edit.column_false) = true;
         return true;
       };
@@ -4482,6 +4486,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (r == top && edit.column_words.size() > before) top_word = static_cast<int>(before);
       }
       if (top_word >= 0 && ListHeaderRow(sheet, ctx.styles, top, edit.c, edit.r)) edit.column_words.erase(edit.column_words.begin() + top_word);
+      if (cur.IsEmpty() && !sheet.GetFormula(edit.r, edit.c) && nearest.find(static_cast<char>(10)) != std::string::npos) edit.column_multi = nearest;
     }
     for (const Pane* pp : all_panes) {
       const Pane& p = *pp;

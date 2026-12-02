@@ -151,6 +151,18 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     }
   }
   if (groups.empty()) return fail(TR("The list has no rows of data."));
+  // a list a filter hides rows of: a group whose rows it all hides gets no total, and no outline is made (Excel 16,
+  // measured 2026-12-02: Side filtered to B gave B a total after each run of B rows, none for S, and every level 1);
+  // rows hidden by hand don't count
+  const Rect body{list.r0 + 1, list.c0, list.r1, list.c1};
+  const std::vector<Rect> shown = FilterShownRuns(*s, {body});
+  const bool filtered = !(shown.size() == 1 && shown[0] == body);
+  if (filtered) {
+    for (Grp& g : groups) {
+      const bool seen = std::any_of(shown.begin(), shown.end(), [&](const Rect& x) { return x.r0 <= g.b && g.a <= x.r1; });
+      if (!seen) g.total = false;
+    }
+  }
   const std::string word = SubtotalWord(func), grand = SubtotalGrand(func), fn = std::to_string(func);
   const auto& styles = *wb_.styles;
   auto key_text = [&](const Grp& g) {
@@ -207,7 +219,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     const uint32_t i = g.before;
     if (!g.total) {  // rows with a blank key stay beside the totals
       const int tl = std::min(nested ? g.level : g.level + 1, model::DimIndex::kMaxOutline);
-      for (uint32_t r = g.a + i; r <= g.b + i; ++r) dim.SetLevel(r, tl);
+      for (uint32_t r = g.a + i; r <= g.b + i && !filtered; ++r) dim.SetLevel(r, tl);
       first = std::min(first, g.a + i);
       last = std::max(last, g.b + i);
       continue;
@@ -217,8 +229,10 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     const int base = g.level;
     const int tl = std::min(nested ? base : base + 1, model::DimIndex::kMaxOutline);
     const int dl = std::min(tl + 1, model::DimIndex::kMaxOutline);
-    dim.SetLevel(total, tl);
-    for (uint32_t r = d0; r <= d1; ++r) dim.SetLevel(r, dl);
+    if (!filtered) {
+      dim.SetLevel(total, tl);
+      for (uint32_t r = d0; r <= d1; ++r) dim.SetLevel(r, dl);
+    }
     first = std::min(first, std::min(total, d0));
     last = std::max(last, std::max(total, d1));
   }
