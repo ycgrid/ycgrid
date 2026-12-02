@@ -430,6 +430,10 @@ class Parser {
 
   static constexpr int kMaxDepth = 128;  // Excel allows 64 nested functions; each level here is a few KB of stack
   int depth_ = 0;
+  // and the stack a parse may take, whatever a level costs in this build: a debug build's frames overflowed a 1 MB stack
+  // before 128 levels (the unit test of =((((...)))) ended the process)
+  static constexpr uintptr_t kStackBudget = 768 * 1024;
+  uintptr_t stack_top_ = 0;
   const Tok& Peek(size_t k = 0) const { return t_[std::min(p_ + k, t_.size() - 1)]; }
   Tok Next() { return t_[std::min(p_++, t_.size() - 1)]; }
   bool IsOp(const char* op, size_t k = 0) const { return Peek(k).t == TT::Op && Peek(k).text == op; }
@@ -462,7 +466,10 @@ class Parser {
       explicit Depth(int& v) : d(v) { ++d; }
       ~Depth() { --d; }
     } depth_guard(depth_);
-    if (depth_ > kMaxDepth) Throw(TR("The formula is nested too deeply"));
+    char here = 0;
+    const uintptr_t at = reinterpret_cast<uintptr_t>(&here);
+    if (stack_top_ == 0) stack_top_ = at;
+    if (depth_ > kMaxDepth || (stack_top_ > at && stack_top_ - at > kStackBudget)) Throw(TR("The formula is nested too deeply"));
     Node lhs = Prefix();
     while (true) {
       const Tok& t = Peek();

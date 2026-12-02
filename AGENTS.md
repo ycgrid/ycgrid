@@ -1446,6 +1446,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A range-for over `cond ? *list : std::vector<T>{}` loops over a copy of the list: a pointer kept to an element
   dangles after the loop (a slicer "found" that way made Report Connections fail). Use a static empty list's reference.
 - `near` and `far` are macros in `windows.h`: never name a variable so.
+- A recursion guard counted in levels holds only for the frame size it was tried with: the parser's 128 levels fit a
+  release build's stack and overflowed a debug build's 1 MB (each level several KB there), so the unit test of
+  =((((...)))) ended the process. The parser also stops at a stack budget measured from its first frame.
 - An index into an object's cells is checked against that object's own size, never against a rectangle that holds
   it: a PivotTable's `output` takes in its filter area above the report, the mouse there made `ar - r0` wrap round,
   and `PivotReport::at` read past its cells (a debug build stopped on it, chaos seed 5806). `InfoAt` checks
