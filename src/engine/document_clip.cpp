@@ -1343,6 +1343,15 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
   s0 = S(sheet);
   if (vertical && rect.c0 == 0 && rect.c1 >= s0->col_limit - 1) FillLineSizes(sheet, true, edge.r0, edge.r0, dest.r0, dest.r1);
   if (!vertical && rect.r0 == 0 && rect.r1 >= s0->row_limit - 1) FillLineSizes(sheet, false, edge.c0, edge.c0, dest.c0, dest.c1);
+  // the cells a fill wrote are used, whatever they hold (Excel 16, measured by keys 2026-12-03: Ctrl+D on F3 of an empty
+  // sheet, then Ctrl+End stays on F3; Ctrl+Space, Ctrl+D goes to F1048576); the whole sheet's fill excepted, whose used
+  // range is the columns that hold something (Ctrl+A, Ctrl+D over A1:D1 is A1:D1048576, measured)
+  const bool whole_sheet = rect.r0 == 0 && rect.c0 == 0 && rect.r1 >= s0->row_limit - 1 && rect.c1 >= s0->col_limit - 1;
+  if (!whole_sheet) {  // (a refused fill returned above)
+    Sheet* ms = M(sheet);
+    ms->Touch(dest.r0, dest.c0);
+    ms->Touch(std::min(dest.r1, ms->row_limit - 1), std::min(dest.c1, ms->col_limit - 1));
+  }
   if (whole_target) MarkChanged(sheet, edge, kSrcUser);
 }
 

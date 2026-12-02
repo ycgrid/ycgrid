@@ -2110,8 +2110,10 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     else if (paste_in) {
       s.OpenDialog(Dialog::InsertCells);  // Insert Paste: shift the cells right or down
       return;
-    } else if (mode == render::SelectMode::Rows || (all_cols && !all_rows)) what = 1;
-    else if (mode == render::SelectMode::Cols || (all_rows && !all_cols)) what = 2;
+    } else if (mode == render::SelectMode::Rows || (all_cols && !all_rows) || (!insert && all_rows && all_cols)) {
+      // (the whole sheet: Ctrl+- deletes its rows without asking, Excel 16 measured by keys 2026-12-03)
+      what = 1;
+    } else if (mode == render::SelectMode::Cols || (all_rows && !all_cols)) what = 2;
     else {
       s.OpenDialog(insert ? Dialog::InsertCells : Dialog::DeleteCells);
       return;

@@ -33,10 +33,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   its own cell in the range, is none either), where YCGrid reports a circular reference. Settling them in YCGrid needs
   each cycle settled apart and a plain formula's real reads told from its references; a first try broke other cycles
   (doc_fuzz 24012051213, 24012292253) and was taken back (measured 2026-12-02).
-- Ctrl+D / Ctrl+R into an empty cell from an empty one: Excel 16 counts the cell in its used range afterwards (Ctrl+End
-  from it goes to F6 after Ctrl+D on F3 of a list in B2:E6; End, Home after Ctrl+R on F3 of an empty sheet stays on
-  F3), where YCGrid counts only cells that hold something (measured by keys 2026-12-03). Over whole columns Excel
-  doesn't (Ctrl+A, Ctrl+D over values in A1:D1 leaves A1:D1048576 used): to be measured before changing.
+- Ctrl+' / Ctrl+Shift+" into a cell under an empty one, then Enter or an arrow: Excel 16 makes it an Undo step though
+  nothing changes, and Ctrl+Z then selects that cell; YCGrid makes no step for an entry of nothing (measured by keys
+  2026-12-03, marked known in tests/data/excel_keys_measured.json).
 - Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
   filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
   (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
