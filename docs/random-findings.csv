@@ -629,3 +629,4 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-02,key_diff,7001,real,ui,fixed,"A digit typed before a reference (F2, Ctrl+Left, 1: =B6*1C6) was refused where Excel offers =B6*C16",tests/unit/test_round9_typing.cpp
 2026-12-02,gaps_fuzz,701128,tool,tool,fixed,"gaps_fuzz read a PivotItem's DataRange as one area; it is several since items in several places give theirs",scripts/gaps_fuzz.py
 2026-12-02,macro_diff,21,real,wrong-result,fixed,"Shapes.AddChart2 made charts without their title; a pie of three columns kept one series (Excel keeps all, draws the first); a series without a name read as empty instead of Series1",tests/test_excel_macros.py
+2026-12-02,gaps_fuzz,701130,real,error,fixed,"Workbooks.OpenText of a file of empty lines raised: it split them with Text to Columns, which now refuses empty cells as Excel does",scripts/gaps_fuzz.py
