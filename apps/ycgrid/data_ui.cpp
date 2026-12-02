@@ -2013,9 +2013,35 @@ void TraceError(AppState& s) {
 // rows / columns inserted or deleted since the last frame: the watched cells move with them (a deleted one goes)
 void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   if (!snap.shift_log || snap.shift_log->empty()) return;
+  // frozen panes are tied to their rows and columns: lines inserted or deleted above (left of) the freeze line move it
+  // and the scrolling part with it; a split stays where it is (Excel 16, measured 2026-12-02: rows 1:3 frozen, a row
+  // inserted at 2 freezes 1:4)
+  auto follow_freeze = [](render::GridView& v, uint32_t sheet, const engine::StructShift& x) {
+    if (v.split || sheet != x.sheet || x.has_band) return;
+    uint32_t& n = x.rows ? v.freeze_rows : v.freeze_cols;
+    uint32_t& top = x.rows ? v.frozen_top : v.frozen_left;
+    if (n == 0) return;
+    const int64_t line = int64_t{top} + n;
+    if (int64_t{x.at} >= line) return;
+    int64_t new_top = top, new_n = n;
+    if (x.delta > 0) {
+      if (x.at >= top) new_n += x.delta;
+      else new_top += x.delta;
+    } else {
+      const int64_t d0 = x.at, d1 = int64_t{x.at} - x.delta;  // deleted [d0, d1)
+      new_top -= std::max<int64_t>(0, std::min<int64_t>(d1, top) - d0);
+      new_n -= std::max<int64_t>(0, std::min<int64_t>(d1, line) - std::max<int64_t>(d0, top));
+    }
+    new_top = std::max<int64_t>(0, new_top), new_n = std::max<int64_t>(0, new_n);
+    auto& first = x.rows ? v.v.first : v.h.first;
+    first = std::max<int64_t>(0, first + (new_top + new_n - line));
+    top = static_cast<uint32_t>(new_top), n = static_cast<uint32_t>(new_n);
+  };
   for (const engine::StructShift& x : *snap.shift_log) {
     if (x.seq <= s.struct_seq_seen) continue;
     s.struct_seq_seen = x.seq;
+    for (auto& [id, w] : s.wins) follow_freeze(w.view, id, x);
+    for (auto& w : s.extra_wins) follow_freeze(w.view, w.view.sheet, x);
     for (size_t i = s.watches.size(); i-- > 0;) {
       auto& w = s.watches[i];
       if (w.sheet != x.sheet) continue;

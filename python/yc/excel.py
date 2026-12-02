@@ -11554,11 +11554,18 @@ class Window:
 
     @property
     def Split(self):  # noqa: N802
-        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size)."""
-        return bool(self._v().get("split"))
+        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size). True for frozen
+        panes too, as Excel 16 reads it (measured)."""
+        g = self._v()
+        return bool(g.get("split")) or bool(g["freeze"][0] or g["freeze"][1])
 
     @Split.setter
     def Split(self, v):  # noqa: N802
+        # False on frozen panes leaves a split at the same place, unfrozen (Excel 16, measured 2026-12-02)
+        if not v and self.FreezePanes:
+            self._set(split=True)
+            self.ScrollRow, self.ScrollColumn = 1, 1
+            return
         self._set(split=bool(v))
 
     @property
@@ -11569,6 +11576,8 @@ class Window:
 
     @FreezePanes.setter
     def FreezePanes(self, v):  # noqa: N802
+        if not v and not self.FreezePanes:
+            return  # a split window stays split (Excel 16, measured 2026-12-02)
         self._set(freeze="active" if v else "none")
 
     @property
@@ -11863,8 +11872,11 @@ class Window:
 
     @property
     def ActivePane(self):  # noqa: N802
-        """The pane that holds the active cell."""
+        """The pane that holds the active cell; with frozen panes always the last one, the part that scrolls (Excel 16,
+        measured)."""
         g = self._v()
+        if self.FreezePanes:
+            return Pane(self, self.Panes.Count)
         r, c = g["active"]
         for p in Panes(self):
             a = p._area(g)

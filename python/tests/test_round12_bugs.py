@@ -202,6 +202,39 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_frozen_panes_follow_their_rows_and_read_as_a_split(self):
+        from yc import excel
+
+        win = excel.ActiveWindow
+        win.FreezePanes = False
+        win.Split = False
+        win.ScrollRow, win.ScrollColumn = 1, 1
+        self.ws.Range("C4").Select()
+        win.FreezePanes = True
+        try:
+            # Excel 16, measured 2026-12-02: frozen panes read as a split, their active pane is the one that scrolls,
+            # and rows or columns inserted or deleted above or left of the freeze line move it
+            self.assertTrue(win.Split)
+            self.ws.Range("A1").Select()
+            self.assertEqual(win.ActivePane.Index, 4)
+            self.ws.Rows(2).Insert()
+            self.assertEqual((win.SplitRow, win.SplitColumn, win.ScrollRow), (4, 2, 5))
+            self.ws.Rows(2).Delete()
+            self.ws.Rows(2).Delete()
+            self.assertEqual((win.SplitRow, win.ScrollRow), (2, 3))
+            self.ws.Columns(1).Delete()
+            self.assertEqual((win.SplitColumn, win.ScrollColumn), (1, 2))
+            self.ws.Rows(10).Insert()  # below the line: nothing moves
+            self.assertEqual(win.SplitRow, 2)
+            # Split = False on frozen panes leaves a split at the same place; FreezePanes = False keeps a split
+            win.Split = False
+            self.assertEqual((win.FreezePanes, win.Split, win.SplitRow, win.SplitColumn), (False, True, 2, 1))
+            win.FreezePanes = False
+            self.assertEqual((win.Split, win.SplitRow), (True, 2))
+        finally:
+            win.FreezePanes = False
+            win.Split = False
+
     def test_a_split_keeps_the_rows_and_columns_above_and_left_of_it(self):
         from yc import excel
 
