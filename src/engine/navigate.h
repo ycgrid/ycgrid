@@ -43,6 +43,9 @@ bool HasStructuredRef(std::string_view formula_text);
 bool UsedArea(const model::Sheet& s, core::Rect* out);
 // Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
+// what Ctrl+End goes to: the last cell, or the last row and column shown before it when it is hidden (Excel 16, measured by
+// keys 2026-12-02: column D hidden by Ctrl+0, Ctrl+End went to C6)
+core::CellPos LastShownCell(const model::Sheet& s);
 
 // selection statistics (average, count, sum in the status bar); only visits tiles with values
 struct RangeStats {

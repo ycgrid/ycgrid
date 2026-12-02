@@ -965,7 +965,10 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     const bool keep = defer_table_growth;
     if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
     // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
-    if (!text.empty()) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    // (a formula typed with + or - first grows nothing, as a data row or a totals row: Excel 16, measured by keys 2026-12-02,
+    // +A7 under a table)
+    const bool signed_formula = (text[0] == '+' || text[0] == '-') && PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text);
+    if (!text.empty() && !signed_formula) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
     defer_table_growth = keep;
   }
   if (text[0] == '=' && text.size() > 1) {

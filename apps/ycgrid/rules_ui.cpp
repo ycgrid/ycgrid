@@ -1299,7 +1299,8 @@ void RegisterRuleCommands(AppState& s) {
     Rect ask = r;
     if (ask.r1 + 1 < sh->row_limit && filled(Rect{ask.r1 + 1, ask.c0, ask.r1 + 1, ask.c1}).r0 != UINT32_MAX) ++ask.r1;  // (cells with data right under them filter that)
     engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
-    if (!any && !whole_cols) {
+    // (cells selected without data get the filter: Excel 16, measured by keys 2026-12-02, D2:D6 empty; one cell is refused)
+    if (!any && !whole_cols && one) {
       s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
       return;
     }

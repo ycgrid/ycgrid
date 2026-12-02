@@ -692,6 +692,16 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     if (!array) MoveActive(s, move);
     return;
   }
+  // nothing entered in an empty cell (Ctrl+' under an empty cell, F2 on one) changes nothing and is no Undo step (Excel 16,
+  // measured by keys 2026-12-02: Ctrl+' Enter, Ctrl+Z took back the step before it and left the active cell where it was)
+  if (!array && !cse && text.empty() && e.original.empty() && s.snap) {
+    const model::Sheet* esh = s.snap->Sheet(sheet);
+    if (esh && esh->IsEmptyCell(r, c)) {
+      e.active = false;
+      MoveActive(s, move);
+      return;
+    }
+  }
   // Enter on Flash Fill's grey suggestions fills the column with them (datatools_ui.cpp)
   if (!array && !cse && FlashFillAccept(s)) {
     e.active = false;

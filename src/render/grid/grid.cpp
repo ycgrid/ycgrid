@@ -4101,7 +4101,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // Alt+Home and Alt+Enter do nothing on the sheet (Excel 16, measured by keys posted to its sheet window)
     if (key_pressed(ImGuiKey_Home) && view.end_mode && !io.KeyAlt) {
       // End, then Home: the last cell of the used area, as Ctrl+End (Excel)
-      const core::CellPos lc = engine::LastCell(sheet);
+      const core::CellPos lc = engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
       view.end_mode = false;
@@ -4118,7 +4118,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       else move_to(hr, hc);
     }
     if (key_pressed(ImGuiKey_End) && ctrl) {
-      const core::CellPos lc = engine::LastCell(sheet);
+      const core::CellPos lc = engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
     } else if (key_pressed(ImGuiKey_End, false) && !io.KeyAlt) {
@@ -4309,7 +4309,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (view.end_mode) {
         // End, then Enter: the used area's last column in the active cell's row, also in an empty row; with Shift the
         // selection grows to it (Excel 16, measured by keys)
-        const core::CellPos lc = engine::LastCell(sheet);
+        const core::CellPos lc = engine::LastShownCell(sheet);
         if (io.KeyShift && selst.mode == SelectMode::Cells) grow_to(selst.act_r, lc.col, false);
         else move_to(selst.act_r, lc.col);
         view.end_mode = false;
@@ -4646,7 +4646,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (dirn == 7) nr = 0, nc = 0;
         if (dirn == 10) nc = 0;  // Home: column A of the row pointed at (Shift: the reference grows to it)
         if (dirn == 11) {        // Ctrl+End: the last cell of the used area
-          const core::CellPos lc = engine::LastCell(sheet);
+          const core::CellPos lc = engine::LastShownCell(sheet);
           nr = lc.row;
           nc = lc.col;
         }
