@@ -1165,3 +1165,26 @@ TEST_CASE("A copied conditional format joins its rule only along a line or over 
     CHECK(RuleAreas(u, su) == "B2,D2,C5");
   }
 }
+
+TEST_CASE("A filter never hides the list's last row when it holds a SUBTOTAL formula (Excel 16, measured 2026-12-02)") {
+  for (const char* total : {"=SUBTOTAL(9,B2:B6)", "=SUBTOTAL(109,B2:B6)", "=SUM(B2:B6)", "=AGGREGATE(9,5,B2:B6)"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* names[] = {"Name", "b", "a", "c", "a", "d", "Total"};
+    for (int r = 0; r < 7; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+    for (int r = 1; r < 6; ++r) t.Set((std::string("B") + std::to_string(r + 1)).c_str(), std::to_string(r));
+    t.Set("B7", total);
+    REQUIRE(t.d.SetAutoFilter(sh, R("A1:B7")));
+    model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 1;
+    fc.values = {"a"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    INFO(total);
+    CHECK(t.d.S(sh)->rows->IsHidden(1));  // b
+    CHECK_FALSE(t.d.S(sh)->rows->IsHidden(2));  // a
+    CHECK(t.d.S(sh)->rows->IsHidden(5));  // d
+    CHECK(t.d.S(sh)->rows->IsHidden(6) == (std::string(total).find("SUBTOTAL") == std::string::npos));
+  }
+}

@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 
 namespace yc::engine {
 
@@ -1008,7 +1009,20 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
     if (s->has_used) rg.r1 = std::min(rg.r1, std::max(s->used.r1, rg.r0));
     if (rg.r1 > rg.r0) {
       const FilterTester test(wb_, *s, af, rg);
+      // a last row with a SUBTOTAL formula is the list's total: the filter never hides it (Excel 16, measured
+      // 2026-12-02: Subtotal's grand total, or =SUBTOTAL(9,B2:B6) typed under a list, stays; SUM and AGGREGATE don't)
+      bool total_row = false;
+      ForEachCellInTiles(s->meta, Rect{rg.r1, rg.c0, rg.r1, rg.c1}, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t idx) {
+        if (total_row || !t.formula[idx]) return;
+        const formula::CompiledFormula* f = Formula(t.formula[idx]);
+        std::function<bool(const formula::Node&)> calls = [&](const formula::Node& n) {
+          if (n.kind == formula::NK::Func && n.str == "SUBTOTAL") return true;
+          return std::any_of(n.kids.begin(), n.kids.end(), [&](const formula::Node& k) { return calls(k); });
+        };
+        total_row = f && calls(f->root);
+      });
       for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
+        if (total_row && r == rg.r1) continue;
         if (!test.Passes(r) && !s->rows->IsHidden(r)) {
           d.Hide(r, true);
           af.hidden[r] = 0;
