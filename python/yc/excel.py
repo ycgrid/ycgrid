@@ -2626,7 +2626,9 @@ class SortObj:
             raise ApplicationDefinedError("Sort.SetRange first")
         ltr = self.Orientation == xlLeftToRight
         a = self._rng._a
-        header = not ltr and (self.Header == xlYes or (self.Header == xlGuess and _guess_header(self._rng._sheet, a)))
+        # xlGuess is no header here, whatever the first row holds (Excel 16, measured 2026-12-02: a bold row of text
+        # labels over numbers was sorted in); Range.Sort's xlGuess does look
+        header = not ltr and self.Header == xlYes
         keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
