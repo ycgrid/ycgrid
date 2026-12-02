@@ -671,3 +671,13 @@ TEST_CASE("Round8: INT reads its number at 15 digits") {
   CHECK(t.Eval("INT(-2.5)") == "-3");
   CHECK(t.Eval("INT(434.99999999999994)") == "434");  // a typed constant keeps its 15 digits: 434.999999999999
 }
+
+TEST_CASE("Round8 fixes: names from a whole column's first cell (Excel 16, measured 2026-12-02)") {
+  yctest::Doc t;
+  t.Set("B1", "qty");
+  t.Set("B2", "3");
+  const auto defs = t.d.NamesFromSelection(t.sheet(), Rect{0, 1, 0xFFFFFFFFu, 1}, true, false, false, false);
+  REQUIRE(defs.size() == 1);
+  CHECK(defs[0].name == "qty");
+  CHECK(defs[0].refers_to.find("$B$2:$B$1048576") != std::string::npos);
+}

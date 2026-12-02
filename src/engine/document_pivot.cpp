@@ -101,7 +101,15 @@ const model::PivotTable* Document::PivotAt(uint32_t sheet, uint32_t r, uint32_t 
   return nullptr;
 }
 
-const model::PivotTable* Document::FindPivot(std::string_view name, uint32_t* sheet) const {
+const model::PivotTable* Document::FindPivot(std::string_view name, uint32_t* sheet, uint32_t prefer) const {
+  if (const Sheet* ps = prefer == UINT32_MAX ? nullptr : S(prefer)) {
+    for (const auto& p : *ps->pivots) {
+      if (LowerStr(p.name) == LowerStr(std::string(name))) {
+        if (sheet) *sheet = prefer;
+        return &p;
+      }
+    }
+  }
   for (const auto& sc : wb_.sheets) {
     for (const auto& p : *sc->pivots) {
       if (LowerStr(p.name) == LowerStr(std::string(name))) {
@@ -639,7 +647,7 @@ void Document::UpdatePivotCharts() {
     if (!any) continue;
     for (auto& ch : sc.mut().charts.mut()) {
       if (ch.pivot.empty()) continue;
-      const model::PivotTable* pt = FindPivot(ch.pivot);
+      const model::PivotTable* pt = FindPivot(ch.pivot, nullptr, sc->id);
       if (pt) PivotChartSeries(wb_, *pt, &ch);  // keeps what it showed when the source can't be read
     }
   }

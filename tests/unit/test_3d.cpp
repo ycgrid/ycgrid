@@ -19,6 +19,22 @@ TEST_CASE("History is a reserved sheet name for a person, not for a script (Exce
   CHECK_FALSE(t.d.RenameSheet(t.sheet(), "a:b", &err, true));  // the other rules hold for both
 }
 
+TEST_CASE("3D references from a sheet whose name reads as a cell (Excel 16, measured 2026-12-02)") {
+  // Q1:Q1_b!A1 was the range from cell Q1 to Q1_b!A1
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  t.d.RenameSheet(s1, "Q1");
+  const uint32_t s2 = t.d.AddSheet("Q1_b");
+  const uint32_t s3 = t.d.AddSheet("Sum");
+  t.Set("A1", "2", s1);
+  t.Set("A1", "3", s2);
+  t.Set("B1", "=SUM(Q1:Q1_b!A1)", s3);
+  CHECK(t.N("B1", s3) == 5);
+  CHECK(t.F("B1", s3) == "=SUM('Q1:Q1_b'!A1)");  // (quoted as Excel writes it)
+  t.Set("B2", "=SUM(Q1:R2)", s3);  // with no sheet after it, still cells
+  CHECK(t.F("B2", s3) == "=SUM(Q1:R2)");
+}
+
 TEST_CASE("3D references") {
   yctest::Doc t;
   const uint32_t s1 = t.sheet();
