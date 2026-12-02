@@ -6507,10 +6507,10 @@ class _PageBreak:
 
     @property
     def Location(self):  # noqa: N802
-        """The first row (HPageBreak) or column (VPageBreak) of the new page."""
+        """The new page's first cell in column A (HPageBreak) or row 1 (VPageBreak): $A$10, $C$1 (Excel 16, measured)."""
         if self._rows:
-            return Range._from(self._sheet, [(self._index, 0, self._index, MAX_COLS - 1)])
-        return Range._from(self._sheet, [(0, self._index, ROW_END, self._index)])
+            return Range._from(self._sheet, [(self._index, 0, self._index, 0)])
+        return Range._from(self._sheet, [(0, self._index, 0, self._index)])
 
     @Location.setter
     def Location(self, v):  # noqa: N802
