@@ -378,7 +378,7 @@ members = [
   "Range.Formula2R1C1Local", "Range.FunctionWizard", "Range.ListHeaderRows", "Range.LocationInTable", "Range.Parse",
   "Range.SavedAsArray", "Range.AllowEdit", "PageSetup.PrintNotes", "Font.Background",
   "Interior.InvertIfNegative", "Interior.PatternThemeColor",
-  "Name.ValidWorkbookParameter", "FormatCondition.Modify", "FormatCondition.PTCondition",
+  "Name.ValidWorkbookParameter", 
   "FormatCondition.ScopeType", "Hyperlink.CreateNewDocument", "Hyperlink.EmailSubject", "Hyperlink.Name",
   "Hyperlink.Shape", "Hyperlink.Type", "ListObject.Active", "ListObject.Comment", "ListObject.InsertRowRange",
   "ListObject.SourceType", "HPageBreak.DragOff", "AutoCorrect.CapitalizeNamesOfDays", "AutoCorrect.CorrectCapsLock",

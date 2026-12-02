@@ -1190,9 +1190,9 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     std::vector<Rect> grow;
     for (const auto& tb : *s0->tables) {
       if (dir == 0 && tb.range.r1 + 1 >= dest.r0 && tb.range.r1 + 1 <= dest.r1 && tb.range.c0 <= dest.c1 && dest.c0 <= tb.range.c1)
-        grow.push_back(Rect{tb.range.r1 + 1, std::max(dest.c0, tb.range.c0), dest.r1, dest.c1});
+        grow.push_back(Rect{tb.range.r1 + 1, std::max(dest.c0, tb.range.c0), dest.r1, std::min(dest.c1, tb.range.c1)});  // (its columns)
       if (dir == 1 && tb.range.c1 + 1 >= dest.c0 && tb.range.c1 + 1 <= dest.c1 && tb.range.r0 <= dest.r1 && dest.r0 <= tb.range.r1)
-        grow.push_back(Rect{std::max(dest.r0, tb.range.r0), tb.range.c1 + 1, dest.r1, dest.c1});
+        grow.push_back(Rect{std::max(dest.r0, tb.range.r0), tb.range.c1 + 1, std::min(dest.r1, tb.range.r1), dest.c1});  // (its rows)
     }
     for (const Rect& g : grow) AutoExpandTable(sheet, g);
     s0 = S(sheet);  // the growth changed the sheet

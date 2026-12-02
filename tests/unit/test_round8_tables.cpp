@@ -122,6 +122,15 @@ TEST_CASE("Round8 tables: a sheet column inserted inside a table keeps the total
   CHECK(TableOf(t, id).columns[2].totals_func == 0);
 }
 
+TEST_CASE("Round8 tables: Fill Down over whole rows through a table's last row grows it by those rows") {
+  // the growth it asked for went across the whole rows and was refused as wider than the table
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  const Rect before = TableOf(t, id).range;
+  t.d.FillDown(t.sheet(), Rect{1, 0, before.r1 + 1, yc::core::kMaxCols - 1}, false);
+  CHECK(TableOf(t, id).range == Rect{before.r0, before.c0, before.r1 + 1, before.c1});
+}
+
 TEST_CASE("Round8 tables: a filter on a table leaves the rows under it alone") {
   // Excel 16, measured 2026-12-02: values right under the table were filtered with it
   yctest::Doc t;
