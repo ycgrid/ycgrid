@@ -305,6 +305,14 @@ core::CellPos LastCell(const model::Sheet& s) {
   return core::CellPos{s.used.r1, s.used.c1};
 }
 
+core::CellPos LastShownCell(const model::Sheet& s) {
+  core::CellPos p = LastCell(s);
+  const int64_t r = s.rows->NextVisible(p.row, -1, s.row_limit), c = s.cols->NextVisible(p.col, -1, s.col_limit);
+  if (r >= 0) p.row = static_cast<uint32_t>(r);
+  if (c >= 0) p.col = static_cast<uint32_t>(c);
+  return p;
+}
+
 RangeStats ComputeStats(const model::Sheet& s, const core::Rect& r_in, bool visible_only) {
   RangeStats st;
   if (!s.has_used) return st;

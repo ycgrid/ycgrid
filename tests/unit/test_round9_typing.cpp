@@ -122,6 +122,13 @@ TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
       {"=1..2", "=1.2"},
       {"=1.2.3", "=1.23"},
       {"=1A", "=A1"},
+      // a digit typed before a reference goes into its row (Excel 16, measured by keys 2026-12-02)
+      {"=B6*1C6", "=B6*C16"},
+      {"=1B6*C6", "=B16*C6"},
+      {"=SUM(B2:1B6)+12.5", "=SUM(B2:B16)+12.5"},
+      {"=1AB12+1", "=AB112+1"},
+      {"=(B2+1C2)*3", "=(B2+C12)*3"},
+      {"=IF(1A1>2,1,0)", "=IF(A11>2,1,0)"},
       {"==1+2", "=1+2"},
   };
   for (const auto& [typed, fixed] : cases) {

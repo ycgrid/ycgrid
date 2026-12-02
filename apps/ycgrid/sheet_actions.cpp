@@ -692,6 +692,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     if (!array) MoveActive(s, move);
     return;
   }
+  // nothing entered in a cell with nothing in it, not even a format of its own, is no step (Excel 16, measured by keys
+  // 2026-12-02: Ctrl+' under an empty cell, Enter, Ctrl+Z left the active cell where Enter moved it; over a bold empty cell
+  // the entry is a step, and Ctrl+Z goes back to it)
+  if (!array && !cse && text.empty() && s.snap) {
+    const model::Sheet* esh = s.snap->Sheet(sheet);
+    if (esh && esh->IsEmptyCell(r, c) && esh->GetStyle(r, c) == 0 && !esh->notes->count((uint64_t{r} << 16) | c)) {
+      e.active = false;
+      MoveActive(s, move);
+      return;
+    }
+  }
   // Enter on Flash Fill's grey suggestions fills the column with them (datatools_ui.cpp)
   if (!array && !cse && FlashFillAccept(s)) {
     e.active = false;

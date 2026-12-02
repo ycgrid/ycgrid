@@ -1922,16 +1922,21 @@ std::string ProposeFormulaFix(std::string_view text) {
           continue;
         }
       }
-      // =1A is =A1: a number with the column after it
+      // =1A is =A1: a number with the column after it; and the digits typed before a reference are its row's first ones
+      // (=B6*1C6 is =B6*C16, =1AB12 is =AB112: Excel 16, measured by keys 2026-12-02, F2 Ctrl+Left 1 Enter)
       size_t k = i;
       while (k < n && alpha(body[k]) && k - i < 4) ++k;
       const size_t letters = k - i;
-      if (letters >= 1 && letters <= 3 && (k >= n || !word(body[k])) && !(letters == 1 && (body[i] == 'x' || body[i] == 'X'))) {
+      size_t rowk = k;
+      while (rowk < n && digit(body[rowk])) ++rowk;
+      const bool row_after = rowk > k && (rowk >= n || !word(body[rowk]));
+      if (letters >= 1 && letters <= 3 && (k >= n || !word(body[k]) || row_after) && !(letters == 1 && (body[i] == 'x' || body[i] == 'X'))) {
         size_t m = out.size();
         while (m > 0 && digit(out[m - 1])) --m;
         if (!dot && m < out.size()) {
           out.insert(m, body.substr(i, letters));
-          i = k;
+          if (row_after) out.append(body.substr(k, rowk - k));
+          i = row_after ? rowk : k;
         }
       }
       continue;

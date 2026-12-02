@@ -631,8 +631,13 @@ def compare(fa, fb):
 
 def fixture(out, files):
     """The measured cases for tests.test_excel_keys: each one's last record, without those that ended in a dialog or a
-    refusal. `known` marks the ones YCGrid doesn't match yet (written by the test run with YC_KEYS_MARK=1)."""
+    refusal. `known` marks the ones YCGrid doesn't match yet (written by the test run with YC_KEYS_MARK=1). The cases already
+    in `out` stay: the new ones are added after them (a run that wrote only its own threw 4,009 measured cases away)."""
     cases, seen = [], set()
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as fh:
+            cases = json.load(fh)
+        seen = {(c["sheet"], c["start"], tuple(c["ops"])) for c in cases}
     for f in files:
         with open(f, encoding="utf-8") as fh:
             data = json.load(fh)
