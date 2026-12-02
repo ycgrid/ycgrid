@@ -7023,7 +7023,9 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
     // a bubble chart: X in the first column, then each series' Y values and its bubble sizes
     if (type == ChartType::Bubble && j + 1 < C) se.bubble_sizes = line(++j);
     ch->series.push_back(std::move(se));
-    if (type == ChartType::Pie || type == ChartType::Pie3D || type == ChartType::PieOfPie || type == ChartType::BarOfPie) break;  // (a doughnut has a ring per series)
+    // a pie of pie shows one series; a pie keeps them all and draws the first (Excel 16, measured 2026-12-02: three columns
+    // make a pie of three series)
+    if (type == ChartType::PieOfPie || type == ChartType::BarOfPie) break;
   }
   if (ch->series.empty()) return false;
   ch->has_legend = ch->series.size() > 1 || type == ChartType::Pie || type == ChartType::Doughnut || type == ChartType::Waterfall || type == ChartType::Treemap ||
