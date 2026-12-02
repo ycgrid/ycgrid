@@ -154,6 +154,9 @@ struct EditState {
   bool auto_pct = false;
   // AutoComplete (Excel): the text entries of the column around the cell; typing the start of one finishes it
   std::vector<std::string> column_words;
+  // an entry of several lines is offered only when it is the nearest value above an empty cell, and then before the others
+  // (Excel 16, measured by keys 2026-12-02: a under ab and a<Alt+Enter>b is a<Alt+Enter>b; a over t, or under t or 7, stays a)
+  std::string column_multi;
   bool column_true = false, column_false = false;  // TRUE / FALSE among them
   uint64_t column_words_for = 0;  // which cell they were gathered for (sheet, row, column)
   int ac_prev_len = 0;            // the length typed (without a completion): shorter after an edit is a deletion, no completion

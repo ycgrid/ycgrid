@@ -55,7 +55,7 @@ void AutoCompleteEntry(ImGuiInputTextCallbackData* d, EditState& e) {
   }
   const std::string low = formula::FoldCase(typed);
   if ((e.column_true && std::string_view("true").substr(0, low.size()) == low) || (e.column_false && std::string_view("false").substr(0, low.size()) == low)) return;
-  const std::string* match = FindCompletion(e.column_words, typed);
+  const std::string* match = !e.column_multi.empty() && formula::FoldCase(e.column_multi).rfind(low, 0) == 0 ? &e.column_multi : FindCompletion(e.column_words, typed);
   if (!match || match->size() == typed.size()) return;  // none, several, or typed in full (Excel keeps the typing)
   const std::string tail = match->substr(typed.size());
   d->InsertChars(d->BufTextLen, tail.data(), tail.data() + tail.size());
