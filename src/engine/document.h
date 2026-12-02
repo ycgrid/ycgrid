@@ -971,14 +971,12 @@ class Document : public formula::SheetResolver {
     std::vector<Rect> areas, excel_order;
     uint32_t act_r = 0, act_c = 0;
     uint8_t mode = 0;  // render::SelectMode
-    bool keep = false;  // Undo and Redo leave the selection where it is
     friend bool operator==(const StepSelection&, const StepSelection&) = default;
   };
   std::shared_ptr<const StepSelection> step_selection;
   std::shared_ptr<const StepSelection> UndoSelection(bool redo) const;
   void UndoSelects(const Rect& rect);  // the step being made: Undo selects rect, the active cell staying when it is in it
   void UndoSelectsChanged();           // the step being made: Undo selects the cells it changed
-  void UndoKeepsSelection();           // the step being made: Undo leaves the selection where it is
   bool CanRedo() const { return !redo_.empty(); }
   size_t UndoDepth() const { return undo_.size(); }
   // every step an action has put on the undo list, ever: at the list's limit the depth stays when a step is added
