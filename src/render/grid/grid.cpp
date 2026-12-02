@@ -1623,6 +1623,10 @@ void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
   Selection& s = view.sel;
   s.in_r = s.in_c = UINT32_MAX;
+  // a move that isn't a Tab ends the Tab chain, though it comes back to the cell the last Tab left (a Tab from a
+  // table's last column to A5, Right, Home: Enter goes down from A5, Excel 16 measured by keys 2026-12-03); a Tab notes
+  // its cell again after this (NoteTabDone)
+  s.tab_r = s.tab_c = UINT32_MAX;
   if (!extend) {
     s.anc_r = r;
     s.anc_c = c;
@@ -1637,6 +1641,7 @@ void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
 
 void SelectRange(GridView& view, const Rect& r) {
   view.sel.in_r = view.sel.in_c = UINT32_MAX;
+  view.sel.tab_r = view.sel.tab_c = UINT32_MAX;  // the Tab chain ends (SelectCell)
   view.sel.as_is.clear();
   view.sel.areas.assign(1, r);
   view.sel.anc_r = r.r0;

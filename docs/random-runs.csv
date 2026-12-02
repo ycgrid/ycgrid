@@ -18274,3 +18274,6 @@ date,tool,seed,seconds,result,note
 2026-12-03,formula_fuzz,6550,1,ok,
 2026-12-03,doc_fuzz,2401262,171,ok,
 2026-12-03,gaps_fuzz,701229,99,ok,
+2026-12-03,chaos,8839,362,ok,
+2026-12-03,basics,5866,186,ok,
+2026-12-03,chaos,8840,361,ok,

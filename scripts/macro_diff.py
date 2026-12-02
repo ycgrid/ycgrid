@@ -302,7 +302,9 @@ class Names(dict):
 
 
 # ---- the state after a line ----
-def state(app, address):
+def state(app, address, kept_only=False):
+    """What a line left; kept_only: just what a kept case compares (KEPT), which the replay of 2,000 cases reads at each
+    one (the formats of nine cells and every name were 70 requests a case, half the replay's time)."""
     out = {}
     ws = app.ActiveSheet
     try:
@@ -319,6 +321,8 @@ def state(app, address):
     except Exception as e:  # noqa: BLE001 - a chart sheet
         out["cells"] = str(e)[:40]
     for key, get in (("tables", lambda: ws.ListObjects.Count), ("rules", lambda: ws.Cells.FormatConditions.Count), ("reports", lambda: ws.PivotTables().Count)):
+        if kept_only and key not in KEPT:
+            continue
         try:
             out[key] = int(val(get()))
         except Exception:  # noqa: BLE001
@@ -326,11 +330,13 @@ def state(app, address):
     for key, get in (("filter", lambda: address(val(ws.AutoFilter.Range))), ("names", lambda: "|".join(sorted(str(val(n.RefersTo)) for n in ws.Parent.Names if val(n.Visible) and str(val(ws.Name)) + "!" in str(val(n.RefersTo))))),
                      ("hidden", lambda: "".join("x" if bool(val(ws.Rows(i).Hidden)) else "." for i in range(1, 13))),
                      ("levels", lambda: "".join(str(int(val(ws.Rows(i).OutlineLevel))) for i in range(1, 13))), ("notes", lambda: int(val(ws.Comments.Count)))):
+        if kept_only and key not in KEPT:
+            continue
         try:
             out[key] = get()
         except Exception:  # noqa: BLE001 - no filter
             out[key] = None
-    for a in FORMATS:
+    for a in () if kept_only else FORMATS:
         try:
             r = ws.Range(a)
             out[a] = [int(val(r.Interior.Color)), bool(val(r.Font.Bold)), int(val(r.Font.Color)), int(val(r.HorizontalAlignment)),
