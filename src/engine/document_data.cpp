@@ -1427,12 +1427,12 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
         std::vector<Rect> stay, moved;
         split(r.ranges, sid, &stay, &moved);
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
+        model::CfRule kept;
         if (!stay.empty()) {
-          model::CfRule k = r;
-          k.ranges = stay;
-          cf_texts(k, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
-          any = any || !(k == r);
-          out.push_back(std::move(k));
+          kept = r;
+          kept.ranges = stay;
+          cf_texts(kept, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
+          any = any || !(kept == r);
         } else {
           any = true;
         }
@@ -1440,11 +1440,27 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           model::CfRule k = r;
           k.ranges = moved;
           cf_texts(k, [&](std::string& f) { moved_text(f, o, sid, moved.front(), false); });
-          if (!stay.empty() || dst_sheet != sid) k.id = 0;  // another rule (SetCondFormats numbers it)
           any = true;
-          if (dst_sheet == sid) out.push_back(std::move(k));
-          else cf_across.push_back(std::move(k));
+          // part of a rule cut on its sheet stays in the rule, its range now of several areas, when its formulas read
+          // the same from the rule's first cell (Excel 16, measured 2026-12-02: B3:B4 of B2:B7 cut to G3 is one rule
+          // over $B$2,$B$5:$B$7,$G$3:$G$4); else it is a rule of its own
+          const core::CellPos kb{stay.empty() ? 0 : stay.front().r0, stay.empty() ? 0 : stay.front().c0};
+          const model::CfRule as_kept = stay.empty() ? model::CfRule{} : RebasedRule(k, core::CellPos{moved.front().r0, moved.front().c0}, kb);
+          if (!stay.empty() && dst_sheet == sid && as_kept.formula1 == kept.formula1 && as_kept.formula2 == kept.formula2 &&
+              std::equal(as_kept.icon_thresholds.begin(), as_kept.icon_thresholds.end(), kept.icon_thresholds.begin(), kept.icon_thresholds.end(),
+                         [](const auto& a, const auto& b) { return a.formula == b.formula; })) {
+            kept.ranges.insert(kept.ranges.end(), moved.begin(), moved.end());
+            out.push_back(std::move(kept));
+            stay.clear();
+          } else {
+            if (!stay.empty()) out.push_back(std::move(kept)), k.id = 0;  // another rule (SetCondFormats numbers it)
+            if (dst_sheet != sid) k.id = 0;
+            if (dst_sheet == sid) out.push_back(std::move(k));
+            else cf_across.push_back(std::move(k));
+          }
+          stay.clear();
         }
+        if (!stay.empty()) out.push_back(std::move(kept));
       }
       if (any) new_cf.emplace_back(sid, std::move(out));
     }

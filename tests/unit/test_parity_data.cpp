@@ -1068,3 +1068,100 @@ TEST_CASE("Remove Duplicates moves the notes with their rows, a removed row's af
   CHECK(at(4, 2) == "removed");
   CHECK(at(5, 3) == "kept");
 }
+
+namespace {
+// the sheet's rules as Excel's FormatConditions lists them: each one's AppliesTo, first rule first
+std::string RuleAreas(const yctest::Doc& t, uint32_t sh) {
+  std::vector<const model::CfRule*> v;
+  (void)sh;
+  for (const auto& r : *t.d.wb().sheets[0]->cond_formats) v.push_back(&r);
+  std::stable_sort(v.begin(), v.end(), [](const model::CfRule* a, const model::CfRule* b) { return a->priority < b->priority; });
+  std::string out;
+  for (const model::CfRule* r : v) {
+    if (!out.empty()) out += " | ";
+    for (size_t i = 0; i < r->ranges.size(); ++i) out += (i ? "," : "") + yc::core::RectA1(r->ranges[i]);
+  }
+  return out;
+}
+
+uint32_t OneRule(yctest::Doc& t, const char* a1) {
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 12; ++r) {
+    for (int c = 0; c < 6; ++c) t.d.SetInput(sh, r - 1, c, "1");
+  }
+  model::CfRule cf;
+  cf.ranges = {R(a1)};
+  cf.formula1 = "3";
+  t.d.AddCondFormat(sh, cf);
+  return sh;
+}
+
+void CopyTo(yctest::Doc& t, uint32_t sh, const char* src, const char* dst) {  // Copy Destination: the clipboard's kind of copy
+  engine::ClipData clip = t.d.Copy(sh, R(src));
+  clip.carry_notes = true;
+  const Rect d = R(dst);
+  t.d.Paste(sh, d.r0, d.c0, clip);
+}
+}  // namespace
+
+TEST_CASE("A copied conditional format joins its rule only along a line or over it, as Excel's (measured 2026-12-02)") {
+  struct Case {
+    const char *rule, *src, *dst, *want;
+  };
+  const Case cases[] = {
+      {"B2:B7", "B2:B4", "B8", "B2:B10"},              // one column on
+      {"B2:B7", "B2:B4", "B6", "B2:B8"},               // over it
+      {"B2:B7", "B2:B4", "G2", "G2:G4 | B2:B7"},       // elsewhere: a rule of its own, first
+      {"B2:B7", "B2:B7", "C2", "C2:C7 | B2:B7"},       // beside it, not along it
+      {"B2:D2", "B2:D2", "E2", "B2:G2"},               // one row on
+      {"B2:D2", "B2:D2", "B3", "B3:D3 | B2:D2"},       // under a row
+      {"B2:C7", "B2:C3", "B8", "B8:C9 | B2:C7"},       // under a block
+      {"B2:C7", "B2:C3", "B7", "B2:C8"},               // over a block
+      {"B2", "B2", "C2", "B2:C2"},                     // one cell: either way
+      {"B2:B3", "B3", "B5", "B5 | B2:B3"},             // a gap
+  };
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, k.rule);
+    CopyTo(t, sh, k.src, k.dst);
+    INFO(k.rule << " " << k.src << " -> " << k.dst);
+    CHECK(RuleAreas(t, sh) == k.want);
+  }
+  SECTION("a second copy joins the copy's rule, not the alike one it came from") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B4");
+    CopyTo(t, sh, "B2:B4", "D2");
+    CopyTo(t, sh, "D2:D4", "D5");
+    CHECK(RuleAreas(t, sh) == "D2:D7 | B2:B4");
+    CopyTo(t, sh, "B2:B4", "D8");
+    CHECK(RuleAreas(t, sh) == "D8:D10 | D2:D7 | B2:B4");
+  }
+  SECTION("a copy repeated over a larger destination makes one rule there") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    engine::ClipData clip = t.d.Copy(sh, R("B2:B4"));
+    clip.carry_notes = true;
+    t.d.PasteRepeated(sh, 1, 6, 2, 1, clip);  // G2:G7
+    CHECK(RuleAreas(t, sh) == "G2:G7 | B2:B7");
+  }
+  SECTION("a fill grows the rule, its areas joined") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    t.d.FillDown(sh, R("B2:B10"));
+    CHECK(RuleAreas(t, sh) == "B2:B10");
+    yctest::Doc u;
+    const uint32_t su = OneRule(u, "B2:B7");
+    u.d.AutoFill(su, R("B2:B7"), R("B2:D7"), 0);
+    CHECK(RuleAreas(u, su) == "B2:D7");
+  }
+  SECTION("part of a rule cut stays in the rule") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    t.d.MoveCells(sh, R("B3:B4"), sh, 8, 1);  // to B9
+    CHECK(RuleAreas(t, sh) == "B2,B5:B7,B9:B10");
+    yctest::Doc u;
+    const uint32_t su = OneRule(u, "B2:D2");
+    u.d.MoveCells(su, R("C2"), su, 4, 2);  // to C5
+    CHECK(RuleAreas(u, su) == "B2,D2,C5");
+  }
+}

@@ -210,7 +210,7 @@ TEST_CASE("Round6: names, chart series, conditional formats and validation move 
   CHECK(t.N("C1") == 6);
 }
 
-TEST_CASE("Round6: a rule partly on the cut cells is split, and the rules of the cells written over go") {
+TEST_CASE("Round6: a rule partly on the cut cells keeps them when they read alike, and the rules of the cells written over go") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   yc::model::CfRule cf;
@@ -224,19 +224,18 @@ TEST_CASE("Round6: a rule partly on the cut cells is split, and the rules of the
   there.ranges = {Rect{0, 4, 1, 4}};  // E1:E2, written over
   t.d.AddCondFormat(sh, there);
   REQUIRE(t.d.MoveCells(sh, Rect{0, 0, 2, 0}, sh, 0, 4));  // A1:A3 -> E1:E3
+  // one rule over $A$4:$A$10,$E$1:$E$3, each cell still itself (Excel 16, measured 2026-12-02); E1:E2's rule went
   const auto& v = *t.d.S(sh)->cond_formats;
-  REQUIRE(v.size() == 2);
-  const yc::model::CfRule* rest = nullptr;
-  const yc::model::CfRule* moved = nullptr;
-  for (const auto& r : v) {
-    if (r.ranges == std::vector<Rect>{Rect{3, 0, 9, 0}}) rest = &r;
-    if (r.ranges == std::vector<Rect>{Rect{0, 4, 2, 4}}) moved = &r;
-  }
-  REQUIRE(rest);
-  REQUIRE(moved);
-  CHECK(rest->formula1 == "A4>5");  // written for its first cell: still each cell itself
-  CHECK(moved->formula1 == "E1>5");
-  CHECK(rest->id != moved->id);
+  REQUIRE(v.size() == 1);
+  CHECK(v.front().ranges == std::vector<Rect>{Rect{3, 0, 9, 0}, Rect{0, 4, 2, 4}});
+  CHECK(v.front().formula1 == "A4>5");  // written for its first cell
+  // a rule whose cut cells read cells that stay is split: B1 seen from E1 would be F1 (measured)
+  yctest::Doc u;
+  const uint32_t su = u.sheet();
+  cf.formula1 = "B1>5";
+  u.d.AddCondFormat(su, cf);
+  REQUIRE(u.d.MoveCells(su, Rect{0, 0, 2, 0}, su, 0, 4));
+  REQUIRE(u.d.S(su)->cond_formats->size() == 2);
   // to another sheet: the list moves there
   const uint32_t other = t.d.AddSheet("Other");
   yc::model::DvRule dv;

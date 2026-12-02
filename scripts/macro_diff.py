@@ -472,13 +472,16 @@ def keep(excel, out, skip):
     with open(excel, encoding="utf-8") as fh:
         x = json.load(fh)
     lines = []
+    probe_failed = False
     for k, e in enumerate(x):
         if e["line"].startswith("Sheets.Add"):
             lines = [e["line"]]  # (its name: a reference to the sheet reads it)
+            probe_failed = False
             continue
         lines.append(e["line"])
+        probe_failed = probe_failed or "NotImplemented" in e["err"]  # a line the probe can't send: Excel never ran it
         last = k + 1 == len(x) or x[k + 1]["line"].startswith("Sheets.Add")
-        if not last or any(re.search(p, line) for p in skip for line in lines) or "NotImplemented" in e["err"]:
+        if not last or any(re.search(p, line) for p in skip for line in lines) or probe_failed:
             continue
         text = json.dumps(e["cells"])
         for w, en in WORDS:

@@ -9410,6 +9410,18 @@ class Range:
                 # rows ran past the sheet and filled #N/A)
                 last = self.Worksheet.UsedRange._a[2]
                 runs = [(r[0], r[1], max(r[0], last) if r[2] == ROW_END else r[2], r[3]) for r in runs]
+                d = Destination._a
+                if len(runs) > 1 and len(Destination._areas) == 1 and (d[0], d[1]) != (d[2], d[3]):
+                    # into cells a filter hides part of: refused when the rows it shows make several areas, else from
+                    # the destination's first row shown, its size kept (Excel 16, measured 2026-12-02)
+                    shown = _rq("range.shown_runs", sheet=Destination._sheet, rect=list(d))
+                    if len(shown) > 1:
+                        raise ApplicationDefinedError("This action won't work on multiple selections.")
+                    if shown and shown[0][0] > d[0] and d[2] != ROW_END:
+                        by = shown[0][0] - d[0]
+                        moved = Range._from(Destination._sheet, [(d[0] + by, d[1], d[2] + by, d[3])])
+                        object.__setattr__(moved, "_cx", getattr(Destination, "_cx", None))
+                        Destination = moved
                 return Range._from(self._sheet, runs).Copy(Destination)
         if len(self._areas) > 1:
             self._copy_areas(Destination)

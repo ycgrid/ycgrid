@@ -1171,7 +1171,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
   it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
   cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
-  carries the source cell's rules (Excel 16, measured 2026-11-29).
+  carries the source cell's rules (Excel 16, measured 2026-11-29). A copy and a fill differ: a fill grows the rule, a
+  copy is a rule of its own (first) unless it lands on its rule or makes one line with it, and a cut keeps its cells in
+  the rule while they read alike (measured 2026-12-02); YCGrid had grown every alike rule, so a copied Top 10 or
+  duplicates rule judged the source and the copy together. Remove Duplicates moves the notes as a sort does.
 - What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
   moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
   (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.

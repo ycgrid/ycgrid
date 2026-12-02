@@ -4155,8 +4155,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const uint32_t row = static_cast<uint32_t>(p.GetInt("row")), col = static_cast<uint32_t>(p.GetInt("col"));
     const bool cut = p.GetBool("cut");
     // the whole destination (older clients send only its top-left cell)
-    const Rect dest = p.Has("dest") ? RectOf(*p.Get("dest")) : Rect::Cell(row, col);
-    bool off_sheet = false, cuts_merge = false, size_mismatch = false, overlaps = false, too_large = false;
+    Rect dest = p.Has("dest") ? RectOf(*p.Get("dest")) : Rect::Cell(row, col);
+    bool off_sheet = false, cuts_merge = false, size_mismatch = false, overlaps = false, too_large = false, multi_sel = false;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       // the copy area would run past the sheet's end from the destination: Excel raises (measured), nothing changes
@@ -4170,6 +4170,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           cuts_merge = true;
           return;
         }
+        // a destination of several cells whose first rows a filter hides: the cells go to its first row shown (Excel 16,
+        // measured 2026-12-02: A10:B11 cut to F2:G3 with row 2 hidden went to F3:G4)
+        if (const model::Sheet* ts = d.S(dsheet); ts && r.Rows() > 1 && !dest.IsCell()) {
+          const std::vector<Rect> shown = engine::FilterShownRuns(*ts, {Clamp(*ts, dest)});
+          if (!shown.empty() && shown[0].r0 > dest.r0) dest.r0 = std::min(shown[0].r0, ts->row_limit - static_cast<uint32_t>(std::min<uint64_t>(r.Rows(), ts->row_limit)));
+        }
         // like Excel: the cells move, and formulas that refer to them follow
         if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
         return;
@@ -4181,6 +4187,24 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       uint32_t rows = clip.rows, cols = clip.cols;
       const model::Sheet* ts = d.S(dsheet);
       if (ts) engine::PasteSize(clip, *ts, false, &rows, &cols);
+      // a destination of several cells whose rows a filter hides, for a copy of several rows (Excel 16, measured
+      // 2026-12-02): copied from a filtered list itself, it is refused when the rows shown make several areas; else it
+      // starts at the destination's first row shown, its size kept (F2:G7 with row 2 hidden: F3:G8). One row is pasted
+      // into the rows shown (PasteRepeated); a destination of one cell takes the block where it is
+      if (ts && rows > 1 && !dest.IsCell() && !p.Get("dests")) {
+        const Rect dc = Clamp(*ts, dest);
+        const std::vector<Rect> shown = engine::FilterShownRuns(*ts, {dc});
+        const model::Sheet* ss = d.S(sheet);
+        const bool from_filtered = ss && engine::FilterShownRuns(*ss, {Clamp(*ss, r)}).size() > 1;
+        if (from_filtered && shown.size() > 1) {
+          multi_sel = true;
+          return;
+        }
+        if (!shown.empty() && shown[0].r0 > dc.r0) {
+          const uint32_t by = std::min(shown[0].r0 - dc.r0, ts->row_limit - 1 - dest.r1);
+          dest.r0 += by, dest.r1 += by;
+        }
+      }
       const Rect from = clip.cut_down ? clip.area : clip.src;
       if (const MV* more = p.Get("dests"); more && ts) {
         // several areas: the block in each, or nothing (Excel 16, measured 2026-12-02)
@@ -4234,6 +4258,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
     if (too_large) return Err(ec, em, "E_APP", "The selection is too large to copy."), MV();
     if (cuts_merge) return Err(ec, em, "E_APP", "We can't do that to a merged cell."), MV();
+    if (multi_sel) return Err(ec, em, "E_APP", "This action won't work on multiple selections."), MV();
     if (overlaps) return Err(ec, em, "E_APP", "The selection isn't valid. Make sure the copy and paste areas don't overlap unless they're the same size and shape."), MV();
     if (size_mismatch) {
       return Err(ec, em, "E_APP", "We can't paste here because the Copy area and paste area aren't the same size: the rows the filter shows are fewer"), MV();

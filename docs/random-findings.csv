@@ -635,3 +635,6 @@ date,tool,seed,kind,severity,status,summary,test
 2026-12-02,key_diff,7004,real,wrong-result,fixed,"AutoComplete did not complete the first letter typed over a cell holding a formula (a over =B5*C5 under a
 b stayed a)",tests/test_excel_keys.py
 2026-12-02,macro_diff,312,real,wrong-result,fixed,"Create Names from Selection over whole columns made no name (the end marker named no cell)",tests/unit/test_round8_fixes.cpp
+2026-12-02,macro_diff,32,real,wrong-result,fixed,"Remove Duplicates left the notes on their cells; Excel moves them with their rows, a removed row's below the kept ones",tests/unit/test_parity_data.cpp
+2026-12-02,macro_diff,34,real,wrong-result,fixed,"Copy Destination of one row, or several rows, over rows a filter hides wrote into the hidden rows; Excel fills the rows shown, starts at the first row shown or refuses",tests/data/excel_macros.json
+2026-12-02,macro_diff,36,real,wrong-result,fixed,"A copied conditional format grew every alike rule and a cut split its rule; Excel makes a rule of its own unless the copy lands on or lines up with its rule, and a cut keeps one rule",tests/unit/test_parity_data.cpp
