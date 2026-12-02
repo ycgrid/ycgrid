@@ -454,7 +454,7 @@ class ReleaseCommonTest(unittest.TestCase):
         self.keys("k:Escape|w:2|m:2,2|w:2")
         folder = self.shot_dir()
         for cmd, nser in (("InsertChartColumn", 2), ("InsertChartLine", 2), ("InsertChartBar", 2), ("InsertChartArea", 2),
-                          ("InsertChartPie", 1), ("InsertChartScatter", 2), ("InsertChartCombo", 2)):
+                          ("InsertChartPie", 2), ("InsertChartScatter", 2), ("InsertChartCombo", 2)):  # (a pie keeps every series: Excel 16, measured)
             with self.subTest(cmd):
                 before = ws.ChartObjects().Count
                 self.keys("g:A1:C7|w:2")

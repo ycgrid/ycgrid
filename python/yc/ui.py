@@ -2465,6 +2465,8 @@ class Series:
     @property
     def Name(self):  # noqa: N802
         n = self._get()["name"]
+        if not n:  # a series without a name is SeriesN, as the legend shows it (Excel 16, measured 2026-12-02)
+            return f"Series{self._i + 1}"
         if n.startswith("="):
             from . import excel
 
@@ -6012,7 +6014,11 @@ class Shapes:
         return [o for _, o in sorted(items, key=lambda t: t[0])]
 
     def AddChart2(self, Style=-1, XlChartType=51, Left=None, Top=None, Width=None, Height=None, NewLayout=True):  # noqa: N802,N803
+        """A chart of the selection with its title shown, as Excel's AddChart2 makes it (HasTitle True, measured 2026-12-02);
+        Excel's older AddChart leaves a chart of several series without one."""
         co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType, Source=self._selected_data())
+        if NewLayout:
+            co.Chart.HasTitle = True
         return _Shape(co)
 
     def _selected_data(self):
@@ -6036,7 +6042,7 @@ class Shapes:
     def AddChart(self, XlChartType=None, Left=None, Top=None, Width=None, Height=None, NewLayout=None):  # noqa: N802,N803
         """Excel's older Shapes.AddChart: the chart type first (AddChart2 puts a chart style before it); a clustered
         column chart by default."""
-        return self.AddChart2(-1, 51 if XlChartType is None else XlChartType, Left, Top, Width, Height)
+        return self.AddChart2(-1, 51 if XlChartType is None else XlChartType, Left, Top, Width, Height, NewLayout=bool(NewLayout))
 
     def _add(self, **p) -> Shape:
         d = _rq("shape.add", sheet=self._sheet, **p)

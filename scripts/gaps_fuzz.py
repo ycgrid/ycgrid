@@ -92,7 +92,8 @@ def col_name(c):
 
 
 def cells_of(address):
-    """(row, col) of every cell of a one-area A1 address like $A$3:$D$8."""
+    """(row, col) of every cell of an A1 address like $A$3:$D$8, or of several areas ($B$3,$B$5:$B$6: a PivotItem's
+    DataRange of items in several places)."""
     def one(t):
         t = t.replace("$", "")
         i = 0
@@ -102,10 +103,13 @@ def cells_of(address):
         for ch in t[:i]:
             c = c * 26 + ord(ch.upper()) - 64
         return int(t[i:]), c
-    parts = address.split(":")
-    r0, c0 = one(parts[0])
-    r1, c1 = one(parts[-1])
-    return [(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+    out = []
+    for area in address.split(","):
+        parts = area.split(":")
+        r0, c0 = one(parts[0])
+        r1, c1 = one(parts[-1])
+        out += [(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+    return out
 
 
 def bounds(address):

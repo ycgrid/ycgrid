@@ -3204,7 +3204,7 @@ class _Workbooks:
             ws.Name = os.path.splitext(os.path.basename(path))[0][:31] or ws.Name
         except YcError:
             pass  # a name Excel refuses ([, ], :, ...): the sheet keeps its own
-        if lines:
+        if any(lines):  # (a file of empty lines opens empty: Text to Columns refuses nothing to parse)
             # the lines as they are (a Text column takes them without reading numbers), then column A back to General
             # before Text to Columns gives each column its type
             col = ws.Range(f"A1:A{len(lines)}")
