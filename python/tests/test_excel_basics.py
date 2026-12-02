@@ -58,8 +58,6 @@ KEPT_ON_PURPOSE: dict[str, str] = {
     "rand_290": "a cycle closed by a script (B8 =SUM(B:B) cut there): what reads it keeps the values it showed",
     "rand_380": "a cycle closed by a script (B8 =SUM(B:B) typed): it shows 0, where Excel gives the #REF! of B4 it reads",
     "rand2_058": "a cycle closed by a script (D6): what reads it keeps the values it showed",
-    "rand2_082": "a cycle closed by a script (B8 =SUM(B:B) typed): what reads it keeps the values it showed",
-    "rand2_094": "a cycle closed by a script (C3 =$B$2+C3 typed): Other!D2 =T!C3 keeps the value it showed",
     "rand2_109": "a cycle closed by a script (C3): what reads it keeps the values it showed",
     "rand2_123": "a cycle closed by a script (B2): what reads it keeps the values it showed",
     "rand2_158": "a cycle closed by a script (C3): what reads it keeps the values it showed",

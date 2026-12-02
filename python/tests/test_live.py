@@ -3137,14 +3137,15 @@ class ObjectModelParityTest(unittest.TestCase):
         ws.Range("B2").Sort(Key1=ws.Range("B1"), Header=excel.xlYes)
         self.assertEqual([ws.Range(f"B{i}").Value for i in range(2, 5)], [1, 2, 3])
         self.assertEqual(ws.Range("A2").Value, "c", "the whole region moved")
-        # the Sort object's xlGuess raised KeyError
+        # the Sort object's xlGuess raised KeyError; it takes no header row, the key's first row or not (Excel 16,
+        # measured 2026-12-03: Name sorted in last)
         srt = ws.Sort
         srt.SortFields.Clear()
         srt.SortFields.Add(Key=ws.Range("A2:A4"))
         srt.SetRange(ws.Range("A1:B4"))
         srt.Header = excel.xlGuess
         srt.Apply()
-        self.assertEqual([ws.Range(f"A{i}").Value for i in range(1, 5)], ["Name", "a", "b", "c"])
+        self.assertEqual([ws.Range(f"A{i}").Value for i in range(1, 5)], ["a", "b", "c", "Name"])
 
     def test_formulas_just_written_are_found_and_sorted_by_value(self):
         # Go To Special read the cells before their new formulas had values: =1+1 wasn't a formula yet
