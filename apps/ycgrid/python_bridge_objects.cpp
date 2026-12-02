@@ -2921,7 +2921,9 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       pt.r0 = dr.r0;
       pt.c0 = dr.c0;
       pt.name = p.GetStr("name");
-      if (!pt.name.empty() && d.FindPivot(pt.name)) {
+      // a name is unique on its sheet; another sheet may have a PivotTable of the same name (Excel 16, measured 2026-12-02:
+      // a recorded macro's TableName:="PivotTable1" run again on a new sheet)
+      if (!pt.name.empty() && FindPivotOn(d, dsid, pt.name)) {
         err = "A PivotTable with this name already exists: " + pt.name;
         return MV();
       }
@@ -3014,7 +3016,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
           }
         }
         if (def->Has("name") && LowerStr(def->GetStr("name")) != LowerStr(name)) {
-          if (d.FindPivot(def->GetStr("name"))) {
+          if (FindPivotOn(d, sheet, def->GetStr("name"))) {
             err = "A PivotTable with this name already exists: " + def->GetStr("name");
             code = "E_APP";
             return MV();

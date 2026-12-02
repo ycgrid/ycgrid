@@ -407,14 +407,14 @@ def run(side, lines, out, comtypes_dir, exe):
 
 
 # the words Excel writes itself, in the UI language of this machine
-WORDS = (("\u6b04", "Column"), ("\u5408\u8a08", "Total"), ("\u7e3d\u8a08", "Grand Total"), ("\u8a08\u6578", "Count"), ("\u52a0\u7e3d", "Sum"))
+WORDS = (("(\u5168\u90e8)", "(All)"), ("\u5217\u6a19\u7c64", "Row Labels"), ("\u6b04\u6a19\u7c64", "Column Labels"), ("\u6b04", "Column"), ("\u5408\u8a08", "Total"), ("\u7e3d\u8a08", "Grand Total"), ("\u8a08\u6578", "Count"), ("\u52a0\u7e3d", "Sum"))
 
 
 def same(a, b):
     if isinstance(a, str):
         for w, e in WORDS:
             a = a.replace(w, e)
-        a = a.replace("Column ", "Column")
+        a = re.sub(r"Column (?=[0-9])", "Column", a)
     try:
         return a == b or abs(float(a) - float(b)) < 1e-9
     except (TypeError, ValueError):

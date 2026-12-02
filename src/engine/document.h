@@ -698,7 +698,8 @@ class Document : public formula::SheetResolver {
   bool DeletePivot(uint32_t sheet, uint32_t id, bool clear, bool detach_charts = true);
   const model::PivotTable* PivotById(uint32_t sheet, uint32_t id) const;
   const model::PivotTable* PivotAt(uint32_t sheet, uint32_t r, uint32_t c) const;  // the report (or its placeholder) covering the cell
-  const model::PivotTable* FindPivot(std::string_view name, uint32_t* sheet = nullptr) const;
+  // a PivotTable by name; names are unique on a sheet, not across sheets (Excel's), so one on `prefer` comes first
+  const model::PivotTable* FindPivot(std::string_view name, uint32_t* sheet = nullptr, uint32_t prefer = UINT32_MAX) const;
   std::string NextPivotName() const;
   // ---- Slicers ----
   uint32_t AddSlicer(uint32_t sheet, model::Slicer sl);  // named after its field ("Region", "Region 1"...)
