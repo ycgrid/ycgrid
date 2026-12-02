@@ -564,6 +564,7 @@ ALLOWED = [
     ("*", "cmd:InsertTimeline", r"PivotTable", "a timeline needs a PivotTable: Excel says so"),
     ("table", "cmd:Subtotal", r"can't be added to a table", "Subtotal inside a table: Excel refuses (convert it to a range)"),
     ("*", "cmd:TextToColumns", r"one column at a time", "Text to Columns over several columns: Excel converts one column at a time"),
+    ("*", "cmd:TextToColumns", r"No data was selected to parse", "Text to Columns over empty cells: Excel 16's message (measured 2026-12-02)"),
     ("*", "cmd:ImportText", r"file dialog was cancelled", "a hidden YCGrid cancels file dialogs (nobody can pick a file)"),
     ("*", "cmd:InsertPicture", r"file dialog was cancelled", "a hidden YCGrid cancels file dialogs (nobody can pick a file)"),
     ("*", "cmd:SheetBackground", r"file dialog was cancelled", "a hidden YCGrid cancels file dialogs (nobody can pick a file)"),

@@ -7913,6 +7913,7 @@ class Range:
         # a cell of a merged cell, or one merged cell whole, steps over the merged cell and is one cell there (Excel 16,
         # measured 2026-12-01, B3:C4 merged: B3 and B3:C4 moved by 1, 1 are D5, by -1, 0 B2; C4 by 1, 0 C5); macros walk
         # a sheet so (ActiveCell.Offset(1, 0))
+        RowOffset, ColumnOffset = RowOffset or 0, ColumnOffset or 0  # noqa: N806 (an argument left out)
         a = self._a
         if len(self._areas) == 1 and a[2] != ROW_END and _has_merges(self._sheet):
             m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]))
@@ -8058,7 +8059,7 @@ class Range:
         # raises for the merged cells of the region); nothing there is refused (measured 2026-12-02; Excel looks around
         # the active cell, whatever cell the range is)
         a = self._a
-        if self._one_cell():  # (a merged cell is one)
+        if self._one_cell() and not (_rq("af.owner", sheet=self._sheet, row=a[0], col=a[1], any=True) or 0):  # (a merged cell is one)
             a = self._list_region()._a
             if a == self._a and self.Formula == "":
                 raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: there is no data around the cell")
@@ -8068,6 +8069,10 @@ class Range:
             cols = [int(x) for x in Columns]
         else:
             cols = [int(Columns)]
+        if cols and min(cols) < 1:  # Columns=0: nothing, without an error (Excel 16, measured 2026-12-02)
+            return 0
+        if cols and max(cols) > a[3] - a[1] + 1 and not (_rq("af.owner", sheet=self._sheet, row=a[0], col=a[1], any=True) or 0):
+            raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: the range has no such column")
         header = Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, a))
         return _rq("range.remove_duplicates", sheet=self._sheet, rect=list(a), cols=cols, header=header)
 
@@ -8312,7 +8317,7 @@ class Range:
     def HasArray(self):  # noqa: N802
         """True when the cell is part of an array formula (Ctrl+Shift+Enter); over several cells True when arrays cover
         every one, False when none, None when some (Excel's Null, measured)."""
-        if self.Count == 1:
+        if self._cell_count() == 1:
             s = self._spill()
             return bool(s) and bool(s["cse"])
         states = {_rq("range.has_array", sheet=self._sheet, rect=list(a)) for a in self._areas}
@@ -9060,7 +9065,7 @@ class Range:
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
         # several cells (a merged cell is one) are indented as a block: every one becomes Left-aligned, Right ones too
-        block = self.Count > 1
+        block = self._cell_count() > 1
         if block and len(self._areas) == 1:
             try:  # one merged cell is one cell
                 block = self.Cells(1, 1).MergeArea.Address != self.Address
@@ -9666,10 +9671,10 @@ class Range:
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
         ltr = Orientation == xlLeftToRight
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
-        region = self._list_region() if self.Count == 1 else self
-        if region.Count > 1 and self.Count == 1:
+        region = self._list_region() if self._cell_count() == 1 else self
+        if region._cell_count() > 1 and self._cell_count() == 1:
             return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
-        if self.Count == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
+        if self._cell_count() == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
             raise ApplicationDefinedError(invalid)
         keys = []
         for k, o in ((Key1, Order1), (Key2, Order2), (Key3, Order3)):
@@ -9696,7 +9701,7 @@ class Range:
         funcs = {xlAverage: 1, xlCountNums: 2, xlCount: 3, xlMax: 4, xlMin: 5, xlProduct: 6, xlStDev: 7, xlStDevP: 8, xlSum: 9, xlVar: 10, xlVarP: 11}
         if Function not in funcs:
             raise ApplicationDefinedError(f"Unknown subtotal function: {Function}")
-        rng = self._list_region() if self.Count == 1 else self
+        rng = self._list_region() if self._cell_count() == 1 else self
         a = rng._a
         totals = TotalList if isinstance(TotalList, (list, tuple)) else [TotalList]
         _rq("range.subtotal", sheet=self._sheet, rect=list(a), group=a[1] + int(GroupBy) - 1, func=funcs[Function],
@@ -9705,7 +9710,8 @@ class Range:
 
     def RemoveSubtotal(self):  # noqa: N802
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
-        rng = self._list_region() if self.Count == 1 else self
+        _one_area(self)
+        rng = self._list_region() if self._cell_count() == 1 else self
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
@@ -9728,7 +9734,7 @@ class Range:
 
     def Activate(self):  # noqa: N802
         a = self._a
-        _rq("view.set", activate_sheet=self._sheet, active=[a[0], a[1]])
+        _rq("view.set", activate_sheet=self._sheet, select=[list(x) for x in self._areas], active=[a[0], a[1]], keep_if_inside=True)
 
     def Show(self):  # noqa: N802
         a = self._a
@@ -9908,6 +9914,8 @@ class Range:
             Left = a[3] > a[1] and isinstance(first_col, str)
             if not Top and not Left:
                 Top = True
+        if (a[0] == a[2] and (Top or Bottom)) or (a[1] == a[3] and (Left or Right)):  # (one row under a top row of names)
+            raise ApplicationDefinedError("CreateNames method of Range class failed: this selection isn't valid")
         return _rq("names.create_from_selection", sheet=self._sheet, rect=list(self._a), top=bool(Top), left=bool(Left),
                    bottom=bool(Bottom), right=bool(Right))
 
@@ -10245,6 +10253,17 @@ class _RangeLines(_AsRange):
     def _as_range(self):
         return self._r
 
+    def _lines(self, index):
+        """(first, last) line, from 0, of an index: 2, "2", "2:3" (rows), "B", "B:C" (columns), counted from the range's
+        first line, as Excel's (Range("B2:D6").Columns("B") is C2:C6, measured 2026-12-02)."""
+        if not isinstance(index, str):
+            return int(index) - 1, int(index) - 1
+        a = _parse_area(index if ":" in index else f"{index}:{index}")
+        rows = self._entire == "EntireRow"
+        if (a[3] - a[1] != MAX_COLS - 1) if rows else (a[2] != ROW_END):
+            raise ApplicationDefinedError(f"{'Rows' if rows else 'Columns'}({index!r}): not {'rows' if rows else 'columns'}")
+        return (a[0], a[2]) if rows else (a[1], a[3])
+
     def _target(self, name):
         if name in ("Group", "Ungroup"):  # the range's own lines decide first (Range._outline_dim)
             rng = Range._from(self._r._sheet, list(self._r._areas))
@@ -10266,9 +10285,14 @@ class _RangeLines(_AsRange):
 class _RangeRows(_RangeLines):
     _entire = "EntireRow"
 
-    def __call__(self, i):
+    def __call__(self, Index):  # noqa: N803
         a = self._r._a
-        return Range._from(self._r._sheet, [(a[0] + i - 1, a[1], a[0] + i - 1, a[3])])
+        first, last = self._lines(Index)
+        if a[0] + first < 0:
+            raise ApplicationDefinedError(f"Rows({Index}): there is no such row")
+        rng = Range._from(self._r._sheet, [(a[0] + first, a[1], a[0] + last, a[3])])
+        object.__setattr__(rng, "_by", "rows")  # (counted and walked by rows, as Excel's: Range("A1:D6").Rows(2).Count is 1)
+        return rng
 
     Item = __call__
 
@@ -10287,9 +10311,14 @@ class _RangeRows(_RangeLines):
 class _RangeCols(_RangeLines):
     _entire = "EntireColumn"
 
-    def __call__(self, i):
+    def __call__(self, Index):  # noqa: N803
         a = self._r._a
-        return Range._from(self._r._sheet, [(a[0], a[1] + i - 1, a[2], a[1] + i - 1)])
+        first, last = self._lines(Index)
+        if a[1] + first < 0 or a[1] + last >= MAX_COLS:
+            raise ApplicationDefinedError(f"Columns({Index}): there is no such column")
+        rng = Range._from(self._r._sheet, [(a[0], a[1] + first, a[2], a[1] + last)])
+        object.__setattr__(rng, "_by", "cols")
+        return rng
 
     Item = __call__
 

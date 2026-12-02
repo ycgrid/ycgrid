@@ -15,7 +15,7 @@ macros commonly read or set; **low**: the rest.
 
 ## Summary
 
-1176 of Excel's 1996 members are YCGrid's, 439 are not planned and 381 are open gaps (14 high, 91 medium, 276 low).
+1178 of Excel's 1996 members are YCGrid's, 439 are not planned and 379 are open gaps (14 high, 91 medium, 274 low).
 
 | Object | Excel's members | YCGrid has | Not planned | Gaps: high | medium | low |
 |---|---|---|---|---|---|---|
@@ -42,7 +42,7 @@ macros commonly read or set; **low**: the rest.
 | Comment | 10 | 9 | 1 | 0 | 0 | 0 |
 | Hyperlink | 16 | 8 | 2 | 0 | 0 | 6 |
 | Validation | 21 | 18 | 1 | 0 | 0 | 2 |
-| FormatCondition | 24 | 18 | 1 | 0 | 0 | 5 |
+| FormatCondition | 24 | 20 | 1 | 0 | 0 | 3 |
 | FormatConditions | 13 | 10 | 1 | 0 | 0 | 2 |
 | AutoFilter | 9 | 6 | 1 | 0 | 0 | 2 |
 | Filter | 8 | 5 | 1 | 0 | 0 | 2 |
@@ -72,7 +72,7 @@ macros commonly read or set; **low**: the rest.
 | SlicerCache | 29 | 18 | 4 | 0 | 0 | 7 |
 | SparklineGroup | 21 | 17 | 1 | 0 | 0 | 3 |
 | Scenario | 13 | 10 | 1 | 0 | 0 | 2 |
-| **All** | 1996 | 1176 | 439 | 14 | 91 | 276 |
+| **All** | 1996 | 1178 | 439 | 14 | 91 | 274 |
 
 ## Open gaps
 
@@ -162,7 +162,7 @@ macros commonly read or set; **low**: the rest.
 - **SparklineGroup**: `Parent`
 - **Scenario**: `Parent`
 
-### Low: Rarely used members of objects YCGrid has (220)
+### Low: Rarely used members of objects YCGrid has (218)
 
 - **Application**: `ActiveProtectedViewWindow`, `ClipboardFormats`, `DoubleClick`, `PivotTableSelection`, `PreviousSelections`, `UserControl`
 - **Workbook**: `ActiveSlicer`, `CaseSensitive`, `Colors`, `CommandBars`, `DefaultSlicerStyle`, `DefaultTimelineStyle`, `ExternalCodeServiceTimeout`, `Final`, `InactiveListBorderVisible`, `PivotTables`, `ResetColors`, `ShowPivotChartActiveFields`, `ToggleFormsDesign`, `UpdateFromFile`, `UseWholeCellCriteria`, `UseWildcards`
@@ -173,7 +173,7 @@ macros commonly read or set; **low**: the rest.
 - **Interior**: `InvertIfNegative`, `PatternThemeColor`
 - **Name**: `ValidWorkbookParameter`
 - **Hyperlink**: `CreateNewDocument`, `EmailSubject`, `Name`, `Shape`, `Type`
-- **FormatCondition**: `Modify`, `PTCondition`, `ScopeType`
+- **FormatCondition**: `ScopeType`
 - **PageSetup**: `PrintNotes`
 - **HPageBreak**: `DragOff`
 - **AutoCorrect**: `CapitalizeNamesOfDays`, `CorrectCapsLock`, `CorrectSentenceCap`, `DisplayAutoCorrectOptions`, `TwoInitialCapitals`

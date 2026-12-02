@@ -2513,6 +2513,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool header = p.GetBool("header", false);
     return MV::Int(eng.Call([&](Document& d) {
       Settle(d);
+      // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
+      if (const model::Sheet* ds = d.S(sheet)) {
+        for (const auto& tb : *ds->tables) {
+          if (!tb.range.Contains(areas[0])) continue;
+          for (uint32_t& c : cols) c = c - areas[0].c0 + tb.range.c0;
+        }
+      }
       d.Begin("RemoveDuplicates");
       const uint32_t n = d.RemoveDuplicates(sheet, areas[0], cols, header);
       d.Commit();
@@ -2524,6 +2531,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const auto areas = AreasOf(p);
     if (areas.empty()) return {};
     if (areas.size() > 1) return Err(ec, em, "E_APP", "This can't be done on a multiple range selection. Select a single range and try again."), MV();  // Excel 16 refuses them (measured)
+    if (areas[0].c1 > areas[0].c0) {  // Excel 16's, measured 2026-12-02
+      return Err(ec, em, "E_APP", "Only one column can be converted at a time. The range can be many rows tall but no more than one column wide."), MV();
+    }
     engine::TextToColumnsOptions o;
     o.fixed = p.GetBool("fixed", false);
     o.tab = p.GetBool("tab", false);
@@ -5406,7 +5416,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* sh = s.snap->Sheet(sid);
       if (!sh) return MV();
       if (sid == s.focus_sheet && (params.Has("select") || params.Has("active"))) ClearObjectSelection();  // Excel: a selected chart or shape lets go
-      if (const MV* sel = params.Get("select")) {
+      // Range.Activate: a cell of the selection only becomes active, a range that begins outside it is selected whole
+      // (Excel 16, measured 2026-12-02: Range("F1:G2").Activate beside B2:D6 selects F1:G2, C4:E5 only makes C4 active)
+      bool keep_sel = false;
+      if (const MV* a = params.Get("active"); a && params.GetBool("keep_if_inside", false)) {
+        for (const Rect& ar : v.sel.areas) keep_sel = keep_sel || ar.Contains(static_cast<uint32_t>(a->a[0].i), static_cast<uint32_t>(a->a[1].i));
+      }
+      if (const MV* sel = keep_sel ? nullptr : params.Get("select")) {
         // the first area's first cell is active, as Excel's Range("B2,D5").Select makes B2 active (measured)
         std::vector<Rect> given;
         for (const MV& a : sel->a) {

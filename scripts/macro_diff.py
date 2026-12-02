@@ -6,6 +6,9 @@ the active sheet's cells, the selection, formats, tables, rules and reports.
     <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py excel LINES.txt OUT.json --comtypes <dir>
     <YCGrid>\runtime\python\python.exe -E -s scripts\macro_diff.py ycgrid LINES.txt OUT.json [--exe ycgrid.exe]
     <YCGrid>\runtime\python\python.exe -s scripts\macro_diff.py compare EXCEL.json YCGRID.json
+    <YCGrid>\runtime\python\python.exe -s scripts\macro_diff.py keep EXCEL.json tests\data\excel_macros.json [--skip PATTERN]
+
+`keep` adds measured cases to the ones tests.test_excel_macros replays.
 
 A line is Python as YCGrid runs it (`Range(Selection, Selection.End(xlDown)).Select()`), so Excel needs an object that
 takes the same line: XlObject below calls IDispatch with named arguments. `lines` writes random sequences over a small
@@ -29,8 +32,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "python"))
 
 COLS = "ABCDEFGHIJKLMNOP"
-# (Range.Replace changes nothing in Excel through this Invoke, though it returns True: measure it apart)
-SKIP = re.compile(r"\.Replace\(|\.(Copy|Cut|Paste|PasteSpecial|CopyPicture|Duplicate)\(\s*(Paste|xl|\))|ExportAs|SaveAs|SaveCopyAs|Print|CutCopyMode|Protect|SendKeys|WindowState")
+SKIP = re.compile(r"\.(Copy|Cut|Paste|PasteSpecial|CopyPicture|Duplicate)\(\s*(Paste|xl|\))|ExportAs|SaveAs|SaveCopyAs|Print|CutCopyMode|Protect|SendKeys|WindowState")
 GLOBALS = ("Range", "Cells", "Rows", "Columns", "ActiveCell", "Selection", "ActiveSheet", "ActiveWorkbook", "ActiveWindow", "ActiveChart", "Sheets",
            "Worksheets", "Workbooks", "Names", "WorksheetFunction", "Union", "Intersect", "Charts", "Evaluate")
 FORMATS = ("A1", "B1", "D1", "A2", "B2", "C3", "D4", "G1", "E2")
@@ -153,7 +155,10 @@ def invoke(d, name, flags, args, kw):
         a = plain(a)
         if isinstance(a, list):
             raise NotImplementedError("an array as an argument")  # (a list made into a VARIANT hung the call)
-        arr[i] = VARIANT.missing if a is None else VARIANT(float(a) if isinstance(a, int) and not isinstance(a, bool) and abs(a) > 2 ** 31 else a)
+        if a is None:
+            arr[i] = VARIANT.missing
+        else:  # set in place: a VARIANT copied into the array shares its string, which is freed with it
+            arr[i].value = float(a) if isinstance(a, int) and not isinstance(a, bool) and abs(a) > 2 ** 31 else a
     dp = DISPPARAMS()
     dp.rgvarg, dp.cArgs = arr, len(values)
     named = [DISPID_PROPERTYPUT] if flags & 4 else ids[1:]
@@ -455,19 +460,51 @@ def compare(excel, ycgrid):
     print(f"{differ} of {cases} cases differ ({min(len(x), len(y))} lines)")
 
 
+KEPT = ("sel", "cells", "filter", "hidden", "levels", "notes", "tables")  # what a kept case compares
+
+
+def keep(excel, out, skip):
+    """The measured cases as tests/data/excel_macros.json keeps them: the lines, whether the last one raised, the state after."""
+    cases = {}
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as fh:
+            cases = {tuple(c["lines"]): c for c in json.load(fh)}
+    with open(excel, encoding="utf-8") as fh:
+        x = json.load(fh)
+    lines = []
+    for k, e in enumerate(x):
+        if e["line"].startswith("Sheets.Add"):
+            lines = [e["line"]]  # (its name: a reference to the sheet reads it)
+            continue
+        lines.append(e["line"])
+        last = k + 1 == len(x) or x[k + 1]["line"].startswith("Sheets.Add")
+        if not last or any(re.search(p, line) for p in skip for line in lines) or "NotImplemented" in e["err"]:
+            continue
+        text = json.dumps(e["cells"])
+        for w, en in WORDS:
+            text = text.replace(json.dumps(w)[1:-1], en)
+        cases[tuple(lines)] = {"lines": list(lines), "raises": bool(e["err"]), **{f: e[f] for f in KEPT}, "cells": json.loads(text)}
+    with open(out, "w", encoding="utf-8", newline="\r\n") as fh:
+        fh.write("[\n" + ",\n".join(json.dumps(c) for c in cases.values()) + "\n]\n")
+    print(f"{len(cases)} cases")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("lines", "excel", "ycgrid", "compare"))
+    ap.add_argument("what", choices=("lines", "excel", "ycgrid", "compare", "keep"))
     ap.add_argument("files", nargs="+")
     ap.add_argument("--cases", type=int, default=25)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--lists", action="store_true", help="lines: a list's commands (filters, tables, subtotals, outlines) instead of cells'")
     ap.add_argument("--comtypes", default="")
+    ap.add_argument("--skip", action="append", default=[], help="keep: a pattern of last lines left out (differences kept on purpose)")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     a = ap.parse_args()
     if a.what == "lines":
         with open(a.files[0], "w", encoding="utf-8") as fh:
             fh.write("\n".join(make_lines(a.seed, a.cases, a.lists)) + "\n")
+    elif a.what == "keep":
+        keep(a.files[0], a.files[1], a.skip)
     elif a.what == "compare":
         sys.stdout.reconfigure(encoding="utf-8")
         compare(a.files[0], a.files[1])

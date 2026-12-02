@@ -6025,7 +6025,7 @@ class Shapes:
             sel = excel.Selection
             if not hasattr(sel, "CurrentRegion"):
                 return None
-            if int(sel.Areas.Count) == 1 and int(sel.CountLarge) == 1:
+            if int(sel.Areas.Count) == 1 and int(sel.Cells.CountLarge) == 1:
                 sel = sel._list_region()
             if not excel.Application.WorksheetFunction.CountA(sel):
                 return None

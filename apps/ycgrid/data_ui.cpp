@@ -557,6 +557,20 @@ void RunDataAction(AppState& s, int action, const DataRange& r) {
     s.OpenDialog(Dialog::SortWarning);
     return;
   }
+  // a subtotaled list: Excel's question (its default is OK)
+  const model::Sheet* osh = s.FocusSheet();
+  const bool grouped = action <= 2 && s.engine && osh && osh->rows->Levels().lower_bound(r.rect.r0) != osh->rows->Levels().end();
+  if (grouped && DeferWhileEngineBusy(s, [action, r](AppState& st) { RunDataAction(st, action, r); }, true)) return;
+  if (grouped && s.engine->Call([&](Document& d) { return d.SortRemovesSubtotals(s.focus_sheet, r.rect); })) {
+    AskYesNo(s, "YCGrid",
+             TR("This removes the subtotals and sorts again. If you want to sort the subtotaled groups, choose No, collapse the outline so "
+                "that only the subtotals show, and then sort again. Remove the subtotals and sort again?"),
+             [&s, action, r]() {
+               if (action == 2) OpenCustomSort(s, r);
+               else SortDataRange(s, action == 1, r);
+             });
+    return;
+  }
   switch (action) {
     case 0:
     case 1: SortDataRange(s, action == 1, r); break;

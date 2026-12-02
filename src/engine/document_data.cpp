@@ -90,6 +90,14 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // row): refused (measured); cut to the used range first, B:B was B1:B6, inside the table
   if (RefuseTableOutsideList(sheet, Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, core::kMaxCols - 1)})) return 0;
   Rect rect = rect_in;
+  // any part of a table is the whole table's data, its header never compared (Excel 16, measured 2026-12-02: A2:A6, A3:B5 or one
+  // cell of it, xlYes and xlNo alike)
+  for (const auto& tb : *s->tables) {
+    if (!tb.HasData() || !tb.range.Contains(rect_in)) continue;
+    rect = tb.Data();
+    header = false;
+    break;
+  }
   rect.r1 = std::min(rect.r1, s->used.r1);
   rect.c1 = std::min(rect.c1, s->used.c1);
   if (rect_in.r1 >= s->row_limit - 1 && rect.r0 <= rect.r1) {
@@ -136,6 +144,11 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
   // Over the whole sheet with a value in XFD1048576 every row was compared and copied across 16,384 columns (17
   // billion cells; scale_sweep: Remove Duplicates' OK never answered)
+  // a column outside the list is refused (Excel 16, measured 2026-12-02: Columns=2 of one column); compared as empty, every
+  // row but the first went
+  for (uint32_t c : cols) {
+    if (c < rect.c0 || c > rect.c1) return 0;
+  }
   const Rect rows_rect{first, rect.c0, rect.r1, rect.c1};
   std::set<uint32_t> with_values;
   std::map<uint32_t, uint32_t> with_cells;  // column -> its last row that holds something
@@ -167,7 +180,8 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   const uint32_t total = rect.r1 - first + 1;
   const uint32_t removed = total - static_cast<uint32_t>(keep.size());
   if (removed == 0) return 0;
-  // inside a table's data body whole table rows go: the table gets shorter and its totals row moves up (Excel)
+  // inside a table's data body whole table rows go: the table gets shorter and its totals row moves up, the cells under
+  // it stay where they are (Excel 16, measured 2026-12-02: they moved up with it)
   const model::Table* t = TableAt(sheet, first, rect.c0);
   if (t && t->HasData() && t->Data().r0 <= first && rect.r1 <= t->Data().r1 && rect.c0 >= t->range.c0 && rect.c1 <= t->range.c1 && !keep.empty()) {
     const Rect body{first, t->range.c0, rect.r1, t->range.c1};
@@ -182,7 +196,12 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     }
     CarryKeptLinks(all, keep, &out);
     Paste(sheet, first, body.c0, out, PasteMode::All);
-    DeleteCells(sheet, Rect{first + out.rows, body.c0, rect.r1, body.c1}, true);
+    ClearAll(sheet, Rect{first + out.rows, body.c0, rect.r1, body.c1}, kSrcUser);
+    const model::Table was = *t;
+    Rect nr = was.range;
+    nr.r1 -= removed;
+    ResizeTable(sheet, was.id, nr, nullptr);
+    ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
     return removed;
   }
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run

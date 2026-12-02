@@ -446,8 +446,18 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   if (m == "dv.get") {
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
-      const model::DvRule* r = s ? engine::FindValidation(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))) : nullptr;
-      return r ? DvToMV(*r) : MV();
+      const core::CellPos at{static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))};
+      const model::DvRule* r = s ? engine::FindValidation(*s, at.row, at.col) : nullptr;
+      if (!r) return MV();
+      // its formulas as they are at the cell asked for (Excel 16, measured 2026-12-02: =B2>2 over B2:B6 reads =B4>2 at B4)
+      model::DvRule here = *r;
+      if (!r->ranges.empty()) {
+        const core::CellPos from{r->ranges[0].r0, r->ranges[0].c0};
+        for (std::string* f : {&here.formula1, &here.formula2}) {
+          if (!f->empty() && f->front() == '=' && !(from.row == at.row && from.col == at.col)) *f = "=" + formula::MoveRelativeText(std::string_view(*f).substr(1), from, at, &d);
+        }
+      }
+      return DvToMV(here);
     });
   }
   if (m == "dv.formula_fails") {  // Validation.Add / Modify: the formula gives an error at the rule's first cell
