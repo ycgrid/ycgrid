@@ -174,31 +174,3 @@ TEST_CASE("Arrays reading a circular reference: each value that reads it shows 0
   t.Set("C3", "=A1+5");  // a formula typed that reads it shows 0
   CHECK(t.N("C3") == 0);
 }
-
-TEST_CASE("A plain formula reading a value of an array that reads it back is no circular reference when the value doesn't (Excel 16, measured 2026-12-02)") {
-  yctest::Doc t;
-  t.Set("A1", "1");
-  t.Set("B1", "2");
-  t.Set("A2", "3");
-  t.Set("B2", "4");
-  t.Set("A3", "5");
-  t.Set("B3", "6");
-  t.Set("A4", "7");
-  t.Set("B4", "8");
-  REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
-  t.Set("A4", "=SUM(2:2)");  // A2 3 + B2 4 + D2 6
-  t.d.Recalc();
-  CHECK(t.N("A4") == 13);
-  CHECK(t.N("D4") == 26);
-  CHECK(t.d.circular_cells.empty());
-  t.Set("A2", "4");  // an edit goes through both
-  t.d.Recalc();
-  CHECK(t.N("D2") == 8);
-  CHECK(t.N("A4") == 16);
-  CHECK(t.N("D4") == 32);
-  // one that reads the value that reads it is a circular reference: 0
-  t.Set("A3", "=D3");
-  t.d.Recalc();
-  CHECK(t.N("A3") == 0);
-  CHECK_FALSE(t.d.circular_cells.empty());
-}

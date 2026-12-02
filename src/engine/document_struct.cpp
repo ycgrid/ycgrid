@@ -2563,7 +2563,7 @@ bool Document::DeleteName(const std::string& name, int32_t scope) {
   names.erase(std::remove_if(names.begin(), names.end(), [&](const model::NameDef& n) { return n.sheet_scope == scope && Lower(n.name) == Lower(name); }), names.end());
   if (names.size() == before) return false;
   NoteStructural();
-  MarkAllVolatileDirty();
+  MarkNameUsers({name});  // what used it shows #NAME? at once
   wb_.dirty = true;
   return true;
 }

@@ -2626,7 +2626,9 @@ class SortObj:
             raise ApplicationDefinedError("Sort.SetRange first")
         ltr = self.Orientation == xlLeftToRight
         a = self._rng._a
-        header = not ltr and (self.Header == xlYes or (self.Header == xlGuess and _guess_header(self._rng._sheet, a)))
+        # xlGuess is no header here, whatever the first row holds (Excel 16, measured 2026-12-02: a bold row of text
+        # labels over numbers was sorted in); Range.Sort's xlGuess does look
+        header = not ltr and self.Header == xlYes
         keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
@@ -6507,10 +6509,10 @@ class _PageBreak:
 
     @property
     def Location(self):  # noqa: N802
-        """The first row (HPageBreak) or column (VPageBreak) of the new page."""
+        """The new page's first cell in column A (HPageBreak) or row 1 (VPageBreak): $A$10, $C$1 (Excel 16, measured)."""
         if self._rows:
-            return Range._from(self._sheet, [(self._index, 0, self._index, MAX_COLS - 1)])
-        return Range._from(self._sheet, [(0, self._index, ROW_END, self._index)])
+            return Range._from(self._sheet, [(self._index, 0, self._index, 0)])
+        return Range._from(self._sheet, [(0, self._index, 0, self._index)])
 
     @Location.setter
     def Location(self, v):  # noqa: N802
@@ -11554,11 +11556,18 @@ class Window:
 
     @property
     def Split(self):  # noqa: N802
-        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size)."""
-        return bool(self._v().get("split"))
+        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size). True for frozen
+        panes too, as Excel 16 reads it (measured)."""
+        g = self._v()
+        return bool(g.get("split")) or bool(g["freeze"][0] or g["freeze"][1])
 
     @Split.setter
     def Split(self, v):  # noqa: N802
+        # False on frozen panes leaves a split at the same place, unfrozen (Excel 16, measured 2026-12-02)
+        if not v and self.FreezePanes:
+            self._set(split=True)
+            self.ScrollRow, self.ScrollColumn = 1, 1
+            return
         self._set(split=bool(v))
 
     @property
@@ -11569,6 +11578,8 @@ class Window:
 
     @FreezePanes.setter
     def FreezePanes(self, v):  # noqa: N802
+        if not v and not self.FreezePanes:
+            return  # a split window stays split (Excel 16, measured 2026-12-02)
         self._set(freeze="active" if v else "none")
 
     @property
@@ -11863,8 +11874,11 @@ class Window:
 
     @property
     def ActivePane(self):  # noqa: N802
-        """The pane that holds the active cell."""
+        """The pane that holds the active cell; with frozen panes always the last one, the part that scrolls (Excel 16,
+        measured)."""
         g = self._v()
+        if self.FreezePanes:
+            return Pane(self, self.Panes.Count)
         r, c = g["active"]
         for p in Panes(self):
             a = p._area(g)

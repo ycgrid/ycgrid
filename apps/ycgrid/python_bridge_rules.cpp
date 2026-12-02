@@ -575,6 +575,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   if (m == "af.column") {
     std::string e;
     eng.Call([&](Document& d) {
+      d.SettleForRead();  // a formula written just before is filtered by its value (=SUM(B2:B6) under a list read 0)
       const model::Sheet* s = d.S(sheet);
       if (!s || (!s->autofilter->on && !table)) {
         e = "This sheet has no AutoFilter; create one with Range.AutoFilter() first";

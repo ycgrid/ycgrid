@@ -1970,20 +1970,12 @@ void Document::ResolveCycles() {
       if (!ksp || !ksp->cse || !tried.insert(k).second) continue;
       if (SettleArrayReadingItself(k)) settled_keys.insert(k);
     }
-    // arrays that read each other's cells, or an array and plain formulas that read its cells (A4 =SUM(2:2) through
-    // D1:D4 {=A1:A4*2}, whose D2 doesn't read A4: Excel 16 shows 15, no circular reference, measured 2026-12-02):
-    // settled together, value by value
-    auto is_anchor = [&](uint64_t k) {
-      const Sheet* ks = S(KeySheet(k));
-      const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
-      return ksp && ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
-    };
-    auto is_plain = [&](uint64_t k) {
-      const Sheet* ks = S(KeySheet(k));
-      return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) && !ks->SpillOf(KeyRow(k), KeyCol(k));
-    };
-    if (settled_keys.empty() && members.size() >= 2 && std::any_of(members.begin(), members.end(), is_anchor) &&
-        std::all_of(members.begin(), members.end(), [&](uint64_t k) { return is_anchor(k) || is_plain(k); })) {
+    // arrays that read each other's cells, every member of the cycle one: settled together
+    if (settled_keys.empty() && members.size() >= 2 && std::all_of(members.begin(), members.end(), [&](uint64_t k) {
+          const Sheet* ks = S(KeySheet(k));
+          const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
+          return ksp && ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
+        })) {
       std::vector<uint64_t> anchors(members.begin(), members.end());
       std::sort(anchors.begin(), anchors.end());
       anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
@@ -2183,24 +2175,20 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
   };
   std::vector<Arr> list;
   uint64_t cells = 0;
-  bool any_array = false;
   for (const uint64_t key : anchors) {
     const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
-    // an array's anchor, or a plain formula: a value of its own
-    Rect rect = Rect::Cell(r, c);
-    if (sp && sp->cse && sp->rect.r0 == r && sp->rect.c0 == c) rect = sp->rect, any_array = true;
-    else if (sp || !s || !s->GetFormula(r, c)) return false;
-    cells += rect.Count();
+    if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
+    cells += sp->rect.Count();
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
-    Arr a{key, sheet, rect, {}, std::vector<char>(static_cast<size_t>(rect.Count()), 0), {}, nullptr, false, false};
-    for (uint32_t i = rect.r0; i <= rect.r1; ++i) {
-      for (uint32_t j = rect.c0; j <= rect.c1; ++j) a.before.push_back(s->GetValue(i, j));
+    Arr a{key, sheet, sp->rect, {}, std::vector<char>(static_cast<size_t>(sp->rect.Count()), 0), {}, nullptr, false, false};
+    for (uint32_t i = sp->rect.r0; i <= sp->rect.r1; ++i) {
+      for (uint32_t j = sp->rect.c0; j <= sp->rect.c1; ++j) a.before.push_back(s->GetValue(i, j));
     }
     list.push_back(std::move(a));
   }
-  if (list.size() < 2 || !any_array) return false;
+  if (list.size() < 2) return false;
   // a value of a result where UpdateSpill puts it (one row or column repeats, the rest is #N/A, empty is 0)
   auto value_at = [](const Value& v, const formula::Array* arr, uint32_t i, uint32_t j) -> Value {
     if (!arr) return v;

@@ -27,6 +27,16 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Cut of part of a conditional format's range: Excel 16 decides cell by cell whether a cell stays in the rule (its
   formula read from it is still the rule's), so a rule `=A2>5` over A1:A10 with A1:A3 cut to E1 keeps E1:E2 and gives
   E3 a rule of its own (and A3 one when A4:A5 is cut, measured 2026-12-02); YCGrid decides for the cut part as a whole.
+- A plain formula reading a value of an array entered with Ctrl+Shift+Enter that reads the formula back: Excel 16
+  settles them value by value when the value read doesn't read the formula (`=SUM(2:2)` in A4 through `{=A1:A4*2}` in
+  D1:D4 is 13, no circular reference), and finds a cycle by the reads that happen (`=VLOOKUP(A1,A1:C9,2,FALSE)` in B2,
+  its own cell in the range, is none either), where YCGrid reports a circular reference. Settling them in YCGrid needs
+  each cycle settled apart and a plain formula's real reads told from its references; a first try broke other cycles
+  (doc_fuzz 24012051213, 24012292253) and was taken back (measured 2026-12-02).
+- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
+  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
+  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
+  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02).
 - Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
   empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
   (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
@@ -69,6 +79,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 ## Kept on purpose (YCGrid extras)
 
 These are not differences to fix; they stay:
+
+- Flash Fill of a ticker from Bloomberg-style names: `AAPL` from `AAPL US Equity` gives `2330` for `2330 TT Equity`
+  (Excel 16 gives `2330 TT`, everything up to the first word in capitals), and a date's `05` finds no pattern where
+  Excel gives the date's last digit (measured 2026-12-02). Excel's answers there are of no use to a trader.
 
 - Values or formulas written (or pasted from a corner outside it) over a whole table keep the table, which takes the new
   headers and rows: Excel deletes the table there (measured 2026-12-02). Scripts refresh a table by writing its block

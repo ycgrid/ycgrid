@@ -1166,8 +1166,10 @@ class AutoFilter:
 
     @property
     def Sort(self):  # noqa: N802
-        """AutoFilter.Sort: the list's sort (SortFields, Apply); the filter buttons show it and Reapply sorts again."""
-        return AutoFilterSort(self._sheet, self._table)
+        """AutoFilter.Sort: the list's sort (SortFields, Apply); the filter buttons show it and Reapply sorts again.
+        One object a list, as Excel's: a recorded macro's .Sort.SortFields.Clear, .Sort.SortFields.Add and .Sort.Apply
+        each ask for it, and a new one each time sorted by nothing."""
+        return _AF_SORTS.setdefault((self._sheet, self._table), AutoFilterSort(self._sheet, self._table))
 
 
 class _Filters:
@@ -1314,6 +1316,9 @@ class _AfSortFields:
         return f
 
     Add2 = Add
+
+
+_AF_SORTS = {}
 
 
 class AutoFilterSort:

@@ -1049,3 +1049,36 @@ TEST_CASE("Round8 tables: what is under a table moves down for its totals row an
   REQUIRE(totals(true));
   CHECK(t.F("B7") == "x");
 }
+
+TEST_CASE("Round8: a table without headers takes the empty row under it, and adds a column through its filter (Excel 16, measured 2026-12-03)") {
+  for (const bool gap : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* names[] = {"h1", "b", "a", "c", "a", "d"};
+    for (int r = 0; r < 6; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+    t.Set(gap ? "B8" : "B7", "under");
+    std::string err;
+    REQUIRE(t.d.AddTable(sh, Rect{0, 0, 5, 1}, false, "", &err));
+    INFO(gap);
+    CHECK(t.T("A2") == "h1");  // the header row went in above
+    // B8, a row under an empty one, stays; B7 right under the list goes down with it
+    CHECK(t.T("B8") == "under");
+    CHECK(t.d.wb().sheets[0]->tables->front().range == Rect{0, 0, 6, 1});
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"Name", "b", "a", "c", "a", "d"};
+  for (int r = 0; r < 6; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 1}, true, "", &err);
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"a"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);  // the first table's buttons are the sheet's
+  REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.TableInsertColumn(sh, id, -1));
+  CHECK(t.d.wb().sheets[0]->tables->front().range == Rect{0, 0, 5, 2});
+}

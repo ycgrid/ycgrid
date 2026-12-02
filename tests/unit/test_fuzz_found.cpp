@@ -1943,3 +1943,15 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24007573843: a range of #REF! parts reads
   CHECK(back.GetInputText(s, 10, 2) == "=SUM(#REF!:#REF!)");  // was the text SUM(#REF!#REF!) in the file: #REF!
 }
 
+TEST_CASE("doc_fuzz --xlsx --more seed 24012051213: a lookup read by two arrays it reads gives back what Undo should") {
+  // B2 =VLOOKUP over A1:C9 reads B7:B8 {=A1:B3*2} and B9:C11 {=A1:B3*2}, each of which reads B2: a cycle settled with the
+  // first array only was met again at every round and left B9:C11 from before the edit (a change since taken back)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("B2", "=VLOOKUP(A1,A1:C9,2,FALSE)"));
+  REQUIRE(t.d.SetArrayFormula(sh, Rect{8, 1, 10, 2}, "A1:B3*2"));
+  REQUIRE(t.d.SetArrayFormula(sh, Rect{6, 1, 7, 1}, "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { t.d.SetInput(sh, 1, 0, "x"); });
+}

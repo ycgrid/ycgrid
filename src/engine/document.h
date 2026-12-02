@@ -828,6 +828,7 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<int32_t, Rect>> OtherSheetPrecedents(uint32_t sheet, uint32_t r, uint32_t c);
   std::vector<std::pair<int32_t, Rect>> OtherSheetDependents(uint32_t sheet, uint32_t r, uint32_t c);
   bool DeleteName(const std::string& name, int32_t scope = -1);
+  void MarkNameUsers(const std::vector<std::string>& changed);  // what uses these names (and names reading them) waits
 
   // ---- Data tools (document_data.cpp) ----
   // removes the rows whose values in cols (absolute column indexes; empty = all) repeat an earlier row; returns how many
@@ -1458,6 +1459,7 @@ class Document : public formula::SheetResolver {
   bool block_off_sheet_ = false;
   bool block_too_large_ = false;
   bool merges_cleared_ = false;  // PasteRepeated took the merged areas under all its tiles out already
+  bool table_column_insert_ = false;  // TableInsertColumn: the table's own filter doesn't refuse its column
   // the rules a copy repeated over several tiles made, by the rule copied: the tiles after the first join them (one rule over
   // the destination, as Excel 16 makes, measured 2026-12-02)
   std::unordered_map<uint32_t, uint32_t>* tile_rules_ = nullptr;

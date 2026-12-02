@@ -5374,6 +5374,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "view.get") {
     const bool has_sheet = p.Has("sheet");
     return OnUi([sheet, has_sheet, rect4](AppState& s) {
+      if (s.engine) FollowStructureChanges(s, *s.engine->Current());  // rows inserted just now move frozen panes
       const uint32_t sid = has_sheet && s.snap && s.snap->Sheet(sheet) ? sheet : s.focus_sheet;
       auto& w = s.Win(sid);
       const auto& v = s.ViewFor(sid);  // the active window's, as Excel's Selection
