@@ -509,6 +509,7 @@ void RegisterCommands(AppState& s) {
       m->ok = d.UndoTarget(redo, &m->sheet, &m->rect);
       m->sel = d.UndoSelection(redo);
       if (m->sel) m->sheet = m->sel->sheet, m->ok = true;
+      if (m->sel && m->sel->keep) m->sel = nullptr, m->ok = false;  // (an entry that changed nothing: the selection stays)
       if (!(redo ? d.Redo() : d.Undo())) m->ok = false;
       m->done = true;
     });

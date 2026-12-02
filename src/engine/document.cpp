@@ -3831,6 +3831,13 @@ void Document::UndoSelects(const Rect& rect) {
   pending_undo_.sel = std::move(n);
 }
 
+void Document::UndoKeepsSelection() {
+  if (txn_depth_ == 0) return;
+  auto n = pending_undo_.sel ? std::make_shared<StepSelection>(*pending_undo_.sel) : std::make_shared<StepSelection>();
+  n->keep = true;
+  pending_undo_.sel = std::move(n);
+}
+
 void Document::UndoSelectsChanged() {
   if (txn_depth_ != 0) pending_undo_.sel.reset();
 }

@@ -340,6 +340,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   named arguments, active objects) in Excel and YCGrid and compares the state after each, random sequences or a file of
   one's own. The first files of recorded lines found what no case by full addresses had: theme colors the wrong way
   round, a copied sheet without its frozen panes, borders moved by a sort, constants that didn't exist.
+- A tool that writes a file of measured cases adds to it (`key_diff.py fixture`, `macro_diff.py keep`): written from
+  one run's files only, the fixture of 4,009 key sequences became 122 and the commit said "added". Read a data file's
+  diff stat before committing it.
 - What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
   looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
   `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
