@@ -651,3 +651,6 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-03,key_diff,7300,real,wrong-result,fixed,"The Tab chain came back when a move returned to the cell the last Tab left (Tab from a table's last column to A5, Right, Home, then Enter went back to column E); any other move ends it",tests/test_excel_keys.py
 2026-12-03,key_diff,7400,real,wrong-result,fixed,"Ctrl+D or Ctrl+R into an empty cell from an empty one makes it part of Excel's used range (Ctrl+End, End+Home go there); YCGrid counted only cells that hold something",tests/test_excel_keys.py
 2026-12-03,key_diff,7400,real,wrong-result,fixed,"Ctrl+- with the whole sheet selected opened the Delete dialog; Excel deletes its rows without asking",tests/test_excel_keys.py
+2026-12-03,data_diff,900,real,wrong-result,fixed,"Replace went on past a cell its new text made a formula it couldn't read; Excel stops there and leaves the cells after it",tests/unit/test_parity_data.cpp
+2026-12-03,basics,5882,real,message,fixed,"Ctrl+Shift+= over whole columns and a whole row said the selections overlap; Excel does nothing and says nothing",scripts/basics.py
+2026-12-03,chaos,8851,real,crash,fixed,"Text typed at a caret kept from an older text went inside a Chinese character, and the entry became invalid UTF-8 (ui.state failed to decode); a caret lands on a character's first byte",tests/unit/test_utf8.cpp

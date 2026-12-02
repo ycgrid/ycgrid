@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // grid.cpp - the grid: drawing (panes, formats, borders, merged cells, overflowing text) and input (selection, editing, scrolling)
+#include "core/utf8.h"
 #include "grid/grid.h"
 #include "model/cell_layout.h"
 #include "model/cf_icons.h"
@@ -3049,12 +3050,12 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       edit.ref_end = std::max(edit.ref_end, edit.ref_begin);
     }
     if (edit.ref_begin < 0) {
-      edit.ref_begin = std::clamp(edit.caret, 0, static_cast<int>(edit.text.size()));
+      edit.ref_begin = core::Utf8Caret(edit.text, edit.caret);
       edit.ref_end = edit.ref_begin;
     }
     // the text may have changed under the span (an edit committed or replaced meanwhile): stay inside it
-    edit.ref_begin = std::clamp(edit.ref_begin, 0, static_cast<int>(edit.text.size()));
-    edit.ref_end = std::clamp(edit.ref_end, edit.ref_begin, static_cast<int>(edit.text.size()));
+    edit.ref_begin = core::Utf8Caret(edit.text, edit.ref_begin);
+    edit.ref_end = std::max(core::Utf8Caret(edit.text, edit.ref_end), edit.ref_begin);
     std::string next = edit.text;
     next.replace(static_cast<size_t>(edit.ref_begin), static_cast<size_t>(std::min<int>(edit.ref_end, static_cast<int>(next.size())) - edit.ref_begin), ref);
     edit.ref_end = edit.ref_begin + static_cast<int>(ref.size());

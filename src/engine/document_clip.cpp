@@ -3752,6 +3752,10 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
     if (ch.is_array ? ch.text.size() > 1 && ch.text[0] == '=' && SetArrayFormula(sheet, ch.array, std::string_view(ch.text).substr(1)) : ch.format_only || SetInput(sheet, ch.r, ch.c, ch.text)) {
       reformat(ch.r, ch.c);
       ++count;
+    } else if (!ch.format_only && !ch.text.empty() && ch.text[0] == '=') {
+      // a formula Excel can't read stops the Replace there: the cells after it stay as they were (Excel 16, measured
+      // 2026-12-03 by data_diff: 1 replaced by =1 changed C1, then =1+9 in B3 would be ==1+9, and C3:D5 kept theirs)
+      break;
     }
   }
   no_column_fill_ = false;

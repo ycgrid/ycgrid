@@ -50,3 +50,13 @@ TEST_CASE("UTF-8: the first n characters") {
   CHECK(Utf8First(mixed, 5) == mixed);
   CHECK(Utf8First(mixed, 50) == mixed);
 }
+
+TEST_CASE("A caret lands on a character's first byte (chaos seed 8851)") {
+  const std::string t = "=)(" + kTsmc + "!C27";  // the first CJK character is bytes 3..5
+  CHECK(Utf8Caret(t, 3) == 3);
+  CHECK(Utf8Caret(t, 4) == 3);
+  CHECK(Utf8Caret(t, 5) == 3);
+  CHECK(Utf8Caret(t, 6) == 6);
+  CHECK(Utf8Caret(t, -2) == 0);
+  CHECK(Utf8Caret(t, 999) == static_cast<int>(t.size()));
+}

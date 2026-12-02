@@ -1188,3 +1188,18 @@ TEST_CASE("A filter never hides the list's last row when it holds a SUBTOTAL for
     CHECK(t.d.S(sh)->rows->IsHidden(6) == (std::string(total).find("SUBTOTAL") == std::string::npos));
   }
 }
+
+TEST_CASE("Replace stops at the first cell its new text makes a formula it can't read (Excel 16, measured 2026-12-03)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "=1+9");  // would be ==1+9
+  t.Set("C1", "1");
+  t.Set("A2", "1");
+  CHECK(t.d.Replace(sh, R("A1:C2"), "1", "=1", false, false) == 1);
+  t.d.Recalc();
+  CHECK(t.F("A1") == "=1");
+  CHECK(t.F("B1") == "=1+9");
+  CHECK(t.T("C1") == "1");  // after it: as it was
+  CHECK(t.T("A2") == "1");
+}
