@@ -282,10 +282,13 @@ bool Document::ResolveNameRef(std::string_view name, uint32_t current_sheet, uin
   return EvaluateRef(base, formula::MoveRelativeText(n->refers_to, core::CellPos{0, 0}, anchor, this), sheet, rect, error);
 }
 
-std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const Rect& r, bool top, bool left, bool bottom, bool right) const {
+std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const Rect& r_in, bool top, bool left, bool bottom, bool right) const {
   std::vector<model::NameDef> out;
   const Sheet* s = S(sheet);
   if (!s) return out;
+  // whole columns and rows end at the sheet's edge (a column's end marker named no cell, and B:B made no name; Excel 16 names
+  // $B$2:$B$1048576, measured 2026-12-02)
+  const Rect r{r_in.r0, r_in.c0, std::min(r_in.r1, s->row_limit - 1), std::min(r_in.c1, core::kMaxCols - 1)};
   const std::string q = core::QuoteSheetName(s->name) + "!";
   auto clean = [](std::string t) {
     // invalid characters become underscores; a leading digit gets an underscore (like Excel)
