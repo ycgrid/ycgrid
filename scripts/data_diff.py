@@ -327,15 +327,22 @@ def mk_table(rng):
 
 
 def run_table(ws, q, M):
-    g = q["g"]
-    put(ws, g)
-    r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
-    lo = ws.ListObjects.Add(1, r, M, q["yes"])
-    en = lambda x: x.replace(chr(0x6B04), "Column") if isinstance(x, str) else x  # noqa: E731 - a Chinese Excel's Column1
-    out = [lo.Range.Address(), [en(val(lo.ListColumns(i).Name)) for i in range(1, lo.ListColumns.Count + 1)]]
-    out += [[en(x) for x in row] for row in formulas(ws, len(g) + 2, len(g[0]))]
-    lo.Delete()
-    return out
+    # on a sheet of its own: xlGuess reads the used range, and Excel's keeps the cells earlier cases wrote after they are
+    # cleared (three cases measured on the shared sheet kept a blank row or column a new sheet's table leaves out)
+    home, ws = ws, ws.Parent.Worksheets.Add()
+    try:
+        g = q["g"]
+        put(ws, g)
+        r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
+        lo = ws.ListObjects.Add(1, r, M, q["yes"])
+        en = lambda x: x.replace(chr(0x6B04), "Column") if isinstance(x, str) else x  # noqa: E731 - a Chinese Excel's Column1
+        out = [lo.Range.Address(), [en(val(lo.ListColumns(i).Name)) for i in range(1, lo.ListColumns.Count + 1)]]
+        out += [[en(x) for x in row] for row in formulas(ws, len(g) + 2, len(g[0]))]
+        lo.Delete()
+        return out
+    finally:
+        ws.Delete()
+        home.Activate()
 
 
 def mk_dedupe(rng):

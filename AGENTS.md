@@ -309,6 +309,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reset: after a Tab, Enter goes back to the column the Tabs started from (every Enter of a key matrix landed in
   column A), and a key right after a hidden cell was selected is lost. A difference that only shows after other cases
   is measured again in a fresh Excel before it is called Excel's (2026-11-28: 18 of 32 differences were this).
+  So does a sheet cleared between cases (`Cells.Clear`): Excel's used range keeps the cells earlier cases wrote, and
+  what reads it (ListObjects.Add's xlGuess, Ctrl+End) answered for them. data_diff's tables were measured that way,
+  a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
+  its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),

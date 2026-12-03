@@ -475,6 +475,16 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(co.Chart.SeriesCollection(1).Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{{1,1,1,1}})")
         co.Delete()
 
+    def test_a_number_typed_under_formulas_keeps_what_was_typed(self):
+        # feature_check: 3 typed in C3 under =1+2 became "39" on Enter at 11:39, Flash Fill's preview having read the
+        # dates and times two columns away (Excel 16 fills from no column a blank one separates, measured 2026-12-03)
+        ws = self.ws
+        ws.Range("A2:A5").Value = [["'12/3/2026"], ["'11:39"], ["'12/3/2026"], ["'11:40"]]
+        ws.Range("C1:C2").Formula = "=1+2"
+        self.keys("g:C3|w:2|t:3|w:8|k:Enter|w:4")
+        self.assertEqual(ws.Range("C3").Formula, "3")
+        self.assertEqual(ws.Range("C4").Formula, "")
+
 
 if __name__ == "__main__":
     unittest.main()

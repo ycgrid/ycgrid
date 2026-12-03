@@ -218,6 +218,47 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.T("C3") == "B. LEE");
 }
 
+TEST_CASE("Flash Fill reads only the columns that touch its column, and a formula is no example (Excel 16, measured)") {
+  // Range.FlashFill, 2026-12-03: data two columns away is refused, and so are formulas as the only examples; the
+  // preview had read the dates and times two columns away and Enter put "39" under =1+2 for a typed 3
+  std::string err;
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "Ann Lee");
+    t.Set("A2", "Bob Wu");
+    t.Set("A3", "Cy Ng");
+    t.Set("C1", "Ann");
+    CHECK(t.d.FlashFill(sh, 1, 2, &err) == 0);
+    CHECK(t.T("C2").empty());
+    std::vector<std::pair<uint32_t, std::string>> got;
+    CHECK(t.d.FlashFill(sh, 1, 2, &err, &got, true) == 0);
+    CHECK(got.empty());
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B1", "Ann Lee");
+    t.Set("B2", "Bob Wu");
+    t.Set("B3", "Cy Ng");
+    t.Set("C1", "=1+2");
+    t.Set("C2", "=1+2");
+    CHECK(t.d.FlashFill(sh, 2, 2, &err) == 0);
+    CHECK(t.T("C3").empty());
+    CHECK(t.F("C2") == "=1+2");
+  }
+  {
+    yctest::Doc t;  // and next to it, the same names fill
+    const uint32_t sh = t.sheet();
+    t.Set("B1", "Ann Lee");
+    t.Set("B2", "Bob Wu");
+    t.Set("B3", "Cy Ng");
+    t.Set("C1", "Ann");
+    CHECK(t.d.FlashFill(sh, 1, 2, &err) == 2);
+    CHECK(t.T("C3") == "Cy");
+  }
+}
+
 TEST_CASE("Flash Fill takes a token at either end over one counted to the middle (Excel 16, measured)") {
   // one example each, the sources of different lengths: Range.FlashFill in Excel 16 gave these
   struct Case {
