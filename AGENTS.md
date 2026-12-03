@@ -1530,6 +1530,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).
+- A question about the cells an operation changes is asked of the range the script gave, not of one a helper grew to
+  read from: FillDown of B4:E4 is sent as B3:E4 (row 3 is its source), and the merged-cell rule taken over B3:E4 met
+  E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
 - A method whose Excel default is the selection (`Worksheet.Paste` without a Destination) takes the selection's area of
   the active cell, not the active cell alone: one copied cell pasted into B1:B3 filled B1 only.
 - A Python method that acts on a range sends the whole range, never only its first cell: `PasteSpecial` sent row

@@ -658,3 +658,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-03,data_diff,900,tool,-,fixed,"data_diff's fixture wrote only the files it was given and would have thrown the measured cases away; it adds to them now",scripts/data_diff.py
 2026-12-03,data_diff,901,real,wrong-result,fixed,"The fill handle over a run of numbers among other seeds (20, 5, $5, x) went on from each seed, not from the run's trend line at its place, as Excel does",tests/unit/test_basics_fill.cpp
 2026-12-03,data_diff,901,real,wrong-result,fixed,"A bubble chart's Series.Formula left out its fifth argument (the bubble sizes), and a SERIES formula given one ignored it",python/tests/test_live.py
+2026-12-03,data_diff,902,real,wrong-result,fixed,"Remove Duplicates (and every xlGuess) took a row as a header when a text in capitals stood over a text without letters (AAPL over '10)",tests/unit/test_round8_tables.cpp
+2026-12-03,data_diff,902,real,wrong-result,fixed,"FillDown of one row under a merged cell that the row doesn't meet changed nothing; Excel copies the row above cell by cell",python/tests/test_round12_bugs.py
+2026-12-03,data_diff,902,real,wrong-result,fixed,"A chart of one row took the numbers before a text as the series name (10, a, 5), and a scatter took a line holding text for X",python/tests/test_round12_bugs.py
+2026-12-03,data_diff,902,real,wrong-result,fixed,"A bubble series without a sizes column wrote no fifth argument; Excel writes {1,1,...}, one per point",python/tests/test_round12_bugs.py
+2026-12-03,data_diff,902,tool,-,fixed,"data_diff could only run random cases; --queries runs a file of cases written to measure one layout",scripts/data_diff.py

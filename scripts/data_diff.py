@@ -838,9 +838,13 @@ def run(side, out, args):
         ws = excel.ActiveSheet
     res = {}
     try:
-        for section in args.sections:
+        given = None
+        if args.queries:  # cases written by hand: {section: [case, ...]}, to measure one layout
+            with open(args.queries, encoding="utf-8") as fh:
+                given = json.load(fh)
+        for section in (list(given) if given else args.sections):
             rec = []
-            for q in cases_of(section, args.seed, args.cases):
+            for q in given[section] if given else cases_of(section, args.seed, args.cases):
                 rec.append({"q": q, "r": one(ws, section, q, missing)})
             res[section] = rec
             print(section, len(rec), flush=True)
@@ -948,6 +952,7 @@ def main():
     ap.add_argument("--comtypes", default="")
     ap.add_argument("--limit", type=int, default=12)
     ap.add_argument("--width", type=int, default=200)
+    ap.add_argument("--queries", default="", help="a JSON file of cases by section ({\"chart\": [{...}]}) instead of random ones")
     args = ap.parse_args()
     args.sections = args.sections.split(",")
     if args.side == "compare":

@@ -871,7 +871,8 @@ TEST_CASE("a header row is guessed as Excel guesses it: 3,422 measured blocks", 
   }
   CHECK(bad == 0);
   // capitals over other text (measured)
-  for (const auto& [a, b, header] : {std::tuple{"AAPL", "Aapl", true}, {"A-B", "10a", true}, {"AAPL", "X", false}, {"Aapl", "AAPL", false}, {"iPhone", "x", false}}) {
+  for (const auto& [a, b, header] : {std::tuple{"AAPL", "Aapl", true}, {"A-B", "10a", true}, {"AAPL", "X", false}, {"Aapl", "AAPL", false}, {"iPhone", "x", false},
+                                         {"AAPL", "'10", false}}) {  // a text without letters (data_diff seed 902)
     yctest::Doc d;
     d.Set("A1", a);
     d.Set("A2", b);

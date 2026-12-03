@@ -4118,9 +4118,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           grew = false;
           for (const Rect& mg : *s->merges) {
             if (!mg.Intersects(in)) continue;
+            const bool across = dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
+            // in the line the fill takes in beside the range given (FillDown on B4:E4 copies row 3), a merged cell that
+            // crosses its side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's
+            // value in E4); one along the fill's way still stops it (A1:C1 left of FillRight on D1:D4: nothing, measured)
+            if (across && !(r == orig) && !mg.Intersects(orig)) continue;
             met = true;
             if (in.Contains(mg)) continue;
-            if (dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1) return;
+            if (across) return;
             if (dir == 0 ? mg.r1 > in.r1 : dir == 1 ? mg.c1 > in.c1 : dir == 2 ? mg.r0 < in.r0 : mg.c0 < in.c0) return;
             in = in.Union(mg), grew = true;
           }

@@ -1137,7 +1137,30 @@ std::string SeriesFormula(const ChartObj& c, size_t i) {
     name += "\"";
   }
   // a bubble chart's series has a fifth argument, its bubble sizes (Excel 16: =SERIES($B$1,$A$2:$A$5,$B$2:$B$5,1,$C$2:$C$5))
-  const std::string sizes = c.type == model::ChartType::Bubble && !se.bubble_sizes.empty() ? "," + ref(se.bubble_sizes) : std::string();
+  std::string sizes = c.type == model::ChartType::Bubble && !se.bubble_sizes.empty() ? "," + ref(se.bubble_sizes) : std::string();
+  if (c.type == model::ChartType::Bubble && se.bubble_sizes.empty()) {
+    // no sizes: every bubble is 1, written as a constant of one per point ({1,1,1,1} for $B$2:$B$5, Excel 16 measured)
+    uint64_t n = 0;
+    bool ok = true;
+    size_t from = 0;
+    const std::string& v = se.values;
+    for (size_t k = 0; k <= v.size() && ok; ++k) {
+      if (k < v.size() && v[k] != ',') continue;
+      std::string_view part(v.data() + from, k - from);
+      from = k + 1;
+      if (const size_t bang = part.rfind('!'); bang != std::string_view::npos) part.remove_prefix(bang + 1);
+      while (!part.empty() && (part.front() == '(' || part.front() == '=')) part.remove_prefix(1);
+      while (!part.empty() && part.back() == ')') part.remove_suffix(1);
+      core::Rect r;
+      ok = core::ParseRectA1(part, &r);
+      if (ok) n += uint64_t{r.r1 - r.r0 + 1} * (r.c1 - r.c0 + 1);
+    }
+    if (ok && n >= 1 && n <= 4000) {
+      sizes = ",{1";
+      for (uint64_t k = 1; k < n; ++k) sizes += ",1";
+      sizes += "}";
+    }
+  }
   return "=SERIES(" + name + "," + ref(se.x_values) + "," + ref(se.values) + "," + std::to_string(i + 1) + sizes + ")";
 }
 

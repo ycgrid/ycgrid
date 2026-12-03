@@ -224,6 +224,14 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
     }
     return any;
   };
+  auto has_letter = [&](uint32_t rr, uint32_t cc) {
+    const core::Value& v = s.GetValue(rr, cc);
+    if (!v.IsString()) return false;
+    for (const char ch : v.str()) {
+      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || static_cast<unsigned char>(ch) >= 0x80) return true;
+    }
+    return false;
+  };
   // a blank inside a row: between its first and last column
   auto inner_blank = [&](uint32_t rr) {
     for (uint32_t c = r.c0 + 1; c < c1; ++c) {
@@ -249,8 +257,9 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
       if (!filled(rr, c)) continue;
       if (first == UINT32_MAX) first = rr;
       else if (!same(first, rr, c)) return true;
-      // a text in capitals over one that isn't (TOTAL over Mon; measured on 361 pairs)
-      else if (capitals(prev, c) && !capitals(rr, c)) return true;
+      // a text in capitals over one that isn't (TOTAL over Mon; measured on 361 pairs); a text without letters (the
+      // text 10) is neither (AAPL over '10 makes no header: Excel 16, measured by data_diff seed 902)
+      else if (capitals(prev, c) && !capitals(rr, c) && has_letter(rr, c)) return true;
       prev = rr;
     }
     if (start != r.r0 || !filled(r.r0, c)) continue;

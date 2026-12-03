@@ -6895,7 +6895,16 @@ ChartGuess GuessChart(const model::Workbook& wb, const model::Sheet& sh, const s
     }
     for (uint32_t i = n - 1; i-- > 0;) {
       const Kind k = at(i);
-      if (k == Text || (k == Date && last != Date)) return i + 1;
+      if (k == Text || (k == Date && last != Date)) {
+        // one row (column) alone: only texts and dates in front of the values are labels; a number before the text
+        // makes the whole line values (10, a, 5 is one series of three points: Excel 16, measured 2026-12-03)
+        if (alone) {
+          for (uint32_t h = 0; h <= i; ++h) {
+            if (at(h) != Text && at(h) != Date) return 0;
+          }
+        }
+        return i + 1;
+      }
     }
     return 0;
   };
@@ -6963,7 +6972,14 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   const uint32_t d0 = by_rows ? guess.labels : guess.header;
   uint32_t cat_n = by_rows ? guess.header : guess.labels;
   // a scatter or bubble chart of numbers alone takes its first column (row) for X
-  if (engine::IsScatterType(type) && cat_n == 0 && C > 1) cat_n = 1;
+  // (a text in that line keeps it a series: n/a, 2021 over 2021, 12.5 is two series without X, Excel 16 measured 2026-12-03)
+  if (engine::IsScatterType(type) && type != ChartType::Bubble && cat_n == 0 && C > 1) {
+    bool text = false;
+    for (uint32_t i = d0; i < R && !text; ++i) text = sh.GetValue(row_of(i, 0), col_of(i, 0)).IsString();
+    if (!text) cat_n = 1;
+  } else if (type == ChartType::Bubble && cat_n == 0 && C > 1) {
+    cat_n = 1;
+  }
   const bool header = d0 > 0;
   bool cats = cat_n > 0;
   // a stock chart has four price series (open, high, low, close): a fifth column in front labels the points, also

@@ -418,6 +418,63 @@ class Round12Test(unittest.TestCase):
         self.assertEqual([ws.Cells(r, 2).Value for r in range(2, 7)], [12, 22, 31, 42, 51])
         ws.AutoFilterMode = False
 
+    def test_fill_down_of_one_row_under_a_merged_cell_copies_the_row_above(self):
+        # Excel 16 (data_diff seed 902): E3:G3 merged above B4:E4, FillDown puts E3's value in E4 and merges nothing
+        ws = self.ws
+        ws.Range("A1:F4").Value = [[10 * r + c for c in range(6)] for r in range(4)]
+        ws.Range("E3:G3").Merge()
+        ws.Range("B4:E4").FillDown()
+        self.assertEqual(list(ws.Range("A4:F4").Value[0]), [30, 21, 22, 23, 24, 35])
+        self.assertFalse(ws.Range("E4").MergeCells)
+        self.assertEqual(ws.Range("E3").MergeArea.Address, "$E$3:$G$3")
+
+    def test_remove_duplicates_guesses_no_header_over_a_text_without_letters(self):
+        # Excel 16 (data_diff seed 902): AAPL over '10 is no header, so the row repeating the first goes
+        from yc.excel import xlGuess
+
+        ws = self.ws
+        ws.Range("A1").Formula = "=1+9"
+        ws.Range("B1").Value = "AAPL"
+        ws.Range("A2").Value = 20
+        ws.Range("B2").Formula = "'10"
+        ws.Range("A3").Formula = "=1+9"
+        ws.Range("B3").Value = "x"
+        ws.Range("A1:B3").RemoveDuplicates(1, xlGuess)
+        self.assertEqual(ws.Range("A3").Formula, "")
+
+    def test_a_chart_of_one_row_takes_only_leading_texts_for_labels(self):
+        # Excel 16 (measured 2026-12-03): 10, a, 5 is one series of three values; a, 10, 5 is the series a
+        ws = self.ws
+        sh = ws.Name
+        for row, formula in ((["10", "a", "5"], f"=SERIES(,,{sh}!$A$1:$C$1,1)"), (["a", "10", "5"], f"=SERIES({sh}!$A$1,,{sh}!$B$1:$C$1,1)")):
+            ws.Cells.Clear()
+            ws.Range("A1:C1").Value = [[float(x) if x[0].isdigit() else x for x in row]]
+            co = ws.Shapes.AddChart2(-1, 51, 300, 10, 300, 200)
+            co.Chart.SetSourceData(ws.Range("A1:C1"))
+            self.assertEqual(co.Chart.SeriesCollection(1).Formula, formula)
+            co.Delete()
+
+    def test_a_scatter_takes_no_x_from_a_line_with_text(self):
+        # Excel 16 (measured 2026-12-03): n/a, 2021 over 2021, 12.5 is two series by rows without X values
+        ws = self.ws
+        sh = ws.Name
+        ws.Range("A1:B2").Value = [["n/a", 2021], [2021, 12.5]]
+        co = ws.Shapes.AddChart2(-1, -4169, 300, 10, 300, 200)
+        co.Chart.SetSourceData(ws.Range("A1:B2"))
+        self.assertEqual([co.Chart.SeriesCollection(i).Formula for i in (1, 2)],
+                         [f"=SERIES(,,{sh}!$A$1:$B$1,1)", f"=SERIES(,,{sh}!$A$2:$B$2,2)"])
+        co.Delete()
+
+    def test_a_bubble_series_without_sizes_writes_one_per_point(self):
+        # Excel 16 (data_diff seed 902): two columns make a series whose sizes are {1,1,1,1}
+        ws = self.ws
+        sh = ws.Name
+        ws.Range("A1:B5").Value = [["H0", "H1"], [20, 100], [5, 20], [100, 12.5], [20, 12.5]]
+        co = ws.Shapes.AddChart2(-1, 15, 300, 10, 300, 200)
+        co.Chart.SetSourceData(ws.Range("A1:B5"))
+        self.assertEqual(co.Chart.SeriesCollection(1).Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{{1,1,1,1}})")
+        co.Delete()
+
 
 if __name__ == "__main__":
     unittest.main()
