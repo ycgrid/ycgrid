@@ -28,3 +28,4 @@
 7873  zh-TW  360  # New Name's error line pushed OK and Cancel under the dialog's edge
 8150  en  360  # Function Arguments grew a box for a repeating argument after it opened and cut OK and Cancel off
 8248  en  360  # a million =TEXT(NOW(),"yyyy") by Ctrl+Enter over a column: every request that read recalculated them
+9042  en  360  # the Python host restarted on a thread of its own while the UI started it for a formula: abort

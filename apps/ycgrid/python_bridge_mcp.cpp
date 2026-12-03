@@ -192,8 +192,16 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
     host_opened_ = false;
     no_project_ = false;  // a reload runs the folder's main.py
     std::string err;
-    StopHost("reload");
-    const bool started = StartHost(dir, &err);
+    // on the UI thread, as every other start: two starts at once assigned the host's reader thread twice (chaos seed
+    // 9042: std::terminate from std::thread::operator=)
+    auto res = std::make_shared<std::pair<bool, std::string>>(false, std::string());  // outlives a wait that times out
+    OnUi([this, dir, res](AppState&) {
+      StopHost("reload");
+      res->first = StartHost(dir, &res->second);
+      return MV();
+    });
+    const bool started = res->first;
+    err = res->second;
     if (!started) Log("[YCGrid]" + err, 1);
     const auto t0 = std::chrono::steady_clock::now();
     while (started && !host_opened_.load() && host_running_.load() &&

@@ -657,6 +657,37 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(f.AboveBelow, 5)
         fc.Delete()
 
+    def test_whole_lines_pasted_over_merged_cells_leave_them(self):
+        # Excel 16 (measured 2026-12-04, macro_diff seed 428 and 52 copies): a copy pasted over whole rows or columns
+        # that cut a merged cell fills every cell but the merged one's; what is pasted once (A3:H4, or a block the
+        # sheet's width doesn't divide) is refused when it cuts one
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, src, dst, refused in (("A4:B6", "G1", "3:4", False), ("A4:B6", "G1:H2", "3:4", False), ("B4:C6", "G1", "B:B", False),
+                                         ("A4:B6", "G1", "3:4,8:8", False), ("A4:B6", "G1", "A3:H4", True), ("C4:D4", "G1:I1", "4:4", True)):
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+                ws.Range("G1:I2").Value = [[7, 8, 9], [17, 18, 19]]
+                ws.Range(merge).Merge()
+                if refused:
+                    with self.assertRaises(YcError):
+                        ws.Range(src).Copy(Destination=ws.Range(dst))
+                    self.assertEqual(ws.Range("C3").Value, 33)
+                    continue
+                ws.Range(src).Copy(Destination=ws.Range(dst))
+                first = ws.Range(merge).Cells(1, 1)
+                self.assertTrue(first.MergeCells)
+                self.assertEqual(ws.Range(merge).MergeArea.Address, ws.Range(merge).Address)
+                self.assertEqual(first.Value, ws.Range(merge).Cells(1, 1).Value)
+        ws.Cells.Clear()
+        ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+        ws.Range("G1:H2").Value = [[7, 8], [17, 18]]
+        ws.Range("A4:B6").Merge()
+        ws.Range("G1:H2").Copy(Destination=ws.Range("3:4"))
+        self.assertEqual([ws.Range(a).Value for a in ("A3", "B3", "C3", "D3", "A4", "C4", "D4", "E4")], [7, 8, 7, 8, 41, 17, 18, 17])
+
 
 if __name__ == "__main__":
     unittest.main()
