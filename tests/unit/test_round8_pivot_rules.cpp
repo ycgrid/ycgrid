@@ -295,6 +295,28 @@ TEST_CASE("Round8 rules: Above n standard deviations uses the population's (STDE
   CHECK(Filled(t, "A4"));
 }
 
+TEST_CASE("Round8 rules: a value on a standard deviation's bound is taken (Excel 16, measured 2026-12-03)") {
+  // above / below one deviation: 3, 1 takes 3 above and 1 below; 2, 2 takes both; a range's only number is taken
+  const std::vector<std::pair<std::vector<const char*>, std::vector<bool>>> above = {
+      {{"3", "1"}, {true, false}}, {{"2", "2"}, {true, true}}, {{"3.14159", "x"}, {true, false}}, {{"3", "1", "2"}, {true, false, false}}};
+  for (const bool below : {false, true}) {
+    for (const auto& [vals, want] : above) {
+      yctest::Doc t;
+      for (size_t i = 0; i < vals.size(); ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), vals[i]);
+      auto r = Rule(model::CfType::AboveAverage, ("A1:A" + std::to_string(vals.size())).c_str());
+      r.std_dev = 1;
+      r.below = below;
+      t.d.AddCondFormat(t.sheet(), r);
+      for (size_t i = 0; i < vals.size(); ++i) {
+        INFO(below << " " << vals[0] << " " << i);
+        // below mirrors above around the average: 3, 1 takes 1; 3, 1, 2 takes 1; 2, 2 and a lone number all
+        const bool w = !below ? want[i] : (vals.size() == 2 && std::string(vals[1]) == "1" ? i == 1 : vals.size() == 3 ? i == 1 : want[i]);
+        CHECK(Filled(t, ("A" + std::to_string(i + 1)).c_str()) == w);
+      }
+    }
+  }
+}
+
 TEST_CASE("Round8 rules: text rules read the value, not the formatted text; errors match none") {
   yctest::Doc t;
   t.Set("A1", "1234");

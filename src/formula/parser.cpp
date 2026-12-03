@@ -586,14 +586,18 @@ class Parser {
         throw Failure{TR("An operator can't appear here: ") + t.text, t.pos};
       case TT::LParen: {
         Node inner = Expr(0);
-        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3))
+        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3)). Its operands are
+        // references: a constant there is refused as it is typed (Excel 16, measured 2026-12-03: =(1,A1),
+        // =SUM((1,2)) and =SUM((A1,"x")) raise, data_diff seed 905 wrote =(1,2) through Replace)
         while (Peek().t == TT::Comma) {
-          Next();
+          const size_t comma_at = Peek().pos;  // (no copy of the token in this frame)
+          ++p_;
           Node u;
           u.kind = NK::Binary;
           u.op = ',';
           u.kids.push_back(std::move(inner));
           u.kids.push_back(Expr(0));
+          RefuseUnionOf(u, comma_at);
           inner = std::move(u);
         }
         if (Next().t != TT::RParen) throw Failure{TR("Missing a right parenthesis"), t.pos};
@@ -920,6 +924,14 @@ class Parser {
     return n;
   }
 
+  // a union's operands are references; kept out of the recursive frame, whose size bounds the nesting a parse takes
+  // (a debug build's 100 parentheses overflowed the stack budget with the check written inline)
+#ifdef _MSC_VER
+  __declspec(noinline)
+#endif
+  static void RefuseUnionOf(const Node& u, size_t at) {
+    if (!CanBeReference(u.kids[0]) || !CanBeReference(u.kids[1])) throw Failure{TR("There's a problem with this formula."), at};
+  }
   // the arguments that take only a reference (Excel 16, measured 2026-11-15)
   static bool RefOnlyArg(std::string_view f, size_t i) {
     if (f == "ROW" || f == "COLUMN" || f == "OFFSET" || f == "AREAS" || f == "PHONETIC" || f == "COUNTBLANK" ||

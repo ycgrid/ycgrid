@@ -206,8 +206,15 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     // (a scan of every header for each try was quadratic over a table of 16,384 columns)
     int counter = 1;
     bool series = false;  // the column before was added and named by its series
+    // a header that holds text keeps it, the first of each name; the others are named after them, in column order:
+    // numbers, logicals and formulas (made text, keeping it when no text header holds it), blanks and repeated texts
+    // (Excel 16, measured 2026-12-03, data_diff seed 905: 20, 202, '20 are 202, 2023, 20; 20, a, a, '20 are 202, a, a3,
+    // 20). A header that isn't text doesn't keep its name from the others
     std::unordered_set<std::string> given_set, used_set;
-    for (const std::string& g : given) given_set.insert(UpperAscii(g));
+    std::vector<bool> keeps(n, false);
+    for (uint32_t j = 0; j < n; ++j) {
+      if (!not_text[j] && !given[j].empty()) keeps[j] = given_set.insert(UpperAscii(given[j])).second;
+    }
     auto taken = [&](const std::string& c) {
       const std::string u = UpperAscii(c);
       return given_set.count(u) != 0 || used_set.count(u) != 0;
@@ -239,7 +246,7 @@ void Document::SyncTableHeaders(uint32_t sheet) {
         do name = TR("Column") + std::to_string(counter++);  // in the UI's language, as Excel's
         while (taken(name));
         generated = true;
-      } else if (!generated && used_set.count(UpperAscii(name))) {
+      } else if (!generated && !keeps[j] && taken(name)) {
         // unique within the table
         const std::string base = name;
         counter = std::max(counter, 2);

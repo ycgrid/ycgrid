@@ -666,6 +666,16 @@ TEST_CASE("unit tests' formula claims checked against Excel 16: ADDRESS, the mat
     REQUIRE(t.Set("B1", "=ROW(INDIRECT(\"A3\"))"));  // a reference made by a function is fine
     CHECK(t.N("B1") == 3);
   }
+  SECTION("a union takes references only (Excel 16, measured 2026-12-03, data_diff seed 905)") {
+    for (const char* f : {"=(1,A1)", "=(A1,1)", "=SUM((1,2))", "=SUM((A1,\"x\"))", "=(A1,B1,TRUE)", "=+(1,2)"}) {
+      INFO(f);
+      CHECK_FALSE(t.Set("B1", f));
+    }
+    for (const char* f : {"=SUM((A2,C2))", "=AREAS((A2:B3,C4,INDEX(A1:A3,2)))", "=SUM((A2:A3,x))", "=-(A2,C2)"}) {
+      INFO(f);
+      CHECK(t.Set("B1", f));
+    }
+  }
 }
 
 TEST_CASE("doc_fuzz seeds 10280369, 10290940, 10270301: whatever lands in a table's header row is its text") {

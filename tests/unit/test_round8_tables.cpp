@@ -252,6 +252,30 @@ TEST_CASE("Round8 tables: headers become text, and repeated ones skip the names 
   CHECK(u.T("C1") == "Column4");
   CHECK(u.T("D1") == "A5");
   CHECK(u.T("E1") == "a2");
+  // the text headers keep their names first, the others are named after them in column order (Excel 16, measured
+  // 2026-12-03, data_diff seed 905)
+  const std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> cases = {
+      {{"20", "'20", "x"}, {"202", "20", "x"}},
+      {{"20", "202", "'20"}, {"202", "2023", "20"}},
+      {{"TRUE", "'TRUE", "x"}, {"TRUE2", "TRUE", "x"}},
+      {{"20", "", "'20", "x"}, {"202", "Column3", "20", "x"}},
+      {{"20", "", "'202", "'20"}, {"203", "Column4", "202", "20"}},
+      {{"20", "a", "a", "'20"}, {"202", "a", "a3", "20"}},
+      {{"20", "20", "x"}, {"20", "202", "x"}},
+  };
+  for (const auto& [in, want] : cases) {
+    yctest::Doc v;
+    for (size_t j = 0; j < in.size(); ++j) {
+      const std::string col(1, static_cast<char>('A' + j));
+      if (!in[j].empty()) v.Set((col + "1").c_str(), in[j]);
+      v.Set((col + "2").c_str(), "1");
+    }
+    REQUIRE(v.d.AddTable(v.sheet(), Rect{0, 0, 1, static_cast<uint32_t>(in.size() - 1)}, true, "", &err) != 0);
+    for (size_t j = 0; j < in.size(); ++j) {
+      INFO(in[0] << " " << j);
+      CHECK(v.T((std::string(1, static_cast<char>('A' + j)) + "1").c_str()) == want[j]);
+    }
+  }
 }
 
 TEST_CASE("Round8 tables: references to a deleted column or table are #REF!") {

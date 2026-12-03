@@ -386,10 +386,7 @@ class WorkbookCalculationTest(_Base):
         self.ws.Protect(UserInterfaceOnly=True)
         try:
             self.keys("g:A3|w:2")
-            try:
-                ui.command("HideDetail")  # a person's Hide Detail on a protected sheet: refused
-            except yc.errors.ProtectedError:
-                pass  # the refusal reaches the request when the engine answers before it returns
+            ui.command("HideDetail")  # a person's Hide Detail on a protected sheet: refused, in the Error Log (never raised)
             self.keys("w:6")
             self.assertFalse(self.ws.Rows(3).Hidden)
             self.ws.EnableOutlining = True

@@ -37,6 +37,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
   empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
   (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
+- A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
+  unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
+  merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
+- `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
+  `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
