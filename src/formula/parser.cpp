@@ -586,14 +586,17 @@ class Parser {
         throw Failure{TR("An operator can't appear here: ") + t.text, t.pos};
       case TT::LParen: {
         Node inner = Expr(0);
-        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3))
+        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3)). Its operands are
+        // references: a constant there is refused as it is typed (Excel 16, measured 2026-12-03: =(1,A1),
+        // =SUM((1,2)) and =SUM((A1,"x")) raise, data_diff seed 905 wrote =(1,2) through Replace)
         while (Peek().t == TT::Comma) {
-          Next();
+          const Tok comma = Next();
           Node u;
           u.kind = NK::Binary;
           u.op = ',';
           u.kids.push_back(std::move(inner));
           u.kids.push_back(Expr(0));
+          if (!CanBeReference(u.kids[0]) || !CanBeReference(u.kids[1])) throw Failure{TR("There's a problem with this formula."), comma.pos};
           inner = std::move(u);
         }
         if (Next().t != TT::RParen) throw Failure{TR("Missing a right parenthesis"), t.pos};

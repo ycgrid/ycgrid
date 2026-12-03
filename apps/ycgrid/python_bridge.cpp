@@ -4113,16 +4113,25 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // nothing (Excel 16, 374 fills measured 2026-12-01)
       if (const model::Sheet* s = d.S(sheet)) {
         Rect in{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), std::min(r.c1, core::kMaxCols - 1)};
+        const bool vert = dir == 0 || dir == 2;
         bool met = false;
+        uint32_t shift = 0;  // how far before the range the line taken in starts (a merged cell across its near side)
         for (bool grew = true; grew;) {
           grew = false;
           for (const Rect& mg : *s->merges) {
             if (!mg.Intersects(in)) continue;
-            const bool across = dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
+            const bool across = vert ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
             // in the line the fill takes in beside the range given (FillDown on B4:E4 copies row 3), a merged cell that
-            // crosses its side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's
-            // value in E4); one along the fill's way still stops it (A1:C1 left of FillRight on D1:D4: nothing, measured)
-            if (across && !(r == orig) && !mg.Intersects(orig)) continue;
+            // crosses its far side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's
+            // value in E4); one along the fill's way still stops it (A1:C1 left of FillRight on D1:D4: nothing, measured).
+            // One thicker than the line changes nothing, and one across its near side moves the line back to its own
+            // start: FillUp on B2:E2 under A3:C3 merged makes B2:D2 one merged cell of A3's value and E2 D3's (Excel 16,
+            // measured 2026-12-03, macro_diff seed 408)
+            if (across && !(r == orig) && !mg.Intersects(orig)) {
+              if (vert ? mg.r0 != mg.r1 : mg.c0 != mg.c1) return;
+              if (vert ? mg.c0 < in.c0 : mg.r0 < in.r0) shift = vert ? in.c0 - mg.c0 : in.r0 - mg.r0;
+              continue;
+            }
             met = true;
             if (in.Contains(mg)) continue;
             if (across) return;
@@ -4133,6 +4142,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (met) {
           if (d.FillKeysOverMerges(sheet, in, dir, true)) return;
           d.FillEdge(sheet, in, dir);
+          return;
+        }
+        if (shift) {
+          // the line from the merged cell's start, as long as the range, over every line of the range; the merged cells
+          // it cuts at its end are cut there too (A3:D3 read as A3:C3 makes C2:E2 one merged cell)
+          const Rect line = vert ? Rect{dir == 0 ? in.r0 : in.r1, in.c0 - shift, dir == 0 ? in.r0 : in.r1, in.c1 - shift}
+                                 : Rect{in.r0 - shift, dir == 1 ? in.c0 : in.c1, in.r1 - shift, dir == 1 ? in.c0 : in.c1};
+          engine::ClipData clip = d.Copy(sheet, line);
+          clip.carry_notes = false;
+          for (const Rect& mg : *s->merges) {
+            if (!mg.Intersects(line) || line.Contains(mg)) continue;
+            const Rect x{std::max(mg.r0, line.r0), std::max(mg.c0, line.c0), std::min(mg.r1, line.r1), std::min(mg.c1, line.c1)};
+            if (x.r0 != x.r1 || x.c0 != x.c1) clip.merges.push_back(Rect{x.r0 - line.r0, x.c0 - line.c0, x.r1 - line.r0, x.c1 - line.c0});
+          }
+          const Rect to = Rect{std::max(orig.r0, in.r0), std::max(orig.c0, in.c0), std::min(orig.r1, in.r1), std::min(orig.c1, in.c1)};
+          d.PasteRepeated(sheet, to.r0, to.c0, vert ? static_cast<uint32_t>(to.Rows()) : 1u, vert ? 1u : static_cast<uint32_t>(to.Cols()), clip);
           return;
         }
       }
@@ -4181,8 +4206,26 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           const std::vector<Rect> shown = engine::FilterShownRuns(*ts, {Clamp(*ts, dest)});
           if (!shown.empty() && shown[0].r0 > dest.r0) dest.r0 = std::min(shown[0].r0, ts->row_limit - static_cast<uint32_t>(std::min<uint64_t>(r.Rows(), ts->row_limit)));
         }
+        // a merged cell the cut takes whose old cells the destination covers comes out unmerged, its value moved (Excel
+        // 16, measured 2026-12-03 over 12 cuts, macro_diff seed 407: A1:E6 cut to B4 leaves A2:D4's value in B5 alone,
+        // cut to E1 keeps E2:H4 merged). Measured through Range.Cut only: the keys' Ctrl+X, Ctrl+V go through Windows'
+        // clipboard, which no probe touches
+        std::vector<Rect> undone;
+        if (dsheet == sheet) {
+          if (const model::Sheet* ss = d.S(sheet)) {
+            const Rect cl = Clamp(*ss, r);
+            const Rect to{dest.r0, dest.c0, dest.r0 + cl.r1 - cl.r0, dest.c0 + cl.c1 - cl.c0};
+            for (const Rect& mg : *ss->merges) {
+              if (cl.Contains(mg) && to.Intersects(mg))
+                undone.push_back(Rect{mg.r0 - cl.r0 + dest.r0, mg.c0 - cl.c0 + dest.c0, mg.r1 - cl.r0 + dest.r0, mg.c1 - cl.c0 + dest.c0});
+            }
+          }
+        }
         // like Excel: the cells move, and formulas that refer to them follow
-        if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
+        if (d.MoveCells(sheet, r, dsheet, dest.r0, dest.c0)) {
+          d.GrowTablesOver(dsheet, Rect{dest.r0, dest.c0, dest.r0 + static_cast<uint32_t>(r.Rows()) - 1, dest.c0 + static_cast<uint32_t>(r.Cols()) - 1});
+          for (const Rect& m : undone) d.Unmerge(dsheet, m);
+        }
         return;
       }
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
@@ -5648,7 +5691,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "ui.command") {
     const std::string id = p.GetStr("id");
-    return OnUi([id](AppState&) { return MV::Bool(ui::Commands().Execute(id)); });
+    // a ribbon command is the UI's: a refusal is said the UI's way (the message, the Error Log in a hidden instance),
+    // never raised to the script, as Excel's ExecuteMso with DisplayAlerts off. Counted for the request, it raised only
+    // when the engine refused before the request answered (data_diff case 2093: Fill Left beside a table, at random)
+    return OnUi([id](AppState&) {
+      engine::Engine::BlockScope own(std::make_shared<std::atomic<uint32_t>>(0));
+      return MV::Bool(ui::Commands().Execute(id));
+    });
   }
   // ---- RibbonX (custom_ribbon.cpp) ----
   if (m == "ribbon.value") {

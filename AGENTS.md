@@ -869,6 +869,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   on a range asks what it does to a merge it cuts. So do the questions about a range: the current region counts a
   merged cell that holds something as filled throughout (`CurrentRegion`), Go To Special gives it as an area of its
   own, and a method that takes "one cell" for its list takes one merged cell too (`_one_cell`, not `_cell_count`).
+  A rule about a merged cell is measured for each way it can lie against the operation: inside, across a near and a
+  far side, thicker than the line read. FillUp from a line a merged cell crosses read it cell by cell, which Excel does
+  only across the far side (across the near side the line starts at the merged cell, thicker it changes nothing;
+  `range.fill`), and a cut kept merged a cell whose old place the destination covered, where Excel unmerges it
+  (macro_diff seeds 407, 408).
 - `Document::Merge` is Excel's command: the first value in reading order goes to the upper-left cell and every cell
   takes that value cell's formats (measured). An importer records a file's merged areas with `AddMergedArea`, never
   `Merge`, or the cells the file saved under a merge lose their values and formats.
@@ -1608,6 +1613,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A bridge request whose work grows with the workbook (writing a file of it) runs on the bridge's thread from a
   snapshot, with only what needs the UI (the sheet shown) asked through `OnUi`: SaveCopyAs to `.csv` wrote a million
   rows inside `OnUi` and the window stood still for 1.9 s.
+- A request that posts work and answers before it runs (`ui.command`: the ribbon's commands post to the engine) can't
+  report what that work refuses: counted in its `BlockScope`, the refusal raised only when the engine was faster than the
+  reply, and data case 2093 failed at random. Such a request keeps its own scope (the UI says the refusal its way), or
+  waits for the work (`Sync`) before it answers.
 - A bridge request that fails raises (a `throw` or `E_APP` with the reason), never answers False: Python's `Save`,
   `SaveAs`, `SaveCopyAs` and `Close(SaveChanges=True)` ignored the answer, so a save that wrote nothing looked done.
   An error the UI's code would show as a message box during such a request goes into `AppState::quiet_error` (no box,

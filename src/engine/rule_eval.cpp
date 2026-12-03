@@ -457,7 +457,9 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
         const double sd = std::sqrt(ss / static_cast<double>(st.nums.size()));
         at = st.avg + (rule.below ? -1 : 1) * sd * rule.std_dev;
       }
-      const bool eq = rule.equal_average && rule.std_dev == 0;
+      // a standard deviation's bound takes the values on it: 2, 2 are both one deviation above (Excel 16, measured
+      // 2026-12-03: 3 of 3, 1 and a range's only number too, data_diff seed 905)
+      const bool eq = rule.equal_average || rule.std_dev > 0;
       if (rule.below ? !(eq ? x <= at : x < at) : !(eq ? x >= at : x > at)) return false;
       Apply(rule.fmt, out);
       return true;

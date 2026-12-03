@@ -510,6 +510,7 @@ ALLOWED = [
     ("*", "insert_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Insert Cells command"),
     ("*", "delete_row_keys", r"overlapping selections", "Excel 16 refuses Ctrl+- over areas that overlap (measured by keys 2026-12-01)"),
     ("*", "delete*", r"do that to a merged cell", "Excel 16 refuses Delete over whole rows or a Shift+click's area that cuts a merged cell (measured by clicks 2026-12-01)"),
+    ("*", "clear_*", r"do that to a merged cell", "Excel 16 changes nothing with Clear All or Clear Formats over a clicked row header that cuts a merged cell, as with Delete (measured 2026-12-03, ExecuteMso after a posted click; basics seq601732)"),
     ("*", "fill_handle", r"do that to a merged cell", "Excel 16 refuses a fill that ends inside a merged cell's repeat (measured: FillCutsMerge)"),
     ("*", "find", r"couldn't find", "Find searches the selection when several cells are selected: Excel says so too"),
     ("*", "replace_all", r"All done\. We made \d+ replacements|couldn't find anything to replace",

@@ -506,5 +506,72 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("C4").Formula, "")
 
 
+    def test_a_fill_from_a_line_a_merged_cell_crosses(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 408): the line a one-line fill takes in beside the range, crossed
+        # by a merged cell: thicker than the line, nothing changes; across its near side, the line starts at the merged
+        # cell (its value and its shape cut to the range); across its far side, cell by cell
+        ws = self.ws
+        cases = [
+            ("A3:C3", "B2:E2", "up", {"B2": 31, "C2": None, "D2": None, "E2": 34}, "$B$2:$D$2"),
+            ("A3:C3", "B2", "up", {"B2": 31}, "$B$2"),
+            ("A3:D3", "C2:E2", "up", {"C2": 31, "D2": None, "E2": None}, "$C$2:$E$2"),
+            ("A1:C1", "B2:E2", "down", {"B2": 11, "C2": None, "D2": None, "E2": 14}, "$B$2:$D$2"),
+            ("C1:C3", "D2:D5", "right", {"D2": 13, "D3": None, "D4": None, "D5": 43}, "$D$2:$D$4"),
+            ("A3:A4", "B4", "right", {"B4": 31, "B5": 52}, "$B$4"),
+            ("A2:D3", "A1", "up", {"A1": 11}, "$A$1"),
+            ("A2:B3", "A4", "down", {"A4": 41}, "$A$4"),
+            ("E2:G3", "B4:E4", "down", {"B4": 42, "E4": 45}, "$B$4"),
+            ("B5:C7", "D6:D8", "right", {"D6": 64, "D8": 84}, "$D$6"),
+            ("E3:G3", "B4:E4", "down", {"B4": 32, "E4": 35}, "$B$4"),
+        ]
+        for merge, target, way, want, area in cases:
+            with self.subTest(merge=merge, target=target):
+                ws.Cells.Clear()
+                ws.Range("A1:G8").Value = [[r * 10 + c for c in range(1, 8)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                rng = ws.Range(target)
+                {"up": rng.FillUp, "down": rng.FillDown, "right": rng.FillRight}[way]()
+                self.assertEqual({k: ws.Range(k).Value for k in want}, want)
+                self.assertEqual(ws.Range(target).Cells(1, 1).MergeArea.Address, area)
+
+
+    def test_a_cut_onto_its_merged_cells_old_place_unmerges_them(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 407): a merged cell inside a cut whose destination covers any
+        # of its old cells comes out unmerged, its value moved; a destination clear of it keeps it merged
+        ws = self.ws
+        cases = [
+            ("A2:D4", "A1:E6", "A2", "A3", "$A$3"),
+            ("A2:D4", "A1:E6", "B4", "B5", "$B$5"),
+            ("A2:D4", "A1:E6", "E1", "E2", "$E$2:$H$4"),
+            ("A2:D4", "A1:E6", "A7", "A8", "$A$8:$D$10"),
+            ("B2:C2", "A1:D3", "B3", "C4", "$C$4:$D$4"),
+            ("B2:C3", "A1:D4", "A2", "B3", "$B$3"),
+        ]
+        for merge, src, dst, chk, area in cases:
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+                ws.Range(merge).Merge()
+                anchor = ws.Range(merge).Cells(1, 1).Value
+                ws.Range(src).Cut(Destination=ws.Range(dst))
+                self.assertEqual(ws.Range(chk).MergeArea.Address, area)
+                self.assertEqual(ws.Range(chk).Value, anchor)
+
+
+    def test_a_ribbon_command_the_engine_refuses_never_raises(self):
+        # data_diff case 2093: Fill Left over B:C beside a table is refused (Excel 16 changes nothing either); the
+        # refusal raised from ui.command only when the engine answered before the request did, at random
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45]]
+        ws.ListObjects.Add(1, ws.Range("A1:D3"), None, 1)
+        for _ in range(20):
+            ws.Range("B:C").Select()
+            ui.command("FillLeft")
+            self.assertEqual(ws.Range("B2").Value, 10)
+        ws.ListObjects(1).Unlist()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -554,6 +554,13 @@ def mk_names(rng):
 def run_names(ws, q, M):
     put(ws, q["g"])
     wb = ws.Parent
+    # names an earlier case or section left (a run of every section once raised "The syntax of this name isn't
+    # correct" in all 400 cases, each section with names alone none): the case starts without any
+    for i in range(wb.Names.Count, 0, -1):
+        try:
+            wb.Names(i).Delete()
+        except Exception:
+            pass
     ws.Range("A1:C3").CreateNames(q["t"], q["l"], q["b"], q["r"])
     out = []
     for i in range(wb.Names.Count, 0, -1):
