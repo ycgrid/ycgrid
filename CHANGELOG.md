@@ -7,6 +7,60 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.13.0 (2026-12-04)
+
+This version is about the basics doing what Excel's do. Every change below was measured in Excel 16 first, through
+random key sequences, macro lines and data operations run side by side in Excel and YCGrid; the measured cases are
+replayed by the tests.
+
+### Changed
+- Python follows Excel's object model where YCGrid accepted what Excel refuses: `Range.Sort` with a key outside the
+  data, an `AboveBelow` outside 0 to 5, a formula or link written to a cell a merged cell hides (ignored), a copy
+  that cuts a merged cell pasted over its own cells, and a fill over areas that cut merged cells (does nothing). A
+  script that relied on the old results may need a change.
+
+### Fixed
+- Keys: Enter, Tab and Shift+arrows over selections, merged cells and whole rows go where Excel's go; any move but a
+  Tab ends the Tab chain; a click on a header ends an entry; a double-click on the fill handle fills as far as
+  Excel's; Ctrl+End stops at what is shown; Ctrl+- on the whole sheet deletes its rows without asking, and
+  Ctrl+Shift+= over whole rows or columns does nothing; an empty entry in an empty cell is no Undo step.
+- Typing: AutoComplete completes the first letter typed over a formula and offers entries of several lines; Formula
+  AutoCorrect moves a digit typed before a reference into its row; the caret never falls inside a character.
+- Whole rows and columns copy, cut and fill whole, past the used range, with their sizes, hidden states, outline
+  levels and formats; Remove Duplicates, UsedRange, Delete, Insert, Replace, filters and Create Names from Selection
+  over whole columns stop where Excel's do.
+- Merged cells: fills over and from them (a line a merged cell crosses, the fill handle over merged cells of one
+  size), Shift+arrows, formats, Offset, Go To Special and the current region treat a merged cell as Excel does; a
+  cut onto a merged cell's old place unmerges it, and whole rows copied through merged cells leave them.
+- Series: fractional steps of months and weekdays, growth series that go down, text series and a fill that goes on
+  from a run's trend line give Excel's values.
+- Filtered lists: writes, fills, copies and Fill Left over several areas leave the rows the filter hides; a filter
+  never hides a last row with a SUBTOTAL; Ctrl+Shift+L over selected cells filters their used part; criteria under a
+  label the list doesn't have are computed; Subtotal over a filtered list totals the groups it shows.
+- Tables: a paste, a cut, a drag or a fill beside a table grows it; a table made without headers takes the empty row
+  under its list; header names, ListColumns.Add, ListObjects.Add's guess and Remove Duplicates in a table follow
+  Excel.
+- Sorts keep outline groups, Subtotal lists and borders on their cells; the Sort object's and AutoFilter.Sort's
+  headers and sort fields work as Excel's.
+- Conditional formatting: all 24 rule types show what Excel shows (measured with DisplayFormat); a copied rule is a
+  rule of its own; a blank cell between two bounds, bounds of standard deviations and duplicate values with
+  wildcards are judged as Excel's. List validation from cells skips blank cells.
+- Charts: axes cross at zero with their labels beside them, gridlines, legends, gaps and overlaps, exploded pies and
+  doughnuts, data labels and trendlines look as Excel's, on the screen and in print; AddChart2 plots the selection
+  with its title; a chart of one row, scatter X values, bubble sizes and Series.Formula follow Excel.
+- Formats: Center Across Selection, Fill, Justify, Distributed, Shrink to Fit and accounting underlines are drawn;
+  General fits numbers to narrow columns; Merge & Center again uncenters; Ctrl+U makes a double underline single;
+  table and PivotTable styles are Excel's own definitions; theme colors, shapes' fills, text, dashes, arrowheads and
+  transparency show and print as Excel's; sparklines, data bars and icons of merged cells.
+- PivotTables: report layouts, subtotals on top, values on rows, value filters, items without data, repeated labels
+  and empty cells as Excel shows them; a report's name is unique on its sheet, so a recorded macro's TableName works.
+- Workbooks: frozen panes follow rows and columns inserted above them; Window.Split and a page break's Location read
+  as Excel's; new sheets go on numbering from every sheet made; a 3-D reference from a sheet whose name reads as a
+  cell is the two sheets; defining a name calculates only what uses it; Workbooks.OpenText of empty lines opens an
+  empty sheet; Goal Seek, Consolidate and Flash Fill give Excel's results.
+- Formulas: a formula and a Ctrl+Shift+Enter array that read each other settle as Excel's, or stay a circular
+  reference; a sum past the largest number no longer ends YCGrid; a union of constants is refused as in Excel.
+
 ## 0.12.1 (2026-11-30)
 
 ### Fixed
