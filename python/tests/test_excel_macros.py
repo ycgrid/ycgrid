@@ -43,7 +43,7 @@ class ExcelMacrosTest(unittest.TestCase):
                         exec(line, names)
                     except Exception as e:  # noqa: BLE001
                         raised = f"{type(e).__name__} {e}"
-                got = macro_diff.state(app, lambda o: o.Address)
+                got = macro_diff.state(app, lambda o: o.Address, kept_only=True)
                 diffs = [] if bool(raised) == case["raises"] else [f"raised: Excel {case['raises']} YCGrid {raised or 'nothing'}"]
                 for k in macro_diff.KEPT:
                     if k == "sel" and any("Merge" in x for x in case["lines"]):

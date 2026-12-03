@@ -39,4 +39,12 @@ inline std::string_view Utf8First(std::string_view s, size_t max_chars) {
   return s;
 }
 
+// a caret in s: clamped to it and on a character's first byte (a caret kept from an older text fell inside a Chinese
+// character, and text typed there made the entry invalid UTF-8: chaos seed 8851)
+inline int Utf8Caret(std::string_view s, int pos) {
+  int p = pos < 0 ? 0 : pos > static_cast<int>(s.size()) ? static_cast<int>(s.size()) : pos;
+  while (p > 0 && p < static_cast<int>(s.size()) && !Utf8Lead(static_cast<unsigned char>(s[static_cast<size_t>(p)]))) --p;
+  return p;
+}
+
 }  // namespace yc::core

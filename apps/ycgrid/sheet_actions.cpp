@@ -2093,6 +2093,15 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     }
   }
   if (what == 0) {
+    // whole columns with whole rows (B:C and 4:4): Excel 16 does nothing and says nothing (measured by keys 2026-12-03)
+    if (sh && areas.size() > 1) {
+      bool rows = false, cols = false;
+      for (const Rect& x : areas) {
+        rows = rows || (x.c0 == 0 && x.c1 >= sh->col_limit - 1 && !(x.r0 == 0 && x.r1 >= sh->row_limit - 1));
+        cols = cols || (x.r0 == 0 && x.r1 >= sh->row_limit - 1 && !(x.c0 == 0 && x.c1 >= sh->col_limit - 1));
+      }
+      if (rows && cols) return;
+    }
     for (size_t i = 0; i < areas.size(); ++i) {
       for (size_t k = i + 1; k < areas.size(); ++k) {
         if (areas[i].Intersects(areas[k])) return s.ShowMessage("YCGrid", TR("Cannot use that command on overlapping selections."));
@@ -2110,8 +2119,10 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     else if (paste_in) {
       s.OpenDialog(Dialog::InsertCells);  // Insert Paste: shift the cells right or down
       return;
-    } else if (mode == render::SelectMode::Rows || (all_cols && !all_rows)) what = 1;
-    else if (mode == render::SelectMode::Cols || (all_rows && !all_cols)) what = 2;
+    } else if (mode == render::SelectMode::Rows || (all_cols && !all_rows) || (!insert && all_rows && all_cols)) {
+      // (the whole sheet: Ctrl+- deletes its rows without asking, Excel 16 measured by keys 2026-12-03)
+      what = 1;
+    } else if (mode == render::SelectMode::Cols || (all_rows && !all_cols)) what = 2;
     else {
       s.OpenDialog(insert ? Dialog::InsertCells : Dialog::DeleteCells);
       return;
