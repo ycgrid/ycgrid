@@ -4286,6 +4286,58 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // a merged area the pasted cells cover part of: Excel 16 refuses the copy (measured: J2:K3 merged copied to E4
       // over F3:G5 merged, "We can't do that to a merged cell"), as YCGrid's own paste does; a cut goes through
       if (const model::Sheet* ds = d.S(dsheet)) {
+        // a copy that cuts a merged cell, pasted over its own cells: Excel 16 refuses it (measured 2026-12-03 over 13
+        // copies, macro_diff seed 426: A2:D6 under A1:D2 merged copied to B4 raises, to G4 it goes through)
+        if (const model::Sheet* ss0 = d.S(sheet); ss0 && dsheet == sheet && out.Intersects(Clamp(*ss0, r)) && engine::CutsMerge(*ss0, Clamp(*ss0, r))) {
+          cuts_merge = true;
+          return;
+        }
+        // whole rows copied once: the cells of a merged cell the copied rows or the rows pasted over cut are left as they
+        // are, the rest pasted (Excel 16, measured 2026-12-03, macro_diff seed 426: 8:8 copied to A3 under B2:C3 merged
+        // writes A3, D3 and E3; part of a row, A8:E8, is refused as below)
+        const model::Sheet* ss = d.S(sheet);
+        if (ss && tile_r == 1 && tile_c == 1 && r.c0 == 0 && r.c1 >= core::kMaxCols - 1 && dest.c0 == 0) {
+          const Rect src = Clamp(*ss, r);
+          std::vector<Rect> skip;
+          for (const Rect& mg : *ss->merges) {
+            if (!mg.Intersects(src) || src.Contains(mg)) continue;
+            const uint32_t a = std::max(mg.r0, src.r0) - src.r0 + dest.r0, b = std::min(mg.r1, src.r1) - src.r0 + dest.r0;
+            if (b <= out.r1) skip.push_back(Rect{a, mg.c0, b, mg.c1});
+          }
+          for (const Rect& mg : *ds->merges) {
+            if (mg.Intersects(out) && !out.Contains(mg)) skip.push_back(Rect{std::max(mg.r0, out.r0), mg.c0, std::min(mg.r1, out.r1), mg.c1});
+          }
+          if (!skip.empty()) {
+            // the destination by column bands, each without the rows skipped there
+            std::vector<uint32_t> cuts{out.c0, out.c1 + 1};
+            for (const Rect& k : skip) cuts.push_back(k.c0), cuts.push_back(k.c1 + 1);
+            std::sort(cuts.begin(), cuts.end());
+            cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+            for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+              const uint32_t c0 = cuts[i], c1 = cuts[i + 1] - 1;
+              if (c0 < out.c0 || c1 > out.c1) continue;
+              uint32_t at = out.r0;
+              std::vector<Rect> here;
+              for (const Rect& k : skip) {
+                if (k.c0 <= c0 && k.c1 >= c1) here.push_back(k);
+              }
+              std::sort(here.begin(), here.end(), [](const Rect& x, const Rect& y) { return x.r0 < y.r0; });
+              auto paste = [&](uint32_t r0, uint32_t r1) {
+                if (r0 > r1) return;
+                engine::ClipData part = d.Copy(sheet, Rect{r0 - dest.r0 + src.r0, c0, r1 - dest.r0 + src.r0, c1});
+                part.carry_notes = true;
+                d.PasteRepeated(dsheet, r0, c0, 1, 1, part);
+              };
+              for (const Rect& k : here) {
+                if (k.r0 > at) paste(at, k.r0 - 1);
+                at = std::max(at, k.r1 + 1);
+              }
+              paste(at, out.r1);
+            }
+            d.GrowTablesOver(dsheet, out);
+            return;
+          }
+        }
         if (engine::CutsMerge(*ds, out)) {
           cuts_merge = true;
           return;

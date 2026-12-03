@@ -351,8 +351,20 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // an operand that is an error (=1/0) matches no cell, not even a blank one (Excel)
       const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
       if (a.IsError() || (two && b.IsError())) return false;
-      // blank cells compare as 0 with numbers (Excel behavior) and as "" with text
-      if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) return false;
+      // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
+      // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
+      // 2026-12-03 over 56 rules, data_diff seed 906)
+      if (v.IsEmpty() && two) {
+        auto as = [](const Value& x) { return x.IsString() ? Value::String("") : Value::Number(0); };
+        bool o1 = true, o2 = true, o3 = true, o4 = true;
+        const bool ge_a = formula::Evaluator::Compare(as(a), a, &o1) >= 0, le_b = formula::Evaluator::Compare(as(b), b, &o2) <= 0;
+        const bool ge_b = formula::Evaluator::Compare(as(b), b, &o3) >= 0, le_a = formula::Evaluator::Compare(as(a), a, &o4) <= 0;
+        if (!o1 || !o2 || !o3 || !o4) return false;
+        const bool in = (ge_a && le_b) || (ge_b && le_a);
+        if (rule.op == CmpOp::Between ? !in : in) return false;
+      } else if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) {
+        return false;
+      }
       Apply(rule.fmt, out);
       return true;
     }
@@ -801,11 +813,13 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       std::vector<Value> item_values;
       const auto items = ValidationList(wb, sheet, rule, r, c, &item_values);
       // the value is checked, not the text that produced it (="b" is b, '1 is the text 1)
-      // a blank (with Ignore blank off) is in no list, a list of cells with a blank one neither (measured)
-      if (v.IsError() || v.IsEmpty()) return fail(TR("The value isn't in the list."));
       std::string_view f1 = rule.formula1;
       while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
       const bool from_cells = !f1.empty() && f1.front() == '=';
+      // a blank (with Ignore blank off) is in no typed list and in no list's blank cells; it is 0 to a list of cells,
+      // in it when a cell holds 0 (Excel 16, measured 2026-12-03, data_diff seed 906)
+      if (v.IsEmpty() && from_cells) v = Value::Number(0);
+      if (v.IsError() || v.IsEmpty()) return fail(TR("The value isn't in the list."));
       if (!v.IsNumeric() && !from_cells) {
         // a typed list matches with case: spaces around the entry and before an item don't count, those after an item
         // do (Excel 16, measured: "aapl" isn't in "AAPL,MSFT", " AAPL" is and MSFT is in "AAPL, MSFT"; AAPL isn't in
@@ -821,6 +835,8 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
           // a list of cells: text matches text (the text 3 isn't the number 3) and TRUE matches TRUE; a typed list
           // ("1,2,3", "TRUE,FALSE") holds texts: '1 and the text TRUE are in it (Excel)
           if (from_cells && i < item_values.size() && item_values[i].IsNumeric()) continue;
+          // a blank cell of the list is no item: ="" isn't in it (a cell holding ="" is)
+          if (from_cells && i < item_values.size() && item_values[i].IsEmpty()) continue;
           if (from_cells && i < item_values.size() && v.IsBool() != item_values[i].IsBool()) continue;
           if (Lower(items[i]) == t) return true;
         }

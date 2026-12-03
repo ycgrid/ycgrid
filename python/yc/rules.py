@@ -499,6 +499,8 @@ class FormatCondition:
     @AboveBelow.setter
     def AboveBelow(self, v):  # noqa: N802
         v = int(v)
+        if not 0 <= v <= 5:  # Excel 16 refuses any other value (measured)
+            raise ApplicationDefinedError()
         std = self._get().get("std_dev") or 1
         self._set(below=v in (1, 3, 5), equal_average=v in (2, 3), std_dev=std if v in (4, 5) else 0)
 
