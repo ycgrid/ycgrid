@@ -4840,7 +4840,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         Rect rect = areas.empty() ? Rect{} : areas[0];
         if (const model::Sheet* ts = d.S(sheet); ts && p.GetBool("guess", false) && areas.size() == 1) {
           Rect box = rect, used;
-          const bool some = engine::UsedArea(*ts, &used) && used.Intersects(rect);
+          // (whole columns or rows only: A1:A4 with A4 blank stays A1:A4, data_diff seed 900, measured 2026-12-03)
+          const bool lines = (rect.r0 == 0 && rect.r1 >= ts->row_limit - 1) || (rect.c0 == 0 && rect.c1 >= ts->col_limit - 1);
+          const bool some = lines && engine::UsedArea(*ts, &used) && used.Intersects(rect);
           if (some) box = Rect{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
           headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
           bool text = false, number = false, blank = false;

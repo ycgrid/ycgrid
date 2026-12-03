@@ -654,3 +654,5 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-03,data_diff,900,real,wrong-result,fixed,"Replace went on past a cell its new text made a formula it couldn't read; Excel stops there and leaves the cells after it",tests/unit/test_parity_data.cpp
 2026-12-03,basics,5882,real,message,fixed,"Ctrl+Shift+= over whole columns and a whole row said the selections overlap; Excel does nothing and says nothing",scripts/basics.py
 2026-12-03,chaos,8851,real,crash,fixed,"Text typed at a caret kept from an older text went inside a Chinese character, and the entry became invalid UTF-8 (ui.state failed to decode); a caret lands on a character's first byte",tests/unit/test_utf8.cpp
+2026-12-03,data_diff,900,real,wrong-result,fixed,"ListObjects.Add with xlGuess over a range ending in a blank row cut the row off; Excel keeps it (only whole columns are cut to what they hold)",tests/data/excel_data_measured.json
+2026-12-03,data_diff,900,tool,-,fixed,"data_diff's fixture wrote only the files it was given and would have thrown the measured cases away; it adds to them now",scripts/data_diff.py

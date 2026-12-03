@@ -863,8 +863,13 @@ def run(side, out, args):
 
 def fixture(out, files):
     """Measured cases for tests.test_excel_data: section, case, Excel's result. `known` marks those YCGrid doesn't match
-    (or a regional setting decides); written by the test run with YC_DATA_MARK=1."""
+    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in `out` stay, with
+    their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away)."""
     cases, seen = [], set()
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as fh:
+            cases = json.load(fh)
+        seen = {c["section"] + json.dumps(c["q"]) for c in cases}
     for f in files:
         with open(f, encoding="utf-8") as fh:
             data = json.load(fh)
