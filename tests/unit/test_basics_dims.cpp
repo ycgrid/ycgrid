@@ -1532,3 +1532,19 @@ TEST_CASE("Fill: Ctrl+D under a merged block down to the sheet's end repeats it 
   CHECK(t.d.S(sh)->merges->size() == 1);
   CHECK(t.d.GetValue(sh, 10, 1).IsEmpty());
 }
+
+TEST_CASE("RowLimit set back after the sheet grew and was cleared") {
+  // data_diff's reset: an insertion over the last row grew the sheet to 2,097,152 rows; cleared, RowLimit = 1048576 kept
+  // 1,048,577 rows (the `used` bound only grows), and End(xlDown) in the next cases went past Excel's last row
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetInput(sh, 1048575, 0, "1");
+  t.d.InsertRows(sh, 1048575, 1);
+  REQUIRE(t.d.S(sh)->row_limit == 2097152u);
+  t.d.ClearAll(sh, yc::core::Rect{0, 0, t.d.S(sh)->row_limit - 1, yc::core::kMaxCols - 1});
+  t.d.SetRowLimit(sh, 1048576);
+  CHECK(t.d.S(sh)->row_limit == 1048576u);
+  t.d.SetInput(sh, 9, 0, "5");
+  t.d.SetRowLimit(sh, 5);  // never below what the sheet holds
+  CHECK(t.d.S(sh)->row_limit == 10u);
+}

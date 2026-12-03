@@ -313,6 +313,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   what reads it (ListObjects.Add's xlGuess, Ctrl+End) answered for them. data_diff's tables were measured that way,
   a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
   its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
+  YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
+  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back). A case that passes alone and
+  fails in the replay is such state: run the replay from the start up to it before marking it known.
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
