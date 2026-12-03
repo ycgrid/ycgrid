@@ -201,6 +201,15 @@ def case_for(seed, n, k, clicks=False):
     return {"n": n, "sheet": sheet, "start": start, "ops": ops}
 
 
+def own_cell_click(tokens, n, ws, edited):
+    """A click on the cell being typed into (its merged area): it lands in the editor over the cell for a person, and one
+    posted to Excel's sheet window passes under the editor and pointed at the cell (=D4 in D4, seed 7600), so neither
+    side clicks it."""
+    what, where = (tokens[n].split(":") + ["", ""])[1:3]
+    typing = any(t.startswith("'") or t == "F2" for t in tokens[:n])
+    return typing and what in ("cell", "dbl") and ws.Range(where).MergeArea.Address() == edited
+
+
 # --- Excel ---
 
 class Keys:
@@ -289,11 +298,7 @@ class Keys:
         for n, tok in enumerate(tokens):
             if not tok.startswith("M:"):
                 continue
-            # a click on the cell being typed into lands in the editor over it for a person (the caret moves); one posted
-            # to the sheet window passes under the editor and pointed at the cell (=D4 in D4, seed 7600): not clicked
-            typing = any(t.startswith("'") or t == "F2" for t in tokens[:n])
-            what, where, _ = (tok.split(":") + ["", ""])[1:4]
-            if typing and what in ("cell", "dbl") and ws.Range(where).MergeArea.Address() == edited:
+            if own_cell_click(tokens, n, ws, edited):
                 self.places[tok] = None
                 continue
             if win.ScrollRow != 1 or win.ScrollColumn != 1:
@@ -532,9 +537,11 @@ def replay(c, last_only=False):
         made, avail, redo = ui.state()["undo"]["made"], 0, 0  # the case's own steps, and those it undid
         for n_op, op in enumerate(c["ops"]):
             steps = []
-            for tok in OPS[op].split():
+            toks = OPS[op].split()
+            edited = excel.ActiveCell.MergeArea.Address() if any(t.startswith("M:") for t in toks) else ""
+            for i_tok, tok in enumerate(toks):
                 if tok.startswith("M:"):
-                    steps += click_steps(tok, ui)
+                    steps += ["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)
                 elif tok.startswith("'"):
                     steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
                 else:
@@ -556,7 +563,7 @@ def replay(c, last_only=False):
             steps = keep or ["w:1"]
             if any(x.startswith("m:") for x in steps) and excel.ActiveWindow.ScrollRow + excel.ActiveWindow.ScrollColumn != 2:
                 excel.ActiveWindow.ScrollRow = excel.ActiveWindow.ScrollColumn = 1
-                steps = [x for tok in OPS[op].split() for x in (click_steps(tok, ui) if tok.startswith("M:") else
+                steps = [x for i_tok, tok in enumerate(toks) for x in ((["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)) if tok.startswith("M:") else
                          ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
             conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
             st = ui.state()

@@ -346,6 +346,26 @@ TEST_CASE("Round8 rules: duplicates take text that reads as a number for the num
   CHECK(Filled(t, "C2"));
 }
 
+TEST_CASE("Round8 rules: a text with wildcards counts itself and the texts it matches (Excel 16, data_diff seed 904)") {
+  yctest::Doc t;
+  t.Set("A1", "~q");
+  t.Set("A2", "a*c");
+  t.Set("A3", "abc");
+  t.Set("A4", "MSFT");
+  t.d.AddCondFormat(t.sheet(), Rule(model::CfType::Unique, "A1:A4"));  // duplicates
+  CHECK_FALSE(Filled(t, "A1"));  // ~q, a pattern for q, is still its own one cell
+  CHECK(Filled(t, "A2"));        // a*c meets abc
+  CHECK_FALSE(Filled(t, "A4"));
+  yctest::Doc u;
+  u.Set("A1", "~q");
+  u.Set("A2", "MSFT");
+  model::CfRule uniq = Rule(model::CfType::Unique, "A1:A2");
+  uniq.duplicate = false;
+  u.d.AddCondFormat(u.sheet(), uniq);
+  CHECK(Filled(u, "A1"));
+  CHECK(Filled(u, "A2"));
+}
+
 TEST_CASE("Round8 rules: color scales color their ends first, and a minimum above the maximum still grades") {
   auto scale = [](const char* range, int points) {
     model::CfRule r;

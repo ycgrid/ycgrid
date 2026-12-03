@@ -468,10 +468,12 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       auto it = st.counts.find(KeyOf(v));
       int n = it == st.counts.end() ? 0 : it->second;
       // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
+      // (the cell's own text counts as itself: ~q, which as a pattern is a q, is unique among texts without a q, Excel 16,
+      // data_diff seed 904)
       if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
-        n = 0;
+        const std::string own = KeyOf(v);
         for (const auto& [key, count] : st.counts) {
-          if (key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
         }
       }
       if (rule.duplicate ? n < 2 : n != 1) return false;

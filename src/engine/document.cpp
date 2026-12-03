@@ -2,6 +2,7 @@
 // document.cpp - cell contents, formula registration, recalculation, transactions and undo
 #include "engine/document.h"
 #include "engine/external.h"
+#include "engine/navigate.h"
 #include "core/i18n.h"
 
 #include "core/parallel.h"
@@ -916,7 +917,9 @@ void Document::SetRowLimit(uint32_t sheet, uint32_t rows) {
   Sheet* s = M(sheet);
   if (!s) return;
   rows = std::clamp<uint32_t>(rows, 1, core::kMaxRows);
-  if (s->has_used && rows <= s->used.r1) rows = s->used.r1 + 1;
+  // what the sheet holds now, not `used`, which only grows: cleared after it grew to 2,097,152 rows, RowLimit = 1048576
+  // kept 1,048,577 (data_diff's reset between cases)
+  if (Rect held; UsedArea(*s, &held) && rows <= held.r1) rows = held.r1 + 1;
   NoteTouched();
   s->row_limit = rows;
 }
