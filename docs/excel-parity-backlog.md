@@ -68,6 +68,12 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Typing an amount into a percent cell (`$7` into a `0%` cell): Excel 16 divides it too and gives it the currency
   format (0.07, shown `$0`; `-$5` is -0.05), measured by keys 2026-11-29; YCGrid stores 7 in the currency format, as
   typed into any other cell. Rare, and Excel's result looks like an accident of its automatic percent entry: to decide.
+- A formula typed that closes a cycle shows its range's first error in Excel 16 when the error comes before its own
+  cell in reading order (`=SUM(B:D)` in B3 with `#REF!` in C2 is #REF!: SUM stops there and never reads B3); YCGrid
+  finds the cycle when it reads the range and shows 0 (key_diff seed 7600). Deep in how ranges are read; rare.
+- Charts: a block whose first row and first column are both wholly blank (blank, blank, blank / blank, H, 1 / blank,
+  a, 2) takes one row and one column of labels in Excel 16 (two series by rows, B2:C2 and B3:C3), where YCGrid's
+  blank corner takes every blank under and beside it (data_diff seed 903, measured on a new sheet 2026-12-03).
 - Charts: a bubble chart over a block other than X | Y | sizes columns with rows (one row, two columns, three rows,
   four columns of one row) groups its lines another way in Excel 16: it plots three rows by rows (X, Y, sizes),
   pairs four columns of one row as Y and sizes without X, and takes a text or date first cell as a Y value
@@ -234,6 +240,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
   28 formats). The built-ins are the region's: Taiwan's are yyyy/m/d, hh:mm, hh:mm:ss, m/d/yy, d-mmm, mmm-yy, mm:ss,
   so m/d/yyyy, h:mm, h:mm:ss and h:mm AM/PM keep their format there, where US Excel's built-ins (YCGrid's) replace them.
+- A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
+  second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
+  (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
 - A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
   quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'

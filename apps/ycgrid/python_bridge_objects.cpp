@@ -2344,7 +2344,8 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         }
         d.UpdateChart(sheet, id, [&](ChartObj& x) { x.pivot.clear(); });
         ChartObj tmp = *c;
-        BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, ChartByRows(p, d.wb(), *d.S(sid), areas, tmp.type));
+        // nothing to chart there (one blank cell): no series, as Excel 16's SetSourceData leaves (measured 2026-12-03)
+        if (!BuildSeriesFromAreas(d.wb(), *d.S(sid), areas, tmp.type, &tmp, ChartByRows(p, d.wb(), *d.S(sid), areas, tmp.type))) tmp.series.clear();
         if (tmp.series.size() != 1 && tmp.title.empty()) tmp.has_title = false;
         KeepSeriesFormat(c->series, &tmp.series);
         d.UpdateChart(sheet, id, [&](ChartObj& x) {

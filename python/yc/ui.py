@@ -4439,8 +4439,12 @@ class Chart:
 
     @property
     def PlotBy(self):  # noqa: N802
-        """xlRows (1) or xlColumns (2): whether the series come from the rows or the columns of the data range."""
-        return 1 if self._get().get("plot_by_rows") else 2
+        """xlRows (1) or xlColumns (2): whether the series come from the rows or the columns of the data range; 0 for a
+        chart without series (Excel 16, measured 2026-12-03)."""
+        c = self._get()
+        if not c.get("series"):
+            return 0
+        return 1 if c.get("plot_by_rows") else 2
 
     @PlotBy.setter
     def PlotBy(self, v):  # noqa: N802

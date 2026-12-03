@@ -6821,14 +6821,16 @@ namespace {
 // the block of rows and columns a chart's data range takes (cut to the used range)
 bool ChartBlock(const model::Sheet& sh, std::vector<Rect>* areas_io, std::vector<uint32_t>* rows, std::vector<uint32_t>* cols) {
   std::vector<Rect>& areas = *areas_io;
+  // whole columns or rows are cut to the used range; a range of cells is charted as given, its blank last row or column
+  // too (Excel 16, measured 2026-12-03 on new sheets: H, 1 / a, 2 / blank, blank is two series of three points)
   for (Rect& r : areas) {
-    if (sh.has_used) {
-      r.r1 = std::min(r.r1, sh.used.r1);
-      r.c1 = std::min(r.c1, sh.used.c1);
-    }
+    if (sh.has_used && r.r0 == 0 && r.r1 >= sh.row_limit - 1) r.r1 = std::min(r.r1, sh.used.r1);
+    if (sh.has_used && r.c0 == 0 && r.c1 >= sh.col_limit - 1) r.c1 = std::min(r.c1, sh.used.c1);
   }
   areas.erase(std::remove_if(areas.begin(), areas.end(), [](const Rect& r) { return r.r1 < r.r0 || r.c1 < r.c0; }), areas.end());
   if (areas.empty()) return false;
+  // one blank cell has nothing to chart: no series (measured, column and scatter charts)
+  if (areas.size() == 1 && areas[0].IsCell() && sh.GetValue(areas[0].r0, areas[0].c0).IsEmpty() && !sh.GetFormula(areas[0].r0, areas[0].c0)) return false;
   // areas side by side (the same rows: Ctrl+selected X and Y columns) or one above the other (the same columns) form
   // one block; others: the box around them
   bool same_rows = true, same_cols = true;

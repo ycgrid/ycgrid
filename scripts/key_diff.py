@@ -193,6 +193,10 @@ def case_for(seed, n, k, clicks=False):
             op = rng.choice(list(EDITS))
         while op in LAST_CELL and any(o in SHRINKS for o in ops):  # Excel's last cell stays where it was until a save
             op = rng.choice(list(MOVES))
+        # an outline's symbols take a margin beside the headers that Excel's places for clicks (`prepare`) don't know:
+        # a click after grouping landed a column or row early (=A6 for B6, seed 7600)
+        while clicks and op.startswith("group"):
+            op = rng.choice(list(EDITS))
         ops.append(op)
     return {"n": n, "sheet": sheet, "start": start, "ops": ops}
 
@@ -281,8 +285,16 @@ class Keys:
         self.places = {}
         k = 4 / 3
         ws, win = self.xl.ActiveSheet, self.xl.ActiveWindow
-        for tok in tokens:
+        edited = self.xl.ActiveCell.MergeArea.Address()
+        for n, tok in enumerate(tokens):
             if not tok.startswith("M:"):
+                continue
+            # a click on the cell being typed into lands in the editor over it for a person (the caret moves); one posted
+            # to the sheet window passes under the editor and pointed at the cell (=D4 in D4, seed 7600): not clicked
+            typing = any(t.startswith("'") or t == "F2" for t in tokens[:n])
+            what, where, _ = (tok.split(":") + ["", ""])[1:4]
+            if typing and what in ("cell", "dbl") and ws.Range(where).MergeArea.Address() == edited:
+                self.places[tok] = None
                 continue
             if win.ScrollRow != 1 or win.ScrollColumn != 1:
                 win.ScrollRow = win.ScrollColumn = 1
