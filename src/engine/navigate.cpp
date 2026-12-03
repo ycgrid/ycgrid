@@ -568,6 +568,21 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
     }
   }
   if (whole.empty()) return CellsToRects(std::move(cells));
+  // the areas the cells make with every cell of the merged cells, kept when none cuts one: a merged cell inside a block
+  // is part of it (measured 2026-12-03, macro_diff seed 425: around C4:D5 the constants of rows 4:6 are $A$4:$D$6)
+  {
+    std::vector<core::CellPos> all = cells;
+    for (const core::Rect& m : whole) {
+      for (uint32_t r = m.r0; r <= m.r1; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1; ++c) all.push_back({r, c});
+      }
+    }
+    std::vector<core::Rect> blocks = CellsToRects(std::move(all));
+    const bool cut = std::any_of(blocks.begin(), blocks.end(), [&](const core::Rect& b) {
+      return std::any_of(whole.begin(), whole.end(), [&](const core::Rect& m) { return b.Intersects(m) && !b.Contains(m); });
+    });
+    if (!cut) return blocks;
+  }
   std::vector<core::Rect> rects = CellsToRects(std::move(cells));
   rects.insert(rects.end(), whole.begin(), whole.end());
   // a merged cell under or over a run of its columns is one area with it (B2:C2 over B3:C4 is $B$2:$C$4, measured)

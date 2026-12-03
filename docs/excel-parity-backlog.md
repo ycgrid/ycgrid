@@ -33,7 +33,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
   filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
   (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
-  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02).
+  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02). One source cell fills cell by
+  cell in Excel too, and a formula with another reference that is `#REF!` in every filled cell (`=B2*2+A2`) does as
+  well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay on the sheet agree (macro_diff seed 411, 2026-12-03).
 - Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
   empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
   (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.

@@ -10,6 +10,7 @@
 #include "commands/command_registry.h"
 #include "dock/dock_layout.h"
 #include "engine/navigate.h"
+#include "engine/tile_iter.h"
 #include "formula/datetime.h"
 #include "icons/yc_icons.h"
 #include "ribbon/ribbon.h"
@@ -744,7 +745,31 @@ void RegisterCommands(AppState& s) {
     std::optional<model::HAlign> first;
     for (const Rect& a0 : FormatAreas(s)) {
       const Rect a{a0.r0, a0.c0, std::min(a0.r1, sh->row_limit - 1), std::min(a0.c1, core::kMaxCols - 1)};
-      if (a.Count() > 100'000) return false;  // (a block that large holds cells nobody indented)
+      if (a.Count() > 100'000) {
+        // whole columns or rows: the lines' own alignments and those of the cells that hold a style of their own (Excel
+        // 16, measured 2026-12-03: Wrap Text or Top Align over B:C takes C4's indent away; a block this large was skipped)
+        auto see = [&](uint32_t style) {
+          const model::HAlign h = styles.Get(style).halign;
+          const bool differs = first && *first != h;
+          first = h;
+          return differs;
+        };
+        bool all_cols = true;
+        for (uint32_t c = a.c0; c <= a.c1 && all_cols; ++c) all_cols = sh->col_styles->count(c) != 0;
+        if (!all_cols && see(0)) return true;
+        for (auto it = sh->col_styles->lower_bound(a.c0); it != sh->col_styles->end() && it->first <= a.c1; ++it) {
+          if (see(it->second)) return true;
+        }
+        for (auto it = sh->row_styles->lower_bound(a.r0); it != sh->row_styles->end() && it->first <= a.r1; ++it) {
+          if (see(it->second)) return true;
+        }
+        bool mixed = false;
+        engine::ForEachCellInTiles(sh->meta, a, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t i) {
+          if (!mixed && t.style[i]) mixed = see(t.style[i]);
+        });
+        if (mixed) return true;
+        continue;
+      }
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
         for (uint32_t c = a.c0; c <= a.c1; ++c) {
           const model::HAlign h = styles.Get(sh->GetStyle(r, c)).halign;

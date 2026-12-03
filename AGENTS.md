@@ -359,6 +359,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
   indent) that each had a test of its own saying it worked. A command that opens a dialog, or one Excel runs for
   minutes over whole columns (Merge Across), hangs the probe: `YC_DATA_DIFF_LOG=1` prints the case it waits in.
+- A toggle run through `CommandBars.ExecuteMso` in a hidden Excel follows the ribbon's last drawn state, which nothing
+  redraws there: a second Center keeps a cell centered, and Center over C2:C4 after a centered cell changes nothing
+  (measured 2026-12-03). A toggle's result read that way isn't Excel's rule: measure a toggle by keys, or set the state
+  through the object model, and trust ExecuteMso only for commands that aren't toggles.
 - An operation is measured over many kinds of data, not over one list: `scripts\data_diff.py` runs fills, sorts, filters,
   charts, tables, copies and rules over random cells (numbers, texts, dates, percents, blanks, errors, formulas, merged
   cells) in Excel and YCGrid. Its first run found the row "AAPL, 10" filled down repeating 10 and a chart's series guessed

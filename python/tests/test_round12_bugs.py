@@ -573,5 +573,90 @@ class Round12Test(unittest.TestCase):
         ws.ListObjects(1).Unlist()
 
 
+    def test_alignment_over_whole_columns_takes_a_mixed_columns_indents_away(self):
+        # Excel 16 (measured 2026-12-03 through ExecuteMso, data_diff seed 906): Wrap Text or a vertical alignment over
+        # B:C, where C4 is left aligned with an indent among cells aligned otherwise, takes the indent away, as over a
+        # range of cells; YCGrid skipped the rule for a block over 100,000 cells
+        from yc import ui
+
+        ws = self.ws
+        for cmd in ("WrapText", "AlignTop", "AlignMiddle"):
+            with self.subTest(cmd=cmd):
+                ws.Cells.Clear()
+                ws.Range("B2:C5").Value = 1
+                ws.Range("C4").HorizontalAlignment = -4131
+                ws.Range("C4").IndentLevel = 1
+                ws.Range("B:C").Select()
+                ui.command(cmd)
+                self.keys("w:3")
+                self.assertEqual(ws.Range("C4").IndentLevel, 0)
+                ws.Range("C4").Select()
+                ws.Range("C4").IndentLevel = 1
+                ui.command(cmd)  # one cell keeps its indent
+                self.keys("w:3")
+                self.assertEqual(ws.Range("C4").IndentLevel, 1)
+
+
+    def test_whole_rows_copied_through_merged_cells_leave_them(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 426): a copy of whole rows leaves the cells of a merged cell the
+        # copied rows or the rows pasted over cut, and pastes the rest; part of a row is refused
+        from yc.errors import YcError
+
+        ws = self.ws
+        cases = [
+            ("A2:C6", "4:4", "A5", {"A5": None, "D5": 44, "E5": 45}),
+            ("A2:C6", "8:8", "A5", {"D5": 84, "E5": 85}),
+            ("B2:C3", "8:8", "A3", {"A3": 81, "B3": None, "D3": 84, "E3": 85}),
+            ("B2:C3", "2:2", "A7", {"A7": 21, "B7": 72, "C7": 73, "D7": 24}),
+        ]
+        for merge, src, dst, want in cases:
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E8").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                ws.Range(src).Copy(Destination=ws.Range(dst))
+                self.assertEqual({k: ws.Range(k).Value for k in want}, want)
+                self.assertEqual(ws.Range(merge).Cells(1, 1).MergeArea.Address, ws.Range(merge).Address)
+        ws.Cells.Clear()
+        ws.Range("B2:C3").Merge()
+        with self.assertRaises(YcError):
+            ws.Range("A8:E8").Copy(Destination=ws.Range("A3"))
+
+
+    def test_a_copy_cutting_a_merged_cell_onto_itself_is_refused(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 426): a copy whose cells cut a merged cell is refused when it is
+        # pasted over its own cells, and goes through elsewhere
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, src, dst, refused in (("A1:D2", "A2:D6", "B4", True), ("A1:D2", "A2:D6", "G4", False), ("B2:C3", "C2:D3", "D3", True),
+                                         ("B2:C3", "C2:D3", "C4", False)):
+            with self.subTest(src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E8").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                if refused:
+                    with self.assertRaises(YcError):
+                        ws.Range(src).Copy(Destination=ws.Range(dst))
+                    self.assertEqual(ws.Range("E8").Value, 85)
+                else:
+                    ws.Range(src).Copy(Destination=ws.Range(dst))
+
+    def test_above_average_refuses_an_above_below_excel_has_not(self):
+        # Excel 16 (measured 2026-12-04, data_diff avq cases): AboveBelow takes 0 to 5 and raises on any other value
+        from yc.errors import YcError
+
+        ws = self.ws
+        ws.Cells.Clear()
+        fc = ws.Range("A1:A5").FormatConditions
+        f = fc.AddAboveAverage()
+        for v in (6, 7, -1):
+            with self.assertRaises(YcError):
+                f.AboveBelow = v
+        f.AboveBelow = 5
+        self.assertEqual(f.AboveBelow, 5)
+        fc.Delete()
+
+
 if __name__ == "__main__":
     unittest.main()

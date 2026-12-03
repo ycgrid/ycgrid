@@ -747,7 +747,9 @@ def run_sortlist(ws, q, M):
     for i, v in enumerate(q["v"]):
         if v:
             ws.Cells(1 + i, 1).Formula = "=NA()" if v == "#N/A" else v
-    ws.Range("A1:A8").Sort(ws.Range("A1"), q["o"], M, M, M, M, M, 2, q["list"], q["case"])
+    # every argument given: Excel keeps a left-out Orientation from the call before (a sort section's by rows left this
+    # column unsorted in all 300 cases of a run of every section, data_diff seed 906)
+    ws.Range("A1:A8").Sort(ws.Range("A1"), q["o"], M, M, M, M, M, 2, q["list"], q["case"], 1)
     return [x[0] for x in formulas(ws, 8, 1)]
 
 

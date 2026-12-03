@@ -127,3 +127,16 @@ TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (E
                                yctest::Doc::Range("A6:D6")};
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Constants, 23) == want);
 }
+
+TEST_CASE("Go To Special: a merged cell inside a block of the cells found is part of it (Excel 16, macro_diff seed 425)") {
+  // A4:D6 filled, C4:D5 merged (C4 holding a value): the constants are $A$4:$D$6; next to it, A1:C3 filled and D1:E5
+  // merged stays an area of its own (seed 402, above)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 4; r <= 6; ++r) {
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c));
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("C4:D5")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E8"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("A4:D6")});
+}
