@@ -1467,6 +1467,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A range-for over `cond ? *list : std::vector<T>{}` loops over a copy of the list: a pointer kept to an element
   dangles after the loop (a slicer "found" that way made Report Connections fail). Use a static empty list's reference.
 - `near` and `far` are macros in `windows.h`: never name a variable so.
+- A `std::thread` member that one function assigns and another joins is touched by one thread only: the Python
+  host's reader thread was started by the UI thread for a formula and by a thread of its own for `host.restart` at
+  once, and assigning a joinable `std::thread` calls `std::terminate` (chaos seed 9042). Every start and stop of the
+  host runs on the UI thread (the UI queue, `OnUi`), and `StartHost` asserts it.
 - A recursion guard counted in levels holds only for the frame size it was tried with: the parser's 128 levels fit a
   release build's stack and overflowed a debug build's 1 MB (each level several KB there), so the unit test of
   =((((...)))) ended the process. The parser also stops at a stack budget measured from its first frame, so a check

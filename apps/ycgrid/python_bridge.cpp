@@ -39,6 +39,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <cwctype>
@@ -703,6 +704,9 @@ std::string PythonBridge::StatusText() {
 // ---- host ----
 
 bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
+  // every start and stop runs on the UI thread (requests go through OnUi or the UI queue): host_thread_ is assigned here
+  // and joined in StopHost, and two threads doing both at once ended YCGrid (chaos seed 9042)
+  assert(!s_.hwnd || ::GetWindowThreadProcessId(s_.hwnd, nullptr) == ::GetCurrentThreadId());
   host_crashed_ = false;
   last_pong_ = 0;
   StopHost(app_dir == app_dir_ ? "restart" : "close");  // the same project again: a restart; another one: this one closes
@@ -1531,7 +1535,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // the host exits right after asking (packages installed, files added): its exit is expected from now, before
     // RestartHost has stopped the data feeds, or a project with feeds logged "The Python host exited (code0)"
     stopping_ = true;
-    std::thread([this] { RestartHost(); }).detach();
+    // the restart runs on the UI thread, where every start and stop of the host runs: a thread of its own restarted
+    // the host while the UI thread started it for a formula, and the second assignment of host_thread_ ended YCGrid
+    // (chaos seed 9042: std::terminate from std::thread::operator=)
+    {
+      std::lock_guard<std::mutex> lk(ui_mu_);
+      ui_queue_.push_back([this](AppState&) { RestartHost(); });
+    }
+    ::PostMessageW(s_.hwnd, WM_APP + 1, 0, 0);
     return {};
   }
   if (m == "env.install_failed") {  // the packages couldn't be installed: the bar comes back with the reason
@@ -4254,6 +4265,70 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       const Rect from = clip.cut_down ? clip.area : clip.src;
+      // whole rows or columns pasted over merged cells they cut: Excel 16 pastes every cell but the merged cells', which
+      // keep what they hold, the copy repeated from the destination's corner as if they weren't there (measured
+      // 2026-12-04 over 18 copies, macro_diff seed 428: G1 copied to 3:4 under A4:B6 merged, G1:H2 to 3:4, G1 to B:B
+      // under B4:C6); what is pasted once (a destination that isn't whole lines, A3:H4, or one the copy doesn't divide:
+      // G1:I1 to 4:4 pastes A4:C4 alone) is refused when it cuts one
+      const bool plain_source = !clip.cut_down && clip.rows == from.Rows() && clip.cols == from.Cols() && from.Rows() > 0;
+      auto whole_lines = [&](const model::Sheet& s, const Rect& a) {
+        const Rect c = Clamp(s, a);
+        return (c.c0 == 0 && c.c1 >= core::kMaxCols - 1) || (c.r0 == 0 && uint64_t{c.r1} + 1 >= s.row_limit);
+      };
+      auto paste_around = [&](const model::Sheet& s, const Rect& to) {
+        std::vector<Rect> skip;
+        for (const Rect& mg : *s.merges) {
+          if (mg.Intersects(to) && !to.Contains(mg)) skip.push_back(mg);
+        }
+        std::vector<uint32_t> rc{to.r0, to.r1 + 1}, cc{to.c0, to.c1 + 1};
+        for (const Rect& k : skip) {
+          if (k.r0 > to.r0) rc.push_back(k.r0);
+          if (k.r1 < to.r1) rc.push_back(k.r1 + 1);
+          if (k.c0 > to.c0) cc.push_back(k.c0);
+          if (k.c1 < to.c1) cc.push_back(k.c1 + 1);
+        }
+        for (auto* v : {&rc, &cc}) {
+          std::sort(v->begin(), v->end());
+          v->erase(std::unique(v->begin(), v->end()), v->end());
+        }
+        const uint32_t n_r = static_cast<uint32_t>(from.Rows()), n_c = static_cast<uint32_t>(from.Cols());
+        // a run [a, b] of a line cut at the copy's repeats: (first, offset in the copy, length, repeats)
+        struct Seg { uint32_t at, off, len, times; };
+        auto segs = [](uint32_t a, uint32_t b, uint32_t origin, uint32_t n) {
+          std::vector<Seg> out;
+          uint32_t at = a;
+          const uint32_t off = (a - origin) % n;
+          if (off != 0) {
+            const uint32_t e = static_cast<uint32_t>(std::min<uint64_t>(b, uint64_t{at} + (n - off) - 1));
+            out.push_back({at, off, e - at + 1, 1});
+            if (e == b) return out;
+            at = e + 1;
+          }
+          const uint64_t whole = (uint64_t{b} - at + 1) / n;
+          if (whole > 0) {
+            out.push_back({at, 0, n, static_cast<uint32_t>(whole)});
+            at = static_cast<uint32_t>(at + whole * n);
+          }
+          if (at <= b) out.push_back({at, 0, b - at + 1, 1});
+          return out;
+        };
+        for (size_t i = 0; i + 1 < rc.size(); ++i) {
+          for (size_t j = 0; j + 1 < cc.size(); ++j) {
+            const Rect g{rc[i], cc[j], rc[i + 1] - 1, cc[j + 1] - 1};
+            bool skipped = false;
+            for (const Rect& k : skip) skipped = skipped || k.Contains(g);
+            if (skipped) continue;
+            for (const Seg& sr : segs(g.r0, g.r1, to.r0, n_r)) {
+              for (const Seg& sc : segs(g.c0, g.c1, to.c0, n_c)) {
+                engine::ClipData part = d.Copy(sheet, Rect{from.r0 + sr.off, from.c0 + sc.off, from.r0 + sr.off + sr.len - 1, from.c0 + sc.off + sc.len - 1});
+                part.carry_notes = true;
+                d.PasteRepeated(dsheet, sr.at, sc.at, sr.times, sc.times, part);
+              }
+            }
+          }
+        }
+        d.GrowTablesOver(dsheet, to);
+      };
       if (const MV* more = p.Get("dests"); more && ts) {
         // several areas: the block in each, or nothing (Excel 16, measured 2026-12-02)
         std::vector<Rect> dests;
@@ -4264,7 +4339,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return;
         }
         for (const engine::PasteTiles& t : each) too_large = too_large || engine::PasteTooLarge(clip, t);
+        std::vector<bool> around(dests.size(), false);
         for (size_t k = 0; k < dests.size() && !too_large; ++k) {
+          const Rect to{dests[k].r0, dests[k].c0, dests[k].r0 + rows * each[k].r - 1, dests[k].c0 + cols * each[k].c - 1};
+          if (!engine::CutsMerge(*ts, to)) continue;
+          if (!plain_source || !whole_lines(*ts, to)) {
+            cuts_merge = true;
+            return;
+          }
+          around[k] = true;
+        }
+        for (size_t k = 0; k < dests.size() && !too_large; ++k) {
+          if (around[k]) {
+            paste_around(*ts, Rect{dests[k].r0, dests[k].c0, dests[k].r0 + rows * each[k].r - 1, dests[k].c0 + cols * each[k].c - 1});
+            continue;
+          }
           d.PasteRepeated(dsheet, dests[k].r0, dests[k].c0, each[k].r, each[k].c, clip);
           d.GrowTablesOver(dsheet, dests[k]);
         }
@@ -4339,6 +4428,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         if (engine::CutsMerge(*ds, out)) {
+          if (plain_source && whole_lines(*ds, out)) {
+            paste_around(*ds, out);
+            return;
+          }
           cuts_merge = true;
           return;
         }

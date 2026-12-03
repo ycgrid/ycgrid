@@ -30,12 +30,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Ctrl+' / Ctrl+Shift+" into a cell under an empty one, then Enter or an arrow: Excel 16 makes it an Undo step though
   nothing changes, and Ctrl+Z then selects that cell; YCGrid makes no step for an entry of nothing (measured by keys
   2026-12-03, marked known in tests/data/excel_keys_measured.json).
-- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
-  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
-  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
-  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02). One source cell fills cell by
-  cell in Excel too, and a formula with another reference that is `#REF!` in every filled cell (`=B2*2+A2`) does as
-  well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay on the sheet agree (macro_diff seed 411, 2026-12-03).
 - Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
   empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
   (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
@@ -105,6 +99,16 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
+  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
+  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
+  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02): each cell gets its own formula
+  moved, as one line gives, rather than `#REF!` in cells whose references are on the sheet, which is Excel's shared
+  formula showing through. One source cell fills cell by cell in Excel too, and a formula with another reference that
+  is `#REF!` in every filled cell (`=B2*2+A2`) does as well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay
+  on the sheet agree (macro_diff seed 411, 2026-12-03). A copy of one cell of such alike formulas does the same over
+  whole rows: E2 of `=B2*2` in E2:E6 copied to 3:4 gives `=#REF!*2` in D3:F4 too, where E2 alone (no alike formulas
+  below it) gives `=A3*2` (macro_diff seed 427, 2026-12-04).
 - A plain formula reading a value of an array entered with Ctrl+Shift+Enter that reads the formula back: Excel 16
   settles them value by value when the value read doesn't read the formula (`=SUM(2:2)` in A4 through `{=A1:A4*2}` in
   D1:D4 is 13, no circular reference), and finds a cycle by the reads that happen (`=VLOOKUP(A1,A1:C9,2,FALSE)` in B2,
