@@ -148,6 +148,11 @@ struct SunSegment {
 };
 std::vector<SunSegment> SunburstLayout(const std::vector<std::vector<std::string>>& paths, const std::vector<double>& values, int* levels);
 
+// Excel's automatic axis: the bounds and the major unit for values lo..hi (chart_layout.cpp); margin: the part of their
+// spread left below them (0.5, a scatter chart 0.05), divisions: the most major units
+void NiceAxis(double lo, double hi, double* a, double* b, double* step, double margin = 0.5, int divisions = 10);
+// ... of a 100% stacked chart's shares
+void PercentAxis(double lo, double hi, double* a, double* b, double* step, int divisions = 10);
 double NiceStep(double range);  // about 5 steps of 1, 2 or 5 x 10^n
 
 // ---- scene ----
@@ -182,6 +187,34 @@ bool IsBarType(model::ChartType t);  // clustered / stacked column, clustered ba
 // the families of the chart types ImPlot draws
 bool IsHorizontalBar(model::ChartType t);  // clustered, stacked and 100% stacked bars
 bool IsStackedType(model::ChartType t);    // stacked and 100% stacked columns, bars, lines and areas
+// the gap and the overlap a chart is drawn with: the model's 219% and -27% are Excel's for clustered columns and mean
+// "as it came" (Excel 16, measured on every type: clustered bars 182% and 0%, stacked columns and bars 150%)
+int GapOf(const model::ChartObj& ch);
+int OverlapOf(const model::ChartObj& ch);
+// an axis' automatic looks, as Excel 16's new charts have them (measured): no tick marks (an area chart's categories have them
+// outside), the category axis' line light gray, a scatter chart's both lines gray, a value axis' none
+int MajorTickOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category);  // 0 none, 1 inside, 2 outside, 3 cross
+uint32_t AxisLineOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category);  // ARGB; 0: no line
+// how many major units fit along a value axis of a chart w x h points (across: a horizontal axis), by its title, legend and labels
+// (Excel 16, measured over 336 charts 2026-12-01: 11.2 points a unit of the height they leave, at most ten)
+int AxisDivisions(const model::ChartObj& ch, double w, double h, bool across, bool titled);
+// the legend lists the last series first: clustered bars (the last is on top), stacked columns and areas with the legend beside
+// them (Excel 16's PDF)
+bool LegendReversed(const model::ChartObj& ch);
+// a data label's own options, or its series'; its place when neither says (0 center, 3 outside end, 5 right, 8 best fit: by the
+// series' type, Excel 16's, measured), its text (Value From Cells, Series Name, Category Name, Value, Percentage: Excel's order)
+int LabelShowOf(const model::ChartSeries& d, int point);
+int LabelPosOf(const model::ChartSeries& d, int point);
+int LabelPosDefault(model::ChartType series_type);
+std::string LabelText(const model::ChartSeries& d, const ChartSeriesValues& b, const ChartValues& v, int k, double value, double pct);
+// a trendline's R squared as its equation's numbers are written
+std::string RSquaredText(double r2);
+// where the other axis crosses a value axis that goes from lo to hi, when that is inside it (0 unless crosses_at says otherwise):
+// the axis' line and its labels Next to Axis are there
+bool CrossInside(const model::ChartAxisFormat& a, double lo, double hi, double* at);
+// a smoothed line through the points (Excel's Smoothed line): Catmull-Rom segments, 8 steps between two points; a point without
+// a value breaks the line
+void SmoothCurve(const double* x, const double* y, int n, std::vector<double>* ox, std::vector<double>* oy);
 bool IsPercentType(model::ChartType t);    // 100% stacked
 bool IsLineType(model::ChartType t);       // lines (with or without markers, stacked or not)
 bool IsAreaType(model::ChartType t);       // area, stacked area, 100% stacked area

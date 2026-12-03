@@ -118,7 +118,7 @@ bool RefBox(AppState& s, const char* key, std::string* text, float width, bool* 
   }
   ImGui::SameLine(0, sp);
   const float fh = ImGui::GetFrameHeight();
-  ImGui::PushFont(ui::F().icons, ImGui::GetFontSize() * 0.95f);
+  ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase * 0.95f);
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
   ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);  // Tab goes from box to box, as in Excel
   const bool press = ImGui::Button(ui::icon::RangePick, ImVec2(bw, fh));
@@ -287,7 +287,7 @@ void ApplyRange(AppState& s, SelectData& d) {
   }
   const bool fresh = d.started_empty;
   ChartObj tmp = d.work;
-  const bool by_rows = fresh || d.work.series.empty() || d.work.source.empty() ? PlotByRows(areas) : d.work.source_by_rows;
+  const bool by_rows = fresh || d.work.series.empty() || d.work.source.empty() ? PlotByRows(s.snap->wb, *sh, areas) : d.work.source_by_rows;
   if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, d.work.type, &tmp, by_rows)) {
     d.range_bad = true;
     return;
@@ -813,7 +813,7 @@ void DrawSelectDataWindow(AppState& s) {
       }
       ImGui::EndDisabled();
       ImGui::SameLine();
-      ImGui::PushFont(ui::F().icons, ImGui::GetFontSize());
+      ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase);
       ImGui::BeginDisabled(d.cur <= 0);
       const bool up = ImGui::Button(ui::icon::ChevronUp);
       ImGui::EndDisabled();
@@ -1136,10 +1136,35 @@ std::string SeriesFormula(const ChartObj& c, size_t i) {
     for (char ch : se.name) name += ch == '"' ? std::string("\"\"") : std::string(1, ch);
     name += "\"";
   }
-  return "=SERIES(" + name + "," + ref(se.x_values) + "," + ref(se.values) + "," + std::to_string(i + 1) + ")";
+  // a bubble chart's series has a fifth argument, its bubble sizes (Excel 16: =SERIES($B$1,$A$2:$A$5,$B$2:$B$5,1,$C$2:$C$5))
+  std::string sizes = c.type == model::ChartType::Bubble && !se.bubble_sizes.empty() ? "," + ref(se.bubble_sizes) : std::string();
+  if (c.type == model::ChartType::Bubble && se.bubble_sizes.empty()) {
+    // no sizes: every bubble is 1, written as a constant of one per point ({1,1,1,1} for $B$2:$B$5, Excel 16 measured)
+    uint64_t n = 0;
+    bool ok = true;
+    size_t from = 0;
+    const std::string& v = se.values;
+    for (size_t k = 0; k <= v.size() && ok; ++k) {
+      if (k < v.size() && v[k] != ',') continue;
+      std::string_view part(v.data() + from, k - from);
+      from = k + 1;
+      if (const size_t bang = part.rfind('!'); bang != std::string_view::npos) part.remove_prefix(bang + 1);
+      while (!part.empty() && (part.front() == '(' || part.front() == '=')) part.remove_prefix(1);
+      while (!part.empty() && part.back() == ')') part.remove_suffix(1);
+      core::Rect r;
+      ok = core::ParseRectA1(part, &r);
+      if (ok) n += uint64_t{r.r1 - r.r0 + 1} * (r.c1 - r.c0 + 1);
+    }
+    if (ok && n >= 1 && n <= 4000) {
+      sizes = ",{1";
+      for (uint64_t k = 1; k < n; ++k) sizes += ",1";
+      sizes += "}";
+    }
+  }
+  return "=SERIES(" + name + "," + ref(se.x_values) + "," + ref(se.values) + "," + std::to_string(i + 1) + sizes + ")";
 }
 
-bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order) {
+bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order, std::string* sizes) {
   auto trim = [](std::string_view v) {
     while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
     while (!v.empty() && v.back() == ' ') v.remove_suffix(1);
@@ -1190,6 +1215,7 @@ bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x
   *x = unparen(args[1]);
   *values = unparen(args[2]);
   *order = 0;
+  if (sizes) *sizes = args.size() >= 5 ? unparen(args[4]) : std::string();
   if (args.size() >= 4) {
     for (char ch : args[3]) {
       if (ch < '0' || ch > '9') return false;
@@ -1225,20 +1251,22 @@ const ChartObj* SelectedSeries(AppState& s, uint32_t* sheet, uint32_t* id, int* 
 }  // namespace
 
 bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, const std::string& text) {
-  std::string name, x, values;
+  std::string name, x, values, sizes;
   int order = 0;
-  if (!ParseSeriesFormula(text, &name, &x, &values, &order)) return false;
+  if (!ParseSeriesFormula(text, &name, &x, &values, &order, &sizes)) return false;
   uint32_t sid = 0;
   std::vector<Rect> areas;
   if (!ResolveAreasText(s.snap->wb, sheet, values, &sid, &areas)) return false;
   if (!x.empty() && !ResolveAreasText(s.snap->wb, sheet, x, &sid, &areas)) return false;
-  s.engine->PostUser(TR("Edit Series"), [sheet, id, series, name, x, values, order](Document& d) {
+  if (!sizes.empty() && !ResolveAreasText(s.snap->wb, sheet, sizes, &sid, &areas)) return false;
+  s.engine->PostUser(TR("Edit Series"), [sheet, id, series, name, x, values, sizes, order](Document& d) {
     d.UpdateChart(sheet, id, [&](ChartObj& c) {
       if (series < 0 || static_cast<size_t>(series) >= c.series.size()) return;
       model::ChartSeries& se = c.series[static_cast<size_t>(series)];
       se.name = name;
       se.x_values = x;
       se.values = values;
+      if (c.type == model::ChartType::Bubble) se.bubble_sizes = sizes;
       se.python_data = false;
       se.data = nullptr;
       c.source.clear();

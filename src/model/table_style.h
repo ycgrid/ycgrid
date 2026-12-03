@@ -57,6 +57,14 @@ const TableStyleDef* FindTableStyle(const std::map<std::string, std::string>& st
 // Excel's tooltip of a built-in style ("Blue, Table Style Medium 2"); a custom style's name
 std::string TableStyleLabel(const TableStyleDef& d);
 
+// a PivotTable style (Excel's 84: Light 1-28, Medium 1-28, Dark 1-28), its elements by XlTableStyleElementType (0 whole table,
+// 1 header row, 2 grand total row, 3 first column, 5 / 6 row stripes, 7 / 8 column stripes, 9 first header cell, 13-15 subtotal
+// columns, 16-18 subtotal rows, 20-22 column subheadings, 23-25 row subheadings, 26 / 27 report filter labels and values)
+struct PivotStyleDef {
+  TableStyleElement el[28];
+};
+const PivotStyleDef* BuiltinPivotStyle(std::string_view name);  // nullptr: PivotStyleNone or an unknown name
+
 // the look of the table's style on cell (r, c): fill, font color, bold and lines, under the cell's own formats
 void ApplyTableStyle(const Table& t, const TableStyleDef& d, uint32_t r, uint32_t c, Style* s);
 

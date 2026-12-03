@@ -95,7 +95,8 @@ TEST_CASE("pivot: rows x columns with grand totals and GETPIVOTDATA") {
   }));
   CHECK(t.T("F1") == "Region");
   CHECK(t.T("G1") == "West");
-  CHECK(t.N("H5") == 70);  // B, then grand total: West only
+  CHECK(t.T("F5") == "Sum of Sales");  // (column fields alone: the data field labels its row, as Excel does)
+  CHECK(t.N("I5") == 70);  // A, B, then the grand total: West only
   REQUIRE(t.d.UpdatePivot(t.sheet(), id, [](yc::model::PivotTable& x) {
     x.pages.clear();
     x.rows = {Axis(0)};

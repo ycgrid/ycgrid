@@ -274,7 +274,8 @@ class SecondWindowTest(unittest.TestCase):
 
         ws = excel.ActiveSheet
         ws.Range("A1").Value2 = "keep"
-        self.keys("m:2,2|g:B2|w:2|x:ViewSideBySide|w:8|k:Escape|w:2")
+        # (a window of its own first: side by side pairs with another YCGrid that runs, a parallel test's, otherwise)
+        self.keys("m:2,2|g:B2|w:2|x:NewWindow|w:8|x:ViewSideBySide|w:8|k:Escape|w:2")
         self.assertTrue(ui.state().get("focus_window"), "the second window has the keys")
         self.keys("g:Z50|w:2|t:probe|k:Enter|w:3")
         self.assertEqual(ws.Range("Z50").Value2, "probe")

@@ -122,7 +122,7 @@ void DrawPasteGlyph(ImDrawList* dl, int id, ImVec2 min, float size, bool enabled
 }
 
 // the copied cells pasted the way `id` says, in one undo step (the Paste Options button redoes a paste this way)
-void ApplyPasteWay(Document& d, uint32_t sheet, const Rect& dest, const engine::ClipData& clip, int id) {
+static void PasteTheWay(Document& d, uint32_t sheet, const Rect& dest, const engine::ClipData& clip, int id) {
   using M = engine::PasteMode;
   if (id == 6) {  // Values & Source Formatting: the values with every format of the copied cells
     d.Paste(sheet, dest.r0, dest.c0, clip, M::Formats);
@@ -144,6 +144,11 @@ void ApplyPasteWay(Document& d, uint32_t sheet, const Rect& dest, const engine::
   if (id == 2) {  // the copied columns' widths too
     for (uint32_t c = 0; c < clip.cols && c < clip.col_widths.size(); ++c) d.SetColWidth(sheet, dest.c0 + c, dest.c0 + c, clip.col_widths[c]);
   }
+}
+
+void ApplyPasteWay(Document& d, uint32_t sheet, const Rect& dest, const engine::ClipData& clip, int id) {
+  PasteTheWay(d, sheet, dest, clip, id);
+  if (id != 7) d.GrowTablesOver(sheet, dest);  // (7: formats only)
 }
 
 // Home > Paste's entries and the cell menu's icons: paste now the way `id` says

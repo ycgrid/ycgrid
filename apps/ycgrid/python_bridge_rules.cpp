@@ -4,6 +4,7 @@
 
 #include "engine/navigate.h"
 #include "engine/rule_eval.h"
+#include "engine/tile_iter.h"
 #include "formula/numfmt.h"
 #include "io/msgvalue.h"
 
@@ -297,6 +298,7 @@ void ApplyDv(model::DvRule& d, const MV& p) {
 MV AfToMV(const model::AutoFilter& a) {
   MV x = MV::Map();
   x.Set("on", MV::Bool(a.on));
+  x.Set("adv", MV::Bool(a.adv_range.r1 > a.adv_range.r0));
   x.Set("range", RectMV(a.range));
   MV cols = MV::Array();
   for (const auto& c : a.columns) {
@@ -444,8 +446,18 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   if (m == "dv.get") {
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
-      const model::DvRule* r = s ? engine::FindValidation(*s, static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))) : nullptr;
-      return r ? DvToMV(*r) : MV();
+      const core::CellPos at{static_cast<uint32_t>(p.GetInt("row")), static_cast<uint32_t>(p.GetInt("col"))};
+      const model::DvRule* r = s ? engine::FindValidation(*s, at.row, at.col) : nullptr;
+      if (!r) return MV();
+      // its formulas as they are at the cell asked for (Excel 16, measured 2026-12-02: =B2>2 over B2:B6 reads =B4>2 at B4)
+      model::DvRule here = *r;
+      if (!r->ranges.empty()) {
+        const core::CellPos from{r->ranges[0].r0, r->ranges[0].c0};
+        for (std::string* f : {&here.formula1, &here.formula2}) {
+          if (!f->empty() && f->front() == '=' && !(from.row == at.row && from.col == at.col)) *f = "=" + formula::MoveRelativeText(std::string_view(*f).substr(1), from, at, &d);
+        }
+      }
+      return DvToMV(here);
     });
   }
   if (m == "dv.formula_fails") {  // Validation.Add / Modify: the formula gives an error at the rule's first cell
@@ -495,20 +507,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     std::string_view f1 = rule ? std::string_view(rule->formula1) : std::string_view();
     while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
     if (rule && rule->type == model::DvType::List && !f1.empty() && f1.front() != '=' && text.size() > 1 && text[0] == '\'') {
-      // Validation.Value of a typed list (Excel, measured): the text without the spaces around it is one of the items
-      // exactly; case counts and an item keeps its own spaces (in a,b,c 'A' fails, ' a' and 'b ' pass; in a, b ,c 'b'
-      // fails). A list of cells, and what a person types (ValidateInput), match without case
-      std::string_view v = std::string_view(text).substr(1);
-      while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
-      while (!v.empty() && v.back() == ' ') v.remove_suffix(1);
-      bool found = false;
-      std::string_view rest = rule->formula1;
-      while (!found) {
-        const size_t comma = rest.find(',');
-        found = !v.empty() && rest.substr(0, comma) == v;
-        if (comma == std::string_view::npos) break;
-        rest.remove_prefix(comma + 1);
-      }
+      const bool found = engine::InTypedList(rule->formula1, std::string_view(text).substr(1));
       x.Set("valid", MV::Bool(found));
       return x;
     }
@@ -518,13 +517,19 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   }
   // a table's own AutoFilter (ListObject.AutoFilter): "table" names it; the sheet's otherwise
   const uint32_t table = static_cast<uint32_t>(p.GetInt("table", 0));
-  if (m == "af.owner") {  // the table whose own filter covers (row, col), else 0
+  if (m == "af.owner") {  // the table whose own filter covers (row, col), else 0; any: the table there with a header, holding rect
     const uint32_t row = static_cast<uint32_t>(p.GetInt("row")), col = static_cast<uint32_t>(p.GetInt("col"));
     return MV::Int(eng.Call([&](Document& d) -> int64_t {
       const model::Sheet* s = d.S(sheet);
       if (!s) return 0;
       for (const auto& t : *s->tables) {
-        if (engine::TableHasOwnFilter(*s, t) && t.range.Contains(row, col)) return t.id;
+        if (!t.range.Contains(row, col)) continue;
+        if (p.GetBool("any", false)) {
+          const MV* rr = p.Get("rect");
+          if (t.header && (!rr || t.range.Contains(RectFromMV(*rr)))) return t.id;
+        } else if (engine::TableHasOwnFilter(*s, t)) {
+          return t.id;
+        }
       }
       return 0;
     }));
@@ -539,14 +544,20 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         bool owned = false;
         for (const auto& t : *s->tables) owned = owned || engine::TableOwnsSheetFilter(*s, t);
         if (x.t == MV::T::Map) x.Set("table_owned", MV::Bool(owned));
+        // rows typed right under the list are part of it (Excel 16: AutoFilter.Range reads A1:D7 after an entry in A7)
+        if (x.t == MV::T::Map && !owned && s->autofilter->on) x.Set("range", RectMV(engine::AutoFilterExtent(*s, s->autofilter->range)));
         return x;
       }
       for (const auto& t : *s->tables) {
         if (t.id != table) continue;
-        if (engine::TableOwnsSheetFilter(*s, t)) return AfToMV(*s->autofilter);
+        if (engine::TableOwnsSheetFilter(*s, t)) {
+          MV x = AfToMV(*s->autofilter);
+          if (x.t == MV::T::Map) x.Set("range", RectMV(t.range));  // (the totals row is in what Range reads: Excel 16, measured)
+          return x;
+        }
         model::AutoFilter a = t.filter;
         a.on = engine::TableHasOwnFilter(*s, t);
-        a.range = engine::TableFilterRange(t);
+        a.range = t.range;
         return AfToMV(a);
       }
       return MV();
@@ -564,6 +575,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   if (m == "af.column") {
     std::string e;
     eng.Call([&](Document& d) {
+      d.SettleForRead();  // a formula written just before is filtered by its value (=SUM(B2:B6) under a list read 0)
       const model::Sheet* s = d.S(sheet);
       if (!s || (!s->autofilter->on && !table)) {
         e = "This sheet has no AutoFilter; create one with Range.AutoFilter() first";
@@ -603,6 +615,16 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       if (fc.field > fr.c1 - fr.c0) {
         e = "Field is outside the filter range";
         return;
+      }
+      // the top or bottom items, above and below average: of a column without numbers Excel raises (measured)
+      if ((fc.kind == 3 || (fc.kind == 6 && (fc.dynamic == 33 || fc.dynamic == 34))) && fr.r1 > fr.r0) {
+        bool any = false;
+        engine::ForEachValueRowMajor(*s, Rect{fr.r0 + 1, fr.c0 + fc.field, engine::AutoFilterExtent(*s, fr).r1, fr.c0 + fc.field},
+                                     [&](uint32_t, uint32_t, const core::Value& v) { return !(any = v.IsNumeric()); });
+        if (!any) {
+          e = "The column has no numbers";
+          return;
+        }
       }
       if (own) d.SetTableFilterColumn(sheet, table, fc);
       else d.SetFilterColumn(sheet, fc);
@@ -779,7 +801,12 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
     eng.Call([&](Document& d) {
       if (m == "note.set") {
-        d.SetNote(sheet, r, c, p.GetStr("author", "Python"), p.GetStr("text"));
+        // a script's note shows its text alone, as Excel's AddComment; one typed in the window keeps its author's line
+        std::string author = p.GetStr("author");
+        if (const model::Sheet* s = d.S(sheet); s && !p.Has("author")) {
+          if (const auto it = s->notes->find((uint64_t{r} << 16) | c); it != s->notes->end()) author = it->second.author;
+        }
+        d.SetNote(sheet, r, c, author, p.GetStr("text"), p.GetBool("keep_empty"));
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
         if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);

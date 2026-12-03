@@ -55,6 +55,11 @@ std::string InputTextOf(const model::Workbook& wb, uint32_t sheet, uint32_t r, u
   }
   if (!s) return {};
   const model::Style& st = wb.styles->Get(s->GetStyle(r, c));
+  if (s->GetValue(r, c).IsString() && !s->tables->empty()) {
+    for (const model::Table& t : *s->tables) {  // a table's header is edited as it is (Document::GetInputText)
+      if (t.header && r == t.range.r0 && c >= t.range.c0 && c <= t.range.c1) return std::string(s->GetValue(r, c).str());
+    }
+  }
   return InputTextOf(s->GetValue(r, c), wb.styles->NumberFormat(st));
 }
 
@@ -166,8 +171,10 @@ void Engine::Stop() {
 void Engine::Post(Task fn) { PostThen(std::move(fn), nullptr); }
 
 void Engine::PostThen(Task fn, std::shared_ptr<std::function<void()>> after) {
+  std::shared_ptr<const Document::StepSelection> sel = selection_context ? selection_context() : nullptr;
   if (!thread_.joinable()) {
     // not started yet (initialization, tests): run directly
+    doc_->step_selection = std::move(sel);
     fn(*doc_);
     doc_->Recalc();
     Publish(doc_->TakeChanges());
@@ -176,7 +183,7 @@ void Engine::PostThen(Task fn, std::shared_ptr<std::function<void()>> after) {
   }
   {
     std::lock_guard<std::mutex> lk(mu_);
-    queue_.push_back(Item{std::move(fn), t_live, {}, t_blocks, std::move(after)});
+    queue_.push_back(Item{std::move(fn), t_live, {}, t_blocks, std::move(after), std::move(sel)});
   }
   cv_.notify_one();
 }
@@ -203,7 +210,7 @@ void Engine::Sync() {
   auto fut = prom->get_future();
   {
     std::lock_guard<std::mutex> lk(mu_);
-    queue_.push_back(Item{[](Document&) {}, false, [prom] { prom->set_value(); }, {}});
+    queue_.push_back(Item{[](Document&) {}, false, [prom] { prom->set_value(); }, {}, {}, {}});
   }
   cv_.notify_one();
   fut.wait();
@@ -305,6 +312,7 @@ void Engine::Loop() {
       const auto t_task = clock::now();
       const uint32_t blocks0 = doc_->protect_blocks();
       const Document* doc0 = doc_.get();
+      doc_->step_selection = std::move(it.sel);
       try {
         it.fn(*doc_);
       } catch (const std::exception&) {

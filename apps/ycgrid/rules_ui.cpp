@@ -1255,8 +1255,66 @@ void RegisterRuleCommands(AppState& s) {
       return;
     }
     Rect r = SelRect(s);
-    if (r.IsCell()) r = engine::CurrentRegion(*sh, r.r0, r.c0);
+    if (SelAreas(s).size() > 1) {  // (Excel 16, measured by keys 2026-12-01: refused, cells and whole rows alike)
+      s.ShowError("YCGrid", TR("This command can't be used on multiple selections."));
+      return;
+    }
+    const bool r_rows = r.c0 == 0 && r.c1 >= sh->col_limit - 1, r_cols = r.r0 == 0 && r.r1 >= sh->row_limit - 1, lines = r_rows || r_cols;
+    bool one = r.IsCell(), whole_cols = false;
+    for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
+    // the part of a rectangle that holds something (r0 and c0 UINT32_MAX, r1 and c1 0: nothing), from its tiles: asked cell
+    // by cell, a column with a value in the sheet's last cell stood still for minutes (basics seq554339)
+    auto filled = [&](const Rect& q) {
+      Rect box{UINT32_MAX, UINT32_MAX, 0, 0};
+      engine::ForEachCellInTiles(sh->values, q, [&](uint32_t rr, uint32_t cc, const model::ValueTile& t, uint32_t i) {
+        if (!t.Occupied(i)) return;
+        box = Rect{std::min(box.r0, rr), std::min(box.c0, cc), std::max(box.r1, rr), std::max(box.c1, cc)};
+      });
+      return box;
+    };
+    // one blank cell beside a list filters the list (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
+    if (one) r = engine::ListRegion(*sh, r.r0, r.c0);
+    // cells selected: the part of them in the used range, blank or not, or no filter when none is (Excel 16, measured by
+    // keys 2026-12-03, key_diff seed 7500: C3:C8 over A1:D6 is C3:C6, A3:F3 over B2:E6 is B3:E6, A1:C1 over B2:E6 none)
+    bool cut = false;
+    if (!one && !lines) {
+      Rect used;
+      if (!engine::UsedArea(*sh, &used) || !used.Intersects(r)) {
+        s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+        return;
+      }
+      r = Rect{std::max(r.r0, used.r0), std::max(r.c0, used.c0), std::min(r.r1, used.r1), std::min(r.c1, used.c1)};
+      cut = true;
+    }
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
+    if (sh->has_used && lines) {
+      // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
+      r = engine::AutoFilterExtent(*sh, r);
+      const Rect box = filled(r);
+      const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
+      // columns over the used range's rows (D:D over B2:E6 is D2:D6, a blank column between others too), rows over its
+      // columns (Excel 16, measured by keys 2026-12-01)
+      Rect used;
+      if (!engine::UsedArea(*sh, &used)) used = sh->used;
+      if (r_cols) {
+        if (r.c0 <= used.c1 && r.c1 >= used.c0) {
+          r.r0 = used.r0, r.r1 = std::max(used.r0, used.r1);
+          whole_cols = true;
+        }
+      } else {
+        r.r0 = std::max(r.r0, std::min(last, box.r0));
+      }
+      if (r_rows) r.c0 = used.c0, r.c1 = used.c1;
+    }
+    // nothing in it: no filter, as Excel's message says
+    bool any = false;
+    Rect ask = r;
+    if (ask.r1 + 1 < sh->row_limit && filled(Rect{ask.r1 + 1, ask.c0, ask.r1 + 1, ask.c1}).r0 != UINT32_MAX) ++ask.r1;  // (cells with data right under them filter that)
+    engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any && !whole_cols && !cut) {
+      s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+      return;
+    }
     s.engine->PostUser(TR("Filter"), [sheet, r](Document& d) { d.SetAutoFilter(sheet, r); });
   };
   Rg.Add(make("ClearFilter", TR("Clear"), ui::icon::FilterClear, "", TR("Clear all filters and show all data."))).execute = [&s](ui::Command&) {

@@ -2,6 +2,8 @@
 // pivot_engine.cpp - PivotTable reports: reading the source, grouping, aggregating and laying out the report
 #include "core/i18n.h"
 #include "engine/pivot_engine.h"
+#include "model/theme.h"
+#include "model/table_style.h"
 
 #include "engine/document.h"
 #include "model/sheet.h"
@@ -39,6 +41,13 @@ using model::PivotFunc;
 using model::PivotShowAs;
 
 namespace {
+
+// a grand total's caption of one data field among several ("Total Sum of Qty", as Excel's)
+std::string TotalOf(const std::string& caption) {
+  std::string t = TR("Total %s");
+  if (const size_t at = t.find("%s"); at != std::string::npos) t.replace(at, 2, caption);
+  return t;
+}
 
 std::string LowerStr(std::string s) {
   for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -975,6 +984,18 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       if (sh->GetValue(row, r.c0 + c).IsNumeric()) fmt = wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c)));
     }
     out->numfmts.push_back(fmt == "General" ? std::string() : fmt);
+    out->plain_numbers.emplace_back();
+    // dates and other numbers in one field: the dates' format is the field's
+    auto format_at = [&](uint32_t row) -> const std::string& { return wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(row, r.c0 + c))); };
+    for (uint32_t row = r.r0 + 1; row <= r.r1 && !formula::IsDateFormat(fmt); ++row) {
+      if (sh->GetValue(row, r.c0 + c).IsNumber() && formula::IsDateFormat(format_at(row))) out->numfmts.back() = fmt = format_at(row);
+    }
+    if (formula::IsDateFormat(fmt)) {
+      for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
+        const Value& v = sh->GetValue(row, r.c0 + c);
+        if (v.IsNumber() && !formula::IsDateFormat(format_at(row))) out->plain_numbers.back().insert(v.number());
+      }
+    }
   }
   for (uint32_t row = r.r0 + 1; row <= r.r1; ++row) {
     std::vector<Value> rec(nf);
@@ -1200,7 +1221,13 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
     v.reserve(uniq.size());
     for (auto& [k, tv] : uniq) v.push_back(Entry{k, std::move(tv.first), std::move(tv.second)});
     const bool custom = pt.custom_lists;
-    std::stable_sort(v.begin(), v.end(), [custom](const Entry& a, const Entry& b) { return ItemLess(a.val, b.val, custom); });
+    // dates among texts come after them, other numbers before (Excel 16, measured)
+    const bool dates_last = formula::IsDateFormat(out->numfmts[f]) && std::any_of(v.begin(), v.end(), [](const Entry& e) { return e.val.IsString(); });
+    std::stable_sort(v.begin(), v.end(), [custom, dates_last, out, f](const Entry& a, const Entry& b) {
+      const bool da = a.val.IsNumber() && !out->PlainNumber(f, a.val), db = b.val.IsNumber() && !out->PlainNumber(f, b.val);
+      if (dates_last && da != db && (a.val.IsString() || b.val.IsString() || (a.val.IsNumber() && b.val.IsNumber()))) return db;
+      return ItemLess(a.val, b.val, custom);
+    });
     std::unordered_map<std::string, int>& index = key_index[f];
     // calculated items come after the field's own items
     std::stable_partition(v.begin(), v.end(), [&](const Entry& e) {
@@ -1212,7 +1239,7 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       out->items[f].push_back(t);
       // shown in the source's format; numbers and dates stay numbers in the report's cells
       if (val.IsNumeric()) {
-        out->display[f].push_back(fmt.empty() ? t : DisplayTextOf(val, fmt));
+        out->display[f].push_back(fmt.empty() || out->PlainNumber(f, val) ? t : DisplayTextOf(val, fmt));
         out->item_values[f].push_back(val);
       } else {
         out->display[f].push_back(t);
@@ -1338,6 +1365,8 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     if (d >= D) return Value();
     if (fitems.empty()) {
       auto it = agg.find(KeyStr(r, c));
+      // (a calculated field where there are no records is its formula on zeros, Excel 16 measured 2026-12-02)
+      if (it == agg.end() && plans[d].calc && !recs.empty()) return EvalPlan(plans[d], cache, std::vector<double>(plans[d].refs.size(), 0.0));
       return it == agg.end() ? Value() : result(it->second, d, func);
     }
     const std::string memo = KeyStr(r, c) + "#" + std::to_string(d) + "#" + std::to_string(func);
@@ -1454,7 +1483,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
           double run = 0;
           for (size_t i = 0; i < s.size(); ++i) {
             bool in = false;
-            if (vf.type <= 2) in = static_cast<double>(i) < a;
+            if (vf.type <= 2) in = static_cast<double>(i) < a || (i > 0 && s[i].second == s[i - 1].second);  // (as many as tie with the last one, measured)
             else if (vf.type <= 4) in = run < total * a / 100.0 || i == 0;
             else in = top ? run < a : run < a || i == 0;
             if (!in) break;
@@ -1489,7 +1518,16 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
         if (pass.count(pre)) next.push_back(rec);
       }
       recs = std::move(next);
+      // the other axis keeps its items, those left without values too (Excel 16, measured 2026-12-02: rows over 15 of a
+      // report by W, X, Y, Z keep the four columns)
+      auto kept_rows = row_set, kept_cols = col_set;
+      auto& own = axis == 0 ? kept_rows : kept_cols;
+      for (auto it = own.begin(); it != own.end();) {
+        const std::vector<int> at(it->begin(), it->begin() + static_cast<std::ptrdiff_t>(std::min(it->size(), L + 1)));
+        it = pass.count(at) ? std::next(it) : own.erase(it);
+      }
       aggregate(recs);
+      row_set = std::move(kept_rows), col_set = std::move(kept_cols);
       raw_memo.clear();
       rep.value_filtered = true;
     }
@@ -1498,8 +1536,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
 
   // ---- Show items with no data: every item of the field (not filtered out) ----
   auto all_items = [&](std::set<std::vector<int>>& keys, const std::vector<model::PivotAxisField>& fields) {
-    for (size_t L = 0; L < fields.size(); ++L) {
-      if (!fields[L].show_all_items || keys.empty()) continue;
+    auto shown_items = [&](size_t L) {
       const auto& af = fields[L];
       const auto& items = cache.items[static_cast<size_t>(af.field)];
       std::vector<int> ok;
@@ -1510,15 +1547,44 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
           continue;
         ok.push_back(static_cast<int>(i));
       }
-      std::set<std::vector<int>> more;
+      return ok;
+    };
+    for (size_t L = 0; L < fields.size(); ++L) {
+      if (!fields[L].show_all_items || keys.empty()) continue;
+      // an item without data, and every item of the inner fields under it; none where a value filter asks for a value, of the
+      // field's own or of one inside it (Excel 16, 81 reports measured 2026-12-02)
+      bool by_value = false;
+      for (size_t q = L; q < fields.size(); ++q) by_value = by_value || fields[q].value_filter.type != 0;
+      if (by_value) continue;
+      std::map<std::vector<int>, std::set<int>> have;  // the items above it -> its items there
       for (const auto& k : keys) {
+        if (k.size() > L) have[std::vector<int>(k.begin(), k.begin() + static_cast<std::ptrdiff_t>(L))].insert(k[L]);
+      }
+      std::vector<std::vector<int>> under{{}};  // the items of the inner fields, every combination
+      for (size_t q = L + 1; q < fields.size(); ++q) {
+        const std::vector<int> ok = shown_items(q);
+        std::vector<std::vector<int>> next;
+        for (const auto& u : under) {
+          for (int it : ok) {
+            next.push_back(u);
+            next.back().push_back(it);
+            if (next.size() > 1'000'000) break;
+          }
+        }
+        under = std::move(next);
+      }
+      const std::vector<int> ok = shown_items(L);
+      for (const auto& [parent, items] : have) {
         for (int it : ok) {
-          std::vector<int> k2 = k;
-          k2[L] = it;
-          more.insert(std::move(k2));
+          if (items.count(it)) continue;
+          for (const auto& u : under) {
+            std::vector<int> k = parent;
+            k.push_back(it);
+            k.insert(k.end(), u.begin(), u.end());
+            keys.insert(std::move(k));
+          }
         }
       }
-      keys.insert(more.begin(), more.end());
     }
   };
   all_items(row_set, pt.rows);
@@ -1703,8 +1769,14 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
   std::vector<uint32_t> breaks;  // rows (index into rows) where a new page starts
   auto add_rows = [&](const std::vector<int>& key, int kind, size_t level, bool values, int func = -1) {
     if (vals_in_rows && values) {
-      if (kind != 2 || R > 0) rows.push_back(RowEntry{key, -1, kind == 0 ? 0 : kind, level, false, func});
-      for (size_t d = 0; d < D; ++d) rows.push_back(RowEntry{key, static_cast<int>(d), 4, level + 1, true, func});
+      // values on rows: the data fields are the items of one more field inside the others (Excel 16, 90 reports measured
+      // 2026-12-02). A subtotal and the grand total are a row a data field ("a Sum of Qty", "Total Sum of Qty")
+      if (kind == 1 || kind == 2) {
+        for (size_t d = 0; d < D; ++d) rows.push_back(RowEntry{key, static_cast<int>(d), kind, level, true, func});
+        return;
+      }
+      if (R > 0 && (kind != 0 || form[R - 1] != 2)) rows.push_back(RowEntry{key, -1, kind == 0 ? 3 : kind, level, false, func});
+      for (size_t d = 0; d < D; ++d) rows.push_back(RowEntry{key, static_cast<int>(d), 4, R, true, func});
     } else {
       rows.push_back(RowEntry{key, vals_in_rows ? -1 : 0, kind, level, values, func});
     }
@@ -1724,7 +1796,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
         const bool sub = af.subtotal && pt.subtotals != 0;
         const uint32_t custom = sub ? (af.subtotal_funcs & ((1u << model::kPivotFuncs) - 1)) : 0;
         const bool at_top = af.sub_top >= 0 ? af.sub_top == 1 : pt.subtotals == 1;
-        const bool top = sub && !custom && at_top && form[level] != 2;
+        const bool top = sub && !custom && at_top && form[level] != 2 && !vals_in_rows;
         if (form[level] != 2) add_rows(prefix, 3, level, top);
         walk_rows(i, j, level + 1);
         if (custom) {
@@ -1747,6 +1819,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     while (!breaks.empty() && breaks.back() >= rows.size()) breaks.pop_back();  // none after the last item
     if (pt.row_grand) add_rows({}, 2, 0, true);
   }
+  if (vals_in_rows) rep.values_col = R == 0 ? 0 : lcol[R - 1] + (form[R - 1] == 0 ? 0u : 1u);
 
   // ---- Show Values As: siblings of a field's items in the order shown ----
   std::map<std::pair<size_t, std::vector<int>>, std::vector<int>> row_sibs, col_sibs;
@@ -1783,6 +1856,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     const auto& df = pt.data[d];
     const PivotShowAs k = df.show_as;
     if (func >= 0 || k == PivotShowAs::Normal) return v;
+    if (recs.empty()) return Value();  // (nothing left by a filter: blank, not 0 / 0)
     // a cell of the report without a value (no records there, or only blanks) counts as 0 (Excel: 0% of the total,
     // a running total carries on, a difference from the base item); errors show as they are
     const bool none = v.IsEmpty();
@@ -1921,7 +1995,9 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
 
   // ---- geometry ----
   const size_t col_levels = C + (vals_in_cols ? 1 : 0);
-  rep.label_cols = R == 0 ? (vals_in_rows ? 1u : 0u) : lcol[R - 1] + 1;
+  // (column fields alone with one data field: its name labels the row of values, as in Excel 16, measured)
+  const bool one_value_row = R == 0 && C > 0 && D == 1 && !vals_in_rows;
+  rep.label_cols = R == 0 ? (vals_in_rows || one_value_row ? 1u : 0u) : (vals_in_rows ? rep.values_col : lcol[R - 1]) + 1;
   rep.page_rows = P ? static_cast<uint32_t>(P + 1) : 0;
   rep.header_rows = C > 0 ? static_cast<uint32_t>(1 + col_levels) : 1;
   rep.cols = std::max<uint32_t>(rep.label_cols + static_cast<uint32_t>(cols.size()), P ? 2u : 1u);
@@ -1983,7 +2059,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     }
     const Value& v = cache.item_values[fld][static_cast<size_t>(item)];
     put(r, c, kind, v, bold, indent);
-    if (r < rep.rows && c < rep.cols && v.IsNumeric() && fld < cache.numfmts.size()) rep.at(r, c).numfmt = cache.numfmts[fld];
+    if (r < rep.rows && c < rep.cols && v.IsNumeric() && fld < cache.numfmts.size() && !cache.PlainNumber(fld, v)) rep.at(r, c).numfmt = cache.numfmts[fld];
   };
   auto caption = [&](int field) { return PivotFieldCaption(pt, cache, field); };
   const bool captions = pt.field_captions;
@@ -2003,9 +2079,12 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
   }
   const uint32_t last_header = h0 + rep.header_rows - 1;
   if (C > 0) {
-    put(h0, 0, PivotCell::Header, D == 1 ? text(PivotDataCaption(pt, cache, 0)) : Value(), true);
+    put(h0, 0, PivotCell::Header, D == 1 && !one_value_row ? text(PivotDataCaption(pt, cache, 0)) : Value(), true);
     // compact form: "Column Labels"; outline / tabular: the column field's name (Excel)
     if (captions) put(h0, rep.label_cols, PivotCell::Header, text(layout == 0 ? std::string(TR("Column Labels")) : caption(pt.cols[0].field)), true);
+    for (size_t i = 1; captions && layout != 0 && i < C && rep.label_cols + i < rep.cols; ++i) put(h0, rep.label_cols + static_cast<uint32_t>(i), PivotCell::Header, text(caption(pt.cols[i].field)), true);
+    // the other column fields beside it, and Values over the data fields (outline and tabular form, measured 2026-12-02)
+    if (captions && layout != 0 && vals_in_cols && rep.label_cols + C < rep.cols) put(h0, rep.label_cols + static_cast<uint32_t>(C), PivotCell::Header, text(TR("Values")), true);
   }
   if (rep.label_cols > 0) {
     if (R == 0) {
@@ -2017,6 +2096,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
         if (i > 0 && lcol[i] == lcol[i - 1]) continue;
         put(last_header, lcol[i], PivotCell::Header, text(form[i] == 0 ? std::string(TR("Row Labels")) : caption(pt.rows[i].field)), true);
       }
+      if (vals_in_rows && rep.values_col != lcol[R - 1]) put(last_header, rep.values_col, PivotCell::Header, text(TR("Values")), true);
     }
   }
   // a column holding several fields (compact form) indents them by level; the others use the +/- room only
@@ -2032,13 +2112,13 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     const uint32_t c = rep.label_cols + static_cast<uint32_t>(ci);
     if (C == 0) {
       // no column fields: one header row with the data captions (or "Total")
-      put(last_header, c, PivotCell::Header, e.data >= 0 ? text(PivotDataCaption(pt, cache, static_cast<size_t>(e.data))) : Value(), true);
+      put(last_header, c, PivotCell::Header, e.data >= 0 && !vals_in_rows ? text(PivotDataCaption(pt, cache, static_cast<size_t>(e.data))) : Value(), true);
       continue;
     }
     for (size_t lvl = 0; lvl < col_levels; ++lvl) {
       const uint32_t r = h0 + 1 + static_cast<uint32_t>(lvl);
       if (e.kind == 2) {
-        if (lvl == 0) put(r, c, PivotCell::ColLabel, text(vals_in_cols ? TR("Total ") + PivotDataCaption(pt, cache, static_cast<size_t>(e.data)) : (pt.grand_name.empty() ? std::string(TR("Grand Total")) : pt.grand_name)), true);
+        if (lvl == 0) put(r, c, PivotCell::ColLabel, text(vals_in_cols ? TotalOf(PivotDataCaption(pt, cache, static_cast<size_t>(e.data))) : (pt.grand_name.empty() ? std::string(TR("Grand Total")) : pt.grand_name)), true);
         continue;
       }
       if (e.kind == 1) {
@@ -2054,9 +2134,10 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
         const ColEntry* prev = ci > 0 ? &cols[ci - 1] : nullptr;
         const bool first = !prev || (prev->kind != 0 && prev->kind != 6) || prev->key.size() <= lvl ||
                            !std::equal(e.key.begin(), e.key.begin() + static_cast<std::ptrdiff_t>(lvl + 1), prev->key.begin());
-        if (first) {
-          const bool btn = lvl + 1 < C && pt.show_buttons;
+        if (first || pt.cols[lvl].repeat_labels) {  // (Repeat All Item Labels repeats a column's items over their columns, measured)
+          const bool btn = first && lvl + 1 < C && pt.show_buttons;
           put_item(r, c, PivotCell::ColLabel, pt.cols, lvl, e.key[lvl], false, btn ? 1 : 0);
+          if (!first) continue;
           if (lvl + 1 < C) rep.toggles.push_back(PivotReport::Toggle{r, c, false, pt.cols[lvl].field, e.key[lvl], e.kind == 6 && lvl + 1 == e.key.size()});
         }
       } else if (e.data >= 0) {
@@ -2084,24 +2165,35 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     if (rep.label_cols > 0 && e.kind != 5) {
       uint32_t lc = 0;
       uint8_t indent = 0;
-      if (e.kind == 2) {
-        put(r, 0, PivotCell::Grand, text(pt.grand_name.empty() ? std::string(TR("Grand Total")) : pt.grand_name), bold);
+      if (one_value_row) {
+        put(r, 0, PivotCell::RowLabel, text(PivotDataCaption(pt, cache, 0)), bold);
+      } else if (e.kind == 2) {
+        put(r, 0, PivotCell::Grand, text(vals_in_rows ? TotalOf(PivotDataCaption(pt, cache, static_cast<size_t>(e.data))) : pt.grand_name.empty() ? std::string(TR("Grand Total")) : pt.grand_name), bold);
       } else if (e.kind == 4) {
-        if (R == 0) {
-          indent = static_cast<uint8_t>(layout == 0 ? e.level * indent_unit + btn : 0);
-          lc = 0;
-        } else {
-          // the data captions under an item: below it in its column (compact: one level further in)
-          const size_t lv = std::min(e.level, R - 1);
-          lc = lcol[lv];
-          indent = static_cast<uint8_t>(form[lv] == 0 ? (depth_in_col(lv) + (e.level >= R ? 1 : 0)) * indent_unit + btn : 0);
-        }
+        lc = rep.values_col;
+        if (R == 0) indent = static_cast<uint8_t>(0);
+        else indent = static_cast<uint8_t>(form[R - 1] == 0 ? (depth_in_col(R - 1) + 1) * indent_unit + btn : 0);
         put(r, lc, PivotCell::RowLabel, text(PivotDataCaption(pt, cache, static_cast<size_t>(e.data))), bold, indent);
+        // the items they are under: a tabular field's on the first row of its group, repeated ones on every row
+        for (size_t lvl = 0; lvl < R && lvl < e.key.size(); ++lvl) {
+          if (lcol[lvl] == lc) continue;
+          const RowEntry* prev = ri > 0 ? &rows[ri - 1] : nullptr;
+          const bool first = !prev || prev->kind == 1 || prev->kind == 5 || prev->kind == 2 || prev->key.size() <= lvl ||
+                             !std::equal(e.key.begin(), e.key.begin() + static_cast<std::ptrdiff_t>(lvl + 1), prev->key.begin());
+          const bool tab = form[lvl] == 2 && first;
+          if (!((pt.rows[lvl].repeat_labels && form[lvl] != 0) || tab)) continue;
+          bool taken = false;
+          for (size_t q = lvl + 1; q < R && !taken; ++q) taken = lcol[q] == lcol[lvl];
+          if (taken) continue;
+          const bool toggle = tab && lvl + 1 < R;
+          put_item(r, lcol[lvl], PivotCell::RowLabel, pt.rows, lvl, e.key[lvl], false, toggle ? btn : 0);
+          if (toggle) rep.toggles.push_back(PivotReport::Toggle{r, lcol[lvl], true, pt.rows[lvl].field, e.key[lvl], false});
+        }
       } else if (e.kind == 1) {
         const std::string fn = e.func >= 0 ? std::string(" ") + model::PivotFuncName(static_cast<PivotFunc>(e.func)) : std::string(TR(" Total"));
         lc = lcol[e.level];
         indent = static_cast<uint8_t>(col_fields[lc] > 1 ? depth_in_col(e.level) * indent_unit + btn : 0);
-        put(r, lc, PivotCell::Subtotal, text(item_text(pt.rows, e.level, e.key[e.level]) + fn), bold, indent);
+        put(r, lc, PivotCell::Subtotal, text(item_text(pt.rows, e.level, e.key[e.level]) + (vals_in_rows && e.func < 0 ? " " + PivotDataCaption(pt, cache, static_cast<size_t>(e.data)) : fn + (vals_in_rows ? " " + PivotDataCaption(pt, cache, static_cast<size_t>(e.data)) : std::string()))), bold, indent);
       } else if (R > 0) {
         const bool toggle = (e.kind == 3 || e.kind == 6) && e.level + 1 < R;
         lc = lcol[e.level];
@@ -2141,7 +2233,7 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
       const auto& df = pt.data[static_cast<size_t>(d)];
       if (v.IsEmpty()) {
         // For empty cells show
-        if (pt.show_null && !pt.null_string.empty()) {
+        if (pt.show_null && !pt.null_string.empty() && raw(e.key, ce.key, static_cast<size_t>(d), e.func).IsEmpty() && !(e.kind == 2 && R > 0 && row_set.empty())) {  // (a report of no items stays blank, measured)
           double x = 0;
           put(r, c, PivotCell::Data, ParseNum(pt.null_string, &x) ? Value::Number(x) : text(pt.null_string), bold || ce.kind != 0);
         }
@@ -2305,112 +2397,25 @@ bool PivotLookup(const model::PivotTable& pt0, const PivotCache& cache, const st
 
 // ---- PivotTable styles ----
 
-namespace {
-uint32_t Mix(uint32_t c, uint32_t with, double t) {
-  auto ch = [&](int shift) {
-    const double a = (c >> shift) & 0xFF, b = (with >> shift) & 0xFF;
-    return static_cast<uint32_t>(std::lround(a + (b - a) * t)) & 0xFF;
-  };
-  return 0xFF000000u | (ch(16) << 16) | (ch(8) << 8) | ch(0);
-}
-uint32_t Tint(uint32_t c, double t) { return Mix(c, 0xFFFFFFFF, t); }
-uint32_t Shade(uint32_t c, double t) { return Mix(c, 0xFF000000, t); }
-}  // namespace
-
 PivotStyleLook PivotStyleFor(const std::string& name) {
   PivotStyleLook L;
-  std::string n = LowerStr(name);
-  if (n.rfind("pivotstyle", 0) == 0) n = n.substr(10);
-  int fam = -1;
-  for (const auto& [p, f] : {std::pair<const char*, int>{"light", 0}, {"medium", 1}, {"dark", 2}}) {
-    if (n.rfind(p, 0) == 0) {
-      fam = f;
-      n = n.substr(std::string(p).size());
-    }
-  }
-  int num = 0;
-  for (char ch : n) {
-    if (!std::isdigit(static_cast<unsigned char>(ch))) {
-      num = 0;
-      break;
-    }
-    num = num * 10 + (ch - '0');
-  }
-  if (fam < 0 || num < 1 || num > 28) {
+  const model::PivotStyleDef* d = model::BuiltinPivotStyle(name);
+  if (!d) {
     L.none = true;  // "None" (or a name YCGrid doesn't know): no formatting
     return L;
   }
-  // the seven colors of each row of the gallery: dark gray, then the theme's six accents
-  static const uint32_t kAccent[7] = {0xFF404040, 0xFF4472C4, 0xFFED7D31, 0xFFA5A5A5, 0xFFFFC000, 0xFF5B9BD5, 0xFF70AD47};
-  const uint32_t a = kAccent[(num - 1) % 7];
-  const int tier = (num - 1) / 7;
-  const uint32_t white = 0xFFFFFFFF;
-  if (fam == 0) {
-    switch (tier) {
-      case 0:
-        L.header_line = a;
-        L.grand_line = a;
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 1:
-        L.header_fill = a;
-        L.header_font = white;
-        L.grand_line = a;
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 2:
-        L.header_fill = Tint(a, 0.8);
-        L.header_line = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.8);
-        L.grand_line = Tint(a, 0.4);
-        L.band_fill = Tint(a, 0.9);
-        break;
-      default:
-        L.header_fill = Tint(a, 0.6);
-        L.body_line = Tint(a, 0.6);
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.85);
-        break;
-    }
-    if (num == 16) {  // the default: Excel's exact light blue
-      L.header_fill = L.grand_fill = 0xFFDDEBF7;
-      L.header_line = L.grand_line = 0xFF8EA9DB;
-    }
-  } else if (fam == 1) {
-    switch (tier) {
-      case 0:
-        L.header_fill = a;
-        L.header_font = white;
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 1:
-        L.header_fill = Shade(a, 0.25);
-        L.header_font = white;
-        L.subtotal_fill = Tint(a, 0.8);
-        L.grand_fill = Shade(a, 0.25);
-        L.band_fill = Tint(a, 0.85);
-        break;
-      case 2:
-        L.header_fill = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.4);
-        L.band_fill = Tint(a, 0.8);
-        break;
-      default:
-        L.header_fill = Tint(a, 0.6);
-        L.body_line = Tint(a, 0.4);
-        L.grand_fill = Tint(a, 0.6);
-        L.band_fill = Tint(a, 0.8);
-        break;
-    }
-  } else {
-    L.header_fill = Shade(a, tier % 2 ? 0.25 : 0.5);
-    L.header_font = white;
-    L.grand_fill = Shade(a, 0.5);
-    L.subtotal_fill = Tint(a, tier >= 2 ? 0.4 : 0.6);
-    L.band_fill = Tint(a, 0.6);
-    L.grand_line = white;
-  }
+  auto rgb = [](uint32_t c) { return c ? model::ResolveColor(c) | 0xFF000000u : 0u; };
+  const model::TableStyleElement &W = d->el[0], &H = d->el[1], &G = d->el[2], &S = d->el[16];
+  L.header_fill = rgb(H.fill ? H.fill : W.fill);
+  L.header_font = rgb(H.font_color ? H.font_color : W.font_color);
+  L.header_line = rgb(H.bottom.color);
+  L.grand_fill = rgb(G.fill ? G.fill : W.fill);
+  L.grand_line = rgb(G.top.color);
+  L.subtotal_fill = rgb(S.fill);
+  L.band_fill = rgb(W.fill ? W.fill : d->el[23].fill);
+  L.body_line = rgb(W.inner_h.color);
+  L.header_bold = H.bold == 1;
+  L.grand_bold = G.bold == 1;
   return L;
 }
 

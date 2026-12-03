@@ -215,6 +215,7 @@ struct AppState {
     bool ok = false;
     uint32_t sheet = 0;
     Rect rect{};
+    std::shared_ptr<const engine::Document::StepSelection> sel;  // what was selected when the step was made
   };
   std::shared_ptr<UndoMove> undo_move;
   // an entry handed to a busy engine (CommitEdit) and its result (ApplyPendingCommit, each frame)
@@ -262,6 +263,7 @@ struct AppState {
   float tab_scroll = 0.0f;
 
   render::EditState edit;
+  std::shared_ptr<const engine::Document::StepSelection> edit_selection;  // what was selected when it started
   model::RichText edit_rich;  // fonts inside the text being edited (runs refer to edit_rich.text)
 
   // clipboard (engine-internal format + system clipboard sequence number, to tell whether we wrote it)
@@ -286,6 +288,7 @@ struct AppState {
   bool focus_cell = false;  // View > Focus Cell: the active cell's row and column tinted (Excel)
   bool hide_objects = false;  // Ctrl+6 / Workbook.DisplayDrawingObjects = xlHide: shapes, charts and controls aren't shown
   // the command F4 / Ctrl+Y repeat (Repeat): the last repeatable command run, kept over Undo, Redo and typing
+  bool repeat_pressed = false;  // a toggle command's state as it ran (F4 sets it again)
   std::string repeat_id;
   struct LastFill {
     bool active = false, date = false;
@@ -539,6 +542,7 @@ inline const char* const kChartWindow = TR("Chart###yc_chart");
 
 // commands_setup.cpp
 void RegisterCommands(AppState& s);
+std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s);  // what is selected, for Undo
 void ApplyUndoMove(AppState& s);  // each frame: the cells the last Undo / Redo changed, once done
 void RedoOrRepeat(AppState& s);   // Ctrl+Y and F4: Redo after an Undo, otherwise Repeat (Excel)
 void ApplyPendingCommit(AppState& s);  // each frame: an entry a busy engine refused comes back to the editor
@@ -605,6 +609,11 @@ bool ClipboardHasText(HWND hwnd);  // without writing out the text of copied cel
 // (WM_RENDERFORMAT of CF_UNICODETEXT; all_formats: WM_RENDERALLFORMATS, the window closes), as Excel does
 void RenderClipboardText(AppState& s, bool all_formats);
 void ClipboardReleased();  // WM_DESTROYCLIPBOARD: another copy replaced this window's
+// whether a paste of that kind writes what cells hold (a table beside them grows over it), not only formats, widths or notes
+inline bool PastesContents(engine::PasteMode m) {
+  using M = engine::PasteMode;
+  return m != M::Formats && m != M::ColumnWidths && m != M::Comments && m != M::Validation;
+}
 void PasteClipboard(AppState& s, engine::PasteMode mode = engine::PasteMode::All, bool transpose = false, bool skip_blanks = false,
                     engine::PasteOp op = engine::PasteOp::None);
 void PasteLink(AppState& s);  // Paste Special > Paste Link: formulas that refer to the copied cells
@@ -642,6 +651,9 @@ struct DataRange {
   bool warn = false;
   Rect expanded{};      // the list around the selection (warn)
   bool expanded_header = false;
+  // the column a one-key sort sorts by: the active cell's, the first one when the cell is beside the list (Excel 16,
+  // measured 2026-12-02: A5, E5 and E9 beside B3:D8 all sort by column B)
+  uint32_t KeyColumn(uint32_t c) const { return c >= rect.c0 && c <= rect.c1 ? c : rect.c0; }
 };
 DataRange FindDataRange(AppState& s);
 bool GuessHeader(AppState& s, const model::Sheet& sh, const Rect& r);
@@ -660,6 +672,8 @@ inline void UnfreezeView(render::GridView& v) {
   v.freeze_rows = v.freeze_cols = 0;
 }
 void Goto(AppState& s, const std::string& ref);
+// a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)
+void CopySheetWin(AppState& s, uint32_t from, uint32_t to);
 void ActivateSheet(AppState& s, uint32_t id);
 // ---- cells_ui.cpp: cells and sheets by mouse and keyboard as in Excel ----
 // grouped sheets: the sheets an edit made on `sheet` goes to (the group when sheet is its active sheet; else sheet)
@@ -976,6 +990,8 @@ void UpdateChartContext(AppState& s);
 void DrawMoveChartDialog(AppState& s);
 // select a chart and one of its elements (a model::ChartElem); format: also open the Format pane
 void SelectChartElement(AppState& s, uint32_t sheet, uint32_t chart_id, int elem, int series, bool format, int point = -1);
+// the part of a chart that is selected (Selection, ActiveChart); false: none
+bool SelectedChartPart(uint32_t* chart_id, int* elem, int* series, int* point);
 void InsertChartFromSelection(AppState& s, model::ChartType type, bool combo = false);
 // the chart the selection makes (false: no data there; *ch is an empty chart of that type) and the cells it comes from
 bool BuildChartFromSelection(AppState& s, model::ChartType type, model::ChartObj* ch, Rect* anchor);
@@ -1009,7 +1025,10 @@ void InsertPictureBytes(AppState& s, std::string bytes);
 bool BuildSeriesFromRange(const model::Workbook& wb, const model::Sheet& sh, Rect r, model::ChartType type, model::ChartObj* ch, bool by_rows);
 // the same from several areas (Ctrl+selected columns side by side, rows one above the other), as Excel lays them out
 bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, model::ChartType type, model::ChartObj* ch, bool by_rows);
-bool PlotByRows(const std::vector<Rect>& areas);  // Excel's choice: series in rows when the block is wider than tall
+// a chart's value axis (0), secondary one (1) or scatter X axis (2) as last drawn: lowest, highest, major unit; the frame it
+// was drawn in, -1 never
+int ChartAxisDrawn(uint32_t chart, int axis, double out[3]);
+bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas);  // Excel's choice of series in rows or in columns
 // a rebuilt chart keeps each series' formatting (colors, labels, trendlines...) by position
 void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<model::ChartSeries>* fresh);
 // "Sheet1!$A$1:$B$5,Sheet1!$D$1:$D$5" (without "=") and back; every area on one sheet
@@ -1055,7 +1074,8 @@ bool DrawEmptyChartPrompt(AppState& s, uint32_t sheet, uint32_t id, const ImRect
 void NoteChartRect(uint32_t sheet, uint32_t id, const ImRect& r);
 // =SERIES(name, X values, values, order): series i of c as Excel writes it, and back (false: not one)
 std::string SeriesFormula(const model::ChartObj& c, size_t i);
-bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order);
+// sizes: a bubble chart's fifth argument (its bubble sizes), empty when there is none
+bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order, std::string* sizes = nullptr);
 bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, const std::string& text);  // undoable
 // a selected series in the formula bar (its =SERIES formula, edited there) and the Name Box; false: none selected
 bool DrawSeriesFormulaBar(AppState& s, const ImRect& fb);

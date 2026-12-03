@@ -238,7 +238,7 @@ void Finish(AppState& s, TypeDialog& d) {
     const uint32_t sheet = d.sheet;
     s.engine->Call([&](Document& doc) {
       doc.Begin(TR("Insert PivotChart"));
-      doc.AddChart(sheet, c);
+      doc.AddNewChart(sheet, c);
       doc.UpdatePivotCharts();
       doc.Commit();
       return 0;

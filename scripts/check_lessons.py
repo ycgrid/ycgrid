@@ -90,6 +90,11 @@ RULES = [
          "nameless controls no test could find.",
          r"\bImGui::(Begin)?Combo\s*\(",
          files=["apps/**/*.cpp", "src/ui/**/*.cpp", "src/ui/**/*.h"]),
+    Rule("push-font-size",
+         "PushFont takes a size before the screen's scale (style.FontSizeBase); GetFontSize() is after it, so on a screen "
+         "at 150% or 200% the text or icon was that much too big (a pie's labels beside a column's).",
+         r"PushFont\([^;]*GetFontSize\(\)",
+         files=["apps/**/*.cpp", "src/ui/**/*.cpp"]),
     Rule("radio-state",
          "Option buttons go through ui::RadioButton (yc_ui_items.h), which tells ui.items which one is chosen "
          "(checked): ImGui::RadioButton tells the test hooks nothing, and no test could read a dialog's option.",
@@ -153,6 +158,11 @@ RULES = [
          "it back the next frame: enable(id, false) alone left Format as Table, Table and Link grayed for the rest of "
          "the session after one selection of several areas, and Ctrl+T did nothing on every sheet after.",
          r"\benable\([^;]*,\s*false\s*\)", files=["apps/ycgrid/commands_setup.cpp"]),
+    Rule("list-region",
+         "A command over the list around one cell takes engine::ListRegion, never CurrentRegion: that one holds the blank "
+         "row and column a cell beside the list adds, and Remove Duplicates compared the blank column and emptied the list, a "
+         "sort and Subtotal took the blank row for the header.",
+         r"\bengine::CurrentRegion\(", files=["apps/ycgrid/**/*.cpp"]),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "

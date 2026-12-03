@@ -195,7 +195,7 @@ bool Draw(AppState& s, const char* key, char* buf, size_t size, std::string* str
   }
   ImGui::SameLine(0, sp);
   const float fh = ImGui::GetFrameHeight();
-  ImGui::PushFont(ui::F().icons, ImGui::GetFontSize() * 0.95f);
+  ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase * 0.95f);
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
   ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);  // Tab goes from box to box, as in Excel
   const bool press = ImGui::Button(ui::icon::RangePick, ImVec2(bw, fh));
@@ -283,7 +283,7 @@ void DrawRangePick(AppState& s) {
     }
     ImGui::SameLine(0, S(4));
     const float fh = ImGui::GetFrameHeight();
-    ImGui::PushFont(ui::F().icons, ImGui::GetFontSize() * 0.95f);
+    ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase * 0.95f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
     if (ImGui::Button(ui::icon::RangePick, ImVec2(bw, fh))) done = true;
     ImGui::PopStyleVar();

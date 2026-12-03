@@ -108,3 +108,35 @@ TEST_CASE("Go To Special: a cell found inside a merged cell brings all of it, as
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("B3:C4")});
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("B2:C4")});
 }
+
+TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (Excel 16, macro_diff seed 402)") {
+  // the list A1:D6, =B2*2 in E2:E6, D1:E5 merged: the constants are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,$A$5:$C$5,$A$6:$D$6;
+  // joined into the rows, they overlapped once selected and Selection.Insert refused them
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+  for (int r = 0; r < 6; ++r) {
+    for (int c = 0; c < 4; ++c) {
+      if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+    }
+    if (r) t.Set(("E" + std::to_string(r + 1)).c_str(), "=B" + std::to_string(r + 1) + "*2");
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("D1:E5")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  const std::vector<Rect> want{yctest::Doc::Range("A1:C3"), yctest::Doc::Range("D1:E5"), yctest::Doc::Range("A4:B4"), yctest::Doc::Range("A5:C5"),
+                               yctest::Doc::Range("A6:D6")};
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Constants, 23) == want);
+}
+
+TEST_CASE("Go To Special: a merged cell inside a block of the cells found is part of it (Excel 16, macro_diff seed 425)") {
+  // A4:D6 filled, C4:D5 merged (C4 holding a value): the constants are $A$4:$D$6; next to it, A1:C3 filled and D1:E5
+  // merged stays an area of its own (seed 402, above)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 4; r <= 6; ++r) {
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c));
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("C4:D5")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E8"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("A4:D6")});
+}

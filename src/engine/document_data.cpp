@@ -6,6 +6,7 @@
 
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/numfmt.h"
 #include "model/ref_texts.h"
 
 #include <algorithm>
@@ -39,7 +40,10 @@ void CarryKeptLinks(const ClipData& all, const std::vector<uint32_t>& keep, Clip
 // text "1" or #N/A and the text "#N/A" are not (Excel 16, measured)
 void ValueKey(const Value& v, std::string_view numfmt, std::string& k) {
   k += v.IsNumeric() ? 'n' : (v.IsString() || v.IsBool()) ? 's' : v.IsError() ? 'e' : '_';
-  if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
+  // in General every digit counts, not the eleven characters shown (10 and 10.0000000001 are two, measured: the second
+  // row was deleted)
+  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) k += formula::NumberToText(v.number());
+  else if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
   k += '\x1f';
 }
 
@@ -77,7 +81,6 @@ bool CallsTotalFunction(const formula::Node& n) {
 // ---- Remove Duplicates ----
 
 uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const std::vector<uint32_t>& cols, bool header) {
-  if (Refuse(sheet, &rect_in)) return 0;
   // a protected sheet refuses it whatever cells are unlocked (Excel 16, measured 2026-11-28: B2:C3 with B:D unlocked
   // raises)
   if (Refuse(sheet, nullptr, Allow::Never)) return 0;
@@ -87,8 +90,28 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // row): refused (measured); cut to the used range first, B:B was B1:B6, inside the table
   if (RefuseTableOutsideList(sheet, Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, core::kMaxCols - 1)})) return 0;
   Rect rect = rect_in;
+  // any part of a table is the whole table's data, its header never compared (Excel 16, measured 2026-12-02: A2:A6, A3:B5 or one
+  // cell of it, xlYes and xlNo alike)
+  for (const auto& tb : *s->tables) {
+    if (!tb.HasData() || !tb.range.Contains(rect_in)) continue;
+    rect = tb.Data();
+    header = false;
+    break;
+  }
   rect.r1 = std::min(rect.r1, s->used.r1);
   rect.c1 = std::min(rect.c1, s->used.c1);
+  if (rect_in.r1 >= s->row_limit - 1 && rect.r0 <= rect.r1) {
+    // whole columns: as far as their own cells go (Excel 16, measured 2026-12-02: empty merged cells below them in the used
+    // range aren't in the way)
+    uint32_t last = rect.r0;
+    ForEachCellInTiles(s->values, rect, [&](uint32_t r, uint32_t, const model::ValueTile& t, uint32_t idx) {
+      if (t.Occupied(idx)) last = std::max(last, r);
+    });
+    ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) last = std::max(last, r);
+    });
+    rect.r1 = last;
+  }
   if (RefuseTableOutsideList(sheet, rect)) return 0;
   // merged cells in it: refused as a sort is, unless all are of one size and inside it (measured: B2:C3 through
   // B3:C4 merged, and A1's region holding it, raise)
@@ -108,10 +131,24 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     });
     if (total) --rect.r1;
   }
+  // an array entered with Ctrl+Shift+Enter over several rows among those compared: refused, the total row left out, and when
+  // nothing would go too; one along a row moves with it (Excel 16, measured 2026-12-02)
+  if (Refuse(sheet, &rect)) return 0;
+  for (const auto& [key, sp] : *s->spills) {
+    if (sp.cse && sp.rect.r0 != sp.rect.r1 && sp.rect.Intersects(Rect{first, rect.c0, rect.r1, rect.c1})) {
+      RefuseArrayOperation(sheet, sp.rect, true);
+      return 0;
+    }
+  }
   // the columns that hold something in the rows compared: an empty cell's key is the same in every row, so only those
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
   // Over the whole sheet with a value in XFD1048576 every row was compared and copied across 16,384 columns (17
   // billion cells; scale_sweep: Remove Duplicates' OK never answered)
+  // a column outside the list is refused (Excel 16, measured 2026-12-02: Columns=2 of one column); compared as empty, every
+  // row but the first went
+  for (uint32_t c : cols) {
+    if (c < rect.c0 || c > rect.c1) return 0;
+  }
   const Rect rows_rect{first, rect.c0, rect.r1, rect.c1};
   std::set<uint32_t> with_values;
   std::map<uint32_t, uint32_t> with_cells;  // column -> its last row that holds something
@@ -143,7 +180,32 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   const uint32_t total = rect.r1 - first + 1;
   const uint32_t removed = total - static_cast<uint32_t>(keep.size());
   if (removed == 0) return 0;
-  // inside a table's data body whole table rows go: the table gets shorter and its totals row moves up (Excel)
+  // notes move with their rows as in a sort: the kept rows' up with them, the removed rows' after them in their order
+  // (Excel 16, measured 2026-12-02: a note on a removed row 5 of six went to row 6; formats stay on their cells)
+  std::vector<std::pair<uint64_t, model::CellNote>> notes_before;
+  for (const auto& [key, n] : *s->notes) {
+    if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
+  }
+  auto move_notes = [&] {
+    if (notes_before.empty()) return;
+    std::vector<uint32_t> to(total);  // a row's place after the removal, from `first`
+    std::vector<bool> kept(total, false);
+    for (uint32_t p = 0; p < keep.size(); ++p) to[keep[p]] = p, kept[keep[p]] = true;
+    uint32_t next = static_cast<uint32_t>(keep.size());
+    for (uint32_t i = 0; i < total; ++i) {
+      if (!kept[i]) to[i] = next++;
+    }
+    auto& notes = M(sheet)->notes.mut();
+    for (const auto& [key, n] : notes_before) notes.erase(key);
+    for (const auto& [key, n] : notes_before) {
+      const uint32_t r = first + to[static_cast<uint32_t>(key >> 16) - first];
+      notes[(uint64_t{r} << 16) | (key & 0xFFFF)] = n;
+    }
+    NoteTouched();
+    wb_.dirty = true;
+  };
+  // inside a table's data body whole table rows go: the table gets shorter and its totals row moves up, the cells under
+  // it stay where they are (Excel 16, measured 2026-12-02: they moved up with it)
   const model::Table* t = TableAt(sheet, first, rect.c0);
   if (t && t->HasData() && t->Data().r0 <= first && rect.r1 <= t->Data().r1 && rect.c0 >= t->range.c0 && rect.c1 <= t->range.c1 && !keep.empty()) {
     const Rect body{first, t->range.c0, rect.r1, t->range.c1};
@@ -158,7 +220,13 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     }
     CarryKeptLinks(all, keep, &out);
     Paste(sheet, first, body.c0, out, PasteMode::All);
-    DeleteCells(sheet, Rect{first + out.rows, body.c0, rect.r1, body.c1}, true);
+    ClearAll(sheet, Rect{first + out.rows, body.c0, rect.r1, body.c1}, kSrcUser);
+    const model::Table was = *t;
+    Rect nr = was.range;
+    nr.r1 -= removed;
+    ResizeTable(sheet, was.id, nr, nullptr);
+    ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    move_notes();
     return removed;
   }
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
@@ -188,6 +256,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
     if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
   }
+  move_notes();
   return removed;
 }
 
@@ -627,33 +696,131 @@ void Document::ShowOutlineLevel(uint32_t sheet, bool rows, int level) {
   } off{&outline_toggle_};
   const Sheet* s = S(sheet);
   if (!s) return;
+  // a group at that level already hidden whole, and ending at the edge of the one around it, keeps what it was
+  std::set<uint32_t> shut_before;
+  ForEachOutlineGroup(sheet, rows, level, 0, UINT32_MAX - 1, [&](uint32_t a, uint32_t b, int64_t) {
+    uint32_t oa, ob;
+    if (level < 2 || !OutlineBlock(sheet, rows, a, level - 1, &oa, &ob) || ((rows ? s->outline_below : s->outline_right) ? oa != a : ob != b)) return;
+    const auto& d = rows ? *s->rows : *s->cols;
+    for (uint64_t i = a; i <= b; ++i) {
+      if (!d.IsHidden(static_cast<int64_t>(i))) return;
+    }
+    shut_before.insert(a);
+  });
   std::vector<std::pair<int64_t, bool>> todo;
   for (const auto& [i, l] : (rows ? *s->rows : *s->cols).Levels()) todo.emplace_back(i, l >= level);
   HideLineRuns(sheet, rows, todo);
-  // the groups the level button closes are collapsed, every other group is not: after the button for level 2, a
-  // subtotal's group stays closed when the grand total's is closed and opened again; after level 1 it opens with it
-  // (Excel 16, measured 2026-11-28)
-  std::vector<int64_t> closed;
+  // the groups the level button closes are collapsed, those of the levels it shows are not, and those inside the closed
+  // ones keep what they were: after the button for level 2, a subtotal's group stays closed when the grand total's is
+  // closed and opened again; after level 1 it opens with it (Excel 16, measured 2026-11-28 and 2026-12-02)
+  std::vector<int64_t> closed, opened;
+  for (int k = 1; k <= level; ++k) {
+    ForEachOutlineGroup(sheet, rows, k, 0, UINT32_MAX - 1, [&](uint32_t a, uint32_t b, int64_t at) {
+      if (at < 0) return;
+      if (k < level) opened.push_back(at);
+      else if (!shut_before.count(a)) closed.push_back(at);
+      (void)b;
+    });
+  }
   {
     const auto& d = rows ? *S(sheet)->rows : *S(sheet)->cols;
-    int64_t run0 = -1, prev = -2;
-    auto end_run = [&] {
-      if (run0 < 0) return;
-      if (const int64_t at = SummaryLine(sheet, rows, run0, prev); at >= 0) closed.push_back(at);
-      run0 = -1;
-    };
-    for (const auto& [i, l] : d.Levels()) {
-      if (l < level || i != prev + 1) end_run();
-      if (l >= level && run0 < 0) run0 = i;
-      prev = i;
-    }
-    end_run();
-    if (d.Collapsed().empty() && closed.empty()) return;
+    std::set<int64_t> now = d.Collapsed();
+    for (const int64_t i : opened) now.erase(i);
+    for (const int64_t i : closed) now.insert(i);
+    if (now == d.Collapsed()) return;
+    NoteTouched();
+    (rows ? M(sheet)->rows.mut() : M(sheet)->cols.mut()).LoadCollapsed(std::move(now));
   }
-  NoteTouched();
-  auto& m = rows ? M(sheet)->rows.mut() : M(sheet)->cols.mut();
-  m.LoadCollapsed(std::set<int64_t>(closed.begin(), closed.end()));
   wb_.dirty = true;
+}
+
+// the groups at `level` that meet lines [from, to], each with its summary line: the line beside it that is one level out
+// (-1: none; a line beside a deeper group sums up its outermost level only)
+void Document::ForEachOutlineGroup(uint32_t sheet, bool rows, int level, uint32_t from, uint32_t to,
+                                   const std::function<void(uint32_t, uint32_t, int64_t)>& fn) const {
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  const auto& d = rows ? *s->rows : *s->cols;
+  const auto& lv = d.Levels();
+  for (auto it = lv.lower_bound(from); it != lv.end() && it->first <= int64_t{to};) {
+    uint32_t a, b;
+    if (it->second < level || !OutlineBlock(sheet, rows, static_cast<uint32_t>(it->first), level, &a, &b)) {
+      ++it;
+      continue;
+    }
+    const int64_t at = SummaryLine(sheet, rows, a, b);
+    fn(a, b, at >= 0 && d.Level(at) == level - 1 ? at : -1);
+    it = lv.upper_bound(b);
+  }
+}
+
+bool Document::OutlineGroupClosed(uint32_t sheet, bool rows, const OutlineGroup& g) const {
+  const Sheet* s = S(sheet);
+  if (!s || g.summary < 0) return false;
+  const auto& d = rows ? *s->rows : *s->cols;
+  if (!d.IsCollapsed(g.summary)) return false;
+  for (uint64_t i = g.a; i <= g.b; ++i) {
+    if (!d.IsHidden(static_cast<int64_t>(i))) return false;
+  }
+  return true;
+}
+
+bool Document::OutlineGroupAt(uint32_t sheet, bool rows, uint32_t index, bool hide, OutlineGroup* out) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  const auto& d = rows ? *s->rows : *s->cols;
+  const bool after = rows ? s->outline_below : s->outline_right;
+  const int own = d.Level(index);
+  const int64_t beside = after ? int64_t{index} - 1 : int64_t{index} + 1;
+  auto find = [&](uint32_t at, int level) {  // the group of `at` at that level, or the next one out with a summary line
+    for (; level >= 1; --level) {
+      uint32_t a, b;
+      if (!OutlineBlock(sheet, rows, at, level, &a, &b)) continue;
+      const int64_t sum = SummaryLine(sheet, rows, a, b);
+      if (sum >= 0 && d.Level(sum) != level - 1) continue;
+      *out = OutlineGroup{a, b, level, sum, false};
+      out->closed = OutlineGroupClosed(sheet, rows, *out);
+      return true;
+    }
+    return false;
+  };
+  const bool summary = beside >= 0 && d.Level(beside) > own;
+  if (!(summary ? find(static_cast<uint32_t>(beside), own + 1) : find(index, own))) return false;
+  if (hide && summary && out->closed && out->summary == int64_t{index} && own > 0) return find(index, own);
+  return true;
+}
+
+void Document::NoteOutlineHidden(uint32_t sheet, bool rows, uint32_t a, uint32_t b, bool hidden) {
+  if (outline_toggle_) return;
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  const auto& d = rows ? *s->rows : *s->cols;
+  const int deepest = d.MaxLevel();
+  if (deepest == 0) return;
+  std::set<int64_t> now = d.Collapsed();
+  std::vector<std::pair<uint32_t, uint32_t>> shut;  // groups hidden whole: those inside them keep what they were
+  for (int k = 1; k <= deepest; ++k) {
+    std::vector<std::pair<uint32_t, uint32_t>> found;
+    ForEachOutlineGroup(sheet, rows, k, a, b, [&](uint32_t ga, uint32_t gb, int64_t at) {
+      if (at < 0) return;
+      if (!hidden) {
+        now.erase(at);
+        return;
+      }
+      for (const auto& [x, y] : shut) {
+        if (x <= ga && gb <= y) return;
+      }
+      for (uint64_t i = ga; i <= gb; ++i) {
+        if (!d.IsHidden(static_cast<int64_t>(i))) return;
+      }
+      now.insert(at);
+      found.emplace_back(ga, gb);
+    });
+    shut.insert(shut.end(), found.begin(), found.end());
+  }
+  if (now == d.Collapsed()) return;
+  NoteTouched();
+  (rows ? M(sheet)->rows.mut() : M(sheet)->cols.mut()).LoadCollapsed(std::move(now));
 }
 
 // the summary line of the group over lines [a, b]: below it (right of it) or above it (left), as the sheet's outline
@@ -723,10 +890,18 @@ void Document::SetGroupCollapsed(uint32_t sheet, bool rows, uint32_t index, int 
     (rows ? M(sheet)->rows.mut() : M(sheet)->cols.mut()).SetCollapsed(at, on);
     wb_.dirty = true;
   };
+  // the group's own summary line: the line beside it one level out (a line beside a deeper group is another one's)
+  auto own_summary = [&](uint32_t ga, uint32_t gb, int lv) {
+    const int64_t at = SummaryLine(sheet, rows, ga, gb);
+    return at >= 0 && (rows ? *S(sheet)->rows : *S(sheet)->cols).Level(at) == lv - 1 ? at : int64_t{-1};
+  };
   if (collapse) {
+    // as hiding its lines by hand: inside a group that is closed already, the group's own state stays, and one around it
+    // that is hidden whole now is the one closed (Excel 16, measured 2026-12-02)
     if (rows) HideRows(sheet, a, b, true);
     else HideCols(sheet, a, b, true);
-    mark(SummaryLine(sheet, rows, a, b), true);
+    outline_toggle_ = false;
+    NoteOutlineHidden(sheet, rows, a, b, true);
     return;
   }
   // expanding shows the lines of this level and every inner group but those a person collapsed, which stay closed
@@ -742,7 +917,7 @@ void Document::SetGroupCollapsed(uint32_t sheet, bool rows, uint32_t index, int 
     int64_t run0 = -1, prev = -2;
     auto end_run = [&] {
       if (run0 < 0) return;
-      const int64_t at = SummaryLine(sheet, rows, run0, prev);
+      const int64_t at = own_summary(static_cast<uint32_t>(run0), static_cast<uint32_t>(prev), k + 1);
       if (at < 0 || !d.IsCollapsed(at)) todo.emplace_back(run0, prev, k + 1);
       run0 = -1;
     };
@@ -756,7 +931,12 @@ void Document::SetGroupCollapsed(uint32_t sheet, bool rows, uint32_t index, int 
     end_run();
   }
   std::sort(show.begin(), show.end());
-  mark(SummaryLine(sheet, rows, a, b), false);
+  mark(own_summary(a, b, level), false);
+  // the groups around it are not closed any more
+  for (int k = level - 1; k >= 1; --k) {
+    uint32_t oa, ob;
+    if (OutlineBlock(sheet, rows, a, k, &oa, &ob)) mark(own_summary(oa, ob, k), false);
+  }
   HideLineRuns(sheet, rows, show);
 }
 
@@ -1039,13 +1219,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   if (drow == 0 && dcol == 0 && src_sheet == dst_sheet) return true;
   const Rect dst{dr, dc, static_cast<uint32_t>(dr + src.Rows() - 1), static_cast<uint32_t>(dc + src.Cols() - 1)};
   // the sizes of whole rows (columns) cut, taken before anything moves (set at the end)
-  std::vector<int32_t> line_sizes[2];
-  if (src_in.c0 == 0 && src_in.c1 >= core::kMaxCols - 1 && src.Rows() <= 65536) {
-    for (uint32_t r = src.r0; r <= src.r1; ++r) line_sizes[0].push_back(S(src_sheet)->rows->IsHidden(r) ? -1 : S(src_sheet)->rows->Size(r));
-  }
-  if (src_in.r0 == 0 && src.r1 >= S(src_sheet)->row_limit - 1) {
-    for (uint32_t c = src.c0; c <= src.c1; ++c) line_sizes[1].push_back(S(src_sheet)->cols->IsHidden(c) ? -1 : S(src_sheet)->cols->Size(c));
-  }
+  ClipLines line_sizes[2];
+  if (src_in.c0 == 0 && src_in.c1 >= core::kMaxCols - 1) line_sizes[0] = LinesOf(src_sheet, true, src.r0, std::min(src.r1, S(src_sheet)->row_limit - 1));
+  if (src_in.r0 == 0 && src.r1 >= S(src_sheet)->row_limit - 1) line_sizes[1] = LinesOf(src_sheet, false, src.c0, src.c1);
   // an array entered over several cells doesn't land in a table, as it can't be entered there: its value became a
   // header's text, and a calculation on open made it a number again (doc_fuzz seed 99007204). A table cut with it
   // goes along and isn't in the way.
@@ -1251,12 +1427,12 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
         std::vector<Rect> stay, moved;
         split(r.ranges, sid, &stay, &moved);
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
+        model::CfRule kept;
         if (!stay.empty()) {
-          model::CfRule k = r;
-          k.ranges = stay;
-          cf_texts(k, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
-          any = any || !(k == r);
-          out.push_back(std::move(k));
+          kept = r;
+          kept.ranges = stay;
+          cf_texts(kept, [&](std::string& f) { stay_text(f, o, sid, core::CellPos{stay.front().r0, stay.front().c0}, false); });
+          any = any || !(kept == r);
         } else {
           any = true;
         }
@@ -1264,11 +1440,27 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           model::CfRule k = r;
           k.ranges = moved;
           cf_texts(k, [&](std::string& f) { moved_text(f, o, sid, moved.front(), false); });
-          if (!stay.empty() || dst_sheet != sid) k.id = 0;  // another rule (SetCondFormats numbers it)
           any = true;
-          if (dst_sheet == sid) out.push_back(std::move(k));
-          else cf_across.push_back(std::move(k));
+          // part of a rule cut on its sheet stays in the rule, its range now of several areas, when its formulas read
+          // the same from the rule's first cell (Excel 16, measured 2026-12-02: B3:B4 of B2:B7 cut to G3 is one rule
+          // over $B$2,$B$5:$B$7,$G$3:$G$4); else it is a rule of its own
+          const core::CellPos kb{stay.empty() ? 0 : stay.front().r0, stay.empty() ? 0 : stay.front().c0};
+          const model::CfRule as_kept = stay.empty() ? model::CfRule{} : RebasedRule(k, core::CellPos{moved.front().r0, moved.front().c0}, kb);
+          if (!stay.empty() && dst_sheet == sid && as_kept.formula1 == kept.formula1 && as_kept.formula2 == kept.formula2 &&
+              std::equal(as_kept.icon_thresholds.begin(), as_kept.icon_thresholds.end(), kept.icon_thresholds.begin(), kept.icon_thresholds.end(),
+                         [](const auto& a, const auto& b) { return a.formula == b.formula; })) {
+            kept.ranges.insert(kept.ranges.end(), moved.begin(), moved.end());
+            out.push_back(std::move(kept));
+            stay.clear();
+          } else {
+            if (!stay.empty()) out.push_back(std::move(kept)), k.id = 0;  // another rule (SetCondFormats numbers it)
+            if (dst_sheet != sid) k.id = 0;
+            if (dst_sheet == sid) out.push_back(std::move(k));
+            else cf_across.push_back(std::move(k));
+          }
+          stay.clear();
         }
+        if (!stay.empty()) out.push_back(std::move(kept));
       }
       if (any) new_cf.emplace_back(sid, std::move(out));
     }
@@ -1494,17 +1686,14 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   // whole rows (columns) cut move their heights (widths): the rows left take the standard height, those pasted onto
   // the cut ones' (Excel 16, measured 2026-11-28: Rows(1).Cut Rows(9) gives row 9 row 1's 30 points, row 1 the
   // standard height)
-  if (!line_sizes[0].empty() || !line_sizes[1].empty()) {
-    for (int k = 0; k < 2; ++k) {
-      const bool rows = k == 0;
-      const auto& sizes = line_sizes[k];
-      if (sizes.empty()) continue;
-      const uint32_t from = rows ? src.r0 : src.c0, to = rows ? dr : dc;
-      const auto& dim = rows ? *S(src_sheet)->rows : *S(src_sheet)->cols;
-      std::vector<int32_t> standard(sizes.size(), dim.default_size());
-      PutLineSizes(src_sheet, rows, from, standard);
-      PutLineSizes(dst_sheet, rows, to, sizes);
-    }
+  // (and their outline levels: measured 2026-12-02)
+  for (int k = 0; k < 2; ++k) {
+    if (!line_sizes[k].count) continue;
+    const bool rows = k == 0;
+    ClipLines standard;
+    standard.count = line_sizes[k].count;
+    PutLines(src_sheet, rows, rows ? src.r0 : src.c0, standard, true, false);
+    PutLines(dst_sheet, rows, rows ? dr : dc, line_sizes[k], true, false);
   }
   changes_.push_back(CellChange{src_sheet, src, kSrcUser});
   changes_.push_back(CellChange{dst_sheet, dst, kSrcUser});

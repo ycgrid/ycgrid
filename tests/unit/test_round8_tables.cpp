@@ -4,6 +4,9 @@
 // for text, header texts and repeated names, references to deleted columns and tables, Resize with a totals row and
 // calculated columns, a table without data rows, escaped and spaced column names, Sheet!Table1[...] and the text
 // Excel writes for structured references
+#include <array>
+#include <map>
+#include <tuple>
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.h"
@@ -104,6 +107,42 @@ TEST_CASE("Round8 tables: ListColumns.Add(1) adds the table's first column inste
   CHECK(TableOf(t, id).columns[3].name == "Qty");
   CHECK(TableOf(t, id).columns[4].totals_func == 109);
   CHECK(t.F("E5") == "=SUBTOTAL(109,[Price])");
+}
+
+TEST_CASE("Round8 tables: a sheet column inserted inside a table keeps the totals with their columns") {
+  // the list of columns was sized from its end: every column after the new one had its neighbor's totals function
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.Recalc();
+  t.d.InsertCols(t.sheet(), 2, 2);
+  REQUIRE(TableOf(t, id).columns.size() == 5);
+  CHECK(TableOf(t, id).columns[4].name == "Price");
+  CHECK(TableOf(t, id).columns[4].totals_func == 109);
+  CHECK(TableOf(t, id).columns[2].totals_func == 0);
+}
+
+TEST_CASE("Round8 tables: Fill Down over whole rows through a table's last row grows it by those rows") {
+  // the growth it asked for went across the whole rows and was refused as wider than the table
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  const Rect before = TableOf(t, id).range;
+  t.d.FillDown(t.sheet(), Rect{1, 0, before.r1 + 1, yc::core::kMaxCols - 1}, false);
+  CHECK(TableOf(t, id).range == Rect{before.r0, before.c0, before.r1 + 1, before.c1});
+}
+
+TEST_CASE("Round8 tables: a filter on a table leaves the rows under it alone") {
+  // Excel 16, measured 2026-12-02: values right under the table were filtered with it
+  yctest::Doc t;
+  for (int r = 1; r <= 7; ++r) t.Set(("A" + std::to_string(r)).c_str(), r == 1 ? "v" : std::to_string(r));
+  REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, 4, 0}, true, "", nullptr));
+  yc::model::FilterColumn f;
+  f.kind = 2;
+  f.crit1 = ">100";
+  t.d.SetFilterColumn(t.sheet(), f);
+  CHECK(t.d.S(t.sheet())->rows->IsHidden(4));
+  CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(5));
+  CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(6));
 }
 
 TEST_CASE("Round8 tables: a formula typed over a calculated column replaces it in every row") {
@@ -213,6 +252,30 @@ TEST_CASE("Round8 tables: headers become text, and repeated ones skip the names 
   CHECK(u.T("C1") == "Column4");
   CHECK(u.T("D1") == "A5");
   CHECK(u.T("E1") == "a2");
+  // the text headers keep their names first, the others are named after them in column order (Excel 16, measured
+  // 2026-12-03, data_diff seed 905)
+  const std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>> cases = {
+      {{"20", "'20", "x"}, {"202", "20", "x"}},
+      {{"20", "202", "'20"}, {"202", "2023", "20"}},
+      {{"TRUE", "'TRUE", "x"}, {"TRUE2", "TRUE", "x"}},
+      {{"20", "", "'20", "x"}, {"202", "Column3", "20", "x"}},
+      {{"20", "", "'202", "'20"}, {"203", "Column4", "202", "20"}},
+      {{"20", "a", "a", "'20"}, {"202", "a", "a3", "20"}},
+      {{"20", "20", "x"}, {"20", "202", "x"}},
+  };
+  for (const auto& [in, want] : cases) {
+    yctest::Doc v;
+    for (size_t j = 0; j < in.size(); ++j) {
+      const std::string col(1, static_cast<char>('A' + j));
+      if (!in[j].empty()) v.Set((col + "1").c_str(), in[j]);
+      v.Set((col + "2").c_str(), "1");
+    }
+    REQUIRE(v.d.AddTable(v.sheet(), Rect{0, 0, 1, static_cast<uint32_t>(in.size() - 1)}, true, "", &err) != 0);
+    for (size_t j = 0; j < in.size(); ++j) {
+      INFO(in[0] << " " << j);
+      CHECK(v.T((std::string(1, static_cast<char>('A' + j)) + "1").c_str()) == want[j]);
+    }
+  }
 }
 
 TEST_CASE("Round8 tables: references to a deleted column or table are #REF!") {
@@ -801,6 +864,46 @@ TEST_CASE("Create Table guesses a header row as Excel does", "[table][round8]") 
   CHECK(yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), Rect{1, 1, 5, 3}));
 }
 
+TEST_CASE("a header row is guessed as Excel guesses it: 3,422 measured blocks", "[table]") {
+  struct Block {
+    const char* rows;
+    bool header;
+  };
+  static const Block blocks[] = {
+#include "excel_measured_headers.inc"
+  };
+  static const std::map<char, std::array<const char*, 2>> kTyped = {
+      {'n', {"10", "20"}}, {'t', {"ab", "cd"}}, {'d', {"1/5/2026", "2/6/2026"}}, {'p', {"12%", "5%"}}, {'c', {"$5", "$7"}}, {'h', {"8:30", "9:15"}}, {'b', {"TRUE", "FALSE"}},
+      {'e', {"=1/0", "=NA()"}}, {'T', {"=\"a\"&\"b\"", "=\"c\""}}, {'N', {"=1+9", "=2*3"}}, {'m', {"1,234", "5,678"}}, {'D', {"1/5/2026 8:30", "2/6/2026 9:00"}}};
+  int bad = 0;
+  yctest::Doc t;
+  for (const Block& b : blocks) {
+    t.d.ClearContents(t.sheet(), Rect{0, 0, 9, 9});
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 9, 9}, [](yc::model::Style& x) { x = yc::model::Style{}; });
+    uint32_t r = 2, c = 2, c1 = 2;
+    for (const char* p = b.rows; *p; ++p) {
+      if (*p == '/') {
+        ++r, c = 2;
+        continue;
+      }
+      if (*p != '_') t.d.SetInput(t.sheet(), r, c, kTyped.at(*p)[(r + c) % 2]);
+      c1 = std::max(c1, c++);
+    }
+    t.d.Recalc();
+    if (yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), Rect{2, 2, r, c1}) == b.header) continue;
+    if (++bad < 10) FAIL_CHECK(b.rows << (b.header ? " is a header" : " is no header"));
+  }
+  CHECK(bad == 0);
+  // capitals over other text (measured)
+  for (const auto& [a, b, header] : {std::tuple{"AAPL", "Aapl", true}, {"A-B", "10a", true}, {"AAPL", "X", false}, {"Aapl", "AAPL", false}, {"iPhone", "x", false},
+                                         {"AAPL", "'10", false}}) {  // a text without letters (data_diff seed 902)
+    yctest::Doc d;
+    d.Set("A1", a);
+    d.Set("A2", b);
+    CHECK(yc::engine::GuessHeaderRow(*d.d.wb().styles, *d.d.S(d.sheet()), Rect{0, 0, 1, 0}) == header);
+  }
+}
+
 TEST_CASE("AutoFormat As You Type knows a typed address as Excel does", "[hyperlink][round8]") {
   // Excel 16, measured by keys: each typed text and the link it got (Hyperlinks(1).Address), or none
   using yc::engine::AutoLinkAddress;
@@ -946,4 +1049,61 @@ TEST_CASE("A rule's formula with a structured reference is known for Excel's ref
   CHECK_FALSE(HasStructuredRef("=INDIRECT(\"Trades[Sym]\")"));
   CHECK_FALSE(HasStructuredRef("=$A$1:$A$5"));
   CHECK_FALSE(HasStructuredRef("Buy,Sell"));
+}
+
+TEST_CASE("Round8 tables: what is under a table moves down for its totals row and up again (Excel 16, measured)") {
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  t.Set("B7", "x");
+  t.Set("E7", "y");
+  t.Set("F1", "=B7");
+  auto totals = [&](bool on) { return t.d.UpdateTable(t.sheet(), id, [on](yc::model::Table& x) { x.totals = on; }); };
+  t.d.Begin("on");
+  REQUIRE(totals(true));
+  t.d.Commit();
+  CHECK(t.F("B7").empty());
+  CHECK(t.F("B8") == "x");
+  CHECK(t.F("E7") == "y");
+  CHECK(t.F("F1") == "=B8");
+  REQUIRE(totals(false));
+  CHECK(t.F("B7") == "x");
+  CHECK(t.F("B8").empty());
+  CHECK(t.F("A5").empty());
+  // a merged cell that reaches in from beside stays, and so does the rest
+  t.d.Merge(t.sheet(), Rect{8, 2, 9, 3});
+  REQUIRE(totals(true));
+  CHECK(t.F("B7") == "x");
+}
+
+TEST_CASE("Round8: a table without headers takes the empty row under it, and adds a column through its filter (Excel 16, measured 2026-12-03)") {
+  for (const bool gap : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* names[] = {"h1", "b", "a", "c", "a", "d"};
+    for (int r = 0; r < 6; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+    t.Set(gap ? "B8" : "B7", "under");
+    std::string err;
+    REQUIRE(t.d.AddTable(sh, Rect{0, 0, 5, 1}, false, "", &err));
+    INFO(gap);
+    CHECK(t.T("A2") == "h1");  // the header row went in above
+    // B8, a row under an empty one, stays; B7 right under the list goes down with it
+    CHECK(t.T("B8") == "under");
+    CHECK(t.d.wb().sheets[0]->tables->front().range == Rect{0, 0, 6, 1});
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"Name", "b", "a", "c", "a", "d"};
+  for (int r = 0; r < 6; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 1}, true, "", &err);
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"a"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);  // the first table's buttons are the sheet's
+  REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.TableInsertColumn(sh, id, -1));
+  CHECK(t.d.wb().sheets[0]->tables->front().range == Rect{0, 0, 5, 2});
 }

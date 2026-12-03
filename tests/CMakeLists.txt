@@ -115,6 +115,8 @@ add_executable(yc_unit_tests
   unit/test_basics_fill.cpp
   unit/test_basics_refs.cpp
   unit/test_basics_dims.cpp
+  unit/test_key_rules.cpp
+  unit/test_cell_layout.cpp
   unit/test_excel_gaps.cpp
   unit/test_basics_core.cpp
   unit/test_basics_merge.cpp

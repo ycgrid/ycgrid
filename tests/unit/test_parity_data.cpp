@@ -1040,3 +1040,166 @@ TEST_CASE("Rules, notes and fills follow the cells as Excel's do (excel_diff's r
     CHECK(m.find("C6=F") != std::string::npos);
   }
 }
+
+TEST_CASE("Remove Duplicates moves the notes with their rows, a removed row's after the kept ones (Excel 16, measured 2026-12-02)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"h1", "b", "a", "c", "a", "d", "a"};
+  for (int r = 0; r < 7; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+  t.Set("D1", "h4");  // the list's columns hold something, as in the measured A1:D6
+  t.d.SetNote(sh, 4, 2, "", "removed");  // C5, the second "a"
+  t.d.SetNote(sh, 6, 2, "", "removed too");  // C7
+  t.d.SetNote(sh, 5, 3, "", "kept");  // D6, "d"
+  t.d.SetNote(sh, 1, 1, "", "stays");  // B2, "b"
+  t.d.Begin("Remove Duplicates");
+  CHECK(t.d.RemoveDuplicates(sh, R("A1:D7"), {0}, true) == 2);
+  t.d.Commit();
+  auto at = [&](uint32_t r, uint32_t c) {
+    const auto& notes = *t.d.wb().sheets[0]->notes;
+    const auto it = notes.find((uint64_t{r} << 16) | c);
+    return it == notes.end() ? std::string() : it->second.text;
+  };
+  CHECK(t.d.wb().sheets[0]->notes->size() == 4);
+  CHECK(at(1, 1) == "stays");
+  CHECK(at(4, 3) == "kept");  // D6 up to D5 with its row
+  CHECK(at(5, 2) == "removed");  // C5 after the four kept rows: C6
+  CHECK(at(6, 2) == "removed too");  // C7 after it
+  t.d.Undo();
+  CHECK(at(4, 2) == "removed");
+  CHECK(at(5, 3) == "kept");
+}
+
+namespace {
+// the sheet's rules as Excel's FormatConditions lists them: each one's AppliesTo, first rule first
+std::string RuleAreas(const yctest::Doc& t, uint32_t sh) {
+  std::vector<const model::CfRule*> v;
+  (void)sh;
+  for (const auto& r : *t.d.wb().sheets[0]->cond_formats) v.push_back(&r);
+  std::stable_sort(v.begin(), v.end(), [](const model::CfRule* a, const model::CfRule* b) { return a->priority < b->priority; });
+  std::string out;
+  for (const model::CfRule* r : v) {
+    if (!out.empty()) out += " | ";
+    for (size_t i = 0; i < r->ranges.size(); ++i) out += (i ? "," : "") + yc::core::RectA1(r->ranges[i]);
+  }
+  return out;
+}
+
+uint32_t OneRule(yctest::Doc& t, const char* a1) {
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 12; ++r) {
+    for (int c = 0; c < 6; ++c) t.d.SetInput(sh, r - 1, c, "1");
+  }
+  model::CfRule cf;
+  cf.ranges = {R(a1)};
+  cf.formula1 = "3";
+  t.d.AddCondFormat(sh, cf);
+  return sh;
+}
+
+void CopyTo(yctest::Doc& t, uint32_t sh, const char* src, const char* dst) {  // Copy Destination: the clipboard's kind of copy
+  engine::ClipData clip = t.d.Copy(sh, R(src));
+  clip.carry_notes = true;
+  const Rect d = R(dst);
+  t.d.Paste(sh, d.r0, d.c0, clip);
+}
+}  // namespace
+
+TEST_CASE("A copied conditional format joins its rule only along a line or over it, as Excel's (measured 2026-12-02)") {
+  struct Case {
+    const char *rule, *src, *dst, *want;
+  };
+  const Case cases[] = {
+      {"B2:B7", "B2:B4", "B8", "B2:B10"},              // one column on
+      {"B2:B7", "B2:B4", "B6", "B2:B8"},               // over it
+      {"B2:B7", "B2:B4", "G2", "G2:G4 | B2:B7"},       // elsewhere: a rule of its own, first
+      {"B2:B7", "B2:B7", "C2", "C2:C7 | B2:B7"},       // beside it, not along it
+      {"B2:D2", "B2:D2", "E2", "B2:G2"},               // one row on
+      {"B2:D2", "B2:D2", "B3", "B3:D3 | B2:D2"},       // under a row
+      {"B2:C7", "B2:C3", "B8", "B8:C9 | B2:C7"},       // under a block
+      {"B2:C7", "B2:C3", "B7", "B2:C8"},               // over a block
+      {"B2", "B2", "C2", "B2:C2"},                     // one cell: either way
+      {"B2:B3", "B3", "B5", "B5 | B2:B3"},             // a gap
+  };
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, k.rule);
+    CopyTo(t, sh, k.src, k.dst);
+    INFO(k.rule << " " << k.src << " -> " << k.dst);
+    CHECK(RuleAreas(t, sh) == k.want);
+  }
+  SECTION("a second copy joins the copy's rule, not the alike one it came from") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B4");
+    CopyTo(t, sh, "B2:B4", "D2");
+    CopyTo(t, sh, "D2:D4", "D5");
+    CHECK(RuleAreas(t, sh) == "D2:D7 | B2:B4");
+    CopyTo(t, sh, "B2:B4", "D8");
+    CHECK(RuleAreas(t, sh) == "D8:D10 | D2:D7 | B2:B4");
+  }
+  SECTION("a copy repeated over a larger destination makes one rule there") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    engine::ClipData clip = t.d.Copy(sh, R("B2:B4"));
+    clip.carry_notes = true;
+    t.d.PasteRepeated(sh, 1, 6, 2, 1, clip);  // G2:G7
+    CHECK(RuleAreas(t, sh) == "G2:G7 | B2:B7");
+  }
+  SECTION("a fill grows the rule, its areas joined") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    t.d.FillDown(sh, R("B2:B10"));
+    CHECK(RuleAreas(t, sh) == "B2:B10");
+    yctest::Doc u;
+    const uint32_t su = OneRule(u, "B2:B7");
+    u.d.AutoFill(su, R("B2:B7"), R("B2:D7"), 0);
+    CHECK(RuleAreas(u, su) == "B2:D7");
+  }
+  SECTION("part of a rule cut stays in the rule") {
+    yctest::Doc t;
+    const uint32_t sh = OneRule(t, "B2:B7");
+    t.d.MoveCells(sh, R("B3:B4"), sh, 8, 1);  // to B9
+    CHECK(RuleAreas(t, sh) == "B2,B5:B7,B9:B10");
+    yctest::Doc u;
+    const uint32_t su = OneRule(u, "B2:D2");
+    u.d.MoveCells(su, R("C2"), su, 4, 2);  // to C5
+    CHECK(RuleAreas(u, su) == "B2,D2,C5");
+  }
+}
+
+TEST_CASE("A filter never hides the list's last row when it holds a SUBTOTAL formula (Excel 16, measured 2026-12-02)") {
+  for (const char* total : {"=SUBTOTAL(9,B2:B6)", "=SUBTOTAL(109,B2:B6)", "=SUM(B2:B6)", "=AGGREGATE(9,5,B2:B6)"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* names[] = {"Name", "b", "a", "c", "a", "d", "Total"};
+    for (int r = 0; r < 7; ++r) t.Set((std::string("A") + std::to_string(r + 1)).c_str(), names[r]);
+    for (int r = 1; r < 6; ++r) t.Set((std::string("B") + std::to_string(r + 1)).c_str(), std::to_string(r));
+    t.Set("B7", total);
+    REQUIRE(t.d.SetAutoFilter(sh, R("A1:B7")));
+    model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 1;
+    fc.values = {"a"};
+    fc.blanks = false;
+    t.d.SetFilterColumn(sh, fc);
+    INFO(total);
+    CHECK(t.d.S(sh)->rows->IsHidden(1));  // b
+    CHECK_FALSE(t.d.S(sh)->rows->IsHidden(2));  // a
+    CHECK(t.d.S(sh)->rows->IsHidden(5));  // d
+    CHECK(t.d.S(sh)->rows->IsHidden(6) == (std::string(total).find("SUBTOTAL") == std::string::npos));
+  }
+}
+
+TEST_CASE("Replace stops at the first cell its new text makes a formula it can't read (Excel 16, measured 2026-12-03)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "=1+9");  // would be ==1+9
+  t.Set("C1", "1");
+  t.Set("A2", "1");
+  CHECK(t.d.Replace(sh, R("A1:C2"), "1", "=1", false, false) == 1);
+  t.d.Recalc();
+  CHECK(t.F("A1") == "=1");
+  CHECK(t.F("B1") == "=1+9");
+  CHECK(t.T("C1") == "1");  // after it: as it was
+  CHECK(t.T("A2") == "1");
+}

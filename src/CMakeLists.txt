@@ -23,6 +23,8 @@ add_library(yc_model STATIC
   model/table_style.cpp
   model/style.cpp
   model/rich_text.cpp
+  model/cell_layout.cpp
+  model/cf_icons.cpp
   model/theme.cpp
   model/cell_styles.cpp
   model/sheet.cpp
@@ -85,6 +87,7 @@ add_library(yc_engine STATIC
   engine/document_table.cpp
   engine/document_shapes.cpp
   engine/shape_geometry.cpp
+  engine/polygon.cpp
   engine/sparkline.cpp
   engine/page_layout.cpp
   engine/pivot_engine.cpp

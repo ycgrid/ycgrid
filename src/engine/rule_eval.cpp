@@ -6,6 +6,7 @@
 #include "engine/document.h"
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/fn_util.h"
 #include "formula/datetime.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
@@ -350,8 +351,20 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // an operand that is an error (=1/0) matches no cell, not even a blank one (Excel)
       const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
       if (a.IsError() || (two && b.IsError())) return false;
-      // blank cells compare as 0 with numbers (Excel behavior) and as "" with text
-      if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) return false;
+      // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
+      // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
+      // 2026-12-03 over 56 rules, data_diff seed 906)
+      if (v.IsEmpty() && two) {
+        auto as = [](const Value& x) { return x.IsString() ? Value::String("") : Value::Number(0); };
+        bool o1 = true, o2 = true, o3 = true, o4 = true;
+        const bool ge_a = formula::Evaluator::Compare(as(a), a, &o1) >= 0, le_b = formula::Evaluator::Compare(as(b), b, &o2) <= 0;
+        const bool ge_b = formula::Evaluator::Compare(as(b), b, &o3) >= 0, le_a = formula::Evaluator::Compare(as(a), a, &o4) <= 0;
+        if (!o1 || !o2 || !o3 || !o4) return false;
+        const bool in = (ge_a && le_b) || (ge_b && le_a);
+        if (rule.op == CmpOp::Between ? !in : in) return false;
+      } else if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) {
+        return false;
+      }
       Apply(rule.fmt, out);
       return true;
     }
@@ -456,7 +469,9 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
         const double sd = std::sqrt(ss / static_cast<double>(st.nums.size()));
         at = st.avg + (rule.below ? -1 : 1) * sd * rule.std_dev;
       }
-      const bool eq = rule.equal_average && rule.std_dev == 0;
+      // a standard deviation's bound takes the values on it: 2, 2 are both one deviation above (Excel 16, measured
+      // 2026-12-03: 3 of 3, 1 and a range's only number too, data_diff seed 905)
+      const bool eq = rule.equal_average || rule.std_dev > 0;
       if (rule.below ? !(eq ? x <= at : x < at) : !(eq ? x >= at : x > at)) return false;
       Apply(rule.fmt, out);
       return true;
@@ -465,7 +480,16 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       if (v.IsEmpty()) return false;
       const Stats& st = stats();
       auto it = st.counts.find(KeyOf(v));
-      const int n = it == st.counts.end() ? 0 : it->second;
+      int n = it == st.counts.end() ? 0 : it->second;
+      // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
+      // (the cell's own text counts as itself: ~q, which as a pattern is a q, is unique among texts without a q, Excel 16,
+      // data_diff seed 904)
+      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
+        const std::string own = KeyOf(v);
+        for (const auto& [key, count] : st.counts) {
+          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+        }
+      }
       if (rule.duplicate ? n < 2 : n != 1) return false;
       Apply(rule.fmt, out);
       return true;
@@ -734,6 +758,22 @@ size_t Utf16Units(const std::string& s) {
 }
 }  // namespace
 
+bool InTypedList(std::string_view list, std::string_view entry) {
+  auto trim_front = [](std::string_view x) {
+    while (!x.empty() && x.front() == ' ') x.remove_prefix(1);
+    return x;
+  };
+  entry = trim_front(entry);
+  while (!entry.empty() && entry.back() == ' ') entry.remove_suffix(1);
+  if (entry.empty()) return false;
+  for (;;) {
+    const size_t comma = list.find(',');
+    if (trim_front(list.substr(0, comma)) == entry) return true;
+    if (comma == std::string_view::npos) return false;
+    list.remove_prefix(comma + 1);
+  }
+}
+
 bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message) {
   auto fail = [&](const std::string& why) {
     if (message) *message = rule.error_message.empty() ? why : rule.error_message;
@@ -773,24 +813,18 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       std::vector<Value> item_values;
       const auto items = ValidationList(wb, sheet, rule, r, c, &item_values);
       // the value is checked, not the text that produced it (="b" is b, '1 is the text 1)
-      if (v.IsError()) return fail(TR("The value isn't in the list."));
       std::string_view f1 = rule.formula1;
       while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
       const bool from_cells = !f1.empty() && f1.front() == '=';
+      // a blank (with Ignore blank off) is in no typed list and in no list's blank cells; it is 0 to a list of cells,
+      // in it when a cell holds 0 (Excel 16, measured 2026-12-03, data_diff seed 906)
+      if (v.IsEmpty() && from_cells) v = Value::Number(0);
+      if (v.IsError() || v.IsEmpty()) return fail(TR("The value isn't in the list."));
       if (!v.IsNumeric() && !from_cells) {
-        // a typed list matches with case, its items as written: spaces around the entry don't count, spaces around an
-        // item do (Excel 16, measured: "aapl" isn't in "AAPL,MSFT" and " AAPL" is; nothing is in " AAPL , MSFT ")
-        const std::string entry = formula::Evaluator::ToText(v);
-        std::string_view t = entry;
-        while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
-        while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
-        std::string_view rest = rule.formula1;
-        for (;;) {
-          const size_t comma = rest.find(',');
-          if (rest.substr(0, comma) == t) return true;
-          if (comma == std::string_view::npos) break;
-          rest.remove_prefix(comma + 1);
-        }
+        // a typed list matches with case: spaces around the entry and before an item don't count, those after an item
+        // do (Excel 16, measured: "aapl" isn't in "AAPL,MSFT", " AAPL" is and MSFT is in "AAPL, MSFT"; AAPL isn't in
+        // "AAPL ,MSFT")
+        if (InTypedList(rule.formula1, formula::Evaluator::ToText(v))) return true;
         return fail(TR("The value isn't in the list."));
       }
       if (!v.IsNumeric()) {
@@ -801,6 +835,8 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
           // a list of cells: text matches text (the text 3 isn't the number 3) and TRUE matches TRUE; a typed list
           // ("1,2,3", "TRUE,FALSE") holds texts: '1 and the text TRUE are in it (Excel)
           if (from_cells && i < item_values.size() && item_values[i].IsNumeric()) continue;
+          // a blank cell of the list is no item: ="" isn't in it (a cell holding ="" is)
+          if (from_cells && i < item_values.size() && item_values[i].IsEmpty()) continue;
           if (from_cells && i < item_values.size() && v.IsBool() != item_values[i].IsBool()) continue;
           if (Lower(items[i]) == t) return true;
         }

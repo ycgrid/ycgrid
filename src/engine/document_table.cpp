@@ -66,6 +66,23 @@ uint32_t CalculatedFormula(const Sheet& s, uint32_t c, uint32_t r0, uint32_t r1,
   return id;
 }
 
+// the row whose formula a calculated column goes on with: the formula more than half of the column's data cells hold
+// (cells typed over are Excel's exceptions, the column stays calculated), or -1
+int64_t CalculatedRow(const Sheet& s, uint32_t c, uint32_t r0, uint32_t r1) {
+  std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> held;  // formula -> cells, its last row
+  for (uint32_t r = r0; r <= r1; ++r) {
+    if (const uint32_t f = s.GetFormula(r, c)) {
+      auto& h = held[f];
+      ++h.first;
+      h.second = r;
+    }
+  }
+  for (const auto& [f, h] : held) {
+    if (h.first * 2 > uint64_t{r1} - r0 + 1) return h.second;
+  }
+  return -1;
+}
+
 // a formula that may name a table: a structured reference, or a name alone (=ROWS(Table1))
 bool MayNameTable(const formula::CompiledFormula* f, bool bare_names) {
   return f && (f->key.find("T'") != std::string::npos || (bare_names && f->key.find("N'") != std::string::npos));
@@ -129,14 +146,14 @@ bool Document::ValidTableName(std::string_view name, uint32_t except_id, std::st
   return true;
 }
 
-std::string Document::TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id) const {
+std::string Document::TableCantHold(uint32_t sheet, const Rect& rect, uint32_t table_id, bool merges) const {
   const Sheet* s = S(sheet);
   if (!s) return {};
   for (const Table& o : *s->tables) {
     if (o.id != table_id && o.range.Intersects(rect)) return TR("A table can't overlap another table.");
   }
   for (const Rect& m : *s->merges) {
-    if (m.Intersects(rect)) return TR("A table can't contain merged cells.");
+    if (merges && m.Intersects(rect)) return TR("A table can't contain merged cells.");
   }
   // nor any of an array entered over several cells with Ctrl+Shift+Enter (Excel 16, measured: refused with this
   // message, part or all of it; a one-cell array is taken in): its header held the array's value as text, and the
@@ -174,9 +191,11 @@ void Document::SyncTableHeaders(uint32_t sheet) {
         const uint32_t hr = t.range.r0, hc = t.range.c0 + j;
         const Value& v = s->GetValue(hr, hc);
         const bool has_formula = s->GetFormula(hr, hc) != 0;
-        // a formula written into a header becomes its value before it is calculated: =1+1 is "0" (Excel)
-        given[j] = has_formula && IsPending(Key(sheet, hr, hc)) ? std::string("0") : DisplayTextOf(v, tbl.NumberFormat(tbl.Get(s->GetStyle(hr, hc))));
+        // a formula written into a header becomes its value before it is calculated: =1+1 is "0", "0.00" in a 0.00 cell (Excel)
+        given[j] = DisplayTextOf(has_formula && IsPending(Key(sheet, hr, hc)) ? Value::Number(0) : v, tbl.NumberFormat(tbl.Get(s->GetStyle(hr, hc))));
         not_text[j] = has_formula || (!v.IsEmpty() && !v.IsString());
+        // the space a format leaves for a closing parenthesis isn't part of the name ($5 in $#,##0_) is "$5", measured)
+        while (not_text[j] && !given[j].empty() && given[j].back() == ' ') given[j].pop_back();
       } else {
         given[j] = cols[j].name;
       }
@@ -186,8 +205,16 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     // the names any header of the table holds: a, a, , A, a2 are a, a3, Column4, A5, a2. The names are kept in sets
     // (a scan of every header for each try was quadratic over a table of 16,384 columns)
     int counter = 1;
+    bool series = false;  // the column before was added and named by its series
+    // a header that holds text keeps it, the first of each name; the others are named after them, in column order:
+    // numbers, logicals and formulas (made text, keeping it when no text header holds it), blanks and repeated texts
+    // (Excel 16, measured 2026-12-03, data_diff seed 905: 20, 202, '20 are 202, 2023, 20; 20, a, a, '20 are 202, a, a3,
+    // 20). A header that isn't text doesn't keep its name from the others
     std::unordered_set<std::string> given_set, used_set;
-    for (const std::string& g : given) given_set.insert(UpperAscii(g));
+    std::vector<bool> keeps(n, false);
+    for (uint32_t j = 0; j < n; ++j) {
+      if (!not_text[j] && !given[j].empty()) keeps[j] = given_set.insert(UpperAscii(given[j])).second;
+    }
     auto taken = [&](const std::string& c) {
       const std::string u = UpperAscii(c);
       return given_set.count(u) != 0 || used_set.count(u) != 0;
@@ -195,12 +222,31 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     for (uint32_t j = 0; j < n; ++j) {
       std::string name = given[j];
       bool generated = false;
+      // a column added to the table, right of one that has a name, goes on with its series: Q1 is followed by Q2, 2021 by
+      // 2022, Jan by Feb; a name the table has already gives the left one's with a number after it (h1, h2: h12 between)
+      // (Excel 16, measured 2026-12-02: 350 tables, columns typed beside, pasted, resized and inserted; a header emptied and
+      // those of a new table are ColumnN)
+      const bool added = name.empty() && j > 0 && (j >= t.columns.size() || t.columns[j].name.empty()) &&
+                         (series || (j - 1 < t.columns.size() && !t.columns[j - 1].name.empty()));
+      series = false;
+      if (added) {
+        const std::string& left = used.back();
+        name = NextFillText(left);
+        if (!name.empty()) {
+          series = generated = true;
+          if (taken(name)) {
+            counter = std::max(counter, 2);
+            do name = left + std::to_string(counter++);
+            while (taken(name));
+          }
+        }
+      }
       if (name.empty()) {
         // the first ColumnN no header has (a column added to Name, Qty, Price is Column1)
         do name = TR("Column") + std::to_string(counter++);  // in the UI's language, as Excel's
         while (taken(name));
         generated = true;
-      } else if (used_set.count(UpperAscii(name))) {
+      } else if (!generated && !keeps[j] && taken(name)) {
         // unique within the table
         const std::string base = name;
         counter = std::max(counter, 2);
@@ -385,7 +431,20 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   rect.r1 = std::min(rect.r1, s->row_limit - 1);
   rect.c1 = std::min(rect.c1, s->col_limit - 1);
   if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return 0;
-  if (const std::string why = TableCantHold(sheet, Rect{rect.r0, rect.c0, std::max(rect.r1, rect.r0 + 1), rect.c1}, 0); !why.empty()) {
+  // merged cells it holds or cuts are unmerged, the table grown over all of them (Excel 16, measured 2026-12-02: B2:C3 or
+  // A1:B1 merged in the list, A7:C7 below A1:C6 in A1:D8); they were refused
+  bool merged = false;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const Rect& m : *s->merges) {
+      if (!m.Intersects(rect)) continue;
+      merged = true;
+      if (rect.Contains(m)) continue;
+      rect = rect.Union(m);
+      grew = true;
+    }
+  }
+  if (const std::string why = TableCantHold(sheet, Rect{rect.r0, rect.c0, std::max(rect.r1, rect.r0 + 1), rect.c1}, 0, false); !why.empty()) {
     if (error) *error = why;
     return 0;
   }
@@ -406,12 +465,35 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   // the header row's insertion is asked before anything changes: refused after the rest, it left half a table
   if (!has_headers && RefuseInsertCells(sheet, header_row, true, drop_filter)) return 0;
   if (drop_filter) ClearAutoFilter(sheet);
+  if (merged) Unmerge(sheet, rect);
   if (!has_headers) {
-    // a header row is inserted above the data (Column1, Column2...), shifting the cells down
+    // a header row is inserted above the data (Column1, Column2...), shifting the cells down; when the row under the
+    // list is empty the list takes it and what lies further down stays (Excel 16, measured 2026-12-03: B8 under A1:D6
+    // stayed in B8, B7 went to B8)
+    bool below_empty = rect.r1 + 1 < S(sheet)->row_limit && rect.r1 + 1 < core::kMaxRows;
+    if (below_empty) {
+      const Rect below{rect.r1 + 1, rect.c0, rect.r1 + 1, rect.c1};
+      ForEachCellInTiles(S(sheet)->values, below, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { below_empty = below_empty && !vt.Occupied(i); });
+      ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { below_empty = below_empty && mt.formula[i] == 0; });
+      for (const Rect& m : *S(sheet)->merges) below_empty = below_empty && !m.Intersects(below);
+    }
     if (!InsertCells(sheet, header_row, true)) return 0;
+    if (below_empty) {
+      const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
+      if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);
+    }
+    rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
+  }
+  if (rect.r1 == rect.r0) {
+    // a header only: one empty data row, the cells under it moved down when they hold something (Excel 16, measured
+    // 2026-12-02: the row under it became its data)
+    const Rect next{rect.r0 + 1, rect.c0, rect.r0 + 1, rect.c1};
+    bool holds = false;
+    ForEachCellInTiles(S(sheet)->values, next, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { holds = holds || vt.Occupied(i); });
+    ForEachCellInTiles(S(sheet)->meta, next, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { holds = holds || mt.formula[i] != 0; });
+    if (holds && !InsertCells(sheet, next, true)) return 0;
     rect.r1 += 1;
   }
-  if (rect.r1 == rect.r0) rect.r1 += 1;  // a header only: one empty data row
   TakeSpillsUnder(sheet, rect);
   Table t;
   t.id = wb_.next_object_id++;
@@ -429,6 +511,69 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   wb_.dirty = true;
   return t.id;
 }
+
+namespace {
+
+// `own` with the formats every cell of column c in rows [r0, r1] shares: all of a style they share, else what each of
+// them has of it (the number format, the font's parts, the fill, the alignment; not the borders)
+uint32_t SharedColumnStyle(const model::Sheet& s, model::StyleTable& table, uint32_t c, uint32_t r0, uint32_t r1, uint32_t own) {
+  const uint32_t first = s.GetStyle(r0, c);
+  bool same = true;
+  for (uint32_t r = r0 + 1; r <= r1 && same; ++r) same = s.GetStyle(r, c) == first;
+  if (same) return first == 0 || first == model::kStyleOwnNormal ? own : first;
+  const model::Style a = table.Get(first), plain;
+  bool font = true, size = true, color = true, bold = true, italic = true, fill = true, align = true, number = true, lock = true;
+  auto fills = [](const model::Style& x, const model::Style& y) {
+    return x.fill_color == y.fill_color && x.pattern == y.pattern && x.pattern_color == y.pattern_color && x.gradient == y.gradient &&
+           x.gradient_angle == y.gradient_angle && x.gradient_color2 == y.gradient_color2;
+  };
+  auto aligns = [](const model::Style& x, const model::Style& y) {
+    return x.halign == y.halign && x.valign == y.valign && x.indent == y.indent && x.wrap == y.wrap && x.shrink == y.shrink && x.rotation == y.rotation;
+  };
+  uint32_t seen = first;
+  for (uint32_t r = r0 + 1; r <= r1; ++r) {
+    const uint32_t id = s.GetStyle(r, c);
+    if (id == seen) continue;
+    seen = id;
+    const model::Style& x = table.Get(id);
+    font = font && x.font_name == a.font_name;
+    size = size && x.font_size == a.font_size;
+    color = color && x.font_color == a.font_color;
+    bold = bold && x.bold == a.bold;
+    italic = italic && x.italic == a.italic;
+    fill = fill && fills(x, a);
+    align = align && aligns(x, a);
+    number = number && x.numfmt == a.numfmt;
+    lock = lock && x.locked == a.locked && x.hidden == a.hidden;
+  }
+  model::Style out = table.Get(own);
+  if (font && a.font_name) out.font_name = a.font_name;
+  if (size && a.font_size > 0) out.font_size = a.font_size;
+  if (color && a.font_color != plain.font_color) out.font_color = a.font_color;
+  if (bold && a.bold) out.bold = true;
+  if (italic && a.italic) out.italic = true;
+  if (fill && !fills(a, plain)) {
+    out.fill_color = a.fill_color;
+    out.pattern = a.pattern;
+    out.pattern_color = a.pattern_color;
+    out.gradient = a.gradient;
+    out.gradient_angle = a.gradient_angle;
+    out.gradient_color2 = a.gradient_color2;
+  }
+  if (align && !aligns(a, plain)) {
+    out.halign = a.halign;
+    out.valign = a.valign;
+    out.indent = a.indent;
+    out.wrap = a.wrap;
+    out.shrink = a.shrink;
+    out.rotation = a.rotation;
+  }
+  if (number && a.numfmt) out.numfmt = a.numfmt;
+  if (lock && (a.locked != plain.locked || a.hidden != plain.hidden)) out.locked = a.locked, out.hidden = a.hidden;
+  return out == table.Get(own) ? own : table.Intern(out);
+}
+
+}  // namespace
 
 bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error) {
   if (Refuse(sheet, nullptr, Allow::Never)) return false;
@@ -453,6 +598,21 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   }
   // the totals row moves to the new last row with what it holds; the row it leaves is a data row now
   const uint32_t keep_c0 = std::max(old.c0, rect.c0), keep_c1 = std::min(old.c1, rect.c1);
+  // formulas it leaves name it: [@Qty] under the table is Trades[@Qty] (Excel 16, measured 2026-12-02)
+  std::vector<std::pair<core::CellPos, std::string>> named;
+  ForEachCellInTiles(S(sheet)->meta, old, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+    if (!t.formula[idx] || rect.Contains(r, c)) return;
+    if (before.totals && r == old.r1 && rect.r1 != old.r1 && c >= keep_c0 && c <= keep_c1) return;  // (the totals row moves with the table)
+    const formula::CompiledFormula* f = Formula(t.formula[idx]);
+    if (!f) return;
+    formula::Node root = f->root;
+    bool own = false;
+    ForEachStructRef(root, [&](formula::Node& n) {
+      if (n.str.empty()) n.str = before.name, own = true;
+    });
+    if (own) named.emplace_back(core::CellPos{r, c}, formula::ToA1(root, core::CellPos{r, c}, this));
+  });
+  for (const auto& [at, text] : named) SetFormula(sheet, at.row, at.col, text);
   const bool move_totals = before.totals && rect.r1 != old.r1 && keep_c0 <= keep_c1;
   ClipData totals;
   if (move_totals) {
@@ -471,13 +631,28 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   SyncTableHeaders(sheet);
   if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == old) M(sheet)->autofilter.mut().range = rect;
   if (move_totals) Paste(sheet, rect.r1, keep_c0, totals);
-  // calculated columns continue into the new data rows (Excel's Resize fills them)
+  // calculated columns continue into the new data rows (Excel's Resize fills them), and so do the formats a column's
+  // rows share (Excel 16, measured 2026-12-02)
   if (const Table* nt = TableById(sheet, id)) {
     const Rect od = before.Data(), nd = nt->Data();
     if (od.r0 <= od.r1 && nd.r1 > od.r1) {
+      const Rect fresh{od.r1 + 1, std::max(nd.c0, od.c0), nd.r1, std::min(nd.c1, od.c1)};
+      if (fresh.c0 <= fresh.c1 && fresh.Count() <= 1'000'000) {
+        NoteFormat(sheet, fresh);
+        Sheet* ms = M(sheet);
+        for (uint32_t c = fresh.c0; c <= fresh.c1; ++c) {
+          uint32_t was = UINT32_MAX, with = 0;  // (worked out once for the cells that look the same)
+          for (uint32_t r = fresh.r0; r <= fresh.r1; ++r) {
+            const uint32_t own = ms->GetStyle(r, c);
+            if (own != was) with = SharedColumnStyle(*ms, wb_.styles.mut(), c, od.r0, od.r1, was = own);
+            if (with != own) ms->ShowStyle(r, c, with);
+          }
+        }
+      }
       for (uint32_t c = std::max(nd.c0, od.c0); c <= std::min(nd.c1, od.c1); ++c) {
-        if (!CalculatedFormula(*S(sheet), c, od.r0, od.r1)) continue;
-        const ClipData one = Copy(sheet, Rect::Cell(od.r1, c));
+        const int64_t from = CalculatedRow(*S(sheet), c, od.r0, od.r1);
+        if (from < 0) continue;
+        const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
         for (uint32_t r = od.r1 + 1; r <= nd.r1; ++r) {
           if (S(sheet)->IsEmptyCell(r, c)) Paste(sheet, r, c, one, PasteMode::Formulas);
         }
@@ -611,6 +786,16 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   return true;
 }
 
+void Document::ClearFilterIn(uint32_t sheet, const Rect& rect) {
+  const Sheet* s = S(sheet);
+  if (!s || !s->autofilter->on) return;
+  const Rect f = s->autofilter->range;
+  for (const Table& t : *s->tables) {
+    if (TableOwnsSheetFilter(*s, t)) return;  // a table keeps its header, and its buttons
+  }
+  if (rect.Contains(Rect{f.r0, f.c0, f.r0, f.c1})) ClearAutoFilter(sheet);
+}
+
 void Document::ClearTablesIn(uint32_t sheet, const Rect& rect) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty()) return;
@@ -648,6 +833,31 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
     for (uint32_t c = r.c0; c <= r.c1; ++c) busy = busy || !S(sheet)->IsEmptyCell(r.r1 + 1, c);
     return busy;
   };
+  // whether the cells under the table can move a row: nothing that owns cells reaches into them from beside
+  const auto shift_below = [&](const Rect& r) {
+    const Sheet* sh = S(sheet);
+    if (!sh->has_used || sh->used.r1 <= r.r1) return false;
+    const Rect under{r.r1 + 1, r.c0, sh->row_limit - 1, r.c1};
+    bool any = false;
+    ForEachCellInTiles(sh->values, Rect{under.r0, under.c0, sh->used.r1, under.c1}, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any) return false;
+    const auto part = [&](const Rect& o) { return o.Intersects(under) && !under.Contains(o); };
+    for (const Table& t : *sh->tables) {
+      if (t.id != id && part(t.range)) return false;
+    }
+    for (const Rect& m : *sh->merges) {
+      if (part(m)) return false;
+    }
+    for (const auto& [k, sp] : *sh->spills) {
+      if (part(sp.rect)) return false;
+    }
+    for (const auto& p : *sh->pivots) {
+      if (p.has_output && p.output.Intersects(under)) return false;
+    }
+    if (sh->autofilter->on && !(sh->autofilter->range == before.range) && part(sh->autofilter->range)) return false;
+    return true;
+  };
+  bool close_up = false;
   {
     const Rect& r = before.range;
     if (after.header && !before.header && !room_above(r) && RefuseInsertCells(sheet, Rect{r.r0, r.c0, r.r0, r.c1}, true)) return false;
@@ -691,8 +901,9 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
           text = text || !v.IsEmpty();
         }
       }
-      // make room when the row below isn't empty
-      if (busy_below(r) && !InsertCells(sheet, Rect{r.r1 + 1, r.c0, r.r1 + 1, r.c1}, true)) return false;
+      // what is under the table moves down a row, also when the row right under it is empty (Excel 16, measured
+      // 2026-12-01), and up again when the totals row goes
+      if ((busy_below(r) || shift_below(r)) && !InsertCells(sheet, Rect{r.r1 + 1, r.c0, r.r1 + 1, r.c1}, true)) return false;
       r.r1 += 1;
       after.range = r;
       if (after.columns.size() == r.Cols() && !after.columns.empty()) {
@@ -707,9 +918,11 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
       ClearContents(sheet, Rect{r.r1, r.c0, r.r1, r.c1});
       r.r1 -= 1;
       after.range = r;
+      close_up = shift_below(before.range);
     }
   }
   *MutTable(sheet, id) = after;
+  if (close_up) DeleteCells(sheet, Rect{after.range.r1 + 1, after.range.c0, after.range.r1 + 1, after.range.c1}, true);
   if (write_headers) {
     for (uint32_t j = 0; j < after.columns.size() && j < after.range.Cols(); ++j) {
       SetValue(sheet, after.range.r0, after.range.c0 + j, Value::String(after.columns[j].name), kSrcCalc);
@@ -795,7 +1008,8 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
   const Rect reg{top, c0, r, c1};
   // the typed cell's format: a run of three or more rows above that share one (A2:A4 bold over A5, A6: bold), the
   // nearest one; rows that differ in between break a run (A2, A4, A6 bold: none)
-  if (s->GetOwnStyle(r, c) == 0) {
+  // (a cell that shows a format already, its row's or column's too, keeps it: typed in bold column A under a plain list)
+  if (s->GetStyle(r, c) == 0) {
     int64_t run = 0, run_end = -1;
     uint32_t style = 0;
     for (int64_t rr = int64_t{r} - 1; rr >= int64_t{top}; --rr) {
@@ -839,13 +1053,7 @@ void Document::NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas)
   if (!S(sheet) || S(sheet)->tables->empty()) return;
   for (const Rect& a : areas) {
     if (deferred_growth_.size() < 4096) deferred_growth_.emplace_back(sheet, a);
-    // an area through a table's last row: its part under the table is a write there (Excel 16 grows A1:E6 to row 9
-    // for Ctrl+Enter over C2:C9, measured by keys 2026-11-29; to the sheet's end for Range("B:B").Value, measured)
-    for (const auto& t : *S(sheet)->tables) {
-      if (!t.totals && a.r0 >= t.range.r0 && a.r0 <= t.range.r1 && a.r1 > t.range.r1 && a.c0 >= t.range.c0 && a.c0 <= t.range.c1 &&
-          deferred_growth_.size() < 4096)
-        deferred_growth_.emplace_back(sheet, Rect{t.range.r1 + 1, a.c0, std::min(a.r1, S(sheet)->row_limit - 1), a.c1});
-    }
+    // (an area through a table's last row grows it by the rows under it: AutoExpandTable)
   }
 }
 
@@ -880,7 +1088,36 @@ void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list) {
   Commit();
 }
 
-void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
+void Document::GrowTablesOver(uint32_t sheet, const Rect& w) {
+  const Sheet* s = S(sheet);
+  if (!s || s->tables->empty()) return;
+  for (const Table& t : *s->tables) {
+    const Rect& r = t.range;
+    Rect band;
+    if (!t.totals && w.c0 >= r.c0 && (w.c1 <= r.c1 || (w.r0 <= r.r1 && w.c0 <= r.c1)) && w.r0 >= r.r0 && w.r0 <= r.r1 + 1 && w.r1 > r.r1) {
+      band = Rect{r.r1 + 1, w.c0, std::min(w.r1, s->row_limit - 1), std::min(w.c1, r.c1)};
+    } else if (w.r0 >= r.r0 && w.r1 <= r.r1 && w.c0 >= r.c0 && w.c0 <= r.c1 + 1 && w.c1 > r.c1) {
+      band = Rect{w.r0, r.c1 + 1, w.r1, std::min(w.c1, core::kMaxCols - 1)};
+    } else {
+      continue;
+    }
+    // blank cells grow nothing; a row of nothing but formulas under it is its totals row (measured)
+    bool any = false, plain = false;
+    ForEachCellInTiles(s->values, band, [&](uint32_t rr, uint32_t cc, const model::ValueTile& vt, uint32_t idx) {
+      if (!vt.Occupied(idx)) return;
+      any = true;
+      if (!s->GetFormula(rr, cc)) plain = true;
+    });
+    ForEachCellInTiles(s->meta, band, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t idx) {
+      if (mt.formula[idx]) any = true;
+    });
+    if (!any) continue;
+    AutoExpandTable(sheet, band, !plain && band.r0 > r.r1 && band.r0 == band.r1, /*keep_formats=*/true);
+    return;
+  }
+}
+
+void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool keep_formats) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || ProtectionApplies(sheet)) return;
   // a formula in the row under a table (typed, Alt+= or Range.Formula) makes that row the table's totals row, with
@@ -913,8 +1150,19 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
     return;
   }
   for (const Table& t : *s->tables) {
-    const bool below = !t.totals && w.r0 == t.range.r1 + 1 && w.c0 >= t.range.c0 && w.c0 <= t.range.c1;
-    const bool right = w.c0 == t.range.c1 + 1 && w.r0 >= t.range.r0 && w.r0 <= t.range.r1;
+    // what is written under it lies within its columns, what is written beside it within its rows (Excel 16, measured
+    // 2026-12-02: E3:E12 beside a table in B2:D7, or B8:E8 under it, grows nothing)
+    const bool below = !t.totals && w.r0 == t.range.r1 + 1 && w.c0 >= t.range.c0 && w.c1 <= t.range.c1;
+    const bool right = w.c0 == t.range.c1 + 1 && w.r0 >= t.range.r0 && w.r1 <= t.range.r1;
+    // a block that begins inside the table grows it by the rows it goes on under it, else by the columns beside it (D7:E8
+    // makes it B2:D8, D3:E7 B2:E7), whole rows never by columns
+    const bool whole_rows = w.c0 == 0 && w.c1 >= core::kMaxCols - 1;
+    if (!formula && !below && !right && t.range.Contains(w.r0, whole_rows ? t.range.c0 : w.c0) && (w.r1 > t.range.r1 || (w.c1 > t.range.c1 && !whole_rows))) {
+      if (w.r1 > t.range.r1 && t.totals) return;
+      if (w.r1 > t.range.r1) AutoExpandTable(sheet, Rect{t.range.r1 + 1, std::max(w.c0, t.range.c0), std::min(w.r1, s->row_limit - 1), std::min(w.c1, t.range.c1)}, false, keep_formats);
+      else AutoExpandTable(sheet, Rect{w.r0, t.range.c1 + 1, w.r1, w.c1}, false, keep_formats);
+      return;
+    }
     if (!below && !right) continue;
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;
@@ -962,7 +1210,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
     // than a million cells is a fill's, which writes its own formats
     const Rect grown = below ? Rect{old.r1 + 1, nr.c0, nr.r1, nr.c1} : Rect{nr.r0, old.c1 + 1, nr.r1, nr.c1};
     const Rect add{std::max(grown.r0, w.r0), std::max(grown.c0, w.c0), std::min(grown.r1, w.r1), std::min(grown.c1, w.c1)};
-    if (grown.Intersects(w) && add.Count() <= 1'000'000) {
+    if (!keep_formats && grown.Intersects(w) && add.Count() <= 1'000'000) {
       NoteFormat(sheet, add);
       Sheet* ms = M(sheet);
       for (uint32_t r = add.r0; r <= add.r1; ++r) {
@@ -972,12 +1220,16 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
           if (!below && !(had_header && r == nr.r0)) continue;
           const uint32_t st = below ? ms->GetStyle(old.r1, c) : ms->GetStyle(r, old.c1);
           if (ms->GetStyle(r, c) == st) continue;
-          // under it, only a format every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
-          // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys)
+          // a column without a format gives none: a 0% cell under it keeps its 0% (Excel 16, measured by keys 2026-12-01)
+          if (below && (st == 0 || st == model::kStyleOwnNormal)) continue;
+          // under it, only the formats every data row of the column shares: 0.00 in C2:C4 makes the new C5 0.00, in C3:C4
+          // only it leaves C5 as it was, its own 0% or General (Excel 16, measured through Range.Formula and by keys); a
+          // bold cell among the red ones leaves the red shared
           if (below) {
-            bool shared = true;
-            for (uint32_t rr = body0; rr < old.r1 && shared; ++rr) shared = ms->GetStyle(rr, c) == st;
-            if (!shared) continue;
+            const uint32_t own = ms->GetStyle(r, c);
+            const uint32_t with = SharedColumnStyle(*ms, wb_.styles.mut(), c, body0, old.r1, own);
+            if (with != own) ms->ShowStyle(r, c, with);
+            continue;
           }
           // a header's format waits until its text is made from what the write put there (SyncTableHeaders, at the end
           // of the write: the grow comes before the write)
@@ -992,9 +1244,12 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula) {
       // of a column that holds others (values, other formulas) isn't one: Excel 16 leaves the new row empty there
       // (measured, rand3_054: =A2&B2 in F9 only of E6:G9 was copied into F10 under a write in E10)
       for (uint32_t cc = nr.c0; cc <= nr.c1; ++cc) {
-        if ((cc >= w.c0 && cc <= w.c1) || !S(sheet)->GetFormula(old.r1, cc)) continue;
-        if (body0 <= old.r1 && !CalculatedFormula(*S(sheet), cc, body0, old.r1)) continue;
-        const ClipData one = Copy(sheet, Rect::Cell(old.r1, cc));
+        if (cc >= w.c0 && cc <= w.c1) continue;
+        // (a cell of the column typed over is an exception: Tab in the last cell after 7 over its =B6*C6 still fills the
+        // new row, Excel 16, measured by keys 2026-12-01)
+        const int64_t from = body0 <= old.r1 ? CalculatedRow(*S(sheet), cc, body0, old.r1) : -1;
+        if (from < 0) continue;
+        const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), cc));
         // a run of empty cells at a time: a fill down a whole column grew the table by a million rows
         for (uint32_t rr = w.r0; rr <= w.r1;) {
           if (!S(sheet)->IsEmptyCell(rr, cc)) {
@@ -1117,6 +1372,7 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
 // Table1[[Qty]:[Px]], Table1[[#Headers],[Qty]] (Excel 16, measured by keys); typed into an empty table column it fills the whole column (a calculated column), and typed over a
 // calculated column it replaces the column's formula in every row (Excel's default)
 void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill) {
+  if (no_column_fill_) fill = false;
   const Table* t = TableAt(sheet, r, c);
   if (!t) return;
   const uint32_t fid = S(sheet)->GetFormula(r, c);
@@ -1140,7 +1396,7 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
     t = TableAt(sheet, r, c);
     if (!t) return;
   }
-  if (!fill) return;
+  if (!fill || no_calculated_fill) return;
   const Sheet* s = S(sheet);
   Rect d = t->Data();
   d.r1 = std::min(d.r1, s->row_limit - 1);  // a table kept to the end marker: the sheet's rows
@@ -1199,7 +1455,9 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   const Table* t3 = TableById(sheet, id);
   if (t3 && at > t3->Data().r0) {
     for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
-      if (S(sheet)->GetFormula(at - 1, c)) Paste(sheet, at, c, Copy(sheet, Rect::Cell(at - 1, c)), PasteMode::Formulas);
+      const Rect body = t3->Data();  // (the new row, empty, counted among them)
+      const int64_t from = S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+      if (from >= 0) Paste(sheet, at, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c)), PasteMode::Formulas);
     }
   } else if (t3 && at == t3->Data().r0) {
     FillCalculatedColumns(sheet, at, 1);  // at the first data row: the column's formula from the rows under it (Excel)
@@ -1246,23 +1504,13 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
   const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(cols) ? old.c1 + 1 : old.c0 + static_cast<uint32_t>(pos);
   const bool inside = at <= old.c1;
   const uint32_t index = at - old.c0;
-  if (inside && index > 0) {
-    // the new column's entry goes in first, so names and totals stay with their columns while the cells shift (the
-    // shift sizes the list to the table's new width from its end)
-    NoteStructural();
-    auto& v = MutTable(sheet, id)->columns;
-    if (v.size() < cols) v.resize(cols);
-    v.insert(v.begin() + index, model::TableColumn{});
-  }
+  table_column_insert_ = true;
   InsertCells(sheet, Rect{old.r0, at, old.r1, at}, false);
+  table_column_insert_ = false;
   const Table* t2 = TableById(sheet, id);
   if (!t2) return false;
   if (inside && index > 0) {
-    if (t2->range == old) {  // refused (protection, data pushed off the sheet): the list as it was
-      auto& v = MutTable(sheet, id)->columns;
-      v.erase(v.begin() + index);
-      return false;
-    }
+    if (t2->range == old) return false;  // refused (protection, data pushed off the sheet)
   } else if (inside) {
     // at the left edge the cells' shift moved the whole table right: the column made at its left is its first one,
     // as Excel's ListColumns.Add(1) makes it

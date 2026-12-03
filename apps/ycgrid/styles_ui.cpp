@@ -135,7 +135,7 @@ void ApplyNamed(AppState& s, const std::string& name) {
   }
   s.engine->PostUser(TR("Cell style: ") + StyleLabel(name), [areas, sheet, name, fit, widen](Document& d) {
     for (const Rect& a : areas) d.ApplyCellStyle(sheet, a, name);
-    for (const auto& [row, h] : fit) d.SetRowHeight(sheet, row, row, h);
+    for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
     for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
   });
 }

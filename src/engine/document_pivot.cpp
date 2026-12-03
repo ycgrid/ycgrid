@@ -2,6 +2,7 @@
 // document_pivot.cpp - PivotTables: create, change, refresh (write the report into the sheet), delete, GETPIVOTDATA
 #include "core/i18n.h"
 #include "engine/document.h"
+#include "model/table_style.h"
 #include "formula/datetime.h"
 #include "engine/pivot_engine.h"
 
@@ -30,10 +31,6 @@ std::string LowerStr(std::string s) {
 }
 
 // a dark fill takes white text
-bool Dark(uint32_t argb) {
-  const double r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
-  return 0.299 * r + 0.587 * g + 0.114 * b < 140;
-}
 
 }  // namespace
 
@@ -104,7 +101,15 @@ const model::PivotTable* Document::PivotAt(uint32_t sheet, uint32_t r, uint32_t 
   return nullptr;
 }
 
-const model::PivotTable* Document::FindPivot(std::string_view name, uint32_t* sheet) const {
+const model::PivotTable* Document::FindPivot(std::string_view name, uint32_t* sheet, uint32_t prefer) const {
+  if (const Sheet* ps = prefer == UINT32_MAX ? nullptr : S(prefer)) {
+    for (const auto& p : *ps->pivots) {
+      if (LowerStr(p.name) == LowerStr(std::string(name))) {
+        if (sheet) *sheet = prefer;
+        return &p;
+      }
+    }
+  }
   for (const auto& sc : wb_.sheets) {
     for (const auto& p : *sc->pivots) {
       if (LowerStr(p.name) == LowerStr(std::string(name))) {
@@ -397,76 +402,143 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
   SetValues(sheet, area, values, kSrcCalc);
   // look: the PivotTable style (Design > PivotTable Styles) with its Style Options
   auto styled = [&](const Rect& rr, const std::function<void(model::Style&)>& fn) { ModifyStyle(sheet, rr, fn); };
-  const PivotStyleLook look = PivotStyleFor(opt.style);
+  const model::PivotStyleDef* look = model::BuiltinPivotStyle(opt.style);
   const uint32_t body0 = rep.page_rows + rep.header_rows;
-  if (!look.none) {
-    if (rep.header_rows > 0 && opt.style_col_headers) {
-      const Rect band{r0 + rep.page_rows, c0, r0 + rep.page_rows + rep.header_rows - 1, c0 + rep.cols - 1};
-      const uint32_t fill = look.header_fill, font = look.header_font;
-      if (fill || font) {
-        styled(band, [fill, font](model::Style& st) {
-          if (fill) st.fill_color = fill;
-          if (font) st.font_color = font;
-        });
-      }
-      if (look.header_line) {
-        const uint32_t line = look.header_line;
-        styled(Rect{band.r1, band.c0, band.r1, band.c1}, [line](model::Style& st) { st.border[model::kBottom] = {model::LineStyle::Thin, line}; });
-      }
+  const uint32_t R = static_cast<uint32_t>(rep.row_field_col.size());
+  const uint32_t RV = R + (rep.values_col != UINT32_MAX ? 1 : 0);  // (values on rows: one more field, inside the others)
+  // a row that heads the items below it (compact and outline form): the level it heads, -1 for any other
+  auto heads = [&](uint32_t r) { return (rep.row_kind[r] == 3 || rep.row_kind[r] == 6) && !rep.row_filter[r].empty() && rep.row_filter[r].size() < RV ? static_cast<int>(rep.row_filter[r].size()) - 1 : -1; };
+  // the line between two cells is one line: each cell keeps what its last element says of its edge, and of the two Excel
+  // shows the double one, else the heavier, else the darker (measured over 16 styles)
+  std::vector<std::array<model::BorderSide, 4>> edges(look ? static_cast<size_t>(rep.rows) * rep.cols : 0);  // top, bottom, left, right
+  auto weight = [](model::LineStyle l) {
+    switch (l) {
+      case model::LineStyle::None: return 0;
+      case model::LineStyle::Double: return 5;
+      case model::LineStyle::Thick: return 4;
+      case model::LineStyle::Medium: case model::LineStyle::MediumDashed: case model::LineStyle::MediumDashDot: case model::LineStyle::MediumDashDotDot: case model::LineStyle::SlantDashDot: return 3;
+      case model::LineStyle::Hair: return 1;
+      default: return 2;
     }
-    // banded rows / columns: every other item row / value column of the body
-    if (opt.style_banded_rows && look.band_fill) {
-      int k = 0;
-      for (uint32_t r = body0; r < rep.rows; ++r) {
-        if (rep.row_kind[r] != 0 && rep.row_kind[r] != 4) continue;
-        if (k++ % 2 == 1) {
-          const uint32_t fill = look.band_fill;
-          styled(Rect{r0 + r, c0, r0 + r, c0 + rep.cols - 1}, [fill](model::Style& st) { st.fill_color = fill; });
+  };
+  auto luma = [&](const model::BorderSide& b) {
+    const uint32_t x = model::ResolveColor(b.color, wb_.theme.get());
+    return (x & 0xFF) + ((x >> 8) & 0xFF) + ((x >> 16) & 0xFF);
+  };
+  // Medium 15-21's header and grand total rows say "no lines", where other styles' say nothing (the object model reads both
+  // as none; measured from the cells)
+  const bool no_lines = [&] {
+    if (opt.style.rfind("PivotStyleMedium", 0) != 0) return false;
+    const int n = std::atoi(opt.style.c_str() + 16);
+    return n >= 15 && n <= 21;
+  }();
+  auto wins = [&](const model::BorderSide& a, const model::BorderSide& b) -> const model::BorderSide& {
+    const int wa = weight(a.style), wb = weight(b.style);
+    if (wa != wb) return wa > wb ? a : b;
+    return wa && luma(b) < luma(a) ? b : a;
+  };
+  std::vector<model::TableStyleElement> sums(static_cast<size_t>(rep.rows) * rep.cols);
+  for (uint32_t r = 0; r < rep.rows; ++r) {
+    for (uint32_t c = 0; c < rep.cols; ++c) {
+      const PivotCell& cell = rep.at(r, c);
+      model::TableStyleElement& sum = sums[static_cast<size_t>(r) * rep.cols + c];  // what the style's elements set, the later ones winning (Excel 16's order, measured)
+      auto apply = [&](int e, uint32_t ar0, uint32_t ar1, uint32_t ac0, uint32_t ac1) {
+        const model::TableStyleElement& x = look->el[e];
+        if (x.fill) sum.fill = x.fill;
+        if (x.font_color) sum.font_color = x.font_color;
+        if (x.bold >= 0) sum.bold = x.bold;
+        std::array<model::BorderSide, 4>& edge = edges[static_cast<size_t>(r) * rep.cols + c];
+        if (no_lines && (e == 1 || e == 2)) edge = {};
+        auto put = [&](int side, const model::BorderSide& b) {
+          if (b.style != model::LineStyle::None) edge[side] = b;
+        };
+        put(0, r == ar0 ? x.top : x.inner_h);
+        put(1, r == ar1 ? x.bottom : x.inner_h);
+        put(2, c == ac0 ? x.left : x.inner_v);
+        put(3, c == ac1 ? x.right : x.inner_v);
+      };
+      if (look && r < rep.page_rows) {
+        if (r + 1 < rep.page_rows && c < 2) apply(0, 0, rep.page_rows - 2, 0, 1);  // the whole-table element covers the filters as a block of its own
+        if (cell.kind == PivotCell::PageName) apply(26, r, r, c, c);
+        if (cell.kind == PivotCell::PageValue) apply(27, r, r, c, c);
+      } else if (look) {
+        const uint32_t top = rep.page_rows, last_r = rep.rows - 1, last_c = rep.cols - 1;
+        apply(0, top, last_r, 0, last_c);
+        const bool in_body = r >= body0, grand = in_body && rep.row_kind[r] == 2;
+        if (in_body && opt.style_banded_cols && c >= rep.label_cols) apply((c - rep.label_cols) % 2 == 0 ? 7 : 8, body0, last_r, c, c);
+        if (in_body && opt.style_banded_rows) apply((r - body0) % 2 == 0 ? 5 : 6, r, r, 0, last_c);
+        if (opt.style_row_headers && c < rep.label_cols) apply(3, top, last_r, 0, rep.label_cols - 1);
+        const int col_kind = c >= rep.label_cols ? rep.col_kind[c] : -1;
+        const int level = c >= rep.label_cols ? static_cast<int>(rep.col_filter[c].size()) - 1 : -1;
+        if (!in_body && rep.header_rows > 0 && opt.style_col_headers) {
+          apply(1, top, body0 - 1, 0, last_c);
+          // a column field's labels: on the row of its level, a subtotal's on each row down to the body
+          const uint32_t C = static_cast<uint32_t>(opt.cols.size());
+          const uint32_t first = rep.header_rows >= C ? body0 - C : top;
+          if (col_kind == 1 && level >= 0 && r >= first + static_cast<uint32_t>(level)) apply(20 + std::min(level, 2), r, r, c, c);
+          else if (col_kind == 0 && r >= first && static_cast<int>(r - first) <= level) apply(20 + std::min<int>(static_cast<int>(r - first), 2), r, r, c, c);
+          if (opt.style_row_headers && rep.header_rows > 1 && c < rep.label_cols && r + 1 < body0) apply(9, top, body0 - 2, 0, rep.label_cols - 1);
         }
-      }
-    }
-    if (opt.style_banded_cols && look.band_fill && rep.rows > body0) {
-      int k = 0;
-      for (uint32_t c = rep.label_cols; c < rep.cols; ++c) {
-        if (rep.col_kind[c] != 0) continue;
-        if (k++ % 2 == 1) {
-          const uint32_t fill = look.band_fill;
-          styled(Rect{r0 + body0, c0 + c, r0 + rep.rows - 1, c0 + c}, [fill](model::Style& st) { st.fill_color = fill; });
+        const uint32_t sub_top = rep.header_rows >= opt.cols.size() ? body0 - static_cast<uint32_t>(opt.cols.size()) + static_cast<uint32_t>(std::max(level, 0)) : top;
+        if (col_kind == 1 && level >= 0 && r >= sub_top) apply(13 + std::min(level, 2), sub_top, last_r, c, c);
+        if (in_body && !grand && opt.style_row_headers) {
+          if (const int h = heads(r); h >= 0) {
+            const uint32_t from = static_cast<size_t>(h) < rep.row_field_col.size() ? rep.row_field_col[static_cast<size_t>(h)] : 0;
+            if (c >= from) apply(23 + std::min(h, 2), r, r, from, last_c);
+          } else if (auto inner = [&](uint32_t q) { return rep.row_kind[q] == 1 ? 1u : 0u; }; c < rep.label_cols && (rep.row_kind[r] == 0 || rep.row_kind[r] == 1 || rep.row_kind[r] == 4)) {
+            // tabular form: an outer item's label cells, down to its last row
+            for (uint32_t k = 0; k + 1 < RV && k < R; ++k) {
+              if (rep.row_field_col[k] != c || rep.row_filter[r].size() <= k + inner(r)) continue;  // (row_kind 1: a subtotal, of an inner item)
+              auto same = [&](uint32_t q) {
+                return (rep.row_kind[q] == 0 || rep.row_kind[q] == 1 || rep.row_kind[q] == 4) && rep.row_filter[q].size() > k + inner(q) && std::equal(rep.row_filter[r].begin(), rep.row_filter[r].begin() + k + 1, rep.row_filter[q].begin());
+              };
+              uint32_t a = r, b = r;
+              // (values on rows: each row is a range of its own, measured)
+              while (a > body0 && same(a - 1)) --a;
+              while (b + 1 < rep.rows && same(b + 1)) ++b;
+              if (a > body0 && heads(a - 1) >= 0) continue;  // (headed by a row of its own)
+              if (RV > R) a = b = r;
+              apply(23 + std::min<int>(static_cast<int>(k), 2), a, b, c, c);
+            }
+          }
         }
-      }
-    }
-    for (uint32_t r = body0; r < rep.rows; ++r) {
-      const int kind = rep.row_kind[r];
-      if (kind == 1 && look.subtotal_fill) {
-        const uint32_t fill = look.subtotal_fill;
-        styled(Rect{r0 + r, c0, r0 + r, c0 + rep.cols - 1}, [fill](model::Style& st) { st.fill_color = fill; });
-      }
-      if (look.body_line && kind != 2) {
-        const uint32_t line = look.body_line;
-        styled(Rect{r0 + r, c0, r0 + r, c0 + rep.cols - 1}, [line](model::Style& st) { st.border[model::kBottom] = {model::LineStyle::Thin, line}; });
+        if (in_body && rep.row_kind[r] == 1 && !rep.row_filter[r].empty()) {  // from its own label on (tabular form: an inner item's)
+          const size_t k = rep.row_filter[r].size() - 1;
+          const uint32_t from = k < R ? rep.row_field_col[k] : 0;
+          if (c >= from) apply(16 + std::min<int>(static_cast<int>(k), 2), r, r, from, last_c);
+        }
+        if (grand) {  // (a row a data field, values on rows)
+          uint32_t g0 = r, g1 = r;
+          while (g0 > body0 && rep.row_kind[g0 - 1] == 2) --g0;
+          while (g1 + 1 < rep.rows && rep.row_kind[g1 + 1] == 2) ++g1;
+          apply(2, g0, g1, 0, last_c);
+        }
       }
     }
   }
   for (uint32_t r = 0; r < rep.rows; ++r) {
-    const bool grand = rep.cols > 0 && rep.at(r, 0).grand_row;
-    if (grand) {
-      const uint32_t fill = look.none ? 0 : look.grand_fill, line = look.none ? 0 : look.grand_line;
-      const uint32_t font = fill && Dark(fill) ? 0xFFFFFFFF : 0;
-      styled(Rect{r0 + r, c0, r0 + r, c0 + rep.cols - 1}, [fill, line, font](model::Style& st) {
-        if (fill) st.fill_color = fill;
-        if (font) st.font_color = font;
-        st.bold = true;
-        if (line) st.border[model::kTop] = {model::LineStyle::Thin, line};
-      });
-    }
     for (uint32_t c = 0; c < rep.cols; ++c) {
       const PivotCell& cell = rep.at(r, c);
-      if (!cell.bold && cell.indent == 0 && cell.numfmt.empty()) continue;
+      const model::TableStyleElement& sum = sums[static_cast<size_t>(r) * rep.cols + c];
+      // a line is kept on the cell above it (left of it); the report's first row's and column's own on them
+      auto edge_at = [&](uint32_t er, uint32_t ec, int side) -> model::BorderSide { return look ? edges[static_cast<size_t>(er) * rep.cols + ec][side] : model::BorderSide{}; };
+      const model::BorderSide top = r == 0 ? edge_at(r, c, 0) : model::BorderSide{};
+      const model::BorderSide bottom = r + 1 < rep.rows ? wins(edge_at(r, c, 1), edge_at(r + 1, c, 0)) : edge_at(r, c, 1);
+      const model::BorderSide left = c == 0 ? edge_at(r, c, 2) : model::BorderSide{};
+      const model::BorderSide right = c + 1 < rep.cols ? wins(edge_at(r, c, 3), edge_at(r, c + 1, 2)) : edge_at(r, c, 3);
       const uint32_t fmt = cell.numfmt.empty() ? 0 : wb_.styles.mut().InternString(cell.numfmt);
-      const bool bold = cell.bold;
+      const model::LineStyle kNo = model::LineStyle::None;
+      const bool lines = top.style != kNo || bottom.style != kNo || left.style != kNo || right.style != kNo;
+      if (!sum.fill && !sum.font_color && sum.bold < 0 && !lines && cell.indent == 0 && !fmt) continue;
       const uint8_t indent = cell.indent;
-      styled(Rect::Cell(r0 + r, c0 + c), [bold, indent, fmt](model::Style& st) {
-        if (bold) st.bold = true;
+      styled(Rect::Cell(r0 + r, c0 + c), [&, indent, fmt](model::Style& st) {
+        if (sum.fill) st.fill_color = sum.fill;
+        if (sum.font_color) st.font_color = sum.font_color;
+        if (sum.bold == 1) st.bold = true;
+        if (top.style != kNo) st.border[model::kTop] = top;
+        if (bottom.style != kNo) st.border[model::kBottom] = bottom;
+        if (left.style != kNo) st.border[model::kLeft] = left;
+        if (right.style != kNo) st.border[model::kRight] = right;
         if (indent) st.indent = indent;
         if (fmt) st.numfmt = fmt;
       });
@@ -575,7 +647,7 @@ void Document::UpdatePivotCharts() {
     if (!any) continue;
     for (auto& ch : sc.mut().charts.mut()) {
       if (ch.pivot.empty()) continue;
-      const model::PivotTable* pt = FindPivot(ch.pivot);
+      const model::PivotTable* pt = FindPivot(ch.pivot, nullptr, sc->id);
       if (pt) PivotChartSeries(wb_, *pt, &ch);  // keeps what it showed when the source can't be read
     }
   }
@@ -605,8 +677,8 @@ bool PivotChartSeries(const model::Workbook& wb, const model::PivotTable& pt_ref
           path.push_back(cache.display[static_cast<size_t>(f)][static_cast<size_t>(item)]);
           label += (label.empty() ? "" : " - ") + path.back();
         }
-        if (rep.row_kind[r] == 4 && rep.label_cols > 0) {
-          path.push_back(DisplayTextOf(rep.at(r, 0).v, "General"));
+        if (rep.row_kind[r] == 4 && rep.values_col < rep.label_cols) {
+          path.push_back(DisplayTextOf(rep.at(r, rep.values_col).v, "General"));
           label += (label.empty() ? "" : " - ") + path.back();
         }
         cats.push_back(label.empty() ? std::string(TR("Total")) : label);

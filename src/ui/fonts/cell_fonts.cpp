@@ -3,6 +3,9 @@
 
 #include "fonts/fonts.h"
 
+#include <imgui.h>
+#include <misc/freetype/imgui_freetype.h>
+
 #include <windows.h>
 #include <dwrite.h>
 
@@ -40,7 +43,8 @@ std::string Narrow(const std::wstring& w) {
 }
 
 // DirectWrite: family name + bold/italic -> font file path and .ttc index
-bool FindFontFile(const std::string& family, bool bold, bool italic, std::string* path, int* index) {
+// (sim: the styles the family has no face for, which the caller draws itself: 1 bold, 2 italic)
+bool FindFontFile(const std::string& family, bool bold, bool italic, std::string* path, int* index, int* sim = nullptr) {
   IDWriteFactory* factory = nullptr;
   if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory)))) return false;
   bool ok = false;
@@ -55,6 +59,8 @@ bool FindFontFile(const std::string& family, bool bold, bool italic, std::string
       if (SUCCEEDED(fam->GetFirstMatchingFont(bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                               italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, &font)) &&
           font) {
+        const DWRITE_FONT_SIMULATIONS ds = font->GetSimulations();
+        if (sim) *sim = (ds & DWRITE_FONT_SIMULATIONS_BOLD ? 1 : 0) | (ds & DWRITE_FONT_SIMULATIONS_OBLIQUE ? 2 : 0);
         IDWriteFontFace* face = nullptr;
         if (SUCCEEDED(font->CreateFontFace(&face)) && face) {
           UINT32 nfiles = 1;
@@ -95,20 +101,27 @@ bool FindFontFile(const std::string& family, bool bold, bool italic, std::string
 
 ImFont* Load(const Key& k) {
   std::string path;
-  int index = 0;
-  if (!FindFontFile(k.family, k.bold, k.italic, &path, &index)) return nullptr;
+  int index = 0, sim = 0;
+  if (!FindFontFile(k.family, k.bold, k.italic, &path, &index, &sim)) return nullptr;
+  // a family without a bold or italic face (the Chinese ones have no italic) is emboldened or slanted, as Excel draws it:
+  // Chinese text in italics stood upright
+  auto style_flags = [](int sm) {
+    return (sm & 1 ? static_cast<unsigned int>(ImGuiFreeTypeLoaderFlags_Bold) : 0u) | (sm & 2 ? static_cast<unsigned int>(ImGuiFreeTypeLoaderFlags_Oblique) : 0u);
+  };
   ImGuiIO& io = ImGui::GetIO();
   ImFontConfig cfg;
   cfg.FontNo = index;
+  cfg.FontLoaderFlags = io.Fonts->FontLoaderFlags | style_flags(sim);
   ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &cfg);
   if (!f) return nullptr;
   // CJK fallback (bold uses the bold face)
   std::string cjk_path;
-  int cjk_index = 0;
-  if (FindFontFile("Microsoft JhengHei", k.bold, false, &cjk_path, &cjk_index) && cjk_path != path) {
+  int cjk_index = 0, cjk_sim = 0;
+  if (FindFontFile("Microsoft JhengHei", k.bold, k.italic, &cjk_path, &cjk_index, &cjk_sim) && cjk_path != path) {
     ImFontConfig m;
     m.MergeMode = true;
     m.FontNo = cjk_index;
+    m.FontLoaderFlags = io.Fonts->FontLoaderFlags | style_flags(cjk_sim);
     io.Fonts->AddFontFromFileTTF(cjk_path.c_str(), 0.0f, &m);
   }
   std::string sym;

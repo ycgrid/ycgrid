@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+// Rules measured in Excel 16 by random key sequences (scripts/key_diff.py, 2026-12-01) that live in the Document.
+#include <catch2/catch_test_macros.hpp>
+
+#include "engine/navigate.h"
+#include "engine/rule_eval.h"
+#include "test_helpers.h"
+
+using yc::core::Rect;
+using yc::engine::Document;
+
+namespace {
+
+void List(yctest::Doc& t) {
+  const char* rows[6][4] = {{"Name", "Qty", "Price", "Total"}, {"AAPL", "10", "1.5", "=B2*C2"},  {"MSFT", "20", "2.25", "=B3*C3"},
+                            {"TSMC", "30", "3", "=B4*C4"},     {"NVDA", "40", "4.75", "=B5*C5"}, {"AMZN", "50", "5", "=B6*C6"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(t.sheet(), r, c, rows[r][c]);
+  }
+  t.d.Recalc();
+}
+
+// A1:D6 filtered by Qty > 15 (row 2 hidden)
+void Filter(yctest::Doc& t) {
+  List(t);
+  t.d.SetAutoFilter(t.sheet(), yctest::Doc::Range("A1:D6"));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">15";
+  t.d.SetFilterColumn(t.sheet(), fc);
+  REQUIRE(t.d.S(t.sheet())->rows->IsHidden(1));
+}
+
+bool Hidden(yctest::Doc& t, uint32_t r) { return t.d.S(t.sheet())->rows->IsHidden(r); }
+
+}  // namespace
+
+TEST_CASE("filter: deleting the filtered column shows the rows it hid and keeps the filter on the others") {
+  yctest::Doc t;
+  Filter(t);
+  t.d.Begin("Delete");
+  t.d.DeleteCols(t.sheet(), 1, 1);
+  t.d.Commit();
+  CHECK_FALSE(Hidden(t, 1));
+  const auto& af = *t.d.S(t.sheet())->autofilter;
+  CHECK(af.on);
+  CHECK(af.range == yctest::Doc::Range("A1:C6"));
+  CHECK(af.columns.empty());
+  REQUIRE(t.d.Undo());
+  CHECK(Hidden(t, 1));
+  CHECK(t.d.S(t.sheet())->autofilter->columns.size() == 1);
+}
+
+TEST_CASE("filter: a column inserted before the filtered one moves its criterion along") {
+  yctest::Doc t;
+  Filter(t);
+  t.d.InsertCols(t.sheet(), 1, 1);
+  const auto& af = *t.d.S(t.sheet())->autofilter;
+  REQUIRE(af.columns.size() == 1);
+  CHECK(af.columns[0].field == 2);  // Qty is in C now
+  t.d.ApplyAutoFilter(t.sheet());
+  CHECK(Hidden(t, 1));
+  CHECK_FALSE(Hidden(t, 2));
+}
+
+TEST_CASE("filter: deleting the header row, or every column, ends it with its rows shown") {
+  {
+    yctest::Doc t;
+    Filter(t);
+    t.d.DeleteRows(t.sheet(), 0, 1);
+    CHECK_FALSE(t.d.S(t.sheet())->autofilter->on);
+    for (uint32_t r = 0; r < 6; ++r) CHECK_FALSE(Hidden(t, r));
+  }
+  {
+    yctest::Doc t;
+    Filter(t);
+    t.d.DeleteCols(t.sheet(), 0, 4);
+    CHECK_FALSE(t.d.S(t.sheet())->autofilter->on);
+    for (uint32_t r = 0; r < 6; ++r) CHECK_FALSE(Hidden(t, r));
+  }
+}
+
+TEST_CASE("filter: clearing its whole header ends it, clearing part of it doesn't") {
+  yctest::Doc t;
+  Filter(t);
+  t.d.ClearFilterIn(t.sheet(), yctest::Doc::Range("A1:C1"));
+  CHECK(t.d.S(t.sheet())->autofilter->on);
+  t.d.ClearFilterIn(t.sheet(), yctest::Doc::Range("A1:D1"));
+  CHECK_FALSE(t.d.S(t.sheet())->autofilter->on);
+  CHECK_FALSE(Hidden(t, 1));
+}
+
+TEST_CASE("a format of whole rows is the rows' own: the used range stays as wide as the data") {
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  t.d.ModifyStyle(sh, Rect{0, 0, 0, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });
+  CHECK(t.d.S(sh)->used.c1 == 3);
+  CHECK(t.d.S(sh)->row_styles->size() == 1);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 2)).bold);
+  t.d.ModifyStyle(sh, Rect{11, 0, 11, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });
+  CHECK(t.d.S(sh)->used == yctest::Doc::Range("A1:D12"));
+  // over a formatted column the crossing cell keeps the column's format too
+  t.d.ModifyStyle(sh, Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}, [](yc::model::Style& s) { s.italic = true; });
+  t.d.ModifyStyle(sh, Rect{3, 0, 3, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });
+  const auto& cross = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(3, 5));
+  CHECK(cross.bold);
+  CHECK(cross.italic);
+  const auto& beside = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(3, 6));
+  CHECK(beside.bold);
+  CHECK_FALSE(beside.italic);
+  // cells inserted under the bold row take its format, as from a row whose cells have it one by one
+  t.d.InsertCells(sh, yctest::Doc::Range("B2:C2"), true);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 1)).bold);
+  CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 0)).bold);
+}
+
+TEST_CASE("undo: a step keeps what was selected when it was made, for its Undo and its Redo") {
+  yctest::Doc t;
+  auto sel = std::make_shared<Document::StepSelection>();
+  sel->sheet = t.sheet();
+  sel->areas = {yctest::Doc::Range("C3:D5")};
+  sel->act_r = 2, sel->act_c = 2;
+  t.d.step_selection = sel;
+  t.d.Begin("Typing");
+  t.Set("C3", "7");
+  t.d.Commit();
+  t.d.step_selection.reset();
+  REQUIRE(t.d.UndoSelection(false));
+  CHECK(t.d.UndoSelection(false)->areas[0] == yctest::Doc::Range("C3:D5"));
+  REQUIRE(t.d.Undo());
+  REQUIRE(t.d.UndoSelection(true));
+  CHECK(t.d.UndoSelection(true)->act_c == 2);
+  REQUIRE(t.d.Redo());
+  t.d.Begin("Python");  // a step without one: the cells it changed (UndoTarget)
+  t.Set("A1", "1");
+  t.d.Commit();
+  CHECK_FALSE(t.d.UndoSelection(false));
+  // a sort selects the cells it sorts, the active cell staying
+  List(t);
+  t.d.step_selection = sel;
+  t.d.Begin("Sort");
+  t.d.Sort(t.sheet(), yctest::Doc::Range("A1:D6"), {yc::engine::SortKey{1, true}}, true);
+  t.d.Commit();
+  REQUIRE(t.d.UndoSelection(false));
+  CHECK(t.d.UndoSelection(false)->areas[0] == yctest::Doc::Range("A2:D6"));
+  CHECK(t.d.UndoSelection(false)->act_r == 2);
+}
+
+TEST_CASE("table: a date, percent or number typed into a header is the text its format shows") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  t.Set("B1", "2026/1/5");
+  t.Set("C1", "12.5%");
+  CHECK(t.V("B1").IsString());
+  CHECK(t.T("B1") == "2026/1/5");
+  CHECK(t.T("C1") == "12.50%");
+}
+
+TEST_CASE("table: a calculated column goes on past a cell typed over") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  t.Set("D6", "7");  // an exception
+  t.Set("A7", "IBM");
+  CHECK(t.d.GetFormulaA1(t.sheet(), 6, 3) == "=B7*C7");
+  t.d.InsertRows(t.sheet(), 3, 1);
+  CHECK(t.d.GetFormulaA1(t.sheet(), 3, 3) == "=B4*C4");
+}
+
+TEST_CASE("table: nothing typed beside it doesn't make it a column wider") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  t.Set("E3", "");
+  t.d.FillFrom(t.sheet(), 2, 4, {yctest::Doc::Range("E3:E4")});
+  CHECK(t.d.S(t.sheet())->tables->front().range == yctest::Doc::Range("A1:D6"));
+}
+
+TEST_CASE("array: refused over merged cells") {
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.d.Merge(t.sheet(), yctest::Doc::Range("C2:D3"), false);
+  std::string err;
+  CHECK_FALSE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("C1:C4"), "A1*2", &err));
+  CHECK(err.find("merged cells") != std::string::npos);
+}
+
+TEST_CASE("Ctrl+Enter's formulas that read their own cell show 0, not what was there") {
+  yctest::Doc t;
+  List(t);
+  t.d.Begin("Enter");
+  t.d.SetInput(t.sheet(), 0, 0, "=A1*2");
+  t.d.FillFrom(t.sheet(), 0, 0, {yctest::Doc::Range("A1:B3")});
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.T("A2") == "0");
+  CHECK(t.T("B3") == "0");
+}
+
+TEST_CASE("Ctrl+Down from a table's blank cells stops at its last row") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2") != 0);
+  CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 2, 4, true, +1) == 5);
+  CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 5, 4, true, +1) == t.d.S(t.sheet())->row_limit - 1);
+}
+
+TEST_CASE("a plain list's format isn't carried over a typed cell's bold column") {
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  t.d.ModifyStyle(sh, Rect{6, 0, t.d.S(sh)->row_limit - 1, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });
+  t.Set("A7", "x");
+  t.d.ExtendList(sh, 6, 0);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(6, 0)).bold);
+}
+
+TEST_CASE("paste: a block repeats over a destination as in Excel 16: 500 measured copies") {
+  struct Copy {
+    uint32_t rows, cols, r, c, h, w, out_rows, out_cols;
+  };
+  static const Copy copies[] = {
+#include "excel_measured_pastes.inc"
+  };
+  for (const Copy& k : copies) {
+    const Rect src{4, 4, 3 + k.rows, 3 + k.cols}, dest{k.r - 1, k.c - 1, k.r + k.h - 2, k.c + k.w - 2};
+    const auto t = yc::engine::TilePaste(k.rows, k.cols, dest, &src);
+    INFO(k.rows << "x" << k.cols << " to " << k.r << "," << k.c << " " << k.h << "x" << k.w);
+    CHECK(t.overlaps == (k.out_rows == 0));
+    if (!k.out_rows) continue;
+    // (measured on the sheet: a paste that touches the source's own cells can look longer than it is)
+    if (Rect{dest.r0, dest.c0, dest.r0 + t.r * k.rows, dest.c0 + t.c * k.cols}.Intersects(src)) continue;
+    CHECK(t.r * k.rows == k.out_rows);
+    CHECK(t.c * k.cols == k.out_cols);
+  }
+}
+
+TEST_CASE("remove duplicates: numbers that show alike in General are two") {
+  yctest::Doc t;
+  t.Set("A1", "10");
+  t.Set("A2", "10.0000000001");
+  t.Set("A3", "10");
+  CHECK(t.d.RemoveDuplicates(t.sheet(), yctest::Doc::Range("A1:A3"), {0}, false) == 1);
+  CHECK(t.V("A2").number() == 10.0000000001);
+}
+
+TEST_CASE("validation: spaces before an item of a typed list don't count") {
+  yctest::Doc t;
+  yc::model::DvRule d;
+  d.type = yc::model::DvType::List;
+  d.formula1 = "AAPL, MSFT,TSM ";
+  d.ranges = {yctest::Doc::Range("A1:A4")};
+  auto ok = [&](const char* v) {
+    std::string err;
+    return yc::engine::ValidateInput(t.d.wb(), t.sheet(), 0, 0, v, d, &err);
+  };
+  CHECK(ok("MSFT"));
+  CHECK(ok(" AAPL"));
+  CHECK_FALSE(ok("TSM"));  // (a space after it counts)
+  CHECK_FALSE(ok("msft"));
+}

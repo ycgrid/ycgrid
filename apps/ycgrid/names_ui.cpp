@@ -605,7 +605,7 @@ void DrawNameDialogs(AppState& s) {
       const bool dirty = std::string(n.mgr_refers) != "=" + ShownRefers(s, sel->refers_to);
       ImGui::BeginDisabled(!dirty);
       ImGui::SameLine();
-      ImGui::PushFont(ui::F().icons, ImGui::GetFontSize());
+      ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase);
       const bool keep = ImGui::Button((std::string(ui::icon::Check) + "##keep").c_str(), ImVec2(bw, 0));
       ImGui::PopFont();
       if (keep) {
@@ -627,7 +627,7 @@ void DrawNameDialogs(AppState& s) {
       }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", TR("Keep the change"));
       ImGui::SameLine();
-      ImGui::PushFont(ui::F().icons, ImGui::GetFontSize());
+      ImGui::PushFont(ui::F().icons, ImGui::GetStyle().FontSizeBase);
       if (ImGui::Button((std::string(ui::icon::Dismiss) + "##undo").c_str(), ImVec2(bw, 0))) n.mgr_for.clear();
       ImGui::PopFont();
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", TR("Cancel the change"));

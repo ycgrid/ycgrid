@@ -2,6 +2,7 @@
 // document.cpp - cell contents, formula registration, recalculation, transactions and undo
 #include "engine/document.h"
 #include "engine/external.h"
+#include "engine/navigate.h"
 #include "core/i18n.h"
 
 #include "core/parallel.h"
@@ -916,7 +917,9 @@ void Document::SetRowLimit(uint32_t sheet, uint32_t rows) {
   Sheet* s = M(sheet);
   if (!s) return;
   rows = std::clamp<uint32_t>(rows, 1, core::kMaxRows);
-  if (s->has_used && rows <= s->used.r1) rows = s->used.r1 + 1;
+  // what the sheet holds now, not `used`, which only grows: cleared after it grew to 2,097,152 rows, RowLimit = 1048576
+  // kept 1,048,577 (data_diff's reset between cases)
+  if (Rect held; UsedArea(*s, &held) && rows <= held.r1) rows = held.r1 + 1;
   NoteTouched();
   s->row_limit = rows;
 }
@@ -964,7 +967,11 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     // rest may wait (defer_table_growth)
     const bool keep = defer_table_growth;
     if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
-    AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
+    // (a formula typed with + or - first grows nothing, as a data row or a totals row: Excel 16, measured by keys 2026-12-02,
+    // +A7 under a table)
+    const bool signed_formula = (text[0] == '+' || text[0] == '-') && PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text);
+    if (!text.empty() && !signed_formula) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
     defer_table_growth = keep;
   }
   if (text[0] == '=' && text.size() > 1) {
@@ -976,12 +983,19 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     }
     return true;
   }
-  if (formula::LooksLikeFormula(text)) {
+  if (PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text)) {
     std::string err;
     // a + that starts a formula before a number goes (Excel 16, measured: +1+2 is =1+2; -1-2 stays =-1-2, +B2 =+B2)
     std::string_view body = text;
     if (body[0] == '+' && (std::isdigit(static_cast<unsigned char>(body[1])) || body[1] == '.')) body.remove_prefix(1);
-    if (SetFormula(sheet, r, c, body, &err, src, r1c1)) return true;
+    if (SetFormula(sheet, r, c, body, &err, src, r1c1)) {
+      // a formula typed with + or - first is one typed with = (+Table1[@Total] beside the table fills the new column)
+      if (table_rules) {
+        FillCalculatedColumn(sheet, r, c, !defer_table_growth);
+        if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+      }
+      return true;
+    }
   }
   std::string cell_code;
   if (const Sheet* s = S(sheet)) {
@@ -1000,6 +1014,11 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     return true;
   }
   formula::InputParse p = formula::ParseInput(text, excel_15_digit_input);
+  // a number, date or percent typed into a table's header is the text its own format shows (Excel 16, measured by keys
+  // 2026-12-01: 12.5% is "12.50%", 1e3 "1.00E+03"); it was made text before its format came, a date a bare number
+  if (p.value.IsNumber() && !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format)) {
+    if (const model::Table* ht = TableAt(sheet, r, c); ht && ht->header && r == ht->range.r0) p.value = Value::String(DisplayTextOf(p.value, p.format));
+  }
   SetValue(sheet, r, c, p.value, src);
   // the entry's own format: on a General cell, and over a built-in format of another kind (Excel: 5% typed into a
   // m/d/yyyy cell shows 5%, not 1/0/1900; a custom format stays)
@@ -1246,6 +1265,12 @@ bool Document::SetArrayFormula(uint32_t sheet, const Rect& rect, std::string_vie
   }
   const Sheet* cs = S(sheet);
   if (!cs) return false;
+  for (const Rect& m : *cs->merges) {
+    // (Excel 16, measured by keys 2026-12-01: refused over B2:C4 with B3:C4 merged and in one merged cell)
+    if (!m.Intersects(rect)) continue;
+    if (error) *error = TR("Array formulas are not valid in merged cells.");
+    return false;
+  }
   for (const auto& [k, sp] : *cs->spills) {
     if (sp.cse && sp.rect.Intersects(rect) && !rect.Contains(sp.rect)) {
       if (error) *error = TR("You can't change part of an array.");
@@ -1594,6 +1619,13 @@ std::string Document::GetInputText(uint32_t sheet, uint32_t r, uint32_t c) const
     if (std::string t = DataTableText(*s, r, c); !t.empty()) return t;
   }
   const Value& v = s->GetValue(r, c);
+  if (v.IsString()) {
+    // a table's header is text whatever it looks like: edited as it is (Excel 16, measured by keys: 7 in a header, F2, Home,
+    // 1 is 17, it was 1'7)
+    for (const model::Table& t : *s->tables) {
+      if (t.header && r == t.range.r0 && c >= t.range.c0 && c <= t.range.c1) return std::string(v.str());
+    }
+  }
   const model::Style& st = wb_.styles->Get(s->GetStyle(r, c));
   const std::string& code = wb_.styles->NumberFormat(st);
   return InputTextOf(v, code);
@@ -3318,6 +3350,7 @@ void Document::Begin(std::string label) {
     pending_undo_ = UndoEntry{};
     pending_undo_.label = std::move(label);
     pending_undo_.wb = wb_;  // COW copy
+    pending_undo_.sel = step_selection;
     pending_undo_.settled = Settled();
     pending_undo_.blocked = SharedBlocked();
     pending_undo_.circular = SharedCircular();
@@ -3786,6 +3819,25 @@ bool Document::UndoTarget(bool redo, uint32_t* sheet, Rect* rect) const {
   return true;
 }
 
+std::shared_ptr<const Document::StepSelection> Document::UndoSelection(bool redo) const {
+  const auto& stack = redo ? redo_ : undo_;
+  return stack.empty() ? nullptr : stack.back().sel;
+}
+
+void Document::UndoSelects(const Rect& rect) {
+  if (txn_depth_ == 0 || !pending_undo_.sel) return;
+  auto n = std::make_shared<StepSelection>(*pending_undo_.sel);
+  n->areas.assign(1, rect);
+  n->excel_order.clear();
+  n->mode = 0;
+  if (!rect.Contains(n->act_r, n->act_c)) n->act_r = rect.r0, n->act_c = rect.c0;
+  pending_undo_.sel = std::move(n);
+}
+
+void Document::UndoSelectsChanged() {
+  if (txn_depth_ != 0) pending_undo_.sel.reset();
+}
+
 bool Document::Undo() {
   if (undo_.empty()) return false;
   // read-only mode: Ctrl+Z puts back no earlier edit (it would change the workbook); the steps stay for later
@@ -3794,6 +3846,7 @@ bool Document::Undo() {
   undo_.pop_back();
   UndoEntry redo;
   redo.label = e.label;
+  redo.sel = e.sel;
   redo.wb = wb_;
   redo.regions = e.regions;
   redo.dims = e.dims;
@@ -3829,6 +3882,7 @@ bool Document::Redo() {
   redo_.pop_back();
   UndoEntry undo;
   undo.label = e.label;
+  undo.sel = e.sel;
   undo.wb = wb_;
   undo.regions = e.regions;
   undo.dims = e.dims;

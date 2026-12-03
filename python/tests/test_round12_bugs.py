@@ -202,6 +202,39 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_frozen_panes_follow_their_rows_and_read_as_a_split(self):
+        from yc import excel
+
+        win = excel.ActiveWindow
+        win.FreezePanes = False
+        win.Split = False
+        win.ScrollRow, win.ScrollColumn = 1, 1
+        self.ws.Range("C4").Select()
+        win.FreezePanes = True
+        try:
+            # Excel 16, measured 2026-12-02: frozen panes read as a split, their active pane is the one that scrolls,
+            # and rows or columns inserted or deleted above or left of the freeze line move it
+            self.assertTrue(win.Split)
+            self.ws.Range("A1").Select()
+            self.assertEqual(win.ActivePane.Index, 4)
+            self.ws.Rows(2).Insert()
+            self.assertEqual((win.SplitRow, win.SplitColumn, win.ScrollRow), (4, 2, 5))
+            self.ws.Rows(2).Delete()
+            self.ws.Rows(2).Delete()
+            self.assertEqual((win.SplitRow, win.ScrollRow), (2, 3))
+            self.ws.Columns(1).Delete()
+            self.assertEqual((win.SplitColumn, win.ScrollColumn), (1, 2))
+            self.ws.Rows(10).Insert()  # below the line: nothing moves
+            self.assertEqual(win.SplitRow, 2)
+            # Split = False on frozen panes leaves a split at the same place; FreezePanes = False keeps a split
+            win.Split = False
+            self.assertEqual((win.FreezePanes, win.Split, win.SplitRow, win.SplitColumn), (False, True, 2, 1))
+            win.FreezePanes = False
+            self.assertEqual((win.Split, win.SplitRow), (True, 2))
+        finally:
+            win.FreezePanes = False
+            win.Split = False
+
     def test_a_split_keeps_the_rows_and_columns_above_and_left_of_it(self):
         from yc import excel
 
@@ -221,6 +254,408 @@ class Round12Test(unittest.TestCase):
             self.assertEqual(win.ScrollRow, 1)
         finally:
             win.Split = False
+
+    def test_a_bigger_font_leaves_hidden_rows_hidden(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [["a"], ["b"], ["c"], ["d"], ["e"]]
+        ws.Rows(3).Hidden = True
+        ws.Range("A1:A5").Font.Size = 20
+        self.assertTrue(ws.Rows(3).Hidden)  # (Excel; the row came back, fitted to the font)
+        ws.Range("A1:A5").Select()
+        ui.command("FontSizeIncrease")
+        time.sleep(0.3)
+        self.assertTrue(ws.Rows(3).Hidden)
+        self.assertGreater(ws.Rows(2).RowHeight, 20)
+
+    def test_a_border_takes_the_place_of_the_one_across_the_line(self):
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B2").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous
+        ws.Range("B3").Borders(excel.xlEdgeTop).LineStyle = excel.xlContinuous
+        ws.Range("B3").Borders(excel.xlEdgeTop).Weight = excel.xlThick
+        self.assertEqual(ws.Range("B2").Borders(excel.xlEdgeBottom).Weight, excel.xlThick)
+        # a row inserted under a header with a line under it gets none of it (Excel 16, measured)
+        ws.Range("A6:C6").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous
+        ws.Rows(7).Insert()
+        self.assertEqual(ws.Range("B7").Borders(excel.xlEdgeBottom).LineStyle, excel.xlNone)
+        ws.Range("A10:C13").Borders.LineStyle = excel.xlContinuous
+        ws.Rows(12).Insert()
+        self.assertEqual(ws.Range("B12").Borders(excel.xlEdgeBottom).LineStyle, excel.xlContinuous)
+
+    def test_fill_up_of_one_row_takes_the_row_below(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:B3").Value = [[1, 2], [3, 4], [5, 6]]
+        ws.Range("A1:B1").Select()
+        ui.command("FillUp")
+        ws.Range("A3").Select()
+        ui.command("FillLeft")
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A1:B3").Value, [[3, 4], [3, 4], [6, 6]])
+
+    def test_a_new_sheets_number_goes_on_from_every_sheet_made(self):
+        from yc import excel
+
+        a = excel.Worksheets.Add()
+        n = int(a.Name.replace("Sheet", ""))
+        excel.Application.DisplayAlerts = False
+        a.Delete()
+        b = excel.Worksheets.Add()
+        self.assertEqual(b.Name, f"Sheet{n + 1}")  # (Excel 16, measured: the deleted sheet's number isn't used again)
+        b.Copy(Before=b)
+        c = excel.Worksheets(b.Name + " (2)")
+        d = excel.Worksheets.Add()
+        self.assertEqual(d.Name, f"Sheet{n + 3}")
+        for x in (b, c, d):
+            x.Delete()
+        self.ws.Activate()
+
+    def test_a_charts_defaults_are_its_types(self):
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["m", "a", "b"], ["x", 1, 2], ["y", 3, 4], ["z", 5, 6]]
+        ws.Range("A1:C4").Select()
+        made = {}
+        for t in (excel.xlColumnClustered, excel.xlBarClustered, excel.xlColumnStacked, excel.xlBarStacked100):
+            ch = ws.Shapes.AddChart2(-1, t).Chart  # (the selected cells, as Excel's)
+            self.assertEqual(ch.SeriesCollection().Count, 2)
+            made[t] = (ch.ChartGroups(1).GapWidth, ch.ChartGroups(1).Overlap)
+        self.assertEqual(list(made.values()), [(219, -27), (182, 0), (150, 100), (150, 100)])  # Excel 16, measured
+        ch.ChartGroups(1).GapWidth = 40
+        self.assertEqual(ch.ChartGroups(1).GapWidth, 40)
+        ch = ws.Shapes.AddChart2(-1, 69).Chart  # xlPieExploded: a pie (it was a column chart)
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (69, 25))
+        self.assertFalse(ch.HasAxis(excel.xlCategory))
+        ch.ChartType = excel.xlPie
+        self.assertEqual((ch.ChartType, ch.SeriesCollection(1).Explosion), (excel.xlPie, 0))
+        ch = ws.Shapes.AddChart2(-1, excel.xlAreaStacked100).Chart
+        self.assertEqual(ch.Axes(2).TickLabels.NumberFormat, "0%")
+        self.assertFalse(ch.Axes(1).AxisBetweenCategories)
+        ws.Range("H20").Select()
+        self.assertEqual(ws.Shapes.AddChart2(-1, excel.xlLine).Chart.SeriesCollection().Count, 0)
+        for k in range(ws.ChartObjects().Count, 0, -1):
+            ws.ChartObjects(k).Delete()
+
+    def test_a_note_from_python_shows_its_text_alone(self):
+        ws = self.ws
+        ws.Range("A1").AddComment("a note")
+        note = ws.Range("A1").Comment
+        self.assertEqual(note.Text(), "a note")
+        self.assertEqual(note._d["author"], "")  # (the window drew a "Python:" line over it, Excel none)
+        self.assertEqual(note.Author, __import__("yc").excel.Application.UserName)
+        note.Text("another")
+        self.assertEqual((ws.Range("A1").Comment.Text(), ws.Range("A1").Comment._d["author"]), ("another", ""))
+
+    def test_a_shapes_text_is_aligned_by_its_paragraph_format(self):
+        ws = self.ws
+        sh = ws.Shapes.AddShape(1, 10, 10, 100, 50)
+        sh.TextFrame2.TextRange.Text = "text"
+        for v, h in ((1, -4131), (2, -4108), (3, -4152)):
+            sh.TextFrame2.TextRange.ParagraphFormat.Alignment = v
+            self.assertEqual(sh.TextFrame2.TextRange.ParagraphFormat.Alignment, v)
+            self.assertEqual(sh.TextFrame.HorizontalAlignment, h)
+        sh.Delete()
+
+    def test_the_filter_key_over_a_whole_sheets_lines_is_fast(self):
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("XFD1048576").Value = 1  # (the used range is the whole sheet: each blank cell was asked one by one)
+        for a in ("A:C", "2:4", "A1:XFD1048576", "B2", "D5:XFD1048576"):
+            ws.Range(a).Select()
+            t0 = time.perf_counter()
+            ui.command("ToggleFilter")
+            self.conn.request("ui.input", {"script": "w:3|k:Escape|w:2"})
+            ws.AutoFilterMode = False
+            self.assertLess(time.perf_counter() - t0, 8, a)
+
+    def test_merge_and_center_again_is_no_longer_centered(self):
+        from yc import ui
+
+        ws = self.ws
+        for h in (1, -4131, -4108, -4152):
+            ws.Range("B3:C4").Merge()
+            ws.Range("B3:C4").HorizontalAlignment = h
+            ws.Range("B3").Select()
+            ui.command("MergeCenter")
+            self.assertFalse(ws.Range("B3").MergeCells)
+            self.assertEqual([ws.Range(a).HorizontalAlignment for a in ("B3", "C4")], [1, 1])  # Excel 16, measured
+        ws.Range("B3:C4").Merge()
+        ws.Range("B3:C4").HorizontalAlignment = -4108
+        ui.command("UnmergeCells")
+        self.assertEqual(ws.Range("B3").HorizontalAlignment, -4108)
+
+    def test_vertical_alignment_over_cells_aligned_differently_takes_their_indents(self):
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("C4").IndentLevel = 1
+        ws.Range("C4:D4").Select()
+        ui.command("AlignTop")
+        self.assertEqual((ws.Range("C4").IndentLevel, ws.Range("C4").HorizontalAlignment, ws.Range("C4").VerticalAlignment), (0, -4131, -4160))
+        ws.Range("C4").IndentLevel = 1
+        ws.Range("D4").IndentLevel = 2
+        ui.command("AlignMiddle")
+        self.assertEqual([ws.Range(a).IndentLevel for a in ("C4", "D4")], [1, 2])
+
+    def test_fill_left_in_a_filtered_list_leaves_the_hidden_rows(self):
+        from yc import ui
+
+        ws = self.ws
+        rows = [[f"h{j}" for j in range(4)]] + [[10 * i + j for j in range(4)] for i in range(1, 6)]
+        ws.Range("A1:D6").Value = rows
+        ws.Range("A1:D6").AutoFilter(1, "<>30")
+        ws.Range("B2:C5").Select()
+        ui.command("FillLeft")
+        self.assertEqual([ws.Cells(r, 2).Value for r in range(2, 7)], [12, 22, 31, 42, 51])
+        ws.Range("B2:B5").Select()
+        ui.command("FillLeft")  # one column over two runs of rows: nothing
+        self.assertEqual([ws.Cells(r, 2).Value for r in range(2, 7)], [12, 22, 31, 42, 51])
+        ws.AutoFilterMode = False
+
+    def test_fill_down_of_one_row_under_a_merged_cell_copies_the_row_above(self):
+        # Excel 16 (data_diff seed 902): E3:G3 merged above B4:E4, FillDown puts E3's value in E4 and merges nothing
+        ws = self.ws
+        ws.Range("A1:F4").Value = [[10 * r + c for c in range(6)] for r in range(4)]
+        ws.Range("E3:G3").Merge()
+        ws.Range("B4:E4").FillDown()
+        self.assertEqual(list(ws.Range("A4:F4").Value[0]), [30, 21, 22, 23, 24, 35])
+        self.assertFalse(ws.Range("E4").MergeCells)
+        self.assertEqual(ws.Range("E3").MergeArea.Address, "$E$3:$G$3")
+
+    def test_remove_duplicates_guesses_no_header_over_a_text_without_letters(self):
+        # Excel 16 (data_diff seed 902): AAPL over '10 is no header, so the row repeating the first goes
+        from yc.excel import xlGuess
+
+        ws = self.ws
+        ws.Range("A1").Formula = "=1+9"
+        ws.Range("B1").Value = "AAPL"
+        ws.Range("A2").Value = 20
+        ws.Range("B2").Formula = "'10"
+        ws.Range("A3").Formula = "=1+9"
+        ws.Range("B3").Value = "x"
+        ws.Range("A1:B3").RemoveDuplicates(1, xlGuess)
+        self.assertEqual(ws.Range("A3").Formula, "")
+
+    def test_a_chart_of_one_row_takes_only_leading_texts_for_labels(self):
+        # Excel 16 (measured 2026-12-03): 10, a, 5 is one series of three values; a, 10, 5 is the series a
+        ws = self.ws
+        sh = ws.Name
+        for row, formula in ((["10", "a", "5"], f"=SERIES(,,{sh}!$A$1:$C$1,1)"), (["a", "10", "5"], f"=SERIES({sh}!$A$1,,{sh}!$B$1:$C$1,1)")):
+            ws.Cells.Clear()
+            ws.Range("A1:C1").Value = [[float(x) if x[0].isdigit() else x for x in row]]
+            co = ws.Shapes.AddChart2(-1, 51, 300, 10, 300, 200)
+            co.Chart.SetSourceData(ws.Range("A1:C1"))
+            self.assertEqual(co.Chart.SeriesCollection(1).Formula, formula)
+            co.Delete()
+
+    def test_a_scatter_takes_no_x_from_a_line_with_text(self):
+        # Excel 16 (measured 2026-12-03): n/a, 2021 over 2021, 12.5 is two series by rows without X values
+        ws = self.ws
+        sh = ws.Name
+        ws.Range("A1:B2").Value = [["n/a", 2021], [2021, 12.5]]
+        co = ws.Shapes.AddChart2(-1, -4169, 300, 10, 300, 200)
+        co.Chart.SetSourceData(ws.Range("A1:B2"))
+        self.assertEqual([co.Chart.SeriesCollection(i).Formula for i in (1, 2)],
+                         [f"=SERIES(,,{sh}!$A$1:$B$1,1)", f"=SERIES(,,{sh}!$A$2:$B$2,2)"])
+        co.Delete()
+
+    def test_a_bubble_series_without_sizes_writes_one_per_point(self):
+        # Excel 16 (data_diff seed 902): two columns make a series whose sizes are {1,1,1,1}
+        ws = self.ws
+        sh = ws.Name
+        ws.Range("A1:B5").Value = [["H0", "H1"], [20, 100], [5, 20], [100, 12.5], [20, 12.5]]
+        co = ws.Shapes.AddChart2(-1, 15, 300, 10, 300, 200)
+        co.Chart.SetSourceData(ws.Range("A1:B5"))
+        self.assertEqual(co.Chart.SeriesCollection(1).Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{{1,1,1,1}})")
+        co.Delete()
+
+    def test_one_merged_cell_sorts_its_list(self):
+        # Excel 16 (macro_diff seed 404): D2:G2 merged, filled down to D4:G4, is one cell: Sort takes its list, whose
+        # merged cells differ in size, and raises; YCGrid sorted the merged cell alone and said nothing
+        from yc.errors import YcError
+        from yc.excel import Range, xlYes
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("D2:G2").Merge()
+        ws.Range("D2:G2").AutoFill(ws.Range("D2:G4"))
+        with self.assertRaises(YcError):
+            ws.Range("D2:G2").Sort(Key1=Range("D2"), Header=xlYes)
+        # a merged cell over a list of merged cells alike sorts the list
+        ws.Range("A10:B10").Merge()
+        ws.Range("A10").Value = "b"
+        ws.Range("A11:B11").Merge()
+        ws.Range("A11").Value = "a"
+        ws.Range("A10:B10").Sort(Key1=ws.Range("A10"))
+        self.assertEqual([ws.Range("A10").Value, ws.Range("A11").Value], ["a", "b"])
+
+    def test_a_number_typed_under_formulas_keeps_what_was_typed(self):
+        # feature_check: 3 typed in C3 under =1+2 became "39" on Enter at 11:39, Flash Fill's preview having read the
+        # dates and times two columns away (Excel 16 fills from no column a blank one separates, measured 2026-12-03)
+        ws = self.ws
+        ws.Range("A2:A5").Value = [["'12/3/2026"], ["'11:39"], ["'12/3/2026"], ["'11:40"]]
+        ws.Range("C1:C2").Formula = "=1+2"
+        self.keys("g:C3|w:2|t:3|w:8|k:Enter|w:4")
+        self.assertEqual(ws.Range("C3").Formula, "3")
+        self.assertEqual(ws.Range("C4").Formula, "")
+
+
+    def test_a_fill_from_a_line_a_merged_cell_crosses(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 408): the line a one-line fill takes in beside the range, crossed
+        # by a merged cell: thicker than the line, nothing changes; across its near side, the line starts at the merged
+        # cell (its value and its shape cut to the range); across its far side, cell by cell
+        ws = self.ws
+        cases = [
+            ("A3:C3", "B2:E2", "up", {"B2": 31, "C2": None, "D2": None, "E2": 34}, "$B$2:$D$2"),
+            ("A3:C3", "B2", "up", {"B2": 31}, "$B$2"),
+            ("A3:D3", "C2:E2", "up", {"C2": 31, "D2": None, "E2": None}, "$C$2:$E$2"),
+            ("A1:C1", "B2:E2", "down", {"B2": 11, "C2": None, "D2": None, "E2": 14}, "$B$2:$D$2"),
+            ("C1:C3", "D2:D5", "right", {"D2": 13, "D3": None, "D4": None, "D5": 43}, "$D$2:$D$4"),
+            ("A3:A4", "B4", "right", {"B4": 31, "B5": 52}, "$B$4"),
+            ("A2:D3", "A1", "up", {"A1": 11}, "$A$1"),
+            ("A2:B3", "A4", "down", {"A4": 41}, "$A$4"),
+            ("E2:G3", "B4:E4", "down", {"B4": 42, "E4": 45}, "$B$4"),
+            ("B5:C7", "D6:D8", "right", {"D6": 64, "D8": 84}, "$D$6"),
+            ("E3:G3", "B4:E4", "down", {"B4": 32, "E4": 35}, "$B$4"),
+        ]
+        for merge, target, way, want, area in cases:
+            with self.subTest(merge=merge, target=target):
+                ws.Cells.Clear()
+                ws.Range("A1:G8").Value = [[r * 10 + c for c in range(1, 8)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                rng = ws.Range(target)
+                {"up": rng.FillUp, "down": rng.FillDown, "right": rng.FillRight}[way]()
+                self.assertEqual({k: ws.Range(k).Value for k in want}, want)
+                self.assertEqual(ws.Range(target).Cells(1, 1).MergeArea.Address, area)
+
+
+    def test_a_cut_onto_its_merged_cells_old_place_unmerges_them(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 407): a merged cell inside a cut whose destination covers any
+        # of its old cells comes out unmerged, its value moved; a destination clear of it keeps it merged
+        ws = self.ws
+        cases = [
+            ("A2:D4", "A1:E6", "A2", "A3", "$A$3"),
+            ("A2:D4", "A1:E6", "B4", "B5", "$B$5"),
+            ("A2:D4", "A1:E6", "E1", "E2", "$E$2:$H$4"),
+            ("A2:D4", "A1:E6", "A7", "A8", "$A$8:$D$10"),
+            ("B2:C2", "A1:D3", "B3", "C4", "$C$4:$D$4"),
+            ("B2:C3", "A1:D4", "A2", "B3", "$B$3"),
+        ]
+        for merge, src, dst, chk, area in cases:
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E6").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 7)]
+                ws.Range(merge).Merge()
+                anchor = ws.Range(merge).Cells(1, 1).Value
+                ws.Range(src).Cut(Destination=ws.Range(dst))
+                self.assertEqual(ws.Range(chk).MergeArea.Address, area)
+                self.assertEqual(ws.Range(chk).Value, anchor)
+
+
+    def test_a_ribbon_command_the_engine_refuses_never_raises(self):
+        # data_diff case 2093: Fill Left over B:C beside a table is refused (Excel 16 changes nothing either); the
+        # refusal raised from ui.command only when the engine answered before the request did, at random
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45]]
+        ws.ListObjects.Add(1, ws.Range("A1:D3"), None, 1)
+        for _ in range(20):
+            ws.Range("B:C").Select()
+            ui.command("FillLeft")
+            self.assertEqual(ws.Range("B2").Value, 10)
+        ws.ListObjects(1).Unlist()
+
+
+    def test_alignment_over_whole_columns_takes_a_mixed_columns_indents_away(self):
+        # Excel 16 (measured 2026-12-03 through ExecuteMso, data_diff seed 906): Wrap Text or a vertical alignment over
+        # B:C, where C4 is left aligned with an indent among cells aligned otherwise, takes the indent away, as over a
+        # range of cells; YCGrid skipped the rule for a block over 100,000 cells
+        from yc import ui
+
+        ws = self.ws
+        for cmd in ("WrapText", "AlignTop", "AlignMiddle"):
+            with self.subTest(cmd=cmd):
+                ws.Cells.Clear()
+                ws.Range("B2:C5").Value = 1
+                ws.Range("C4").HorizontalAlignment = -4131
+                ws.Range("C4").IndentLevel = 1
+                ws.Range("B:C").Select()
+                ui.command(cmd)
+                self.keys("w:3")
+                self.assertEqual(ws.Range("C4").IndentLevel, 0)
+                ws.Range("C4").Select()
+                ws.Range("C4").IndentLevel = 1
+                ui.command(cmd)  # one cell keeps its indent
+                self.keys("w:3")
+                self.assertEqual(ws.Range("C4").IndentLevel, 1)
+
+
+    def test_whole_rows_copied_through_merged_cells_leave_them(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 426): a copy of whole rows leaves the cells of a merged cell the
+        # copied rows or the rows pasted over cut, and pastes the rest; part of a row is refused
+        from yc.errors import YcError
+
+        ws = self.ws
+        cases = [
+            ("A2:C6", "4:4", "A5", {"A5": None, "D5": 44, "E5": 45}),
+            ("A2:C6", "8:8", "A5", {"D5": 84, "E5": 85}),
+            ("B2:C3", "8:8", "A3", {"A3": 81, "B3": None, "D3": 84, "E3": 85}),
+            ("B2:C3", "2:2", "A7", {"A7": 21, "B7": 72, "C7": 73, "D7": 24}),
+        ]
+        for merge, src, dst, want in cases:
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E8").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                ws.Range(src).Copy(Destination=ws.Range(dst))
+                self.assertEqual({k: ws.Range(k).Value for k in want}, want)
+                self.assertEqual(ws.Range(merge).Cells(1, 1).MergeArea.Address, ws.Range(merge).Address)
+        ws.Cells.Clear()
+        ws.Range("B2:C3").Merge()
+        with self.assertRaises(YcError):
+            ws.Range("A8:E8").Copy(Destination=ws.Range("A3"))
+
+
+    def test_a_copy_cutting_a_merged_cell_onto_itself_is_refused(self):
+        # Excel 16 (measured 2026-12-03, macro_diff seed 426): a copy whose cells cut a merged cell is refused when it is
+        # pasted over its own cells, and goes through elsewhere
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, src, dst, refused in (("A1:D2", "A2:D6", "B4", True), ("A1:D2", "A2:D6", "G4", False), ("B2:C3", "C2:D3", "D3", True),
+                                         ("B2:C3", "C2:D3", "C4", False)):
+            with self.subTest(src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:E8").Value = [[r * 10 + c for c in range(1, 6)] for r in range(1, 9)]
+                ws.Range(merge).Merge()
+                if refused:
+                    with self.assertRaises(YcError):
+                        ws.Range(src).Copy(Destination=ws.Range(dst))
+                    self.assertEqual(ws.Range("E8").Value, 85)
+                else:
+                    ws.Range(src).Copy(Destination=ws.Range(dst))
+
+    def test_above_average_refuses_an_above_below_excel_has_not(self):
+        # Excel 16 (measured 2026-12-04, data_diff avq cases): AboveBelow takes 0 to 5 and raises on any other value
+        from yc.errors import YcError
+
+        ws = self.ws
+        ws.Cells.Clear()
+        fc = ws.Range("A1:A5").FormatConditions
+        f = fc.AddAboveAverage()
+        for v in (6, 7, -1):
+            with self.assertRaises(YcError):
+                f.AboveBelow = v
+        f.AboveBelow = 5
+        self.assertEqual(f.AboveBelow, 5)
+        fc.Delete()
 
 
 if __name__ == "__main__":

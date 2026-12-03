@@ -295,6 +295,74 @@ TEST_CASE("Round8 rules: Above n standard deviations uses the population's (STDE
   CHECK(Filled(t, "A4"));
 }
 
+TEST_CASE("Round8 rules: a list of cells and blanks (Excel 16, measured 2026-12-03)") {
+  // the list's blank cells are no items (="" isn't in C1:C4 of blank, blank, x, blank); a blank checked with Ignore
+  // blank off is 0 to a list of cells (in x, 5, 0, y), and in no typed list
+  auto rule = [](const char* f1) {
+    model::DvRule r;
+    r.type = model::DvType::List;
+    r.formula1 = f1;
+    r.ignore_blank = false;
+    r.ranges = {R("A1:A8")};
+    return r;
+  };
+  yctest::Doc t;
+  t.Set("C3", "x");
+  CHECK_FALSE(Valid(t, "A1", "=\"\"", rule("=$C$1:$C$4")));
+  CHECK(Valid(t, "A1", "x", rule("=$C$1:$C$4")));
+  CHECK_FALSE(Valid(t, "A1", "", rule("=$C$1:$C$4")));
+  t.Set("D1", "=\"\"");  // a cell holding ="" is an item (="", x, blank, 5)
+  t.Set("D2", "x");
+  t.Set("D4", "5");
+  CHECK(Valid(t, "A1", "=\"\"", rule("=$D$1:$D$4")));
+  t.Set("E1", "x");
+  t.Set("E2", "0");
+  CHECK(Valid(t, "A1", "", rule("=$E$1:$E$2")));
+  CHECK_FALSE(Valid(t, "A1", "", rule("x,5,,y")));
+}
+
+TEST_CASE("Round8 rules: a blank cell between two bounds is each bound's kind (Excel 16, measured 2026-12-03)") {
+  // A1 blank, A2 ="" ; between "AAPL" and 46027 (either order) takes ="" only, between "" and 5 both, 0 and 10 the blank
+  struct Case { const char *f1, *f2; bool between, blank, empty_text; };
+  const Case cases[] = {{"\"AAPL\"", "46027", true, false, true}, {"46027", "\"AAPL\"", true, false, true}, {"\"\"", "5", true, true, true},
+                        {"0", "10", true, true, false}, {"\"a\"", "\"c\"", true, false, false}, {"\"AAPL\"", "46027", false, true, false},
+                        {"\"\"", "5", false, false, false}};
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    t.Set("A2", "=\"\"");
+    auto r = Rule(model::CfType::CellValue, "A1:A2");
+    r.op = k.between ? model::CmpOp::Between : model::CmpOp::NotBetween;
+    r.formula1 = k.f1;
+    r.formula2 = k.f2;
+    t.d.AddCondFormat(t.sheet(), r);
+    INFO(k.f1 << " " << k.f2 << " " << k.between);
+    CHECK(Filled(t, "A1") == k.blank);
+    CHECK(Filled(t, "A2") == k.empty_text);
+  }
+}
+
+TEST_CASE("Round8 rules: a value on a standard deviation's bound is taken (Excel 16, measured 2026-12-03)") {
+  // above / below one deviation: 3, 1 takes 3 above and 1 below; 2, 2 takes both; a range's only number is taken
+  const std::vector<std::pair<std::vector<const char*>, std::vector<bool>>> above = {
+      {{"3", "1"}, {true, false}}, {{"2", "2"}, {true, true}}, {{"3.14159", "x"}, {true, false}}, {{"3", "1", "2"}, {true, false, false}}};
+  for (const bool below : {false, true}) {
+    for (const auto& [vals, want] : above) {
+      yctest::Doc t;
+      for (size_t i = 0; i < vals.size(); ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), vals[i]);
+      auto r = Rule(model::CfType::AboveAverage, ("A1:A" + std::to_string(vals.size())).c_str());
+      r.std_dev = 1;
+      r.below = below;
+      t.d.AddCondFormat(t.sheet(), r);
+      for (size_t i = 0; i < vals.size(); ++i) {
+        INFO(below << " " << vals[0] << " " << i);
+        // below mirrors above around the average: 3, 1 takes 1; 3, 1, 2 takes 1; 2, 2 and a lone number all
+        const bool w = !below ? want[i] : (vals.size() == 2 && std::string(vals[1]) == "1" ? i == 1 : vals.size() == 3 ? i == 1 : want[i]);
+        CHECK(Filled(t, ("A" + std::to_string(i + 1)).c_str()) == w);
+      }
+    }
+  }
+}
+
 TEST_CASE("Round8 rules: text rules read the value, not the formatted text; errors match none") {
   yctest::Doc t;
   t.Set("A1", "1234");
@@ -344,6 +412,26 @@ TEST_CASE("Round8 rules: duplicates take text that reads as a number for the num
   t.Set("C2", "y");
   CHECK_FALSE(Filled(t, "C1"));
   CHECK(Filled(t, "C2"));
+}
+
+TEST_CASE("Round8 rules: a text with wildcards counts itself and the texts it matches (Excel 16, data_diff seed 904)") {
+  yctest::Doc t;
+  t.Set("A1", "~q");
+  t.Set("A2", "a*c");
+  t.Set("A3", "abc");
+  t.Set("A4", "MSFT");
+  t.d.AddCondFormat(t.sheet(), Rule(model::CfType::Unique, "A1:A4"));  // duplicates
+  CHECK_FALSE(Filled(t, "A1"));  // ~q, a pattern for q, is still its own one cell
+  CHECK(Filled(t, "A2"));        // a*c meets abc
+  CHECK_FALSE(Filled(t, "A4"));
+  yctest::Doc u;
+  u.Set("A1", "~q");
+  u.Set("A2", "MSFT");
+  model::CfRule uniq = Rule(model::CfType::Unique, "A1:A2");
+  uniq.duplicate = false;
+  u.d.AddCondFormat(u.sheet(), uniq);
+  CHECK(Filled(u, "A1"));
+  CHECK(Filled(u, "A2"));
 }
 
 TEST_CASE("Round8 rules: color scales color their ends first, and a minimum above the maximum still grades") {

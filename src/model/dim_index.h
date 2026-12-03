@@ -71,6 +71,8 @@ class DimIndex {
   void Load(int32_t default_size, const std::vector<Entry>& entries);
   // the sizes and hidden states of [a, b] as they are in another version (undo of a row height / column width change)
   void CopyRange(const DimIndex& from, int64_t a, int64_t b);
+  // the sizes and hidden states of [a, b] as `in` says (ascending, inside [a, b]), the standard size where it says nothing
+  void PutRange(int64_t a, int64_t b, const std::vector<Entry>& in);
   void LoadLevels(std::map<int64_t, uint8_t> levels) {
     levels_ = std::move(levels);
     CountLevels();

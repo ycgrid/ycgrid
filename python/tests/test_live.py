@@ -1182,6 +1182,20 @@ class UserFlowTest(unittest.TestCase):
             s1.Formula = "=SUM(A1)"
         co.Delete()
 
+    def test_a_bubble_series_formula_names_its_bubble_sizes(self):
+        # Excel 16 (measured by data_diff seed 901): three columns make one series, the third its bubble sizes, and
+        # Series.Formula writes them as a fifth argument
+        self.ws.Range("A1:C5").Value = [["x", "y", "s"], [1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
+        co = self.ws.Shapes.AddChart2(-1, 15, 300, 10, 360, 216)
+        co.Chart.SetSourceData(self.ws.Range("A1:C5"))
+        sh = self.ws.Name
+        s1 = co.Chart.SeriesCollection(1)
+        self.assertEqual(co.Chart.SeriesCollection().Count, 1)
+        self.assertEqual(s1.Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{sh}!$C$2:$C$5)")
+        s1.Formula = f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$4,{sh}!$B$2:$B$4,1,{sh}!$C$3:$C$5)"
+        self.assertEqual(co.Chart.SeriesCollection(1).BubbleSizes, f"{sh}!$C$3:$C$5")
+        co.Delete()
+
     def test_chart_filters_hide_series_and_categories(self):
         self.ws.Range("A1:C4").Value = [["M", "S", "C"], ["Jan", 1, 2], ["Feb", 3, 4], ["Mar", 5, 6]]
         co = self.ws.ChartObjects.Add(300, 10, 360, 216)
@@ -3137,14 +3151,15 @@ class ObjectModelParityTest(unittest.TestCase):
         ws.Range("B2").Sort(Key1=ws.Range("B1"), Header=excel.xlYes)
         self.assertEqual([ws.Range(f"B{i}").Value for i in range(2, 5)], [1, 2, 3])
         self.assertEqual(ws.Range("A2").Value, "c", "the whole region moved")
-        # the Sort object's xlGuess raised KeyError
+        # the Sort object's xlGuess raised KeyError; it takes no header row, the key's first row or not (Excel 16,
+        # measured 2026-12-03: Name sorted in last)
         srt = ws.Sort
         srt.SortFields.Clear()
         srt.SortFields.Add(Key=ws.Range("A2:A4"))
         srt.SetRange(ws.Range("A1:B4"))
         srt.Header = excel.xlGuess
         srt.Apply()
-        self.assertEqual([ws.Range(f"A{i}").Value for i in range(1, 5)], ["Name", "a", "b", "c"])
+        self.assertEqual([ws.Range(f"A{i}").Value for i in range(1, 5)], ["a", "b", "c", "Name"])
 
     def test_formulas_just_written_are_found_and_sorted_by_value(self):
         # Go To Special read the cells before their new formulas had values: =1+1 wasn't a formula yet

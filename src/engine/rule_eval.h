@@ -134,6 +134,9 @@ const model::DvRule* FindValidation(const model::Sheet& sh, uint32_t r, uint32_t
 std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t sheet, const model::DvRule& rule, uint32_t r, uint32_t c,
                                         std::vector<core::Value>* values = nullptr);
 // whether the text typed by the user passes validation; on failure message explains why (a default when the rule has no error message)
+// whether a typed list ("AAPL, MSFT") holds the entry: with case, the spaces around the entry and before an item left out,
+// those after an item part of it (Excel 16, measured); what a person types and Validation.Value both ask it
+bool InTypedList(std::string_view list, std::string_view entry);
 bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message);
 
 }  // namespace yc::engine

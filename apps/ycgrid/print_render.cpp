@@ -5,6 +5,8 @@
 #include "print.h"
 
 #include "app_state.h"
+#include "model/cell_layout.h"
+#include "model/cf_icons.h"
 
 #include "engine/chart_layout.h"
 #include "engine/page_layout.h"
@@ -24,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 namespace yc::app {
@@ -80,6 +83,18 @@ class Gdi {
     RECT r{Tw(x) - w / 2, Tw(y0), Tw(x) - w / 2 + w, Tw(y1)};
     Band(r, c);
   }
+  // 45 degree stripes inside a rectangle
+  void Stripes(double x0, double y0, double x1, double y1, bool down, bool up, double step, double w_pt, COLORREF c) {
+    const int saved = ::SaveDC(dc_);
+    ::IntersectClipRect(dc_, Tw(x0), Tw(y0), Tw(x1), Tw(y1));
+    const double h = y1 - y0;
+    for (double k = -h; k < x1 - x0; k += step) {
+      if (down) Line(x0 + k, y0, x0 + k + h, y1, w_pt, Ink(c));
+      if (up) Line(x0 + k, y1, x0 + k + h, y0, w_pt, Ink(c));
+    }
+    ::RestoreDC(dc_, saved);
+  }
+
   void Line(double x0, double y0, double x1, double y1, double w_pt, COLORREF c) {
     LOGBRUSH lb{BS_SOLID, c, 0};
     HPEN pen = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT, static_cast<DWORD>(std::max(min_tw_, Tw(w_pt))), &lb, 0, nullptr);
@@ -90,10 +105,22 @@ class Gdi {
     ::DeleteObject(pen);
   }
   // pen + brush for shapes (nullopt-like: visible == false selects the null object)
-  HGDIOBJ UsePen(bool visible, COLORREF c, double w_pt) {
+  // dash: a shape's line_dash (1 dash, 2 and 3 dots, 4 dash dot, 5 long dash), in the line's width as on the screen
+  HGDIOBJ UsePen(bool visible, COLORREF c, double w_pt, int dash = 0) {
     if (!visible) return ::SelectObject(dc_, ::GetStockObject(NULL_PEN));
     LOGBRUSH lb{BS_SOLID, c, 0};
-    pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_JOIN_MITER, static_cast<DWORD>(std::max(min_tw_, Tw(w_pt))), &lb, 0, nullptr);
+    const DWORD w = static_cast<DWORD>(std::max(min_tw_, Tw(w_pt)));
+    if (dash > 0) {
+      static const DWORD kPat[6][4] = {{1, 0, 0, 0}, {4, 3, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0}, {4, 3, 1, 3}, {8, 3, 0, 0}};
+      const DWORD* pat = kPat[std::clamp(dash, 1, 5)];
+      const DWORD unit = std::max<DWORD>(w, static_cast<DWORD>(Tw(0.75)));
+      DWORD len[4];
+      const DWORD n = pat[2] ? 4 : 2;
+      for (DWORD i = 0; i < n; ++i) len[i] = pat[i] * unit;
+      pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_USERSTYLE | PS_ENDCAP_FLAT | PS_JOIN_MITER, w, &lb, n, len);
+    } else {
+      pen_ = ::ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_JOIN_MITER, w, &lb, 0, nullptr);
+    }
     return ::SelectObject(dc_, pen_);
   }
   HGDIOBJ UseBrush(bool visible, COLORREF c) {
@@ -110,15 +137,16 @@ class Gdi {
     brush_ = nullptr;
   }
 
-  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false) {
+  HFONT Font(const std::string& name, double size_pt, bool bold, bool italic, bool underline = false, bool strike = false, bool twice = false) {
     const int h = std::max(1, Tw(size_pt));
-    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "");
+    const std::string key = name + "|" + std::to_string(h) + (bold ? "b" : "") + (italic ? "i" : "") + (underline ? "u" : "") + (strike ? "s" : "") + (twice ? "2" : "");
     auto it = fonts_.find(key);
     if (it != fonts_.end()) return it->second;
     const std::wstring face = FromUtf8(name.empty() ? std::string("Calibri") : name);
     HFONT f = ::CreateFontW(-h, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, italic, underline, strike, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face.c_str());
     fonts_.emplace(key, f);
+    if (twice) double_.insert(f);
     return f;
   }
   // text width in points with the selected font
@@ -151,7 +179,49 @@ class Gdi {
     const int saved = ::SaveDC(dc_);
     if (clip) ::IntersectClipRect(dc_, clip->left, clip->top, clip->right, clip->bottom);
     ::DrawTextW(dc_, s.c_str(), static_cast<int>(s.size()), &r, fl | (clip ? DT_NOCLIP : 0));
+    if (double_.count(static_cast<HFONT>(::GetCurrentObject(dc_, OBJ_FONT)))) SecondUnderline(s, r, wrap, halign, valign, c);
     ::RestoreDC(dc_, saved);
+  }
+
+  // a double underline's second line: GDI's fonts have one (a double-underlined cell printed with a single line)
+  void SecondUnderline(const std::wstring& s, const RECT& r, bool wrap, int halign, int valign, COLORREF c) {
+    OUTLINETEXTMETRICW om{};
+    om.otmSize = sizeof om;
+    if (!::GetOutlineTextMetricsW(dc_, sizeof om, &om)) return;
+    const int lh = om.otmTextMetrics.tmHeight, th = std::max(1, om.otmsUnderscoreSize);
+    double y = (wrap || valign == 0 ? r.top : valign == 1 ? r.top + (r.bottom - r.top - lh) / 2 : r.bottom - lh) / kTw;
+    for (size_t at = 0; at < s.size();) {
+      size_t end = s.find(L'\n', at), next = end == std::wstring::npos ? s.size() : end + 1;
+      if (end == std::wstring::npos) end = s.size();
+      if (wrap) {
+        // what one line holds, broken where DrawText breaks it
+        auto fits = [&](size_t n) {
+          SIZE sz{};
+          ::GetTextExtentPoint32W(dc_, s.c_str() + at, static_cast<int>(n), &sz);
+          return sz.cx <= r.right - r.left;
+        };
+        size_t lo = 1, hi = end > at ? end - at : 1;
+        while (lo < hi) {
+          const size_t mid = (lo + hi + 1) / 2;
+          if (fits(mid)) lo = mid;
+          else hi = mid - 1;
+        }
+        if (at + lo < end) {
+          size_t cut = at + lo;
+          while (cut > at && s[cut] < 0x2E80 && s[cut] != L' ' && s[cut - 1] != L' ') --cut;
+          if (cut == at) cut = at + lo;
+          end = cut, next = cut;
+          while (next < s.size() && s[next] == L' ') ++next;
+        }
+      }
+      const std::wstring line = s.substr(at, end - at);
+      const double w = Width(line), x0 = r.left / kTw, x1 = r.right / kTw;
+      const double a = halign == 2 ? x1 - w : halign == 1 ? (x0 + x1 - w) / 2 : x0;
+      const double uy = y + (om.otmTextMetrics.tmAscent - om.otmsUnderscorePosition + 2 * th) / kTw;
+      Fill(a, uy, a + w, uy + th / kTw, Ink(c));
+      y += lh / kTw;
+      at = std::max(next, at + 1);
+    }
   }
 
   // rotated text (Orientation: -90..90 degrees counterclockwise, 255 = stacked) with the selected font
@@ -204,6 +274,7 @@ class Gdi {
   HPEN pen_ = nullptr;
   HBRUSH brush_ = nullptr;
   std::unordered_map<std::string, HFONT> fonts_;
+  std::set<HFONT> double_;  // the fonts of double-underlined text
 };
 
 // cell fill on paper: solid, patterns (grays as a mix of the two colors, stripes as lines) and gradients (bands)
@@ -252,12 +323,6 @@ void FillCell(Gdi& g, double x0, double y0, double x1, double y1, const model::S
     case FillPattern::Gray125: mix = 0.125; break;
     case FillPattern::Gray0625: mix = 0.0625; break;
     case FillPattern::SemiGray75: mix = 0.6; break;
-    case FillPattern::Down:
-    case FillPattern::Up:
-    case FillPattern::Checker: mix = 0.4; break;
-    case FillPattern::LightDown:
-    case FillPattern::LightUp:
-    case FillPattern::CrissCross: mix = 0.25; break;
     default: break;
   }
   g.Fill(x0, y0, x1, y1, mix > 0 ? Mix(c1, pc, mix) : c1);
@@ -269,6 +334,10 @@ void FillCell(Gdi& g, double x0, double y0, double x1, double y1, const model::S
   if (st.pattern == FillPattern::Vertical || st.pattern == FillPattern::LightVertical || st.pattern == FillPattern::Grid) {
     for (double x = x0; x < x1; x += step) g.Fill(x, y0, std::min(x1, x + w), y1, pc);
   }
+  // diagonal stripes, as on the screen (they printed as a flat tint)
+  const bool down = st.pattern == FillPattern::Down || st.pattern == FillPattern::LightDown || st.pattern == FillPattern::Checker || st.pattern == FillPattern::CrissCross;
+  const bool up = st.pattern == FillPattern::Up || st.pattern == FillPattern::LightUp || st.pattern == FillPattern::Checker || st.pattern == FillPattern::CrissCross;
+  if (down || up) g.Stripes(x0, y0, x1, y1, down, up, step * 1.4, w, pc);
 }
 
 // one row or column printed on the page: its index, position and size in points (paper coordinates)
@@ -311,19 +380,33 @@ void DrawBorder(Gdi& g, model::LineStyle ls, COLORREF c, double x0, double y0, d
       else g.VLine(x0, y0 + t, y0 + e, w, c);
     }
   };
+  // a dash and one or two dots (Excel's dash-dot and dash-dot-dot)
+  auto dash_dots = [&](int dots, double w) {
+    const double len = horizontal ? x1 - x0 : y1 - y0;
+    auto seg = [&](double t, double n) {
+      if (t >= len) return;
+      const double e = std::min(len, t + n);
+      if (horizontal) g.HLine(x0 + t, x0 + e, y0, w, c);
+      else g.VLine(x0, y0 + t, y0 + e, w, c);
+    };
+    for (double t = 0; t < len; t += 9.0 + 4.5 * dots) {
+      seg(t, 6.75);
+      for (int k = 0; k < dots; ++k) seg(t + 9.0 + 4.5 * k, 2.25);
+    }
+  };
   switch (ls) {
     case LineStyle::None: break;
     case LineStyle::Thin: solid(thin, 0); break;
     case LineStyle::Hair: dashed(0.75, 0.75, thin); break;
     case LineStyle::Dotted: dashed(thin, thin * 2, thin); break;
     case LineStyle::Dashed: dashed(2.25, 0.75, thin); break;
-    case LineStyle::DashDot: dashed(4.5, 1.5, thin); break;
-    case LineStyle::DashDotDot: dashed(4.5, 2.25, thin); break;
+    case LineStyle::DashDot: dash_dots(1, thin); break;
+    case LineStyle::DashDotDot: dash_dots(2, thin); break;
     case LineStyle::Medium: solid(med, 0); break;
-    case LineStyle::MediumDashed:
+    case LineStyle::MediumDashed: dashed(6.75, 2.25, med); break;
     case LineStyle::MediumDashDot:
-    case LineStyle::MediumDashDotDot:
-    case LineStyle::SlantDashDot: dashed(4.5, 1.5, med); break;
+    case LineStyle::SlantDashDot: dash_dots(1, med); break;
+    case LineStyle::MediumDashDotDot: dash_dots(2, med); break;
     case LineStyle::Thick: solid(thick, 0); break;
     case LineStyle::Double:
       solid(thin, -thin);
@@ -448,8 +531,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     *dy = fy * box_h;
   };
   const engine::PaletteScope palette(ch.color_scheme);  // the chart's colors (Change Colors)
-  const COLORREF axis = RGB(0x80, 0x80, 0x80);
-  const COLORREF text = ArgbRef(ch.axis_font.color, RGB(0x40, 0x40, 0x40));
+  const COLORREF text = ArgbRef(ch.axis_font.color, RGB(0x59, 0x59, 0x59));
   g.Fill(x0, y0, x1, y1, g.Ink(ArgbRef(ch.chart_fill, RGB(255, 255, 255))));
   if (!ch.chart_line_none) {
     const COLORREF border = ArgbRef(ch.chart_line, RGB(0xD9, 0xD9, 0xD9));
@@ -481,15 +563,30 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     const size_t n = pie ? static_cast<size_t>(std::max(0, v.series[0].N())) : v.series.size();
     double w = 0, wmax = 0;
     std::vector<std::wstring> names;
+    const bool reversed = !pie && engine::LegendReversed(ch);
+    auto entry = [&](size_t k) { return reversed ? std::min<size_t>(n, 30) - 1 - k : k; };  // the series of the k-th entry
     for (size_t i = 0; i < n && i < 30; ++i) {
-      names.push_back(pie ? cat_name(i) : Wide(v.series[i].name));
+      names.push_back(pie ? cat_name(i) : Wide(v.series[entry(i)].name));
       w += g.Width(names.back()) + llh * 1.6;
       wmax = std::max(wmax, g.Width(names.back()) + llh * 0.9);
     }
-    auto key = [&](size_t i, double x, double y) {
+    auto key = [&](size_t k, double x, double y) {
+      const size_t i = entry(k);
       const COLORREF c = pie ? SceneInk(engine::ChartPalette(i)) : color_of(i);
-      g.Fill(x, y + llh * 0.25, x + llh * 0.5, y + llh * 0.75, g.Ink(c));
-      g.Text(names[i], x + llh * 0.7, y, x + llh * 0.7 + g.Width(names[i]) + 2, y + llh, 0, 1, false, ltext);
+      // a line's key is its line, a marker series' its marker (as on the screen)
+      const ChartType kt = pie ? ch.type : engine::EffectiveSeriesType(ch, i);
+      const bool keyed = !pie && !engine::IsBarType(kt) && !engine::IsAreaType(kt) && !engine::IsStockType(kt) && kt != ChartType::Bubble;
+      const int own = i < ch.series.size() ? ch.series[i].marker : -1;
+      const bool mark = keyed && (own >= 0 ? own > 0 : engine::HasMarkers(kt));
+      if (keyed && kt != ChartType::Scatter) g.Fill(x - llh * 0.2, y + llh * 0.5 - 0.8 * sc, x + llh * 0.6, y + llh * 0.5 + 0.8 * sc, g.Ink(c));
+      if (mark) {
+        const double r = llh * 0.18, cx = x + llh * 0.2, cy = y + llh * 0.5;
+        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(c));
+        ::Ellipse(g.dc(), Tw(cx - r), Tw(cy - r), Tw(cx + r), Tw(cy + r));
+        g.Restore(op, ob);
+      }
+      if (!keyed) g.Fill(x, y + llh * 0.25, x + llh * 0.5, y + llh * 0.75, g.Ink(c));
+      g.Text(names[k], x + llh * 0.7, y, x + llh * 0.7 + g.Width(names[k]) + 2, y + llh, 0, 1, false, ltext);
     };
     if (ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4) {
       const double colw = wmax + pad;
@@ -516,38 +613,71 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     const auto& se = v.series[0];
     const int n = se.N();
     double total = 0;
-    for (int i = 0; i < n; ++i) total += std::isfinite(se.Y()[i]) && se.Y()[i] > 0 ? se.Y()[i] : 0;
+    for (int i = 0; i < n; ++i) total += std::isfinite(se.Y()[i]) ? std::fabs(se.Y()[i]) : 0;  // (a negative value takes its size, as on the screen)
     if (!(total > 0)) return;
-    const double cx = (x0 + x1) / 2, cy = (top + bottom) / 2, r = std::max(1.0, std::min(x1 - x0, bottom - top) / 2 - pad);
+    static const model::ChartSeries kNoSeries;
+    const model::ChartSeries& pd = ch.series.empty() ? kNoSeries : ch.series[0];
+    double maxe = pd.explosion;
+    for (const auto& q : pd.points) maxe = std::max(maxe, static_cast<double>(q.explosion));
+    maxe = std::clamp(maxe, 0.0, 400.0);
+    const bool dough = ch.type == ChartType::Doughnut, any_labels = !dough && pd.data_labels;
+    const double cx = (x0 + x1) / 2, cy = (top + bottom) / 2, r = std::max(1.0, std::min(x1 - x0, bottom - top) * (any_labels ? 0.38 : 0.45) / (1 + maxe / 100));
     const bool labels = !ch.series.empty();
-    double ang = 90;  // degrees, counterclockwise from 3 o'clock; slices go clockwise from 12 o'clock
+    constexpr double kPi = 3.14159265358979;
+    double ang = 90 - std::clamp(ch.first_slice_angle, 0, 360);  // degrees, counterclockwise from 3 o'clock; slices go clockwise from 12 o'clock
+    std::vector<std::function<void()>> texts;  // over every slice
     for (int i = 0; i < n; ++i) {
-      const double val = std::isfinite(se.Y()[i]) && se.Y()[i] > 0 ? se.Y()[i] : 0;
+      const double val = std::isfinite(se.Y()[i]) ? std::fabs(se.Y()[i]) : 0;
       if (val <= 0) continue;
       const double sweep = 360 * val / total;
-      HGDIOBJ op = g.UsePen(true, RGB(255, 255, 255), 0.75), ob = g.UseBrush(true, g.Ink(SceneInk(engine::ChartPalette(static_cast<size_t>(i)))));
-      const double a0 = ang * 3.14159265358979 / 180, a1 = (ang - sweep) * 3.14159265358979 / 180;
-      // Pie draws counterclockwise from the first radial to the second: start at the slice's end
-      ::Pie(g.dc(), Tw(cx - r), Tw(cy - r), Tw(cx + r), Tw(cy + r), Tw(cx + r * std::cos(a1)), Tw(cy - r * std::sin(a1)), Tw(cx + r * std::cos(a0)),
-            Tw(cy - r * std::sin(a0)));
+      const model::ChartPointFormat* pf = model::PointFormatOf(pd, i);
+      const COLORREF sf = pf && pf->fill ? Cr(pf->fill) : SceneInk(engine::ChartPalette(static_cast<size_t>(i)));
+      const double a0 = ang * kPi / 180, a1 = (ang - sweep) * kPi / 180, am = (a0 + a1) / 2;
+      const double e = std::clamp(pf && pf->explosion >= 0 ? pf->explosion : pd.explosion, 0, 400) / 100.0 * r;  // pulled out of the pie
+      const double ox = cx + e * std::cos(am), oy = cy - e * std::sin(am);
+      HGDIOBJ op = g.UsePen(true, RGB(255, 255, 255), 0.75), ob = g.UseBrush(true, g.Ink(sf));
+      if (sweep >= 359.99) {
+        ::Ellipse(g.dc(), Tw(ox - r), Tw(oy - r), Tw(ox + r), Tw(oy + r));
+      } else {
+        // Pie draws counterclockwise from the first radial to the second: start at the slice's end
+        ::Pie(g.dc(), Tw(ox - r), Tw(oy - r), Tw(ox + r), Tw(oy + r), Tw(ox + r * std::cos(a1)), Tw(oy - r * std::sin(a1)), Tw(ox + r * std::cos(a0)),
+              Tw(oy - r * std::sin(a0)));
+      }
       g.Restore(op, ob);
-      if (labels && label_on(ch.series[0], i)) {
-        const double am = (a0 + a1) / 2, lr = ch.type == ChartType::Doughnut ? r * 0.75 : r * 0.65;
+      if (labels && label_on(pd, i)) {
+        const std::wstring t = label_text(0, i, Wide(engine::LabelText(pd, se, v, i, se.Y()[i], val / total)));
+        const double tw = g.Width(t);
+        const int lp = engine::LabelPosOf(pd, i);
+        const double hole = std::clamp(ch.hole_size, 10, 90) / 100.0;
+        double lr = dough ? r * (1 + hole) / 2 : lp == 0 ? r * 0.5 : lp == 1 ? r - std::max(tw, lh) * 0.6 : r * 0.65;
+        bool out = !dough && lp == 3;
+        if (!dough && (lp < 0 || lp == 8)) {  // best fit: inside its slice when the text fits there
+          for (int q = 0; q < 4 && !out; ++q) {
+            const double qx = lr * std::cos(am) + (q & 1 ? 0.5 : -0.5) * tw, qy = lr * std::sin(am) + (q & 2 ? 0.5 : -0.5) * lh * 0.8;
+            double an = std::atan2(qy, qx) * 180 / kPi;  // clockwise from the slice's start
+            double from = std::fmod(ang - an + 720, 360);
+            out = std::hypot(qx, qy) > r || from > sweep;
+          }
+        }
+        if (out) lr = r + 3 * sc + std::max(tw, lh) / 2;
         double dx = 0, dy = 0;
-        label_shift(ch.series[0], i, &dx, &dy);
-        const double lx = cx + lr * std::cos(am) + dx, ly = cy - lr * std::sin(am) + dy;
-        g.Text(label_text(0, i, Wide(engine::FormatChartNumber(val, se.fmt))), lx - 40 * sc, ly - lh / 2, lx + 40 * sc, ly + lh / 2, 1, 1, false, RGB(255, 255, 255));
+        label_shift(pd, i, &dx, &dy);
+        const double lx = ox + lr * std::cos(am) + dx, ly = oy - lr * std::sin(am) + dy;
+        const COLORREF lc = ArgbRef(pd.label_font.color, RGB(0x40, 0x40, 0x40));
+        texts.push_back([=, &g] { g.Text(t, lx - 60 * sc, ly - lh / 2, lx + 60 * sc, ly + lh / 2, 1, 1, false, lc); });
       }
       ang -= sweep;
     }
     if (ch.type == ChartType::Doughnut) {
+      const double hole = std::clamp(ch.hole_size, 10, 90) / 100.0;
       HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, RGB(255, 255, 255));
-      ::Ellipse(g.dc(), Tw(cx - r * 0.5), Tw(cy - r * 0.5), Tw(cx + r * 0.5), Tw(cy + r * 0.5));
+      ::Ellipse(g.dc(), Tw(cx - r * hole), Tw(cy - r * hole), Tw(cx + r * hole), Tw(cy + r * hole));
       g.Restore(op, ob);
     }
+    for (const auto& f : texts) f();
     return;
   }
-  // value range
+  // what each series is drawn at: its values, on top of the ones before them when stacked, shares when 100% stacked
   const bool horizontal = engine::IsHorizontalBar(ch.type), stock = engine::IsStockType(ch.type);
   const size_t ns = v.series.size();
   std::vector<ChartType> types(ns);
@@ -561,45 +691,113 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     }
   }
   const bool scatter = engine::IsScatterType(ch.type) && nbars == 0;
+  auto shown = [&](size_t si) { return si >= ch.series.size() || !ch.series[si].filtered; };
   size_t n = 0;
-  double lo = 1e300, hi = -1e300, xlo = 1e300, xhi = -1e300;
-  std::vector<double> stack_pos, stack_neg;
+  for (size_t si = 0; si < ns; ++si) n = std::max(n, static_cast<size_t>(std::max(0, v.series[si].N())));
+  std::vector<std::vector<double>> tops(ns), bases(ns);
+  double xlo = 1e300, xhi = -1e300;
   const bool vstock = ch.type == ChartType::StockVHLC || ch.type == ChartType::StockVOHLC;  // the volume has its own scale
-  for (size_t si = 0; si < ns; ++si) {
-    const auto& se = v.series[si];
-    const int m = se.N();
-    n = std::max(n, static_cast<size_t>(std::max(0, m)));
-    if (vstock && si == 0) continue;
-    const bool st = stacked && engine::IsBarType(types[si]);
-    for (int i = 0; i < m; ++i) {
-      const double y = se.Y()[i];
-      if (!std::isfinite(y)) continue;
-      if (st) {
-        if (stack_pos.size() <= static_cast<size_t>(i)) stack_pos.resize(static_cast<size_t>(i) + 1, 0), stack_neg.resize(static_cast<size_t>(i) + 1, 0);
-        (y >= 0 ? stack_pos[static_cast<size_t>(i)] : stack_neg[static_cast<size_t>(i)]) += y;
-      } else {
-        lo = std::min(lo, y);
-        hi = std::max(hi, y);
+  {
+    auto family = [&](size_t si) { return engine::IsBarType(types[si]) ? 0 : engine::IsAreaType(types[si]) ? 1 : 2; };
+    std::vector<double> total[3][2], up[3][2], down[3][2];
+    for (size_t si = 0; si < ns; ++si) {
+      if (!shown(si) || !engine::IsPercentType(types[si])) continue;
+      auto& t = total[family(si)][v.series[si].axis == 1];
+      t.resize(n, 0.0);
+      for (int i = 0; i < v.series[si].N(); ++i) {
+        if (std::isfinite(v.series[si].Y()[i])) t[static_cast<size_t>(i)] += std::fabs(v.series[si].Y()[i]);
       }
-      const double x = se.X()[i];
-      if (std::isfinite(x)) xlo = std::min(xlo, x), xhi = std::max(xhi, x);
+    }
+    for (size_t si = 0; si < ns; ++si) {
+      const auto& se = v.series[si];
+      const int m = se.N();
+      tops[si].assign(static_cast<size_t>(std::max(0, m)), std::nan(""));
+      bases[si].assign(static_cast<size_t>(std::max(0, m)), 0.0);
+      if (!shown(si)) continue;
+      const int f = family(si), gr = se.axis == 1 ? 1 : 0;
+      auto &u = up[f][gr], &d = down[f][gr];
+      u.resize(n, 0.0), d.resize(n, 0.0);
+      for (int i = 0; i < m; ++i) {
+        const size_t k = static_cast<size_t>(i);
+        double y = se.Y()[i];
+        const double x = se.X()[i];
+        if (std::isfinite(y) && std::isfinite(x)) xlo = std::min(xlo, x), xhi = std::max(xhi, x);
+        if (!engine::IsStackedType(types[si])) {
+          if (std::isfinite(y)) tops[si][k] = y;
+          continue;
+        }
+        if (!std::isfinite(y)) y = 0;
+        if (engine::IsPercentType(types[si])) y = k < total[f][gr].size() && total[f][gr][k] > 0 ? y / total[f][gr][k] : 0;
+        auto& acc = y >= 0 || f != 0 ? u : d;
+        bases[si][k] = acc[k];
+        acc[k] += y;
+        tops[si][k] = acc[k];
+      }
     }
   }
-  for (double s : stack_pos) hi = std::max(hi, s);
-  for (double s : stack_neg) lo = std::min(lo, s);
-  if (n == 0 || lo > hi) return;
-  if (nbars || ch.type == ChartType::Area) lo = std::min(lo, 0.0), hi = std::max(hi, 0.0);
-  if (!ch.val_axis.min_auto) lo = ch.val_axis.min;
-  if (!ch.val_axis.max_auto) hi = ch.val_axis.max;
-  if (hi <= lo) hi = lo + 1;
-  const double step = ch.val_axis.major > 0 && (hi - lo) / ch.val_axis.major <= 60 ? ch.val_axis.major : NiceStep(hi - lo);
-  if (ch.val_axis.min_auto) lo = std::floor(lo / step) * step;
-  if (ch.val_axis.max_auto) hi = std::ceil(hi / step) * step;
-  if (scatter && (xhi <= xlo)) xlo = 1, xhi = static_cast<double>(n);
+  // the primary and the secondary value axis, as on the screen (engine::NiceAxis)
+  auto divisions = [&](bool across) { return engine::AxisDivisions(ch, box_w / std::max(0.01, sc), box_h / std::max(0.01, sc), across, ch.has_title && !v.title.empty()); };
+  struct Scale {
+    double lo = 0, hi = 1, step = 0.2;
+    bool on = false, pct = false;
+  };
+  auto plan = [&](const model::ChartAxisFormat& a, int group) {
+    Scale sv;
+    double dlo = 1e300, dhi = -1e300;
+    for (size_t si = 0; si < ns; ++si) {
+      if ((v.series[si].axis == 1) != (group == 1) && !stock) continue;
+      if (vstock && si == 0) continue;
+      sv.pct = sv.pct || engine::IsPercentType(types[si]);
+      for (double t : tops[si]) {
+        if (std::isfinite(t)) dlo = std::min(dlo, t), dhi = std::max(dhi, t);
+      }
+    }
+    if (dlo > dhi) return sv;
+    sv.on = true;
+    if (sv.pct) {
+      engine::PercentAxis(dlo, dhi, &sv.lo, &sv.hi, &sv.step, divisions(horizontal));
+    } else {
+      engine::NiceAxis(dlo, dhi, &sv.lo, &sv.hi, &sv.step, scatter ? 0.05 : 0.5, divisions(horizontal));
+    }
+    if (!a.min_auto) sv.lo = a.min;
+    if (!a.max_auto) sv.hi = a.max;
+    if (sv.hi <= sv.lo) sv.hi = sv.lo + 1;
+    if (a.major > 0 && (sv.hi - sv.lo) / a.major <= 60) sv.step = a.major;
+    while ((sv.hi - sv.lo) / sv.step > 60) sv.step *= 2;
+    return sv;
+  };
+  const Scale s1 = plan(ch.val_axis, 0), s2 = stock ? Scale{} : plan(ch.val_axis2, 1);
+  if (n == 0 || (!s1.on && !s2.on)) return;
+  const double lo = s1.lo, hi = s1.hi, step = s1.step;
+  double xstep = 1;
+  if (scatter && xhi >= xlo) {
+    double a = 0, b = 1;
+    engine::NiceAxis(xlo, xhi, &a, &b, &xstep, 0.05, divisions(true));
+    xlo = ch.cat_axis.min_auto ? a : ch.cat_axis.min;
+    xhi = ch.cat_axis.max_auto ? b : ch.cat_axis.max;
+    if (ch.cat_axis.major > 0 && (xhi - xlo) / ch.cat_axis.major <= 60) xstep = ch.cat_axis.major;
+  }
+  if (xhi <= xlo) xlo = 1, xhi = static_cast<double>(std::max<size_t>(2, n));
   // plot area: room for the value labels
-  double label_w = 0;
-  for (double t = lo; t <= hi + step * 0.01 && ch.val_axis.visible; t += step)
-    label_w = std::max(label_w, g.Width(ch.val_axis.number_format.empty() ? Num(t) : Wide(engine::FormatChartNumber(t, ch.val_axis.number_format))));
+  auto axis_text = [&](const model::ChartAxisFormat& a, const Scale& sv, double t) {
+    if (std::fabs(t) < sv.step * 1e-9) t = 0;
+    const double du = a.display_unit > 0 ? a.display_unit : 1;
+    std::string fmt = a.number_format;
+    if (fmt.empty() && sv.pct) fmt = "0%";
+    if (fmt.empty()) {
+      for (const auto& se : v.series) {
+        if ((se.axis == 1) == (&a == &ch.val_axis2) && !se.fmt.empty()) {
+          fmt = se.fmt;
+          break;
+        }
+      }
+    }
+    return Wide(engine::FormatChartNumber(t / du, fmt));
+  };
+  double label_w = 0, label_w2 = 0;
+  for (double t = lo; t <= hi + step * 0.01 && ch.val_axis.visible; t += step) label_w = std::max(label_w, g.Width(axis_text(ch.val_axis, s1, t)));
+  const bool axis2 = s2.on && !horizontal;
+  for (double t = s2.lo; axis2 && t <= s2.hi + s2.step * 0.01 && ch.val_axis2.visible; t += s2.step) label_w2 = std::max(label_w2, g.Width(axis_text(ch.val_axis2, s2, t)));
   // Multi-level Category Labels: the inner labels by the axis, the outer levels in rows below (columns beside)
   const std::vector<std::vector<std::string>> levels = scatter ? std::vector<std::vector<std::string>>{} : engine::ChartCategoryLevels(ch, v, n);
   size_t nlev = 0;
@@ -626,31 +824,59 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
   const std::string& bottom_text = horizontal ? v.val_title : v.cat_title;
   const bool left_title = left_axis.has_title && !left_text.empty(), bottom_title = bottom_axis.has_title && !bottom_text.empty();
   const double title_room = lh * 1.2;
-  const double px0 = x0 + pad + (left_title ? title_room : 0) + (horizontal ? std::min(cat_w, (x1 - x0) / 3) + 4 * sc : label_w + 4 * sc), px1 = x1 - pad,
-               py0 = top + lh * 0.5, py1 = bottom - lh - 2 * sc - (bottom_title ? title_room : 0) - (horizontal || nlev < 2 ? 0.0 : lh * static_cast<double>(nlev - 1));
+  double cross = 0;  // labels beside an axis line inside the plot need no room below it
+  const bool cat_low = horizontal || nlev > 1 || !(s1.on && ch.cat_axis.visible && ch.cat_axis.label_pos == 0 && engine::CrossInside(ch.val_axis, lo, hi, &cross));
+  const double px0 = x0 + pad + (left_title ? title_room : 0) + (horizontal ? std::min(cat_w, (x1 - x0) / 3) + 4 * sc : label_w + 4 * sc), px1 = x1 - pad - (axis2 ? label_w2 + 4 * sc : 0),
+               py0 = top + lh * 0.5, py1 = bottom - (cat_low ? lh + 2 * sc : lh * 0.5) - (bottom_title ? title_room : 0) - (horizontal || nlev < 2 ? 0.0 : lh * static_cast<double>(nlev - 1));
   if (px1 <= px0 || py1 <= py0) return;
   if (left_title) g.RotatedText(Wide(left_text), x0 + pad, py0, x0 + pad + lh, py1, 1, 1, 90, text, nullptr);
   if (bottom_title) g.Text(Wide(bottom_text), px0, py1 + lh + 4 * sc, px1, py1 + lh + 4 * sc + lh, 1, 0, false, text);
   if (ch.plot_fill) g.Fill(px0, py0, px1, py1, g.Ink(ArgbRef(ch.plot_fill, RGB(255, 255, 255))));
-  auto val_text = [&](double t) { return ch.val_axis.number_format.empty() ? Num(t) : Wide(engine::FormatChartNumber(t, ch.val_axis.number_format)); };
-  auto vy = [&](double t) { return py1 - (t - lo) / (hi - lo) * (py1 - py0); };
-  auto vx = [&](double t) { return px0 + (t - lo) / (hi - lo) * (px1 - px0); };
+  auto val_text = [&](double t) { return axis_text(ch.val_axis, s1, t); };
+  // values kept inside the plot area
+  auto vy = [&](double t) { return py1 - std::clamp((t - lo) / (hi - lo), 0.0, 1.0) * (py1 - py0); };
+  auto vx = [&](double t) { return px0 + std::clamp((t - lo) / (hi - lo), 0.0, 1.0) * (px1 - px0); };
+  auto vy2 = [&](double t) { return py1 - std::clamp((t - s2.lo) / (s2.hi - s2.lo), 0.0, 1.0) * (py1 - py0); };
+  auto on2 = [&](size_t si) { return axis2 && v.series[si].axis == 1; };
+  for (double t = s2.lo; axis2 && ch.val_axis2.visible && t <= s2.hi + s2.step * 0.01; t += s2.step)
+    g.Text(axis_text(ch.val_axis2, s2, t), px1 + 4 * sc, vy2(t) - lh / 2, px1 + 4 * sc + label_w2 + 2, vy2(t) + lh / 2, 0, 1, false, text);
   // gridlines and value labels
-  for (double t = lo; t <= hi + step * 0.01; t += step) {
+  for (double t = lo; s1.on && t <= hi + step * 0.01; t += step) {
     if (horizontal) {
       if (ch.val_axis.gridlines) g.VLine(vx(t), py0, py1, 0.5, RGB(0xD9, 0xD9, 0xD9));
       if (ch.val_axis.visible) g.Text(val_text(t), vx(t) - 30 * sc, py1 + 2 * sc, vx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
     } else {
       if (ch.val_axis.gridlines) g.HLine(px0, px1, vy(t), 0.5, RGB(0xD9, 0xD9, 0xD9));
-      if (ch.val_axis.visible) g.Text(val_text(t), x0 + pad, vy(t) - lh / 2, px0 - 4 * sc, vy(t) + lh / 2, 2, 1, false, text);
+      double vat = 0;
+      const bool in = scatter && ch.val_axis.label_pos == 0 && engine::CrossInside(ch.cat_axis, xlo, xhi, &vat);
+      const double right = in ? px0 + (vat - xlo) / (xhi - xlo) * (px1 - px0) : px0;
+      if (ch.val_axis.visible && ch.val_axis.label_pos != 3) g.Text(val_text(t), right - (px0 - x0 - pad), vy(t) - lh / 2, right - 4 * sc, vy(t) + lh / 2, 2, 1, false, text);
     }
   }
-  if (horizontal) g.VLine(vx(std::clamp(0.0, lo, hi)), py0, py1, 0.75, axis);
-  else g.HLine(px0, px1, vy(std::clamp(0.0, lo, hi)), 0.75, axis);
+  // the axes where they cross, as on the screen: the category axis' line at 0 and its labels beside it
+  double cat_at = 0, val_at = 0;
+  const bool cat_inside = s1.on && engine::CrossInside(ch.val_axis, lo, hi, &cat_at);
+  const bool val_inside = scatter && engine::CrossInside(ch.cat_axis, xlo, xhi, &val_at);
+  const double cat_line = horizontal ? (cat_inside ? vx(cat_at) : px0) : (cat_inside ? vy(cat_at) : py1);
+  const double val_line = val_inside ? px0 + (val_at - xlo) / (xhi - xlo) * (px1 - px0) : px0;
+  const double cat_label_y = cat_inside && ch.cat_axis.label_pos == 0 && nlev < 2 ? cat_line : py1;
+  if (const uint32_t lc = ch.cat_axis.visible ? engine::AxisLineOf(ch, ch.cat_axis, true) : 0) {
+    if (horizontal) g.VLine(cat_line, py0, py1, 0.75, ArgbRef(lc, 0));
+    else g.HLine(px0, px1, cat_line, 0.75, ArgbRef(lc, 0));
+  }
+  if (const uint32_t lc = ch.val_axis.visible ? engine::AxisLineOf(ch, ch.val_axis, false) : 0) {
+    if (horizontal) g.HLine(px0, px1, py1, 0.75, ArgbRef(lc, 0));
+    else g.VLine(val_line, py0, py1, 0.75, ArgbRef(lc, 0));
+  }
   // a date axis (as on the screen): each point at its date, the days (months, years) between them kept as gaps
   const engine::DatePlan dplan = !horizontal && !scatter ? engine::PlanDateAxis(ch, v, n) : engine::DatePlan{};
   const double slots = dplan.on ? static_cast<double>(dplan.u1 - dplan.u0 + 1) : static_cast<double>(n);
-  const double slot = ((horizontal ? py1 - py0 : px1 - px0)) / slots;
+  // on tick marks (areas, AxisBetweenCategories False): the first and last categories at the plot's edges
+  bool any_area = false;
+  for (size_t si = 0; si < ns; ++si) any_area = any_area || engine::IsAreaType(types[si]);
+  const bool on_marks = !horizontal && !scatter && slots > 1 && (!ch.cat_axis.between || (any_area && nbars == 0 && !stock));
+  const double edge = on_marks ? 0.0 : 0.5;
+  const double slot = ((horizontal ? py1 - py0 : px1 - px0)) / (on_marks ? slots - 1 : slots);
   auto date_at = [&](size_t k) { return k < dplan.pos.size() && std::isfinite(dplan.pos[k]) ? dplan.pos[k] - 1 : static_cast<double>(k); };
   auto cat = [&](double i) {  // 0-based point -> its center on paper
     double at = i;
@@ -659,7 +885,7 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       const double f = i - static_cast<double>(k);
       at = date_at(k) + (f > 0 ? (date_at(k + 1) - date_at(k)) * f : 0.0);
     }
-    return (horizontal ? py0 : px0) + slot * (at + 0.5);
+    return horizontal ? (ch.cat_axis.reverse ? py0 + slot * (at + 0.5) : py1 - slot * (at + 0.5)) : px0 + slot * (at + edge);  // (bars go up, as on the screen)
   };
   auto sx = [&](double x) { return px0 + (x - xlo) / (xhi - xlo) * (px1 - px0); };
   // category labels (at most ~12)
@@ -678,15 +904,25 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
       const double serial = engine::UnitSerial(t, tu);
       const double at = static_cast<double>(engine::DateUnit(serial, dplan.unit) - dplan.u0);
       if (at < 0 || at > slots) continue;
-      const double c = px0 + slot * (at + 0.5);
-      g.Text(Wide(engine::FormatChartNumber(serial, dfmt)), c - lw / 2, py1 + 2 * sc, c + lw / 2, py1 + 2 * sc + lh, 1, 0, false, text);
+      const double c = px0 + slot * (at + edge);
+      g.Text(Wide(engine::FormatChartNumber(serial, dfmt)), c - lw / 2, cat_label_y + 2 * sc, c + lw / 2, cat_label_y + 2 * sc + lh, 1, 0, false, text);
     }
   }
-  for (size_t i = 0; i < n && !scatter && !dplan.on && ch.cat_axis.visible; i += every) {
+  std::vector<std::function<void()>> over;  // the labels inside the plot, over the series
+  auto put = [&](bool inside, std::function<void()> f) {
+    if (inside) over.push_back(std::move(f));
+    else f();
+  };
+  for (size_t i = 0; i < n && !scatter && !dplan.on && ch.cat_axis.visible && ch.cat_axis.label_pos != 3; i += every) {
     const std::wstring t = inner_name(i);
     const double c = cat(static_cast<double>(i));
-    if (horizontal) g.Text(t, x0 + pad + outer_w, c - lh / 2, px0 - 2 * sc, c + lh / 2, 2, 1, false, text);
-    else g.Text(t, c - slot * every / 2.0, py1 + 2 * sc, c + slot * every / 2.0, py1 + 2 * sc + lh, 1, 0, false, text);
+    if (horizontal) {
+      const bool in = cat_inside && ch.cat_axis.label_pos == 0 && nlev < 2;
+      const double right = in ? cat_line : px0, left = in ? cat_line - std::min(cat_w, (x1 - x0) / 3) - 4 * sc : x0 + pad + outer_w;
+      put(in, [=, &g] { g.Text(t, left, c - lh / 2, right - 2 * sc, c + lh / 2, 2, 1, false, text); });
+    } else {
+      put(cat_label_y < py1, [=, &g] { g.Text(t, c - slot * static_cast<double>(every) / 2.0, cat_label_y + 2 * sc, c + slot * static_cast<double>(every) / 2.0, cat_label_y + 2 * sc + lh, 1, 0, false, text); });
+    }
   }
   // the outer levels: each group's label centered on it, lines between the groups (as on the screen)
   for (size_t k = 0; k + 1 < nlev && !dplan.on && ch.cat_axis.visible; ++k) {
@@ -723,8 +959,14 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     }
   }
   if (scatter) {
-    const double xs = NiceStep(xhi - xlo);
-    for (double t = std::ceil(xlo / xs) * xs; t <= xhi + xs * 0.01; t += xs) g.Text(Num(t), sx(t) - 30 * sc, py1 + 2 * sc, sx(t) + 30 * sc, py1 + 2 * sc + lh, 1, 0, false, text);
+    const double xs = xstep;
+    for (double t = std::ceil(xlo / xs - 1e-9) * xs; t <= xhi + xs * 0.01; t += xs) {
+      if (ch.cat_axis.gridlines) g.VLine(sx(t), py0, py1, 0.5, RGB(0xD9, 0xD9, 0xD9));
+      if (!ch.cat_axis.visible || ch.cat_axis.label_pos == 3) continue;
+      const std::wstring label = Num(std::fabs(t) < xs * 1e-9 ? 0.0 : t);
+      const double at = sx(t);
+      put(cat_label_y < py1, [=, &g] { g.Text(label, at - 30 * sc, cat_label_y + 2 * sc, at + 30 * sc, cat_label_y + 2 * sc + lh, 1, 0, false, text); });
+    }
   }
   if (stock) {  // [volume,] [open,] high, low, close: as on the screen (up / down bars, high-low lines, ticks)
     const bool ohlc = ch.type == ChartType::StockOHLC || ch.type == ChartType::StockVOHLC;
@@ -772,64 +1014,92 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
     double a;
     if (scatter || v.series[si].numeric_x) a = sx(x_data);
     else a = cat(i0);
-    const double b = horizontal ? vx(y) : vy(y);
+    const double b = horizontal ? vx(y) : on2(si) ? vy2(y) : vy(y);
     return std::pair<double, double>{horizontal ? b : a, horizontal ? a : b};
   };
-  std::vector<double> acc_pos(n, 0), acc_neg(n, 0);
-  const double group = slot * 0.7, bw = stacked ? group : group / static_cast<double>(std::max<size_t>(1, nbars));
+  // Gap Width and Series Overlap, as on the screen
+  const double gap = engine::GapOf(ch) / 100.0, ov = stacked ? 1.0 : engine::OverlapOf(ch) / 100.0;
+  size_t drawn_bars = 0;
+  for (size_t si = 0; si < ns; ++si) drawn_bars += engine::IsBarType(types[si]) ? 1 : 0;
+  const double span = stacked ? 1.0 : 1.0 + static_cast<double>(std::max<size_t>(1, drawn_bars) - 1) * (1 - ov);
+  const double bw = slot / (span + gap), group = bw * span;
   size_t bar_k = 0;
   // bars first, then lines on top
   for (int pass = 0; pass < 2; ++pass) {
     for (size_t si = 0; si < ns; ++si) {
       const auto& se = v.series[si];
       const bool bar = engine::IsBarType(types[si]);
-      if ((pass == 0) != bar) continue;
+      if ((pass == 0) != bar || !shown(si)) continue;
       const COLORREF c = g.Ink(color_of(si));
       const int m = se.N();
       const model::ChartSeries* def = si < ch.series.size() ? &ch.series[si] : nullptr;
       std::vector<std::pair<double, double>> centers(static_cast<size_t>(std::max(0, m)), {std::nan(""), std::nan("")});  // drawn point (x, y) for labels / error bars
       if (bar) {
-        const double off = stacked ? -group / 2 : -group / 2 + bw * static_cast<double>(bar_k++);
+        const double off = stacked ? -bw / 2 : -group / 2 + bw * (1 - ov) * static_cast<double>(bar_k);
+        ++bar_k;
         for (int i = 0; i < m && static_cast<size_t>(i) < n; ++i) {
-          const double val = se.Y()[i];
-          if (!std::isfinite(val)) continue;
-          double a = 0, b = val;
-          if (stacked) {
-            double& base = val >= 0 ? acc_pos[static_cast<size_t>(i)] : acc_neg[static_cast<size_t>(i)];
-            a = base;
-            b = base + val;
-            base = b;
-          }
-          const double c0 = cat(i) + off;
+          const double b = tops[si][static_cast<size_t>(i)], a = stacked ? bases[si][static_cast<size_t>(i)] : 0.0;
+          if (!std::isfinite(b)) continue;
+          // the first series of a group of bars is the lowest one
+          const double c0 = horizontal && !ch.cat_axis.reverse ? cat(i) - off - bw : cat(i) + off;
           if (horizontal) g.Fill(vx(std::min(a, b)), c0, vx(std::max(a, b)), c0 + bw, c);
+          else if (on2(si)) g.Fill(c0, vy2(std::max(a, b)), c0 + bw, vy2(std::min(a, b)), c);
           else g.Fill(c0, vy(std::max(a, b)), c0 + bw, vy(std::min(a, b)), c);
           const double mid = stacked ? (a + b) / 2 : b;
-          centers[static_cast<size_t>(i)] = horizontal ? std::pair<double, double>{vx(mid), c0 + bw / 2} : std::pair<double, double>{c0 + bw / 2, vy(mid)};
+          centers[static_cast<size_t>(i)] = horizontal ? std::pair<double, double>{vx(mid), c0 + bw / 2} : std::pair<double, double>{c0 + bw / 2, on2(si) ? vy2(mid) : vy(mid)};
         }
       } else {
         std::vector<POINT> pts;
         for (int i = 0; i < m; ++i) {
-          if (!std::isfinite(se.Y()[i])) continue;
-          const auto p = place(si, se.X()[i], i, se.Y()[i]);
+          const double top_y = tops[si][static_cast<size_t>(i)];
+          if (!std::isfinite(top_y)) continue;
+          const auto p = place(si, se.X()[i], i, top_y);
           centers[static_cast<size_t>(i)] = p;
           pts.push_back(POINT{Tw(p.first), Tw(p.second)});
         }
         if (!pts.empty()) {
-          if (types[si] == ChartType::Area) {
+          if (types[si] == ChartType::Bubble) {
+            // circles by the sizes, the largest a quarter of the plot's smaller side across (as on the screen)
+            double smax = 0;
+            for (double q : se.sizes) smax = std::isfinite(q) ? std::max(smax, std::fabs(q)) : smax;
+            const double rmax = std::min(px1 - px0, py1 - py0) * 0.125;
+            const COLORREF bf = g.Ink(Mix(color_of(si), RGB(255, 255, 255), (def && def->transparency ? def->transparency : 15) / 100.0));
+            HGDIOBJ op = g.UsePen(!(def && def->no_line), c, 0.75 * sc), ob = g.UseBrush(!(def && def->no_fill), bf);
+            for (int i = 0; i < m; ++i) {
+              const auto& q = centers[static_cast<size_t>(i)];
+              if (!std::isfinite(q.first)) continue;
+              const double sz = static_cast<size_t>(i) < se.sizes.size() && std::isfinite(se.sizes[static_cast<size_t>(i)]) ? std::fabs(se.sizes[static_cast<size_t>(i)]) : 0.0;
+              const double r = smax > 0 ? std::sqrt(sz / smax) * rmax : 4 * sc;
+              ::Ellipse(g.dc(), Tw(q.first - r), Tw(q.second - r), Tw(q.first + r), Tw(q.second + r));
+            }
+            g.Restore(op, ob);
+          } else if (engine::IsAreaType(types[si])) {
             std::vector<POINT> poly = pts;
-            poly.push_back(POINT{pts.back().x, Tw(vy(std::max(lo, 0.0)))});
-            poly.push_back(POINT{pts.front().x, Tw(vy(std::max(lo, 0.0)))});
+            for (int i = m; i-- > 0;) {  // back along what it stands on
+              if (!std::isfinite(tops[si][static_cast<size_t>(i)])) continue;
+              const auto p = place(si, se.X()[i], i, engine::IsStackedType(types[si]) ? bases[si][static_cast<size_t>(i)] : 0.0);
+              poly.push_back(POINT{Tw(p.first), Tw(p.second)});
+            }
             HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, c);
             ::Polygon(g.dc(), poly.data(), static_cast<int>(poly.size()));
             g.Restore(op, ob);
           } else {
             // the series' marker: its own (Series.MarkerStyle) or the chart type's
-            int marker = types[si] == ChartType::Scatter || types[si] == ChartType::LineMarkers ? 1 : 0;
+            int marker = engine::HasMarkers(types[si]) ? 1 : 0;
             if (def && def->marker >= 0) marker = def->marker;
-            if (types[si] != ChartType::Scatter || marker == 0) {
+            const bool smooth = (def && def->smooth) || types[si] == ChartType::ScatterSmooth || types[si] == ChartType::ScatterSmoothNoMarkers;
+            if ((types[si] != ChartType::Scatter || marker == 0 || smooth) && !(def && def->no_line)) {
               const double weight = def && def->line_weight > 0 ? def->line_weight * sc : 2.25 * sc;
-              HGDIOBJ op = g.UsePen(true, c, weight), ob = g.UseBrush(false, 0);
-              ::Polyline(g.dc(), pts.data(), static_cast<int>(pts.size()));
+              std::vector<POINT> curve;
+              if (smooth && pts.size() >= 3 && pts.size() <= 20000) {
+                std::vector<double> lx, ly, ox, oy;
+                for (const POINT& q : pts) lx.push_back(q.x), ly.push_back(q.y);
+                engine::SmoothCurve(lx.data(), ly.data(), static_cast<int>(lx.size()), &ox, &oy);
+                for (size_t k = 0; k < ox.size(); ++k) curve.push_back(POINT{static_cast<LONG>(std::lround(ox[k])), static_cast<LONG>(std::lround(oy[k]))});
+              }
+              const std::vector<POINT>& line = curve.empty() ? pts : curve;
+              HGDIOBJ op = g.UsePen(true, def && def->line_color ? g.Ink(Cr(def->line_color)) : c, weight, def ? std::array<int, 6>{0, 2, 3, 1, 4, 5}[static_cast<size_t>(std::clamp(def->dash, 0, 5))] : 0), ob = g.UseBrush(false, 0);
+              ::Polyline(g.dc(), line.data(), static_cast<int>(line.size()));
               g.Restore(op, ob);
             }
             if (marker > 0) {
@@ -906,19 +1176,16 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
               if (std::isfinite(y)) tp.push_back(to_paper(xd, y));
             }
             if ((def->trend_eq || def->trend_r2) && !tp.empty()) {
-              std::string t = def->trend_eq ? f.Equation() : std::string();
-              if (def->trend_r2) {
-                char r2[64];
-                std::snprintf(r2, sizeof r2, "R\xC2\xB2 = %.4f", f.r2);
-                t += (t.empty() ? "" : "  ") + std::string(r2);
-              }
               const double ex = tp.back().x / kTw, ey = tp.back().y / kTw;
-              g.Text(Wide(t), ex - 160 * sc, ey - lh - 2 * sc, ex, ey - 2 * sc, 2, 2, false, text);
+              const int lines = (def->trend_eq ? 1 : 0) + (def->trend_r2 ? 1 : 0);
+              double ly = ey - lh * lines - 2 * sc;
+              if (def->trend_eq) g.Text(Wide(f.Equation()), ex - 200 * sc, ly, ex, ly + lh, 2, 2, false, text), ly += lh;
+              if (def->trend_r2) g.Text(Wide(engine::RSquaredText(f.r2)), ex - 200 * sc, ly, ex, ly + lh, 2, 2, false, text);
             }
           }
         }
         if (tp.size() >= 2) {
-          HGDIOBJ op = g.UsePen(true, c, 1.25 * sc), ob = g.UseBrush(false, 0);
+          HGDIOBJ op = g.UsePen(true, c, 1.5 * sc, 2), ob = g.UseBrush(false, 0);
           ::Polyline(g.dc(), tp.data(), static_cast<int>(tp.size()));
           g.Restore(op, ob);
         }
@@ -956,15 +1223,38 @@ void DrawChart(Gdi& g, const model::ChartObj& ch, const engine::ChartValues& v, 
           const std::pair<double, double> p(centers[static_cast<size_t>(i)].first + dx, centers[static_cast<size_t>(i)].second + dy);
           const double y = se.Y()[i];
           if (!std::isfinite(p.first) || !std::isfinite(y)) continue;
-          const std::wstring t = label_text(si, i, Wide(engine::FormatChartNumber(y, se.fmt)));
-          if (bar && stacked) g.Text(t, p.first - 40 * sc, p.second - lh / 2, p.first + 40 * sc, p.second + lh / 2, 1, 1, false, RGB(255, 255, 255));
-          else if (horizontal) g.Text(t, p.first + 2 * sc, p.second - lh / 2, p.first + 80 * sc, p.second + lh / 2, 0, 1, false, text);
-          else if (y >= 0) g.Text(t, p.first - 40 * sc, p.second - lh - 2 * sc, p.first + 40 * sc, p.second - 2 * sc, 1, 2, false, text);
-          else g.Text(t, p.first - 40 * sc, p.second + 2 * sc, p.first + 40 * sc, p.second + lh + 2 * sc, 1, 0, false, text);
+          const double share = engine::IsPercentType(types[si]) ? tops[si][static_cast<size_t>(i)] - bases[si][static_cast<size_t>(i)] : -1;
+          const std::wstring t = label_text(si, i, Wide(engine::LabelText(*def, se, v, i, y, share)));
+          const int own = engine::LabelPosOf(*def, i), lp = own >= 0 ? own : engine::LabelPosDefault(types[si]);
+          const COLORREF lc = ArgbRef(def->label_font.color, RGB(0x40, 0x40, 0x40));
+          if (bar) {
+            // along the bar, from its base (where it stands) to its end (where the value is)
+            const double b0 = stacked ? bases[si][static_cast<size_t>(i)] : 0.0, b1 = tops[si][static_cast<size_t>(i)];
+            const double pb = (horizontal ? vx(b0) + dx : (on2(si) ? vy2(b0) : vy(b0)) + dy), pe = (horizontal ? vx(b1) + dx : (on2(si) ? vy2(b1) : vy(b1)) + dy);
+            const double dir = pe == pb ? (y < 0 ? (horizontal ? -1 : 1) : (horizontal ? 1 : -1)) : pe > pb ? 1 : -1;  // where the bar grows on paper
+            const double len = horizontal ? g.Width(t) : lh, gap2 = 2 * sc;
+            double c0 = (pb + pe) / 2;                                          // center
+            if (lp == 1) c0 = pe - dir * (gap2 + len / 2);                      // inside end
+            else if (lp == 2) c0 = pb + dir * (gap2 + len / 2);                 // inside base
+            else if (lp == 3) c0 = pe + dir * (gap2 + len / 2);                 // outside end
+            if (horizontal) g.Text(t, c0 - 60 * sc, p.second - lh / 2, c0 + 60 * sc, p.second + lh / 2, 1, 1, false, lc);
+            else g.Text(t, p.first - 60 * sc, c0 - lh / 2, p.first + 60 * sc, c0 + lh / 2, 1, 1, false, lc);
+          } else if (lp == 0) {
+            g.Text(t, p.first - 60 * sc, p.second - lh / 2, p.first + 60 * sc, p.second + lh / 2, 1, 1, false, lc);
+          } else if (lp == 4) {
+            g.Text(t, p.first - 120 * sc, p.second - lh / 2, p.first - 5 * sc, p.second + lh / 2, 2, 1, false, lc);
+          } else if (lp == 6) {
+            g.Text(t, p.first - 60 * sc, p.second - lh - 4 * sc, p.first + 60 * sc, p.second - 4 * sc, 1, 2, false, lc);
+          } else if (lp == 7) {
+            g.Text(t, p.first - 60 * sc, p.second + 4 * sc, p.first + 60 * sc, p.second + lh + 4 * sc, 1, 0, false, lc);
+          } else {
+            g.Text(t, p.first + 5 * sc, p.second - lh / 2, p.first + 120 * sc, p.second + lh / 2, 0, 1, false, lc);
+          }
         }
       }
     }
   }
+  for (const auto& f : over) f();
 }
 
 // ---- pictures: decoded once per print job ----
@@ -1048,7 +1338,8 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     }
     return;
   }
-  const COLORREF fill = Cr(s.fill_color), line = g.Ink(Cr(s.line_color));
+  // a fill that lets what is under it through is mixed with the paper's white
+  const COLORREF fill = Mix(Cr(s.fill_color), RGB(255, 255, 255), std::clamp(static_cast<double>(s.fill_transparency), 0.0, 1.0)), line = g.Ink(Cr(s.line_color));
   const bool fill_on = s.fill_visible && !g.bw(), line_on = s.line_visible && s.line_weight > 0;
   auto arrow_head = [&](double ax, double ay, double bx, double by) {  // an arrowhead at (bx, by) coming from (ax, ay)
     const double len = std::hypot(bx - ax, by - ay);
@@ -1065,7 +1356,7 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     const auto path = engine::ConnectorPath(s.connector, {ax, ay}, {bx, by});
     std::vector<POINT> pts;
     for (const auto& q : path) pts.push_back({Tw(q.x), Tw(q.y)});
-    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc), ob = g.UseBrush(false, 0);
+    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
     ::Polyline(dc, pts.data(), static_cast<int>(pts.size()));
     g.Restore(op, ob);
     const size_t n = path.size();
@@ -1084,7 +1375,8 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
       std::vector<POINT> pts;
       for (const auto& q : f.pts) pts.push_back(at(q));
       const COLORREF c = f.shade < 0 ? Mix(fill, RGB(0, 0, 0), -0.2 * f.shade) : f.shade > 0 ? Mix(fill, RGB(255, 255, 255), 0.3) : fill;
-      HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, c);
+      // (pieces of one shape meet: a hairline in the fill's color closes the seams a PDF viewer shows between them)
+      HGDIOBJ op = g.UsePen(geo.fills.size() > 1, c, 0.1), ob = g.UseBrush(true, c);
       ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
       g.Restore(op, ob);
     }
@@ -1093,7 +1385,7 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
       std::vector<POINT> pts;
       for (const auto& q : st.pts) pts.push_back(at(q));
       if (st.closed) pts.push_back(pts.front());
-      HGDIOBJ op = g.UsePen(true, line, s.line_weight * sc), ob = g.UseBrush(false, 0);
+      HGDIOBJ op = g.UsePen(true, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
       ::Polyline(dc, pts.data(), static_cast<int>(pts.size()));
       g.Restore(op, ob);
     }
@@ -1105,26 +1397,23 @@ void DrawShapeFlat(Gdi& g, const model::ShapeObj& s, double x0, double y0, doubl
     }
     if (!s.text.empty() && (s.path.empty() || s.path_closed)) {
       ::SelectObject(dc, g.Font(s.font_name.empty() ? "Calibri" : s.font_name, s.font_size * sc, s.bold, s.italic));
-      g.Text(Wide(s.text), x0 + s.margin_l * sc, y0 + s.margin_t * sc, x1 - s.margin_r * sc, y1 - s.margin_b * sc, s.halign, s.valign, true, Cr(s.font_color));
+      const engine::ShapeTextBox tb = engine::AutoShapeTextBox(s.auto_type, x1 - x0, y1 - y0);
+      const double tl = s.flip_h ? x1 - tb.r : x0 + tb.l, tr = s.flip_h ? x1 - tb.l : x0 + tb.r, tt = s.flip_v ? y1 - tb.b : y0 + tb.t, tbm = s.flip_v ? y1 - tb.t : y0 + tb.b;
+      g.Text(Wide(s.text), tl + s.margin_l * sc, tt + s.margin_t * sc, tr - s.margin_r * sc, tbm - s.margin_b * sc, s.halign, s.valign, true, Cr(s.font_color));
     }
     return;
   }
   if (s.kind == ShapeKind::Line || s.kind == ShapeKind::Arrow) {
     const double ax = s.flip_h ? x1 : x0, ay = s.flip_v ? y1 : y0, bx = s.flip_h ? x0 : x1, by = s.flip_v ? y0 : y1;
-    g.Line(ax, ay, bx, by, s.line_weight * sc, line);
-    if (s.kind == ShapeKind::Arrow) {
-      const double len = std::hypot(bx - ax, by - ay);
-      if (len > 0) {
-        const double ux = (bx - ax) / len, uy = (by - ay) / len, hl = std::max(4.0, static_cast<double>(s.line_weight) * 4) * sc;
-        POINT tri[3] = {{Tw(bx), Tw(by)}, {Tw(bx - ux * hl - uy * hl * 0.5), Tw(by - uy * hl + ux * hl * 0.5)}, {Tw(bx - ux * hl + uy * hl * 0.5), Tw(by - uy * hl - ux * hl * 0.5)}};
-        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, line);
-        ::Polygon(dc, tri, 3);
-        g.Restore(op, ob);
-      }
-    }
+    POINT ends[2] = {{Tw(ax), Tw(ay)}, {Tw(bx), Tw(by)}};
+    HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(false, 0);
+    ::Polyline(dc, ends, 2);
+    g.Restore(op, ob);
+    if (s.kind == ShapeKind::Arrow || s.end_arrow) arrow_head(ax, ay, bx, by);
+    if (s.begin_arrow) arrow_head(bx, by, ax, ay);
     return;
   }
-  HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc), ob = g.UseBrush(fill_on, fill);
+  HGDIOBJ op = g.UsePen(line_on, line, s.line_weight * sc, s.line_dash), ob = g.UseBrush(fill_on, fill);
   const int l = Tw(x0), t = Tw(y0), r = Tw(x1), b = Tw(y1);
   switch (s.kind) {
     case ShapeKind::RoundedRectangle: {
@@ -1421,22 +1710,23 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
   x0 += pad, y0 += pad, x1 -= pad, y1 -= pad;
   if (v.empty() || x1 - x0 < 3 || y1 - y0 < 2) return;
   double lo = 1e300, hi = -1e300;
-  size_t ilo = 0, ihi = 0, ifirst = SIZE_MAX, ilast = 0;
+  size_t ifirst = SIZE_MAX, ilast = 0;
   for (size_t i = 0; i < v.size(); ++i) {
     if (std::isnan(v[i])) continue;
-    if (v[i] < lo) lo = v[i], ilo = i;
-    if (v[i] > hi) hi = v[i], ihi = i;
+    lo = std::min(lo, v[i]);
+    hi = std::max(hi, v[i]);
     if (ifirst == SIZE_MAX) ifirst = i;
     ilast = i;
   }
   if (ifirst == SIZE_MAX) return;
   const size_t n = v.size();
+  const double dlo = lo, dhi = hi;
   if (!std::isnan(lo_fix)) lo = lo_fix;
   if (!std::isnan(hi_fix)) hi = hi_fix;
   const bool dated = xfrac && xfrac->size() == n;
   auto special = [&](size_t i, uint32_t* col) {
-    if (sg.high && i == ihi) return *col = sg.high_color, true;
-    if (sg.low && i == ilo) return *col = sg.low_color, true;
+    if (sg.high && v[i] == dhi) return *col = sg.high_color, true;
+    if (sg.low && v[i] == dlo) return *col = sg.low_color, true;
     if (sg.first && i == ifirst) return *col = sg.first_color, true;
     if (sg.last && i == ilast) return *col = sg.last_color, true;
     if (sg.negative && v[i] < 0) return *col = sg.negative_color, true;
@@ -1446,7 +1736,7 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
     const double span = hi > lo ? hi - lo : 1.0;
     auto px = [&](size_t i) {
       if (dated && !std::isnan((*xfrac)[i])) return x0 + (x1 - x0) * (*xfrac)[i];
-      return n > 1 ? x0 + (x1 - x0) * static_cast<double>(i) / static_cast<double>(n - 1) : (x0 + x1) / 2;
+      return x0 + (x1 - x0) * (static_cast<double>(i) + 0.5) / static_cast<double>(n);
     };
     auto py = [&](size_t i) { return hi > lo ? y1 - (std::clamp(v[i], lo, hi) - lo) / span * (y1 - y0) : (y0 + y1) / 2; };
     if (sg.axis && lo < 0 && hi > 0) g.HLine(x0, x1, y1 - (0 - lo) / span * (y1 - y0), 0.5, RGB(0, 0, 0));
@@ -1454,21 +1744,23 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
       if (std::isnan(v[i - 1]) || std::isnan(v[i])) continue;
       g.Line(px(i - 1), py(i - 1), px(i), py(i), std::max(0.5, sg.line_weight * sc), g.Ink(Cr(sg.color)));
     }
-    const int r = Tw(1.5 * sc);
+    const int r = Tw((0.6 + sg.line_weight) * sc);  // diamonds, as on the screen
     for (size_t i = 0; i < n; ++i) {
       if (std::isnan(v[i])) continue;
       uint32_t col = sg.marker_color;
       if (!special(i, &col) && !sg.markers) continue;
       HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(col)));
-      ::Ellipse(g.dc(), Tw(px(i)) - r, Tw(py(i)) - r, Tw(px(i)) + r, Tw(py(i)) + r);
+      const POINT dq[4] = {{Tw(px(i)), Tw(py(i)) - r}, {Tw(px(i)) + r, Tw(py(i))}, {Tw(px(i)), Tw(py(i)) + r}, {Tw(px(i)) - r, Tw(py(i))}};
+      ::Polygon(g.dc(), dq, 4);
       g.Restore(op, ob);
     }
     return;
   }
   const double slot = (x1 - x0) / static_cast<double>(n), bw = std::max(0.5, slot * 0.75);
-  const double top = sg.type == 2 ? 1.0 : std::isnan(hi_fix) ? std::max(hi, 0.0) : hi, bottom = sg.type == 2 ? -1.0 : std::isnan(lo_fix) ? std::min(lo, 0.0) : lo;
+  double top = 0, bottom = 0;
+  engine::SparklineColumnAxis(sg.type == 2, lo, hi, !std::isnan(lo_fix), !std::isnan(hi_fix), &bottom, &top);
   const double span = top > bottom ? top - bottom : 1.0;
-  const double yz = y0 + top / span * (y1 - y0);
+  const double yz = y0 + (top - std::clamp(0.0, bottom, top)) / span * (y1 - y0);
   for (size_t i = 0; i < n; ++i) {
     if (std::isnan(v[i])) continue;
     const double x = sg.type == 2 ? (v[i] > 0 ? 1.0 : v[i] < 0 ? -1.0 : 0.0) : v[i];
@@ -1732,11 +2024,12 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
   FmtCache fmts;
   const double pad = 2.0 * sc;
   auto font_of = [&](const model::Style& st) {
-    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline != model::Underline::None, st.strike);
+    return g.Font(styles.FontName(st), styles.FontSize(st) * sc, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double);
   };
+  auto accounting = [](const model::Style& st) { return st.underline == model::Underline::SingleAccounting || st.underline == model::Underline::DoubleAccounting; };
   struct CellOut {
     std::wstring text;
-    bool numeric = false;
+    bool numeric = false, centered = false;
     uint32_t color = 0;
   };
   auto cell_text = [&](const model::Style& st, const core::Value& v, double cell_w) {
@@ -1748,27 +2041,44 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       return o;
     }
     const formula::NumberFormat& fmt = fmts.Get(styles, st.numfmt);
-    const double digit = g.Width(L"0");
-    const double max_chars = v.IsNumeric() && st.numfmt == 0 ? std::floor((cell_w - 2 * pad) / std::max(0.1, digit)) : -1;
+    // the digits a column holds are the screen's (Excel's printout shows what the screen does): its width in pixels less
+    // five, a digit's taken in whole pixels; the printer's own wider digits left 12345678 as 1.2E+07 in a default column
+    const double px = 0.75 * sc, digit = std::max(1.0, std::floor(g.Width(L"0") / px + 0.01)) * px;
+    const double minus = v.IsNumeric() && st.numfmt == 0 && v.AsDouble() < 0 ? g.Width(L"-") : 0;
+    const double max_chars = v.IsNumeric() && st.numfmt == 0 ? std::max(1.0, std::floor((cell_w - 5 * px - minus) / digit + 0.01) + (minus > 0 ? 1 : 0)) : -1;
     formula::FormatResult fr = formula::FormatValue(v, fmt, max_chars);
     o.text = Wide(fr.text);
     o.numeric = fr.numeric || v.IsNumeric();
+    o.centered = v.IsBool() || v.IsError();  // General centers TRUE, FALSE and errors, and they never overflow
     o.color = fr.color;
-    if (o.numeric && max_chars < 0 && g.Width(o.text) > cell_w - 2 * pad) o.text.assign(static_cast<size_t>(std::max(1.0, (cell_w - 2 * pad) / std::max(0.1, g.Width(L"#")))), L'#');
+    const bool wide = (o.numeric || o.centered) && max_chars < 0 && !st.shrink && g.Width(o.text) > cell_w - 1.5 * pad;
+    if (wide || fr.hashes) o.text.assign(static_cast<size_t>(std::max(1.0, std::floor((cell_w - 5 * px) / digit + 0.01))), L'#');
+    if (!wide && fr.fill_at >= 0 && !fr.fill.empty() && fr.fill_at <= static_cast<int>(fr.text.size())) {
+      // *x: x repeats until the text spans the cell (an accounting format's $ at the left, the number at the right)
+      const double w = g.Width(o.text), fw = g.Width(Wide(fr.fill)), room = cell_w - 2 * pad;
+      if (fw > 0 && w < room) {
+        std::string run;
+        for (int k = std::min(4096, static_cast<int>((room - w) / fw)); k > 0; --k) run += fr.fill;
+        o.text = Wide(fr.text.substr(0, static_cast<size_t>(fr.fill_at)) + run + fr.text.substr(static_cast<size_t>(fr.fill_at)));
+      }
+    }
     return o;
   };
   auto text_color = [&](const model::Style& st, const CellOut& o) -> COLORREF {
     if (o.color) return Cr(o.color);
     return (st.font_color >> 24) ? Cr(st.font_color) : RGB(0, 0, 0);
   };
-  auto halign_of = [&](const model::Style& st, bool numeric) {
+  auto halign_of = [&](const model::Style& st, bool numeric, bool centered) {
+    // rotated text's General, as on the screen
+    if (st.halign == model::HAlign::General && st.rotation == 255) return 1;
+    if (st.halign == model::HAlign::General && st.rotation) return st.rotation == 90 || (st.rotation < 0 && st.rotation > -90) ? 2 : 0;
     switch (st.halign) {
       case model::HAlign::Right: return 2;
       case model::HAlign::Center:
       case model::HAlign::CenterAcross:
       case model::HAlign::Distributed:
       case model::HAlign::Justify: return 1;
-      case model::HAlign::General: return (numeric != (st.reading_order == 2)) ? 2 : 0;  // Right-to-Left mirrors General
+      case model::HAlign::General: return centered ? 1 : (numeric != (st.reading_order == 2)) ? 2 : 0;  // Right-to-Left mirrors General
       default: return 0;
     }
   };
@@ -1788,9 +2098,9 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     for (size_t i = 0; i < nruns; ++i) {
       fonts[i] = model::ResolveRunFont(styles, st, rt.runs.empty() ? nullptr : &rt.runs[i]);
       faces[i] = g.Font(fonts[i].name, fonts[i].size * sc * (fonts[i].script ? 0.65 : 1.0), fonts[i].bold, fonts[i].italic,
-                        fonts[i].underline != model::Underline::None, fonts[i].strike);
+                        fonts[i].underline != model::Underline::None, fonts[i].strike, fonts[i].underline == model::Underline::Double || fonts[i].underline == model::Underline::DoubleAccounting);
     }
-    const int ha = halign_of(st, numeric), va = valign_of(st);
+    const int ha = halign_of(st, numeric, false), va = valign_of(st);
     const bool wrap = st.wrap && !numeric;
     const model::RichLayout lay = model::LayoutRich(rt, wrap, static_cast<float>(x1 - x0), ha, static_cast<float>(styles.FontSize(st) * sc * 1.2),
                                                     [&](const std::string& t, size_t i) {
@@ -1809,50 +2119,163 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     }
   };
 
+  // a cell's text in [x0, x1]: spread (Justify, Distributed), shrunk to fit, with an accounting underline, or as it is
+  auto draw_text = [&](const model::Style& st, const CellOut& o, double x0, double x1, double y0, double y1, const RECT* clip) {
+    const COLORREF c = text_color(st, o);
+    const int ha = halign_of(st, o.numeric, o.centered);
+    const bool wrap = st.wrap && !o.numeric;
+    const double indent = st.indent * styles.FontSize(st) * sc * 0.75;
+    if (model::SpreadsText(st)) {
+      model::CellLayoutOptions lo;
+      lo.halign = st.halign == model::HAlign::Justify || st.halign == model::HAlign::Distributed ? st.halign
+                  : ha == 2 ? model::HAlign::Right : ha == 1 ? model::HAlign::Center : model::HAlign::Left;
+      lo.valign = st.valign;
+      lo.width = static_cast<float>(x1 - x0);
+      lo.height = static_cast<float>(y1 - y0);
+      lo.line = static_cast<float>(g.LineHeight());
+      lo.indent = static_cast<float>(indent);
+      lo.last_line = st.justify_last_line;
+      for (const model::CellPiece& pc : model::LayoutCell(ToUtf8(o.text), lo, [&](const std::string& t) { return static_cast<float>(g.Width(Wide(t))); }))
+        g.Text(Wide(pc.text), x0 + pc.x, y0 + pc.y, x0 + pc.x + pc.w + 1, y0 + pc.y + lo.line, 0, 0, false, c, clip);
+      return;
+    }
+    double w = wrap ? 0 : g.Width(o.text);
+    if (st.shrink && !wrap && st.halign != model::HAlign::Fill && w > x1 - x0 - indent && w > 0) {
+      const double k = std::max(0.02, (x1 - x0 - indent) / w);
+      ::SelectObject(dc, g.Font(styles.FontName(st), styles.FontSize(st) * sc * k, st.bold, st.italic, st.underline == model::Underline::Single || st.underline == model::Underline::Double, st.strike, st.underline == model::Underline::Double));
+      w *= k;
+    }
+    const double tx0 = x0 + (ha == 0 ? indent : 0), tx1 = x1 - (ha == 2 ? indent : 0);
+    g.Text(o.text, tx0, y0, tx1, y1, ha, valign_of(st), wrap, c, clip);
+    if (accounting(st) && !wrap) {
+      const double lh = g.LineHeight(), top = valign_of(st) == 0 ? y0 : valign_of(st) == 1 ? (y0 + y1 - lh) / 2 : y1 - lh;
+      const double uy = std::min(y1, top + lh);
+      const double a = o.numeric ? (ha == 2 ? tx1 - w : ha == 1 ? (tx0 + tx1 - w) / 2 : tx0) : x0, b = o.numeric ? a + w : x1;
+      g.HLine(a, b, uy, 0.5 * sc, g.Ink(c));
+      if (st.underline == model::Underline::DoubleAccounting) g.HLine(a, b, uy - 1.5 * sc, 0.5 * sc, g.Ink(c));
+    }
+  };
+
+  // a data bar and an icon in a cell's box (a merged cell's whole area)
+  auto cf_marks = [&](double bx0, double by0, double bx1, double by1, const model::Style& st, const engine::CfVisual& vis) {
+    if (vis.bar >= 0 && !g.bw()) {
+      const double m = 1.5 * sc;
+      const double w = (bx1 - bx0) - 2 * m, axis = bx0 + m + w * vis.bar_axis, len = w * vis.bar;
+      double x0 = vis.bar_negative ? axis - len : axis, x1 = vis.bar_negative ? axis : axis + len;
+      if (vis.bar_rtl) {  // Right-to-Left mirrors the bar in its cell
+        const double a = bx0 + bx1 - x1, b = bx0 + bx1 - x0;
+        x0 = a, x1 = b;
+      }
+      const COLORREF bc = Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color);
+      if (vis.bar_gradient) {
+        const int steps = 24;  // from the axis out, to white
+        for (int k = 0; k < steps; ++k) {
+          const double f0 = static_cast<double>(k) / steps, f1 = static_cast<double>(k + 1) / steps;
+          const COLORREF cc = Mix(bc, RGB(255, 255, 255), 0.9 * (f0 + f1) / 2);
+          if (vis.bar_negative != vis.bar_rtl) g.Fill(x1 - (x1 - x0) * f1, by0 + m, x1 - (x1 - x0) * f0, by1 - m, cc);
+          else g.Fill(x0 + (x1 - x0) * f0, by0 + m, x0 + (x1 - x0) * f1, by1 - m, cc);
+        }
+      } else {
+        g.Fill(x0, by0 + m, x1, by1 - m, bc);
+      }
+      // a gradient bar has a border in its color, a solid one only its own; the axis dashed, as on the screen
+      if (x1 > x0 && (vis.bar_border || vis.bar_gradient)) {
+        const COLORREF lc = vis.bar_border ? Cr(vis.bar_border) : bc;
+        g.HLine(x0, x1, by0 + m, 0.5, lc), g.HLine(x0, x1, by1 - m, 0.5, lc);
+        g.VLine(x0, by0 + m, by1 - m, 0.5, lc), g.VLine(x1, by0 + m, by1 - m, 0.5, lc);
+      }
+      if (vis.bar_axis > 0 && vis.bar_axis < 1) {
+        for (double y = by0 + m; y < by1 - m; y += 3 * sc) g.VLine(axis, y, std::min(y + 1.5 * sc, by1 - m), 0.5, RGB(0, 0, 0));
+      }
+    }
+    if (vis.icon >= 0) {
+      const double sz = std::min((by1 - by0) - 3 * sc, 11.0 * sc), ix = vis.icon_only ? bx0 + ((bx1 - bx0) - sz) / 2 : bx0 + 1.5 * sc, iy = st.valign == model::VAlign::Top ? by0 + 1.5 * sc : st.valign == model::VAlign::Bottom ? by1 - sz - 1.5 * sc : by0 + ((by1 - by0) - sz) / 2;
+      for (const model::IconPart& part : model::CfIconParts(vis.icon_style, vis.icon)) {
+        std::vector<POINT> pts;
+        for (const auto& [x, y] : part.points) pts.push_back(POINT{Tw(ix + sz / 2 + x * sz / 2), Tw(iy + sz / 2 + y * sz / 2)});
+        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(Cr(part.color)));
+        ::Polygon(dc, pts.data(), static_cast<int>(pts.size()));
+        g.Restore(op, ob);
+      }
+    }
+  };
   // ---- fills, data bars, icons ----
+  std::vector<uint8_t> has_fill(rows.size() * cols.size(), 0);  // the cells whose fill hides the gridlines around them
   for (const Slot& rs : rows) {
     for (const Slot& cs : cols) {
       if (merge_at(rs.index, cs.index)) continue;
       engine::CfVisual vis;
       const model::Style st = style_at(rs.index, cs.index, &vis);
-      if (st.HasFill() && !g.bw()) FillCell(g, cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, sc);
-      if (vis.bar >= 0 && !g.bw()) {
-        const double m = 1.5 * sc;
-        const double w = cs.size - 2 * m, axis = cs.pos + m + w * vis.bar_axis, len = w * vis.bar;
-        const double x0 = vis.bar_negative ? axis - len : axis, x1 = vis.bar_negative ? axis : axis + len;
-        g.Fill(x0, rs.pos + m, x1, rs.pos + rs.size - m, Cr(vis.bar_negative ? 0xFFFF0000u : vis.bar_color));
+      if (st.HasFill() && !g.bw()) {
+        FillCell(g, cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, sc);
+        has_fill[static_cast<size_t>(&rs - rows.data()) * cols.size() + static_cast<size_t>(&cs - cols.data())] = 1;
       }
-      if (vis.icon >= 0) {
-        const int n = model::IconSetCount(vis.icon_style);
-        const COLORREF c = vis.icon == 0 ? RGB(0xE0, 0x3C, 0x31) : vis.icon == n - 1 ? RGB(0x2E, 0x9E, 0x44) : RGB(0xF4, 0xB4, 0x00);
-        const double sz = std::min(rs.size - 3 * sc, 11.0 * sc), ix = vis.icon_only ? cs.pos + (cs.size - sz) / 2 : cs.pos + 1.5 * sc, iy = rs.pos + (rs.size - sz) / 2;
-        HGDIOBJ op = g.UsePen(false, 0, 0), ob = g.UseBrush(true, g.Ink(c));
-        ::Ellipse(dc, Tw(ix), Tw(iy), Tw(ix + sz), Tw(iy + sz));
-        g.Restore(op, ob);
-      }
+      cf_marks(cs.pos, rs.pos, cs.pos + cs.size, rs.pos + rs.size, st, vis);
     }
   }
   // ---- gridlines (Draft quality leaves them out) ----
   if (ps.gridlines && !ps.draft) {
     const COLORREF gc = Cr(job.gridline_rgb);
-    g.HLine(gx0, gx1, gy0, 0.25, gc);
-    g.VLine(gx0, gy0, gy1, 0.25, gc);
-    for (const Slot& rs : rows) g.HLine(gx0, gx1, rs.pos + rs.size, 0.25, gc);
-    for (const Slot& cs : cols) g.VLine(cs.pos + cs.size, gy0, gy1, 0.25, gc);
+    // thin black lines on paper, none beside a filled cell (Excel 16's PDF)
+    const double gw = job.gridline_rgb ? 0.25 : 0.5;
+    auto filled = [&](size_t ri, size_t ci) { return ri < rows.size() && ci < cols.size() && has_fill[ri * cols.size() + ci]; };
+    for (size_t ri = 0; ri <= rows.size() && !rows.empty(); ++ri) {
+      const double y = ri < rows.size() ? rows[ri].pos : rows.back().pos + rows.back().size;
+      for (size_t a = 0; a < cols.size();) {
+        auto open = [&](size_t k) { return !filled(ri, k) && !(ri && filled(ri - 1, k)); };
+        size_t b = a;
+        while (b < cols.size() && open(b)) ++b;
+        if (b > a) g.HLine(cols[a].pos, cols[b - 1].pos + cols[b - 1].size, y, gw, gc);
+        a = std::max(b, a + 1);
+      }
+    }
+    for (size_t ci = 0; ci <= cols.size() && !cols.empty(); ++ci) {
+      const double x = ci < cols.size() ? cols[ci].pos : cols.back().pos + cols.back().size;
+      for (size_t a = 0; a < rows.size();) {
+        auto open = [&](size_t k) { return !filled(k, ci) && !(ci && filled(k, ci - 1)); };
+        size_t b = a;
+        while (b < rows.size() && open(b)) ++b;
+        if (b > a) g.VLine(x, rows[a].pos, rows[b - 1].pos + rows[b - 1].size, gw, gc);
+        a = std::max(b, a + 1);
+      }
+    }
   }
+  // ---- sparklines (under the cells' text), and a merged cell's with its area below ----
+  auto sparklines = [&](uint32_t r, uint32_t c, double x0, double y0, double x1, double y1, bool all) {
+    for (const auto& sg : *sh.sparklines) {
+      for (const auto& it : sg.items) {
+        const Slot* rs = FindSlot(rows, it.r);
+        const Slot* cs = FindSlot(cols, it.c);
+        const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
+        if (!src || it.src.Count() > 10000) continue;
+        if (all ? !rs || !cs || merge_at(it.r, it.c) : it.r != r || it.c != c) continue;
+        double lo = NAN, hi = NAN;
+        engine::SparklineAxis(snap.wb, sg, &lo, &hi);
+        std::vector<double> xfrac;
+        const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        if (all) DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
+        else DrawSparklineGdi(g, x0, y0, x1, y1, sg, vals, sc, lo, hi, &xfrac);
+      }
+    }
+  };
+  sparklines(0, 0, 0, 0, 0, 0, true);
   // ---- merged areas ----
   for (const Rect& m : *sh.merges) {
     double x0 = 0, x1 = 0, y0 = 0, y1 = 0;
     if (!SlotSpan(cols, m.c0, m.c1, &x0, &x1) || !SlotSpan(rows, m.r0, m.r1, &y0, &y1)) continue;
-    const model::Style st = style_at(m.r0, m.c0, nullptr);
+    engine::CfVisual mvis;
+    const model::Style st = style_at(m.r0, m.c0, &mvis);
     if (st.HasFill() && !g.bw()) FillCell(g, x0, y0, x1, y1, st, sc);
     else g.Fill(x0, y0, x1, y1, RGB(255, 255, 255));
-    if (ps.gridlines) {
+    cf_marks(x0, y0, x1, y1, st, mvis);
+    sparklines(m.r0, m.c0, x0, y0, x1, y1, false);
+    if (ps.gridlines && !ps.draft && !(st.HasFill() && !g.bw())) {
       const COLORREF gc = Cr(job.gridline_rgb);
-      g.HLine(x0, x1, y0, 0.25, gc);
-      g.HLine(x0, x1, y1, 0.25, gc);
-      g.VLine(x0, y0, y1, 0.25, gc);
-      g.VLine(x1, y0, y1, 0.25, gc);
+      const double gw = job.gridline_rgb ? 0.25 : 0.5;
+      g.HLine(x0, x1, y0, gw, gc);
+      g.HLine(x0, x1, y1, gw, gc);
+      g.VLine(x0, y0, y1, gw, gc);
+      g.VLine(x1, y0, y1, gw, gc);
     }
     const core::Value& v = sh.GetValue(m.r0, m.c0);
     if (v.IsEmpty()) continue;
@@ -1860,8 +2283,8 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
     const CellOut o = cell_text(st, v, x1 - x0);
     const model::RichText* mrt = rich_of(m.r0, m.c0, v);
     if (!st.rotation && (mrt || st.script)) draw_rich(st, mrt ? *mrt : model::RichText{ToUtf8(o.text), {}}, o.numeric, x0 + pad, y0, x1 - pad, y1, text_color(st, o), &page_clip);
-    else if (st.rotation) g.RotatedText(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric), valign_of(st), st.rotation, text_color(st, o), &page_clip);
-    else g.Text(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric), valign_of(st), st.wrap && !o.numeric, text_color(st, o), &page_clip);
+    else if (st.rotation) g.RotatedText(o.text, x0 + pad, y0, x1 - pad, y1, halign_of(st, o.numeric, o.centered), valign_of(st), st.rotation, text_color(st, o), &page_clip);
+    else draw_text(st, o, x0 + pad, x1 - pad, y0, y1, &page_clip);
   }
   // ---- text (overflowing into empty cells on the page) ----
   auto empty_at = [&](uint32_t r, uint32_t c) { return sh.IsEmptyCell(r, c) && !merge_at(r, c); };
@@ -1874,12 +2297,26 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       const model::Style st = style_at(rs.index, cs.index, &vis);
       if (vis.icon >= 0 && vis.icon_only) continue;
       ::SelectObject(dc, font_of(st));
-      const CellOut o = cell_text(st, v, cs.size);
+      // centered or filled across: on over the blank cells beside it aligned so too
+      size_t span = ci;
+      if (st.halign == model::HAlign::CenterAcross || st.halign == model::HAlign::Fill) {
+        while (span + 1 < cols.size() && cols[span + 1].index == cols[span].index + 1 && empty_at(rs.index, cols[span + 1].index) && style_at(rs.index, cols[span + 1].index, nullptr).halign == st.halign) ++span;
+      }
+      const double span_w = cols[span].pos + cols[span].size - cs.pos;
+      CellOut o = cell_text(st, v, span_w);
       if (o.text.empty()) continue;
-      double x0 = cs.pos, x1 = cs.pos + cs.size;
+      if (st.halign == model::HAlign::Fill && !st.wrap && !st.rotation) {
+        const double w1 = g.Width(o.text);
+        const std::wstring one = o.text;
+        for (int k = w1 > 0 ? std::min(2048, static_cast<int>((span_w - 2 * pad + 0.5) / w1)) : 1; k > 1; --k) o.text += one;
+      }
+      if (span > ci && ps.gridlines && !ps.draft) {
+        for (size_t k = ci; k < span; ++k) g.VLine(cols[k].pos + cols[k].size, rs.pos + 0.3, rs.pos + rs.size - 0.3, 0.5, RGB(255, 255, 255));
+      }
+      double x0 = cs.pos, x1 = cs.pos + span_w;
       if (vis.icon >= 0) x0 += std::min(rs.size - 3 * sc, 11.0 * sc) + 1.5 * sc;
       RECT clip{Tw(x0), Tw(rs.pos), Tw(x1), Tw(rs.pos + rs.size)};
-      const int ha = halign_of(st, o.numeric);
+      const int ha = halign_of(st, o.numeric, o.centered);
       const bool wrap = st.wrap && !o.numeric;
       if (const model::RichText* rt = rich_of(rs.index, cs.index, v); !st.rotation && (rt || st.script)) {
         draw_rich(st, rt ? *rt : model::RichText{ToUtf8(o.text), {}}, o.numeric, x0 + pad, rs.pos, x1 - pad, rs.pos + rs.size - 0.5 * sc, text_color(st, o), &clip);
@@ -1889,30 +2326,28 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         g.RotatedText(o.text, x0 + pad, rs.pos, x1 - pad, rs.pos + rs.size - 0.5 * sc, ha, valign_of(st), st.rotation, text_color(st, o), &clip);
         continue;
       }
-      if (!o.numeric && !wrap) {
+      if (!o.numeric && !o.centered && !wrap && !st.shrink && st.halign != model::HAlign::Fill && !model::SpreadsText(st)) {
         const double w = g.Width(o.text) + 2 * pad;
-        if (w > cs.size) {
+        if (w > span_w) {
           double left = x0, right = x1;
           if (ha == 0 || ha == 1) {
-            const double need = ha == 0 ? cs.pos + w : cs.pos + cs.size / 2 + w / 2;
-            for (size_t k = ci + 1; k < cols.size() && right < need && empty_at(rs.index, cols[k].index) && cols[k].pos <= right + 0.01; ++k) right = cols[k].pos + cols[k].size;
+            const double need = ha == 0 ? cs.pos + w : cs.pos + span_w / 2 + w / 2;
+            for (size_t k = span + 1; k < cols.size() && right < need && empty_at(rs.index, cols[k].index) && cols[k].pos <= right + 0.01; ++k) right = cols[k].pos + cols[k].size;
           }
           if (ha == 2 || ha == 1) {
-            const double need = ha == 2 ? cs.pos + cs.size - w : cs.pos + cs.size / 2 - w / 2;
+            const double need = ha == 2 ? cs.pos + cs.size - w : cs.pos + span_w / 2 - w / 2;
             for (size_t k = ci; k-- > 0 && left > need && empty_at(rs.index, cols[k].index);) left = cols[k].pos;
           }
           clip = RECT{Tw(left), Tw(rs.pos), Tw(right), Tw(rs.pos + rs.size)};
           if (ha == 0) x1 = std::max(x1, cs.pos + w);
           if (ha == 1) {
-            x0 = cs.pos + cs.size / 2 - w / 2;
-            x1 = cs.pos + cs.size / 2 + w / 2;
+            x0 = cs.pos + span_w / 2 - w / 2;
+            x1 = cs.pos + span_w / 2 + w / 2;
           }
           if (ha == 2) x0 = std::min(x0, cs.pos + cs.size - w);
         }
       }
-      const double indent = st.indent * styles.FontSize(st) * sc * 0.75;
-      g.Text(o.text, x0 + pad + (ha == 0 ? indent : 0), rs.pos, x1 - pad - (ha == 2 ? indent : 0), rs.pos + rs.size - 0.5 * sc, ha, valign_of(st), wrap,
-             text_color(st, o), &clip);
+      draw_text(st, o, x0 + pad, x1 - pad, rs.pos, rs.pos + rs.size - 0.5 * sc, &clip);
     }
   }
   // ---- borders ----
@@ -1935,38 +2370,28 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
       if (B[model::kDiagUp].style != model::LineStyle::None) g.Line(x0, y1, x1, y0, 0.5 * sc, g.Ink(col(B[model::kDiagUp])));
     }
   }
-  // ---- sparklines ----
-  for (const auto& sg : *sh.sparklines) {
-    for (const auto& it : sg.items) {
-      const Slot* rs = FindSlot(rows, it.r);
-      const Slot* cs = FindSlot(cols, it.c);
-      const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
-      if (!rs || !cs || !src || it.src.Count() > 10000) continue;
-      double lo = NAN, hi = NAN;
-      engine::SparklineAxis(snap.wb, sg, &lo, &hi);
-      std::vector<double> xfrac;
-      const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
-      DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
-    }
-  }
   // ---- headings ----
   if (ps.headings) {
-    const COLORREF line = RGB(0x80, 0x80, 0x80), fill = RGB(0xF2, 0xF2, 0xF2);
-    ::SelectObject(dc, g.Font(styles.default_font, 10 * sc, false, false));
+    // on paper black lines on white, in the Normal style's font (Excel 16's PDF); a screenshot as the screen shows them
+    const bool paper = job.gridline_rgb == 0;
+    const COLORREF line = paper ? RGB(0, 0, 0) : RGB(0x80, 0x80, 0x80), fill = paper ? RGB(255, 255, 255) : RGB(0xF2, 0xF2, 0xF2);
+    const double lw = paper ? 1.0 : 0.25;
+    ::SelectObject(dc, g.Font(styles.default_font, (paper ? styles.default_font_size : 10.0f) * sc, false, false));
     g.Fill(ox, oy, gx1, gy0, g.bw() ? RGB(255, 255, 255) : fill);
     g.Fill(ox, gy0, gx0, gy1, g.bw() ? RGB(255, 255, 255) : fill);
     for (const Slot& cs : cols) {
       g.Text(Wide(core::ColumnName(cs.index)), cs.pos, oy, cs.pos + cs.size, gy0, 1, 1, false, RGB(0, 0, 0));
-      g.VLine(cs.pos + cs.size, oy, gy0, 0.25, line);
+      g.VLine(cs.pos + cs.size, oy, gy0, lw, line);
     }
     for (const Slot& rs : rows) {
       g.Text(std::to_wstring(rs.index + 1), ox, rs.pos, gx0, rs.pos + rs.size, 1, 1, false, RGB(0, 0, 0));
-      g.HLine(ox, gx0, rs.pos + rs.size, 0.25, line);
+      g.HLine(ox, gx0, rs.pos + rs.size, lw, line);
     }
-    g.HLine(ox, gx1, oy, 0.25, line);
-    g.HLine(ox, gx1, gy0, 0.25, line);
-    g.VLine(ox, oy, gy1, 0.25, line);
-    g.VLine(gx0, oy, gy1, 0.25, line);
+    g.HLine(ox, gx1, oy, lw, line);
+    g.HLine(ox, gx1, gy0, lw, line);
+    g.VLine(ox, oy, gy1, lw, line);
+    g.VLine(gx0, oy, gy1, lw, line);
+    if (paper) g.HLine(ox, gx1, gy1, lw, line), g.VLine(gx1, oy, gy1, lw, line);
   }
   // ---- shapes and charts (on the page's own cells, not the print titles); Draft quality leaves them out ----
   if (main_row0 < rows.size() && main_col0 < cols.size() && !ps.draft) {

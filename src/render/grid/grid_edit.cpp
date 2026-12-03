@@ -4,6 +4,7 @@
 // Excel's key semantics differ from ImGui InputText: Enter commits and moves down, Alt+Enter inserts a line break, Ctrl+Enter fills the selection,
 // Tab commits and moves right, Esc cancels, arrow keys commit and move in Enter mode. These keys are taken before InputText sees them
 // (SetKeyOwner + LockThisFrame), so InputText never gets them.
+#include "core/utf8.h"
 #include "grid/grid.h"
 #include "core/i18n.h"
 
@@ -53,7 +54,9 @@ void AutoCompleteEntry(ImGuiInputTextCallbackData* d, EditState& e) {
       typed[0] == '-' || !std::any_of(typed.begin(), typed.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)) || (ch & 0x80); })) {
     return;
   }
-  const std::string* match = FindCompletion(e.column_words, typed);
+  const std::string low = formula::FoldCase(typed);
+  if ((e.column_true && std::string_view("true").substr(0, low.size()) == low) || (e.column_false && std::string_view("false").substr(0, low.size()) == low)) return;
+  const std::string* match = !e.column_multi.empty() && formula::FoldCase(e.column_multi).rfind(low, 0) == 0 ? &e.column_multi : FindCompletion(e.column_words, typed);
   if (!match || match->size() == typed.size()) return;  // none, several, or typed in full (Excel keeps the typing)
   const std::string tail = match->substr(typed.size());
   d->InsertChars(d->BufTextLen, tail.data(), tail.data() + tail.size());
@@ -568,7 +571,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
     // the box opens with its caret set (AutoSum's range selected, a percent cell's % after the caret): what is typed
     // meanwhile goes there, replacing the selection; otherwise it goes to the end
     auto drop_selection = [&] {
-      const int at = std::clamp(e.pending_caret, 0, static_cast<int>(e.text.size()));
+      const int at = core::Utf8Caret(e.text, e.pending_caret);
       if (e.pending_sel_from < 0 || e.pending_sel_from >= at) return false;
       e.text.erase(static_cast<size_t>(e.pending_sel_from), static_cast<size_t>(at - e.pending_sel_from));
       e.pending_caret = e.pending_sel_from;
@@ -581,7 +584,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
       const int n = ImTextCharToUtf8(buf, static_cast<unsigned int>(ch));
       if (e.pending_caret >= 0) {
         drop_selection();
-        const int at = std::clamp(e.pending_caret, 0, static_cast<int>(e.text.size()));
+        const int at = core::Utf8Caret(e.text, e.pending_caret);
         if (ch == '%' && e.auto_pct && at + 1 == static_cast<int>(e.text.size()) && e.text[static_cast<size_t>(at)] == '%') {
           e.auto_pct = false;  // over the automatic %, as when the box has the keyboard
           e.pending_caret = at + 1;
@@ -609,7 +612,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
     if (e.cursor_to_end) {
       e.caret = e.sel_start = e.sel_end = static_cast<int>(e.text.size());
     } else if (e.pending_caret >= 0) {
-      e.caret = e.sel_end = std::clamp(e.pending_caret, 0, static_cast<int>(e.text.size()));
+      e.caret = e.sel_end = core::Utf8Caret(e.text, e.pending_caret);
       e.sel_start = e.pending_sel_from >= 0 ? std::min(e.pending_sel_from, e.caret) : e.caret;
     }
   }
@@ -892,8 +895,8 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
   if (activate) {
     if (reload) {
       const int n = static_cast<int>(e.text.size());
-      const int to = e.cursor_to_end ? n : e.pending_caret >= 0 ? std::clamp(e.pending_caret, 0, n) : std::clamp(e.caret, 0, n);
-      const int from = !e.cursor_to_end && e.pending_caret >= 0 && e.pending_sel_from >= 0 ? std::clamp(e.pending_sel_from, 0, n) : to;
+      const int to = e.cursor_to_end ? n : core::Utf8Caret(e.text, e.pending_caret >= 0 ? e.pending_caret : e.caret);
+      const int from = !e.cursor_to_end && e.pending_caret >= 0 && e.pending_sel_from >= 0 ? core::Utf8Caret(e.text, e.pending_sel_from) : to;
       g.InputTextState.WantReloadUserBuf = true;
       g.InputTextState.ReloadSelectionStart = from;
       g.InputTextState.ReloadSelectionEnd = to;

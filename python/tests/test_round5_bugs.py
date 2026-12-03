@@ -73,9 +73,9 @@ class FormatAndFilterRound5Test(unittest.TestCase):
         self.assertEqual((f(1).Criteria1, f(1).Criteria2), ("=AAPL", "=NVDA"))
         ws.Range("A1:C5").AutoFilter(Field=2, Criteria1=">0", Operator=xlAnd, Criteria2="<11")
         self.assertEqual((f.Item(2).Operator, f.Item(2).Criteria1, f.Item(2).Criteria2), (xlAnd, ">0", "<11"))
-        ws.Range("A1:C5").AutoFilter(Field=3, Criteria1="2", Operator=xlTop10Items)
-        self.assertEqual((f(3).Operator, f(3).Criteria1), (xlTop10Items, 2))
-        self.assertEqual(len(f), 3)  # the filtered columns' settings, as before
+        ws.Range("A1:C5").AutoFilter(Field=2, Criteria1="2", Operator=xlTop10Items)  # (a column of text raises, as Excel's)
+        self.assertEqual((f(2).Operator, f(2).Criteria1), (xlTop10Items, 2))
+        self.assertEqual(len(f), 2)  # the filtered columns' settings, as before
         with self.assertRaises(IndexError):
             f(4)
 
@@ -102,6 +102,37 @@ class FormatAndFilterRound5Test(unittest.TestCase):
             return p[0] > 200 and p[1] < 80 and p[2] < 80
 
         self.assertEqual([red("E1"), red("E2"), red("E3")], [True, False, True])
+
+    def test_text_is_centered_across_filled_and_shrunk(self):
+        # Format Cells > Alignment: Center Across Selection, Fill and Shrink to fit drew as plain text
+        import tempfile
+        from yc import ui
+        from yc.excel import xlCenterAcrossSelection, xlFill
+        from tests.test_excel_parity import read_png
+
+        ws = self.ws
+        ws.Range("A1").Value = "MMM"
+        ws.Range("A1:C1").HorizontalAlignment = xlCenterAcrossSelection
+        ws.Range("A2").Value = "-"
+        ws.Range("A2:C2").HorizontalAlignment = xlFill
+        ws.Range("A3").Value = "MMMMMMMMMM"
+        ws.Range("B3").Value = "x"
+        ws.Range("A3").ShrinkToFit = True
+        self.keys("g:H9|w:4")
+        path = os.path.join(tempfile.mkdtemp(prefix="yc_r5_"), "align.png")
+        ui.screenshot(path, max_width=8000)
+        _, _, px = read_png(path)
+
+        def ink(cell):
+            x0, y0, x1, y1 = (int(v) for v in ui.cell_rect(cell))
+            xs = [x for x in range(x0 + 2, x1 - 2) if any(sum(px(x, y)) < 480 for y in range(y0 + 2, y1 - 2))]
+            return (xs[0] - x0, xs[-1] - x0, x1 - x0) if xs else None
+
+        self.assertIsNone(ink("A1"))
+        self.assertIsNotNone(ink("B1"))
+        self.assertIsNotNone(ink("C2"))
+        a3 = ink("A3")
+        self.assertLess(a3[1], a3[2] - 2)  # (the whole text, inside its cell)
 
     def test_launch_with_a_file_returns_once_the_file_is_read(self):
         # yc.launch(path) returned while the file was still being read: the instance file named no workbook yet, so

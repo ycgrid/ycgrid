@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +27,10 @@ struct PivotCache {
   size_t columns = 0;                // the source's own columns (the first fields)
   size_t source_records = 0;         // records read from the source (copies for calculated items follow them)
   std::vector<std::string> numfmts;  // number format of each field's first value
+  std::vector<std::set<double>> plain_numbers;  // a date field's numbers whose cells aren't dates: shown and sorted as numbers
+  bool PlainNumber(size_t field, const core::Value& v) const {
+    return field < plain_numbers.size() && v.IsNumber() && plain_numbers[field].count(v.number()) != 0;
+  }
   std::vector<std::vector<core::Value>> records;  // a record holds the source's columns, then the grouped fields' values
   std::vector<std::vector<int>> item_of;        // [field][record] -> item index
   std::vector<std::vector<std::string>> items;  // [field] -> sorted item texts (the item's identity: General format)
@@ -106,6 +111,7 @@ struct PivotReport {
   };
   std::vector<Toggle> toggles;
   // the label column of each row field (by level): fields in compact form share their column with the next field
+  uint32_t values_col = UINT32_MAX;  // values on rows: the column of the data fields' names (rows of kind 4)
   std::vector<uint32_t> row_field_col;
   // report rows where a new page starts (Field Settings > Insert page break after each item)
   std::vector<uint32_t> breaks;

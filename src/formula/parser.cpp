@@ -430,6 +430,10 @@ class Parser {
 
   static constexpr int kMaxDepth = 128;  // Excel allows 64 nested functions; each level here is a few KB of stack
   int depth_ = 0;
+  // and the stack a parse may take, whatever a level costs in this build: a debug build's frames overflowed a 1 MB stack
+  // before 128 levels (the unit test of =((((...)))) ended the process)
+  static constexpr uintptr_t kStackBudget = 768 * 1024;
+  uintptr_t stack_top_ = 0;
   const Tok& Peek(size_t k = 0) const { return t_[std::min(p_ + k, t_.size() - 1)]; }
   Tok Next() { return t_[std::min(p_++, t_.size() - 1)]; }
   bool IsOp(const char* op, size_t k = 0) const { return Peek(k).t == TT::Op && Peek(k).text == op; }
@@ -462,7 +466,10 @@ class Parser {
       explicit Depth(int& v) : d(v) { ++d; }
       ~Depth() { --d; }
     } depth_guard(depth_);
-    if (depth_ > kMaxDepth) Throw(TR("The formula is nested too deeply"));
+    char here = 0;
+    const uintptr_t at = reinterpret_cast<uintptr_t>(&here);
+    if (stack_top_ == 0) stack_top_ = at;
+    if (depth_ > kMaxDepth || (stack_top_ > at && stack_top_ - at > kStackBudget)) Throw(TR("The formula is nested too deeply"));
     Node lhs = Prefix();
     while (true) {
       const Tok& t = Peek();
@@ -579,14 +586,18 @@ class Parser {
         throw Failure{TR("An operator can't appear here: ") + t.text, t.pos};
       case TT::LParen: {
         Node inner = Expr(0);
-        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3))
+        // inside parentheses a comma is the union operator: =SUM((A1:B2,D4)), =AREAS((A1,B2,C3)). Its operands are
+        // references: a constant there is refused as it is typed (Excel 16, measured 2026-12-03: =(1,A1),
+        // =SUM((1,2)) and =SUM((A1,"x")) raise, data_diff seed 905 wrote =(1,2) through Replace)
         while (Peek().t == TT::Comma) {
-          Next();
+          const size_t comma_at = Peek().pos;  // (no copy of the token in this frame)
+          ++p_;
           Node u;
           u.kind = NK::Binary;
           u.op = ',';
           u.kids.push_back(std::move(inner));
           u.kids.push_back(Expr(0));
+          RefuseUnionOf(u, comma_at);
           inner = std::move(u);
         }
         if (Next().t != TT::RParen) throw Failure{TR("Missing a right parenthesis"), t.pos};
@@ -614,8 +625,9 @@ class Parser {
           return StructRef(t.text, b);
         }
         CellText probe;
-        if (IsOp(":") && Peek(1).t == TT::Sheet && !ParseCellText(t.text, &probe)) {
-          // Sheet1:Sheet3!A1 (3D reference)
+        // Sheet1:Sheet3!A1 (3D reference), also from a sheet whose name reads as a cell (Q1:Q1_b!A1, S1907:S1907_b!A1: Excel
+        // 16, measured 2026-12-02; it was the range Q1 to the sheet's cell)
+        if (IsOp(":") && Peek(1).t == TT::Sheet && (!ParseCellText(t.text, &probe) || (sheets_ && sheets_->FindSheet(t.text) >= 0))) {
           Next();
           const Tok last = Next();
           return SheetPrefixed(sheets_ ? sheets_->FindSheet(t.text) : -1, true, sheets_ ? sheets_->FindSheet(last.text) : -1);
@@ -638,6 +650,7 @@ class Parser {
           return ref;
         }
         if (t.spill) throw Failure{TR("Only a single cell can be followed by # (spill range)"), t.pos};
+        if (t.text.find('$') != std::string::npos) throw Failure{TR("That name isn't valid."), t.pos};  // =$A$1$ (Excel 16 refuses it)
         Node n;
         n.kind = NK::Name;
         n.str = t.text;
@@ -911,6 +924,14 @@ class Parser {
     return n;
   }
 
+  // a union's operands are references; kept out of the recursive frame, whose size bounds the nesting a parse takes
+  // (a debug build's 100 parentheses overflowed the stack budget with the check written inline)
+#ifdef _MSC_VER
+  __declspec(noinline)
+#endif
+  static void RefuseUnionOf(const Node& u, size_t at) {
+    if (!CanBeReference(u.kids[0]) || !CanBeReference(u.kids[1])) throw Failure{TR("There's a problem with this formula."), at};
+  }
   // the arguments that take only a reference (Excel 16, measured 2026-11-15)
   static bool RefOnlyArg(std::string_view f, size_t i) {
     if (f == "ROW" || f == "COLUMN" || f == "OFFSET" || f == "AREAS" || f == "PHONETIC" || f == "COUNTBLANK" ||
@@ -1353,6 +1374,7 @@ struct A1Writer {
         lost = true;
       } else if (r.sheet2 >= 0) {
         // Sheet1:Sheet3! or 'Sheet 1:Sheet 3'! (one pair of quotes around both names)
+        // (quoted when either name reads as a cell too: Excel 16 writes 'Q1_b:Q1'!A1 and 'S3:Other'!A1, measured 2026-12-02)
         const std::string q1 = core::QuoteSheetName(nm, r1c1), q2 = core::QuoteSheetName(nm2, r1c1);
         if (q1[0] == '\'' || q2[0] == '\'') {
           std::string both = nm + ":" + nm2, esc;
@@ -1921,16 +1943,21 @@ std::string ProposeFormulaFix(std::string_view text) {
           continue;
         }
       }
-      // =1A is =A1: a number with the column after it
+      // =1A is =A1: a number with the column after it; and the digits typed before a reference are its row's first ones
+      // (=B6*1C6 is =B6*C16, =1AB12 is =AB112: Excel 16, measured by keys 2026-12-02, F2 Ctrl+Left 1 Enter)
       size_t k = i;
       while (k < n && alpha(body[k]) && k - i < 4) ++k;
       const size_t letters = k - i;
-      if (letters >= 1 && letters <= 3 && (k >= n || !word(body[k])) && !(letters == 1 && (body[i] == 'x' || body[i] == 'X'))) {
+      size_t rowk = k;
+      while (rowk < n && digit(body[rowk])) ++rowk;
+      const bool row_after = rowk > k && (rowk >= n || !word(body[rowk]));
+      if (letters >= 1 && letters <= 3 && (k >= n || !word(body[k]) || row_after) && !(letters == 1 && (body[i] == 'x' || body[i] == 'X'))) {
         size_t m = out.size();
         while (m > 0 && digit(out[m - 1])) --m;
         if (!dot && m < out.size()) {
           out.insert(m, body.substr(i, letters));
-          i = k;
+          if (row_after) out.append(body.substr(k, rowk - k));
+          i = row_after ? rowk : k;
         }
       }
       continue;

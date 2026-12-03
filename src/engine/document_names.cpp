@@ -5,7 +5,10 @@
 #include "engine/tile_iter.h"
 
 #include <algorithm>
+#include <tuple>
 #include <functional>
+#include <unordered_map>
+#include <unordered_set>
 #include <cctype>
 
 namespace yc::engine {
@@ -142,6 +145,46 @@ std::string ShownNameUnion(const std::string& refers_to, const formula::SheetRes
   return refers_to.substr(0, eq) + std::string(body.substr(2, body.size() - 4));
 }
 
+// the formulas that use one of these names, or a name that reads one of them (at any depth, a LAMBDA's name as a
+// function too), wait to be calculated with the volatile ones. Defining a name calculated every formula of the
+// workbook: seconds a name on a workbook of hundreds of sheets (test_excel_macros' one instance, 5.5 s at 900 sheets)
+void Document::MarkNameUsers(const std::vector<std::string>& changed) {
+  std::unordered_set<std::string> hit;
+  auto base = [](std::string_view n) {  // Sheet1!qty is qty
+    const size_t bang = n.rfind('!');
+    return LowerStr(bang == std::string_view::npos ? n : n.substr(bang + 1));
+  };
+  for (const std::string& n : changed) hit.insert(base(n));
+  std::function<bool(const formula::Node&)> uses = [&](const formula::Node& n) {
+    if ((n.kind == formula::NK::Name || n.kind == formula::NK::Func) && hit.count(base(n.str))) return true;
+    return std::any_of(n.kids.begin(), n.kids.end(), [&](const formula::Node& k) { return uses(k); });
+  };
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto& n : *wb_.names) {
+      if (hit.count(base(n.name))) continue;
+      const formula::ParseResult pr = formula::Parse(n.refers_to, core::CellPos{0, 0}, this);
+      if (pr.ok && uses(pr.root)) hit.insert(base(n.name)), grew = true;
+    }
+  }
+  std::unordered_map<uint32_t, bool> by_id;  // a formula is shared by many cells: asked once
+  for (const auto& sp : wb_.sheets) {
+    const Sheet& s = *sp;
+    if (!s.has_used) continue;
+    ForEachCellInTiles(s.meta, s.used, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+      const uint32_t id = t.formula[idx];
+      if (!id) return;
+      auto [it, fresh] = by_id.try_emplace(id, false);
+      if (fresh) {
+        const formula::CompiledFormula* f = Formula(id);
+        it->second = f && uses(f->root);
+      }
+      if (it->second) AddPending(Key(s.id, r, c));
+    });
+  }
+  MarkAllVolatileDirty();
+}
+
 bool Document::DefineName(model::NameDef def, std::string* error) {
   if (RefuseReadOnly()) return false;  // read-only mode: names stay as they are (the UI says why)
   if (!ValidateName(def.name, error)) return false;
@@ -166,9 +209,10 @@ bool Document::DefineName(model::NameDef def, std::string* error) {
       found = true;
     }
   }
+  const std::string defined = def.name;
   if (!found) names.push_back(std::move(def));
-  MarkAllVolatileDirty();
-  RecalcAll();
+  MarkNameUsers({defined});
+  Recalc();
   wb_.dirty = true;
   return true;
 }
@@ -239,8 +283,8 @@ bool Document::UpdateName(const std::string& old_name, int32_t old_scope, model:
       for (const auto& [p, f] : edits) SetFormula(sid, p.row, p.col, f, nullptr, kSrcCalc | kSrcNoEvents);
     }
   }
-  MarkAllVolatileDirty();
-  RecalcAll();
+  MarkNameUsers({from, def.name});
+  Recalc();
   wb_.dirty = true;
   return true;
 }
@@ -281,10 +325,13 @@ bool Document::ResolveNameRef(std::string_view name, uint32_t current_sheet, uin
   return EvaluateRef(base, formula::MoveRelativeText(n->refers_to, core::CellPos{0, 0}, anchor, this), sheet, rect, error);
 }
 
-std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const Rect& r, bool top, bool left, bool bottom, bool right) const {
+std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const Rect& r_in, bool top, bool left, bool bottom, bool right) const {
   std::vector<model::NameDef> out;
   const Sheet* s = S(sheet);
   if (!s) return out;
+  // whole columns and rows end at the sheet's edge (a column's end marker named no cell, and B:B made no name; Excel 16 names
+  // $B$2:$B$1048576, measured 2026-12-02)
+  const Rect r{r_in.r0, r_in.c0, std::min(r_in.r1, s->row_limit - 1), std::min(r_in.c1, core::kMaxCols - 1)};
   const std::string q = core::QuoteSheetName(s->name) + "!";
   auto clean = [](std::string t) {
     // invalid characters become underscores; a leading digit gets an underscore (like Excel)
@@ -296,8 +343,14 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
     if (!o.empty() && (std::isdigit(static_cast<unsigned char>(o[0])) || o[0] == '.')) o = "_" + o;
     // a label that reads as a cell or an R1C1 reference (Row1, C) gets an underscore after it (Excel 16, measured:
     // Row1_, C_)
+    // (R1C1 itself one before it: _R1C1)
     core::CellPos p;
-    if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
+    size_t k = 1;
+    while (k < o.size() && std::isdigit(static_cast<unsigned char>(o[k]))) ++k;
+    bool r1c1 = k < o.size() && (o[0] == 'R' || o[0] == 'r') && (o[k] == 'C' || o[k] == 'c');
+    for (size_t i = k + 1; r1c1 && i < o.size(); ++i) r1c1 = std::isdigit(static_cast<unsigned char>(o[i])) != 0;
+    if (r1c1) o = "_" + o;
+    else if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
     return o;
   };
   auto text = [&](uint32_t row, uint32_t col) {
@@ -316,9 +369,13 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
     out.push_back(NameDef{label, ref, -1});
   };
   if (top) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r0, c, a1(dr0, c, dr1, c));
-  if (bottom) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r1, c, a1(dr0, c, dr1, c));
   if (left) for (uint32_t row = dr0; row <= dr1; ++row) add(row, r.c0, a1(row, dc0, row, dc1));
+  if (bottom) for (uint32_t c = dc0; c <= dc1; ++c) add(r.r1, c, a1(dr0, c, dr1, c));
   if (right) for (uint32_t row = dr0; row <= dr1; ++row) add(row, r.c1, a1(row, dc0, row, dc1));
+  // a label in a corner names all the cells between (Excel 16, measured); the last definition of a name is the one kept
+  for (const auto& [on, row, col] : {std::tuple{top && left, r.r0, r.c0}, {top && right, r.r0, r.c1}, {bottom && left, r.r1, r.c0}, {bottom && right, r.r1, r.c1}}) {
+    if (on) add(row, col, a1(dr0, dc0, dr1, dc1));
+  }
   return out;
 }
 

@@ -112,7 +112,8 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
     return v.IsNumeric() ? v.AsDouble() - target : NAN;
   };
   const Value& v0 = GetValue(ch_sheet, ch_r, ch_c);
-  double x0 = v0.IsNumeric() ? v0.AsDouble() : 0;
+  const double start = v0.IsNumeric() ? v0.AsDouble() : 0;
+  double x0 = start;
   double f0 = f(x0);
   double best_x = x0, best_f = f0;
   if (std::isfinite(f0) && std::fabs(f0) <= tol) {
@@ -141,8 +142,48 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
       x1 = x2;
       f1 = f(x1);
     }
-    if (!res.found) f(best_x);  // leave the closest value found
-    else best_x = x1, best_f = f1;
+    if (res.found) best_x = x1, best_f = f1;
+    // The secant's steps left the solution (=EXP(A1) for 50 from 0 ran off to 1E+300, where Excel 16 finds 3.912): look for
+    // a change of sign on both sides of the start, farther and farther out, and halve the stretch that has one
+    if (!res.found) {
+      double lo = 0, flo = 0, hi = 0, fhi = 0;
+      bool bracket = false;
+      const double unit = std::max(0.01, std::fabs(start) * 0.1);
+      const double at_start = f(start);
+      double px[3] = {start, start, start}, pf[3] = {at_start, at_start, at_start};
+      for (int k = 0; k < 80 && !bracket && !res.found; ++k) {
+        for (int side = 0; side < (start != 0 ? 3 : 2) && !bracket; ++side) {  // above, below, and in toward 0
+          const double x = side == 2 ? start * std::pow(0.75, k + 1) : start + (side ? -1 : 1) * unit * std::pow(1.35, k);
+          const double y = f(x);
+          ++res.iterations;
+          if (!std::isfinite(y)) continue;
+          if (std::fabs(y) < std::fabs(best_f) || !std::isfinite(best_f)) best_x = x, best_f = y;
+          if (std::isfinite(pf[side]) && (y < 0) != (pf[side] < 0)) {
+            lo = px[side], flo = pf[side], hi = x, fhi = y;
+            bracket = true;
+          }
+          px[side] = x, pf[side] = y;
+        }
+        if (std::fabs(best_f) <= tol) res.found = true;
+      }
+      for (int it = 0; bracket && !res.found && it < 200; ++it) {
+        // (regula falsi when it lands well inside, else the middle)
+        double x = hi - fhi * (hi - lo) / (fhi - flo);
+        if (it % 2 || !(x > std::min(lo, hi) && x < std::max(lo, hi))) x = (lo + hi) / 2;
+        const double y = f(x);
+        ++res.iterations;
+        if (!std::isfinite(y)) break;
+        if (std::fabs(y) < std::fabs(best_f)) best_x = x, best_f = y;
+        if (std::fabs(y) <= tol) {
+          res.found = true;
+          break;
+        }
+        if ((y < 0) == (flo < 0)) lo = x, flo = y;
+        else hi = x, fhi = y;
+        if (lo == hi) break;
+      }
+      f(best_x);  // the solution, or the closest value found
+    }
   }
   res.value = best_x;
   res.result = (std::isfinite(best_f) ? best_f : 0) + target;
@@ -441,6 +482,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
     labels.push_back(key);
     return labels.size() - 1;
   };
+  // the labels in the order they show: one a later source adds goes before the label that follows it there, where that one is
+  // known already, else to the end (Excel 16, measured on 60 sets of sources: f,c with d,c,e is f,d,c,e)
+  std::vector<size_t> row_order, col_order;
+  auto place = [&](const std::vector<std::string>& list, bool first, std::vector<std::string>& labels, std::map<std::string, size_t>& idx, std::vector<size_t>& order) {
+    for (size_t i = 0; i < list.size(); ++i) {
+      if (idx.count(LowerAscii(list[i]))) continue;
+      auto at = order.end();
+      for (size_t k = i + 1; !first && k < list.size() && at == order.end(); ++k) {
+        if (auto it = idx.find(LowerAscii(list[k])); it != idx.end()) at = std::find(order.begin(), order.end(), it->second);
+      }
+      order.insert(at, slot(labels, idx, list[i]));
+    }
+  };
+  bool first_source = true;
   for (size_t si = 0; si < sources.size(); ++si) {
     const auto& [sh, rect0] = sources[si];
     const Sheet* s = S(sh);
@@ -451,6 +506,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       rect.c1 = std::min(rect.c1, std::max(rect.c0, s->used.c1));
     }
     const uint32_t r0 = rect.r0 + (top_row ? 1 : 0), c0 = rect.c0 + (left_col ? 1 : 0);
+    if (r0 <= rect.r1 && c0 <= rect.c1) {
+      std::vector<std::string> rows_here, cols_here;
+      for (uint32_t r = r0; r <= rect.r1; ++r) {
+        std::string l = left_col ? formula::FormatValue(s->GetValue(r, rect.c0), "General").text : std::to_string(r - r0);
+        if (!l.empty()) rows_here.push_back(std::move(l));
+      }
+      for (uint32_t c = c0; c <= rect.c1; ++c) {
+        std::string l = top_row ? formula::FormatValue(s->GetValue(rect.r0, c), "General").text : std::to_string(c - c0);
+        if (!l.empty()) cols_here.push_back(std::move(l));
+      }
+      place(rows_here, first_source, row_labels, row_index, row_order);
+      place(cols_here, first_source, col_labels, col_index, col_order);
+      first_source = false;
+    }
     for (uint32_t r = r0; r <= rect.r1; ++r) {
       const std::string rl = left_col ? formula::FormatValue(s->GetValue(r, rect.c0), "General").text : std::to_string(r - r0);
       if (left_col && rl.empty()) continue;
@@ -461,6 +530,20 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
         cells[{ri, ci}].push_back(Src{s->GetValue(r, c), sh, r, c, si});
       }
     }
+  }
+  {  // into the order they show
+    auto arrange = [](std::vector<std::string>& labels, const std::vector<size_t>& order, std::vector<size_t>* to) {
+      std::vector<std::string> out;
+      to->assign(labels.size(), 0);
+      for (const size_t k : order) (*to)[k] = out.size(), out.push_back(labels[k]);
+      labels = std::move(out);
+    };
+    std::vector<size_t> row_to, col_to;
+    arrange(row_labels, row_order, &row_to);
+    arrange(col_labels, col_order, &col_to);
+    std::map<std::pair<size_t, size_t>, std::vector<Src>> moved;
+    for (auto& [k, v] : cells) moved[{row_to[k.first], col_to[k.second]}] = std::move(v);
+    cells = std::move(moved);
   }
   auto aggregate = [&](const std::vector<Src>& vs) -> Value {
     std::vector<double> n;
@@ -613,7 +696,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
   const Sheet* cs = S(crit_sheet);
   if (!s) return false;
   Rect list = list0;
-  if (list.IsCell()) list = CurrentRegion(*s, list.r0, list.c0);
+  if (list.IsCell()) list = ListRegion(*s, list.r0, list.c0);
   if (s->has_used) list.r1 = std::min(list.r1, std::max(list.r0, s->used.r1));
   if (list.Rows() < 2) {
     if (error) *error = TR("The list range needs a header row and data.");
@@ -767,28 +850,59 @@ namespace {
 
 struct FfPart {
   // 0 constant, 1 token, 2 whole cell, 3 what follows a separator (text: it; index 0 its first, -1 its last one), 4 what
-  // comes before one
+  // comes before one, 5 what lies between a separator's first occurrence (text) and another's last one (text2), 6 the
+  // cell's capital letters
   int kind = 0;
-  std::string text;
+  std::string text, text2;
   int col = 0, index = 0;  // token index (negative = from the end)
   int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character
 };
 using FfProgram = std::vector<FfPart>;
 
+// Excel's words: runs of letters and runs of digits apart (1 from a1 gives 22 for b22), an apostrophe between letters
+// inside the word (o'neil), a comma or point between digits inside the number (1,000 and 7.5) (Excel 16, measured
+// 2026-12-02)
 std::vector<std::string> Tokens(const std::string& s) {
   std::vector<std::string> out;
   std::string cur;
-  auto word = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80; };
-  for (unsigned char c : s) {
-    if (word(c)) {
+  int cur_kind = 0;  // 1 letters, 2 digits
+  auto kind = [](unsigned char c) { return (c >= '0' && c <= '9') ? 2 : ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80) ? 1 : 0; };
+  for (size_t i = 0; i < s.size(); ++i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    int k = kind(c);
+    const int next = i + 1 < s.size() ? kind(static_cast<unsigned char>(s[i + 1])) : 0;
+    if (k == 0 && !cur.empty() && ((c == '\'' && cur_kind == 1 && next == 1) || ((c == ',' || c == '.') && cur_kind == 2 && next == 2))) k = cur_kind;
+    if (k != 0 && k == cur_kind) {
       cur += static_cast<char>(c);
-    } else if (!cur.empty()) {
-      out.push_back(cur);
-      cur.clear();
+      continue;
     }
+    if (!cur.empty()) out.push_back(cur);
+    cur.clear();
+    cur_kind = k;
+    if (k != 0) cur += static_cast<char>(c);
   }
   if (!cur.empty()) out.push_back(cur);
   return out;
+}
+
+// the capital letters of a text (ASCII): JS from John Smith, MJW from Mary Jane Watson, none from ann o'neil
+std::string Capitals(const std::string& s) {
+  std::string o;
+  for (const char ch : s) {
+    if (ch >= 'A' && ch <= 'Z') o += ch;
+  }
+  return o;
+}
+
+// what lies between the first `a` and the last `b` after it: acme from john.smith@acme.com, bank.com from
+// lee.chen@bank.com.tw (Excel 16, measured 2026-12-02)
+bool Between(const std::string& whole, const std::string& a, const std::string& b, std::string* out) {
+  const size_t i = whole.find(a);
+  if (i == std::string::npos) return false;
+  const size_t j = whole.rfind(b);
+  if (j == std::string::npos || j < i + a.size()) return false;
+  *out = whole.substr(i + a.size(), j - i - a.size());
+  return !out->empty();
 }
 
 std::string Xf(const std::string& s, int xf) {
@@ -839,6 +953,14 @@ bool RunProgram(const FfProgram& p, const std::vector<std::string>& src, std::st
       *out += Xf(src[static_cast<size_t>(part.col)], part.xf);
       continue;
     }
+    if (part.kind == 5 || part.kind == 6) {
+      std::string piece;
+      if (part.kind == 6) piece = Capitals(src[static_cast<size_t>(part.col)]);
+      else if (!Between(src[static_cast<size_t>(part.col)], part.text, part.text2, &piece)) return false;
+      if (piece.empty()) return false;
+      *out += Xf(piece, part.xf);
+      continue;
+    }
     if (part.kind == 3 || part.kind == 4) {
       const std::string& whole = src[static_cast<size_t>(part.col)];
       const size_t at = part.index == 0 ? whole.find(part.text) : whole.rfind(part.text);
@@ -870,7 +992,11 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
       const int n = static_cast<int>(toks.size());
       for (int xf = 0; xf <= 4; ++xf) {
         const std::string whole = Xf(src[static_cast<size_t>(col)], xf);
-        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, col, 0, xf}, whole.size()});
+        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
+        if (xf == 0) {
+          const std::string caps = Capitals(src[static_cast<size_t>(col)]);
+          if (caps.size() > 1 && out.compare(i, caps.size(), caps) == 0) at[i].push_back(Cand{FfPart{6, {}, {}, col, 0, 0}, caps.size()});
+        }
         // what follows (comes before) a separator's first or last occurrence: the domain after "@" (Excel 16, measured
         // 2026-11-28: x.com from a@x.com gives mail.tw for c.d@mail.tw, where tokens gave d.tw)
         const std::string& raw_src = src[static_cast<size_t>(col)];
@@ -882,15 +1008,25 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
             const size_t pos = which == 0 ? raw_src.find(sep) : raw_src.rfind(sep);
             for (const int kind : {3, 4}) {
               const std::string piece = Xf(kind == 3 ? raw_src.substr(pos + 1) : raw_src.substr(0, pos), xf);
-              if (!piece.empty() && out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{kind, sep, col, which, xf}, piece.size()});
+              if (!piece.empty() && out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{kind, sep, {}, col, which, xf}, piece.size()});
             }
+          }
+          // what lies between it and another separator's last occurrence
+          for (size_t q2 = 0; xf != 4 && q2 < raw_src.size(); ++q2) {
+            const auto ch2 = static_cast<unsigned char>(raw_src[q2]);
+            if (ch2 >= 0x80 || std::isalnum(ch2) || raw_src.find(raw_src[q2]) != q2) continue;
+            const std::string sep2(1, raw_src[q2]);
+            std::string piece;
+            if (!Between(raw_src, sep, sep2, &piece)) continue;
+            piece = Xf(piece, xf);
+            if (out.compare(i, piece.size(), piece) == 0) at[i].push_back(Cand{FfPart{5, sep, sep2, col, 0, xf}, piece.size()});
           }
         }
         for (int k = 0; k < n; ++k) {
           const std::string t = Xf(toks[static_cast<size_t>(k)], xf);
           if (t.empty() || out.compare(i, t.size(), t) != 0) continue;
-          at[i].push_back(Cand{FfPart{1, {}, col, k, xf}, t.size()});
-          at[i].push_back(Cand{FfPart{1, {}, col, k - n, xf}, t.size()});
+          at[i].push_back(Cand{FfPart{1, {}, {}, col, k, xf}, t.size()});
+          at[i].push_back(Cand{FfPart{1, {}, {}, col, k - n, xf}, t.size()});
         }
       }
     }
@@ -912,7 +1048,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
     while (i + n < out.size() && (static_cast<unsigned char>(out[i + n]) & 0xC0) == 0x80) ++n;
     const bool merge = !cur.empty() && cur.back().kind == 0;
     if (merge) cur.back().text += out.substr(i, n);
-    else cur.push_back(FfPart{0, out.substr(i, n), 0, 0, 0});
+    else cur.push_back(FfPart{0, out.substr(i, n), {}, 0, 0, 0});
     walk(i + n);
     if (merge) cur.back().text.resize(cur.back().text.size() - n);
     else cur.pop_back();
@@ -930,6 +1066,10 @@ double Score(const FfProgram& p) {
       for (const char ch : part.text) s += std::isalnum(static_cast<unsigned char>(ch)) ? 3.0 : 2.0;
     }
     if (part.kind == 3 || part.kind == 4) s += 0.2;  // a token first when both read the example
+    // between two separators: before a token counted to the middle (example from mary@example.org, US from BRK/B US
+    // Equity, measured), after one at either end
+    if (part.kind == 5) s += 0.08;
+    if (part.kind == 6) s += 0.15;  // the capitals after a token that reads the same (TW from 2330.TW is the last token)
     // a token at either end beats one counted to the middle, and counting from the start beats counting from the end
     // (Excel 16, measured: "2330" from "Taiwan Semi (2330)" gives "2454" for "MediaTek (2454)", "Smith" from "John
     // Smith" gives "Lee" for "Mary Ann Lee", "John" gives "Mary")
@@ -945,9 +1085,11 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
                              bool dry_run) {
   const Sheet* s = S(sheet);
   if (!s) return 0;
-  // the data next to the column: the current region around it (including the columns on both sides)
+  // the data next to the column: the current region around it, which takes in the columns on both sides that touch
+  // it. A blank column between is the region's end: Excel 16 refuses to fill from data two columns away (measured
+  // 2026-12-03); the region of the blank cell beside it was added, and a number typed under =1+2 two columns from a
+  // date and a time became the time's minutes on Enter
   Rect region = CurrentRegion(*s, r, c);
-  if (c > 0 && region.c0 == c) region = CurrentRegion(*s, r, c - 1).Union(region);
   if (region.c0 > c || region.c1 < c) region = region.Union(Rect::Cell(r, c));
   // the live preview, asked as a person types, reads the rows around the entry only: over a region of many rows
   // (each cell made text) it kept the engine a minute, and the typing behind it waited (chaos seed 6821). Ctrl+E
@@ -979,6 +1121,8 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
   };
   std::vector<Row> examples, todo;
   for (uint32_t row = region.r0; row <= region.r1; ++row) {
+    // a formula is neither an example nor filled (Excel 16, measured 2026-12-03: =1+2 above isn't an example)
+    if (s->GetFormula(row, c)) continue;
     Row x{row, {}, text(row, c)};
     bool any = false;
     for (uint32_t k : src_cols) {

@@ -15,25 +15,25 @@ macros commonly read or set; **low**: the rest.
 
 ## Summary
 
-1149 of Excel's 1996 members are YCGrid's, 439 are not planned and 408 are open gaps (24 high, 100 medium, 284 low).
+1178 of Excel's 1996 members are YCGrid's, 439 are not planned and 379 are open gaps (14 high, 91 medium, 274 low).
 
 | Object | Excel's members | YCGrid has | Not planned | Gaps: high | medium | low |
 |---|---|---|---|---|---|---|
-| Application | 263 | 113 | 102 | 16 | 25 | 7 |
+| Application | 263 | 124 | 102 | 6 | 24 | 7 |
 | Workbook | 183 | 51 | 96 | 2 | 17 | 17 |
 | Workbooks | 13 | 6 | 5 | 1 | 0 | 1 |
-| Worksheet | 87 | 71 | 10 | 0 | 4 | 2 |
+| Worksheet | 87 | 72 | 10 | 0 | 3 | 2 |
 | Sheets | 17 | 7 | 1 | 5 | 3 | 1 |
-| Window | 69 | 44 | 6 | 0 | 8 | 11 |
+| Window | 69 | 45 | 6 | 0 | 7 | 11 |
 | Windows | 10 | 8 | 1 | 0 | 0 | 1 |
 | Pane | 13 | 9 | 1 | 0 | 2 | 1 |
 | Panes | 5 | 3 | 1 | 0 | 0 | 1 |
-| Range | 199 | 147 | 34 | 0 | 6 | 12 |
+| Range | 199 | 148 | 34 | 0 | 6 | 11 |
 | Areas | 5 | 3 | 1 | 0 | 0 | 1 |
-| Font | 18 | 14 | 1 | 0 | 1 | 2 |
-| Interior | 14 | 9 | 1 | 0 | 0 | 4 |
+| Font | 18 | 15 | 1 | 0 | 0 | 2 |
+| Interior | 14 | 10 | 1 | 0 | 0 | 3 |
 | Border | 9 | 7 | 1 | 0 | 0 | 1 |
-| Borders | 12 | 6 | 1 | 0 | 4 | 1 |
+| Borders | 12 | 10 | 1 | 0 | 0 | 1 |
 | Characters | 10 | 7 | 2 | 0 | 0 | 1 |
 | Style | 30 | 21 | 2 | 0 | 6 | 1 |
 | CellFormat | 19 | 11 | 1 | 0 | 6 | 1 |
@@ -41,15 +41,15 @@ macros commonly read or set; **low**: the rest.
 | Names | 6 | 4 | 1 | 0 | 0 | 1 |
 | Comment | 10 | 9 | 1 | 0 | 0 | 0 |
 | Hyperlink | 16 | 8 | 2 | 0 | 0 | 6 |
-| Validation | 21 | 17 | 1 | 0 | 0 | 3 |
-| FormatCondition | 24 | 18 | 1 | 0 | 0 | 5 |
+| Validation | 21 | 18 | 1 | 0 | 0 | 2 |
+| FormatCondition | 24 | 20 | 1 | 0 | 0 | 3 |
 | FormatConditions | 13 | 10 | 1 | 0 | 0 | 2 |
 | AutoFilter | 9 | 6 | 1 | 0 | 0 | 2 |
 | Filter | 8 | 5 | 1 | 0 | 0 | 2 |
 | Sort | 11 | 9 | 1 | 0 | 0 | 1 |
 | SortFields | 8 | 6 | 1 | 0 | 0 | 1 |
 | Outline | 7 | 5 | 1 | 0 | 0 | 1 |
-| PageSetup | 48 | 44 | 1 | 0 | 0 | 3 |
+| PageSetup | 48 | 45 | 1 | 0 | 0 | 2 |
 | HPageBreak | 8 | 5 | 1 | 0 | 0 | 2 |
 | Error | 5 | 3 | 1 | 0 | 0 | 1 |
 | Errors | 4 | 2 | 1 | 0 | 0 | 1 |
@@ -58,8 +58,8 @@ macros commonly read or set; **low**: the rest.
 | ListObject | 41 | 25 | 12 | 0 | 0 | 4 |
 | ListColumn | 11 | 8 | 2 | 0 | 0 | 1 |
 | ListRow | 6 | 4 | 1 | 0 | 0 | 1 |
-| Chart | 98 | 50 | 13 | 0 | 4 | 31 |
-| ChartObject | 30 | 20 | 1 | 0 | 1 | 8 |
+| Chart | 98 | 54 | 13 | 0 | 3 | 28 |
+| ChartObject | 30 | 21 | 1 | 0 | 1 | 7 |
 | Series | 64 | 34 | 11 | 0 | 5 | 14 |
 | Axis | 53 | 40 | 1 | 0 | 0 | 12 |
 | Shapes | 24 | 15 | 6 | 0 | 0 | 3 |
@@ -72,7 +72,7 @@ macros commonly read or set; **low**: the rest.
 | SlicerCache | 29 | 18 | 4 | 0 | 0 | 7 |
 | SparklineGroup | 21 | 17 | 1 | 0 | 0 | 3 |
 | Scenario | 13 | 10 | 1 | 0 | 0 | 2 |
-| **All** | 1996 | 1149 | 439 | 24 | 100 | 284 |
+| **All** | 1996 | 1178 | 439 | 14 | 91 | 274 |
 
 ## Open gaps
 
@@ -80,13 +80,12 @@ macros commonly read or set; **low**: the rest.
 
 - **Application**: `DisplayInsertOptions`, `DisplayPasteOptions`, `FlashFillMode`, `QuickAnalysis`, `SpellingOptions`
 
-### High: Set in the first lines of ported macros (Application raises on a member it doesn't know, so the macro stops there) (5)
+### High: Set in the first lines of ported macros (Application raises on a member it doesn't know, so the macro stops there) (1)
 
-- **Application**: `AskToUpdateLinks`, `DisplayCommentIndicator`, `EnableAnimations`, `PrintCommunication`, `Visible`
+- **Application**: `DisplayCommentIndicator`
 
-### High: Common in macros: the global cells and windows through Application, workbook and sheet commands YCGrid has in its UI (14)
+### High: Common in macros: the global cells and windows through Application, workbook and sheet commands YCGrid has in its UI (8)
 
-- **Application**: `Cells`, `Columns`, `PathSeparator`, `Range`, `Rows`, `Windows`
 - **Workbook**: `CreateForecastSheet`, `NewWindow`
 - **Workbooks**: `Close`
 - **Sheets**: `Copy`, `Delete`, `Move`, `PrintOut`, `Visible`
@@ -98,25 +97,23 @@ macros commonly read or set; **low**: the rest.
 - **Window**: `AutoFilterDateGrouping`, `GridlineColorIndex`
 - **AutoCorrect**: `AutoExpandListRange`, `AutoFillFormulasInLists`
 
-### Medium: Commonly read or set by macros (72)
+### Medium: Commonly read or set by macros (63)
 
-- **Application**: `Build`, `ConvertFormula`, `Hwnd`, `OnRepeat`, `OnUndo`, `OperatingSystem`, `OrganizationName`, `ProductCode`, `SendKeys`, `Value`
+- **Application**: `Build`, `ConvertFormula`, `Hwnd`, `OnRepeat`, `OnUndo`, `OrganizationName`, `ProductCode`, `SendKeys`, `Value`
 - **Workbook**: `ActiveChart`, `ChangeFileAccess`, `DefaultPivotTableStyle`, `DeleteNumberFormat`, `FileFormat`, `OpenLinks`, `ShowPivotTableFieldList`, `Windows`
-- **Worksheet**: `CheckSpelling`, `PasteSpecial`, `StandardHeight`, `Type`
+- **Worksheet**: `CheckSpelling`, `PasteSpecial`, `StandardHeight`
 - **Sheets**: `HPageBreaks`, `PrintPreview`, `VPageBreaks`
-- **Window**: `ActiveChart`, `Index`, `PrintOut`, `PrintPreview`, `TabRatio`, `Type`
+- **Window**: `Index`, `PrintOut`, `PrintPreview`, `TabRatio`, `Type`
 - **Pane**: `PointsToScreenPixelsX`, `PointsToScreenPixelsY`
 - **Range**: `NavigateArrow`, `PageBreak`, `PrintPreview`, `SortSpecial`, `UseStandardHeight`, `UseStandardWidth`
-- **Font**: `ThemeFont`
-- **Borders**: `ColorIndex`, `ThemeColor`, `TintAndShade`, `Value`
 - **Style**: `AddIndent`, `MergeCells`, `NumberFormatLocal`, `Orientation`, `ShrinkToFit`, `Value`
 - **CellFormat**: `AddIndent`, `HorizontalAlignment`, `MergeCells`, `NumberFormatLocal`, `Orientation`, `VerticalAlignment`
-- **Chart**: `FullSeriesCollection`, `PageSetup`, `PrintOut`, `PrintPreview`
+- **Chart**: `PageSetup`, `PrintOut`, `PrintPreview`
 - **ChartObject**: `Visible`
 - **Series**: `FormulaLocal`, `FormulaR1C1`, `FormulaR1C1Local`, `PlotOrder`, `Type`
 - **Shape**: `Chart`, `Child`, `ControlFormat`, `FormControlType`, `GroupItems`, `ParentGroup`
 
-### Low: Parent and Application on every object (the object each one belongs to, and the Application) (57)
+### Low: Parent and Application on every object (the object each one belongs to, and the Application) (56)
 
 - **Application**: `Parent`
 - **Workbook**: `Parent`
@@ -152,7 +149,6 @@ macros commonly read or set; **low**: the rest.
 - **ListObjects**: `Parent`
 - **ListColumn**: `Parent`
 - **ListRow**: `Parent`
-- **Chart**: `Parent`
 - **ChartObject**: `Application`, `Parent`
 - **Series**: `Application`, `Parent`
 - **Axis**: `Application`, `Parent`
@@ -166,25 +162,24 @@ macros commonly read or set; **low**: the rest.
 - **SparklineGroup**: `Parent`
 - **Scenario**: `Parent`
 
-### Low: Rarely used members of objects YCGrid has (227)
+### Low: Rarely used members of objects YCGrid has (218)
 
 - **Application**: `ActiveProtectedViewWindow`, `ClipboardFormats`, `DoubleClick`, `PivotTableSelection`, `PreviousSelections`, `UserControl`
 - **Workbook**: `ActiveSlicer`, `CaseSensitive`, `Colors`, `CommandBars`, `DefaultSlicerStyle`, `DefaultTimelineStyle`, `ExternalCodeServiceTimeout`, `Final`, `InactiveListBorderVisible`, `PivotTables`, `ResetColors`, `ShowPivotChartActiveFields`, `ToggleFormsDesign`, `UpdateFromFile`, `UseWholeCellCriteria`, `UseWildcards`
 - **Worksheet**: `CustomProperties`, `PrintedCommentPages`
 - **Window**: `DisplayWhitespace`, `EnableResize`, `Hwnd`, `PointsToScreenPixelsX`, `PointsToScreenPixelsY`, `RangeFromPoint`, `ScrollWorkbookTabs`, `SplitHorizontal`, `SplitVertical`, `WindowNumber`
-- **Range**: `AddIndent`, `AllowEdit`, `ApplyOutlineStyles`, `AutoComplete`, `CalculateRowMajorOrder`, `Formula2Local`, `Formula2R1C1Local`, `FunctionWizard`, `ListHeaderRows`, `LocationInTable`, `Parse`, `SavedAsArray`
+- **Range**: `AllowEdit`, `ApplyOutlineStyles`, `AutoComplete`, `CalculateRowMajorOrder`, `Formula2Local`, `Formula2R1C1Local`, `FunctionWizard`, `ListHeaderRows`, `LocationInTable`, `Parse`, `SavedAsArray`
 - **Font**: `Background`
-- **Interior**: `InvertIfNegative`, `PatternThemeColor`, `PatternTintAndShade`
+- **Interior**: `InvertIfNegative`, `PatternThemeColor`
 - **Name**: `ValidWorkbookParameter`
 - **Hyperlink**: `CreateNewDocument`, `EmailSubject`, `Name`, `Shape`, `Type`
-- **Validation**: `IMEMode`
-- **FormatCondition**: `Modify`, `PTCondition`, `ScopeType`
-- **PageSetup**: `PrintNotes`, `PrintQuality`
+- **FormatCondition**: `ScopeType`
+- **PageSetup**: `PrintNotes`
 - **HPageBreak**: `DragOff`
 - **AutoCorrect**: `CapitalizeNamesOfDays`, `CorrectCapsLock`, `CorrectSentenceCap`, `DisplayAutoCorrectOptions`, `TwoInitialCapitals`
 - **ListObject**: `Active`, `Comment`, `InsertRowRange`, `SourceType`
-- **Chart**: `CategoryLabelLevel`, `ChartObjects`, `CheckSpelling`, `ClearToMatchColorStyle`, `Evaluate`, `GetChartElement`, `GetProperty`, `Hyperlinks`, `Next`, `Paste`, `Previous`, `PrintedCommentPages`, `Protect`, `ProtectContents`, `ProtectData`, `ProtectDrawingObjects`, `ProtectFormatting`, `ProtectSelection`, `ProtectionMode`, `SaveAs`, `SeriesNameLevel`, `SetBackgroundPicture`, `SetProperty`, `ShowAxisFieldButtons`, `ShowDataLabelsOverMaximum`, `ShowExpandCollapseEntireFieldButtons`, `ShowLegendFieldButtons`, `ShowReportFilterFieldButtons`, `ShowValueFieldButtons`, `Unprotect`
-- **ChartObject**: `Index`, `ProtectChartObject`, `RoundedCorners`, `Shadow`, `ShapeRange`, `ZOrder`
+- **Chart**: `CategoryLabelLevel`, `ChartObjects`, `CheckSpelling`, `ClearToMatchColorStyle`, `Evaluate`, `GetChartElement`, `GetProperty`, `Hyperlinks`, `Paste`, `PrintedCommentPages`, `Protect`, `ProtectContents`, `ProtectData`, `ProtectDrawingObjects`, `ProtectFormatting`, `ProtectSelection`, `ProtectionMode`, `SaveAs`, `SeriesNameLevel`, `SetBackgroundPicture`, `SetProperty`, `ShowAxisFieldButtons`, `ShowDataLabelsOverMaximum`, `ShowExpandCollapseEntireFieldButtons`, `ShowLegendFieldButtons`, `ShowReportFilterFieldButtons`, `ShowValueFieldButtons`, `Unprotect`
+- **ChartObject**: `Index`, `ProtectChartObject`, `RoundedCorners`, `Shadow`, `ZOrder`
 - **Series**: `ClearFormats`, `Copy`, `GetProperty`, `InvertColorIndex`, `LeaderLines`, `MarkerBackgroundColorIndex`, `MarkerForegroundColorIndex`, `Paste`, `PlotColorIndex`, `SetProperty`, `Shadow`, `ValueSortOrder`
 - **Axis**: `Border`, `CategorySortOrder`, `GetProperty`, `Height`, `Left`, `MinorUnitScale`, `SetProperty`, `Top`, `Type`, `Width`
 - **Shapes**: `AddLabel`

@@ -367,3 +367,30 @@ TEST_CASE("The dependents of a cell an array formula reads are every cell of the
   const auto g2 = yctest::Doc::P("G2");
   CHECK(std::any_of(direct.begin(), direct.end(), [&](const Rect& x) { return x.Contains(g2.row, g2.col); }));
 }
+
+TEST_CASE("Defining, changing or deleting a name calculates what uses it, through the names that read it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::string err;
+  t.Set("A1", "5");
+  t.Set("B1", "=Rate*2");  // #NAME? until Rate exists
+  t.Set("B2", "=Double(3)");
+  t.Set("B3", "=Wide+1");  // Wide reads Rate
+  t.Set("B4", "=A1+1");  // uses no name
+  CHECK(t.T("B1") == "#NAME?");
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Wide", "=Rate*10", -1}, &err));
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "=Sheet1!$A$1", -1}, &err));
+  CHECK(t.N("B1") == 10);
+  CHECK(t.N("B3") == 51);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Double", "=LAMBDA(x,x*2)", -1}, &err));
+  CHECK(t.N("B2") == 6);  // a name called as a function
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "=Sheet1!$A$1*2", -1}, &err));  // changed
+  CHECK(t.N("B1") == 20);
+  CHECK(t.N("B3") == 101);
+  REQUIRE(t.d.DeleteName("Rate", -1));
+  t.d.Recalc();
+  CHECK(t.T("B1") == "#NAME?");
+  CHECK(t.T("B3") == "#NAME?");
+  CHECK(t.N("B4") == 6);
+  (void)sh;
+}

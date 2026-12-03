@@ -21,6 +21,29 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
   of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
   with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
+- `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
+  added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
+  their cells, row by row; a macro that reads them by number meets them in another order.
+- Cut of part of a conditional format's range: Excel 16 decides cell by cell whether a cell stays in the rule (its
+  formula read from it is still the rule's), so a rule `=A2>5` over A1:A10 with A1:A3 cut to E1 keeps E1:E2 and gives
+  E3 a rule of its own (and A3 one when A4:A5 is cut, measured 2026-12-02); YCGrid decides for the cut part as a whole.
+- Ctrl+' / Ctrl+Shift+" into a cell under an empty one, then Enter or an arrow: Excel 16 makes it an Undo step though
+  nothing changes, and Ctrl+Z then selects that cell; YCGrid makes no step for an entry of nothing (measured by keys
+  2026-12-03, marked known in tests/data/excel_keys_measured.json).
+- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
+  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
+  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
+  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02). One source cell fills cell by
+  cell in Excel too, and a formula with another reference that is `#REF!` in every filled cell (`=B2*2+A2`) does as
+  well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay on the sheet agree (macro_diff seed 411, 2026-12-03).
+- Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
+  empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
+  (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
+- A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
+  unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
+  merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
+- `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
+  `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
   B2:D3 and then raises in Excel 16, the locked cells left; YCGrid refuses the whole write and changes nothing, as its
   UI refuses typing over locked cells. `CurrentRegion` and `Range.Dependents` raise on such a sheet in Excel, and work
@@ -44,16 +67,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Formulas: a name read through a sheet (`Data!Rate`, or `Data!A` a Replace made of `Data!A1`) whose sheet is deleted
   is the workbook's name in Excel 16 (`=SUM(Book1!A:A3)`, #NAME? while no such name exists; measured 2026-11-21);
   YCGrid makes it #REF! (`=SUM(#REF!:A3)`).
-- Table Design > Total Row off and on again: Excel 16 brings back a formula typed into the totals row (`=MAX(D3:D6)`,
-  its `totalsRowFunction` "custom"), measured 2026-11-28; YCGrid brings back the functions chosen in the row's lists
-  and the labels, and puts the column's default (`SUBTOTAL(109,...)`) where a typed formula was. Keeping it needs the
-  formula in `TableColumn` (a `.ycg` field) walked by `model/ref_texts.h` as the table's cells move: to decide.
-- Review > New Note (Shift+F2): Excel 16 starts the note's text with the author's name in bold and a line break
-  (`UserName:` then the typing), and `Comment.Text` reads it back with that line (measured by keys 2026-11-28; a note made
-  by `AddComment("abc")` has none, its `Author` still the user). YCGrid keeps the author apart (`CellNote::author`) and
-  draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
-  line and the line can't be edited away. Matching it needs the author line kept as the note's own text, with its
-  bold run, in the model and the `.ycg` file: to decide.
 - Home > Fill and `Range.AutoFill` without a type, filled sideways from one column (each line a single cell): Excel 16
   copies a number from one cell (`B2` to `B2:D2`, `B2:B6` to `B2:D6`, `B1:B6` with a text in B1) but makes a series
   when the column is `h` over one number (`B1:B2` to `B1:D2` gives 21, 22) or a whole column (`B:B` to `B:D`, with or
@@ -62,6 +75,27 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Typing an amount into a percent cell (`$7` into a `0%` cell): Excel 16 divides it too and gives it the currency
   format (0.07, shown `$0`; `-$5` is -0.05), measured by keys 2026-11-29; YCGrid stores 7 in the currency format, as
   typed into any other cell. Rare, and Excel's result looks like an accident of its automatic percent entry: to decide.
+- A formula typed that closes a cycle shows its range's first error in Excel 16 when the error comes before its own
+  cell in reading order (`=SUM(B:D)` in B3 with `#REF!` in C2 is #REF!: SUM stops there and never reads B3); YCGrid
+  finds the cycle when it reads the range and shows 0 (key_diff seed 7600). Deep in how ranges are read; rare.
+- `Selection.Insert(Shift:=xlToRight)` over several areas of which one is a merged cell beside the others
+  (`$A$1:$C$3,$D$1:$E$5,$A$4:$B$4,...`) shifts the rows beside the merged cell by the other areas only in Excel 16; YCGrid
+  adds the merged cell's width too (macro_diff seed 402, left out of the kept cases). Rare.
+- Charts: a block whose first row and first column are both wholly blank (blank, blank, blank / blank, H, 1 / blank,
+  a, 2) takes one row and one column of labels in Excel 16 (two series by rows, B2:C2 and B3:C3), where YCGrid's
+  blank corner takes every blank under and beside it (data_diff seed 903, measured on a new sheet 2026-12-03).
+- Charts: a bubble chart over a block other than X | Y | sizes columns with rows (one row, two columns, three rows,
+  four columns of one row) groups its lines another way in Excel 16: it plots three rows by rows (X, Y, sizes),
+  pairs four columns of one row as Y and sizes without X, and takes a text or date first cell as a Y value
+  (data_diff seed 902 and a probe of 19 layouts, 2026-12-03, `--queries`); YCGrid takes the first column as X and
+  every other column as a series with the next as its sizes. The usual X | Y | sizes table matches. The rule is
+  measured from a few layouts only: to measure more before matching it.
+- `Range.AutoFill` from cells that cut a merged cell: Excel 16 raises in some layouts and fills the cells past the
+  merged one in others (a fill right of D3:D4 inside B3:D4 to E3:E4 empties E3:E4; a fill left of D2:E2 through
+  E2:F2 changes nothing without an error); YCGrid always refuses ("We can't do that to a merged cell."). Six layouts
+  measured (data_diff seeds 901 and 902) show no single rule yet.
+- Data > Subtotal by a column whose cells are all blank: Excel 16 adds the grand total only and puts its row at outline
+  level 2, with the rows above it (data_diff seed 902); YCGrid puts it at level 1. One measured case.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard
@@ -71,10 +105,36 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- A plain formula reading a value of an array entered with Ctrl+Shift+Enter that reads the formula back: Excel 16
+  settles them value by value when the value read doesn't read the formula (`=SUM(2:2)` in A4 through `{=A1:A4*2}` in
+  D1:D4 is 13, no circular reference), and finds a cycle by the reads that happen (`=VLOOKUP(A1,A1:C9,2,FALSE)` in B2,
+  its own cell in the range, is none either), where YCGrid reports a circular reference. Kept: it needs Excel's cycles found read by read (a lookup over its own
+  cell is none) and each cycle settled apart; a first try broke other cycles (doc_fuzz 24012051213, 24012292253) and
+  was taken back, and it only arises with legacy Ctrl+Shift+Enter arrays reading a formula that reads them back
+  (measured 2026-12-02).
+- Flash Fill of a ticker from Bloomberg-style names: `AAPL` from `AAPL US Equity` gives `2330` for `2330 TT Equity`
+  (Excel 16 gives `2330 TT`, everything up to the first word in capitals), and a date's `05` finds no pattern where
+  Excel gives the date's last digit (measured 2026-12-02). Excel's answers there are of no use to a trader.
+
+- Values or formulas written (or pasted from a corner outside it) over a whole table keep the table, which takes the new
+  headers and rows: Excel deletes the table there (measured 2026-12-02). Scripts refresh a table by writing its block
+  again, and formulas that name it, its slicers and its charts stay.
+- `Range.RemoveDuplicates` of one cell acts on the list around that cell: Excel's acts on the list around the active cell,
+  whatever cell the range is (measured 2026-12-02).
 - `Range.Text` gives a number's formatted text whatever its column's width: Excel's gives what the cell shows
   there (`1E+09`, `####` in a narrow column, measured 2026-11-27). What fits depends on the window's fonts, zoom and
   screen scale, and a script reads `Text` for the formatted value; the sheet itself shows Excel's text.
 
+- Dates grouped in a PivotTable keep the names of Excel 2016 to 2021: the field itself shows the finest period and the
+  others are `Quarters` and `Years`. The current Excel 16 makes a field a period (`Months (Date)`, `Years (Date)`) and
+  leaves the field ungrouped beside them (measured 2026-12-02); the items and totals are the same.
+- `Range.FillLeft` of formulas moves each by its own distance: `=B2*C2` in D2 filled over B2:D2 is `=A2*B2` in C2, where
+  Excel 16 writes `=#REF!*B2` there (measured 2026-11-29, whatever is beside it).
+- `Range.Sort` of a table without `Header` sorts its data rows; Excel 16 sorts the header row in with them.
+- Ties in a PivotTable's sort by values keep their label order; Excel 16's sort isn't stable.
+- AutoSum over some of a table's data cells (B3:D3 or B3:B5 of A1:D6) puts the totals beside or under them. Excel 16
+  writes `=SUBTOTAL(109,B2)` over the data selected, a calculated column too (measured by keys 2026-12-01): the numbers
+  are gone.
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
   formula (CSV injection). A number of more than 15 significant digits opens as an exact Decimal (PLAN 5.2a),
@@ -129,6 +189,16 @@ These are not differences to fix; they stay:
 - A range typed down 1,048,576 rows (`=SUM(B1:C1048576)`) stays as typed; Excel writes it back as whole columns
   (`=SUM(B:C)`, measured). A YCGrid sheet may grow past Excel's 1,048,576 rows, where the two mean different cells.
   (A range across the whole width does become whole rows, as in Excel: `A1:XFD2` is `1:2`.)
+- Table Design > Total Row off and on again: Excel 16 brings back a formula typed into the totals row (`=MAX(D3:D6)`,
+  its `totalsRowFunction` "custom"), measured 2026-11-28; YCGrid brings back the functions chosen in the row's lists
+  and the labels, and puts the column's default (`SUBTOTAL(109,...)`) where a typed formula was. Kept: a typed
+  formula in a totals row is rare, switching the row off and on rarer, and Undo brings it back.
+- Review > New Note (Shift+F2): Excel 16 starts the note's text with the author's name in bold and a line break
+  (`UserName:` then the typing), and `Comment.Text` reads it back with that line (measured by keys 2026-11-28; a note made
+  by `AddComment("abc")` has none, its `Author` still the user). YCGrid keeps the author apart (`CellNote::author`) and
+  draws it in bold on top, so the box looks the same, but `Comment.Text` of a note typed in the UI has no author
+  line and the line can't be edited away. Kept: the box looks the same, and a script
+  that reads a note gets what was typed.
 - Home > Share (screenshots of cells, sheets and windows) and Ctrl+Shift+S.
 - Page Layout > Print group (Print, Export to PDF).
 - View > Freeze Center Columns, the Python group, containers and layouts; the Trading and Developer > Code groups.
@@ -176,6 +246,15 @@ YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windo
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 
+- Which date and time formats a typed entry replaces: a cell in one of Excel's built-in date / time formats takes the
+  entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
+  28 formats). The built-ins are the region's: Taiwan's are yyyy/m/d, hh:mm, hh:mm:ss, m/d/yy, d-mmm, mmm-yy, mm:ss,
+  so m/d/yyyy, h:mm, h:mm:ss and h:mm AM/PM keep their format there, where US Excel's built-ins (YCGrid's) replace them.
+- A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
+  second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
+  (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
+- A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
+  quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'
   own designators there; YCGrid takes US Excel's `AM` / `PM` / `a` / `p` (measured 2026-11-27). The word before the
   time (`上午 9:30`, as Taiwan's Excel shows times) is text in both.
@@ -234,6 +313,11 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Access keys (Alt + a letter, or the letter alone off a text box) for the remaining options of dialogs (decided
+  2026-12-01): Paste Special, Insert and Delete, Go To and Go To Special, Find and Replace, Sort, Remove Duplicates, Text to
+  Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
+  about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
+  dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
 - Trading code in YCGrid (decided 2026-11-29, [ADR 0015](adr/0015-trading-code-is-the-developers.md)): a market data
   feed handler, a bar builder, a market simulator or backtester, an order manager, a risk manager, positions and P&L.
   YCGrid is the screen and its speed; no one version fits every market (0.001 BTC or whole lots, tick tables,

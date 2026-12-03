@@ -125,7 +125,7 @@ void TileMemFree(void* m, size_t bytes) noexcept {
   if (!kept) ::operator delete(m, kTileAlign);
 }
 
-void Sheet::ComputeUsedRange() {
+void Sheet::ComputeUsedRange(bool with_lines) {
   has_used = false;
   auto add = [this](uint32_t r, uint32_t c) {
     if (!has_used) {
@@ -156,6 +156,14 @@ void Sheet::ComputeUsedRange() {
   for (const auto& m : *merges) {
     add(m.r0, m.c0);
     add(m.r1, m.c1);
+  }
+  // formatted rows are used as far as the data goes across (Excel 16, measured: A1:D12 with row 12 bold under A1:D6)
+  if (with_lines && has_used) {
+    for (auto it = row_styles->rbegin(); it != row_styles->rend(); ++it) {
+      if (!it->second) continue;
+      used.r1 = std::max(used.r1, it->first);
+      break;
+    }
   }
 }
 

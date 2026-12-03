@@ -797,6 +797,12 @@ void DrawStaleOverlay(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
 std::string TableRefFor(AppState& s, uint32_t sheet, const Rect& rr, int64_t formula_row) {
   if (!Config().generate_table_refs || !s.snap) return {};
   if (formula_row < 0 && (!s.edit.active || s.edit.sheet != sheet)) return {};  // (another sheet's: not measured)
+  // a formula typed with several cells selected gets the cells' own references (Excel 16, measured by keys 2026-12-01:
+  // over D2:D6 of a table, = then Up is =D1, over D2 alone =Table1[[#Headers],[Total]])
+  if (formula_row < 0 && s.edit.sheet == s.focus_sheet) {
+    const auto areas = SelAreas(s);
+    if (areas.size() > 1 || (!areas.empty() && !areas[0].IsCell())) return {};
+  }
   const int64_t own_row = formula_row >= 0 ? formula_row : int64_t{s.edit.r};
   const model::Sheet* sh = s.snap->Sheet(sheet);
   if (!sh || sh->tables->empty()) return {};
@@ -1656,6 +1662,7 @@ void DrawMiscDialogs(AppState& s) {
         const bool prec = m.gs_kind == 9, direct = !m.gs_all_levels;
         areas = s.engine->Call([&](engine::Document& d) { return prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct); });
         for (Rect& a : areas) a.r1 = std::min(a.r1, sh.row_limit - 1);
+      // lesson-ok: list-region Go To Special > Current region is Excel's Ctrl+Shift+*
       } else if (m.gs_kind == 4) areas.push_back(engine::CurrentRegion(sh, view.sel.act_r, view.sel.act_c));
       else if (m.gs_kind == 12 || m.gs_kind == 13) {
         // Row / Column differences: each row (column) against its cell in the active cell's column (row); one cell
@@ -2115,7 +2122,7 @@ void DrawMiscDialogs(AppState& s) {
             if (type == 3) {
               // AutoFill: the first row (column) of the selection continued over the rest, as a drag of the fill handle
               const Rect src = dir == 1 ? Rect{a.r0, a.c0, a.r0, a.c1} : Rect{a.r0, a.c0, a.r1, a.c0};
-              if (!(src == a)) d.AutoFill(sheet, src, a, 0);
+              if (!(src == a)) d.AutoFill(sheet, src, a, 0), d.GrowTablesOver(sheet, engine::FilledPart(src, a));
             } else if (!trend || !d.FillTrend(sheet, a, dir == 1, type == 1)) {
               d.FillSeries(sheet, a, dir == 1, type, unit, step, has_stop, stop);
             }

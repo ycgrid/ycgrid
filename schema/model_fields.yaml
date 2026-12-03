@@ -123,6 +123,7 @@ references:
   BoundTable.key: none a key column's name
   CellNote.author: none text
   CellNote.text: none text
+  CellPiece.text: none a word of a justified cell's text
   CfFormat.numfmt: none a format code
   CfRule.ranges: rect tests/unit/test_ref_registry.cpp
   CfRule.formula1: text

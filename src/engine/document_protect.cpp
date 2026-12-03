@@ -508,6 +508,8 @@ bool Document::RefuseArrayShift(uint32_t sheet, bool rows, uint32_t at, uint32_t
 bool Document::RefuseFilterShift(uint32_t sheet, const Rect& rect, bool shift_down, bool sheet_filter_goes) {
   const Sheet* s = S(sheet);
   if (!s) return false;
+  // a table's own column added (ListColumns.Add) goes in whatever its filter hides (Excel 16, measured 2026-12-03)
+  if (table_column_insert_) return false;
   const model::AutoFilter& af = *s->autofilter;
   const bool lines = (rect.c0 == 0 && rect.c1 >= core::kMaxCols - 1) || (rect.r0 == 0 && rect.r1 >= s->row_limit - 1);
   const bool table_af = std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return af.on && t.range.Intersects(af.range); });

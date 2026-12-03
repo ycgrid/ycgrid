@@ -1194,6 +1194,8 @@ _TYPE_TO_XL = {0: 4, 1: 65, 2: 51, 3: 52, 4: 57, 5: -4169, 6: 1, 7: 5, 8: -4120,
                20: -4100, 21: 54, 22: 55, 23: 60, 24: -4101, 25: -4098, 26: -4102, 27: 83, 28: 84, 29: 85, 30: 140,
                31: 53, 32: 58, 33: 59, 34: 63, 35: 64, 36: 66, 37: 67, 38: 76, 39: 77, 40: 74, 41: 75, 42: 72, 43: 73, 44: 15, 45: 88,
                46: 68, 47: 71, 48: 90, 49: 91}
+# exploded pies and doughnuts (xlPieExploded 69, xl3DPieExploded 70, xlDoughnutExploded 80): the plain type, its slices out
+_EXPLODED = {69: 7, 70: 26, 80: 8}
 _COMBO_TYPES = {0, 1, 2, 3, 5, 6}  # line, line with markers, columns, scatter and area combine in one chart
 # XlTrendlineType <-> TrendKind
 _TREND_IN = {-4132: 1, 5: 2, -4133: 3, 3: 4, 4: 5, 6: 6}
@@ -1235,8 +1237,8 @@ _ELEM_VAL_AXIS2, _ELEM_POINT, _ELEM_CAT_TITLE, _ELEM_VAL_TITLE, _ELEM_GRIDLINES,
 _LABEL_POS_IN = {-4108: 0, 3: 1, 4: 2, 2: 3, -4131: 4, -4152: 5, 0: 6, 1: 7, 5: 8}
 _LABEL_POS_OUT = {v: k for k, v in _LABEL_POS_IN.items()}
 # LineFormat.DashStyle (MsoLineDashStyle) <-> the model's dash type
-_DASH_IN = {1: 0, 3: 1, 2: 2, 4: 3, 5: 4, 7: 5}
-_DASH_OUT = {v: k for k, v in _DASH_IN.items()}
+_DASH_OUT = {0: 1, 1: 3, 2: 2, 3: 4, 4: 5, 5: 7}
+_DASH_IN = {**{v: k for k, v in _DASH_OUT.items()}, 6: 4, 8: 4, 9: 4, 10: 2, 11: 1, 12: 4}  # (the others as the nearest of the six)
 # LineFormat.Style (MsoLineStyle) <-> the model's compound type
 _COMPOUND_IN = {1: 0, 2: 1, 4: 2, 3: 3, 5: 4}
 _COMPOUND_OUT = {v: k for k, v in _COMPOUND_IN.items()}
@@ -1330,6 +1332,39 @@ class _ChartFont:
     @Name.setter
     def Name(self, v):  # noqa: N802
         self._c._set(**{self._k + "_name": str(v)})
+
+    @property
+    def Fill(self):  # noqa: N802
+        """TextFrame2 style: Font.Fill.ForeColor.RGB."""
+        return _ChartFontFill(self)
+
+
+class _ChartFontColor:
+    def __init__(self, font):
+        self._f = font
+
+    @property
+    def RGB(self):  # noqa: N802
+        return self._f.Color
+
+    @RGB.setter
+    def RGB(self, v):  # noqa: N802
+        self._f.Color = v
+
+
+class _ChartFontFill:
+    def __init__(self, font):
+        self._f = font
+
+    @property
+    def ForeColor(self):  # noqa: N802
+        return _ChartFontColor(self._f)
+
+    Visible = property(lambda self: -1, lambda self, v: None, doc="A text's fill is always there.")
+    Transparency = property(lambda self: 0.0, lambda self, v: None, doc="Text is opaque.")
+
+    def Solid(self):  # noqa: N802
+        pass
 
 
 class _ChartColor:
@@ -1484,6 +1519,11 @@ class ChartArea:
 
     def Select(self):  # noqa: N802
         _select_elem(self._c, _ELEM_CHART_AREA)
+
+    @property
+    def ShapeRange(self):  # noqa: N802
+        """[YC] The chart's own shape (Selection.ShapeRange.Height, with the chart selected)."""
+        return ShapeRange(self._c._sheet, [self._c._name])
 
     def ClearContents(self):  # noqa: N802
         """Remove the chart's data (its series and title); the chart stays."""
@@ -1719,6 +1759,10 @@ class _AxisTitle:
     Caption = Text
 
     @property
+    def Characters(self):  # noqa: N802
+        return _TitleTextRange(self)
+
+    @property
     def Formula(self):  # noqa: N802
         """="Sheet1!$B$1" when the title is linked to a cell, else its text."""
         return self._a._c._get()[self._a._p + "_title"]
@@ -1765,7 +1809,9 @@ class _TickLabels:
 
     @property
     def NumberFormat(self):  # noqa: N802
-        return self._a._c._get()[self._a._p + "_format"] or "General"
+        d = self._a._c._get()
+        # (a 100% chart's value axis is in percent)
+        return d[self._a._p + "_format"] or ("0%" if self._a._p == "val" and d.get("type") in (31, 33, 35, 37, 39) else "General")
 
     @NumberFormat.setter
     def NumberFormat(self, v):  # noqa: N802
@@ -1783,6 +1829,16 @@ class _TickLabels:
             self._a._c._set(**{self._a._p + "_format": ""})
         elif not self._a._c._get()[self._a._p + "_format"]:
             self._a._c._set(**{self._a._p + "_format": "General"})
+
+    @property
+    def Orientation(self):  # noqa: N802
+        """xlTickLabelOrientationAutomatic: the labels turn when there is no room for them."""
+        return -4105
+
+    @Orientation.setter
+    def Orientation(self, v):  # noqa: N802
+        if int(v) not in (-4105, -4128):  # (automatic, horizontal)
+            raise UnsupportedError("Tick labels turn by themselves: only xlTickLabelOrientationAutomatic is supported")
 
     @property
     def Font(self):  # noqa: N802
@@ -1857,7 +1913,74 @@ class _ChartTitle:
 
     @property
     def Format(self):  # noqa: N802
-        return _ChartAreaFormat(self._c, "title_fill", 0xFFFFFF, False)
+        return _TitleFormat(self)
+
+    @property
+    def Characters(self):  # noqa: N802
+        """ChartTitle.Characters.Text = "...": the title's text."""
+        return _TitleTextRange(self)
+
+
+class _TitleFormat(_ChartAreaFormat):
+    """ChartTitle.Format: Fill, Line and TextFrame2 (Selection.Format.TextFrame2.TextRange.Characters.Text = "...", as a
+    title typed is recorded)."""
+
+    def __init__(self, title):
+        super().__init__(title._c, "title_fill", 0xFFFFFF, False)
+        self._title = title
+
+    @property
+    def TextFrame2(self):  # noqa: N802
+        return _TitleTextFrame(self._title)
+
+
+class _TitleTextFrame:
+    def __init__(self, title):
+        self._t = title
+
+    @property
+    def TextRange(self):  # noqa: N802
+        return _TitleTextRange(self._t)
+
+    @property
+    def HasText(self):  # noqa: N802
+        return -1 if self._t.Text else 0
+
+
+class _TitleTextRange:
+    """The title's text: Text, Characters.Text and Font, all of it at once."""
+
+    def __init__(self, title):
+        self._t = title
+
+    def __call__(self, Start=None, Length=None):  # noqa: N803
+        return self
+
+    @property
+    def Characters(self):  # noqa: N802
+        return self
+
+    @property
+    def Text(self):  # noqa: N802
+        return self._t.Text
+
+    @Text.setter
+    def Text(self, v):  # noqa: N802
+        self._t.Text = v
+
+    @property
+    def Font(self):  # noqa: N802
+        return self._t.Font
+
+    @property
+    def ParagraphFormat(self):  # noqa: N802
+        return _TitleParagraph()
+
+
+class _TitleParagraph:
+    """A title is centered in its box, which is as wide as its text."""
+
+    Alignment = property(lambda self: 2, lambda self, v: None)
 
 
 class _Gridlines:
@@ -2007,10 +2130,17 @@ class _Axis:
     def MajorUnitScale(self, v):  # noqa: N802
         self._c._set(major_unit_scale=int(v))
 
+    def _drawn(self, which, key, auto, default):
+        """A bound or the major unit: the one set, else what the chart is drawn with (Excel's automatic one)."""
+        if auto is not None and not self._get(auto, True):
+            return self._get(key, default)
+        v = _rq("chart.axis_drawn", sheet=self._c._sheet, name=self._c._name, axis=1 if self._p == "val2" else 0 if self._p == "val" else 2)
+        return v[which] if v else self._get(key, default)
+
     # Bounds: each end automatic or fixed (setting a bound fixes it)
     @property
     def MinimumScale(self):  # noqa: N802
-        return self._get("min", 0.0)
+        return self._drawn(0, "min", "min_auto", 0.0)
 
     @MinimumScale.setter
     def MinimumScale(self, v):  # noqa: N802
@@ -2018,7 +2148,7 @@ class _Axis:
 
     @property
     def MaximumScale(self):  # noqa: N802
-        return self._get("max", 1.0)
+        return self._drawn(1, "max", "max_auto", 1.0)
 
     @MaximumScale.setter
     def MaximumScale(self, v):  # noqa: N802
@@ -2043,7 +2173,7 @@ class _Axis:
     # Units (0 in the model: automatic)
     @property
     def MajorUnit(self):  # noqa: N802
-        return self._get("major", 0.0)
+        return self._get("major", 0.0) or self._drawn(2, "major", None, 0.0)
 
     @MajorUnit.setter
     def MajorUnit(self, v):  # noqa: N802
@@ -2199,6 +2329,8 @@ class _Axis:
     @property
     def MajorTickMark(self):  # noqa: N802
         t = self._get("major_tick", -1)
+        if t < 0:  # automatic: none, outside for an area chart's categories (Excel 16's new charts)
+            return 3 if self._p == "cat" and self._c._get().get("type") in (6, 38, 39) else -4142
         return _TICK_OUT.get(t, 3)
 
     @MajorTickMark.setter
@@ -2225,6 +2357,8 @@ class _Axis:
 
     @property
     def AxisBetweenCategories(self):  # noqa: N802
+        if self._c._get().get("type") in (6, 38, 39):
+            return False  # area charts reach both edges of the plot
         return bool(self._get("between", True))
 
     @AxisBetweenCategories.setter
@@ -2331,11 +2465,13 @@ class Series:
     @property
     def Name(self):  # noqa: N802
         n = self._get()["name"]
+        if not n:  # a series without a name is SeriesN, as the legend shows it (Excel 16, measured 2026-12-02)
+            return f"Series{self._i + 1}"
         if n.startswith("="):
             from . import excel
 
-            try:
-                return str(excel.Range(n[1:]).Text)
+            try:  # a heading of several cells: their texts, as the legend shows them
+                return " ".join(str(c.Text) for c in excel.Range(n[1:]) if c.Text)
             except Exception:  # noqa: BLE001
                 return n
         return n
@@ -2789,7 +2925,7 @@ class _SeriesLine:
 
     @property
     def Weight(self):  # noqa: N802
-        return self._s._get().get("line_weight") or (0.75 if _filled(self._s) else 1.5)
+        return self._s._get().get("line_weight") or (0.75 if _filled(self._s) else 2.25)
 
     @Weight.setter
     def Weight(self, v):  # noqa: N802
@@ -2984,6 +3120,10 @@ class _LabelsTextRange:
     def __init__(self, labels):
         self._l = labels
 
+    @property
+    def Font(self):  # noqa: N802
+        return self._l.Font
+
     def InsertChartField(self, ChartFieldType, Formula=None, Position=None):  # noqa: N802,N803
         """msoChartFieldRange with Formula "=Sheet1!$C$2:$C$5": the labels show those cells (Value From Cells)."""
         if Formula is None:
@@ -3146,7 +3286,14 @@ class _DataLabels:
     def Position(self):  # noqa: N802
         """xlLabelPositionCenter, InsideEnd, InsideBase, OutsideEnd, Left, Right, Above, Below, BestFit."""
         p = self._s._get().get("label_pos", -1)
-        return _LABEL_POS_OUT.get(p, 2 if p < 0 else -4108)
+        if p < 0:  # automatic: by the series' type (Excel 16, measured)
+            t = int(self._s.ChartType)
+            if t in (5, 69, -4102, 70):
+                return 5
+            if t in (-4120, 80, 1, 76, 77, 52, 53, 58, 59):
+                return -4108
+            return 2 if t in (51, 57, -4151, 81, 82) else -4152
+        return _LABEL_POS_OUT.get(p, -4108)
 
     @Position.setter
     def Position(self, v):  # noqa: N802
@@ -4191,14 +4338,22 @@ class Chart:
 
     @property
     def ChartType(self):  # noqa: N802
-        return _TYPE_TO_XL.get(self._get()["type"], 4)
+        d = self._get()
+        if d["type"] in (7, 8, 26) and d["series"] and d["series"][0].get("explosion", 0) > 0:
+            return {t: x for x, t in _EXPLODED.items()}[d["type"]]
+        return _TYPE_TO_XL.get(d["type"], 4)
 
     @ChartType.setter
     def ChartType(self, v):  # noqa: N802
-        t = _XL_TO_TYPE.get(int(v))
+        t = _XL_TO_TYPE.get(int(v), _EXPLODED.get(int(v)))
         if t is None:
             raise UnsupportedError(f"Unsupported chart type: {v}")
+        out = t in (7, 8, 26) and self.ChartType in _EXPLODED
         self._set(type=t)
+        if out or int(v) in _EXPLODED:
+            # (Excel: an exploded type pulls every slice out by 25%, the plain one puts them back)
+            for i in range(len(self._get()["series"])):
+                Series(self, i).Explosion = 25 if int(v) in _EXPLODED else 0
 
     def ChartGroups(self, Index=None):  # noqa: N802,N803
         return ChartGroup(self)
@@ -4284,8 +4439,12 @@ class Chart:
 
     @property
     def PlotBy(self):  # noqa: N802
-        """xlRows (1) or xlColumns (2): whether the series come from the rows or the columns of the data range."""
-        return 1 if self._get().get("plot_by_rows") else 2
+        """xlRows (1) or xlColumns (2): whether the series come from the rows or the columns of the data range; 0 for a
+        chart without series (Excel 16, measured 2026-12-03)."""
+        c = self._get()
+        if not c.get("series"):
+            return 0
+        return 1 if c.get("plot_by_rows") else 2
 
     @PlotBy.setter
     def PlotBy(self, v):  # noqa: N802
@@ -4327,18 +4486,34 @@ class Chart:
                     s._set(err=0)
                 else:
                     s.ErrorBar(Type={701: 4, 702: 2, 703: -4155}[e])
-        elif 300 <= e <= 303:
+        elif e == 211:
+            self.ApplyDataLabels(ShowValue=True)
+        elif 300 <= e <= 305:
             self.Axes(1).HasTitle = e != 300
-        elif 306 <= e <= 310:
+        elif 306 <= e <= 311:
             self.Axes(2).HasTitle = e != 306
+        elif 318 <= e <= 323:
+            self.Axes(2, 2).HasTitle = e not in (318,)
         elif 328 <= e <= 331:
-            self._set(cat_grid=e in (330, 331), cat_minor_grid=e in (329, 331))
+            self._set(val_grid=e in (330, 331), val_minor_grid=e in (329, 331))
         elif 332 <= e <= 335:
-            self._set(val_grid=e in (334, 335), val_minor_grid=e in (333, 335))
+            self._set(cat_grid=e in (334, 335), cat_minor_grid=e in (333, 335))
         elif 348 <= e <= 351:
-            self.Axes(1).Visible = e != 348
-        elif 352 <= e <= 355:
-            self.Axes(2).Visible = e != 352
+            a = self.Axes(1)
+            a.Visible = e != 348
+            if e != 348:
+                a.ReversePlotOrder = e == 351
+                a.TickLabelPosition = -4142 if e == 350 else 4  # xlTickLabelPositionNone / NextToAxis
+        elif 352 <= e <= 357 or 362 <= e <= 367:
+            a, k = self.Axes(2, 1 if e <= 357 else 2), e - (352 if e <= 357 else 362)
+            a.Visible = k != 0
+            if k:
+                a.ScaleType = -4133 if k == 5 else -4132
+                a.DisplayUnit = {2: -3, 3: -6, 4: -9}.get(k, -4142)  # xlThousands, xlMillions, xlThousandMillions
+        elif e in (800, 802):
+            self.ChartGroups(1).HasHiLoLines = e == 802
+        elif e in (900, 901):
+            self.ChartGroups(1).HasUpDownBars = e == 901
         else:
             raise UnsupportedError(f"Chart element {e} isn't supported")
 
@@ -4388,6 +4563,19 @@ class Chart:
         out = _SC(self)
         return out
 
+    @property
+    def Parent(self):  # noqa: N802
+        """The ChartObject the chart is in (a chart sheet's: the workbook)."""
+        from . import excel
+
+        info = [x for x in excel._sheets_info() if x["id"] == self._sheet]
+        return excel.ActiveWorkbook if info and info[0].get("chart_sheet") else ChartObject(self._sheet, self._name)
+
+    @property
+    def FullSeriesCollection(self):  # noqa: N802
+        """Every series, as SeriesCollection (a YCGrid chart hides none of its own): what Excel records."""
+        return self.SeriesCollection
+
     def Axes(self, Type=None, AxisGroup=1):  # noqa: N802,N803
         """xlCategory or xlValue; Axes(xlValue, xlSecondary) is the secondary vertical axis (series on AxisGroup 2)."""
         return _Axis(self, 2 if Type is None else int(Type), int(AxisGroup or 1))
@@ -4424,6 +4612,8 @@ class Chart:
         if int(Index1) == 2 and int(Index2) == 2:
             volume = d.get("type") in (48, 49) and len(d["series"]) >= 4  # a volume stock chart: the prices on it
             return bool(d.get("val2_visible", True)) and (volume or any(s.get("axis_group") == 1 for s in d["series"]))
+        if d.get("type") in (7, 8, 46, 47) or (d.get("type") in (10, 11, 12) and int(Index1) == 1):
+            return False  # a pie or doughnut has no axes, a radar chart a value axis only
         return bool(d[("val" if int(Index1) == 2 else "cat") + "_visible"])
 
     @property
@@ -4618,6 +4808,29 @@ class ChartObject:
     def Activate(self):  # noqa: N802
         self.Select()
 
+    @property
+    def ShapeRange(self):  # noqa: N802
+        return ShapeRange(self._sheet, [self._name])
+
+    def IncrementLeft(self, Increment):  # noqa: N802,N803
+        self.Left = self.Left + float(Increment)
+
+    def IncrementTop(self, Increment):  # noqa: N802,N803
+        self.Top = self.Top + float(Increment)
+
+    def _scale(self, size, pos, factor, scale):
+        old = getattr(self, size)
+        setattr(self, size, max(1.0, old * factor))
+        move = old - getattr(self, size)  # msoScaleFromTopLeft 0 keeps its place, FromMiddle 1, FromBottomRight 2
+        if scale:
+            setattr(self, pos, getattr(self, pos) + (move / 2 if scale == 1 else move))
+
+    def ScaleWidth(self, Factor, RelativeToOriginalSize=False, Scale=0):  # noqa: N802,N803
+        self._scale("Width", "Left", float(Factor), int(Scale))
+
+    def ScaleHeight(self, Factor, RelativeToOriginalSize=False, Scale=0):  # noqa: N802,N803
+        self._scale("Height", "Top", float(Factor), int(Scale))
+
     def BringToFront(self):  # noqa: N802
         lst = _list(self._sheet)
         self._set(z=max([c["z"] for c in lst["controls"]] + [c["z"] for c in lst["charts"]] + [0]) + 1)
@@ -4639,13 +4852,16 @@ class ChartObjects:
         if Name:
             p["name"] = str(Name)
         if ChartType is not None:
-            p["type"] = _XL_TO_TYPE.get(int(ChartType), 2)
+            p["type"] = _XL_TO_TYPE.get(int(ChartType), _EXPLODED.get(int(ChartType), 2))
         else:
             p["type"] = 2
         if Source is not None:
             p["source"] = _addr(Source)
         d = _rq("chart.add", sheet=self._sheet, **p)
-        return ChartObject(self._sheet, d["name"])
+        co = ChartObject(self._sheet, d["name"])
+        if ChartType is not None and int(ChartType) in _EXPLODED:
+            co.Chart.ChartType = ChartType
+        return co
 
     @property
     def Count(self):  # noqa: N802
@@ -4677,14 +4893,53 @@ class ChartObjects:
             _rq("chart.delete", sheet=self._sheet, name=n)
 
 
+def _shape_of(sheet_id, name):
+    """The object of that name on the sheet, as the Shapes collection gives it."""
+    return Shapes(sheet_id)(name)
+
+
+def selected_object():
+    """Application.Selection while an object is selected: the shape or button, the part of the chart, the ShapeRange of
+    several; None when cells are."""
+    sel = _rq("ui.selected")
+    if not sel:
+        return None
+    sheet, objects = sel["sheet"], sel["objects"]
+    if len(objects) > 1:
+        return ShapeRange(sheet, [n for _, n in objects])
+    kind, name = objects[0]
+    if kind == 2:
+        c, e, i = Chart(sheet, name), sel.get("elem", 0), max(0, sel.get("series", 0))
+        part = {_ELEM_PLOT_AREA: lambda: c.PlotArea, _ELEM_TITLE: lambda: c.ChartTitle, _ELEM_LEGEND: lambda: c.Legend,
+                _ELEM_CAT_AXIS: lambda: c.Axes(1), _ELEM_VAL_AXIS: lambda: c.Axes(2), _ELEM_VAL_AXIS2: lambda: c.Axes(2, 2),
+                _ELEM_SERIES: lambda: c.FullSeriesCollection(i + 1), _ELEM_CAT_TITLE: lambda: c.Axes(1).AxisTitle,
+                _ELEM_VAL_TITLE: lambda: c.Axes(2).AxisTitle, _ELEM_VAL2_TITLE: lambda: c.Axes(2, 2).AxisTitle,
+                _ELEM_GRIDLINES: lambda: c.Axes(2).MajorGridlines, _ELEM_MINOR_GRIDLINES: lambda: c.Axes(2).MinorGridlines,
+                _ELEM_LABELS: lambda: c.FullSeriesCollection(i + 1).DataLabels(),
+                _ELEM_TREND: lambda: c.FullSeriesCollection(i + 1).Trendlines(max(0, sel.get("point", 0)) + 1),
+                _ELEM_ERRBARS: lambda: c.FullSeriesCollection(i + 1).ErrorBars,
+                _ELEM_POINT: lambda: c.FullSeriesCollection(i + 1).Points(sel.get("point", 0) + 1)}.get(e)
+        return part() if part else c.ChartArea
+    return _shape_of(sheet, name)
+
+
+def selected_chart():
+    """Application.ActiveChart while a chart (or a part of it) is selected on a sheet."""
+    sel = _rq("ui.selected")
+    return Chart(sel["sheet"], sel["objects"][0][1]) if sel and len(sel["objects"]) == 1 and sel["objects"][0][0] == 2 else None
+
+
 class _Shape:
     """An item of the Shapes collection that wraps a chart (HasChart) or a control."""
 
     def __init__(self, obj):
-        self._o = obj
+        object.__setattr__(self, "_o", obj)
 
     def __getattr__(self, name):
         return getattr(self._o, name)
+
+    def __setattr__(self, name, value):  # Shapes("Chart 1").Left = 10 moves the chart (it was kept here and did nothing)
+        setattr(self._o, name, value)
 
     @property
     def HasChart(self):  # noqa: N802
@@ -4859,8 +5114,33 @@ class _TextRange:
     def Font(self):  # noqa: N802
         return _ShapeFont(self._s)
 
-    def Characters(self, Start=None, Length=None):  # noqa: N802,N803
+    @property
+    def Characters(self):  # noqa: N802
         return self
+
+    def __call__(self, Start=None, Length=None):  # noqa: N802,N803
+        return self
+
+    @property
+    def ParagraphFormat(self):  # noqa: N802
+        return _ParagraphFormat(self._s)
+
+
+class _ParagraphFormat:
+    """TextRange.ParagraphFormat: the alignment of a shape's text (msoAlignLeft 1, msoAlignCenter 2, msoAlignRight 3)."""
+
+    def __init__(self, shape):
+        self._s = shape
+
+    @property
+    def Alignment(self):  # noqa: N802
+        return int(self._s._get()["halign"]) + 1
+
+    @Alignment.setter
+    def Alignment(self, v):  # noqa: N802
+        if int(v) not in (1, 2, 3):
+            raise UnsupportedError("A shape's text is aligned left (1), center (2) or right (3)")
+        self._s._set(halign=int(v) - 1)
 
 
 class _TextFrame:
@@ -4873,7 +5153,9 @@ class _TextFrame:
     def TextRange(self):  # noqa: N802
         return _TextRange(self._s)
 
-    def Characters(self, Start=None, Length=None):  # noqa: N802,N803
+    @property
+    def Characters(self):  # noqa: N802
+        """Characters.Text and Characters(Start, Length).Font: the whole text."""
         return _TextRange(self._s)
 
     @property
@@ -5423,6 +5705,10 @@ class Shape:
     def PictureFormat(self):  # noqa: N802
         return _PictureFormat(self)
 
+    @property
+    def ShapeRange(self):  # noqa: N802
+        return ShapeRange(self._sheet, [self._name])
+
     def Select(self, Replace=True):  # noqa: N802,N803
         """Select the shape on its sheet, as a click does (Replace=False adds it to the selection)."""
         _rq("shape.select", sheet=self._sheet, name=self._name, replace=bool(Replace))
@@ -5519,11 +5805,64 @@ class Shape:
         _rq("shape.delete", sheet=self._sheet, name=self._name)
 
 
+class _Each:
+    """The same member of several shapes (ShapeRange.Fill of three): reads the value they share, sets every one."""
+
+    def __init__(self, items):
+        object.__setattr__(self, "_items", list(items))
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _shared([getattr(x, name) for x in self._items])
+
+    def __setattr__(self, name, value):
+        for x in self._items:
+            setattr(x, name, value)
+
+
+def _shared(values):
+    if len(values) == 1:
+        return values[0]
+    if all(callable(v) for v in values):
+        def each(*a, **k):
+            out = [v(*a, **k) for v in values]
+            return out[0] if len(out) == 1 else None
+        return each
+    if any(isinstance(v, (int, float, str, bool, type(None))) for v in values):
+        return values[0] if all(v == values[0] for v in values) else None
+    return _Each(values)
+
+
 class ShapeRange:
-    """Shapes.Range(["A", "B"]): several shapes at once (Group, Align, Distribute, Select)."""
+    """Shapes.Range(["A", "B"]), Selection.ShapeRange: several shapes at once (Group, Align, Distribute, Select); a Shape's
+    own members (Fill, Line, Left, IncrementRotation...) read and set them all."""
 
     def __init__(self, sheet_id: int, names):
-        self._sheet, self._names = sheet_id, list(names)
+        object.__setattr__(self, "_sheet", sheet_id)
+        object.__setattr__(self, "_names", list(names))
+
+    def _shapes(self):
+        return [_shape_of(self._sheet, n) for n in self._names]
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return _shared([getattr(x, name) for x in self._shapes()])
+
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+            return
+        for x in self._shapes():
+            setattr(x, name, value)
+
+    @property
+    def ShapeRange(self):  # noqa: N802
+        return self
+
+    def __call__(self, Index):  # noqa: N803
+        return self.Item(Index)
 
     @property
     def Count(self):  # noqa: N802
@@ -5539,6 +5878,9 @@ class ShapeRange:
         return len(self._names)
 
     def Select(self, Replace=True):  # noqa: N802,N803
+        if len(self._names) == 1 and isinstance(getattr(self._shapes()[0], "_o", None), ChartObject):
+            self._shapes()[0].Select()
+            return
         _rq("shape.select", sheet=self._sheet, names=self._names, replace=bool(Replace))
 
     def Group(self):  # noqa: N802
@@ -5676,13 +6018,35 @@ class Shapes:
         return [o for _, o in sorted(items, key=lambda t: t[0])]
 
     def AddChart2(self, Style=-1, XlChartType=51, Left=None, Top=None, Width=None, Height=None, NewLayout=True):  # noqa: N802,N803
-        co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType)
+        """A chart of the selection with its title shown, as Excel's AddChart2 makes it (HasTitle True, measured 2026-12-02);
+        Excel's older AddChart leaves a chart of several series without one."""
+        co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType, Source=self._selected_data())
+        if NewLayout:
+            co.Chart.HasTitle = True
         return _Shape(co)
+
+    def _selected_data(self):
+        """The cells AddChart plots, as Excel's: the selection, the data around one cell; None when they are empty."""
+        from . import excel
+
+        try:
+            if excel.ActiveSheet._id != self._sheet:
+                return None
+            sel = excel.Selection
+            if not hasattr(sel, "CurrentRegion"):
+                return None
+            if int(sel.Areas.Count) == 1 and int(sel.Cells.CountLarge) == 1:
+                sel = sel._list_region()
+            if not excel.Application.WorksheetFunction.CountA(sel):
+                return None
+            return sel
+        except Exception:  # noqa: BLE001 - no selection to plot (a chart sheet, a shape selected)
+            return None
 
     def AddChart(self, XlChartType=None, Left=None, Top=None, Width=None, Height=None, NewLayout=None):  # noqa: N802,N803
         """Excel's older Shapes.AddChart: the chart type first (AddChart2 puts a chart style before it); a clustered
         column chart by default."""
-        return self.AddChart2(-1, 51 if XlChartType is None else XlChartType, Left, Top, Width, Height)
+        return self.AddChart2(-1, 51 if XlChartType is None else XlChartType, Left, Top, Width, Height, NewLayout=bool(NewLayout))
 
     def _add(self, **p) -> Shape:
         d = _rq("shape.add", sheet=self._sheet, **p)
@@ -6466,3 +6830,60 @@ def _png_to_pdf(png_path, pdf_path):
     with open(pdf_path, "wb") as f:
         f.write(bytes(out))
 
+
+
+# every color object takes Excel's theme colors, as they are recorded (ForeColor.ObjectThemeColor = msoThemeColorAccent2,
+# Brightness = -0.25): the color the theme has now, which a later change of theme doesn't follow
+_MSO_THEME = {13: 1, 14: 2, 15: 3, 16: 4}  # msoThemeColorText1, Background1, Text2, Background2
+
+
+def _theme_color_members(cls):
+    def get_theme(self):
+        return 0  # msoThemeColorMixed: a color of its own
+
+    def set_theme(self, v):
+        from . import excel
+
+        i = _MSO_THEME.get(int(v), int(v))
+        if not 1 <= i <= 12:
+            return  # msoNotThemeColor, msoThemeColorMixed read back: nothing to change
+        self.RGB = excel._ThemeColor(i).RGB
+
+    def get_tint(self):
+        return 0.0
+
+    def set_tint(self, v):
+        from . import excel
+
+        if float(v):
+            self.RGB = excel._argb_to_bgr(excel._apply_tint(excel._color_to_argb(self.RGB) & 0xFFFFFF, float(v)))
+
+    for name, prop in (("ObjectThemeColor", property(get_theme, set_theme, doc="msoThemeColorAccent1...: the theme's color now.")),
+                       ("TintAndShade", property(get_tint, set_tint, doc="Lighter (> 0) or darker (< 0): the color changes.")),
+                       ("Brightness", property(get_tint, set_tint, doc="Lighter (> 0) or darker (< 0): the color changes."))):
+        if not hasattr(cls, name):
+            setattr(cls, name, prop)
+
+
+for _cls in list(globals().values()):
+    if isinstance(_cls, type) and _cls.__module__ == __name__ and isinstance(getattr(_cls, "RGB", None), property):
+        _theme_color_members(_cls)
+del _cls
+
+
+def _opaque_line(cls):
+    def get(self):
+        return 0.0
+
+    def put(self, v):
+        if float(v):
+            raise UnsupportedError("This line can't be transparent")
+
+    cls.Transparency = property(get, put, doc="0: these lines are opaque.")
+
+
+for _cls in list(globals().values()):
+    if (isinstance(_cls, type) and _cls.__module__ == __name__ and _cls.__name__.endswith("Line") and hasattr(_cls, "ForeColor") and
+            not hasattr(_cls, "Transparency")):
+        _opaque_line(_cls)
+del _cls

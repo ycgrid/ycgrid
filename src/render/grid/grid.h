@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 
+#include <algorithm>
 #include <unordered_set>
 #include <cstdint>
 #include <functional>
@@ -80,10 +81,19 @@ struct Selection {
   // Range.Select, Go To Special's cells (Excel 16, measured 2026-11-28: Range("B2,D5").Select is "$B$2,$D$5" with B2
   // active). The grid keeps the active area last; this is read only while it holds the same areas (AreasInExcelOrder)
   std::vector<Rect> excel_order;
+  // the areas kept as they were made though they cut merged cells: a Shift+click's and those a Ctrl+click's deselection
+  // leaves (Excel 16, measured by clicks 2026-12-01); every other area takes the merged cells it touches whole
+  std::vector<Rect> as_is;
+  bool AsIs(const Rect& a) const { return std::find(as_is.begin(), as_is.end(), a) != as_is.end(); }
   uint32_t TabFrom() const { return tab_from != UINT32_MAX && tab_r == act_r && tab_c == act_c ? tab_from : UINT32_MAX; }
+  // where the keys came into the merged cell that is active: they leave it along that row or column (Excel 16, measured by
+  // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other
+  // selection (SelectCell, SelectRange); read through CameIn
+  uint32_t in_r = UINT32_MAX, in_c = UINT32_MAX;
   // call before a Tab moves the active cell (from_c = the column it leaves), and NoteTabDone after. A Shift+Tab keeps
   // a chain going but never starts one (Excel 16, measured: Shift+Tab, then Enter goes straight down)
-  void NoteTab(bool forward) { tab_from = TabFrom() != UINT32_MAX ? tab_from : forward ? act_c : UINT32_MAX; }
+  // from_c: the column left (a merged cell's last)
+  void NoteTab(bool forward, uint32_t from_c = UINT32_MAX) { tab_from = TabFrom() != UINT32_MAX ? tab_from : !forward ? UINT32_MAX : from_c != UINT32_MAX ? from_c : act_c; }
   void NoteTabDone() { tab_r = act_r, tab_c = act_c; }
 };
 
@@ -116,6 +126,7 @@ struct EditState {
   bool ref_dragging = false;
   int comma_at = -1;  // Ctrl+click while pointing: where its comma is, kept until the mouse is released
   uint32_t ref_r0 = 0, ref_c0 = 0;
+  int ref_header = 0, ref_header_end = -1;  // the last header reference pointed (1 columns, 2 rows) and where its text ends
   int ref_whole = 0;  // the reference being pointed is whole columns (1) or whole rows (2): a header click or drag
   // a colored box's handle or border is being dragged (Excel: resize or move the reference): 1 resize, 2 move
   int box_drag = 0;
@@ -143,6 +154,10 @@ struct EditState {
   bool auto_pct = false;
   // AutoComplete (Excel): the text entries of the column around the cell; typing the start of one finishes it
   std::vector<std::string> column_words;
+  // an entry of several lines is offered only when it is the nearest value above an empty cell, and then before the others
+  // (Excel 16, measured by keys 2026-12-02: a under ab and a<Alt+Enter>b is a<Alt+Enter>b; a over t, or under t or 7, stays a)
+  std::string column_multi;
+  bool column_true = false, column_false = false;  // TRUE / FALSE among them
   uint64_t column_words_for = 0;  // which cell they were gathered for (sheet, row, column)
   int ac_prev_len = 0;            // the length typed (without a completion): shorter after an edit is a deletion, no completion
   bool ac_first = false;          // the entry began by typing: its first character completes too (one Chinese character)
@@ -447,6 +462,16 @@ void SetFormulaCompletions(std::vector<Completion> items);
 // make the active cell visible (also used by Python's ScrollIntoView and Goto)
 void EnsureVisible(const model::Sheet& sheet, GridView& view, uint32_t r, uint32_t c);
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend = false);
+// the cell the keys move from: the active one, or the cell of its merged cell they came in through (Selection::in_r)
+core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel);
+// the one cell selected becomes (r, c), or the merged cell it is part of
+void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t c);
+// Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
+// shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);
+// the walk over the cells a protected sheet lets be selected (Protect Sheet without "Select locked cells"), wrapping: the
+// next one that way (dir as above), or the first (home)
+void WalkSelectable(const model::Sheet& sheet, GridView& view, int dir, bool home, const std::function<bool(uint32_t, uint32_t)>& selectable);
 // where Tab / Shift+Tab from one active cell go by the sheet's own rules (Excel), on the sheet and after an entry
 // alike: a protected sheet's next unlocked cell (unlocked set; selectable when locked cells can't be selected), in
 // reading order and wrapping, or a table's next row from its last column (the previous row's last from its first).
@@ -457,7 +482,7 @@ bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, con
 void SelectRange(GridView& view, const Rect& r);
 // a selection of whole columns (rows, the whole sheet) however it was made (Name Box, Go To, Python) is shown and
 // handled as one (Excel: C:C typed in the Name Box, then Ctrl+- deletes the column)
-void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet);
+void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet, bool by_address = true);
 // select areas listed with the active one first (its first cell active), as Excel's multi-area Select and Go To Special
 // do; the grid keeps the active area last and the order Excel lists them in excel_order
 void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas);

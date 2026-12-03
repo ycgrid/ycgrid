@@ -5,6 +5,7 @@
 #include "formula/parser.h"
 
 #include <algorithm>
+#include <tuple>
 #include <cctype>
 #include <functional>
 #include <limits>
@@ -72,6 +73,17 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
     }
     return static_cast<uint32_t>(i);
   }
+  // down from a table's blank cells: not past the table's last row (Excel 16, measured by keys 2026-12-01: E4 of A1:E6
+  // with E3:E6 blank goes to E6, not to the sheet's last row)
+  if (vertical && dir > 0) {
+    for (const model::Table& t : *s.tables) {
+      if (!t.range.Contains(r, c) || r >= t.range.r1) continue;
+      int64_t last = t.range.r1;
+      while (last > r && dims.IsHidden(last)) --last;
+      uint32_t found = 0;
+      if (last > r && (!NextNonEmpty(s, r, c, true, 1, &found) || found > t.range.r1)) return static_cast<uint32_t>(last);
+    }
+  }
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
     if (!dims.IsHidden(out)) return out;
@@ -111,17 +123,41 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   core::Rect a = core::Rect::Cell(r, c);
   if (!sh.has_used) return a;
   const core::Rect& used = sh.used;  // nothing outside it has data
+  // a merged cell that holds something holds it over all its cells (Excel 16, measured 2026-12-03: A10:B10 merged with b
+  // over a in A11 is the region A10:B11, B2:D2 merged beside E3 is B2:E3; an empty merged cell is no data). Taken cell by
+  // cell, Sort from a merged cell cut every merge of its list in two (macro_diff seed 404)
+  std::vector<core::Rect> held;
+  for (const core::Rect& m : *sh.merges) {
+    if (!m.IsCell() && !sh.IsEmptyCell(m.r0, m.c0)) held.push_back(m);
+  }
+  // by their first row, with the furthest last row so far: a cell asks only the merges that can reach its row (Merge
+  // Across over the whole sheet makes one a row)
+  std::sort(held.begin(), held.end(), [](const core::Rect& x, const core::Rect& y) { return x.r0 < y.r0; });
+  std::vector<uint32_t> reach(held.size());
+  for (size_t i = 0; i < held.size(); ++i) reach[i] = std::max(held[i].r1, i ? reach[i - 1] : 0u);
+  auto occupied = [&](uint32_t rr, uint32_t cc) {
+    if (!sh.IsEmptyCell(rr, cc)) return true;
+    size_t i = static_cast<size_t>(std::upper_bound(held.begin(), held.end(), rr, [](uint32_t v, const core::Rect& m) { return v < m.r0; }) - held.begin());
+    while (i-- > 0 && reach[i] >= rr) {
+      if (held[i].Contains(rr, cc)) return true;
+    }
+    return false;
+  };
   Strip top, bottom, left, right;
   auto row_has = [&](Strip& st, int64_t rr, uint32_t c0, uint32_t c1) {
     if (rr < 0 || rr >= sh.row_limit || rr < used.r0 || rr > used.r1) return false;
     return st.Has(rr, std::max<int64_t>(c0, used.c0), std::min<int64_t>(c1, used.c1),
-                  [&](int64_t cc) { return !sh.IsEmptyCell(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+                  [&](int64_t cc) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
   };
   auto col_has = [&](Strip& st, int64_t cc, uint32_t r0, uint32_t r1) {
     if (cc < 0 || cc >= sh.col_limit || cc < used.c0 || cc > used.c1) return false;
     return st.Has(cc, std::max<int64_t>(r0, used.r0), std::min<int64_t>(r1, used.r1),
-                  [&](int64_t rr) { return !sh.IsEmptyCell(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+                  [&](int64_t rr) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
   };
+  // a cell inside such a merged cell starts from all of it
+  for (const core::Rect& m : held) {
+    if (m.Contains(r, c)) a = m;
+  }
   while (true) {
     bool grew = false;
     const uint32_t c0 = a.c0 ? a.c0 - 1 : 0, c1 = std::min(a.c1 + 1, sh.col_limit - 1);
@@ -145,6 +181,20 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
     if (!grew) break;
   }
   return a;
+}
+
+core::Rect ListRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
+  const core::Rect a = CurrentRegion(sh, r, c);
+  if (!sh.IsEmptyCell(r, c)) return a;
+  core::Rect box{UINT32_MAX, UINT32_MAX, 0, 0};
+  auto add = [&](uint32_t rr, uint32_t cc) { box = core::Rect{std::min(box.r0, rr), std::min(box.c0, cc), std::max(box.r1, rr), std::max(box.c1, cc)}; };
+  ForEachCellInTiles(sh.values, a, [&](uint32_t rr, uint32_t cc, const model::ValueTile& t, uint32_t i) {
+    if (t.Occupied(i)) add(rr, cc);
+  });
+  ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t i) {
+    if (t.formula[i]) add(rr, cc);
+  });
+  return box.r0 == UINT32_MAX ? core::Rect::Cell(r, c) : box;
 }
 
 bool HasStructuredRef(std::string_view v) {
@@ -178,20 +228,66 @@ std::string AutoLinkAddress(std::string_view t) {
   return {};
 }
 
-bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r) {
+bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth) {
   if (r.r1 <= r.r0) return false;
-  const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + 1000);
+  const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + depth - 1);
   auto filled = [&](uint32_t rr, uint32_t cc) { return s.GetFormula(rr, cc) != 0 || !s.GetValue(rr, cc).IsEmpty(); };
-  // text (a string) or not: a formula counts by its value, a date is a number
-  auto text = [&](uint32_t rr, uint32_t cc) { return s.GetValue(rr, cc).IsString(); };
-  for (uint32_t c = r.c0; c <= c1; ++c) {
-    if (!filled(r.r0, c) || !filled(r.r0 + 1, c)) return false;
+  // what a cell holds: text, a number of one number format (a date, a percent and 10 are three kinds), a logical or an
+  // error; a formula counts by its value
+  auto same = [&](uint32_t ra, uint32_t rb, uint32_t cc) {
+    const core::Value &a = s.GetValue(ra, cc), &b = s.GetValue(rb, cc);
+    if (a.IsNumber() && b.IsNumber()) return styles.NumberFormat(styles.Get(s.GetStyle(ra, cc))) == styles.NumberFormat(styles.Get(s.GetStyle(rb, cc)));
+    return a.IsString() == b.IsString() && a.IsNumber() == b.IsNumber() && a.IsBool() == b.IsBool() && a.IsError() == b.IsError();
+  };
+  auto capitals = [&](uint32_t rr, uint32_t cc) {
+    const core::Value& v = s.GetValue(rr, cc);
+    if (!v.IsString()) return false;
+    bool any = false;
+    for (const char ch : v.str()) {
+      if ((ch >= 'a' && ch <= 'z') || static_cast<unsigned char>(ch) >= 0x80) return false;
+      any = any || (ch >= 'A' && ch <= 'Z');
+    }
+    return any;
+  };
+  auto has_letter = [&](uint32_t rr, uint32_t cc) {
+    const core::Value& v = s.GetValue(rr, cc);
+    if (!v.IsString()) return false;
+    for (const char ch : v.str()) {
+      if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || static_cast<unsigned char>(ch) >= 0x80) return true;
+    }
+    return false;
+  };
+  // a blank inside a row: between its first and last column
+  auto inner_blank = [&](uint32_t rr) {
+    for (uint32_t c = r.c0 + 1; c < c1; ++c) {
+      if (!filled(rr, c)) return true;
+    }
+    return false;
+  };
+  // Excel 16's rule, measured 2026-12-01 (3,422 blocks, every one): only the first three rows (a sort's two) count, up to one with a
+  // blank inside; a first row with a blank inside is passed over; a column's blank second cell leaves the column out;
+  // a column whose cells there aren't of one kind makes the first row a header
+  uint32_t start = r.r0, end = r.r0;
+  if (inner_blank(start)) {
+    ++start;
+    if (inner_blank(start)) return false;
+  }
+  for (end = start; end < last; ++end) {
+    if (end > start && inner_blank(end)) break;
   }
   for (uint32_t c = r.c0; c <= c1; ++c) {
-    const bool head = text(r.r0, c);
-    for (uint32_t rr = r.r0 + 1; rr <= last; ++rr) {
-      if (filled(rr, c) && text(rr, c) != head) return true;
+    if (start == r.r0 && !filled(r.r0 + 1, c)) continue;
+    uint32_t first = UINT32_MAX, prev = UINT32_MAX;
+    for (uint32_t rr = start; rr <= end; ++rr) {
+      if (!filled(rr, c)) continue;
+      if (first == UINT32_MAX) first = rr;
+      else if (!same(first, rr, c)) return true;
+      // a text in capitals over one that isn't (TOTAL over Mon; measured on 361 pairs); a text without letters (the
+      // text 10) is neither (AAPL over '10 makes no header: Excel 16, measured by data_diff seed 902)
+      else if (capitals(prev, c) && !capitals(rr, c) && has_letter(rr, c)) return true;
+      prev = rr;
     }
+    if (start != r.r0 || !filled(r.r0, c)) continue;
     const model::Style& a = styles.Get(s.GetStyle(r.r0, c));
     const model::Style& b = styles.Get(s.GetStyle(r.r0 + 1, c));
     if (a.bold != b.bold || a.italic != b.italic || a.underline != b.underline || a.fill_color != b.fill_color || a.font_color != b.font_color) return true;
@@ -199,9 +295,56 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
   return false;
 }
 
+bool UsedArea(const model::Sheet& s, core::Rect* out) {
+  bool any = false;
+  core::Rect r;
+  auto add = [&](const core::Rect& x) {
+    r = any ? r.Union(x) : x;
+    any = true;
+  };
+  // a tile inside what is known already says nothing new
+  auto tile = [&](uint32_t tr, uint32_t tc, auto holds) {
+    const uint32_t r0 = tr * model::kTileRows, c0 = tc * model::kTileCols;
+    const core::Rect all{r0, c0, r0 + model::kTileRows - 1, c0 + model::kTileCols - 1};
+    if (any && r.Contains(all)) return;
+    for (uint32_t c = 0; c < model::kTileCols; ++c) {
+      for (uint32_t k = 0; k < model::kTileRows; ++k) {
+        if (holds(model::TileIndex(k, c))) add(core::Rect::Cell(r0 + k, c0 + c));
+      }
+    }
+  };
+  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) { tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); }); });
+  s.meta.ForEach([&](uint32_t tr, uint32_t tc, const model::MetaTile& t) {
+    if (t.formula_count || t.style_count) tile(tr, tc, [&](uint32_t i) { return t.formula[i] != 0 || t.style[i] != 0; });
+  });
+  for (const auto& [k, n] : *s.notes) add(core::Rect::Cell(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+  for (const core::Rect& m : *s.merges) add(m);
+  if (any) {
+    int64_t last = r.r1;
+    if (!s.row_styles->empty()) last = std::max<int64_t>(last, s.row_styles->rbegin()->first);
+    for (const auto& e : s.rows->Entries()) {
+      if (e.size != s.rows->default_size()) last = std::max(last, e.index);
+    }
+    r.r1 = static_cast<uint32_t>(std::min<int64_t>(last, s.row_limit - 1));
+    for (const auto& [c, st] : *s.col_styles) {
+      if (st && c < core::kMaxCols - 1) r.c1 = std::max(r.c1, c);
+    }
+  }
+  *out = r;
+  return any;
+}
+
 core::CellPos LastCell(const model::Sheet& s) {
   if (!s.has_used) return core::CellPos{0, 0};
   return core::CellPos{s.used.r1, s.used.c1};
+}
+
+core::CellPos LastShownCell(const model::Sheet& s) {
+  core::CellPos p = LastCell(s);
+  const int64_t r = s.rows->NextVisible(p.row, -1, s.row_limit), c = s.cols->NextVisible(p.col, -1, s.col_limit);
+  if (r >= 0) p.row = static_cast<uint32_t>(r);
+  if (c >= 0) p.col = static_cast<uint32_t>(c);
+  return p;
 }
 
 RangeStats ComputeStats(const model::Sheet& s, const core::Rect& r_in, bool visible_only) {
@@ -402,7 +545,11 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
     }
   }
   // a cell found inside a merged cell brings all of it, past the range asked too (Excel 16, measured 2026-11-29 with
-  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone
+  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone. The merged cell is
+  // an area of its own, the others in reading order around it (measured 2026-12-03, macro_diff seed 402: beside D1:E5
+  // the constants of A1:E6 are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,...); joined into the rows they made areas that overlap
+  // once selected, and Insert refused them
+  std::vector<core::Rect> whole;
   if (!s.merges->empty() && !cells.empty()) {
     std::unordered_set<uint64_t> have;
     for (const core::CellPos& p : cells) have.insert((uint64_t{p.row} << 16) | p.col);
@@ -412,15 +559,44 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
         for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
       }
-      if (!hit) continue;
-      for (uint32_t r = m.r0; r <= m.r1 && cells.size() < kMax; ++r) {
-        for (uint32_t c = m.c0; c <= m.c1; ++c) {
-          if (have.insert((uint64_t{r} << 16) | c).second) cells.push_back(core::CellPos{r, c});
-        }
-      }
+      if (hit) whole.push_back(m);
+    }
+    if (!whole.empty()) {
+      std::erase_if(cells, [&](const core::CellPos& p) {
+        return std::any_of(whole.begin(), whole.end(), [&](const core::Rect& m) { return m.Contains(p.row, p.col); });
+      });
     }
   }
-  return CellsToRects(std::move(cells));
+  if (whole.empty()) return CellsToRects(std::move(cells));
+  // the areas the cells make with every cell of the merged cells, kept when none cuts one: a merged cell inside a block
+  // is part of it (measured 2026-12-03, macro_diff seed 425: around C4:D5 the constants of rows 4:6 are $A$4:$D$6)
+  {
+    std::vector<core::CellPos> all = cells;
+    for (const core::Rect& m : whole) {
+      for (uint32_t r = m.r0; r <= m.r1; ++r) {
+        for (uint32_t c = m.c0; c <= m.c1; ++c) all.push_back({r, c});
+      }
+    }
+    std::vector<core::Rect> blocks = CellsToRects(std::move(all));
+    const bool cut = std::any_of(blocks.begin(), blocks.end(), [&](const core::Rect& b) {
+      return std::any_of(whole.begin(), whole.end(), [&](const core::Rect& m) { return b.Intersects(m) && !b.Contains(m); });
+    });
+    if (!cut) return blocks;
+  }
+  std::vector<core::Rect> rects = CellsToRects(std::move(cells));
+  rects.insert(rects.end(), whole.begin(), whole.end());
+  // a merged cell under or over a run of its columns is one area with it (B2:C2 over B3:C4 is $B$2:$C$4, measured)
+  std::sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) {
+    return std::tie(a.c0, a.c1, a.r0) < std::tie(b.c0, b.c1, b.r0);
+  });
+  std::vector<core::Rect> joined;
+  for (const core::Rect& r : rects) {
+    if (!joined.empty() && joined.back().c0 == r.c0 && joined.back().c1 == r.c1 && joined.back().r1 + 1 == r.r0) joined.back().r1 = r.r1;
+    else joined.push_back(r);
+  }
+  rects.swap(joined);
+  std::stable_sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+  return rects;
 }
 
 std::vector<core::Rect> DifferenceCells(const model::Sheet& s, core::Rect within, uint32_t cmp_r, uint32_t cmp_c, bool rows) {

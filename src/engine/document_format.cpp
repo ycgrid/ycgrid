@@ -42,7 +42,29 @@ void RemapStyles(Sheet& s, const Rect& rect, model::StyleTable& table, Fn&& fn) 
 
 }  // namespace
 
-void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& fn) {
+namespace {
+
+// Indented text isn't rotated, and neither is text filled or centered across cells: an indent or a rotation set on such a cell
+// leaves it horizontal, and vertical text set on an indented cell takes the indent away (Excel 16, measured 2026-12-01: 224
+// cases through the object model, 163 through ExecuteMso)
+std::function<void(Style&)> KeepsRotationRules(const std::function<void(Style&)>& set) {
+  return [&set](Style& x) {
+    const bool vertical = x.rotation == 255;
+    set(x);
+    if (x.rotation == 0) return;
+    if (x.halign == model::HAlign::Fill || x.halign == model::HAlign::CenterAcross) {
+      x.rotation = 0;
+    } else if (x.indent > 0) {
+      if (x.rotation != 255) x.rotation = 0;
+      else if (!vertical) x.indent = 0;
+    }
+  };
+}
+
+}  // namespace
+
+void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
   Sheet* s = M(sheet);
   if (!s) return;
@@ -63,7 +85,10 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
     ModifyAllButRows(sheet, rect, fn);
     return;
   }
-  if (whole_rows && rect.Count() > 1000000) {
+  // whole rows: their own style, however few. Up to 61 rows took a style cell by cell, 16,384 a row, so a bold header row
+  // sent Ctrl+End to XFD, made the scroll bar's thumb tiny and printed hundreds of empty pages (Excel 16, measured: row 12
+  // bold under A1:D6 makes the used range A1:D12)
+  if (whole_rows) {
     ModifyRowStyle(sheet, rect.r0, rect.r1, fn);
     return;
   }
@@ -187,29 +212,68 @@ void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::fun
   }
 }
 
-void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& fn) {
+void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
   auto& table = wb_.styles.mut();
-  auto& rs = s->row_styles.mut();
-  for (uint32_t r = r0; r <= r1; ++r) {
-    Style st = table.Get(rs.count(r) ? rs[r] : 0);
-    fn(st);
-    rs[r] = table.Intern(st);
-  }
-  // cells with their own style need changing too
-  std::vector<std::pair<uint32_t, uint32_t>> cells;
+  r1 = std::min(r1, s->row_limit - 1);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
+  // the columns that show another style than most in a row without one: that style is the row's now, the others' cells
+  // keep theirs, changed, as styles of their own
+  std::vector<std::pair<uint32_t, uint32_t>> crossing;  // column, the style it shows
+  uint32_t base = 0;
+  if (!s->col_styles->empty()) {
+    std::unordered_map<uint32_t, uint32_t> count;
+    count[0] = core::kMaxCols - static_cast<uint32_t>(s->col_styles->size());
+    for (const auto& [c, sid] : *s->col_styles) ++count[sid];
+    for (const auto& [sid, n] : count) {
+      if (n > count[base] || (n == count[base] && sid < base)) base = sid;
+    }
+    if (count.size() > 1) {
+      for (uint32_t c = 0; c < core::kMaxCols; ++c) {
+        const auto it = s->col_styles->find(c);
+        const uint32_t sid = it == s->col_styles->end() ? 0 : it->second;
+        if (sid != base) crossing.emplace_back(c, sid);
+      }
+    }
+  }
+  if (crossing.size() * (uint64_t{r1} - r0 + 1) > 20'000'000) crossing.clear();
+  // cells with their own style need changing too (found before the crossing cells get theirs)
+  std::vector<std::pair<uint32_t, uint32_t>> cells;
   ForEachCellInTiles(s->meta, band, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
     if (t.style[idx]) cells.emplace_back(r, c);
   });
+  std::unordered_map<uint32_t, uint32_t> changed;  // a style and what fn makes of it
+  auto after = [&](uint32_t sid) {
+    auto [it, made] = changed.try_emplace(sid, 0);
+    if (made) {
+      Style st = table.Get(sid);
+      fn(st);
+      it->second = table.Intern(st);
+    }
+    return it->second;
+  };
+  auto& rs = s->row_styles.mut();
+  for (uint32_t r = r0; r <= r1; ++r) {
+    const auto it = rs.find(r);
+    if (it != rs.end()) {
+      it->second = after(it->second);
+      continue;
+    }
+    for (const auto& [c, sid] : crossing) {
+      if (!s->GetOwnStyle(r, c)) s->SetStyle(r, c, after(sid) == 0 ? model::kStyleOwnNormal : after(sid));
+    }
+    rs[r] = after(base);
+  }
   for (auto [r, c] : cells) {
     Style st = table.Get(s->GetOwnStyle(r, c));
     fn(st);
     s->ShowStyle(r, c, table.Intern(st));
   }
+  if (s->has_used) s->Touch(r1, s->used.c0);
   RunsFollowFont(sheet, rich_before, fn);
   NoteDims(sheet, true, r0, r1);
   NoteFormat(sheet, band);
@@ -217,7 +281,8 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
   wb_.dirty = true;
 }
 
-void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& fn) {
+void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set) {
+  const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
   Sheet* s = M(sheet);
   if (!s) return;
@@ -268,13 +333,40 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
   wb_.dirty = true;
 }
 
+// the line between two cells is one (Excel): an edge just set takes the place of what the cell across it had there, inside
+// the rectangle too when only one of its two sides was set. B1's thin bottom line stayed under B2's new medium top
+void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides) {
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  const int64_t row_lim = s->row_limit, col_lim = s->col_limit;
+  auto has = [&](int e) { return std::any_of(sides.begin(), sides.end(), [&](const auto& x) { return x.first == e; }); };
+  auto clear = [&](int64_t r0, int64_t c0, int64_t r1, int64_t c1, int edge, int set) {
+    model::BorderSide now;  // (the same line on the other side stays: both cells hold it, as in Excel)
+    for (const auto& [e, b] : sides) {
+      if (e == set) now = b;
+    }
+    r0 = std::max<int64_t>(r0, 0), c0 = std::max<int64_t>(c0, 0);
+    r1 = std::min(r1, row_lim - 1), c1 = std::min(c1, col_lim - 1);
+    if (r0 > r1 || c0 > c1) return;
+    ModifyStyle(sheet, Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)},
+                [edge, now](Style& st) {
+                  if (!(st.border[edge] == now)) st.border[edge] = {};
+                });
+  };
+  const int64_t r0 = a.r0, c0 = a.c0, r1 = a.r1, c1 = a.c1;
+  if (has(model::kTop)) clear(r0 - 1, c0, has(model::kBottom) ? r0 - 1 : r1 - 1, c1, model::kBottom, model::kTop);
+  if (has(model::kBottom)) clear(has(model::kTop) ? r1 + 1 : r0 + 1, c0, r1 + 1, c1, model::kTop, model::kBottom);
+  if (has(model::kLeft)) clear(r0, c0 - 1, r1, has(model::kRight) ? c0 - 1 : c1 - 1, model::kRight, model::kLeft);
+  if (has(model::kRight)) clear(r0, has(model::kLeft) ? c1 + 1 : c0 + 1, r1, c1 + 1, model::kLeft, model::kRight);
+}
+
 void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, model::LineStyle line, uint32_t color) {
   if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
   using model::BorderSide;
   using model::LineStyle;
   const BorderSide thin{line, color};
   const BorderSide none{LineStyle::None, 0};
-  const BorderSide thick{LineStyle::Thick, color};
+  const BorderSide thick{LineStyle::Medium, color};  // Excel 16's "thick" presets are medium lines (measured through ExecuteMso 2026-12-01)
   const BorderSide dbl{LineStyle::Double, color};
   Sheet* s = M(sheet);
   if (!s) return;
@@ -291,6 +383,7 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
     ModifyStyle(sheet, a, [sides](Style& st) {
       for (const auto& [e, b] : sides) st.border[e] = b;
     });
+    ClearFacingBorders(sheet, a, sides);
   };
   const Rect top_row{rc.r0, rc.c0, rc.r0, rc.c1}, bottom_row{rc.r1, rc.c0, rc.r1, rc.c1};
   const Rect left_col{rc.r0, rc.c0, rc.r1, rc.c0}, right_col{rc.r0, rc.c1, rc.r1, rc.c1};
@@ -299,11 +392,6 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
       Sides all;
       for (int e = 0; e < model::kEdgeCount; ++e) all.emplace_back(e, none);
       apply(rc, all);
-      // also clear the facing edges of neighbouring cells (in Excel a border belongs to both cells)
-      if (rc.r0 > 0) apply(Rect{rc.r0 - 1, rc.c0, rc.r0 - 1, rc.c1}, {{model::kBottom, none}});
-      if (rc.c0 > 0) apply(Rect{rc.r0, rc.c0 - 1, rc.r1, rc.c0 - 1}, {{model::kRight, none}});
-      if (rc.r1 + 1 < s->row_limit) apply(Rect{rc.r1 + 1, rc.c0, rc.r1 + 1, rc.c1}, {{model::kTop, none}});
-      if (rc.c1 + 1 < s->col_limit) apply(Rect{rc.r0, rc.c1 + 1, rc.r1, rc.c1 + 1}, {{model::kLeft, none}});
       break;
     }
     case BorderPreset::All:
@@ -569,7 +657,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   s->Touch(rect.r0, rect.c0);
   s->Touch(rect.r1, rect.c1);
   if (center) {
-    ModifyStyle(sheet, rect, [](Style& st) { st.halign = model::HAlign::Center; });
+    ModifyStyle(sheet, rect, [](Style& st) { st.halign = model::HAlign::Center, st.indent = 0; });
   }
   NoteFormat(sheet, rect);
   MarkChanged(sheet, rect, kSrcUser);
@@ -666,6 +754,7 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
   NoteDims(sheet, true, r0, r1);
+  NoteOutlineHidden(sheet, true, r0, r1, hidden);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay)
   MarkRowsColsChanged(sheet, band);
@@ -680,6 +769,7 @@ void Document::HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden) {
   auto& d = s->cols.mut();
   for (uint32_t c = c0; c <= c1; ++c) d.Hide(c, hidden);
   NoteDims(sheet, false, c0, c1);
+  NoteOutlineHidden(sheet, false, c0, c1, hidden);
   changes_.push_back(CellChange{sheet, Rect{0, c0, s->row_limit - 1, c1}, kSrcUser});
   wb_.dirty = true;
 }

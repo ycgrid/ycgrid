@@ -36,6 +36,7 @@ from .constants import (xlBottom, xlCenter, xlCenterAcrossSelection, xlDistribut
                         xlCalculationManual, xlCalculationSemiautomatic, xlValues, xlFormulas, xlWhole, xlByRows, xlNext, vbOKOnly, ycUser, ycPython)
 from .errors import (ApplicationDefinedError, CodeInterruptedError, FormulaError, ProtectedError, SubscriptOutOfRangeError, TypeMismatchError,  # noqa: F401
                      UnsupportedError)
+from ._guard import guard as _guard
 from . import ui as _ui_mod
 from .types import PENDING, Pending, XlError, datetime_to_serial, serial_to_datetime
 
@@ -62,6 +63,17 @@ _msgpack.ext_encoders.insert(2, (_dt.timedelta, lambda d: (5, _struct.pack("<d",
 
 def _rq(method: str, **params) -> Any:
     return _conn().request(method, params)
+
+
+_MERGES: dict = {}  # (connection, sheet) -> (until, whether the sheet has merged cells): Offset asks at every call
+
+
+def _has_merges(sheet) -> bool:
+    key, now = (id(_conn()), sheet), _time.monotonic()
+    known = _MERGES.get(key)
+    if known is None or known[0] < now:
+        known = _MERGES[key] = (now + 0.05, bool(_rq("sheet.has_merges", sheet=sheet)))
+    return known[1]
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +167,16 @@ def _legacy_at(formula: str) -> str:
 
 
 def _quote_sheet(name: str) -> str:
-    if _re.match(r"^[A-Za-z_\u0080-￿][\w.\u0080-￿]*$", name) and not _CELL.match(name):
-        return name
-    return "'" + name.replace("'", "''") + "'"
+    # quoted as the engine quotes it (core::QuoteSheetName): S0!$A$1, 'S1'!$A$1, 'R'!$A$1, 'R1C1'!$A$1, 'TRUE'!$A$1 (Excel
+    # 16, measured 2026-12-02)
+    bare = _re.match(r"^[A-Za-z_\u0080-\uffff][\w.\u0080-\uffff]*$", name) and name.upper() not in ("TRUE", "FALSE")
+    cell = _re.match(r"^([A-Za-z]{1,3})([0-9]+)$", name)
+    if cell and int(cell.group(2)) > 0 and (len(cell.group(1)) < 3 or cell.group(1).upper() <= "XFD"):
+        bare = None
+    r1c1 = _re.match(r"^([Rr][0-9]*)?([Cc][0-9]*)?", name)
+    if r1c1 and r1c1.group() and not _re.search(r"[RrCc]0+(?![0-9])", r1c1.group()) and (r1c1.group() == name or r1c1.group()[-1].isdigit()):
+        bare = None
+    return name if bare else "'" + name.replace("'", "''") + "'"
 
 
 # ---------------------------------------------------------------------------
@@ -1031,9 +1050,77 @@ class _Application:
 
     @property
     def ActiveChart(self):  # noqa: N802
-        """The active chart sheet's chart (selected embedded charts: ChartObjects(...).Chart)."""
+        """The chart selected on the sheet, or the active chart sheet; None when there is none."""
         sh = self.ActiveSheet
-        return sh if isinstance(sh, ChartSheet) else None
+        return sh if isinstance(sh, ChartSheet) else _ui_mod.selected_chart()
+
+    def Range(self, Cell1, Cell2=None):  # noqa: N802,N803
+        return globals()["Range"](Cell1, Cell2) if Cell2 is not None else globals()["Range"](Cell1)
+
+    @property
+    def Cells(self):  # noqa: N802
+        return _CellsAccessor(_active_sheet_id(), None)
+
+    @property
+    def Rows(self):  # noqa: N802
+        return _RowsAccessor(_active_sheet_id())
+
+    @property
+    def Columns(self):  # noqa: N802
+        return _ColsAccessor(_active_sheet_id())
+
+    @property
+    def Windows(self):  # noqa: N802
+        return Windows
+
+    @property
+    def PathSeparator(self):  # noqa: N802
+        return _os.sep
+
+    @property
+    def OperatingSystem(self):  # noqa: N802
+        """"Windows (64-bit) NT 10.00", as Excel writes it."""
+        import sys
+
+        v = sys.getwindowsversion()
+        return f"Windows (64-bit) NT {v.major}.{v.minor:02d}"
+
+    @property
+    def Visible(self):  # noqa: N802
+        """Whether YCGrid shows a window (False: started hidden). It can't be changed: setting it does nothing, as macros
+        set it on the Excel they run in."""
+        return not _rq("hello", role="query").get("headless", False)
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        pass
+
+    # settings macros turn off for speed or quiet that have nothing to turn off here
+    @property
+    def EnableAnimations(self):  # noqa: N802
+        return False
+
+    @EnableAnimations.setter
+    def EnableAnimations(self, v):  # noqa: N802
+        pass
+
+    @property
+    def AskToUpdateLinks(self):  # noqa: N802
+        return False
+
+    @AskToUpdateLinks.setter
+    def AskToUpdateLinks(self, v):  # noqa: N802
+        pass
+
+    @property
+    def PrintCommunication(self):  # noqa: N802
+        """Whether PageSetup's changes go to the printer at once: YCGrid has nothing to hold back. A recorded Page Setup
+        turns it off and on around its properties."""
+        return True
+
+    @PrintCommunication.setter
+    def PrintCommunication(self, v):  # noqa: N802
+        pass
 
     @property
     def ActiveWindow(self):  # noqa: N802
@@ -1047,6 +1134,11 @@ class _Application:
 
     @property
     def Selection(self):  # noqa: N802
+        """The selected cells, or the selected shape, button or part of a chart, as in Excel (Window.RangeSelection: the
+        cells selected under it)."""
+        return _ui_mod.selected_object() or self._range_selection()
+
+    def _range_selection(self):
         v = _rq("view.get")
         return Range._from(v["focus_sheet"], [tuple(a) for a in v["areas"]])
 
@@ -2534,7 +2626,9 @@ class SortObj:
             raise ApplicationDefinedError("Sort.SetRange first")
         ltr = self.Orientation == xlLeftToRight
         a = self._rng._a
-        header = self.Header == xlYes or (self.Header == xlGuess and not ltr and _guess_header(self._rng._sheet, a))
+        # xlGuess is no header here, whatever the first row holds (Excel 16, measured 2026-12-02: a bold row of text
+        # labels over numbers was sorted in); Range.Sort's xlGuess does look
+        header = not ltr and self.Header == xlYes
         keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
@@ -3112,7 +3206,7 @@ class _Workbooks:
             ws.Name = os.path.splitext(os.path.basename(path))[0][:31] or ws.Name
         except YcError:
             pass  # a name Excel refuses ([, ], :, ...): the sheet keeps its own
-        if lines:
+        if any(lines):  # (a file of empty lines opens empty: Text to Columns refuses nothing to parse)
             # the lines as they are (a Text column takes them without reading numbers), then column A back to General
             # before Text to Columns gives each column its type
             col = ws.Range(f"A1:A{len(lines)}")
@@ -3308,6 +3402,30 @@ class _SheetGroup:
         else:
             _rq("cells.group_set", ids=ids, add=True)
 
+    def Delete(self):  # noqa: N802
+        for s in self._sheets:
+            s.Delete()
+
+    def Move(self, Before=None, After=None):  # noqa: N802,N803
+        for s in self._sheets:
+            s.Move(Before=Before) if Before is not None else s.Move(After=After)
+            After = None if Before is not None else s
+
+    def Copy(self, Before=None, After=None):  # noqa: N802,N803
+        for s in self._sheets:
+            s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
+            After = None if Before is not None else Application.ActiveSheet
+
+    @property
+    def Visible(self):  # noqa: N802
+        v = {s.Visible for s in self._sheets}
+        return v.pop() if len(v) == 1 else None
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        for s in self._sheets:
+            s.Visible = v
+
     def FillAcrossSheets(self, Range, Type=xlFillWithAll):  # noqa: N802,N803
         kind = {xlFillWithAll: 0, xlFillWithContents: 1, xlFillWithFormats: 2}.get(Type)
         if kind is None:
@@ -3333,6 +3451,15 @@ Charts = _Worksheets(kind="chart")
 class _Tab:
     def __init__(self, ws):
         self._ws = ws
+
+    @property
+    def TintAndShade(self):  # noqa: N802
+        """The tab color's shade: its Color is the color as shown, so 0. Recorded with every tab color."""
+        return 0
+
+    @TintAndShade.setter
+    def TintAndShade(self, v):  # noqa: N802
+        pass
 
     @property
     def Color(self):  # noqa: N802
@@ -3857,7 +3984,8 @@ class PivotItem:
         r = _rq("pivot.item_ranges", sheet=pt._sheet, name=pt._name, field=self._f._index(), item=self._name)
         if not r or r.get(key) is None:
             raise ApplicationDefinedError(f"The item {self._name} isn't on the PivotTable report")
-        return Range._from(pt._sheet, [tuple(r[key])])
+        areas = r[key] if isinstance(r[key][0], (list, tuple)) else [r[key]]
+        return Range._from(pt._sheet, [tuple(a) for a in areas])
 
     @property
     def LabelRange(self):  # noqa: N802
@@ -3950,6 +4078,9 @@ class PivotItem:
         if v and self._name in hidden:
             hidden.remove(self._name)
         elif not v and self._name not in hidden:
+            # the last item shown can't be hidden (Excel 16 raises, measured 2026-12-02)
+            if sum(1 for it in self._f.PivotItems() if it.Name not in hidden) <= 1:
+                raise ApplicationDefinedError("Unable to set the Visible property of the PivotItem class: one item of the field must stay visible")
             hidden.append(self._name)
         self._f._pt._put(d)
 
@@ -4074,6 +4205,16 @@ class _DataPivotField:
             return xlHidden
         return xlRowField if d.get("values_on_rows") else xlColumnField
 
+    @Orientation.setter
+    def Orientation(self, v):  # noqa: N802
+        if int(v) not in (xlRowField, xlColumnField):
+            raise ApplicationDefinedError("The Values field goes to rows or columns")
+        d = self._pt._get()
+        if len(d["data"]) < 2:
+            raise ApplicationDefinedError("Unable to set the Orientation property of the PivotField class: the report has one data field")
+        d["values_on_rows"] = int(v) == xlRowField
+        self._pt._put(d)
+
     def PivotItems(self, Index=None):  # noqa: N802,N803
         caps = list(self._pt._get().get("captions", []))
         items = [_DataPivotItem(self, c) for c in caps]
@@ -4183,6 +4324,9 @@ class _PivotFilters:
         found = self._f._find(d)
         if found is None:
             raise ApplicationDefinedError("Only fields on Rows or Columns can be filtered")
+        # one label or value filter a field: ClearLabelFilters, ClearValueFilters or ClearAllFilters first (Excel 16 raises)
+        if found[1]["value_filter"].get("type") or found[1]["label_filter"].get("type"):
+            raise ApplicationDefinedError("Add2 method of PivotFilters class failed: the field has a filter (ClearAllFilters first)")
         t = int(Type)
         data = 0
         if DataField is not None:
@@ -4723,6 +4867,8 @@ class PivotField:
 
     @Subtotals.setter
     def Subtotals(self, v):  # noqa: N802
+        if v is None:
+            return
         d = self._pt._get()
         found = self._find(d)
         if found is not None:
@@ -4776,8 +4922,14 @@ class PivotField:
 
     @Function.setter
     def Function(self, v):  # noqa: N802
+        """Another summary names the field after it, a caption of its own too ("Total Qty" counted is "Count of Qty":
+        Excel 16, measured 2026-12-02)."""
         d = self._pt._get()
-        self._data_entry(d)["func"] = _pivot_func(v)
+        e = self._data_entry(d)
+        if e["func"] == _pivot_func(v):
+            return
+        e["func"] = _pivot_func(v)
+        e["caption"] = ""
         self._pt._put(d)
 
     @property
@@ -5831,7 +5983,7 @@ class PivotTable:
     def RepeatAllLabels(self, Repeat):  # noqa: N802,N803
         """xlRepeatLabels (2) or xlDoNotRepeatLabels (1) for every row field."""
         d = self._get()
-        for e in d["rows"]:
+        for e in d["rows"] + d["cols"]:
             e["repeat_labels"] = int(Repeat) == 2
         self._put(d)
 
@@ -5853,6 +6005,16 @@ class PivotTable:
         if not o:
             return None
         top = o[0] + d["page_rows"]
+        field = str(Name or "").split("[")[0].strip("'")
+        if field:  # the field's items: their labels, values or both
+            f = self.PivotFields(field)
+            got = _rq("pivot.field_ranges", sheet=self._sheet, name=self._name, field=f._index()) or {}
+            if got.get("items"):
+                first = {xlDataOnly: o[1] + d["label_cols"]}.get(int(Mode))
+                last = None if int(Mode) == xlLabelOnly else o[3]
+                r = Range._from(self._sheet, [(a[0], a[1] if first is None else first, a[2], a[3] if last is None else last) for a in got["items"]])
+                r.Select()
+                return r
         if int(Mode) == xlDataOnly:
             r = self._range(top + d["header_rows"], o[1] + d["label_cols"], o[2], o[3])
         elif int(Mode) == xlLabelOnly:
@@ -5920,6 +6082,10 @@ class PivotTable:
         name = Field.SourceName if isinstance(Field, PivotField) else str(Field)
         f = PivotField(self, name)._index(d)
         func = 0 if Function is None else _pivot_func(Function)
+        # a name another field or data field has: refused (Excel 16, "PivotTable field name already exists", measured)
+        taken = {str(x).lower() for x in list(d["fields"]) + list(d.get("captions", []))}
+        if Caption and str(Caption).lower() in taken:
+            raise ApplicationDefinedError(f"AddDataField method of PivotTable class failed: the name {Caption} is already in use")
         d["data"].append({"field": f, "func": func, "show_as": 0, "caption": str(Caption or ""), "number_format": ""})
         self._put(d)
         return PivotField(self, name, len(d["data"]) - 1)
@@ -6036,10 +6202,15 @@ class PivotTable:
     del _flag
 
     def RowAxisLayout(self, RowLayout):  # noqa: N802,N803
+        """Report Layout; the subtotals go back to the top of their groups (tabular form shows them at the bottom all the
+        same), as Excel 16 does (measured 2026-12-02)."""
         d = self._get()
         d["layout"] = {xlCompactRow: 0, xlOutlineRow: 1, xlTabularRow: 2}[int(RowLayout)]
-        if d["layout"] == 2 and d["subtotals"] == 1:
-            d["subtotals"] = 2
+        if d["subtotals"]:
+            d["subtotals"] = 1
+        for f in d["rows"]:
+            if "sub_top" in f:
+                f["sub_top"] = -1
         self._put(d)
 
     def SubtotalLocation(self, Location):  # noqa: N802,N803
@@ -6204,6 +6375,15 @@ class _PageSetup:
     def _get(self):
         return _rq("page.get", sheet=self._sheet)
 
+    @property
+    def PrintQuality(self):  # noqa: N802
+        """Dots per inch; the printer's own setting decides. Every recorded Page Setup sets it."""
+        return 600
+
+    @PrintQuality.setter
+    def PrintQuality(self, v):  # noqa: N802
+        pass
+
     def _set(self, **props):
         return _rq("page.set", sheet=self._sheet, props=props)
 
@@ -6329,10 +6509,10 @@ class _PageBreak:
 
     @property
     def Location(self):  # noqa: N802
-        """The first row (HPageBreak) or column (VPageBreak) of the new page."""
+        """The new page's first cell in column A (HPageBreak) or row 1 (VPageBreak): $A$10, $C$1 (Excel 16, measured)."""
         if self._rows:
-            return Range._from(self._sheet, [(self._index, 0, self._index, MAX_COLS - 1)])
-        return Range._from(self._sheet, [(0, self._index, ROW_END, self._index)])
+            return Range._from(self._sheet, [(self._index, 0, self._index, 0)])
+        return Range._from(self._sheet, [(0, self._index, 0, self._index)])
 
     @Location.setter
     def Location(self, v):  # noqa: N802
@@ -6791,17 +6971,17 @@ class _ListObjects:
 
     def Add(self, SourceType=1, Source=None, LinkSource=None, XlListObjectHasHeaders=xlGuess, Destination=None,  # noqa: N802,N803
             TableStyleName=None):
-        """Create a table over Source (the current region of the active cell when omitted)."""
+        """Create a table over Source (omitted: the selected cells, or the list around one selected cell)."""
         if Source is None:
-            rng = Application.ActiveCell.CurrentRegion
+            # the selected cells, the list around one (Excel 16, measured 2026-12-02)
+            sel = Selection
+            rng = sel if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell() else ActiveCell._list_region()
         elif isinstance(Source, str):
             rng = _make_range(self._sheet, Source, None)
         else:
             rng = Source
         _one_area(rng)
-        a = rng._a
-        if a[0] == a[2] and a[1] == a[3]:
-            a = rng.CurrentRegion._a
+        a = rng._a  # (one cell given is a table of that cell, its list not looked for: Excel 16, measured 2026-12-02)
         headers = XlListObjectHasHeaders != xlNo
         # xlGuess: YCGrid guesses as Excel does (the Create Table dialog's guess: a blank in the first two rows says no
         # header; text over a number below, or a first row formatted apart, says one)
@@ -7109,6 +7289,10 @@ class Worksheet:
         return _Tab(self)
 
     @property
+    def Type(self):  # noqa: N802
+        return xlWorksheet
+
+    @property
     def StandardWidth(self):  # noqa: N802
         """The standard column width in characters (Home > Format > Default Width): every column not sized by hand."""
         return round(float(self._info().get("standard_width", 8.43)), 2)
@@ -7137,17 +7321,17 @@ class Worksheet:
     def Next(self):  # noqa: N802
         sheets = _sheets_info()
         i = self.Index
-        return Worksheet(sheets[i]["id"]) if i < len(sheets) else None
+        return Sheets(i + 1) if i < len(sheets) else None
 
     @property
     def Previous(self):  # noqa: N802
         sheets = _sheets_info()
         i = self.Index
-        return Worksheet(sheets[i - 2]["id"]) if i > 1 else None
+        return Sheets(i - 1) if i > 1 else None
 
     @property
     def UsedRange(self):  # noqa: N802
-        u = self._info().get("used")
+        u = _rq("sheet.used_range", sheet=self._id)
         if not u:
             return Range._from(self._id, [(0, 0, 0, 0)])
         return Range._from(self._id, [tuple(u)])
@@ -7341,6 +7525,8 @@ class Worksheet:
         else:
             return
         _rq("sheet.move", id=self._id, index=index)
+        if self.Visible == xlSheetVisible:  # (Excel activates the sheet moved, also to where it was)
+            self.Activate()
 
     def Calculate(self):  # noqa: N802
         """Calculates this sheet only (Shift+F9): with manual calculation the other sheets keep waiting."""
@@ -7475,33 +7661,62 @@ class Worksheet:
         if not v and self.AutoFilterMode:
             _rq("af.set", sheet=self._id, rect=None)
 
-    @property
-    def AutoFilter(self):  # noqa: N802
+    def _active_table_filter(self):
+        """The AutoFilter of the table the active cell is in, None when it is in none or its Filter Button is off."""
         from . import rules
 
-        return rules.AutoFilter(self._id) if self.AutoFilterMode else None
+        if ActiveSheet._id != self._id:
+            return None
+        cell = ActiveCell
+        table = _rq("af.owner", sheet=self._id, row=cell.Row - 1, col=cell.Column - 1, any=True) or 0
+        af = table and _rq("af.get", sheet=self._id, table=table)
+        return rules.AutoFilter(self._id, table) if af and af.get("on") else None
+
+    @property
+    def AutoFilter(self):  # noqa: N802
+        """The sheet's AutoFilter; with the active cell in a table, that table's (Excel 16, measured 2026-12-02: FilterMode
+        and ShowAllData are the table's then too)."""
+        from . import rules
+
+        return self._active_table_filter() or (rules.AutoFilter(self._id) if self.AutoFilterMode else None)
 
     @property
     def FilterMode(self):  # noqa: N802
+        own = self._active_table_filter()
+        if own is not None:
+            return bool(own.FilterMode)
         af = _rq("af.get", sheet=self._id)
-        return bool(af and af["on"] and af["hidden_rows"] > 0)
+        return bool(af and (af["on"] and not af.get("table_owned") or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
+
+    def _filtered(self):
+        """Whether a filter on the sheet hides rows: its AutoFilter, an Advanced Filter or a table's."""
+        af = _rq("af.get", sheet=self._id)
+        return bool(af and (af["on"] or af.get("adv")) and af["hidden_rows"] > 0)
 
     def ShowAllData(self):  # noqa: N802
-        _rq("af.show_all", sheet=self._id)
+        """Shows the rows a filter hides; raises when there is none to show, as Excel."""
+        if not self.FilterMode:
+            raise ApplicationDefinedError("ShowAllData method of Worksheet class failed: no filter hides rows")
+        own = self._active_table_filter()
+        if own is not None:
+            own.ShowAllData()
+        else:
+            _rq("af.show_all", sheet=self._id)
 
 
 # ---------------------------------------------------------------------------
 # Range
 # ---------------------------------------------------------------------------
 def _split_top(text: str, sep: str):
-    """Split at sep (not inside single-quoted sheet names or parentheses). sep=None: split at whitespace."""
+    """Split at sep (not inside single-quoted sheet names, parentheses or a table's brackets: Table1[[#Totals],[Qty]]).
+    sep=None: split at whitespace."""
     parts, cur, quote, depth = [], "", False, 0
     for ch in text:
         if ch == "'":
             quote = not quote
-        elif not quote and ch == "(":
+        elif not quote and ch in "([":
             depth += 1
-        elif not quote and ch == ")":
+        elif not quote and ch in ")]":
             depth -= 1
         hit = (ch.isspace() if sep is None else ch == sep) and not quote and depth == 0
         if hit:
@@ -7531,6 +7746,10 @@ def _resolve_ref(sheet_id, part: str):
     try:
         return sheet_id, _parse_area(rest)
     except ApplicationDefinedError:
+        if rest.count(":") > 1 and "!" not in rest:  # A1:B2:C3: the box around all of them, as in Excel
+            got = [_resolve_ref(sheet_id, x) for x in rest.split(":")]
+            if all(g[0] == got[0][0] for g in got):
+                return got[0][0], (min(g[1][0] for g in got), min(g[1][1] for g in got), max(g[1][2] for g in got), max(g[1][3] for g in got))
         n = _rq("names.resolve", name=rest, sheet=sheet_id)
         if not n:
             raise ApplicationDefinedError(f"Invalid address or name: {part.strip()}") from None
@@ -7557,6 +7776,8 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
     if isinstance(Cell1, Range):
         if Cell2 is None:
             return Cell1
+        if not isinstance(Cell2, Range):  # Range(ActiveCell, "C2")
+            Cell2 = _make_range(sheet_id, Cell2)
         a, b = Cell1._areas[0], Cell2._areas[-1]
         return Range._from(Cell1._sheet, [(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))])
     if not isinstance(Cell1, str):
@@ -7564,6 +7785,8 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
     text = _re.sub(r"\s*:\s*", ":", Cell1.strip())
     if text.startswith("="):
         text = text[1:]
+    if text.startswith("(") and text.endswith(")") and len(_split_top(text[1:-1], ")")) == 1:
+        text = text[1:-1]  # ("(A1,C3)", as a formula writes a union)
     areas = []
     sheet = None
     for part in _split_top(text, ","):
@@ -7598,6 +7821,19 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
 _last_find = None  # search settings of Range.Find (reused by FindNext / FindPrevious)
 
 
+def _entered_formula(text: str, row: int, col: int):
+    """A formula that isn't one as it is written, as Excel enters it; None when it refuses it too."""
+    if not text.startswith("="):
+        return None
+    plain = _re.sub(r'"[^"]*"', "", text)
+    if plain.count("(") == plain.count(")") + 1 and _re.search(r"[A-Za-z0-9_.]\([^()]*$", plain):
+        return text + ")"
+    from . import _r1c1
+
+    a1 = _r1c1.r1c1_to_a1(text, row, col)
+    return a1 if a1 != text else None
+
+
 class Range:
     """A range of cells (may have several areas). Coordinates are 0-based internally; public properties are 1-based like Excel."""
 
@@ -7615,6 +7851,8 @@ class Range:
 
     @classmethod
     def _from(cls, sheet_id: int, areas) -> "Range":
+        if any(x[0] < 0 or x[1] < 0 for x in areas):  # above row 1 or left of column A: Rows(0) of row 1 (Excel raises)
+            raise ApplicationDefinedError("Application-defined or object-defined error")
         r = object.__new__(cls)
         object.__setattr__(r, "_sheet", sheet_id)
         object.__setattr__(r, "_areas", [tuple(a) for a in areas])
@@ -7628,6 +7866,14 @@ class Range:
     @property
     def _a(self):
         return self._areas[0]
+
+    def _shown_areas(self):
+        """The areas a write reaches: of several, those a filter hides whole stay out while it shows any (Excel 16, measured
+        2026-12-02: A2,A4,A6 with row 2 filtered out is A4,A6 for values, fills, Copy and Delete)."""
+        if len(self._areas) < 2 or not self.Worksheet._filtered():
+            return self._areas
+        shown = [a for a in self._areas if _rq("range.shown_runs", sheet=self._sheet, rect=list(a), hidden_out=True)]
+        return shown or self._areas
 
     def __repr__(self):
         try:
@@ -7666,6 +7912,22 @@ class Range:
         return _RangeCells(self)
 
     def Offset(self, RowOffset=0, ColumnOffset=0):  # noqa: N802,N803
+        # a cell of a merged cell, or one merged cell whole, steps over the merged cell and is one cell there (Excel 16,
+        # measured 2026-12-01, B3:C4 merged: B3 and B3:C4 moved by 1, 1 are D5, by -1, 0 B2; C4 by 1, 0 C5); macros walk
+        # a sheet so (ActiveCell.Offset(1, 0))
+        RowOffset, ColumnOffset = RowOffset or 0, ColumnOffset or 0  # noqa: N806 (an argument left out)
+        a = self._a
+        if len(self._areas) == 1 and a[2] != ROW_END and _has_merges(self._sheet):
+            m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]))
+            if m[:2] != m[2:] and (a[:2] == a[2:] or tuple(a) == m):
+                r = (m[2] if RowOffset > 0 else a[0]) + RowOffset
+                c = (m[3] if ColumnOffset > 0 else a[1]) + ColumnOffset
+                if r < 0 or c < 0 or c >= MAX_COLS or not _rows_fit(self._sheet, r):
+                    raise ApplicationDefinedError("Offset moves the range outside the sheet")
+                return Range._from(self._sheet, [(r, c, r, c)])
+        return self._moved(RowOffset, ColumnOffset)
+
+    def _moved(self, RowOffset, ColumnOffset):  # noqa: N803
         areas = [(a[0] + RowOffset, a[1] + ColumnOffset, (a[2] + RowOffset) if a[2] != ROW_END else ROW_END, a[3] + ColumnOffset)
                  for a in self._areas]
         # whole columns moved down end past the sheet (Excel: Range("C:D").Offset(4, 2) is an error, measured)
@@ -7711,6 +7973,9 @@ class Range:
         # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
         if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
             _one_area(self)
+        # "" is the blanks, as "=" (Excel 16, measured 2026-12-01)
+        if Field is not None:
+            Criteria1, Criteria2 = ("=" if isinstance(x, str) and x == "" else x for x in (Criteria1, Criteria2))
         self._not_across_table("AutoFilter")
         return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
 
@@ -7736,6 +8001,11 @@ class Range:
     @property
     def CurrentRegion(self):  # noqa: N802
         return Range._from(self._sheet, [tuple(_rq("range.current_region", sheet=self._sheet, row=self._a[0], col=self._a[1]))])
+
+    def _list_region(self):
+        """The list a command takes around one cell: the current region without the blank row and column the cell itself
+        adds beside it, the cell alone when nothing is there (Excel 16, measured 2026-12-02)."""
+        return Range._from(self._sheet, [tuple(_rq("range.current_region", sheet=self._sheet, row=self._a[0], col=self._a[1], list=True))])
 
     @property
     def EntireRow(self):  # noqa: N802
@@ -7787,15 +8057,24 @@ class Range:
         """Delete the rows that repeat earlier rows in the given columns (1-based within the range; default all).
         Header: xlYes (the first row is a header), xlNo or xlGuess (a first row of text is a header)."""
         _one_area(self)
-        # one cell: its current region, as Excel 16 takes it (measured 2026-11-28: A1 beside B3:C4 merged in A1:E6
-        # raises for the merged cells of the region); the one cell was done
-        a = self.CurrentRegion._a if self._a[0] == self._a[2] and self._a[1] == self._a[3] else self._a
+        # one cell: the list around it, as Excel 16 takes it (measured 2026-11-28: A1 beside B3:C4 merged in A1:E6
+        # raises for the merged cells of the region); nothing there is refused (measured 2026-12-02; Excel looks around
+        # the active cell, whatever cell the range is)
+        a = self._a
+        if self._one_cell() and not (_rq("af.owner", sheet=self._sheet, row=a[0], col=a[1], any=True) or 0):  # (a merged cell is one)
+            a = self._list_region()._a
+            if a == self._a and self.Formula == "":
+                raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: there is no data around the cell")
         if Columns is None:
             cols = []
         elif isinstance(Columns, (list, tuple)):
             cols = [int(x) for x in Columns]
         else:
             cols = [int(Columns)]
+        if cols and min(cols) < 1:  # Columns=0: nothing, without an error (Excel 16, measured 2026-12-02)
+            return 0
+        if cols and max(cols) > a[3] - a[1] + 1 and not (_rq("af.owner", sheet=self._sheet, row=a[0], col=a[1], any=True) or 0):
+            raise ApplicationDefinedError("RemoveDuplicates method of Range class failed: the range has no such column")
         header = Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, a))
         return _rq("range.remove_duplicates", sheet=self._sheet, rect=list(a), cols=cols, header=header)
 
@@ -7814,7 +8093,8 @@ class Range:
         qual = {xlTextQualifierDoubleQuote: '"', xlTextQualifierSingleQuote: "'"}.get(TextQualifier, "")
         breaks, types = [], []
         if FieldInfo:
-            items = sorted([list(x) for x in FieldInfo], key=lambda x: x[0])
+            one = not any(isinstance(x, (list, tuple)) for x in FieldInfo)  # Array(1, 1): one column's, as recorded
+            items = sorted([list(x) for x in ([FieldInfo] if one else FieldInfo)], key=lambda x: x[0])
             if DataType == xlFixedWidth:
                 breaks = [int(x[0]) for x in items if int(x[0]) > 0]
                 types = [int(x[1]) for x in items]
@@ -7908,19 +8188,12 @@ class Range:
         (above with Outline.SummaryRow = xlSummaryAbove), the summary column right of it (left with xlSummaryOnLeft);
         any other row or column reads True, as in Excel."""
         rows, lo, hi = self._outline_dim()
-        st = _rq("outline.settings", sheet=self._sheet) or {}
-        nb = lo - 1 if st.get("below" if rows else "right", True) else lo + 1
-        if nb < 0:
-            return True
-        if _rq("outline.level", sheet=self._sheet, rows=rows, index=nb) <= _rq("outline.level", sheet=self._sheet, rows=rows, index=lo):
-            return True
-        detail = Range._from(self._sheet, [(nb, 0, nb, 0) if rows else (0, nb, 0, nb)])
-        return not (detail.EntireRow.Hidden if rows else detail.EntireColumn.Hidden)
+        return _rq("outline.detail", sheet=self._sheet, rows=rows, index=lo)
 
     @ShowDetail.setter
     def ShowDetail(self, v):  # noqa: N802
         """Collapse (False) or expand (True) the group this summary row (column) sums up, or the group a row inside it
-        belongs to; a row in no group raises, as in Excel."""
+        belongs to; a row in no group raises, and so does a group that is collapsed (expanded) already, as in Excel."""
         a = self._a
         if v and a[0] == a[2] and a[1] == a[3]:
             # a value of a PivotTable report: its records on a new sheet (Show Details)
@@ -7928,7 +8201,7 @@ class Range:
                 return
         rows, lo, hi = self._outline_dim()
         if not _rq("outline.detail", sheet=self._sheet, rows=rows, index=lo, show=bool(v)):
-            raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: the row or column is in no group")
+            raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: the row or column is in no group, or its group is as asked already")
 
     @property
     def OutlineLevel(self):  # noqa: N802
@@ -8046,7 +8319,7 @@ class Range:
     def HasArray(self):  # noqa: N802
         """True when the cell is part of an array formula (Ctrl+Shift+Enter); over several cells True when arrays cover
         every one, False when none, None when some (Excel's Null, measured)."""
-        if self.Count == 1:
+        if self._cell_count() == 1:
             s = self._spill()
             return bool(s) and bool(s["cse"])
         states = {_rq("range.has_array", sheet=self._sheet, rect=list(a)) for a in self._areas}
@@ -8082,7 +8355,15 @@ class Range:
             self.Formula = v  # a constant goes into every cell, as Excel enters it (no array formula)
             return
         self._no_cut_merge("FormulaArray")  # part of a merged cell: refused (Excel 16, measured 2026-11-28)
-        _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=str(v))
+        try:
+            _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=str(v))
+        except FormulaError:
+            from . import _r1c1
+
+            a1 = _r1c1.r1c1_to_a1(str(v), self._a[0], self._a[1])  # R1C1, as macros are recorded ("=R1C1:R3C1")
+            if a1 == v:
+                raise
+            _rq("range.set_array", sheet=self._sheet, rect=list(self._a), formula=a1)
 
     @property
     def HasSpill(self):  # noqa: N802
@@ -8143,7 +8424,7 @@ class Range:
             return True
         if a[2] == ROW_END or (a[2] - a[0] + 1) * (a[3] - a[1] + 1) > 1000000:
             return False
-        return tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1])) == tuple(a)
+        return tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]) or ()) == tuple(a)
 
     def _whole_if_cell(self):
         """One cell searches the whole sheet, as Excel 16 does (measured 2026-11-20: Range("A1").Find("MSFT") finds A3,
@@ -8231,7 +8512,7 @@ class Range:
         a = self._a
         if self.Worksheet.ProtectContents:
             return self._next_unlocked(False)
-        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])]).Offset(0, 1)
+        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])])._moved(0, 1)
 
     @property
     def Previous(self):  # noqa: N802
@@ -8239,7 +8520,7 @@ class Range:
         a = self._a
         if self.Worksheet.ProtectContents:
             return self._next_unlocked(True)
-        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])]).Offset(0, -1)
+        return Range._from(self._sheet, [(a[0], a[1], a[0], a[1])])._moved(0, -1)
 
     def _next_unlocked(self, back):
         # a protected sheet: the next (previous) unlocked cell, as Tab goes there, or within the range's own cells
@@ -8373,7 +8654,7 @@ class Range:
             return
         if not 0 <= float(v) <= 409:  # Excel refuses it rather than clamp it
             raise ApplicationDefinedError("Unable to set the RowHeight property: the height must be from 0 to 409 points")
-        areas = self._areas
+        areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
@@ -8437,7 +8718,7 @@ class Range:
             from . import _r1c1
 
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
-            for area in self._areas:
+            for area in self._shown_areas():
                 Range._from(self._sheet, [area])._set(kind, _r1c1.r1c1_to_a1(rel, area[0], area[1]))
             return
         rows, cols = self._nrows(a), a[3] - a[1] + 1
@@ -8449,8 +8730,16 @@ class Range:
                 payload = payload * rows
             if cols > 1 and all(len(r) == 1 for r in payload):
                 payload = [r * cols for r in payload]
-        for area in self._areas:
-            _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
+        for area in self._shown_areas():
+            try:
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
+            except FormulaError:
+                # what Excel enters all the same: a function's last parenthesis left open (=SUM(A1:A3) and R1C1
+                # (=R1C1, =RC[-1]) written as A1 (Excel 16, measured 2026-12-02)
+                fixed = _entered_formula(payload, area[0], area[1]) if isinstance(payload, str) else None
+                if fixed is None:
+                    raise
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=fixed, events=Application.EnableEvents)
 
     @property
     def Value(self):  # noqa: N802
@@ -8570,7 +8859,7 @@ class Range:
             return
         if isinstance(v, str) and v.startswith("="):
             # the same R1C1 formula for every area: converted to A1 at each area's upper-left cell; YCGrid offsets the other cells
-            for area in self._areas:
+            for area in self._shown_areas():
                 Range._from(self._sheet, [area]).Formula = _legacy_at(_r1c1.r1c1_to_a1(v, area[0], area[1]))
             return
         self._set("formula", v)
@@ -8622,6 +8911,9 @@ class Range:
     @property
     def NumberFormat(self):  # noqa: N802
         # one format for the whole range, as Excel reads it: None (Null) when the cells differ (it gave a list per cell)
+        if len(self._areas) > 1:  # every area's (the first one's alone was read)
+            each = {Range._from(self._sheet, [a]).NumberFormat for a in self._areas}
+            return each.pop() if len(each) == 1 else None
         v = self._get("numfmt")
         if isinstance(v, list):
             codes = {x for row in v for x in (row if isinstance(row, list) else [row])}
@@ -8775,7 +9067,7 @@ class Range:
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
         # several cells (a merged cell is one) are indented as a block: every one becomes Left-aligned, Right ones too
-        block = self.Count > 1
+        block = self._cell_count() > 1
         if block and len(self._areas) == 1:
             try:  # one merged cell is one cell
                 block = self.Cells(1, 1).MergeArea.Address != self.Address
@@ -8808,6 +9100,16 @@ class Range:
     @JustifyLastLine.setter
     def JustifyLastLine(self, v):  # noqa: N802
         self._style(justify_last_line=bool(v))
+
+    @property
+    def AddIndent(self):  # noqa: N802
+        """Excel's name for JustifyLastLine: room at both ends of distributed text."""
+        return self.JustifyLastLine
+
+    @AddIndent.setter
+    def AddIndent(self, v):  # noqa: N802
+        if v is not None:
+            self.JustifyLastLine = v
 
     @property
     def Orientation(self):  # noqa: N802
@@ -8938,7 +9240,8 @@ class Range:
             return ("right" if sideways else "down") + ("_auto" if Shift is None else "")
         # left_auto: YCGrid shifts up where a filter hides rows in the area, as Excel 16 does (measured 2026-11-20:
         # B2:B6.Delete in a filtered list takes the rows it shows whole, and shifts left otherwise)
-        return ("left_auto" if Shift is None else "left") if sideways else "up"
+        # up_auto: and left where nothing under the area would move up but cells right of it would (measured 2026-12-01)
+        return ("left" if sideways else "up") + ("_auto" if Shift is None else "")
 
     def _areas_last_first(self):
         """The areas for Delete / Insert, the lowest (then rightmost) first, so that each one acts on the cells it named
@@ -8957,6 +9260,9 @@ class Range:
         return sorted(areas, key=lambda a: (a[0], a[1]), reverse=True)
 
     def Delete(self, Shift=None):  # noqa: N802,N803
+        shown = self._shown_areas()
+        if len(shown) != len(self._areas):
+            return Range._from(self._sheet, shown).Delete(Shift)
         areas = self._areas_last_first()
         self._no_lines_through_table(areas, Shift, False)
         # several areas of whole rows or columns: each is asked before any is deleted, as Excel 16 refuses them all at
@@ -8973,7 +9279,7 @@ class Range:
             # 2026-11-28, table A1:E6: B2,B4 and B2,D4 left raise, B2,D2 and B2:B4,D2:D4 up raise, B2,D4 up deletes
             # rows 2 and 4 of it)
             modes = [self._shift_mode(a, Shift, False) for a in areas]
-            rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m == "up")
+            rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m in ("up", "up_auto"))
             if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas)):
@@ -8984,7 +9290,8 @@ class Range:
         if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False) not in ("rows", "cols", "left") for a in areas):
             areas = [(areas[0][0], min(a[1] for a in areas), areas[0][2], max(a[3] for a in areas))]
         for a in areas:
-            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False))
+            # (several areas go by their shape alone: A2,A4,A6 all shift up, measured 2026-12-02)
+            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), by_shape=len(areas) > 1)
 
     def Insert(self, Shift=None, CopyOrigin=None):  # noqa: N802,N803
         areas = self._areas_last_first()
@@ -9099,12 +9406,24 @@ class Range:
         # runs, as a copy of several areas (Excel 16, measured 2026-11-28: C:E with row 2 filtered out copied to H1
         # gives I2 45, D3's value; the hidden row and the formulas went across)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
             if runs and runs != [tuple(a) for a in self._areas]:
                 # whole columns: what lies past the used range is empty and stays out (pasted closed up, a million
                 # rows ran past the sheet and filled #N/A)
                 last = self.Worksheet.UsedRange._a[2]
                 runs = [(r[0], r[1], max(r[0], last) if r[2] == ROW_END else r[2], r[3]) for r in runs]
+                d = Destination._a
+                if len(runs) > 1 and len(Destination._areas) == 1 and (d[0], d[1]) != (d[2], d[3]):
+                    # into cells a filter hides part of: refused when the rows it shows make several areas, else from
+                    # the destination's first row shown, its size kept (Excel 16, measured 2026-12-02)
+                    shown = _rq("range.shown_runs", sheet=Destination._sheet, rect=list(d))
+                    if len(shown) > 1:
+                        raise ApplicationDefinedError("This action won't work on multiple selections.")
+                    if shown and shown[0][0] > d[0] and d[2] != ROW_END:
+                        by = shown[0][0] - d[0]
+                        moved = Range._from(Destination._sheet, [(d[0] + by, d[1], d[2] + by, d[3])])
+                        object.__setattr__(moved, "_cx", getattr(Destination, "_cx", None))
+                        Destination = moved
                 return Range._from(self._sheet, runs).Copy(Destination)
         if len(self._areas) > 1:
             self._copy_areas(Destination)
@@ -9116,7 +9435,8 @@ class Range:
             Destination.Resize(a[2] - a[0] + 1, a[3] - a[1] + 1).FormulaR1C1 = data
             return
         d = Destination._a
-        _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False)
+        more = {"dests": [list(a) for a in Destination._areas]} if len(Destination._areas) > 1 else {}
+        _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=False, **more)
 
     def _copy_areas(self, Destination):  # noqa: N803
         """Copy of several areas, as Excel's: areas that share their columns (rows) are pasted one under (beside) the
@@ -9137,9 +9457,17 @@ class Range:
         w = first[3] - first[1] + 1 if down else at
         d = Destination._a
         dh, dw = Destination._nrows(d), d[3] - d[1] + 1
-        # a destination that is a whole multiple of the copy gets it repeated (as one area's copy does)
-        tiles_r, tiles_c = (dh // h, dw // w) if dh % h == 0 and dw % w == 0 and dh * dw < 1_000_000 else (1, 1)
+        # a destination that is a whole multiple of the copy gets it repeated (as one area's copy does); several areas
+        # don't take it, nor does one over part of the copied areas (Excel 16, measured 2026-12-02)
+        fits = (dh % h == 0 or dh == 1) and (dw % w == 0 or dw == 1) and dh * dw < 1_000_000
+        tiles_r, tiles_c = (max(1, dh // h) if dh % h == 0 else 1, max(1, dw // w) if dw % w == 0 else 1) if fits else (1, 1)
         other = getattr(Destination, "_cx", None) is not getattr(self, "_cx", None)
+        if len(Destination._areas) > 1:
+            raise ApplicationDefinedError("This action won't work on multiple selections.")
+        end = (d[0] + tiles_r * h - 1, d[1] + tiles_c * w - 1)
+        if not other and Destination._sheet == self._sheet and any(
+                a[0] <= end[0] and d[0] <= a[2] and a[1] <= end[1] and d[1] <= a[3] for a in self._areas):
+            raise ApplicationDefinedError("The selection isn't valid. Make sure the copy and paste areas don't overlap.")
         for a, (oy, ox) in zip(areas, places):
             rows, cols = self._nrows(a), a[3] - a[1] + 1
             values = _rq("range.get", sheet=self._sheet, rect=list(a), what="value2")["values"]
@@ -9195,10 +9523,12 @@ class Range:
                 raise ApplicationDefinedError("Merged cells aren't allowed in a table.")
         for a in self._areas:
             _rq("range.merge", sheet=self._sheet, rect=list(a), across=bool(Across))
+        _MERGES.clear()
 
     def UnMerge(self):  # noqa: N802
         for a in self._areas:
             _rq("range.unmerge", sheet=self._sheet, rect=list(a))
+        _MERGES.clear()
 
     def AutoFit(self):  # noqa: N802
         for a in self._areas:
@@ -9208,9 +9538,9 @@ class Range:
     def AutoFill(self, Destination, Type=0):  # noqa: N802,N803
         """Type: xlFillDefault, xlFillCopy, xlFillSeries, xlFillFormats, xlFillValues, xlFillDays, xlFillWeekdays, xlFillMonths,
         xlFillYears, xlLinearTrend, xlGrowthTrend."""
-        # a fill over part of a merged cell: refused (Excel 16, measured 2026-11-28: B2:C3 to B2:C5 through B3:C4 merged)
-        self._no_cut_merge("AutoFill", method=True)  # the source too (rows 2:3 through it, measured)
-        Destination._no_cut_merge("AutoFill", method=True)
+        # a fill over part of a merged cell raises (FillCutsMerge in the engine, the fill handle's rule too)
+        if tuple(self._a) == tuple(Destination._a):
+            raise ApplicationDefinedError("AutoFill method of Range class failed")  # (Excel: the destination is the source)
         _rq("range.autofill", sheet=self._sheet, src=list(self._a), dest=list(Destination._a), type=int(Type or 0))
 
     def FillDown(self):  # noqa: N802
@@ -9266,7 +9596,7 @@ class Range:
         # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
         # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
             if runs and runs != [tuple(a) for a in self._areas]:
                 return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)
@@ -9329,7 +9659,7 @@ class Range:
                 i = j + 1
 
     def Replace(self, What, Replacement, LookAt=None, SearchOrder=None, MatchCase=False, MatchByte=None, SearchFormat=False,  # noqa: N802,N803
-                ReplaceFormat=False):
+                ReplaceFormat=False, FormulaVersion=None):
         """SearchFormat=True: only cells with Application.FindFormat; ReplaceFormat=True: Application.ReplaceFormat is
         written into each replaced cell (What="" with SearchFormat: every cell with the format, its contents kept).
         Returns True, as Excel's Replace does, whether or not anything was replaced."""
@@ -9353,20 +9683,30 @@ class Range:
         if Orientation is None:
             Orientation = kw.get("Orientation", xlTopToBottom)
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
-        if self.Count == 1 and self.CurrentRegion.Count > 1:
-            return self.CurrentRegion.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
         ltr = Orientation == xlLeftToRight
+        invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
+        # (one merged cell is one cell: D2:G2 merged sorts its list, Excel 16 measured 2026-12-03, macro_diff seed 404)
+        one = self._one_cell()
+        region = self._list_region() if one else self
+        if region._cell_count() > 1 and one and tuple(region._a) != tuple(self._a):
+            return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
+        if self._cell_count() == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
+            raise ApplicationDefinedError(invalid)
         keys = []
         for k, o in ((Key1, Order1), (Key2, Order2), (Key3, Order3)):
             if k is None:
                 continue
             kr = k if isinstance(k, Range) else _make_range(self._sheet, k)
-            keys.append([kr._a[0] if ltr else kr._a[1], o == xlDescending])
+            at, lo, hi = (kr._a[0], self._a[0], self._a[2]) if ltr else (kr._a[1], self._a[1], self._a[3])
+            if not lo <= at <= hi:  # a key column outside the range (Excel 16, measured 2026-12-02)
+                raise ApplicationDefinedError(invalid)
+            keys.append([at, o == xlDescending])
         if not keys:
             keys = [[self._a[0] if ltr else self._a[1], Order1 == xlDescending]]
         if OrderCustom and int(OrderCustom) > 1:  # Excel 16, measured: OrderCustom n + 1 orders by list n
             keys[0].append(int(OrderCustom) - 2)
-        header = Header == xlYes or (Header == xlGuess and not ltr and _guess_header(self._sheet, self._a))
+        # (sorted left to right a list has no headers, whatever Header says: Excel 16, measured)
+        header = not ltr and (Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, self._a)))
         _rq("range.sort", sheet=self._sheet, rect=list(self._a), keys=keys, header=header, match_case=MatchCase, left_to_right=ltr)
 
     def Subtotal(self, GroupBy, Function, TotalList, Replace=True, PageBreaks=False, SummaryBelowData=1):  # noqa: N802,N803
@@ -9377,7 +9717,7 @@ class Range:
         funcs = {xlAverage: 1, xlCountNums: 2, xlCount: 3, xlMax: 4, xlMin: 5, xlProduct: 6, xlStDev: 7, xlStDevP: 8, xlSum: 9, xlVar: 10, xlVarP: 11}
         if Function not in funcs:
             raise ApplicationDefinedError(f"Unknown subtotal function: {Function}")
-        rng = self.CurrentRegion if self.Count == 1 else self
+        rng = self._list_region() if self._one_cell() else self
         a = rng._a
         totals = TotalList if isinstance(TotalList, (list, tuple)) else [TotalList]
         _rq("range.subtotal", sheet=self._sheet, rect=list(a), group=a[1] + int(GroupBy) - 1, func=funcs[Function],
@@ -9386,7 +9726,8 @@ class Range:
 
     def RemoveSubtotal(self):  # noqa: N802
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
-        rng = self.CurrentRegion if self.Count == 1 else self
+        _one_area(self)
+        rng = self._list_region() if self._one_cell() else self
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
@@ -9409,7 +9750,7 @@ class Range:
 
     def Activate(self):  # noqa: N802
         a = self._a
-        _rq("view.set", activate_sheet=self._sheet, active=[a[0], a[1]])
+        _rq("view.set", activate_sheet=self._sheet, select=[list(x) for x in self._areas], active=[a[0], a[1]], keep_if_inside=True)
 
     def Show(self):  # noqa: N802
         a = self._a
@@ -9423,7 +9764,7 @@ class Range:
         if _rq("note.get", sheet=self._sheet, row=self._a[0], col=self._a[1]):
             # Excel refuses a second note (error 1004): change it with Comment.Text, or ClearComments first
             raise ApplicationDefinedError("The cell already has a comment (use Comment.Text to change it)")
-        _rq("note.set", sheet=self._sheet, row=self._a[0], col=self._a[1], text=str(Text))
+        _rq("note.set", sheet=self._sheet, row=self._a[0], col=self._a[1], text="" if Text is None else str(Text), keep_empty=True)
         return self.Comment
 
     @property
@@ -9479,7 +9820,7 @@ class Range:
         each row / column, written over the whole range (the starting values too), as Excel's Series > Trend."""
         # a sheet whose filter hides rows takes no series, in the list or outside it (Excel 16 raises, measured 2026-11-29:
         # B4 and G10:G12 with rows of A1:D6 filtered out); YCGrid filled the cells, hidden ones too
-        if Worksheet(self._sheet).FilterMode:
+        if Worksheet(self._sheet)._filtered():
             raise ApplicationDefinedError("DataSeries can't be used while a filter hides rows (ShowAllData first)")
         if len(self._areas) > 1:  # each area its own series, its direction its own (Excel 16, measured 2026-11-29)
             for ar in self._areas:
@@ -9579,14 +9920,18 @@ class Range:
 
     def CreateNames(self, Top=None, Left=None, Bottom=None, Right=None):  # noqa: N802,N803
         """Create names from the text in the top row, left column etc. (like Create from Selection). Detected from the contents when nothing is given (like Excel)."""
+        a = self._a
+        if a[0] == a[2] and a[1] == a[3]:  # one cell holds no names and values (Excel 16, measured 2026-12-02)
+            raise ApplicationDefinedError("CreateNames method of Range class failed: this selection isn't valid")
         if Top is None and Left is None and Bottom is None and Right is None:
-            a = self._a
             first_row = self.Cells(1, 2 if a[3] > a[1] else 1).Value
             first_col = self.Cells(2 if a[2] > a[0] else 1, 1).Value
             Top = isinstance(first_row, str)
             Left = a[3] > a[1] and isinstance(first_col, str)
             if not Top and not Left:
                 Top = True
+        if (a[0] == a[2] and (Top or Bottom)) or (a[1] == a[3] and (Left or Right)):  # (one row under a top row of names)
+            raise ApplicationDefinedError("CreateNames method of Range class failed: this selection isn't valid")
         return _rq("names.create_from_selection", sheet=self._sheet, rect=list(self._a), top=bool(Top), left=bool(Left),
                    bottom=bool(Bottom), right=bool(Right))
 
@@ -9599,6 +9944,9 @@ class Range:
         Value (constants and formulas only): a combination of xlNumbers + xlTextValues + xlLogical + xlErrors.
         A single cell searches the used range of the whole sheet (notes, rules and validation: the whole sheet, as Go To
         Special does; visible cells: that cell, or the whole sheet's once rows or columns are hidden); raises "No cells were found." when nothing matches."""
+        if int(Type) == xlCellTypeLastCell:  # the corner of UsedRange
+            u = self.Worksheet.UsedRange._a
+            return Range._from(self._sheet, [(u[2], u[3], u[2], u[3])])
         values = 1 | 2 | 4 | 16 if Value is None else int(Value)
         anchor = {}
         if int(Type) in (-4173, -4175):  # xlCellTypeSameFormatConditions, xlCellTypeSameValidation
@@ -9615,7 +9963,7 @@ class Range:
             anchor = {"anchor_row": r, "anchor_col": c}
         areas = []
         # one merged cell whole is one cell: the whole sheet, as a single cell (Excel 16, measured)
-        mine = [(self._a[0], self._a[1], self._a[0], self._a[1])] if len(self._areas) == 1 and self._one_cell() else self._areas
+        mine = [(self._a[0], self._a[1], self._a[0], self._a[1])] if len(self._areas) == 1 and int(Type) != 12 and self._one_cell() else self._areas
         for a in mine:
             areas += [tuple(x) for x in _rq("range.special", sheet=self._sheet, rect=list(a), kind=int(Type), values=values,
                                             part=len(mine) > 1, **anchor)]
@@ -9729,8 +10077,40 @@ def _to_ns(v):
     return v
 
 
-class _CellsAccessor:
+class _AsRange:
+    """What stands for a range without being one (Cells, Rows, Columns, rng.Cells, rng.Rows): a Range wherever one is
+    taken (Range(Cells, ...), Sum(rng.Rows), Copy Destination:=ws.Cells), as in Excel, where each is a Range."""
+
+    @property
+    def __class__(self):
+        return Range
+
+    def __eq__(self, other):
+        return self._as_range() == other
+
+    def __hash__(self):
+        return hash(self._as_range())
+
+    def __iter__(self):
+        return iter(self._as_range())
+
+    def __repr__(self):
+        return repr(self._as_range())
+
+    def __getattr__(self, name):
+        # what the object itself holds and what Python or the workbook binding (_cx) look for aren't the range's; the
+        # other private members are what the range's own methods ask a range for (asked here, not in a method of its
+        # own: every method is bound, and the binding asks for _cx first)
+        if name.startswith("__") or name in ("_cx", "_sheet", "_base", "_r"):
+            raise AttributeError(name)
+        return getattr(self._as_range(), name)
+
+
+class _CellsAccessor(_AsRange):
     """Cells, Cells(r, c), Cells(Rows.Count, 1)."""
+
+    def _as_range(self):
+        return self()
 
     def __init__(self, sheet_id, base):
         self._sheet = sheet_id
@@ -9757,11 +10137,6 @@ class _CellsAccessor:
         return Range._from(self._sheet, [(r, c, r, c)])
 
     Item = __call__
-
-    def __getattr__(self, name):
-        if name.startswith("_"):  # private names (the workbook binding looks up _cx) aren't the range's
-            raise AttributeError(name)
-        return getattr(self(), name)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9802,7 +10177,7 @@ class _RangeCells(_CellsAccessor):
         return self.Count
 
 
-class _RowsAccessor:
+class _RowsAccessor(_AsRange):
     def __init__(self, sheet_id):
         self._sheet = sheet_id
 
@@ -9831,10 +10206,8 @@ class _RowsAccessor:
         object.__setattr__(rng, "_by", "rows")
         return rng
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._all(), name)
+    def _as_range(self):
+        return self._all()
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9843,7 +10216,7 @@ class _RowsAccessor:
             setattr(self._all(), name, value)
 
 
-class _ColsAccessor:
+class _ColsAccessor(_AsRange):
     def __init__(self, sheet_id):
         self._sheet = sheet_id
 
@@ -9871,10 +10244,8 @@ class _ColsAccessor:
         object.__setattr__(rng, "_by", "cols")
         return rng
 
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._all(), name)
+    def _as_range(self):
+        return self._all()
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -9883,7 +10254,7 @@ class _ColsAccessor:
             setattr(self._all(), name, value)
 
 
-class _RangeLines:
+class _RangeLines(_AsRange):
     """Range.Rows / Range.Columns: the range itself, counted, indexed and walked by rows (columns). Excel's
     Range("B2:C3").Rows.Delete deletes B2:C3 (the cells shift as for Range.Delete), its Address is $B$2:$C$3 and
     Rows.Value2 reads B2:C3; only the members that act on whole rows (columns) take them: Hidden, Group, Ungroup,
@@ -9894,6 +10265,20 @@ class _RangeLines:
 
     def __init__(self, rng):
         object.__setattr__(self, "_r", rng)
+
+    def _as_range(self):
+        return self._r
+
+    def _lines(self, index):
+        """(first, last) line, from 0, of an index: 2, "2", "2:3" (rows), "B", "B:C" (columns), counted from the range's
+        first line, as Excel's (Range("B2:D6").Columns("B") is C2:C6, measured 2026-12-02)."""
+        if not isinstance(index, str):
+            return int(index) - 1, int(index) - 1
+        a = _parse_area(index if ":" in index else f"{index}:{index}")
+        rows = self._entire == "EntireRow"
+        if (a[3] - a[1] != MAX_COLS - 1) if rows else (a[2] != ROW_END):
+            raise ApplicationDefinedError(f"{'Rows' if rows else 'Columns'}({index!r}): not {'rows' if rows else 'columns'}")
+        return (a[0], a[2]) if rows else (a[1], a[3])
 
     def _target(self, name):
         if name in ("Group", "Ungroup"):  # the range's own lines decide first (Range._outline_dim)
@@ -9916,9 +10301,14 @@ class _RangeLines:
 class _RangeRows(_RangeLines):
     _entire = "EntireRow"
 
-    def __call__(self, i):
+    def __call__(self, Index):  # noqa: N803
         a = self._r._a
-        return Range._from(self._r._sheet, [(a[0] + i - 1, a[1], a[0] + i - 1, a[3])])
+        first, last = self._lines(Index)
+        if a[0] + first < 0:
+            raise ApplicationDefinedError(f"Rows({Index}): there is no such row")
+        rng = Range._from(self._r._sheet, [(a[0] + first, a[1], a[0] + last, a[3])])
+        object.__setattr__(rng, "_by", "rows")  # (counted and walked by rows, as Excel's: Range("A1:D6").Rows(2).Count is 1)
+        return rng
 
     Item = __call__
 
@@ -9937,9 +10327,14 @@ class _RangeRows(_RangeLines):
 class _RangeCols(_RangeLines):
     _entire = "EntireColumn"
 
-    def __call__(self, i):
+    def __call__(self, Index):  # noqa: N803
         a = self._r._a
-        return Range._from(self._r._sheet, [(a[0], a[1] + i - 1, a[2], a[1] + i - 1)])
+        first, last = self._lines(Index)
+        if a[1] + first < 0 or a[1] + last >= MAX_COLS:
+            raise ApplicationDefinedError(f"Columns({Index}): there is no such column")
+        rng = Range._from(self._r._sheet, [(a[0], a[1] + first, a[2], a[1] + last)])
+        object.__setattr__(rng, "_by", "cols")
+        return rng
 
     Item = __call__
 
@@ -10077,7 +10472,14 @@ def _theme_tag(index, tint=0.0) -> int:
     if not 1 <= index <= 12:
         raise ApplicationDefinedError(f"ThemeColor must be 1..12: {index}")
     t = int(round(max(-1.0, min(1.0, float(tint))) * 10000)) & 0xFFFF
-    return 0xFE000000 | ((index - 1) << 16) | t
+    return 0xFE000000 | (_theme_slot(index - 1) << 16) | t
+
+
+def _theme_slot(i: int) -> int:
+    """Excel's order of the theme's colors (background 1, text 1, background 2, text 2, accents) and the model's (text 1
+    first) each in the other's: xlThemeColorDark1 is white and xlThemeColorLight1 black (Excel 16, measured 2026-12-02;
+    both were the wrong way round, and every recorded font color is xlThemeColorLight1)."""
+    return i ^ 1 if 0 <= i < 4 else i
 
 
 def _apply_tint(rgb: int, tint: float) -> int:
@@ -10096,13 +10498,12 @@ def _theme_props(cls, color_key, theme_key):
 
     def get_theme(self):
         t = self._g().get(theme_key)
-        return None if t is None else t[0] + 1
+        return None if t is None else _theme_slot(t[0]) + 1
 
     def set_theme(self, v):
         if v is None:  # read from a color that isn't a theme color: nothing to change
             return
-        t = self._g().get(theme_key)
-        self._s(**{color_key: _theme_tag(v, t[1] if t else 0.0)})
+        self._s(**{color_key: _theme_tag(v, 0.0)})  # (with no tint: Excel 16, measured)
 
     def get_tint(self):
         t = self._g().get(theme_key)
@@ -10112,7 +10513,7 @@ def _theme_props(cls, color_key, theme_key):
         g = self._g()
         t = g.get(theme_key)
         if t:
-            self._s(**{color_key: _theme_tag(t[0] + 1, v)})
+            self._s(**{color_key: _theme_tag(_theme_slot(t[0]) + 1, v)})
         elif g[color_key]:
             self._s(**{color_key: 0xFF000000 | _apply_tint(g[color_key] & 0xFFFFFF, float(v))})
 
@@ -10146,6 +10547,25 @@ _PALETTE = [0x000000, 0xFFFFFF, 0x0000FF, 0x00FF00, 0xFF0000, 0x00FFFF, 0xFF00FF
             0x800000, 0xFF00FF, 0x00FFFF, 0xFFFF00, 0x800080, 0x000080, 0x808000, 0xFF0000, 0xFFCC00, 0xFFFFCC, 0xCCFFCC, 0x99FFFF,
             0xFFCC99, 0xCC99FF, 0xFF99CC, 0x99CCFF, 0xFF6633, 0xCCCC33, 0x00CC99, 0x00CCFF, 0x0099FF, 0x0066FF, 0x996666, 0x969696,
             0x663300, 0x669933, 0x003300, 0x003333, 0x003399, 0x663399, 0x993333, 0x333333]
+
+
+def _index_argb(v) -> int:
+    """ColorIndex: 1 to 56 of the palette; xlAutomatic, xlNone and 0 (as macros are recorded) are 0, no color of its own."""
+    v = int(v)
+    if v in (0, -4105, -4142):
+        return 0
+    if not 1 <= v <= len(_PALETTE):
+        raise ApplicationDefinedError(f"Unable to set the ColorIndex property: {v} isn't a color of the palette (1 to 56)")
+    return _color_to_argb(_PALETTE[v - 1])
+
+
+def _palette_index(bgr):
+    """The index of the palette's nearest color, the first of equals (Excel 16, measured on 400 colors; a color not in the
+    palette read xlNone, as if there were no fill)."""
+    ch = lambda c: (c & 255, (c >> 8) & 255, (c >> 16) & 255)  # noqa: E731
+    rgb = ch(int(bgr))
+    return 1 + min(range(len(_PALETTE)), key=lambda k: sum(abs(a - b) for a, b in zip(rgb, ch(_PALETTE[k]))))
+
 
 _HALIGN_IN = {xlGeneral: 0, xlLeft: 1, xlCenter: 2, xlRight: 3, xlFill: 4, xlJustify: 5, xlCenterAcrossSelection: 6, xlDistributed: 7}
 _HALIGN_OUT = {v: k for k, v in _HALIGN_IN.items()}
@@ -10218,6 +10638,10 @@ class _DisplayFormat:
         return Interior(self._dr)
 
     @property
+    def Borders(self):  # noqa: N802
+        return Borders(self._dr)
+
+    @property
     def NumberFormat(self):  # noqa: N802
         return self._d()["numfmt"]
 
@@ -10261,6 +10685,32 @@ class _DisplayFormat:
 
 
 class Font(_StyleObj):
+    # Macintosh's outline and shadow fonts, which Excel for Windows keeps and never shows: every recorded font sets them
+    @property
+    def OutlineFont(self):  # noqa: N802
+        return False
+
+    @OutlineFont.setter
+    def OutlineFont(self, v):  # noqa: N802
+        pass
+
+    @property
+    def Shadow(self):  # noqa: N802
+        return False
+
+    @Shadow.setter
+    def Shadow(self, v):  # noqa: N802
+        pass
+
+    @property
+    def ThemeFont(self):  # noqa: N802
+        """xlThemeFontNone: a font's name is its own in YCGrid (setting xlThemeFontMinor / Major leaves the name)."""
+        return 0
+
+    @ThemeFont.setter
+    def ThemeFont(self, v):  # noqa: N802
+        pass
+
     @property
     def Name(self):  # noqa: N802
         return self._g()["font_name"]
@@ -10340,13 +10790,13 @@ class Font(_StyleObj):
         c = self.Color
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        return _palette_index(c)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(font_color=0 if v in (xlAutomatic, xlNone) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(font_color=_index_argb(v))
 
     @property
     def Superscript(self):  # noqa: N802
@@ -10587,6 +11037,15 @@ class _CharFont:
 
 class Interior(_StyleObj):
     @property
+    def PatternTintAndShade(self):  # noqa: N802
+        """The pattern color's shade: 0, as YCGrid's pattern colors have none. Every recorded fill sets it."""
+        return 0
+
+    @PatternTintAndShade.setter
+    def PatternTintAndShade(self, v):  # noqa: N802
+        pass
+
+    @property
     def Color(self):  # noqa: N802
         c = self._g()["fill_color"]
         if c is None:
@@ -10607,13 +11066,13 @@ class Interior(_StyleObj):
         if not c:
             return xlNone
         bgr = _argb_to_bgr(c)
-        return _PALETTE.index(bgr) + 1 if bgr in _PALETTE else xlNone
+        return _palette_index(bgr)
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(fill_color=0 if v in (xlNone, xlAutomatic) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(fill_color=_index_argb(v))
 
     @property
     def Pattern(self):  # noqa: N802
@@ -10661,13 +11120,15 @@ class Interior(_StyleObj):
         c = self.PatternColor
         if c is None:
             return None
-        return _PALETTE.index(c) + 1 if c in _PALETTE else xlAutomatic
+        if self.Pattern == xlNone:
+            return xlNone
+        return _palette_index(c) if self._g().get("pattern_color") else xlAutomatic
 
     @PatternColorIndex.setter
     def PatternColorIndex(self, v):  # noqa: N802
         if v is None:
             return
-        self._s(pattern_color=0 if v in (xlAutomatic, xlNone) else _color_to_argb(_PALETTE[int(v) - 1]))
+        self._s(pattern_color=_index_argb(v))
 
     @property
     def Gradient(self):  # noqa: N802
@@ -10857,15 +11318,18 @@ class Border:
         idx = {"left": 0, "top": 1, "right": 2, "bottom": 3, "diag_down": 4, "diag_up": 5, "inside_v": 2, "inside_h": 3}[edge]
         r = self._r
         try:
+            if r.Areas.Count > 1:  # the edge the areas share (each area's own)
+                got = [Border(r.Areas(i), self._edges)._get() for i in range(1, min(r.Areas.Count, 64) + 1)]
+                return got[0] if all(list(g) == list(got[0]) for g in got) else [None, 0]
             nr, nc = r.Rows.Count, r.Columns.Count
-        except Exception:  # noqa: BLE001
+        except AttributeError:  # a style's borders
             nr = nc = 1
         # an outer edge is the line the cell shows: its own, or the facing edge of the cell beside it (Excel 16,
         # measured: B3's top is B2's bottom); an inside edge is the cells' own (G4:G5's inside line stays None there)
         key = "shown_borders" if edge in ("left", "top", "right", "bottom") else "borders"
 
         def side(st):
-            return (st.get(key) or st["borders"])[idx]
+            return (st.get(key) or st["borders"] or [[None, 0]] * 6)[idx]
 
         if (nr == 1 and nc == 1) or edge in ("diag_down", "diag_up"):
             return side(r._style_get())
@@ -10921,43 +11385,64 @@ class Border:
     @property
     def ThemeColor(self):  # noqa: N802
         t = self._get()[2] if len(self._get()) > 2 else None
-        return None if t is None else t[0] + 1
+        return None if t is None else _theme_slot(t[0]) + 1
 
     @ThemeColor.setter
     def ThemeColor(self, v):  # noqa: N802
         if v is None:
             return
-        g = self._get()
-        t = g[2] if len(g) > 2 else None
-        self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(v, t[1] if t else 0.0))
+        self._r._border_set(list(self._edges), self._get()[0] or 1, _theme_tag(v, 0.0))
 
     @property
     def TintAndShade(self):  # noqa: N802
         g = self._get()
-        return g[2][1] if len(g) > 2 and g[2] else 0.0
+        return None if not g[0] else g[2][1] if len(g) > 2 and g[2] else 0.0
 
     @TintAndShade.setter
     def TintAndShade(self, v):  # noqa: N802
+        if v is None:
+            return
         g = self._get()
         t = g[2] if len(g) > 2 else None
         if t:
-            self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(t[0] + 1, v))
+            self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(_theme_slot(t[0]) + 1, v))
         elif g[1]:
             self._r._border_set(list(self._edges), g[0] or 1, 0xFF000000 | _apply_tint(g[1] & 0xFFFFFF, float(v)))
 
     @property
     def ColorIndex(self):  # noqa: N802
-        return xlAutomatic
+        """xlColorIndexNone (no line), xlColorIndexAutomatic, or the palette's nearest color."""
+        st, c = self._get()[:2]
+        return xlNone if not st else _palette_index(_argb_to_bgr(c)) if c else xlAutomatic
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
-        if v not in (xlAutomatic, xlNone):
-            self.Color = _PALETTE[int(v) - 1]
+        if v is None:
+            return
+        if int(v) == xlNone:
+            self.LineStyle = xlNone
+        else:
+            self._r._border_set(list(self._edges), self._get()[0] or 1, _index_argb(v))
+
+    @property
+    def Value(self):  # noqa: N802
+        return self.LineStyle
+
+    @Value.setter
+    def Value(self, v):  # noqa: N802
+        self.LineStyle = v
 
 
 class Borders:
     def __init__(self, rng):
-        self._r = rng
+        object.__setattr__(self, "_r", rng)
+
+    def __setattr__(self, name, value):
+        prop = getattr(type(self), name, None)
+        if isinstance(prop, property) and prop.fset is not None:
+            prop.fset(self, value)
+        else:
+            raise AttributeError(f"Borders has no settable property {name}")
 
     def __call__(self, Index):  # noqa: N803
         if Index not in _EDGE_IN:
@@ -10973,29 +11458,41 @@ class Borders:
     def _all(self):
         return Border(self._r, ["left", "top", "right", "bottom", "inside_v", "inside_h"])
 
-    @property
-    def LineStyle(self):  # noqa: N802
-        return self(xlEdgeLeft).LineStyle
+    def _edges(self):
+        """The range's edges, outer and (several rows or columns) inside: [style, color, theme] of each."""
+        edges = [xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight]
+        rows, cols = getattr(self._r, "Rows", None), getattr(self._r, "Columns", None)
+        edges += [xlInsideVertical] if cols is not None and cols.Count > 1 else []
+        edges += [xlInsideHorizontal] if rows is not None and rows.Count > 1 else []
+        return [self(e)._get() for e in edges]
 
-    @LineStyle.setter
-    def LineStyle(self, v):  # noqa: N802
-        self._all().LineStyle = v
+    def _read(self, name):
+        got = self._edges()
+        same = got[0] if all(list(g) == list(got[0]) for g in got) else None
+        if name in ("LineStyle", "Weight"):
+            return getattr(self(xlEdgeLeft), name) if len({g[0] for g in got}) == 1 else None
+        color = len({tuple(g[1:2]) for g in got}) == 1 and all(g[0] for g in got)
+        if same is None and not color:
+            return {"Color": 0, "ColorIndex": xlNone}.get(name)
+        return getattr(self(xlEdgeLeft), name)
 
-    @property
-    def Weight(self):  # noqa: N802
-        return self(xlEdgeLeft).Weight
+    def _prop(name, doc=None):  # noqa: N805
+        def get(self):
+            return self._read(name)
 
-    @Weight.setter
-    def Weight(self, v):  # noqa: N802
-        self._all().Weight = v
+        def put(self, v):
+            setattr(self._all(), name, v)
 
-    @property
-    def Color(self):  # noqa: N802
-        return self(xlEdgeLeft).Color
+        return property(get, put, doc=doc or f"{name} of every edge of the range; None (Excel's Null) when they differ.")
 
-    @Color.setter
-    def Color(self, v):  # noqa: N802
-        self._all().Color = v
+    LineStyle = _prop("LineStyle")
+    Value = _prop("LineStyle")
+    Weight = _prop("Weight")
+    Color = _prop("Color", "Color of every edge of the range; 0 when they differ.")
+    ColorIndex = _prop("ColorIndex", "ColorIndex of every edge of the range; xlNone when they differ.")
+    ThemeColor = _prop("ThemeColor")
+    TintAndShade = _prop("TintAndShade")
+    del _prop
 
 
 # ---------------------------------------------------------------------------
@@ -11061,11 +11558,18 @@ class Window:
 
     @property
     def Split(self):  # noqa: N802
-        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size)."""
-        return bool(self._v().get("split"))
+        """View -> Split: panes that each scroll on their own (SplitRow / SplitColumn give their size). True for frozen
+        panes too, as Excel 16 reads it (measured)."""
+        g = self._v()
+        return bool(g.get("split")) or bool(g["freeze"][0] or g["freeze"][1])
 
     @Split.setter
     def Split(self, v):  # noqa: N802
+        # False on frozen panes leaves a split at the same place, unfrozen (Excel 16, measured 2026-12-02)
+        if not v and self.FreezePanes:
+            self._set(split=True)
+            self.ScrollRow, self.ScrollColumn = 1, 1
+            return
         self._set(split=bool(v))
 
     @property
@@ -11076,6 +11580,8 @@ class Window:
 
     @FreezePanes.setter
     def FreezePanes(self, v):  # noqa: N802
+        if not v and not self.FreezePanes:
+            return  # a split window stays split (Excel 16, measured 2026-12-02)
         self._set(freeze="active" if v else "none")
 
     @property
@@ -11244,7 +11750,14 @@ class Window:
     def Selection(self):  # noqa: N802
         return Application.Selection
 
-    RangeSelection = Selection
+    @property
+    def RangeSelection(self):  # noqa: N802
+        """The selected cells, whatever object is selected over them."""
+        return Application._range_selection()
+
+    @property
+    def ActiveChart(self):  # noqa: N802
+        return Application.ActiveChart
 
     @property
     def ActiveSheet(self):  # noqa: N802
@@ -11363,8 +11876,11 @@ class Window:
 
     @property
     def ActivePane(self):  # noqa: N802
-        """The pane that holds the active cell."""
+        """The pane that holds the active cell; with frozen panes always the last one, the part that scrolls (Excel 16,
+        measured)."""
         g = self._v()
+        if self.FreezePanes:
+            return Pane(self, self.Panes.Count)
         r, c = g["active"]
         for p in Panes(self):
             a = p._area(g)
@@ -12134,7 +12650,7 @@ class _CellFormatInterior:
             cf._d["fill_color"] = _color_to_argb(v)
             cf._d.setdefault("pattern", 0)
         elif name == "ColorIndex":
-            cf._d["fill_color"] = 0 if v in (xlNone, xlAutomatic) else _color_to_argb(_PALETTE[int(v) - 1])
+            cf._d["fill_color"] = _index_argb(v)
         elif name == "Pattern":
             cf._d["pattern"] = 0 if v in (xlSolid, xlPatternAutomatic) else _PATTERN_IN.get(v, 0)
             if v in (xlNone, None):
@@ -12908,10 +13424,19 @@ def _resolve(obj):
 
 
 class _ActiveProxy:
-    """ActiveSheet, ActiveCell, Selection, ActiveWindow: the current value on every access."""
+    """ActiveSheet, ActiveCell, Selection, ActiveWindow, Cells, Rows, Columns: the current value on every access, and an
+    object of its class wherever one is taken: Range(Selection, Selection.End(xlDown)), as every recorded macro writes,
+    raised while isinstance(Selection, Range) was False."""
 
     def __init__(self, getter):
         object.__setattr__(self, "_getter", getter)
+
+    @property
+    def __class__(self):
+        try:
+            return self._getter().__class__
+        except Exception:  # no YCGrid to ask
+            return _ActiveProxy
 
     def __getattr__(self, name):
         return getattr(self._getter(), name)
@@ -12921,6 +13446,15 @@ class _ActiveProxy:
 
     def __call__(self, *a, **kw):
         return self._getter()(*a, **kw)
+
+    def __bool__(self):  # if ActiveChart: ...
+        return self._getter() is not None
+
+    def __len__(self):
+        return len(self._getter())
+
+    def __getitem__(self, key):
+        return self._getter()[key]
 
     def __iter__(self):
         return iter(self._getter())
@@ -12938,31 +13472,14 @@ class _ActiveProxy:
 ActiveSheet = _ActiveProxy(lambda: Application.ActiveSheet)
 ActiveCell = _ActiveProxy(lambda: Application.ActiveCell)
 Selection = _ActiveProxy(lambda: Application.Selection)
+ActiveChart = _ActiveProxy(lambda: Application.ActiveChart)
 ActiveWindow = _ActiveProxy(lambda: Window(_rq("view.get")["focus_sheet"]))
 
 
-def Cells(RowIndex=None, ColumnIndex=None):  # noqa: N802,N803
-    return _CellsAccessor(_active_sheet_id(), None)(RowIndex, ColumnIndex)
-
-
-class _GlobalRows:
-    def __call__(self, Index):  # noqa: N803
-        return _RowsAccessor(_active_sheet_id())(Index)
-
-    @property
-    def Count(self):  # noqa: N802
-        return Worksheet(_active_sheet_id()).RowLimit
-
-
-class _GlobalCols:
-    def __call__(self, Index):  # noqa: N803
-        return _ColsAccessor(_active_sheet_id())(Index)
-
-    Count = MAX_COLS
-
-
-Rows = _GlobalRows()
-Columns = _GlobalCols()
+# the active sheet's: Cells(1, 2), Cells.Clear(), Rows("2:3").Delete(), Columns.AutoFit(), Rows.Count
+Cells = _ActiveProxy(lambda: _CellsAccessor(_active_sheet_id(), None))
+Rows = _ActiveProxy(lambda: _RowsAccessor(_active_sheet_id()))
+Columns = _ActiveProxy(lambda: _ColsAccessor(_active_sheet_id()))
 
 
 def Evaluate(Name):  # noqa: N802,N803
@@ -13033,7 +13550,7 @@ class _Note:
 
     @property
     def Author(self):  # noqa: N802
-        return self._d["author"]
+        return self._d["author"] or Application.UserName
 
     @property
     def Visible(self):  # noqa: N802
@@ -13183,6 +13700,14 @@ class _NoteShape:
 
     def Text(self):  # noqa: N802
         return self._n.Text()
+
+    @property
+    def Visible(self):  # noqa: N802
+        return -1 if self._n.Visible else 0
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        self._n.Visible = bool(v)
 
     def _cell(self):
         return self._n.Parent
@@ -13489,10 +14014,13 @@ class _Hyperlinks:
         # one link an area of the anchor (Excel 16, measured 2026-11-28: A1:B2,D4:E5 as the anchor gives the range two
         # links); only the first area got one
         for a in Anchor._areas:
+            if _has_merges(Anchor._sheet):  # a cell a merged cell hides: the merged cell
+                m = _rq("range.merge_area", sheet=Anchor._sheet, row=a[0], col=a[1])
+                a = (m[0], m[1], max(a[2], m[0]), max(a[3], m[1]))
             p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=str(Address or ""), sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
             if TextToDisplay is not None:
                 p["text"] = str(TextToDisplay)
-            elif Range._from(Anchor._sheet, [a]).Value in (None, ""):
+            elif Range._from(Anchor._sheet, [(a[0], a[1], a[0], a[1])]).Value in (None, ""):  # (of several cells the first's)
                 p["text"] = str(Address or SubAddress)
             _rq("link.set", **p)
         a = Anchor._areas[0]
@@ -14038,7 +14566,7 @@ def _bind_classes():
     import inspect
 
     skip = {"__init__", "__new__", "__setattr__", "__getattr__", "__getattribute__", "__eq__", "__hash__", "__init_subclass__", "__class_getitem__",
-            "__slots__", "__del__", "__enter__", "__exit__"}
+            "__slots__", "__del__", "__enter__", "__exit__", "__class__"}
     for obj in list(globals().values()):
         if not inspect.isclass(obj) or obj.__module__ != __name__ or issubclass(obj, BaseException):
             continue
@@ -14091,6 +14619,16 @@ class ChartSheet(_ui_mod.Chart):
     @property
     def Index(self):  # noqa: N802
         return self._info()["index"]
+
+    @property
+    def Next(self):  # noqa: N802
+        i = self.Index
+        return Sheets(i + 1) if i < len(_sheets_info()) else None
+
+    @property
+    def Previous(self):  # noqa: N802
+        i = self.Index
+        return Sheets(i - 1) if i > 1 else None
 
     @property
     def Type(self):  # noqa: N802
@@ -14150,6 +14688,8 @@ def _add_application():
 
 _add_application()
 _bind_classes()
+_guard(globals(), __name__)
+_guard(vars(_ui_mod), _ui_mod.__name__)
 
 from .forms import Unload, UserForm, vbModal, vbModeless  # noqa: E402
 

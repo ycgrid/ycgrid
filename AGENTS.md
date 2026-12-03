@@ -253,6 +253,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   beside them died of an uncaught bad_alloc; the cause was one step (an array formula over the whole sheet, now
   refused past 20,000,000 cells), found by running the stream under the limit with `--verbose`, which names each
   operation before it runs.
+- So does an Excel a probe starts (`macro_diff.py`'s `cap_memory`: a job of 6 GB): a random macro that wrote a formula
+  over the whole sheet took 226 GB in it, Windows could start no process, and an example under test failed beside it.
 - Stop every background check before starting another, and make sure no hidden `ycgrid.exe` is left: a second run
   competing for the CPU makes timing tests fail at random.
 - UI tests never assume 4/3 pixels per point: a hidden instance may run at another screen scale; measure it from
@@ -307,6 +309,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reset: after a Tab, Enter goes back to the column the Tabs started from (every Enter of a key matrix landed in
   column A), and a key right after a hidden cell was selected is lost. A difference that only shows after other cases
   is measured again in a fresh Excel before it is called Excel's (2026-11-28: 18 of 32 differences were this).
+  So does a sheet cleared between cases (`Cells.Clear`): Excel's used range keeps the cells earlier cases wrote, and
+  what reads it (ListObjects.Add's xlGuess, Ctrl+End) answered for them. data_diff's tables were measured that way,
+  a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
+  its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
+  YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
+  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back). A case that passes alone and
+  fails in the replay is such state: run the replay from the start up to it before marking it known.
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
@@ -334,6 +343,35 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   list, a table, merged cells, a protected sheet, arrays) and lists what differs. Its first runs found 40-odd
   differences the random rounds, converged, never reached (a fill over a merged cell emptying it, a whole column's
   formula through a table writing "0", Validation.Add on a protected sheet): run it for every state a new feature adds.
+- Macros are compared line by line: `scripts\macro_diff.py` runs the same lines (`Range(Selection, Selection.End(xlDown))`,
+  named arguments, active objects) in Excel and YCGrid and compares the state after each, random sequences or a file of
+  one's own. The first files of recorded lines found what no case by full addresses had: theme colors the wrong way
+  round, a copied sheet without its frozen panes, borders moved by a sort, constants that didn't exist.
+- A tool that writes a file of measured cases adds to it (`key_diff.py fixture`, `macro_diff.py keep`): written from
+  one run's files only, the fixture of 4,009 key sequences became 122 and the commit said "added". Read a data file's
+  diff stat before committing it.
+- What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
+  looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
+  `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
+  one is checked through another path before either is believed.
+- A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
+  commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
+  differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
+  indent) that each had a test of its own saying it worked. A command that opens a dialog, or one Excel runs for
+  minutes over whole columns (Merge Across), hangs the probe: `YC_DATA_DIFF_LOG=1` prints the case it waits in.
+- A toggle run through `CommandBars.ExecuteMso` in a hidden Excel follows the ribbon's last drawn state, which nothing
+  redraws there: a second Center keeps a cell centered, and Center over C2:C4 after a centered cell changes nothing
+  (measured 2026-12-03). A toggle's result read that way isn't Excel's rule: measure a toggle by keys, or set the state
+  through the object model, and trust ExecuteMso only for commands that aren't toggles.
+- An operation is measured over many kinds of data, not over one list: `scripts\data_diff.py` runs fills, sorts, filters,
+  charts, tables, copies and rules over random cells (numbers, texts, dates, percents, blanks, errors, formulas, merged
+  cells) in Excel and YCGrid. Its first run found the row "AAPL, 10" filled down repeating 10 and a chart's series guessed
+  wrong in 72% of the blocks, both behind hundreds of cases over one clean list. A rule behind a guess (headers, a chart's
+  labels) is found by measuring every combination of a few kinds (n, t, d, blank) and fitting a model to all of it until
+  nothing is left over; one that fits 90% is the wrong rule. `tests.test_excel_data` replays what was measured.
+- How Excel draws something is read from a PDF (`Worksheet.ExportAsFixedFormat`) while its windows can't be captured (the
+  screen off, a hidden Excel): alignment, overflow, fonts. Two places that answer the same question ask one function
+  (a typed list's items were split in the bridge and in the rule engine, and the fix reached one).
 - A probe script releases COM objects with `if ($null -ne $o)`: `$o -ne $null` on a Range makes PowerShell walk
   every cell (a whole column: Excel hung for two hours at 1 GB). Run each probe with a time limit, a progress log
   and `Start-Process ... WaitForExit`, write values a row or column at a time (one `object[,]` for a block ran out
@@ -526,6 +564,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe checks that it reached the state it measures before reading a result: keys posted to a hidden Excel don't
   bring its KeyTips up (an Alt tap, then H, 1 left the cell plain), so "Alt, then F11 makes a chart sheet" measured only
   F11 and was written down as Excel's KeyTips rule. Try a key whose effect in that state is known first.
+- What a key does is compared with Excel by random sequences, not key by key: `scripts\key_diff.py` sends the same keys
+  (and clicks: `--clicks`) to a hidden Excel and a hidden YCGrid and compares the cells, the selection, the hidden lines
+  and the formats after every step. Its first 1,500 sequences differed in 40%, after 28 rounds of keys measured by hand:
+  each hand-made matrix starts from a selected range with the active cell in its corner, and what people do comes after
+  other keys (a Tab inside the selection, a merged cell entered from the side, whole rows, a filter). Run new seeds after
+  a change to what keys do, and measure a difference as a matrix before fixing it; `tests.test_excel_keys` replays what
+  was measured. Posting keys: `Application.Ready` after each is the barrier (it is refused while a cell is edited),
+  `EnableAnimations = False` (the animation of inserted rows crashed a hidden Excel while the screen was off), clicks work
+  by posted mouse messages, drags don't (they follow the real pointer), and an Excel whose script was stopped is ended by
+  hand (`/automation` on its command line).
 - KeyTips register while they show: a held Alt + a letter (Alt+W pressed together) turns them on and is matched the
   next frame, once the tabs' are there; matched at once against none, it did nothing. ui.input's chords hold the
   modifier keys too (`ImGuiKey_LeftAlt`), as Windows sends them: with only the flag, no test pressed Alt as a person.
@@ -656,6 +704,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
+- A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
+  (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
+  and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
+  (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
+  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
 - A selection has one shape: whole rows / columns are stored as full-width / full-height rectangles with the matching
   `SelectMode` (header click, Shift+Space, Name Box, Python alike), so the keys that extend them see the same thing.
 - What a person does to the selection of a filtered list acts on the rows it shows (`engine::FilterShownRuns`):
@@ -715,6 +768,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   that state once per frame (`TrackSheetEvents`), not fired from each code path: a click, the Name Box and Python's
   `Select` each missed `SelectionChange`. A Before* event never makes the UI thread wait for Python: `AskThenAct`
   acts on the host's answer a few frames later (2 s at most), and runs at once when no handler exists.
+- A total belongs to a row or to a column: AutoSum asks which (`total_of`), since a row's total is a plain number to the
+  column it stands in (E7 under E2:E6 of =SUM(B2:D2) is =SUM(E2:E6)). A command people use from many places (one cell,
+  cells picked one by one, under totals, beside numbers) is measured from each of them, not from its first case.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -726,7 +782,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape to its `EXCEL7` window ends the edit, so the probe could read what was written. Each of a command's cases
   is measured on them, not only its first: whole columns whose last one is empty got a row total in every row (a
   million again, chaos seed 5643), where Excel writes them as far as the data (`CommandBars.ExecuteMso("AutoSum")`
-  in a hidden Excel writes a range's totals, readable through COM). Clamping a walk to the used range is no bound:
+  in a hidden Excel writes a range's totals, readable through COM). So did the filter key's search for a list's first row
+  (Ctrl+Shift+L on whole columns, basics seq554339). Clamping a walk to the used range is no bound:
   a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
   whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
   something (`ForEachCellInTiles`), never each cell of a rectangle.
@@ -742,6 +799,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Typing is not a command: F4 / Ctrl+Y repeat the last command (`AppState::repeat_id`, noted by
   `CommandRegistry::on_run`), and an entry is neither repeated nor ends what they repeat. A "Repeat Typing" written
   as Excel's without a measurement typed a cell's old value over the next cell after F2, Enter, F4.
+- What a key does after an engine `Call` reads the sheet from before the call, or `Sync`s first: `Call` returns before its
+  snapshot is out, and `Engine::Current()` right after it is the old or the new one by the machine's load. Tab after an entry
+  that grew a table went along the table or past it, one time in five under load, and neither was Excel's rule for both
+  directions of growth (`SheetToMoveOver`). A measured case that fails only when other checks run beside it is such a race:
+  replay it from a dozen processes at once (`tests.test_excel_keys` 3101) before calling it a flake.
 - A key that acts on the selection asks whether the selection is in a table: Excel gives a table its own steps
   (Ctrl+Space its column's data, then the column with its header and totals; Ctrl+A its data, then the table;
   Ctrl+- and Ctrl+Shift+= its rows or columns without a dialog, `SelectionTable` / `TableRowsCols`), all measured by
@@ -750,6 +812,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Where Tab goes from one cell is `render::TabTarget`, for Tab on the sheet and Tab ending an entry (`MoveActive`)
   alike: a protected sheet's next unlocked cell, a table's next row from its last column, a row added from its last
   cell. Tab after an entry kept a rule of its own and went to the locked cell beside it, and neither knew tables.
+- Enter and Tab move by one function (`render::StepInSelection`) on the sheet and after an entry, and Shift's keys by one
+  (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
+  Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
+  outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
+  through `CameIn`, cleared by `SelectCell`).
+- A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
+  typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
   (`GridActions::nav_key`, replayed through `GridView::nav_replay` once the editor is gone): the sheet's key code is
   the one place a move is made, never a copy of it in the editor (Ctrl+Home moved the caret, Shift+Right moved one
@@ -801,7 +870,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A merged cell is one thing to every operation, measured in Excel (`merge2_` cases): cells shifted across part of it
   unmerge it (`ShiftSheet`), a merge over part of it grows to take it (`Document::Merge`), the fill handle repeats it
   (`AutoFill`), and Python's ClearContents or FillDown over part of it is refused or does nothing. A new operation
-  on a range asks what it does to a merge it cuts.
+  on a range asks what it does to a merge it cuts. So do the questions about a range: the current region counts a
+  merged cell that holds something as filled throughout (`CurrentRegion`), Go To Special gives it as an area of its
+  own, and a method that takes "one cell" for its list takes one merged cell too (`_one_cell`, not `_cell_count`).
+  A rule about a merged cell is measured for each way it can lie against the operation: inside, across a near and a
+  far side, thicker than the line read. FillUp from a line a merged cell crosses read it cell by cell, which Excel does
+  only across the far side (across the near side the line starts at the merged cell, thicker it changes nothing;
+  `range.fill`), and a cut kept merged a cell whose old place the destination covered, where Excel unmerges it
+  (macro_diff seeds 407, 408).
 - `Document::Merge` is Excel's command: the first value in reading order goes to the upper-left cell and every cell
   takes that value cell's formats (measured). An importer records a file's merged areas with `AddMergedArea`, never
   `Merge`, or the cells the file saved under a merge lose their values and formats.
@@ -1113,7 +1189,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
   it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
   cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
-  carries the source cell's rules (Excel 16, measured 2026-11-29).
+  carries the source cell's rules (Excel 16, measured 2026-11-29). A copy and a fill differ: a fill grows the rule, a
+  copy is a rule of its own (first) unless it lands on its rule or makes one line with it, and a cut keeps its cells in
+  the rule while they read alike (measured 2026-12-02); YCGrid had grown every alike rule, so a copied Top 10 or
+  duplicates rule judged the source and the copy together. Remove Duplicates moves the notes as a sort does.
+- What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
+  moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
+  (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every
@@ -1285,6 +1367,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An upper bound computed from a size (`row_limit - 1 - box_h`, `limit - s.Rows()`) can be below the lower one:
   `std::clamp` with lo > hi is undefined (a debug build stops on it, chaos seed 5099 in a drag). Floor it
   (`std::max<int64_t>(0, ...)`) before clamping.
+- Text made from a number is searched only after the number is known to be finite: `%E` of infinity has no `E`, and
+  `strchr(buf, 'E') + 1` read address 1 (the status bar's sum of a column past 1.8E+308). Test a function that formats numbers
+  with infinity and NaN in every format.
 - A number an argument gives is clamped before it becomes an index or a count: a `double` cast to an integer past
   its range is undefined, and `CHOOSEROWS({1;2;3},1E+300)` read rows that weren't there. Test every index and
   count argument with 1E+300, -1E+300 and 2^63, not only with numbers a little too large.
@@ -1325,6 +1410,35 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   first), never converting both sides at each call (two lowered copies a comparison: a million rows took 4 s); the
   keys keep `Evaluator::Compare`'s order, and a test compares the two on random lists.
 
+- What Excel ships as a list (its 60 table styles, 84 PivotTable styles) is read whole from its object model
+  (`TableStyles(name).TableStyleElements`) and generated (`scripts/table_styles_build.py`), never made up from a few
+  looks: 24 styles had guessed lines, stripes and totals. What the definitions do to the cells is measured apart, by
+  `DisplayFormat` over several layouts and options (`tests.test_pivot_looks`): the order of the elements and which of two
+  cells' lines shows can't be read from them.
+- A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
+  it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
+  in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
+- A copy cut down to the used range (whole rows, whole columns, the whole sheet) is still the block that was selected:
+  `ClipData::area` / `PasteSize` say how many rows and columns it pastes over, and what is past the used part empties the
+  destination. A column of 5 rows pasted on one of 20 left rows 6:20, a row pasted on three repeated across all 16,384
+  columns. Test a copy onto a sheet that holds more than the source, and onto several times its size.
+- A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
+  single (Excel 16), and YCGrid took it away.
+
+- A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
+  the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
+  before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank
+  column and emptied the list, a sort from the cell above it moved its headers. A fix found in one command is looked
+  for in every command that asks the same question, the day it is found.
+- A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
+  is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
+  still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
+- A count that depends on how the range was made (Columns("B").Count is 1) is no test for one cell: `Columns("B").Sort`
+  sorted the whole list around it, and `AddChart2` with a column selected plotted its region. Ask for one cell by its
+  cells (`_one_cell`, `_cell_count`).
+- A sheet's filter and a table's filter are told apart by where the range is, in every call (`af.owner`): Range.AutoFilter on
+  a list beside a table turned the table's buttons off, the mistake the UI's key had been fixed for.
+
 ### Charts
 
 - Rebuilding derived data (a chart's series from its range) keeps what the user formatted (`KeepSeriesFormat`).
@@ -1353,6 +1467,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A range-for over `cond ? *list : std::vector<T>{}` loops over a copy of the list: a pointer kept to an element
   dangles after the loop (a slicer "found" that way made Report Connections fail). Use a static empty list's reference.
 - `near` and `far` are macros in `windows.h`: never name a variable so.
+- A recursion guard counted in levels holds only for the frame size it was tried with: the parser's 128 levels fit a
+  release build's stack and overflowed a debug build's 1 MB (each level several KB there), so the unit test of
+  =((((...)))) ended the process. The parser also stops at a stack budget measured from its first frame, so a check
+  added to its recursive functions goes into a helper of its own (`RefuseUnionOf`): written inline, a copied token and a
+  thrown message grew the debug frame until 100 parentheses ran past the budget (`build.cmd debug` failed, release passed).
 - An index into an object's cells is checked against that object's own size, never against a rectangle that holds
   it: a PivotTable's `output` takes in its filter area above the report, the mouse there made `ar - r0` wrap round,
   and `PivotReport::at` read past its cells (a debug build stopped on it, chaos seed 5806). `InfoAt` checks
@@ -1392,10 +1511,23 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`tests.test_live_packages`; every example in a runtime without numpy and pandas: `scripts\example_packages.py`,
   which found an example that needs numpy only at run time and got an error without the bar), and open the examples with the YCGrid they ship with: an older YCGrid registered for
   .ycg files offered their shared `examples/lib` modules as packages to install (`FolderExeFor` hands them over).
+- An object refuses a member it doesn't have (`yc/_guard.py`, every plain class of `excel` and `ui`): `Borders.ColorIndex
+  = 3` was kept as a Python attribute and did nothing. What every recorded macro sets and YCGrid has nothing for
+  (`PatternTintAndShade`, `Font.Shadow`, `PrintCommunication`) is a property that takes it, or the macro stops there.
+  `tests.test_recorded_macros` runs 500 lines as the recorder and people write them: a new member of that kind adds its.
+- What stands for an object is one wherever the object is taken (`ActiveCell`, `Selection`, `Cells`, `rng.Rows`:
+  `__class__` in `_ActiveProxy` / `_AsRange`): `Range(Selection, Selection.End(xlDown))`, in every recorded macro, raised,
+  and nothing met it because every test wrote `excel.Range("A1")`. Write tests as macros are written (`from yc.excel import *`,
+  the active objects passed as arguments), not only through full addresses.
 - A property takes back what it reads: `None` (Excel's Null: not set, not a theme color, no outline), Mixed (-2) and
   text written back change nothing. `tests.test_object_sweep` writes every read-write property back on a hidden
   YCGrid; it found `FormulaArray` rewriting a whole table as one array formula, a rule's `Underline = None`
   underlining and a chart title's text turned into a formula. A new property keeps that test passing.
+- A height worked out for a row (a bigger font, wrapped text) is set through `Document::FitRowHeight`, which leaves a
+  hidden row hidden: a hidden row's size is 0, less than any font needs, and `Font.Size = 20` over a list brought the
+  rows its user had hidden back.
+- A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
+  keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - A border is the line between two cells, kept on either: a read of an edge takes the facing edge of the cell beside it
   when the cell has none (`shown_borders` in `range.style_get`, as Merge's `shown` does), and clearing it clears both
   sides. B3's top read None under B2's bottom line, where Excel reads the line.
@@ -1418,6 +1550,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).
+- A question about the cells an operation changes is asked of the range the script gave, not of one a helper grew to
+  read from: FillDown of B4:E4 is sent as B3:E4 (row 3 is its source), and the merged-cell rule taken over B3:E4 met
+  E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
 - A method whose Excel default is the selection (`Worksheet.Paste` without a Destination) takes the selection's area of
   the active cell, not the active cell alone: one copied cell pasted into B1:B3 filled B1 only.
 - A Python method that acts on a range sends the whole range, never only its first cell: `PasteSpecial` sent row
@@ -1484,6 +1619,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A bridge request whose work grows with the workbook (writing a file of it) runs on the bridge's thread from a
   snapshot, with only what needs the UI (the sheet shown) asked through `OnUi`: SaveCopyAs to `.csv` wrote a million
   rows inside `OnUi` and the window stood still for 1.9 s.
+- A request that posts work and answers before it runs (`ui.command`: the ribbon's commands post to the engine) can't
+  report what that work refuses: counted in its `BlockScope`, the refusal raised only when the engine was faster than the
+  reply, and data case 2093 failed at random. Such a request keeps its own scope (the UI says the refusal its way), or
+  waits for the work (`Sync`) before it answers.
 - A bridge request that fails raises (a `throw` or `E_APP` with the reason), never answers False: Python's `Save`,
   `SaveAs`, `SaveCopyAs` and `Close(SaveChanges=True)` ignored the answer, so a save that wrote nothing looked done.
   An error the UI's code would show as a message box during such a request goes into `AppState::quiet_error` (no box,
@@ -1494,6 +1633,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Build only through `scripts\build.cmd` (it sets `chcp 65001`): ninja run from a console in another code page reads
   no header dependencies from cl's localized `/showIncludes` lines, those objects never rebuild when a header changes,
   and the app crashes in unrelated code (garbage vectors). Delete objects that `ninja -t deps` lists without deps.
+- `LNK1318` (PDB error; LIMIT) on ycgrid.exe: its release pdb grows with every build and stops past 6 GB; delete
+  `build\msvc-release\apps\ycgrid\ycgrid.pdb` and build again.
 - `LNK1104` on the unit test exe with nobody holding it: the incremental link of that large binary with its manifest
   resource fails (MSVC 14.51), so `yc_unit_tests` links with `/INCREMENTAL:NO`; link to another name to tell such a
   toolchain failure from a locked file.

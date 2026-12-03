@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "engine/chart_layout.h"
+#include "formula/numfmt.h"
 
 #include "core/i18n.h"
 #include "engine/document.h"
@@ -639,7 +640,7 @@ void SceneWaterfall(S& s, const model::ChartObj& ch, const ChartValues& v, float
   const Cart c = MakeCart(s, ch, L, T, R, B, lo, hi, v.cats, bars.size(), se->fmt, false);
   const uint32_t cols[3] = {ChartPalette(0), ChartPalette(1), ChartPalette(2)};
   // Gap Width: the space between columns in % of a column's width (Excel's waterfall default is 50%)
-  const float gap = static_cast<float>(std::clamp(ch.gap_width == 219 ? 50 : ch.gap_width, 0, 500)) / 100.0f;
+  const float gap = static_cast<float>(GapOf(ch)) / 100.0f;
   const float bw = c.slot / (1.0f + gap);
   s.Tag(kElemSeries, static_cast<int>(si));
   for (size_t i = 0; i < bars.size(); ++i) {
@@ -1988,6 +1989,49 @@ std::vector<double> ChartSeriesValues::Finite() const {
   return out;
 }
 
+// Excel 16's automatic bounds and major unit (measured 2026-12-01 on 500 charts: every one but a scatter's of one value):
+// zero is in when the values spread over more than a sixth of the largest, else the axis starts half their spread below
+// (a scatter chart's a twentieth); a twentieth of the span is left above; the unit is the smallest 1, 2 or 5 x 10^n that
+// makes at most `divisions` steps (10, fewer on a small chart)
+void NiceAxis(double lo, double hi, double* a, double* b, double* step_out, double margin, int divisions) {
+  if (lo == 0 && hi == 0) {
+    *a = 0, *b = 1;
+    if (step_out) *step_out = 0.1;
+    return;
+  }
+  const bool neg = hi <= 0;
+  if (neg) {
+    const double t = lo;
+    lo = -hi, hi = -t;
+  }
+  double bottom = 0, top = 0;
+  if (lo >= 0) {
+    bottom = hi == lo || (hi - lo) / hi > 1.0 / 6 ? 0 : lo - (hi - lo) * margin;
+    top = hi + 0.05 * (hi - bottom);
+  } else {
+    bottom = lo - 0.05 * (hi - lo);
+    top = hi + 0.05 * (hi - lo);
+  }
+  const double raw = (top - bottom) / std::max(1, divisions);
+  const double mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12));
+  const double f = raw / mag;
+  const double step = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
+  const double x0 = std::floor(bottom / step + 1e-9) * step, x1 = std::ceil(top / step - 1e-9) * step;
+  *a = neg ? -x1 : x0;
+  *b = neg ? (x0 == 0 ? 0 : -x0) : x1;
+  if (step_out) *step_out = step;
+}
+
+void PercentAxis(double lo, double hi, double* a, double* b, double* step, int divisions) {
+  const double top = hi > 1e-12 || lo >= -1e-12 ? 1 : 0;
+  const double bottom = lo < -1e-12 ? std::max(-1.0, lo - 0.05 * (top - lo)) : 0;
+  const double raw = (top - bottom) / std::max(1, divisions);
+  const double mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12)), f = raw / mag;
+  *step = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
+  *a = std::max(-1.0, std::floor((lo < -1e-12 ? lo : 0) / *step + 1e-9) * *step);
+  *b = top;
+}
+
 double NiceStep(double range) {
   if (!(range > 0) || !std::isfinite(range)) return 1;
   const double raw = range / 5, mag = std::pow(10.0, std::floor(std::log10(raw))), f = raw / mag;
@@ -2203,25 +2247,28 @@ double TrendFit::Eval(double x) const {
 std::string TrendFit::Equation() const {
   using K = model::TrendKind;
   if (!ok || c.size() < 2) return {};
-  auto num = [](double v) { return Short(v, 5); };
+  // numbers as General in six characters, a coefficient of 1 left out (Excel 16's PDF: y = 0.0065x\xC2\xB3 - 0.0358x\xC2\xB2 + 1.1648x,
+  // 1E+06x + 2E+07)
+  auto num = [](double v) { return formula::FormatGeneral(v, v < 0 ? 7 : 6); };
+  auto coef = [&](double v, const std::string& suffix) {
+    const std::string n = num(v);
+    return suffix.empty() ? n : n == "1" ? suffix : n == "-1" ? "-" + suffix : n + suffix;
+  };
   // " + 3" / " - 3" (nothing for a zero constant: a trendline with its intercept set to 0 reads "y = 2x")
-  auto term = [&](double v, const std::string& suffix) { return v == 0 && suffix.empty() ? std::string() : (v < 0 ? " - " : " + ") + num(std::fabs(v)) + suffix; };
+  auto term = [&](double v, const std::string& suffix) { return v == 0 && suffix.empty() ? std::string() : (v < 0 ? " - " : " + ") + coef(std::fabs(v), suffix); };
   switch (kind) {
-    case K::Linear: return "y = " + num(c[1]) + "x" + term(c[0], "");
+    case K::Linear: return "y = " + coef(c[1], "x") + term(c[0], "");
     case K::Exponential: return "y = " + num(c[0]) + "e^(" + num(c[1]) + "x)";
-    case K::Logarithmic: return "y = " + num(c[1]) + "ln(x)" + term(c[0], "");
-    case K::Power: return "y = " + num(c[0]) + "x^" + num(c[1]);
+    case K::Logarithmic: return "y = " + coef(c[1], "ln(x)") + term(c[0], "");
+    case K::Power: return "y = " + coef(c[0], "x^" + num(c[1]));
     case K::Polynomial: {
+      static const char* const kSup[] = {"", "", "\xC2\xB2", "\xC2\xB3", "\xE2\x81\xB4", "\xE2\x81\xB5", "\xE2\x81\xB6"};
       std::string s = "y = ";
       bool first = true;
       for (size_t k = c.size(); k-- > 0;) {
-        const std::string suf = k == 0 ? "" : (k == 1 ? "x" : "x^" + std::to_string(k));
-        if (first) {
-          s += num(c[k]) + suf;
-          first = false;
-        } else {
-          s += term(c[k], suf);
-        }
+        const std::string suf = k == 0 ? "" : k == 1 ? "x" : k <= 6 ? std::string("x") + kSup[k] : "x^" + std::to_string(k);
+        s += first ? coef(c[k], suf) : term(c[k], suf);
+        first = false;
       }
       return s;
     }
@@ -2488,6 +2535,111 @@ bool IsBarType(model::ChartType t) {
 bool IsHorizontalBar(model::ChartType t) {
   using T = model::ChartType;
   return t == T::BarClustered || t == T::BarStacked || t == T::BarStacked100;
+}
+
+int GapOf(const model::ChartObj& ch) {
+  if (ch.gap_width != 219) return std::clamp(ch.gap_width, 0, 500);
+  if (ch.type == model::ChartType::Waterfall) return 50;
+  return IsStackedType(ch.type) ? 150 : IsHorizontalBar(ch.type) ? 182 : 219;
+}
+
+int MajorTickOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category) {
+  if (a.major_tick >= 0) return std::clamp(a.major_tick, 0, 3);
+  return category && IsAreaType(ch.type) ? 2 : 0;
+}
+
+uint32_t AxisLineOf(const model::ChartObj& ch, const model::ChartAxisFormat& a, bool category) {
+  if (a.no_line) return 0;
+  if (a.line_color) return a.line_color;
+  if (IsScatterType(ch.type)) return 0xFFBFBFBF;
+  return category ? 0xFFD9D9D9 : 0;
+}
+
+int AxisDivisions(const model::ChartObj& ch, double w, double h, bool across, bool titled) {
+  const bool beside = ch.has_legend && (ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4);
+  if (across) return static_cast<int>(std::clamp(std::round((w - 30 - (beside ? 36 : 0)) / 36), 1.0, 10.0));
+  const double room = h - 34.1 - (titled ? 27.2 : 0) - (ch.has_legend && !beside ? 22.9 : 0) - (ch.cat_axis.has_title ? 20 : 0);
+  return static_cast<int>(std::clamp(std::floor((room - 8.5) / 11.2), 1.0, 10.0));
+}
+
+bool LegendReversed(const model::ChartObj& ch) {
+  if (IsHorizontalBar(ch.type)) return !IsStackedType(ch.type);
+  const bool beside = ch.legend_pos == 1 || ch.legend_pos == 3 || ch.legend_pos == 4;
+  return beside && IsStackedType(ch.type) && (IsBarType(ch.type) || IsAreaType(ch.type));
+}
+
+int LabelShowOf(const model::ChartSeries& d, int point) {
+  const model::ChartPointFormat* pf = point >= 0 ? model::PointFormatOf(d, point) : nullptr;
+  return pf && pf->label_show >= 0 ? pf->label_show : d.label_show;
+}
+
+int LabelPosOf(const model::ChartSeries& d, int point) {
+  const model::ChartPointFormat* pf = point >= 0 ? model::PointFormatOf(d, point) : nullptr;
+  return pf && pf->label_pos >= 0 ? pf->label_pos : d.label_pos;
+}
+
+int LabelPosDefault(model::ChartType t) {
+  using T = model::ChartType;
+  if (t == T::Pie || t == T::Pie3D) return 8;
+  if (t == T::Doughnut || IsAreaType(t)) return 0;
+  if (IsBarType(t)) return IsStackedType(t) ? 0 : 3;
+  if (t == T::Radar || t == T::RadarMarkers || t == T::RadarFilled) return 3;
+  return 5;
+}
+
+// a data label's text: Value From Cells, Series Name, Category Name, Value, Percentage (Excel's order)
+std::string LabelText(const model::ChartSeries& d, const ChartSeriesValues& b, const ChartValues& v, int k, double value, double pct) {
+  std::string out;
+  auto add = [&](const std::string& t) {
+    if (!out.empty()) out += d.label_sep.empty() ? std::string(", ") : d.label_sep;
+    out += t;
+  };
+  const int show = LabelShowOf(d, k);
+  if ((show & 32) && k >= 0 && static_cast<size_t>(k) < b.label_texts.size()) add(b.label_texts[static_cast<size_t>(k)]);
+  if (show & 1) add(b.name);
+  if (show & 2) add(k >= 0 && static_cast<size_t>(k) < v.cats.size() ? v.cats[static_cast<size_t>(k)] : std::to_string(k + 1));
+  if ((show & 4) && std::isfinite(value)) add(FormatChartNumber(value, d.label_format.empty() ? b.fmt : d.label_format));
+  if ((show & 8) && pct >= 0) add(FormatChartNumber(pct, "0%"));
+  return out;
+}
+
+std::string RSquaredText(double r2) { return "R\xC2\xB2 = " + formula::FormatGeneral(r2, 6); }
+
+bool CrossInside(const model::ChartAxisFormat& a, double lo, double hi, double* at) {
+  if (a.log || a.crosses == 2) return false;
+  *at = a.crosses == 1 ? a.crosses_at : 0.0;
+  return *at > lo && *at < hi;
+}
+
+// a smoothed line through the points (Excel's Smoothed line): Catmull-Rom segments, 8 steps between two points; a
+// point without a value breaks the line
+void SmoothCurve(const double* x, const double* y, int n, std::vector<double>* ox, std::vector<double>* oy) {
+  ox->clear();
+  oy->clear();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (int i = 0; i + 1 < n; ++i) {
+    if (!std::isfinite(y[i]) || !std::isfinite(y[i + 1])) {
+      ox->push_back(x[i]);
+      oy->push_back(nan);
+      continue;
+    }
+    const int i0 = i > 0 && std::isfinite(y[i - 1]) ? i - 1 : i, i3 = i + 2 < n && std::isfinite(y[i + 2]) ? i + 2 : i + 1;
+    for (int k = 0; k < 8; ++k) {
+      const double t = k / 8.0, t2 = t * t, t3 = t2 * t;
+      auto cr = [&](const double* p) {
+        return 0.5 * ((2 * p[i]) + (-p[i0] + p[i + 1]) * t + (2 * p[i0] - 5 * p[i] + 4 * p[i + 1] - p[i3]) * t2 + (-p[i0] + 3 * p[i] - 3 * p[i + 1] + p[i3]) * t3);
+      };
+      ox->push_back(cr(x));
+      oy->push_back(cr(y));
+    }
+  }
+  ox->push_back(x[n - 1]);
+  oy->push_back(y[n - 1]);
+}
+
+int OverlapOf(const model::ChartObj& ch) {
+  if (IsStackedType(ch.type)) return 100;
+  return ch.overlap == -27 && IsHorizontalBar(ch.type) ? 0 : std::clamp(ch.overlap, -100, 100);
 }
 
 bool IsStackedType(model::ChartType t) {

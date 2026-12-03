@@ -10,6 +10,7 @@
 #include "commands/command_registry.h"
 #include "dock/dock_layout.h"
 #include "engine/navigate.h"
+#include "engine/tile_iter.h"
 #include "formula/datetime.h"
 #include "icons/yc_icons.h"
 #include "ribbon/ribbon.h"
@@ -192,14 +193,14 @@ void SetFontSize(AppState& s, float pt) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) d.ModifyStyle(g, a, fn);
     }
-    for (const auto& [row, rh] : fit) d.SetRowHeight(sheet, row, row, rh);
+    for (const auto& [row, rh] : fit) d.FitRowHeight(sheet, row, rh);
     const model::Sheet* sh = d.S(sheet);
     if (!sh) return;
     for (const Rect& a : areas) {
       if (a.Rows() > 100000) continue;
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
-        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.SetRowHeight(sheet, r, r, h);
-        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.SetRowHeight(sheet, r, r, sh->rows->default_size());
+        if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.FitRowHeight(sheet, r, h);  // (a hidden row stays hidden)
+        else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.FitRowHeight(sheet, r, sh->rows->default_size());
       }
     }
   });
@@ -336,8 +337,15 @@ void SyncCommandState(AppState& s) {
   if (const model::Style* st = ActiveStyle(s)) {
     set("Bold", st->bold);
     set("Italic", st->italic);
-    set("Underline", st->underline != model::Underline::None);
-    set("UnderlineDouble", st->underline == model::Underline::Double);
+    // (a double underline isn't Underline's: Ctrl+U on it makes it single; Excel 16, measured by keys 2026-12-01)
+    set("Underline", st->underline == model::Underline::Single || st->underline == model::Underline::SingleAccounting);
+    // an indented active cell isn't rotated (Excel 16 grays the Orientation commands, measured)
+    const bool across = st->halign == model::HAlign::Fill || st->halign == model::HAlign::CenterAcross;
+    if (st->indent > 0 || across) {
+      for (const char* id : {"AngleCounterclockwise", "AngleClockwise", "RotateTextUp", "RotateTextDown"}) gray(id);
+      if (st->indent > 0 && st->rotation != 255) gray("VerticalText");
+    }
+    set("UnderlineDouble", st->underline == model::Underline::Double || st->underline == model::Underline::DoubleAccounting);
     set("Strikethrough", st->strike);
     set("LockCell", st->locked);
     set("WrapText", st->wrap);
@@ -434,8 +442,42 @@ void ApplyUndoMove(AppState& s) {
   if (!sh || !sh->visible) return;
   if (m->sheet != s.focus_sheet) ActivateSheet(s, m->sheet);
   auto& v = s.Win(m->sheet).view;
+  if (m->sel && !m->sel->areas.empty()) {
+    // what was selected when the step was made (Excel); the cells the step changed are in it or beside it
+    v.sel.areas = m->sel->areas;
+    v.sel.excel_order = m->sel->excel_order;
+    v.sel.act_r = v.sel.anc_r = m->sel->act_r;
+    v.sel.act_c = v.sel.anc_c = m->sel->act_c;
+    v.sel.mode = static_cast<render::SelectMode>(m->sel->mode);
+    v.sel.tab_from = UINT32_MAX;
+    render::EnsureVisible(*sh, v, v.sel.act_r, v.sel.act_c);
+    return;
+  }
   render::SelectRange(v, m->rect);
   render::EnsureVisible(*sh, v, m->rect.r0, m->rect.c0);
+}
+
+// what is selected now, for the step a command posted from the UI makes (Engine::selection_context); Python's requests
+// carry none: their steps select the cells they changed
+std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s) {
+  static std::shared_ptr<const engine::Document::StepSelection> last;
+  if (s.in_request || !s.FocusSheet()) return nullptr;
+  const auto& sel = s.FocusView().sel;
+  if (sel.areas.size() > 1000) return nullptr;
+  engine::Document::StepSelection now;
+  now.sheet = s.focus_sheet;
+  now.areas = sel.areas;
+  now.excel_order = sel.excel_order;
+  now.act_r = sel.act_r;
+  now.act_c = sel.act_c;
+  now.mode = static_cast<uint8_t>(sel.mode);
+  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured)
+  const auto& e = s.edit;
+  if (e.active && s.edit_selection && (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }))) {
+    return s.edit_selection;
+  }
+  if (!last || !(*last == now)) last = std::make_shared<const engine::Document::StepSelection>(std::move(now));
+  return last;
 }
 
 void RegisterCommands(AppState& s) {
@@ -466,6 +508,8 @@ void RegisterCommands(AppState& s) {
     s.undo_move = m;
     s.engine->Post([redo, m](Document& d) {
       m->ok = d.UndoTarget(redo, &m->sheet, &m->rect);
+      m->sel = d.UndoSelection(redo);
+      if (m->sel) m->sheet = m->sel->sheet, m->ok = true;
       if (!(redo ? d.Redo() : d.Undo())) m->ok = false;
       m->done = true;
     });
@@ -499,6 +543,7 @@ void RegisterCommands(AppState& s) {
     for (const char* k : kRepeatable) {
       if (id != k) continue;
       s.repeat_id = id;
+      if (const Command* c = Commands().Find(id)) s.repeat_pressed = c->pressed;
       // Insert / Delete on whole rows or columns repeat as Insert / Delete Sheet Rows (Columns), as Excel's F4 does
       if ((id == "InsertCells" || id == "DeleteCells") && !s.repeat_command.empty() && s.repeat_command.rfind(id.substr(0, 6), 0) == 0)
         s.repeat_id = s.repeat_command;
@@ -508,7 +553,11 @@ void RegisterCommands(AppState& s) {
   };
   add(Make("Repeat", TR("Repeat"), nullptr, "F4", TR("Repeat the last formatting, insert, delete, fill or clear command on the selection."))).execute = [&s](Command&) {
     const std::string id = s.repeat_id;  // (running it notes it again)
-    if (!Editing(s) && !id.empty()) Commands().Execute(id);
+    if (Editing(s) || id.empty()) return;
+    // a toggle (Bold, Strikethrough, Wrap Text) is set as the first one set it, not switched: F4 on the same cells, or on
+    // a cell already bold, stays bold (Excel 16, measured by keys 2026-12-01: Ctrl+5, F4)
+    if (Command* c = Commands().Find(id); c && c->toggle) c->pressed = !s.repeat_pressed;
+    Commands().Execute(id);
   };
   add(Make("FileNew", TR("New"), icon::New, "Ctrl+N")).execute = [&s](Command&) {
     // like Excel: a new workbook gets a window of its own
@@ -604,15 +653,27 @@ void RegisterCommands(AppState& s) {
   add(Make("Italic", TR("Italic"), icon::Italic, "Ctrl+I", TR("Italicize your text."), true)).execute =
       char_toggle(TR("Italic"), [](model::Style& x, bool on) { x.italic = on; }, [](const model::RunFont& f) { return f.italic; },
                   [](model::RichRun& r, bool on) { r.italic = on ? 1 : 0; });
-  add(Make("Underline", TR("Underline"), icon::Underline, "Ctrl+U", TR("Underline your text."), true)).execute =
-      char_toggle(TR("Underline"), [](model::Style& x, bool on) { x.underline = on ? model::Underline::Single : model::Underline::None; },
-                  [](const model::RunFont& f) { return f.underline != model::Underline::None; },
-                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Single : model::Underline::None); });
+  // an active cell in an accounting format (Comma Style) is underlined the accounting way (Excel 16, measured through
+  // ExecuteMso 2026-12-01)
+  auto accounting = [&s] {
+    const model::Style* st = ActiveStyle(s);
+    if (!st) return false;
+    const std::string& code = s.snap->wb.styles->NumberFormat(*st);
+    return code.find("* #") != std::string::npos || code.find("$* ") != std::string::npos;
+  };
+  add(Make("Underline", TR("Underline"), icon::Underline, "Ctrl+U", TR("Underline your text."), true)).execute = [char_toggle, accounting](Command& c) {
+    const model::Underline u = accounting() ? model::Underline::SingleAccounting : model::Underline::Single;
+    char_toggle(TR("Underline"), [u](model::Style& x, bool on) { x.underline = on ? u : model::Underline::None; },
+                  [](const model::RunFont& f) { return f.underline == model::Underline::Single || f.underline == model::Underline::SingleAccounting; },
+                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Single : model::Underline::None); })(c);
+  };
   // a toggle like Underline (Excel): Double Underline on a double-underlined cell takes it off
-  add(Make("UnderlineDouble", TR("Double Underline"), icon::Underline, "", "", true)).execute =
-      char_toggle(TR("Double Underline"), [](model::Style& x, bool on) { x.underline = on ? model::Underline::Double : model::Underline::None; },
+  add(Make("UnderlineDouble", TR("Double Underline"), icon::Underline, "", "", true)).execute = [char_toggle, accounting](Command& c) {
+    const model::Underline u = accounting() ? model::Underline::DoubleAccounting : model::Underline::Double;
+    char_toggle(TR("Double Underline"), [u](model::Style& x, bool on) { x.underline = on ? u : model::Underline::None; },
                   [](const model::RunFont& f) { return f.underline == model::Underline::Double; },
-                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Double : model::Underline::None); });
+                  [](model::RichRun& r, bool on) { r.underline = static_cast<int8_t>(on ? model::Underline::Double : model::Underline::None); })(c);
+  };
   add(Make("Strikethrough", TR("Strikethrough"), nullptr, "Ctrl+5", "", true)).execute =
       char_toggle(TR("Strikethrough"), [](model::Style& x, bool on) { x.strike = on; }, [](const model::RunFont& f) { return f.strike; },
                   [](model::RichRun& r, bool on) { r.strike = on ? 1 : 0; });
@@ -670,10 +731,67 @@ void RegisterCommands(AppState& s) {
 
   // ---- Home -> Alignment ----
   auto halign = [&](const char* id, const char* label, const char* ic, model::HAlign a) {
-    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) { x.halign = on ? a : model::HAlign::General; });
+    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) {
+      x.halign = on ? a : model::HAlign::General;
+      if (x.halign == model::HAlign::General || x.halign == model::HAlign::Center) x.indent = 0;  // (Excel 16, measured)
+    });
+  };
+  // cells aligned in more than one way: these commands take their indents away (Excel 16, measured through ExecuteMso 2026-12-01:
+  // Top Align over an indented cell and a plain one; two indented by 1 and 2 keep theirs)
+  auto mixed_halign = [&s]() -> bool {
+    const model::Sheet* sh = s.FocusSheet();
+    if (!sh || !s.snap) return false;
+    const auto& styles = *s.snap->wb.styles;
+    std::optional<model::HAlign> first;
+    for (const Rect& a0 : FormatAreas(s)) {
+      const Rect a{a0.r0, a0.c0, std::min(a0.r1, sh->row_limit - 1), std::min(a0.c1, core::kMaxCols - 1)};
+      if (a.Count() > 100'000) {
+        // whole columns or rows: the lines' own alignments and those of the cells that hold a style of their own (Excel
+        // 16, measured 2026-12-03: Wrap Text or Top Align over B:C takes C4's indent away; a block this large was skipped)
+        auto see = [&](uint32_t style) {
+          const model::HAlign h = styles.Get(style).halign;
+          const bool differs = first && *first != h;
+          first = h;
+          return differs;
+        };
+        bool all_cols = true;
+        for (uint32_t c = a.c0; c <= a.c1 && all_cols; ++c) all_cols = sh->col_styles->count(c) != 0;
+        if (!all_cols && see(0)) return true;
+        for (auto it = sh->col_styles->lower_bound(a.c0); it != sh->col_styles->end() && it->first <= a.c1; ++it) {
+          if (see(it->second)) return true;
+        }
+        for (auto it = sh->row_styles->lower_bound(a.r0); it != sh->row_styles->end() && it->first <= a.r1; ++it) {
+          if (see(it->second)) return true;
+        }
+        bool mixed = false;
+        engine::ForEachCellInTiles(sh->meta, a, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t i) {
+          if (!mixed && t.style[i]) mixed = see(t.style[i]);
+        });
+        if (mixed) return true;
+        continue;
+      }
+      for (uint32_t r = a.r0; r <= a.r1; ++r) {
+        for (uint32_t c = a.c0; c <= a.c1; ++c) {
+          const model::HAlign h = styles.Get(sh->GetStyle(r, c)).halign;
+          if (first && *first != h) return true;
+          first = h;
+        }
+      }
+    }
+    return false;
+  };
+  auto keeps_aligned = [&s, mixed_halign](const char* label, std::function<void(model::Style&, bool)> fn) {
+    return [&s, mixed_halign, label, fn](Command& c) {
+      if (Editing(s)) return;
+      const bool on = c.pressed, drop = mixed_halign();
+      ApplyStyle(s, label, [fn, on, drop](model::Style& x) {
+        fn(x, on);
+        if (drop) x.indent = 0;
+      });
+    };
   };
   auto valign = [&](const char* id, const char* label, const char* ic, model::VAlign a) {
-    add(Make(id, label, ic, "", "", true)).execute = style_toggle(label, [a](model::Style& x, bool on) { x.valign = on ? a : model::VAlign::Bottom; });
+    add(Make(id, label, ic, "", "", true)).execute = keeps_aligned(label, [a](model::Style& x, bool on) { x.valign = on ? a : model::VAlign::Bottom; });
   };
   valign("AlignTop", TR("Top Align"), icon::AlignTop, model::VAlign::Top);
   valign("AlignMiddle", TR("Center##ctx_align"), icon::AlignMiddle, model::VAlign::Center);
@@ -681,7 +799,7 @@ void RegisterCommands(AppState& s) {
   halign("AlignLeft", TR("Align Left"), icon::AlignLeft, model::HAlign::Left);
   halign("AlignCenter", TR("Center"), icon::AlignCenter, model::HAlign::Center);
   halign("AlignRight", TR("Align Right"), icon::AlignRight, model::HAlign::Right);
-  add(Make("WrapText", TR("Wrap Text"), icon::WrapText, "", TR("Wrap extra-long text into multiple lines."), true)).execute = style_toggle(TR("Wrap Text"), [](model::Style& x, bool on) { x.wrap = on; });
+  add(Make("WrapText", TR("Wrap Text"), icon::WrapText, "", TR("Wrap extra-long text into multiple lines."), true)).execute = keeps_aligned(TR("Wrap Text"), [](model::Style& x, bool on) { x.wrap = on; });
   // Orientation menu: the same angle again turns it back to horizontal (like Excel)
   add(Make("TextOrientationMenu", TR("Orientation"), icon::Orientation, "", TR("Rotate your text diagonally or vertically."))).execute = [](Command&) {};
   auto orient = [&](const char* id, const char* label, int16_t deg) {
@@ -689,6 +807,8 @@ void RegisterCommands(AppState& s) {
       if (Editing(s)) return;
       const model::Sheet* sh = s.FocusSheet();
       const auto& sel = s.FocusView().sel;
+      const model::Style* at = ActiveStyle(s);
+      if (at && (at->indent > 0 && at->rotation == 0)) return;  // (grayed)
       const bool same = sh && s.snap->wb.styles->Get(sh->GetStyle(sel.act_r, sel.act_c)).rotation == deg;
       ApplyStyle(s, label, [deg, same](model::Style& x) { x.rotation = same ? 0 : deg; });
     };
@@ -735,6 +855,8 @@ void RegisterCommands(AppState& s) {
       if (x.indent < 15) ++x.indent;
       // centered (filled, justified) text becomes left-aligned with the indent; one cell aligned Right or Distributed
       // keeps it, several cells don't
+      // (rotated text becomes horizontal and keeps its alignment; Excel 16, measured 2026-12-01)
+      if (x.rotation != 0 && !many) return;
       if (many || (x.halign != model::HAlign::Right && x.halign != model::HAlign::Distributed)) x.halign = model::HAlign::Left;
     });
   };
@@ -746,12 +868,28 @@ void RegisterCommands(AppState& s) {
       const model::Sheet* sh = s.FocusSheet();
       auto run = [&s, areas, sheet, across, center, unmerge] {
         s.engine->PostUser(unmerge ? TR("Unmerge") : TR("Merge"), [=](Document& d) {
+          bool any_merged = false;  // (a merged cell in one of several areas: all are unmerged, measured)
           for (const Rect& a : areas) {
-            bool merged = false;
-            if (!unmerge && center) {
-              for (const Rect& m : *d.S(sheet)->merges) merged = merged || m == a;
+            for (const Rect& m : *d.S(sheet)->merges) any_merged = any_merged || a.Contains(m);
+          }
+          for (const Rect& a : areas) {
+            bool merged = center && any_merged;
+            if (!unmerge && center && !merged) {
+              // (an area that holds a merged cell is unmerged too: measured through ExecuteMso 2026-12-01)
+              for (const Rect& m : *d.S(sheet)->merges) merged = merged || a.Contains(m);
             }
-            if (unmerge || merged) d.Unmerge(sheet, a);  // Merge & Center again = unmerge
+            if (!unmerge && center && a.IsCell()) {  // one cell is centered (Excel 16, measured through ExecuteMso 2026-12-01)
+              d.ModifyStyle(sheet, a, [](model::Style& x) { x.halign = model::HAlign::Center, x.indent = 0; });
+              continue;
+            }
+            if (merged && !unmerge) {
+              // Merge & Center again: unmerged, and no longer centered (Excel 16, measured through ExecuteMso 2026-12-01: General
+              // whatever the merged cell's alignment was; Unmerge Cells keeps it)
+              for (const Rect& m : std::vector<Rect>(d.S(sheet)->merges->begin(), d.S(sheet)->merges->end())) {
+                if (m.Intersects(a)) d.ModifyStyle(sheet, m, [](model::Style& x) { x.halign = model::HAlign::General, x.indent = 0; });
+              }
+            }
+            if (unmerge || merged) d.Unmerge(sheet, a);
             else d.Merge(sheet, a, across, center);
           }
         });
@@ -763,7 +901,7 @@ void RegisterCommands(AppState& s) {
         for (const Rect& a : areas) {
           if (a.Count() > 1000000) continue;
           bool already = false;
-          for (const Rect& m : *sh->merges) already = already || m == a;
+          for (const Rect& m : *sh->merges) already = already || (center ? a.Contains(m) : m == a);
           if (already && center) continue;  // Merge & Center on a merged area unmerges it
           // Merge Across merges each row on its own
           int count = 0;
@@ -940,7 +1078,26 @@ void RegisterCommands(AppState& s) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Unhide Rows"), [=](Document& d) {
-      for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, false);
+      for (const Rect& r : areas) {
+        // the rows a filter hides stay hidden (Excel 16, measured by keys 2026-12-01: Ctrl+Shift+9 over a filtered list)
+        const model::Sheet* sh = d.S(sheet);
+        if (!sh) return;
+        const uint32_t last = std::min(r.r1, sh->row_limit - 1);
+        std::vector<uint32_t> keep;
+        if (sh->autofilter->on) {
+          for (auto it = sh->autofilter->hidden.lower_bound(r.r0); it != sh->autofilter->hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
+        }
+        for (const model::Table& t : *sh->tables) {
+          for (auto it = t.filter.hidden.lower_bound(r.r0); it != t.filter.hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
+        }
+        std::sort(keep.begin(), keep.end());
+        uint32_t from = r.r0;
+        for (const uint32_t k : keep) {
+          if (k > from) d.HideRows(sheet, from, k - 1, false);
+          if (k >= from) from = k + 1;
+        }
+        if (from <= last) d.HideRows(sheet, from, last, false);
+      }
     });
   };
   add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s](Command&) {
@@ -1043,7 +1200,13 @@ void RegisterCommands(AppState& s) {
       } else if (!value && !sh->spills->empty() && sh->SpillAt(r, c, &ar, &ac) && !sh->GetFormula(r, c)) {
         text = engine::InputTextOf(s.snap->wb, s.focus_sheet, ar, ac, Config().r1c1);
       } else if (!value) {
-        text = engine::InputTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+        // a constant as Range.Formula has it, typed: 0.125 of a 12.5% cell, 007 of the text '007, which is 7 then (Excel
+        // 16, measured by keys 2026-12-01); it came in its own cell's format, with the apostrophe
+        text = engine::FormulaTextOf(s.snap->wb, s.focus_sheet, r, c, Config().r1c1);
+        if (text.empty()) {
+          text = engine::InputTextOf(sh->GetValue(r, c), "General");
+          if (text.size() > 1 && text[0] == '\'') text.erase(0, 1);
+        }
       } else if (const core::Value& v = sh->GetValue(r, c); !v.IsEmpty()) {
         // the text the cell shows in its own format, typed (Excel 16, measured by keys 2026-11-29: a date comes as a
         // date, 1.6 in "0" as 2, $1.50 with its currency format, 1234.5 in "#,##0" as 1235); it took the bare number

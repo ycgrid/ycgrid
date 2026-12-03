@@ -5,6 +5,7 @@
 #include "core/i18n.h"
 
 #include "commands/command_registry.h"
+#include "engine/tile_iter.h"
 #include "engine/error_check.h"
 #include "engine/navigate.h"
 #include "engine/rule_eval.h"
@@ -486,11 +487,10 @@ void DrawWatchWindow(AppState& s) {
 
 // ---- The range Sort and Remove Duplicates work on ----
 
-// the Sort dialog's My data has headers: Excel's one guess, Create Table's and xlGuess's too (engine::GuessHeaderRow;
-// measured on 13 layouts through the Sort dialog's check box, which agree)
+// the Sort dialog's My data has headers, Range.Sort's xlGuess: the first two rows tell (engine::GuessHeaderRow)
 bool GuessHeader(AppState& s, const model::Sheet& sh, const Rect& a) {
   if (a.Rows() < 2 || !s.snap) return false;
-  return engine::GuessHeaderRow(*s.snap->wb.styles, sh, a);
+  return engine::GuessHeaderRow(*s.snap->wb.styles, sh, a, 2);
 }
 
 DataRange FindDataRange(AppState& s) {
@@ -522,7 +522,7 @@ DataRange FindDataRange(AppState& s) {
     }
   }
   if (sel.IsCell()) {
-    out.rect = engine::CurrentRegion(*sh, sel.r0, sel.c0);
+    out.rect = engine::ListRegion(*sh, sel.r0, sel.c0);
     out.header = GuessHeader(s, *sh, out.rect);
     return out;
   }
@@ -530,7 +530,7 @@ DataRange FindDataRange(AppState& s) {
   out.header = GuessHeader(s, *sh, out.rect);
   // Sort Warning: the list around the selection is wider (data in the columns next to it)
   if (SelAreas(s).size() == 1 && sh->has_used) {
-    Rect reg = engine::CurrentRegion(*sh, out.rect.r0, out.rect.c0);
+    Rect reg = engine::CurrentRegion(*sh, out.rect.r0, out.rect.c0);  // lesson-ok: list-region the list around a selection of cells
     reg.r0 = std::min(reg.r0, out.rect.r0);
     reg.r1 = std::max(reg.r1, out.rect.r1);
     const bool left = out.rect.c0 > 0 && reg.c0 < out.rect.c0, right = reg.c1 > out.rect.c1;
@@ -555,6 +555,20 @@ void RunDataAction(AppState& s, int action, const DataRange& r) {
     d.sw_range = r;
     d.sw_choice = 0;  // Expand the selection
     s.OpenDialog(Dialog::SortWarning);
+    return;
+  }
+  // a subtotaled list: Excel's question (its default is OK)
+  const model::Sheet* osh = s.FocusSheet();
+  const bool grouped = action <= 2 && s.engine && osh && osh->rows->Levels().lower_bound(r.rect.r0) != osh->rows->Levels().end();
+  if (grouped && DeferWhileEngineBusy(s, [action, r](AppState& st) { RunDataAction(st, action, r); }, true)) return;
+  if (grouped && s.engine->Call([&](Document& d) { return d.SortRemovesSubtotals(s.focus_sheet, r.rect); })) {
+    AskYesNo(s, "YCGrid",
+             TR("This removes the subtotals and sorts again. If you want to sort the subtotaled groups, choose No, collapse the outline so "
+                "that only the subtotals show, and then sort again. Remove the subtotals and sort again?"),
+             [&s, action, r]() {
+               if (action == 2) OpenCustomSort(s, r);
+               else SortDataRange(s, action == 1, r);
+             });
     return;
   }
   switch (action) {
@@ -647,6 +661,12 @@ void RegisterDataCommands(AppState& s) {
       return;
     }
     if (const model::Sheet* sh = s.FocusSheet(); sh && sh->has_used) d.tc_rect.r1 = std::min(d.tc_rect.r1, std::max(d.tc_rect.r0, sh->used.r1));
+    bool any = false;
+    engine::ForEachCellInTiles(s.FocusSheet()->values, d.tc_rect, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
+    if (!any) {
+      s.ShowError("YCGrid", TR("No data was selected to parse."));
+      return;
+    }
     std::snprintf(d.tc_dest, sizeof(d.tc_dest), "%s", core::CellA1(d.tc_rect.r0, d.tc_rect.c0).c_str());
     d.tc_types.clear();
     d.tc_step = 0;
@@ -687,7 +707,7 @@ void RegisterDataCommands(AppState& s) {
     const uint32_t c = sort_on == 1 ? st.fill_color : st.font_color;
     DataRange t = FindDataRange(s);
     if (t.warn) t.rect = t.expanded, t.header = t.expanded_header;
-    engine::SortKey key{std::clamp(sel.act_c, t.rect.c0, t.rect.c1), false};
+    engine::SortKey key{t.KeyColumn(sel.act_c), false};
     key.sort_on = sort_on;
     key.color = (c >> 24) ? c : 0u;
     const uint32_t sheet = s.focus_sheet;
@@ -710,7 +730,7 @@ void RegisterDataCommands(AppState& s) {
         if (ev.Empty() || !ev.Eval(sel.act_r, sel.act_c, &vis) || vis.icon < 0) return;  // the cell shows no icon
         DataRange t = FindDataRange(s);
         if (t.warn) t.rect = t.expanded, t.header = t.expanded_header;
-        engine::SortKey key{std::clamp(sel.act_c, t.rect.c0, t.rect.c1), false};
+        engine::SortKey key{t.KeyColumn(sel.act_c), false};
         key.sort_on = 3;
         key.icon_set = vis.icon_style;
         key.icon = vis.icon;
@@ -790,7 +810,18 @@ void RegisterDataCommands(AppState& s) {
       const uint32_t sid = s.focus_sheet;
       // every area of the selection: Ctrl+[ again after Ctrl+[ on =B4+C3 goes on from B4 and C3 (Excel 16, measured
       // by keys 2026-11-29); only the active area's cell was asked, and a value there found nothing
-      const std::vector<Rect> srcs = s.FocusView().sel.areas;
+      const auto& audit_sel = s.FocusView().sel;
+      std::vector<Rect> srcs = audit_sel.areas;
+      for (Rect& src : srcs) {  // a spilled value's formula is its anchor's (Excel, measured)
+        uint32_t ar = 0, ac = 0;
+        if (prec && src.IsCell() && !sh->spills->empty() && sh->SpillAt(src.r0, src.c0, &ar, &ac)) src = Rect::Cell(ar, ac);
+      }
+      // Ctrl+[ with a value or a blank active does nothing, whatever else is selected (Excel 16, measured by keys
+      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2)
+      if (prec && !sh->GetFormula(audit_sel.act_r, audit_sel.act_c) && !(!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr))) {
+        s.SetStatus(TR("No cells were found."));
+        return;
+      }
       std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
         std::vector<Rect> out;
         for (const Rect& src : srcs) {
@@ -1982,9 +2013,35 @@ void TraceError(AppState& s) {
 // rows / columns inserted or deleted since the last frame: the watched cells move with them (a deleted one goes)
 void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   if (!snap.shift_log || snap.shift_log->empty()) return;
+  // frozen panes are tied to their rows and columns: lines inserted or deleted above (left of) the freeze line move it
+  // and the scrolling part with it; a split stays where it is (Excel 16, measured 2026-12-02: rows 1:3 frozen, a row
+  // inserted at 2 freezes 1:4)
+  auto follow_freeze = [](render::GridView& v, uint32_t sheet, const engine::StructShift& x) {
+    if (v.split || sheet != x.sheet || x.has_band) return;
+    uint32_t& n = x.rows ? v.freeze_rows : v.freeze_cols;
+    uint32_t& top = x.rows ? v.frozen_top : v.frozen_left;
+    if (n == 0) return;
+    const int64_t line = int64_t{top} + n;
+    if (int64_t{x.at} >= line) return;
+    int64_t new_top = top, new_n = n;
+    if (x.delta > 0) {
+      if (x.at >= top) new_n += x.delta;
+      else new_top += x.delta;
+    } else {
+      const int64_t d0 = x.at, d1 = int64_t{x.at} - x.delta;  // deleted [d0, d1)
+      new_top -= std::max<int64_t>(0, std::min<int64_t>(d1, top) - d0);
+      new_n -= std::max<int64_t>(0, std::min<int64_t>(d1, line) - std::max<int64_t>(d0, top));
+    }
+    new_top = std::max<int64_t>(0, new_top), new_n = std::max<int64_t>(0, new_n);
+    auto& first = x.rows ? v.v.first : v.h.first;
+    first = std::max<int64_t>(0, first + (new_top + new_n - line));
+    top = static_cast<uint32_t>(new_top), n = static_cast<uint32_t>(new_n);
+  };
   for (const engine::StructShift& x : *snap.shift_log) {
     if (x.seq <= s.struct_seq_seen) continue;
     s.struct_seq_seen = x.seq;
+    for (auto& [id, w] : s.wins) follow_freeze(w.view, id, x);
+    for (auto& w : s.extra_wins) follow_freeze(w.view, w.view.sheet, x);
     for (size_t i = s.watches.size(); i-- > 0;) {
       auto& w = s.watches[i];
       if (w.sheet != x.sheet) continue;

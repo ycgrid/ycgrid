@@ -212,13 +212,19 @@ std::vector<DimIndex::Entry> DimIndex::Entries() const {
 }
 
 void DimIndex::CopyRange(const DimIndex& from, int64_t a, int64_t b) {
+  std::vector<Entry> in;
+  for (const Entry& e : from.Entries()) {
+    if (e.index >= a && e.index <= b) in.push_back(e);
+  }
+  PutRange(a, b, in);
+}
+
+void DimIndex::PutRange(int64_t a, int64_t b, const std::vector<Entry>& in) {
   std::vector<Entry> out;
   for (const Entry& e : Entries()) {
     if (e.index < a || e.index > b) out.push_back(e);
   }
-  for (const Entry& e : from.Entries()) {
-    if (e.index >= a && e.index <= b) out.push_back(e);
-  }
+  out.insert(out.end(), in.begin(), in.end());
   std::sort(out.begin(), out.end(), [](const Entry& x, const Entry& y) { return x.index < y.index; });
   Load(default_, out);
 }

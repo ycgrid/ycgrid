@@ -1320,6 +1320,7 @@ bool ValidFormatCode(std::string_view code) { return !CompileFormat(code)->bad; 
 
 std::string FormatGeneral(double v, int max_chars) {
   if (v == 0) return "0";
+  if (!std::isfinite(v)) return "#NUM!";  // (a sum past the largest number: its text has no exponent, and reading one ended YCGrid)
   const double av = std::fabs(v);
   char buf[64];
   const int budget = std::max(1, max_chars - (v < 0 ? 1 : 0));
@@ -1342,9 +1343,21 @@ std::string FormatGeneral(double v, int max_chars) {
   // ...and in a column too narrow for its digits, a whole number too (Excel 16, measured: 1234567890 is 1E+09 in a
   // column 5 wide and 1.23E+09 in one 8 wide, 100000 1E+05 in 5), where it showed ####
   if (small_sci || av >= 1e11 || av < 1e-9 || ((std::floor(av) != av || max_chars < 11) && av >= std::pow(10.0, budget))) {
+    // (rounded as Excel rounds, half away from zero on 15 digits: 1.5E+100 in a column 6 wide is 2E+100)
     auto sci = [&](int dec) {
-      std::snprintf(buf, sizeof(buf), "%.*E", dec, v);
-      std::string s(buf);
+      std::snprintf(buf, sizeof(buf), "%.14E", av);
+      std::string digits(1, buf[0]);
+      digits.append(buf + 2, 14);
+      int e10 = std::atoi(std::strchr(buf, 'E') + 1);
+      const bool up = digits[static_cast<size_t>(dec) + 1] >= '5';
+      digits.resize(static_cast<size_t>(dec) + 1);
+      if (up) {
+        size_t i = digits.size();
+        while (i > 0 && digits[i - 1] == '9') digits[--i] = '0';
+        if (i > 0) ++digits[i - 1];
+        else digits.insert(0, "1"), digits.pop_back(), ++e10;
+      }
+      std::string s = (v < 0 ? "-" : "") + digits.substr(0, 1) + (dec > 0 ? "." + digits.substr(1) : std::string()) + "E" + std::to_string(e10);
       // drop redundant trailing zeros: 1.50000E+11 -> 1.5E+11
       const size_t e = s.find('E');
       std::string mant = s.substr(0, e), ex = s.substr(e + 1);
@@ -1362,6 +1375,14 @@ std::string FormatGeneral(double v, int max_chars) {
     int dec = std::min(std::max(0, budget - 6), 5);
     std::string s = sci(dec);
     while (dec > 0 && static_cast<int>(s.size()) - (v < 0 ? 1 : 0) > budget) s = sci(--dec);
+    // too narrow for it, a number below 1 is rounded to the decimals there are, down to 0 (Excel 16, measured: 1E-05 in a
+    // column 4 wide is 0, -0.000123 is -0)
+    if (av < 1 && static_cast<int>(s.size()) - (v < 0 ? 1 : 0) > budget) {
+      std::string ip, fp;
+      SplitDigits(av, std::max(0, budget - 2), &ip, &fp);
+      while (!fp.empty() && fp.back() == '0') fp.pop_back();
+      return std::string(v < 0 ? "-" : "") + (ip.empty() ? "0" : ip) + (fp.empty() ? "" : "." + fp);
+    }
     return s;
   }
   // decimals depend on the available characters (up to 15 significant digits)
@@ -1376,7 +1397,11 @@ std::string FormatGeneral(double v, int max_chars) {
     while (!s.empty() && s.back() == '0') s.pop_back();
     if (!s.empty() && s.back() == '.') s.pop_back();
   }
-  if (s == "-0") s = "0";
+  if (s == "-0" && max_chars >= 11) s = "0";
+  // rounding made it a digit longer than its column: 99999.5 in a column 5 wide is 1E+05
+  if (max_chars < 11 && av >= 1 && static_cast<int>(s.size()) - (v < 0 ? 1 : 0) > budget && budget >= 5) {
+    return FormatGeneral(std::copysign(std::pow(10.0, int_digits), v), max_chars);
+  }
   return s;
 }
 
