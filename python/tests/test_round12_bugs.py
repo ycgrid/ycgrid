@@ -475,6 +475,26 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(co.Chart.SeriesCollection(1).Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{{1,1,1,1}})")
         co.Delete()
 
+    def test_one_merged_cell_sorts_its_list(self):
+        # Excel 16 (macro_diff seed 404): D2:G2 merged, filled down to D4:G4, is one cell: Sort takes its list, whose
+        # merged cells differ in size, and raises; YCGrid sorted the merged cell alone and said nothing
+        from yc.errors import YcError
+        from yc.excel import Range, xlYes
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("D2:G2").Merge()
+        ws.Range("D2:G2").AutoFill(ws.Range("D2:G4"))
+        with self.assertRaises(YcError):
+            ws.Range("D2:G2").Sort(Key1=Range("D2"), Header=xlYes)
+        # a merged cell over a list of merged cells alike sorts the list
+        ws.Range("A10:B10").Merge()
+        ws.Range("A10").Value = "b"
+        ws.Range("A11:B11").Merge()
+        ws.Range("A11").Value = "a"
+        ws.Range("A10:B10").Sort(Key1=ws.Range("A10"))
+        self.assertEqual([ws.Range("A10").Value, ws.Range("A11").Value], ["a", "b"])
+
     def test_a_number_typed_under_formulas_keeps_what_was_typed(self):
         # feature_check: 3 typed in C3 under =1+2 became "39" on Enter at 11:39, Flash Fill's preview having read the
         # dates and times two columns away (Excel 16 fills from no column a blank one separates, measured 2026-12-03)

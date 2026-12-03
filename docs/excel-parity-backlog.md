@@ -71,6 +71,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - A formula typed that closes a cycle shows its range's first error in Excel 16 when the error comes before its own
   cell in reading order (`=SUM(B:D)` in B3 with `#REF!` in C2 is #REF!: SUM stops there and never reads B3); YCGrid
   finds the cycle when it reads the range and shows 0 (key_diff seed 7600). Deep in how ranges are read; rare.
+- `Selection.Insert(Shift:=xlToRight)` over several areas of which one is a merged cell beside the others
+  (`$A$1:$C$3,$D$1:$E$5,$A$4:$B$4,...`) shifts the rows beside the merged cell by the other areas only in Excel 16; YCGrid
+  adds the merged cell's width too (macro_diff seed 402, left out of the kept cases). Rare.
 - Charts: a block whose first row and first column are both wholly blank (blank, blank, blank / blank, H, 1 / blank,
   a, 2) takes one row and one column of labels in Excel 16 (two series by rows, B2:C2 and B3:C3), where YCGrid's
   blank corner takes every blank under and beside it (data_diff seed 903, measured on a new sheet 2026-12-03).

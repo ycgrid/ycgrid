@@ -782,3 +782,31 @@ TEST_CASE("Without iteration a circular reference shows 0 and doesn't grow at ea
   t.Set("C1", "=1+1");  // broken: calculated again
   CHECK(t.N("C1") == 2);
 }
+
+TEST_CASE("CurrentRegion takes a merged cell that holds something whole (Excel 16, measured)") {
+  // 2026-12-03, macro_diff seed 404: taken cell by cell, Sort from a merged cell cut the merges of its list in two
+  struct Case {
+    std::vector<std::pair<const char*, const char*>> vals;
+    std::vector<const char*> merges;
+    std::vector<std::pair<const char*, const char*>> want;  // cell, its region
+  };
+  const Case cases[] = {
+      {{{"A10", "b"}, {"A11", "a"}}, {"A10:B10", "A11:B11"}, {{"A10", "A10:B11"}, {"A11", "A10:B11"}, {"B10", "A10:B11"}}},
+      {{{"A10", "b"}, {"A11", "a"}}, {"A10:B10"}, {{"A10", "A10:B11"}, {"A11", "A10:B11"}}},
+      {{{"A1", "x"}, {"B3", "y"}}, {"B3:C5"}, {{"A1", "A1"}, {"B3", "B3:C5"}, {"C5", "B3:C5"}}},
+      {{{"A1", "x"}, {"B2", "y"}, {"D5", "z"}}, {"B2:C4"}, {{"A1", "A1:D5"}, {"B2", "A1:D5"}, {"D5", "A1:D5"}}},
+      {{{"B2", "y"}, {"E3", "z"}}, {"B2:D2"}, {{"B2", "B2:E3"}, {"E3", "B2:E3"}}},
+      {{{"B2", "y"}, {"B6", "z"}}, {"B2:B5"}, {{"B2", "B2:B6"}, {"B6", "B2:B6"}}},
+      {{{"A1", "h"}, {"A2", "1"}, {"C1", "k"}}, {"A3:C3"}, {{"A1", "A1:A2"}, {"C1", "C1"}}},  // an empty merged cell is no data
+  };
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const auto& [a, v] : k.vals) t.Set(a, v);
+    for (const char* m : k.merges) REQUIRE(t.d.Merge(sh, yctest::Doc::Range(m)));
+    for (const auto& [a, want] : k.want) {
+      const auto p = yctest::Doc::P(a);
+      CHECK(yc::engine::CurrentRegion(*t.d.S(sh), p.row, p.col) == yctest::Doc::Range(want));
+    }
+  }
+}
