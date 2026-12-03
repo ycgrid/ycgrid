@@ -327,15 +327,22 @@ def mk_table(rng):
 
 
 def run_table(ws, q, M):
-    g = q["g"]
-    put(ws, g)
-    r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
-    lo = ws.ListObjects.Add(1, r, M, q["yes"])
-    en = lambda x: x.replace(chr(0x6B04), "Column") if isinstance(x, str) else x  # noqa: E731 - a Chinese Excel's Column1
-    out = [lo.Range.Address(), [en(val(lo.ListColumns(i).Name)) for i in range(1, lo.ListColumns.Count + 1)]]
-    out += [[en(x) for x in row] for row in formulas(ws, len(g) + 2, len(g[0]))]
-    lo.Delete()
-    return out
+    # on a sheet of its own: xlGuess reads the used range, and Excel's keeps the cells earlier cases wrote after they are
+    # cleared (three cases measured on the shared sheet kept a blank row or column a new sheet's table leaves out)
+    home, ws = ws, ws.Parent.Worksheets.Add()
+    try:
+        g = q["g"]
+        put(ws, g)
+        r = ws.Range(ws.Cells(1, 1), ws.Cells(len(g), len(g[0])))
+        lo = ws.ListObjects.Add(1, r, M, q["yes"])
+        en = lambda x: x.replace(chr(0x6B04), "Column") if isinstance(x, str) else x  # noqa: E731 - a Chinese Excel's Column1
+        out = [lo.Range.Address(), [en(val(lo.ListColumns(i).Name)) for i in range(1, lo.ListColumns.Count + 1)]]
+        out += [[en(x) for x in row] for row in formulas(ws, len(g) + 2, len(g[0]))]
+        lo.Delete()
+        return out
+    finally:
+        ws.Delete()
+        home.Activate()
 
 
 def mk_dedupe(rng):
@@ -838,9 +845,13 @@ def run(side, out, args):
         ws = excel.ActiveSheet
     res = {}
     try:
-        for section in args.sections:
+        given = None
+        if args.queries:  # cases written by hand: {section: [case, ...]}, to measure one layout
+            with open(args.queries, encoding="utf-8") as fh:
+                given = json.load(fh)
+        for section in (list(given) if given else args.sections):
             rec = []
-            for q in cases_of(section, args.seed, args.cases):
+            for q in given[section] if given else cases_of(section, args.seed, args.cases):
                 rec.append({"q": q, "r": one(ws, section, q, missing)})
             res[section] = rec
             print(section, len(rec), flush=True)
@@ -863,8 +874,13 @@ def run(side, out, args):
 
 def fixture(out, files):
     """Measured cases for tests.test_excel_data: section, case, Excel's result. `known` marks those YCGrid doesn't match
-    (or a regional setting decides); written by the test run with YC_DATA_MARK=1."""
+    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in `out` stay, with
+    their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away)."""
     cases, seen = [], set()
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as fh:
+            cases = json.load(fh)
+        seen = {c["section"] + json.dumps(c["q"]) for c in cases}
     for f in files:
         with open(f, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -943,6 +959,7 @@ def main():
     ap.add_argument("--comtypes", default="")
     ap.add_argument("--limit", type=int, default=12)
     ap.add_argument("--width", type=int, default=200)
+    ap.add_argument("--queries", default="", help="a JSON file of cases by section ({\"chart\": [{...}]}) instead of random ones")
     args = ap.parse_args()
     args.sections = args.sections.split(",")
     if args.side == "compare":

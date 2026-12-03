@@ -952,6 +952,19 @@ class RecordedMacrosTest(unittest.TestCase):
         Sheets.Add()
         Range("B3:D8").Value = [[1, 2, 3]] * 6
         self.assertEqual(ActiveSheet.ListObjects.Add(1, Range("B:D")).Range.Address, "$B:$D")
+        # measured 2026-12-03, a new sheet a case: without a header found, the part that is used only when the list goes
+        # on outside the range, else the range with a header row added; a value elsewhere widens what is used
+        for top, source, far, table in ((3, "B4:E10", None, "$B$4:$D$9"), (4, "B4:E10", None, "$B$4:$E$11"), (4, "B4:E8", None, "$B$4:$E$9"),
+                                        (4, "B4:E10", "D2", "$B$4:$E$11"), (4, "B4:E10", "H20", "$B$4:$E$11"), (3, "B3:E10", "H20", "$B$3:$E$10")):
+            Sheets.Add()
+            Range(f"B{top}:D{top + 5 - (top == 4)}").Value = rows if top == 3 else rows[1:]
+            if far:
+                Range(far).Value = 9
+            self.assertEqual(ActiveSheet.ListObjects.Add(1, Range(source)).Range.Address, table, (top, source, far))
+        for column, table in ((["Name", "$5", 7], "$A$1:$A$3"), (["h1", "a", "b"], "$A$1:$A$5")):
+            Sheets.Add()
+            Range("A1:A3").Value = [[v] for v in column]
+            self.assertEqual(ActiveSheet.ListObjects.Add(1, Range("A1:A4")).Range.Address, table, column)
 
     def test_filters_of_a_table_and_of_a_list_beside_it(self):
         # Excel 16, measured 2026-12-02: Range.AutoFilter on the list gives the sheet's filter and leaves the table its own;

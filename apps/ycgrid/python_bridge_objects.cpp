@@ -940,12 +940,13 @@ void ApplySeries(model::ChartSeries& se, const MV& p) {
     }
   }
   if (const MV* v = p.Get("formula")) {  // =SERIES(name, X values, values, order)
-    std::string name, x, values;
+    std::string name, x, values, sizes;
     int order = 0;
-    if (ParseSeriesFormula(v->s, &name, &x, &values, &order)) {
+    if (ParseSeriesFormula(v->s, &name, &x, &values, &order, &sizes)) {
       se.name = name;
       se.x_values = x;
       se.values = values;
+      if (!sizes.empty()) se.bubble_sizes = sizes;  // a bubble chart's fifth argument
       se.python_data = false;
       se.data.reset();
     }

@@ -1074,7 +1074,8 @@ bool DrawEmptyChartPrompt(AppState& s, uint32_t sheet, uint32_t id, const ImRect
 void NoteChartRect(uint32_t sheet, uint32_t id, const ImRect& r);
 // =SERIES(name, X values, values, order): series i of c as Excel writes it, and back (false: not one)
 std::string SeriesFormula(const model::ChartObj& c, size_t i);
-bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order);
+// sizes: a bubble chart's fifth argument (its bubble sizes), empty when there is none
+bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order, std::string* sizes = nullptr);
 bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, const std::string& text);  // undoable
 // a selected series in the formula bar (its =SERIES formula, edited there) and the Name Box; false: none selected
 bool DrawSeriesFormulaBar(AppState& s, const ImRect& fb);

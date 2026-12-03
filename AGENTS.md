@@ -309,6 +309,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reset: after a Tab, Enter goes back to the column the Tabs started from (every Enter of a key matrix landed in
   column A), and a key right after a hidden cell was selected is lost. A difference that only shows after other cases
   is measured again in a fresh Excel before it is called Excel's (2026-11-28: 18 of 32 differences were this).
+  So does a sheet cleared between cases (`Cells.Clear`): Excel's used range keeps the cells earlier cases wrote, and
+  what reads it (ListObjects.Add's xlGuess, Ctrl+End) answered for them. data_diff's tables were measured that way,
+  a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
+  its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
@@ -1530,6 +1534,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).
+- A question about the cells an operation changes is asked of the range the script gave, not of one a helper grew to
+  read from: FillDown of B4:E4 is sent as B3:E4 (row 3 is its source), and the merged-cell rule taken over B3:E4 met
+  E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
 - A method whose Excel default is the selection (`Worksheet.Paste` without a Destination) takes the selection's area of
   the active cell, not the active cell alone: one copied cell pasted into B1:B3 filled B1 only.
 - A Python method that acts on a range sends the whole range, never only its first cell: `PasteSpecial` sent row

@@ -1085,9 +1085,11 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
                              bool dry_run) {
   const Sheet* s = S(sheet);
   if (!s) return 0;
-  // the data next to the column: the current region around it (including the columns on both sides)
+  // the data next to the column: the current region around it, which takes in the columns on both sides that touch
+  // it. A blank column between is the region's end: Excel 16 refuses to fill from data two columns away (measured
+  // 2026-12-03); the region of the blank cell beside it was added, and a number typed under =1+2 two columns from a
+  // date and a time became the time's minutes on Enter
   Rect region = CurrentRegion(*s, r, c);
-  if (c > 0 && region.c0 == c) region = CurrentRegion(*s, r, c - 1).Union(region);
   if (region.c0 > c || region.c1 < c) region = region.Union(Rect::Cell(r, c));
   // the live preview, asked as a person types, reads the rows around the entry only: over a region of many rows
   // (each cell made text) it kept the engine a minute, and the typing behind it waited (chaos seed 6821). Ctrl+E
@@ -1119,6 +1121,8 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
   };
   std::vector<Row> examples, todo;
   for (uint32_t row = region.r0; row <= region.r1; ++row) {
+    // a formula is neither an example nor filled (Excel 16, measured 2026-12-03: =1+2 above isn't an example)
+    if (s->GetFormula(row, c)) continue;
     Row x{row, {}, text(row, c)};
     bool any = false;
     for (uint32_t k : src_cols) {

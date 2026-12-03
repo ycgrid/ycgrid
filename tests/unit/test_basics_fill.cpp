@@ -661,3 +661,17 @@ TEST_CASE("a series works each value out from its start, to Excel 16's last bit;
   t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, 3, 0}, true, 2, 2, -1, false, 0);
   CHECK(t.d.GetValue(t.sheet(), 1, 0).IsError());
 }
+
+TEST_CASE("A run of numbers among other seeds goes on from its trend line, not from its seeds (Excel 16, measured 2026-12-03)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("G7", "20");
+  t.Set("G8", "5");
+  t.Set("G9", "$5");
+  t.Set("G10", "x");
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:G10"), yctest::Doc::Range("G7:G13"), 0);
+  t.d.Recalc();
+  CHECK(t.N("G11") == -5);  // the fit of 20, 5, 5 at its next places
+  CHECK(t.N("G12") == -12.5);
+  CHECK(t.N("G13") == -20);
+}

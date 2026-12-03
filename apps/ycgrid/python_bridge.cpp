@@ -4118,9 +4118,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           grew = false;
           for (const Rect& mg : *s->merges) {
             if (!mg.Intersects(in)) continue;
+            const bool across = dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
+            // in the line the fill takes in beside the range given (FillDown on B4:E4 copies row 3), a merged cell that
+            // crosses its side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's
+            // value in E4); one along the fill's way still stops it (A1:C1 left of FillRight on D1:D4: nothing, measured)
+            if (across && !(r == orig) && !mg.Intersects(orig)) continue;
             met = true;
             if (in.Contains(mg)) continue;
-            if (dir == 0 || dir == 2 ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1) return;
+            if (across) return;
             if (dir == 0 ? mg.r1 > in.r1 : dir == 1 ? mg.c1 > in.c1 : dir == 2 ? mg.r0 < in.r0 : mg.c0 < in.c0) return;
             in = in.Union(mg), grew = true;
           }
@@ -4834,23 +4839,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // (=SUM(B2:B5) became "0" and the next formulas "02", "03"; Excel 16 makes them "70", "2.69", measured)
         if (areas.size() == 1) Settle(d);
         // xlGuess: Excel's guess of a header row, the Create Table dialog's (engine::GuessHeaderRow), over the part of the
-        // range in the used range, which the table is then (Excel 16, measured 2026-12-02: B:D over B3:D8 makes B3:D8), unless
-        // a first row of one kind or with a blank already says there is no header
+        // range in the used range. With a header found the table is that part (B:D or A1:F12 over B3:D8 makes B3:D8); without
+        // one it is that part only when the list around it reaches outside the range (B4:E10 under B3:D8's header row makes
+        // B4:D9), else the range as given with a header row added (B4:E10 over B4:D8 alone makes B4:E11). Excel 16, measured
+        // 2026-12-03 on a new sheet a case: data_diff's sheet, cleared between cases, keeps Excel's used range from before.
         bool headers = p.GetBool("headers", true);
         Rect rect = areas.empty() ? Rect{} : areas[0];
         if (const model::Sheet* ts = d.S(sheet); ts && p.GetBool("guess", false) && areas.size() == 1) {
-          Rect box = rect, used;
-          const bool some = engine::UsedArea(*ts, &used) && used.Intersects(rect);
-          if (some) box = Rect{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
-          headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
-          bool text = false, number = false, blank = false;
-          for (uint32_t c = box.c0; c <= box.c1 && c - box.c0 < core::kMaxCols; ++c) {
-            text = text || ts->GetValue(box.r0, c).IsString();
-            number = number || ts->GetValue(box.r0, c).IsNumber();
-            blank = blank || ts->GetValue(box.r0, c).IsEmpty();
+          Rect used;
+          if (engine::UsedArea(*ts, &used) && used.Intersects(rect)) {
+            const Rect box{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
+            headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
+            if (headers || !rect.Contains(engine::ListRegion(*ts, box.r0, box.c0))) rect = box;
+          } else {
+            headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
           }
-          if (some && text && !blank && (headers || number)) rect = box;
-          else headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
         }
         const uint32_t nid = areas.size() != 1 ? 0 : d.AddTable(sheet, rect, headers, p.Has("style") ? p.GetStr("style") : model::DefaultTableStyle(*d.wb().store), &error);
         if (nid && p.Get("name") && !p.GetStr("name").empty()) d.RenameTable(sheet, nid, p.GetStr("name"), &error);

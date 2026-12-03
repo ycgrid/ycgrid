@@ -68,6 +68,18 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Typing an amount into a percent cell (`$7` into a `0%` cell): Excel 16 divides it too and gives it the currency
   format (0.07, shown `$0`; `-$5` is -0.05), measured by keys 2026-11-29; YCGrid stores 7 in the currency format, as
   typed into any other cell. Rare, and Excel's result looks like an accident of its automatic percent entry: to decide.
+- Charts: a bubble chart over a block other than X | Y | sizes columns with rows (one row, two columns, three rows,
+  four columns of one row) groups its lines another way in Excel 16: it plots three rows by rows (X, Y, sizes),
+  pairs four columns of one row as Y and sizes without X, and takes a text or date first cell as a Y value
+  (data_diff seed 902 and a probe of 19 layouts, 2026-12-03, `--queries`); YCGrid takes the first column as X and
+  every other column as a series with the next as its sizes. The usual X | Y | sizes table matches. The rule is
+  measured from a few layouts only: to measure more before matching it.
+- `Range.AutoFill` from cells that cut a merged cell: Excel 16 raises in some layouts and fills the cells past the
+  merged one in others (a fill right of D3:D4 inside B3:D4 to E3:E4 empties E3:E4; a fill left of D2:E2 through
+  E2:F2 changes nothing without an error); YCGrid always refuses ("We can't do that to a merged cell."). Six layouts
+  measured (data_diff seeds 901 and 902) show no single rule yet.
+- Data > Subtotal by a column whose cells are all blank: Excel 16 adds the grand total only and puts its row at outline
+  level 2, with the rows above it (data_diff seed 902); YCGrid puts it at level 1. One measured case.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
   entered with Ctrl+Shift+Enter: YCGrid refuses it with "You can't change part of an array." (it can't combine
   the array cell by cell). What Excel 16 does there is not measured yet: the probe needs Windows' clipboard
@@ -218,6 +230,10 @@ YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windo
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 
+- Which date and time formats a typed entry replaces: a cell in one of Excel's built-in date / time formats takes the
+  entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
+  28 formats). The built-ins are the region's: Taiwan's are yyyy/m/d, hh:mm, hh:mm:ss, m/d/yy, d-mmm, mmm-yy, mm:ss,
+  so m/d/yyyy, h:mm, h:mm:ss and h:mm AM/PM keep their format there, where US Excel's built-ins (YCGrid's) replace them.
 - A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
   quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'

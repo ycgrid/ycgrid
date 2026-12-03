@@ -16,6 +16,7 @@
 #include "model/theme.h"
 
 #include <algorithm>
+#include <limits>
 #include <cctype>
 #include <cmath>
 #include <map>
@@ -2595,6 +2596,9 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     // 13, a), text, a formula or a number of another kind does. One number alone counts on by 1 a round, a time by an
     // hour, a date shown without its day by a month (Excel 16, measured)
     std::vector<double> run_step(n, 0.0);
+    // a run's seed goes on from the run's trend line at its place, not from itself: 20, 5, $5 above a date fill on with
+    // -5, -12.5, -20 (Excel 16, measured 2026-12-03 by data_diff seed 901; from the seeds, -2.5, -17.5, -17.5)
+    std::vector<double> run_fit(n, std::numeric_limits<double>::quiet_NaN());
     std::vector<char> by_month(n, 0);
     if (!plan && !all_num) {
       uint32_t i = 0;
@@ -2623,7 +2627,11 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
             sxy += x * y;
           }
           const double slope = (L * sxy - sx * sy) / (L * sxx - sx * sx);
-          for (uint32_t k2 : run) run_step[k2] = slope * L;
+          const double intercept = (sy - slope * sx) / L;
+          for (uint32_t k2 = 0; k2 < L; ++k2) {
+            run_step[run[k2]] = slope * L;
+            run_fit[run[k2]] = intercept + slope * k2;
+          }
         } else if (joined_at(i)) {
           run_step[i] = 0;  // beside its like across the fill: repeats
         } else if (type == 9 && (kinds[i] == FillKind::Date || kinds[i] == FillKind::Time)) {
@@ -2769,7 +2777,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           const double d = base.value.number();
           v = Value::Number(ShiftMonths(std::floor(d), rounds, true) + (d - std::floor(d)));
         } else if (base.value.IsNumber() && run_step[k] != 0.0) {
-          const double y = base.value.number() + run_step[k] * static_cast<double>(rounds);
+          const double y = (std::isnan(run_fit[k]) ? base.value.number() : run_fit[k]) + run_step[k] * static_cast<double>(rounds);
           v = Value::Number(kinds[k] == FillKind::Time ? WrapTime(y) : y);
         } else if (text_run_of[k] >= 0) {
           const TextSeries& ts = text_runs[static_cast<size_t>(text_run_of[k])];
