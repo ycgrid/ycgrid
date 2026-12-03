@@ -4296,7 +4296,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         nr = q.row, nc = q.col;
         break;
       }
-      if (selst.areas.size() == 1 && selst.areas[0].IsCell()) {
+      if (nr == r && nc == c) {
+        // one cell alone: nothing moves, and a Tab chain goes on (G9, 7 Tab, Ctrl+., =1+2 Enter is G10: Excel 16,
+        // key_diff seed 7500); selecting the cell again ended it and Enter went down from H9
+      } else if (selst.areas.size() == 1 && selst.areas[0].IsCell()) {
         SelectCell(view, nr, nc, false);
       } else {
         selst.act_r = nr;

@@ -1274,6 +1274,18 @@ void RegisterRuleCommands(AppState& s) {
     };
     // one blank cell beside a list filters the list (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
     if (one) r = engine::ListRegion(*sh, r.r0, r.c0);
+    // cells selected: the part of them in the used range, blank or not, or no filter when none is (Excel 16, measured by
+    // keys 2026-12-03, key_diff seed 7500: C3:C8 over A1:D6 is C3:C6, A3:F3 over B2:E6 is B3:E6, A1:C1 over B2:E6 none)
+    bool cut = false;
+    if (!one && !lines) {
+      Rect used;
+      if (!engine::UsedArea(*sh, &used) || !used.Intersects(r)) {
+        s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+        return;
+      }
+      r = Rect{std::max(r.r0, used.r0), std::max(r.c0, used.c0), std::min(r.r1, used.r1), std::min(r.c1, used.c1)};
+      cut = true;
+    }
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
     if (sh->has_used && lines) {
       // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
@@ -1299,7 +1311,7 @@ void RegisterRuleCommands(AppState& s) {
     Rect ask = r;
     if (ask.r1 + 1 < sh->row_limit && filled(Rect{ask.r1 + 1, ask.c0, ask.r1 + 1, ask.c1}).r0 != UINT32_MAX) ++ask.r1;  // (cells with data right under them filter that)
     engine::ForEachCellInTiles(sh->values, ask, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t i) { any = any || t.Occupied(i); });
-    if (!any && !whole_cols) {
+    if (!any && !whole_cols && !cut) {
       s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
       return;
     }

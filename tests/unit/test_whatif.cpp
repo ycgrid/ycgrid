@@ -218,6 +218,46 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.T("C3") == "B. LEE");
 }
 
+TEST_CASE("A condition under a label the list doesn't have is a computed criterion (Excel 16, measured)") {
+  // AdvancedFilter in place, DCOUNTA(A1:B6,1,E1:F2) and DSUM(A1:B6,2,E1:F2), measured 2026-12-03 (data_diff seed 903)
+  struct Case {
+    const char* e1;
+    const char* f1;
+    const char* e2;
+    const char* f2;
+    const char* hidden;  // rows 2:6
+    double count, sum;
+  };
+  const Case cases[] = {
+      {"Sym", "", "a*", "10", "..H.H", 3, 15},   {"Sym", "Foo", "a*", "10", "..H.H", 3, 15}, {"Sym", "", "a*", "", "..H.H", 3, 15},
+      {"", "", "a*", "10", "HHHHH", 0, 0},       {"", "Qty", "a*", "10", "HHHHH", 0, 0},     {"Sym", "", "a*", "=1>2", "HHHHH", 0, 0},
+      {"Sym", "Foo", "a*", "=1>2", "HHHHH", 0, 0}, {"Sym", "", "", "10", ".....", 4, 35},
+  };
+  for (const Case& k : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* data[6][2] = {{"Sym", "Qty"}, {"aapl", "10"}, {"AAPL", "5"}, {"MSFT", "10"}, {"AAPLX", ""}, {"", "10"}};
+    for (int i = 0; i < 6; ++i) {
+      for (int j = 0; j < 2; ++j) {
+        if (*data[i][j]) t.Set((std::string(1, static_cast<char>('A' + j)) + std::to_string(i + 1)).c_str(), data[i][j]);
+      }
+    }
+    if (*k.e1) t.Set("E1", k.e1);
+    if (*k.f1) t.Set("F1", k.f1);
+    if (*k.e2) t.Set("E2", k.e2);
+    if (*k.f2) t.Set("F2", k.f2);
+    t.Set("H1", "=DCOUNTA(A1:B6,1,E1:F2)");
+    t.Set("H2", "=DSUM(A1:B6,2,E1:F2)");
+    CHECK(t.N("H1") == k.count);
+    CHECK(t.N("H2") == k.sum);
+    std::string err;
+    REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 5, 1}, sh, Rect{0, 4, 1, 5}, false, sh, Rect{}, false, &err));
+    std::string hidden;
+    for (uint32_t r = 1; r <= 5; ++r) hidden += t.d.wb().sheets[0]->rows->IsHidden(r) ? 'H' : '.';
+    CHECK(hidden == k.hidden);
+  }
+}
+
 TEST_CASE("Flash Fill reads only the columns that touch its column, and a formula is no example (Excel 16, measured)") {
   // Range.FlashFill, 2026-12-03: data two columns away is refused, and so are formulas as the only examples; the
   // preview had read the dates and times two columns away and Enter put "39" under =1+2 for a typed 3

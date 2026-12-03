@@ -185,6 +185,16 @@ std::vector<char> MatchCriteriaRows(const Array& d, const Array& crit) {
     for (uint32_t c = 0; c < crit.cols; ++c) {
       Value v = crit.At(r, c);
       if (v.IsEmpty()) continue;
+      // under a label the list doesn't have (or none) a condition is a computed criterion: a number other than 0 or
+      // TRUE holds for every record, text, 0, FALSE or an error for none (Excel 16, measured 2026-12-03 with
+      // AdvancedFilter, DCOUNTA and DSUM: Sym / a*, 10 under a blank label keeps the a* rows; a* there keeps none)
+      if (map[c] < 0) {
+        bool holds = false;
+        core::Err e;
+        if (!v.IsString() && Evaluator::ToBool(v, &holds, &e) && holds) continue;
+        conds.push_back(Cond{-1, fn::ParseCriteria(v)});
+        continue;
+      }
       if (v.IsString()) {
         std::string s = Evaluator::ToText(v);
         if (s.empty()) continue;
