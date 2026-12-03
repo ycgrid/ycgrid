@@ -1136,10 +1136,12 @@ std::string SeriesFormula(const ChartObj& c, size_t i) {
     for (char ch : se.name) name += ch == '"' ? std::string("\"\"") : std::string(1, ch);
     name += "\"";
   }
-  return "=SERIES(" + name + "," + ref(se.x_values) + "," + ref(se.values) + "," + std::to_string(i + 1) + ")";
+  // a bubble chart's series has a fifth argument, its bubble sizes (Excel 16: =SERIES($B$1,$A$2:$A$5,$B$2:$B$5,1,$C$2:$C$5))
+  const std::string sizes = c.type == model::ChartType::Bubble && !se.bubble_sizes.empty() ? "," + ref(se.bubble_sizes) : std::string();
+  return "=SERIES(" + name + "," + ref(se.x_values) + "," + ref(se.values) + "," + std::to_string(i + 1) + sizes + ")";
 }
 
-bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order) {
+bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x, std::string* values, int* order, std::string* sizes) {
   auto trim = [](std::string_view v) {
     while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
     while (!v.empty() && v.back() == ' ') v.remove_suffix(1);
@@ -1190,6 +1192,7 @@ bool ParseSeriesFormula(std::string_view text, std::string* name, std::string* x
   *x = unparen(args[1]);
   *values = unparen(args[2]);
   *order = 0;
+  if (sizes) *sizes = args.size() >= 5 ? unparen(args[4]) : std::string();
   if (args.size() >= 4) {
     for (char ch : args[3]) {
       if (ch < '0' || ch > '9') return false;
@@ -1225,20 +1228,22 @@ const ChartObj* SelectedSeries(AppState& s, uint32_t* sheet, uint32_t* id, int* 
 }  // namespace
 
 bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, const std::string& text) {
-  std::string name, x, values;
+  std::string name, x, values, sizes;
   int order = 0;
-  if (!ParseSeriesFormula(text, &name, &x, &values, &order)) return false;
+  if (!ParseSeriesFormula(text, &name, &x, &values, &order, &sizes)) return false;
   uint32_t sid = 0;
   std::vector<Rect> areas;
   if (!ResolveAreasText(s.snap->wb, sheet, values, &sid, &areas)) return false;
   if (!x.empty() && !ResolveAreasText(s.snap->wb, sheet, x, &sid, &areas)) return false;
-  s.engine->PostUser(TR("Edit Series"), [sheet, id, series, name, x, values, order](Document& d) {
+  if (!sizes.empty() && !ResolveAreasText(s.snap->wb, sheet, sizes, &sid, &areas)) return false;
+  s.engine->PostUser(TR("Edit Series"), [sheet, id, series, name, x, values, sizes, order](Document& d) {
     d.UpdateChart(sheet, id, [&](ChartObj& c) {
       if (series < 0 || static_cast<size_t>(series) >= c.series.size()) return;
       model::ChartSeries& se = c.series[static_cast<size_t>(series)];
       se.name = name;
       se.x_values = x;
       se.values = values;
+      if (c.type == model::ChartType::Bubble) se.bubble_sizes = sizes;
       se.python_data = false;
       se.data = nullptr;
       c.source.clear();

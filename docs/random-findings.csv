@@ -656,3 +656,5 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-03,chaos,8851,real,crash,fixed,"Text typed at a caret kept from an older text went inside a Chinese character, and the entry became invalid UTF-8 (ui.state failed to decode); a caret lands on a character's first byte",tests/unit/test_utf8.cpp
 2026-12-03,data_diff,900,real,wrong-result,fixed,"ListObjects.Add with xlGuess over a range ending in a blank row cut the row off; Excel keeps it (only whole columns are cut to what they hold)",tests/data/excel_data_measured.json
 2026-12-03,data_diff,900,tool,-,fixed,"data_diff's fixture wrote only the files it was given and would have thrown the measured cases away; it adds to them now",scripts/data_diff.py
+2026-12-03,data_diff,901,real,wrong-result,fixed,"The fill handle over a run of numbers among other seeds (20, 5, $5, x) went on from each seed, not from the run's trend line at its place, as Excel does",tests/unit/test_basics_fill.cpp
+2026-12-03,data_diff,901,real,wrong-result,fixed,"A bubble chart's Series.Formula left out its fifth argument (the bubble sizes), and a SERIES formula given one ignored it",python/tests/test_live.py

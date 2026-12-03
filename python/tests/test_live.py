@@ -1182,6 +1182,20 @@ class UserFlowTest(unittest.TestCase):
             s1.Formula = "=SUM(A1)"
         co.Delete()
 
+    def test_a_bubble_series_formula_names_its_bubble_sizes(self):
+        # Excel 16 (measured by data_diff seed 901): three columns make one series, the third its bubble sizes, and
+        # Series.Formula writes them as a fifth argument
+        self.ws.Range("A1:C5").Value = [["x", "y", "s"], [1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
+        co = self.ws.Shapes.AddChart2(-1, 15, 300, 10, 360, 216)
+        co.Chart.SetSourceData(self.ws.Range("A1:C5"))
+        sh = self.ws.Name
+        s1 = co.Chart.SeriesCollection(1)
+        self.assertEqual(co.Chart.SeriesCollection().Count, 1)
+        self.assertEqual(s1.Formula, f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$5,{sh}!$B$2:$B$5,1,{sh}!$C$2:$C$5)")
+        s1.Formula = f"=SERIES({sh}!$B$1,{sh}!$A$2:$A$4,{sh}!$B$2:$B$4,1,{sh}!$C$3:$C$5)"
+        self.assertEqual(co.Chart.SeriesCollection(1).BubbleSizes, f"{sh}!$C$3:$C$5")
+        co.Delete()
+
     def test_chart_filters_hide_series_and_categories(self):
         self.ws.Range("A1:C4").Value = [["M", "S", "C"], ["Jan", 1, 2], ["Feb", 3, 4], ["Mar", 5, 6]]
         co = self.ws.ChartObjects.Add(300, 10, 360, 216)
