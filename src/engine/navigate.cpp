@@ -5,6 +5,7 @@
 #include "formula/parser.h"
 
 #include <algorithm>
+#include <tuple>
 #include <cctype>
 #include <functional>
 #include <limits>
@@ -122,17 +123,41 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   core::Rect a = core::Rect::Cell(r, c);
   if (!sh.has_used) return a;
   const core::Rect& used = sh.used;  // nothing outside it has data
+  // a merged cell that holds something holds it over all its cells (Excel 16, measured 2026-12-03: A10:B10 merged with b
+  // over a in A11 is the region A10:B11, B2:D2 merged beside E3 is B2:E3; an empty merged cell is no data). Taken cell by
+  // cell, Sort from a merged cell cut every merge of its list in two (macro_diff seed 404)
+  std::vector<core::Rect> held;
+  for (const core::Rect& m : *sh.merges) {
+    if (!m.IsCell() && !sh.IsEmptyCell(m.r0, m.c0)) held.push_back(m);
+  }
+  // by their first row, with the furthest last row so far: a cell asks only the merges that can reach its row (Merge
+  // Across over the whole sheet makes one a row)
+  std::sort(held.begin(), held.end(), [](const core::Rect& x, const core::Rect& y) { return x.r0 < y.r0; });
+  std::vector<uint32_t> reach(held.size());
+  for (size_t i = 0; i < held.size(); ++i) reach[i] = std::max(held[i].r1, i ? reach[i - 1] : 0u);
+  auto occupied = [&](uint32_t rr, uint32_t cc) {
+    if (!sh.IsEmptyCell(rr, cc)) return true;
+    size_t i = static_cast<size_t>(std::upper_bound(held.begin(), held.end(), rr, [](uint32_t v, const core::Rect& m) { return v < m.r0; }) - held.begin());
+    while (i-- > 0 && reach[i] >= rr) {
+      if (held[i].Contains(rr, cc)) return true;
+    }
+    return false;
+  };
   Strip top, bottom, left, right;
   auto row_has = [&](Strip& st, int64_t rr, uint32_t c0, uint32_t c1) {
     if (rr < 0 || rr >= sh.row_limit || rr < used.r0 || rr > used.r1) return false;
     return st.Has(rr, std::max<int64_t>(c0, used.c0), std::min<int64_t>(c1, used.c1),
-                  [&](int64_t cc) { return !sh.IsEmptyCell(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+                  [&](int64_t cc) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
   };
   auto col_has = [&](Strip& st, int64_t cc, uint32_t r0, uint32_t r1) {
     if (cc < 0 || cc >= sh.col_limit || cc < used.c0 || cc > used.c1) return false;
     return st.Has(cc, std::max<int64_t>(r0, used.r0), std::min<int64_t>(r1, used.r1),
-                  [&](int64_t rr) { return !sh.IsEmptyCell(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
+                  [&](int64_t rr) { return occupied(static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)); });
   };
+  // a cell inside such a merged cell starts from all of it
+  for (const core::Rect& m : held) {
+    if (m.Contains(r, c)) a = m;
+  }
   while (true) {
     bool grew = false;
     const uint32_t c0 = a.c0 ? a.c0 - 1 : 0, c1 = std::min(a.c1 + 1, sh.col_limit - 1);
@@ -520,7 +545,11 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
     }
   }
   // a cell found inside a merged cell brings all of it, past the range asked too (Excel 16, measured 2026-11-29 with
-  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone
+  // B3:C4 merged: the blanks of B2:C3 are $B$3:$C$4, its constants $B$2:$C$4); the cells came alone. The merged cell is
+  // an area of its own, the others in reading order around it (measured 2026-12-03, macro_diff seed 402: beside D1:E5
+  // the constants of A1:E6 are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,...); joined into the rows they made areas that overlap
+  // once selected, and Insert refused them
+  std::vector<core::Rect> whole;
   if (!s.merges->empty() && !cells.empty()) {
     std::unordered_set<uint64_t> have;
     for (const core::CellPos& p : cells) have.insert((uint64_t{p.row} << 16) | p.col);
@@ -530,15 +559,29 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
         for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
       }
-      if (!hit) continue;
-      for (uint32_t r = m.r0; r <= m.r1 && cells.size() < kMax; ++r) {
-        for (uint32_t c = m.c0; c <= m.c1; ++c) {
-          if (have.insert((uint64_t{r} << 16) | c).second) cells.push_back(core::CellPos{r, c});
-        }
-      }
+      if (hit) whole.push_back(m);
+    }
+    if (!whole.empty()) {
+      std::erase_if(cells, [&](const core::CellPos& p) {
+        return std::any_of(whole.begin(), whole.end(), [&](const core::Rect& m) { return m.Contains(p.row, p.col); });
+      });
     }
   }
-  return CellsToRects(std::move(cells));
+  if (whole.empty()) return CellsToRects(std::move(cells));
+  std::vector<core::Rect> rects = CellsToRects(std::move(cells));
+  rects.insert(rects.end(), whole.begin(), whole.end());
+  // a merged cell under or over a run of its columns is one area with it (B2:C2 over B3:C4 is $B$2:$C$4, measured)
+  std::sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) {
+    return std::tie(a.c0, a.c1, a.r0) < std::tie(b.c0, b.c1, b.r0);
+  });
+  std::vector<core::Rect> joined;
+  for (const core::Rect& r : rects) {
+    if (!joined.empty() && joined.back().c0 == r.c0 && joined.back().c1 == r.c1 && joined.back().r1 + 1 == r.r0) joined.back().r1 = r.r1;
+    else joined.push_back(r);
+  }
+  rects.swap(joined);
+  std::stable_sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+  return rects;
 }
 
 std::vector<core::Rect> DifferenceCells(const model::Sheet& s, core::Rect within, uint32_t cmp_r, uint32_t cmp_c, bool rows) {

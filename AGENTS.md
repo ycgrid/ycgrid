@@ -866,7 +866,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A merged cell is one thing to every operation, measured in Excel (`merge2_` cases): cells shifted across part of it
   unmerge it (`ShiftSheet`), a merge over part of it grows to take it (`Document::Merge`), the fill handle repeats it
   (`AutoFill`), and Python's ClearContents or FillDown over part of it is refused or does nothing. A new operation
-  on a range asks what it does to a merge it cuts.
+  on a range asks what it does to a merge it cuts. So do the questions about a range: the current region counts a
+  merged cell that holds something as filled throughout (`CurrentRegion`), Go To Special gives it as an area of its
+  own, and a method that takes "one cell" for its list takes one merged cell too (`_one_cell`, not `_cell_count`).
 - `Document::Merge` is Excel's command: the first value in reading order goes to the upper-left cell and every cell
   takes that value cell's formats (measured). An importer records a file's merged areas with `AddMergedArea`, never
   `Merge`, or the cells the file saved under a merge lose their values and formats.

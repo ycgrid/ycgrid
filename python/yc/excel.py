@@ -9685,8 +9685,10 @@ class Range:
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
         ltr = Orientation == xlLeftToRight
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
-        region = self._list_region() if self._cell_count() == 1 else self
-        if region._cell_count() > 1 and self._cell_count() == 1:
+        # (one merged cell is one cell: D2:G2 merged sorts its list, Excel 16 measured 2026-12-03, macro_diff seed 404)
+        one = self._one_cell()
+        region = self._list_region() if one else self
+        if region._cell_count() > 1 and one and tuple(region._a) != tuple(self._a):
             return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)
         if self._cell_count() == 1 and self.Value2 is None:  # nothing to sort (Excel 16, measured 2026-12-02)
             raise ApplicationDefinedError(invalid)
@@ -9715,7 +9717,7 @@ class Range:
         funcs = {xlAverage: 1, xlCountNums: 2, xlCount: 3, xlMax: 4, xlMin: 5, xlProduct: 6, xlStDev: 7, xlStDevP: 8, xlSum: 9, xlVar: 10, xlVarP: 11}
         if Function not in funcs:
             raise ApplicationDefinedError(f"Unknown subtotal function: {Function}")
-        rng = self._list_region() if self._cell_count() == 1 else self
+        rng = self._list_region() if self._one_cell() else self
         a = rng._a
         totals = TotalList if isinstance(TotalList, (list, tuple)) else [TotalList]
         _rq("range.subtotal", sheet=self._sheet, rect=list(a), group=a[1] + int(GroupBy) - 1, func=funcs[Function],
@@ -9725,7 +9727,7 @@ class Range:
     def RemoveSubtotal(self):  # noqa: N802
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
         _one_area(self)
-        rng = self._list_region() if self._cell_count() == 1 else self
+        rng = self._list_region() if self._one_cell() else self
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
