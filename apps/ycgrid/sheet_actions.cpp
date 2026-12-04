@@ -2414,8 +2414,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // past blanks, and only a row without any adds the totals above (Excel 16, measured by keys 2026-12-04: C4 under
     // =SUM(C1:C2), or C2 under =SUM(B:B), beside A:B is =SUM(A4:B4); F2 under =SUM(E:E) beside D2 and an empty E2
     // =SUM(D2:E2); key_diff seed 7902)
-    // (a total of its own row above is a number for the column: E6 under E3:E5's =SUM(B5:D5) is =SUM(E3:E5), measured)
-    const bool total_above = r > 0 && any_number(r - 1, c) && (total_of(r - 1, c) & 1);
+    // A total of its own row above is a number for the column when another number is above it (E6 under E3:E5's row
+    // totals is =SUM(E3:E5)), and alone it is a total too (C2 under C1's =SUM(A1:B1) beside A2:B2 is =SUM(A2:B2), C3
+    // under two of them =SUM(C1:C2); a column's total above it is no number for that: Excel 16, measured by keys
+    // 2026-12-04, key_diff seed 7903)
+    const int kind_above = r > 0 && any_number(r - 1, c) ? total_of(r - 1, c) : 0;
+    const bool total_above = (kind_above & 1) || (kind_above == 2 && (r < 2 || !any_number(r - 2, c) || (total_of(r - 2, c) & 1)));
     if (total_above || (!above && beside)) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);

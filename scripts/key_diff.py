@@ -93,6 +93,14 @@ def sheet_protected(ws):  # an order sheet: only B2:C4 may be typed into
     ws.Protect()
 
 
+DATE_FORMATS = ["m/d/yyyy", "h:mm", "mmm-yy", "yyyy/m/d", "h:mm:ss", "d-mmm", "m/d/yy h:mm", "mm:ss", "0.00", "[h]:mm"]
+
+
+def sheet_dates(ws):  # empty cells B2:B11 in date, time and number formats, to type into
+    for i, f in enumerate(DATE_FORMATS):
+        ws.Cells(2 + i, 2).NumberFormat = f
+
+
 def sheet_validated(ws):  # a list and a range to type into
     put(ws, LIST)
     ws.Range("A2:A6").Validation.Add(3, 1, 1, "AAPL,MSFT,TSMC")
@@ -102,7 +110,7 @@ def sheet_validated(ws):  # a list and a range to type into
 SHEETS = {"list": sheet_list, "gaps": sheet_gaps, "holes": sheet_holes, "merged": sheet_merged, "hidden": sheet_hidden, "filter": sheet_filter,
           "table": sheet_table, "arrays": sheet_arrays, "empty": sheet_empty}
 # not drawn by seed (Excel answers a refused key with a message): given by --sheets
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated}
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -129,7 +137,7 @@ EDITS = {
     "c-s-L": "c-s-L", "arr": "'=a1:a2*2 c-s-Enter", "spill": "'=a1:a2 Enter", "a-Enter": "'a a-Enter 'b Enter",
     "c-Z c-Z": "c-Z c-Z", "c-Z c-Y": "c-Z c-Y", "c-s-7": "c-s-7", "c-s-Minus": "c-s-Minus", "c-5": "c-5",
     "c-I": "c-I", "c-U": "c-U", "c-s-5": "c-s-5", "c-s-6": "c-s-6", "F2 c-Left": "F2 c-Left '3 Enter", "F2 c-s-Left": "F2 c-s-Left Delete '6 Enter",
-    "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
+    "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
     "type ='x": "'' '007 Enter", "type TRUE": "'true Enter", "group rows": "s-Space a-s-Right", "ungroup rows": "s-Space a-s-Left",
     "c-[": "c-[", "c-]": "c-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
     "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",

@@ -250,3 +250,25 @@ TEST_CASE("Go To Special: a merged cell inside a block of the cells found is par
   const yc::model::Sheet& s = *t.d.S(sh);
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E8"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("A4:D6")});
 }
+
+TEST_CASE("Ungroup where nothing is grouped makes no Undo step (Excel 16, key_diff seed 7903)") {
+  // Alt+Shift+Left on row 6 without an outline changes nothing, and Ctrl+Z after it takes back the typing before it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.Begin("type");
+  t.Set("D5", "7");
+  t.d.Commit();
+  const size_t depth = t.d.UndoDepth();
+  t.d.Begin("Ungroup");
+  t.d.GroupOutline(sh, true, 5, 5, false);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth);
+  t.d.Begin("Group");
+  t.d.GroupOutline(sh, true, 5, 5, true);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth + 1);
+  t.d.Begin("Ungroup");
+  t.d.GroupOutline(sh, true, 5, 5, false);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth + 2);
+}
