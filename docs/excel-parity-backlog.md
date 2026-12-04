@@ -36,6 +36,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
   unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
   merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
+- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576, rows
+  8:1048576): Excel 16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04),
+  where YCGrid's runs to XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives
+  the rows above a record of their own, and has no record that ends both ways. Cells that reach one edge follow Excel.
 - `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
   `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
@@ -378,6 +382,9 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   points YCGrid's search never reaches) and #NUM! in YCGrid; a looser end test would turn those 68 into rates. PMT is
   within 4 units in the last place of Excel's in all 80 measured cases. Closer needs Excel's exact order of
   operations, which measuring from outside doesn't give.
+- A fill of dates at a time of day stepped by months (1/5/2026 8:30, 2/5/2026 8:30, x filled down): Excel 16's time
+  comes out 5 ms early (0.3541666088 for 8:30), YCGrid keeps the time typed (measured 2026-12-04, data_diff fill
+  queries); the cells show the same.
 - The last digits and the limits of other functions (measured 2026-11-10: 11,565 formulas against Excel, of which
   the 8,554 that agree are kept as cases in `tests/unit/excel_measured_formulas.inc`). These are written down, not
   chased: the difference shows far behind the decimal point, and only Excel's own order of operations gives it.

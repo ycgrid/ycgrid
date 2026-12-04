@@ -930,6 +930,13 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   {
     const Rect cell = Rect::Cell(r, c);
     if (Refuse(sheet, &cell)) return false;
+    // an entry over an array of one cell entered with Ctrl+Shift+Enter replaces the array: =A1:A2 typed over {=A1:A2*2}
+    // in C3 spills into C4 (Excel 16, measured by keys 2026-12-04, key_diff seed 7901), as Python's writes did; typed,
+    // the cell stayed an array of one cell
+    if (const Sheet* as = S(sheet); as && !as->spills->empty()) {
+      uint32_t ar = 0, ac = 0;
+      if (const model::SpillRange* sp = as->SpillAt(r, c, &ar, &ac); sp && sp->cse && sp->rect == cell) ClearContents(sheet, cell, src);
+    }
   }
   if (text.empty()) {
     ClearContents(sheet, Rect::Cell(r, c), src);

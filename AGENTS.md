@@ -1350,6 +1350,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   borders), a format of all columns but a few rows goes through the columns' styles (`ModifyAllButRows`), and inside
   borders on whole columns are every cell's top and bottom (measured). A style for each of a million rows made the
   next format of whole columns give every crossing cell a style of its own: 17 billion, a freeze.
+- A format written to a cell makes it used even when the cell looks the same after it (Excel keeps a record of it):
+  `ModifyStyle` leaves such a cell its own Normal (`kStyleOwnNormal`), except where Excel writes none (the Normal
+  style, the facing borders a line set clears: `marks_used`), and never takes away a record the cell had. Measured
+  by UsedRange after 16 formats that change nothing (macro_diff seed 431). Cells that reach the last row (column)
+  past more lines than lie before them are formatted by Excel as whole columns (rows), and only the cells before them
+  get records, so the used range ends the line before them (`ModifyAllButRows` / `ModifyAllButCols` with `mark`; a run of line styles to the
+  sheet's edge counts to the line before it, `Sheet::LastStyledLine`): formatted cell by cell, Alt+; and a format of
+  the visible cells sent End Home to XFD1048576 (key_diff seed 7901). Measure a rule about cells over shapes that
+  reach the sheet's edges, not only over a cell in the middle.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a

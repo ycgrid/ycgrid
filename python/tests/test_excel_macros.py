@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Macro lines measured in Excel 16 (scripts/macro_diff.py keep: tests/data/excel_macros.json), run in a hidden YCGrid: the
 cells, the selection, the filter, the hidden rows, the outline and the notes after each case, and whether its last line
-raised."""
+raised.
+
+The cases run in shards, each in a YCGrid of its own (contiguous blocks, so a case keeps its neighbors): every case adds a
+sheet, and one workbook of all of them got slower with each (2,700 cases took past an hour)."""
 import json
 import os
 import sys
@@ -15,13 +18,18 @@ import macro_diff  # noqa: E402
 import yc  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
+SHARDS = 6
 
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
-class ExcelMacrosTest(unittest.TestCase):
+class _Macros:
+    shard = 0
+
     def test_macro_lines_do_what_excels_do(self):
         with open(os.path.join(ROOT, "tests", "data", "excel_macros.json"), encoding="utf-8") as fh:
             cases = json.load(fh)
+        block = -(-len(cases) // SHARDS)
+        cases = cases[self.shard * block:(self.shard + 1) * block]
         only = os.environ.get("YC_MACROS_ONLY")  # a pattern of lines
         proc = yc.launch(hidden=True, exe=EXE, lang="en")
         bad = []
@@ -59,6 +67,30 @@ class ExcelMacrosTest(unittest.TestCase):
             proc.kill()
             proc.wait(10)
         self.assertEqual(bad, [], "\n" + "\n".join(bad))
+
+
+class Macros0(_Macros, unittest.TestCase):
+    shard = 0
+
+
+class Macros1(_Macros, unittest.TestCase):
+    shard = 1
+
+
+class Macros2(_Macros, unittest.TestCase):
+    shard = 2
+
+
+class Macros3(_Macros, unittest.TestCase):
+    shard = 3
+
+
+class Macros4(_Macros, unittest.TestCase):
+    shard = 4
+
+
+class Macros5(_Macros, unittest.TestCase):
+    shard = 5
 
 
 if __name__ == "__main__":

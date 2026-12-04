@@ -124,7 +124,7 @@ EDITS = {
     "F2 F2 point": "F2 '+ F2 Left F2 Enter", "F2 c-Enter": "F2 c-Enter", "F2 Tab": "F2 Tab", "F2 s-Home del": "F2 s-Home Delete '4 Enter",
     "Delete": "Delete", "Backspace type": "Backspace '8 Enter", "Backspace Enter": "Backspace Enter", "Backspace Esc": "Backspace Escape",
     "c-D": "c-D", "c-R": "c-R", "c-Quote": "c-Quote Enter", "c-s-Quote": "c-s-Quote Enter", "AutoSum": "a-Equal Enter",
-    "c-B": "c-B", "c-9": "c-9 Down", "c-s-9": "c-s-9", "c-0": "c-0 Right", "c-Z": "c-Z", "F4": "F4",
+    "c-B": "c-B", "c-9": "c-9 W Down", "c-s-9": "c-s-9", "c-0": "c-0 W Right", "c-Z": "c-Z", "F4": "F4",
     "row del": "s-Space c-Minus", "row ins": "s-Space c-s-Equal", "col del": "c-Space c-Minus", "col ins": "c-Space c-s-Equal",
     "c-s-L": "c-s-L", "arr": "'=a1:a2*2 c-s-Enter", "spill": "'=a1:a2 Enter", "a-Enter": "'a a-Enter 'b Enter",
     "c-Z c-Z": "c-Z c-Z", "c-Z c-Y": "c-Z c-Y", "c-s-7": "c-s-7", "c-s-Minus": "c-s-Minus", "c-5": "c-5",
@@ -167,6 +167,9 @@ RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("
 OPS = {**MOVES, **EDITS, **CLICKS}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
+# "W" in an operation: a person's pause before the next key, past the engine's work on the one before: Ctrl+9 over
+# rows 4:1048576 takes YCGrid's engine about 60 ms, and Down one frame after it read the rows still shown (seed 7900)
+PAUSE = "w:15"
 REPEATABLE = {"Delete", "c-B", "c-5", "c-D", "c-R", "row del", "row ins", "col del", "col ins", "c-9", "c-0", "c-s-7"}
 
 VK = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0x2E, "Space": 0x20, "Left": 0x25, "Up": 0x26,
@@ -325,6 +328,8 @@ class Keys:
             self.places[tok] = (x, y) if 0 < x < 1500 and 0 < y < 800 and not hidden else None
 
     def token(self, tok):
+        if tok == "W":  # a person's pause: Excel has finished by the time it reads the next key
+            return
         if tok.startswith("M:"):
             self.mouse(tok)
             return
@@ -542,6 +547,8 @@ def replay(c, last_only=False):
             for i_tok, tok in enumerate(toks):
                 if tok.startswith("M:"):
                     steps += ["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)
+                elif tok == "W":
+                    steps.append(PAUSE)
                 elif tok.startswith("'"):
                     steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
                 else:
@@ -564,7 +571,7 @@ def replay(c, last_only=False):
             if any(x.startswith("m:") for x in steps) and excel.ActiveWindow.ScrollRow + excel.ActiveWindow.ScrollColumn != 2:
                 excel.ActiveWindow.ScrollRow = excel.ActiveWindow.ScrollColumn = 1
                 steps = [x for i_tok, tok in enumerate(toks) for x in ((["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)) if tok.startswith("M:") else
-                         ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
+                         [PAUSE] if tok == "W" else ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
             conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
             st = ui.state()
             if st["undo"]["made"] > made:

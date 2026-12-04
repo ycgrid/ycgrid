@@ -1290,7 +1290,6 @@ void RegisterRuleCommands(AppState& s) {
     if (sh->has_used && lines) {
       // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
       r = engine::AutoFilterExtent(*sh, r);
-      const Rect box = filled(r);
       const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
       // columns over the used range's rows (D:D over B2:E6 is D2:D6, a blank column between others too), rows over its
       // columns (Excel 16, measured by keys 2026-12-01)
@@ -1302,7 +1301,9 @@ void RegisterRuleCommands(AppState& s) {
           whole_cols = true;
         }
       } else {
-        r.r0 = std::max(r.r0, std::min(last, box.r0));
+        // from the first of them in the used range, blank or not: 2:4 over A1:G9 with only G3 filled filters A2:G9 (Excel
+        // 16, measured by keys 2026-12-04, key_diff seed 7901), as cells selected do
+        r.r0 = std::max(r.r0, std::min(last, used.r0));
       }
       if (r_rows) r.c0 = used.c0, r.c1 = used.c1;
     }
