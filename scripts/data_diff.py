@@ -768,14 +768,20 @@ CMDS = {
     "SheetRowsDelete": "DeleteRows", "SheetColumnsDelete": "DeleteColumns", "FillDown": "FillDown", "FillRight": "FillRight", "FillUp": "FillUp", "FillLeft": "FillLeft",
     "RowsHide": "HideRows", "ColumnsHide": "HideColumns", "RowsUnhide": "UnhideRows", "ColumnsUnhide": "UnhideColumns",
 }
-CMD_FORMAT = [c for c in CMDS if not c.startswith(("Sheet", "Fill", "Rows", "Columns"))]
+# the ribbon's toggles: through ExecuteMso a hidden Excel follows the ribbon's last drawn state, which nothing redraws
+# there, not the selection (a second Center kept a cell centered, data_diff seed 906): they are measured by keys
+# (key_diff), never drawn here. The cases kept from before still replay through CMDS
+TOGGLES = {"Bold", "Italic", "Underline", "UnderlineDouble", "Strikethrough", "AlignLeft", "AlignCenter", "AlignRight", "AlignTopExcel",
+           "AlignMiddleExcel", "AlignBottomExcel", "WrapText", "MergeCenter"}
+CMD_DRAWN = [c for c in CMDS if c not in TOGGLES]
+CMD_FORMAT = [c for c in CMD_DRAWN if not c.startswith(("Sheet", "Fill", "Rows", "Columns"))]
 
 
 def mk_cmd(rng):
     n = rng.randint(1, 4)
     steps = []
     for _ in range(n):
-        c = rng.choice(list(CMDS) if rng.random() < 0.5 else CMD_FORMAT)
+        c = rng.choice(CMD_DRAWN if rng.random() < 0.5 else CMD_FORMAT)
         sels = ["B2", "B2:C4", "A1:D6", "C3", "B2:B5", "A3:D3", "E5:F6", "B3:C4", "A1:D1", "B2,D4", "A1:A2,C1:C2"]
         steps.append([rng.choice(sels if c.startswith("Merge") else sels + ["2:3", "B:C"]), c])  # (Excel merges a million rows for minutes)
     return {"state": rng.choice(["list", "list", "merged", "table", "filter", "fmt"]), "steps": steps}
