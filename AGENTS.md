@@ -673,7 +673,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
   Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
-  entry writes (a table's growth, a link) whether its own check is the entry's.
+  entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
+  cell's own is measured per format, not per kind: the system date and time formats (m/d/yyyy, h:mm, h:mm:ss, h:mm
+  AM/PM) keep theirs whatever is typed, while mmm-yy, mm:ss and [h]:mm:ss give way (`TypedFormatReplaces`); a test
+  had claimed "5% typed into a m/d/yyyy cell shows 5%" as Excel's without a measurement (data_diff seed 908).
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and

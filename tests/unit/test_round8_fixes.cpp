@@ -608,15 +608,20 @@ TEST_CASE("Round8: a number shows its 15 digits to edit, so F2 then Enter change
 
 TEST_CASE("Round8: a typed entry's format replaces a built-in format of another kind") {
   yctest::Doc t;
-  SetFmt(t, "A1", "m/d/yyyy");
+  SetFmt(t, "A1", "mmm-yy");
   t.Set("A1", "5%");
-  CHECK(t.T("A1") == "5%");  // was 1/0/1900
+  CHECK(t.T("A1") == "5%");  // was Jan-00
+  // the system date and time formats stay (Excel 16, measured 2026-12-04 by keys and Range.Formula: 5% typed into a
+  // m/d/yyyy cell keeps m/d/yyyy, a date into an h:mm cell keeps h:mm)
+  SetFmt(t, "A6", "m/d/yyyy");
+  t.Set("A6", "5%");
+  CHECK(t.T("A6") == "1/0/1900");
   SetFmt(t, "A2", "0%");
   t.Set("A2", "2024/1/7");
   CHECK(t.T("A2") == "2024/1/7");  // was 4529800%
   SetFmt(t, "A3", "h:mm");
   t.Set("A3", "2024/1/7");
-  CHECK(t.T("A3") == "2024/1/7");
+  CHECK(t.T("A3") == "0:00");
   SetFmt(t, "A4", "0.00%");
   t.Set("A4", "5%");
   CHECK(t.T("A4") == "5.00%");  // the same kind: the cell's own stays

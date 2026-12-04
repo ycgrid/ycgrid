@@ -59,7 +59,8 @@ std::string NumberToText(double v);
 // 15 significant digits written out while that takes at most 21 characters (123456789012, 1E+20 as twenty-one
 // digits, 0.00000025), E notation beyond (1E+21, 1.23456789012346E-15); F2 then Enter changes nothing
 std::string EditNumberText(double v);
-// how a typed entry's format replaces a cell's own (Excel, measured: 5% typed into a m/d/yyyy cell makes it 0%):
+// how a typed entry's format replaces a cell's own (Excel, measured: 5% typed into a mmm-yy cell makes it 0%, into a
+// m/d/yyyy or h:mm cell keeps the date or time format):
 // only a built-in percent, scientific, fraction, currency, accounting, date or time format gives way, to an entry
 // of another of those kinds; custom and plain number formats stay
 bool TypedFormatReplaces(std::string_view cell_code, std::string_view typed_code);
