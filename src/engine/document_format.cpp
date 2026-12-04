@@ -452,8 +452,21 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
   rc.c1 = std::min(rc.c1, s->col_limit - 1);
   if (rc.r0 > rc.r1 || rc.c0 > rc.c1) return;
   using Sides = std::vector<std::pair<int, BorderSide>>;
-  auto apply = [&](const Rect& a, const Sides& sides) {
+  // cells down to the last row from further than they reach (the columns' formats, ModifyStyle) take no top or bottom
+  // edge, cells across to the last column no left or right one: Excel 16 leaves D5's top and D1048576's bottom empty
+  // under BorderAround over D5:D1048576, and its used range ends at row 4 (measured 2026-12-05, key_diff seed 7908:
+  // Ctrl+Shift+7 there sent End, Home to D1048576). One cell or a few rows down there are cells of their own
+  const bool lines_down = rc.r1 == s->row_limit - 1 && rc.r0 > 0 && rc.Rows() > rc.r0 && rc.c1 < s->col_limit - 1;
+  const bool lines_across = rc.c1 == s->col_limit - 1 && rc.c0 > 0 && rc.Cols() > rc.c0 && rc.r1 < s->row_limit - 1;
+  auto apply = [&](const Rect& a, Sides sides) {
     if (a.r0 > a.r1 || a.c0 > a.c1) return;
+    const bool strip_h = a.r0 == a.r1 && (a.r0 == rc.r0 || a.r0 == rc.r1) && rc.r0 != rc.r1;
+    const bool strip_v = a.c0 == a.c1 && (a.c0 == rc.c0 || a.c0 == rc.c1) && rc.c0 != rc.c1;
+    std::erase_if(sides, [&](const auto& x) {
+      return (lines_down && strip_h && !(a == rc) && (x.first == model::kTop || x.first == model::kBottom)) ||
+             (lines_across && strip_v && !(a == rc) && (x.first == model::kLeft || x.first == model::kRight));
+    });
+    if (sides.empty()) return;
     ModifyStyle(sheet, a, [sides](Style& st) {
       for (const auto& [e, b] : sides) st.border[e] = b;
     });

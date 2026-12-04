@@ -1067,12 +1067,26 @@ void RegisterCommands(AppState& s) {
     AutoFitDims(s, s.focus_sheet, true, spans, &areas);
   };
   // every area of the selection (Ctrl+selected rows too); Unhide shows the hidden ones inside the selection
-  add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s](Command&) {
+  // every row (column) hidden, by whole columns (rows) selected: the selection is the active cell, as Excel leaves it
+  // (measured by keys 2026-12-05: Ctrl+9 over A:C with C2 active selects C2; key_diff seeds 7905, 7908)
+  auto collapse_if_all = [&s](const std::vector<Rect>& areas, bool rows) {
+    const model::Sheet* sh = s.FocusSheet();
+    if (!sh) return;
+    for (const Rect& r : areas) {
+      if (rows ? (r.r0 == 0 && r.r1 >= sh->row_limit - 1) : (r.c0 == 0 && r.c1 >= sh->col_limit - 1)) {
+        auto& v = s.FocusView();
+        render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
+        return;
+      }
+    }
+  };
+  add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Hide Rows"), [=](Document& d) {
       for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
     });
+    collapse_if_all(areas, true);
   };
   add(Make("UnhideRows", TR("Unhide Rows"), nullptr, "Ctrl+Shift+(")).execute = [&s](Command&) {
     const auto areas = SelAreas(s);
@@ -1100,12 +1114,13 @@ void RegisterCommands(AppState& s) {
       }
     });
   };
-  add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s](Command&) {
+  add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Hide Columns"), [=](Document& d) {
       for (const Rect& r : areas) d.HideCols(sheet, r.c0, r.c1, true);
     });
+    collapse_if_all(areas, false);
   };
   add(Make("UnhideColumns", TR("Unhide Columns"), nullptr, "Ctrl+Shift+)")).execute = [&s](Command&) {
     const auto areas = SelAreas(s);
