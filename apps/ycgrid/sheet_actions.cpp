@@ -866,6 +866,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // Extend data range formats and formulas: a value typed in the row under a list (Excel's, in the typing's step)
   // (not over something: 7 typed over =SUM(C2:C6) extends nothing, measured by keys 2026-12-01)
   const bool extend = !array && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
+  const bool whole_rows = array && s.FocusView().sel.mode == render::SelectMode::Rows;
   auto work = [=](Document& d, std::string* error) {
     d.defer_table_growth = defer_growth;
     d.Begin(label);
@@ -921,8 +922,13 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
         d.FillFrom(sheet, fr, fc, fill);
         FillEntryFormat(d, sheet, fr, fc, fmt_before, fill);
+        d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
+      // whole rows grow no table, the header row among them (Excel 16, measured by keys 2026-12-04: Ctrl+Enter over rows
+      // 1:2 beside a table in A1:D6 leaves it A1:D6 and E1 holds the entry; key_diff seed 7905). The areas were cut to
+      // the used columns above, and the part beside the table grew it by a column
+      if (whole_rows) d.DropDeferredGrowth();
     }
     d.Commit();
     d.GrowDeferredTables();

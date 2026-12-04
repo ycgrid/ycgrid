@@ -1211,6 +1211,10 @@ class Document : public formula::SheetResolver {
   // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
   void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
   void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
+  // Ctrl+Enter over cells that hold a table column's one data cell of the fill (D2 of A1:E2 over a table in A1:D6):
+  // that cell is an entry of the column, whose formula may fill it as a calculated column, as one typed there does
+  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none)
+  void NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c);
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
   const model::ParameterDef* ParameterAt(uint32_t sheet, uint32_t r, uint32_t c) const;

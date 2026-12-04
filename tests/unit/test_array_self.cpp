@@ -193,3 +193,23 @@ TEST_CASE("An entry over an array of one cell replaces the array (Excel 16, key_
   CHECK(t.N("C3") == 1);
   CHECK(t.N("C4") == 0);
 }
+
+TEST_CASE("An array entered before a cycle it reads keeps the values that read it and calculates the others (key_diff seed 7905)") {
+  // {=A1:A4*2} in D1:D4, then A2 made =$A$2: D2 keeps its 6, and 7 typed in A3 makes D3 14 (Excel 16, measured by keys);
+  // the whole array kept its old values
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("A2", "3");
+  t.Set("A3", "5");
+  t.Set("A4", "7");
+  REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+  CHECK(t.N("D2") == 6);
+  t.Set("A2", "=$A$2");
+  t.d.Recalc();
+  CHECK(t.N("D2") == 6);
+  t.Set("A3", "7");
+  t.d.Recalc();
+  CHECK(t.N("D3") == 14);
+  CHECK(t.N("D2") == 6);
+  CHECK(t.N("D4") == 14);
+}

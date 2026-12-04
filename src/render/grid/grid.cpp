@@ -4294,10 +4294,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       for (int k = 0; k < 4 && at < 0; ++k) {
         if (corners[k].row == r && corners[k].col == c) at = k;
       }
-      uint32_t nr = s.r0, nc = s.c0;
+      uint32_t nr = at >= 0 ? r : s.r0, nc = at >= 0 ? c : s.c0;  // (every other corner hidden: it stays)
+      // (a corner in a hidden row or column is passed over: D6 of a table in A1:D6 with A:C hidden goes to D1, Excel 16,
+      // measured by keys 2026-12-04, key_diff seed 7905)
       for (int k = 1; at >= 0 && k <= 4; ++k) {
         const core::CellPos& q = corners[(at + k) % 4];
         if (q.row == r && q.col == c) continue;
+        if (sheet.rows->IsHidden(q.row) || sheet.cols->IsHidden(q.col)) continue;
         nr = q.row, nc = q.col;
         break;
       }
