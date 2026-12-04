@@ -174,7 +174,7 @@ CLICKS |= {
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
 # typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
 # 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
-HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter"}
+HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
