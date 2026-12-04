@@ -2556,6 +2556,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // first number on (Excel 16, measured by keys 2026-12-01: A3 active, columns B:D of A1:D6 are =SUM(B2:B3) in B7, G4
   // active in 4:4 is =SUM(B4:F4) in G4; from row 1 or 2 they go to the sheet's last row)
   const bool full_cols = sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit, full_rows = sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit;
+  bool cut_at_active = false;
   if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
     Rect cut = sel;
     if (full_cols) cut.r1 = v.act_r;
@@ -2565,7 +2566,18 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
       if (numeric(rr, cc)) first = std::min(first, full_cols ? rr : cc);
       return false;
     });
-    if (first < (full_cols ? cut.r1 : cut.c1)) sel = cut;
+    // counted from the first line when nothing above the first number is a label: B:B with B2 active over an empty B1
+    // and a number in B2 is =SUM(B1:B2) under it (Excel 16, measured by keys 2026-12-05, key_diff seed 7906), where
+    // a label in B1 sends the totals to the sheet's last row
+    const uint32_t start = full_cols ? cut.r0 : cut.c0;
+    if (first != UINT32_MAX && first > start && full_cols && cut.c0 == cut.c1) {  // (one column: measured so)
+      const Rect above = full_cols ? Rect{cut.r0, cut.c0, first - 1, cut.c1} : Rect{cut.r0, cut.c0, cut.r1, first - 1};
+      if (!any_in(above, [&](uint32_t rr, uint32_t cc) { return sh->GetValue(rr, cc).IsString(); })) first = start;
+    }
+    if (first < (full_cols ? cut.r1 : cut.c1)) {
+      sel = cut;
+      cut_at_active = true;
+    }
   }
   // (earlier totals count as empty: they are redone; with a blank in the one row or column selected they are numbers unless
   // they total it, and those too when nothing else is there: E6:E7 with a total in E6 is =SUM(E6) in E7, measured)
@@ -2698,6 +2710,14 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
         out.push_back({core::CellPos{static_cast<uint32_t>(tr), c}, col_total(c, a.r0, a.r1)});
       }
       grown.r1 = a.r1 + 1;
+    } else if (cut_at_active && full_cols && a.c0 == a.c1 && a.r1 > a.r0) {
+      // whole columns cut at the active row with every row under it filled: the active row takes the totals of the rows
+      // above it (Excel 16, measured by keys 2026-12-05: 7 Ctrl+Entered down D:D, Alt+= with D6 active is =SUM(D1:D5)
+      // in D6; key_diff seed 7906)
+      for (uint32_t c = a.c0; c <= cols_to(a.c1); ++c) {
+        if (c != a.c0 && !col_any(c, a.r0, a.r1 - 1, numeric)) continue;
+        out.push_back({core::CellPos{a.r1, c}, col_total(c, a.r0, a.r1 - 1)});
+      }
     }
   } else if (const int64_t tc = free_col(int64_t{a.c1} + 1, a.r0, a.r0); tc >= 0) {
     out.push_back({core::CellPos{a.r0, static_cast<uint32_t>(tc)}, row_total(a.r0, a.c0, a.c1)});
