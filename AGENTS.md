@@ -634,6 +634,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   script's next key waits for it, as typing ahead does in Excel), what is asked every frame is posted and shown
   when its answer comes. Time a key a frame after a heavy step, not only on an idle engine
   (`test_live.UserFlowTest.test_keys_that_ask_the_engine_keep_the_screen_live_while_it_works`).
+- A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
+  loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
+  still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame
+  (`SpellUi::scanning`) or to a thread, with something on screen saying it is working.
 - Work that grows with the selection doesn't run on the UI thread for every key when nothing needs it yet: Ctrl+C of a
   million rows wrote their text out (1.5 s) for a clipboard nobody read. A large copy promises its text
   (`SetClipboardData(CF_UNICODETEXT, nullptr)`, written in `WM_RENDERFORMAT`) and keeps out of Windows' clipboard

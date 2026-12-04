@@ -299,3 +299,34 @@ TEST_CASE("A range over every row keeps its edges when its first cell is cut (Ex
   REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("A1"), sh, 3, 0));
   CHECK(t.F("B2") == "=SUM(A$1:A1048576)");
 }
+
+TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_diff seed 7907)") {
+  // data to row 7, row 1048576 hidden: End, Home goes to D1048575, the last row shown of a used range down to it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("D7", "1");
+  t.d.HideRows(sh, 1048575, 1048575, true);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+  CHECK(yc::engine::LastShownCell(*t.d.S(sh)).row == 1048574);
+  t.d.SetRowHeight(sh, 20, 20, 40);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+}
+
+TEST_CASE("doc_fuzz --wide --more seed 24016880010: Undo of a paste past the used range gives the rows above back") {
+  // a whole sheet formatted, copied whole onto itself at E9: the columns' formats go from E9 down, the rows above keep
+  // them cell by cell, and Undo takes those cells back with the columns'
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.Begin("a");
+  t.d.ModifyStyle(sh, Rect{0, 0, 1048575, 16383}, [](yc::model::Style& x) { x.halign = yc::model::HAlign::Center; });
+  t.d.Commit();
+  const uint32_t col_e = t.d.S(sh)->col_styles->at(4);
+  t.d.Begin("paste");
+  auto clip = t.d.Copy(sh, Rect{0, 0, 1048575, 16383});
+  clip.carry_notes = clip.cut_down;
+  t.d.Paste(sh, 8, 4, clip);
+  t.d.Commit();
+  t.d.Undo();
+  CHECK(t.d.S(sh)->GetOwnStyle(0, 4) == 0);
+  CHECK(t.d.S(sh)->col_styles->at(4) == col_e);
+}

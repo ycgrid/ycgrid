@@ -931,6 +931,7 @@
  "Check for common errors that occur in formulas.": "檢查公式中常見的錯誤。",
  "Check the spelling of the text in the selection (one cell checks the whole sheet).": "檢查選取範圍內文字的拼字（只選一個儲存格時檢查整張工作表）。",
  "Checked": "已核取",
+ "Checking spelling... %d of %d": "正在檢查拼字... 第 %d 個，共 %d 個",
  "Checkmark": "核取記號",
  "Checks conditions in order and returns the value of the first one that is true.": "依序檢查條件，傳回第一個成立條件的值。",
  "Checks whether a LAMBDA parameter was left out.": "檢查 LAMBDA 的參數是否被省略。",
