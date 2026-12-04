@@ -3014,13 +3014,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // measured 2026-11-28: Range("B:B").Value = 5 and Range("2:3").Value = 5 over the merged B3:C4 keep B3's value,
       // where Range("B2:C3").Value = 5 and Range("B3").Value = 5 write it)
       const bool whole_lines = (r.r0 == 0 && r.r1 >= s->row_limit - 1) || (r.c0 == 0 && r.c1 >= core::kMaxCols - 1);
-      auto covered = [&](uint32_t rr, uint32_t cc) {
+      // the cells merged cells cover, marked once: asked of every merged cell for every cell, C:D merged across (a million
+      // merged cells) and then given a value never ended (macro_diff seed 443's case in the fixture's replay)
+      std::vector<bool> under;
+      if (!merges_in.empty()) {
+        under.assign(static_cast<size_t>(r.Count()), false);
         for (const Rect& mg : merges_in) {
-          if (!mg.Contains(rr, cc)) continue;
-          if (rr != mg.r0 || cc != mg.c0) return true;
-          if (whole_lines && !r.Contains(mg)) return true;
+          const bool cut = whole_lines && !r.Contains(mg);
+          const uint32_t r0 = std::max(mg.r0, r.r0), r1 = std::min(mg.r1, r.r1), c0 = std::max(mg.c0, r.c0), c1 = std::min(mg.c1, r.c1);
+          for (uint32_t rr = r0; rr <= r1; ++rr) {
+            for (uint32_t cc = c0; cc <= c1; ++cc) {
+              if (rr != mg.r0 || cc != mg.c0 || cut) under[static_cast<size_t>(rr - r.r0) * r.Cols() + (cc - r.c0)] = true;
+            }
+          }
         }
-        return false;
+      }
+      auto covered = [&](uint32_t rr, uint32_t cc) {
+        return !under.empty() && under[static_cast<size_t>(rr - r.r0) * r.Cols() + (cc - r.c0)];
       };
       // a formula written over arrays entered with Ctrl+Shift+Enter does what a value does (Excel 16, measured
       // 2026-11-20): a range that cuts one changes nothing and raises nothing (Range("2:3").Formula through G2:G4, or G3
@@ -3104,7 +3114,35 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             // cells a merged cell keeps (`covered`) are cut out of the areas. A table beside them grows once, as for
             // Ctrl+Enter. Locked cells among them go cell by cell below: Excel writes the unlocked ones and raises
             std::vector<Rect> areas{r};
-            for (const Rect& mg : merges_in) {
+            if (merges_in.size() > 64) {
+              // many merged cells: the runs of cells they don't keep, a row at a time, joined down the rows (each merged
+              // cell cut out of every area was a million squared steps over C:D merged across)
+              areas.clear();
+              std::vector<std::pair<uint32_t, uint32_t>> prev;
+              std::vector<size_t> prev_at;
+              for (uint32_t i = r.r0; i <= r.r1; ++i) {
+                std::vector<std::pair<uint32_t, uint32_t>> runs;
+                for (uint32_t j = r.c0; j <= r.c1; ++j) {
+                  if (covered(i, j)) continue;
+                  if (!runs.empty() && runs.back().second + 1 == j) runs.back().second = j;
+                  else runs.emplace_back(j, j);
+                }
+                std::vector<size_t> at(runs.size());
+                for (size_t k = 0; k < runs.size(); ++k) {
+                  const auto it = std::find(prev.begin(), prev.end(), runs[k]);
+                  if (it != prev.end() && areas[prev_at[static_cast<size_t>(it - prev.begin())]].r1 + 1 == i) {
+                    at[k] = prev_at[static_cast<size_t>(it - prev.begin())];
+                    areas[at[k]].r1 = i;
+                  } else {
+                    at[k] = areas.size();
+                    areas.push_back(Rect{i, runs[k].first, i, runs[k].second});
+                  }
+                }
+                prev.swap(runs);
+                prev_at.swap(at);
+              }
+            }
+            for (const Rect& mg : merges_in.size() > 64 ? std::vector<Rect>{} : merges_in) {
               std::vector<Rect> skip;
               if (whole_lines && !r.Contains(mg)) {
                 skip.push_back(mg);
@@ -3660,9 +3698,33 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return {};
   }
   if (m == "range.merge" || m == "range.unmerge") {
-    const Rect r = RectOf(*p.Get("rect"));
+    Rect r = RectOf(*p.Get("rect"));
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      // Merge(True) over whole columns merges the rows of the used range only, row 1 on an empty sheet (Excel 16's
+      // object model, measured 2026-12-04: C:D under A1:B3 merges C1:D1 to C3:D3, and D4 takes a value after; macro_diff
+      // seed 443). Every row's merged cell was a million of them, and the next write over them never ended
+      if (m == "range.merge" && p.GetBool("across")) {
+        if (const model::Sheet* s = d.S(sheet); s && r.r0 == 0 && r.r1 >= s->row_limit - 1) {
+          // (the last row a cell holds something or a format, merged cells aside: under a merged cell over D:E, whose
+          // UsedRange is every row, it merged C:D down to the data's row 8, measured)
+          uint32_t last = 0;
+          const Rect all{0, 0, s->row_limit - 1, core::kMaxCols - 1};
+          engine::ForEachCellInTiles(s->values, all, [&](uint32_t rr, uint32_t, const model::ValueTile& t, uint32_t idx) {
+            if (t.Occupied(idx)) last = std::max(last, rr);
+          });
+          engine::ForEachCellInTiles(s->meta, all, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t idx) {
+            if (!t.formula[idx] && !t.style[idx]) return;
+            if (s->merges->size() <= 1000) {  // (many merged cells: every record counts, never a walk of them per cell)
+              for (const Rect& mg : *s->merges) {
+                if (mg.Contains(rr, cc) && (rr != mg.r0 || cc != mg.c0)) return;  // a merged cell's own records
+              }
+            }
+            last = std::max(last, rr);
+          });
+          r.r1 = last;
+        }
+      }
       if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"));
       else d.Unmerge(sheet, r);
     });
