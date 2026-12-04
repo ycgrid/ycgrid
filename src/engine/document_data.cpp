@@ -499,6 +499,14 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
   // a whole column's end marker (0xFFFFFFFF) set four billion levels and took the memory
   const uint32_t b = std::min<uint32_t>(b_in, rows ? s ? s->row_limit - 1 : 0 : core::kMaxCols - 1);
   if (!s || a > b) return;
+  // nothing grouped there to ungroup: no step (Excel 16, measured by keys 2026-12-04: Alt+Shift+Left on a row without
+  // an outline changes nothing, and Ctrl+Z after it takes back the typing before; key_diff seed 7903)
+  if (!group) {
+    const model::DimIndex& cur = rows ? *s->rows : *s->cols;
+    bool any = false;
+    for (uint64_t i = a; i <= b && !any; ++i) any = cur.Level(static_cast<int64_t>(i)) > 0;
+    if (!any) return;
+  }
   NoteTouched();
   auto& d = rows ? s->rows.mut() : s->cols.mut();
   for (uint64_t i = a; i <= b; ++i) {

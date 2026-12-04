@@ -4107,7 +4107,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // Alt+Home and Alt+Enter do nothing on the sheet (Excel 16, measured by keys posted to its sheet window)
     if (key_pressed(ImGuiKey_Home) && view.end_mode && !io.KeyAlt) {
       // End, then Home: the last cell of the used area, as Ctrl+End (Excel)
-      const core::CellPos lc = engine::LastShownCell(sheet);
+      const core::CellPos lc = shift ? engine::LastCell(sheet) : engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
       view.end_mode = false;
@@ -4124,7 +4124,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       else move_to(hr, hc);
     }
     if (key_pressed(ImGuiKey_End) && ctrl) {
-      const core::CellPos lc = engine::LastShownCell(sheet);
+      // with Shift to the used range's last cell, hidden or not (Excel 16, measured by keys 2026-12-04: D6 with E:F hidden
+      // grows to D6:F6, key_diff seed 7903), as Ctrl+Shift+Home grows over hidden lines; without, to the last one shown
+      const core::CellPos lc = shift ? engine::LastCell(sheet) : engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
     } else if (key_pressed(ImGuiKey_End, false) && !io.KeyAlt) {

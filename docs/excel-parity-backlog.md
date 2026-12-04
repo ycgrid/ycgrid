@@ -40,6 +40,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   8:1048576): Excel 16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04),
   where YCGrid's runs to XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives
   the rows above a record of their own, and has no record that ends both ways. Cells that reach one edge follow Excel.
+- Ctrl+. on a merged cell (B3:C4 selected alone): Excel 16 moves the active cell to the merged cell's next corner (C3),
+  and what reads the active cell after it (Ctrl+Shift+" copies from C2) follows; YCGrid keeps the active cell at the
+  merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
+  tests/data/excel_keys_measured.json). Ctrl+9 over a whole column hides every row and Excel then selects its last
+  cell (A1048576), where YCGrid keeps the column selected.
 - `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
   `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
