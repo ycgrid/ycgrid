@@ -162,6 +162,10 @@ void Sheet::ComputeUsedRange(bool with_lines) {
     if (const int64_t last = LastStyledLine(*row_styles, row_limit, true); last >= 0) {
       used.r1 = std::max(used.r1, static_cast<uint32_t>(last));
     }
+    // and rows of their own height, hidden ones too (as UsedRange counts them)
+    for (const auto& e : rows->Entries()) {
+      if (e.size != rows->default_size() && e.index >= 0 && e.index < static_cast<int64_t>(row_limit)) used.r1 = std::max(used.r1, static_cast<uint32_t>(e.index));
+    }
   }
 }
 

@@ -2103,8 +2103,11 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     if (sh && areas.size() > 1) {
       bool rows = false, cols = false;
       for (const Rect& x : areas) {
-        rows = rows || (x.c0 == 0 && x.c1 >= sh->col_limit - 1 && !(x.r0 == 0 && x.r1 >= sh->row_limit - 1));
-        cols = cols || (x.r0 == 0 && x.r1 >= sh->row_limit - 1 && !(x.c0 == 0 && x.c1 >= sh->col_limit - 1));
+        // (the whole sheet counts as both: B:C with 1:1048576, as Shift+Space gives over a merged cell down every row,
+        // changes nothing and says nothing either, measured by keys 2026-12-05; it said "overlapping selections")
+        const bool all_r = x.r0 == 0 && x.r1 >= sh->row_limit - 1, all_c = x.c0 == 0 && x.c1 >= sh->col_limit - 1;
+        rows = rows || (all_c && (!all_r || areas.size() > 1));
+        cols = cols || (all_r && (!all_c || areas.size() > 1));
       }
       if (rows && cols) return;
     }
@@ -2194,6 +2197,10 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   });
   if (order.size() > 1) s.last_insert.active = false;
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets too (Excel)
+  // the whole sheet deleted: its columns too, whose widths and hidden columns go with them (Excel 16, measured by keys
+  // 2026-12-05: column C hidden comes back after Ctrl+- over the whole sheet; key_diff seed 7907)
+  // (a filter hiding rows: only the rows it shows go, the columns stay, measured: key_diff fixture case 4210)
+  const bool whole_sheet = !insert && what == 1 && sh && areas.size() == 1 && all_rows && all_cols && !engine::FilterHidesRows(*sh);
   s.engine->PostUser(label, [=](Document& d) {
     // every area of every grouped sheet is asked first: one refused refuses the command, as in Excel (the first areas
     // were deleted, then a later one refused with a message: a change half made)
@@ -2212,6 +2219,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
           case 1:
             if (insert) d.InsertRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
             else d.DeleteRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
+            if (whole_sheet) d.DeleteCols(g, 0, core::kMaxCols);
             break;
           case 2:
             if (insert) d.InsertCols(g, x.c0, static_cast<uint32_t>(x.Cols()));

@@ -299,3 +299,15 @@ TEST_CASE("A range over every row keeps its edges when its first cell is cut (Ex
   REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("A1"), sh, 3, 0));
   CHECK(t.F("B2") == "=SUM(A$1:A1048576)");
 }
+
+TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_diff seed 7907)") {
+  // data to row 7, row 1048576 hidden: End, Home goes to D1048575, the last row shown of a used range down to it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("D7", "1");
+  t.d.HideRows(sh, 1048575, 1048575, true);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+  CHECK(yc::engine::LastShownCell(*t.d.S(sh)).row == 1048574);
+  t.d.SetRowHeight(sh, 20, 20, 40);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+}
