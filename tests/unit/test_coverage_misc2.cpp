@@ -290,3 +290,12 @@ TEST_CASE("A border on whole rows or columns makes the line past them no part of
     else CHECK(used.c1 == 3);
   }
 }
+
+TEST_CASE("A range over every row keeps its edges when its first cell is cut (Excel 16, macro_diff seed 443)") {
+  // =SUM(A$1:A1048576) in A2, A1 cut to A4: Excel keeps A$1:A1048576, as for A:A; its start followed to A$2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "=SUM(A$1:A1048576)");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("A1"), sh, 3, 0));
+  CHECK(t.F("B2") == "=SUM(A$1:A1048576)");
+}

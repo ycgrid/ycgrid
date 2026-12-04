@@ -1163,7 +1163,10 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
     // a range whose edge or corner moves or is written over changes as MoveEdges says
     EdgeMove edges = EdgeMove::kKeep;
     if (!inside && ref.is_range && !ref.spill && (on_src || on_dst)) {
-      const bool dim_ok[2] = {!whole[0], !whole[1]};
+      // a range over every row (column) is the whole column (row) to a move: A$1:A1048576 keeps its edges when A1 is
+      // cut to A4 (Excel 16, measured 2026-12-04, macro_diff seed 443); its start followed to A$2
+      const bool full[2] = {b.lo[0] == 0 && b.hi[0] == int64_t{core::kDefaultRows} - 1, b.lo[1] == 0 && b.hi[1] == int64_t{core::kMaxCols} - 1};
+      const bool dim_ok[2] = {!whole[0] && !full[0], !whole[1] && !full[1]};
       edges = MoveEdges(b, dim_ok, on_src, on_dst, mv);
     }
     // cells the move writes over are gone: a reference to them (not to the moved cells) is #REF!, as in Excel, unless

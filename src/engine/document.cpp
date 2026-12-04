@@ -1993,14 +1993,26 @@ void Document::ResolveCycles() {
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
-    // the others are calculated (Excel 16, measured: {=A1:A2+5} with A1 =A1+1 shows 0 and 5), and what reads it after
+    // the others are calculated (Excel 16, measured: {=A1:A2+5} with A1 =A1+1 shows 0 and 5), and what reads it after.
+    // One entered before keeps each value that reads the cycle and calculates the others: {=A1:A4*2} in D1:D4 with A2
+    // made =$A$2 keeps D2's 6, and 7 typed in A3 makes D3 14 (Excel 16, measured by keys, key_diff seed 7905); all its
+    // values kept their old ones
     {
       const std::unordered_set<uint64_t> in_cycle(members.begin(), members.end());
       for (const uint64_t k : cells) {
-        if (in_cycle.count(k) || settled_keys.count(k) || !fresh.count(k)) continue;
+        if (in_cycle.count(k) || settled_keys.count(k)) continue;
+        const bool is_fresh = fresh.count(k) > 0;
         const Sheet* ks = S(KeySheet(k));
         const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
         if (!ksp || !ksp->cse || ksp->rect.r0 != KeyRow(k) || ksp->rect.c0 != KeyCol(k)) continue;
+        const Rect at = ksp->rect;
+        std::vector<Value> before;  // what each value shows now: kept where it reads the cycle
+        if (!is_fresh) {
+          before.reserve(static_cast<size_t>(std::min<uint64_t>(at.Count(), 1u << 20)));
+          for (uint32_t rr = at.r0; rr <= at.r1 && before.size() < (1u << 20); ++rr) {
+            for (uint32_t cc = at.c0; cc <= at.c1; ++cc) before.push_back(ks->GetValue(rr, cc));
+          }
+        }
         Value v;
         std::shared_ptr<formula::Array> arr;
         bool ok = true;
@@ -2014,13 +2026,19 @@ void Document::ResolveCycles() {
         }
         host_->cycle_as_unset = false;
         if (!ok) continue;
-        auto zero_unset = [](Value& x) {
-          if (x.IsError() && x.error() == core::Err::Blocked) x = Value::Number(0);
+        const uint64_t width = at.Cols();
+        auto zero_unset = [&](Value& x, uint64_t i, uint64_t j) {
+          if (!(x.IsError() && x.error() == core::Err::Blocked)) return;
+          const uint64_t idx = i * width + j;
+          x = !is_fresh && i < at.Rows() && j < width && idx < before.size() ? before[static_cast<size_t>(idx)] : Value::Number(0);
         };
-        zero_unset(v);
+        zero_unset(v, 0, 0);
         if (arr) {
           auto copy = std::make_shared<formula::Array>(*arr);
-          for (auto& x : copy->v) zero_unset(x);
+          for (size_t n = 0; n < copy->v.size(); ++n) {
+            const uint64_t cols = copy->cols ? copy->cols : 1;
+            zero_unset(copy->v[n], n / cols, n % cols);
+          }
           arr = std::move(copy);
         }
         cycle_block_.erase(k);
