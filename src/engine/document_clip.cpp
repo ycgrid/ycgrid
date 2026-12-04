@@ -1307,6 +1307,7 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     // a paste per line, as Excel's fill copies the line with everything it holds. A table's headers are made text
     // once after the lines, not after each: a paste per column of a table as wide as the sheet synced all 16,384
     // headers at every one (basics seq308046: Ctrl+R froze YCGrid)
+    FillFormatsPastLine(sheet, edge, dest, vertical);  // first: a pasted cell is written where it shows another style
     const bool was = syncing_tables_;
     syncing_tables_ = true;
     if (vertical) {
@@ -1359,6 +1360,76 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
 // what pasting `line` (one row going down / up, one column going sideways) over every line of dest does, a source
 // cell at a time: its content with FillFrom (one shared formula, millions of cells), blanks cleared in one go, its style
 // set on the cells that don't have it. The whole sheet's Ctrl+D took no time where a paste per row took minutes
+// the line a fill copies was cut to the used range: the cells past it in the fill's lines show their own line's format
+// there, so a fill to the sheet's last row (column) gives the filled lines the line's own format
+void Document::FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical) {
+  Sheet* s = M(sheet);
+  if (!s || s->protection->on) return;  // (a protected sheet's lines' formats ask permissions of their own)
+  // the rows past the used range show column A's own format there (the line was cut to the used range): every column
+  // takes it, and the few rows above the fill are given back what they showed. B500 stayed plain under rows 3:1048576
+  // filled right from a column A formatted whole. So for any fill right to the last row: D7 kept column D's percent
+  // under Ctrl+R over C5:D1048576 once a format of D5:D1048576 went to column D (key_diff case 1694)
+  if (!vertical && dest.r1 >= s->row_limit - 1 &&
+      uint64_t{dest.r0} * (std::min(dest.c1, s->col_limit - 1) - dest.c0 + 1) <= 20'000'000) {
+    const auto& cs0 = *s->col_styles;
+    const auto ai = cs0.find(edge.c0);
+    const uint32_t sa = ai != cs0.end() ? ai->second : 0;
+    bool differs = false;
+    for (uint32_t c = dest.c0; c <= dest.c1 && c < s->col_limit && !differs; ++c) {
+      const auto ci = cs0.find(c);
+      differs = (ci != cs0.end() ? ci->second : 0) != sa;
+    }
+    if (differs) {
+      const uint32_t c1 = std::min(dest.c1, s->col_limit - 1);
+      std::vector<std::vector<uint32_t>> shown(dest.r0);  // rows above: what each of their cells showed
+      for (uint32_t r = 0; r < dest.r0; ++r) {
+        shown[r].resize(c1 - dest.c0 + 1);
+        for (uint32_t c = dest.c0; c <= c1; ++c) shown[r][c - dest.c0] = s->GetStyle(r, c);
+      }
+      auto& cm = s->col_styles.mut();
+      for (uint32_t c = dest.c0; c <= c1; ++c) {
+        if (sa) cm[c] = sa;
+        else cm.erase(c);
+      }
+      NoteDims(sheet, false, dest.c0, c1);
+      for (uint32_t r = 0; r < dest.r0; ++r) {
+        for (uint32_t c = dest.c0; c <= c1; ++c) s->ShowStyle(r, c, shown[r][c - dest.c0]);
+      }
+    }
+  }
+  // and a fill down to the last column: the columns past the used range show each filled row's own format there, so
+  // the rows take the line's row format and the columns left of the fill are given back what they showed (a format of
+  // E8:XFD9 goes to rows 8:9, as Excel's)
+  if (vertical && dest.c1 >= s->col_limit - 1 && dest.c0 > 0 &&
+      uint64_t{dest.c0} * dest.Rows() <= 20'000'000) {
+    const auto& rs0 = *s->row_styles;
+    const auto ai = rs0.find(edge.r0);
+    const uint32_t sa = ai != rs0.end() ? ai->second : 0;
+    uint64_t same = 0;  // the filled rows whose own format is the line's already
+    bool other = false;
+    for (auto it = rs0.lower_bound(dest.r0); it != rs0.end() && it->first <= dest.r1; ++it) {
+      if (it->second == sa) ++same;
+      else other = true;
+    }
+    if (sa ? same != dest.Rows() : other) {
+      const uint32_t r1 = std::min(dest.r1, s->row_limit - 1);
+      std::vector<uint32_t> shown(static_cast<size_t>(r1 - dest.r0 + 1) * dest.c0);  // the cells left of the fill
+      for (uint32_t r = dest.r0; r <= r1; ++r) {
+        for (uint32_t c = 0; c < dest.c0; ++c) shown[size_t{r - dest.r0} * dest.c0 + c] = s->GetStyle(r, c);
+      }
+      auto& rm = s->row_styles.mut();
+      for (uint32_t r = dest.r0; r <= r1; ++r) {
+        if (sa) rm[r] = sa;
+        else rm.erase(r);
+      }
+      NoteDims(sheet, true, dest.r0, r1);
+      for (uint32_t r = dest.r0; r <= r1; ++r) {
+        for (uint32_t c = 0; c < dest.c0; ++c) s->ShowStyle(r, c, shown[size_t{r - dest.r0} * dest.c0 + c]);
+      }
+    }
+  }
+}
+
 void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical, const ClipData& line) {
   if (Refuse(sheet, &dest)) return;
   if (dest.Count() > 1'000'000 && txn_depth_ > 0) pending_undo_.structural = true;  // undone with the whole version
@@ -1491,36 +1562,7 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
       else lines.erase(at);
     }
   }
-  // the rows past the used range show column A's own format there (the line was cut to the used range): every column
-  // takes it, and the few rows above the fill are given back what they showed. B500 stayed plain under rows 3:1048576
-  // filled right from a column A formatted whole
-  if (whole_rows && dest.r1 >= s->row_limit - 1 && dest.r0 <= kFewRowsLeft) {
-    const auto& cs0 = *s->col_styles;
-    const auto ai = cs0.find(edge.c0);
-    const uint32_t sa = ai != cs0.end() ? ai->second : 0;
-    bool differs = false;
-    for (uint32_t c = dest.c0; c <= dest.c1 && c < s->col_limit && !differs; ++c) {
-      const auto ci = cs0.find(c);
-      differs = (ci != cs0.end() ? ci->second : 0) != sa;
-    }
-    if (differs) {
-      const uint32_t c1 = std::min(dest.c1, s->col_limit - 1);
-      std::vector<std::vector<uint32_t>> shown(dest.r0);  // rows above: what each of their cells showed
-      for (uint32_t r = 0; r < dest.r0; ++r) {
-        shown[r].resize(c1 - dest.c0 + 1);
-        for (uint32_t c = dest.c0; c <= c1; ++c) shown[r][c - dest.c0] = s->GetStyle(r, c);
-      }
-      auto& cm = s->col_styles.mut();
-      for (uint32_t c = dest.c0; c <= c1; ++c) {
-        if (sa) cm[c] = sa;
-        else cm.erase(c);
-      }
-      NoteDims(sheet, false, dest.c0, c1);
-      for (uint32_t r = 0; r < dest.r0; ++r) {
-        for (uint32_t c = dest.c0; c <= c1; ++c) s->ShowStyle(r, c, shown[r][c - dest.c0]);
-      }
-    }
-  }
+  if (!by_lines) FillFormatsPastLine(sheet, edge, dest, vertical);
   // each cell is written only where it doesn't show the style already: a cell shows its own style, else its row's,
   // else its column's (a whole sheet in italics with a formula in XFD1048576 wrote 17 billion cells)
   s = M(sheet);
@@ -2600,6 +2642,11 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     // -5, -12.5, -20 (Excel 16, measured 2026-12-03 by data_diff seed 901; from the seeds, -2.5, -17.5, -17.5)
     std::vector<double> run_fit(n, std::numeric_limits<double>::quiet_NaN());
     std::vector<char> by_month(n, 0);
+    // a run of dates a whole number of months apart goes on by months, its length times the step a round: Jan 5, Feb 5,
+    // AAPL filled up is Nov 5, Dec 5, AAPL (Excel 16, measured 2026-12-04 by data_diff seed 907; a fit of the days gave
+    // Nov 4, Mar 8 going down)
+    std::vector<int64_t> run_months(n, 0);
+    std::vector<char> run_ends(n, 0);
     if (!plan && !all_num) {
       uint32_t i = 0;
       while (i < n) {
@@ -2631,6 +2678,17 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           for (uint32_t k2 = 0; k2 < L; ++k2) {
             run_step[run[k2]] = slope * L;
             run_fit[run[k2]] = intercept + slope * k2;
+          }
+          if (run_kind == FillKind::Date && type < 5) {
+            std::vector<double> ds;
+            for (uint32_t k2 = 0; k2 < L; ++k2) ds.push_back(seq[run[k2]]->value.number());
+            bool ends = false;
+            if (const int64_t months = MonthStep(ds, &ends); months != 0) {
+              for (uint32_t k2 = 0; k2 < L; ++k2) {
+                run_months[run[k2]] = months * L;
+                run_ends[run[k2]] = ends ? 1 : 0;
+              }
+            }
           }
         } else if (joined_at(i)) {
           run_step[i] = 0;  // beside its like across the fill: repeats
@@ -2773,6 +2831,9 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
             const int64_t ni = type == 6 ? WeekdayNameAfter(idx, rounds) : ((idx + rounds) % cycle + cycle) % cycle;
             v = Value::String(L[static_cast<size_t>(ni)]);
           }
+        } else if (base.value.IsNumber() && run_months[k] != 0) {
+          const double d = base.value.number();
+          v = Value::Number(ShiftMonths(std::floor(d), run_months[k] * rounds, run_ends[k] != 0) + (d - std::floor(d)));
         } else if (base.value.IsNumber() && by_month[k]) {
           const double d = base.value.number();
           v = Value::Number(ShiftMonths(std::floor(d), rounds, true) + (d - std::floor(d)));
@@ -2962,6 +3023,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     if (left_to_right) ++rect.c0;  // a left-to-right list's first column holds its labels
     else ++rect.r0;
   }
+  // merged cells it would split are refused before a list of one line sorts nothing (Excel 16, measured 2026-12-04,
+  // macro_diff seed 433: B6:E8 with a header over A7:D7 merged raises, so does B6:E6 over A6:B6)
+  if (rect.r0 <= rect.r1 && rect.c0 <= rect.c1 && RefuseMergedSort(sheet, rect)) return;
   if (left_to_right ? rect.c0 >= rect.c1 : rect.r0 >= rect.r1) return;
   // a list with Subtotal's totals, all of its rows shown: the totals go and its rows are sorted (Excel 16, measured
   // 2026-12-02; the UI asks first); sorted as rows, the totals were mixed in with their own data

@@ -3624,7 +3624,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const uint32_t row_lim = s->row_limit, col_lim = s->col_limit;  // s may be replaced by the first write
         // the other side of the line set goes with it (Excel: one line between two cells)
         auto set = [&](const Rect& sub, int edge) {
-          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
+          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; }, false);
           if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}});
         };
         for (const auto& e : edges) {
@@ -3651,6 +3651,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             set(r, model::kDiagUp);
           }
         }
+        // the range's cells are formatted as one, as Excel's: an edge set on a strip of them in the last column marked
+        // that column used, where Excel formats the rows (Borders.LineStyle = xlNone on E8:XFD9 under A1:B2 makes the
+        // used range A1:D9, measured 2026-12-04)
+        d.ModifyStyle(sheet, r, [](model::Style&) {});
       }
     });
     return {};

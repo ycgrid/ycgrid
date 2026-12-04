@@ -298,6 +298,20 @@ class Sheet {
     }
   }
   void ComputeUsedRange(bool with_lines = true);  // with_lines: the rows that have a style of their own too
+  // the last line a map of line styles (row_styles, col_styles) makes used, -1 for none: a run of them to the sheet's
+  // edge counts up to the line before it (Excel 16, measured 2026-12-04: Rows("8:1048576") bold under A1:B2 makes the
+  // used range A1:B7, Columns("E:XFD") A1:D2, the whole sheet A1:B2). skip_normal: lines styled Normal don't count
+  static int64_t LastStyledLine(const std::map<uint32_t, uint32_t>& lines, uint32_t limit, bool skip_normal) {
+    auto it = lines.rbegin();
+    if (skip_normal) {
+      while (it != lines.rend() && !it->second) ++it;
+    }
+    if (it == lines.rend()) return -1;
+    if (it->first + 1 < limit) return it->first;
+    uint32_t start = it->first;
+    for (++it; it != lines.rend() && it->first + 1 == start; ++it) start = it->first;
+    return static_cast<int64_t>(start) - 1;
+  }
 
   // call before publishing a snapshot (finishes deferred computations)
   void Finalize() const {

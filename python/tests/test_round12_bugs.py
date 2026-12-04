@@ -688,6 +688,34 @@ class Round12Test(unittest.TestCase):
         ws.Range("G1:H2").Copy(Destination=ws.Range("3:4"))
         self.assertEqual([ws.Range(a).Value for a in ("A3", "B3", "C3", "D3", "A4", "C4", "D4", "E4")], [7, 8, 7, 8, 41, 17, 18, 17])
 
+    def test_a_run_of_dates_months_apart_fills_by_months_beside_other_cells(self):
+        # Excel 16 (measured 2026-12-04, data_diff seed 907): Jan 5, Feb 5, AAPL filled up gives Nov 5, Dec 5; down,
+        # Mar 5, Apr 5 (a fit of the days gave Nov 4 and Mar 8)
+        ws = self.ws
+        for dst, rows, want in (("G2:G10", (2, 3, 4, 5, 6), [None, 45966, 45996, "AAPL", None]),
+                                ("G7:G15", (10, 11, 12, 13, 14), [None, 46086, 46117, "AAPL", None])):
+            with self.subTest(dst=dst):
+                ws.Cells.Clear()
+                ws.Range("G7").Value = "1/5/2026"
+                ws.Range("G8").Value = "2/5/2026"
+                ws.Range("G9").Value = "AAPL"
+                ws.Range("G7:G10").AutoFill(ws.Range(dst), 0)
+                self.assertEqual([ws.Range(f"G{r}").Value2 for r in rows], want)
+
+    def test_a_sort_of_one_line_refuses_the_merged_cells_it_cuts(self):
+        # Excel 16 (measured 2026-12-04, macro_diff seed 433): merged cells a sort would split are refused even when the
+        # list left is one line (B6:E8 with a header over A7:D7 merged, B6:E6 over A6:B6)
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, rng, header in (("A7:D7", "B6:E8", 1), ("A6:B6", "B6:E6", 2), ("C2:D2", "B1:D2", 1)):
+            with self.subTest(merge=merge, rng=rng):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+                ws.Range(merge).Merge()
+                with self.assertRaises(YcError):
+                    ws.Range(rng).Sort(Key1=ws.Range(rng).Cells(1, 1), Order1=1, Header=header)
+
 
 if __name__ == "__main__":
     unittest.main()

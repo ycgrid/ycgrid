@@ -20,7 +20,7 @@ namespace {
 
 // apply fn to every cell in the rectangle (style id -> new style id; each old id is interned only once)
 template <class Fn>
-void RemapStyles(Sheet& s, const Rect& rect, model::StyleTable& table, Fn&& fn) {
+void RemapStyles(Sheet& s, const Rect& rect, model::StyleTable& table, Fn&& fn, bool marks_used) {
   std::unordered_map<uint32_t, uint32_t> memo;
   auto map = [&](uint32_t old) {
     auto it = memo.find(old);
@@ -35,7 +35,12 @@ void RemapStyles(Sheet& s, const Rect& rect, model::StyleTable& table, Fn&& fn) 
     for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
       const uint32_t old = s.GetStyle(r, c);
       const uint32_t nw = map(old);
-      s.ShowStyle(r, c, nw);
+      // a cell formatted is used, though the format is what it had: it keeps a Normal of its own (Excel 16, measured
+      // 2026-12-04 over 16 formats, macro_diff seed 431: Borders.LineStyle = xlNone, Font.Bold = False or Locked =
+      // True on an empty E8 under A1:B2 makes the used range A1:E8; ClearFormats and the Normal style don't)
+      // (where it marks none, a record the cell has stays: the inside lines' facing borders cleared F9's own Normal)
+      if (nw == 0 && (marks_used || s.GetOwnStyle(r, c) != 0)) s.SetStyle(r, c, model::kStyleOwnNormal);
+      else s.ShowStyle(r, c, nw);
     }
   }
 }
@@ -63,7 +68,7 @@ std::function<void(Style&)> KeepsRotationRules(const std::function<void(Style&)>
 
 }  // namespace
 
-void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set) {
+void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
   Sheet* s = M(sheet);
@@ -82,7 +87,7 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
   // through the columns' styles. B2:XFD1048576 was past the 20,000,000 cells below and took no format at all
   if (!whole_cols && rect.Rows() + kFewRowsLeft >= s->row_limit &&
       (whole_rows ? rect.Count() > 1000000 : rect.r1 == s->row_limit - 1 && rect.Count() > 20000000)) {
-    ModifyAllButRows(sheet, rect, fn);
+    ModifyAllButRows(sheet, rect, fn, marks_used && rect.c1 < s->col_limit - 1);
     return;
   }
   // whole rows: their own style, however few. Up to 61 rows took a style cell by cell, 16,384 a row, so a bold header row
@@ -92,9 +97,35 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
     ModifyRowStyle(sheet, rect.r0, rect.r1, fn);
     return;
   }
+  // cells to the last row (or column) and fewer lines before them: Excel formats the whole columns (rows) and gives the
+  // cells before them a record of their own, so the used range ends the line before the cells (Excel 16, measured
+  // 2026-12-04: Font.Bold on E8:F1048576 under A1:B2 makes it A1:F7, on E8:XFD9 A1:D9, on E500000:F1048576 A1:F499999,
+  // and cell by cell on E1048570:F1048576 and XFA8:XFD9). Cell by cell, a format of the visible cells of the whole sheet
+  // sent Ctrl+End to its last cell (key_diff seed 7901). A protected sheet, or a text with fonts of its own in the cells
+  // given back, keeps the cell by cell way: the lines' formats ask other permissions, and their runs would change. So
+  // does what marks no cell used (the facing borders a border clears beside it: a line's style there made it used)
+  const bool to_last_row = rect.r1 == s->row_limit - 1, to_last_col = rect.c1 == s->col_limit - 1;
+  auto rich_in = [&](const Rect& r) {
+    for (const auto& [k, rt] : *s->rich) {
+      if (r.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) return true;
+    }
+    return false;
+  };
+  if (marks_used && !s->protection->on && to_last_row != to_last_col) {
+    if (to_last_row && rect.Rows() > rect.r0 && uint64_t{rect.r0} * rect.Cols() <= 20000000 &&
+        !rich_in(Rect{0, rect.c0, rect.r0 - 1, rect.c1})) {
+      ModifyAllButRows(sheet, rect, fn, marks_used);
+      return;
+    }
+    if (to_last_col && rect.Cols() > rect.c0 && uint64_t{rect.c0} * rect.Rows() <= 20000000 &&
+        !rich_in(Rect{rect.r0, 0, rect.r1, rect.c0 - 1})) {
+      ModifyAllButCols(sheet, rect, fn, marks_used);
+      return;
+    }
+  }
   if (rect.Count() > 20000000) return;  // safety net against accidental huge operations
   const auto rich_before = RichStyleIds(sheet, rect);
-  RemapStyles(*s, rect, wb_.styles.mut(), fn);
+  RemapStyles(*s, rect, wb_.styles.mut(), fn, marks_used);
   RunsFollowFont(sheet, rich_before, fn);
   NoteFormat(sheet, rect);
   changes_.push_back(CellChange{sheet, rect, kSrcUser});
@@ -170,7 +201,7 @@ void Document::RunsFollowFont(uint32_t sheet, const std::vector<std::pair<uint64
   }
 }
 
-void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(Style&)>& fn) {
+void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(Style&)>& fn, bool mark) {
   // every row but a few (the inside horizontal borders of the whole sheet are rows 1:1048575): the whole sheet takes
   // the change through its columns' styles, and the rows left out are given back what they showed. As a style for
   // each of a million rows, every later format of whole columns gave each cell where they crossed a style of its own
@@ -207,9 +238,36 @@ void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::fun
     NoteDims(sheet, true, k.row, k.row);
     for (uint32_t i = 0; i < cols; ++i) {
       if (k.own[i] || k.had_line) s->SetStyle(k.row, c0 + i, k.own[i]);
+      else if (mark) s->SetStyle(k.row, c0 + i, k.shown[i] ? k.shown[i] : model::kStyleOwnNormal);
       else s->ShowStyle(k.row, c0 + i, k.shown[i]);
     }
   }
+}
+
+void Document::ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::function<void(Style&)>& fn, bool mark) {
+  // the rows' styles take the change, and the cells left of rect are given back what they showed (as ModifyAllButRows)
+  Sheet* s = M(sheet);
+  struct Kept {
+    uint32_t own, shown;
+  };
+  const uint32_t rows = rect.r1 - rect.r0 + 1, cols = rect.c0;  // kept[i * cols + c] is row rect.r0 + i, column c
+  std::vector<Kept> kept(static_cast<size_t>(rows) * cols);
+  for (uint32_t i = 0; i < rows; ++i) {
+    for (uint32_t c = 0; c < cols; ++c) kept[size_t{i} * cols + c] = Kept{s->GetOwnStyle(rect.r0 + i, c), s->GetStyle(rect.r0 + i, c)};
+  }
+  const size_t refused = protect_blocks_;
+  ModifyRowStyle(sheet, rect.r0, rect.r1, fn);
+  if (protect_blocks_ != refused) return;
+  s = M(sheet);
+  for (uint32_t i = 0; i < rows; ++i) {
+    for (uint32_t c = 0; c < cols; ++c) {
+      const Kept& k = kept[size_t{i} * cols + c];
+      if (k.own) s->SetStyle(rect.r0 + i, c, k.own);
+      else if (mark) s->SetStyle(rect.r0 + i, c, k.shown ? k.shown : model::kStyleOwnNormal);
+      else s->ShowStyle(rect.r0 + i, c, k.shown);
+    }
+  }
+  NoteFormat(sheet, Rect{rect.r0, 0, rect.r1, cols - 1});
 }
 
 void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set) {
@@ -351,7 +409,8 @@ void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vect
     ModifyStyle(sheet, Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)},
                 [edge, now](Style& st) {
                   if (!(st.border[edge] == now)) st.border[edge] = {};
-                });
+                },
+                false);
   };
   const int64_t r0 = a.r0, c0 = a.c0, r1 = a.r1, c1 = a.c1;
   if (has(model::kTop)) clear(r0 - 1, c0, has(model::kBottom) ? r0 - 1 : r1 - 1, c1, model::kBottom, model::kTop);
@@ -858,7 +917,7 @@ bool Document::ApplyCellStyle(uint32_t sheet, const Rect& rect, std::string_view
   if (!def) return false;
   uint32_t id = 0;
   const model::NamedStyle ns = Prepared(*def, wb_.styles.mut(), &id);
-  ModifyStyle(sheet, rect, [&](Style& x) { model::ApplyNamedStyle(x, ns, id); });
+  ModifyStyle(sheet, rect, [&](Style& x) { model::ApplyNamedStyle(x, ns, id); }, id != 0);
   return true;
 }
 

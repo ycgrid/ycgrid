@@ -174,3 +174,22 @@ TEST_CASE("Arrays reading a circular reference: each value that reads it shows 0
   t.Set("C3", "=A1+5");  // a formula typed that reads it shows 0
   CHECK(t.N("C3") == 0);
 }
+
+TEST_CASE("An entry over an array of one cell replaces the array (Excel 16, key_diff seed 7901)") {
+  // =A1:A2 typed over {=A1:A2*2} in C3 spills into C4, as a formula typed into any cell does (measured by keys)
+  yctest::Doc t;
+  t.Set("A1", "1");
+  const uint32_t sh = t.sheet();
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("C3"), "A1:A2*2", &err));
+  t.d.Recalc();
+  CHECK(t.N("C3") == 2);
+  REQUIRE(t.d.SetInput(sh, 2, 2, "=A1:A2", &err));
+  t.d.Recalc();
+  uint32_t ar = 0, ac = 0;
+  const yc::model::SpillRange* sp = t.d.S(sh)->SpillAt(2, 2, &ar, &ac);
+  REQUIRE(sp);
+  CHECK_FALSE(sp->cse);
+  CHECK(t.N("C3") == 1);
+  CHECK(t.N("C4") == 0);
+}

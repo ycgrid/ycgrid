@@ -568,7 +568,9 @@ class Document : public formula::SheetResolver {
   bool SpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c, Rect* rect) const;
 
   // ---- Formatting ----
-  void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn);
+  // marks_used: the cells formatted are used though the format is what they had (Excel); off where Excel's own
+  // records go (the Normal style, the facing borders a border set clears)
+  void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   // Page Layout > Themes: colors that refer to the theme change everywhere; new theme fonts change the default font
   void SetTheme(const model::Theme& t);
   // Page Layout > Effects: the theme's effect scheme (msgpack of its name, the store's view.theme_effects), one Undo
@@ -591,7 +593,10 @@ class Document : public formula::SheetResolver {
   // delete a custom style (a changed built-in style goes back to its original); its cells get the Normal formats
   bool DeleteCellStyle(std::string_view name);
   // every column, every row but the few (at most kFewRowsLeft) outside rect: through the columns' styles
-  void ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn);
+  // (mark: the cells given back their look keep a record of their own, so they are used, as Excel's)
+  void ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool mark = false);
+  // the rows of rect, which reaches the last column: through the rows' styles, the cells left of it given back their look
+  void ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool mark);
   static constexpr uint32_t kFewRowsLeft = 16;
   void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn);
   void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn);
@@ -1357,6 +1362,7 @@ class Document : public formula::SheetResolver {
   void NoteStructural();
   // FillEdge of a large rect: line (the edge's copy) over dest a source cell at a time
   void FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical, const ClipData& line);
+  void FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical);
   // a conditional format's formulas written for first cell `from`, written for `to` (relative references move)
   model::CfRule RebasedRule(model::CfRule x, core::CellPos from, core::CellPos to) const;
   void MarkWholeIfOtherStateChanged(UndoEntry& e) const;
