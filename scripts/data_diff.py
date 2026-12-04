@@ -778,13 +778,16 @@ CMD_FORMAT = [c for c in CMD_DRAWN if not c.startswith(("Sheet", "Fill", "Rows",
 
 
 def mk_cmd(rng):
+    state = rng.choice(["list", "list", "merged", "table", "filter", "fmt"])
     n = rng.randint(1, 4)
     steps = []
+    # (in a table the ribbon's Delete Sheet Rows / Columns open a question ExecuteMso waits on: the probe hung)
+    drawn = [c for c in CMD_DRAWN if state != "table" or not c.endswith("Delete")]
     for _ in range(n):
-        c = rng.choice(CMD_DRAWN if rng.random() < 0.5 else CMD_FORMAT)
+        c = rng.choice(drawn if rng.random() < 0.5 else CMD_FORMAT)
         sels = ["B2", "B2:C4", "A1:D6", "C3", "B2:B5", "A3:D3", "E5:F6", "B3:C4", "A1:D1", "B2,D4", "A1:A2,C1:C2"]
-        steps.append([rng.choice(sels if c.startswith("Merge") else sels + ["2:3", "B:C"]), c])  # (Excel merges a million rows for minutes)
-    return {"state": rng.choice(["list", "list", "merged", "table", "filter", "fmt"]), "steps": steps}
+        steps.append([rng.choice(sels if "erge" in c else sels + ["2:3", "B:C"]), c])  # (Excel merges or unmerges a million rows for minutes)
+    return {"state": state, "steps": steps}
 
 
 def run_cmd(ws, q, M):

@@ -883,7 +883,11 @@ bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, boo
     if (m.Intersects(target) && !target.Contains(m)) return true;
     if (!m.Intersects(src)) continue;
     const uint32_t m0 = vertical ? m.r0 : m.c0, m1 = vertical ? m.r1 : m.c1, s0 = vertical ? src.r0 : src.c0, s1 = vertical ? src.r1 : src.c1;
-    if (m0 < s0 || m1 > s1) return true;  // the source cut along the fill (across it, it goes ahead)
+    // the source cut along the fill on the side it goes to (the side away from it, or across it, goes ahead: the part
+    // in the source repeats merged; Excel 16, measured 2026-12-04 by data_diff seed 908, 24 fills: A3:B4 under B3:D5
+    // filled up to A1:B4 merges B1:B2)
+    const bool forward = vertical ? dest.r1 > src.r1 : dest.c1 > src.c1;
+    if (forward ? m1 > s1 : m0 < s0) return true;
     if (left) return true;  // the last repeat isn't whole (wherever the merged cell is in it, measured)
   }
   // merged cells among those filled: refused unless they cover them all and are of one size (Excel 16, 144 fills measured
@@ -2974,7 +2978,10 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   if (s1->merges->empty()) return;
   std::vector<Rect> from;
   for (const Rect& m : *s1->merges) {
-    if (src.Contains(m)) from.push_back(m);
+    // (a merged cell the source cuts on the side away from the fill: its part in the source, two cells or more)
+    if (!m.Intersects(src)) continue;
+    const Rect part{std::max(m.r0, src.r0), std::max(m.c0, src.c0), std::min(m.r1, src.r1), std::min(m.c1, src.c1)};
+    if (part.Count() > 1) from.push_back(part);
   }
   if (from.empty()) return;
   const int64_t len = static_cast<int64_t>(n);

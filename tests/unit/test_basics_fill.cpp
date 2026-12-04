@@ -7,10 +7,13 @@
 #include "engine/rule_eval.h"
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using yc::core::Rect;
@@ -726,5 +729,37 @@ TEST_CASE("A run of numbers with blanks inside among other seeds goes on as that
     CHECK(t.N("A10") == 8);
     CHECK(t.d.GetValue(sh, 10, 0).IsEmpty());
     CHECK(t.N("A12") == 9);
+  }
+}
+
+TEST_CASE("A fill whose source cuts a merged cell on the side away from it repeats the part in the source (Excel 16, data_diff seed 908)") {
+  // B3:D5 merged: A3:B4 filled up to A1:B4 makes B1:B2 merged with B3's value; filled down it is refused (the cells
+  // written cut the merged cell), and one row up (a repeat that isn't whole) too (measured 2026-12-04, 24 fills)
+  auto fresh = [] {
+    auto t = std::make_unique<yctest::Doc>();
+    for (int r = 1; r <= 8; ++r) {
+      for (int c = 0; c < 6; ++c) t->Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string((r - 1) * 10 + c));
+    }
+    t->d.Merge(t->sheet(), yctest::Doc::Range("B3:D5"));
+    return t;
+  };
+  {
+    auto t = fresh();
+    const uint32_t sh = t->sheet();
+    t->d.AutoFill(sh, yctest::Doc::Range("A3:B4"), yctest::Doc::Range("A1:B4"), 0);
+    t->d.Recalc();
+    CHECK(t->N("B1") == 21);
+    CHECK(t->d.GetValue(sh, 1, 1).IsEmpty());
+    const auto& mg = *t->d.S(sh)->merges;
+    CHECK(std::find(mg.begin(), mg.end(), yctest::Doc::Range("B1:B2")) != mg.end());
+    CHECK(std::find(mg.begin(), mg.end(), yctest::Doc::Range("B3:D5")) != mg.end());
+  }
+  for (const auto& [src, dst] : {std::pair{"A3:B4", "A3:B8"}, std::pair{"A3:B4", "A2:B4"}}) {
+    auto t = fresh();
+    t->d.AutoFill(t->sheet(), yctest::Doc::Range(src), yctest::Doc::Range(dst), 0);
+    t->d.Recalc();
+    CHECK(t->N("A1") == 0);
+    CHECK(t->N("A2") == 10);
+    CHECK(t->N("A6") == 50);
   }
 }
