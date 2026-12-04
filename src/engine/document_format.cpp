@@ -117,7 +117,9 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
       ModifyAllButRows(sheet, rect, fn, marks_used);
       return;
     }
-    if (to_last_col && rect.Cols() > rect.c0 && uint64_t{rect.c0} * rect.Rows() <= 20000000 &&
+    // (a few rows only: a style of its own for each of many rows makes a later format of wide columns give every cell where
+    // they cross one, and borders over D8:XFD1048576 ran out of memory: doc_fuzz --wide seed 24015120003)
+    if (to_last_col && rect.Cols() > rect.c0 && rect.Rows() <= kFewRowsStyled && uint64_t{rect.c0} * rect.Rows() <= 20000000 &&
         !rich_in(Rect{rect.r0, 0, rect.r1, rect.c0 - 1})) {
       ModifyAllButCols(sheet, rect, fn, marks_used);
       return;

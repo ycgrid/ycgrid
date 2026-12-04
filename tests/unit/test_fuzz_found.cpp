@@ -1965,3 +1965,18 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24012051213: a lookup read by two arrays 
   t.d.ClearUndo();
   CheckStep(t, [&] { t.d.SetInput(sh, 1, 0, "x"); });
 }
+
+TEST_CASE("doc_fuzz --wide seed 24015120003: inside borders over D8:XFD1048576 give no row a style of its own") {
+  // the bottom lines of D8:XFD1048575 reach the last column: through the rows' styles they made a million of them, and
+  // the next format of wide columns gave every cell where they crossed a style of its own (out of memory). Past a few
+  // rows the cells take them one by one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.d.Begin("borders");
+  t.d.SetBorders(sh, yc::core::Rect{7, 3, 1048575, 16383}, yc::engine::BorderPreset::InsideH);
+  t.d.Commit();
+  CHECK(t.d.S(sh)->row_styles->size() <= yc::engine::Document::kFewRowsStyled);
+  t.d.Undo();
+  CHECK(t.d.S(sh)->row_styles->empty());
+}

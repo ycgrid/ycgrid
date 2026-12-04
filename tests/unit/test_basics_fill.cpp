@@ -675,3 +675,56 @@ TEST_CASE("A run of numbers among other seeds goes on from its trend line, not f
   CHECK(t.N("G12") == -12.5);
   CHECK(t.N("G13") == -20);
 }
+
+TEST_CASE("A run of numbers with blanks inside among other seeds goes on as that run alone would (Excel 16, macro_diff seed 437)") {
+  // h, 1.5, 2.5, blank, 4.5: on its line through its places, blanks repeating (5.5, 6.5, blank, 8.5); h, 1, 2, blank, 3:
+  // the trend through its places fills the blank too (3.714..., 4.357..., 5, 5.642...); a fit of the numbers in order
+  // gave 5.83 and 7.33 (measured 2026-12-04, 16 lanes down, up and across)
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h");
+    t.Set("A2", "1.5");
+    t.Set("A3", "2.5");
+    t.Set("A5", "4.5");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A13"), 0);
+    t.d.Recalc();
+    CHECK(t.d.GetValue(sh, 5, 0).str() == "h");
+    CHECK(t.N("A7") == 5.5);
+    CHECK(t.N("A8") == 6.5);
+    CHECK(t.d.GetValue(sh, 8, 0).IsEmpty());
+    CHECK(t.N("A10") == 8.5);
+    CHECK(t.N("A12") == 9.5);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h");
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    t.Set("A5", "3");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A10"), 0);
+    t.d.Recalc();
+    CHECK(std::abs(t.N("A7") - 26.0 / 7) < 1e-12);  // 3.714...
+    CHECK(std::abs(t.N("A9") - 5.0) < 1e-12);
+    CHECK(std::abs(t.N("A10") - 79.0 / 14) < 1e-12);  // 5.642..., in the blank's place
+  }
+  // blanks before or after the numbers repeat in their places, the series is the numbers' span: _, 1, 2, _, 4 goes on
+  // with _, 5, 6, _, 8, _, 9 (by their places in the whole lane it went on by 5 a round, 6, 7, _, 9)
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    t.Set("A5", "4");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A12"), 0);
+    t.d.Recalc();
+    CHECK(t.d.GetValue(sh, 5, 0).IsEmpty());
+    CHECK(t.N("A7") == 5);
+    CHECK(t.N("A8") == 6);
+    CHECK(t.d.GetValue(sh, 8, 0).IsEmpty());
+    CHECK(t.N("A10") == 8);
+    CHECK(t.d.GetValue(sh, 10, 0).IsEmpty());
+    CHECK(t.N("A12") == 9);
+  }
+}

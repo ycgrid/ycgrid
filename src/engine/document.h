@@ -598,6 +598,9 @@ class Document : public formula::SheetResolver {
   // the rows of rect, which reaches the last column: through the rows' styles, the cells left of it given back their look
   void ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool mark);
   static constexpr uint32_t kFewRowsLeft = 16;
+  // the most rows a format or a fill gives styles of their own as rows' (beyond: cell by cell, as rows' styles cross
+  // every later format of whole columns)
+  static constexpr uint32_t kFewRowsStyled = 1000;
   void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn);
   void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn);
   // after the sides of a rectangle's cells were set: what the cells across those edges had there goes
