@@ -1400,7 +1400,7 @@ void Document::FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect&
   // and a fill down to the last column: the columns past the used range show each filled row's own format there, so
   // the rows take the line's row format and the columns left of the fill are given back what they showed (a format of
   // E8:XFD9 goes to rows 8:9, as Excel's)
-  if (vertical && dest.c1 >= s->col_limit - 1 && dest.c0 > 0 &&
+  if (vertical && dest.c1 >= s->col_limit - 1 && dest.c0 > 0 && dest.Rows() <= kFewRowsStyled &&
       uint64_t{dest.c0} * dest.Rows() <= 20'000'000) {
     const auto& rs0 = *s->row_styles;
     const auto ai = rs0.find(edge.r0);
@@ -2226,6 +2226,40 @@ bool PlanFillLane(const std::vector<const ClipCell*>& seq, std::string_view fmt,
   }
   const int64_t m = static_cast<int64_t>(pos.size());
   if (m == 0 || (!nums && !texts)) return false;
+  // numbers with blanks before or after them: those blanks repeat in their places, and the series is the numbers' own
+  // span, its length the period: a trend of the numbers in order without blanks inside it, the span's plan with them
+  // (_, 1, 2, _, 4 -> _, 5, 6, _, 8, _, 9; 1, 2, _, 3, _ -> 3.71, 4.36, 5, 5.64, _, 6.29: Excel 16, measured 2026-12-04
+  // over 11 lanes down and up, macro_diff seed 437; by their places in the whole lane they went on by its length)
+  if (nums && m >= 2 && (pos.front() > 0 || pos.back() < static_cast<double>(n - 1)) && (type == 0 || type == 2 || type == 4) &&
+      !formula::IsDateFormat(fmt)) {
+    const int64_t first = static_cast<int64_t>(pos.front()), s = static_cast<int64_t>(pos.back()) - first + 1;
+    const std::vector<const ClipCell*> span(seq.begin() + first, seq.begin() + first + s);
+    const int64_t rounds = static_cast<int64_t>(total) / n + 2;
+    std::vector<Value> in;
+    double base = 0, step = 0;
+    const bool trend = s == m;  // no blanks inside: the numbers' trend line
+    if (trend) {
+      std::vector<double> ys;
+      for (const ClipCell* cc : span) ys.push_back(cc->value.number());
+      TrendLine(ys, &base, &step);
+    } else if (!PlanFillLane(span, fmt, type, static_cast<uint32_t>(s * (rounds + 1)), back, &in)) {
+      return false;
+    }
+    out->assign(total > n ? static_cast<size_t>(total - n) : 0, Value{});
+    for (int64_t t = n; t < static_cast<int64_t>(total); ++t) {
+      const int64_t x = back ? -(t - n + 1) : t;
+      const int64_t r = FloorDiv(x, n), k = x - r * n;
+      if (k < first || k >= first + s) continue;  // a blank around the numbers
+      const int64_t xs = r * s + (k - first);
+      if (trend) {
+        (*out)[static_cast<size_t>(t - n)] = Value::Number(base + step * static_cast<double>(xs));
+        continue;
+      }
+      const int64_t idx = back ? -1 - xs : xs - s;
+      if (idx >= 0 && idx < static_cast<int64_t>(in.size())) (*out)[static_cast<size_t>(t - n)] = in[static_cast<size_t>(idx)];
+    }
+    return true;
+  }
   const bool blanks = m != n;
   const bool inner = static_cast<int64_t>(pos.back() - pos.front()) + 1 != m;  // blanks between the items
   double pos_step = 0;
@@ -2647,6 +2681,13 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     // Nov 4, Mar 8 going down)
     std::vector<int64_t> run_months(n, 0);
     std::vector<char> run_ends(n, 0);
+    // a run of numbers with blanks inside goes on as that run would alone, its span the period: the items on their
+    // line through their places with the blanks repeating, or a trend that fills the blanks too (h, 1, 2, blank, 4 ->
+    // h, 5, 6, blank, 8; h, 1, 2, blank, 3 -> h, 3.71, 4.36, 5, 5.64: Excel 16, measured 2026-12-04 by macro_diff seed
+    // 437 over 16 lanes; a fit of its numbers in order gave 5.83, 7.33)
+    std::vector<int> run_plan_of(n, -1);
+    std::vector<uint32_t> run_first(n, 0), run_span(n, 0);
+    std::vector<std::vector<Value>> run_plans;
     if (!plan && !all_num) {
       uint32_t i = 0;
       while (i < n) {
@@ -2678,6 +2719,22 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           for (uint32_t k2 = 0; k2 < L; ++k2) {
             run_step[run[k2]] = slope * L;
             run_fit[run[k2]] = intercept + slope * k2;
+          }
+          const uint32_t span = run.back() - run.front() + 1;
+          if (span > L && run_kind != FillKind::Date && run_kind != FillKind::Time) {
+            const std::vector<const ClipCell*> sub(seq.begin() + run.front(), seq.begin() + run.back() + 1);
+            const ClipCell& c0 = *seq[run.front()];
+            const std::string fmt = c0.has_style ? std::string(wb_.styles->Str(c0.style.numfmt)) : std::string();
+            const uint32_t rounds = total / n + 2;
+            std::vector<Value> pl;
+            if (PlanFillLane(sub, fmt, type, span * (rounds + 1), dir >= 2, &pl)) {
+              run_plans.push_back(std::move(pl));
+              for (uint32_t k2 = run.front(); k2 <= run.back(); ++k2) {
+                run_plan_of[k2] = static_cast<int>(run_plans.size()) - 1;
+                run_first[k2] = run.front();
+                run_span[k2] = span;
+              }
+            }
           }
           if (run_kind == FillKind::Date && type < 5) {
             std::vector<double> ds;
@@ -2811,7 +2868,19 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
         Paste(sheet, dr, dc, one);
         continue;
       }
-      if (!base.formula) {
+      // a run of numbers with blanks inside: the run's own plan at the round and place (a blank in it too)
+      const Value* from_run = nullptr;
+      if (run_plan_of[k] >= 0 && type < 5) {
+        const int64_t m = run_span[k];
+        const int64_t r = (dir == 0 || dir == 1) ? static_cast<int64_t>(t / n) : FloorDiv(-(static_cast<int64_t>(t) - n + 1), n);
+        const int64_t xs = r * m + (static_cast<int64_t>(k) - run_first[k]);
+        const int64_t idx = (dir == 0 || dir == 1) ? xs - m : -1 - xs;
+        const auto& pl = run_plans[static_cast<size_t>(run_plan_of[k])];
+        if (idx >= 0 && idx < static_cast<int64_t>(pl.size())) from_run = &pl[static_cast<size_t>(idx)];
+      }
+      if (from_run) {
+        one.cells[0].value = *from_run;
+      } else if (!base.formula) {
         Value v = base.value;
         const int64_t rounds = sign * static_cast<int64_t>(t / n);
         if (linear) {

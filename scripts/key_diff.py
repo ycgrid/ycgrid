@@ -361,8 +361,24 @@ def record(ws, app, side, formats=False):
     except Exception as e:  # noqa: BLE001
         out["sel"] = "?" + str(e)[:60]
     rng = ws.Range("A1:J16")
-    f = rng.Formula2 if side == "excel" else rng.Formula
-    v = rng.Value2
+    # read whole, else cell by cell: comtypes failed on one value of the array (typecode 0x900, then E_INVALIDARG) after
+    # a column delete left =#REF!*2 arrays (key_diff seed 7902)
+    def each(prop, bad):
+        def one(i, j):
+            try:
+                return getattr(ws.Cells(i + 1, j + 1), prop)
+            except Exception:  # noqa: BLE001
+                return bad
+        return [[one(i, j) for j in range(10)] for i in range(16)]
+    fprop = "Formula2" if side == "excel" else "Formula"
+    try:
+        f = getattr(rng, fprop)
+    except Exception:  # noqa: BLE001
+        f = each(fprop, "")
+    try:
+        v = rng.Value2
+    except Exception:  # noqa: BLE001
+        v = each("Value2", "#error")
     cells = {}
     for i in range(16):
         for j in range(10):

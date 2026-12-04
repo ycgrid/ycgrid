@@ -954,6 +954,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   numbers, currency, percentages, dates and times in their own formats don't join; texts of one series; a formula
   ends a run and is only copied), each going on by its own step: 103 of 300 random fills differed from Excel while
   the lane was taken as one series or a formula stopped it. Test fills that mix kinds, not only one kind a lane.
+  Blanks are part of the rule: those around the numbers repeat in their places and the series is the numbers' own
+  span (its period), and a run with blanks inside, among other seeds, goes on as that run alone (`PlanFillLane` on
+  the span). Taken by their places in the whole lane, or as numbers in order, 18 of 33 lanes with blanks differed
+  (macro_diff seed 437): measure a rule over blanks before, inside and after the seeds, not only between them.
 - AutoFill of dates by a unit (Fill Months, Years, Weekdays) moves seeds that aren't a series in it one unit a round
   (the first by the unit, the others by as many days); blanks repeat and don't split a series. Test fills with two
   or more seeds, with blanks, and with each fill type, against Excel's measured results (`test_basics_fill.cpp`).

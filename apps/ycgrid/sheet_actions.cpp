@@ -2410,7 +2410,13 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // (one total of its column alone beside isn't the row's number: C8 beside =SUM(B2:B7) is =SUM(C2:C7), beside two D8 is
     // =SUM(B8:C8))
     const bool beside = c > 0 && any_number(r, c - 1) && (!(total_of(r, c - 1) & 1) || (c > 1 && any_number(r, c - 2)));
-    if (!above && beside) p = propose(r, c, false);
+    // a total right above (=SUM of its own column or any other) isn't a number to go on from: the row's numbers come first,
+    // past blanks, and only a row without any adds the totals above (Excel 16, measured by keys 2026-12-04: C4 under
+    // =SUM(C1:C2), or C2 under =SUM(B:B), beside A:B is =SUM(A4:B4); F2 under =SUM(E:E) beside D2 and an empty E2
+    // =SUM(D2:E2); key_diff seed 7902)
+    // (a total of its own row above is a number for the column: E6 under E3:E5's =SUM(B5:D5) is =SUM(E3:E5), measured)
+    const bool total_above = r > 0 && any_number(r - 1, c) && (total_of(r - 1, c) & 1);
+    if (total_above || (!above && beside)) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);
     // right under a table's column of text: its total all the same (Excel 16, measured by keys 2026-12-01: A7 under Name is
