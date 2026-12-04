@@ -1479,6 +1479,9 @@ void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats,
       // memory, doc_fuzz --wide --more seed 89031): the columns lose their formats, and the rows above the cleared
       // cells keep showing them, cell by cell
       std::vector<std::pair<uint32_t, uint32_t>> cols(lo, hi);
+      // (those cells are part of the step: unnoted, Undo kept them and E1 showed the column's format as its own,
+      // doc_fuzz --wide --more seed 24016880010)
+      if (rc.r0 > 0) NoteFormat(sheet, Rect{0, rc.c0, rc.r0 - 1, rc.c1});
       for (const auto& [c, id] : cols) {
         for (uint32_t r = 0; r < rc.r0; ++r) {
           if (!s->GetOwnStyle(r, c) && s->row_styles->find(r) == s->row_styles->end()) s->SetStyle(r, c, id);

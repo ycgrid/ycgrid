@@ -17,6 +17,7 @@
 #include <spellcheck.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cwctype>
 #include <filesystem>
@@ -150,6 +151,9 @@ struct SpellUi {
   std::vector<Step> steps;
   bool options_request = false;
   bool text_ready = false;  // Undo Last put the text back: Advance doesn't read the cell (the change is still on its way)
+  // the check goes on over later frames: each cell is a call to Windows' spell checker in another process, and a sheet
+  // of many texts held the UI thread past 30 s (chaos seed 9273: F7, then no key was answered)
+  bool scanning = false;
 };
 
 SpellUi& U() {
@@ -242,8 +246,15 @@ bool Advance(AppState& s) {
   SpellUi& u = U();
   ISpellChecker* sc = CheckerFor(u.lang);
   u.has_error = false;
+  u.scanning = false;
   if (!sc) return false;
+  const auto t0 = std::chrono::steady_clock::now();
   while (u.idx < u.cells.size()) {
+    // a slice of the frame at most: the rest on the next ones ("Checking spelling..." meanwhile)
+    if (u.offset == 0 && !u.text_ready && std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(40)) {
+      u.scanning = true;
+      return true;
+    }
     const auto [r, c] = u.cells[u.idx];
     if (u.offset == 0 && !u.text_ready) u.text = CellText(s, u.sheet, r, c);
     u.text_ready = false;
@@ -392,6 +403,24 @@ void DrawAutoCorrectList() {
 void DrawSpellingWindow(AppState& s) {
   SpellUi& u = U();
   if (!u.open) return;
+  if (u.scanning) {
+    if (!Advance(s)) {
+      Finish(s);
+      return;
+    }
+    if (u.scanning) {
+      const ImGuiViewport* vp = ImGui::GetMainViewport();
+      ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.4f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+      bool keep = true;
+      if (ImGui::Begin(TR("Spelling###yc_spelling_scan"), &keep, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+        ImGui::Text(TR("Checking spelling... %d of %d"), static_cast<int>(u.idx), static_cast<int>(u.cells.size()));
+        if (ImGui::Button(TR("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) keep = false;
+      }
+      ImGui::End();
+      if (!keep) u.open = u.scanning = false;
+      return;
+    }
+  }
   if (!u.has_error || u.idx >= u.cells.size()) {
     Finish(s);
     return;

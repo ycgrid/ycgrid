@@ -1396,6 +1396,9 @@ void Document::FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect&
         else cm.erase(c);
       }
       NoteDims(sheet, false, dest.c0, c1);
+      // (the cells given back their look are part of the step: unnoted, Undo left them a style of their own and lost
+      // F2's, doc_fuzz --wide --more seed 24016880010)
+      if (dest.r0 > 0) NoteFormat(sheet, Rect{0, dest.c0, dest.r0 - 1, c1});
       for (uint32_t r = 0; r < dest.r0; ++r) {
         for (uint32_t c = dest.c0; c <= c1; ++c) s->ShowStyle(r, c, shown[r][c - dest.c0]);
       }
@@ -1427,6 +1430,7 @@ void Document::FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect&
         else rm.erase(r);
       }
       NoteDims(sheet, true, dest.r0, r1);
+      NoteFormat(sheet, Rect{dest.r0, 0, r1, dest.c0 - 1});
       for (uint32_t r = dest.r0; r <= r1; ++r) {
         for (uint32_t c = 0; c < dest.c0; ++c) s->ShowStyle(r, c, shown[size_t{r - dest.r0} * dest.c0 + c]);
       }
