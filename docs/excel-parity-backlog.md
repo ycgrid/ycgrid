@@ -45,6 +45,12 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
   tests/data/excel_keys_measured.json). Ctrl+9 over a whole column hides every row and Excel then selects its last
   cell (A1048576), where YCGrid keeps the column selected.
+- Extend data range formats (File > Options > Advanced) under a column whose percent cells alternate with plain
+  numbers and text (C3 and C5 in 0.00%, C4 a number, C6 text): Excel 16 gives 7 typed in C7 the percent format (0.07),
+  though no three of the five rows above share it, and gives none to 7 typed in C6 under the same C3:C5 (measured by
+  keys 2026-12-04, key_diff seed 7904, marked known); YCGrid follows the measured run of three rows. The order of the
+  areas Ctrl+] selects (B3,D2:D5 in Excel, D2:D5,B3 in YCGrid) is another grouping of the same cells, as Go To
+  Special's above.
 - `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
   `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into

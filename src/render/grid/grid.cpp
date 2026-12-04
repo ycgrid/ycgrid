@@ -1749,13 +1749,16 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
         // the row typed with Tab: Enter starts the next one, under the active cell's first row, past a merged cell it
         // would land inside of (Excel 16, measured by keys 2026-12-01 around B3:C4 merged: A3, Tab, Enter is A4; B3 or C2,
         // Tab, Enter is C5)
-        c = from;
+        // (on the last row there is no next one: Enter leaves the active cell where it is, Excel 16, measured by keys
+        // 2026-12-04: H1048576 after G1048576, Tab stays at H1048576; key_diff seed 7904)
         const int64_t under = sheet.rows->NextVisible(int64_t{am.r0} + 1, +1, sheet.row_limit);
-        if (under >= 0) r = under;
-        for (Rect dm = merge_at(static_cast<uint32_t>(r), from); dm.c0 != from && !(dm.c0 == dm.c1 && dm.r0 == dm.r1); dm = merge_at(static_cast<uint32_t>(r), from)) {
-          const int64_t past = sheet.rows->NextVisible(int64_t{dm.r1} + 1, +1, sheet.row_limit);
-          if (past < 0) break;
-          r = past;
+        if (under >= 0) {
+          c = from, r = under;
+          for (Rect dm = merge_at(static_cast<uint32_t>(r), from); dm.c0 != from && !(dm.c0 == dm.c1 && dm.r0 == dm.r1); dm = merge_at(static_cast<uint32_t>(r), from)) {
+            const int64_t past = sheet.rows->NextVisible(int64_t{dm.r1} + 1, +1, sheet.row_limit);
+            if (past < 0) break;
+            r = past;
+          }
         }
       }
       // up from a table's first data row or its header: the last data row of the column before, wrapping (Excel 16,
