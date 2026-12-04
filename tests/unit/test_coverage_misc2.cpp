@@ -272,3 +272,21 @@ TEST_CASE("Ungroup where nothing is grouped makes no Undo step (Excel 16, key_di
   t.d.Commit();
   CHECK(t.d.UndoDepth() == depth + 2);
 }
+
+TEST_CASE("A border on whole rows or columns makes the line past them no part of the used range (macro_diff seed 441)") {
+  // Borders(xlEdgeBottom) on rows 1:8 clears row 9's facing top line, which changes nothing there: UsedRange stays 1:8
+  // (Excel 16, measured); row 9 took a style of its own and it read 1:9. So does a right border on columns A:D
+  for (const bool rows : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "1");
+    t.Set("B2", "2");
+    const Rect area = rows ? Rect{0, 0, 7, 16383} : Rect{0, 0, 1048575, 3};
+    t.d.SetBorders(sh, area, rows ? yc::engine::BorderPreset::Bottom : yc::engine::BorderPreset::Right);
+    Rect used;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+    CAPTURE(rows, used.r1, used.c1);
+    if (rows) CHECK(used.r1 == 7);
+    else CHECK(used.c1 == 3);
+  }
+}

@@ -80,7 +80,7 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
   const bool whole_cols = rect.r0 == 0 && rect.r1 == s->row_limit - 1;
   const bool whole_rows = rect.c0 == 0 && rect.c1 == s->col_limit - 1;
   if (whole_cols && rect.Cols() <= 16384 && rect.Rows() > 65536) {
-    ModifyColStyle(sheet, rect.c0, rect.c1, fn);
+    ModifyColStyle(sheet, rect.c0, rect.c1, fn, marks_used);
     return;
   }
   // columns' cells but a few rows (all but the last row's, or from row 2 down: B2:XFD1048576, Ctrl+Shift+End from B2):
@@ -94,7 +94,7 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
   // sent Ctrl+End to XFD, made the scroll bar's thumb tiny and printed hundreds of empty pages (Excel 16, measured: row 12
   // bold under A1:D6 makes the used range A1:D12)
   if (whole_rows) {
-    ModifyRowStyle(sheet, rect.r0, rect.r1, fn);
+    ModifyRowStyle(sheet, rect.r0, rect.r1, fn, marks_used);
     return;
   }
   // cells to the last row (or column) and fewer lines before them: Excel formats the whole columns (rows) and gives the
@@ -272,7 +272,7 @@ void Document::ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::fun
   NoteFormat(sheet, Rect{rect.r0, 0, rect.r1, cols - 1});
 }
 
-void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set) {
+void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
   Sheet* s = M(sheet);
@@ -323,6 +323,14 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
       it->second = after(it->second);
       continue;
     }
+    // (what marks nothing used, the facing borders a line set clears, leaves a row it doesn't change without a style of
+    // its own: row 9 took one under a bottom border on rows 1:8 and UsedRange read 1:9, macro_diff seed 441)
+    if (!marks_used && after(base) == base) {
+      for (const auto& [c, sid] : crossing) {
+        if (!s->GetOwnStyle(r, c) && after(sid) != sid) s->SetStyle(r, c, after(sid) == 0 ? model::kStyleOwnNormal : after(sid));
+      }
+      continue;
+    }
     for (const auto& [c, sid] : crossing) {
       if (!s->GetOwnStyle(r, c)) s->SetStyle(r, c, after(sid) == 0 ? model::kStyleOwnNormal : after(sid));
     }
@@ -333,7 +341,7 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
     fn(st);
     s->ShowStyle(r, c, table.Intern(st));
   }
-  if (s->has_used) s->Touch(r1, s->used.c0);
+  if (s->has_used && marks_used) s->Touch(r1, s->used.c0);
   RunsFollowFont(sheet, rich_before, fn);
   NoteDims(sheet, true, r0, r1);
   NoteFormat(sheet, band);
@@ -341,7 +349,7 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
   wb_.dirty = true;
 }
 
-void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set) {
+void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
   if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
   Sheet* s = M(sheet);
@@ -350,9 +358,12 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
   auto& table = wb_.styles.mut();
   auto& cs = s->col_styles.mut();
   for (uint32_t c = c0; c <= c1; ++c) {
-    Style st = table.Get(cs.count(c) ? cs[c] : 0);
+    const bool had = cs.count(c) != 0;
+    Style st = table.Get(had ? cs[c] : 0);
     fn(st);
-    cs[c] = table.Intern(st);
+    const uint32_t id = table.Intern(st);
+    if (!marks_used && !had && id == 0) continue;  // (a column it doesn't change gets no style, as a row above)
+    cs[c] = id;
   }
   std::vector<std::pair<uint32_t, uint32_t>> cells;
   const Rect band{0, c0, s->row_limit - 1, c1};
@@ -382,7 +393,9 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
       if (s->GetOwnStyle(r, c)) continue;
       Style st = table.Get(sid);
       fn(st);
-      s->ShowStyle(r, c, table.Intern(st));
+      const uint32_t id = table.Intern(st);
+      if (!marks_used && id == sid) continue;
+      s->ShowStyle(r, c, id);
     }
   }
   RunsFollowFont(sheet, rich_before, fn);

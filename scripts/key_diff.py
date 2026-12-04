@@ -137,7 +137,7 @@ EDITS = {
     "c-s-L": "c-s-L", "arr": "'=a1:a2*2 c-s-Enter", "spill": "'=a1:a2 Enter", "a-Enter": "'a a-Enter 'b Enter",
     "c-Z c-Z": "c-Z c-Z", "c-Z c-Y": "c-Z c-Y", "c-s-7": "c-s-7", "c-s-Minus": "c-s-Minus", "c-5": "c-5",
     "c-I": "c-I", "c-U": "c-U", "c-s-5": "c-s-5", "c-s-6": "c-s-6", "F2 c-Left": "F2 c-Left '3 Enter", "F2 c-s-Left": "F2 c-s-Left Delete '6 Enter",
-    "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
+    "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
     "type ='x": "'' '007 Enter", "type TRUE": "'true Enter", "group rows": "s-Space a-s-Right", "ungroup rows": "s-Space a-s-Left",
     "c-[": "c-[", "c-]": "c-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
     "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",
@@ -172,7 +172,10 @@ CLICKS |= {
 }
 # (not drawn: what an edge double-click or a caret placed by a click does depends on pixels and fonts)
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
-OPS = {**MOVES, **EDITS, **CLICKS}
+# typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
+# 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
+HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter"}
+OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
 # "W" in an operation: a person's pause before the next key, past the engine's work on the one before: Ctrl+9 over

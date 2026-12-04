@@ -601,8 +601,8 @@ class Document : public formula::SheetResolver {
   // the most rows a format or a fill gives styles of their own as rows' (beyond: cell by cell, as rows' styles cross
   // every later format of whole columns)
   static constexpr uint32_t kFewRowsStyled = 1000;
-  void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn);
-  void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn);
+  void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
+  void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   // after the sides of a rectangle's cells were set: what the cells across those edges had there goes
   void ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides);
   void SetBorders(uint32_t sheet, const Rect& rect, BorderPreset preset, model::LineStyle line = model::LineStyle::Thin, uint32_t color = 0);
