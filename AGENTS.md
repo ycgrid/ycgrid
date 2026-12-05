@@ -314,7 +314,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
   its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
   YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
-  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back). A case that passes alone and
+  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back); columns a command case hid
+  sent End(xlToRight) to XFD once the replay ran in shards, in another order than measured (reset unhides them). A case that passes alone and
   fails in the replay is such state: run the replay from the start up to it before marking it known.
   Some of it survives a new sheet: `Range.DataSeries` run case after case wrote #NUM! now and then into a series'
   second cell (5, 5 by 1 gave 5, #NUM!, 7), on the shared sheet and on sheets of their own alike, never in an Excel
@@ -728,7 +729,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (measured, `data14_` to `data16_` cases): one value or formula written, `ClearContents`, `Clear`, formats, `Replace`,
   `FillDown`, `FillRight` and `Rows.Delete` touch the rows it shows (a formula moved to each run of them); deleting
   cells shifted up takes the shown rows whole, and inserting cells that shift the list is refused. Rows hidden by
-  hand get everything. An array of values and `Copy Destination` are their own rules. A table other than the first
+  hand get everything from the object model, and nothing from a person while the filter is on: the ribbon's formats
+  and Ctrl+D / Ctrl+R skip every hidden row then (`FilterShownRuns(..., true)`, `Document::ui_fill`; Bold over A3:D5
+  with row 4 hidden by hand, measured 2026-12-05). Measure a filtered list's rule both ways. An array of values and `Copy Destination` are their own rules. A table other than the first
   filters with its own `Table::filter`, not the sheet's: `FilterShownRuns` reads both, and a new rule about filtered
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it

@@ -910,7 +910,7 @@ bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, boo
   return false;
 }
 
-std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas) {
+std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden) {
   // the rows the sheet's AutoFilter hid, and those a table's own filter hid (a table other than the first, whose
   // buttons are the sheet's): Delete, Ctrl+D and Python's writes wiped a second table's hidden rows
   const std::map<uint32_t, int32_t>* only = &s.autofilter->hidden;
@@ -919,6 +919,15 @@ std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>
     if (t.filter.hidden.empty()) continue;
     if (merged.empty()) merged = s.autofilter->hidden;
     merged.insert(t.filter.hidden.begin(), t.filter.hidden.end());
+    only = &merged;
+  }
+  if (every_hidden && !only->empty()) {
+    // the filter is on: every row hidden in the areas, by the filter or by hand
+    std::map<uint32_t, int32_t> all = *only;
+    for (const auto& e : s.rows->Entries()) {
+      if (e.size == 0 && e.index >= 0 && e.index < static_cast<int64_t>(s.row_limit)) all.emplace(static_cast<uint32_t>(e.index), 0);
+    }
+    merged.swap(all);
     only = &merged;
   }
   const auto& hidden = *only;
@@ -945,7 +954,7 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   Rect a = a_in;
   a.r1 = std::min(a.r1, fs->row_limit - 1);
   if (a.r0 >= a.r1) return false;
-  const std::vector<Rect> runs = FilterShownRuns(*fs, {a});
+  const std::vector<Rect> runs = FilterShownRuns(*fs, {a}, ui_fill);
   if (runs.empty() || (runs.size() == 1 && runs[0] == a)) return false;
   // the fill acts on the cells the filter shows, as on a range of their own (Excel 16, measured 2026-11-28 over 25
   // ranges): several runs of them take the first (Fill Up: last) row shown, at once in each run (a row at a time, a
@@ -1049,7 +1058,7 @@ bool Document::FillRightShown(uint32_t sheet, const Rect& a_in) {
   Rect a = a_in;
   a.r1 = std::min(a.r1, fs->row_limit - 1);
   if (a.r0 > a.r1) return false;
-  const std::vector<Rect> runs = FilterShownRuns(*fs, {a});
+  const std::vector<Rect> runs = FilterShownRuns(*fs, {a}, ui_fill);
   if (runs.empty() || (runs.size() == 1 && runs[0] == a)) return false;
   for (const Rect& run : runs) {
     if (a.c0 == a.c1) {

@@ -960,6 +960,9 @@ def reset(ws):
     ws.Cells.ClearOutline()
     ws.Cells.Clear()
     ws.Cells.EntireRow.Hidden = False
+    # and the columns: a command case (Hide Columns over E5:F6) left E:F hidden, and the region cases replayed after it
+    # in a shard of tests.test_excel_data went from E3 past them to XFD3 (measured in another order, Excel never met it)
+    ws.Cells.EntireColumn.Hidden = False
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
     if type(ws).__module__.startswith("yc") and ws.RowLimit > 1048576:

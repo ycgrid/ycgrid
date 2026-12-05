@@ -232,7 +232,7 @@ std::vector<Rect> FormatAreas(AppState& s) {
     // (cells selected before the lines: the lines cut merged cells as cells do, and they are formatted; Excel 16, measured
     // by keys 2026-12-01: A1 and Ctrl+click on column B's header, Ctrl+B over B3:C4 merged makes B3:B4 bold)
     const bool lines_first = areas.size() == 1 || areas[0].c1 >= core::kMaxCols - 1 || areas[0].r1 >= sh->row_limit - 1 || CutsMerge(*sh, {areas[0]});
-    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas));
+    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
   }
   return areas;
 }
@@ -2063,10 +2063,6 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   Rect a{};
   const model::Table* t = SelectionTable(s, &a);
   if (!t || !s.engine) return false;
-  if (RefuseReadOnlyUi(s)) return true;
-  s.repeat_command.clear();
-  EndCopyMode(s);  // Excel: an insert or delete ends cut / copy mode
-  s.last_insert = AppState::LastInsert{};
   const uint32_t sheet = s.focus_sheet, id = t->id;
   std::vector<uint32_t> lines;  // the table's data rows or columns the selection takes, as indexes
   if (what == 1) {
@@ -2075,7 +2071,14 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   } else {
     for (uint32_t c = a.c0; c <= a.c1; ++c) lines.push_back(c - t->range.c0);
   }
-  if (lines.empty()) return true;  // the header or totals row alone: nothing (Excel 16, measured)
+  // the header or totals row alone: Ctrl+- does nothing, Ctrl+Shift+= takes them as cells and opens the Insert dialog
+  // (Excel 16, measured by keys 2026-12-05 in Excels of their own, key_diff seed 7913: Shift+Space on the header then
+  // Ctrl+Shift+= waits in a dialog; YCGrid did nothing)
+  if (lines.empty()) return !insert;
+  if (RefuseReadOnlyUi(s)) return true;
+  s.repeat_command.clear();
+  EndCopyMode(s);  // Excel: an insert or delete ends cut / copy mode
+  s.last_insert = AppState::LastInsert{};
   const char* label = what == 1 ? (insert ? TR("Insert Table Rows") : TR("Delete Table Rows"))
                                 : (insert ? TR("Insert Table Columns") : TR("Delete Table Columns"));
   s.engine->PostUser(label, [=](Document& d) {
@@ -2110,8 +2113,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
         what = 4;
       } else {
         const bool all_cols = ta.c0 == t->range.c0 && ta.c1 == t->range.c1;
-        TableRowsCols(s, insert, ta.Rows() > ta.Cols() && (insert || !all_cols) ? 2 : 1);
-        return;
+        if (TableRowsCols(s, insert, ta.Rows() > ta.Cols() && (insert || !all_cols) ? 2 : 1)) return;
       }
     }
   }
@@ -2862,6 +2864,7 @@ void FillSelection(AppState& s, int dir) {
   }
   const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
+   d.ui_fill = true;  // (a filtered sheet's rows hidden by hand are skipped too, as Excel's keys and ribbon do)
    for (const uint32_t sheet : group) {
    for (const Rect& a : each) {
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
@@ -2903,7 +2906,7 @@ void FillSelection(AppState& s, int dir) {
     } else if (dir == 2 && a.r0 == a.r1 && a.r1 + 1 < core::kMaxRows) {
       // one row takes the row below it, one column the column right of it (Excel 16, measured through ExecuteMso 2026-12-01)
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1}, dir);
-    } else if (const std::vector<Rect> runs = dir == 3 && d.S(sheet) && a.r0 < a.r1 && a.Rows() < core::kMaxRows ? engine::FilterShownRuns(*d.S(sheet), {a}) : std::vector<Rect>{a};
+    } else if (const std::vector<Rect> runs = dir == 3 && d.S(sheet) && a.r0 < a.r1 && a.Rows() < core::kMaxRows ? engine::FilterShownRuns(*d.S(sheet), {a}, true) : std::vector<Rect>{a};
                dir == 3 && !(runs.size() == 1 && runs[0] == a)) {
       // a filtered list: each run of rows it shows filled on its own, the hidden rows left; one column over two runs nothing
       // (Excel 16, measured through ExecuteMso 2026-12-01); the hidden rows were written over
@@ -2917,6 +2920,7 @@ void FillSelection(AppState& s, int dir) {
     }
    }
    }
+   d.ui_fill = false;
   });
   if (dir == 1) s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
 }
