@@ -3,6 +3,7 @@
 // days, weekdays, months and years, times, uneven series. Each row is a source in column A (or row 1), the fill and
 // the values Excel left in the whole destination, blank cells as "_".
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include "engine/rule_eval.h"
 #include "test_helpers.h"
@@ -663,6 +664,49 @@ TEST_CASE("a series works each value out from its start, to Excel 16's last bit;
   t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::Number(4), yc::engine::kSrcUser);
   t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, 3, 0}, true, 2, 2, -1, false, 0);
   CHECK(t.d.GetValue(t.sheet(), 1, 0).IsError());
+}
+
+TEST_CASE("A series of months or years from a time alone ends each month, and a block's line without a number empties (Excel 16, measured 2026-12-05)") {
+  const double t830 = 8.5 / 24;
+  struct Case {
+    int unit;
+    double step;
+    std::vector<double> days;  // the whole days of values 2, 3, ...
+  };
+  for (const Case& c : {Case{2, 7, {182, 397, 609, 821, 1035, 1247, 1461}}, Case{3, 0.5, {0, 335, 335, 700, 700, 1065, 1065}}}) {
+    yctest::Doc t;
+    t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::Number(t830), yc::engine::kSrcUser);
+    t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, static_cast<uint32_t>(c.days.size()), 0}, true, 2, c.unit, c.step, false, 0);
+    for (size_t k = 0; k < c.days.size(); ++k) {
+      INFO("unit " << c.unit << ", value " << k + 2);
+      CHECK(t.d.GetValue(t.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(c.days[k] + t830));
+    }
+  }
+  // A1:B8 by columns: a, 5, 3 beside 4, 4, 4 (data_diff seed 909)
+  yctest::Doc t;
+  t.Set("A1", "a");
+  t.Set("A2", "5");
+  t.Set("A3", "3");
+  for (const char* b : {"B1", "B2", "B3"}) t.Set(b, "4");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:B8"), true, 0, 0, 2, false, 0);
+  CHECK(t.V("A1").str() == "a");
+  CHECK(t.V("A2").IsEmpty());
+  CHECK(t.V("A3").IsEmpty());
+  CHECK(t.N("B8") == 18);
+  // no line goes anywhere (a growth by -1 toward 46100): the line stays
+  yctest::Doc u;
+  u.Set("A1", "a");
+  u.Set("A2", "8:30");
+  u.Set("B1", "4");
+  u.Set("B2", "4");
+  u.d.FillSeries(u.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, -1, true, 46100);
+  CHECK(u.N("A2") == Catch::Approx(t830));
+  // one line alone keeps its text and numbers
+  yctest::Doc w;
+  w.Set("A1", "a");
+  w.Set("A2", "5");
+  w.d.FillSeries(w.sheet(), yctest::Doc::Range("A1:A8"), true, 0, 0, 2, false, 0);
+  CHECK(w.N("A2") == 5);
 }
 
 TEST_CASE("A run of numbers among other seeds goes on from its trend line, not from its seeds (Excel 16, measured 2026-12-03)") {

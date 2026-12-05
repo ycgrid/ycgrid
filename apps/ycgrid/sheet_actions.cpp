@@ -726,6 +726,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       uint32_t ar = 0, ac = 0;
       if (const model::SpillRange* sp = ash->SpillAt(r, c, &ar, &ac)) target = sp->rect;
     }
+    // the array taken from one of its cells leaves the cells from its first one to the active cell selected, the active
+    // cell where it was (Excel 16, measured by keys 2026-12-05 over D1:D4 and a spilled F1:F3: D4 gives D1:D4, D2 D1:D2,
+    // F2 F1:F2, F1 F1; key_diff seed 7909)
+    auto select_from_array = [&s, target, r, c]() {
+      if (target.IsCell()) return;
+      render::GridView& v = s.FocusView();
+      if (v.sel.areas.size() != 1 || !v.sel.areas[0].IsCell()) return;
+      render::SelectRange(v, Rect{target.r0, target.c0, std::max(r, target.r0), std::max(c, target.c0)});
+      v.sel.act_r = r;
+      v.sel.act_c = c;
+    };
     std::string error;
     ArmCircularWarning(s);
     if (EngineBehind(s) && !s.in_request) {  // handed over, as an entry below (ApplyPendingCommit)
@@ -741,6 +752,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         pc->done = true;
       });
       e.active = false;
+      select_from_array();
       return;
     }
     const bool ok = s.engine->Call([&](Document& d) {
@@ -756,6 +768,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       return;
     }
     e.active = false;
+    select_from_array();
     return;
   }
   // a cell of a multi-cell array formula can't be changed on its own (like Excel)

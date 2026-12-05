@@ -4313,6 +4313,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
+      // a merged cell the copy cuts but whose first cell it holds is pasted as the part it took, merged when that is more
+      // than one cell (Excel 16, measured by data_diff: D2:F3 merged, C2:D3 copied to A1 merges B1:B2; a part without
+      // the first cell comes unmerged; seed 909). Keys can't copy part of one: the selection grows over it
+      if (const model::Sheet* ss = d.S(sheet); ss && !clip.cut_down && !ss->merges->empty()) {
+        const Rect cl = Clamp(*ss, r);
+        if (clip.rows == cl.Rows() && clip.cols == cl.Cols()) {
+          for (const Rect& mg : *ss->merges) {
+            if (cl.Contains(mg) || !cl.Contains(mg.r0, mg.c0)) continue;
+            const Rect part{mg.r0, mg.c0, std::min(mg.r1, cl.r1), std::min(mg.c1, cl.c1)};
+            if (part.IsCell()) continue;
+            clip.merges.push_back(Rect{part.r0 - cl.r0, part.c0 - cl.c0, part.r1 - cl.r0, part.c1 - cl.c0});
+          }
+        }
+      }
       // a destination that is a whole multiple of the source gets the source repeated (Excel behavior)
       // the block as selected: whole rows / columns, though the clip holds only their used part
       uint32_t rows = clip.rows, cols = clip.cols;

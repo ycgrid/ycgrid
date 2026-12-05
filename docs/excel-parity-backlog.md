@@ -45,6 +45,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
   tests/data/excel_keys_measured.json). Ctrl+9 over a whole column hides every row and Excel then selects its last
   cell (A1048576), where YCGrid keeps the column selected.
+- Enter inside A1:C4 from the merged B3:C4 to C1, then Right: Excel 16 goes to D3, along the row the keys came into
+  the merged cell by, though the active cell has left it; YCGrid goes to D1 (measured by keys 2026-12-05, key_diff
+  seed 7910, marked known).
 - Extend data range formats (File > Options > Advanced) under a column whose percent cells alternate with plain
   numbers and text (C3 and C5 in 0.00%, C4 a number, C6 text): Excel 16 gives 7 typed in C7 the percent format (0.07),
   though no three of the five rows above share it, and gives none to 7 typed in C6 under the same C3:C5 (measured by
@@ -240,7 +243,14 @@ These are not differences to fix; they stay:
   million cells; formulas that take one (`=SUM(B:B)`, `=B:B*2` beside the data) stay fast.
 - Inserting rows when the last row holds data grows the sheet past 1,048,576 rows (rows grow on demand, PLAN
   5.1); Excel refuses ("To prevent possible loss of data..."). Inserting columns that would push data past XFD is
-  refused, as in Excel.
+  refused, as in Excel. So a reference to row 1,048,576 moved down by inserted rows names row 1,048,577 (`=R[-1]C`
+  in A1 reads A1048576 and is `=A1048577` after a row inserted at 1), where Excel makes it `=#REF!` (measured
+  2026-12-05, macro_diff seed 450).
+- The last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the used range Go To Special searches) follows what the
+  sheet holds at once: after rows or columns are deleted or the last row cleared, Excel 16 keeps the old corner until
+  the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`
+  finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Ctrl+End on
+  an empty cell is one of Excel's best-known surprises, and nobody's work depends on it.
 - Before* events (`Workbook_BeforeSave`, `Worksheet_BeforeDoubleClick`...) act a few milliseconds after the click: the
   window never waits for Python, so a handler that hangs can't freeze a trading screen. The outcome is Excel's: the
   action waits for the handler's answer, and Cancel stops it.
@@ -275,6 +285,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 - A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
   second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
   (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
+- The text of a date and time a cell holds as Find and Replace read it (`LookIn:=xlFormulas`) follows Windows' short
+  date and long time formats: Taiwan's Excel reads 1/5/2026 8:30 as `2026/1/5  08:30:00 AM`, so `a` finds it and
+  Replace of `1` writes text; YCGrid reads `2026/1/5 8:30:00` (data_diff seed 909, measured 2026-12-05).
 - A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
   quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'

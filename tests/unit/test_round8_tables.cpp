@@ -920,6 +920,8 @@ TEST_CASE("AutoFormat As You Type knows a typed address as Excel does", "[hyperl
   CHECK(AutoLinkAddress("example.com").empty());
   CHECK(AutoLinkAddress("http:/x").empty());
   CHECK(AutoLinkAddress("buy 2 @ 150").empty());  // a space: not an address
+  CHECK(AutoLinkAddress("=[@Qty]").empty());  // a formula (pointed at in a table: key_diff seed 7910)
+  CHECK(AutoLinkAddress("=SUM(1,[@Name])").empty());
   CHECK(AutoLinkAddress("").empty());
 }
 
