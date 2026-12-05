@@ -527,8 +527,15 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
           }
         }
       };
-      double lo = point(0), hi = point(2);
+      double lo = point(0), hi = point(2), mid = rule.points >= 3 ? point(1) : 0;
       if (lo > hi) std::swap(lo, hi);  // a minimum above the maximum (Number 8 to 2): the same gradient over 2..8 (Excel)
+      // a midpoint outside them takes its place in order, the colors staying with the places: Percent 20 / 50 with the 50th
+      // percentile at 15 grades 15..200000..500000 (Excel 16, measured by data_diff seed 909)
+      if (rule.points >= 3) {
+        double p3[3] = {lo, mid, hi};
+        std::sort(p3, p3 + 3);
+        lo = p3[0], mid = p3[1], hi = p3[2];
+      }
       // the ends first, as Excel: at or above the maximum the maximum's color (all values equal, one value, a midpoint
       // equal to the maximum), at or below the minimum the minimum's color (a midpoint equal to the minimum)
       uint32_t col;
@@ -537,7 +544,6 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       } else if (x <= lo) {
         col = rule.colors[0];
       } else if (rule.points >= 3) {
-        const double mid = point(1);
         if (x <= mid) col = Lerp(rule.colors[0], rule.colors[1], mid > lo ? std::clamp((x - lo) / (mid - lo), 0.0, 1.0) : 1.0);
         else col = Lerp(rule.colors[1], rule.colors[2], hi > mid ? std::clamp((x - mid) / (hi - mid), 0.0, 1.0) : 0.0);
       } else {

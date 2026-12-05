@@ -3525,10 +3525,15 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   const bool to_stop = has_stop && (by_cols ? rect.Rows() : rect.Cols()) == 1;
   const uint32_t edge = by_cols ? s0->row_limit - rect.r0 : s0->col_limit - rect.c0;
   const uint32_t len = to_stop ? edge : static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
+  uint32_t extent = 0;  // the most values a line took
+  std::vector<uint32_t> no_start;  // the lines that don't start with a number
   for (uint32_t li = 0; li < lines && li < 16384; ++li) {
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
     const Value v0 = S(sheet)->GetValue(r0, c0);
-    if (!v0.IsNumeric()) continue;
+    if (!v0.IsNumeric()) {
+      no_start.push_back(li);
+      continue;
+    }
     const uint32_t style0 = S(sheet)->GetStyle(r0, c0);
     const double start = v0.AsDouble();
     double x = start;
@@ -3558,6 +3563,21 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
         } else if (unit == 1) {
           const int wd = formula::Weekday(day);  // 1 = Sunday, 7 = Saturday
           x = (steps != 0 ? AddWeekdays(day, static_cast<int64_t>(steps)) : wd == 7 ? day + 2 : wd == 1 ? day + 1 : day) + frac;
+        } else if (day == 0 && unit != 1) {
+          // a time alone is day 0, which Excel reads as the day before the first of month 0 of 1900: n months on is the
+          // last day of month n - 1 (Excel 16, measured: 8:30 by 7 months is 1900/6/30 8:30, 1901/1/31 8:30, 1901/8/31 8:30;
+          // by years 1900/11/30, 1901/11/30; back from it #NUM!; data_diff seed 909)
+          const double months = steps * (unit == 2 ? 1 : 12);
+          if (months < 0) {
+            bad = true;
+          } else if (months >= 2) {
+            const int mi = static_cast<int>(months) - 2;  // 0 = January 1900
+            const int ny = 1900 + mi / 12, nm = mi % 12 + 1;
+            bad = ny > 9999;
+            if (!bad) x = formula::DateSerial(ny, nm, formula::DaysInMonth(ny, nm)) + frac;
+          } else {
+            x = start;
+          }
         } else if (formula::SerialToYmd(day, &y, &mo, &dd)) {
           // like EDATE: 1/31 -> 2/28 -> 3/31
           const int total = y * 12 + (mo - 1) + static_cast<int>(steps) * (unit == 2 ? 1 : 12);
@@ -3581,12 +3601,29 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
     }
     if (vals.empty()) continue;
     const auto n = static_cast<uint32_t>(vals.size());
+    extent = std::max(extent, n);
     const Rect line = by_cols ? Rect{r0 + 1, c0, r0 + n, c0} : Rect{r0, c0 + 1, r0, c0 + n};
     WriteLine(*this, sheet, line, vals, by_cols);
     // date series: keep the start's number format
     if (type == 2 && style0) {
       const uint32_t fmt = wb_.styles->Get(style0).numfmt;
       if (fmt) ModifyStyle(sheet, line, [fmt](model::Style& st) { st.numfmt = fmt; });
+    }
+  }
+  // a line that doesn't start with a number is emptied after its first cell as far as the other lines went: its
+  // series has nothing to go on (Excel 16, measured by data_diff over two-line blocks: `a`, 5, 3 beside 4 and a step
+  // of 2 leaves `a` and blanks, where `a`, 5, 3 alone stay as they are; seed 909)
+  if (extent > 0) {
+    for (const uint32_t li : no_start) {
+      const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
+      const Rect line = by_cols ? Rect{r0 + 1, c0, r0 + extent, c0} : Rect{r0, c0 + 1, r0, c0 + extent};
+      const Sheet* sh = S(sheet);
+      bool any = false;
+      for (uint32_t k = 1; k <= extent && !any; ++k) {
+        const uint32_t r = by_cols ? r0 + k : r0, c = by_cols ? c0 : c0 + k;
+        any = !sh->IsEmptyCell(r, c);
+      }
+      if (any) ClearContents(sheet, line);
     }
   }
 }

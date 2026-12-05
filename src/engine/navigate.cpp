@@ -213,6 +213,8 @@ bool HasStructuredRef(std::string_view v) {
 
 std::string AutoLinkAddress(std::string_view t) {
   if (t.empty() || t.size() > 2000 || t.find_first_of(" \t\r\n") != std::string_view::npos) return {};
+  // a formula is no address: =[@Qty], pointed at in a table, became a mail link (key_diff seed 7910)
+  if (formula::LooksLikeFormula(t)) return {};
   std::string low(t);
   for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   auto starts = [&](std::string_view p) { return low.size() > p.size() && low.compare(0, p.size(), p) == 0; };

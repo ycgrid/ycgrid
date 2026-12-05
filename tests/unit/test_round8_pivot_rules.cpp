@@ -492,6 +492,22 @@ TEST_CASE("Round8 rules: color scales color their ends first, and a minimum abov
     CHECK((mid & 0xFF) <= 0x81);
     CHECK(FillOf(t, "A3") == 0x0000FF);
   }
+  {
+    // 3 colors, Number 0 to Number 50 with the 50th percentile (500,003.5) past the maximum: the points go in order,
+    // 0..50..500003.5, so 7 is 14% of the way to the midpoint's color (Excel 16, measured: data_diff seed 909)
+    yctest::Doc t;
+    t.Set("A2", "7");
+    t.Set("A4", "aapl");
+    t.Set("A6", "1000000");
+    auto r = scale("A1:A6", 3);
+    r.point_type[0] = 0;
+    r.point_value[0] = 0;
+    r.point_type[2] = 0;
+    r.point_value[2] = 50;
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(FillOf(t, "A2") == 0xDC2300);
+    CHECK(FillOf(t, "A6") == 0x0000FF);
+  }
 }
 
 TEST_CASE("Round8 rules: Cell Value equal to an error matches nothing, not the blank cells") {
