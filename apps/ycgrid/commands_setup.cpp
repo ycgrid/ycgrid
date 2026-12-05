@@ -291,6 +291,31 @@ void SyncCommandState(AppState& s) {
     enable("DeleteRows", !pr || pr->delete_rows);
     enable("DeleteColumns", !pr || pr->delete_columns);
     enable("DeleteCells", !pr || pr->delete_rows || pr->delete_columns);
+    // whole rows selected gray Insert / Delete Sheet Columns, whole columns Insert / Delete Sheet Rows, the whole sheet
+    // all four (Excel 16, measured through ExecuteMso 2026-12-05 over 2:3, 2:2,4:4, 2:1048576, B:C, B:B,D:D, A:XFD and
+    // the whole sheet, data_diff seed 910): Delete Sheet Columns over rows 2:3 emptied the whole sheet
+    {
+      const render::SelectMode mode = s.FocusView().sel.mode;
+      if (mode == render::SelectMode::Rows || mode == render::SelectMode::All) {
+        gray("InsertColumns");
+        gray("DeleteColumns");
+      }
+      if (mode == render::SelectMode::Cols || mode == render::SelectMode::All) {
+        gray("InsertRows");
+        gray("DeleteRows");
+      }
+      // a fill with no line to fill from: the active cell's area one column wide in column A grays Fill Right, one row
+      // in row 1 Fill Down, and the same at the sheet's far edges for Fill Left and Fill Up (Excel 16, measured through
+      // ExecuteMso 2026-12-05: A1:A2,C1:C2 grays Fill Right, C1:C2,A1:A2 doesn't)
+      const render::Selection& sel = s.FocusView().sel;
+      const model::Sheet* fsh = s.FocusSheet();
+      if (const Rect& a = sel.Active(); fsh && a.Contains(sel.act_r, sel.act_c)) {
+        if (a.Cols() == 1 && a.c0 == 0) gray("FillRight");
+        if (a.Rows() == 1 && a.r0 == 0) gray("FillDown");
+        if (a.Cols() == 1 && a.c1 >= fsh->col_limit - 1) gray("FillLeft");
+        if (a.Rows() == 1 && a.r1 >= fsh->row_limit - 1) gray("FillUp");
+      }
+    }
     // a table's rows and columns: only while the selection is in one (a protected sheet's tables don't change)
     const bool sel_table = !pr && SelectionTable(s) != nullptr;
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);

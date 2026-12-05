@@ -613,7 +613,8 @@ def mso(ws, excel_id, yc_id, M):
     if M is None:
         from yc import ui
 
-        ui.command(yc_id)
+        if not ui.command(yc_id):  # grayed: ExecuteMso raises for a command Excel grays
+            raise RuntimeError(f"{yc_id} is disabled")
         if ui.state().get("dialog_text"):  # a question: its default, as Excel's with DisplayAlerts off
             from yc import _conn
 
