@@ -739,6 +739,20 @@ class Round12Test(unittest.TestCase):
         self.assertFalse(ui.command("DeleteColumns"))
         self.assertEqual("Name", ws.Range("A1").Value)
 
+    def test_ctrl_shift_plus_on_a_tables_header_opens_the_insert_dialog(self):
+        # Excel 16 (measured by keys 2026-12-05, key_diff seed 7913): Shift+Space on a table's header row selects it,
+        # and Ctrl+Shift+= takes it as cells, the Insert dialog waiting; Ctrl+- there does nothing. YCGrid did nothing
+        from yc import _conn, ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40]]
+        ws.ListObjects.Add(1, ws.Range("A1:D3"), None, 1)
+        ws.Range("B1").Select()
+        _conn.current().request("ui.input", {"timeout_ms": 15000, "script": "m:2,2|w:2|k:s-Space|w:2|k:c-s-Equal|w:5"}, timeout=30)
+        self.assertEqual(8, ui.state().get("dialog"))  # Insert (cells)
+        _conn.current().request("ui.input", {"timeout_ms": 15000, "script": "k:Escape|w:3"}, timeout=30)
+        self.assertEqual("Name", ws.Range("A1").Value)
+
 
 if __name__ == "__main__":
     unittest.main()

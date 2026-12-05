@@ -521,6 +521,18 @@ TEST_CASE("Round8 rules: Cell Value equal to an error matches nothing, not the b
   CHECK_FALSE(Filled(t, "A1"));
   CHECK_FALSE(Filled(t, "A2"));
   CHECK_FALSE(Filled(t, "A3"));
+  // an error in the cell isn't "not equal" to an empty cell's 0 either (Excel 16, measured: data_diff seed 911)
+  yctest::Doc u;
+  u.Set("A1", "=NA()");
+  u.Set("A2", "=1/0");
+  u.Set("A3", "7");
+  auto ne = Rule(model::CfType::CellValue, "A1:A3");
+  ne.op = model::CmpOp::NotEqual;
+  ne.formula1 = "=$C$1";
+  u.d.AddCondFormat(u.sheet(), ne);
+  CHECK_FALSE(Filled(u, "A1"));
+  CHECK_FALSE(Filled(u, "A2"));
+  CHECK(Filled(u, "A3"));
 }
 
 // ---- data validation ----

@@ -326,7 +326,10 @@ std::string Lower(std::string_view s);  // ASCII lowercase
 bool WildFind(std::string_view pattern, std::string_view text, size_t from, bool whole, size_t* start, size_t* len);
 // rows an AutoFilter (or Advanced Filter) hides inside the areas are left out: each area becomes its runs of shown
 // rows (Excel's Copy, Delete, Fill Down and Ctrl+Enter act on the cells a filtered list shows)
-std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas);
+// every_hidden: what a person does on a filtered sheet (the ribbon, the keys) skips the rows hidden by hand too (Excel 16,
+// measured 2026-12-05: Bold, borders, number formats, Ctrl+D and Ctrl+R over A3:D5 with the filter on and row 4 hidden by
+// hand leave row 4), where the object model's writes reach them
+std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden = false);
 // does an area take part of a merged cell without all of it (Excel's object model refuses or skips such a write)
 bool CutsMerge(const model::Sheet& s, const Rect& area);
 // a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
@@ -1194,6 +1197,8 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // the fills of FillDownShown / FillRightShown come from the UI: a filtered sheet's rows hidden by hand are skipped too
+  bool ui_fill = false;
   // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
   // a table are three formulas, Excel 16, measured by keys 2026-12-01). Set around the writes
   bool no_calculated_fill = false;

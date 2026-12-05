@@ -7,6 +7,7 @@ too. YC_DATA_MARK=1 writes the marks again after a fixture was made."""
 import json
 import os
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +21,7 @@ FIXTURE = os.path.join(ROOT, "tests", "data", "excel_data_measured.json")
 
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
-class ExcelDataBase(unittest.TestCase):
+class ExcelDataBase:  # (a mixin: each test class names unittest.TestCase, so check_parallel runs it alone)
     @classmethod
     def setUpClass(cls):
         cls.proc = yc.launch(hidden=True, exe=EXE, lang="en")
@@ -32,7 +33,12 @@ class ExcelDataBase(unittest.TestCase):
         cls.proc.wait(10)
 
 
-class ExcelDataTest(ExcelDataBase):
+SHARDS = 4  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each
+
+
+class _ExcelData(ExcelDataBase):
+    shard = 0
+
     def test_each_operation_gives_excels_result(self):
         import data_diff
         from yc import excel
@@ -42,6 +48,8 @@ class ExcelDataTest(ExcelDataBase):
         ws = excel.ActiveSheet
         bad, good = [], []
         for n, c in enumerate(cases):
+            if n % SHARDS != self.shard:
+                continue
             got = json.loads(json.dumps(data_diff.one(ws, c["section"], c["q"], None)))
             ok = data_diff.same(c["r"], got)
             if not ok and not c.get("known"):
@@ -49,19 +57,49 @@ class ExcelDataTest(ExcelDataBase):
             elif ok and c.get("known"):
                 good.append(n)
         if os.environ.get("YC_DATA_MARK") == "1":
-            for n, *_ in bad:
-                cases[n]["known"] = 1
-            for n in good:
-                del cases[n]["known"]
-            data_diff.save_cases(FIXTURE, cases)
+            # the shards run side by side: each writes its own cases' marks into the file as it is then, under a lock
+            lock = FIXTURE + ".lock"
+            while True:
+                try:
+                    fd = os.open(lock, os.O_CREAT | os.O_EXCL)
+                    break
+                except FileExistsError:
+                    time.sleep(0.2)
+            try:
+                with open(FIXTURE, encoding="utf-8") as fh:
+                    cases = json.load(fh)
+                for n, *_ in bad:
+                    cases[n]["known"] = 1
+                for n in good:
+                    cases[n].pop("known", None)
+                data_diff.save_cases(FIXTURE, cases)
+            finally:
+                os.close(fd)
+                os.remove(lock)
             print(len(bad), "marked known,", len(good), "no longer")
             return
         self.assertEqual([], [f"{n} {s}: {json.dumps(q)[:160]} excel {json.dumps(e)[:200]} yc {json.dumps(g)[:200]}" for n, s, q, e, g in bad][:10],
-                         f"{len(bad)} of {len(cases)} differ from Excel")
+                         f"{len(bad)} of shard {self.shard}'s cases differ from Excel")
         self.assertEqual([], good, "known cases that match now: run with YC_DATA_MARK=1")
 
 
-class ExcelRulesTest(ExcelDataBase):
+class ExcelDataTest0(_ExcelData, unittest.TestCase):
+    shard = 0
+
+
+class ExcelDataTest1(_ExcelData, unittest.TestCase):
+    shard = 1
+
+
+class ExcelDataTest2(_ExcelData, unittest.TestCase):
+    shard = 2
+
+
+class ExcelDataTest3(_ExcelData, unittest.TestCase):
+    shard = 3
+
+
+class ExcelRulesTest(ExcelDataBase, unittest.TestCase):
     def test_fills_over_merged_cells(self):
         """FillDown / Right / Up / Left over merged cells, 374 measured in Excel 16 (the grid is 10 * row + column)."""
         from yc import excel

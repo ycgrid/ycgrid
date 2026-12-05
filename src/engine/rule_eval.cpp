@@ -351,6 +351,9 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // an operand that is an error (=1/0) matches no cell, not even a blank one (Excel)
       const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
       if (a.IsError() || (two && b.IsError())) return false;
+      // an error in the cell matches no comparison, Not Equal To and Not Between too (Excel 16, measured over 25 rules:
+      // #N/A not equal to =$C$1, an empty cell, was highlighted; data_diff seed 911)
+      if (v.IsError()) return false;
       // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
       // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
       // 2026-12-03 over 56 rules, data_diff seed 906)
