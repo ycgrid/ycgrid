@@ -613,7 +613,8 @@ def mso(ws, excel_id, yc_id, M):
     if M is None:
         from yc import ui
 
-        ui.command(yc_id)
+        if not ui.command(yc_id):  # grayed: ExecuteMso raises for a command Excel grays
+            raise RuntimeError(f"{yc_id} is disabled")
         if ui.state().get("dialog_text"):  # a question: its default, as Excel's with DisplayAlerts off
             from yc import _conn
 
@@ -768,17 +769,26 @@ CMDS = {
     "SheetRowsDelete": "DeleteRows", "SheetColumnsDelete": "DeleteColumns", "FillDown": "FillDown", "FillRight": "FillRight", "FillUp": "FillUp", "FillLeft": "FillLeft",
     "RowsHide": "HideRows", "ColumnsHide": "HideColumns", "RowsUnhide": "UnhideRows", "ColumnsUnhide": "UnhideColumns",
 }
-CMD_FORMAT = [c for c in CMDS if not c.startswith(("Sheet", "Fill", "Rows", "Columns"))]
+# the ribbon's toggles: through ExecuteMso a hidden Excel follows the ribbon's last drawn state, which nothing redraws
+# there, not the selection (a second Center kept a cell centered, data_diff seed 906): they are measured by keys
+# (key_diff), never drawn here. The cases kept from before still replay through CMDS
+TOGGLES = {"Bold", "Italic", "Underline", "UnderlineDouble", "Strikethrough", "AlignLeft", "AlignCenter", "AlignRight", "AlignTopExcel",
+           "AlignMiddleExcel", "AlignBottomExcel", "WrapText", "MergeCenter"}
+CMD_DRAWN = [c for c in CMDS if c not in TOGGLES]
+CMD_FORMAT = [c for c in CMD_DRAWN if not c.startswith(("Sheet", "Fill", "Rows", "Columns"))]
 
 
 def mk_cmd(rng):
+    state = rng.choice(["list", "list", "merged", "table", "filter", "fmt"])
     n = rng.randint(1, 4)
     steps = []
+    # (in a table the ribbon's Delete Sheet Rows / Columns open a question ExecuteMso waits on: the probe hung)
+    drawn = [c for c in CMD_DRAWN if state != "table" or not c.endswith("Delete")]
     for _ in range(n):
-        c = rng.choice(list(CMDS) if rng.random() < 0.5 else CMD_FORMAT)
+        c = rng.choice(drawn if rng.random() < 0.5 else CMD_FORMAT)
         sels = ["B2", "B2:C4", "A1:D6", "C3", "B2:B5", "A3:D3", "E5:F6", "B3:C4", "A1:D1", "B2,D4", "A1:A2,C1:C2"]
-        steps.append([rng.choice(sels if c.startswith("Merge") else sels + ["2:3", "B:C"]), c])  # (Excel merges a million rows for minutes)
-    return {"state": rng.choice(["list", "list", "merged", "table", "filter", "fmt"]), "steps": steps}
+        steps.append([rng.choice(sels if "erge" in c else sels + ["2:3", "B:C"]), c])  # (Excel merges or unmerges a million rows for minutes)
+    return {"state": state, "steps": steps}
 
 
 def run_cmd(ws, q, M):
@@ -830,20 +840,35 @@ def cases_of(section, seed, count):
     return [SECTIONS[section][0](random.Random(f"{section}/{seed}/{i}")) for i in range(count)]
 
 
+HANG_SECONDS = 120  # a case Excel spends longer on (a question ExecuteMso waits on, minutes over whole lines) is hung
+
+
+def excel_pid(hwnd):
+    import ctypes
+
+    pid = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return pid.value
+
+
 def run(side, out, args):
     xl = proc = None
+    hwnd = 0
     if side == "excel":
         sys.path.insert(0, args.comtypes)
         import comtypes.client
         from comtypes.automation import VARIANT
 
         missing = VARIANT.missing
-        xl = comtypes.client.CreateObject("Excel.Application", dynamic=True)
-        xl.DisplayAlerts = False
-        xl.EnableAnimations = False
-        wb = xl.Workbooks.Add()
-        ws = wb.Worksheets(1)
-        hwnd = int(xl.Hwnd)
+
+        def start():
+            x = comtypes.client.CreateObject("Excel.Application", dynamic=True)
+            x.DisplayAlerts = False
+            x.EnableAnimations = False
+            w = x.Workbooks.Add()
+            return x, w, w.Worksheets(1), int(x.Hwnd)
+
+        xl, wb, ws, hwnd = start()
     else:
         import yc
         from yc import excel
@@ -861,7 +886,29 @@ def run(side, out, args):
         for section in (list(given) if given else args.sections):
             rec = []
             for q in given[section] if given else cases_of(section, args.seed, args.cases):
-                rec.append({"q": q, "r": one(ws, section, q, missing)})
+                if xl is None:
+                    rec.append({"q": q, "r": one(ws, section, q, missing)})
+                    continue
+                # a watchdog ends an Excel that answers nothing, and the cases go on in a new one: a question
+                # ExecuteMso waited on hung a whole run's Excel side for an hour (data_diff seed 908, cmd section)
+                import threading
+
+                fired = []
+                pid = excel_pid(hwnd)
+                timer = threading.Timer(HANG_SECONDS, lambda: (fired.append(1), os.system(f"taskkill /F /PID {pid} >nul 2>nul")))
+                timer.start()
+                try:
+                    r = one(ws, section, q, missing)
+                except Exception as e:  # noqa: BLE001
+                    if not fired:
+                        raise
+                    r = {"error": str(e)[:100]}
+                timer.cancel()
+                if fired:
+                    print("hung:", section, json.dumps(q)[:200], flush=True)
+                    r = {"hung": True}
+                    xl, wb, ws, hwnd = start()
+                rec.append({"q": q, "r": r})
             res[section] = rec
             print(section, len(rec), flush=True)
             with open(out, "w", encoding="utf-8") as fh:
@@ -872,11 +919,7 @@ def run(side, out, args):
                 wb.Close(False)
                 xl.Quit()
             except Exception:  # noqa: BLE001
-                import ctypes
-
-                pid = ctypes.c_ulong()
-                ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
-                os.system(f"taskkill /F /PID {pid.value} >nul 2>nul")
+                os.system(f"taskkill /F /PID {excel_pid(hwnd)} >nul 2>nul")
         elif proc is not None:
             proc.terminate()
 
@@ -896,7 +939,7 @@ def fixture(out, files):
         for section, rec in data.items():
             for x in rec:
                 key = section + json.dumps(x["q"])
-                if key in seen:
+                if key in seen or (isinstance(x["r"], dict) and x["r"].get("hung")):
                     continue
                 seen.add(key)
                 cases.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
@@ -917,6 +960,9 @@ def reset(ws):
     ws.Cells.ClearOutline()
     ws.Cells.Clear()
     ws.Cells.EntireRow.Hidden = False
+    # and the columns: a command case (Hide Columns over E5:F6) left E:F hidden, and the region cases replayed after it
+    # in a shard of tests.test_excel_data went from E3 past them to XFD3 (measured in another order, Excel never met it)
+    ws.Cells.EntireColumn.Hidden = False
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
     if type(ws).__module__.startswith("yc") and ws.RowLimit > 1048576:
@@ -950,7 +996,8 @@ def compare(a, b, limit, width):
     for section in ea:
         if section not in yb:
             continue
-        diff = [(x["q"], x["r"], y["r"]) for x, y in zip(ea[section], yb[section]) if not same(x["r"], y["r"])]
+        hung = lambda r: isinstance(r, dict) and r.get("hung")  # noqa: E731 (a case Excel hung on: not measured)
+        diff = [(x["q"], x["r"], y["r"]) for x, y in zip(ea[section], yb[section]) if not hung(x["r"]) and not same(x["r"], y["r"])]
         print(f"== {section}: {len(diff)} of {len(ea[section])} differ")
         for q, x, y in diff[:limit]:
             print("  ", json.dumps(q, ensure_ascii=False)[:width])

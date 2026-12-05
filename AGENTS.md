@@ -314,8 +314,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
   its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
   YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
-  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back). A case that passes alone and
+  and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back); columns a command case hid
+  sent End(xlToRight) to XFD once the replay ran in shards, in another order than measured (reset unhides them). A case that passes alone and
   fails in the replay is such state: run the replay from the start up to it before marking it known.
+  Some of it survives a new sheet: `Range.DataSeries` run case after case wrote #NUM! now and then into a series'
+  second cell (5, 5 by 1 gave 5, #NUM!, 7), on the shared sheet and on sheets of their own alike, never in an Excel
+  of its own (data_diff seed 910: 5 of 9 differences; written into the fixture, they were Excel's "results"). A
+  difference that looks like noise is measured again in a fresh Excel (`--queries` with that case alone).
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
@@ -634,6 +639,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   script's next key waits for it, as typing ahead does in Excel), what is asked every frame is posted and shown
   when its answer comes. Time a key a frame after a heavy step, not only on an idle engine
   (`test_live.UserFlowTest.test_keys_that_ask_the_engine_keep_the_screen_live_while_it_works`).
+- A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
+  loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
+  still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame
+  (`SpellUi::scanning`) or to a thread, with something on screen saying it is working.
 - Work that grows with the selection doesn't run on the UI thread for every key when nothing needs it yet: Ctrl+C of a
   million rows wrote their text out (1.5 s) for a clipboard nobody read. A large copy promises its text
   (`SetClipboardData(CF_UNICODETEXT, nullptr)`, written in `WM_RENDERFORMAT`) and keeps out of Windows' clipboard
@@ -673,7 +682,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
   Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
-  entry writes (a table's growth, a link) whether its own check is the entry's.
+  entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
+  cell's own is measured per format, not per kind: the system date and time formats (m/d/yyyy, h:mm, h:mm:ss, h:mm
+  AM/PM) keep theirs whatever is typed, while mmm-yy, mm:ss and [h]:mm:ss give way (`TypedFormatReplaces`); a test
+  had claimed "5% typed into a m/d/yyyy cell shows 5%" as Excel's without a measurement (data_diff seed 908).
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
@@ -717,7 +729,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (measured, `data14_` to `data16_` cases): one value or formula written, `ClearContents`, `Clear`, formats, `Replace`,
   `FillDown`, `FillRight` and `Rows.Delete` touch the rows it shows (a formula moved to each run of them); deleting
   cells shifted up takes the shown rows whole, and inserting cells that shift the list is refused. Rows hidden by
-  hand get everything. An array of values and `Copy Destination` are their own rules. A table other than the first
+  hand get everything from the object model, and nothing from a person while the filter is on: the ribbon's formats
+  and Ctrl+D / Ctrl+R skip every hidden row then (`FilterShownRuns(..., true)`, `Document::ui_fill`; Bold over A3:D5
+  with row 4 hidden by hand, measured 2026-12-05). Measure a filtered list's rule both ways. An array of values and `Copy Destination` are their own rules. A table other than the first
   filters with its own `Table::filter`, not the sheet's: `FilterShownRuns` reads both, and a new rule about filtered
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it
@@ -954,6 +968,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   numbers, currency, percentages, dates and times in their own formats don't join; texts of one series; a formula
   ends a run and is only copied), each going on by its own step: 103 of 300 random fills differed from Excel while
   the lane was taken as one series or a formula stopped it. Test fills that mix kinds, not only one kind a lane.
+  Blanks are part of the rule: those around the numbers repeat in their places and the series is the numbers' own
+  span (its period), and a run with blanks inside, among other seeds, goes on as that run alone (`PlanFillLane` on
+  the span). Taken by their places in the whole lane, or as numbers in order, 18 of 33 lanes with blanks differed
+  (macro_diff seed 437): measure a rule over blanks before, inside and after the seeds, not only between them.
 - AutoFill of dates by a unit (Fill Months, Years, Weekdays) moves seeds that aren't a series in it one unit a round
   (the first by the unit, the others by as many days); blanks repeat and don't split a series. Test fills with two
   or more seeds, with blanks, and with each fill type, against Excel's measured results (`test_basics_fill.cpp`).
@@ -1350,6 +1368,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   borders), a format of all columns but a few rows goes through the columns' styles (`ModifyAllButRows`), and inside
   borders on whole columns are every cell's top and bottom (measured). A style for each of a million rows made the
   next format of whole columns give every crossing cell a style of its own: 17 billion, a freeze.
+- A format written to a cell makes it used even when the cell looks the same after it (Excel keeps a record of it):
+  `ModifyStyle` leaves such a cell its own Normal (`kStyleOwnNormal`), except where Excel writes none (the Normal
+  style, the facing borders a line set clears: `marks_used`), and never takes away a record the cell had. Measured
+  by UsedRange after 16 formats that change nothing (macro_diff seed 431). Cells that reach the last row (column)
+  past more lines than lie before them are formatted by Excel as whole columns (rows), and only the cells before them
+  get records, so the used range ends the line before them (`ModifyAllButRows` / `ModifyAllButCols` with `mark`; a run of line styles to the
+  sheet's edge counts to the line before it, `Sheet::LastStyledLine`): formatted cell by cell, Alt+; and a format of
+  the visible cells sent End Home to XFD1048576 (key_diff seed 7901). Measure a rule about cells over shapes that
+  reach the sheet's edges, not only over a cell in the middle.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
@@ -1467,6 +1494,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A range-for over `cond ? *list : std::vector<T>{}` loops over a copy of the list: a pointer kept to an element
   dangles after the loop (a slicer "found" that way made Report Connections fail). Use a static empty list's reference.
 - `near` and `far` are macros in `windows.h`: never name a variable so.
+- A `std::thread` member that one function assigns and another joins is touched by one thread only: the Python
+  host's reader thread was started by the UI thread for a formula and by a thread of its own for `host.restart` at
+  once, and assigning a joinable `std::thread` calls `std::terminate` (chaos seed 9042). Every start and stop of the
+  host runs on the UI thread (the UI queue, `OnUi`), and `StartHost` asserts it.
 - A recursion guard counted in levels holds only for the frame size it was tried with: the parser's 128 levels fit a
   release build's stack and overflowed a debug build's 1 MB (each level several KB there), so the unit test of
   =((((...)))) ended the process. The parser also stops at a stack budget measured from its first frame, so a check

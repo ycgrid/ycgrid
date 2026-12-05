@@ -232,7 +232,7 @@ std::vector<Rect> FormatAreas(AppState& s) {
     // (cells selected before the lines: the lines cut merged cells as cells do, and they are formatted; Excel 16, measured
     // by keys 2026-12-01: A1 and Ctrl+click on column B's header, Ctrl+B over B3:C4 merged makes B3:B4 bold)
     const bool lines_first = areas.size() == 1 || areas[0].c1 >= core::kMaxCols - 1 || areas[0].r1 >= sh->row_limit - 1 || CutsMerge(*sh, {areas[0]});
-    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas));
+    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
   }
   return areas;
 }
@@ -726,6 +726,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       uint32_t ar = 0, ac = 0;
       if (const model::SpillRange* sp = ash->SpillAt(r, c, &ar, &ac)) target = sp->rect;
     }
+    // the array taken from one of its cells leaves the cells from its first one to the active cell selected, the active
+    // cell where it was (Excel 16, measured by keys 2026-12-05 over D1:D4 and a spilled F1:F3: D4 gives D1:D4, D2 D1:D2,
+    // F2 F1:F2, F1 F1; key_diff seed 7909)
+    auto select_from_array = [&s, target, r, c]() {
+      if (target.IsCell()) return;
+      render::GridView& v = s.FocusView();
+      if (v.sel.areas.size() != 1 || !v.sel.areas[0].IsCell()) return;
+      render::SelectRange(v, Rect{target.r0, target.c0, std::max(r, target.r0), std::max(c, target.c0)});
+      v.sel.act_r = r;
+      v.sel.act_c = c;
+    };
     std::string error;
     ArmCircularWarning(s);
     if (EngineBehind(s) && !s.in_request) {  // handed over, as an entry below (ApplyPendingCommit)
@@ -741,6 +752,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         pc->done = true;
       });
       e.active = false;
+      select_from_array();
       return;
     }
     const bool ok = s.engine->Call([&](Document& d) {
@@ -756,6 +768,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       return;
     }
     e.active = false;
+    select_from_array();
     return;
   }
   // a cell of a multi-cell array formula can't be changed on its own (like Excel)
@@ -834,6 +847,9 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return;
       }
     }
+    // the fill can make a circular reference as a typed one does (=A1 Ctrl+Entered over A:A: Excel 16 warns, measured by
+    // keys 2026-12-05, key_diff seed 7912); this path returned before arming the check
+    ArmCircularWarning(s);
     s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
@@ -866,6 +882,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // Extend data range formats and formulas: a value typed in the row under a list (Excel's, in the typing's step)
   // (not over something: 7 typed over =SUM(C2:C6) extends nothing, measured by keys 2026-12-01)
   const bool extend = !array && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
+  const bool whole_rows = array && s.FocusView().sel.mode == render::SelectMode::Rows;
   auto work = [=](Document& d, std::string* error) {
     d.defer_table_growth = defer_growth;
     d.Begin(label);
@@ -921,8 +938,13 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
         d.FillFrom(sheet, fr, fc, fill);
         FillEntryFormat(d, sheet, fr, fc, fmt_before, fill);
+        d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
+      // whole rows grow no table, the header row among them (Excel 16, measured by keys 2026-12-04: Ctrl+Enter over rows
+      // 1:2 beside a table in A1:D6 leaves it A1:D6 and E1 holds the entry; key_diff seed 7905). The areas were cut to
+      // the used columns above, and the part beside the table grew it by a column
+      if (whole_rows) d.DropDeferredGrowth();
     }
     d.Commit();
     d.GrowDeferredTables();
@@ -1060,11 +1082,24 @@ void SelectSpecial(AppState& s, int kind, int values) {
       }
       if (!hidden) return;
       from.assign(1, Rect{0, 0, sh->row_limit - 1, sh->col_limit - 1});
-    } else if (from.size() == 1) {
-      from[0] = within;
+    } else if (from.size() == 1 && view.sel.mode == render::SelectMode::Cells && !(from[0].r0 == 0 && from[0].r1 >= sh->row_limit - 1) &&
+               !(from[0].c0 == 0 && from[0].c1 >= sh->col_limit - 1)) {
+      from[0] = within;  // (whole rows and columns stay as selected: they never grow over the merged cells they cut)
     }
+    // an area without a hidden row or column in it is its own shown cells, whatever merged cells it cuts (Excel 16,
+    // measured by keys 2026-12-05, key_diff seed 7912: A:A through A3:B4 merged stays A:A; it grew to A:B)
+    auto hides = [](const model::DimIndex& dim, uint32_t a, uint32_t b) {
+      for (const auto& e : dim.Entries()) {
+        if (e.size == 0 && e.index >= a && e.index <= b) return true;
+      }
+      return false;
+    };
     std::vector<Rect> shown;
     for (const Rect& f : from) {
+      if (!hides(*sh->rows, f.r0, f.r1) && !hides(*sh->cols, f.c0, f.c1)) {
+        shown.push_back(f);
+        continue;
+      }
       std::vector<Rect> part = engine::SpecialCells(*sh, f, sk, values);
       shown.insert(shown.end(), part.begin(), part.end());
     }
@@ -1087,7 +1122,8 @@ void SelectSpecial(AppState& s, int kind, int values) {
     sel.anc_r = sel.act_r;
     sel.anc_c = sel.act_c;
     sel.mode = render::SelectMode::Cells;
-    render::NormalizeWholeSelection(view, *sh);
+    // (the shown cells of the lines selected, not lines given by an address: they take in no merged cell they cut)
+    render::NormalizeWholeSelection(view, *sh, false);
     render::EnsureVisible(*sh, view, sel.act_r, sel.act_c);
     return;
   }
@@ -1166,7 +1202,8 @@ std::string CircularStatusText(const AppState& s) {
 // the status bar then names the cell
 void CheckCircularWarning(AppState& s) {
   if (!s.circ_check || !s.snap) return;
-  if (s.snap->version <= s.circ_after || s.snap->calculating) {
+  // (a fill posted to the engine finishes several snapshots later: the first one is no answer)
+  if (s.snap->version <= s.circ_after || s.snap->calculating || EngineBehind(s)) {
     ui::RequestRedrawIn(1.0 / 30);
     return;
   }
@@ -2026,10 +2063,6 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   Rect a{};
   const model::Table* t = SelectionTable(s, &a);
   if (!t || !s.engine) return false;
-  if (RefuseReadOnlyUi(s)) return true;
-  s.repeat_command.clear();
-  EndCopyMode(s);  // Excel: an insert or delete ends cut / copy mode
-  s.last_insert = AppState::LastInsert{};
   const uint32_t sheet = s.focus_sheet, id = t->id;
   std::vector<uint32_t> lines;  // the table's data rows or columns the selection takes, as indexes
   if (what == 1) {
@@ -2038,7 +2071,14 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   } else {
     for (uint32_t c = a.c0; c <= a.c1; ++c) lines.push_back(c - t->range.c0);
   }
-  if (lines.empty()) return true;  // the header or totals row alone: nothing (Excel 16, measured)
+  // the header or totals row alone: Ctrl+- does nothing, Ctrl+Shift+= takes them as cells and opens the Insert dialog
+  // (Excel 16, measured by keys 2026-12-05 in Excels of their own, key_diff seed 7913: Shift+Space on the header then
+  // Ctrl+Shift+= waits in a dialog; YCGrid did nothing)
+  if (lines.empty()) return !insert;
+  if (RefuseReadOnlyUi(s)) return true;
+  s.repeat_command.clear();
+  EndCopyMode(s);  // Excel: an insert or delete ends cut / copy mode
+  s.last_insert = AppState::LastInsert{};
   const char* label = what == 1 ? (insert ? TR("Insert Table Rows") : TR("Delete Table Rows"))
                                 : (insert ? TR("Insert Table Columns") : TR("Delete Table Columns"));
   s.engine->PostUser(label, [=](Document& d) {
@@ -2073,8 +2113,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
         what = 4;
       } else {
         const bool all_cols = ta.c0 == t->range.c0 && ta.c1 == t->range.c1;
-        TableRowsCols(s, insert, ta.Rows() > ta.Cols() && (insert || !all_cols) ? 2 : 1);
-        return;
+        if (TableRowsCols(s, insert, ta.Rows() > ta.Cols() && (insert || !all_cols) ? 2 : 1)) return;
       }
     }
   }
@@ -2097,8 +2136,11 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     if (sh && areas.size() > 1) {
       bool rows = false, cols = false;
       for (const Rect& x : areas) {
-        rows = rows || (x.c0 == 0 && x.c1 >= sh->col_limit - 1 && !(x.r0 == 0 && x.r1 >= sh->row_limit - 1));
-        cols = cols || (x.r0 == 0 && x.r1 >= sh->row_limit - 1 && !(x.c0 == 0 && x.c1 >= sh->col_limit - 1));
+        // (the whole sheet counts as both: B:C with 1:1048576, as Shift+Space gives over a merged cell down every row,
+        // changes nothing and says nothing either, measured by keys 2026-12-05; it said "overlapping selections")
+        const bool all_r = x.r0 == 0 && x.r1 >= sh->row_limit - 1, all_c = x.c0 == 0 && x.c1 >= sh->col_limit - 1;
+        rows = rows || (all_c && (!all_r || areas.size() > 1));
+        cols = cols || (all_r && (!all_c || areas.size() > 1));
       }
       if (rows && cols) return;
     }
@@ -2188,6 +2230,10 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   });
   if (order.size() > 1) s.last_insert.active = false;
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets too (Excel)
+  // the whole sheet deleted: its columns too, whose widths and hidden columns go with them (Excel 16, measured by keys
+  // 2026-12-05: column C hidden comes back after Ctrl+- over the whole sheet; key_diff seed 7907)
+  // (a filter hiding rows: only the rows it shows go, the columns stay, measured: key_diff fixture case 4210)
+  const bool whole_sheet = !insert && what == 1 && sh && areas.size() == 1 && all_rows && all_cols && !engine::FilterHidesRows(*sh);
   s.engine->PostUser(label, [=](Document& d) {
     // every area of every grouped sheet is asked first: one refused refuses the command, as in Excel (the first areas
     // were deleted, then a later one refused with a message: a change half made)
@@ -2206,6 +2252,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
           case 1:
             if (insert) d.InsertRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
             else d.DeleteRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
+            if (whole_sheet) d.DeleteCols(g, 0, core::kMaxCols);
             break;
           case 2:
             if (insert) d.InsertCols(g, x.c0, static_cast<uint32_t>(x.Cols()));
@@ -2410,7 +2457,17 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // (one total of its column alone beside isn't the row's number: C8 beside =SUM(B2:B7) is =SUM(C2:C7), beside two D8 is
     // =SUM(B8:C8))
     const bool beside = c > 0 && any_number(r, c - 1) && (!(total_of(r, c - 1) & 1) || (c > 1 && any_number(r, c - 2)));
-    if (!above && beside) p = propose(r, c, false);
+    // a total right above (=SUM of its own column or any other) isn't a number to go on from: the row's numbers come first,
+    // past blanks, and only a row without any adds the totals above (Excel 16, measured by keys 2026-12-04: C4 under
+    // =SUM(C1:C2), or C2 under =SUM(B:B), beside A:B is =SUM(A4:B4); F2 under =SUM(E:E) beside D2 and an empty E2
+    // =SUM(D2:E2); key_diff seed 7902)
+    // A total of its own row above is a number for the column when another number is above it (E6 under E3:E5's row
+    // totals is =SUM(E3:E5)), and alone it is a total too (C2 under C1's =SUM(A1:B1) beside A2:B2 is =SUM(A2:B2), C3
+    // under two of them =SUM(C1:C2); a column's total above it is no number for that: Excel 16, measured by keys
+    // 2026-12-04, key_diff seed 7903)
+    const int kind_above = r > 0 && any_number(r - 1, c) ? total_of(r - 1, c) : 0;
+    const bool total_above = (kind_above & 1) || (kind_above == 2 && (r < 2 || !any_number(r - 2, c) || (total_of(r - 2, c) & 1)));
+    if (total_above || (!above && beside)) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);
     // right under a table's column of text: its total all the same (Excel 16, measured by keys 2026-12-01: A7 under Name is
@@ -2540,6 +2597,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // first number on (Excel 16, measured by keys 2026-12-01: A3 active, columns B:D of A1:D6 are =SUM(B2:B3) in B7, G4
   // active in 4:4 is =SUM(B4:F4) in G4; from row 1 or 2 they go to the sheet's last row)
   const bool full_cols = sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit, full_rows = sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit;
+  bool cut_at_active = false;
   if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
     Rect cut = sel;
     if (full_cols) cut.r1 = v.act_r;
@@ -2549,7 +2607,18 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
       if (numeric(rr, cc)) first = std::min(first, full_cols ? rr : cc);
       return false;
     });
-    if (first < (full_cols ? cut.r1 : cut.c1)) sel = cut;
+    // counted from the first line when nothing above the first number is a label: B:B with B2 active over an empty B1
+    // and a number in B2 is =SUM(B1:B2) under it (Excel 16, measured by keys 2026-12-05, key_diff seed 7906), where
+    // a label in B1 sends the totals to the sheet's last row
+    const uint32_t start = full_cols ? cut.r0 : cut.c0;
+    if (first != UINT32_MAX && first > start && full_cols && cut.c0 == cut.c1) {  // (one column: measured so)
+      const Rect above = full_cols ? Rect{cut.r0, cut.c0, first - 1, cut.c1} : Rect{cut.r0, cut.c0, cut.r1, first - 1};
+      if (!any_in(above, [&](uint32_t rr, uint32_t cc) { return sh->GetValue(rr, cc).IsString(); })) first = start;
+    }
+    if (first < (full_cols ? cut.r1 : cut.c1)) {
+      sel = cut;
+      cut_at_active = true;
+    }
   }
   // (earlier totals count as empty: they are redone; with a blank in the one row or column selected they are numbers unless
   // they total it, and those too when nothing else is there: E6:E7 with a total in E6 is =SUM(E6) in E7, measured)
@@ -2682,6 +2751,14 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
         out.push_back({core::CellPos{static_cast<uint32_t>(tr), c}, col_total(c, a.r0, a.r1)});
       }
       grown.r1 = a.r1 + 1;
+    } else if (cut_at_active && full_cols && a.c0 == a.c1 && a.r1 > a.r0) {
+      // whole columns cut at the active row with every row under it filled: the active row takes the totals of the rows
+      // above it (Excel 16, measured by keys 2026-12-05: 7 Ctrl+Entered down D:D, Alt+= with D6 active is =SUM(D1:D5)
+      // in D6; key_diff seed 7906)
+      for (uint32_t c = a.c0; c <= cols_to(a.c1); ++c) {
+        if (c != a.c0 && !col_any(c, a.r0, a.r1 - 1, numeric)) continue;
+        out.push_back({core::CellPos{a.r1, c}, col_total(c, a.r0, a.r1 - 1)});
+      }
     }
   } else if (const int64_t tc = free_col(int64_t{a.c1} + 1, a.r0, a.r0); tc >= 0) {
     out.push_back({core::CellPos{a.r0, static_cast<uint32_t>(tc)}, row_total(a.r0, a.c0, a.c1)});
@@ -2787,6 +2864,7 @@ void FillSelection(AppState& s, int dir) {
   }
   const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
+   d.ui_fill = true;  // (a filtered sheet's rows hidden by hand are skipped too, as Excel's keys and ribbon do)
    for (const uint32_t sheet : group) {
    for (const Rect& a : each) {
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
@@ -2828,7 +2906,7 @@ void FillSelection(AppState& s, int dir) {
     } else if (dir == 2 && a.r0 == a.r1 && a.r1 + 1 < core::kMaxRows) {
       // one row takes the row below it, one column the column right of it (Excel 16, measured through ExecuteMso 2026-12-01)
       if (!d.CutsMerge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1})) d.FillEdge(sheet, Rect{a.r0, a.c0, a.r1 + 1, a.c1}, dir);
-    } else if (const std::vector<Rect> runs = dir == 3 && d.S(sheet) && a.r0 < a.r1 && a.Rows() < core::kMaxRows ? engine::FilterShownRuns(*d.S(sheet), {a}) : std::vector<Rect>{a};
+    } else if (const std::vector<Rect> runs = dir == 3 && d.S(sheet) && a.r0 < a.r1 && a.Rows() < core::kMaxRows ? engine::FilterShownRuns(*d.S(sheet), {a}, true) : std::vector<Rect>{a};
                dir == 3 && !(runs.size() == 1 && runs[0] == a)) {
       // a filtered list: each run of rows it shows filled on its own, the hidden rows left; one column over two runs nothing
       // (Excel 16, measured through ExecuteMso 2026-12-01); the hidden rows were written over
@@ -2842,6 +2920,7 @@ void FillSelection(AppState& s, int dir) {
     }
    }
    }
+   d.ui_fill = false;
   });
   if (dir == 1) s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
 }

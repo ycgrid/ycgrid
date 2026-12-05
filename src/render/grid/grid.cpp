@@ -1749,13 +1749,16 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
         // the row typed with Tab: Enter starts the next one, under the active cell's first row, past a merged cell it
         // would land inside of (Excel 16, measured by keys 2026-12-01 around B3:C4 merged: A3, Tab, Enter is A4; B3 or C2,
         // Tab, Enter is C5)
-        c = from;
+        // (on the last row there is no next one: Enter leaves the active cell where it is, Excel 16, measured by keys
+        // 2026-12-04: H1048576 after G1048576, Tab stays at H1048576; key_diff seed 7904)
         const int64_t under = sheet.rows->NextVisible(int64_t{am.r0} + 1, +1, sheet.row_limit);
-        if (under >= 0) r = under;
-        for (Rect dm = merge_at(static_cast<uint32_t>(r), from); dm.c0 != from && !(dm.c0 == dm.c1 && dm.r0 == dm.r1); dm = merge_at(static_cast<uint32_t>(r), from)) {
-          const int64_t past = sheet.rows->NextVisible(int64_t{dm.r1} + 1, +1, sheet.row_limit);
-          if (past < 0) break;
-          r = past;
+        if (under >= 0) {
+          c = from, r = under;
+          for (Rect dm = merge_at(static_cast<uint32_t>(r), from); dm.c0 != from && !(dm.c0 == dm.c1 && dm.r0 == dm.r1); dm = merge_at(static_cast<uint32_t>(r), from)) {
+            const int64_t past = sheet.rows->NextVisible(int64_t{dm.r1} + 1, +1, sheet.row_limit);
+            if (past < 0) break;
+            r = past;
+          }
         }
       }
       // up from a table's first data row or its header: the last data row of the column before, wrapping (Excel 16,
@@ -4107,7 +4110,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // Alt+Home and Alt+Enter do nothing on the sheet (Excel 16, measured by keys posted to its sheet window)
     if (key_pressed(ImGuiKey_Home) && view.end_mode && !io.KeyAlt) {
       // End, then Home: the last cell of the used area, as Ctrl+End (Excel)
-      const core::CellPos lc = engine::LastShownCell(sheet);
+      const core::CellPos lc = shift ? engine::LastCell(sheet) : engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
       view.end_mode = false;
@@ -4124,7 +4127,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       else move_to(hr, hc);
     }
     if (key_pressed(ImGuiKey_End) && ctrl) {
-      const core::CellPos lc = engine::LastShownCell(sheet);
+      // with Shift to the used range's last cell, hidden or not (Excel 16, measured by keys 2026-12-04: D6 with E:F hidden
+      // grows to D6:F6, key_diff seed 7903), as Ctrl+Shift+Home grows over hidden lines; without, to the last one shown
+      const core::CellPos lc = shift ? engine::LastCell(sheet) : engine::LastShownCell(sheet);
       if (shift) grow_to(lc.row, lc.col, true);
       else move_to(lc.row, lc.col);
     } else if (key_pressed(ImGuiKey_End, false) && !io.KeyAlt) {
@@ -4289,10 +4294,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       for (int k = 0; k < 4 && at < 0; ++k) {
         if (corners[k].row == r && corners[k].col == c) at = k;
       }
-      uint32_t nr = s.r0, nc = s.c0;
+      uint32_t nr = at >= 0 ? r : s.r0, nc = at >= 0 ? c : s.c0;  // (every other corner hidden: it stays)
+      // (a corner in a hidden row or column is passed over: D6 of a table in A1:D6 with A:C hidden goes to D1, Excel 16,
+      // measured by keys 2026-12-04, key_diff seed 7905)
       for (int k = 1; at >= 0 && k <= 4; ++k) {
         const core::CellPos& q = corners[(at + k) % 4];
         if (q.row == r && q.col == c) continue;
+        if (sheet.rows->IsHidden(q.row) || sheet.cols->IsHidden(q.col)) continue;
         nr = q.row, nc = q.col;
         break;
       }

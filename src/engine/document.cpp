@@ -930,6 +930,13 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   {
     const Rect cell = Rect::Cell(r, c);
     if (Refuse(sheet, &cell)) return false;
+    // an entry over an array of one cell entered with Ctrl+Shift+Enter replaces the array: =A1:A2 typed over {=A1:A2*2}
+    // in C3 spills into C4 (Excel 16, measured by keys 2026-12-04, key_diff seed 7901), as Python's writes did; typed,
+    // the cell stayed an array of one cell
+    if (const Sheet* as = S(sheet); as && !as->spills->empty()) {
+      uint32_t ar = 0, ac = 0;
+      if (const model::SpillRange* sp = as->SpillAt(r, c, &ar, &ac); sp && sp->cse && sp->rect == cell) ClearContents(sheet, cell, src);
+    }
   }
   if (text.empty()) {
     ClearContents(sheet, Rect::Cell(r, c), src);
@@ -1472,6 +1479,9 @@ void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats,
       // memory, doc_fuzz --wide --more seed 89031): the columns lose their formats, and the rows above the cleared
       // cells keep showing them, cell by cell
       std::vector<std::pair<uint32_t, uint32_t>> cols(lo, hi);
+      // (those cells are part of the step: unnoted, Undo kept them and E1 showed the column's format as its own,
+      // doc_fuzz --wide --more seed 24016880010)
+      if (rc.r0 > 0) NoteFormat(sheet, Rect{0, rc.c0, rc.r0 - 1, rc.c1});
       for (const auto& [c, id] : cols) {
         for (uint32_t r = 0; r < rc.r0; ++r) {
           if (!s->GetOwnStyle(r, c) && s->row_styles->find(r) == s->row_styles->end()) s->SetStyle(r, c, id);
@@ -1986,14 +1996,26 @@ void Document::ResolveCycles() {
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
-    // the others are calculated (Excel 16, measured: {=A1:A2+5} with A1 =A1+1 shows 0 and 5), and what reads it after
+    // the others are calculated (Excel 16, measured: {=A1:A2+5} with A1 =A1+1 shows 0 and 5), and what reads it after.
+    // One entered before keeps each value that reads the cycle and calculates the others: {=A1:A4*2} in D1:D4 with A2
+    // made =$A$2 keeps D2's 6, and 7 typed in A3 makes D3 14 (Excel 16, measured by keys, key_diff seed 7905); all its
+    // values kept their old ones
     {
       const std::unordered_set<uint64_t> in_cycle(members.begin(), members.end());
       for (const uint64_t k : cells) {
-        if (in_cycle.count(k) || settled_keys.count(k) || !fresh.count(k)) continue;
+        if (in_cycle.count(k) || settled_keys.count(k)) continue;
+        const bool is_fresh = fresh.count(k) > 0;
         const Sheet* ks = S(KeySheet(k));
         const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
         if (!ksp || !ksp->cse || ksp->rect.r0 != KeyRow(k) || ksp->rect.c0 != KeyCol(k)) continue;
+        const Rect at = ksp->rect;
+        std::vector<Value> before;  // what each value shows now: kept where it reads the cycle
+        if (!is_fresh) {
+          before.reserve(static_cast<size_t>(std::min<uint64_t>(at.Count(), 1u << 20)));
+          for (uint32_t rr = at.r0; rr <= at.r1 && before.size() < (1u << 20); ++rr) {
+            for (uint32_t cc = at.c0; cc <= at.c1; ++cc) before.push_back(ks->GetValue(rr, cc));
+          }
+        }
         Value v;
         std::shared_ptr<formula::Array> arr;
         bool ok = true;
@@ -2007,13 +2029,19 @@ void Document::ResolveCycles() {
         }
         host_->cycle_as_unset = false;
         if (!ok) continue;
-        auto zero_unset = [](Value& x) {
-          if (x.IsError() && x.error() == core::Err::Blocked) x = Value::Number(0);
+        const uint64_t width = at.Cols();
+        auto zero_unset = [&](Value& x, uint64_t i, uint64_t j) {
+          if (!(x.IsError() && x.error() == core::Err::Blocked)) return;
+          const uint64_t idx = i * width + j;
+          x = !is_fresh && i < at.Rows() && j < width && idx < before.size() ? before[static_cast<size_t>(idx)] : Value::Number(0);
         };
-        zero_unset(v);
+        zero_unset(v, 0, 0);
         if (arr) {
           auto copy = std::make_shared<formula::Array>(*arr);
-          for (auto& x : copy->v) zero_unset(x);
+          for (size_t n = 0; n < copy->v.size(); ++n) {
+            const uint64_t cols = copy->cols ? copy->cols : 1;
+            zero_unset(copy->v[n], n / cols, n % cols);
+          }
           arr = std::move(copy);
         }
         cycle_block_.erase(k);

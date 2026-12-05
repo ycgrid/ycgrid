@@ -657,6 +657,102 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(f.AboveBelow, 5)
         fc.Delete()
 
+    def test_whole_lines_pasted_over_merged_cells_leave_them(self):
+        # Excel 16 (measured 2026-12-04, macro_diff seed 428 and 52 copies): a copy pasted over whole rows or columns
+        # that cut a merged cell fills every cell but the merged one's; what is pasted once (A3:H4, or a block the
+        # sheet's width doesn't divide) is refused when it cuts one
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, src, dst, refused in (("A4:B6", "G1", "3:4", False), ("A4:B6", "G1:H2", "3:4", False), ("B4:C6", "G1", "B:B", False),
+                                         ("A4:B6", "G1", "3:4,8:8", False), ("A4:B6", "G1", "A3:H4", True), ("C4:D4", "G1:I1", "4:4", True)):
+            with self.subTest(merge=merge, src=src, dst=dst):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+                ws.Range("G1:I2").Value = [[7, 8, 9], [17, 18, 19]]
+                ws.Range(merge).Merge()
+                if refused:
+                    with self.assertRaises(YcError):
+                        ws.Range(src).Copy(Destination=ws.Range(dst))
+                    self.assertEqual(ws.Range("C3").Value, 33)
+                    continue
+                ws.Range(src).Copy(Destination=ws.Range(dst))
+                first = ws.Range(merge).Cells(1, 1)
+                self.assertTrue(first.MergeCells)
+                self.assertEqual(ws.Range(merge).MergeArea.Address, ws.Range(merge).Address)
+                self.assertEqual(first.Value, ws.Range(merge).Cells(1, 1).Value)
+        ws.Cells.Clear()
+        ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+        ws.Range("G1:H2").Value = [[7, 8], [17, 18]]
+        ws.Range("A4:B6").Merge()
+        ws.Range("G1:H2").Copy(Destination=ws.Range("3:4"))
+        self.assertEqual([ws.Range(a).Value for a in ("A3", "B3", "C3", "D3", "A4", "C4", "D4", "E4")], [7, 8, 7, 8, 41, 17, 18, 17])
+
+    def test_a_run_of_dates_months_apart_fills_by_months_beside_other_cells(self):
+        # Excel 16 (measured 2026-12-04, data_diff seed 907): Jan 5, Feb 5, AAPL filled up gives Nov 5, Dec 5; down,
+        # Mar 5, Apr 5 (a fit of the days gave Nov 4 and Mar 8)
+        ws = self.ws
+        for dst, rows, want in (("G2:G10", (2, 3, 4, 5, 6), [None, 45966, 45996, "AAPL", None]),
+                                ("G7:G15", (10, 11, 12, 13, 14), [None, 46086, 46117, "AAPL", None])):
+            with self.subTest(dst=dst):
+                ws.Cells.Clear()
+                ws.Range("G7").Value = "1/5/2026"
+                ws.Range("G8").Value = "2/5/2026"
+                ws.Range("G9").Value = "AAPL"
+                ws.Range("G7:G10").AutoFill(ws.Range(dst), 0)
+                self.assertEqual([ws.Range(f"G{r}").Value2 for r in rows], want)
+
+    def test_a_sort_of_one_line_refuses_the_merged_cells_it_cuts(self):
+        # Excel 16 (measured 2026-12-04, macro_diff seed 433): merged cells a sort would split are refused even when the
+        # list left is one line (B6:E8 with a header over A7:D7 merged, B6:E6 over A6:B6)
+        from yc.errors import YcError
+
+        ws = self.ws
+        for merge, rng, header in (("A7:D7", "B6:E8", 1), ("A6:B6", "B6:E6", 2), ("C2:D2", "B1:D2", 1)):
+            with self.subTest(merge=merge, rng=rng):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [[r * 10 + c for c in range(1, 5)] for r in range(1, 7)]
+                ws.Range(merge).Merge()
+                with self.assertRaises(YcError):
+                    ws.Range(rng).Sort(Key1=ws.Range(rng).Cells(1, 1), Order1=1, Header=header)
+
+    def test_line_and_fill_commands_gray_where_excel_grays_them(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-05, data_diff seed 910): whole rows gray Insert / Delete Sheet
+        # Columns, whole columns Insert / Delete Sheet Rows, the whole sheet all four; Fill Right from column A and
+        # Fill Down from row 1 have nothing to fill from. Delete Sheet Columns over rows 2:3 emptied the sheet
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40]]
+        cases = (("2:3", {"InsertColumns", "DeleteColumns"}), ("2:2,4:4", {"InsertColumns", "DeleteColumns"}),
+                 ("B:C", {"InsertRows", "DeleteRows"}), ("A:XFD", {"InsertColumns", "DeleteColumns", "InsertRows", "DeleteRows"}),
+                 ("A1:A2", {"FillRight"}), ("A1:D1", {"FillDown"}), ("B2:C3", set()))
+        watched = {"InsertColumns", "DeleteColumns", "InsertRows", "DeleteRows", "FillRight", "FillDown"}
+        for sel, grayed in cases:
+            with self.subTest(sel=sel):
+                ws.Range(sel).Select()
+                time.sleep(0.2)  # (the state follows the selection at the next frame)
+                enabled = {c["id"]: c["enabled"] for c in ui.commands() if c["id"] in watched}
+                self.assertEqual(grayed, {k for k, v in enabled.items() if not v})
+        ws.Range("2:3").Select()
+        time.sleep(0.2)
+        self.assertFalse(ui.command("DeleteColumns"))
+        self.assertEqual("Name", ws.Range("A1").Value)
+
+    def test_ctrl_shift_plus_on_a_tables_header_opens_the_insert_dialog(self):
+        # Excel 16 (measured by keys 2026-12-05, key_diff seed 7913): Shift+Space on a table's header row selects it,
+        # and Ctrl+Shift+= takes it as cells, the Insert dialog waiting; Ctrl+- there does nothing. YCGrid did nothing
+        from yc import _conn, ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40]]
+        ws.ListObjects.Add(1, ws.Range("A1:D3"), None, 1)
+        ws.Range("B1").Select()
+        _conn.current().request("ui.input", {"timeout_ms": 15000, "script": "m:2,2|w:2|k:s-Space|w:2|k:c-s-Equal|w:5"}, timeout=30)
+        self.assertEqual(8, ui.state().get("dialog"))  # Insert (cells)
+        _conn.current().request("ui.input", {"timeout_ms": 15000, "script": "k:Escape|w:3"}, timeout=30)
+        self.assertEqual("Name", ws.Range("A1").Value)
+
 
 if __name__ == "__main__":
     unittest.main()

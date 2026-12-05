@@ -499,6 +499,14 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
   // a whole column's end marker (0xFFFFFFFF) set four billion levels and took the memory
   const uint32_t b = std::min<uint32_t>(b_in, rows ? s ? s->row_limit - 1 : 0 : core::kMaxCols - 1);
   if (!s || a > b) return;
+  // nothing grouped there to ungroup: no step (Excel 16, measured by keys 2026-12-04: Alt+Shift+Left on a row without
+  // an outline changes nothing, and Ctrl+Z after it takes back the typing before; key_diff seed 7903)
+  if (!group) {
+    const model::DimIndex& cur = rows ? *s->rows : *s->cols;
+    bool any = false;
+    for (uint64_t i = a; i <= b && !any; ++i) any = cur.Level(static_cast<int64_t>(i)) > 0;
+    if (!any) return;
+  }
   NoteTouched();
   auto& d = rows ? s->rows.mut() : s->cols.mut();
   for (uint64_t i = a; i <= b; ++i) {
@@ -1155,7 +1163,10 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
     // a range whose edge or corner moves or is written over changes as MoveEdges says
     EdgeMove edges = EdgeMove::kKeep;
     if (!inside && ref.is_range && !ref.spill && (on_src || on_dst)) {
-      const bool dim_ok[2] = {!whole[0], !whole[1]};
+      // a range over every row (column) is the whole column (row) to a move: A$1:A1048576 keeps its edges when A1 is
+      // cut to A4 (Excel 16, measured 2026-12-04, macro_diff seed 443); its start followed to A$2
+      const bool full[2] = {b.lo[0] == 0 && b.hi[0] == int64_t{core::kDefaultRows} - 1, b.lo[1] == 0 && b.hi[1] == int64_t{core::kMaxCols} - 1};
+      const bool dim_ok[2] = {!whole[0] && !full[0], !whole[1] && !full[1]};
       edges = MoveEdges(b, dim_ok, on_src, on_dst, mv);
     }
     // cells the move writes over are gone: a reference to them (not to the moved cells) is #REF!, as in Excel, unless

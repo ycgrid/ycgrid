@@ -93,6 +93,14 @@ def sheet_protected(ws):  # an order sheet: only B2:C4 may be typed into
     ws.Protect()
 
 
+DATE_FORMATS = ["m/d/yyyy", "h:mm", "mmm-yy", "yyyy/m/d", "h:mm:ss", "d-mmm", "m/d/yy h:mm", "mm:ss", "0.00", "[h]:mm"]
+
+
+def sheet_dates(ws):  # empty cells B2:B11 in date, time and number formats, to type into
+    for i, f in enumerate(DATE_FORMATS):
+        ws.Cells(2 + i, 2).NumberFormat = f
+
+
 def sheet_validated(ws):  # a list and a range to type into
     put(ws, LIST)
     ws.Range("A2:A6").Validation.Add(3, 1, 1, "AAPL,MSFT,TSMC")
@@ -102,7 +110,7 @@ def sheet_validated(ws):  # a list and a range to type into
 SHEETS = {"list": sheet_list, "gaps": sheet_gaps, "holes": sheet_holes, "merged": sheet_merged, "hidden": sheet_hidden, "filter": sheet_filter,
           "table": sheet_table, "arrays": sheet_arrays, "empty": sheet_empty}
 # not drawn by seed (Excel answers a refused key with a message): given by --sheets
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated}
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -124,7 +132,7 @@ EDITS = {
     "F2 F2 point": "F2 '+ F2 Left F2 Enter", "F2 c-Enter": "F2 c-Enter", "F2 Tab": "F2 Tab", "F2 s-Home del": "F2 s-Home Delete '4 Enter",
     "Delete": "Delete", "Backspace type": "Backspace '8 Enter", "Backspace Enter": "Backspace Enter", "Backspace Esc": "Backspace Escape",
     "c-D": "c-D", "c-R": "c-R", "c-Quote": "c-Quote Enter", "c-s-Quote": "c-s-Quote Enter", "AutoSum": "a-Equal Enter",
-    "c-B": "c-B", "c-9": "c-9 Down", "c-s-9": "c-s-9", "c-0": "c-0 Right", "c-Z": "c-Z", "F4": "F4",
+    "c-B": "c-B", "c-9": "c-9 W Down", "c-s-9": "c-s-9", "c-0": "c-0 W Right", "c-Z": "c-Z", "F4": "F4",
     "row del": "s-Space c-Minus", "row ins": "s-Space c-s-Equal", "col del": "c-Space c-Minus", "col ins": "c-Space c-s-Equal",
     "c-s-L": "c-s-L", "arr": "'=a1:a2*2 c-s-Enter", "spill": "'=a1:a2 Enter", "a-Enter": "'a a-Enter 'b Enter",
     "c-Z c-Z": "c-Z c-Z", "c-Z c-Y": "c-Z c-Y", "c-s-7": "c-s-7", "c-s-Minus": "c-s-Minus", "c-5": "c-5",
@@ -164,9 +172,15 @@ CLICKS |= {
 }
 # (not drawn: what an edge double-click or a caret placed by a click does depends on pixels and fonts)
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
-OPS = {**MOVES, **EDITS, **CLICKS}
+# typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
+# 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
+HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus"}
+OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
+# "W" in an operation: a person's pause before the next key, past the engine's work on the one before: Ctrl+9 over
+# rows 4:1048576 takes YCGrid's engine about 60 ms, and Down one frame after it read the rows still shown (seed 7900)
+PAUSE = "w:15"
 REPEATABLE = {"Delete", "c-B", "c-5", "c-D", "c-R", "row del", "row ins", "col del", "col ins", "c-9", "c-0", "c-s-7"}
 
 VK = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0x2E, "Space": 0x20, "Left": 0x25, "Up": 0x26,
@@ -325,6 +339,8 @@ class Keys:
             self.places[tok] = (x, y) if 0 < x < 1500 and 0 < y < 800 and not hidden else None
 
     def token(self, tok):
+        if tok == "W":  # a person's pause: Excel has finished by the time it reads the next key
+            return
         if tok.startswith("M:"):
             self.mouse(tok)
             return
@@ -356,8 +372,24 @@ def record(ws, app, side, formats=False):
     except Exception as e:  # noqa: BLE001
         out["sel"] = "?" + str(e)[:60]
     rng = ws.Range("A1:J16")
-    f = rng.Formula2 if side == "excel" else rng.Formula
-    v = rng.Value2
+    # read whole, else cell by cell: comtypes failed on one value of the array (typecode 0x900, then E_INVALIDARG) after
+    # a column delete left =#REF!*2 arrays (key_diff seed 7902)
+    def each(prop, bad):
+        def one(i, j):
+            try:
+                return getattr(ws.Cells(i + 1, j + 1), prop)
+            except Exception:  # noqa: BLE001
+                return bad
+        return [[one(i, j) for j in range(10)] for i in range(16)]
+    fprop = "Formula2" if side == "excel" else "Formula"
+    try:
+        f = getattr(rng, fprop)
+    except Exception:  # noqa: BLE001
+        f = each(fprop, "")
+    try:
+        v = rng.Value2
+    except Exception:  # noqa: BLE001
+        v = each("Value2", "#error")
     cells = {}
     for i in range(16):
         for j in range(10):
@@ -542,6 +574,8 @@ def replay(c, last_only=False):
             for i_tok, tok in enumerate(toks):
                 if tok.startswith("M:"):
                     steps += ["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)
+                elif tok == "W":
+                    steps.append(PAUSE)
                 elif tok.startswith("'"):
                     steps += ["t:" + ch for ch in tok[1:].replace("_", " ")]
                 else:
@@ -564,7 +598,7 @@ def replay(c, last_only=False):
             if any(x.startswith("m:") for x in steps) and excel.ActiveWindow.ScrollRow + excel.ActiveWindow.ScrollColumn != 2:
                 excel.ActiveWindow.ScrollRow = excel.ActiveWindow.ScrollColumn = 1
                 steps = [x for i_tok, tok in enumerate(toks) for x in ((["w:1"] if own_cell_click(toks, i_tok, excel.ActiveSheet, edited) else click_steps(tok, ui)) if tok.startswith("M:") else
-                         ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
+                         [PAUSE] if tok == "W" else ["t:" + ch for ch in tok[1:].replace("_", " ")] if tok.startswith("'") else ["k:" + tok])]
             conn.request("ui.input", {"script": "m:2,2|" + "|w:1|".join(steps) + "|w:3", "timeout_ms": 15000}, timeout=30)
             st = ui.state()
             if st["undo"]["made"] > made:

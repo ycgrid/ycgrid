@@ -63,7 +63,8 @@ class BasicsLiveTest(unittest.TestCase):
     def test_unhiding_every_row_of_whole_columns_doesnt_freeze(self):
         self.ws.Range("A1").Value2 = 1
         t = time.time()
-        self.keys("g:B:C|k:c-9|w:3|k:c-s-9|w:3", timeout=30)  # froze YCGrid for minutes
+        # (Ctrl+9 leaves the active cell selected, as Excel 16 does: the columns are selected again to unhide them)
+        self.keys("g:B:C|k:c-9|w:3|g:B:C|k:c-s-9|w:3", timeout=30)  # froze YCGrid for minutes
         self.assertLess(time.time() - t, 10)
         self.assertFalse(self.ws.Rows(500000).Hidden)
         self.assertFalse(self.ws.Rows(1).Hidden)

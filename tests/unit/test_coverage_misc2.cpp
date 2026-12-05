@@ -7,6 +7,10 @@
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/decimal.h"
 #include "engine/navigate.h"
@@ -128,6 +132,115 @@ TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (E
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Constants, 23) == want);
 }
 
+TEST_CASE("A cell formatted is used though the format is what it had (Excel 16, macro_diff seed 431)") {
+  // E8 under A1:B2: Bold off, no borders or Locked on an empty cell make the used range A1:E8; the Normal style, the
+  // borders a line set clears beside it and Clear Formats don't (measured 2026-12-04)
+  auto used = [](yctest::Doc& t) {
+    Rect r;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(t.sheet()), &r));
+    return r;
+  };
+  auto fresh = [] {
+    auto t = std::make_unique<yctest::Doc>();
+    t->Set("A1", "1");
+    t->Set("B2", "2");
+    return t;
+  };
+  {
+    auto t = fresh();
+    t->d.ModifyStyle(t->sheet(), yctest::Doc::Range("E8"), [](yc::model::Style& x) { x.bold = false; });
+    CHECK(used(*t) == yctest::Doc::Range("A1:E8"));
+    t->d.ClearFormats(t->sheet(), yctest::Doc::Range("E8"));
+    CHECK(used(*t) == yctest::Doc::Range("A1:B2"));
+  }
+  {
+    auto t = fresh();
+    REQUIRE(t->d.ApplyCellStyle(t->sheet(), yctest::Doc::Range("E8"), "Normal"));
+    CHECK(used(*t) == yctest::Doc::Range("A1:B2"));
+  }
+  {
+    auto t = fresh();
+    t->d.SetBorders(t->sheet(), yctest::Doc::Range("E8:F9"), yc::engine::BorderPreset::None);
+    CHECK(used(*t) == yctest::Doc::Range("A1:F9"));
+  }
+}
+
+TEST_CASE("Cells formatted to the sheet's edge are used up to the line before them (Excel 16, key_diff seed 7901)") {
+  // Excel formats the whole columns (rows) of cells that reach the last row (column) past more lines than lie before
+  // them, and the cells before them keep their look as records of their own: Bold on E8:F1048576 under A1:B2 makes the
+  // used range A1:F7, on E8:XFD9 A1:D9, on E1048570:F1048576 (few rows, cell by cell) A1:F1048576 (measured 2026-12-04)
+  constexpr uint32_t kLastRow = 1048575, kLastCol = 16383;
+  auto used = [](yctest::Doc& t) {
+    Rect r;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(t.sheet()), &r));
+    return r;
+  };
+  auto last = [](yctest::Doc& t) { return yc::engine::LastCell(*t.d.S(t.sheet())); };
+  auto fresh = [] {
+    auto t = std::make_unique<yctest::Doc>();
+    t->Set("A1", "1");
+    t->Set("B2", "2");
+    return t;
+  };
+  auto bold = [](bool on) { return [on](yc::model::Style& x) { x.bold = on; }; };
+  struct Case {
+    Rect area;
+    bool on;
+    Rect want;
+  };
+  const Case cases[] = {
+      {Rect{7, 4, kLastRow, 5}, true, Rect{0, 0, 6, 5}},           // E8:F1048576: A1:F7
+      {Rect{7, 4, kLastRow, 5}, false, Rect{0, 0, 6, 5}},          // Bold off too
+      {Rect{7, 4, 8, kLastCol}, true, Rect{0, 0, 8, 3}},           // E8:XFD9: A1:D9
+      {Rect{7, 4, 8, kLastCol}, false, Rect{0, 0, 8, 3}},
+      {Rect{499999, 4, kLastRow, 5}, true, Rect{0, 0, 499998, 5}}, // E500000:F1048576: A1:F499999
+      {Rect{1048569, 4, kLastRow, 5}, true, Rect{0, 0, kLastRow, 5}},  // E1048570:F1048576: cell by cell
+      {Rect{7, 16380, 8, kLastCol}, true, Rect{0, 0, 8, kLastCol}},   // XFA8:XFD9: cell by cell
+  };
+  for (const Case& k : cases) {
+    CAPTURE(k.area.r0, k.area.c0, k.area.r1, k.area.c1, k.on);
+    auto t = fresh();
+    t->d.Begin("bold");
+    t->d.ModifyStyle(t->sheet(), k.area, bold(k.on));
+    t->d.Commit();
+    CHECK(used(*t) == k.want);
+    // what the cells show is what was asked: the area bold (or not), the cells before it as they were
+    const auto& st = t->d.wb().styles;
+    CHECK(st->Get(t->d.S(t->sheet())->GetStyle(k.area.r1, k.area.c1)).bold == k.on);
+    CHECK(st->Get(t->d.S(t->sheet())->GetStyle(k.area.r0, k.area.c0)).bold == k.on);
+    if (k.area.r0 > 0) CHECK_FALSE(st->Get(t->d.S(t->sheet())->GetStyle(k.area.r0 - 1, k.area.c0)).bold);
+    if (k.area.c0 > 0) CHECK_FALSE(st->Get(t->d.S(t->sheet())->GetStyle(k.area.r0, k.area.c0 - 1)).bold);
+    if (k.want.r1 < kLastRow && k.want.c1 < kLastCol) {
+      const auto lc = last(*t);
+      CHECK(lc.row <= k.want.r1);
+      CHECK(lc.col <= k.want.c1);
+    }
+    // and Undo gives the cells back as they were
+    t->d.Undo();
+    CHECK(used(*t) == Rect{0, 0, 1, 1});
+  }
+  // a fill across from the line before them takes their format away to the sheet's edge, past the used range too
+  // (key_diff case 1694: Ctrl+R over C5:D1048576 after a format of D5:D1048576 left D7 in percent)
+  {
+    auto t = fresh();
+    const uint32_t sh = t->sheet();
+    t->d.ModifyStyle(sh, Rect{4, 3, kLastRow, 3}, bold(true));
+    t->d.FillRight(sh, Rect{4, 2, kLastRow, 3});
+    const auto& st = t->d.wb().styles;
+    for (const uint32_t r : {4u, 6u, 500u, kLastRow}) CHECK_FALSE(st->Get(t->d.S(sh)->GetStyle(r, 3)).bold);
+    t->d.ModifyStyle(sh, Rect{7, 4, 8, kLastCol}, bold(true));
+    t->d.FillDown(sh, Rect{6, 4, 8, kLastCol});
+    for (const uint32_t c : {4u, 26u, kLastCol}) CHECK_FALSE(st->Get(t->d.S(sh)->GetStyle(8, c)).bold);
+    CHECK_FALSE(st->Get(t->d.S(sh)->GetStyle(8, 0)).bold);
+  }
+  // no borders clears the facing lines beside the cells too, which makes nothing used (Borders.LineStyle = xlNone)
+  for (const auto& [area, want] : {std::pair{Rect{7, 4, kLastRow, 5}, Rect{0, 0, 6, 5}}, std::pair{Rect{7, 4, 8, kLastCol}, Rect{0, 0, 8, 3}}}) {
+    auto t = fresh();
+    t->d.SetBorders(t->sheet(), area, yc::engine::BorderPreset::None);
+    CHECK(used(*t) == want);
+  }
+}
+
 TEST_CASE("Go To Special: a merged cell inside a block of the cells found is part of it (Excel 16, macro_diff seed 425)") {
   // A4:D6 filled, C4:D5 merged (C4 holding a value): the constants are $A$4:$D$6; next to it, A1:C3 filled and D1:E5
   // merged stays an area of its own (seed 402, above)
@@ -139,4 +252,129 @@ TEST_CASE("Go To Special: a merged cell inside a block of the cells found is par
   REQUIRE(t.d.Merge(sh, yctest::Doc::Range("C4:D5")));
   const yc::model::Sheet& s = *t.d.S(sh);
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E8"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("A4:D6")});
+}
+
+TEST_CASE("Ungroup where nothing is grouped makes no Undo step (Excel 16, key_diff seed 7903)") {
+  // Alt+Shift+Left on row 6 without an outline changes nothing, and Ctrl+Z after it takes back the typing before it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.Begin("type");
+  t.Set("D5", "7");
+  t.d.Commit();
+  const size_t depth = t.d.UndoDepth();
+  t.d.Begin("Ungroup");
+  t.d.GroupOutline(sh, true, 5, 5, false);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth);
+  t.d.Begin("Group");
+  t.d.GroupOutline(sh, true, 5, 5, true);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth + 1);
+  t.d.Begin("Ungroup");
+  t.d.GroupOutline(sh, true, 5, 5, false);
+  t.d.Commit();
+  CHECK(t.d.UndoDepth() == depth + 2);
+}
+
+TEST_CASE("A border on whole rows or columns makes the line past them no part of the used range (macro_diff seed 441)") {
+  // Borders(xlEdgeBottom) on rows 1:8 clears row 9's facing top line, which changes nothing there: UsedRange stays 1:8
+  // (Excel 16, measured); row 9 took a style of its own and it read 1:9. So does a right border on columns A:D
+  for (const bool rows : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "1");
+    t.Set("B2", "2");
+    const Rect area = rows ? Rect{0, 0, 7, 16383} : Rect{0, 0, 1048575, 3};
+    t.d.SetBorders(sh, area, rows ? yc::engine::BorderPreset::Bottom : yc::engine::BorderPreset::Right);
+    Rect used;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+    CAPTURE(rows, used.r1, used.c1);
+    if (rows) CHECK(used.r1 == 7);
+    else CHECK(used.c1 == 3);
+  }
+}
+
+TEST_CASE("A range over every row keeps its edges when its first cell is cut (Excel 16, macro_diff seed 443)") {
+  // =SUM(A$1:A1048576) in A2, A1 cut to A4: Excel keeps A$1:A1048576, as for A:A; its start followed to A$2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "=SUM(A$1:A1048576)");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("A1"), sh, 3, 0));
+  CHECK(t.F("B2") == "=SUM(A$1:A1048576)");
+}
+
+TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_diff seed 7907)") {
+  // data to row 7, row 1048576 hidden: End, Home goes to D1048575, the last row shown of a used range down to it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("D7", "1");
+  t.d.HideRows(sh, 1048575, 1048575, true);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+  CHECK(yc::engine::LastShownCell(*t.d.S(sh)).row == 1048574);
+  t.d.SetRowHeight(sh, 20, 20, 40);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+}
+
+TEST_CASE("doc_fuzz --wide --more seed 24016880010: Undo of a paste past the used range gives the rows above back") {
+  // a whole sheet formatted, copied whole onto itself at E9: the columns' formats go from E9 down, the rows above keep
+  // them cell by cell, and Undo takes those cells back with the columns'
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.Begin("a");
+  t.d.ModifyStyle(sh, Rect{0, 0, 1048575, 16383}, [](yc::model::Style& x) { x.halign = yc::model::HAlign::Center; });
+  t.d.Commit();
+  const uint32_t col_e = t.d.S(sh)->col_styles->at(4);
+  t.d.Begin("paste");
+  auto clip = t.d.Copy(sh, Rect{0, 0, 1048575, 16383});
+  clip.carry_notes = clip.cut_down;
+  t.d.Paste(sh, 8, 4, clip);
+  t.d.Commit();
+  t.d.Undo();
+  CHECK(t.d.S(sh)->GetOwnStyle(0, 4) == 0);
+  CHECK(t.d.S(sh)->col_styles->at(4) == col_e);
+}
+
+TEST_CASE("Go To Special groups the cells into Excel's areas, in Excel's order (166 patterns measured in Excel 16)") {
+  struct Measured {
+    const char* cells;
+    const char* areas;
+  };
+  static const Measured kMeasured[] = {
+#include "excel_measured_areas.inc"
+  };
+  // A1-style cells and ranges of one-letter columns, as the table writes them
+  auto parse = [](std::string_view text) {
+    std::vector<yc::core::CellPos> out;
+    size_t i = 0;
+    while (i < text.size()) {
+      size_t j = text.find(',', i);
+      if (j == std::string_view::npos) j = text.size();
+      std::string part;
+      for (char ch : text.substr(i, j - i)) {
+        if (ch != '$') part += ch;
+      }
+      const size_t colon = part.find(':');
+      auto cell = [](std::string_view a) { return yc::core::CellPos{static_cast<uint32_t>(std::stoi(std::string(a.substr(1))) - 1), static_cast<uint32_t>(a[0] - 'A')}; };
+      const yc::core::CellPos p0 = cell(std::string_view(part).substr(0, colon));
+      const yc::core::CellPos p1 = colon == std::string::npos ? p0 : cell(std::string_view(part).substr(colon + 1));
+      for (uint32_t r = p0.row; r <= p1.row; ++r) {
+        for (uint32_t c = p0.col; c <= p1.col; ++c) out.push_back({r, c});
+      }
+      i = j + 1;
+    }
+    return out;
+  };
+  auto text_of = [](const std::vector<yc::core::Rect>& rects) {
+    std::string s;
+    for (const yc::core::Rect& r : rects) {
+      if (!s.empty()) s += ',';
+      s += std::string("$") + static_cast<char>('A' + r.c0) + "$" + std::to_string(r.r0 + 1);
+      if (!r.IsCell()) s += std::string(":$") + static_cast<char>('A' + r.c1) + "$" + std::to_string(r.r1 + 1);
+    }
+    return s;
+  };
+  for (const Measured& m : kMeasured) {
+    INFO(m.cells);
+    CHECK(text_of(yc::engine::CellsToRects(parse(m.cells))) == m.areas);
+  }
 }

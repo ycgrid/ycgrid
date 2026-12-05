@@ -159,10 +159,12 @@ void Sheet::ComputeUsedRange(bool with_lines) {
   }
   // formatted rows are used as far as the data goes across (Excel 16, measured: A1:D12 with row 12 bold under A1:D6)
   if (with_lines && has_used) {
-    for (auto it = row_styles->rbegin(); it != row_styles->rend(); ++it) {
-      if (!it->second) continue;
-      used.r1 = std::max(used.r1, it->first);
-      break;
+    if (const int64_t last = LastStyledLine(*row_styles, row_limit, true); last >= 0) {
+      used.r1 = std::max(used.r1, static_cast<uint32_t>(last));
+    }
+    // and rows of their own height, hidden ones too (as UsedRange counts them)
+    for (const auto& e : rows->Entries()) {
+      if (e.size != rows->default_size() && e.index >= 0 && e.index < static_cast<int64_t>(row_limit)) used.r1 = std::max(used.r1, static_cast<uint32_t>(e.index));
     }
   }
 }

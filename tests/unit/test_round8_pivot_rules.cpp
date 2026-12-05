@@ -492,6 +492,22 @@ TEST_CASE("Round8 rules: color scales color their ends first, and a minimum abov
     CHECK((mid & 0xFF) <= 0x81);
     CHECK(FillOf(t, "A3") == 0x0000FF);
   }
+  {
+    // 3 colors, Number 0 to Number 50 with the 50th percentile (500,003.5) past the maximum: the points go in order,
+    // 0..50..500003.5, so 7 is 14% of the way to the midpoint's color (Excel 16, measured: data_diff seed 909)
+    yctest::Doc t;
+    t.Set("A2", "7");
+    t.Set("A4", "aapl");
+    t.Set("A6", "1000000");
+    auto r = scale("A1:A6", 3);
+    r.point_type[0] = 0;
+    r.point_value[0] = 0;
+    r.point_type[2] = 0;
+    r.point_value[2] = 50;
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(FillOf(t, "A2") == 0xDC2300);
+    CHECK(FillOf(t, "A6") == 0x0000FF);
+  }
 }
 
 TEST_CASE("Round8 rules: Cell Value equal to an error matches nothing, not the blank cells") {
@@ -505,6 +521,18 @@ TEST_CASE("Round8 rules: Cell Value equal to an error matches nothing, not the b
   CHECK_FALSE(Filled(t, "A1"));
   CHECK_FALSE(Filled(t, "A2"));
   CHECK_FALSE(Filled(t, "A3"));
+  // an error in the cell isn't "not equal" to an empty cell's 0 either (Excel 16, measured: data_diff seed 911)
+  yctest::Doc u;
+  u.Set("A1", "=NA()");
+  u.Set("A2", "=1/0");
+  u.Set("A3", "7");
+  auto ne = Rule(model::CfType::CellValue, "A1:A3");
+  ne.op = model::CmpOp::NotEqual;
+  ne.formula1 = "=$C$1";
+  u.d.AddCondFormat(u.sheet(), ne);
+  CHECK_FALSE(Filled(u, "A1"));
+  CHECK_FALSE(Filled(u, "A2"));
+  CHECK(Filled(u, "A3"));
 }
 
 // ---- data validation ----

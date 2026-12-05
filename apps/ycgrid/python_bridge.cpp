@@ -39,6 +39,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <cwctype>
@@ -703,6 +704,9 @@ std::string PythonBridge::StatusText() {
 // ---- host ----
 
 bool PythonBridge::StartHost(const std::wstring& app_dir, std::string* error) {
+  // every start and stop runs on the UI thread (requests go through OnUi or the UI queue): host_thread_ is assigned here
+  // and joined in StopHost, and two threads doing both at once ended YCGrid (chaos seed 9042)
+  assert(!s_.hwnd || ::GetWindowThreadProcessId(s_.hwnd, nullptr) == ::GetCurrentThreadId());
   host_crashed_ = false;
   last_pong_ = 0;
   StopHost(app_dir == app_dir_ ? "restart" : "close");  // the same project again: a restart; another one: this one closes
@@ -1531,7 +1535,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // the host exits right after asking (packages installed, files added): its exit is expected from now, before
     // RestartHost has stopped the data feeds, or a project with feeds logged "The Python host exited (code0)"
     stopping_ = true;
-    std::thread([this] { RestartHost(); }).detach();
+    // the restart runs on the UI thread, where every start and stop of the host runs: a thread of its own restarted
+    // the host while the UI thread started it for a formula, and the second assignment of host_thread_ ended YCGrid
+    // (chaos seed 9042: std::terminate from std::thread::operator=)
+    {
+      std::lock_guard<std::mutex> lk(ui_mu_);
+      ui_queue_.push_back([this](AppState&) { RestartHost(); });
+    }
+    ::PostMessageW(s_.hwnd, WM_APP + 1, 0, 0);
     return {};
   }
   if (m == "env.install_failed") {  // the packages couldn't be installed: the bar comes back with the reason
@@ -3003,13 +3014,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // measured 2026-11-28: Range("B:B").Value = 5 and Range("2:3").Value = 5 over the merged B3:C4 keep B3's value,
       // where Range("B2:C3").Value = 5 and Range("B3").Value = 5 write it)
       const bool whole_lines = (r.r0 == 0 && r.r1 >= s->row_limit - 1) || (r.c0 == 0 && r.c1 >= core::kMaxCols - 1);
-      auto covered = [&](uint32_t rr, uint32_t cc) {
+      // the cells merged cells cover, marked once: asked of every merged cell for every cell, C:D merged across (a million
+      // merged cells) and then given a value never ended (macro_diff seed 443's case in the fixture's replay)
+      std::vector<bool> under;
+      if (!merges_in.empty()) {
+        under.assign(static_cast<size_t>(r.Count()), false);
         for (const Rect& mg : merges_in) {
-          if (!mg.Contains(rr, cc)) continue;
-          if (rr != mg.r0 || cc != mg.c0) return true;
-          if (whole_lines && !r.Contains(mg)) return true;
+          const bool cut = whole_lines && !r.Contains(mg);
+          const uint32_t r0 = std::max(mg.r0, r.r0), r1 = std::min(mg.r1, r.r1), c0 = std::max(mg.c0, r.c0), c1 = std::min(mg.c1, r.c1);
+          for (uint32_t rr = r0; rr <= r1; ++rr) {
+            for (uint32_t cc = c0; cc <= c1; ++cc) {
+              if (rr != mg.r0 || cc != mg.c0 || cut) under[static_cast<size_t>(rr - r.r0) * r.Cols() + (cc - r.c0)] = true;
+            }
+          }
         }
-        return false;
+      }
+      auto covered = [&](uint32_t rr, uint32_t cc) {
+        return !under.empty() && under[static_cast<size_t>(rr - r.r0) * r.Cols() + (cc - r.c0)];
       };
       // a formula written over arrays entered with Ctrl+Shift+Enter does what a value does (Excel 16, measured
       // 2026-11-20): a range that cuts one changes nothing and raises nothing (Range("2:3").Formula through G2:G4, or G3
@@ -3093,7 +3114,35 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             // cells a merged cell keeps (`covered`) are cut out of the areas. A table beside them grows once, as for
             // Ctrl+Enter. Locked cells among them go cell by cell below: Excel writes the unlocked ones and raises
             std::vector<Rect> areas{r};
-            for (const Rect& mg : merges_in) {
+            if (merges_in.size() > 64) {
+              // many merged cells: the runs of cells they don't keep, a row at a time, joined down the rows (each merged
+              // cell cut out of every area was a million squared steps over C:D merged across)
+              areas.clear();
+              std::vector<std::pair<uint32_t, uint32_t>> prev;
+              std::vector<size_t> prev_at;
+              for (uint32_t i = r.r0; i <= r.r1; ++i) {
+                std::vector<std::pair<uint32_t, uint32_t>> runs;
+                for (uint32_t j = r.c0; j <= r.c1; ++j) {
+                  if (covered(i, j)) continue;
+                  if (!runs.empty() && runs.back().second + 1 == j) runs.back().second = j;
+                  else runs.emplace_back(j, j);
+                }
+                std::vector<size_t> at(runs.size());
+                for (size_t k = 0; k < runs.size(); ++k) {
+                  const auto it = std::find(prev.begin(), prev.end(), runs[k]);
+                  if (it != prev.end() && areas[prev_at[static_cast<size_t>(it - prev.begin())]].r1 + 1 == i) {
+                    at[k] = prev_at[static_cast<size_t>(it - prev.begin())];
+                    areas[at[k]].r1 = i;
+                  } else {
+                    at[k] = areas.size();
+                    areas.push_back(Rect{i, runs[k].first, i, runs[k].second});
+                  }
+                }
+                prev.swap(runs);
+                prev_at.swap(at);
+              }
+            }
+            for (const Rect& mg : merges_in.size() > 64 ? std::vector<Rect>{} : merges_in) {
               std::vector<Rect> skip;
               if (whole_lines && !r.Contains(mg)) {
                 skip.push_back(mg);
@@ -3612,7 +3661,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const Rect r = Clamp(*s, r0);
         const uint32_t row_lim = s->row_limit, col_lim = s->col_limit;  // s may be replaced by the first write
         // the other side of the line set goes with it (Excel: one line between two cells)
+        // (cells down to the last row from further than they reach take no top or bottom edge, across to the last
+        // column no left or right one: Excel 16 leaves them empty, as Document::SetBorders does)
+        const bool lines_down = r.r1 == row_lim - 1 && r.r0 > 0 && r.Rows() > r.r0 && r.c1 < col_lim - 1;
+        const bool lines_across = r.c1 == col_lim - 1 && r.c0 > 0 && r.Cols() > r.c0 && r.r1 < row_lim - 1;
         auto set = [&](const Rect& sub, int edge) {
+          if (lines_down && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1 && r.r0 != r.r1) return;
+          if (lines_across && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1 && r.c0 != r.c1) return;
           d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
           if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}});
         };
@@ -3640,14 +3695,42 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             set(r, model::kDiagUp);
           }
         }
+        // the range's cells are formatted as one, as Excel's: an edge set on a strip of them in the last column marked
+        // that column used, where Excel formats the rows (Borders.LineStyle = xlNone on E8:XFD9 under A1:B2 makes the
+        // used range A1:D9, measured 2026-12-04)
+        d.ModifyStyle(sheet, r, [](model::Style&) {});
       }
     });
     return {};
   }
   if (m == "range.merge" || m == "range.unmerge") {
-    const Rect r = RectOf(*p.Get("rect"));
+    Rect r = RectOf(*p.Get("rect"));
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      // Merge(True) over whole columns merges the rows of the used range only, row 1 on an empty sheet (Excel 16's
+      // object model, measured 2026-12-04: C:D under A1:B3 merges C1:D1 to C3:D3, and D4 takes a value after; macro_diff
+      // seed 443). Every row's merged cell was a million of them, and the next write over them never ended
+      if (m == "range.merge" && p.GetBool("across")) {
+        if (const model::Sheet* s = d.S(sheet); s && r.r0 == 0 && r.r1 >= s->row_limit - 1) {
+          // (the last row a cell holds something or a format, merged cells aside: under a merged cell over D:E, whose
+          // UsedRange is every row, it merged C:D down to the data's row 8, measured)
+          uint32_t last = 0;
+          const Rect all{0, 0, s->row_limit - 1, core::kMaxCols - 1};
+          engine::ForEachCellInTiles(s->values, all, [&](uint32_t rr, uint32_t, const model::ValueTile& t, uint32_t idx) {
+            if (t.Occupied(idx)) last = std::max(last, rr);
+          });
+          engine::ForEachCellInTiles(s->meta, all, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t idx) {
+            if (!t.formula[idx] && !t.style[idx]) return;
+            if (s->merges->size() <= 1000) {  // (many merged cells: every record counts, never a walk of them per cell)
+              for (const Rect& mg : *s->merges) {
+                if (mg.Contains(rr, cc) && (rr != mg.r0 || cc != mg.c0)) return;  // a merged cell's own records
+              }
+            }
+            last = std::max(last, rr);
+          });
+          r.r1 = last;
+        }
+      }
       if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"));
       else d.Unmerge(sheet, r);
     });
@@ -4230,6 +4313,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
+      // a merged cell the copy cuts but whose first cell it holds is pasted as the part it took, merged when that is more
+      // than one cell (Excel 16, measured by data_diff: D2:F3 merged, C2:D3 copied to A1 merges B1:B2; a part without
+      // the first cell comes unmerged; seed 909). Keys can't copy part of one: the selection grows over it
+      if (const model::Sheet* ss = d.S(sheet); ss && !clip.cut_down && !ss->merges->empty()) {
+        const Rect cl = Clamp(*ss, r);
+        if (clip.rows == cl.Rows() && clip.cols == cl.Cols()) {
+          for (const Rect& mg : *ss->merges) {
+            if (cl.Contains(mg) || !cl.Contains(mg.r0, mg.c0)) continue;
+            const Rect part{mg.r0, mg.c0, std::min(mg.r1, cl.r1), std::min(mg.c1, cl.c1)};
+            if (part.IsCell()) continue;
+            clip.merges.push_back(Rect{part.r0 - cl.r0, part.c0 - cl.c0, part.r1 - cl.r0, part.c1 - cl.c0});
+          }
+        }
+      }
       // a destination that is a whole multiple of the source gets the source repeated (Excel behavior)
       // the block as selected: whole rows / columns, though the clip holds only their used part
       uint32_t rows = clip.rows, cols = clip.cols;
@@ -4254,6 +4351,70 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
       }
       const Rect from = clip.cut_down ? clip.area : clip.src;
+      // whole rows or columns pasted over merged cells they cut: Excel 16 pastes every cell but the merged cells', which
+      // keep what they hold, the copy repeated from the destination's corner as if they weren't there (measured
+      // 2026-12-04 over 18 copies, macro_diff seed 428: G1 copied to 3:4 under A4:B6 merged, G1:H2 to 3:4, G1 to B:B
+      // under B4:C6); what is pasted once (a destination that isn't whole lines, A3:H4, or one the copy doesn't divide:
+      // G1:I1 to 4:4 pastes A4:C4 alone) is refused when it cuts one
+      const bool plain_source = !clip.cut_down && clip.rows == from.Rows() && clip.cols == from.Cols() && from.Rows() > 0;
+      auto whole_lines = [&](const model::Sheet& s, const Rect& a) {
+        const Rect c = Clamp(s, a);
+        return (c.c0 == 0 && c.c1 >= core::kMaxCols - 1) || (c.r0 == 0 && uint64_t{c.r1} + 1 >= s.row_limit);
+      };
+      auto paste_around = [&](const model::Sheet& s, const Rect& to) {
+        std::vector<Rect> skip;
+        for (const Rect& mg : *s.merges) {
+          if (mg.Intersects(to) && !to.Contains(mg)) skip.push_back(mg);
+        }
+        std::vector<uint32_t> rc{to.r0, to.r1 + 1}, cc{to.c0, to.c1 + 1};
+        for (const Rect& k : skip) {
+          if (k.r0 > to.r0) rc.push_back(k.r0);
+          if (k.r1 < to.r1) rc.push_back(k.r1 + 1);
+          if (k.c0 > to.c0) cc.push_back(k.c0);
+          if (k.c1 < to.c1) cc.push_back(k.c1 + 1);
+        }
+        for (auto* v : {&rc, &cc}) {
+          std::sort(v->begin(), v->end());
+          v->erase(std::unique(v->begin(), v->end()), v->end());
+        }
+        const uint32_t n_r = static_cast<uint32_t>(from.Rows()), n_c = static_cast<uint32_t>(from.Cols());
+        // a run [a, b] of a line cut at the copy's repeats: (first, offset in the copy, length, repeats)
+        struct Seg { uint32_t at, off, len, times; };
+        auto segs = [](uint32_t a, uint32_t b, uint32_t origin, uint32_t n) {
+          std::vector<Seg> out;
+          uint32_t at = a;
+          const uint32_t off = (a - origin) % n;
+          if (off != 0) {
+            const uint32_t e = static_cast<uint32_t>(std::min<uint64_t>(b, uint64_t{at} + (n - off) - 1));
+            out.push_back({at, off, e - at + 1, 1});
+            if (e == b) return out;
+            at = e + 1;
+          }
+          const uint64_t whole = (uint64_t{b} - at + 1) / n;
+          if (whole > 0) {
+            out.push_back({at, 0, n, static_cast<uint32_t>(whole)});
+            at = static_cast<uint32_t>(at + whole * n);
+          }
+          if (at <= b) out.push_back({at, 0, b - at + 1, 1});
+          return out;
+        };
+        for (size_t i = 0; i + 1 < rc.size(); ++i) {
+          for (size_t j = 0; j + 1 < cc.size(); ++j) {
+            const Rect g{rc[i], cc[j], rc[i + 1] - 1, cc[j + 1] - 1};
+            bool skipped = false;
+            for (const Rect& k : skip) skipped = skipped || k.Contains(g);
+            if (skipped) continue;
+            for (const Seg& sr : segs(g.r0, g.r1, to.r0, n_r)) {
+              for (const Seg& sc : segs(g.c0, g.c1, to.c0, n_c)) {
+                engine::ClipData part = d.Copy(sheet, Rect{from.r0 + sr.off, from.c0 + sc.off, from.r0 + sr.off + sr.len - 1, from.c0 + sc.off + sc.len - 1});
+                part.carry_notes = true;
+                d.PasteRepeated(dsheet, sr.at, sc.at, sr.times, sc.times, part);
+              }
+            }
+          }
+        }
+        d.GrowTablesOver(dsheet, to);
+      };
       if (const MV* more = p.Get("dests"); more && ts) {
         // several areas: the block in each, or nothing (Excel 16, measured 2026-12-02)
         std::vector<Rect> dests;
@@ -4264,7 +4425,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return;
         }
         for (const engine::PasteTiles& t : each) too_large = too_large || engine::PasteTooLarge(clip, t);
+        std::vector<bool> around(dests.size(), false);
         for (size_t k = 0; k < dests.size() && !too_large; ++k) {
+          const Rect to{dests[k].r0, dests[k].c0, dests[k].r0 + rows * each[k].r - 1, dests[k].c0 + cols * each[k].c - 1};
+          if (!engine::CutsMerge(*ts, to)) continue;
+          if (!plain_source || !whole_lines(*ts, to)) {
+            cuts_merge = true;
+            return;
+          }
+          around[k] = true;
+        }
+        for (size_t k = 0; k < dests.size() && !too_large; ++k) {
+          if (around[k]) {
+            paste_around(*ts, Rect{dests[k].r0, dests[k].c0, dests[k].r0 + rows * each[k].r - 1, dests[k].c0 + cols * each[k].c - 1});
+            continue;
+          }
           d.PasteRepeated(dsheet, dests[k].r0, dests[k].c0, each[k].r, each[k].c, clip);
           d.GrowTablesOver(dsheet, dests[k]);
         }
@@ -4339,6 +4514,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         if (engine::CutsMerge(*ds, out)) {
+          if (plain_source && whole_lines(*ds, out)) {
+            paste_around(*ds, out);
+            return;
+          }
           cuts_merge = true;
           return;
         }

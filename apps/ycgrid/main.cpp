@@ -1518,6 +1518,15 @@ void Shortcuts() {
   for (const Sc& s : kShortcuts) {
     if (!ImGui::IsKeyChordPressed(s.chord)) continue;
     if (on_object && std::none_of(std::begin(kObjectSafe), std::end(kObjectSafe), [&](const char* c) { return std::strcmp(c, s.cmd) == 0; })) continue;
+    // Ctrl+D and Ctrl+R act where the ribbon's Fill Down / Right is grayed (an active area in row 1 or column A with
+    // nothing to fill from): over several areas they fill the others (Excel 16, measured by keys, key_diff case 2827)
+    ui::Command* kc = ui::Commands().Find(s.cmd);
+    if (kc && !kc->enabled && (std::strcmp(s.cmd, "FillDown") == 0 || std::strcmp(s.cmd, "FillRight") == 0)) {
+      kc->enabled = true;
+      ui::Commands().Execute(s.cmd);
+      kc->enabled = false;
+      continue;
+    }
     ui::Commands().Execute(s.cmd);
   }
   // Shift+F10 or the Menu key: the cell's context menu next to the active cell; the arrows and Enter choose in it

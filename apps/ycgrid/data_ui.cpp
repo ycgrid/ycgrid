@@ -811,7 +811,9 @@ void RegisterDataCommands(AppState& s) {
       // every area of the selection: Ctrl+[ again after Ctrl+[ on =B4+C3 goes on from B4 and C3 (Excel 16, measured
       // by keys 2026-11-29); only the active area's cell was asked, and a value there found nothing
       const auto& audit_sel = s.FocusView().sel;
-      std::vector<Rect> srcs = audit_sel.areas;
+      // in Excel's order of the areas (Selection.Address), not the order kept with the active area last: the whole sheet
+      // among areas found D6's B6:C6 before D4's B4:C4, where Excel lists B4:C4 first (key_diff seed 7900)
+      std::vector<Rect> srcs = render::AreasInExcelOrder(audit_sel);
       for (Rect& src : srcs) {  // a spilled value's formula is its anchor's (Excel, measured)
         uint32_t ar = 0, ac = 0;
         if (prec && src.IsCell() && !sh->spills->empty() && sh->SpillAt(src.r0, src.c0, &ar, &ac)) src = Rect::Cell(ar, ac);

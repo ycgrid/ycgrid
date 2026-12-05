@@ -3,14 +3,18 @@
 // days, weekdays, months and years, times, uneven series. Each row is a source in column A (or row 1), the fill and
 // the values Excel left in the whole destination, blank cells as "_".
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include "engine/rule_eval.h"
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using yc::core::Rect;
@@ -662,6 +666,78 @@ TEST_CASE("a series works each value out from its start, to Excel 16's last bit;
   CHECK(t.d.GetValue(t.sheet(), 1, 0).IsError());
 }
 
+TEST_CASE("A series of months or years from a time alone ends each month, and a block's line without a number empties (Excel 16, measured 2026-12-05)") {
+  const double t830 = 8.5 / 24;
+  struct Case {
+    int unit;
+    double step;
+    std::vector<double> days;  // the whole days of values 2, 3, ...
+  };
+  for (const Case& c : {Case{2, 7, {182, 397, 609, 821, 1035, 1247, 1461}}, Case{3, 0.5, {0, 335, 335, 700, 700, 1065, 1065}}}) {
+    yctest::Doc t;
+    t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::Number(t830), yc::engine::kSrcUser);
+    t.d.FillSeries(t.sheet(), yc::core::Rect{0, 0, static_cast<uint32_t>(c.days.size()), 0}, true, 2, c.unit, c.step, false, 0);
+    for (size_t k = 0; k < c.days.size(); ++k) {
+      INFO("unit " << c.unit << ", value " << k + 2);
+      CHECK(t.d.GetValue(t.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(c.days[k] + t830));
+    }
+  }
+  // A1:B8 by columns: a, 5, 3 beside 4, 4, 4 (data_diff seed 909)
+  yctest::Doc t;
+  t.Set("A1", "a");
+  t.Set("A2", "5");
+  t.Set("A3", "3");
+  for (const char* b : {"B1", "B2", "B3"}) t.Set(b, "4");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:B8"), true, 0, 0, 2, false, 0);
+  CHECK(t.V("A1").str() == "a");
+  CHECK(t.V("A2").IsEmpty());
+  CHECK(t.V("A3").IsEmpty());
+  CHECK(t.N("B8") == 18);
+  // no line goes anywhere (a growth by -1 toward 46100): the line stays
+  yctest::Doc u;
+  u.Set("A1", "a");
+  u.Set("A2", "8:30");
+  u.Set("B1", "4");
+  u.Set("B2", "4");
+  u.d.FillSeries(u.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, -1, true, 46100);
+  CHECK(u.N("A2") == Catch::Approx(t830));
+  // a line of numbers that stops at once (4 halved is under the Stop value 20) is emptied too, as far as the other went
+  // (data_diff seed 910, measured in an Excel of its own)
+  yctest::Doc g;
+  g.Set("A1", "46027");
+  g.Set("A2", "46027");
+  g.Set("A3", "3");
+  for (const char* b : {"B1", "B2", "B3"}) g.Set(b, "4");
+  g.d.FillSeries(g.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, 0.5, true, 20);
+  CHECK(g.N("A2") == 23013.5);
+  CHECK(g.N("B1") == 4);
+  CHECK(g.V("B2").IsEmpty());
+  CHECK(g.V("B3").IsEmpty());
+  // a month on from day 0 is December 1899: with a Stop value the series ends there, and what follows stays
+  yctest::Doc h;
+  h.Set("A1", "8:30");
+  h.Set("A2", "8:30");
+  h.Set("A3", "5");
+  h.d.FillSeries(h.sheet(), yctest::Doc::Range("A1:A8"), true, 2, 2, 0.5, true, 20);
+  CHECK(h.N("A3") == 5);
+  CHECK(h.V("A4").IsEmpty());
+  // with a Stop value a series that doesn't move fills nothing, and so empties nothing beside it (data_diff seed 912)
+  yctest::Doc k;
+  k.Set("A1", "46053");
+  k.Set("A3", "5");
+  for (const char* b : {"B1", "B2", "B3"}) k.Set(b, "4");
+  k.d.FillSeries(k.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, 1, true, 20);
+  CHECK(k.V("A2").IsEmpty());
+  CHECK(k.N("A3") == 5);
+  CHECK(k.N("B3") == 4);
+  // one line alone keeps its text and numbers
+  yctest::Doc w;
+  w.Set("A1", "a");
+  w.Set("A2", "5");
+  w.d.FillSeries(w.sheet(), yctest::Doc::Range("A1:A8"), true, 0, 0, 2, false, 0);
+  CHECK(w.N("A2") == 5);
+}
+
 TEST_CASE("A run of numbers among other seeds goes on from its trend line, not from its seeds (Excel 16, measured 2026-12-03)") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
@@ -674,4 +750,89 @@ TEST_CASE("A run of numbers among other seeds goes on from its trend line, not f
   CHECK(t.N("G11") == -5);  // the fit of 20, 5, 5 at its next places
   CHECK(t.N("G12") == -12.5);
   CHECK(t.N("G13") == -20);
+}
+
+TEST_CASE("A run of numbers with blanks inside among other seeds goes on as that run alone would (Excel 16, macro_diff seed 437)") {
+  // h, 1.5, 2.5, blank, 4.5: on its line through its places, blanks repeating (5.5, 6.5, blank, 8.5); h, 1, 2, blank, 3:
+  // the trend through its places fills the blank too (3.714..., 4.357..., 5, 5.642...); a fit of the numbers in order
+  // gave 5.83 and 7.33 (measured 2026-12-04, 16 lanes down, up and across)
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h");
+    t.Set("A2", "1.5");
+    t.Set("A3", "2.5");
+    t.Set("A5", "4.5");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A13"), 0);
+    t.d.Recalc();
+    CHECK(t.d.GetValue(sh, 5, 0).str() == "h");
+    CHECK(t.N("A7") == 5.5);
+    CHECK(t.N("A8") == 6.5);
+    CHECK(t.d.GetValue(sh, 8, 0).IsEmpty());
+    CHECK(t.N("A10") == 8.5);
+    CHECK(t.N("A12") == 9.5);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h");
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    t.Set("A5", "3");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A10"), 0);
+    t.d.Recalc();
+    CHECK(std::abs(t.N("A7") - 26.0 / 7) < 1e-12);  // 3.714...
+    CHECK(std::abs(t.N("A9") - 5.0) < 1e-12);
+    CHECK(std::abs(t.N("A10") - 79.0 / 14) < 1e-12);  // 5.642..., in the blank's place
+  }
+  // blanks before or after the numbers repeat in their places, the series is the numbers' span: _, 1, 2, _, 4 goes on
+  // with _, 5, 6, _, 8, _, 9 (by their places in the whole lane it went on by 5 a round, 6, 7, _, 9)
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    t.Set("A5", "4");
+    t.d.AutoFill(sh, yctest::Doc::Range("A1:A5"), yctest::Doc::Range("A1:A12"), 0);
+    t.d.Recalc();
+    CHECK(t.d.GetValue(sh, 5, 0).IsEmpty());
+    CHECK(t.N("A7") == 5);
+    CHECK(t.N("A8") == 6);
+    CHECK(t.d.GetValue(sh, 8, 0).IsEmpty());
+    CHECK(t.N("A10") == 8);
+    CHECK(t.d.GetValue(sh, 10, 0).IsEmpty());
+    CHECK(t.N("A12") == 9);
+  }
+}
+
+TEST_CASE("A fill whose source cuts a merged cell on the side away from it repeats the part in the source (Excel 16, data_diff seed 908)") {
+  // B3:D5 merged: A3:B4 filled up to A1:B4 makes B1:B2 merged with B3's value; filled down it is refused (the cells
+  // written cut the merged cell), and one row up (a repeat that isn't whole) too (measured 2026-12-04, 24 fills)
+  auto fresh = [] {
+    auto t = std::make_unique<yctest::Doc>();
+    for (int r = 1; r <= 8; ++r) {
+      for (int c = 0; c < 6; ++c) t->Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string((r - 1) * 10 + c));
+    }
+    t->d.Merge(t->sheet(), yctest::Doc::Range("B3:D5"));
+    return t;
+  };
+  {
+    auto t = fresh();
+    const uint32_t sh = t->sheet();
+    t->d.AutoFill(sh, yctest::Doc::Range("A3:B4"), yctest::Doc::Range("A1:B4"), 0);
+    t->d.Recalc();
+    CHECK(t->N("B1") == 21);
+    CHECK(t->d.GetValue(sh, 1, 1).IsEmpty());
+    const auto& mg = *t->d.S(sh)->merges;
+    CHECK(std::find(mg.begin(), mg.end(), yctest::Doc::Range("B1:B2")) != mg.end());
+    CHECK(std::find(mg.begin(), mg.end(), yctest::Doc::Range("B3:D5")) != mg.end());
+  }
+  for (const auto& [src, dst] : {std::pair{"A3:B4", "A3:B8"}, std::pair{"A3:B4", "A2:B4"}}) {
+    auto t = fresh();
+    t->d.AutoFill(t->sheet(), yctest::Doc::Range(src), yctest::Doc::Range(dst), 0);
+    t->d.Recalc();
+    CHECK(t->N("A1") == 0);
+    CHECK(t->N("A2") == 10);
+    CHECK(t->N("A6") == 50);
+  }
 }

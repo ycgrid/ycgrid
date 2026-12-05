@@ -1779,14 +1779,16 @@ int KindOfCode(std::string_view code) {
   return kNoKind;
 }
 
-// the built-in formats (and the ones YCGrid's typed input gives) that a typed entry of another kind replaces
+// the built-in formats (and the ones YCGrid's typed input gives) that a typed entry of another kind replaces. The
+// system date and time formats stay whatever is typed (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, h:mm:ss AM/PM, m/d/yy h:mm,
+// m/d/yyyy h:mm, yyyy/m/d h:mm: Excel 16, measured 2026-12-04 by keys and Range.Formula, data_diff seed 908, 23 formats
+// times 16 entries), the others give way (d-mmm-yy, mmm-yy, mm:ss, [h]:mm:ss, hh:mm)
 bool BuiltinReplaceable(std::string_view code) {
   static const char* const kCodes[] = {
       "0%", "0.00%", "0.00E+00", "##0.0E+0", "# ?/?", "# ??/??", "$#,##0_);($#,##0)", "$#,##0_);[Red]($#,##0)", "$#,##0.00_);($#,##0.00)",
       "$#,##0.00_);[Red]($#,##0.00)", "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)", "_($* #,##0_);_($* (#,##0);_($* \"-\"_);_(@_)",
-      "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)", "m/d/yyyy", "d-mmm-yy",
-      "d-mmm", "mmm-yy", "m/d/yyyy h:mm", "yyyy/m/d", "yyyy/m/d h:mm", "h:mm AM/PM", "h:mm:ss AM/PM", "h:mm", "h:mm:ss", "mm:ss", "[h]:mm:ss",
-      "mm:ss.0"};
+      "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)", "d-mmm-yy",
+      "d-mmm", "mmm-yy", "yyyy/m/d", "mm:ss", "[h]:mm:ss", "mm:ss.0", "hh:mm", "hh:mm:ss", "yyyy/m/d hh:mm"};
   for (const char* c : kCodes) {
     if (code == c) return true;
   }

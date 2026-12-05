@@ -1059,6 +1059,30 @@ void Document::NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas)
 
 void Document::DropDeferredGrowth() { deferred_growth_.clear(); }
 
+void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c) {
+  const Sheet* s = S(sheet);
+  if (!s || s->tables->empty() || !defer_table_growth) return;
+  for (const Table& t : *s->tables) {
+    const Rect d = t.Data();
+    if (d.r0 > d.r1) continue;
+    // the table's columns and the few a growth beside it may add (the cells written right of it)
+    const uint32_t c_last = std::min<uint32_t>(core::kMaxCols - 1, t.range.c1 + 64);
+    for (uint32_t c = t.range.c0; c <= c_last; ++c) {
+      uint64_t n = 0;
+      uint32_t at = 0;
+      for (const Rect& a : areas) {
+        if (c < a.c0 || c > a.c1) continue;
+        const uint32_t r0 = std::max(a.r0, d.r0), r1 = std::min(a.r1, d.r1);
+        if (r0 > r1) continue;
+        n += r1 - r0 + 1;
+        at = r0;
+      }
+      if (n != 1 || (at == skip_r && c == skip_c) || !s->GetFormula(at, c)) continue;
+      if (deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{at, c});
+    }
+  }
+}
+
 void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);

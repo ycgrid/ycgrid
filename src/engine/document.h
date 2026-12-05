@@ -326,7 +326,10 @@ std::string Lower(std::string_view s);  // ASCII lowercase
 bool WildFind(std::string_view pattern, std::string_view text, size_t from, bool whole, size_t* start, size_t* len);
 // rows an AutoFilter (or Advanced Filter) hides inside the areas are left out: each area becomes its runs of shown
 // rows (Excel's Copy, Delete, Fill Down and Ctrl+Enter act on the cells a filtered list shows)
-std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas);
+// every_hidden: what a person does on a filtered sheet (the ribbon, the keys) skips the rows hidden by hand too (Excel 16,
+// measured 2026-12-05: Bold, borders, number formats, Ctrl+D and Ctrl+R over A3:D5 with the filter on and row 4 hidden by
+// hand leave row 4), where the object model's writes reach them
+std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden = false);
 // does an area take part of a merged cell without all of it (Excel's object model refuses or skips such a write)
 bool CutsMerge(const model::Sheet& s, const Rect& area);
 // a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
@@ -568,7 +571,9 @@ class Document : public formula::SheetResolver {
   bool SpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c, Rect* rect) const;
 
   // ---- Formatting ----
-  void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn);
+  // marks_used: the cells formatted are used though the format is what they had (Excel); off where Excel's own
+  // records go (the Normal style, the facing borders a border set clears)
+  void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   // Page Layout > Themes: colors that refer to the theme change everywhere; new theme fonts change the default font
   void SetTheme(const model::Theme& t);
   // Page Layout > Effects: the theme's effect scheme (msgpack of its name, the store's view.theme_effects), one Undo
@@ -591,10 +596,16 @@ class Document : public formula::SheetResolver {
   // delete a custom style (a changed built-in style goes back to its original); its cells get the Normal formats
   bool DeleteCellStyle(std::string_view name);
   // every column, every row but the few (at most kFewRowsLeft) outside rect: through the columns' styles
-  void ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn);
+  // (mark: the cells given back their look keep a record of their own, so they are used, as Excel's)
+  void ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool mark = false);
+  // the rows of rect, which reaches the last column: through the rows' styles, the cells left of it given back their look
+  void ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool mark);
   static constexpr uint32_t kFewRowsLeft = 16;
-  void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn);
-  void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn);
+  // the most rows a format or a fill gives styles of their own as rows' (beyond: cell by cell, as rows' styles cross
+  // every later format of whole columns)
+  static constexpr uint32_t kFewRowsStyled = 1000;
+  void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
+  void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   // after the sides of a rectangle's cells were set: what the cells across those edges had there goes
   void ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides);
   void SetBorders(uint32_t sheet, const Rect& rect, BorderPreset preset, model::LineStyle line = model::LineStyle::Thin, uint32_t color = 0);
@@ -1186,6 +1197,8 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // the fills of FillDownShown / FillRightShown come from the UI: a filtered sheet's rows hidden by hand are skipped too
+  bool ui_fill = false;
   // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
   // a table are three formulas, Excel 16, measured by keys 2026-12-01). Set around the writes
   bool no_calculated_fill = false;
@@ -1203,6 +1216,10 @@ class Document : public formula::SheetResolver {
   // by GrowDeferredTables (a growth a cell rebuilt every index, and Range("B:B").Value through a table never ended)
   void NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas);
   void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
+  // Ctrl+Enter over cells that hold a table column's one data cell of the fill (D2 of A1:E2 over a table in A1:D6):
+  // that cell is an entry of the column, whose formula may fill it as a calculated column, as one typed there does
+  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none)
+  void NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c);
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
   const model::ParameterDef* ParameterAt(uint32_t sheet, uint32_t r, uint32_t c) const;
@@ -1357,6 +1374,7 @@ class Document : public formula::SheetResolver {
   void NoteStructural();
   // FillEdge of a large rect: line (the edge's copy) over dest a source cell at a time
   void FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical, const ClipData& line);
+  void FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical);
   // a conditional format's formulas written for first cell `from`, written for `to` (relative references move)
   model::CfRule RebasedRule(model::CfRule x, core::CellPos from, core::CellPos to) const;
   void MarkWholeIfOtherStateChanged(UndoEntry& e) const;

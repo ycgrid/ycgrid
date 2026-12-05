@@ -291,6 +291,31 @@ void SyncCommandState(AppState& s) {
     enable("DeleteRows", !pr || pr->delete_rows);
     enable("DeleteColumns", !pr || pr->delete_columns);
     enable("DeleteCells", !pr || pr->delete_rows || pr->delete_columns);
+    // whole rows selected gray Insert / Delete Sheet Columns, whole columns Insert / Delete Sheet Rows, the whole sheet
+    // all four (Excel 16, measured through ExecuteMso 2026-12-05 over 2:3, 2:2,4:4, 2:1048576, B:C, B:B,D:D, A:XFD and
+    // the whole sheet, data_diff seed 910): Delete Sheet Columns over rows 2:3 emptied the whole sheet
+    {
+      const render::SelectMode mode = s.FocusView().sel.mode;
+      if (mode == render::SelectMode::Rows || mode == render::SelectMode::All) {
+        gray("InsertColumns");
+        gray("DeleteColumns");
+      }
+      if (mode == render::SelectMode::Cols || mode == render::SelectMode::All) {
+        gray("InsertRows");
+        gray("DeleteRows");
+      }
+      // a fill with no line to fill from: the active cell's area one column wide in column A grays Fill Right, one row
+      // in row 1 Fill Down, and the same at the sheet's far edges for Fill Left and Fill Up (Excel 16, measured through
+      // ExecuteMso 2026-12-05: A1:A2,C1:C2 grays Fill Right, C1:C2,A1:A2 doesn't)
+      const render::Selection& sel = s.FocusView().sel;
+      const model::Sheet* fsh = s.FocusSheet();
+      if (const Rect& a = sel.Active(); fsh && a.Contains(sel.act_r, sel.act_c)) {
+        if (a.Cols() == 1 && a.c0 == 0) gray("FillRight");
+        if (a.Rows() == 1 && a.r0 == 0) gray("FillDown");
+        if (a.Cols() == 1 && a.c1 >= fsh->col_limit - 1) gray("FillLeft");
+        if (a.Rows() == 1 && a.r1 >= fsh->row_limit - 1) gray("FillUp");
+      }
+    }
     // a table's rows and columns: only while the selection is in one (a protected sheet's tables don't change)
     const bool sel_table = !pr && SelectionTable(s) != nullptr;
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
@@ -1067,12 +1092,26 @@ void RegisterCommands(AppState& s) {
     AutoFitDims(s, s.focus_sheet, true, spans, &areas);
   };
   // every area of the selection (Ctrl+selected rows too); Unhide shows the hidden ones inside the selection
-  add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s](Command&) {
+  // every row (column) hidden, by whole columns (rows) selected: the selection is the active cell, as Excel leaves it
+  // (measured by keys 2026-12-05: Ctrl+9 over A:C with C2 active selects C2; key_diff seeds 7905, 7908)
+  auto collapse_if_all = [&s](const std::vector<Rect>& areas, bool rows) {
+    const model::Sheet* sh = s.FocusSheet();
+    if (!sh) return;
+    for (const Rect& r : areas) {
+      if (rows ? (r.r0 == 0 && r.r1 >= sh->row_limit - 1) : (r.c0 == 0 && r.c1 >= sh->col_limit - 1)) {
+        auto& v = s.FocusView();
+        render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
+        return;
+      }
+    }
+  };
+  add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Hide Rows"), [=](Document& d) {
       for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
     });
+    collapse_if_all(areas, true);
   };
   add(Make("UnhideRows", TR("Unhide Rows"), nullptr, "Ctrl+Shift+(")).execute = [&s](Command&) {
     const auto areas = SelAreas(s);
@@ -1100,12 +1139,13 @@ void RegisterCommands(AppState& s) {
       }
     });
   };
-  add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s](Command&) {
+  add(Make("HideColumns", TR("Hide Columns"), nullptr, "Ctrl+0")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Hide Columns"), [=](Document& d) {
       for (const Rect& r : areas) d.HideCols(sheet, r.c0, r.c1, true);
     });
+    collapse_if_all(areas, false);
   };
   add(Make("UnhideColumns", TR("Unhide Columns"), nullptr, "Ctrl+Shift+)")).execute = [&s](Command&) {
     const auto areas = SelAreas(s);

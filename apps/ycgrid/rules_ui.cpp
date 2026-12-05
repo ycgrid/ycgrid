@@ -1273,7 +1273,17 @@ void RegisterRuleCommands(AppState& s) {
       return box;
     };
     // one blank cell beside a list filters the list (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
-    if (one) r = engine::ListRegion(*sh, r.r0, r.c0);
+    if (one) {
+      const Rect cell = r;
+      r = engine::ListRegion(*sh, cell.r0, cell.c0);
+      // a cell of a dynamic array's spill: its columns, from its first row down to the list's last (Excel 16, measured by
+      // keys 2026-12-05 over 20 cases, key_diff seed 7912: =A1:A2 spilled in F2:F3 beside B2:E6 filters F2:F6, in E7:E8
+      // under it E7:E8; an array entered with Ctrl+Shift+Enter is a list of its own as before)
+      uint32_t ar = 0, ac = 0;
+      if (const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(cell.r0, cell.c0, &ar, &ac); sp && !sp->cse) {
+        r = Rect{sp->rect.r0, sp->rect.c0, std::max(sp->rect.r1, r.r1), sp->rect.c1};
+      }
+    }
     // cells selected: the part of them in the used range, blank or not, or no filter when none is (Excel 16, measured by
     // keys 2026-12-03, key_diff seed 7500: C3:C8 over A1:D6 is C3:C6, A3:F3 over B2:E6 is B3:E6, A1:C1 over B2:E6 none)
     bool cut = false;
@@ -1290,7 +1300,6 @@ void RegisterRuleCommands(AppState& s) {
     if (sh->has_used && lines) {
       // whole rows, whole columns: from their first value (measured: column B over B2:B6 filters B2:B6, rows 4:4 B4:E6)
       r = engine::AutoFilterExtent(*sh, r);
-      const Rect box = filled(r);
       const uint32_t last = r_cols ? r.r1 : std::min(r.r1, SelRect(s).r1);  // (whole rows: the empty ones before the first with data)
       // columns over the used range's rows (D:D over B2:E6 is D2:D6, a blank column between others too), rows over its
       // columns (Excel 16, measured by keys 2026-12-01)
@@ -1302,7 +1311,9 @@ void RegisterRuleCommands(AppState& s) {
           whole_cols = true;
         }
       } else {
-        r.r0 = std::max(r.r0, std::min(last, box.r0));
+        // from the first of them in the used range, blank or not: 2:4 over A1:G9 with only G3 filled filters A2:G9 (Excel
+        // 16, measured by keys 2026-12-04, key_diff seed 7901), as cells selected do
+        r.r0 = std::max(r.r0, std::min(last, used.r0));
       }
       if (r_rows) r.c0 = used.c0, r.c1 = used.c1;
     }

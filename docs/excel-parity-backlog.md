@@ -14,13 +14,10 @@ charts, PivotTables), with the steps that show it. Whoever fixes it adds the tes
 `python/tests/test_excel_parity.py` and `python/tests/test_parity_*.py`) and deletes the line. Nothing is open
 at the moment (measured against Excel 16 on 2026-11-08), except:
 
-- Home > Find & Select > Go To Special (and `SpecialCells`): the same cells as Excel (480 queries measured), but
-  split into areas another way: Excel's `Areas` (and `Address`) list the areas by their last row and may join
-  cells down a column where YCGrid joins them along a row (`B3:B4,B5:C6` where YCGrid gives `B3:B5,C5:C6`), so a
-  macro's `For Each a In r.Areas` meets the same cells in another grouping. So do Row Differences and Column
-  Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
-  of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
-  with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
+- Row Differences and Column Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29) join the differing
+  blank cells into areas of their own in Excel 16 (`C1,D1:Z2,B2` for rows 1:2). The areas of Go To Special, Ctrl+[
+  and the differences otherwise follow Excel's grouping and order since 2026-12-05 (`engine::CellsToRects`, 166
+  patterns in tests/unit/excel_measured_areas.inc); the blank cells' case wasn't measured again.
 - `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
   added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
   their cells, row by row; a macro that reads them by number meets them in another order.
@@ -30,18 +27,37 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Ctrl+' / Ctrl+Shift+" into a cell under an empty one, then Enter or an arrow: Excel 16 makes it an Undo step though
   nothing changes, and Ctrl+Z then selects that cell; YCGrid makes no step for an entry of nothing (measured by keys
   2026-12-03, marked known in tests/data/excel_keys_measured.json).
-- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
-  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
-  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
-  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02). One source cell fills cell by
-  cell in Excel too, and a formula with another reference that is `#REF!` in every filled cell (`=B2*2+A2`) does as
-  well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay on the sheet agree (macro_diff seed 411, 2026-12-03).
 - Copy of a range holding part of a merged cell (B3 of B3:C3 merged, `Columns(2).Copy Columns(7)`): Excel 16 leaves G3
   empty where YCGrid copies B3's value (measured 2026-12-02, not understood yet). A whole column cut in a filtered list
   (`Columns(2).Cut`) is refused by Excel ("This can't be done on a multiple range selection") and moved by YCGrid.
 - A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
   unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
   merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
+- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576, rows
+  8:1048576): Excel 16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04),
+  where YCGrid's runs to XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives
+  the rows above a record of their own, and has no record that ends both ways. Cells that reach one edge follow Excel.
+- Ctrl+. on a merged cell (B3:C4 selected alone): Excel 16 moves the active cell to the merged cell's next corner (C3),
+  and what reads the active cell after it (Ctrl+Shift+" copies from C2) follows; YCGrid keeps the active cell at the
+  merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
+  tests/data/excel_keys_measured.json). Ctrl+9 over a whole column hides every row and Excel then selects its last
+  cell (A1048576), where YCGrid keeps the column selected.
+- Left Border (the ribbon's) over a whole table, A1:D6: Excel 16 draws none, where over the same cells without a table
+  it draws the left edge; YCGrid draws it in both (measured through ExecuteMso 2026-12-05 in an Excel of its own,
+  data_diff seed 910, not understood yet: the other border commands follow over a table).
+- End, then an arrow, toward hidden columns: Excel 16 can land in a hidden column (A5:B6 hidden with C, End Left from D5
+  goes to A5; from E2 beside hidden C:D to C2), where Ctrl+Left skips them as YCGrid's both do (measured by keys
+  2026-12-05, key_diff seed 7914; End Up over hidden rows matched). Not understood yet: marked known.
+- Enter inside A1:C4 from the merged B3:C4 to C1, then Right: Excel 16 goes to D3, along the row the keys came into
+  the merged cell by, though the active cell has left it; YCGrid goes to D1 (measured by keys 2026-12-05, key_diff
+  seed 7910, marked known).
+- Extend data range formats (File > Options > Advanced) under a column whose percent cells alternate with plain
+  numbers and text (C3 and C5 in 0.00%, C4 a number, C6 text): Excel 16 gives 7 typed in C7 the percent format (0.07),
+  though no three of the five rows above share it, and gives none to 7 typed in C6 under the same C3:C5 (measured by
+  keys 2026-12-04, key_diff seed 7904, marked known); YCGrid follows the measured run of three rows.
+- Borders.LineStyle over cells down to the last row from further than they reach (D5:E1048576): Excel 16 puts the
+  top edge on D4 and E4 as their bottom, where its BorderAround there puts none; YCGrid puts none for both
+  (measured 2026-12-05, macro_diff probe bu1).
 - `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
   `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into
@@ -105,6 +121,16 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
+  filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them
+  (`=B2*2` in E2:E3 filled left over A2:E3 gives `=#REF!*2` in D2, where one line gives `=A2*2`; lines of different
+  formulas fill cell by cell). YCGrid fills cell by cell always (measured 2026-12-02): each cell gets its own formula
+  moved, as one line gives, rather than `#REF!` in cells whose references are on the sheet, which is Excel's shared
+  formula showing through. One source cell fills cell by cell in Excel too, and a formula with another reference that
+  is `#REF!` in every filled cell (`=B2*2+A2`) does as well (`D2` is `=A2*2+#REF!`); `=$B2*2` and references that stay
+  on the sheet agree (macro_diff seed 411, 2026-12-03). A copy of one cell of such alike formulas does the same over
+  whole rows: E2 of `=B2*2` in E2:E6 copied to 3:4 gives `=#REF!*2` in D3:F4 too, where E2 alone (no alike formulas
+  below it) gives `=A3*2` (macro_diff seed 427, 2026-12-04).
 - A plain formula reading a value of an array entered with Ctrl+Shift+Enter that reads the formula back: Excel 16
   settles them value by value when the value read doesn't read the formula (`=SUM(2:2)` in A4 through `{=A1:A4*2}` in
   D1:D4 is 13, no circular reference), and finds a cycle by the reads that happen (`=VLOOKUP(A1,A1:C9,2,FALSE)` in B2,
@@ -208,6 +234,11 @@ These are not differences to fix; they stay:
 - `Range.Formula` is `Formula2` (dynamic arrays): `B3.Formula = "=A1:A5"` spills, where Excel's legacy `Formula`
   writes `=@A1:A5`. Scripts written for YCGrid get one meaning; `Formula2` is there for Excel's own scripts.
 - A dynamic array spilling past row 1,048,576 grows the sheet (rows grow on demand); Excel shows #SPILL!.
+- `Range(a, b)` and `Union` give any range: Excel 16 raises when the result is one area of 2^31 cells or more that
+  isn't whole rows (`Range(Selection, Selection.End(xlDown))` over F:XFD, `Range(Cells, Range("B2"))`, A1 resized to
+  1,048,576 rows by 2,048 columns; 2,047 columns and `Rows("1:262145")` pass; measured 2026-12-05, macro_diff seed 455),
+  where `Range("F:XFD").Select()` alone works. A count past a 32-bit integer is Excel's limit, not a rule a script
+  relies on.
 - Fill Left (and Up) of a formula whose references fall off the sheet in the farthest cell: Excel fills that cell
   first and the ones beside the source from it, so `=B2*C2` in D2 filled left over B2:D2 gives C2 `=#REF!*B2`
   (measured 2026-11-28); YCGrid moves each cell's formula from the source, `=A2*B2`, as a copy does.
@@ -218,7 +249,14 @@ These are not differences to fix; they stay:
   million cells; formulas that take one (`=SUM(B:B)`, `=B:B*2` beside the data) stay fast.
 - Inserting rows when the last row holds data grows the sheet past 1,048,576 rows (rows grow on demand, PLAN
   5.1); Excel refuses ("To prevent possible loss of data..."). Inserting columns that would push data past XFD is
-  refused, as in Excel.
+  refused, as in Excel. So a reference to row 1,048,576 moved down by inserted rows names row 1,048,577 (`=R[-1]C`
+  in A1 reads A1048576 and is `=A1048577` after a row inserted at 1), where Excel makes it `=#REF!` (measured
+  2026-12-05, macro_diff seed 450).
+- The last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the used range Go To Special searches) follows what the
+  sheet holds at once: after rows or columns are deleted or the last row cleared, Excel 16 keeps the old corner until
+  the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`
+  finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Ctrl+End on
+  an empty cell is one of Excel's best-known surprises, and nobody's work depends on it.
 - Before* events (`Workbook_BeforeSave`, `Worksheet_BeforeDoubleClick`...) act a few milliseconds after the click: the
   window never waits for Python, so a handler that hangs can't freeze a trading screen. The outcome is Excel's: the
   action waits for the handler's answer, and Cancel stops it.
@@ -253,6 +291,9 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 - A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
   second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
   (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
+- The text of a date and time a cell holds as Find and Replace read it (`LookIn:=xlFormulas`) follows Windows' short
+  date and long time formats: Taiwan's Excel reads 1/5/2026 8:30 as `2026/1/5  08:30:00 AM`, so `a` finds it and
+  Replace of `1` writes text; YCGrid reads `2026/1/5 8:30:00` (data_diff seed 909, measured 2026-12-05).
 - A fill of `Qtr 4` or `Quarter 4` goes on with 5 there (its UI language knows only `Q4`, followed by `Q1`); US Excel's
   quarters of those names start over, as YCGrid's do (measured 2026-12-02).
 - A time typed with the region's AM / PM word after it (`9:30 上午`) is a time in Taiwan's Excel, which takes Windows'
@@ -374,6 +415,9 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   points YCGrid's search never reaches) and #NUM! in YCGrid; a looser end test would turn those 68 into rates. PMT is
   within 4 units in the last place of Excel's in all 80 measured cases. Closer needs Excel's exact order of
   operations, which measuring from outside doesn't give.
+- A fill of dates at a time of day stepped by months (1/5/2026 8:30, 2/5/2026 8:30, x filled down): Excel 16's time
+  comes out 5 ms early (0.3541666088 for 8:30), YCGrid keeps the time typed (measured 2026-12-04, data_diff fill
+  queries); the cells show the same.
 - The last digits and the limits of other functions (measured 2026-11-10: 11,565 formulas against Excel, of which
   the 8,554 that agree are kept as cases in `tests/unit/excel_measured_formulas.inc`). These are written down, not
   chased: the difference shows far behind the decimal point, and only Excel's own order of operations gives it.
