@@ -7,6 +7,46 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.14.0 (2026-12-05)
+
+The basics again, one feature at a time: every change below was measured in Excel 16 first (random key sequences,
+macro lines and data operations run side by side, 166 Go To Special patterns, 32 filter key cases and more), and the
+measured cases are replayed by the tests.
+
+### Changed
+- Go To Special, `SpecialCells`, Ctrl+[ and Row Differences split the cells into Excel's areas in Excel's order, so
+  `Selection.SpecialCells(...).Select` followed by `ActiveCell` reaches the cell Excel's does. A script that walked
+  `Areas` in YCGrid's old order may need a change.
+- The ribbon grays what Excel grays: Insert and Delete Sheet Columns over whole rows, Insert and Delete Sheet Rows over
+  whole columns (Delete Sheet Columns over rows 2:3 emptied the whole sheet), all four over the whole sheet, and Fill
+  Right from column A, Fill Down from row 1. Ctrl+D and Ctrl+R still act there, as Excel's keys do.
+- AutoFilter above or below average over a column holding an error value raises, as in Excel.
+
+### Fixed
+- Filtered sheets: with the filter on, the ribbon's formats and Ctrl+D / Ctrl+R skip the rows hidden by hand too;
+  Ctrl+Shift+L on a dynamic array's spilled cell filters the spill's columns; Alt+; over whole columns that cut a
+  merged cell keeps the columns.
+- Tables: Ctrl+Shift+= on a header row opens the Insert dialog; Ctrl+Enter over whole rows beside a table grows no
+  table, and a formula in one data cell of each column fills it as a calculated column.
+- Arrays and formulas: Ctrl+Shift+Enter in one cell of an array selects the array from its first cell to the active
+  cell; an array reading a circular reference keeps its values as Excel's; a formula pointed at in a table
+  (`=[@Qty]`) no longer becomes a mail link; `=A1` Ctrl+Entered over a whole column warns of the circular reference.
+- Fills and series: blanks around the numbers repeat in their places and the series goes on over the numbers' span;
+  a fill from cells that cut a merged cell repeats the part it took; Fill Series over a block empties the lines that
+  don't start with a number, ends at a Stop value it doesn't move toward, and goes from a time alone by months to
+  Excel's dates; `Range.Copy` of part of a merged cell pastes that part merged.
+- Formats over cells down to the sheet's end (borders, Ctrl+Shift+7, Clear Formats) leave the used range and the far
+  edge where Excel does; a three-color scale whose midpoint is outside its ends grades as Excel's; a Cell Value rule
+  never highlights an error value.
+- AutoSum under a column's or a row's total, over one whole column and under totals of both kinds puts its formulas
+  where Excel does; a date or time cell keeps its format when a percent or number is typed in.
+- Keys: Ctrl+. skips hidden corners, Enter after Tabs on the last row stays, Ctrl+Shift+End stops at what is shown,
+  Ctrl+9 hiding every row selects the active cell, Ctrl+- over the whole sheet deletes its columns too.
+- `Range.Sort` with `Header:=xlYes` from a blank cell with a fill beside a list takes its row as the header; Merge
+  Across over whole columns from Python merges the data's rows; writes over many merged cells stay fast.
+- F7 checks spelling without freezing the window on a sheet of many texts; restarting the Python host no longer ends
+  YCGrid; Undo of a paste past the used range gives the rows above back.
+
 ## 0.13.0 (2026-12-04)
 
 This version is about the basics doing what Excel's do. Every change below was measured in Excel 16 first, through
