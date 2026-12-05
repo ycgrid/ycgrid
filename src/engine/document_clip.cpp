@@ -3526,12 +3526,12 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   const uint32_t edge = by_cols ? s0->row_limit - rect.r0 : s0->col_limit - rect.c0;
   const uint32_t len = to_stop ? edge : static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
   uint32_t extent = 0;  // the most values a line took
-  std::vector<uint32_t> no_start;  // the lines that don't start with a number
+  std::vector<std::pair<uint32_t, uint32_t>> took;  // each line and the values it took
   for (uint32_t li = 0; li < lines && li < 16384; ++li) {
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
     const Value v0 = S(sheet)->GetValue(r0, c0);
     if (!v0.IsNumeric()) {
-      no_start.push_back(li);
+      took.emplace_back(li, 0);
       continue;
     }
     const uint32_t style0 = S(sheet)->GetStyle(r0, c0);
@@ -3570,6 +3570,8 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
           const double months = steps * (unit == 2 ? 1 : 12);
           if (months < 0) {
             bad = true;
+          } else if (months == 1) {
+            bad = true;  // the last day of December 1899 (Excel 16: #NUM!, the end of a series with a Stop value)
           } else if (months >= 2) {
             const int mi = static_cast<int>(months) - 2;  // 0 = January 1900
             const int ny = 1900 + mi / 12, nm = mi % 12 + 1;
@@ -3599,6 +3601,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       if (to_stop && std::fabs(stop - x) >= std::fabs(stop - (vals.empty() ? v0.AsDouble() : vals.back().AsDouble()))) break;
       vals.push_back(Value::Number(x));
     }
+    took.emplace_back(li, static_cast<uint32_t>(vals.size()));
     if (vals.empty()) continue;
     const auto n = static_cast<uint32_t>(vals.size());
     extent = std::max(extent, n);
@@ -3610,16 +3613,18 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       if (fmt) ModifyStyle(sheet, line, [fmt](model::Style& st) { st.numfmt = fmt; });
     }
   }
-  // a line that doesn't start with a number is emptied after its first cell as far as the other lines went: its
-  // series has nothing to go on (Excel 16, measured by data_diff over two-line blocks: `a`, 5, 3 beside 4 and a step
-  // of 2 leaves `a` and blanks, where `a`, 5, 3 alone stay as they are; seed 909)
+  // every line is emptied after its own values as far as the longest line went: a line that doesn't start with a
+  // number, or stops at once at the Stop value, keeps only its first cell (Excel 16, measured by data_diff over
+  // two-line blocks, each case in an Excel of its own: `a`, 5, 3 beside 4 and a step of 2 leaves `a` and blanks, 1/5/2026
+  // twice by 7 up to 20 beside 4, 11, 18 leaves 1/5/2026 alone, where `a`, 5, 3 alone stay as they are; seeds 909, 910)
   if (extent > 0) {
-    for (const uint32_t li : no_start) {
+    for (const auto& [li, n] : took) {
+      if (n >= extent) continue;
       const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
-      const Rect line = by_cols ? Rect{r0 + 1, c0, r0 + extent, c0} : Rect{r0, c0 + 1, r0, c0 + extent};
+      const Rect line = by_cols ? Rect{r0 + n + 1, c0, r0 + extent, c0} : Rect{r0, c0 + n + 1, r0, c0 + extent};
       const Sheet* sh = S(sheet);
       bool any = false;
-      for (uint32_t k = 1; k <= extent && !any; ++k) {
+      for (uint32_t k = n + 1; k <= extent && !any; ++k) {
         const uint32_t r = by_cols ? r0 + k : r0, c = by_cols ? c0 : c0 + k;
         any = !sh->IsEmptyCell(r, c);
       }

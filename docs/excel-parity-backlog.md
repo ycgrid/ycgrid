@@ -45,6 +45,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
   tests/data/excel_keys_measured.json). Ctrl+9 over a whole column hides every row and Excel then selects its last
   cell (A1048576), where YCGrid keeps the column selected.
+- Left Border (the ribbon's) over a whole table, A1:D6: Excel 16 draws none, where over the same cells without a table
+  it draws the left edge; YCGrid draws it in both (measured through ExecuteMso 2026-12-05 in an Excel of its own,
+  data_diff seed 910, not understood yet: the other border commands follow over a table).
 - Enter inside A1:C4 from the merged B3:C4 to C1, then Right: Excel 16 goes to D3, along the row the keys came into
   the merged cell by, though the active cell has left it; YCGrid goes to D1 (measured by keys 2026-12-05, key_diff
   seed 7910, marked known).
@@ -233,6 +236,11 @@ These are not differences to fix; they stay:
 - `Range.Formula` is `Formula2` (dynamic arrays): `B3.Formula = "=A1:A5"` spills, where Excel's legacy `Formula`
   writes `=@A1:A5`. Scripts written for YCGrid get one meaning; `Formula2` is there for Excel's own scripts.
 - A dynamic array spilling past row 1,048,576 grows the sheet (rows grow on demand); Excel shows #SPILL!.
+- `Range(a, b)` and `Union` give any range: Excel 16 raises when the result is one area of 2^31 cells or more that
+  isn't whole rows (`Range(Selection, Selection.End(xlDown))` over F:XFD, `Range(Cells, Range("B2"))`, A1 resized to
+  1,048,576 rows by 2,048 columns; 2,047 columns and `Rows("1:262145")` pass; measured 2026-12-05, macro_diff seed 455),
+  where `Range("F:XFD").Select()` alone works. A count past a 32-bit integer is Excel's limit, not a rule a script
+  relies on.
 - Fill Left (and Up) of a formula whose references fall off the sheet in the farthest cell: Excel fills that cell
   first and the ones beside the source from it, so `=B2*C2` in D2 filled left over B2:D2 gives C2 `=#REF!*B2`
   (measured 2026-11-28); YCGrid moves each cell's formula from the source, `=A2*B2`, as a copy does.

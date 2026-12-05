@@ -701,6 +701,26 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
   u.Set("B2", "4");
   u.d.FillSeries(u.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, -1, true, 46100);
   CHECK(u.N("A2") == Catch::Approx(t830));
+  // a line of numbers that stops at once (4 halved is under the Stop value 20) is emptied too, as far as the other went
+  // (data_diff seed 910, measured in an Excel of its own)
+  yctest::Doc g;
+  g.Set("A1", "46027");
+  g.Set("A2", "46027");
+  g.Set("A3", "3");
+  for (const char* b : {"B1", "B2", "B3"}) g.Set(b, "4");
+  g.d.FillSeries(g.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, 0.5, true, 20);
+  CHECK(g.N("A2") == 23013.5);
+  CHECK(g.N("B1") == 4);
+  CHECK(g.V("B2").IsEmpty());
+  CHECK(g.V("B3").IsEmpty());
+  // a month on from day 0 is December 1899: with a Stop value the series ends there, and what follows stays
+  yctest::Doc h;
+  h.Set("A1", "8:30");
+  h.Set("A2", "8:30");
+  h.Set("A3", "5");
+  h.d.FillSeries(h.sheet(), yctest::Doc::Range("A1:A8"), true, 2, 2, 0.5, true, 20);
+  CHECK(h.N("A3") == 5);
+  CHECK(h.V("A4").IsEmpty());
   // one line alone keeps its text and numbers
   yctest::Doc w;
   w.Set("A1", "a");

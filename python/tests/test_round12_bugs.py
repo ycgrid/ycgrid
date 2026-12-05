@@ -716,6 +716,29 @@ class Round12Test(unittest.TestCase):
                 with self.assertRaises(YcError):
                     ws.Range(rng).Sort(Key1=ws.Range(rng).Cells(1, 1), Order1=1, Header=header)
 
+    def test_line_and_fill_commands_gray_where_excel_grays_them(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-05, data_diff seed 910): whole rows gray Insert / Delete Sheet
+        # Columns, whole columns Insert / Delete Sheet Rows, the whole sheet all four; Fill Right from column A and
+        # Fill Down from row 1 have nothing to fill from. Delete Sheet Columns over rows 2:3 emptied the sheet
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40]]
+        cases = (("2:3", {"InsertColumns", "DeleteColumns"}), ("2:2,4:4", {"InsertColumns", "DeleteColumns"}),
+                 ("B:C", {"InsertRows", "DeleteRows"}), ("A:XFD", {"InsertColumns", "DeleteColumns", "InsertRows", "DeleteRows"}),
+                 ("A1:A2", {"FillRight"}), ("A1:D1", {"FillDown"}), ("B2:C3", set()))
+        watched = {"InsertColumns", "DeleteColumns", "InsertRows", "DeleteRows", "FillRight", "FillDown"}
+        for sel, grayed in cases:
+            with self.subTest(sel=sel):
+                ws.Range(sel).Select()
+                time.sleep(0.2)  # (the state follows the selection at the next frame)
+                enabled = {c["id"]: c["enabled"] for c in ui.commands() if c["id"] in watched}
+                self.assertEqual(grayed, {k for k, v in enabled.items() if not v})
+        ws.Range("2:3").Select()
+        time.sleep(0.2)
+        self.assertFalse(ui.command("DeleteColumns"))
+        self.assertEqual("Name", ws.Range("A1").Value)
+
 
 if __name__ == "__main__":
     unittest.main()

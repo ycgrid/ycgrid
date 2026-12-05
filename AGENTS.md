@@ -316,6 +316,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
   and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back). A case that passes alone and
   fails in the replay is such state: run the replay from the start up to it before marking it known.
+  Some of it survives a new sheet: `Range.DataSeries` run case after case wrote #NUM! now and then into a series'
+  second cell (5, 5 by 1 gave 5, #NUM!, 7), on the shared sheet and on sheets of their own alike, never in an Excel
+  of its own (data_diff seed 910: 5 of 9 differences; written into the fixture, they were Excel's "results"). A
+  difference that looks like noise is measured again in a fresh Excel (`--queries` with that case alone).
 - A hidden Excel's menus and dialogs are windows of their own (`NetUIToolWindow` for the filter menu, `NUIDialog`
   for Sort, Remove Duplicates, the highlight rules) and are in UI Automation, though the sheet isn't: each entry's
   `AccessKey` is Excel's letter (the filter menu's S, O, T, C, I, F; Number Filters' E, N, G, O, L, Q, W, T, A, O, F),
