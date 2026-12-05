@@ -51,6 +51,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   keys 2026-12-04, key_diff seed 7904, marked known); YCGrid follows the measured run of three rows. The order of the
   areas Ctrl+] selects (B3,D2:D5 in Excel, D2:D5,B3 in YCGrid) is another grouping of the same cells, as Go To
   Special's above.
+- Borders.LineStyle over cells down to the last row from further than they reach (D5:E1048576): Excel 16 puts the
+  top edge on D4 and E4 as their bottom, where its BorderAround there puts none; YCGrid puts none for both
+  (measured 2026-12-05, macro_diff probe bu1).
 - `=+1:1` (a plus before a row range): Excel 16 reads `+1` as a number and refuses the formula; YCGrid takes it as
   `+(1:1)` (measured 2026-12-03).
 - Python on a protected sheet: `Range("2:3").Value = 5` (and `Formula`) with columns B:D unlocked writes 5 into

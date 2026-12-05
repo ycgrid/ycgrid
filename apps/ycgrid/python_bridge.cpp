@@ -3661,8 +3661,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const Rect r = Clamp(*s, r0);
         const uint32_t row_lim = s->row_limit, col_lim = s->col_limit;  // s may be replaced by the first write
         // the other side of the line set goes with it (Excel: one line between two cells)
+        // (cells down to the last row from further than they reach take no top or bottom edge, across to the last
+        // column no left or right one: Excel 16 leaves them empty, as Document::SetBorders does)
+        const bool lines_down = r.r1 == row_lim - 1 && r.r0 > 0 && r.Rows() > r.r0 && r.c1 < col_lim - 1;
+        const bool lines_across = r.c1 == col_lim - 1 && r.c0 > 0 && r.Cols() > r.c0 && r.r1 < row_lim - 1;
         auto set = [&](const Rect& sub, int edge) {
-          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; }, false);
+          if (lines_down && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1 && r.r0 != r.r1) return;
+          if (lines_across && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1 && r.c0 != r.c1) return;
+          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
           if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}});
         };
         for (const auto& e : edges) {
