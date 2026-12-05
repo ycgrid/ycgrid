@@ -625,6 +625,17 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
           e = "The column has no numbers";
           return;
         }
+        // above and below average of a column holding an error value: Excel raises too, the average being an error
+        // (Excel 16, measured 2026-12-05 over 4 lists, data_diff seeds 909 to 912)
+        if (fc.kind == 6) {
+          bool error = false;
+          engine::ForEachValueRowMajor(*s, Rect{fr.r0 + 1, fr.c0 + fc.field, engine::AutoFilterExtent(*s, fr).r1, fr.c0 + fc.field},
+                                       [&](uint32_t, uint32_t, const core::Value& v) { return !(error = v.IsError()); });
+          if (error) {
+            e = "The column holds an error value, so it has no average";
+            return;
+          }
+        }
       }
       if (own) d.SetTableFilterColumn(sheet, table, fc);
       else d.SetFilterColumn(sheet, fc);
