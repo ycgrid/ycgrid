@@ -379,38 +379,70 @@ RangeStats ComputeStats(const model::Sheet& s, const core::Rect& r_in, bool visi
 }
 
 std::vector<core::Rect> CellsToRects(std::vector<core::CellPos> cells) {
+  // Excel 16's areas (Go To Special, Ctrl+[, measured over 166 patterns 2026-12-05, every one matched): the cells are
+  // taken from the last row up, right to left; a cell still free takes the free cells left of it in its row, then the
+  // rows above: one column while the cell above is free, a wider block while the cells above are free and the one
+  // right of them isn't. The areas are listed by their first row (one column: its last row), then left to right. Built
+  // row by row with the same columns before, A1:B1,A2 came out A1:B1,A2 where Excel gives B1,A1:A2
   std::sort(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
-  std::vector<core::Rect> runs;
-  for (size_t i = 0; i < cells.size();) {
+  cells.erase(std::unique(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.row == b.row && a.col == b.col; }), cells.end());
+  const size_t n = cells.size();
+  struct Line {
+    uint32_t row;
+    size_t begin, end;
+  };
+  std::vector<Line> lines;
+  for (size_t i = 0; i < n;) {
     size_t j = i;
-    while (j + 1 < cells.size() && cells[j + 1].row == cells[i].row && cells[j + 1].col == cells[j].col + 1) ++j;
-    runs.push_back(core::Rect{cells[i].row, cells[i].col, cells[i].row, cells[j].col});
-    i = j + 1;
+    while (j < n && cells[j].row == cells[i].row) ++j;
+    lines.push_back({cells[i].row, i, j});
+    i = j;
   }
-  // a run goes on the rect of the same columns that ends on the row before. Looked up by its columns: a search back
-  // through the rects stopped at one that had ended earlier, and {=B2:B4*2} in G2:G4 beside I2 came out G2:G3,G4
+  std::vector<uint8_t> taken(n, 0);
+  // the index of a cell, or n when it isn't one of them
+  auto find = [&](uint32_t r, uint32_t c) -> size_t {
+    auto li = std::lower_bound(lines.begin(), lines.end(), r, [](const Line& l, uint32_t row) { return l.row < row; });
+    if (li == lines.end() || li->row != r) return n;
+    auto it = std::lower_bound(cells.begin() + static_cast<std::ptrdiff_t>(li->begin), cells.begin() + static_cast<std::ptrdiff_t>(li->end), c,
+                               [](const core::CellPos& p, uint32_t col) { return p.col < col; });
+    return it != cells.begin() + static_cast<std::ptrdiff_t>(li->end) && it->col == c ? static_cast<size_t>(it - cells.begin()) : n;
+  };
+  auto free_at = [&](uint32_t r, uint32_t c) {
+    const size_t k = find(r, c);
+    return k < n && !taken[k];
+  };
   std::vector<core::Rect> out;
-  std::unordered_map<uint64_t, size_t> open, next;  // a run's columns -> its rect in out, ending on the row before / this row
-  bool any = false;
-  uint32_t row = 0;
-  for (const core::Rect& r : runs) {
-    if (!any || r.r0 != row) {
-      if (any && r.r0 == row + 1) open.swap(next);
-      else open.clear();
-      next.clear();
-      row = r.r0;
-      any = true;
-    }
-    const uint64_t key = (uint64_t{r.c0} << 32) | r.c1;
-    auto it = open.find(key);
-    if (it != open.end()) {
-      out[it->second].r1 = r.r0;
-      next[key] = it->second;
-    } else {
-      out.push_back(r);
-      next[key] = out.size() - 1;
+  for (size_t li = lines.size(); li-- > 0;) {
+    for (size_t k = lines[li].end; k-- > lines[li].begin;) {
+      if (taken[k]) continue;
+      const uint32_t r = cells[k].row, c1 = cells[k].col;
+      size_t k0 = k;
+      while (k0 > lines[li].begin && !taken[k0 - 1] && cells[k0 - 1].col + 1 == cells[k0].col) --k0;
+      const uint32_t c0 = cells[k0].col;
+      uint32_t r0 = r;
+      while (r0 > 0) {
+        const uint32_t up = r0 - 1;
+        const size_t a = find(up, c0);
+        if (a == n || taken[a]) break;
+        bool all = true;
+        for (uint32_t x = c0 + 1; x <= c1 && all; ++x) {
+          const size_t b = a + (x - c0);
+          all = b < n && cells[b].row == up && cells[b].col == x && !taken[b];
+        }
+        if (!all || (c1 > c0 && c1 + 1 < core::kMaxCols && free_at(up, c1 + 1))) break;
+        r0 = up;
+      }
+      for (uint32_t rr = r0; rr <= r; ++rr) {
+        const size_t a = rr == r ? k0 : find(rr, c0);
+        for (uint32_t x = 0; x <= c1 - c0; ++x) taken[a + x] = 1;
+      }
+      out.push_back(core::Rect{r0, c0, r, c1});
     }
   }
+  std::stable_sort(out.begin(), out.end(), [](const core::Rect& a, const core::Rect& b) {
+    const uint32_t ka = a.c0 == a.c1 ? a.r1 : a.r0, kb = b.c0 == b.c1 ? b.r1 : b.r0;
+    return ka != kb ? ka < kb : a.c0 < b.c0;
+  });
   return out;
 }
 

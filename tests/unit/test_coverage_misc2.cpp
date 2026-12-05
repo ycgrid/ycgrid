@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/decimal.h"
 #include "engine/navigate.h"
@@ -329,4 +332,49 @@ TEST_CASE("doc_fuzz --wide --more seed 24016880010: Undo of a paste past the use
   t.d.Undo();
   CHECK(t.d.S(sh)->GetOwnStyle(0, 4) == 0);
   CHECK(t.d.S(sh)->col_styles->at(4) == col_e);
+}
+
+TEST_CASE("Go To Special groups the cells into Excel's areas, in Excel's order (166 patterns measured in Excel 16)") {
+  struct Measured {
+    const char* cells;
+    const char* areas;
+  };
+  static const Measured kMeasured[] = {
+#include "excel_measured_areas.inc"
+  };
+  // A1-style cells and ranges of one-letter columns, as the table writes them
+  auto parse = [](std::string_view text) {
+    std::vector<yc::core::CellPos> out;
+    size_t i = 0;
+    while (i < text.size()) {
+      size_t j = text.find(',', i);
+      if (j == std::string_view::npos) j = text.size();
+      std::string part;
+      for (char ch : text.substr(i, j - i)) {
+        if (ch != '$') part += ch;
+      }
+      const size_t colon = part.find(':');
+      auto cell = [](std::string_view a) { return yc::core::CellPos{static_cast<uint32_t>(std::stoi(std::string(a.substr(1))) - 1), static_cast<uint32_t>(a[0] - 'A')}; };
+      const yc::core::CellPos p0 = cell(std::string_view(part).substr(0, colon));
+      const yc::core::CellPos p1 = colon == std::string::npos ? p0 : cell(std::string_view(part).substr(colon + 1));
+      for (uint32_t r = p0.row; r <= p1.row; ++r) {
+        for (uint32_t c = p0.col; c <= p1.col; ++c) out.push_back({r, c});
+      }
+      i = j + 1;
+    }
+    return out;
+  };
+  auto text_of = [](const std::vector<yc::core::Rect>& rects) {
+    std::string s;
+    for (const yc::core::Rect& r : rects) {
+      if (!s.empty()) s += ',';
+      s += std::string("$") + static_cast<char>('A' + r.c0) + "$" + std::to_string(r.r0 + 1);
+      if (!r.IsCell()) s += std::string(":$") + static_cast<char>('A' + r.c1) + "$" + std::to_string(r.r1 + 1);
+    }
+    return s;
+  };
+  for (const Measured& m : kMeasured) {
+    INFO(m.cells);
+    CHECK(text_of(yc::engine::CellsToRects(parse(m.cells))) == m.areas);
+  }
 }

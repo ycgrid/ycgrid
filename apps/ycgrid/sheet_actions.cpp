@@ -847,6 +847,9 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         return;
       }
     }
+    // the fill can make a circular reference as a typed one does (=A1 Ctrl+Entered over A:A: Excel 16 warns, measured by
+    // keys 2026-12-05, key_diff seed 7912); this path returned before arming the check
+    ArmCircularWarning(s);
     s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
@@ -1079,11 +1082,24 @@ void SelectSpecial(AppState& s, int kind, int values) {
       }
       if (!hidden) return;
       from.assign(1, Rect{0, 0, sh->row_limit - 1, sh->col_limit - 1});
-    } else if (from.size() == 1) {
-      from[0] = within;
+    } else if (from.size() == 1 && view.sel.mode == render::SelectMode::Cells && !(from[0].r0 == 0 && from[0].r1 >= sh->row_limit - 1) &&
+               !(from[0].c0 == 0 && from[0].c1 >= sh->col_limit - 1)) {
+      from[0] = within;  // (whole rows and columns stay as selected: they never grow over the merged cells they cut)
     }
+    // an area without a hidden row or column in it is its own shown cells, whatever merged cells it cuts (Excel 16,
+    // measured by keys 2026-12-05, key_diff seed 7912: A:A through A3:B4 merged stays A:A; it grew to A:B)
+    auto hides = [](const model::DimIndex& dim, uint32_t a, uint32_t b) {
+      for (const auto& e : dim.Entries()) {
+        if (e.size == 0 && e.index >= a && e.index <= b) return true;
+      }
+      return false;
+    };
     std::vector<Rect> shown;
     for (const Rect& f : from) {
+      if (!hides(*sh->rows, f.r0, f.r1) && !hides(*sh->cols, f.c0, f.c1)) {
+        shown.push_back(f);
+        continue;
+      }
       std::vector<Rect> part = engine::SpecialCells(*sh, f, sk, values);
       shown.insert(shown.end(), part.begin(), part.end());
     }
@@ -1106,7 +1122,8 @@ void SelectSpecial(AppState& s, int kind, int values) {
     sel.anc_r = sel.act_r;
     sel.anc_c = sel.act_c;
     sel.mode = render::SelectMode::Cells;
-    render::NormalizeWholeSelection(view, *sh);
+    // (the shown cells of the lines selected, not lines given by an address: they take in no merged cell they cut)
+    render::NormalizeWholeSelection(view, *sh, false);
     render::EnsureVisible(*sh, view, sel.act_r, sel.act_c);
     return;
   }
@@ -1185,7 +1202,8 @@ std::string CircularStatusText(const AppState& s) {
 // the status bar then names the cell
 void CheckCircularWarning(AppState& s) {
   if (!s.circ_check || !s.snap) return;
-  if (s.snap->version <= s.circ_after || s.snap->calculating) {
+  // (a fill posted to the engine finishes several snapshots later: the first one is no answer)
+  if (s.snap->version <= s.circ_after || s.snap->calculating || EngineBehind(s)) {
     ui::RequestRedrawIn(1.0 / 30);
     return;
   }

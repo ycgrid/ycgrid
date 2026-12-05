@@ -14,13 +14,10 @@ charts, PivotTables), with the steps that show it. Whoever fixes it adds the tes
 `python/tests/test_excel_parity.py` and `python/tests/test_parity_*.py`) and deletes the line. Nothing is open
 at the moment (measured against Excel 16 on 2026-11-08), except:
 
-- Home > Find & Select > Go To Special (and `SpecialCells`): the same cells as Excel (480 queries measured), but
-  split into areas another way: Excel's `Areas` (and `Address`) list the areas by their last row and may join
-  cells down a column where YCGrid joins them along a row (`B3:B4,B5:C6` where YCGrid gives `B3:B5,C5:C6`), so a
-  macro's `For Each a In r.Areas` meets the same cells in another grouping. So do Row Differences and Column
-  Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29): the same cells, but Excel 16 lists the cells left
-  of the active cell's column first (A1:C3 with B2 active: `A2:A3,C1:C3`, A2 active, where YCGrid gives `C1:C3,A2:A3`
-  with C1 active) and joins the differing blank cells into areas of their own (`C1,D1:Z2,B2` for rows 1:2).
+- Row Differences and Column Differences (Ctrl+\ and Ctrl+Shift+|, measured by keys 2026-11-29) join the differing
+  blank cells into areas of their own in Excel 16 (`C1,D1:Z2,B2` for rows 1:2). The areas of Go To Special, Ctrl+[
+  and the differences otherwise follow Excel's grouping and order since 2026-12-05 (`engine::CellsToRects`, 166
+  patterns in tests/unit/excel_measured_areas.inc); the blank cells' case wasn't measured again.
 - `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
   added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
   their cells, row by row; a macro that reads them by number meets them in another order.
@@ -54,9 +51,7 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Extend data range formats (File > Options > Advanced) under a column whose percent cells alternate with plain
   numbers and text (C3 and C5 in 0.00%, C4 a number, C6 text): Excel 16 gives 7 typed in C7 the percent format (0.07),
   though no three of the five rows above share it, and gives none to 7 typed in C6 under the same C3:C5 (measured by
-  keys 2026-12-04, key_diff seed 7904, marked known); YCGrid follows the measured run of three rows. The order of the
-  areas Ctrl+] selects (B3,D2:D5 in Excel, D2:D5,B3 in YCGrid) is another grouping of the same cells, as Go To
-  Special's above.
+  keys 2026-12-04, key_diff seed 7904, marked known); YCGrid follows the measured run of three rows.
 - Borders.LineStyle over cells down to the last row from further than they reach (D5:E1048576): Excel 16 puts the
   top edge on D4 and E4 as their bottom, where its BorderAround there puts none; YCGrid puts none for both
   (measured 2026-12-05, macro_diff probe bu1).
