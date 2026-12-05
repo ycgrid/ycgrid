@@ -721,6 +721,15 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
   h.d.FillSeries(h.sheet(), yctest::Doc::Range("A1:A8"), true, 2, 2, 0.5, true, 20);
   CHECK(h.N("A3") == 5);
   CHECK(h.V("A4").IsEmpty());
+  // with a Stop value a series that doesn't move fills nothing, and so empties nothing beside it (data_diff seed 912)
+  yctest::Doc k;
+  k.Set("A1", "46053");
+  k.Set("A3", "5");
+  for (const char* b : {"B1", "B2", "B3"}) k.Set(b, "4");
+  k.d.FillSeries(k.sheet(), yctest::Doc::Range("A1:B8"), true, 1, 0, 1, true, 20);
+  CHECK(k.V("A2").IsEmpty());
+  CHECK(k.N("A3") == 5);
+  CHECK(k.N("B3") == 4);
   // one line alone keeps its text and numbers
   yctest::Doc w;
   w.Set("A1", "a");

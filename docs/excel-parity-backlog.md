@@ -45,6 +45,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - Left Border (the ribbon's) over a whole table, A1:D6: Excel 16 draws none, where over the same cells without a table
   it draws the left edge; YCGrid draws it in both (measured through ExecuteMso 2026-12-05 in an Excel of its own,
   data_diff seed 910, not understood yet: the other border commands follow over a table).
+- End, then an arrow, toward hidden columns: Excel 16 can land in a hidden column (A5:B6 hidden with C, End Left from D5
+  goes to A5; from E2 beside hidden C:D to C2), where Ctrl+Left skips them as YCGrid's both do (measured by keys
+  2026-12-05, key_diff seed 7914; End Up over hidden rows matched). Not understood yet: marked known.
 - Enter inside A1:C4 from the merged B3:C4 to C1, then Right: Excel 16 goes to D3, along the row the keys came into
   the merged cell by, though the active cell has left it; YCGrid goes to D1 (measured by keys 2026-12-05, key_diff
   seed 7910, marked known).

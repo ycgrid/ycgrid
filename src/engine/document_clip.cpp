@@ -3605,6 +3605,10 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
       const bool up = type == 1 ? step > 1 : step >= 0;
       if (has_stop && (up ? x > stop : x < stop)) break;
+      // with a Stop value a growth by 1, or a series of months or years at a step that stays on the same day, ends at the
+      // value that doesn't move (Excel 16, measured by data_diff over blocks, seed 912: 1/31/2026 by a factor of 1 up to
+      // 20 fills nothing, 4 by half a month up to 20 nothing); weekdays by half a day go on 5, 5, 6, 6 (seed 909)
+      if (has_stop && (type == 1 || (type == 2 && unit >= 2)) && x == (vals.empty() ? start : vals.back().AsDouble())) break;
       // past the selection only while each value comes nearer the Stop value: step 0 or a growth by 1 fills nothing
       // (Excel 16, measured), where it would have filled the sheet down to its last row
       if (to_stop && std::fabs(stop - x) >= std::fabs(stop - (vals.empty() ? v0.AsDouble() : vals.back().AsDouble()))) break;

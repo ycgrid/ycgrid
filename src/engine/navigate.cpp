@@ -185,7 +185,9 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
 
 core::Rect ListRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   const core::Rect a = CurrentRegion(sh, r, c);
-  if (!sh.IsEmptyCell(r, c)) return a;
+  // a blank cell with a format of its own (a fill) is part of the list, its row and column kept (Excel 16, measured
+  // 2026-12-05, macro_diff seed 461: Sort with Header:=xlYes from a red A1 over a list in A2:C7 takes row 1 as the header)
+  if (!sh.IsEmptyCell(r, c) || sh.GetStyle(r, c) != 0) return a;
   core::Rect box{UINT32_MAX, UINT32_MAX, 0, 0};
   auto add = [&](uint32_t rr, uint32_t cc) { box = core::Rect{std::min(box.r0, rr), std::min(box.c0, cc), std::max(box.r1, rr), std::max(box.c1, cc)}; };
   ForEachCellInTiles(sh.values, a, [&](uint32_t rr, uint32_t cc, const model::ValueTile& t, uint32_t i) {
