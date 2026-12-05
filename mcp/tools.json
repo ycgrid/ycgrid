@@ -4,7 +4,7 @@
   "server": {
     "name": "YCGrid",
     "title": "YCGrid",
-    "version": "0.13.0",
+    "version": "0.14.0",
     "instructions": "YCGrid is a spreadsheet that closely mimics Excel; Python code runs in a separate host process and the API uses Excel's names. Start by calling yc_connect and yc_get_workbook_info; the project entry point is main.py. Confirm APIs with yc_api_lookup before writing code. YCGrid reloads automatically when a .py file is saved; call yc_reload_python to wait for it and get an error summary, then test with yc_run_macro, yc_trigger_control and yc_ui_input, and read output and errors with yc_read_console. Tools that run user code may trigger real trades; without the user's consent never use them on macros, buttons or combo boxes related to placing orders."
   },
   "tools": [
