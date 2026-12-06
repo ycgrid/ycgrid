@@ -323,12 +323,15 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
   });
   for (const auto& [k, n] : *s.notes) add(core::Rect::Cell(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
   for (const core::Rect& m : *s.merges) add(m);
+  // rows of a height of their own (hidden ones too) are used, on a sheet without cells column A of them (Excel 16,
+  // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
+  int64_t sized0 = -1, sized1 = -1;
+  const bool sized = model::Sheet::SizedLines(*s.rows, s.row_limit, false, &sized0, &sized1);
+  if (sized && !any) add(core::Rect{static_cast<uint32_t>(sized0), 0, static_cast<uint32_t>(sized1), 0});
   if (any) {
     int64_t last = r.r1;
     last = std::max(last, model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false));
-    for (const auto& e : s.rows->Entries()) {
-      if (e.size != s.rows->default_size()) last = std::max(last, e.index);
-    }
+    if (sized) last = std::max(last, sized1);
     r.r1 = static_cast<uint32_t>(std::min<int64_t>(last, s.row_limit - 1));
     // (a column styled Normal counts too: Columns("E:F").Font.Bold = False under A1:B2 makes it A1:F2, measured)
     if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc >= 0) {
@@ -340,16 +343,28 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
 }
 
 core::CellPos LastCell(const model::Sheet& s) {
-  if (!s.has_used) return core::CellPos{0, 0};
-  return core::CellPos{s.used.r1, s.used.c1};
+  core::CellPos p{0, 0};
+  if (s.has_used) p = core::CellPos{s.used.r1, s.used.c1};
+  // Ctrl+End and Ctrl+Shift+End go as far as the last hidden column, though the used range doesn't (Excel 16, measured
+  // 2026-12-06 by keys, key_diff seed 7924: B2:E6 with G:H hidden, Ctrl+Shift+End from I10 selects H6:I10 and Ctrl+End
+  // goes to F6; an empty sheet with C:D and rows 3:4 hidden goes to D4, shown as B2)
+  // (hidden columns to the sheet's edge, more than lie before them, don't: key_diff case 3048, `SizedLines`)
+  if (int64_t c0 = -1, c1 = -1; model::Sheet::SizedLines(*s.cols, s.col_limit, true, &c0, &c1) && c1 > static_cast<int64_t>(p.col)) {
+    p.col = static_cast<uint32_t>(c1);
+  }
+  return p;
 }
 
 core::CellPos LastShownCell(const model::Sheet& s) {
+  // up and left to a shown line, else down and right to one, else the sheet's last line (Excel 16, measured by keys
+  // 2026-12-06: A:E hidden under B2:E6 go to F6, rows 1:6 hidden to E7, every column hidden to XFD6)
   core::CellPos p = LastCell(s);
-  const int64_t r = s.rows->NextVisible(p.row, -1, s.row_limit), c = s.cols->NextVisible(p.col, -1, s.col_limit);
-  if (r >= 0) p.row = static_cast<uint32_t>(r);
-  if (c >= 0) p.col = static_cast<uint32_t>(c);
-  return p;
+  auto shown = [](const model::DimIndex& d, uint32_t at, uint32_t limit) {
+    int64_t x = d.NextVisible(at, -1, limit);
+    if (x < 0) x = d.NextVisible(at, 1, limit);
+    return static_cast<uint32_t>(x >= 0 ? x : static_cast<int64_t>(limit) - 1);
+  };
+  return core::CellPos{shown(*s.rows, p.row, s.row_limit), shown(*s.cols, p.col, s.col_limit)};
 }
 
 RangeStats ComputeStats(const model::Sheet& s, const core::Rect& r_in, bool visible_only) {
@@ -467,9 +482,21 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
         if (within.Contains(r, c)) cells.push_back(core::CellPos{r, c});
       }
       break;
-    case Special::LastCell:
-      if (s.has_used) out.push_back(core::Rect::Cell(s.used.r1, s.used.c1));
+    case Special::LastCell: {
+      // the used range's corner, moved up and left off hidden lines (Excel 16, measured 2026-12-06: A1:B2 with rows 6:7
+      // hidden gives B5, an empty sheet with rows 3:4 hidden A2; hidden columns past the cells don't count, as they do
+      // for Ctrl+End)
+      // the used range as it is now (cleared cells don't count, as UsedRange read before it), not the corner Ctrl+End keeps
+      core::CellPos p{0, 0};
+      if (core::Rect u; UsedArea(s, &u)) {
+        p = core::CellPos{u.r1, u.c1};
+        const int64_t r = s.rows->NextVisible(p.row, -1, s.row_limit), c = s.cols->NextVisible(p.col, -1, s.col_limit);
+        if (r >= 0) p.row = static_cast<uint32_t>(r);
+        if (c >= 0) p.col = static_cast<uint32_t>(c);
+      }
+      out.push_back(core::Rect::Cell(p.row, p.col));
       return out;
+    }
     case Special::AllFormatConditions:
     case Special::AllValidation: {
       std::vector<core::Rect> src;

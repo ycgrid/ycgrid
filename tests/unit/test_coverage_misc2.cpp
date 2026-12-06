@@ -44,7 +44,8 @@ TEST_CASE("Go To Special coverage: notes, the last cell, rules and validation, d
   const auto& s = *t.d.S(sh);
   const Rect within{0, 0, 4, 3};
   CHECK(yc::engine::SpecialCells(s, within, Special::Comments) == std::vector<Rect>{Rect::Cell(1, 1)});
-  CHECK(yc::engine::SpecialCells(s, within, Special::LastCell) == std::vector<Rect>{Rect::Cell(8, 4)});
+  // (the used range's corner, the note in H8 too: UsedRange counts notes, measured)
+  CHECK(yc::engine::SpecialCells(s, within, Special::LastCell) == std::vector<Rect>{Rect::Cell(8, 7)});
   CHECK(yc::engine::SpecialCells(s, within, Special::AllFormatConditions) == std::vector<Rect>{Rect{0, 0, 4, 1}});  // clipped
   CHECK(yc::engine::SpecialCells(s, within, Special::AllValidation) == std::vector<Rect>{Rect{2, 2, 3, 3}});
   // each row against column A: text and logicals compare by their values, a text against a logical differs
@@ -59,7 +60,7 @@ TEST_CASE("Go To Special coverage: notes, the last cell, rules and validation, d
   CHECK(got.size() == 4);
   for (const auto& w : want) CHECK(std::find(got.begin(), got.end(), yc::core::CellPos{w.r0, w.c0}) != got.end());
   yctest::Doc empty;
-  CHECK(yc::engine::SpecialCells(*empty.d.S(empty.sheet()), within, Special::LastCell).empty());
+  CHECK(yc::engine::SpecialCells(*empty.d.S(empty.sheet()), within, Special::LastCell) == std::vector<Rect>{Rect::Cell(0, 0)});  // A1, as Excel's
 }
 
 TEST_CASE("Table styles coverage: the default style as the store keeps it, in every msgpack string form") {
@@ -313,6 +314,92 @@ TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_
   CHECK(yc::engine::LastShownCell(*t.d.S(sh)).row == 1048574);
   t.d.SetRowHeight(sh, 20, 20, 40);
   CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
+}
+
+TEST_CASE("Ctrl+End goes as far as the last hidden column, the used range and xlLastCell don't (Excel 16, key_diff seed 7924)") {
+  using yc::engine::Special;
+  {
+    // B2:E6 with G:H hidden: Ctrl+Shift+End reaches H6, Ctrl+End shows F6; UsedRange stays B2:E6 and xlLastCell E6
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 6, 7, true);
+    const auto last = yc::engine::LastCell(*t.d.S(sh)), shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == 7));
+    CHECK((shown.row == 5 && shown.col == 5));
+    CHECK(t.d.S(sh)->used.c1 == 4);
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    REQUIRE(lc.size() == 1);
+    CHECK((lc[0].r0 == 5 && lc[0].c0 == 4));
+  }
+  {
+    // an empty sheet with C:D and rows 3:4 hidden: the rows make A3:A4 used, Ctrl+End's corner is D4 (shown as B2) and
+    // xlLastCell is A2, the row shown above them
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideCols(sh, 2, 3, true);
+    t.d.HideRows(sh, 2, 3, true);
+    REQUIRE(t.d.S(sh)->has_used);
+    CHECK((t.d.S(sh)->used.r0 == 2 && t.d.S(sh)->used.r1 == 3 && t.d.S(sh)->used.c1 == 0));
+    const auto last = yc::engine::LastCell(*t.d.S(sh)), shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 3 && last.col == 3));
+    CHECK((shown.row == 1 && shown.col == 1));
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    REQUIRE(lc.size() == 1);
+    CHECK((lc[0].r0 == 1 && lc[0].c0 == 0));
+  }
+  {
+    // hidden lines that run to the sheet's edge past more lines than lie before them don't count (key_diff case 3048,
+    // measured 2026-12-06): G:XFD hidden leave Ctrl+End at E6, XFC:XFD hidden take it to XFD6 (shown as XFB6), every row
+    // hidden leaves the corner at row 6
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 6, yc::core::kMaxCols - 1, true);
+    auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == 4));
+    t.d.HideCols(sh, 6, yc::core::kMaxCols - 3, false);
+    last = yc::engine::LastCell(*t.d.S(sh));
+    const auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == yc::core::kMaxCols - 1));
+    CHECK((shown.row == 5 && shown.col == yc::core::kMaxCols - 3));
+    t.d.HideRows(sh, 0, t.d.S(sh)->row_limit - 1, true);
+    CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 5);
+    yc::core::Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    CHECK((u.r1 == 5 && u.c1 == 4));
+  }
+  {
+    // an empty sheet with every row or every column hidden has nothing used: Ctrl+Shift+End stays on A1
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 0, t.d.S(sh)->row_limit - 1, true);
+    t.d.HideCols(sh, 0, yc::core::kMaxCols - 1, true);
+    CHECK(!t.d.S(sh)->has_used);
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK((last.row == 0 && last.col == 0));
+    yc::core::Rect u;
+    CHECK(!yc::engine::UsedArea(*t.d.S(sh), &u));
+    // and Ctrl+End, with no line shown either way, goes to the sheet's last row and column (A1048576, XFD1 measured)
+    const auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == t.d.S(sh)->row_limit - 1 && shown.col == yc::core::kMaxCols - 1));
+  }
+  {
+    // A:E hidden over B2:E6: no column shown left of E, Ctrl+End goes right to F6; rows 1:6 hidden, down to row 7
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 0, 4, true);
+    auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == 5 && shown.col == 5));
+    t.d.HideCols(sh, 0, 4, false);
+    t.d.HideRows(sh, 0, 5, true);
+    shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == 6 && shown.col == 4));
+  }
 }
 
 TEST_CASE("doc_fuzz --wide --more seed 24016880010: Undo of a paste past the used range gives the rows above back") {

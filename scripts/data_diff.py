@@ -965,7 +965,9 @@ def reset(ws):
     ws.Cells.EntireColumn.Hidden = False
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
+    # Rows of a height of their own out there are used, as Excel's on a sheet without cells: they go with their rows first
     if type(ws).__module__.startswith("yc") and ws.RowLimit > 1048576:
+        ws.Rows(f"1048577:{ws.RowLimit}").Delete()
         ws.RowLimit = 1048576
 
 

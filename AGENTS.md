@@ -724,6 +724,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   at the frame's start), not only drawn so, or `Selection.Address` and the keys that extend it see a smaller area.
 - Keys that walk the sheet (Ctrl+arrows, `CtrlJump`, Enter / Tab in a selection) treat hidden rows and columns as if
   they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it.
+- Excel's "last cell" is three answers, each measured: `UsedRange` (cells, merges, rows of their own height or
+  hidden, also on an empty sheet; no hidden columns), Ctrl+End's corner (that, out to the last hidden column:
+  Ctrl+Shift+End reaches it, Ctrl+End shows the cell up and left of it) and `xlCellTypeLastCell` (the used corner
+  moved up and left off hidden lines). One function each (`Sheet::used`, `engine::LastCell` / `LastShownCell`,
+  `Special::LastCell`); a fourth reader asks which it is before reusing one (key_diff seed 7924). Lines hidden or
+  sized to the sheet's edge, more than lie before them, count for none of the three (`Sheet::SizedLines`, as
+  `LastStyledLine` for styles: every column hidden left Ctrl+Shift+End on A1 in Excel and took YCGrid to XFD, case
+  3048), and Ctrl+End with no line shown up or left goes down or right, else to the sheet's last line: measure a rule
+  about lines with a run to the edge and with every line hidden, not only with a few in the middle.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
