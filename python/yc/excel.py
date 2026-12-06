@@ -9581,8 +9581,10 @@ class Range:
             src = []
             for a in self._areas:
                 col = (a[1] - 1 if a[1] == a[3] else a[1]) if d == 1 else (a[3] + 1 if a[1] == a[3] else a[3])
-                src.append((a[0], col, a[2], col))
-            Range._from(self._sheet, src)._not_across_table(("FillDown", "FillRight", "FillUp", "FillLeft")[d])
+                if 0 <= col < MAX_COLS:  # a column past the sheet's edge holds no table (its area raises below, or fills nothing)
+                    src.append((a[0], col, a[2], col))
+            if src:
+                Range._from(self._sheet, src)._not_across_table(("FillDown", "FillRight", "FillUp", "FillLeft")[d])
         if len(self._areas) == 1:
             # one line deep in the fill's direction: Excel 16 fills it from the line beside it (measured 2026-11-20:
             # FillDown on B3 takes B2, FillUp on A3:C3 takes row 4, FillRight on B2:B4 column A); at the sheet's edge it
@@ -9617,9 +9619,10 @@ class Range:
         lo_end = d in (0, 1)  # the source is at the low end (top, left)
         ar = [tuple(a) for a in self._areas]
         name = ("FillDown", "FillRight", "FillUp", "FillLeft")[d]
-        # an area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
-        # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4)
-        for a in [] if edge_checked else ar:
+        # the first area one line deep at the sheet's edge the fill comes from raises, as one area alone does (Excel 16,
+        # measured 2026-11-28: FillDown of A1:E1,A3:E3, A1,A3 or A1:B1,C3; FillRight of A2,A4); a later one doesn't
+        # (measured 2026-12-06, macro_diff seed 482: FillDown of C3,A1:B1 and B3:C4,A1, FillRight of B5:C6,A1:A3 go ahead)
+        for a in [] if edge_checked else ar[:1]:
             last = a[2] if a[2] != ROW_END else 1048575
             if (vertical and a[0] == last and (a[0] == 0 if lo_end else last >= 1048575)) or \
                     (not vertical and a[1] == a[3] and (a[1] == 0 if lo_end else a[3] >= MAX_COLS - 1)):
@@ -9962,9 +9965,8 @@ class Range:
         Value (constants and formulas only): a combination of xlNumbers + xlTextValues + xlLogical + xlErrors.
         A single cell searches the used range of the whole sheet (notes, rules and validation: the whole sheet, as Go To
         Special does; visible cells: that cell, or the whole sheet's once rows or columns are hidden); raises "No cells were found." when nothing matches."""
-        if int(Type) == xlCellTypeLastCell:  # the corner of UsedRange
-            u = self.Worksheet.UsedRange._a
-            return Range._from(self._sheet, [(u[2], u[3], u[2], u[3])])
+        if int(Type) == xlCellTypeLastCell:  # the corner of UsedRange, off hidden lines (the engine's Special::LastCell)
+            return Range._from(self._sheet, [tuple(x) for x in _rq("range.special", sheet=self._sheet, rect=list(self._a), kind=11, values=0)])
         values = 1 | 2 | 4 | 16 if Value is None else int(Value)
         anchor = {}
         if int(Type) in (-4173, -4175):  # xlCellTypeSameFormatConditions, xlCellTypeSameValidation

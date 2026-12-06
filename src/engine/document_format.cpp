@@ -66,6 +66,21 @@ std::function<void(Style&)> KeepsRotationRules(const std::function<void(Style&)>
   };
 }
 
+// rows r0:r1 just took a size of their own (hidden too): they are used, Ctrl+End reaches them (Excel 16, measured by keys
+// 2026-12-05: Ctrl+9 on row 1048576 under data to row 7, then End, Home goes to D1048575; key_diff seed 7907), on a sheet
+// without cells column A of them (Rows("3:4").RowHeight = 30 makes UsedRange A3:A4, measured 2026-12-06), except a run
+// to the sheet's edge longer than the rows before it (rows 1:1048576 hidden leave A1, `Sheet::SizedLines`)
+void TouchSizedRows(model::Sheet* s, uint32_t r0, uint32_t r1) {
+  int64_t a = r0, b = r1;
+  if (static_cast<int64_t>(r1) + 1 >= static_cast<int64_t>(s->row_limit) && !model::Sheet::SizedLines(*s->rows, s->row_limit, false, &a, &b)) return;
+  if (s->has_used) {
+    if (b > static_cast<int64_t>(s->used.r1)) s->Touch(static_cast<uint32_t>(b), s->used.c0);
+  } else {
+    s->Touch(static_cast<uint32_t>(a), 0);
+    s->Touch(static_cast<uint32_t>(b), 0);
+  }
+}
+
 }  // namespace
 
 void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set, bool marks_used) {
@@ -815,9 +830,7 @@ void Document::SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Set(r, std::max(0, px));
   NoteDims(sheet, true, r0, r1);
-  // a row of its own height (hidden too) is used: Ctrl+End reaches it (Excel 16, measured by keys 2026-12-05: Ctrl+9 on
-  // row 1048576 under data to row 7, then End, Home goes to D1048575; key_diff seed 7907)
-  if (s->has_used && px != s->rows->default_size()) s->Touch(r1, s->used.c0);
+  if (px != s->rows->default_size()) TouchSizedRows(s, r0, r1);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // a height of 0 hides the row as Hide does: SUBTOTAL 101-111 and AGGREGATE read it (Excel 16, measured: =SUBTOTAL(
   // 103,B3) is 0 once row 3's RowHeight is 0); a row that stays shown changes nothing a formula reads
@@ -866,7 +879,7 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
   NoteDims(sheet, true, r0, r1);
-  if (hidden && s->has_used) s->Touch(r1, s->used.c0);  // (a hidden row is used, as one of its own height above)
+  if (hidden) TouchSizedRows(s, r0, r1);  // (a hidden row is used, as one of its own height)
   NoteOutlineHidden(sheet, true, r0, r1, hidden);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay)

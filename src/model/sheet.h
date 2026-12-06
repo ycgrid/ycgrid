@@ -18,6 +18,7 @@
 #include "model/tile_dir.h"
 #include "model/whatif.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -311,6 +312,30 @@ class Sheet {
     uint32_t start = it->first;
     for (++it; it != lines.rend() && it->first + 1 == start; ++it) start = it->first;
     return static_cast<int64_t>(start) - 1;
+  }
+
+  // the first and last lines of a size of their own (hidden_only: hidden ones) that count as used, false for none: a
+  // run of them to the sheet's edge longer than the lines before it counts up to the line before it (Excel 16, measured
+  // by keys 2026-12-06: G:XFD or every column hidden leave Ctrl+End where the cells are, XFC:XFD hidden take it to XFD;
+  // rows 1:1048576 hidden leave UsedRange A1)
+  static bool SizedLines(const DimIndex& d, uint32_t limit, bool hidden_only, int64_t* first, int64_t* last) {
+    if (d.custom_count() == 0) return false;
+    std::vector<int64_t> at;
+    for (const DimIndex::Entry& e : d.Entries()) {
+      if (e.index >= 0 && e.index < static_cast<int64_t>(limit) && (hidden_only ? e.size == 0 : e.size != d.default_size())) at.push_back(e.index);
+    }
+    if (at.empty()) return false;
+    if (!std::is_sorted(at.begin(), at.end())) std::sort(at.begin(), at.end());
+    size_t end = at.size();
+    if (at.back() + 1 == static_cast<int64_t>(limit)) {
+      size_t i = end - 1;
+      while (i > 0 && at[i - 1] + 1 == at[i]) --i;
+      if (static_cast<int64_t>(limit) - at[i] > at[i]) end = i;  // the run is longer than the lines before it
+    }
+    if (end == 0) return false;
+    *first = at.front();
+    *last = at[end - 1];
+    return true;
   }
 
   // call before publishing a snapshot (finishes deferred computations)

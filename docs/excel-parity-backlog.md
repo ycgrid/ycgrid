@@ -377,6 +377,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
   about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
   dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
+- `Range(Cell1, Cell2)` refusing a range of more than 2^32 cells given by address (decided 2026-12-06): Excel 16 raises
+  for `Range(Cells, Range("A3"))`, `Range(Range("B1:XFD1048576"), ...)` and `Range("A1:XFD1048575")` as an argument,
+  but not for `Columns("A:XFD")` or `Rows("1:1048576")`, which hold as many (an overflow of its count, macro_diff seed
+  482). No macro relies on the error; YCGrid takes them all.
 - Trading code in YCGrid (decided 2026-11-29, [ADR 0015](adr/0015-trading-code-is-the-developers.md)): a market data
   feed handler, a bar builder, a market simulator or backtester, an order manager, a risk manager, positions and P&L.
   YCGrid is the screen and its speed; no one version fits every market (0.001 BTC or whole lots, tick tables,

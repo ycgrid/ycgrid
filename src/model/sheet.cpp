@@ -157,15 +157,21 @@ void Sheet::ComputeUsedRange(bool with_lines) {
     add(m.r0, m.c0);
     add(m.r1, m.c1);
   }
+  // rows of a height of their own (hidden ones too) are used on a sheet without cells: column A of them (Excel 16,
+  // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
+  int64_t sized0 = -1, sized1 = -1;
+  const bool sized = with_lines && SizedLines(*rows, row_limit, false, &sized0, &sized1);
+  if (sized && !has_used) {
+    add(static_cast<uint32_t>(sized0), 0);
+    add(static_cast<uint32_t>(sized1), 0);
+  }
   // formatted rows are used as far as the data goes across (Excel 16, measured: A1:D12 with row 12 bold under A1:D6)
   if (with_lines && has_used) {
     if (const int64_t last = LastStyledLine(*row_styles, row_limit, true); last >= 0) {
       used.r1 = std::max(used.r1, static_cast<uint32_t>(last));
     }
     // and rows of their own height, hidden ones too (as UsedRange counts them)
-    for (const auto& e : rows->Entries()) {
-      if (e.size != rows->default_size() && e.index >= 0 && e.index < static_cast<int64_t>(row_limit)) used.r1 = std::max(used.r1, static_cast<uint32_t>(e.index));
-    }
+    if (sized) used.r1 = std::max(used.r1, static_cast<uint32_t>(sized1));
   }
 }
 
