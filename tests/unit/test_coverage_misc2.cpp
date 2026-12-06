@@ -2,6 +2,7 @@
 // Coverage of smaller corners: Go To Special's notes, last cell, conditional formats and validation, and row
 // differences of text and logicals (engine/navigate.cpp); the workbook's default table style as the store keeps it
 // (model/table_style.cpp); decimals converted from doubles and compared past the mantissa (core/decimal.cpp).
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.h"
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "core/decimal.h"
+#include "engine/chart_layout.h"
 #include "engine/navigate.h"
 #include "model/table_style.h"
 
@@ -540,4 +542,14 @@ TEST_CASE("Precedents are listed a column at a time (Excel 16, key_diff seed 792
   CHECK(got[0] == Rect::Cell(1, 1));
   CHECK(got[1] == Rect::Cell(2, 0));
   CHECK(got[2] == (Rect{0, 0, 3, 0}));
+}
+
+TEST_CASE("An axis over values that are all 0 runs 0 to 1 in the steps its length gives (Excel 16, data_diff seeds 917, 918)") {
+  // up a column chart 0.1, across a bar chart's (fewer divisions) 0.2, as Excel 16 shows them (measured)
+  double a = -1, b = -1, step = -1;
+  yc::engine::NiceAxis(0, 0, &a, &b, &step, 0.5, 10);
+  CHECK((a == 0 && b == 1));
+  CHECK(step == Catch::Approx(0.1));
+  yc::engine::NiceAxis(0, 0, &a, &b, &step, 0.5, 5);
+  CHECK(step == Catch::Approx(0.2));
 }
