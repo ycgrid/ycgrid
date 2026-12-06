@@ -3342,6 +3342,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     } else {
       if (edit.active) {
         act.commit_edit = true;
+        act.click_commit = true;
+        act.sel_before_click = selst;
       }
       if (opt.selectable && !opt.selectable(r, c)) {
         // a protected sheet that doesn't let this cell be selected: the click does nothing (Excel)

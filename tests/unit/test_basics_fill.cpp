@@ -814,6 +814,24 @@ TEST_CASE("A run of numbers among other seeds goes on from its trend line, not f
   CHECK(t.N("G13") == -20);
 }
 
+TEST_CASE("A flat run of numbers among other seeds goes on at its trend line, not as its seeds (Excel 16, data_diff seed 915)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("G7", "20");
+  t.Set("G8", "10");
+  t.Set("G9", "20");
+  t.Set("G10", "ab");
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:G10"), yctest::Doc::Range("G7:G14"), 0);
+  t.d.Recalc();
+  for (const char* a : {"G11", "G12", "G13"}) CHECK(t.N(a) == Catch::Approx(50.0 / 3));  // the fit of 20, 10, 20 has no slope
+  CHECK(t.T("G14") == "ab");
+  // Fill Days repeats the numbers among other cells, flat or not
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:G10"), yctest::Doc::Range("G7:G14"), 5);
+  t.d.Recalc();
+  CHECK(t.N("G11") == 20);
+  CHECK(t.N("G12") == 10);
+}
+
 TEST_CASE("A run of numbers with blanks inside among other seeds goes on as that run alone would (Excel 16, macro_diff seed 437)") {
   // h, 1.5, 2.5, blank, 4.5: on its line through its places, blanks repeating (5.5, 6.5, blank, 8.5); h, 1, 2, blank, 3:
   // the trend through its places fills the blank too (3.714..., 4.357..., 5, 5.642...); a fit of the numbers in order

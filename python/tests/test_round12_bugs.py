@@ -928,6 +928,23 @@ class Round12Test(unittest.TestCase):
         ws.Range("D1:E6").Copy(Destination=ws.Range("H1"))
         self.assertEqual(("$H$2:$I$4", "x"), (ws.Range("H2").MergeArea.Address, ws.Range("H2").Value))
 
+    def test_a_click_that_ends_a_refused_entry_leaves_the_cell_selected(self):
+        # Excel 16 (measured by keys 2026-12-06, key_diff seed 7923): 7 typed in D3 of {=A1:A4*2} in D1:D4, then a click
+        # on F2, says "You can't change part of an array" and keeps D3 edited and selected; YCGrid selected F2
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:A4").Value = [[1], [3], [5], [7]]
+        ws.Range("D1:D4").FormulaArray = "=A1:A4*2"
+        ws.Range("D3").Select()
+        time.sleep(0.2)
+        x0, y0, x1, y1 = ui.cell_rect("F2")
+        x, y = int((x0 + x1) / 2), int((y0 + y1) / 2)
+        self.keys(f"t:7|w:2|m:{x},{y}|w:2|c:{x},{y}|w:4")
+        self.assertEqual("$D$3", excel.Selection.Address())
+        self.keys("k:Escape|w:3")
+        self.assertEqual(("$D$3", 10), (excel.Selection.Address(), ws.Range("D3").Value))
+
     def test_autosum_leaves_out_a_leading_label_but_not_an_error_or_a_logical(self):
         # Excel 16 (measured through ExecuteMso 2026-12-06, key_diff seed 7922): #N/A, =1/0 or TRUE in B4 of B4:C4 is
         # summed, =SUM(B4:C4) in D4; YCGrid took every cell that isn't a number for a label and wrote =SUM(C4)

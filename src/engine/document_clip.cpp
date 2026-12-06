@@ -2786,6 +2786,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       for (uint32_t k2 = 0; k2 < n; ++k2) {
         if (type <= 8 && kinds[k2] == FillKind::Date) date_unit[k2] = static_cast<char>(type - 4);
         run_step[k2] = 0;
+        run_fit[k2] = std::numeric_limits<double>::quiet_NaN();
         by_month[k2] = 0;
       }
     }
@@ -2924,7 +2925,9 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
         } else if (base.value.IsNumber() && by_month[k]) {
           const double d = base.value.number();
           v = Value::Number(ShiftMonths(std::floor(d), rounds, true) + (d - std::floor(d)));
-        } else if (base.value.IsNumber() && run_step[k] != 0.0) {
+        } else if (base.value.IsNumber() && (run_step[k] != 0.0 || !std::isnan(run_fit[k]))) {
+          // a flat run goes on at its trend line too: 20, 10, 20, ab fills 16.67 three times (Excel 16, measured by
+          // data_diff seed 915), not its seeds again
           const double y = (std::isnan(run_fit[k]) ? base.value.number() : run_fit[k]) + run_step[k] * static_cast<double>(rounds);
           v = Value::Number(kinds[k] == FillKind::Time ? WrapTime(y) : y);
         } else if (text_run_of[k] >= 0) {

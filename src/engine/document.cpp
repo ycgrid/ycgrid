@@ -176,6 +176,41 @@ class CalcHost final : public formula::EvalHost {
       });
       return;
     }
+    // a range over the formula's own cell or a cycle is read in reading order up to the first cell that waits: a
+    // function that stops before it (SUM at an error) reads no cycle, as Excel's (measured 2026-12-06, key_diff seed
+    // 7923: F2 =SUM(F:F) under F1's #SPILL! shows #SPILL!, B3 =SUM(2:4) under D2's #VALUE! shows #VALUE!; YCGrid
+    // showed 0 for a circular reference)
+    const uint32_t sid = static_cast<uint32_t>(sheet);
+    if ((waits || cycle) && !parallel_ &&
+        (cycle || (KeySheet(d_.current_cell_) == sid && live.Contains(KeyRow(d_.current_cell_), KeyCol(d_.current_cell_))))) {
+      uint64_t at = 0;
+      bool stopped = false;
+      uint32_t stop_r = 0, stop_c = 0;
+      ForEachValueRowMajor(*s, rect, [&](uint32_t rr, uint32_t cc, const Value& v) {
+        if (live.Contains(rr, cc)) {
+          const uint64_t k = Key(sid, rr, cc);
+          uint64_t a = k;
+          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) ||
+              (!d_.pending_spills_.empty() && d_.PendingSpillAt(sid, rr, cc, &a)) || d_.CycleSpillAt(sid, rr, cc, &a)) {
+            at = a;  // (a spilled cell waits for its anchor)
+            return false;
+          }
+        }
+        if (fn(rr, cc, v)) return true;
+        stopped = true;
+        stop_r = rr, stop_c = cc;
+        return false;
+      });
+      // its own cell comes first when it lies before the stop (a formula just entered has no value the walk meets)
+      const uint64_t me = d_.current_cell_;
+      if (stopped && KeySheet(me) == sid && live.Contains(KeyRow(me), KeyCol(me)) &&
+          (KeyRow(me) < stop_r || (KeyRow(me) == stop_r && KeyCol(me) < stop_c))) {
+        stopped = false;
+        at = me;
+      }
+      if (stopped) return;
+      if (at) first = at;
+    }
     if (waits || cycle) {
       if (soft_self && !parallel_ && first == d_.current_cell_) {
         self_hit_ = true;  // the cell it waits for is its own
@@ -977,8 +1012,14 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
     // (a formula typed with + or - first grows nothing, as a data row or a totals row: Excel 16, measured by keys 2026-12-02,
     // +A7 under a table)
+    // Beside it one grows it by a column, as any formula (Excel 16, measured by keys 2026-12-06, key_diff seed 7923: F2, +,
+    // a click on C3, Enter in E4 beside A1:D6 makes E a calculated column of =+C1 to =+C5)
     const bool signed_formula = (text[0] == '+' || text[0] == '-') && PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text);
-    if (!text.empty() && !signed_formula) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    bool beside = false;
+    if (signed_formula && S(sheet)) {
+      for (const model::Table& t : *S(sheet)->tables) beside = beside || (c == t.range.c1 + 1 && r >= t.range.r0 && r <= t.range.r1);
+    }
+    if (!text.empty() && (!signed_formula || beside)) AutoExpandTable(sheet, r, c, (text[0] == '=' && text.size() > 1) || signed_formula);
     defer_table_growth = keep;
   }
   if (text[0] == '=' && text.size() > 1) {
@@ -1991,12 +2032,17 @@ void Document::ResolveCycles() {
       if (!ksp || !ksp->cse || !tried.insert(k).second) continue;
       if (SettleArrayReadingItself(k)) settled_keys.insert(k);
     }
-    // arrays that read each other's cells, every member of the cycle one: settled together
+    // arrays that read each other's cells, every member of the cycle one, or arrays and formulas of one cell: settled
+    // together, value by value (Excel 16, measured by keys 2026-12-06, key_diff seed 7923: {=A1:A4*2} in D1:D4 and
+    // =SUM(4:4) typed in A1 make A1 29 and D1 58, since D4 reads A4 alone)
+    bool any_array = false;
     if (settled_keys.empty() && members.size() >= 2 && std::all_of(members.begin(), members.end(), [&](uint64_t k) {
           const Sheet* ks = S(KeySheet(k));
           const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
-          return ksp && ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
-        })) {
+          if (!ksp) return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) != 0;
+          any_array = true;
+          return ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
+        }) && any_array) {
       std::vector<uint64_t> anchors(members.begin(), members.end());
       std::sort(anchors.begin(), anchors.end());
       anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
@@ -2226,12 +2272,14 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
-    if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
-    cells += sp->rect.Count();
+    if (sp && (!sp->cse || sp->rect.r0 != r || sp->rect.c0 != c)) return false;
+    if (!sp && !(s && s->GetFormula(r, c))) return false;  // (a formula of one cell takes part as an array of one)
+    const Rect at = sp ? sp->rect : Rect::Cell(r, c);
+    cells += at.Count();
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
-    Arr a{key, sheet, sp->rect, {}, std::vector<char>(static_cast<size_t>(sp->rect.Count()), 0), {}, nullptr, false, false};
-    for (uint32_t i = sp->rect.r0; i <= sp->rect.r1; ++i) {
-      for (uint32_t j = sp->rect.c0; j <= sp->rect.c1; ++j) a.before.push_back(s->GetValue(i, j));
+    Arr a{key, sheet, at, {}, std::vector<char>(static_cast<size_t>(at.Count()), 0), {}, nullptr, false, false};
+    for (uint32_t i = at.r0; i <= at.r1; ++i) {
+      for (uint32_t j = at.c0; j <= at.c1; ++j) a.before.push_back(s->GetValue(i, j));
     }
     list.push_back(std::move(a));
   }
@@ -2248,7 +2296,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
   auto evaluate = [&](Arr& a) {
     try {
       a.v = EvaluateFormulaCell(a.key, &a.arr);
-      return true;
+      return !(a.arr && a.rect.IsCell() && (a.arr->rows > 1 || a.arr->cols > 1) && !S(a.sheet)->SpillOf(a.rect.r0, a.rect.c0));
     } catch (const formula::NeedCell&) {  // it reads a cell still waiting (of a cycle outside these arrays)
       return false;
     } catch (const std::exception&) {

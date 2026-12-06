@@ -56,7 +56,6 @@ KEPT_ON_PURPOSE: dict[str, str] = {
     "rand_218": "a cycle closed by a script (B2): what reads it keeps the values it showed",
     "rand_228": "a cycle closed by a script (B5 =$D$6 under D6 =SUM(D2:D5)): what reads it keeps the values it showed",
     "rand_290": "a cycle closed by a script (B8 =SUM(B:B) cut there): what reads it keeps the values it showed",
-    "rand_380": "a cycle closed by a script (B8 =SUM(B:B) typed): it shows 0, where Excel gives the #REF! of B4 it reads",
     "rand2_058": "a cycle closed by a script (D6): what reads it keeps the values it showed",
     "rand2_109": "a cycle closed by a script (C3): what reads it keeps the values it showed",
     "rand2_123": "a cycle closed by a script (B2): what reads it keeps the values it showed",
@@ -68,7 +67,6 @@ KEPT_ON_PURPOSE: dict[str, str] = {
     "rand3_126": "a cycle closed by a script (C2 =D6-D2): what reads it keeps the values it showed",
     "cyc_array_sum": "a cycle closed by a script ({=SUM(B2:B5)} in A1:B2): Other!D1, written with the case, shows 0",
     "cyc_array_self": "a cycle closed by a script ({=C2:D3+1}): Other!D2, written with the case, shows 0",
-    "rand3_168": "a cycle closed by a script (B4 =FILTER(B2:B5,...)), then filled formulas reading it: D9 keeps its value",
     # a sheet grows past Excel's 1,048,576 rows when rows go in (docs/excel-parity-backlog.md, Kept on purpose): what
     # Excel cuts at its last row (I2:I1048576 stays, I1048576 is #REF!) moves down with the rows in YCGrid
     "edge_insert_rows_range": "rows inserted: =SUM(I2:I1048576) and =I1048576+1 move to row 1048577, past Excel's last row",
