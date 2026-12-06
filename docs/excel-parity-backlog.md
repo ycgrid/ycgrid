@@ -377,6 +377,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
   about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
   dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
+- A formula copied from a block written at once (Excel keeps it as one shared formula) onto cells where the first one's
+  reference goes past the sheet's edge (decided 2026-12-06, macro_diff seed 485): Excel 16 gives every cell of each
+  destination area that #REF! (E4 of E2:E6 =B2*2 copied to C5:D6 makes D5 =#REF!*2, not =A5*2), where a formula typed
+  alone is moved cell by cell as YCGrid moves every one (measured both ways). An artifact of how Excel stores the block.
 - A color scale's colors one step off Excel's in a channel (decided 2026-12-06, data_diff seed 916): between green and
   blue at a fifth of the way Excel 16 gives (0, 205, 50) where the straight line is (0, 204, 51), and at a third (0, 170,
   84) where it is (0, 170, 85); no rule fits the few points measured and nobody sees 1/255 of a channel.

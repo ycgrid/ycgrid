@@ -376,6 +376,12 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   if (no_rows || (no_cols && move < 5)) return;
   auto& v = s.FocusView();
   auto& sel = v.sel;
+  // an arrow that pointed into a merged cell during the entry: Enter, Tab and their Shift keys across its way go on from the
+  // cell it came in by (Excel 16, measured by keys 2026-12-06, key_diff seed 7926: = Left in D3 beside B3:C4, Enter is
+  // C5, Shift+Enter C2, while Tab and Shift+Tab go from D3 as usual; = Up in B5 under it, Tab is D4)
+  const bool from_set = s.edit.kp_from_set && sel.areas.size() == 1 && SelRect(s) == AnchorOf(*sh, s.edit.r, s.edit.c);
+  const int from_dir = s.edit.kp_from_dir;
+  s.edit.kp_from_set = false;
   const Rect anchor = AnchorOf(*sh, sel.act_r, sel.act_c);
   // one visible row / column on from the edge of the (merged) active cell
   auto step = [&](int dir, int64_t* r, int64_t* c) {
@@ -405,6 +411,7 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
     const int d = kDir[std::clamp(Config().move_after_return_dir, 0, 3)];
     move = move == 2 ? kBack[d] : d;
   }
+  if (from_set && (move <= 2) != (from_dir <= 2)) render::SelectLanding(*sh, v, s.edit.kp_from_r, s.edit.kp_from_c);
   const Rect a = SelRect(s);
   std::function<bool(uint32_t, uint32_t)> unlocked, selectable;
   ProtectionCellRules(*sh, &now->wb.styles.get(), &unlocked, &selectable);
@@ -826,6 +833,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // fills all of it, while the screen stays live. The formula is checked first, so a typo still comes back here.
   uint64_t fill_cells = 0;
   for (const Rect& a : areas) fill_cells += a.Count();
+  if (array && fill_cells > 20'000'000 && text.empty()) {
+    // nothing typed: Ctrl+Enter empties the cells it reaches, as Delete does, whatever their number (Excel 16, measured
+    // by keys 2026-12-06, key_diff seed 7927: F2, Ctrl+Enter on an empty cell with the whole sheet selected over a
+    // filtered list empties every row the filter shows); filled cell by cell it was refused as too large
+    s.engine->PostUser(TR("Enter"), [sheet, areas](Document& d) {
+      ClearWholeArrays(d, sheet, areas);
+      for (const Rect& a : d.UnlockedParts(sheet, areas)) d.ClearContents(sheet, a);
+    });
+    e.active = false;
+    return;
+  }
   if (array && fill_cells > 20'000'000) {  // the whole sheet (Ctrl+A) has 17 billion cells: memory and time run out
     s.ShowMessage("YCGrid", TR("The selection is too large to fill: ") + std::to_string(fill_cells) + TR(" cells. Select fewer cells, such as whole columns."));
     e.focus_request = true;

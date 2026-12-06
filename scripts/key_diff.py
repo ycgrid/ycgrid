@@ -174,7 +174,14 @@ CLICKS |= {
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
 # typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
 # 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
-HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus"}
+HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus",
+        # a reference pointed at with one arrow, then Enter or Tab: where the entry ends after pointing into a merged cell
+        "point Left": "'= Left Enter", "point Up": "'= Up Enter", "point Right": "'= Right Enter", "point Down": "'= Down Enter",
+        "point Left Tab": "'= Left Tab", "point Up Tab": "'= Up Tab", "point Left Left": "'= Left Left Enter",
+        "point Left Right": "'= Left Right Enter", "point Left Esc": "'= Left Escape", "point Left s-Enter": "'= Left s-Enter",
+        "point Left plus Up": "'= Left '+ Up Enter", "point Left c-Enter": "'= Left c-Enter", "point Left F2": "'= Left F2 Enter",
+        "point Left s-Tab": "'= Left s-Tab", "point Up s-Enter": "'= Up s-Enter", "point Down Enter": "'= Down Enter",
+        "point Right Tab": "'= Right Tab", "point Down Tab": "'= Down Tab", "point Right s-Enter": "'= Right s-Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
