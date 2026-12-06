@@ -743,6 +743,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
   (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
   merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
+- Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
+  the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
+  plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).
 - A selection has one shape: whole rows / columns are stored as full-width / full-height rectangles with the matching
   `SelectMode` (header click, Shift+Space, Name Box, Python alike), so the keys that extend them see the same thing.
 - What a person does to the selection of a filtered list acts on the rows it shows (`engine::FilterShownRuns`):

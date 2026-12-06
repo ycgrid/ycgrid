@@ -231,7 +231,16 @@ std::vector<Rect> FormatAreas(AppState& s) {
     for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
     // (cells selected before the lines: the lines cut merged cells as cells do, and they are formatted; Excel 16, measured
     // by keys 2026-12-01: A1 and Ctrl+click on column B's header, Ctrl+B over B3:C4 merged makes B3:B4 bold)
-    const bool lines_first = areas.size() == 1 || areas[0].c1 >= core::kMaxCols - 1 || areas[0].r1 >= sh->row_limit - 1 || CutsMerge(*sh, {areas[0]});
+    // (first as Excel lists them: Shift+Tab into the cells keeps B6,B:B, where the grid moved the active area last; key_diff
+    // seed 7932)
+    size_t at = 0;
+    const auto& sel = s.FocusView().sel;
+    if (const std::vector<Rect> order = render::AreasInExcelOrder(sel); !order.empty() && sel.areas.size() == areas.size()) {
+      const auto it = std::find(sel.areas.begin(), sel.areas.end(), order.front());
+      if (it != sel.areas.end()) at = static_cast<size_t>(it - sel.areas.begin());
+    }
+    const Rect& first = areas[at];
+    const bool lines_first = areas.size() == 1 || first.c1 >= core::kMaxCols - 1 || first.r1 >= sh->row_limit - 1 || CutsMerge(*sh, {first});
     areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
   }
   return areas;

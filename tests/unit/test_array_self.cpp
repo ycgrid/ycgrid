@@ -213,3 +213,16 @@ TEST_CASE("An array entered before a cycle it reads keeps the values that read i
   CHECK(t.N("D2") == 6);
   CHECK(t.N("D4") == 14);
 }
+
+TEST_CASE("Arrays reading their own cells: a whole row of them settles as a few cells do (Excel 16, key_diff seed 7932)") {
+  // {=A1:A2*2} over row 2 under a text in A1: every value is A1*2, #VALUE!, as over A2:D2 (measured by keys
+  // 2026-12-07); past 4,096 cells it was given up as a cycle and showed 0
+  yctest::Doc t;
+  t.Set("A1", "ab");
+  REQUIRE(Array(t, "A2:XFD2", "A1:A2*2"));
+  CHECK(t.V("A2").IsError());
+  CHECK(t.V("XFD2").IsError());
+  CHECK(t.d.circular_cells.empty());
+  t.Set("A1", "3");
+  CHECK(t.N("B2") == 6);
+}

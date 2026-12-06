@@ -2159,8 +2159,12 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
   if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
   const Rect t = sp->rect;
-  constexpr uint64_t kMaxCells = 4096;  // each round calculates all of it: a round a value at most
+  // each round calculates all of it and settles a value at least: the rounds are bounded by the work they take, not the
+  // array's size, as most settle in one round ({=A1:A2*2} over row 2, 16,384 cells, showed 0 as a cycle past a cap of
+  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932)
+  constexpr uint64_t kMaxCells = 1'000'000, kMaxWork = 64'000'000;
   if (t.Count() > kMaxCells) return false;
+  uint64_t work = 0;
   const uint32_t rows = static_cast<uint32_t>(t.Rows()), cols = static_cast<uint32_t>(t.Cols());
   // its cells read as a value nothing calculates to until each is settled: a value of it that reads one of them
   // waits, and one that reads itself (or another that waits for it) never settles
@@ -2212,7 +2216,8 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   std::shared_ptr<formula::Array> arr;
   bool ok = true;
   while (ok && left > 0) {
-    if (!evaluate(&v, &arr)) {
+    work += t.Count();
+    if (work > kMaxWork || !evaluate(&v, &arr)) {
       ok = false;
       break;
     }
