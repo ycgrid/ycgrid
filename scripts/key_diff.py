@@ -181,7 +181,10 @@ HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5
         "point Left Right": "'= Left Right Enter", "point Left Esc": "'= Left Escape", "point Left s-Enter": "'= Left s-Enter",
         "point Left plus Up": "'= Left '+ Up Enter", "point Left c-Enter": "'= Left c-Enter", "point Left F2": "'= Left F2 Enter",
         "point Left s-Tab": "'= Left s-Tab", "point Up s-Enter": "'= Up s-Enter", "point Down Enter": "'= Down Enter",
-        "point Right Tab": "'= Right Tab", "point Down Tab": "'= Down Tab", "point Right s-Enter": "'= Right s-Enter"}
+        "point Right Tab": "'= Right Tab", "point Down Tab": "'= Down Tab", "point Right s-Enter": "'= Right s-Enter",
+        # an entry with a format of its own over several cells (Ctrl+Enter): which cells take its format
+        "type 50% c-Enter": "'50% c-Enter", "type 12.5 c-Enter": "'12.5 c-Enter", "type $5 c-Enter": "'$5 c-Enter",
+        "type 1e3 c-Enter": "'1e3 c-Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}

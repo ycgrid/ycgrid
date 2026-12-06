@@ -614,9 +614,26 @@ static bool FillSourceCell(Document& d, uint32_t sheet, const std::vector<Rect>&
 }
 
 // Ctrl+Enter: the format the entry gave its cell (5%, a date, =TODAY()) goes to every cell filled, as in Excel
-void FillEntryFormat(Document& d, uint32_t sheet, uint32_t r, uint32_t c, uint32_t before, const std::vector<Rect>& areas) {
+void FillEntryFormat(Document& d, uint32_t sheet, uint32_t r, uint32_t c, uint32_t before, const std::vector<Rect>& areas, const std::string& text) {
   const model::Sheet* s = d.S(sheet);
   if (!s) return;
+  // every cell takes what the entry typed into it would: F2 on a 0% cell holding 50%, then Ctrl+Enter over it and a
+  // General cell, makes both 0% (Excel 16, measured by keys 2026-12-06, key_diff seed 7928), though the active cell's
+  // format didn't change; a cell in another format keeps it where typing would (TypedFormatReplaces)
+  if (!text.empty() && !formula::LooksLikeFormula(text)) {
+    const formula::InputParse p = formula::ParseInput(text);
+    if (p.value.IsNumber() && !p.format.empty()) {
+      const std::string fmt = p.format;
+      const uint32_t id = d.wb_mut().styles.mut().InternString(fmt);
+      for (const Rect& a : areas) {
+        d.ModifyStyle(sheet, a, [&d, fmt, id](model::Style& x) {
+          const std::string code = x.numfmt ? std::string(d.wb().styles->NumberFormat(x)) : std::string();
+          if (x.numfmt != id && formula::TypedFormatReplaces(code, fmt)) x.numfmt = id;
+        });
+      }
+      return;
+    }
+  }
   const uint32_t now = d.wb().styles->Get(s->GetStyle(r, c)).numfmt;
   if (now == before) return;
   for (const Rect& a : areas) {
@@ -878,7 +895,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       uint32_t fr = r, fc = c;
       if (!FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) return;
       d.FillFrom(sheet, fr, fc, fill);
-      FillEntryFormat(d, sheet, fr, fc, fmt0, fill);
+      FillEntryFormat(d, sheet, fr, fc, fmt0, fill, text);
       if (keep_active) d.Paste(sheet, r, c, kept);
     });
     s.SetStatus(TR("Filling ") + std::to_string(fill_cells) + TR(" cells..."), 3.0);
@@ -955,7 +972,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       uint32_t fr = r, fc = c;
       if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
         d.FillFrom(sheet, fr, fc, fill);
-        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill);
+        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill, text);
         d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);

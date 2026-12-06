@@ -1163,6 +1163,17 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
       Table* mt = MutTable(sheet, t.id);
       mt->range.r1 = w.r0;
       mt->totals = true;
+      // the row takes what each column's data rows share, as a data row grown under the table does (Excel 16, measured
+      // 2026-12-06, key_diff seed 7928: =SUM(D2:D6) in D7 under bold D2:D6 is bold, a red B column makes B7 red)
+      if (const uint32_t d0 = old.r0 + (mt->header ? 1 : 0); d0 <= old.r1) {
+        NoteFormat(sheet, Rect{w.r0, old.c0, w.r0, old.c1});
+        Sheet* ms = M(sheet);
+        for (uint32_t c = old.c0; c <= old.c1; ++c) {
+          const uint32_t own = ms->GetStyle(w.r0, c);
+          const uint32_t with = SharedColumnStyle(*ms, wb_.styles.mut(), c, d0, old.r1, own);
+          if (with != own) ms->ShowStyle(w.r0, c, with);
+        }
+      }
       RebuildAll();
       changes_.push_back(CellChange{sheet, Rect{old.r0, old.c0, w.r0, old.c1}, kSrcUser});
       wb_.dirty = true;
@@ -1233,7 +1244,10 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     // it in a 0% cell shows 0.00; Fill Right of one row leaves the 0.00% of the column's other cells). A growth of more
     // than a million cells is a fill's, which writes its own formats
     const Rect grown = below ? Rect{old.r1 + 1, nr.c0, nr.r1, nr.c1} : Rect{nr.r0, old.c1 + 1, nr.r1, nr.c1};
-    const Rect add{std::max(grown.r0, w.r0), std::max(grown.c0, w.c0), std::min(grown.r1, w.r1), std::min(grown.c1, w.c1)};
+    Rect add{std::max(grown.r0, w.r0), std::max(grown.c0, w.c0), std::min(grown.r1, w.r1), std::min(grown.c1, w.c1)};
+    // under it, the whole new row takes what each column's data rows share, not only the cells written (Excel 16,
+    // measured 2026-12-06: 5 typed in D7 under a table whose B2:B6 are red and C2:C6 0.00 makes B7 red and C7 0.00)
+    if (below) add.c0 = grown.c0, add.c1 = grown.c1;
     if (!keep_formats && grown.Intersects(w) && add.Count() <= 1'000'000) {
       NoteFormat(sheet, add);
       Sheet* ms = M(sheet);
