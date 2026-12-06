@@ -434,6 +434,32 @@ TEST_CASE("Round8 rules: a text with wildcards counts itself and the texts it ma
   CHECK(Filled(u, "A2"));
 }
 
+TEST_CASE("Round8 rules: blank cells count as an empty text for duplicates, never marked themselves (Excel 16, data_diff seed 916)") {
+  // A1 ="" with A2 blank: ="" is a duplicate, not unique, and the blank cell is neither (measured 2026-12-06); B1 =""
+  // without a blank beside it is unique
+  yctest::Doc t;
+  t.Set("A1", "=\"\"");
+  t.Set("A3", "x");
+  model::CfRule uniq = Rule(model::CfType::Unique, "A1:A3");
+  uniq.duplicate = false;
+  t.d.AddCondFormat(t.sheet(), uniq);
+  CHECK_FALSE(Filled(t, "A1"));
+  CHECK_FALSE(Filled(t, "A2"));
+  CHECK(Filled(t, "A3"));
+  t.d.AddCondFormat(t.sheet(), Rule(model::CfType::Unique, "C1:C3"));  // duplicates
+  t.Set("C1", "=\"\"");
+  t.Set("C3", "y");
+  CHECK(Filled(t, "C1"));
+  CHECK_FALSE(Filled(t, "C2"));
+  yctest::Doc u;
+  u.Set("B1", "=\"\"");
+  u.Set("B2", "z");
+  model::CfRule only = Rule(model::CfType::Unique, "B1:B2");
+  only.duplicate = false;
+  u.d.AddCondFormat(u.sheet(), only);
+  CHECK(Filled(u, "B1"));
+}
+
 TEST_CASE("Round8 rules: color scales color their ends first, and a minimum above the maximum still grades") {
   auto scale = [](const char* range, int points) {
     model::CfRule r;

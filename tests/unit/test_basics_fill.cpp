@@ -925,3 +925,26 @@ TEST_CASE("A fill whose source cuts a merged cell on the side away from it repea
     CHECK(t.d.S(t.sheet())->merges->size() == 1);
   }
 }
+
+TEST_CASE("A run of texts with numbers not evenly spaced among other seeds repeats (Excel 16, data_diff seed 916)") {
+  // Jan, Item7, Item1, Item7 across: Feb, Item7, Item1, Item7 (measured 2026-12-06), as Item7, Item1, Item7 alone
+  // repeats; an evenly spaced run still counts on (Jan, Item1, Item3: Feb, Item5, Item7)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("G7", "Jan");
+  t.Set("H7", "Item7");
+  t.Set("I7", "Item1");
+  t.Set("J7", "Item7");
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:J7"), yctest::Doc::Range("G7:N7"), 0);
+  CHECK(t.T("K7") == "Feb");
+  CHECK(t.T("L7") == "Item7");
+  CHECK(t.T("M7") == "Item1");
+  CHECK(t.T("N7") == "Item7");
+  t.Set("G9", "Jan");
+  t.Set("H9", "Item1");
+  t.Set("I9", "Item3");
+  t.d.AutoFill(sh, yctest::Doc::Range("G9:I9"), yctest::Doc::Range("G9:L9"), 0);
+  CHECK(t.T("J9") == "Feb");
+  CHECK(t.T("K9") == "Item5");
+  CHECK(t.T("L9") == "Item7");
+}

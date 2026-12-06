@@ -377,6 +377,12 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
   about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
   dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
+- A color scale's colors one step off Excel's in a channel (decided 2026-12-06, data_diff seed 916): between green and
+  blue at a fifth of the way Excel 16 gives (0, 205, 50) where the straight line is (0, 204, 51), and at a third (0, 170,
+  84) where it is (0, 170, 85); no rule fits the few points measured and nobody sees 1/255 of a channel.
+- Subtotal's outline when every label of the group-by column is blank (decided 2026-12-06, data_diff seed 916): Excel 16
+  writes no group total, as YCGrid does, and outlines the grand total row a level deeper (2, with the data) where YCGrid
+  leaves it at 1. A list without labels to group by isn't one people subtotal.
 - `Range(Cell1, Cell2)` refusing a range of more than 2^32 cells given by address (decided 2026-12-06): Excel 16 raises
   for `Range(Cells, Range("A3"))`, `Range(Range("B1:XFD1048576"), ...)` and `Range("A1:XFD1048575")` as an argument,
   but not for `Columns("A:XFD")` or `Rows("1:1048576")`, which hold as many (an overflow of its count, macro_diff seed
