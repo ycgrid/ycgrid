@@ -3122,6 +3122,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       edit.ref_dragging = true;
       edit.kpoint = false;
+      edit.kp_from_set = false;  // a click points as from the active cell (not measured into merged cells)
       edit.focus_request = true;
       pointed_now = true;
       act.clicked = true;
@@ -3609,6 +3610,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.ref_whole = cols ? 1 : 2;
         edit.box_drag = 0;
         edit.kpoint = false;
+        edit.kp_from_set = false;
         edit.ref_dragging = true;
         // (Shift+click: the columns (rows) from the one clicked before on, =SUM(B:D))
         const bool grow = io.KeyShift && edit.ref_begin >= 0 && edit.ref_header == edit.ref_whole && edit.ref_header_end == edit.ref_end;
@@ -4609,8 +4611,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (act.point_move) {
         if (!edit.kpoint) {
           edit.kpoint = true;
-          edit.kp_r = edit.kp_ar = edit.r;
-          edit.kp_c = edit.kp_ac = edit.c;
+          edit.kp_r = edit.kp_ar = edit.kp_in_r = edit.kp_from_set ? edit.kp_from_r : edit.r;
+          edit.kp_c = edit.kp_ac = edit.kp_in_c = edit.kp_from_set ? edit.kp_from_c : edit.c;
         }
         const int dirn = act.point_move;
         // an arrow without Shift moves on from the reference's anchor, as the active cell moves on the sheet; Shift
@@ -4620,12 +4622,21 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           edit.kp_c = edit.kp_ac;
         }
         int64_t nr = edit.kp_r, nc = edit.kp_c;
+        // a merged cell pointed at is left along the row or column the arrow came in by, as the active cell is (Excel 16,
+        // measured by keys 2026-12-06: = Left Left in D4 beside B3:C4 points at A4)
+        if (!act.point_extend && !(dirn <= 4 && act.point_ctrl)) {
+          for (const Rect& mm : *sheet.merges) {
+            if (mm.Contains(edit.kp_r, edit.kp_c) && mm.Contains(edit.kp_in_r, edit.kp_in_c)) nr = edit.kp_in_r, nc = edit.kp_in_c;
+          }
+        }
         // NextVisible finds the first visible index starting at (and including) its start: step one first; stay put when none
         auto step = [](const model::DimIndex& d, int64_t i, int dir, int64_t limit) {
           const int64_t n = d.NextVisible(i + dir, dir, limit);
           return n < 0 ? i : n;
         };
         const uint32_t kr = edit.kp_r, kc = edit.kp_c;
+        int64_t landed_r = -1, landed_c = -1;
+        bool landed_merge = false;
         if (dirn <= 4 && act.point_ctrl) {
           // Ctrl+arrow: to the edge of the data, as the active cell moves (Ctrl+Shift+Down: =SUM(A1:A500)); with Shift
           // along the anchor's column / row, as on the sheet
@@ -4660,8 +4671,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
               move(Rect::Cell(static_cast<uint32_t>(nr), static_cast<uint32_t>(nc)));
             }
           }
+          landed_r = nr, landed_c = nc;
           if (dirn <= 4 && !act.point_extend) {
             const Rect to = merged(nr, nc);
+            landed_merge = !to.IsCell();
             nr = to.r0, nc = to.c0;
           }
         }
@@ -4682,6 +4695,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (!act.point_extend) {
           edit.kp_ar = edit.kp_r;
           edit.kp_ac = edit.kp_c;
+          const bool landed = landed_merge && landed_r >= 0 && landed_c >= 0;
+          edit.kp_in_r = landed ? static_cast<uint32_t>(landed_r) : edit.kp_r;
+          edit.kp_in_c = landed ? static_cast<uint32_t>(landed_c) : edit.kp_c;
+          edit.kp_from_set = landed;
+          edit.kp_from_dir = dirn;
+          edit.kp_from_r = edit.kp_in_r;
+          edit.kp_from_c = edit.kp_in_c;
+        } else {
+          edit.kp_from_set = false;  // a range pointed at (not measured): the entry ends as usual
         }
         // Ctrl+Space / Shift+Space: the columns / rows of the reference pointed at (A:A, 1:1)
         // Ctrl+Space while pointing in a table takes the column's data, Shift+Space the table's row, as on the sheet

@@ -850,7 +850,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
   Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
   outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
-  through `CameIn`, cleared by `SelectCell`).
+  through `CameIn`, cleared by `SelectCell`). So is a merged cell pointed at with the arrows while a formula is typed
+  (`EditState::kp_in_r`), and Excel makes the cell it came in by the start of later pointing and of the Enter or Tab
+  across the arrow's way (`kp_from_*`; key_diff seed 7926, 140 sequences measured): a rule about the active cell is
+  measured for the pointed cell too, with each arrow and each key that ends the entry.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there

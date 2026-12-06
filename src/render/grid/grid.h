@@ -138,6 +138,13 @@ struct EditState {
   bool kpoint = false;
   bool kp_end = false;  // End was pressed while pointing: the next arrow jumps as Ctrl+arrow (Excel's End mode)
   uint32_t kp_r = 0, kp_c = 0, kp_ar = 0, kp_ac = 0;
+  uint32_t kp_in_r = 0, kp_in_c = 0;  // the cell the last arrow landed on: inside a merged cell, which the reference names by its first
+  // an arrow that pointed into a merged cell makes the cell it came in by where later pointing starts from, and the move
+  // after the entry across the arrow's way (Excel 16, measured by keys 2026-12-06, key_diff seed 7926: = Left in D3 beside
+  // B3:C4, then Enter goes to C5 and Tab to E3 as usual; =SUM( Up , Left in B5 under it points at A4)
+  bool kp_from_set = false;
+  uint32_t kp_from_r = 0, kp_from_c = 0;
+  int kp_from_dir = 0;  // that arrow: 1 down, 2 up, 3 right, 4 left
   ImRect field_rect;  // position of the in-cell edit box this frame (a click inside moves the caret instead of pointing)
   // formula autocomplete
   int ac_sel = 0;
