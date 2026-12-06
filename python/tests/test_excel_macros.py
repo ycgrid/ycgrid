@@ -29,6 +29,7 @@ class _Macros:
         with open(os.path.join(ROOT, "tests", "data", "excel_macros.json"), encoding="utf-8") as fh:
             cases = json.load(fh)
         block = -(-len(cases) // SHARDS)
+        before = cases[:self.shard * block]
         cases = cases[self.shard * block:(self.shard + 1) * block]
         only = os.environ.get("YC_MACROS_ONLY")  # a pattern of lines
         proc = yc.launch(hidden=True, exe=EXE, lang="en")
@@ -39,6 +40,18 @@ class _Macros:
             exec("from yc.excel import *\nfrom yc.constants import *", names)
             app, sheets = names["Application"], names["Sheets"]
             names.update(vbRed=255, vbYellow=65535, vbBlue=0xFF0000, vbGreen=65280)
+            # Find and Replace keep the last call's LookAt, SearchOrder and MatchCase for the arguments left out, and the
+            # cases were measured one after another: the calls of the cases before this shard set them first, on a sheet
+            # of their own (a case's Find("5") was measured after another's LookAt:=xlWhole)
+            if before:
+                sheets.Add()
+                for case in before:
+                    for line in case["lines"]:
+                        if ".Find(" in line or ".Replace(" in line:
+                            try:
+                                exec(line, names)
+                            except Exception:  # noqa: BLE001, S110 (its result doesn't matter, only the settings it leaves)
+                                pass
             for case in cases:
                 if only and not any(only in x for x in case["lines"]):
                     continue

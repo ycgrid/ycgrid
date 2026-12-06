@@ -697,6 +697,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cell's own is measured per format, not per kind: the system date and time formats (m/d/yyyy, h:mm, h:mm:ss, h:mm
   AM/PM) keep theirs whatever is typed, while mmm-yy, mm:ss and [h]:mm:ss give way (`TypedFormatReplaces`); a test
   had claimed "5% typed into a m/d/yyyy cell shows 5%" as Excel's without a measurement (data_diff seed 908).
+  Ctrl+Enter types the entry into every cell, so every cell asks that question for itself (`FillEntryFormat`): taken
+  from whether the active cell's format changed, 50% Ctrl+Entered from a cell already 0% left the others General.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
@@ -1079,7 +1081,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A write under a table is measured by its kind: a value grows the data, a formula (any, typed, Alt+= or
   `Range.Formula`) makes the row the totals row (Excel 16). Taken as data, Alt+='s `=SUM(C3:C6)` grew into the circular
   `=SUM(C3:C7)`, and a unit test written from a random case's value write had claimed the formula's growth as measured.
-  The grown row takes a column's format only when every data row shares it (measured), not the row above's.
+  The grown row takes a column's format only when every data row shares it (measured), not the row above's, and all
+  of it does, the totals row too, not only the cells written (`SharedColumnStyle` over the row; key_diff seed 7928).
 - What Excel does by itself after an entry is an Undo step of its own, measured by Ctrl+Z after the entry: a table's
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the

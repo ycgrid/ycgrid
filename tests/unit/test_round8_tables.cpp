@@ -1133,3 +1133,21 @@ TEST_CASE("a formula typed with + beside a table grows it by a calculated column
   REQUIRE(t.Set("A4", "+B3"));
   CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 2, 3});
 }
+
+TEST_CASE("Round8 tables: the whole row a table grows by takes what its columns' data rows share (Excel 16, key_diff seed 7928)") {
+  // B2:B4 bold: a value typed in A5 grows the data and B5 is bold too; a formula in C5 makes the totals row, whose B5
+  // is bold too (measured 2026-12-06 through Range.Formula and Range.Value, and by keys for the totals row)
+  for (const bool formula : {false, true}) {
+    INFO((formula ? "totals row" : "data row"));
+    yctest::Doc t;
+    const uint32_t id = SalesTable(t);
+    t.d.ModifyStyle(t.sheet(), Rect{1, 1, 3, 1}, [](yc::model::Style& s) { s.bold = true; });
+    if (formula) t.Set("C5", "=SUM(C2:C4)");
+    else t.Set("A5", "d");
+    t.d.Recalc();
+    REQUIRE(TableOf(t, id).range == Rect{0, 0, 4, 2});
+    CHECK(TableOf(t, id).totals == formula);
+    CHECK(t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(4, 1)).bold);
+    CHECK_FALSE(t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(4, 2)).bold);
+  }
+}
