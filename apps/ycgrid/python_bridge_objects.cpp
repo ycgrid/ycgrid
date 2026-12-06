@@ -2243,7 +2243,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       if (!source.empty()) {
         if (ResolveRangeText(s.snap->wb, s.focus_sheet, source, &sid, &rr) && s.snap->Sheet(sid)) BuildSeriesFromRange(s.snap->wb, *s.snap->Sheet(sid), rr, ch.type, &ch, PlotByRows(s.snap->wb, *s.snap->Sheet(sid), {rr}));
       } else if (const model::Sheet* sh = s.FocusSheet(); sh && !sh->chart_sheet) {
-        const Rect region = ExpandToRegion(*sh, SelRect(s));
+        const Rect region = ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s));
         BuildSeriesFromRange(s.snap->wb, *sh, region, ch.type, &ch, PlotByRows(s.snap->wb, *sh, {region}));
       }
       const int32_t idx = index >= 0 ? static_cast<int32_t>(index) : s.snap->wb.IndexOfId(s.focus_sheet);

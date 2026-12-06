@@ -2363,7 +2363,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (!s) return MV::Array();
       const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
       // lesson-ok: list-region Range.CurrentRegion itself
-      return rect4(p.GetBool("list", false) ? engine::ListRegion(*s, r, c) : engine::CurrentRegion(*s, r, c));
+      return rect4(p.GetBool("list", false) ? engine::ListRegion(*d.wb().styles, *s, r, c) : engine::CurrentRegion(*s, r, c));
     });
   }
   if (m == "sheet.used_range") {
@@ -5180,7 +5180,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (engine::UsedArea(*ts, &used) && used.Intersects(rect)) {
             const Rect box{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
-            if (headers || !rect.Contains(engine::ListRegion(*ts, box.r0, box.c0))) rect = box;
+            if (headers || !rect.Contains(engine::ListRegion(*d.wb().styles, *ts, box.r0, box.c0))) rect = box;
           } else {
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
           }

@@ -7080,9 +7080,9 @@ void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<mo
 }
 
 // only one cell selected: the list around it
-Rect ExpandToRegion(const model::Sheet& sh, Rect r) {
+Rect ExpandToRegion(const model::StyleTable& styles, const model::Sheet& sh, Rect r) {
   if (!r.IsCell()) return r;
-  return engine::ListRegion(sh, r.r0, r.c0);
+  return engine::ListRegion(styles, sh, r.r0, r.c0);
 }
 
 namespace {
@@ -7125,7 +7125,7 @@ bool BuildChartFromSelection(AppState& s, ChartType type, ChartObj* ch, Rect* an
   if (!sh) return false;
   // one cell: its current region; several areas (Ctrl+selected X and Y columns): all of them, as in Excel
   std::vector<Rect> areas = SelAreas(s);
-  if (areas.size() <= 1) areas = {ExpandToRegion(*sh, SelRect(s))};
+  if (areas.size() <= 1) areas = {ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s))};
   Rect r = areas.back();
   for (const Rect& a : areas) r = Rect{std::min(r.r0, a.r0), std::min(r.c0, a.c0), std::max(r.r1, a.r1), std::max(r.c1, a.c1)};
   *ch = ChartObj{};
@@ -11568,7 +11568,7 @@ void RegisterChartCommands(AppState& s) {
     if (!sh || sh->chart_sheet) return;
     ChartObj ch;
     std::vector<Rect> areas = SelAreas(s);
-    if (areas.size() <= 1) areas = {ExpandToRegion(*sh, SelRect(s))};
+    if (areas.size() <= 1) areas = {ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s))};
     if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, ChartType::ColumnClustered, &ch, PlotByRows(s.snap->wb, *sh, areas))) {
       s.SetStatus(TR("The selection has no data that can be charted"));
       return;

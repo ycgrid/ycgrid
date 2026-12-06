@@ -7,6 +7,8 @@
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -464,4 +466,78 @@ TEST_CASE("Go To Special groups the cells into Excel's areas, in Excel's order (
     INFO(m.cells);
     CHECK(text_of(yc::engine::CellsToRects(parse(m.cells))) == m.areas);
   }
+}
+
+TEST_CASE("A blank cell beside a list is part of it only with a fill or a border (Excel 16, macro_diff seed 483)") {
+  // B1:D6 filled, A1 blank with one format each: Sort from A1 by A1 raises in Excel unless A1 has a fill or a border
+  // (measured 2026-12-06), so the list around A1 is B1:D6 for bold, a number format, an alignment or Borders = xlNone
+  using yc::core::Rect;
+  struct Case {
+    const char* what;
+    std::function<void(yc::model::Style&)> fmt;
+    bool part;
+  };
+  const std::vector<Case> cases = {
+      {"bold", [](yc::model::Style& x) { x.bold = true; }, false},
+      {"alignment", [](yc::model::Style& x) { x.halign = yc::model::HAlign::Center; }, false},
+      {"no borders", [](yc::model::Style& x) { for (auto& b : x.border) b = yc::model::BorderSide{}; }, false},
+      {"fill", [](yc::model::Style& x) { x.fill_color = 0xFF0000FFu; }, true},
+      {"border", [](yc::model::Style& x) { x.border[yc::model::kTop].style = yc::model::LineStyle::Thin; }, true},
+  };
+  for (const Case& k : cases) {
+    INFO(k.what);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const char* col : {"B", "C", "D"}) {
+      for (int row = 1; row <= 6; ++row) t.Set((std::string(col) + std::to_string(row)).c_str(), "x");
+    }
+    t.d.ModifyStyle(sh, Rect::Cell(0, 0), k.fmt);
+    const Rect got = yc::engine::ListRegion(*t.d.wb().styles, *t.d.S(sh), 0, 0);
+    CHECK(got == (k.part ? Rect{0, 0, 5, 3} : Rect{0, 1, 5, 3}));
+  }
+}
+
+TEST_CASE("Whole columns or rows cut take their formats along (Excel 16, macro_diff seed 484)") {
+  // Columns("A:B") bold cut to F1: A:B have no format of their own left, F:G take it; Undo puts both back
+  using yc::core::Rect;
+  for (const bool rows : {false, true}) {
+    INFO((rows ? "rows" : "columns"));
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "x");
+    const uint32_t last_row = t.d.S(sh)->row_limit - 1;
+    const Rect lines = rows ? Rect{0, 0, 1, yc::core::kMaxCols - 1} : Rect{0, 0, last_row, 1};
+    t.d.Begin("bold");
+    t.d.ModifyStyle(sh, lines, [](yc::model::Style& x) { x.bold = true; });
+    t.d.Commit();
+    auto styles = [&]() -> const std::map<uint32_t, uint32_t>& { return rows ? *t.d.S(sh)->row_styles : *t.d.S(sh)->col_styles; };
+    REQUIRE(styles().count(0) == 1);
+    t.d.Begin("cut");
+    REQUIRE(t.d.MoveCells(sh, lines, sh, rows ? 4 : 0, rows ? 0 : 5));
+    t.d.Commit();
+    CHECK(styles().count(0) == 0);
+    CHECK(styles().count(1) == 0);
+    CHECK(styles().count(rows ? 4 : 5) == 1);
+    CHECK(styles().count(rows ? 5 : 6) == 1);
+    CHECK(!t.d.wb().styles->Get(t.d.S(sh)->GetStyle(rows ? 0 : 99, rows ? 99 : 0)).bold);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(rows ? 4 : 99, rows ? 99 : 5)).bold);
+    t.d.Undo();
+    CHECK(styles().count(0) == 1);
+    CHECK(styles().count(rows ? 4 : 5) == 0);
+  }
+}
+
+TEST_CASE("Precedents are listed a column at a time (Excel 16, key_diff seed 7925)") {
+  // Ctrl+[ over A1:C5 with B3 =B2+A3 and C1 reading A1:A4: B3's precedents come first, so the selection starts at B2
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B3", "=B2+A3");
+  t.Set("C1", "=SUM(A1:A4)");
+  const std::vector<Rect> got = t.d.Precedents(sh, Rect{0, 0, 4, 2}, true);
+  REQUIRE(got.size() == 3);
+  CHECK(got[0] == Rect::Cell(1, 1));
+  CHECK(got[1] == Rect::Cell(2, 0));
+  CHECK(got[2] == (Rect{0, 0, 3, 0}));
 }

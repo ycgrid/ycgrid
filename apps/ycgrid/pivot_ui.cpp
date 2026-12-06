@@ -1354,7 +1354,7 @@ void RegisterPivotCommands(AppState& s) {
     if (const model::Table* t = model::TableAt(s.snap->wb, s.focus_sheet, sel.act_r, sel.act_c)) {
       src = t->name;
     } else {
-      if (r.IsCell()) r = ExpandToRegion(*sh, r);
+      if (r.IsCell()) r = ExpandToRegion(*s.snap->wb.styles, *sh, r);
       src = RangeText(s, s.focus_sheet, r);
     }
     std::snprintf(u.source, sizeof(u.source), "%s", src.c_str());
@@ -1518,7 +1518,7 @@ void RegisterPivotCommands(AppState& s) {
             src = t->name;
           } else {
             Rect r = SelRect(s);
-            if (r.IsCell()) r = ExpandToRegion(*sh, r);
+            if (r.IsCell()) r = ExpandToRegion(*s.snap->wb.styles, *sh, r);
             src = RangeText(s, s.focus_sheet, r);
           }
         }

@@ -47,6 +47,9 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
         }
       }
     });
+    // a column at a time, as Excel lists them (measured by keys 2026-12-06, key_diff seed 7925: Ctrl+[ over A1:C5 with
+    // B3 =B2+A3 and C1:C4 {=A1:A4*2} selects B2,A1:A4, B3's first)
+    std::sort(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.col != b.col ? a.col < b.col : a.row < b.row; });
     for (const core::CellPos& p : cells) {
       const formula::CompiledFormula* f = Formula(s->GetFormula(p.row, p.col));
       if (!f) continue;

@@ -255,7 +255,7 @@ void FilterBySelected(AppState& s, int kind) {
   } else if (sh->autofilter->on && sh->autofilter->range.c0 <= c && c <= sh->autofilter->range.c1) {
     range = sh->autofilter->range;
   } else {
-    range = engine::ListRegion(*sh, r, c);
+    range = engine::ListRegion(*s.snap->wb.styles, *sh, r, c);
     if (range.IsCell() && sh->IsEmptyCell(r, c)) return;
     make = true;
   }

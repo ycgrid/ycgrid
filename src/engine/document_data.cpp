@@ -1703,8 +1703,20 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     const bool rows = k == 0;
     ClipLines standard;
     standard.count = line_sizes[k].count;
-    PutLines(src_sheet, rows, rows ? src.r0 : src.c0, standard, true, false);
-    PutLines(dst_sheet, rows, rows ? dr : dc, line_sizes[k], true, false);
+    const uint32_t a = rows ? src.r0 : src.c0;
+    PutLines(src_sheet, rows, a, standard, true, false);
+    // and their formats: the lines left have none of their own, those pasted onto take the cut ones' (Excel 16, measured
+    // 2026-12-06, macro_diff seed 484: Columns("A:B") bold and red cut to F1 leave A1 and A100 plain, F100 bold and
+    // F1000000 red; Rows("1:2") cut to A5 likewise)
+    if (Sheet* s = M(src_sheet); s && !(rows ? s->row_styles : s->col_styles)->empty()) {
+      const auto& now = rows ? *s->row_styles : *s->col_styles;
+      const uint32_t b = a + line_sizes[k].count - 1;
+      if (now.lower_bound(a) != now.upper_bound(b)) {
+        auto& m = rows ? s->row_styles.mut() : s->col_styles.mut();
+        m.erase(m.lower_bound(a), m.upper_bound(b));
+      }
+    }
+    PutLines(dst_sheet, rows, rows ? dr : dc, line_sizes[k], true, true);
   }
   changes_.push_back(CellChange{src_sheet, src, kSrcUser});
   changes_.push_back(CellChange{dst_sheet, dst, kSrcUser});
