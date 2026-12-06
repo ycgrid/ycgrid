@@ -603,6 +603,55 @@ TEST_CASE("a circular reference without iteration: what each cell shows, as Exce
   CHECK(t.N("J6") == 6);
 }
 
+TEST_CASE("a range read up to an error before its own cell is no circular reference, as Excel 16 (measured 2026-12-06, key_diff seed 7923)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  SECTION("SUM stops at an error before its own cell") {
+    REQUIRE(t.Set("B2", "5"));
+    REQUIRE(t.Set("A2", "=1/0"));
+    REQUIRE(t.Set("A3", "=SUM(2:4)"));
+    CHECK(t.T("A3") == "#DIV/0!");
+    REQUIRE(t.Set("A4", "=SUM(A1:A5)+1"));  // (an error before it: no cycle either)
+    CHECK(t.T("A4") == "#DIV/0!");
+  }
+  SECTION("COUNT reads past the error to its own cell") {
+    REQUIRE(t.Set("A2", "=1/0"));
+    REQUIRE(t.Set("A3", "=COUNT(2:4)"));
+    CHECK(t.T("A3") == "0");
+  }
+  SECTION("an error after its own cell") {
+    REQUIRE(t.Set("B2", "=1/0"));
+    REQUIRE(t.Set("A2", "=SUM(2:2)"));
+    CHECK(t.T("A2") == "0");
+    REQUIRE(t.Set("A5", "=1/0"));
+    REQUIRE(t.Set("A1", "4"));
+    REQUIRE(t.Set("A3", "=SUM(A1:A5)"));
+    CHECK(t.T("A3") == "0");
+  }
+  SECTION("a spill blocked by the formula itself") {
+    REQUIRE(t.Set("F1", "=SEQUENCE(3)"));
+    REQUIRE(t.Set("F2", "=SUM(F:F)"));
+    CHECK(t.T("F1") == "#SPILL!");
+    CHECK(t.T("F2") == "#SPILL!");
+  }
+  SECTION("an array and a formula reading each other's other values") {
+    REQUIRE(t.Set("A1", "1"));
+    REQUIRE(t.Set("A2", "3"));
+    REQUIRE(t.Set("A3", "5"));
+    REQUIRE(t.Set("A4", "7"));
+    REQUIRE(t.Set("B4", "8"));
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A1", "=SUM(4:4)"));
+    CHECK(t.N("A1") == 29);
+    CHECK(t.N("D1") == 58);
+    CHECK(t.N("D4") == 14);
+    REQUIRE(t.Set("A1", "=SUM(D1:D4)"));  // D1 reads A1: a circular reference
+    CHECK(t.T("A1") == "0");
+    CHECK(t.N("D1") == 58);
+  }
+}
+
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

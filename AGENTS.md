@@ -932,6 +932,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   value when another of its inputs changes (D6 =SUM(D2:D5) over D5 =B5*C5 kept 220 after D3 changed, Excel 16
   measured); YCGrid blocked the readers for one calculation only, and a replay passed while the edit happened to be
   calculated with the step before it (basics rand_043). A rule about a cycle is measured over two edits, not one.
+  A cycle is what a calculation reads, not what a formula names: a range read in reading order stops at the first
+  error before its own cell (SUM, not COUNT), so `=SUM(2:4)` under an error in row 2 shows that error, and an array
+  with a formula that read each other's other values settles value by value (`SettleArraysTogether` takes formulas of
+  one cell). A test that a cell shows 0 for a cycle reads its text: `N()` of an error value is 0 too.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed
@@ -992,6 +996,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   span (its period), and a run with blanks inside, among other seeds, goes on as that run alone (`PlanFillLane` on
   the span). Taken by their places in the whole lane, or as numbers in order, 18 of 33 lanes with blanks differed
   (macro_diff seed 437): measure a rule over blanks before, inside and after the seeds, not only between them.
+  A run's step of 0 is a step, not "repeat": `run_step != 0` stood for both, so 20, 10, 20, ab copied its seeds
+  where Excel fills the flat fit (16.67) three times (data_diff seed 915). A value that can be 0 never doubles as
+  the flag that says whether it was worked out (`run_fit` is NaN until it is).
 - AutoFill of dates by a unit (Fill Months, Years, Weekdays) moves seeds that aren't a series in it one unit a round
   (the first by the unit, the others by as many days); blanks repeat and don't split a series. Test fills with two
   or more seeds, with blanks, and with each fill type, against Excel's measured results (`test_basics_fill.cpp`).
@@ -1069,6 +1076,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
   rule that decides when Excel does something by itself with the cells around it empty and not.
+  A rule measured on one side of a table is measured on the other: a formula typed with + grows nothing under a table
+  and grows it by a calculated column beside it (Excel 16, measured by keys 2026-12-02 and 2026-12-06); taken for
+  both sides from the first measurement, F2, +, a click, Enter beside a table left it as it was (key_diff seed 7923).
+- A click that ends an entry the entry refuses (part of an array, a validation's Retry) leaves the cell edited and
+  selected (`GridActions::sel_before_click`): the grid moves the selection at the press, before the commit is asked,
+  and YCGrid selected the clicked cell under the refusal's message (key_diff seed 7923).
 - Whether an array can spill is one rule (`Document::SpillBlocked`: a value or formula, a merged area, another array,
   a table), and a #SPILL! anchor is woken by what frees its range whatever freed it (`RecheckBlockedSpills` before
   every calculation, as a spill a merged area now crosses is calculated again): the paths that woke anchors by the

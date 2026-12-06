@@ -3610,7 +3610,15 @@ void HandleGridActions(AppState& s, uint32_t sheet_id, const render::GridActions
     s.active_sheet = s.focus_sheet = s.edit.sheet;
   }
   if (act.commit_edit) {
+    const uint32_t edited_sheet = s.edit.sheet;
     CommitEdit(s, act.commit_array, act.commit_move, act.commit_cse);
+    // refused (part of an array, a validation's Retry, a formula with a problem): the cell stays edited and selected,
+    // as in Excel, and the click selects nothing (measured by keys 2026-12-06, key_diff seed 7923)
+    if (act.click_commit && s.edit.active && edited_sheet == sheet_id) {
+      render::GridView& v = s.FocusView();
+      v.sel = act.sel_before_click;
+      v.dragging = false;
+    }
     // a navigation key ended it in Enter mode: it acts on the sheet once the editor is gone (Excel commits, then moves)
     if (act.nav_key != ImGuiKey_None && !s.edit.active) s.FocusView().nav_replay = {act.nav_key, act.nav_ctrl, act.nav_shift, ImGui::GetFrameCount()};
   }

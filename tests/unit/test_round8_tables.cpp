@@ -1109,3 +1109,27 @@ TEST_CASE("Round8: a table without headers takes the empty row under it, and add
   CHECK(t.d.TableInsertColumn(sh, id, -1));
   CHECK(t.d.wb().sheets[0]->tables->front().range == Rect{0, 0, 5, 2});
 }
+
+TEST_CASE("a formula typed with + beside a table grows it by a calculated column, under it nothing (Excel 16, measured by keys)") {
+  // key_diff seed 7923 (2026-12-06): F2, +, a click on C3, Enter in E4 beside A1:D6 makes E a calculated column; +A7
+  // under a table grows nothing (measured 2026-12-02)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Name"));
+  REQUIRE(t.Set("B1", "Qty"));
+  REQUIRE(t.Set("C1", "Price"));
+  REQUIRE(t.Set("A2", "a"));
+  REQUIRE(t.Set("B2", "2"));
+  REQUIRE(t.Set("C2", "1.5"));
+  REQUIRE(t.Set("A3", "b"));
+  REQUIRE(t.Set("B3", "3"));
+  REQUIRE(t.Set("C3", "2.5"));
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, 2, 2}, true, "", nullptr));
+  REQUIRE(t.Set("D3", "+C2"));
+  REQUIRE(t.d.S(sh)->tables->size() == 1);
+  CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 2, 3});
+  CHECK(t.F("D2") == "=+C1");
+  CHECK(t.F("D3") == "=+C2");
+  REQUIRE(t.Set("A4", "+B3"));
+  CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 2, 3});
+}

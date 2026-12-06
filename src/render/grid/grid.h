@@ -377,6 +377,10 @@ struct GridActions {
   bool commit_cse = false;           // Ctrl+Shift+Enter: one array formula for the selection
   int commit_move = 0;               // move after committing: 0 stay, 1 Enter, 2 Shift+Enter, 3 Tab, 4 Shift+Tab, 5-8 arrow down / up / right / left
   bool cancel_edit = false;
+  // a click on a cell that ended the entry: the selection before it, put back when the entry is refused and stays open
+  // (Excel keeps the cell edited: 7 typed in part of an array, then a click on F2, leaves D3 selected)
+  bool click_commit = false;
+  Selection sel_before_click{};
   bool clear_contents = false;       // Delete
   int64_t table_add_row = -1;        // Tab in a table's last cell: the table (id) gets a row at its end (Excel)
   bool paste_enter = false;          // Enter while copied cells are outlined: paste them here and end copy mode (Excel)
