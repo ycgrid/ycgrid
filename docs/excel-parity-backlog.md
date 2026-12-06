@@ -377,6 +377,11 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
   about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
   dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
+- A Ctrl+click while pointing in a formula on a cell inside a selection of several cells (decided 2026-12-07, key_diff
+  seed 7929): Excel 16's Ctrl+click deselect takes the cell out of the selection, moves the active cell to the top area's
+  first cell and the entry goes there (=SUM( in C2 over C2:F8, click B3, Ctrl+click D5, ) Enter writes =SUM(B3) and
+  leaves D5 unselected), where YCGrid adds the reference, as a Ctrl+click while pointing does everywhere else
+  (=SUM(B3,D5)). Measured over five selections; the entry landing in another cell is no habit people rely on.
 - A formula copied from a block written at once (Excel keeps it as one shared formula) onto cells where the first one's
   reference goes past the sheet's edge (decided 2026-12-06, macro_diff seed 485): Excel 16 gives every cell of each
   destination area that #REF! (E4 of E2:E6 =B2*2 copied to C5:D6 makes D5 =#REF!*2, not =A5*2), where a formula typed
