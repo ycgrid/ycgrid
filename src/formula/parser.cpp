@@ -1905,6 +1905,11 @@ std::string ProposeFormulaFix(std::string_view text) {
       continue;
     }
     const bool starts_number = (digit(ch) || (ch == '.' && i + 1 < n && digit(body[i + 1]))) && (out.empty() || !word(out.back()));
+    // a value written against a parenthesis multiplies: =(1+2)5 is =(1+2)*5, =(2)A1 is =(2)*A1, =(1)(2) is =(1)*(2) and
+    // =2(3) is =2*(3), while =A1(2) and =(1+2) 5 stay as typed (Excel 16, measured by keys 2026-12-07, key_diff 7934)
+    if (!out.empty() && ((out.back() == ')' && (starts_number || alpha(ch) || ch == '$' || ch == '(')) || (ch == '(' && ends_number(out)))) {
+      out += '*';
+    }
     if (starts_number) {
       bool dot = false;
       for (;;) {

@@ -130,6 +130,15 @@ TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
       {"=(B2+1C2)*3", "=(B2+C12)*3"},
       {"=IF(1A1>2,1,0)", "=IF(A11>2,1,0)"},
       {"==1+2", "=1+2"},
+      // a value against a parenthesis multiplies (Excel 16, measured by keys 2026-12-07, key_diff seed 7934)
+      {"=SEQUENCE(3)5", "=SEQUENCE(3)*5"},
+      {"=(1+2)5", "=(1+2)*5"},
+      {"=SUM(1,2)5", "=SUM(1,2)*5"},
+      {"=2(3)", "=2*(3)"},
+      {"=(1)(2)", "=(1)*(2)"},
+      {"=(2)A1", "=(2)*A1"},
+      {"=(2)2.5", "=(2)*2.5"},
+      {"=SUM((1)5)", "=SUM((1)*5)"},
   };
   for (const auto& [typed, fixed] : cases) {
     INFO(typed);
@@ -137,7 +146,7 @@ TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
   }
   // nothing a typo explains: Excel says what the problem is (measured) and nothing is offered
   for (const char* typed : {"=1)+2", "=1*/2", "=A1:B1:", "=-", "=(", "=SUM(", "=A1", "=SUM(A1:B1)", "=\"a+\"", "=\"open", "=1E+5",
-                            "=A1 B1", "=Sheet1!A1", "=A1x2"}) {
+                            "=A1 B1", "=Sheet1!A1", "=A1x2", "=A1(2)", "=(2)-5", "=(1+2) 5"}) {
     INFO(typed);
     CHECK(formula::ProposeFormulaFix(typed).empty());
   }

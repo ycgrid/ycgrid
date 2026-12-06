@@ -187,7 +187,11 @@ HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5
         "type 1e3 c-Enter": "'1e3 c-Enter",
         # a click points, then an arrow goes on: where the entry ends
         "= click B2 Enter": "'= M:cell:B2 Enter", "= click B2 Right": "'= M:cell:B2 Right Enter", "= click A2 Down": "'= M:cell:A2 Down Enter",
-        "= click B2 Down Tab": "'= M:cell:B2 Down Tab", "= click E2 Left": "'= M:cell:E2 Left Enter", "= click B5 Up": "'= M:cell:B5 Up Enter"}
+        "= click B2 Down Tab": "'= M:cell:B2 Down Tab", "= click E2 Left": "'= M:cell:E2 Left Enter", "= click B5 Up": "'= M:cell:B5 Up Enter",
+        # what Formula AutoCorrect makes of a value typed after a closing parenthesis, or a parenthesis after a value
+        "typo )5": "'=(1+2)5 Enter", "typo SUM()5": "'=SUM(1,2)5 Enter", "typo 2(": "'=2(3) Enter", "typo )(": "'=(1)(2) Enter",
+        "typo )A1": "'=(2)A1 Enter", "typo A1(": "'=A1(2) Enter", "typo )2.5": "'=(2)2.5 Enter", "typo )_5": "'=(1+2)_5 Enter",
+        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}

@@ -1429,6 +1429,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   sheet's edge counts to the line before it, `Sheet::LastStyledLine`): formatted cell by cell, Alt+; and a format of
   the visible cells sent End Home to XFD1048576 (key_diff seed 7901). Measure a rule about cells over shapes that
   reach the sheet's edges, not only over a cell in the middle.
+- A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
+  while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
+  one of the two would have been wrong.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a

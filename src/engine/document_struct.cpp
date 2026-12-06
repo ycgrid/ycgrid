@@ -1156,6 +1156,10 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       else s->rows.mut().Remove(at, -delta);
     } else {
       if (!s->col_styles->empty()) shift_map(s->col_styles.mut());
+      // every column deleted takes the rows' own formats with it, where every row deleted leaves the columns' (Excel
+      // 16, measured 2026-12-07: Columns("A:XFD").Delete clears a row's fill, Rows("1:1048576").Delete keeps a
+      // column's; macro_diff seed 495)
+      if (delta < 0 && at == 0 && -delta >= int64_t{core::kMaxCols} && !s->row_styles->empty()) s->row_styles.mut().clear();
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
     }
