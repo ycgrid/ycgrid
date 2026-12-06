@@ -853,9 +853,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
   outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
   through `CameIn`, cleared by `SelectCell`). So is a merged cell pointed at with the arrows while a formula is typed
-  (`EditState::kp_in_r`), and Excel makes the cell it came in by the start of later pointing and of the Enter or Tab
-  across the arrow's way (`kp_from_*`; key_diff seed 7926, 140 sequences measured): a rule about the active cell is
-  measured for the pointed cell too, with each arrow and each key that ends the entry.
+  (`EditState::kp_in_r`), and Excel makes the cell it came in by the start of later pointing, and gives the move after
+  the entry its column (Enter) or row (Tab) (`kp_from_*`; key_diff seeds 7926 and 7929, 161 sequences measured): a rule
+  about the active cell is measured for the pointed cell too, with each arrow, a click before it, and each key that ends
+  the entry. A rule fitted to arrows alone ("across the arrow's way") held for 140 and failed the first clicks.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there

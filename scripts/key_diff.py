@@ -184,7 +184,10 @@ HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5
         "point Right Tab": "'= Right Tab", "point Down Tab": "'= Down Tab", "point Right s-Enter": "'= Right s-Enter",
         # an entry with a format of its own over several cells (Ctrl+Enter): which cells take its format
         "type 50% c-Enter": "'50% c-Enter", "type 12.5 c-Enter": "'12.5 c-Enter", "type $5 c-Enter": "'$5 c-Enter",
-        "type 1e3 c-Enter": "'1e3 c-Enter"}
+        "type 1e3 c-Enter": "'1e3 c-Enter",
+        # a click points, then an arrow goes on: where the entry ends
+        "= click B2 Enter": "'= M:cell:B2 Enter", "= click B2 Right": "'= M:cell:B2 Right Enter", "= click A2 Down": "'= M:cell:A2 Down Enter",
+        "= click B2 Down Tab": "'= M:cell:B2 Down Tab", "= click E2 Left": "'= M:cell:E2 Left Enter", "= click B5 Up": "'= M:cell:B5 Up Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
@@ -548,6 +551,10 @@ def click_steps(tok, ui):
         x1 = x0 + 9
         x, y = x0 - 8, (y0 + y1) / 2
     elif what == "corner":
+        # A1 is scrolled into view by the first call, and the row headers narrow from 7 digits a frame later: read its
+        # place again after that (taken at once from the bottom of the sheet, the click hit column A's header, seed 7929)
+        ui.cell_rect("A1")
+        ui._rq("ui.input", script="w:3")
         x0, y0, _, _ = ui.cell_rect("A1")
         x, y = x0 - 8, y0 - 8
     else:
@@ -616,7 +623,15 @@ def replay(c, last_only=False):
             note = {}
             if st.get("dialog") or st.get("dialog_text"):
                 note = {"note": "dialog " + str(st.get("dialog_text") or st.get("dialog"))[:120]}
-                conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+                # a question takes its default answer, as Excel's do with DisplayAlerts off (=B2+ Enter takes the offered
+                # =B2 there, seed 7929); a dialog is cancelled
+                if st.get("dialog_text"):
+                    conn.request("ui.input", {"script": "k:Enter|w:3", "timeout_ms": 8000}, timeout=20)
+                    st = ui.state()
+                if st.get("dialog") or st.get("dialog_text"):
+                    conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+                elif st.get("edit"):
+                    conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)
             elif st.get("edit"):  # a refused entry stays in the editor: Escape, as on the Excel side
                 note = {"note": "escaped"}
                 conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)

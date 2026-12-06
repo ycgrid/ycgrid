@@ -4699,7 +4699,6 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           edit.kp_in_r = landed ? static_cast<uint32_t>(landed_r) : edit.kp_r;
           edit.kp_in_c = landed ? static_cast<uint32_t>(landed_c) : edit.kp_c;
           edit.kp_from_set = landed;
-          edit.kp_from_dir = dirn;
           edit.kp_from_r = edit.kp_in_r;
           edit.kp_from_c = edit.kp_in_c;
         } else {

@@ -376,11 +376,11 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   if (no_rows || (no_cols && move < 5)) return;
   auto& v = s.FocusView();
   auto& sel = v.sel;
-  // an arrow that pointed into a merged cell during the entry: Enter, Tab and their Shift keys across its way go on from the
-  // cell it came in by (Excel 16, measured by keys 2026-12-06, key_diff seed 7926: = Left in D3 beside B3:C4, Enter is
-  // C5, Shift+Enter C2, while Tab and Shift+Tab go from D3 as usual; = Up in B5 under it, Tab is D4)
+  // an arrow that pointed into a merged cell during the entry: Enter and Shift+Enter go on from the edited cell's row in
+  // the column it came in by, Tab and Shift+Tab from the edited cell's column in its row, past the merged cell they land
+  // in (Excel 16, measured by keys 2026-12-06, key_diff seeds 7926 and 7929, 161 sequences: = Left in D3 beside B3:C4,
+  // Enter is C5, Shift+Enter C2, Tab E3; = Up in B5 under it, Tab is D4; = click B2, Down in H6, Enter is B7, Tab I3)
   const bool from_set = s.edit.kp_from_set && sel.areas.size() == 1 && SelRect(s) == AnchorOf(*sh, s.edit.r, s.edit.c);
-  const int from_dir = s.edit.kp_from_dir;
   s.edit.kp_from_set = false;
   const Rect anchor = AnchorOf(*sh, sel.act_r, sel.act_c);
   // one visible row / column on from the edge of the (merged) active cell
@@ -411,7 +411,10 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
     const int d = kDir[std::clamp(Config().move_after_return_dir, 0, 3)];
     move = move == 2 ? kBack[d] : d;
   }
-  if (from_set && (move <= 2) != (from_dir <= 2)) render::SelectLanding(*sh, v, s.edit.kp_from_r, s.edit.kp_from_c);
+  if (from_set) {
+    const bool vertical = move <= 2;
+    render::SelectLanding(*sh, v, vertical ? s.edit.r : s.edit.kp_from_r, vertical ? s.edit.kp_from_c : s.edit.c);
+  }
   const Rect a = SelRect(s);
   std::function<bool(uint32_t, uint32_t)> unlocked, selectable;
   ProtectionCellRules(*sh, &now->wb.styles.get(), &unlocked, &selectable);
