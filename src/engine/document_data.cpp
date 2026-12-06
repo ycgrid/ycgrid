@@ -232,6 +232,16 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
   // of columns that hold something moves; the others have nothing to move
   // ... as far down as the run holds something: the kept rows below it are empty there, and land on rows it clears
+  // merged cells along a row move with it: the kept rows keep theirs, the rows left at the bottom have none (Excel 16,
+  // measured 2026-12-07, macro_diff seed 492: A1:C6 merged across, Remove Duplicates by column A leaves A1:C4 merged row
+  // by row). Moved a column at a time, the run of column A cut them and they came apart
+  std::vector<Rect> row_merges;
+  for (const Rect& m : *s->merges) {
+    if (m.r0 == m.r1 && rows_rect.Contains(m)) row_merges.push_back(m);
+  }
+  for (const Rect& m : row_merges) {
+    for (uint32_t c = m.c0; c <= m.c1; ++c) note(m.r0, c);
+  }
   struct Run {
     uint32_t c0, c1, last;
   };
@@ -255,6 +265,21 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     CarryKeptLinks(all, keep, &out);
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
     if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
+  }
+  if (!row_merges.empty()) {
+    std::vector<int64_t> to(total, -1);
+    for (uint32_t p = 0; p < keep.size(); ++p) to[keep[p]] = p;
+    NoteTouched();  // a part of the workbook changed directly: in the step, for Undo
+    NoteFormat(sheet, rows_rect);
+    auto& mm = M(sheet)->merges.mut();
+    for (const Rect& m : row_merges) {
+      const int64_t p = to[m.r0 - first];
+      if (p < 0) continue;
+      const uint32_t r = first + static_cast<uint32_t>(p);
+      const Rect at{r, m.c0, r, m.c1};
+      if (std::none_of(mm.begin(), mm.end(), [&](const Rect& x) { return x.Intersects(at); })) mm.push_back(at);
+    }
+    wb_.dirty = true;
   }
   move_notes();
   return removed;

@@ -553,3 +553,21 @@ TEST_CASE("An axis over values that are all 0 runs 0 to 1 in the steps its lengt
   yc::engine::NiceAxis(0, 0, &a, &b, &step, 0.5, 5);
   CHECK(step == Catch::Approx(0.2));
 }
+
+TEST_CASE("Remove Duplicates keeps the merged cells along the rows it keeps (Excel 16, macro_diff seed 492)") {
+  // A1:A6 h, a, b, a, c, b with A1:C6 merged across: by column A without headers rows 1, 2, 3, 5 stay, merged A1:C1 to
+  // A4:C4, and rows 5 and 6 have no merged cells (measured 2026-12-07)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* v[] = {"h", "a", "b", "a", "c", "b"};
+  for (int i = 0; i < 6; ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+  REQUIRE(t.d.Merge(sh, Rect{0, 0, 5, 2}, true));
+  REQUIRE(t.d.S(sh)->merges->size() == 6);
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 2}, {0}, false) == 2);
+  std::vector<Rect> m(t.d.S(sh)->merges->begin(), t.d.S(sh)->merges->end());
+  std::sort(m.begin(), m.end(), [](const Rect& a, const Rect& b) { return a.r0 < b.r0; });
+  REQUIRE(m.size() == 4);
+  for (uint32_t r = 0; r < 4; ++r) CHECK(m[r] == (Rect{r, 0, r, 2}));
+  CHECK(t.T("A4") == "c");
+}
