@@ -235,6 +235,11 @@ class R1C1Test(unittest.TestCase):
         self.assertEqual(r1c1_to_a1("=R[-1]C+RC[-1]+R1C1+SUM(R[-3]C:R[-1]C)+ROUND(R2C,0)", 9, 2), "=C9+B10+$A$1+SUM(C7:C9)+ROUND(C$2,0)")
         self.assertEqual(r1c1_to_a1("=C[1]+R", 9, 2), "=D:D+10:10")
         self.assertEqual(r1c1_to_a1("=R[-5]C", 2, 0), "=A1048574")  # wraps around the sheet, as Excel (measured)
+        # a formula moved to a cell (one formula over several areas) doesn't wrap: a reference past the edge is #REF!
+        self.assertEqual(r1c1_to_a1("=RC[-1]&R[1]C", 1, 0, wrap=False), "=#REF!&A3")
+        self.assertEqual(r1c1_to_a1("=RC[16383]", 3, 3, wrap=False), "=#REF!")
+        self.assertEqual(r1c1_to_a1("=SUM(R[-3]C:R[-1]C)", 1, 2, wrap=False), "=SUM(#REF!)")
+        self.assertEqual(r1c1_to_a1("=RC[-1]", 1, 1, wrap=False), "=A2")
 
     def test_roundtrip(self):
         from yc._r1c1 import a1_to_r1c1, r1c1_to_a1

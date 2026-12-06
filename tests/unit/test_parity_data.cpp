@@ -1202,4 +1202,14 @@ TEST_CASE("Replace stops at the first cell its new text makes a formula it can't
   CHECK(t.F("B1") == "=1+9");
   CHECK(t.T("C1") == "1");  // after it: as it was
   CHECK(t.T("A2") == "1");
+  // by columns, A2 comes before B1 (measured 2026-12-06, data_diff seed 914: 10 by =1 changed A4 and stopped at B1's
+  // 10a)
+  yctest::Doc u;
+  u.Set("B1", "10a");
+  u.Set("A4", "10");
+  u.Set("D4", "10");
+  CHECK(u.d.Replace(u.sheet(), R("A1:D5"), "10", "=1", false, false, nullptr, nullptr, false) == 1);
+  CHECK(u.F("A4") == "=1");
+  CHECK(u.T("B1") == "10a");
+  CHECK(u.T("D4") == "10");
 }

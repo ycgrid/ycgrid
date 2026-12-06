@@ -540,7 +540,7 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
   wb_.dirty = true;
 }
 
-bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool center, bool property) {
+bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool center, bool property, const Rect* within) {
   // a range that cuts a merged cell grows to take all of it, as Excel 16 does (measured: B3:D4 merged over B2:C3
   // merges B2:D4, keeping B2's value)
   Rect rect = rect_in;
@@ -548,7 +548,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     for (bool grew = true; grew;) {
       grew = false;
       for (const Rect& x : *s0->merges) {
-        if (x.Intersects(rect) && !rect.Contains(x)) {
+        if (x.Intersects(rect) && !rect.Contains(x) && !(within && within->Contains(x))) {
           rect = rect.Union(x);
           grew = true;
         }
@@ -685,6 +685,15 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
       keep[model::kRight] = uniform(model::kRight, p.r0, p.c1, p.r1, p.c1);
       keep[model::kBottom] = uniform(model::kBottom, p.r1, p.c0, p.r1, p.c1);
       const bool keep_diag = uniform(model::kDiagDown, p.r0, p.c0, p.r1, p.c1) && uniform(model::kDiagUp, p.r0, p.c0, p.r1, p.c1);
+      // the value cell's right and bottom lines go to every cell when it has none on its left or top and the area's
+      // outline shows no line at all, its cells' own or the facing ones outside (below)
+      auto clear = [&](int e, uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
+        return uniform(e, r0, c0, r1, c1) && shown(r0, c0, e).style == model::LineStyle::None;
+      };
+      const bool spread = !property && norm(from.border[model::kLeft]).style == model::LineStyle::None &&
+                          norm(from.border[model::kTop]).style == model::LineStyle::None &&
+                          clear(model::kLeft, p.r0, p.c0, p.r1, p.c0) && clear(model::kTop, p.r0, p.c0, p.r0, p.c1) &&
+                          clear(model::kRight, p.r0, p.c1, p.r1, p.c1) && clear(model::kBottom, p.r1, p.c0, p.r1, p.c1);
       // a cell's style and its place on the outline -> the style it takes
       std::unordered_map<uint64_t, uint32_t> made;
       for (uint32_t r = p.r0; r <= p.r1; ++r) {
@@ -701,6 +710,17 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
             Style st = property ? table.Get(corner ? own : 0) : from;
             const Style was = table.Get(own);
             for (int e = 0; e < 4; ++e) st.border[e] = on[e] && keep[e] ? was.border[e] : BorderSide{};
+            // a value cell without a line on its left or top: every cell takes its right and bottom lines too, between
+            // the merged cells and on the outline (Excel 16, measured 2026-12-06 by the ribbon's Merge Cells and
+            // Range.Merge alike over 35 layouts, data_diff seed 913: A1's bottom line merged over A1:D6 is under every
+            // row, its right line beside every column; with a line on its left or top, its right and bottom go too).
+            // Only a line inside the area, and only while no line shows on the outline: A1's bottom merged over A1:D1
+            // goes, A1's right over A1:D6 beside D1's own right line too, and A1's bottom over A1:A2 beside B2's left
+            // line or over A3's top line (measured 2026-12-06, 13 layouts; data_diff case 1312)
+            if (spread) {
+              if (vc < p.c1 && keep[model::kRight] && norm(from.border[model::kRight]).style != model::LineStyle::None) st.border[model::kRight] = from.border[model::kRight];
+              if (vr < p.r1 && keep[model::kBottom] && norm(from.border[model::kBottom]).style != model::LineStyle::None) st.border[model::kBottom] = from.border[model::kBottom];
+            }
             st.border[model::kDiagDown] = keep_diag ? was.border[model::kDiagDown] : BorderSide{};
             st.border[model::kDiagUp] = keep_diag ? was.border[model::kDiagUp] : BorderSide{};
             const uint32_t id = st == table.Get(0) ? 0 : table.Intern(st);

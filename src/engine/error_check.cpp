@@ -177,7 +177,7 @@ bool BreaksTableValidation(const model::Workbook& wb, const model::Sheet& s, uin
   if (!rule) return false;
   const std::string text = v.IsString() ? std::string(v.str()) : DisplayTextOf(v, "General");
   std::string why;
-  return !ValidateInput(wb, s.id, r, c, text, *rule, &why);
+  return !ValidateInput(wb, s.id, r, c, text, *rule, &why, &v);
 }
 
 }  // namespace

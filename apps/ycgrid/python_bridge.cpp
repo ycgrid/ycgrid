@@ -91,6 +91,17 @@ Rect RectOf(const MV& v) {
   return Rect{g(0), g(1), g(2), g(3)};
 }
 
+// an area takes in the merged cells it cuts, as Excel's Select does (Excel 16, measured 2026-11-28: Range("B:B").Select
+// over the merged B3:C4 selects $B:$C, Range("2:3") $2:$4)
+void GrowOverMerges(Rect& g, const model::Sheet& sh) {
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const Rect& mg : *sh.merges) {
+      if (mg.Intersects(g) && !g.Contains(mg)) g = g.Union(mg), grew = true;
+    }
+  }
+}
+
 std::vector<Rect> AreasOf(const MV& p) {
   std::vector<Rect> out;
   if (const MV* a = p.Get("areas"); a && a->t == MV::T::Array) {
@@ -3665,7 +3676,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // column no left or right one: Excel 16 leaves them empty, as Document::SetBorders does)
         const bool lines_down = r.r1 == row_lim - 1 && r.r0 > 0 && r.Rows() > r.r0 && r.c1 < col_lim - 1;
         const bool lines_across = r.c1 == col_lim - 1 && r.c0 > 0 && r.Cols() > r.c0 && r.r1 < row_lim - 1;
+        // whole columns have no top or bottom edge, whole rows no left or right one: the sheet's own edge (Excel 16's
+        // object model, measured 2026-12-06, macro_diff seed 473: Range("B:C").Borders(xlEdgeBottom) leaves
+        // B1048576's bottom empty, so a FillUp after it copies none; xlEdgeTop leaves B1's top, rows 2:3 XFD2's right)
+        const bool whole_cols = r.r0 == 0 && r.r1 == row_lim - 1, whole_rows = r.c0 == 0 && r.c1 == col_lim - 1;
         auto set = [&](const Rect& sub, int edge) {
+          if (whole_cols && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1) return;
+          if (whole_rows && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1) return;
           if (lines_down && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1 && r.r0 != r.r1) return;
           if (lines_across && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1 && r.c0 != r.c1) return;
           d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
@@ -3705,8 +3722,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "range.merge" || m == "range.unmerge") {
     Rect r = RectOf(*p.Get("rect"));
+    const Rect asked = r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      bool cut = false;
       // Merge(True) over whole columns merges the rows of the used range only, row 1 on an empty sheet (Excel 16's
       // object model, measured 2026-12-04: C:D under A1:B3 merges C1:D1 to C3:D3, and D4 takes a value after; macro_diff
       // seed 443). Every row's merged cell was a million of them, and the next write over them never ended
@@ -3728,10 +3747,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             }
             last = std::max(last, rr);
           });
+          // a merged cell in the columns that stops short of the last row is used down to its end: A1:B10 merged, then
+          // Merge(True) over A:B, merges every row to 10 (Excel 16, measured 2026-12-06); one down the whole columns isn't
+          for (const Rect& mg : *s->merges) {
+            if (mg.c1 >= r.c0 && mg.c0 <= r.c1 && mg.r1 < s->row_limit - 1) last = std::max(last, mg.r1);
+          }
           r.r1 = last;
+          cut = true;  // a merged cell inside the columns is replaced, not grown over: A:B merged, then Merge(True)
+                       // over A:B, merges A1:B1 alone (Excel 16, measured 2026-12-06, macro_diff seed 470)
         }
       }
-      if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"));
+      if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"), cut ? &asked : nullptr);
       else d.Unmerge(sheet, r);
     });
     return {};
@@ -3821,6 +3847,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // inserts the copied cells)
     if (m == "range.delete") OnUi([](AppState& s) {
       EndCopyMode(s);
+      return MV();
+    });
+    // the selection keeps its address and takes in the merged cells the change moved under it, whole lines too: D:D
+    // after Columns("B").Insert beside the merged B6:C7 (now C6:D7) is C:D (Excel 16's object model, measured
+    // 2026-12-06, macro_diff seed 473; the grid grows only areas of cells)
+    OnUi([sheet](AppState& s) {
+      const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
+      if (!sh || sh->merges->empty()) return MV();
+      auto& v = s.ViewFor(sheet);
+      for (Rect& a : v.sel.areas) GrowOverMerges(a, *sh);
+      for (Rect& a : v.sel.excel_order) GrowOverMerges(a, *sh);
       return MV();
     });
     if (refused_table_up) return Err(ec, em, "E_APP", "This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet."), MV();
@@ -4356,13 +4393,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // 2026-12-04 over 18 copies, macro_diff seed 428: G1 copied to 3:4 under A4:B6 merged, G1:H2 to 3:4, G1 to B:B
       // under B4:C6); what is pasted once (a destination that isn't whole lines, A3:H4, or one the copy doesn't divide:
       // G1:I1 to 4:4 pastes A4:C4 alone) is refused when it cuts one
-      const bool plain_source = !clip.cut_down && clip.rows == from.Rows() && clip.cols == from.Cols() && from.Rows() > 0;
+      // (whole columns or rows copied are cut down to what they hold, and paste_around reads them from the area itself:
+      // D:E copied to F1 beside D2:F4 merged pastes all but F2:F4, Excel 16, measured 2026-12-06, macro_diff seed 475)
+      const bool plain_source = (clip.cut_down || (clip.rows == from.Rows() && clip.cols == from.Cols())) && from.Rows() > 0;
       auto whole_lines = [&](const model::Sheet& s, const Rect& a) {
         const Rect c = Clamp(s, a);
         return (c.c0 == 0 && c.c1 >= core::kMaxCols - 1) || (c.r0 == 0 && uint64_t{c.r1} + 1 >= s.row_limit);
       };
-      auto paste_around = [&](const model::Sheet& s, const Rect& to) {
-        std::vector<Rect> skip;
+      // (also left as they are: the cells of `more`, the parts of merged cells the copy cuts, placed at the destination)
+      auto paste_around = [&](const model::Sheet& s, const Rect& to, const std::vector<Rect>& more = {}) {
+        std::vector<Rect> skip = more;
         for (const Rect& mg : *s.merges) {
           if (mg.Intersects(to) && !to.Contains(mg)) skip.push_back(mg);
         }
@@ -4513,6 +4553,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             return;
           }
         }
+        // whole columns copied once, the same: D:E copied to H1 under D2:F4 merged (or C2:E4) leaves H2:I4 as they were,
+        // values and formats (Excel 16, measured 2026-12-06); YCGrid pasted the merged cell's value and fill unmerged
+        if (ss && tile_r == 1 && tile_c == 1 && r.r0 == 0 && uint64_t{r.r1} + 1 >= ss->row_limit && dest.r0 == 0) {
+          const Rect src = Clamp(*ss, r);
+          std::vector<Rect> skip;
+          for (const Rect& mg : *ss->merges) {
+            if (!mg.Intersects(src) || src.Contains(mg)) continue;
+            const uint32_t a = std::max(mg.c0, src.c0) - src.c0 + dest.c0, b = std::min(mg.c1, src.c1) - src.c0 + dest.c0;
+            if (b <= out.c1) skip.push_back(Rect{mg.r0, a, mg.r1, b});
+          }
+          if (!skip.empty() && (!engine::CutsMerge(*ds, out) || plain_source)) {
+            paste_around(*ds, out, skip);
+            return;
+          }
+        }
         if (engine::CutsMerge(*ds, out)) {
           if (plain_source && whole_lines(*ds, out)) {
             paste_around(*ds, out);
@@ -4557,7 +4612,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (const model::Sheet* s = d.S(sheet)) areas = engine::FilterShownRuns(*s, areas);
       uint32_t n = 0;
       const engine::FormatSpec fmt = FormatSpecOf(p.Get("fmt")), repl_fmt = FormatSpecOf(p.Get("repl_fmt"));
-      for (const Rect& r : areas) n += d.Replace(sheet, r, p.GetStr("what"), p.GetStr("repl"), p.GetBool("match_case"), p.GetBool("whole"), &fmt, &repl_fmt);
+      for (const Rect& r : areas) n += d.Replace(sheet, r, p.GetStr("what"), p.GetStr("repl"), p.GetBool("match_case"), p.GetBool("whole"), &fmt, &repl_fmt,
+                                      !p.GetBool("by_columns"));
       return MV::Int(n);
     });
   }
@@ -5735,16 +5791,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
         if (given.empty()) given.push_back(Rect{});
         core::CellPos first{given[0].r0, given[0].c0};  // (A4:D8 over B3:C4 merged is A3:D8 with A4 active, measured 2026-12-01)
-        // an area takes in the merged cells it cuts, as Excel's Select does (Excel 16, measured 2026-11-28:
-        // Range("B:B").Select over the merged B3:C4 selects $B:$C, Range("2:3") $2:$4)
-        for (Rect& g : given) {
-          for (bool grew = true; grew;) {
-            grew = false;
-            for (const Rect& mg : *sh->merges) {
-              if (mg.Intersects(g) && !g.Contains(mg)) g = g.Union(mg), grew = true;
-            }
-          }
-        }
+        for (Rect& g : given) GrowOverMerges(g, *sh);
         render::SetAreasActiveFirst(v.sel, given);
         for (const Rect& mg : *sh->merges) {
           if (mg.Contains(first.row, first.col)) first = {mg.r0, mg.c0};

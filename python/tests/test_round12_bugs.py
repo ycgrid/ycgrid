@@ -753,6 +753,199 @@ class Round12Test(unittest.TestCase):
         _conn.current().request("ui.input", {"timeout_ms": 15000, "script": "k:Escape|w:3"}, timeout=30)
         self.assertEqual("Name", ws.Range("A1").Value)
 
+    def test_increase_decimal_reads_the_active_cell_not_the_one_before_it(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-06, data_diff seed 913): B2,D4 with B2 hidden by a filter, after
+        # C3 (2.25) was active, gives D4 0.0. A hidden active cell isn't drawn, and the text C3 showed (two decimals)
+        # was taken for it: 0.000
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D4").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45], ["TSMC", 30, 3, 90]]
+        ws.Range("A1:D4").AutoFilter(2, ">15")
+        ws.Range("C3").Select()
+        time.sleep(0.3)  # (C3 drawn as the active cell)
+        ui.state()
+        ws.Range("B2,D4").Select()
+        self.assertTrue(ui.command("DecimalIncrease"))
+        time.sleep(0.3)
+        ui.state()
+        self.assertEqual("0.0", ws.Range("D4").NumberFormat)
+        ws.AutoFilterMode = False
+
+    def test_fill_left_over_areas_of_one_shape_leaves_the_rows_a_filter_hides(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-06, data_diff seed 913): A1:A2,C1:C2 filled left takes column C
+        # into A, and row 2, filtered out, keeps AAPL; YCGrid wrote 1.5 there
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D4").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45], ["TSMC", 30, 3, 90]]
+        ws.Range("A1:D4").AutoFilter(2, ">15")
+        ws.Range("A1:A2,C1:C2").Select()
+        time.sleep(0.2)
+        self.assertTrue(ui.command("FillLeft"))
+        time.sleep(0.3)
+        ui.state()
+        self.assertEqual(["Price", "AAPL"], [ws.Range("A1").Value, ws.Range("A2").Value])
+        ws.AutoFilterMode = False
+
+    def test_insert_sheet_rows_over_several_areas_inserts_at_each(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-06, data_diff seed 913): lines next to each other are inserted at
+        # their own places, lines that overlap take the first up to the next, areas whose cells overlap do nothing.
+        # YCGrid joined them into one span
+        from yc import excel, ui
+
+        rows = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45], ["TSMC", 30, 3, 90]]
+        for sel, cmd, want in (("A1:A2,C3:C4", "InsertRows", [None, None, "Name", "AAPL", None, None, "MSFT"]),
+                               ("A1:A2,C2:C3", "InsertRows", [None, "Name", None, None, "AAPL", "MSFT", "TSMC"]),
+                               ("A2:A3,A3:A4", "InsertRows", ["Name", "AAPL", "MSFT", "TSMC", None, None, None])):
+            with self.subTest(sel=sel):
+                ws = excel.Worksheets.Add(After=excel.Worksheets(excel.Worksheets.Count))
+                ws.Range("A1:D4").Value = rows
+                ws.Range(sel).Select()
+                time.sleep(0.2)
+                ui.command(cmd)
+                time.sleep(0.3)
+                ui.state()
+                self.assertEqual(want, [ws.Cells(r, 1).Value for r in range(1, 8)])
+        ws = excel.Worksheets.Add(After=excel.Worksheets(excel.Worksheets.Count))
+        ws.Range("A1:D4").Value = rows
+        ws.Range("A1:B1,C1:D1").Select()
+        time.sleep(0.2)
+        ui.command("InsertColumns")
+        time.sleep(0.3)
+        ui.state()
+        self.assertEqual([None, None, "Name", "Qty", None, None, "Price"], [ws.Cells(1, c).Value for c in range(1, 8)])
+
+    def test_a_merged_cell_cut_by_keys_onto_its_own_place_moves(self):
+        # Excel 16 (Range.Cut measured 2026-12-06; basics seq651700): H8:L14 merged, Ctrl+X, J2, Ctrl+V moves it to J2:N8.
+        # YCGrid's paste took the merged cell being cut for one in the way: "We can't do that to a merged cell."
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("H8").Value = "x"
+        ws.Range("H8:L14").Merge()
+        ws.Range("H8:L14").Select()
+        time.sleep(0.2)
+        n = len(ui.errors() or [])
+        self.keys("k:c-X|w:2|g:J2|w:2|k:c-V")
+        self.assertEqual([], [e.get("text", "") for e in (ui.errors() or [])[n:]])
+        self.assertEqual(("x", None), (ws.Range("J2").Value, ws.Range("H8").Value))
+        self.assertEqual("$J$2:$N$8", ws.Range("J2").MergeArea.Address)
+
+    def test_merge_across_whole_columns_replaces_their_merged_cell(self):
+        # Excel 16 (measured 2026-12-06, macro_diff seed 470): A:B merged, then Range("A:B").Merge(True) merges the used
+        # rows only, row 1 on an empty sheet: A1:B1, A2 no longer merged. YCGrid grew the cut range back over the
+        # merged columns and merged every row
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A:B").Merge()
+        ws.Range("A:B").Merge(True)
+        self.assertEqual("$A$1:$B$1", ws.Range("A1").MergeArea.Address)
+        self.assertFalse(ws.Range("A2").MergeCells)
+        # one that stops short of the last row is used down to its end: every row to 10 (measured)
+        ws.Range("D5").Value = 1
+        ws.Range("D1:E10").Merge()
+        ws.Range("D:E").Merge(True)
+        self.assertEqual("$D$2:$E$2", ws.Range("D2").MergeArea.Address)
+        self.assertFalse(ws.Range("D11").MergeCells)
+
+    def test_whole_columns_have_no_top_or_bottom_edge_to_set(self):
+        # Excel 16 (measured 2026-12-06, macro_diff seed 473): Range("B:C").Borders(xlEdgeBottom) leaves B1048576's
+        # bottom empty, so FillUp over B:C copies no line up; the left edge is set, and a few rows' bottom at the sheet's end
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B:C").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous
+        ws.Range("B:C").Borders(excel.xlEdgeTop).LineStyle = excel.xlContinuous
+        ws.Range("B:C").Borders(excel.xlEdgeLeft).LineStyle = excel.xlContinuous
+        ws.Range("2:3").Borders(excel.xlEdgeRight).LineStyle = excel.xlContinuous
+        self.assertEqual(excel.xlNone, ws.Range("B1048576").Borders(excel.xlEdgeBottom).LineStyle)
+        self.assertEqual(excel.xlNone, ws.Range("B1").Borders(excel.xlEdgeTop).LineStyle)
+        self.assertEqual(excel.xlNone, ws.Range("XFD2").Borders(excel.xlEdgeRight).LineStyle)
+        self.assertEqual(excel.xlContinuous, ws.Range("B5").Borders(excel.xlEdgeLeft).LineStyle)
+        ws.Range("B:C").FillUp()
+        self.assertEqual(excel.xlNone, ws.Range("B1").Borders(excel.xlEdgeBottom).LineStyle)
+        ws.Range("E1048570:F1048576").Borders(excel.xlEdgeBottom).LineStyle = excel.xlContinuous  # a few rows: their own
+        self.assertEqual(excel.xlContinuous, ws.Range("E1048576").Borders(excel.xlEdgeBottom).LineStyle)
+
+    def test_the_selection_takes_in_a_merged_cell_an_insert_moved_under_it(self):
+        # Excel 16 (measured 2026-12-06, macro_diff seed 473): the selection keeps its address after Columns("B").Insert
+        # and takes in the merged B6:C7, now C6:D7, under it: D:D is C:D, and E:E beside A6:D7 inserted at A:D is E:H
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B6:C7").Merge()
+        ws.Range("D:D").Select()
+        ws.Columns("B").Insert()
+        self.assertEqual("$C:$D", excel.Selection.Address)
+        ws.Range("B5").Select()
+        ws.Columns("B:C").Insert()
+        self.assertEqual("$B$5", excel.Selection.Address)
+        ws.Range("D6").Select()  # the merged cell is E6:F7 now, D6:E7 after column A goes
+        ws.Columns("A").Delete()
+        self.assertEqual("$D$6:$E$7", excel.Selection.Address)
+
+    def test_whole_columns_copied_over_part_of_a_merged_cell_paste_around_it(self):
+        # Excel 16 (measured 2026-12-06, macro_diff seed 475): D:E copied to F1 beside D2:F4 merged pastes every cell
+        # but F2:F4, and the merged cell keeps its value; YCGrid refused ("We can't do that to a merged cell"). A block
+        # (D1:E6) is still refused
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                   ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("E2:E6").Formula = "=B2*2"
+        ws.Range("D2:F4").Merge()
+        ws.Range("D:E").Copy(Destination=ws.Range("F1"))
+        self.assertEqual(("h4", "z", "=D5*2", None), (ws.Range("F1").Value, ws.Range("F5").Value, ws.Range("G5").Formula or None,
+                                                      ws.Range("G2").Value))
+        self.assertEqual(("$D$2:$F$4", "x"), (ws.Range("F2").MergeArea.Address, ws.Range("D2").Value))
+        with self.assertRaises(Exception):
+            ws.Range("D1:E6").Copy(Destination=ws.Range("F1"))
+
+    def test_whole_columns_that_cut_a_merged_cell_leave_its_part_at_the_destination_alone(self):
+        # Excel 16 (measured 2026-12-06, macro_diff L338 / L342): D:E copied to H1 (or H:I) with D2:F4 or C2:E4 merged
+        # pastes everything but H2:I4, which keep their values and fill; YCGrid pasted the merged cell's value and fill
+        # there, unmerged. Whole rows already did so; a block (D1:E6) still pastes the part merged
+        ws = self.ws
+        for merged, to in (("D2:F4", "H1"), ("C2:E4", "H1"), ("D2:F4", "H:I")):
+            with self.subTest(merged=merged, to=to):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                           ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+                ws.Range("H2:I4").Value = "keep"
+                ws.Range("H3").Interior.Color = 65535
+                ws.Range(merged).Cells(1, 1).Interior.Color = 255
+                ws.Range(merged).Merge()
+                ws.Range("D:E").Copy(Destination=ws.Range(to))
+                self.assertEqual(["keep"] * 6, [ws.Range(a).Value for a in ("H2", "I2", "H3", "I3", "H4", "I4")])
+                self.assertEqual((65535, "$H$2"), (ws.Range("H3").Interior.Color, ws.Range("H2").MergeArea.Address))
+                self.assertEqual(("h4", "z"), (ws.Range("H1").Value, ws.Range("H5").Value))
+        ws.Cells.Clear()
+        ws.Range("D2").Value = "x"
+        ws.Range("D2:F4").Merge()
+        ws.Range("D1:E6").Copy(Destination=ws.Range("H1"))
+        self.assertEqual(("$H$2:$I$4", "x"), (ws.Range("H2").MergeArea.Address, ws.Range("H2").Value))
+
+    def test_autosum_leaves_out_a_leading_label_but_not_an_error_or_a_logical(self):
+        # Excel 16 (measured through ExecuteMso 2026-12-06, key_diff seed 7922): #N/A, =1/0 or TRUE in B4 of B4:C4 is
+        # summed, =SUM(B4:C4) in D4; YCGrid took every cell that isn't a number for a label and wrote =SUM(C4)
+        from yc import ui
+
+        ws = self.ws
+        for v in ("=NA()", "TRUE"):
+            with self.subTest(v=v):
+                ws.Range("B4:E4").Clear()
+                ws.Range("B4").Formula = v
+                ws.Range("C4").Value = 5
+                ws.Range("B4:C4").Select()
+                time.sleep(0.2)
+                ui.command("AutoSum")
+                time.sleep(0.3)
+                ui.state()
+                self.assertEqual("=SUM(B4:C4)", ws.Range("D4").Formula)
+
 
 if __name__ == "__main__":
     unittest.main()

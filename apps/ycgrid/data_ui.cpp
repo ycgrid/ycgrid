@@ -1404,7 +1404,7 @@ bool BreaksItsRule(AppState& s, const model::Sheet& sh, uint32_t r, uint32_t c) 
   if (!rule || v.IsEmpty()) return false;
   const std::string text = v.IsString() ? std::string(v.str()) : engine::DisplayTextOf(v, "General");
   std::string why;
-  return !engine::ValidateInput(s.snap->wb, sh.id, r, c, text, *rule, &why);
+  return !engine::ValidateInput(s.snap->wb, sh.id, r, c, text, *rule, &why, &v);
 }
 }  // namespace
 

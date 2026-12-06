@@ -1928,8 +1928,16 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
   // circular cells cost a million inserts at every recalculation, edits elsewhere and Python's requests alike
   // (basics seq444742: Ctrl+D of =G1+1 down the column took 10 s where Excel 16 takes 2)
   if (pending_.empty()) return;
-  cycle_block_.reserve(circular_cells.size());
+  cycle_block_.reserve(circular_cells.size() + cycle_readers_.size());
   for (uint64_t k : circular_cells) cycle_block_.insert(k);
+  // what read a cycle before and isn't calculated now keeps its value, and so does what reads it; one calculated
+  // again meets the cycle itself (or no longer reads it)
+  if (iterate || circular_cells.empty()) {
+    cycle_readers_.clear();
+  } else {
+    std::erase_if(cycle_readers_, [&](uint64_t k) { return IsPending(k) || !has_formula(k); });
+    for (uint64_t k : cycle_readers_) cycle_block_.insert(k);
+  }
 }
 
 void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
@@ -2061,7 +2069,15 @@ void Document::ResolveCycles() {
         if (cs && cs->GetFormula(KeyRow(k), KeyCol(k))) AddPending(k);
       }
     }
-    // reported, in the order found (the status bar names the first one)
+    // reported, in the order found (the status bar names the first one); what read them stays uncalculated
+    {
+      const std::unordered_set<uint64_t> in_cycle(members.begin(), members.end());
+      std::vector<uint64_t> readers;
+      for (const uint64_t k : cells) {
+        if (!in_cycle.count(k) && !settled_keys.count(k) && !IsPending(k)) readers.push_back(k);
+      }
+      AppendNew(cycle_readers_, readers);
+    }
     AppendNew(circular_cells, members);
     return;  // the cells stay blocked for the rest of this calculation
   }

@@ -560,6 +560,55 @@ TEST_CASE("Round8 validation: a list checks the value (text, a formula's result,
   CHECK_FALSE(Valid(t, "E1", "=1/0", cells));
 }
 
+TEST_CASE("Round8 validation: a list of cells reads the entry as a pattern, and a value a cell holds is checked as it is (Excel 16, measured 2026-12-06)") {
+  yctest::Doc t;
+  t.Set("C1", "abc");
+  t.Set("C2", "~q");
+  t.Set("C3", "*");
+  t.Set("C4", "8:30");
+  const auto cells = Dv(model::DvType::List, "A1:A9", model::CmpOp::Between, "=$C$1:$C$4");
+  for (const char* in : {"a*c", "a?c", "a??", "?bc", "*c", "ABC", "~*", "8:30", "8:30:00"}) {
+    INFO(in);
+    CHECK(Valid(t, "A1", in, cells));
+  }
+  for (const char* in : {"~q", "q", "b"}) {
+    INFO(in);
+    CHECK_FALSE(Valid(t, "A1", in, cells));
+  }
+  // a typed list takes no wildcards: a*c is only the item a*c
+  const auto typed = Dv(model::DvType::List, "A1:A9", model::CmpOp::Between, "a*c,x");
+  CHECK(Valid(t, "A1", "a*c", typed));
+  CHECK_FALSE(Valid(t, "A1", "abc", typed));
+  // a time a cell holds, checked as the cell holds it: its 15-digit text reads back as another number
+  t.Set("A1", "8:30");
+  const Value held = t.V("A1");
+  std::string msg;
+  CHECK(engine::ValidateInput(t.d.wb(), t.sheet(), 0, 0, "0.354166666666667", cells, &msg, &held));
+  CHECK_FALSE(engine::ValidateInput(t.d.wb(), t.sheet(), 0, 0, "0.354166666666667", cells, &msg));
+  // a typed list with a text item holds texts: a number is in it as it shows; one of numbers only matches values
+  const auto mixed = Dv(model::DvType::List, "A1:A9", model::CmpOp::Between, "1,12%,$5,x,1e3");
+  for (const char* in : {"1", "12%", "$5"}) {
+    INFO(in);
+    CHECK(Valid(t, "A1", in, mixed));
+  }
+  for (const char* in : {"0.12", "5", "1000"}) {
+    INFO(in);
+    CHECK_FALSE(Valid(t, "A1", in, mixed));
+  }
+  const auto numbers = Dv(model::DvType::List, "A1:A9", model::CmpOp::Between, "46027,$5,1/2,50%");
+  for (const char* in : {"5", "0.5", "46027"}) {
+    INFO(in);
+    CHECK(Valid(t, "A1", in, numbers));
+  }
+  // a cell holding 12% (shown so) is in the mixed list, one holding 0.12 in General isn't
+  t.Set("B1", "12%");
+  const Value pct = t.V("B1");
+  CHECK(engine::ValidateInput(t.d.wb(), t.sheet(), 0, 1, "", mixed, &msg, &pct));
+  t.Set("B2", "0.12");
+  const Value plain = t.V("B2");
+  CHECK_FALSE(engine::ValidateInput(t.d.wb(), t.sheet(), 1, 1, "", mixed, &msg, &plain));
+}
+
 TEST_CASE("Round8 validation: TRUE is above every number; text length reads 15 digits") {
   yctest::Doc t;
   CHECK(Valid(t, "A1", "=TRUE", Dv(model::DvType::WholeNumber, "A1", model::CmpOp::Greater, "3")));

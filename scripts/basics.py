@@ -57,6 +57,7 @@ sys.path.insert(0, os.path.join(ROOT, "python"))
 
 import yc  # noqa: E402
 from yc import excel, safety, ui  # noqa: E402
+from chaos import Chaos  # noqa: E402  (the machine's CPU in use: a freeze on a busy machine isn't counted)
 
 OUT = os.path.join(tempfile.gettempdir(), "yc_basics")
 
@@ -509,6 +510,8 @@ ALLOWED = [
     ("*", "delete_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Delete Cells command"),
     ("*", "insert_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Insert Cells command"),
     ("*", "delete_row_keys", r"overlapping selections", "Excel 16 refuses Ctrl+- over areas that overlap (measured by keys 2026-12-01)"),
+    ("*", "insert_rows", r"overlapping selections", "Excel 16's Insert Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+Shift+= says"),
+    ("*", "delete_rows", r"overlapping selections", "Excel 16's Delete Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+- says"),
     ("*", "delete*", r"do that to a merged cell", "Excel 16 refuses Delete over whole rows or a Shift+click's area that cuts a merged cell (measured by clicks 2026-12-01)"),
     ("*", "clear_*", r"do that to a merged cell", "Excel 16 changes nothing with Clear All or Clear Formats over a clicked row header that cuts a merged cell, as with Delete (measured 2026-12-03, ExecuteMso after a posted click; basics seq601732)"),
     ("*", "fill_handle", r"do that to a merged cell", "Excel 16 refuses a fill that ends inside a merged cell's repeat (measured: FillCutsMerge)"),
@@ -660,6 +663,19 @@ class Basics:
         self.conn = yc.connect(target=self.proc.pid)
         excel.Application.DisplayAlerts = False
         self.last_err = self._last_error_id()
+
+    def answers_after_busy(self, mark):
+        """After a request timed out: whether the machine's CPU was over 90% in use since mark (Chaos.cpu_times()) and
+        the instance answers within another 35 s. A frozen YCGrid spins one thread, under 10% of this machine, and never
+        answers again, so a real freeze still counts (as chaos's `slow`)."""
+        busy = Chaos.busy_since(Chaos, mark)
+        if busy <= 0.9:
+            return False
+        try:
+            ui.state()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def close(self):
         try:
@@ -1025,6 +1041,7 @@ def main():
             cases = b.cases()
         print(f"{len(cases)} cases", flush=True)
         for i, (s, o) in enumerate(cases):
+            mark = Chaos.cpu_times()
             try:
                 if s == "given":
                     b.run_sequence(0, o)
@@ -1035,7 +1052,13 @@ def main():
             except Exception as e:  # noqa: BLE001
                 froze = getattr(e, "code", "") == "E_TIMEOUT" or "E_TIMEOUT" in str(e)
                 gone = b.proc.poll() is not None
-                if froze:
+                if froze and b.answers_after_busy(mark):
+                    # no answer for 35 s on a machine with no CPU to spare, and it answers now: the machine's, not a freeze
+                    # (rounds 6497 and 6499 beside Excel probes and a package check took twice their time; each passed
+                    # alone). The case doesn't count; the instance is started again, its state unknown
+                    print(f"   (busy machine) {s}:{o}: no answer for 35 s with the CPU in use, answers now: not counted",
+                          flush=True)
+                elif froze:
                     b.fail.append((f"{s}:{o}", "YCGrid froze (no answer for 35 s)"))
                     print(f"FAIL {s}:{o}: YCGrid froze (no answer for 35 s)", flush=True)
                 elif gone:

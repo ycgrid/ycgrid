@@ -976,7 +976,8 @@ class Validation:
         elif isinstance(v, bool):
             text = "=TRUE" if v else "=FALSE"
         elif isinstance(v, (int, float)):
-            text = "=" + repr(float(v))  # the stored number exactly (=0.1+0.2 is 0.30000000000000004)
+            # the stored number itself: its text read back is cut to 15 digits (a time 8:30 wasn't in a list of 8:30)
+            return _rq("dv.check", sheet=self._sheet, row=a[0], col=a[1], text="=" + repr(float(v)), value=float(v))["valid"]
         elif isinstance(v, str):
             text = "'" + v  # the text as it is, never read as a number
         else:
