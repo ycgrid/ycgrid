@@ -1862,10 +1862,14 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
       s.ShowError("YCGrid", TR("The selection is too large: it would write more than 20,000,000 cells. Select fewer cells."));
       return;
     }
-    // a merged cell cut by the paste's edge: Excel refuses ("We can't do that to a merged cell."), YCGrid split it
+    // a merged cell cut by the paste's edge: Excel refuses ("We can't do that to a merged cell."), YCGrid split it. One
+    // the cut takes with it isn't in the way: H8:L14 merged, cut and pasted at J2 moves (Excel 16, Range.Cut and the
+    // keys alike; basics seq651700 was refused)
     if (dsh) {
       const Rect out = end_at(tile_r, tile_c);
+      const Rect cut_from = clip.cut_down ? clip.area : clip.src;
       for (const Rect& m : *dsh->merges) {
+        if (clip.cut && clip.src_sheet == sheet && cut_from.Contains(m)) continue;
         if (m.Intersects(out) && !(m.r0 >= out.r0 && m.c0 >= out.c0 && m.r1 <= out.r1 && m.c1 <= out.c1)) {
           s.ShowError("YCGrid", TR("We can't do that to a merged cell."));
           return;
@@ -2188,21 +2192,32 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     s.last_insert.sel = SelRect(s);
   }
   const char* label = insert ? TR("Insert") : TR("Delete");
-  // a multiple selection: every area (Excel), the last ones first so the others stay where they are; rows / columns
-  // that overlap are one span
+  // a multiple selection: every area (Excel), the last ones first so the others stay where they are. Rows (columns) of
+  // several areas, Excel 16 (measured through ExecuteMso 2026-12-06, data_diff seed 913): the same lines once; lines next
+  // to each other each inserted at their own place (A1:A2,C3:C4 inserts two rows above row 1 and two above row 3);
+  // lines that overlap the first up to where the next begins (A1:A2,C2:C3: one row above row 1, two above row 2); areas
+  // whose cells overlap nothing. They were joined into one span, four rows above row 1
   std::vector<Rect> order = areas;
   if (what == 1 || what == 2) {
-    std::sort(order.begin(), order.end(), [&](const Rect& x, const Rect& y) { return what == 1 ? x.r0 < y.r0 : x.c0 < y.c0; });
-    std::vector<Rect> merged;
-    for (const Rect& x : order) {
-      if (!merged.empty() && (what == 1 ? x.r0 <= merged.back().r1 + 1 : x.c0 <= merged.back().c1 + 1)) {
-        merged.back().r1 = std::max(merged.back().r1, x.r1);
-        merged.back().c1 = std::max(merged.back().c1, x.c1);
-      } else {
-        merged.push_back(x);
+    for (size_t i = 0; i < areas.size(); ++i) {
+      for (size_t k = i + 1; k < areas.size(); ++k) {
+        if (areas[i].Intersects(areas[k])) return s.ShowMessage("YCGrid", TR("Cannot use that command on overlapping selections."));
       }
     }
-    order = std::move(merged);
+    auto lo = [&](const Rect& x) { return what == 1 ? x.r0 : x.c0; };
+    auto hi = [&](const Rect& x) { return what == 1 ? x.r1 : x.c1; };
+    std::sort(order.begin(), order.end(), [&](const Rect& x, const Rect& y) { return lo(x) != lo(y) ? lo(x) < lo(y) : hi(x) > hi(y); });
+    std::vector<Rect> spans;
+    for (const Rect& x : order) {
+      if (!spans.empty() && lo(x) == lo(spans.back())) continue;  // (the same first line: the longer span, sorted first)
+      if (!spans.empty() && lo(x) <= hi(spans.back())) {
+        Rect& prev = spans.back();
+        if (what == 1) prev.r1 = x.r0 - 1;
+        else prev.c1 = x.c0 - 1;
+      }
+      spans.push_back(x);
+    }
+    order = std::move(spans);
   }
   // rows of a filtered list: only the rows it shows are deleted, the ones it hides between them stay (Excel); every
   // row picked hidden (the Name Box): those rows themselves. Python's Rows(...).Delete deletes them all, as Excel's
@@ -2674,8 +2689,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // label column sums B2:C4 and selects from B2)
   Rect a = sel;
   for (int pass = 0; pass < 2; ++pass) {
-    // (one column or one row: blanks at its start stay in, measured by keys 2026-12-01: E2:E7 with E2 blank is =SUM(E2:E6))
-    auto label = [&](uint32_t r, uint32_t c) { return !sh->IsEmptyCell(r, c); };
+    // (one column or one row: blanks at its start stay in, measured by keys 2026-12-01: E2:E7 with E2 blank is =SUM(E2:E6);
+    // and so do errors and logicals, only a text is a label: #N/A, =1/0 or TRUE in B4 of B4:C4 is =SUM(B4:C4) in D4,
+    // measured through ExecuteMso 2026-12-06, key_diff seed 7922)
+    auto label = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString(); };
     while (a.r0 < a.r1 && !row_any(a.r0, a.c0, a.c1, numeric) && (sel.c0 < sel.c1 || label(a.r0, a.c0))) ++a.r0;
     while (a.c0 < a.c1 && !col_any(a.c0, a.r0, a.r1, numeric) && (sel.r0 < sel.r1 || label(a.r0, a.c0))) ++a.c0;
   }
@@ -2855,7 +2872,22 @@ void FillSelection(AppState& s, int dir) {
             if (dir == 1 && x.c0 == at) x.c0 += 1;
             if (dir == 3 && x.c1 == at) x.c1 = at == 0 ? 0 : at - 1, x.c0 = at == 0 ? 1 : x.c0;
             if (x.r0 > x.r1 || x.c0 > x.c1) continue;
-            d.PasteRepeated(sheet, x.r0, x.c0, down_up ? x.r1 - x.r0 + 1 : 1u, down_up ? 1u : x.c1 - x.c0 + 1, clip);
+            // a filtered sheet: the rows it shows only, hidden by the filter or by hand, as every ribbon fill there (Excel
+            // 16, measured 2026-12-06, data_diff seed 913: Fill Left over A1:A2,C1:C2 with row 2 filtered out leaves A2)
+            const model::Sheet* fs = d.S(sheet);
+            const std::vector<Rect> runs = fs && x.Rows() < core::kMaxRows ? engine::FilterShownRuns(*fs, {x}, true) : std::vector<Rect>{x};
+            if (runs.size() == 1 && runs[0] == x) {
+              d.PasteRepeated(sheet, x.r0, x.c0, down_up ? x.r1 - x.r0 + 1 : 1u, down_up ? 1u : x.c1 - x.c0 + 1, clip);
+              continue;
+            }
+            for (const Rect& r : runs) {
+              if (down_up) {
+                d.PasteRepeated(sheet, r.r0, r.c0, r.r1 - r.r0 + 1, 1u, clip);
+              } else {
+                const engine::ClipData part = d.Copy(sheet, Rect{r.r0, at, r.r1, at});
+                d.PasteRepeated(sheet, r.r0, r.c0, 1u, r.c1 - r.c0 + 1, part);
+              }
+            }
           }
         }
       });
@@ -3323,7 +3355,10 @@ void ChangeDecimals(AppState& s, int delta) {
     // what General shows at the column's width (0.333333 in a default column, so 7 decimals up and 5 down; 0.3333333
     // where it is wider), as the grid drew it lately; eleven characters when the cell isn't on the screen
     const auto& view = s.FocusView();
+    // (drawn for this cell: an active cell a filter hides isn't drawn, and the text of the cell active before it, 2.25
+    // in C3, made Increase Decimal over B2,D4 give 0.000 where Excel gives 0.0; data_diff seed 913)
     const bool drawn = ImGui::GetFrameCount() - view.active_shown_frame <= 2 && !view.active_shown.empty() &&
+                       view.active_shown_r == sel.act_r && view.active_shown_c == sel.act_c &&
                        view.active_shown.find('#') == std::string::npos;
     code = GeneralShiftedCode(drawn ? view.active_shown : formula::FormatGeneral(v.AsDouble(), 11), delta);
     if (code.empty()) return;

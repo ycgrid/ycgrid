@@ -137,6 +137,9 @@ std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t shee
 // whether a typed list ("AAPL, MSFT") holds the entry: with case, the spaces around the entry and before an item left out,
 // those after an item part of it (Excel 16, measured); what a person types and Validation.Value both ask it
 bool InTypedList(std::string_view list, std::string_view entry);
-bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message);
+// held: the value a cell already holds, checked as it is (a time's 8:30 written out in 15 digits and read back is
+// another number: 8:30 in a list of 8:30 was invalid, and Circle Invalid Data circled it)
+bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message,
+                   const core::Value* held = nullptr);
 
 }  // namespace yc::engine

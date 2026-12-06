@@ -603,6 +603,60 @@ TEST_CASE("a circular reference without iteration: what each cell shows, as Exce
   CHECK(t.N("J6") == 6);
 }
 
+TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto layout = [&] {
+    REQUIRE(t.Set("B2", "10"));
+    REQUIRE(t.Set("C2", "1.5"));
+    REQUIRE(t.Set("D2", "=B2*C2"));
+    REQUIRE(t.Set("B3", "20"));
+    REQUIRE(t.Set("C3", "2.25"));
+    REQUIRE(t.Set("D3", "=B3*C3"));
+    REQUIRE(t.Set("C4", "3"));
+    REQUIRE(t.Set("D4", "=B4*C4"));
+    REQUIRE(t.Set("B5", "40"));
+    REQUIRE(t.Set("C5", "4"));
+    REQUIRE(t.Set("D5", "=B5*C5"));
+    REQUIRE(t.Set("D6", "=SUM(D2:D5)"));
+    REQUIRE(t.Set("C5", "=MAX(C2:C5)+1"));  // closes a cycle: D5 and D6 read it and keep 160 and 220
+    CHECK(t.N("C5") == 0);
+    CHECK(t.N("D5") == 160);
+    CHECK(t.N("D6") == 220);
+  };
+  SECTION("another input of a reader's reader changes") {
+    layout();
+    REQUIRE(t.Set("D3", "12.5"));
+    CHECK(t.N("D6") == 220);
+    REQUIRE(t.Set("B3", "30"));
+    CHECK(t.N("D6") == 220);
+    REQUIRE(t.Set("D2", "=B2*C2+1"));
+    CHECK(t.N("D2") == 16);
+    CHECK(t.N("D6") == 220);
+  }
+  SECTION("after rows are inserted") {
+    layout();
+    t.d.InsertRows(sh, 2, 1);
+    t.d.Recalc();
+    CHECK(t.N("D7") == 220);
+    REQUIRE(t.Set("D4", "12.5"));
+    CHECK(t.N("D7") == 220);
+  }
+  SECTION("the cycle broken: its readers are calculated again") {
+    layout();
+    REQUIRE(t.Set("D3", "12.5"));
+    REQUIRE(t.Set("C5", "4"));
+    CHECK(t.N("D5") == 160);
+    CHECK(t.N("D6") == 187.5);
+  }
+  SECTION("a reader whose formula no longer reads the cycle") {
+    layout();
+    REQUIRE(t.Set("D5", "=B5*2"));
+    CHECK(t.N("D5") == 80);
+    CHECK(t.N("D6") == 140);
+  }
+}
+
 TEST_CASE("unit tests' formula claims checked against Excel 16: ADDRESS, the match modes, references only (measured 2026-11-15)") {
   yctest::Doc t;
   SECTION("ADDRESS quotes a sheet name as a reference would, after a [book] prefix") {

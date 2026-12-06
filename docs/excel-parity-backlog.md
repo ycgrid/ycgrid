@@ -161,6 +161,10 @@ These are not differences to fix; they stay:
 - AutoSum over some of a table's data cells (B3:D3 or B3:B5 of A1:D6) puts the totals beside or under them. Excel 16
   writes `=SUBTOTAL(109,B2)` over the data selected, a calculated column too (measured by keys 2026-12-01): the numbers
   are gone.
+- AutoSum over one empty column from a row past the first down to the last row (Ctrl+Shift+Down from F3, then
+  Alt+=) writes the row totals as far as the data; Excel 16 writes one in each of the million rows (`=SUM(B1048576:E1048576)`,
+  measured through ExecuteMso 2026-12-06, key_diff seed 7921), and by keys it calculates long enough that a person
+  presses Escape. A million formulas over empty rows is a freeze nobody asked for.
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
   formula (CSV injection). A number of more than 15 significant digits opens as an exact Decimal (PLAN 5.2a),
@@ -247,8 +251,10 @@ These are not differences to fix; they stay:
 - A whole row or column in a dynamic array formula is cut to the used area: `=2:2` in E1 spills row 2's filled cells,
   where Excel's 16,384 columns don't fit from column E and show #SPILL! (measured 2026-11-11). A whole column is a
   million cells; formulas that take one (`=SUM(B:B)`, `=B:B*2` beside the data) stay fast.
-- Inserting rows when the last row holds data grows the sheet past 1,048,576 rows (rows grow on demand, PLAN
-  5.1); Excel refuses ("To prevent possible loss of data..."). Inserting columns that would push data past XFD is
+- Inserting rows that push data past row 1,048,576 (the last row holds data, or the rows inserted outnumber the empty
+  ones under the data: Ctrl+Shift+Down then Ctrl+Shift+= from row 2, `Columns(1).EntireRow.Insert`) grows the sheet past
+  1,048,576 rows (rows grow on demand, PLAN 5.1); Excel refuses ("To prevent possible loss of data...", measured
+  2026-12-06, key_diff seed 7919, macro_diff seeds 468, 470). Inserting columns that would push data past XFD is
   refused, as in Excel. So a reference to row 1,048,576 moved down by inserted rows names row 1,048,577 (`=R[-1]C`
   in A1 reads A1048576 and is `=A1048577` after a row inserted at 1), where Excel makes it `=#REF!` (measured
   2026-12-05, macro_diff seed 450).
@@ -277,6 +283,11 @@ These are not differences to fix; they stay:
   still opens Unlock Range, since that is a question to answer, and Python still gets its error.
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
+
+- The fill handle up or left from a line that cuts a merged cell reaching away from the fill (B3:C3 filled up to
+  B1:C3 beside C3:C4 merged): Excel 16 makes merged cells that overlap (C1:C2 and C2:C3 read as each one's
+  MergeArea, measured 2026-12-06 over 60 layouts, data_diff seed 913), a state no other command makes and none can
+  undo cleanly. YCGrid repeats the merged cell's part in the source, as it does down and right.
 
 ## Regional settings, not differences (measured 2026-11-07)
 
@@ -342,6 +353,13 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   reads `e` only and shows `z1900ro` and `TRU1903`. A date given as text is read the region's way too:
   `COUNT("1/1/2024")` is 0 and `="1/1/2020"+0` is #VALUE! there, 1 and 43831 in YCGrid; and `CELL("address")` of
   another sheet's cell names the workbook in the UI's language.
+
+- A typed validation list is read the region's way: Taiwan's Excel reads `1/5/2026` and `1/2` in `1,12%,$5,1/5/2026`
+  as texts, so the list holds texts and a number is in it only as it shows (`08:30`, Taiwan's time, isn't `8:30`),
+  where YCGrid reads them as a date and a fraction and the list as numbers (measured 2026-12-06, data_diff seed 913).
+- A command that writes the Normal style into cells (Fill Left over whole rows from the empty column XFD) gives them
+  Taiwan's Normal there (12 points, centered vertically), US Excel's and YCGrid's 11 points at the bottom (data_diff
+  seed 913, each case measured in an Excel of its own).
 
 Not regional, decided: Python's `Range.Text` returns the formatted text without fitting it to the column (Excel's
 `Text` shows `####` or fewer General digits in a narrow column). Scripts read `Text` for the formatted value; the

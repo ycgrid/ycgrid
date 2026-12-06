@@ -1348,7 +1348,7 @@ void DrawPane(Ctx& c, const Pane& p) {
       ImFont* font = FontFor(c, st);
       const float px = FontPxFor(c, st);
       const CellText ct = MakeText(c, st, v, x1 - x0, font, px, m.r0, m.c0);
-      if (!c.opt.show_formulas && m.Contains(c.view.sel.act_r, c.view.sel.act_c)) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
+      if (!c.opt.show_formulas && m.Contains(c.view.sel.act_r, c.view.sel.act_c)) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount(), c.view.active_shown_r = c.view.sel.act_r, c.view.active_shown_c = c.view.sel.act_c;
       const ImVec4 clip(std::max(x0, p.rect.Min.x), std::max(y0, p.rect.Min.y), std::min(x1 - 1, p.rect.Max.x), std::min(y1 - 1, p.rect.Max.y));
       const float icon_w = cfv && cfv->icon >= 0 ? std::min(y1 - y0 - 4.0f, 16.0f * c.zoom * Dpi()) + 2.0f : 0.0f;  // after the icon
       if (!ct.image || !DrawCellImage(c, ct, ImRect(x0, y0, x1, y1), clip)) DrawText(c, st, ct, font, px, ImRect(x0 + icon_w, y0, x1, y1), clip, RichFor(c, m.r0, m.c0, v));
@@ -1427,7 +1427,7 @@ void DrawPane(Ctx& c, const Pane& p) {
       const float span_w = span_end == col ? cl.size : ColX(c, p, span_end + 1) - cl.pos;
       CellText ct = MakeText(c, st, v, span_w, font, px, r, col);
       if (st.halign == model::HAlign::Fill && !st.wrap && !st.rotation && !ct.hashes && !c.opt.show_formulas) RepeatText(&ct, font, px, span_w - 2 * c.pad);
-      if (!c.opt.show_formulas && r == c.view.sel.act_r && col == c.view.sel.act_c) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
+      if (!c.opt.show_formulas && r == c.view.sel.act_r && col == c.view.sel.act_c) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount(), c.view.active_shown_r = c.view.sel.act_r, c.view.active_shown_c = c.view.sel.act_c;
       if (ct.image && DrawCellImage(c, ct, ImRect(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size),
                                     ImVec4(cl.pos, rl.pos, cl.pos + cl.size - 1, rl.pos + rl.size - 1)))
         continue;

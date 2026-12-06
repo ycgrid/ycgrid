@@ -682,6 +682,14 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
       CHECK(t.d.GetValue(t.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(c.days[k] + t830));
     }
   }
+  // by months: day 0 a month on, then January's and Excel's February 29th (serial 60), March's (measured 2026-12-06)
+  {
+    yctest::Doc m;
+    m.d.SetValue(m.sheet(), 0, 0, yc::core::Value::Number(t830), yc::engine::kSrcUser);
+    m.d.FillSeries(m.sheet(), yctest::Doc::Range("A1:A5"), true, 2, 2, 1, false, 0);
+    const double want[] = {0, 31, 60, 91};
+    for (int k = 0; k < 4; ++k) CHECK(m.d.GetValue(m.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(want[k] + t830));
+  }
   // A1:B8 by columns: a, 5, 3 beside 4, 4, 4 (data_diff seed 909)
   yctest::Doc t;
   t.Set("A1", "a");
@@ -736,6 +744,60 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
   w.Set("A2", "5");
   w.d.FillSeries(w.sheet(), yctest::Doc::Range("A1:A8"), true, 0, 0, 2, false, 0);
   CHECK(w.N("A2") == 5);
+}
+
+TEST_CASE("A series of months or years with a Stop value takes the whole months between the start and the Stop value over the step (Excel 16, measured 2026-12-06)") {
+  // each list: the start, then what Excel 16 wrote (data_diff seed 913 and its matrix, macro lines L325)
+  auto run = [](const char* range, std::vector<double> starts, int unit, double step, double stop) {
+    yctest::Doc t;
+    const yc::core::Rect r = yctest::Doc::Range(range);
+    for (size_t i = 0; i < starts.size(); ++i)
+      t.d.SetValue(t.sheet(), r.r0 + static_cast<uint32_t>(i), r.c0, yc::core::Value::Number(starts[i]), yc::engine::kSrcUser);
+    t.d.FillSeries(t.sheet(), r, false, 2, unit, step, true, stop);
+    std::vector<std::vector<double>> out;
+    for (uint32_t i = r.r0; i <= r.r1; ++i) {
+      out.emplace_back();
+      for (uint32_t c = r.c0; c <= r.c1 && !t.d.GetValue(t.sheet(), i, c).IsEmpty(); ++c) out.back().push_back(t.d.GetValue(t.sheet(), i, c).AsDouble());
+    }
+    return out;
+  };
+  using V = std::vector<double>;
+  // one line: 1/5/2026 by half a month up to 3/19/2026: two whole months, four steps, though 3/5 is before the Stop value
+  CHECK(run("A1:H1", {46027}, 2, 0.5, 46100)[0] == V{46027, 46027, 46058, 46058, 46086});
+  // 1/31/2026: four steps allowed, the fourth (3/31) past the Stop value
+  CHECK(run("A1:H1", {46053}, 2, 0.5, 46100)[0] == V{46053, 46053, 46081, 46081});
+  // a value that doesn't move goes on (2 by half a month: the series the last round's rule stopped at once)
+  CHECK(run("A1:H1", {2}, 2, 0.5, 46100)[0] == V{2, 2, 33, 33, 62, 62, 93, 93});
+  CHECK(run("A1:H1", {4}, 2, 0.25, 46100)[0] == V{4, 4, 4, 4, 35, 35, 35, 35});
+  // no whole month to the Stop value: nothing, though 4 is under 20
+  CHECK(run("A1:H1", {4}, 2, 0.5, 20)[0] == V{4});
+  // years: 1/5/2024 by half a year up to 3/19/2026 is four steps; 1/5/2026 none
+  CHECK(run("A1:H1", {45296}, 3, 0.5, 46100)[0] == V{45296, 45296, 45662, 45662, 46027});
+  CHECK(run("A1:H1", {46027}, 3, 0.5, 46100)[0] == V{46027});
+  // back by half a month from 3/25/2026 to 1/5/2026
+  CHECK(run("A1:H1", {46106}, 2, -0.5, 46027)[0] == V{46106, 46078, 46078, 46047, 46047});
+  // by one and a half months: nine whole months, six steps, the last on the Stop value
+  CHECK(run("A1:H1", {46027}, 2, 1.5, 46300)[0] == V{46027, 46058, 46117, 46147, 46208, 46239, 46300});
+  // a block: the line that may take the most steps sets the limit, each line ends past the Stop value on its own
+  const auto b = run("A1:H2", {4, 46027}, 2, 0.5, 46100);
+  CHECK(b[0] == V{4, 4, 35, 35, 64, 64, 95, 95});
+  CHECK(b[1] == V{46027, 46027, 46058, 46058, 46086, 46086});
+  // a block of 1900 dates up to 20: no line has a whole month
+  const auto c = run("A1:H2", {2, 4}, 2, 0.5, 20);
+  CHECK(c[0] == V{2});
+  CHECK(c[1] == V{4});
+  // a time alone counts from January 1900: up to 31 nothing, up to 40 one step (day 0)
+  CHECK(run("A1:H1", {8.5 / 24}, 2, 1, 31)[0].size() == 1);
+  CHECK(run("A1:H1", {8.5 / 24}, 2, 1, 40)[0].size() == 2);
+  // a step of 0 with a Stop value fills nothing (Excel's DataSeries raises), without one it repeats the start
+  CHECK(run("A1:H1", {46027}, 2, 0, 46100)[0] == V{46027});
+  CHECK(run("A1:H1", {46027}, 0, 0, 46100)[0] == V{46027});
+  yctest::Doc z;
+  z.Set("A1", "5");
+  z.d.FillSeries(z.sheet(), yctest::Doc::Range("A1:H1"), false, 0, 0, 0, true, 20);
+  CHECK(z.V("B1").IsEmpty());
+  z.d.FillSeries(z.sheet(), yctest::Doc::Range("A1:H1"), false, 0, 0, 0, false, 0);
+  CHECK(z.N("H1") == 5);
 }
 
 TEST_CASE("A run of numbers among other seeds goes on from its trend line, not from its seeds (Excel 16, measured 2026-12-03)") {
@@ -834,5 +896,14 @@ TEST_CASE("A fill whose source cuts a merged cell on the side away from it repea
     CHECK(t->N("A1") == 0);
     CHECK(t->N("A2") == 10);
     CHECK(t->N("A6") == 50);
+  }
+  // a merged cell that starts before a fill down or right isn't repeated: C3:D4 merged, C4:D4 filled down to C8:D8
+  // merges nothing more (Excel 16, measured 2026-12-06, data_diff seed 913); YCGrid repeated C4:D4 on every row
+  for (const auto& [m, src, dst] : {std::tuple{"C3:D4", "C4:D4", "C4:D8"}, std::tuple{"B3:C4", "C3:C4", "C3:G4"}}) {
+    yctest::Doc t;
+    t.d.Merge(t.sheet(), yctest::Doc::Range(m));
+    t.d.AutoFill(t.sheet(), yctest::Doc::Range(src), yctest::Doc::Range(dst), 0);
+    INFO(m << " " << src << " -> " << dst);
+    CHECK(t.d.S(t.sheet())->merges->size() == 1);
   }
 }

@@ -19,6 +19,7 @@
 #include <limits>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <numeric>
 #include <unordered_map>
@@ -2991,8 +2992,11 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   if (s1->merges->empty()) return;
   std::vector<Rect> from;
   for (const Rect& m : *s1->merges) {
-    // (a merged cell the source cuts on the side away from the fill: its part in the source, two cells or more)
-    if (!m.Intersects(src)) continue;
+    // (a merged cell the source cuts on the side away from the fill: its part in the source, two cells or more, when its
+    // first cell is in the source: one that starts before a fill down or right isn't repeated, Excel 16 measured
+    // 2026-12-06, data_diff seed 913: C3:D4 merged, C4:D4 filled down to C8:D8 merges nothing; up or left Excel makes
+    // merged cells that overlap, which YCGrid doesn't, see docs/excel-parity-backlog.md)
+    if (!m.Intersects(src) || !src.Contains(m.r0, m.c0)) continue;
     const Rect part{std::max(m.r0, src.r0), std::max(m.c0, src.c0), std::min(m.r1, src.r1), std::min(m.c1, src.c1)};
     if (part.Count() > 1) from.push_back(part);
   }
@@ -3528,6 +3532,9 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   // merged cells take no series (Excel 16 raises over a range that cuts one, measured 2026-12-01): it wrote values into
   // the cells a merged cell hides
   if (RefuseSeries(sheet, rect)) return;
+  // a step of 0 with a Stop value fills nothing, of any type (Excel 16's DataSeries raises, measured 2026-12-06; without a
+  // Stop value it repeats the start, a growth gives 0)
+  if (has_stop && step == 0) return;
   const uint32_t lines = static_cast<uint32_t>(by_cols ? rect.Cols() : rect.Rows());
   // a selection one cell long with a Stop value goes on past it to the Stop value, as far as the sheet's edge
   // (Excel 16, measured: 1 in A1, step 3, stop 10 fills A1:A4); a longer one stops at its end or the Stop value
@@ -3536,6 +3543,29 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   const uint32_t len = to_stop ? edge : static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
   uint32_t extent = 0;  // the most values a line took
   std::vector<std::pair<uint32_t, uint32_t>> took;  // each line and the values it took
+  // a series of months or years with a Stop value takes as many steps as the whole months (years) between a line's
+  // start and the Stop value, the days left out, divided by the step: the most any line of the selection may take, each
+  // line also ending at a value past the Stop value (Excel 16, measured 2026-12-06, data_diff seed 913: 1/5/2026 by half
+  // a month up to 3/19/2026 is 1/5, 1/5, 2/5, 2/5, 3/5 alone, and 3/5 once more beside a line of 1900 dates; 4 by half a
+  // month up to 20 fills nothing). A time alone (day 0) counts from January 1900
+  int64_t max_steps = -1;
+  if (has_stop && type == 2 && unit >= 2 && step != 0) {
+    auto index = [&](double v) -> int64_t {
+      int y = 1900, mo = 1, dd = 0;
+      if (std::floor(v) >= 1 && !formula::SerialToYmd(std::floor(v), &y, &mo, &dd)) return INT64_MIN;
+      return unit == 2 ? int64_t{y} * 12 + (mo - 1) : int64_t{y};
+    };
+    const int64_t stop_at = stop < 0 ? INT64_MIN : index(stop);
+    max_steps = 0;
+    for (uint32_t li = 0; li < lines && li < 16384 && stop_at != INT64_MIN; ++li) {
+      const Value v = S(sheet)->GetValue(by_cols ? rect.r0 : rect.r0 + li, by_cols ? rect.c0 + li : rect.c0);
+      if (!v.IsNumeric() || v.AsDouble() < 0) continue;
+      const int64_t from = index(v.AsDouble());
+      if (from == INT64_MIN) continue;
+      const double n = std::floor(static_cast<double>(stop_at - from) / step + 1e-9);
+      max_steps = std::max<int64_t>(max_steps, n > 1e9 ? int64_t{1000000000} : static_cast<int64_t>(std::max(0.0, n)));
+    }
+  }
   for (uint32_t li = 0; li < lines && li < 16384; ++li) {
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
     const Value v0 = S(sheet)->GetValue(r0, c0);
@@ -3550,6 +3580,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
     // calculated columns copied, its headers synced), and a series down a whole column took minutes
     std::vector<Value> vals;
     for (uint32_t k = 1; k < len && k < 10000000; ++k) {
+      if (max_steps >= 0 && int64_t{k} > max_steps) break;
       // the k-th value is worked out from the start, as Excel 16 does to the last bit (measured 2026-12-01: 3 by 0.1 is 3.3,
       // 3.4, 3.5; step by step the errors added up and the formula bar showed 3.3000000000000003)
       bool bad = false;
@@ -3573,21 +3604,19 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
           const int wd = formula::Weekday(day);  // 1 = Sunday, 7 = Saturday
           x = (steps != 0 ? AddWeekdays(day, static_cast<int64_t>(steps)) : wd == 7 ? day + 2 : wd == 1 ? day + 1 : day) + frac;
         } else if (day == 0 && unit != 1) {
-          // a time alone is day 0, which Excel reads as the day before the first of month 0 of 1900: n months on is the
-          // last day of month n - 1 (Excel 16, measured: 8:30 by 7 months is 1900/6/30 8:30, 1901/1/31 8:30, 1901/8/31 8:30;
-          // by years 1900/11/30, 1901/11/30; back from it #NUM!; data_diff seed 909)
+          // a time alone is day 0, the last day of month 0 of 1900: n months on is the last day of month n - 1, day 0
+          // itself a month on, and February 1900 has Excel's 29th (Excel 16, measured 2026-12-06: 8:30 by months is
+          // 8:30, 1900/1/31, serial 60, 1900/3/31; by 7 months 1900/6/30; by years 1900/11/30; back from it #NUM!)
           const double months = steps * (unit == 2 ? 1 : 12);
           if (months < 0) {
             bad = true;
-          } else if (months == 1) {
-            bad = true;  // the last day of December 1899 (Excel 16: #NUM!, the end of a series with a Stop value)
           } else if (months >= 2) {
             const int mi = static_cast<int>(months) - 2;  // 0 = January 1900
             const int ny = 1900 + mi / 12, nm = mi % 12 + 1;
             bad = ny > 9999;
-            if (!bad) x = formula::DateSerial(ny, nm, formula::DaysInMonth(ny, nm)) + frac;
+            if (!bad) x = formula::DateSerial(ny, nm + 1, 1) - 1 + frac;  // (the day before the next month's first)
           } else {
-            x = start;
+            x = start;  // (no month yet, or one month: day 0)
           }
         } else if (formula::SerialToYmd(day, &y, &mo, &dd)) {
           // like EDATE: 1/31 -> 2/28 -> 3/31
@@ -3605,10 +3634,11 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
       const bool up = type == 1 ? step > 1 : step >= 0;
       if (has_stop && (up ? x > stop : x < stop)) break;
-      // with a Stop value a growth by 1, or a series of months or years at a step that stays on the same day, ends at the
-      // value that doesn't move (Excel 16, measured by data_diff over blocks, seed 912: 1/31/2026 by a factor of 1 up to
-      // 20 fills nothing, 4 by half a month up to 20 nothing); weekdays by half a day go on 5, 5, 6, 6 (seed 909)
-      if (has_stop && (type == 1 || (type == 2 && unit >= 2)) && x == (vals.empty() ? start : vals.back().AsDouble())) break;
+      // with a Stop value a growth by 1 ends at once, its value not moving (Excel 16, measured by data_diff over blocks,
+      // seed 912: 1/31/2026 by a factor of 1 up to 20 fills nothing); months and years by part of one go on, the steps
+      // they may take counted above (2 by half a month up to 46100 is 2, 2, 33, 33: seed 913), and weekdays by half a
+      // day 5, 5, 6, 6 (seed 909)
+      if (has_stop && type == 1 && x == (vals.empty() ? start : vals.back().AsDouble())) break;
       // past the selection only while each value comes nearer the Stop value: step 0 or a growth by 1 fills nothing
       // (Excel 16, measured), where it would have filled the sheet down to its last row
       if (to_stop && std::fabs(stop - x) >= std::fabs(stop - (vals.empty() ? v0.AsDouble() : vals.back().AsDouble()))) break;
@@ -3857,7 +3887,7 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
 }
 
 uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_view what, std::string_view with, bool match_case, bool whole_cell,
-                           const FormatSpec* find_fmt, const FormatSpec* repl_fmt) {
+                           const FormatSpec* find_fmt, const FormatSpec* repl_fmt, bool by_rows) {
   if (RefuseReadOnly(sheet)) return 0;  // read-only mode: refused once (the UI tells it from "nothing found")
   const Sheet* s = S(sheet);
   if (find_fmt && !find_fmt->Any()) find_fmt = nullptr;
@@ -3880,6 +3910,11 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
       if (t.style[idx] && s->IsEmptyCell(r, c)) cells.emplace_back(r, c);
     });
   }
+  // in the search order, by rows or by columns from the range's first cell: a formula Excel can't read stops the
+  // Replace there (below), so the order decides what is changed (Excel 16, measured 2026-12-06, data_diff seed 914:
+  // 10 replaced by =1 by columns changed A4 and stopped at B1's 10a; the formulas without a value came last)
+  if (by_rows) std::sort(cells.begin(), cells.end());
+  else std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.second != b.second ? a.second < b.second : a.first < b.first; });
   uint32_t count = 0;
   const std::string needle = match_case ? std::string(what) : Lower(what);
   uint32_t font_id = 0, numfmt_id = 0;

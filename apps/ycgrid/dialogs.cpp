@@ -64,7 +64,7 @@ uint32_t g_tab_menu_sheet = 0;
 bool g_open_cell_menu = false, g_open_col_menu = false, g_open_row_menu = false, g_open_tab_menu = false;
 
 // centered modal window
-bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size) {
+bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size, int flags = 0) {
   if (s.dialog == d && s.dialog_open_request) {
     ImGui::OpenPopup(title);
     s.dialog_open_request = false;
@@ -72,7 +72,7 @@ bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size) {
   ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   bool open = true;
-  if (!BeginModal(title, &open, ImGuiWindowFlags_NoSavedSettings)) {
+  if (!BeginModal(title, &open, ImGuiWindowFlags_NoSavedSettings | flags)) {
     // the popup went away without the dialog closing it (another popup took its place): the dialog is closed,
     // or YCGrid would wait for a dialog nobody can see, and Escape couldn't reach it
     if (!RangePicking() && s.dialog == d && !s.dialog_open_request && !ImGui::IsPopupOpen(title)) s.dialog = Dialog::None;
@@ -1974,13 +1974,13 @@ void DrawFindReplace(AppState& s) {
     // Excel's letters: Replace (A)ll, (R)eplace, F(i)nd All, (F)ind Next (Alt with them from a text box)
     if ((button(TR("Replace All")) || DlgKey(ImGuiKey_A)) && s.engine && can_find && !RefuseReadOnlyUi(s)) {
       const std::string what = g_find, with = g_repl;
-      const bool mc = g_match_case, wh = g_whole;
+      const bool mc = g_match_case, wh = g_whole, by_rows = g_by_rows;
       std::vector<std::pair<uint32_t, Rect>> targets;
       for (uint32_t id : order) targets.push_back({id, within(s.snap->Sheet(id))});
       const uint32_t n = s.engine->Call([&](Document& d) {
         d.Begin(TR("Replace"));
         uint32_t k = 0;
-        for (const auto& [id, w] : targets) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt());
+        for (const auto& [id, w] : targets) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt(), by_rows);
         d.Commit();
         return k;
       });
@@ -3321,7 +3321,9 @@ struct AskState {
 } g_ask;
 
 void DrawAsk(AppState& s) {
-  if (!BeginDialog(s, (g_ask.title + "###yc_ask").c_str(), Dialog::Ask, ImVec2(S(420), 0))) return;
+  // a question fits its text and buttons, never resized (Excel's can't be): opened while the mouse dragged the fill
+  // handle, it was dragged down to its title bar and nobody could read or answer it (chaos seed 9496)
+  if (!BeginDialog(s, (g_ask.title + "###yc_ask").c_str(), Dialog::Ask, ImVec2(S(420), 0), ImGuiWindowFlags_AlwaysAutoResize)) return;
   ImGui::PushTextWrapPos(S(400));
   ImGui::TextWrapped("%s", g_ask.text.c_str());
   ImGui::PopTextWrapPos();
@@ -3354,7 +3356,7 @@ void DrawAsk(AppState& s) {
 }
 
 void DrawMessage(AppState& s) {
-  if (!BeginDialog(s, (s.message_title + "###yc_msg").c_str(), Dialog::Message, ImVec2(S(460), 0))) return;
+  if (!BeginDialog(s, (s.message_title + "###yc_msg").c_str(), Dialog::Message, ImVec2(S(460), 0), ImGuiWindowFlags_AlwaysAutoResize)) return;
   // read-only text: select any part, or Copy for all of it
   const float w = S(440);
   const float h = std::min(S(320), ImGui::CalcTextSize(s.message_text.c_str(), nullptr, false, w - S(16)).y + S(16));

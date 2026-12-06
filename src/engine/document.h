@@ -611,7 +611,10 @@ class Document : public formula::SheetResolver {
   void SetBorders(uint32_t sheet, const Rect& rect, BorderPreset preset, model::LineStyle line = model::LineStyle::Thin, uint32_t color = 0);
   // property: Range.MergeCells = True (Excel 16, measured): the first value still goes to the upper-left cell, which
   // keeps its own formats; the other cells go back to Normal (Merge gives them all the value cell's formats)
-  bool Merge(uint32_t sheet, const Rect& rect, bool across = false, bool center = false, bool property = false);
+  // within: the range a caller cut down (Python's Merge Across over whole columns, cut to the used rows): a merged cell
+  // inside it is replaced, not grown over
+  bool Merge(uint32_t sheet, const Rect& rect, bool across = false, bool center = false, bool property = false,
+             const Rect* within = nullptr);
   // a merged area as a file saved it (importers): the cells keep their values and formats, unlike Merge
   void AddMergedArea(uint32_t sheet, const Rect& rect);
   void Unmerge(uint32_t sheet, const Rect& rect);
@@ -962,9 +965,10 @@ class Document : public formula::SheetResolver {
   std::vector<core::CellPos> FindAll(uint32_t sheet, const Rect& within, std::string_view what, bool by_rows, bool match_case, bool whole_cell,
                                      bool look_in_formulas, size_t max = 5000, const FormatSpec* fmt = nullptr) const;
   // find_fmt: only cells with that format; repl_fmt: written into each replaced cell (with an empty what, every cell
-  // of find_fmt gets it and keeps its contents)
+  // of find_fmt gets it and keeps its contents); by_rows: the order the cells are changed in, which decides where a
+  // formula Excel can't read stops it
   uint32_t Replace(uint32_t sheet, const Rect& within, std::string_view what, std::string_view with, bool match_case, bool whole_cell,
-                   const FormatSpec* find_fmt = nullptr, const FormatSpec* repl_fmt = nullptr);
+                   const FormatSpec* find_fmt = nullptr, const FormatSpec* repl_fmt = nullptr, bool by_rows = true);
 
   // ---- Transactions and undo ----
   void Begin(std::string label);  // when nested only the outermost counts
@@ -1635,6 +1639,10 @@ class Document : public formula::SheetResolver {
   // readers meet them in cycle_block_. Without iteration they keep the values they show (a formula just entered shows
   // 0) and circular_cells reports the cycle; with iteration ResolveCycles calculates them in rounds.
   std::unordered_set<uint64_t> cycle_block_;
+  // what read a circular reference and wasn't calculated (no iteration): Excel keeps such a cell uncalculated, so a
+  // later calculation of a formula reading it leaves that formula's value too (measured 2026-12-06: C5 =MAX(C2:C5)+1,
+  // D5 =B5*C5, D6 =SUM(D2:D5); 12.5 typed in D3 leaves D6 at 220). BeginCycles blocks those not calculated again
+  std::vector<uint64_t> cycle_readers_;
   std::vector<uint64_t> cycle_aborted_, cycle_members_;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an

@@ -8717,9 +8717,21 @@ class Range:
             # Range("A1,C1").Formula = "=B1" puts =D1 in C1 (a reference moved off the sheet is #REF!)
             from . import _r1c1
 
+            # Each cell gets the formula moved there from that first cell, so only the cells where a reference leaves the
+            # sheet read #REF! (measured: "=RC[-1]&R[1]C" over B1:D1,A2:D2 makes A2 =#REF!&A3 and B2 =A2&B3). An
+            # area whose two far corners need no #REF! is written at once; another cell by cell (bounded)
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
+            base = rel.count("#REF!")
             for area in self._shown_areas():
-                Range._from(self._sheet, [area])._set(kind, _r1c1.r1c1_to_a1(rel, area[0], area[1]))
+                r1, c1 = min(area[2], _r1c1.MAX_ROWS - 1), min(area[3], _r1c1.MAX_COLS - 1)
+                top = _r1c1.r1c1_to_a1(rel, area[0], area[1], wrap=False)
+                if top.count("#REF!") == base and _r1c1.r1c1_to_a1(rel, r1, c1, wrap=False).count("#REF!") == base \
+                        or (r1 - area[0] + 1) * (c1 - area[1] + 1) > 20000:
+                    Range._from(self._sheet, [area])._set(kind, top)
+                    continue
+                for r in range(area[0], r1 + 1):
+                    for c in range(area[1], c1 + 1):
+                        Range._from(self._sheet, [(r, c, r, c)])._set(kind, _r1c1.r1c1_to_a1(rel, r, c, wrap=False))
             return
         rows, cols = self._nrows(a), a[3] - a[1] + 1
         payload = _to_wire_2d(value, rows, cols)
@@ -8858,9 +8870,11 @@ class Range:
             self._set("formula", conv)
             return
         if isinstance(v, str) and v.startswith("="):
-            # the same R1C1 formula for every area: converted to A1 at each area's upper-left cell; YCGrid offsets the other cells
-            for area in self._shown_areas():
-                Range._from(self._sheet, [area]).Formula = _legacy_at(_r1c1.r1c1_to_a1(v, area[0], area[1]))
+            # converted to A1 at the first area's first cell and written as one formula over every area, which offsets
+            # it from there: a relative reference moved past the sheet's edge is #REF! in the other cells, as Excel 16's
+            # (measured: "=RC[-1]&R[1]C" over A1:B2,D4 makes D4 =#REF!&D5; over each area's own corner it was =C4&D5)
+            areas = self._shown_areas()
+            Range._from(self._sheet, areas).Formula = _legacy_at(_r1c1.r1c1_to_a1(v, areas[0][0], areas[0][1]))
             return
         self._set("formula", v)
 
@@ -9665,7 +9679,8 @@ class Range:
         Returns True, as Excel's Replace does, whether or not anything was replaced."""
         try:
             _rq("range.replace", **self._whole_if_cell()._p(what=str(What), repl=str(Replacement), whole=LookAt == xlWhole,
-                                                           match_case=bool(MatchCase), fmt=_find_format._spec() if SearchFormat else None,
+                                                           match_case=bool(MatchCase), by_columns=SearchOrder == xlByColumns,
+                                                           fmt=_find_format._spec() if SearchFormat else None,
                                                            repl_fmt=_replace_format._spec() if ReplaceFormat else None))
         except ProtectedError:
             pass  # locked cells of a protected sheet: Excel 16 replaces nothing and returns True (measured 2026-11-20)
@@ -9853,6 +9868,9 @@ class Range:
         kind = {-4132: 0, 2: 1, 3: 2}.get(t)
         if kind is None:
             raise ValueError("Type is xlDataSeriesLinear, xlGrowth, xlChronological or xlAutoFill")
+        if Stop is not None and float(Step) == 0 and not Trend:
+            # Excel 16 raises for a step of 0 with a Stop value, of any type (measured 2026-12-06)
+            raise ApplicationDefinedError("DataSeries: the step can't be 0 with a Stop value")
         p = dict(sheet=self._sheet, rect=list(a), by_cols=by_cols, type=kind, unit=max(0, int(Date or 1) - 1), step=float(Step),
                  trend=bool(Trend))
         if Stop is not None:

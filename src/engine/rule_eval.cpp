@@ -783,7 +783,8 @@ bool InTypedList(std::string_view list, std::string_view entry) {
   }
 }
 
-bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message) {
+bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message,
+                   const core::Value* held) {
   auto fail = [&](const std::string& why) {
     if (message) *message = rule.error_message.empty() ? why : rule.error_message;
     return false;
@@ -791,12 +792,14 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
   if (rule.type == model::DvType::Any) return true;
   // a blank with Ignore blank off is checked as 0 (no text): decimal < 5 passes, > 5 fails, a length of 0, a list fails
   // (Excel 16, measured)
-  if (text.empty() && rule.ignore_blank) return true;
+  if ((held ? held->IsEmpty() : text.empty()) && rule.ignore_blank) return true;
   SnapshotEvalHost host(wb);
   const core::CellPos base{rule.ranges.front().r0, rule.ranges.front().c0};
   // the entered value: evaluate it first if it is a formula
   Value v;
-  if (text.empty()) {
+  if (held) {
+    v = *held;
+  } else if (text.empty()) {
     v = Value();
   } else if (text[0] == '=' && text.size() > 1) {
     formula::ParseResult pr = formula::Parse(std::string_view(text).substr(1), core::CellPos{r, c}, &host);
@@ -838,7 +841,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       }
       if (!v.IsNumeric()) {
         // a list of cells matches without case, each cell's text as it shows (Excel 16, measured: "aapl" is in a
-        // list of cells holding AAPL, "MSFT " isn't in one holding MSFT)
+        // list of cells holding AAPL, "MSFT " isn't in one holding MSFT), the entry read as a pattern: * and ? are
+        // wildcards and ~ takes the next character as it is (measured 2026-12-06, data_diff seed 913: a*c, a?? and ?bc
+        // are in a list holding abc, ~q isn't in one holding ~q, ~* is in one holding *)
         const std::string t = Lower(formula::Evaluator::ToText(v));
         for (size_t i = 0; i < items.size(); ++i) {
           // a list of cells: text matches text (the text 3 isn't the number 3) and TRUE matches TRUE; a typed list
@@ -847,9 +852,28 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
           // a blank cell of the list is no item: ="" isn't in it (a cell holding ="" is)
           if (from_cells && i < item_values.size() && item_values[i].IsEmpty()) continue;
           if (from_cells && i < item_values.size() && v.IsBool() != item_values[i].IsBool()) continue;
-          if (Lower(items[i]) == t) return true;
+          if (formula::fn::WildcardMatch(t, Lower(items[i]))) return true;
         }
         return fail(TR("The value isn't in the list."));
+      }
+      // a typed list with an item that isn't a number holds texts: a number is in it when it shows as an item is written
+      // (Excel 16, measured 2026-12-06: 12% and $5 are in "1,12%,$5,8:30,1e3", 0.12, 5 and 1000 aren't; in
+      // "46027,$5,1/2,50%" every item is a number, and 5 and 0.5 are in it). A typed entry shows as typed
+      if (!from_cells) {
+        bool all_numbers = !item_values.empty();
+        for (const Value& iv : item_values) all_numbers = all_numbers && iv.IsNumeric();
+        if (!all_numbers) {
+          std::string shown;
+          if (held || (!text.empty() && text[0] == '=')) {
+            const model::Sheet* sh = wb.SheetById(sheet);
+            const auto& tbl = *wb.styles;
+            shown = DisplayTextOf(v, tbl.NumberFormat(tbl.Get(sh ? sh->GetStyle(r, c) : 0)));
+          } else {
+            shown = text;
+          }
+          if (InTypedList(rule.formula1, shown)) return true;
+          return fail(TR("The value isn't in the list."));
+        }
       }
       // a number or date matches an item of the same value, whatever either looks like (Excel: 1 is in a list
       // showing 1.00, 2024-01-05 in one showing 2024/1/5)

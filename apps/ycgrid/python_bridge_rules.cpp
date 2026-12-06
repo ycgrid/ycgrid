@@ -511,7 +511,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       x.Set("valid", MV::Bool(found));
       return x;
     }
-    x.Set("valid", MV::Bool(!rule || engine::ValidateInput(snap->wb, sheet, r, c, text, *rule, &msg)));
+    // a number comes as itself ("value"): its text read back is cut to 15 digits, and a time in a list of times wasn't in it
+    const core::Value num = core::Value::Number(p.GetDouble("value", 0));
+    x.Set("valid", MV::Bool(!rule || engine::ValidateInput(snap->wb, sheet, r, c, text, *rule, &msg, p.Has("value") ? &num : nullptr)));
     if (!msg.empty()) x.Set("message", MV::Str(msg));
     return x;
   }

@@ -405,6 +405,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An Excel cursor ImGui has no shape for is a `render::GridCursor` value passed to `ImGui::SetMouseCursor` (main.cpp
   shows it); `ui.state()["cursor"]` names the last frame's cursor, so a test hovers and checks it.
 
+- A probe reads the cells it set: a layout written past the rows it reads (B10:C11 read through a grid of seven rows)
+  comes back empty, which looks like Excel clearing it. A test written from such a reading said Merge clears the
+  lines between merged cells, where Excel 16 gives every cell the first cell's right and bottom lines (measured
+  2026-12-06): measure a rule in the cells the probe reads, and print what it wrote beside what it read.
+- A value a cell holds is checked as the value, never written out and read back: the validation of a held 8:30
+  went through its 15-digit General text, read back as another number, and Circle Invalid Data circled a time that
+  is in its list (`ValidateInput`'s `held`).
+
 ### The UI item recorder
 
 - `ui.items` must see what a person sees: when a control can't be found by its label (tabs), fix the recorder, not the
@@ -460,6 +468,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   and its question, Insert Function's description) keeps one height too, or the dialog scrolls and hides its
   buttons; `clipped_windows` names a resizable dialog that shows a scroll bar. Review dialogs by their pictures:
   `YCGRID_DIALOG_SHOTS=<folder>` makes feature_check save one of every dialog it opens.
+- A question or message box fits its contents and can't be resized (`BeginDialog(..., ImGuiWindowFlags_AlwaysAutoResize)`):
+  one that opens while the mouse is down (a formula typo found when a fill-handle drag ended the entry) took the drag
+  as a resize of its own edge and shrank to its title bar, unanswerable (chaos seed 9496).
 - `SameLine(x)` inside `BeginGroup` counts from the group's start, not the window's: label / box rows that must line
   up are laid out without groups.
 - A failed ImGui check (`IM_ASSERT`) only prints in a release build and stops a debug build: tests read
@@ -838,6 +849,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the one place a move is made, never a copy of it in the editor (Ctrl+Home moved the caret, Shift+Right moved one
   cell and the next typing went into the wrong cell).
 
+- What the grid noted while drawing (the active cell's shown text, `GridView::active_shown`) names the cell it was
+  drawn for, and a reader checks it: an active cell a filter hides isn't drawn, and Increase Decimal took the text
+  of the cell active before it (2.25) and gave 0.000 where Excel gives 0.0 (data_diff seed 913). A frame count alone
+  says when it was drawn, not what.
+
 ### Engine, commands and the file format
 
 - What only one workbook per YCGrid makes global (the 1904 date system, `formula::SetDate1904`; the calculation's
@@ -912,6 +928,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the value it was copied with, and what reads the cycle isn't calculated either (`cycle_block_`) and keeps its value
   (Excel 16, measured 2026-11-15: COUNTA, SUM and COUNT over their own cell are 0, ROWS isn't a cycle); otherwise
   each calculation read its own last value and `=C1+1` grew by one every time.
+  It stays uncalculated at the later calculations too (`cycle_readers_`): a formula reading such a reader keeps its
+  value when another of its inputs changes (D6 =SUM(D2:D5) over D5 =B5*C5 kept 220 after D3 changed, Excel 16
+  measured); YCGrid blocked the readers for one calculation only, and a replay passed while the edit happened to be
+  calculated with the step before it (basics rand_043). A rule about a cycle is measured over two edits, not one.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed

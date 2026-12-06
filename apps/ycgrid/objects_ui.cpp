@@ -6975,7 +6975,9 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   uint32_t cat_n = by_rows ? guess.header : guess.labels;
   // a scatter or bubble chart of numbers alone takes its first column (row) for X
   // (a text in that line keeps it a series: n/a, 2021 over 2021, 12.5 is two series without X, Excel 16 measured 2026-12-03)
-  if (engine::IsScatterType(type) && type != ChartType::Bubble && cat_n == 0 && C > 1) {
+  // (series of one point have no X line: a scatter of A1:B1 is two series at X 1, its X axis 0 to 1.2; Excel 16,
+  // measured 2026-12-06, data_diff seed 913)
+  if (engine::IsScatterType(type) && type != ChartType::Bubble && cat_n == 0 && C > 1 && R > d0 + 1) {
     bool text = false;
     for (uint32_t i = d0; i < R && !text; ++i) text = sh.GetValue(row_of(i, 0), col_of(i, 0)).IsString();
     if (!text) cat_n = 1;

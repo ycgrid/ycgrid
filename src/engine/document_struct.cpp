@@ -271,6 +271,10 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   std::vector<uint64_t> kept_cycles;
   for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : again_old).push_back(k);
   circular_cells.clear();
+  // so is what read them (calculated again, it meets the cycle again and keeps its value)
+  std::vector<uint64_t> kept_readers;
+  for (uint64_t k : cycle_readers_) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_readers : again_old).push_back(k);
+  cycle_readers_.clear();
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
   again_old.insert(again_old.end(), pending_.begin(), pending_.end());
@@ -742,6 +746,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     uint32_t r, c;
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) circular_cells.push_back(Key(KeySheet(k), r, c));
+  }
+  for (uint64_t k : kept_readers) {
+    uint32_t r, c;
+    const Sheet* fsh = S(KeySheet(k));
+    if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
   }
   MarkAllVolatileDirty();
   // what the shift did to a filter (ShiftSheet): its rows shown when it went, filtered again without a deleted criterion

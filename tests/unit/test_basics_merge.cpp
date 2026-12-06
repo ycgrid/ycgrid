@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <string>
+#include <tuple>
 
 using yc::core::Rect;
 namespace model = yc::model;
@@ -213,6 +214,72 @@ TEST_CASE("Basics merge: All Borders then Merge leaves the outline, and UnMerge 
   CHECK(StyleAt(t, "D4").border[model::kBottom] == model::BorderSide{model::LineStyle::Medium, 0xFFFF0000});
 }
 
+TEST_CASE("Basics merge: the value cell's right and bottom lines go to every cell when it has none on its left or top (Excel 16, measured 2026-12-06)") {
+  // measured by the ribbon's Merge Cells and Range.Merge alike (data_diff seed 913 and 35 layouts)
+  struct Case {
+    const char* edges;  // A1's lines before A1:C3 is merged
+    const char* each;   // every cell's after
+  };
+  for (const Case& c : {Case{"R", "R"}, Case{"B", "B"}, Case{"RB", "RB"}, Case{"L", ""}, Case{"T", ""}, Case{"LR", ""}, Case{"TB", ""}}) {
+    INFO(c.edges);
+    yctest::Doc t;
+    t.Set("A1", "v");
+    for (const char* e = c.edges; *e; ++e) Line(t, "A1", *e == 'L' ? model::kLeft : *e == 'T' ? model::kTop : *e == 'R' ? model::kRight : model::kBottom);
+    REQUIRE(t.d.Merge(t.sheet(), R("A1:C3")));
+    for (const char* a : {"A1", "B2", "C3", "C1", "A3"}) CHECK(Lines(t, a) == c.each);
+  }
+  // another cell's lines go, whatever they are: B1's bottom beside A1's right leaves the right lines only
+  yctest::Doc t;
+  t.Set("A1", "v");
+  Line(t, "A1", model::kRight);
+  Line(t, "B1", model::kBottom);
+  REQUIRE(t.d.Merge(t.sheet(), R("A1:C3")));
+  CHECK(Lines(t, "B1") == "R");
+  CHECK(Lines(t, "C3") == "R");
+  // a line on the outline doesn't spread: A1's bottom over A1:D1, A1's right over A1:A6; nor one whose side of the
+  // outline differs: A1's right over A1:D6 beside D1's own right line
+  for (const auto& [edge, area, other] : {std::tuple{model::kBottom, "A1:D1", ""}, std::tuple{model::kRight, "A1:A6", ""},
+                                         std::tuple{model::kRight, "A1:D6", "D1"}}) {
+    yctest::Doc u;
+    u.Set("A1", "v");
+    Line(u, "A1", edge);
+    if (*other) Line(u, other, edge);
+    REQUIRE(u.d.Merge(u.sheet(), R(area)));
+    INFO(area << " " << other);
+    CHECK(Lines(u, "A1").empty());
+    CHECK(Lines(u, "A2").empty());
+  }
+  // nor while any line shows on the outline, another cell's own or a facing one outside (measured 2026-12-06,
+  // data_diff case 1312: B2's thick left line beside A1:A2 kept A1's double bottom from spreading)
+  struct Other {
+    int edge;           // A1's line
+    const char* cell;   // another line
+    int other;
+    const char* area;
+  };
+  for (const Other& o : {Other{model::kBottom, "B2", model::kLeft, "A1:A2"}, Other{model::kBottom, "A3", model::kTop, "A1:A2"},
+                         Other{model::kBottom, "A2", model::kRight, "A1:A2"}, Other{model::kBottom, "A2", model::kLeft, "A1:A2"},
+                         Other{model::kBottom, "C2", model::kLeft, "A1:B2"}, Other{model::kBottom, "B1", model::kTop, "A1:B2"},
+                         Other{model::kRight, "B3", model::kTop, "A1:B2"}, Other{model::kRight, "B2", model::kBottom, "A1:B2"},
+                         Other{model::kRight, "A2", model::kBottom, "A1:B2"}}) {
+    yctest::Doc u;
+    u.Set("A1", "v");
+    Line(u, "A1", o.edge);
+    Line(u, o.cell, o.other);
+    REQUIRE(u.d.Merge(u.sheet(), R(o.area)));
+    INFO(o.area << " " << o.cell);
+    CHECK(Lines(u, "A1").empty());
+    CHECK(Lines(u, "A2").empty());
+  }
+  // a line between the merged cells is no line on the outline: B2's left inside A1:B3 leaves A1's bottom spreading
+  yctest::Doc v;
+  v.Set("A1", "v");
+  Line(v, "A1", model::kBottom);
+  Line(v, "B2", model::kLeft);
+  REQUIRE(v.d.Merge(v.sheet(), R("A1:B3")));
+  for (const char* a : {"A1", "B2", "A3", "B3"}) CHECK(Lines(v, a) == "B");
+}
+
 TEST_CASE("Basics merge: a side whose cells differ loses its line (Excel 16, measured)") {
   yctest::Doc t;
   // a box around the upper-left cell only: every side is partly drawn, so nothing is left
@@ -239,13 +306,14 @@ TEST_CASE("Basics merge: a side whose cells differ loses its line (Excel 16, mea
   CHECK(Lines(t, "C7").empty());
   CHECK(Lines(t, "B8") == "L");
   CHECK(Lines(t, "C8").empty());
-  // edges between the merged cells go
+  // the first cell's right and bottom lines, without one on its left or top, go to every cell (Excel 16, measured
+  // 2026-12-06 with and without a value: this layout was written down as "edges between the merged cells go")
   Line(t, "B10", model::kRight);
   Line(t, "B10", model::kBottom);
   Line(t, "C10", model::kBottom);
   Line(t, "B11", model::kRight);
   REQUIRE(t.d.Merge(t.sheet(), R("B10:C11")));
-  for (const char* a : {"B10", "C10", "B11", "C11"}) CHECK(Lines(t, a).empty());
+  for (const char* a : {"B10", "C10", "B11", "C11"}) CHECK(Lines(t, a) == "RB");
   // 1x3: top on all three stays, the bottom of the middle one goes, the two ends stay
   Line(t, "B13", model::kTop);
   Line(t, "C13", model::kTop);
