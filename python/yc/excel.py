@@ -9278,6 +9278,10 @@ class Range:
         if len(shown) != len(self._areas):
             return Range._from(self._sheet, shown).Delete(Shift)
         areas = self._areas_last_first()
+        # shifted left, the rightmost first: a cell to the left of another area in its rows would take that area's cells
+        # before they go (Excel 16, measured 2026-12-07, macro_diff seed 493: B1:G3,A3 left empties A3; A3 first took 1)
+        if len(areas) > 1 and all(self._shift_mode(a, Shift, False) in ("left", "left_auto") for a in areas):
+            areas = sorted(areas, key=lambda a: (a[1], a[0]), reverse=True)
         self._no_lines_through_table(areas, Shift, False)
         # several areas of whole rows or columns: each is asked before any is deleted, as Excel 16 refuses them all at
         # once (measured 2026-11-28: EntireRow.Delete of B2:C3,E5 through an array in G2:G4 deletes nothing; row 5 was
@@ -9315,6 +9319,10 @@ class Range:
             if _rq("app.cut_copy_mode") and _rq("cells.insert_copied", sheet=self._sheet, rect=list(a),
                                                   mode=self._shift_mode(a, Shift, True).replace("_auto", "")):
                 return
+        # shifted right, the rightmost first, as Delete shifted left (Excel 16, measured 2026-12-07: B1:C3,A3 right puts
+        # A3's a in B3 and leaves D3 empty)
+        if len(areas) > 1 and all(self._shift_mode(a, Shift, True) in ("right", "right_auto") for a in areas):
+            areas = sorted(areas, key=lambda a: (a[1], a[0]), reverse=True)
         self._no_lines_through_table(areas, Shift, True)
         if len(areas) > 1:  # each asked first, as Delete
             for a in areas:
