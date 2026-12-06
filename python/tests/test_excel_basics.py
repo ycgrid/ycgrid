@@ -71,6 +71,10 @@ KEPT_ON_PURPOSE: dict[str, str] = {
     # Excel cuts at its last row (I2:I1048576 stays, I1048576 is #REF!) moves down with the rows in YCGrid
     "edge_insert_rows_range": "rows inserted: =SUM(I2:I1048576) and =I1048576+1 move to row 1048577, past Excel's last row",
 }
+
+# A cycle a script closes is calculated with the writes before it or after them by when the engine gets to it: such a
+# case agrees with Excel now and then in a busy replay (rand_058 did once beside 21 other jobs) and isn't fixed by that
+BY_TIMING = {cid for cid, why in KEPT_ON_PURPOSE.items() if why.startswith("a cycle closed by a script")}
 EXPECTED_DIFFERENCES = {**KNOWN_DIFFERENCES, **KEPT_ON_PURPOSE}
 
 
@@ -281,7 +285,7 @@ class ExcelBasicsTest(unittest.TestCase):
             ran += 1
             if d:
                 diffs[c["id"]] = d
-            elif c["id"] in expected:
+            elif c["id"] in expected and c["id"] not in BY_TIMING:
                 agreeing_known.append(c["id"])
         elapsed = time.time() - t0
         dump = os.environ.get("YC_BASICS_DUMP")
