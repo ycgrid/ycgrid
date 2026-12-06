@@ -147,7 +147,7 @@ void OpenCreate(AppState& s, const std::string& style) {
   }
   Rect r = SelRect(s);
   if (r.IsCell()) {
-    r = engine::ListRegion(*sh, r.r0, r.c0);
+    r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     if (LastRowIsTotals(s.snap->wb, s.focus_sheet, *sh, r)) r.r1 -= 1;
   }
   TablesUi& u = T();
@@ -339,7 +339,7 @@ const model::Table* TableStylePreview(AppState& s, const std::string& hovered) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return nullptr;
     Rect r = SelRect(s);
-    if (r.IsCell()) r = engine::ListRegion(*sh, r.r0, r.c0);
+    if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     if (r.Count() > 1000000) return nullptr;
     preview = model::Table{};
     preview.range = r;

@@ -24,7 +24,7 @@ core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
 // region without the blank row and column the cell itself adds beside the list, the cell alone when nothing is there
 // (Excel 16, measured 2026-12-02: A3, B2, E9... around B3:D8 all take B3:D8). Taken with them, Remove Duplicates compared the
 // blank column and emptied every row, and a sort took the blank row for the header
-core::Rect ListRegion(const model::Sheet& s, uint32_t r, uint32_t c);
+core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& s, uint32_t r, uint32_t c);
 // whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
 // rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);

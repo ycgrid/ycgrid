@@ -338,7 +338,7 @@ bool CellParts(AppState& s, ShotWhat what, std::vector<ImagePart>* parts, std::s
       Rect r = SelRect(s);
       if (r.Count() <= 1) {  // one cell: its table, else its data region
         if (const model::Table* t = TableAt(*sh, r.r0, r.c0)) r = t->range;
-        else r = engine::ListRegion(*sh, r.r0, r.c0);
+        else r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
       }
       r.r1 = std::min(r.r1, sh->row_limit - 1);
       add(*sh, r, false);
@@ -348,7 +348,7 @@ bool CellParts(AppState& s, ShotWhat what, std::vector<ImagePart>* parts, std::s
     case ShotWhat::Table: {
       const Rect sel = SelRect(s);
       const model::Table* t = TableAt(*sh, sel.r0, sel.c0);
-      const Rect r = t ? t->range : engine::ListRegion(*sh, sel.r0, sel.c0);
+      const Rect r = t ? t->range : engine::ListRegion(*s.snap->wb.styles, *sh, sel.r0, sel.c0);
       add(*sh, r, false);
       *label = t ? t->name : sh->name + "!" + core::RectA1(r);
       return true;

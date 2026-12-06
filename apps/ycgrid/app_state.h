@@ -1036,7 +1036,7 @@ std::string AreasAddress(const model::Workbook& wb, uint32_t sheet, const std::v
 bool ResolveAreasText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, std::vector<Rect>* areas);
 // a new chart type; treemaps / sunbursts lay out the source range again, waterfall / funnel charts show their values
 void ChangeChartType(const model::Workbook& wb, model::ChartObj& c, model::ChartType t);
-Rect ExpandToRegion(const model::Sheet& sh, Rect r);
+Rect ExpandToRegion(const model::StyleTable& styles, const model::Sheet& sh, Rect r);
 void DrawChartBody(AppState& s, uint32_t sheet, const model::ChartObj& ch, const ImVec2& pos, const ImVec2& size, bool allow_input, float font_scale = 1.0f);
 bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect, int depth = 0);
 // the selected chart and its selected element (a model::ChartElem; series: its index); false when none is selected

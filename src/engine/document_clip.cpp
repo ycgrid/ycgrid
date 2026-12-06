@@ -2793,6 +2793,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     // runs of texts of one series among other cells ([Item10, Item2, a99] -> Item18 above, a98): each run goes on by
     // its own step, as numbers do (Item1, Item1 repeat)
     std::vector<TextSeries> text_runs;
+    constexpr int kTextRunRepeats = -2;  // in a run of texts that repeats
     std::vector<int> text_run_of(n, -1);
     std::vector<double> text_run_pos(n, 0), text_run_len(n, 0);
     if (!plan && !all_num && type < 5) {
@@ -2808,10 +2809,15 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           }
           if (j - i >= 2) {
             std::vector<const ClipCell*> items(seq.begin() + i, seq.begin() + j);
-            LaneTextSeries(items, &ts);
-            text_runs.push_back(ts);
+            std::vector<double> tpos;
+            LaneTextSeries(items, &ts, &tpos);
+            // a run whose numbers aren't evenly spaced repeats, as a lane of them alone does (Excel 16, measured
+            // 2026-12-06, data_diff seed 916: Jan, Item7, Item1, Item7 fills Feb, Item7, Item1, Item7)
+            double even_step = 0;
+            const bool even = Evenly(tpos, &even_step);
+            if (even) text_runs.push_back(ts);
             for (uint32_t k2 = i; k2 < j; ++k2) {
-              text_run_of[k2] = static_cast<int>(text_runs.size()) - 1;
+              text_run_of[k2] = even ? static_cast<int>(text_runs.size()) - 1 : kTextRunRepeats;
               text_run_pos[k2] = k2 - i;
               text_run_len[k2] = j - i;
             }
@@ -2930,6 +2936,8 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           // data_diff seed 915), not its seeds again
           const double y = (std::isnan(run_fit[k]) ? base.value.number() : run_fit[k]) + run_step[k] * static_cast<double>(rounds);
           v = Value::Number(kinds[k] == FillKind::Time ? WrapTime(y) : y);
+        } else if (text_run_of[k] == kTextRunRepeats) {
+          // the seed again
         } else if (text_run_of[k] >= 0) {
           const TextSeries& ts = text_runs[static_cast<size_t>(text_run_of[k])];
           v = Value::String(TextSeriesAt(ts, text_run_pos[k] + text_run_len[k] * static_cast<double>(rounds)));

@@ -522,7 +522,7 @@ DataRange FindDataRange(AppState& s) {
     }
   }
   if (sel.IsCell()) {
-    out.rect = engine::ListRegion(*sh, sel.r0, sel.c0);
+    out.rect = engine::ListRegion(*s.snap->wb.styles, *sh, sel.r0, sel.c0);
     out.header = GuessHeader(s, *sh, out.rect);
     return out;
   }

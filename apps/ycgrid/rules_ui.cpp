@@ -1275,7 +1275,7 @@ void RegisterRuleCommands(AppState& s) {
     // one blank cell beside a list filters the list (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
     if (one) {
       const Rect cell = r;
-      r = engine::ListRegion(*sh, cell.r0, cell.c0);
+      r = engine::ListRegion(*s.snap->wb.styles, *sh, cell.r0, cell.c0);
       // a cell of a dynamic array's spill: its columns, from its first row down to the list's last (Excel 16, measured by
       // keys 2026-12-05 over 20 cases, key_diff seed 7912: =A1:A2 spilled in F2:F3 beside B2:E6 filters F2:F6, in E7:E8
       // under it E7:E8; an array entered with Ctrl+Shift+Enter is a list of its own as before)

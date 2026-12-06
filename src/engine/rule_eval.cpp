@@ -306,6 +306,13 @@ void CondFormatEval::BuildStats(Prepared& p) {
   st.built_at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const model::CfRule& rule = *p.rule;
   const bool need_counts = rule.type == CfType::Unique;
+  // blank cells are never unique nor duplicates themselves, but each counts as an empty text: ="" beside a blank cell
+  // is a duplicate, alone it is unique (Excel 16, measured 2026-12-06, data_diff seed 916)
+  uint64_t area = 0, filled = 0;
+  for (const Rect& rr : rule.ranges) {
+    const uint64_t r1 = std::min<uint64_t>(rr.r1, sh_->row_limit - 1), c1 = std::min<uint64_t>(rr.c1, sh_->col_limit - 1);
+    if (r1 >= rr.r0 && c1 >= rr.c0) area += (r1 - rr.r0 + 1) * (c1 - rr.c0 + 1);
+  }
   for (const Rect& rr : rule.ranges) {
     Rect r = rr;
     if (!sh_->has_used) break;
@@ -316,9 +323,12 @@ void CondFormatEval::BuildStats(Prepared& p) {
       ++st.cells;
       if (v.IsNumeric()) st.nums.push_back(v.AsDouble());
       else if (v.IsError()) ++st.errors;
-      if (need_counts && !v.IsEmpty()) ++st.counts[KeyOf(v)];
+      if (need_counts && !v.IsEmpty()) ++st.counts[KeyOf(v)], ++filled;
       return true;
     });
+  }
+  if (need_counts && area > filled) {
+    if (auto it = st.counts.find(KeyOf(Value::String(""))); it != st.counts.end()) it->second += static_cast<int>(std::min<uint64_t>(area - filled, 1u << 30));
   }
   std::sort(st.nums.begin(), st.nums.end());
   if (!st.nums.empty()) {
