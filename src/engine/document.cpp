@@ -2107,13 +2107,22 @@ void Document::ResolveCycles() {
     const bool settled = !settled_keys.empty();
     if (settled) {
       // what was set aside with it waits again; what reads a cycle still reported is set aside again
+      // (without marking what reads it again: that was set aside with it, or doesn't read it. Marked, it took the
+      // anchors just settled that read it, they met each other again, and each pass set it aside once more: B4
+      // =TRANSPOSE(A1:B2) under B2's VLOOKUP over A1:C9 with {=A1:B3*2} in B7:C8 was never calculated, 64 passes
+      // after Undo; doc_fuzz --more seed 24012051213)
       const std::unordered_set<uint64_t> still(members.begin(), members.end());
+      std::unordered_set<uint64_t> again;
       for (const uint64_t k : cells) {
         if (still.count(k) || settled_keys.count(k)) continue;
         cycle_block_.erase(k);
         const Sheet* cs = S(KeySheet(k));
-        if (cs && cs->GetFormula(KeyRow(k), KeyCol(k))) AddPending(k);
+        if (cs && cs->GetFormula(KeyRow(k), KeyCol(k))) {
+          AddPending(k);
+          again.insert(k);
+        }
       }
+      if (!again.empty()) std::erase_if(new_pending_, [&](uint64_t k) { return again.count(k) > 0; });
     }
     // reported, in the order found (the status bar names the first one); what read them stays uncalculated
     {

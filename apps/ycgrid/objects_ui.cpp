@@ -6886,27 +6886,20 @@ ChartGuess GuessChart(const model::Workbook& wb, const model::Sheet& sh, const s
   auto labels = [&](uint32_t n, bool alone, auto&& at) -> uint32_t {
     if (n < 2) return 0;
     const Kind last = at(n - 1);
-    if (alone && at(0) == Blank) return 1;
-    if (last == Text) {
-      if (alone) {
-        for (uint32_t i = 0; i < n; ++i) {
-          if (at(i) != Text && at(i) != Date) return 0;
-        }
-      }
-      return n - 1;
+    // one row (column) alone: its leading blanks are the series' name, and one that starts with a number is all values;
+    // otherwise a number among the labels doesn't matter (a, 10, b, 20 is named a, 10, b: Excel 16, measured 2026-12-07
+    // over every line of four numbers, texts and blanks, data_diff seed 919)
+    if (alone && at(0) == Blank) {
+      uint32_t b = 1;
+      while (b < n - 1 && at(b) == Blank) ++b;
+      return at(b) == Blank ? 1 : b;  // a line of blanks only is named by its first cell
     }
+    if (alone && at(0) != Text && at(0) != Date) return 0;
+    if (last == Text) return n - 1;
     for (uint32_t i = n - 1; i-- > 0;) {
       const Kind k = at(i);
-      if (k == Text || (k == Date && last != Date)) {
-        // one row (column) alone: only texts and dates in front of the values are labels; a number before the text
-        // makes the whole line values (10, a, 5 is one series of three points: Excel 16, measured 2026-12-03)
-        if (alone) {
-          for (uint32_t h = 0; h <= i; ++h) {
-            if (at(h) != Text && at(h) != Date) return 0;
-          }
-        }
-        return i + 1;
-      }
+      // (10, a, 5 alone is one series of three points: Excel 16, measured 2026-12-03)
+      if (k == Text || (k == Date && last != Date)) return i + 1;
     }
     return 0;
   };
