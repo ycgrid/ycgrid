@@ -629,7 +629,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   }
   m->columns = std::move(cols);
   SyncTableHeaders(sheet);
-  if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == old) M(sheet)->autofilter.mut().range = rect;
+  FollowTableFilter(sheet, id, old);
   if (move_totals) Paste(sheet, rect.r1, keep_c0, totals);
   // calculated columns continue into the new data rows (Excel's Resize fills them), and so do the formats a column's
   // rows share (Excel 16, measured 2026-12-02)
@@ -1141,6 +1141,18 @@ void Document::GrowTablesOver(uint32_t sheet, const Rect& w) {
   }
 }
 
+void Document::FollowTableFilter(uint32_t sheet, uint32_t id, const Rect& was) {
+  const Sheet* s = S(sheet);
+  const Table* t = TableById(sheet, id);
+  if (!s || !t || !s->autofilter->on) return;
+  Table then = *t;
+  then.range = was;
+  if (!TableOwnsSheetFilter(*s, then)) return;
+  // lesson-ok: table-filter the one place that asks, once the table's ownership is known
+  const Rect now = s->autofilter->range == was ? t->range : TableFilterRange(*t);
+  if (!(s->autofilter->range == now)) M(sheet)->autofilter.mut().range = now;
+}
+
 void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool keep_formats) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || ProtectionApplies(sheet)) return;
@@ -1236,7 +1248,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     Table* m = MutTable(sheet, id);
     m->range = nr;
     m->columns.resize(nr.Cols());
-    if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == old) M(sheet)->autofilter.mut().range = nr;
+    FollowTableFilter(sheet, id, old);
     SyncTableHeaders(sheet);
     // the cells written that it grows over take the formats of its cells beside them (the last row's, the last
     // column's), over a format of their own, once the header row is text; the other cells it takes in keep theirs
@@ -1522,7 +1534,7 @@ bool Document::TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index) {
       Rect nr = old;
       nr.r1 = nr.r0;
       MutTable(sheet, id)->range = nr;
-      if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == old) M(sheet)->autofilter.mut().range = nr;
+      FollowTableFilter(sheet, id, old);
       RebuildAll();
       changes_.push_back(CellChange{sheet, old, kSrcUser});
       wb_.dirty = true;
@@ -1563,7 +1575,7 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
     m->range = nr;
     m->columns.resize(moved.Cols());
     m->columns.insert(m->columns.begin(), model::TableColumn{});
-    if (S(sheet)->autofilter->on && S(sheet)->autofilter->range == moved) M(sheet)->autofilter.mut().range = nr;
+    FollowTableFilter(sheet, id, moved);
     RebuildAll();
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     wb_.dirty = true;

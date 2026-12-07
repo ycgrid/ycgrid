@@ -3664,6 +3664,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const MV& x : e->a) edges.push_back(x.s);
     }
     const model::BorderSide side{static_cast<model::LineStyle>(p.GetInt("style")), static_cast<uint32_t>(p.GetInt("color"))};
+    // the Borders collection (Range.Borders.LineStyle = ...) sets the range's own lines and leaves the cells around it
+    // theirs: A1's bottom line stays under Range("A2").Borders.LineStyle = xlNone, and a double one under xlContinuous,
+    // where Borders(xlEdgeTop) of A2 takes it away (Excel 16, measured 2026-12-08, macro_diff seed 515)
+    const bool own = p.GetBool("own", false);
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       for (const Rect& r0 : areas) {
@@ -3686,7 +3690,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (lines_down && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1 && r.r0 != r.r1) return;
           if (lines_across && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1 && r.c0 != r.c1) return;
           d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
-          if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}});
+          if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}}, own ? &r : nullptr);
         };
         for (const auto& e : edges) {
           if (e == "left") {
@@ -3702,10 +3706,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kLeft] = x.border[model::kRight] = side; });
           } else if (e == "inside_v" && r.c1 > r.c0) {
             set(Rect{r.r0, r.c0, r.r1, r.c1 - 1}, model::kRight);
+            // the collection's inside lines are every cell's, on both sides: A3 keeps its top when A2's lines go after
+            // Range("A1:B3").Borders.LineStyle = xlContinuous (Excel 16, measured 2026-12-08)
+            if (own) set(Rect{r.r0, r.c0 + 1, r.r1, r.c1}, model::kLeft);
           } else if (e == "inside_h" && r.r0 == 0 && r.r1 == row_lim - 1) {
             d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kTop] = x.border[model::kBottom] = side; });
           } else if (e == "inside_h" && r.r1 > r.r0) {
             set(Rect{r.r0, r.c0, r.r1 - 1, r.c1}, model::kBottom);
+            if (own) set(Rect{r.r0 + 1, r.c0, r.r1, r.c1}, model::kTop);
           } else if (e == "diag_down") {
             set(r, model::kDiagDown);
           } else if (e == "diag_up") {

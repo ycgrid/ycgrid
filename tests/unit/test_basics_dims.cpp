@@ -413,6 +413,39 @@ TEST_CASE("borders over the whole sheet and whole columns are set in a moment, o
   CHECK(side2("K5", yc::model::kBottom) == LS::Thin);
 }
 
+TEST_CASE("the border presets over whole columns or rows leave the sheet's far edge alone, as Excel's") {
+  // Excel 16 (measured 2026-12-08 through ExecuteMso, key_diff seed 7942): B:C or 3:4 under A1:D6 given Outside, Thick
+  // Outside, Top and Bottom or Right Border get no bottom line in row 1,048,576 and no right line in column XFD, and the
+  // used range stays A1:D6 (Ctrl+Shift+7 over column A took Ctrl+End to D1048576); All Borders draws there (the lines'
+  // own styles)
+  using yc::engine::BorderPreset;
+  using LS = yc::model::LineStyle;
+  for (const BorderPreset p : {BorderPreset::Outside, BorderPreset::ThickOutside, BorderPreset::TopBottom, BorderPreset::Bottom, BorderPreset::Right}) {
+    for (const bool cols : {true, false}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      for (const char* a : {"A1", "D6"}) t.Set(a, "1");
+      const uint32_t lr = t.d.S(sh)->row_limit - 1, lc = t.d.S(sh)->col_limit - 1;
+      const yc::core::Rect sel = cols ? yc::core::Rect{0, 1, lr, 2} : yc::core::Rect{2, 0, 3, lc};
+      t.d.SetBorders(sh, sel, p, LS::Thin, 0);
+      auto side = [&](uint32_t r, uint32_t c, int e) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).border[e].style; };
+      INFO(static_cast<int>(p) << (cols ? " B:C" : " 3:4"));
+      if (cols) CHECK(side(lr, 1, yc::model::kBottom) == LS::None);
+      else CHECK(side(2, lc, yc::model::kRight) == LS::None);
+      yc::core::Rect u;
+      REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+      CHECK(u == yctest::Doc::Range("A1:D6"));
+      if (p == BorderPreset::Outside && cols) CHECK(side(0, 1, yc::model::kTop) == LS::Thin);
+      if (p == BorderPreset::Outside && !cols) CHECK(side(2, 0, yc::model::kLeft) == LS::Thin);
+    }
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t lr = t.d.S(sh)->row_limit - 1;
+  t.d.SetBorders(sh, yc::core::Rect{0, 1, lr, 2}, BorderPreset::All, LS::Thin, 0);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(lr, 1)).border[yc::model::kBottom].style == LS::Thin);
+}
+
 TEST_CASE("a page layout over the whole sheet makes its first pages only, in a moment") {
   // basics seq277302: a value typed into XFD1048576 in Page Layout view laid the used range out over tens of millions
   // of pages at every edit (18 s each, gigabytes)

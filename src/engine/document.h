@@ -607,7 +607,10 @@ class Document : public formula::SheetResolver {
   void ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   void ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(model::Style&)>& fn, bool marks_used = true);
   // after the sides of a rectangle's cells were set: what the cells across those edges had there goes
-  void ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides);
+  // (within: only the facing edges inside it; the object model's Borders collection leaves the cells around the range
+  // their own lines, Excel 16 measured)
+  void ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides,
+                          const Rect* within = nullptr);
   void SetBorders(uint32_t sheet, const Rect& rect, BorderPreset preset, model::LineStyle line = model::LineStyle::Thin, uint32_t color = 0);
   // property: Range.MergeCells = True (Excel 16, measured): the first value still goes to the upper-left cell, which
   // keeps its own formats; the other cells go back to Normal (Merge gives them all the value cell's formats)
@@ -1217,6 +1220,10 @@ class Document : public formula::SheetResolver {
   bool entry_format = false;
   void EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt);
   void GrowDeferredTables();
+  // The sheet's AutoFilter that is table `id`'s buttons follows the table, whose range was `was` (call it once the table
+  // has its new range). Each place that resized a table had compared the filter with the old range only, and a filter
+  // above a totals row kept its columns when the table grew one (key_diff seed 7943)
+  void FollowTableFilter(uint32_t sheet, uint32_t id, const Rect& was);
   // after a paste, a move or a fill wrote `w` (as high and wide as it wrote): the table it leaves past the last row or
   // column grows over it, as over a write there (Excel 16, 50 pastes, cuts and fills measured 2026-12-01)
   void GrowTablesOver(uint32_t sheet, const Rect& w);

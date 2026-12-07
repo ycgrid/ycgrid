@@ -423,7 +423,8 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
 
 // the line between two cells is one (Excel): an edge just set takes the place of what the cell across it had there, inside
 // the rectangle too when only one of its two sides was set. B1's thin bottom line stayed under B2's new medium top
-void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides) {
+void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides,
+                                  const Rect* within) {
   const Sheet* s = S(sheet);
   if (!s) return;
   const int64_t row_lim = s->row_limit, col_lim = s->col_limit;
@@ -435,6 +436,10 @@ void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vect
     }
     r0 = std::max<int64_t>(r0, 0), c0 = std::max<int64_t>(c0, 0);
     r1 = std::min(r1, row_lim - 1), c1 = std::min(c1, col_lim - 1);
+    if (within) {
+      r0 = std::max<int64_t>(r0, within->r0), c0 = std::max<int64_t>(c0, within->c0);
+      r1 = std::min<int64_t>(r1, within->r1), c1 = std::min<int64_t>(c1, within->c1);
+    }
     if (r0 > r1 || c0 > c1) return;
     ModifyStyle(sheet, Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)},
                 [edge, now](Style& st) {
@@ -471,8 +476,11 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
   // there, cells across to the last column no right one: Excel 16 leaves D1048576's bottom empty
   // under BorderAround over D5:D1048576, and its used range ends at row 4 (measured 2026-12-05, key_diff seed 7908:
   // Ctrl+Shift+7 there sent End, Home to D1048576). One cell or a few rows down there are cells of their own
-  const bool lines_down = rc.r1 == s->row_limit - 1 && rc.r0 > 0 && rc.Rows() > rc.r0 && rc.c1 < s->col_limit - 1;
-  const bool lines_across = rc.c1 == s->col_limit - 1 && rc.c0 > 0 && rc.Cols() > rc.c0 && rc.r1 < s->row_limit - 1;
+  // Whole columns and rows too: B:C or 3:4 given Outside get no line in row 1,048,576 or column XFD, and the used range
+  // stays (measured 2026-12-08 through ExecuteMso, key_diff seed 7942: Ctrl+Shift+7 over column A took Ctrl+End to
+  // D1048576)
+  const bool lines_down = rc.r1 == s->row_limit - 1 && rc.Rows() > rc.r0 && rc.c1 < s->col_limit - 1;
+  const bool lines_across = rc.c1 == s->col_limit - 1 && rc.Cols() > rc.c0 && rc.r1 < s->row_limit - 1;
   auto apply = [&](const Rect& a, Sides sides) {
     if (a.r0 > a.r1 || a.c0 > a.c1) return;
     const bool strip_h = a.r0 == a.r1 && (a.r0 == rc.r0 || a.r0 == rc.r1) && rc.r0 != rc.r1;

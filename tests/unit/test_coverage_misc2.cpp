@@ -119,6 +119,22 @@ TEST_CASE("Go To Special: a cell found inside a merged cell brings all of it, as
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("B2:C4")});
 }
 
+TEST_CASE("Go To Special's blanks stop at the cells the sheet uses now, not at where cells once were") {
+  // macro_diff seed 516: after Fill Right over column D the sheet's grow-only estimate of its used range reached the
+  // last row, and the blanks of D:D were D6:D1000004 (cut at a million cells) where Excel 16 gives the list's own
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "2");
+  t.Set("A3", "3");
+  t.Set("B3", "4");
+  t.Set("B900000", "x");
+  t.d.ClearContents(sh, yctest::Doc::Range("B900000"));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::SpecialCells(s, Rect{0, 1, s.row_limit - 1, 1}, Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("B2")});
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:B3"), Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("A2:B2")});
+}
+
 TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (Excel 16, macro_diff seed 402)") {
   // the list A1:D6, =B2*2 in E2:E6, D1:E5 merged: the constants are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,$A$5:$C$5,$A$6:$D$6;
   // joined into the rows, they overlapped once selected and Selection.Insert refused them

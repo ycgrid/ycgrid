@@ -1213,3 +1213,28 @@ TEST_CASE("Replace stops at the first cell its new text makes a formula it can't
   CHECK(u.T("B1") == "10a");
   CHECK(u.T("D4") == "10");
 }
+
+TEST_CASE("A table keeps the sheet's filter buttons as it grows down, then across") {
+  // key_diff seed 7943: a formula typed under a table (its totals row), then one beside it: the AutoFilter its buttons
+  // are had kept the table's first columns, so it was no longer the table's and Python read AutoFilterMode True (Excel
+  // 16: False)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* h[] = {"Name", "Qty", "Price", "Total"};
+  for (int c = 0; c < 4; ++c) {
+    t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), h[c]);
+    for (int r = 2; r <= 6; ++r) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c));
+  }
+  const uint32_t t1 = t.d.AddTable(sh, R("A1:D6"), true, "");
+  REQUIRE(t1);
+  REQUIRE(engine::TableOwnsSheetFilter(*t.d.S(sh), *t.d.TableById(sh, t1)));
+  t.Set("A7", "=B3");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.TableById(sh, t1)->range == R("A1:D7"));
+  REQUIRE(t.d.TableById(sh, t1)->totals);
+  t.Set("E2", "=SUM(7:7)");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.TableById(sh, t1)->range == R("A1:E7"));
+  CHECK(engine::TableOwnsSheetFilter(*t.d.S(sh), *t.d.TableById(sh, t1)));
+  CHECK(t.d.S(sh)->autofilter->range.c1 == 4);
+}
