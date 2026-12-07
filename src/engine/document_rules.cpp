@@ -665,7 +665,7 @@ void Document::ClearValidation(uint32_t sheet, const Rect& area) {
 
 // ---- AutoFilter ----
 
-bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
+bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact) {
   if (Refuse(sheet, nullptr, Allow::AutoFilter)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
@@ -701,7 +701,11 @@ bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
   const bool for_table = std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
     return range.r0 == t.range.r0 && range.c0 == t.range.c0 && range.c1 == t.range.c1;
   });
+  // (exact: the rows as given, the columns still cut to the last one holding a value: a row outlined by Ctrl+Shift+7 has
+  // a border in XFD, and kept so the filter took G in when a value was typed there later, key_diff case 2957)
   af.range = for_table ? range : AutoFilterExtent(*s, range);
+  if (exact && !for_table) af.range = Rect{range.r0, range.c0, range.r1, af.range.c1};
+  af.fixed_end = exact && !for_table && AutoFilterExtent(*s, af.range).r1 != af.range.r1;
   wb_.dirty = true;
   return true;
 }
@@ -758,6 +762,7 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
     if (r.r0 == t.range.r0 && r.c0 == t.range.c0 && r.c1 == t.range.c1) return TableFilterRange(t);
   }
   if (!s.has_used) return r;
+  if (s.autofilter->fixed_end && r == s.autofilter->range) return r;
   // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
   if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
   // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
@@ -774,7 +779,25 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
         if (any) break;
       }
     });
+    const bool whole_rows = r.c0 == 0 && r.c1 >= core::kMaxCols - 1;
     r.c1 = std::min(r.c1, std::max(r.c0, last));
+    // whole rows go down to the later of their last row holding data and the end of the region around the used range's
+    // first column in their last row (none when that cell is blank with nothing around it; B2 for a row inserted above
+    // a list in B3:E7 is B2:E7, key_diff case 3987), and no further whatever stands under them
+    // (Excel 16, measured by keys 2026-12-07, key_diff seed 7941: 1:7 over A1:D6 is A1:D6, 2:4 is A2:D6; with =A1 down
+    // the whole of F, 1:7 is A1:F7 and 2:4 A2:F6, and with E4 joining the list to F A:F and A2:F1048576, but A1:F7 again
+    // once the list ends at row 5; Range("3:4") over A1:H7 is A3:H7). Grown by what stood under them, the filter took
+    // F's million rows
+    if (whole_rows) {
+      // (the region's last row holding something: a blank A7 adds its own row to the region around it)
+      const uint32_t end = std::max(r.r0, std::min(r.r1, s.used.r1));
+      const Rect reg = CurrentRegion(s, r.r1, s.used.c0);
+      uint32_t low = end;
+      ForEachCellInTiles(s.values, reg, [&](uint32_t rr, uint32_t, const model::ValueTile& t, uint32_t i) { if (rr > low && t.Occupied(i)) low = rr; });
+      ForEachCellInTiles(s.meta, reg, [&](uint32_t rr, uint32_t, const model::MetaTile& t, uint32_t i) { if (rr > low && t.formula[i]) low = rr; });
+      r.r1 = low;
+      return r;
+    }
   }
   // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
   // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)

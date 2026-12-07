@@ -908,6 +908,14 @@ void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
       }
     }
   }
+  // a list whose end was set where data goes on under it takes those rows again once something is written into it or
+  // beside it (Excel 16, measured by keys 2026-12-07, key_diff seed 7941: F2, Ctrl+Enter over 1:7 made A1:F7 A:F)
+  if (policy.input) {
+    if (const Sheet* fs = S(sheet); fs && fs->autofilter->on && fs->autofilter->fixed_end) {
+      const Rect& g = fs->autofilter->range;
+      if (rect.Intersects(Rect{g.r0, g.c0 ? g.c0 - 1 : 0, g.r1 + 1, g.c1 + 1})) M(sheet)->autofilter.mut().fixed_end = false;
+    }
+  }
   if (!spill_blocked_.empty()) WakeBlockedSpills(sheet, rect);
   wb_.dirty = true;
 }

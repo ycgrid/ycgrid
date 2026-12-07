@@ -573,6 +573,122 @@ TEST_CASE("Remove Duplicates keeps the merged cells along the rows it keeps (Exc
   CHECK(t.T("A4") == "c");
 }
 
+TEST_CASE("Merged blocks taller than a row: Sort moves them as records, Remove Duplicates leaves them in place (Excel 16, macro_diff seed 503)") {
+  // measured 2026-12-07 over A1:B2, A3:B4, A5:B6 merged (and A1:B3, A4:B6)
+  using yc::core::Rect;
+  auto merges = [](const yctest::Doc& t, uint32_t sh) {
+    std::vector<Rect> m(t.d.S(sh)->merges->begin(), t.d.S(sh)->merges->end());
+    std::sort(m.begin(), m.end(), [](const Rect& a, const Rect& b) { return a.r0 < b.r0; });
+    return m;
+  };
+  auto blocks = [](yctest::Doc& t, uint32_t sh, uint32_t h, std::vector<const char*> v) {
+    for (uint32_t r = 0; r < 6; r += h) {
+      REQUIRE(t.d.Merge(sh, Rect{r, 0, r + h - 1, 1}, false));
+      t.Set(yc::core::CellA1(r, 0).c_str(), v[r / h]);
+    }
+  };
+  SECTION("Sort: c, a, b sort to a, b, c with the blocks merged, a header ignored") {
+    for (const bool header : {false, true}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      blocks(t, sh, 2, {"c", "a", "b"});
+      t.d.Sort(sh, Rect{0, 0, 5, 1}, {yc::engine::SortKey{0}}, header);
+      CHECK(t.T("A1") == "a");
+      CHECK(t.T("A3") == "b");
+      CHECK(t.T("A5") == "c");
+      CHECK(t.T("A2").empty());
+      CHECK(merges(t, sh) == std::vector<Rect>{Rect{0, 0, 1, 1}, Rect{2, 0, 3, 1}, Rect{4, 0, 5, 1}});
+    }
+  }
+  SECTION("Sort over whole rows asks every column: A1:Z2, A3:Z4, A5:Z6 merged is refused") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 6; r += 2) REQUIRE(t.d.Merge(sh, Rect{r, 0, r + 1, 25}, false));
+    t.Set("A1", "c");
+    t.Set("A3", "a");
+    t.d.Sort(sh, Rect{0, 0, 5, yc::core::kMaxCols - 1}, {yc::engine::SortKey{0}}, false);
+    CHECK(t.T("A1") == "c");
+  }
+  SECTION("Sort over whole columns asks down to the last value: merged cells reaching past it are refused") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    REQUIRE(t.d.Merge(sh, Rect{0, 4, 9, 4}, false));
+    REQUIRE(t.d.Merge(sh, Rect{10, 4, 19, 4}, false));
+    t.Set("E1", "1");
+    t.Set("E11", "2");
+    const Rect col{0, 4, yc::core::kMaxRows - 1, 4};
+    t.d.Sort(sh, col, {yc::engine::SortKey{4, true}}, false);
+    CHECK(t.T("E1") == "1");  // E1:E11 asked, E11:E20 reaches past it (measured)
+    t.d.Sort(sh, Rect{0, 4, 19, 4}, {yc::engine::SortKey{4, true}}, false);
+    CHECK(t.T("E1") == "2");  // E1:E20 named sorts
+    // E:E merged whole: refused under a value in A3, nothing to sort under E1 alone (measured)
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    u.Set("E1", "1");
+    REQUIRE(u.d.Merge(s2, col, false));
+    u.d.Sort(s2, col, {yc::engine::SortKey{4, true}}, true);
+    CHECK_FALSE(u.d.block_merge_size());
+    u.Set("A3", "2");
+    u.d.Sort(s2, col, {yc::engine::SortKey{4, true}}, false);
+    CHECK(u.d.S(s2)->merges->size() == 1);
+    CHECK(u.d.block_merge_size());
+  }
+  SECTION("Remove Duplicates: the values move up row by row, the merges reaching the cleared rows come apart") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    blocks(t, sh, 2, {"a", "a", "b"});
+    CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 1}, {0}, false) == 3);  // rows 1, 2 and 5 stay
+    CHECK(t.T("A1") == "a");
+    CHECK(t.T("A3") == "b");
+    CHECK(merges(t, sh) == std::vector<Rect>{Rect{0, 0, 1, 1}});
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    blocks(u, s2, 3, {"a", "b"});
+    CHECK(u.d.RemoveDuplicates(s2, Rect{0, 0, 5, 1}, {0}, false) == 3);  // rows 1, 2 and 4 stay
+    CHECK(u.T("A3") == "b");  // inside A1:B3, which stays merged
+    CHECK(merges(u, s2) == std::vector<Rect>{Rect{0, 0, 2, 1}});
+  }
+  SECTION("Remove Duplicates: a header row that cuts a block is refused, a merged header is not") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    blocks(t, sh, 2, {"a", "b", "c"});
+    CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 1}, {0}, true) == 0);
+    CHECK(merges(t, sh).size() == 3);
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    const char* v[] = {"h", "b", "a", "c", "a", "d"};
+    for (int i = 0; i < 6; ++i) u.Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+    REQUIRE(u.d.Merge(s2, Rect{0, 0, 0, 1}, false));
+    CHECK(u.d.RemoveDuplicates(s2, Rect{0, 0, 5, yc::core::kMaxCols - 1}, {0}, true) == 1);  // 1:6, as measured
+    CHECK(u.T("A5") == "d");
+  }
+}
+
+TEST_CASE("A fill whose last repeat isn't whole goes ahead over a source of merged cells of one size (Excel 16, macro_diff seed 504)") {
+  // measured 2026-12-07
+  using yc::core::Rect;
+  auto cuts = [](std::vector<Rect> merges, Rect src, Rect dest, bool* sizes) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const Rect& m : merges) REQUIRE(t.d.Merge(sh, m, false));
+    return yc::engine::FillCutsMerge(*t.d.S(sh), src, dest, sizes);
+  };
+  bool sizes = false;
+  // B3:E7 merged row by row, filled to B3:E10: three rows of the five repeat
+  std::vector<Rect> rows;
+  for (uint32_t r = 2; r <= 6; ++r) rows.push_back(Rect{r, 1, r, 4});
+  CHECK_FALSE(cuts(rows, Rect{2, 1, 6, 4}, Rect{2, 1, 9, 4}, &sizes));
+  // B2:B3 and B4:B5 merged, filled to B2:B11: the last repeat is B2:B3's
+  CHECK_FALSE(cuts({Rect{1, 1, 2, 1}, Rect{3, 1, 4, 1}}, Rect{1, 1, 4, 1}, Rect{1, 1, 10, 1}, &sizes));
+  // ... to B2:B10 ends inside one
+  CHECK(cuts({Rect{1, 1, 2, 1}, Rect{3, 1, 4, 1}}, Rect{1, 1, 4, 1}, Rect{1, 1, 9, 1}, &sizes));
+  // B2:D2 merged over B2:D4 filled to B2:D8: refused, the merged cells not all of one size
+  CHECK(cuts({Rect{1, 1, 1, 3}}, Rect{1, 1, 3, 3}, Rect{1, 1, 7, 3}, &sizes));
+  CHECK(sizes);
+  // whole repeats go ahead
+  CHECK_FALSE(cuts({Rect{1, 1, 1, 3}}, Rect{1, 1, 3, 3}, Rect{1, 1, 6, 3}, &sizes));
+}
+
 TEST_CASE("Deleting every column takes the rows' own formats, deleting every row keeps the columns' (Excel 16, macro_diff seed 495)") {
   // row 2 filled, then Columns("A:XFD").Delete: A2 has no fill; column C filled, then Rows("1:1048576").Delete: C3 keeps
   // it; Columns("B:XFD").Delete keeps row 2's fill in B2 (measured 2026-12-07)
@@ -641,4 +757,75 @@ TEST_CASE("Ctrl+End goes as far as the lines a group made records of, the used r
   auto back = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(u.d.wb(), {}));
   REQUIRE(back.ok);
   CHECK(back.wb.sheets[0]->outline_last_row == 6);
+}
+
+
+TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not at what stands under them (Excel 16, key_diff seed 7941)") {
+  using yc::core::Rect;
+  auto af = [](uint32_t r0, uint32_t r1, bool full_f) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* head[] = {"Name", "Qty", "Price", "Total"};
+    for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(0, c).c_str(), head[c]);
+    for (int r = 1; r < 6; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+    if (full_f) {
+      t.Set("F1", "=A1");
+      t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});  // the whole of F, as Ctrl+Enter gives it
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{r0, 0, r1, yc::core::kMaxCols - 1}));
+    const Rect g = t.d.S(sh)->autofilter->range;
+    return yc::core::CellA1(g.r0, g.c0) + ":" + yc::core::CellA1(g.r1, g.c1);
+  };
+  CHECK(af(0, 6, false) == "A1:D6");
+  CHECK(af(1, 3, false) == "A2:D6");
+  CHECK(af(3, 6, false) == "A4:D6");
+  CHECK(af(0, 6, true) == "A1:F7");
+  CHECK(af(1, 3, true) == "A2:F6");
+  // E4 joins the list to F: the region around A7 reaches F's last row while the list ends at row 6, and A7 stands alone
+  // once it ends at row 5
+  auto joined = [](int list_rows) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 0; r < list_rows; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+    t.Set("E4", "7");
+    t.Set("F1", "7");
+    t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, yc::core::kMaxCols - 1}));
+    const Rect g = t.d.S(sh)->autofilter->range;
+    return yc::core::CellA1(g.r0, g.c0) + ":" + yc::core::CellA1(g.r1, g.c1);
+  };
+  CHECK(joined(6) == "A1:F1048576");
+  CHECK(joined(5) == "A1:F7");
+  {  // a list from column B with B3 blank: row 2 above it reads the region around B2 (key_diff case 3987: B2:E7)
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 2; r < 7; ++r)
+      for (int c = 1; c < 5; ++c)
+        if (r != 2 || c != 1) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}));
+    CHECK(t.d.S(sh)->autofilter->range == Rect{1, 0, 6, 4});
+  }
+  // the filter key gives the extent it worked out as it is: the list stays A1:F7 when read and filtered again, F's rows
+  // under it left out (it took them all), while a list set from its cell still takes rows typed under it later
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 0; r < 6; ++r)
+    for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+  t.Set("F1", "7");
+  t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, 8}, true));  // (a border in I: the columns end at the last value's)
+  CHECK(t.d.S(sh)->autofilter->range == Rect{0, 0, 6, 5});
+  CHECK(t.d.S(sh)->autofilter->fixed_end);
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 5});
+  t.d.ApplyAutoFilter(sh);
+  CHECK(t.d.S(sh)->autofilter->range == Rect{0, 0, 6, 5});
+  t.Set("B3", "8");  // an entry in the list: it takes F's rows again (F2, Ctrl+Enter over 1:7 in Excel)
+  CHECK_FALSE(t.d.S(sh)->autofilter->fixed_end);
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range).r1 == t.d.S(sh)->row_limit - 1);
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 3}, true));  // nothing under A1:D6 (E is blank): grows by typing as before
+  CHECK_FALSE(t.d.S(sh)->autofilter->fixed_end);
+  t.Set("A7", "x");
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
 }

@@ -102,6 +102,7 @@ model::Workbook RichWorkbook() {
   REQUIRE(d.SetAutoFilter(sh, Rect{0, 0, 2, 1}));
   {
     model::Sheet& m = *d.wb_mut().MutSheetById(sh);
+    m.autofilter.mut().fixed_end = true;
     m.protection.mut().ranges.push_back(model::AllowEditRange{"R1", Rect{1, 1, 2, 1}, 0, {}});
     m.protection.mut().format_cells = true;
   }

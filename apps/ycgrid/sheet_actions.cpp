@@ -734,6 +734,17 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (!array && !cse && text.empty() && s.snap) {
     const model::Sheet* esh = s.snap->Sheet(sheet);
     if (esh && esh->IsEmptyCell(r, c) && esh->GetStyle(r, c) == 0 && !esh->notes->count((uint64_t{r} << 16) | c)) {
+      // inside the used range it is a step of its own, which Ctrl+Z takes back first (Excel 16, measured by keys
+      // 2026-12-07, key_diff seed 7940: 7 typed in F3, then F2, Enter on F1 or F2 is a step, on G2 or H2 none, nor on a
+      // fresh list's E2 or F3). The engine asks, since the typing before it may not be in this frame's snapshot yet
+      const std::string label = std::string(TR("Typing \"")) + TR("\" in ") + core::CellA1(r, c);
+      s.engine->Post([sheet, r, c, label](Document& d) {
+        const model::Sheet* ds = d.S(sheet);
+        if (!ds || !ds->has_used || !ds->used.Contains(r, c)) return;
+        d.Begin(label);
+        d.NoteEntryCell(sheet, r, c);
+        d.Commit();
+      });
       e.active = false;
       MoveActive(s, move);
       return;

@@ -113,11 +113,13 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     rect.r1 = last;
   }
   if (RefuseTableOutsideList(sheet, rect)) return 0;
-  // merged cells in it: refused as a sort is, unless all are of one size and inside it (measured: B2:C3 through
-  // B3:C4 merged, and A1's region holding it, raise)
-  if (RefuseMergedSort(sheet, rect)) return 0;
   const uint32_t first = rect.r0 + (header ? 1 : 0);
   if (first > rect.r1 || rect.c0 > rect.c1) return 0;
+  // merged cells in the rows compared: refused as a sort is, unless all are of one size and inside them (measured: B2:C3
+  // through B3:C4 merged, and A1's region holding it, raise). A merged header is no part of it, a header row that cuts
+  // a merged cell is (Excel 16, measured 2026-12-07, macro_diff seed 503: A1:B1 merged over 1:6 with xlYes removes
+  // the duplicates, 2x2 blocks over A1:B6 with xlYes raise)
+  if (RefuseMergedSort(sheet, Rect{first, rect.c0, rect.r1, rect.c1})) return 0;
   // a last row with a total (a formula calling SUM, AVERAGE, COUNT, COUNTA, MAX, MIN, SUBTOTAL or AGGREGATE, whatever
   // it reads) is left out: it is neither compared nor moved, and the rows above close up under it. Rows above it with
   // such formulas are compared as any; PRODUCT, ROWS or =B2+B3 make no total (Excel 16, measured: dedupe_tot_ cases)
@@ -232,12 +234,14 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
   // of columns that hold something moves; the others have nothing to move
   // ... as far down as the run holds something: the kept rows below it are empty there, and land on rows it clears
-  // merged cells along a row move with it: the kept rows keep theirs, the rows left at the bottom have none (Excel 16,
-  // measured 2026-12-07, macro_diff seed 492: A1:C6 merged across, Remove Duplicates by column A leaves A1:C4 merged row
-  // by row). Moved a column at a time, the run of column A cut them and they came apart
+  // merged cells stay where they are while the values move up row by row, and those that reach the rows left at the
+  // bottom come apart (Excel 16, measured 2026-12-07, macro_diff seeds 492 and 503: A1:C6 merged across leaves A1:C4
+  // merged row by row; 2x2 blocks over A1:B6 keeping three rows leave A1:B2 merged and A3 holding the fifth row's value;
+  // 3x2 blocks keeping three rows leave A1:B3 merged with the fourth row's value in A3). Moved a column at a time, the
+  // runs cut them and they came apart
   std::vector<Rect> row_merges;
   for (const Rect& m : *s->merges) {
-    if (m.r0 == m.r1 && rows_rect.Contains(m)) row_merges.push_back(m);
+    if (rows_rect.Contains(m)) row_merges.push_back(m);
   }
   for (const Rect& m : row_merges) {
     for (uint32_t c = m.c0; c <= m.c1; ++c) note(m.r0, c);
@@ -267,17 +271,13 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
   }
   if (!row_merges.empty()) {
-    std::vector<int64_t> to(total, -1);
-    for (uint32_t p = 0; p < keep.size(); ++p) to[keep[p]] = p;
+    const uint32_t last_kept = first + static_cast<uint32_t>(keep.size()) - 1;
     NoteTouched();  // a part of the workbook changed directly: in the step, for Undo
     NoteFormat(sheet, rows_rect);
     auto& mm = M(sheet)->merges.mut();
+    std::erase_if(mm, [&](const Rect& x) { return x.Intersects(rows_rect); });
     for (const Rect& m : row_merges) {
-      const int64_t p = to[m.r0 - first];
-      if (p < 0) continue;
-      const uint32_t r = first + static_cast<uint32_t>(p);
-      const Rect at{r, m.c0, r, m.c1};
-      if (std::none_of(mm.begin(), mm.end(), [&](const Rect& x) { return x.Intersects(at); })) mm.push_back(at);
+      if (m.r1 <= last_kept) mm.push_back(m);
     }
     wb_.dirty = true;
   }

@@ -785,7 +785,8 @@ class Document : public formula::SheetResolver {
   void SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules);
   void SetValidation(uint32_t sheet, const Rect& area, const model::DvRule& rule);  // replaces the old rules inside area
   void ClearValidation(uint32_t sheet, const Rect& area);
-  bool SetAutoFilter(uint32_t sheet, const Rect& range);  // range includes the header row
+  bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false);  // range includes the header row; exact: as
+  // given, its extent already worked out (the filter key over whole rows or columns)
   void ClearAutoFilter(uint32_t sheet);
   void SetFilterColumn(uint32_t sheet, const model::FilterColumn& col);  // kind 0 = clear the column's criteria; filters again afterwards
   void ShowAllData(uint32_t sheet);
@@ -1000,6 +1001,9 @@ class Document : public formula::SheetResolver {
   uint64_t StepsMade() const { return steps_made_; }
   size_t RedoDepth() const { return redo_.size(); }
   std::string UndoLabel() const { return undo_.empty() ? std::string() : undo_.back().label; }
+  // inside a step: the cell is the step's though nothing there changes (an empty entry Excel keeps as a step right after
+  // typing), so Undo selects it
+  void NoteEntryCell(uint32_t sheet, uint32_t r, uint32_t c) { NoteRegion(sheet, Rect::Cell(r, c)); }
   std::string RedoLabel() const { return redo_.empty() ? std::string() : redo_.back().label; }
   std::vector<std::string> UndoLabels(bool redo, size_t max) const {  // newest first
     const auto& v = redo ? redo_ : undo_;
