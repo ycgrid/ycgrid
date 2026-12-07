@@ -361,6 +361,9 @@ core::CellPos LastCell(const model::Sheet& s) {
   if (int64_t c0 = -1, c1 = -1; model::Sheet::SizedLines(*s.cols, s.col_limit, true, &c0, &c1) && c1 > static_cast<int64_t>(p.col)) {
     p.col = static_cast<uint32_t>(c1);
   }
+  // and as far as the lines a group made records of (rows 5:6 grouped under A1:E6 take it to E7, measured)
+  if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row);
+  if (s.outline_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.outline_last_col);
   return p;
 }
 
@@ -497,8 +500,15 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       // for Ctrl+End)
       // the used range as it is now (cleared cells don't count, as UsedRange read before it), not the corner Ctrl+End keeps
       core::CellPos p{0, 0};
+      bool any = false;
       if (core::Rect u; UsedArea(s, &u)) {
         p = core::CellPos{u.r1, u.c1};
+        any = true;
+      }
+      // the lines a group made records of count too (Rows("5:6").Group under A1:E6 gives E7, measured)
+      if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row), any = true;
+      if (s.outline_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.outline_last_col), any = true;
+      if (any) {
         const int64_t r = s.rows->NextVisible(p.row, -1, s.row_limit), c = s.cols->NextVisible(p.col, -1, s.col_limit);
         if (r >= 0) p.row = static_cast<uint32_t>(r);
         if (c >= 0) p.col = static_cast<uint32_t>(c);

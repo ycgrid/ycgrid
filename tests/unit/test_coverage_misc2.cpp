@@ -18,6 +18,7 @@
 #include "core/decimal.h"
 #include "engine/chart_layout.h"
 #include "engine/navigate.h"
+#include "io/ycg.h"
 #include "model/table_style.h"
 
 using yc::core::Rect;
@@ -594,4 +595,50 @@ TEST_CASE("Deleting every column takes the rows' own formats, deleting every row
   t.d.DeleteCols(sh, 0, yc::core::kMaxCols);
   CHECK(fill("A2") != 0xFFFF0000);
   CHECK(fill("E2") != 0xFFFF0000);
+}
+
+TEST_CASE("Ctrl+End goes as far as the lines a group made records of, the used range doesn't (Excel 16, key_diff seed 7938)") {
+  using yc::engine::Special;
+  auto last_cell = [](const yctest::Doc& t, uint32_t sh) {
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    return lc.empty() ? std::string("none") : yc::core::CellA1(lc[0].r0, lc[0].c0);
+  };
+  auto ctrl_end = [](const yctest::Doc& t, uint32_t sh) {
+    const auto p = yc::engine::LastCell(*t.d.S(sh));
+    return yc::core::CellA1(p.row, p.col);
+  };
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("E6", "2");
+  // rows 5:6 grouped: rows 5:7 get records, the row under the group too; the used range stays A1:E6
+  t.d.GroupOutline(sh, true, 4, 5, true);
+  CHECK(ctrl_end(t, sh) == "E7");
+  CHECK(last_cell(t, sh) == "E7");
+  CHECK(t.d.S(sh)->used.r1 == 5);
+  // the records stay after Ungroup and Clear Outline
+  t.d.GroupOutline(sh, true, 4, 5, false);
+  CHECK(ctrl_end(t, sh) == "E7");
+  t.d.GroupOutline(sh, true, 7, 8, true);
+  t.d.ClearOutline(sh, true);
+  CHECK(ctrl_end(t, sh) == "E10");
+  // columns G:H grouped: the columns themselves, not the one beside
+  t.d.GroupOutline(sh, false, 6, 7, true);
+  CHECK(ctrl_end(t, sh) == "H10");
+  // they move with inserted rows, and go with deleted ones
+  t.d.InsertRows(sh, 0, 2);
+  CHECK(ctrl_end(t, sh) == "H12");
+  t.d.DeleteRows(sh, 10, 2);
+  CHECK(ctrl_end(t, sh) == "H10");
+  // a hidden group's rows: the last cell is the row under them, shown
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  u.Set("E6", "2");
+  u.d.GroupOutline(s2, true, 4, 5, true);
+  u.d.HideRows(s2, 4, 5, true);
+  CHECK(last_cell(u, s2) == "E7");
+  // and a save keeps them
+  auto back = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(u.d.wb(), {}));
+  REQUIRE(back.ok);
+  CHECK(back.wb.sheets[0]->outline_last_row == 6);
 }

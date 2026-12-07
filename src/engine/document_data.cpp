@@ -533,6 +533,10 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
     if (!any) return;
   }
   NoteTouched();
+  if (group) {  // the records the group gives its lines, and a row group the row under it (Sheet::outline_last_row)
+    if (rows) s->outline_last_row = std::max<int64_t>(s->outline_last_row, std::min<int64_t>(int64_t{b} + 1, int64_t{s->row_limit} - 1));
+    else s->outline_last_col = std::max<int64_t>(s->outline_last_col, b);
+  }
   auto& d = rows ? s->rows.mut() : s->cols.mut();
   for (uint64_t i = a; i <= b; ++i) {
     const int l = d.Level(static_cast<int64_t>(i));

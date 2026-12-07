@@ -1184,6 +1184,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
     }
+    // the lines a group made records of move with them, and deleted with them the last record left is the line
+    // before (the records lie together: a group's lines and the row under it)
+    int64_t& last = rows ? s->outline_last_row : s->outline_last_col;
+    if (last >= static_cast<int64_t>(at)) {
+      int64_t x;
+      last = MapIdx(sp, last, &x) ? x : static_cast<int64_t>(at) - 1;
+    }
   }
   // what is kept per cell beside the tiles (notes, hyperlinks, fonts inside a text) moves with its cell: with a band
   // (cells shifted), only what is in it, and what the deleted cells held goes with them. They followed whole rows and

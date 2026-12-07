@@ -735,6 +735,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `LastStyledLine` for styles: every column hidden left Ctrl+Shift+End on A1 in Excel and took YCGrid to XFD, case
   3048), and Ctrl+End with no line shown up or left goes down or right, else to the sheet's last line: measure a rule
   about lines with a run to the edge and with every line hidden, not only with a few in the middle.
+  Excel also keeps records nothing on the screen shows: a row group gives its rows and the row under it one, a column
+  group its columns, and they stay after Ungroup; Ctrl+End and `xlCellTypeLastCell` reach them, UsedRange doesn't
+  (`Sheet::outline_last_row` / `_col`, saved; key_diff seed 7938). A command that leaves Ctrl+End elsewhere than the
+  cells say gets its last cell measured after it, and after its undoing command.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.

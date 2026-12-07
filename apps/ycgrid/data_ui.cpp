@@ -824,8 +824,13 @@ void RegisterDataCommands(AppState& s) {
         s.SetStatus(TR("No cells were found."));
         return;
       }
+      // and so does a formula there that reads no cell (=SEQUENCE(3) active in D1:F4 beside {=A1:A4*2}: Excel 16,
+      // measured by keys 2026-12-07, key_diff seed 7938); Ctrl+] asks no such thing of the active cell (measured)
+      Rect act = Rect::Cell(audit_sel.act_r, audit_sel.act_c);
+      if (uint32_t ar = 0, ac = 0; !sh->spills->empty() && sh->SpillAt(act.r0, act.c0, &ar, &ac)) act = Rect::Cell(ar, ac);
       std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
         std::vector<Rect> out;
+        if (prec && d.Precedents(sid, act, true).empty()) return out;
         for (const Rect& src : srcs) {
           std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
           out.insert(out.end(), more.begin(), more.end());

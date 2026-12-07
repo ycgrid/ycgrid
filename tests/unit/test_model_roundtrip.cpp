@@ -50,6 +50,8 @@ model::Workbook RichWorkbook() {
   s.outline_below = false;
   s.outline_right = false;
   s.outline_styles = true;
+  s.outline_last_row = 7;
+  s.outline_last_col = 9;
   s.tab_selected = true;
   {
     model::Control c;
@@ -315,6 +317,8 @@ TEST_CASE("Every saved member of the workbook and its sheets comes back from a .
       SAME(outline_below);
       SAME(outline_right);
       SAME(outline_styles);
+      SAME(outline_last_row);
+      SAME(outline_last_col);
       SAME_COW(controls);
       SAME_COW(charts);
       SAME_COW(notes);

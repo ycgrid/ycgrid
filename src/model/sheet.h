@@ -147,6 +147,11 @@ class Sheet {
   bool chart_sheet = false;  // a chart sheet: no cells, its one chart fills the window
   // Data > Outline settings (Outline.SummaryRow / SummaryColumn / AutomaticStyles): where a group's +/- button sits
   bool outline_below = true, outline_right = true, outline_styles = false;
+  // the last row and column a group of rows (columns) gave a record of its own, -1 for none: grouping rows 5:6 gives
+  // rows 5:7 one, the row its button sits on too, grouping columns G:H gives G:H one, and the records stay after
+  // Ungroup and Clear Outline. Ctrl+End and the last cell go as far as them, the used range doesn't (Excel 16,
+  // measured 2026-12-07, key_diff seed 7938)
+  int64_t outline_last_row = -1, outline_last_col = -1;
 
   TileDir<ValueTile> values;
   TileDir<MetaTile> meta;
