@@ -552,10 +552,11 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       return out;
     }
     case Special::Blanks: {
-      // blanks are not limited to tiles with values: limit them to the used range (like Excel)
-      if (!s.has_used) return out;
-      core::Rect w;
-      if (!clip(core::Rect{0, 0, s.used.r1, s.used.c1}, &w)) return out;
+      // blanks are not limited to tiles with values: limit them to the used range (like Excel), the exact one, not the
+      // grow-only estimate (after Fill Right over column D that reached the last row, and the blanks of D:D were a
+      // million cells; macro_diff seed 516)
+      core::Rect u, w;
+      if (!UsedArea(s, &u) || !clip(core::Rect{0, 0, u.r1, u.c1}, &w)) return out;
       for (uint32_t r = w.r0; r <= w.r1 && cells.size() < kMax; ++r) {
         for (uint32_t c = w.c0; c <= w.c1; ++c) {
           if (s.GetValue(r, c).IsEmpty() && s.GetFormula(r, c) == 0) cells.push_back(core::CellPos{r, c});

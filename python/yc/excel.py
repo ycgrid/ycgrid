@@ -2366,7 +2366,7 @@ class _StyleTarget:
     def _style(self, **props):
         _rq("cellstyle.save", name=self._name, props=props)
 
-    def _border_set(self, edges, style, color):
+    def _border_set(self, edges, style, color, own=False):
         _rq("cellstyle.save", name=self._name, props={"borders": {"edges": edges, "style": style, "color": color}})
 
 
@@ -9001,8 +9001,9 @@ class Range:
             st[k] = None
         return st
 
-    def _border_set(self, edges, style, color):
-        _rq("range.border", **self._p(edges=edges, style=style, color=color))
+    def _border_set(self, edges, style, color, own=False):
+        # own: the Borders collection's lines, which leave the cells around the range theirs (Excel 16, measured)
+        _rq("range.border", **self._p(edges=edges, style=style, color=color, **({"own": True} if own else {})))
 
     @property
     def Style(self):  # noqa: N802
@@ -9194,8 +9195,13 @@ class Range:
             self.UnMerge()
 
     def BorderAround(self, LineStyle=xlContinuous, Weight=xlThin, ColorIndex=None, Color=None):  # noqa: N802,N803
+        # Excel 16 (measured 2026-12-08, macro_diff seed 515): xlNone changes nothing, not even the range's own lines
+        # (a weight after it drew a thin one), and the lines around the range are the range's own: A1's double bottom
+        # stays under Range("A2").BorderAround(xlContinuous)
+        if LineStyle == xlNone:
+            return
         for edge in (xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight):
-            b = self.Borders(edge)
+            b = Border(self, [_EDGE_IN[edge]], own=True)
             b.LineStyle = LineStyle
             b.Weight = Weight
             if Color is not None:
@@ -11328,9 +11334,13 @@ _theme_props(Interior, "fill_color", "fill_theme")
 
 
 class Border:
-    def __init__(self, rng, edges):
+    def __init__(self, rng, edges, own=False):
         object.__setattr__(self, "_r", rng)
         object.__setattr__(self, "_edges", edges)
+        object.__setattr__(self, "_own", own)  # the Borders collection's: the cells around the range keep their lines
+
+    def _put(self, style, color):
+        self._r._border_set(list(self._edges), style, color, own=self._own)
 
     def __setattr__(self, name, value):
         prop = getattr(type(self), name, None)
@@ -11380,7 +11390,7 @@ class Border:
         st = _line_to_internal(cur_style if style is None else style, cur_weight if weight is None else weight)
         if style is None and weight is not None and self._get()[0] == 0:
             st = _line_to_internal(xlContinuous, weight)
-        self._r._border_set(list(self._edges), st, 0 if color is None else color)
+        self._put(st, 0 if color is None else color)
 
     @property
     def LineStyle(self):  # noqa: N802
@@ -11408,7 +11418,7 @@ class Border:
     @Color.setter
     def Color(self, v):  # noqa: N802
         st = self._get()[0] or 1
-        self._r._border_set(list(self._edges), st, _color_to_argb(v))
+        self._put(st, _color_to_argb(v))
 
     @property
     def ThemeColor(self):  # noqa: N802
@@ -11419,7 +11429,7 @@ class Border:
     def ThemeColor(self, v):  # noqa: N802
         if v is None:
             return
-        self._r._border_set(list(self._edges), self._get()[0] or 1, _theme_tag(v, 0.0))
+        self._put(self._get()[0] or 1, _theme_tag(v, 0.0))
 
     @property
     def TintAndShade(self):  # noqa: N802
@@ -11433,9 +11443,9 @@ class Border:
         g = self._get()
         t = g[2] if len(g) > 2 else None
         if t:
-            self._r._border_set(list(self._edges), g[0] or 1, _theme_tag(_theme_slot(t[0]) + 1, v))
+            self._put(g[0] or 1, _theme_tag(_theme_slot(t[0]) + 1, v))
         elif g[1]:
-            self._r._border_set(list(self._edges), g[0] or 1, 0xFF000000 | _apply_tint(g[1] & 0xFFFFFF, float(v)))
+            self._put(g[0] or 1, 0xFF000000 | _apply_tint(g[1] & 0xFFFFFF, float(v)))
 
     @property
     def ColorIndex(self):  # noqa: N802
@@ -11450,7 +11460,7 @@ class Border:
         if int(v) == xlNone:
             self.LineStyle = xlNone
         else:
-            self._r._border_set(list(self._edges), self._get()[0] or 1, _index_argb(v))
+            self._put(self._get()[0] or 1, _index_argb(v))
 
     @property
     def Value(self):  # noqa: N802
@@ -11484,7 +11494,7 @@ class Borders:
         return (self(i) for i in (xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight, xlDiagonalDown, xlDiagonalUp))
 
     def _all(self):
-        return Border(self._r, ["left", "top", "right", "bottom", "inside_v", "inside_h"])
+        return Border(self._r, ["left", "top", "right", "bottom", "inside_v", "inside_h"], own=True)
 
     def _edges(self):
         """The range's edges, outer and (several rows or columns) inside: [style, color, theme] of each."""

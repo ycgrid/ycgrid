@@ -164,7 +164,13 @@ These are not differences to fix; they stay:
 - AutoSum over one empty column from a row past the first down to the last row (Ctrl+Shift+Down from F3, then
   Alt+=) writes the row totals as far as the data; Excel 16 writes one in each of the million rows (`=SUM(B1048576:E1048576)`,
   measured through ExecuteMso 2026-12-06, key_diff seed 7921), and by keys it calculates long enough that a person
-  presses Escape. A million formulas over empty rows is a freeze nobody asked for.
+  presses Escape. A million formulas over empty rows is a freeze nobody asked for. So is the whole empty column (F:F
+  beside 7 in A1: Excel 16 writes `=SUM(A1:E1)` down to row 1048576, measured 2026-12-08, key_diff seed 7945).
+- A Ctrl+click on a cell inside the selection while a formula points (C5:G5 selected, `=SUM(`, B3 clicked, D5
+  Ctrl+clicked) adds `,D5` to the formula. Excel 16 takes D5 out of the selection instead, adds nothing, and the entry
+  goes on in the first cell of the last area left (5:5 selected from F5 wrote `=SUM(B3)` into A5 and left F5 empty;
+  measured by clicks 2026-12-08, key_diff seed 7945). A reference lost and an entry moved to another cell is a
+  surprise nobody wants; outside the selection both add the reference.
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
   formula (CSV injection). A number of more than 15 significant digits opens as an exact Decimal (PLAN 5.2a),
@@ -261,8 +267,15 @@ These are not differences to fix; they stay:
 - The last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the used range Go To Special searches) follows what the
   sheet holds at once: after rows or columns are deleted or the last row cleared, Excel 16 keeps the old corner until
   the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`
-  finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Ctrl+End on
-  an empty cell is one of Excel's best-known surprises, and nobody's work depends on it.
+  finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Its record
+  also grows by cells inserted with a shift right (D1 inserted under A1:E6 gives F6) and by a sort, one row under the
+  sorted list (E7), though nothing is there (measured 2026-12-08, macro_diff seeds 515, 516). Ctrl+End on an empty
+  cell is one of Excel's best-known surprises, and nobody's work depends on it.
+- End, then an arrow across hidden rows or columns moves as Ctrl+the arrow does, over the lines shown. Excel 16 takes
+  the hidden cells in there and lands where no rule we fitted says: past hidden D5 (B5:D5 filled) on F5 whatever
+  follows, and from A5 across hidden B:C on C5, a hidden cell (measured by keys 2026-12-08, key_diff seed 7942, 40
+  sequences); Ctrl+the arrow agreed in every one of them. End mode is the older form of Ctrl+arrow, and a cell
+  nobody can see is no place to leave the active cell.
 - A sort of whole columns over merged cells asks down to the last row holding something: Excel 16 counts cells
   cleared since (E1:E6 written, then E:E merged, keeps E2:E6 and refuses), YCGrid only what the cells hold now (E:E
   merged over E1 alone sorts nothing, as in Excel when E1 was written after the merge; measured 2026-12-07, macro

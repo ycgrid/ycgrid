@@ -1240,6 +1240,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`TableOwnsSheetFilter`): code that turns the sheet's AutoFilter on or off asks whether a table owns it.
   `SetAutoFilter` hands a table's criteria over to the table first; Ctrl+Shift+L beside a table turned the table's
   filter off instead of filtering the list under the cursor.
+- What follows a table (the sheet's AutoFilter that is its buttons) follows it by asking whether it is the table's
+  (`Document::FollowTableFilter`), never by comparing it with the table's old range: four resizing paths each had the
+  compare, a filter left above a totals row kept its columns when a calculated column grew the table, it was no longer
+  the table's, and `AutoFilterMode` read True (key_diff seed 7943; `check_lessons.py`'s `table-filter`).
 - Excel compares text without case where a person picks or matches values (filter lists, a validation list of cells,
   duplicates, Find, criteria), and a criterion a person types takes `*` `?` `~` (Text that Contains, filters): keep
   such sets lowered (`engine::Lower`) and match with `WildFind`; an exact `std::find` left `aapl` hidden when `AAPL`
@@ -1399,6 +1403,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   typing and became formulas. It reads each field once (`ParseInput`) and writes a block at a time (`SetValues`, the
   formats as runs down a column): a field at a time through `SetInput`, after a `ParseInput` of its own, took four
   seconds for a million rows, all of them on the UI thread. A test compares its cells with typing's.
+- `Sheet::used` is a grow-only estimate, a bound for a walk and never an answer a person sees: Go To Special's blanks
+  clipped to it, and after Fill Right down column D it reached the last row and the blanks of D:D were a million empty
+  cells (macro_diff seed 516). What the used range is comes from `UsedArea`.
 - A loop over rows or columns clamps its end to the sheet first: `for (r = r0; r <= r1; ++r)` with the end marker
   0xFFFFFFFF (a whole column's last row) never ends, and 2^31 takes seconds; `Rows.Hidden = False` from Python
   froze YCGrid. Document methods that take a range (`HideRows`, `SetRowHeight`...) clamp it themselves.
@@ -1648,6 +1655,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   rows its user had hidden back.
 - A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
   keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
+- The object model sets a border three ways, each measured apart: one edge (`Borders(xlEdgeTop)`) takes the facing
+  line of the cell across away, while the Borders collection (`Range.Borders.LineStyle`) and `BorderAround` set the
+  range's own lines and leave the cells around theirs (`range.border`'s `own`), the collection's inside lines on both
+  sides of each, and `BorderAround(xlNone)` changes nothing (Excel 16, measured 2026-12-08, macro_diff seed 515). Taken
+  as one rule, `Range("A2").Borders.LineStyle = xlNone` took A1's bottom line away.
 - A border is the line between two cells, kept on either: a read of an edge takes the facing edge of the cell beside it
   when the cell has none (`shown_borders` in `range.style_get`, as Merge's `shown` does), and clearing it clears both
   sides. B3's top read None under B2's bottom line, where Excel reads the line.
