@@ -738,6 +738,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
+  The arrows still walk the lines that are shown: with every row hidden Right and Left go to the next shown column,
+  as Down and Up do to the next row with every column hidden (key_diff seed 7937). A comment said "no arrow moves,
+  measured", from a measurement of Ctrl and Shift with the arrows only; measure a rule with each modifier apart.
 - A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
   (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
