@@ -28,6 +28,8 @@ saved:
   Sheet.outline_below: ycg
   Sheet.outline_right: ycg
   Sheet.outline_styles: ycg
+  Sheet.outline_last_row: ycg
+  Sheet.outline_last_col: ycg
   Sheet.values: ycg  # through ContentDump
   Sheet.meta: ycg  # formulas and styles of the cells, through ContentDump
   Sheet.rows: ycg  # through ContentDump

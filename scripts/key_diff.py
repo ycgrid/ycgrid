@@ -351,6 +351,8 @@ class Keys:
                 right, bottom = 30 + (c.Left + c.Width) * k, 24 + (c.Top + c.Height) * k
                 x, y = {"down": ((30 + c.Left * k + right) / 2, bottom - 2), "up": ((30 + c.Left * k + right) / 2, 24 + c.Top * k + 1),
                         "left": (30 + c.Left * k + 1, (24 + c.Top * k + bottom) / 2), "right": (right - 2, (24 + c.Top * k + bottom) / 2)}.get(where, (right - 1, bottom - 1))
+            # (a header's click is placed from the line's first cell: with row 1 or column A hidden it isn't made, as a
+            # click posted to a column's header over hidden rows left this Excel stuck; click_steps skips it the same way)
             hidden = what in ("cell", "dbl", "col", "row") and (c.Width == 0 or c.Height == 0)
             # (a whole row's far edge is off the window; a hidden line has no place, a click there drags its border)
             self.places[tok] = (x, y) if 0 < x < 1500 and 0 < y < 800 and not hidden else None
@@ -547,12 +549,11 @@ def click_steps(tok, ui):
         x0, y0, x1, y1 = ui.cell_rect(where)
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
     elif what == "col":
+        # (made only where Excel's side makes it: with row 1 hidden too, seed 7937 clicked column F here and not there)
         x0, y0, x1, y1 = ui.cell_rect(where + "1")
-        y1 = y0 + 9
         x, y = (x0 + x1) / 2, y0 - 8
     elif what == "row":
         x0, y0, x1, y1 = ui.cell_rect("A" + where)
-        x1 = x0 + 9
         x, y = x0 - 8, (y0 + y1) / 2
     elif what == "corner":
         # A1 is scrolled into view by the first call, and the row headers narrow from 7 digits a frame later: read its

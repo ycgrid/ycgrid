@@ -4081,8 +4081,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (key_pressed(ImGuiKey_RightArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, 1);
       if (key_pressed(ImGuiKey_LeftArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, -1);
     } else if (no_rows) {
-      // every row hidden: no arrow moves the active cell, with Ctrl or Shift neither (Excel 16, measured); with every
-      // column hidden Down and Up still go to the next shown row, Right and Left find none (below)
+      // every row hidden: Right and Left go to the next shown column, Up and Down find none, and with Ctrl or Shift no
+      // arrow moves (Excel 16, measured by keys 2026-12-07, key_diff seed 7937: C3, Ctrl+A, Ctrl+9, Right is D3); as
+      // with every column hidden, where Down and Up still go to the next shown row (below)
+      if (!ctrl && !shift && !io.KeyAlt) {
+        if (key_pressed(ImGuiKey_RightArrow)) {
+          arrow = true;
+          step_to(came.row, next(*sheet.cols, am.c1, +1, col_limit));
+        }
+        if (key_pressed(ImGuiKey_LeftArrow)) {
+          arrow = true;
+          step_to(came.row, next(*sheet.cols, am.c0, -1, col_limit));
+        }
+      }
     } else if (!io.KeyAlt) {
       // Ctrl+Shift+arrows from a range jump along the active cell's row (Left / Right) or column (Up / Down), starting at
       // the moving edge (Excel 16, measured: A1, Ctrl+Shift+Down to A4, then Ctrl+Shift+Right follows row 1, not row 4)

@@ -2718,10 +2718,13 @@ std::string SaveYcgToBytes(const model::Workbook& wb, const SaveOptions& opt) {
   for (const auto& sc : wb.sheets) {
     const Sheet& s = sc.get();
     MsgWriter w;
-    w.Map(42 + (s.background->empty() ? 0u : 1u));  // key 100 (Page Layout > Background) only when set
+    w.Map(44 + (s.background->empty() ? 0u : 1u));  // key 100 (Page Layout > Background) only when set
     w.KBool(34, s.chart_sheet);
     // 35: outline settings (bit 0 summary rows above detail, bit 1 summary columns left of detail, bit 2 automatic styles)
     w.KInt(35, (s.outline_below ? 0 : 1) | (s.outline_right ? 0 : 2) | (s.outline_styles ? 4 : 0));
+    // 36, 37: the last row and column a group gave a record of its own (-1 for none)
+    w.KInt(36, s.outline_last_row);
+    w.KInt(37, s.outline_last_col);
     w.KInt(1, s.id);
     w.KStr(2, s.name);
     w.KStr(3, s.code_name);
@@ -3871,6 +3874,8 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
           s.outline_styles = (f & 4) != 0;
           break;
         }
+        case 36: ok = r.Int(&s.outline_last_row); break;
+        case 37: ok = r.Int(&s.outline_last_col); break;
         case 7: ok = r.IntAs(&s.tab_color); break;
         case 8: ok = ReadDims(r, &s.rows.mut()); break;
         case 9: ok = ReadDims(r, &s.cols.mut()); break;
