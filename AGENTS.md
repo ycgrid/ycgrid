@@ -943,7 +943,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   far side, thicker than the line read. FillUp from a line a merged cell crosses read it cell by cell, which Excel does
   only across the far side (across the near side the line starts at the merged cell, thicker it changes nothing;
   `range.fill`), and a cut kept merged a cell whose old place the destination covered, where Excel unmerges it
-  (macro_diff seeds 407, 408).
+  (macro_diff seeds 407, 408). And one line deep is not every depth: Remove Duplicates was written from rows merged
+  across ("the merges move with their rows") and was wrong for 2x2 blocks, where Excel leaves every merge in place and
+  splits those reaching the cleared rows, while Sort moves such blocks as records; a fill's partial last repeat is
+  refused for a deep merged cell and not for rows merged across (macro_diff seeds 503, 504). Measure a merged-cell
+  rule with blocks one line and two lines deep along the operation.
 - `Document::Merge` is Excel's command: the first value in reading order goes to the upper-left cell and every cell
   takes that value cell's formats (measured). An importer records a file's merged areas with `AddMergedArea`, never
   `Merge`, or the cells the file saved under a merge lose their values and formats.
@@ -1387,7 +1391,7 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
-- A command that finds nothing to change is still a step when Excel makes one: a sort of lines already in order leaves an Undo step in Excel 16 (measured 2026-11-16, `Undo` enabled after sorting 1, 2, 3), and YCGrid's made none, so the next Ctrl+Z took back the edit before it (`NoteRegion` over the sorted range). Measure whether Excel's no-op leaves a step before skipping it.
+- A command that finds nothing to change is still a step when Excel makes one: a sort of lines already in order leaves an Undo step in Excel 16 (measured 2026-11-16, `Undo` enabled after sorting 1, 2, 3), and YCGrid's made none, so the next Ctrl+Z took back the edit before it (`NoteRegion` over the sorted range). Measure whether Excel's no-op leaves a step before skipping it. And measure it in more than one place, not only first on a fresh list: an empty entry on an empty cell is no step outside the used range and a step of its own inside it (F2, Enter on F1 after 7 typed in F3; Ctrl+Z took the typing back, key_diff seed 7940). Taken as "a step right after typing" from the first cases, the rule failed the next four.
 - A copy-on-write table is read and changed in separate statements: `wb_.formulas->Share(InternFormula(x))` reads the `->` first, InternFormula copies the table a snapshot shares and appends there, and the lookup in the old table finds nothing (a sorted formula was pasted as its value, only in a running YCGrid, whose frames hold snapshots). A unit test of such code holds a copy of the workbook first (`const model::Workbook snapshot = t.d.wb();`); `check_lessons.py` (`cow-order`) fails on the pattern.
 - Arithmetic reads its operands left to right, each as a number: `="Qty"*#REF!` is #VALUE! (Excel 16, measured), the left text failing before the right side's error; `&` and comparisons give the first error.
 - An importer decides once what may become a formula (`ImportCsv`: `=` and whatever `LooksLikeFormula` takes stay
@@ -1530,6 +1534,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A toggle is measured from every value the property has, not only from on and off: Ctrl+U on a double underline makes it
   single (Excel 16), and YCGrid took it away.
 
+- Where a list found from whole rows ends is fitted to cases where the list ends at different rows against the selection,
+  not to one list: "the region around the first row's cell" fitted eight cases and failed the ninth, a list one row
+  shorter after a row was deleted. Excel takes the region around column A of the last row selected, and keeps the end it
+  found while data goes on under it until an entry reaches the list (`AutoFilter::fixed_end`); read back, YCGrid's
+  filter on 1:7 grew down a column of formulas a million rows long (key_diff seed 7941).
 - A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
   the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
   before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank

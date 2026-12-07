@@ -1851,8 +1851,9 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     if (dm.r0 == r && dm.c0 == c && !cut && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
     // whole columns (rows) land in it and leave it for the cell under it (to its right), whichever way the step goes:
     // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
-    // keys 2026-12-07, key_diff seed 7936)
-    if (cut && (sel.mode == SelectMode::Cols || sel.mode == SelectMode::Rows) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) {
+    // keys 2026-12-07, key_diff seed 7936). Whole rows stepped back pass it over instead: Shift+Tab or Shift+Enter from
+    // D4 of 4:4 over B3:C4 merged goes to A4 (measured by keys 2026-12-07, key_diff seed 7939)
+    if (cut && (sel.mode == SelectMode::Cols || (sel.mode == SelectMode::Rows && fwd)) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) {
       const bool cols = sel.mode == SelectMode::Cols;
       if (cols && dm.r1 + 1 < sheet.row_limit) r = dm.r1 + 1;
       else if (!cols && dm.c1 + 1 < sheet.col_limit) c = dm.c1 + 1;

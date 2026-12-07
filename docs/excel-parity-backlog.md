@@ -263,6 +263,10 @@ These are not differences to fix; they stay:
   the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`
   finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Ctrl+End on
   an empty cell is one of Excel's best-known surprises, and nobody's work depends on it.
+- A sort of whole columns over merged cells asks down to the last row holding something: Excel 16 counts cells
+  cleared since (E1:E6 written, then E:E merged, keeps E2:E6 and refuses), YCGrid only what the cells hold now (E:E
+  merged over E1 alone sorts nothing, as in Excel when E1 was written after the merge; measured 2026-12-07, macro
+  case 2918). The same records of cleared cells as the last cell above.
 - Before* events (`Workbook_BeforeSave`, `Worksheet_BeforeDoubleClick`...) act a few milliseconds after the click: the
   window never waits for Python, so a handler that hangs can't freeze a trading screen. The outcome is Excel's: the
   action waits for the handler's answer, and Cancel stops it.

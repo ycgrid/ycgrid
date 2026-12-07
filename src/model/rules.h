@@ -191,6 +191,9 @@ struct AutoFilter {
   core::Rect adv_range{};              // the list an Advanced Filter (in place) hid rows of
   // the last sort of the list (AutoFilter.Sort): the buttons show it and Reapply sorts again; col within the range
   std::vector<SortLevel> sort_levels;
+  // set where data went on right under it (whole rows taken to their data's end): the list is the range as it is, never
+  // grown by those rows when it is read or filtered again (Excel 16, measured by keys 2026-12-07, key_diff seed 7941)
+  bool fixed_end = false;
   bool operator==(const AutoFilter&) const = default;
 };
 

@@ -274,12 +274,13 @@ void SyncCommandState(AppState& s) {
         "DecimalDecrease", "ClearFormats", "ClearAll", "FormatCellsDialog", "FormatPainter"};
     for (const char* id : kCellFormat) enable(id, !pr || pr->format_cells);
     for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "ToggleFilter"}) enable(id, !pr);
-    // a table holds no merged cells: Excel grays the merge buttons when the selection is in one
+    // a table holds no merged cells: Excel grays the merge buttons when the selection is in one, Unmerge Cells too
+    // (measured 2026-12-07 through ExecuteMso, data_diff seed 921)
     if (psh && !psh->tables->empty()) {
       const Rect sel = SelRect(s);
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
-        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) gray(id);
+        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);

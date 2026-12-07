@@ -2102,7 +2102,7 @@ bool ReadDv(MsgReader& r, model::DvRule* d) {
 }
 
 void WriteAf(MsgWriter& w, const model::AutoFilter& a) {
-  w.Map(6);
+  w.Map(7);
   w.KBool(1, a.on);
   w.Int(2);
   WriteRect(w, a.range);
@@ -2143,6 +2143,7 @@ void WriteAf(MsgWriter& w, const model::AutoFilter& a) {
     w.Int(l.col);
     w.Bool(l.desc);
   }
+  w.KBool(7, a.fixed_end);  // the list's end set where data went on under it
 }
 
 bool ReadAf(MsgReader& r, model::AutoFilter* a) {
@@ -2229,6 +2230,7 @@ bool ReadAf(MsgReader& r, model::AutoFilter* a) {
         }
         break;
       }
+      case 7: ok = r.Bool(&a->fixed_end); break;
       default: ok = r.Skip(); break;
     }
   }

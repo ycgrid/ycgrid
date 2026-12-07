@@ -889,7 +889,25 @@ bool FillCutsMerge(const model::Sheet& s, const Rect& src, const Rect& dest, boo
     // filled up to A1:B4 merges B1:B2)
     const bool forward = vertical ? dest.r1 > src.r1 : dest.c1 > src.c1;
     if (forward ? m1 > s1 : m0 < s0) return true;
-    if (left) return true;  // the last repeat isn't whole (wherever the merged cell is in it, measured)
+  }
+  // the last repeat isn't whole: refused (wherever a merged cell is in the source, measured), unless merged cells of one
+  // size cover the whole source and the repeat ends on their edge (Excel 16, measured 2026-12-07, macro_diff seed 504:
+  // B3:E7 merged row by row filled to B3:E10, B2:B3 and B4:B5 merged filled to B2:B11; B2:D2 merged over B2:D4 filled
+  // to B2:D8 raises "all the merged cells need to be the same size")
+  if (left) {
+    uint64_t covered_src = 0;
+    const Rect* one = nullptr;
+    bool tiled = true;
+    for (const Rect& m : *s.merges) {
+      if (!m.Intersects(src)) continue;
+      if (!src.Contains(m) || (one && (m.Rows() != one->Rows() || m.Cols() != one->Cols()))) tiled = false;
+      if (!one) one = &m;
+      covered_src += m.Count();
+    }
+    if (one && (!tiled || covered_src != src.Count() || left % (vertical ? one->Rows() : one->Cols()) != 0)) {
+      if (sizes) *sizes = true;
+      return true;
+    }
   }
   // merged cells among those filled: refused unless they cover them all and are of one size (Excel 16, 144 fills measured
   // 2026-12-02; they were unmerged)
@@ -3123,13 +3141,52 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       break;
     }
   }
+  // merged cells taller than a row over the list (all of one size: refused below otherwise) make records of their
+  // height, sorted by their first row and moved whole while the merged cells stay; the header is then ignored (Excel
+  // 16, measured 2026-12-07, macro_diff seed 503: 2x2 blocks over A1:B6 holding c, a, b sort to a, b, c with xlNo and
+  // xlYes alike). Sorted row by row, the values of the blocks' first rows went up together and every merge came apart
+  uint32_t rec = 1;
+  if (!left_to_right) {
+    for (const Rect& m : *s->merges) {
+      if (m.Intersects(rect) && m.Rows() > 1) {
+        rec = static_cast<uint32_t>(m.Rows());
+        break;
+      }
+    }
+  }
+  if (rec > 1) has_header = false;
   if (has_header) {
     if (left_to_right) ++rect.c0;  // a left-to-right list's first column holds its labels
     else ++rect.r0;
   }
   // merged cells it would split are refused before a list of one line sorts nothing (Excel 16, measured 2026-12-04,
-  // macro_diff seed 433: B6:E8 with a header over A7:D7 merged raises, so does B6:E6 over A6:B6)
-  if (rect.r0 <= rect.r1 && rect.c0 <= rect.c1 && RefuseMergedSort(sheet, rect)) return;
+  // macro_diff seed 433: B6:E8 with a header over A7:D7 merged raises, so does B6:E6 over A6:B6). Whole rows are
+  // asked over every column, not only the used ones (measured 2026-12-07: A1:Z2, A3:Z4, A5:Z6 merged, 1:6 raises,
+  // while 1:2, 3:4, 5:6 merged sort)
+  Rect asked = rect;
+  if (!left_to_right && rect_in.c1 >= core::kMaxCols - 1 && rect_in.c0 == 0) asked.c0 = 0, asked.c1 = core::kMaxCols - 1;
+  // whole columns are asked down to the last row holding a value or a formula, whatever the merged cells reach
+  // (measured 2026-12-07: E:E merged whole over values in E1:E6 raises, so do E1:E10 and E11:E20 merged with values in
+  // E1 and E11, while E1:E1048576 named sorts)
+  if (!left_to_right && rect_in.r0 == 0 && rect_in.r1 >= s->row_limit - 1 && s->has_used) {
+    bool meets = false;
+    for (const Rect& m : *s->merges) meets = meets || m.Intersects(asked);
+    if (meets) {
+      uint32_t last = 0;
+      const Rect all{0, 0, s->used.r1, core::kMaxCols - 1};
+      ForEachCellInTiles(s->values, all, [&](uint32_t r, uint32_t, const model::ValueTile& t, uint32_t idx) {
+        if (r > last && t.Occupied(idx)) last = r;
+      });
+      ForEachCellInTiles(s->meta, all, [&](uint32_t r, uint32_t, const model::MetaTile& t, uint32_t idx) {
+        if (r > last && t.formula[idx]) last = r;
+      });
+      // one line holding something sorts nothing, whatever merged cells reach past it (E:E merged whole with a value
+      // in E1 sorts; Excel refuses it when E2:E6 held values before the merge, records of cleared cells YCGrid keeps none of)
+      if (last <= asked.r0) return;
+      asked.r1 = std::min(asked.r1, last);
+    }
+  }
+  if (rect.r0 <= rect.r1 && rect.c0 <= rect.c1 && RefuseMergedSort(sheet, asked)) return;
   if (left_to_right ? rect.c0 >= rect.c1 : rect.r0 >= rect.r1) return;
   // a list with Subtotal's totals, all of its rows shown: the totals go and its rows are sorted (Excel 16, measured
   // 2026-12-02; the UI asks first); sorted as rows, the totals were mixed in with their own data
@@ -3140,7 +3197,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     rect.r1 -= std::min(gone, rect.r1 - rect.r0);
     if (rect.r0 >= rect.r1) return;
   }
-  if (RefuseMergedSort(sheet, rect)) return;  // the merges would be split up (Excel refuses too)
+  if (RefuseMergedSort(sheet, asked.c0 == 0 && asked.c1 == core::kMaxCols - 1 ? Rect{rect.r0, 0, rect.r1, core::kMaxCols - 1} : rect)) return;  // the merges would be split up (Excel refuses too)
   // an array formula entered with Ctrl+Shift+Enter in the list, whole or in part: Excel 16 sorts nothing (measured
   // 2026-11-20: G:G, G2:G4 or A1:G4 over G2:G4's array raise). Whole, its cells were sorted as values and the array
   // moved with its references shifted (=B1:B3*2 in G1). An array of one cell is sorted as a cell (measured)
@@ -3160,7 +3217,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   const uint32_t k0 = left_to_right ? rect.r0 : rect.c0, k1 = left_to_right ? rect.r1 : rect.c1;
   // hidden rows (a filtered list) don't move, as in Excel: the visible rows are sorted among themselves
   // rows in an outline move as their groups, each with its summary row's keys (below)
-  std::vector<int> level(left_to_right || lines > 1'000'000 ? 0 : lines, 0);
+  std::vector<int> level(left_to_right || lines > 1'000'000 || rec > 1 ? 0 : lines, 0);
   bool outline = false, outline_moves = false;
   if (!level.empty() && !TableAt(sheet, rect.r0, rect.c0)) {
     const auto& lv = s->rows->Levels();
@@ -3174,7 +3231,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   slots.reserve(lines);
   for (uint32_t i = 0; i < lines; ++i) {
     const bool hidden = outline ? false : left_to_right ? s->cols->IsHidden(rect.c0 + i) : s->rows->IsHidden(rect.r0 + i);
-    if (!visible_only || !hidden) slots.push_back(i);
+    if ((!visible_only || !hidden) && i % rec == 0) slots.push_back(i);
   }
   if (slots.size() < 2) return;
   UndoSelects(rect);  // the cells it sorts (Excel 16, measured: A2:D6, the active cell staying)
@@ -3352,6 +3409,19 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     };
     order = sorted(0, lines, true);
   }
+  // a record's lines follow its first one, and the merged cells stay where they are (put back after the lines' pastes)
+  std::vector<Rect> merges_kept;
+  if (rec > 1) {
+    std::vector<uint32_t> o, sl;
+    for (size_t k = 0; k < slots.size(); ++k) {
+      for (uint32_t d = 0; d < rec && order[k] + d < lines && slots[k] + d < lines; ++d) o.push_back(order[k] + d), sl.push_back(slots[k] + d);
+    }
+    order = std::move(o);
+    slots = std::move(sl);
+    for (const Rect& m : *s->merges) {
+      if (m.Intersects(rect)) merges_kept.push_back(m);
+    }
+  }
   // a formula moves with its line as a copy does, except that its references to other sheets keep naming the same
   // cells, and a range moved partly past the sheet's edge is cut to it (Excel 16, measured: =A3 two rows down is =A5,
   // =Other!A2 stays =Other!A2, absolute parts stay; =SUM(B2:B4) two rows up is =SUM(B1:B2), =A2 there is #REF!)
@@ -3443,6 +3513,14 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
       Paste(sheet, rect.r0 + slots[k], rect.c0, line);
     }
+  }
+  if (!merges_kept.empty()) {
+    NoteTouched();  // a part of the workbook changed directly: in the step, for Undo
+    NoteFormat(sheet, rect);
+    auto& mm = M(sheet)->merges.mut();
+    std::erase_if(mm, [&](const Rect& x) { return x.Intersects(rect); });
+    mm.insert(mm.end(), merges_kept.begin(), merges_kept.end());
+    wb_.dirty = true;
   }
   if (outline_moves && order != slots) {  // the levels, the closed groups and their hidden rows go with the lines
     const std::vector<uint32_t> at = order;

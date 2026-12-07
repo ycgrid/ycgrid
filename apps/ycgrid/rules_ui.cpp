@@ -1326,7 +1326,9 @@ void RegisterRuleCommands(AppState& s) {
       s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
       return;
     }
-    s.engine->PostUser(TR("Filter"), [sheet, r](Document& d) { d.SetAutoFilter(sheet, r); });
+    // whole rows or columns were taken to their extent above: grown again by what stands under the rows the extent ends at,
+    // =A1 down the whole of F took 2:4 over A1:D6 to F1048576 (key_diff seed 7941)
+    s.engine->PostUser(TR("Filter"), [sheet, r, lines](Document& d) { d.SetAutoFilter(sheet, r, lines); });
   };
   Rg.Add(make("ClearFilter", TR("Clear"), ui::icon::FilterClear, "", TR("Clear all filters and show all data."))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;
