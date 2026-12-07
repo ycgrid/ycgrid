@@ -2083,3 +2083,31 @@ TEST_CASE("doc_fuzz --wide seed 24015120003: inside borders over D8:XFD1048576 g
   t.d.Undo();
   CHECK(t.d.S(sh)->row_styles->empty());
 }
+
+TEST_CASE("doc_fuzz --more seed 24012051213 (b): a formula set aside by arrays that settle is calculated after them") {
+  // B2's VLOOKUP over A1:C9 reads the array {=A1:B3*2} in B7:C8 and B4's spill, both of which read B2: the arrays
+  // settle, and B4, set aside while they did, kept the "apple" of the step Undo took back
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), data = t.d.AddSheet("Data");
+  auto step = [&](auto&& fn) {  // as the fuzzer runs each operation
+    t.d.Begin("fuzz");
+    fn();
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  auto at = [](const char* a1) { return yctest::Doc::P(a1); };
+  step([&] { t.d.SetInput(sh, at("A7").row, at("A7").col, "=IF(A1>2,C1,D2)"); });
+  step([&] { t.d.SetArrayFormula(data, yctest::Doc::Range("A6:B8"), "A1:B3*2"); });
+  step([&] { t.d.SetInput(sh, at("B4").row, at("B4").col, "=TRANSPOSE(A1:B2)"); });
+  step([&] { t.d.SetArrayFormula(data, yctest::Doc::Range("A9:B10"), "A1:B3*2"); });
+  step([&] { t.d.FillRight(data, yctest::Doc::Range("B2:C4")); });
+  step([&] { t.d.SetInput(sh, at("B2").row, at("B2").col, "=VLOOKUP(A1,A1:C9,2,FALSE)"); });
+  step([&] { t.d.SetArrayFormula(sh, yctest::Doc::Range("B7:C8"), "A1:B3*2"); });
+  const std::string before = Dump(t);
+  step([&] { t.d.SetInput(sh, 0, 0, "apple"); });
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.V("B4").IsNumber());
+  CHECK(t.N("B4") == 0);
+  CHECK(Dump(t) == before);
+}

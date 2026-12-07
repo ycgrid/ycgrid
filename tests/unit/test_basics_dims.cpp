@@ -1548,3 +1548,44 @@ TEST_CASE("RowLimit set back after the sheet grew and was cleared") {
   t.d.SetRowLimit(sh, 5);  // never below what the sheet holds
   CHECK(t.d.S(sh)->row_limit == 10u);
 }
+
+TEST_CASE("A circular reference with a million readers is not calculated again by rows and columns of another sheet") {
+  // macro case 4324: A1 =$A$1 read by every cell of A:B made each row or column inserted anywhere take 9 s
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=$A$1"));
+  REQUIRE(t.Set("A2", "=$A$1+1"));
+  t.d.FillDown(sh, yc::core::Rect{1, 0, 1000000, 0});
+  t.d.Recalc();
+  REQUIRE_FALSE(t.d.circular_cells.empty());
+  CHECK(t.N("A500000") == 0);
+  const uint32_t other = t.d.AddSheet("Other");
+  REQUIRE(t.Set("A1", "5", other));
+  REQUIRE(t.Set("B1", "=A1*2", other));
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 3; ++i) {
+    t.d.InsertCols(other, 0, 1);
+    t.d.Recalc();
+    t.d.DeleteRows(other, 5, 1);
+    t.d.Recalc();
+    t.d.DeleteCols(other, 0, 1);
+    t.d.Recalc();
+  }
+  CHECK(Seconds(t0) < Limit(3.0));  // was 9 s for each
+  CHECK(t.N("B1", other) == 10);
+  CHECK_FALSE(t.d.circular_cells.empty());
+  CHECK(t.N("A500000") == 0);
+  // a cycle through the other sheet is found again: deleting the column it went through ends it, and its reader is
+  // calculated
+  yctest::Doc u;
+  const uint32_t s1 = u.sheet(), s2 = u.d.AddSheet("Other");
+  REQUIRE(u.Set("A1", "=Other!B1"));
+  REQUIRE(u.Set("B1", "=Sheet1!A1", s2));
+  REQUIRE(u.Set("C1", "=A1+1"));
+  REQUIRE_FALSE(u.d.circular_cells.empty());
+  u.d.DeleteCols(s2, 1, 1);
+  u.d.Recalc();
+  CHECK(u.d.circular_cells.empty());
+  CHECK(u.V("A1", s1).IsError());
+  CHECK(u.V("C1", s1).IsError());
+}

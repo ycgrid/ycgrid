@@ -571,3 +571,27 @@ TEST_CASE("Remove Duplicates keeps the merged cells along the rows it keeps (Exc
   for (uint32_t r = 0; r < 4; ++r) CHECK(m[r] == (Rect{r, 0, r, 2}));
   CHECK(t.T("A4") == "c");
 }
+
+TEST_CASE("Deleting every column takes the rows' own formats, deleting every row keeps the columns' (Excel 16, macro_diff seed 495)") {
+  // row 2 filled, then Columns("A:XFD").Delete: A2 has no fill; column C filled, then Rows("1:1048576").Delete: C3 keeps
+  // it; Columns("B:XFD").Delete keeps row 2's fill in B2 (measured 2026-12-07)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto fill = [&](const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(p.row, p.col)).fill_color;
+  };
+  auto red = [](yc::model::Style& s) { s.fill_color = 0xFFFF0000; };
+  t.d.ModifyStyle(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}, red);
+  t.d.DeleteCols(sh, 1, yc::core::kMaxCols - 1);
+  CHECK(fill("B2") == 0xFFFF0000);
+  t.d.ModifyStyle(sh, Rect{0, 2, yc::core::kMaxRows - 1, 2}, red);
+  t.d.DeleteRows(sh, 0, t.d.S(sh)->row_limit);
+  CHECK(fill("C3") == 0xFFFF0000);
+  t.d.ModifyStyle(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}, red);
+  REQUIRE(fill("E2") == 0xFFFF0000);
+  t.d.DeleteCols(sh, 0, yc::core::kMaxCols);
+  CHECK(fill("A2") != 0xFFFF0000);
+  CHECK(fill("E2") != 0xFFFF0000);
+}

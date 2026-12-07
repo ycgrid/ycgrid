@@ -743,6 +743,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
   (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
   merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
+- An active cell never stays in a merged cell its whole rows or columns cut: Excel moves it under the merged cell (whole
+  columns) or beside it (whole rows), when the selection is made, when a deletion brings a merged cell in, and when
+  Enter or Shift+Enter lands in it (measured by keys 2026-12-07, key_diff seed 7936). The grid does it at the
+  frame's start, where every path meets, and `StepInSelection` does it where the step lands.
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
   the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
   plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).
@@ -897,6 +901,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A calculation that stops part way (an interrupt) leaves nothing taken out half done: the cells a cycle set aside
   (`cycle_aborted_`, out of the pending set) wait again, or the calculation that goes on finds no circular reference
   (doc_fuzz --gaps 763382). A new early return from `Recalc` puts back what the pass took out.
+  A cell put back to wait is not a cell that changed: `AddPending` also marks what reads it (`new_pending_`), and the
+  arrays a cycle had just settled read the cell they had set aside, met each other again and set it aside again at
+  every pass, so it kept a value from before Undo after 64 passes (doc_fuzz --more seed 24012051213). What waits again
+  for a calculation already marked its readers comes out of `new_pending_`.
+- The corpus is a test like any other: `check_parallel.py --only doc_fuzz,doc_fuzz_more,...` replays it in seconds,
+  and a change to the calculation runs it before its commit; a stream that had passed failed unseen for days between
+  full checks.
 - What a report shows and what reads it are one computation: GETPIVOTDATA under a Top 10 summed every item while the
   report showed the filtered ones (`PivotReport::kept_records`). A new filter of the report is applied in the lookup
   too, and measured for drill-down apart (Show Details ignores value filters in Excel 16).
@@ -963,6 +974,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What the engine does after every command is what a change needs: a command that only reads (ui.state, the
   status bar's sum) recalculated every volatile formula, and a million =TEXT(NOW(),"yyyy") made each request wait
   3 s (chaos seed 8248); volatiles wait for a change (`changes_`) or F9. Time requests after a large volatile fill.
+- What a structural change calculates again is what it reaches: rows inserted on one sheet found every circular
+  reference of the workbook again with all its readers (`AdjustFormulas`), and a cycle read by two million formulas
+  made each row or column inserted anywhere take 9 s (macro case 4324, a replay shard past its hour). A cycle wholly
+  on other sheets, none of whose cells the shift changes or calculates, keeps its cells and readers. Time a row
+  inserted on another sheet beside a large cycle, a large spill and a million formulas, not only on the sheet itself.
 - Finding what to calculate grows with the formulas, not with their chain's length: `Propagate` marks a cell it finds
   in the round's own tiles at once (`ChangedCells::Mark`), so a chain of a million formulas down a column takes a
   round per tile; a round per cell, each scanning its tile's entries, made Ctrl+' over the chain's first cell take
@@ -1429,6 +1445,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   sheet's edge counts to the line before it, `Sheet::LastStyledLine`): formatted cell by cell, Alt+; and a format of
   the visible cells sent End Home to XFD1048576 (key_diff seed 7901). Measure a rule about cells over shapes that
   reach the sheet's edges, not only over a cell in the middle.
+- A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
+  while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
+  one of the two would have been wrong.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a

@@ -1849,6 +1849,15 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     // a merged cell the area cuts is passed over whole (measured by keys 2026-12-01: F:F over F2:G3 merged, Enter from F1 is F4)
     const bool cut = !a.Contains(dm);
     if (dm.r0 == r && dm.c0 == c && !cut && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
+    // whole columns (rows) land in it and leave it for the cell under it (to its right), whichever way the step goes:
+    // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
+    // keys 2026-12-07, key_diff seed 7936)
+    if (cut && (sel.mode == SelectMode::Cols || sel.mode == SelectMode::Rows) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) {
+      const bool cols = sel.mode == SelectMode::Cols;
+      if (cols && dm.r1 + 1 < sheet.row_limit) r = dm.r1 + 1;
+      else if (!cols && dm.c1 + 1 < sheet.col_limit) c = dm.c1 + 1;
+      break;
+    }
   }
   sel.act_r = static_cast<uint32_t>(r);
   sel.act_c = static_cast<uint32_t>(c);
@@ -2489,6 +2498,28 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // the anchor in it too: Shift+arrows from C4 grow B3:C4 to B3:D4, from its far edge (measured)
         if (m.Contains(selst.anc_r, selst.anc_c)) selst.anc_r = m.r0, selst.anc_c = m.c0;
         break;
+      }
+    }
+    // whole columns (rows) that cut the merged cell the active cell is in leave it for the cell under it (to its right):
+    // Shift+click on column D from F2 of F2:G3 makes F4 active, on row 2 H2, and so does deleting a column that brings
+    // a merged cell into the selected one (Excel 16, measured by keys 2026-12-07, key_diff seed 7936)
+    if (selst.mode == SelectMode::Cols || selst.mode == SelectMode::Rows) {
+      const bool cols = selst.mode == SelectMode::Cols;
+      for (int guard = 0; guard < 64; ++guard) {
+        const Rect* cut = nullptr;
+        for (const Rect& m : *sheet.merges) {
+          if (!m.Contains(selst.act_r, selst.act_c)) continue;
+          for (const Rect& a : selst.areas) {
+            const bool holds = cols ? (a.c0 <= selst.act_c && selst.act_c <= a.c1) : (a.r0 <= selst.act_r && selst.act_r <= a.r1);
+            const bool whole = cols ? (a.c0 <= m.c0 && m.c1 <= a.c1) : (a.r0 <= m.r0 && m.r1 <= a.r1);
+            if (holds && !whole) cut = &m;
+          }
+          break;
+        }
+        if (!cut) break;
+        if (cols ? cut->r1 + 1 >= static_cast<uint32_t>(row_limit) : cut->c1 + 1 >= static_cast<uint32_t>(col_limit)) break;
+        if (cols) selst.act_r = cut->r1 + 1;
+        else selst.act_c = cut->c1 + 1;
       }
     }
   }

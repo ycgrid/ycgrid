@@ -268,12 +268,13 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   // circular references are found again at their new places, except on a sheet whose calculation is off: nothing
   // there is calculated again, so its cycles are kept at their new places (dropped, what read them was calculated as
   // if no cycle were there, and Undo of a later step changed a formula's value: doc_fuzz --gaps seed 24006993036)
-  std::vector<uint64_t> kept_cycles;
-  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : again_old).push_back(k);
+  // (a cycle the shift doesn't reach is kept too: decided at the end, once what the shift changes is known)
+  std::vector<uint64_t> kept_cycles, maybe_cycles;
+  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : maybe_cycles).push_back(k);
   circular_cells.clear();
   // so is what read them (calculated again, it meets the cycle again and keeps its value)
-  std::vector<uint64_t> kept_readers;
-  for (uint64_t k : cycle_readers_) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_readers : again_old).push_back(k);
+  std::vector<uint64_t> kept_readers, maybe_readers;
+  for (uint64_t k : cycle_readers_) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_readers : maybe_readers).push_back(k);
   cycle_readers_.clear();
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
@@ -725,6 +726,26 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (fsh && fsh->GetFormula(r, c)) AddPending(Key(fs, r, c));
   };
   for (uint64_t k : again) add(KeySheet(k), KeyRow(k), KeyCol(k));
+  // circular references wholly on other sheets, none of whose cells the shift changes, reads through or calculates
+  // again, stay as they were with what reads them (outside the shifted sheet): found again, the two million formulas
+  // reading =$A$1 in A1 were calculated again at every row inserted on another sheet, 9 s each (macro case 4324)
+  bool cycles_kept = !maybe_cycles.empty();
+  if (cycles_kept) {
+    std::vector<uint64_t> touched(again.begin(), again.end());
+    touched.insert(touched.end(), again_old.begin(), again_old.end());
+    for (const Fix& fx : fixes) touched.push_back(Key(fx.fsheet, fx.r, fx.c));
+    std::sort(touched.begin(), touched.end());
+    auto is_touched = [&](uint64_t k) { return KeySheet(k) == sheet || std::binary_search(touched.begin(), touched.end(), k); };
+    cycles_kept = std::none_of(maybe_cycles.begin(), maybe_cycles.end(), is_touched);
+    if (cycles_kept) {
+      kept_cycles.insert(kept_cycles.end(), maybe_cycles.begin(), maybe_cycles.end());
+      for (uint64_t k : maybe_readers) (is_touched(k) ? again_old : kept_readers).push_back(k);
+    }
+  }
+  if (!cycles_kept) {
+    again_old.insert(again_old.end(), maybe_cycles.begin(), maybe_cycles.end());
+    again_old.insert(again_old.end(), maybe_readers.begin(), maybe_readers.end());
+  }
   auto moved_to = [&](uint64_t k, uint32_t* r, uint32_t* c) {
     *r = KeyRow(k), *c = KeyCol(k);
     if (KeySheet(k) == sheet) {
@@ -1156,6 +1177,10 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       else s->rows.mut().Remove(at, -delta);
     } else {
       if (!s->col_styles->empty()) shift_map(s->col_styles.mut());
+      // every column deleted takes the rows' own formats with it, where every row deleted leaves the columns' (Excel
+      // 16, measured 2026-12-07: Columns("A:XFD").Delete clears a row's fill, Rows("1:1048576").Delete keeps a
+      // column's; macro_diff seed 495)
+      if (delta < 0 && at == 0 && -delta >= int64_t{core::kMaxCols} && !s->row_styles->empty()) s->row_styles.mut().clear();
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
     }
