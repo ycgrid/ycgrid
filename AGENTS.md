@@ -770,7 +770,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An active cell never stays in a merged cell its whole rows or columns cut: Excel moves it under the merged cell (whole
   columns) or beside it (whole rows), when the selection is made, when a deletion brings a merged cell in, and when
   Enter or Shift+Enter lands in it (measured by keys 2026-12-07, key_diff seed 7936). The grid does it at the
-  frame's start, where every path meets, and `StepInSelection` does it where the step lands. Two rules that move the
+  frame's start, where every path meets, and `StepInSelection` does it where the step lands. Among areas of cells the active
+  area asks it when it is whole lines (Shift+click on column B from B3 of B3:C4 in D4,7:7,B3:C4 makes B5 active, key_diff
+  seed 7958), and only it: after column F, Ctrl+click on F2 of F2:G3 leaves F2 active, its area the merged cell, though
+  F:F also cuts it (case 6368, which a first fix asking every area broke). Two rules that move the
   active cell run in the order that keeps it in the selection: the merged cell's first cell (B3 of B3:C4) taken first
   left an AutoSum over row 4 with B3 active, outside the row (key_diff seed 7947).
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
@@ -851,7 +854,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape to its `EXCEL7` window ends the edit, so the probe could read what was written. Each of a command's cases
   is measured on them, not only its first: whole columns whose last one is empty got a row total in every row (a
   million again, chaos seed 5643), where Excel writes them as far as the data (`CommandBars.ExecuteMso("AutoSum")`
-  in a hidden Excel writes a range's totals, readable through COM). So did the filter key's search for a list's first row
+  in a hidden Excel writes a range's totals, readable through COM). Among other areas a whole column that holds the active cell gives
+  no last-row total: the active cell gets one, from the column's first row to the cell above (F2,D:D with D2 active
+  is =SUM(D1) in D2, key_diff seed 7958; measured through ExecuteMso, as the key probe never reads row 1,048,576). So did the filter key's search for a list's first row
   (Ctrl+Shift+L on whole columns, basics seq554339). Clamping a walk to the used range is no bound:
   a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
   whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold

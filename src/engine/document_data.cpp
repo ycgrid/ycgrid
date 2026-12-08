@@ -437,6 +437,10 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
   if (!s || !s->has_used) return 0;
   Rect src = src_in;
   src.c1 = src.c0;  // one column, like Excel
+  // only the rows of the used range are read, from its first row, and written from the destination: over A1:A4 with
+  // A1 blank and nothing else in row 1, A2:A4's fields go into rows 1:3 and A4 keeps its text (Excel 16, measured
+  // 2026-12-09, data_diff seed 931: with a value in H1 they stay in their rows)
+  src.r0 = std::max(src.r0, s->used.r0);
   src.r1 = std::min(src.r1, s->used.r1);
   if (src.r0 > src.r1) return 0;
   struct Row {

@@ -129,10 +129,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
-- Text to Columns over A1:A4 with a blank A1, `'x',1` in A2 (an apostrophe prefix) and the single quote as the text
-  qualifier: Excel 16 writes every row's result one row up (A2's into A1) and leaves A4 as it was (measured 2026-12-08,
-  data_diff seed 930; the 96 other measured cases with a blank A1 keep their rows). YCGrid splits each row in place.
-
 - Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
   range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`
   and Go To Special's blanks still reach column E (`$E$1:$E$6` among the blanks), and after `Rows(1).Delete()` row 6
@@ -340,6 +336,12 @@ These are not differences to fix; they stay:
 YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windows set to another region shows some
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
+
+- What Replace leaves in a cell is read as the region types it: `1/6/2026` stays text in Taiwan's Excel (its dates
+  are year first), where `Range.Formula = "1/6/2026"` is a date (formulas are read in en-US); `8:30`, `12.5%` and `$5`
+  are numbers in both (measured 2026-12-09, data_diff seeds 930, 931). YCGrid reads the new text as US Excel does.
+  The text a date cell is searched in is the one the region shows (`2026/1/5  08:30:00 AM` there, `2026/1/5 8:30:00`
+  in YCGrid's yyyy/m/d entry format).
 
 - Which date and time formats a typed entry replaces: a cell in one of Excel's built-in date / time formats takes the
   entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
