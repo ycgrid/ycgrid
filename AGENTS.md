@@ -313,6 +313,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   what reads it (ListObjects.Add's xlGuess, Ctrl+End) answered for them. data_diff's tables were measured that way,
   a fix followed them and broke a measurement made on new sheets: a case that reads the used range gets a sheet of
   its own (`run_table`), and two measurements that disagree are measured again on a new sheet before either is kept.
+  So do the heights rows keep: a case that left rows 1:6 taller (a font, then a merge: kept by Excel too) let each
+  Subtotal after it insert rows of that height, and the block grew to 159 rows by the filter cases far down the same
+  shard, which then tested blank rows (seed 930; `reset` deletes rows 1:1000 as it deletes A:J). A difference that
+  appears only in the full replay is found by printing what each case leaves (`wb.info`'s `used`) case by case.
   YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
   and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back); columns a command case hid
   sent End(xlToRight) to XFD once the replay ran in shards, in another order than measured (reset unhides them). A case that passes alone and
