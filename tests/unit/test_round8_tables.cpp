@@ -611,7 +611,8 @@ TEST_CASE("Round8 tables: the cells a table grows over take its formats, and onl
   t.d.Recalc();
   REQUIRE(TableOf(t, id).range == Rect{0, 0, 4, 2});
   CHECK(t.V("C6").IsEmpty());
-  // beside it: the header is the text of what was typed in the cell's own format, then takes the header's format
+  // beside it: the header is the text of what was typed in the cell's own format, which it keeps (Excel 16, measured
+  // again 2026-12-08 by keys and through Range.Value, key_diff seed 7957: "1250%" in 0%, not the 0.00 beside it)
   numfmt("C1", "0.00");
   numfmt("D1", "0%");
   t.Set("D1", "12.5");
@@ -620,7 +621,77 @@ TEST_CASE("Round8 tables: the cells a table grows over take its formats, and onl
   CHECK(t.V("D1").IsString());
   CHECK(t.T("D1") == "1250%");
   const auto& st = t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(0, 3));
-  CHECK(t.d.wb().styles->NumberFormat(st) == "0.00");
+  CHECK(t.d.wb().styles->NumberFormat(st) == "0%");
+}
+
+TEST_CASE("A header a table grows over to the right keeps the typed entry's format, not the header's beside it") {
+  // Excel 16, measured by keys 2026-12-08 (key_diff seed 7957): 12.5% typed in E1 beside a table whose D1 is bold in 0.00
+  // is the header "12.50%" in 0.00%, not bold; 1 1/2 is "1 1/2" in # ?/?; 7 stays General
+  for (const auto& [typed, text, code] : std::vector<std::tuple<const char*, const char*, const char*>>{
+           {"12.5%", "12.50%", "0.00%"}, {"1 1/2", "1 1/2", "# ?/?"}, {"7", "7", "General"}}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    t.Set("A2", "AAPL");
+    t.Set("B2", "10");
+    const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:B2"), true, "TableStyleMedium2");
+    REQUIRE(id != 0);
+    t.d.ModifyStyle(sh, yctest::Doc::Range("B1"), [&](yc::model::Style& x) {
+      x.bold = true;
+      x.numfmt = t.d.wb_mut().styles.mut().InternString("0.00");
+    });
+    INFO(typed);
+    t.d.Begin("type");
+    REQUIRE(t.d.SetInput(sh, 0, 2, typed));
+    t.d.Commit();
+    t.d.Recalc();
+    REQUIRE(TableOf(t, id).range == Rect{0, 0, 1, 2});
+    CHECK(t.T("C1") == text);
+    const auto& st = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 2));
+    CHECK(std::string(t.d.wb().styles->NumberFormat(st)) == code);
+    CHECK_FALSE(st.bold);
+  }
+}
+
+TEST_CASE("A header a table grows over to the right takes what its header row's shared style sets") {
+  // Excel 16, measured through Range.Value 2026-12-08 (key_diff seed 7957): 12.5 written in a 0% E1 beside C1:D2 whose
+  // headers are both 0.00 is "1250%" in 0.00; both bold, it is "1250%" bold in 0%; headers 0.00 and General leave 0%
+  struct Case {
+    bool c_num, d_num, c_bold, d_bold;
+    const char* code;
+    bool bold;
+  };
+  for (const Case& k : std::vector<Case>{{true, true, false, false, "0.00", false}, {false, false, true, true, "0%", true},
+                                         {false, true, false, false, "0%", false}, {true, true, true, false, "0%", false}}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("C1", "H1");
+    t.Set("D1", "Hdr");
+    t.Set("C2", "a");
+    t.Set("D2", "5");
+    auto fmt = [&](const char* a, bool num, bool bold) {
+      t.d.ModifyStyle(sh, yctest::Doc::Range(a), [&](yc::model::Style& x) {
+        if (num) x.numfmt = t.d.wb_mut().styles.mut().InternString("0.00");
+        if (bold) x.bold = true;
+      });
+    };
+    fmt("C1", k.c_num, k.c_bold);
+    fmt("D1", k.d_num, k.d_bold);
+    const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("C1:D2"), true, "TableStyleMedium2");
+    REQUIRE(id != 0);
+    t.d.ModifyStyle(sh, yctest::Doc::Range("E1"), [&](yc::model::Style& x) { x.numfmt = t.d.wb_mut().styles.mut().InternString("0%"); });
+    INFO(k.c_num << k.d_num << k.c_bold << k.d_bold);
+    t.d.Begin("write");
+    REQUIRE(t.d.SetInput(sh, 0, 4, "12.5"));
+    t.d.Commit();
+    t.d.Recalc();
+    REQUIRE(TableOf(t, id).range == Rect{0, 2, 1, 4});
+    CHECK(t.T("E1") == "1250%");
+    const auto& st = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 4));
+    CHECK(std::string(t.d.wb().styles->NumberFormat(st)) == k.code);
+    CHECK(st.bold == k.bold);
+  }
 }
 
 TEST_CASE("Round8 tables: a table growing down takes in the ranges that end at its last row") {

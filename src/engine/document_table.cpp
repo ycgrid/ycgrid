@@ -274,12 +274,12 @@ void Document::SyncTableHeaders(uint32_t sheet) {
     // from its text "02" (doc_fuzz seed 11051768)
     MarkDependentsOf(sheet, Rect::Cell(r, c));
   }
-  // the formats of headers a table grew over, now that they are text (AutoExpandTable)
+  // the style of headers a table grew over, now that they are text (AutoExpandTable)
   if (!grown_header_styles_.empty()) {
     std::vector<std::array<uint32_t, 4>> rest;
     for (const auto& g : grown_header_styles_) {
       if (g[0] != sheet) rest.push_back(g);
-      else if (Sheet* ms = M(sheet)) ms->ShowStyle(g[1], g[2], g[3]);
+      else ApplyGrownHeaderStyle(g);
     }
     grown_header_styles_.swap(rest);
   }
@@ -984,6 +984,40 @@ bool Document::SetTableTotal(uint32_t sheet, uint32_t id, uint32_t column, int f
   return true;
 }
 
+// a header a table grew over takes what its header row's shared style sets, over its own (AutoExpandTable)
+void Document::ApplyGrownHeaderStyle(const std::array<uint32_t, 4>& g) {
+  Sheet* ms = M(g[0]);
+  if (!ms) return;
+  const model::Style& sh = wb_.styles->Get(g[3]);
+  model::Style st = wb_.styles->Get(ms->GetStyle(g[1], g[2]));
+  const model::Style def{};
+  if (sh.font_name != def.font_name) st.font_name = sh.font_name;
+  if (sh.font_size != def.font_size) st.font_size = sh.font_size;
+  if (sh.font_color != def.font_color) st.font_color = sh.font_color;
+  if (sh.bold != def.bold) st.bold = sh.bold;
+  if (sh.italic != def.italic) st.italic = sh.italic;
+  if (sh.strike != def.strike) st.strike = sh.strike;
+  if (sh.underline != def.underline) st.underline = sh.underline;
+  if (sh.script != def.script) st.script = sh.script;
+  if (sh.fill_color != def.fill_color || sh.pattern != def.pattern || sh.gradient != def.gradient) {
+    st.fill_color = sh.fill_color, st.pattern = sh.pattern, st.pattern_color = sh.pattern_color;
+    st.gradient = sh.gradient, st.gradient_angle = sh.gradient_angle, st.gradient_color2 = sh.gradient_color2;
+  }
+  for (int e = 0; e < model::kEdgeCount; ++e) {
+    if (!(sh.border[e] == def.border[e])) st.border[e] = sh.border[e];
+  }
+  if (sh.halign != def.halign) st.halign = sh.halign;
+  if (sh.valign != def.valign) st.valign = sh.valign;
+  if (sh.indent != def.indent) st.indent = sh.indent;
+  if (sh.wrap != def.wrap) st.wrap = sh.wrap;
+  if (sh.shrink != def.shrink) st.shrink = sh.shrink;
+  if (sh.rotation != def.rotation) st.rotation = sh.rotation;
+  if (sh.numfmt != def.numfmt) st.numfmt = sh.numfmt;
+  if (sh.locked != def.locked) st.locked = sh.locked;
+  if (sh.hidden != def.hidden) st.hidden = sh.hidden;
+  ms->ShowStyle(g[1], g[2], wb_.styles.mut().Intern(st));
+}
+
 // typing next to a table makes it bigger (Excel's AutoCorrect "include new rows and columns in table"); a block
 // written below or right of it (a paste, Python's Range.Value) grows it once to take the whole block
 void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
@@ -1259,11 +1293,11 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     m->columns.resize(nr.Cols());
     FollowTableFilter(sheet, id, old);
     SyncTableHeaders(sheet);
-    // the cells written that it grows over take the formats of its cells beside them (the last row's, the last
-    // column's), over a format of their own, once the header row is text; the other cells it takes in keep theirs
-    // (Excel 16, measured: 12.5 typed beside a table's 0.00 header in a 0% cell is the header "1250%" in 0.00; 7 under
-    // it in a 0% cell shows 0.00; Fill Right of one row leaves the 0.00% of the column's other cells). A growth of more
-    // than a million cells is a fill's, which writes its own formats
+    // a row it grows under takes the formats of the row above, over a format of their own; cells it grows over to the
+    // right keep theirs (Excel 16, measured: 7 under it in a 0% cell shows 0.00; 12.5 typed beside a 0.00 header in a
+    // 0% cell is the header "1250%" in 0%, measured again 2026-12-08 by keys and through Range.Value; Fill Right of one
+    // row leaves the 0.00% of the column's other cells). A growth of more than a million cells is a fill's, which
+    // writes its own formats
     const Rect grown = below ? Rect{old.r1 + 1, nr.c0, nr.r1, nr.c1} : Rect{nr.r0, old.c1 + 1, nr.r1, nr.c1};
     Rect add{std::max(grown.r0, w.r0), std::max(grown.c0, w.c0), std::min(grown.r1, w.r1), std::min(grown.c1, w.c1)};
     // under it, the whole new row takes what each column's data rows share, not only the cells written (Excel 16,
@@ -1272,11 +1306,28 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     if (!keep_formats && grown.Intersects(w) && add.Count() <= 1'000'000) {
       NoteFormat(sheet, add);
       Sheet* ms = M(sheet);
+      // the style every header cell shares, which a header it grows over to the right takes (0: they differ)
+      uint32_t shared = 0;
+      if (!below && had_header) {
+        shared = ms->GetStyle(nr.r0, old.c0);
+        for (uint32_t c = old.c0 + 1; c <= old.c1 && shared; ++c) {
+          if (ms->GetStyle(nr.r0, c) != shared) shared = 0;
+        }
+        if (shared == model::kStyleOwnNormal) shared = 0;
+      }
       for (uint32_t r = add.r0; r <= add.r1; ++r) {
         for (uint32_t c = add.c0; c <= add.c1; ++c) {
-          // grown to the right only the header takes the format beside it: 7 typed in D2 beside C2's 0.00 stays General
-          // (Excel 16, measured: tblgrow_refs_right), where a row grown under the table takes the row above's
-          if (!below && !(had_header && r == nr.r0)) continue;
+          // grown to the right only the header takes a style, and only the one its row shares: what that style sets
+          // (a format, bold, italic) goes over the cell's own once the header is text; header cells of different
+          // styles give nothing, and the cell keeps what the write made (Excel 16, measured through Range.Value and by
+          // keys 2026-12-08, key_diff seed 7957: 12.5 in a 0% E1 beside a one-column table whose header is 0.00, or a
+          // two-column one whose headers both are, is "1250%" in 0.00; beside headers General and 0.00 it stays 0%;
+          // beside two bold headers it is bold and keeps 0%; 12.5% typed beside a bold 0.00 D1 of four is 0.00%);
+          // a row grown under the table takes the row above's
+          if (!below) {
+            if (shared && had_header && r == nr.r0) grown_header_styles_.push_back({sheet, r, c, shared});
+            continue;
+          }
           const uint32_t st = below ? ms->GetStyle(old.r1, c) : ms->GetStyle(r, old.c1);
           if (ms->GetStyle(r, c) == st) continue;
           // a column without a format gives none: a 0% cell under it keeps its 0% (Excel 16, measured by keys 2026-12-01)
@@ -1290,10 +1341,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
             if (with != own) ms->ShowStyle(r, c, with);
             continue;
           }
-          // a header's format waits until its text is made from what the write put there (SyncTableHeaders, at the end
-          // of the write: the grow comes before the write)
-          if (!below && had_header && r == nr.r0) grown_header_styles_.push_back({sheet, r, c, st});
-          else ms->ShowStyle(r, c, st);
+          ms->ShowStyle(r, c, st);
         }
       }
     }

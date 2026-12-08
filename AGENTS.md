@@ -1136,6 +1136,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `=SUM(C3:C7)`, and a unit test written from a random case's value write had claimed the formula's growth as measured.
   The grown row takes a column's format only when every data row shares it (measured), not the row above's, and all
   of it does, the totals row too, not only the cells written (`SharedColumnStyle` over the row; key_diff seed 7928).
+  A column it grows by to the right takes only one thing: its header takes what the header row's shared style sets
+  (0.00, bold), over its own, and nothing when the header cells' styles differ (`12.5%` beside one bold 0.00 header of
+  four is "12.50%" in 0.00%, not bold; beside a one-column table's 0.00 header 12.5 is "1250%" in 0.00; key_diff seed
+  7957). The rule was "the header beside it", from one-column tables, where the two agree, and a fix from wider
+  tables broke the measured one-column cases: a rule taken from one shape is measured on the shape that tells two
+  readings apart (one column and several, styles alike and not) before it is written down.
 - What Excel does by itself after an entry is an Undo step of its own, measured by Ctrl+Z after the entry: a table's
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the

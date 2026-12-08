@@ -911,3 +911,5 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-08,data_diff,930,real,minor,fixed,"a bigger font grew rows that only a merged cell fills (B3:C4 merged, Font.Size over B2:B5 grew rows 3:4); Excel leaves them, and the grown rows then counted as used after Cells.Clear",
 2026-12-08,data_diff,930,real,minor,fixed,"a row a bigger font grew over empty cells never fit again (Clear, ClearFormats, the font set back); it kept its height and counted in the sheet's last cell",
 2026-12-08,data_diff,930,real,minor,fixed,"rows a bigger font grew over whole columns, and a row whose table was deleted with its cells, kept their height (read as sized by hand); the ribbon's font size set a second height a pixel off the measured one",
+2026-12-09,key_diff,7957,real,minor,fixed,"a header a table grew over to the right took the style of the header beside it; Excel gives it what the header row's shared style sets, or nothing when the styles differ",
+2026-12-09,key_diff,7957,tool,none,kept,"rows inserted over 4:1048576 grow the sheet; Excel refuses (backlog: rows grow on demand)",
