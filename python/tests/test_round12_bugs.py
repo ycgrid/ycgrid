@@ -1061,6 +1061,25 @@ class Round12Test(unittest.TestCase):
                 self.assertEqual("=SUM(E2)", ws.Range("F2").Formula)
                 self.assertEqual("", ws.Range("D1048576").Formula)
 
+    def test_ctrl_enter_over_a_whole_column_of_a_table_grows_it(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7960): F2, Ctrl+Enter over column B of a table in A1:D6
+        # writes the header's text down the column and grows the table with it, its calculated column too; YCGrid's
+        # path for large selections wrote the cells and grew nothing (B1:B20 grew)
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C6").Value = [["Name", "Qty", "Price"], ["AAPL", 10, 1.5], ["MSFT", 20, 2.25], ["TSMC", 30, 3],
+                                   ["NVDA", 40, 4.75], ["AMZN", 50, 5]]
+        ws.Range("D1").Value = "Total"
+        t = ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        ws.Range("D2").Formula = "=B2*C2"
+        ws.Range("B:B").Select()
+        ws.Range("B1").Activate()
+        self.keys("k:F2|w:2|k:c-Enter|w:6")
+        self.assertEqual("Qty", ws.Range("B7").Value)
+        self.assertEqual("$A:$D", t.Range.Address())
+        self.assertEqual("=B9*C9", ws.Range("D9").Formula)
+
     def test_a_row_a_font_grew_fits_again_when_its_table_is_deleted(self):
         # a row sizes itself as Excel's does: a table with a bigger font in B2 deleted with its cells (ListObject.Delete)
         # leaves row 2 the standard height; YCGrid kept it grown, read it as sized by hand later, and Cells.Clear kept it
