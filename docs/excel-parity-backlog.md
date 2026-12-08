@@ -166,6 +166,13 @@ These are not differences to fix; they stay:
   measured through ExecuteMso 2026-12-06, key_diff seed 7921), and by keys it calculates long enough that a person
   presses Escape. A million formulas over empty rows is a freeze nobody asked for. So is the whole empty column (F:F
   beside 7 in A1: Excel 16 writes `=SUM(A1:E1)` down to row 1048576, measured 2026-12-08, key_diff seed 7945).
+- The fill handle from a line that a merged cell crosses on its far side (E10:F10 filled up with E10:E11 merged)
+  reads the line cell by cell in both. Excel 16 also repeats the merged cell into the destination at every step,
+  leaving merged areas that overlap (E6:E7 and E7:E8 after a fill of four rows; measured 2026-12-08, data_diff seed
+  925): a state no other command can make or read back. YCGrid makes no merged cell there.
+- End, then Left after Tabs keeps the column the Tabs started from for the next Enter in Excel 16 on a list (Tab, Tab,
+  End, Left, 7, Enter from B2 of A1:D6 lands in B3) and not on an empty sheet (A3), where Ctrl+Left, Home and the
+  arrows forget it in both (measured by keys 2026-12-08, key_diff seed 7954). YCGrid forgets it after any move but Tab.
 - A Ctrl+click on a cell inside the selection while a formula points (C5:G5 selected, `=SUM(`, B3 clicked, D5
   Ctrl+clicked) adds `,D5` to the formula. Excel 16 takes D5 out of the selection instead, adds nothing, and the entry
   goes on in the first cell of the last area left (5:5 selected from F5 wrote `=SUM(B3)` into A5 and left F5 empty;

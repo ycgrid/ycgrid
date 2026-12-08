@@ -1238,3 +1238,44 @@ TEST_CASE("A table keeps the sheet's filter buttons as it grows down, then acros
   CHECK(engine::TableOwnsSheetFilter(*t.d.S(sh), *t.d.TableById(sh, t1)));
   CHECK(t.d.S(sh)->autofilter->range.c1 == 4);
 }
+
+TEST_CASE("A filter given by its cells filters the blank rows it holds past the data") {
+  // Excel 16, measured 2026-12-08 (data_diff seed 928): Range("A1:A11").AutoFilter 1, "<=12.5" over H and numbers in
+  // A2:A9 hides the blanks in A10:A11 too; the rows past the data were never tested and stayed shown
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "H");
+  for (int i = 2; i <= 9; ++i) t.Set(("A" + std::to_string(i)).c_str(), std::to_string(i * 5));
+  REQUIRE(t.d.SetAutoFilter(sh, R("A1:A11"), true));
+  model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"10"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.S(sh)->rows->IsHidden(9));
+  CHECK(t.d.S(sh)->rows->IsHidden(10));
+}
+
+TEST_CASE("An Advanced Filter in place filters the blank rows its list holds past the data") {
+  // Excel 16, measured (data_diff cases 3449, 13298): A1:B8 with data to row 7 and Sym = AAPL as the criteria hides
+  // the blank row 8 too; the list was cut to the used range and row 8 stayed shown
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Sym");
+  t.Set("B1", "Qty");
+  t.Set("A2", "MSFT");
+  t.Set("B2", "20");
+  t.Set("A3", "AAPL");
+  t.Set("B3", "10");
+  t.Set("E1", "Sym");
+  t.Set("E2", "AAPL");
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, R("A1:B5"), sh, R("E1:E2"), false, sh, Rect{}, false, &err));
+  CHECK(t.d.S(sh)->rows->IsHidden(1));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.S(sh)->rows->IsHidden(3));
+  CHECK(t.d.S(sh)->rows->IsHidden(4));
+}

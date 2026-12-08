@@ -963,6 +963,9 @@ def reset(ws):
     # and the columns: a command case (Hide Columns over E5:F6) left E:F hidden, and the region cases replayed after it
     # in a shard of tests.test_excel_data went from E3 past them to XFD3 (measured in another order, Excel never met it)
     ws.Cells.EntireColumn.Hidden = False
+    # and the widths a case's format widened: Increase Decimal on General reads what the column shows, and a case after
+    # one that widened column A gave 8 decimals instead of 6 (seed 926's case 36805 gave 6, 8 or 9 replayed three times)
+    ws.Columns("A:J").Delete()
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
     # Rows of a height of their own out there are used, as Excel's on a sheet without cells: they go with their rows first

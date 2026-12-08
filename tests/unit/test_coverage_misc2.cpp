@@ -154,6 +154,59 @@ TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (E
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Constants, 23) == want);
 }
 
+TEST_CASE("Merged whole columns aren't used, and Go To Special's blanks list a merged cell found inside it last") {
+  // macro_diff seed 536, Excel 16 measured 2026-12-08 over the list A1:D6 with =B2*2 in E2:E6: A:B merged leaves UsedRange
+  // A1:E6 and the blanks are E1,D3,C4,A:B; A1:B20 merged makes it A1:E20 and the blanks E1,D3,C4,C7:E20,A1:B20. The
+  // merged columns took the used range to the last row, and the blanks were cut at a million cells
+  for (const char* merged : {"A:B", "A1:B20"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 4; ++c) {
+        if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+      }
+      if (r) t.Set(("E" + std::to_string(r + 1)).c_str(), "=B" + std::to_string(r + 1) + "*2");
+    }
+    const bool whole = std::string(merged) == "A:B";
+    const Rect m = whole ? Rect{0, 0, t.d.S(sh)->row_limit - 1, 1} : yctest::Doc::Range(merged);
+    REQUIRE(t.d.Merge(sh, m));
+    const yc::model::Sheet& s = *t.d.S(sh);
+    Rect u;
+    REQUIRE(yc::engine::UsedArea(s, &u));
+    CHECK(u == yctest::Doc::Range(whole ? "A1:E6" : "A1:E20"));
+    const std::vector<Rect> want = whole ? std::vector<Rect>{yctest::Doc::Range("E1"), yctest::Doc::Range("D3"), yctest::Doc::Range("C4"), m}
+                                         : std::vector<Rect>{yctest::Doc::Range("E1"), yctest::Doc::Range("D3"), yctest::Doc::Range("C4"),
+                                                             yctest::Doc::Range("C7:E20"), m};
+    CHECK(yc::engine::SpecialCells(s, Rect{0, 0, s.row_limit - 1, s.col_limit - 1}, Special::Blanks) == want);
+  }
+}
+
+TEST_CASE("Merged whole lines are used in their first line, and whole lines leave the merged cells they cut alone") {
+  // macro_diff seed 539, Excel 16 measured 2026-12-08 over A1:D6 with =B2*2 in E2:E6: F:G merged makes UsedRange A1:G6,
+  // 8:9 merged A1:E9; Columns("F").Interior over F:G merged leaves all of it, Columns("G") over F1:G5 merged G1:G5
+  for (const char* merged : {"F:G", "8:9"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h1");
+    t.Set("D6", "x");
+    for (int r = 2; r <= 6; ++r) t.Set(("E" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*2");
+    const yc::model::Sheet& s0 = *t.d.S(sh);
+    const bool cols = std::string(merged) == "F:G";
+    REQUIRE(t.d.Merge(sh, cols ? Rect{0, 5, s0.row_limit - 1, 6} : Rect{7, 0, 8, s0.col_limit - 1}));
+    Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    CHECK(u == yctest::Doc::Range(cols ? "A1:G6" : "A1:E9"));
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("F1:G5")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 6, s.row_limit - 1, 6}}) == std::vector<Rect>{Rect{5, 6, s.row_limit - 1, 6}});
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 5, s.row_limit - 1, 6}}) == std::vector<Rect>{Rect{0, 5, s.row_limit - 1, 6}});
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 0, 1, s.col_limit - 1}}) == std::vector<Rect>{Rect{0, 0, 1, 4}, Rect{0, 7, 1, s.col_limit - 1}});
+}
+
 TEST_CASE("A cell formatted is used though the format is what it had (Excel 16, macro_diff seed 431)") {
   // E8 under A1:B2: Bold off, no borders or Locked on an empty cell make the used range A1:E8; the Normal style, the
   // borders a line set clears beside it and Clear Formats don't (measured 2026-12-04)

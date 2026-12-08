@@ -1075,6 +1075,14 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   if (p.value.IsNumber() && !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format)) {
     if (const model::Table* ht = TableAt(sheet, r, c); ht && ht->header && r == ht->range.r0) p.value = Value::String(DisplayTextOf(p.value, p.format));
   }
+  // and any value typed into its totals row: 7 is the text "7", 1,000 "1,000" in #,##0, TRUE and #N/A texts (Excel 16,
+  // measured by keys and through Range.Value 2026-12-08, key_diff seed 7946); a formula stays one
+  if (!p.value.IsString() && !p.value.IsEmpty()) {
+    if (const model::Table* tt = TableAt(sheet, r, c); tt && tt->totals && r == tt->range.r1) {
+      const bool own = !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format);
+      p.value = Value::String(DisplayTextOf(p.value, own ? std::string_view(p.format) : std::string_view(cell_code)));
+    }
+  }
   SetValue(sheet, r, c, p.value, src);
   // the entry's own format: on a General cell, and over a built-in format of another kind (Excel: 5% typed into a
   // m/d/yyyy cell shows 5%, not 1/0/1900; a custom format stays)

@@ -56,6 +56,15 @@ namespace yc::engine {
 using core::Rect;
 using core::Value;
 
+// The last row a filter given by its cells tests: its blank rows past the data are tested too (Excel 16 hides them
+// when the criteria don't take a blank), as far as 100,000 rows past the used range (more are as many hidden rows, a
+// list of whole columns being the usual case). AutoFilter and Advanced Filter both ask it.
+inline uint32_t FilterLastRow(const model::Sheet& s, const Rect& list) {
+  constexpr uint32_t kFilterBlankTail = 100000;
+  if (s.has_used && list.r1 > s.used.r1 + kFilterBlankTail) return std::max(s.used.r1, list.r0);
+  return list.r1;
+}
+
 // kSrcRemote: a change from another copy of the workbook (co-authoring was removed, ADR 0012); kSrcRestore: undo / redo of a step whose structural changes were
 // recorded (co-authoring sends those as operations instead of the restored cells); kSrcFile: a cell read from a file,
 // kept as the file saved it
@@ -383,6 +392,8 @@ bool TableSlicerState(const model::Workbook& wb, const model::Slicer& sl, uint32
 // whether a name is valid (Excel rules); on failure error holds the reason
 bool ValidateName(std::string_view name, std::string* error);
 std::vector<Rect> SubtractRect(const Rect& a, const Rect& b);
+// the areas without the merged cells they cut (cut out whole): what whole rows or columns format leaves alone
+std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas);
 
 // a PivotTable's report area, or its placeholder (3 x 18 cells) while it has no fields
 Rect PivotArea(const model::PivotTable& p);

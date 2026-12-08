@@ -697,7 +697,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
   if (!s) return false;
   Rect list = list0;
   if (list.IsCell()) list = ListRegion(*wb_.styles, *s, list.r0, list.c0);
-  if (s->has_used) list.r1 = std::min(list.r1, std::max(list.r0, s->used.r1));
+  list.r1 = FilterLastRow(*s, list);
   if (list.Rows() < 2) {
     if (error) *error = TR("The list range needs a header row and data.");
     return false;
