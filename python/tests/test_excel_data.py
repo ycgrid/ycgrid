@@ -33,7 +33,8 @@ class ExcelDataBase:  # (a mixin: each test class names unittest.TestCase, so ch
         cls.proc.wait(10)
 
 
-SHARDS = 4  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each
+SHARDS = 6  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each
+# (four took 55 minutes each once the fixture passed 40,000 cases, and check_parallel stops a job at 60)
 
 
 class _ExcelData(ExcelDataBase):
@@ -97,6 +98,14 @@ class ExcelDataTest2(_ExcelData, unittest.TestCase):
 
 class ExcelDataTest3(_ExcelData, unittest.TestCase):
     shard = 3
+
+
+class ExcelDataTest4(_ExcelData, unittest.TestCase):
+    shard = 4
+
+
+class ExcelDataTest5(_ExcelData, unittest.TestCase):
+    shard = 5
 
 
 class ExcelRulesTest(ExcelDataBase, unittest.TestCase):

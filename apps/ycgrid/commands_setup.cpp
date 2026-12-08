@@ -177,6 +177,8 @@ void SetFontName(AppState& s, const std::string& name) {
   });
 }
 
+const model::Style* ActiveStyle(AppState& s);  // (below)
+
 void SetFontSize(AppState& s, float pt) {
   if (pt < 1 || pt > 409) return;
   if (!s.engine) return;
@@ -186,7 +188,12 @@ void SetFontSize(AppState& s, float pt) {
   const std::function<void(model::Style&)> fn = [pt](model::Style& x) { x.font_size = pt; };
   const auto fit = FitRowsForStyle(s, sheet, areas, fn, nullptr);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets get the format too (Excel)
-  const int32_t h = static_cast<int32_t>(std::ceil(pt * 96.0f / 72.0f * 1.36f));
+  // what one line of the new size needs, measured as the row fitting measures an empty cell (a formula of the size
+  // gave another height, and the row then read as sized by hand and never fit again; data_diff seed 930)
+  model::Style probe;
+  if (const model::Style* st = ActiveStyle(s)) probe = *st;
+  fn(probe);
+  const int32_t h = OneLineRowHeight(s, probe);
   // one Undo step: the font, the rows its text needs, and the rows a bigger font grows (empty cells too, Excel
   // auto-adjusts rows without a custom height). The rows were a step of their own that Undo never took back.
   s.engine->PostUser(TR("Font Size"), [=](Document& d) {
@@ -199,6 +206,9 @@ void SetFontSize(AppState& s, float pt) {
     for (const Rect& a : areas) {
       if (a.Rows() > 100000) continue;
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
+        if (!RowHasUnmergedCell(*sh, a, r)) continue;  // a merged cell grows no row (Excel)
+        // (a row the fitting measured has its height: set again from one line, a pixel apart, it read as sized by hand)
+        if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
         if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.FitRowHeight(sheet, r, h);  // (a hidden row stays hidden)
         else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.FitRowHeight(sheet, r, sh->rows->default_size());
       }

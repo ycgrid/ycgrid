@@ -1001,7 +1001,10 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     }
     return true;
   };
-  if (row_empty(r - 1)) return;  // nothing right above: not the row under a list
+  // nothing right above the typed cell: not the row under a list, whatever the row above holds beside it (B7 under
+  // an empty B6 next to D2:D6 =B2*2, and A7 under an empty column A, extend nothing: Excel 16, measured by keys
+  // 2026-12-08, key_diff seed 7956)
+  if (!filled(r - 1, c) || row_empty(r - 1)) return;
   if (r + 1 < s->row_limit && !row_empty(r + 1)) return;  // typed inside a list: nothing extends
   uint32_t top = r - 1;
   while (top > 0 && r - top < 5 && !row_empty(top - 1)) --top;  // the five rows above, up to a blank one
@@ -1023,8 +1026,14 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     }
     if (run >= 3 && style != 0) Paste(sheet, r, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(run_end), c)), PasteMode::Formats);
   }
-  // the formulas of the row above, into the row's empty cells
-  for (uint32_t k = reg.c0; k <= reg.c1; ++k) {
+  // the formulas of the row above, into the row's empty cells, also in columns past empty ones (D2:D6, E2:E6 or
+  // H2:H6 =B2*2 beside B2:B6 take B7's formula: measured as above); `used` bounds the walk
+  uint32_t f0 = reg.c0, f1 = reg.c1;
+  if (s->has_used) {
+    f0 = std::max<uint32_t>(s->used.c0, c > 255 ? c - 255 : 0);
+    f1 = std::min<uint32_t>(s->used.c1, std::min<uint32_t>(core::kMaxCols - 1, c + 255));
+  }
+  for (uint32_t k = std::min(f0, reg.c0); k <= std::max(f1, reg.c1); ++k) {
     s = S(sheet);
     if (k == c || !s->IsEmptyCell(r, k)) continue;
     const uint32_t fid = s->GetFormula(r - 1, k);

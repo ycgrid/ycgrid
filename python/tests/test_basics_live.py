@@ -174,11 +174,13 @@ class BasicsLiveTest(unittest.TestCase):
     def test_keys_reach_the_sheet_with_every_row_hidden(self):
         excel = self._keys_reach_the_hidden_cell("g:B:C|k:c-9")
         self.assertTrue(self.ws.Rows(1).Hidden and self.ws.Rows(1048576).Hidden)
-        # no row is shown: no arrow, page or Ctrl+arrow key moves the active cell (measured)
-        for k in ("DownArrow", "UpArrow", "RightArrow", "LeftArrow", "PageDown", "PageUp", "c-DownArrow", "c-RightArrow"):
+        # no row is shown: Down, Up, the page keys and Ctrl+arrows leave the active cell, while Right and Left still go
+        # to the next shown column (Excel 16, measured by keys with each modifier apart: key_diff seed 7937)
+        for k, want in (("DownArrow", "$Z$50"), ("UpArrow", "$Z$50"), ("RightArrow", "$AA$50"), ("LeftArrow", "$Z$50"),
+                        ("PageDown", "$Z$50"), ("PageUp", "$Z$50"), ("c-DownArrow", "$Z$50"), ("c-RightArrow", "$Z$50")):
             with self.subTest(key=k):
                 self.keys(f"k:{k}|w:3")
-                self.assertEqual(excel.ActiveCell.Address, "$Z$50")
+                self.assertEqual(excel.ActiveCell.Address, want)
 
     def test_a_number_format_excel_refuses_is_refused(self):
         # Excel refuses "0;@;0", "[Blue", "0_"... (Range.NumberFormat raises, Format Cells says so and stays: measured);

@@ -966,6 +966,13 @@ def reset(ws):
     # and the widths a case's format widened: Increase Decimal on General reads what the column shows, and a case after
     # one that widened column A gave 8 decimals instead of 6 (seed 926's case 36805 gave 6, 8 or 9 replayed three times)
     ws.Columns("A:J").Delete()
+    # and the rows' heights: a bigger font merged over A1:D6 leaves rows 1:6 taller and used after Cells.Clear (Excel 16
+    # as YCGrid, measured 2026-12-08), each Subtotal after it inserts rows that take that height, and a block grown to
+    # 159 rows reached the blank rows the filter cases test (data_diff seed 930 in tests.test_excel_data's shard 2)
+    ws.Rows("1:1000").Delete()
+    # and Excel works its used range out again only when it is read: a case after one that wrote column F or row 8 found
+    # blanks in F1:F8 or A8:F8 through SpecialCells (seed 929's region cases differed in a run and matched alone)
+    ws.UsedRange
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
     # Rows of a height of their own out there are used, as Excel's on a sheet without cells: they go with their rows first

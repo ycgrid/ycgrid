@@ -3294,13 +3294,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool events = p.GetBool("events", true);
     // rows that size themselves fit what is left, as after Delete (Excel 16's ClearContents, measured): measured on
     // the UI thread, which has the fonts
+    // (ClearFormats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
     std::vector<std::pair<uint32_t, int32_t>> fit;
-    if (what != 1) {
-      OnUi([&](AppState& s) {
-        fit = FitRowsAfterClear(s, sheet, areas, what == 2);
-        return MV();
-      });
-    }
+    OnUi([&](AppState& s) {
+      fit = FitRowsAfterClear(s, sheet, areas, what != 0);
+      return MV();
+    });
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       struct SrcBits {  // restored even when the write throws: later changes must raise their events again
@@ -3623,11 +3622,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // rows that size themselves fit a new size, font or Wrap Text, as from the ribbon (Excel's Range.Font.Size and
     // WrapText do): measured on the UI thread, which has the fonts, and set with the formats
     std::vector<std::pair<uint32_t, int32_t>> fit;
+    int32_t grow_h = 0;  // what one line of the new font needs (OneLineRowHeight), for the rows of empty cells
     if (pr.Has("font_size") || pr.Has("font_name") || pr.Has("wrap")) {
       OnUi([&](AppState& s) {
         const std::string font = pr.GetStr("font_name");
         fit = FitRowsForStyle(s, sheet, areas, [&](model::Style& x) { ApplyStyleProps(x, pr, 0, false, 0); },
                               pr.Has("font_name") ? &font : nullptr);
+        if (pr.Has("font_size") && s.snap && !areas.empty()) {
+          model::Style probe;
+          if (const model::Sheet* sh = s.snap->Sheet(sheet)) probe = s.snap->wb.styles->Get(sh->GetStyle(areas[0].r0, areas[0].c0));
+          const uint32_t font_name = probe.font_name;
+          ApplyStyleProps(probe, pr, 0, false, 0);
+          probe.font_name = font_name;  // (a font name given is not in the table yet: measured by the cell's font)
+          grow_h = OneLineRowHeight(s, probe);
+        }
         return MV();
       });
     }
@@ -3658,14 +3666,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // a bigger font grows rows without a height of their own, empty cells too (SetFontSize, the ribbon's)
       const model::Sheet* sh = d.S(sheet);
       if (!pr.Has("font_size") || !sh) return;
-      const float pt = static_cast<float>(pr.GetDouble("font_size"));
-      const int32_t h = static_cast<int32_t>(std::ceil(pt * 96.0f / 72.0f * 1.36f));
+      const int32_t h = grow_h;
       for (const Rect& a0 : areas) {
         const Rect a = Clamp(*sh, a0);
         if (a.Rows() > 100000) continue;
         for (uint32_t r = a.r0; r <= a.r1; ++r) {
           if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
           const model::Sheet* cur = d.S(sheet);  // SetRowHeight may give the document a sheet of its own
+          if (!RowHasUnmergedCell(*cur, a, r)) continue;  // a merged cell grows no row (Excel)
           if (!cur->rows->IsCustom(r) && h > cur->rows->default_size() && cur->rows->Size(r) < h) d.FitRowHeight(sheet, r, h);
         }
       }
@@ -5197,6 +5205,19 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("columns", std::move(cols));
       return x;
     };
+    // a table deleted with its cells: the rows that size themselves fit what is left, as after Clear (a row a bigger
+    // font grew kept its height and read as sized by hand; data_diff seed 930)
+    std::vector<std::pair<uint32_t, int32_t>> delete_fit;
+    if (m == "table.delete" && p.GetBool("clear", false)) {
+      OnUi([&](AppState& s) {
+        const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
+        if (!sh) return MV();
+        for (const model::Table& t : *sh->tables) {
+          if (t.id == id) delete_fit = FitRowsAfterClear(s, sheet, {t.range}, true);
+        }
+        return MV();
+      });
+    }
     MV out = eng.Call([&](Document& d) -> MV {
       if (m == "table.list") {
         MV a = MV::Array();
@@ -5264,7 +5285,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const model::Table* t = d.TableById(sheet, id);
         const Rect range = t ? t->range : Rect{};
         d.DeleteTable(sheet, id, p.GetBool("keep_look", true));
-        if (t && p.GetBool("clear", false)) d.ClearAll(sheet, range);
+        if (t && p.GetBool("clear", false)) {
+          d.ClearAll(sheet, range);
+          for (const auto& [row, h] : delete_fit) d.FitRowHeight(sheet, row, h);
+        }
       } else if (m == "table.total") {
         d.SetTableTotal(sheet, id, static_cast<uint32_t>(p.GetInt("col")), static_cast<int>(p.GetInt("func")), p.GetStr("label"));
       } else if (m == "table.row") {

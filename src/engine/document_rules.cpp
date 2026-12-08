@@ -92,6 +92,14 @@ bool MatchCriterion(const std::string& crit, const core::Value& v, const std::st
     bool same;
     if (pattern) {
       same = v.IsString() && Glob(b, a);
+    } else if (op == "=" && v.IsNumeric()) {
+      // a number's shown text without the spaces its format pads it with: "=$5", "$5" and "=$5 " keep the $5 that
+      // $#,##0_);[Red]($#,##0) shows as "$5 ", "=5" and "=$5.00" don't (Excel 16, measured 2026-12-08, data_diff seed 929)
+      auto trimmed = [](std::string_view s) {
+        while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+        return s;
+      };
+      same = trimmed(a) == trimmed(b);
     } else if (op == "=") {
       same = a == b;
     } else {
@@ -786,8 +794,9 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   }
   if (!s.has_used) return r;
   if (s.autofilter->fixed_end && r == s.autofilter->range) return r;
-  // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
-  if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
+  // up to the sheet's last cell, a range given as whole columns or by its cells (Range("A1:A11").AutoFilter over A1:A8
+  // reads A1:A8, with C10 filled A1:A10: Excel 16, measured 2026-12-08 on fresh sheets, data_diff seed 930)
+  if (r.r1 > s.used.r1) r.r1 = std::max(r.r0, s.used.r1);
   // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
   // Ctrl+Shift+7, whose last cell has a border of its own, and filtered is A2:F6)
   if (r.c1 > s.used.c1 || r.c1 >= core::kMaxCols - 1) {

@@ -1015,6 +1015,40 @@ TEST_CASE("A row typed under a list takes its formats and formulas as Excel's", 
   }
 }
 
+TEST_CASE("A row typed under a list extends formulas past empty columns, and only under a filled cell", "[extendlist]") {
+  // Excel 16, measured by keys 2026-12-08 (key_diff seed 7956): 1..5 in B2:B6, formulas in rows 2..6 of one column,
+  // then 7 typed in B7 or A7
+  struct Case {
+    const char* col;
+    const char* formula;  // %: the row
+    const char* blank;    // a cell of B2:B6 left empty
+    const char* typed;
+    const char* want;     // the formula the column's row 7 gets, or ""
+  };
+  for (const Case& k : std::vector<Case>{{"C", "=B%*2", "", "B7", "=B7*2"},
+                                         {"D", "=B%*2", "", "B7", "=B7*2"},   // C empty between
+                                         {"E", "=B%*2", "", "B7", "=B7*2"},
+                                         {"H", "=B%*2", "", "B7", "=B7*2"},   // five empty columns between
+                                         {"D", "=B%*2", "B6", "B7", ""},      // nothing above B7
+                                         {"C", "=A%*2", "", "A7", ""},        // nothing in column A above A7
+                                         {"C", "=B%*2", "", "A7", ""}}) {
+    yctest::Doc t;
+    for (int r = 2; r <= 6; ++r) {
+      const std::string n = std::to_string(r);
+      if ("B" + n != k.blank) t.Set(("B" + n).c_str(), std::to_string(r - 1));
+      std::string f = k.formula;
+      f.replace(f.find('%'), 1, n);
+      t.Set((std::string(k.col) + n).c_str(), f);
+    }
+    t.d.Recalc();
+    const yc::core::CellPos p = yctest::Doc::P(k.typed);
+    REQUIRE(t.d.SetInput(t.sheet(), p.row, p.col, "7"));
+    t.d.ExtendList(t.sheet(), p.row, p.col);
+    INFO(k.col << " " << k.formula << " " << k.blank << " " << k.typed);
+    CHECK(t.F((std::string(k.col) + "7").c_str()) == k.want);
+  }
+}
+
 TEST_CASE("A row a table grows over takes a column's format only when all its data shares it", "[table][round8]") {
   // Excel 16, measured through Range.Formula: Name / Qty / Price in A1:C4, 0.00 on some of C2:C4, C5 with or without
   // its own 0%, then 6 written in C5: 0.00 only when C2:C4 all have it, else C5 keeps what it had

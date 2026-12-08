@@ -56,13 +56,13 @@ namespace yc::engine {
 using core::Rect;
 using core::Value;
 
-// The last row a filter given by its cells tests: its blank rows past the data are tested too (Excel 16 hides them
-// when the criteria don't take a blank), as far as 100,000 rows past the used range (more are as many hidden rows, a
-// list of whole columns being the usual case). AutoFilter and Advanced Filter both ask it.
+// The last row a filter given by its cells tests: none past the sheet's last cell, whose estimate (`Sheet::used`)
+// keeps a row written and cleared as Excel's last cell does until it is read again (Excel 16, measured 2026-12-08 on
+// fresh sheets: Range("A1:A11").AutoFilter over A1:A8 tests A1:A8, with C10 filled A1:A10, with A12 written and
+// cleared A1:A11; data_diff seed 930). Seed 928's "Excel tests the blank rows past the data" was measured on a sheet
+// whose last cell earlier cases had left lower. AutoFilter and Advanced Filter both ask it.
 inline uint32_t FilterLastRow(const model::Sheet& s, const Rect& list) {
-  constexpr uint32_t kFilterBlankTail = 100000;
-  if (s.has_used && list.r1 > s.used.r1 + kFilterBlankTail) return std::max(s.used.r1, list.r0);
-  return list.r1;
+  return s.has_used ? std::min(list.r1, std::max(s.used.r1, list.r0)) : list.r1;
 }
 
 // kSrcRemote: a change from another copy of the workbook (co-authoring was removed, ADR 0012); kSrcRestore: undo / redo of a step whose structural changes were
