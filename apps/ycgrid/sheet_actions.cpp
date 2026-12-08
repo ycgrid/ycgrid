@@ -997,19 +997,33 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     // the fill can make a circular reference as a typed one does (=A1 Ctrl+Entered over A:A: Excel 16 warns, measured by
     // keys 2026-12-05, key_diff seed 7912); this path returned before arming the check
     ArmCircularWarning(s);
-    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active](Document& d) {
+    // a table the cells written go on from grows over them, as with a smaller selection (Excel 16, measured by keys
+    // 2026-12-09, key_diff seed 7960: F2, Ctrl+Enter over column B of a table in A1:D6 grows it down the sheet and its
+    // calculated column with it); this path wrote the cells and grew nothing. Whole rows grow no table
+    const bool whole_rows = s.FocusView().sel.mode == render::SelectMode::Rows;
+    s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active, whole_rows](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
       const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
       ClearWholeArrays(d, sheet, areas);
-      if (!d.SetInput(sheet, r, c, text, &err, engine::kSrcUser, r1c1)) return;
+      d.defer_table_growth = true;
+      if (!d.SetInput(sheet, r, c, text, &err, engine::kSrcUser, r1c1)) {
+        d.DropDeferredGrowth();
+        d.defer_table_growth = false;
+        return;
+      }
       const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);  // a protected sheet: its unlocked cells
       uint32_t fr = r, fc = c;
-      if (!FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) return;
-      d.FillFrom(sheet, fr, fc, fill);
-      FillEntryFormat(d, sheet, fr, fc, fmt0, fill, text);
+      if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
+        d.FillFrom(sheet, fr, fc, fill);
+        FillEntryFormat(d, sheet, fr, fc, fmt0, fill, text);
+        // (no new calculated column from it: =ROW() Ctrl+Entered over D6:D1048576 from the table's last row leaves its
+        // =B*C column, measured case 5798; the growth continues the column's formula into its new rows)
+      }
       if (keep_active) d.Paste(sheet, r, c, kept);
+      if (whole_rows) d.DropDeferredGrowth();
     });
+    s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
     s.SetStatus(TR("Filling ") + std::to_string(fill_cells) + TR(" cells..."), 3.0);
     e.active = false;
     return;

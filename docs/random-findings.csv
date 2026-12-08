@@ -920,3 +920,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-09,key_diff,7958,real,minor,open,"AutoSum over F2,D:D with D2 active under an empty D1 leaves only D:D selected in Excel; YCGrid keeps F2,D:D (one layout, rule unknown)",
 2026-12-09,data_diff,931,real,minor,fixed,"Text to Columns reads only the used range's rows, from its first one, and writes from the destination (A1 blank: the fields go a row up); YCGrid split every row in place. 96 cases had been measured with row 1 used by earlier cases; seed 930's 'kept' entry was this",
 2026-12-09,data_diff,931,tool,none,regional,"Replace leaves 1/6/2026 as text in Taiwan's Excel (dates are year first there); the text a date cell is searched in is the region's (backlog, regional)",
+2026-12-09,key_diff,7959,tool,none,kept,"=a1 Ctrl+Entered over A1:G13 makes Excel show its circular reference message; cases with a message are left out of the fixture",
+2026-12-09,key_diff,7960,tool,none,kept,"a click posted on C3 while F2 edits A3 is lost in Excel right after =sum( was pointed at column D's header and entered; with column B's header, or without the step, it selects C3 as in YCGrid",
+2026-12-09,key_diff,7960,real,minor,fixed,"Ctrl+Enter over a whole column of a table wrote the column and grew no table (the path for large selections); Excel grows it and its calculated column",
+2026-12-09,data_diff,932,tool,none,kept,"names section: every case raised 'syntax is incorrect' in this run's Excel after earlier sections; five measured fresh agree",
+2026-12-09,data_diff,932,tool,none,kept,"Fill Series by weekdays from a start under 1 stops one step early in Excel (backlog)",

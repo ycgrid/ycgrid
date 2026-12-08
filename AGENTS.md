@@ -1573,6 +1573,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   looks: 24 styles had guessed lines, stripes and totals. What the definitions do to the cells is measured apart, by
   `DisplayFormat` over several layouts and options (`tests.test_pivot_looks`): the order of the elements and which of two
   cells' lines shows can't be read from them.
+- A selection's size picks its path, and each path does all an entry does: Ctrl+Enter over more than 100,000 cells
+  fills on the engine thread through a path of its own, which wrote the cells and grew no table (F2, Ctrl+Enter over
+  column B of a table; key_diff seed 7960). A rule added to one path is looked for in its large twin, and a fix that
+  copies a step across copies only what the step measured needs: the calculated-column note came with it and
+  overwrote a table's =B*C with =ROW() (case 5798).
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
