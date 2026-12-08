@@ -1848,7 +1848,12 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     const Rect dm = merge_at(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
     // a merged cell the area cuts is passed over whole (measured by keys 2026-12-01: F:F over F2:G3 merged, Enter from F1 is F4)
     const bool cut = !a.Contains(dm);
-    if (dm.r0 == r && dm.c0 == c && !cut && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
+    // (cells selected across part of one land on its first cell when the selection holds it: Enter, Tab and Shift+Enter
+    // over B3:B6 or A3:B6 with B3:C4 merged reach B3; Excel 16, measured by keys 2026-12-08, key_diff seed 7951). The
+    // area decides, not the selection's mode: F:F beside F2:G3 merged and selected is cells of several kinds, and
+    // Enter from F1 still goes to F4 (measured, tests.test_excel_keys case 2940)
+    const bool a_whole = (a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1);
+    if (dm.r0 == r && dm.c0 == c && (!cut || !a_whole) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
     // whole columns (rows) land in it and leave it for the cell under it (to its right), whichever way the step goes:
     // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
     // keys 2026-12-07, key_diff seed 7936). Whole rows stepped back pass it over instead: Shift+Tab or Shift+Enter from
@@ -2490,20 +2495,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   // lost once Enter had moved on from a changed area (Shift+Home, then Enter)
   if (!selst.excel_order.empty() && selst.areas.size() <= 256) selst.excel_order = AreasInExcelOrder(selst);
   if (!sheet.merges->empty() && !edit.active) {
-    // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
-    // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
-    // Shift+arrows went from row 4
-    for (const Rect& m : *sheet.merges) {
-      if (m.Contains(selst.act_r, selst.act_c) && (selst.act_r != m.r0 || selst.act_c != m.c0)) {
-        selst.act_r = m.r0, selst.act_c = m.c0;
-        // the anchor in it too: Shift+arrows from C4 grow B3:C4 to B3:D4, from its far edge (measured)
-        if (m.Contains(selst.anc_r, selst.anc_c)) selst.anc_r = m.r0, selst.anc_c = m.c0;
-        break;
-      }
-    }
     // whole columns (rows) that cut the merged cell the active cell is in leave it for the cell under it (to its right):
     // Shift+click on column D from F2 of F2:G3 makes F4 active, on row 2 H2, and so does deleting a column that brings
-    // a merged cell into the selected one (Excel 16, measured by keys 2026-12-07, key_diff seed 7936)
+    // a merged cell into the selected one (Excel 16, measured by keys 2026-12-07, key_diff seed 7936). This goes first,
+    // or the merged cell's first cell below takes the active cell out of the lines (AutoSum over row 4 from A4 left B4
+    // of a merged B3:C4 active, then B3, where Excel's is D4; key_diff seed 7947)
     if (selst.mode == SelectMode::Cols || selst.mode == SelectMode::Rows) {
       const bool cols = selst.mode == SelectMode::Cols;
       for (int guard = 0; guard < 64; ++guard) {
@@ -2521,6 +2517,17 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (cols ? cut->r1 + 1 >= static_cast<uint32_t>(row_limit) : cut->c1 + 1 >= static_cast<uint32_t>(col_limit)) break;
         if (cols) selst.act_r = cut->r1 + 1;
         else selst.act_c = cut->c1 + 1;
+      }
+    }
+    // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
+    // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
+    // Shift+arrows went from row 4
+    for (const Rect& m : *sheet.merges) {
+      if (m.Contains(selst.act_r, selst.act_c) && (selst.act_r != m.r0 || selst.act_c != m.c0)) {
+        selst.act_r = m.r0, selst.act_c = m.c0;
+        // the anchor in it too: Shift+arrows from C4 grow B3:C4 to B3:D4, from its far edge (measured)
+        if (m.Contains(selst.anc_r, selst.anc_c)) selst.anc_r = m.r0, selst.anc_c = m.c0;
+        break;
       }
     }
   }
@@ -3067,6 +3074,14 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         else ca1 = ca0, ra1 = ra0;
       }
       ref = rr.IsCell() ? core::CellA1(rr.r0, rr.c0, ra0, ca0) : core::CellA1(rr.r0, rr.c0, ra0, ca0) + ":" + core::CellA1(rr.r1, rr.c1, ra1, ca1);
+    }
+    // a dynamic array's whole spill range pointed at is its spill reference: =SUM( Up Ctrl+Shift+Up over F1:F3 of
+    // =SEQUENCE(3) is =SUM(F1#) (Excel 16, measured by keys 2026-12-08, key_diff seed 7948)
+    if (whole == 0 && !edit.box_drag && !rr.IsCell() && !sheet.spills->empty()) {
+      uint32_t ar = 0, ac = 0;
+      if (const model::SpillRange* sp = sheet.SpillAt(rr.r0, rr.c0, &ar, &ac); sp && !sp->cse && sp->rect == rr) {
+        ref = (edit.r1c1 ? formula::RangeR1C1(Rect::Cell(ar, ac), &from) : core::CellA1(ar, ac)) + "#";
+      }
     }
     if (sheet.id != edit.sheet) ref = core::QuoteSheetName(sheet.name) + "!" + ref;
     // a PivotTable's value (GETPIVOTDATA), a table's part (Table1[Px]): the app's text for what is pointed at; a box

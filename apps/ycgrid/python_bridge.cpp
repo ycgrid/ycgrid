@@ -3596,9 +3596,24 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const MV* props = p.Get("props");
     if (!props) return {};
     // the formats of a filtered list go to the rows it shows, as Excel 16's object model does (measured with
-    // NumberFormat; rows hidden by hand take them)
+    // NumberFormat; rows hidden by hand take them). Whole rows or columns leave the merged cells they cut as they are,
+    // as the ribbon's formats do: Columns("F").Interior over F:G merged keeps F1:F1048576, Columns("G") over F1:G5
+    // merged G1:G5 (Excel 16, measured 2026-12-08, macro_diff seed 539); F1:F10 formats its part of the merged cell
     eng.Call([&](Document& d) {
-      if (const model::Sheet* s = d.S(sheet)) areas = engine::FilterShownRuns(*s, areas);
+      const model::Sheet* s = d.S(sheet);
+      if (!s) return;
+      if (!s->merges->empty()) {
+        std::vector<Rect> lines, rest;
+        for (const Rect& a : areas) {
+          const bool whole = (a.r0 == 0 && a.r1 >= s->row_limit - 1) || (a.c0 == 0 && a.c1 >= s->col_limit - 1);
+          (whole ? lines : rest).push_back(a);
+        }
+        if (!lines.empty()) {
+          for (const Rect& a : engine::WithoutCutMerges(*s, std::move(lines))) rest.push_back(a);
+          areas = std::move(rest);
+        }
+      }
+      areas = engine::FilterShownRuns(*s, areas);
     });
     if (areas.empty()) return {};
     // a code Excel refuses ("0;@;0", "[Blue", "0_") raises and changes nothing, as Excel's (measured)
@@ -3684,13 +3699,35 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // object model, measured 2026-12-06, macro_diff seed 473: Range("B:C").Borders(xlEdgeBottom) leaves
         // B1048576's bottom empty, so a FillUp after it copies none; xlEdgeTop leaves B1's top, rows 2:3 XFD2's right)
         const bool whole_cols = r.r0 == 0 && r.r1 == row_lim - 1, whole_rows = r.c0 == 0 && r.c1 == col_lim - 1;
+        // and the merged cells they cut keep their lines, as for every format of whole lines (Excel 16, measured
+        // 2026-12-08: Columns("G").Borders over F1:G5 merged sets G6 down only)
+        std::vector<Rect> cut;
+        if (whole_cols || whole_rows) {
+          for (const Rect& mg : *s->merges) {
+            if (mg.Intersects(r) && !r.Contains(mg)) cut.push_back(mg);
+          }
+          if (cut.size() > 10000) cut.clear();  // (as engine::WithoutCutMerges: past that, quadratic)
+        }
+        auto parts_of = [&](const Rect& sub) {
+          std::vector<Rect> parts{sub};
+          for (const Rect& mg : cut) {
+            std::vector<Rect> next;
+            for (const Rect& p : parts) {
+              for (const Rect& q : engine::SubtractRect(p, mg)) next.push_back(q);
+            }
+            parts = std::move(next);
+          }
+          return parts;
+        };
         auto set = [&](const Rect& sub, int edge) {
           if (whole_cols && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1) return;
           if (whole_rows && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1) return;
           if (lines_down && (edge == model::kTop || edge == model::kBottom) && sub.r0 == sub.r1 && r.r0 != r.r1) return;
           if (lines_across && (edge == model::kLeft || edge == model::kRight) && sub.c0 == sub.c1 && r.c0 != r.c1) return;
-          d.ModifyStyle(sheet, sub, [&](model::Style& x) { x.border[edge] = side; });
-          if (edge <= model::kBottom) d.ClearFacingBorders(sheet, sub, {{edge, side}}, own ? &r : nullptr);
+          for (const Rect& p : parts_of(sub)) {
+            d.ModifyStyle(sheet, p, [&](model::Style& x) { x.border[edge] = side; });
+            if (edge <= model::kBottom) d.ClearFacingBorders(sheet, p, {{edge, side}}, own ? &r : nullptr);
+          }
         };
         for (const auto& e : edges) {
           if (e == "left") {
@@ -3703,14 +3740,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             set(Rect{r.r1, r.c0, r.r1, r.c1}, model::kBottom);
           } else if (e == "inside_v" && r.c0 == 0 && r.c1 == col_lim - 1) {
             // whole rows: every cell's left and right (Excel 16, measured), as whole columns' horizontal lines below
-            d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kLeft] = x.border[model::kRight] = side; });
+            for (const Rect& p : parts_of(r)) d.ModifyStyle(sheet, p, [&](model::Style& x) { x.border[model::kLeft] = x.border[model::kRight] = side; });
           } else if (e == "inside_v" && r.c1 > r.c0) {
             set(Rect{r.r0, r.c0, r.r1, r.c1 - 1}, model::kRight);
             // the collection's inside lines are every cell's, on both sides: A3 keeps its top when A2's lines go after
             // Range("A1:B3").Borders.LineStyle = xlContinuous (Excel 16, measured 2026-12-08)
             if (own) set(Rect{r.r0, r.c0 + 1, r.r1, r.c1}, model::kLeft);
           } else if (e == "inside_h" && r.r0 == 0 && r.r1 == row_lim - 1) {
-            d.ModifyStyle(sheet, r, [&](model::Style& x) { x.border[model::kTop] = x.border[model::kBottom] = side; });
+            for (const Rect& p : parts_of(r)) d.ModifyStyle(sheet, p, [&](model::Style& x) { x.border[model::kTop] = x.border[model::kBottom] = side; });
           } else if (e == "inside_h" && r.r1 > r.r0) {
             set(Rect{r.r0, r.c0, r.r1 - 1, r.c1}, model::kBottom);
             if (own) set(Rect{r.r0 + 1, r.c0, r.r1, r.c1}, model::kTop);

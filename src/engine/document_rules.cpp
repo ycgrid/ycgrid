@@ -33,6 +33,29 @@ std::vector<Rect> SubtractRect(const Rect& a, const Rect& b) {
   return out;
 }
 
+std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas) {
+  auto cuts = [&](const Rect& m) { return std::any_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m) && !a.Contains(m); }); };
+  if (sh.merges->empty()) return areas;
+  // the merged cells cut, at most 10,000 (C:D merged across a million rows and column C formatted: subtracting each
+  // from pieces that grow with them is quadratic, so past that the format goes over them)
+  std::vector<Rect> cut;
+  for (const Rect& m : *sh.merges) {
+    if (!cuts(m)) continue;
+    if (cut.size() == 10000) return areas;
+    cut.push_back(m);
+  }
+  for (const Rect& m : cut) {
+    std::vector<Rect> next;
+    for (const Rect& a : areas) {
+      if (!a.Intersects(m) || a.Contains(m)) next.push_back(a);
+      else for (const Rect& p : SubtractRect(a, m)) next.push_back(p);
+    }
+    areas = std::move(next);
+    if (areas.size() > 100'000) break;
+  }
+  return areas;
+}
+
 namespace {
 
 // Excel wildcards: * any text, ? one character, ~ escape: the formulas' matcher (a pattern's * meets a * in the text as
@@ -825,7 +848,7 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
 
 FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, const model::AutoFilter& af, const Rect& range)
     : wb_(wb), s_(s), af_(af), rg_(range) {
-  if (s.has_used) rg_.r1 = std::min(rg_.r1, std::max(s.used.r1, rg_.r0));
+  rg_.r1 = FilterLastRow(s, rg_);
   today_ = std::floor(formula::NowSerial());
   formula::SerialToYmd(today_, &ty_, &tm_, &td_);
   // top N: compute the threshold first (and the average for above / below average)
@@ -1029,7 +1052,10 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
   if (sheet_on) {
     auto& af = s->autofilter.mut();
     Rect rg = af.range;
-    if (s->has_used) rg.r1 = std::min(rg.r1, std::max(s->used.r1, rg.r0));
+    // the blank rows a range given by its cells holds past the data are filtered too (Range("A1:A11").AutoFilter over
+    // data in A1:A9 hides A10:A11 when blanks don't pass; Excel 16, measured 2026-12-08, data_diff seed 928); only a
+    // range far past the data is cut to it (a tail of a hundred thousand blank rows would be as many hidden rows)
+    rg.r1 = FilterLastRow(*s, rg);
     if (rg.r1 > rg.r0) {
       const FilterTester test(wb_, *s, af, rg);
       // a last row with a SUBTOTAL formula is the list's total: the filter never hides it (Excel 16, measured

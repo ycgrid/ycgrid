@@ -316,7 +316,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   YCGrid's side keeps state too: a case that grew the sheet past 1,048,576 rows left it at 2,097,152 after the clear,
   and End(xlDown) in later cases went past Excel's last row (reset sets `RowLimit` back); columns a command case hid
   sent End(xlToRight) to XFD once the replay ran in shards, in another order than measured (reset unhides them). A case that passes alone and
-  fails in the replay is such state: run the replay from the start up to it before marking it known.
+  fails in the replay is such state: run the replay from the start up to it before marking it known. So do the widths
+  a format widened (Increase Decimal on General reads what its column shows): one case replayed three times gave 6, 8
+  and 9 decimals, and 181 of 1,351 measured cases changed once reset deleted the columns (data_diff seed 926). A case
+  run twice in a row is the quickest test for such state.
   Some of it survives a new sheet: `Range.DataSeries` run case after case wrote #NUM! now and then into a series'
   second cell (5, 5 by 1 gave 5, #NUM!, 7), on the shared sheet and on sheets of their own alike, never in an Excel
   of its own (data_diff seed 910: 5 of 9 differences; written into the fixture, they were Excel's "results"). A
@@ -750,10 +753,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
   (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
   merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
+  Python's formats of whole lines leave the cut merged cells alone too (`engine::WithoutCutMerges`, shared with the
+  ribbon's `FormatAreas`; borders in `range.border`): `Columns("F").Interior` over F:G merged colored all of F.
+  What a rule says about whole lines asks the area it acts in, not the selection's mode: Enter in F2:G3,F:F (mixed,
+  so "cells") stopped on F2:G3's first cell where F:F cuts it, and Excel goes on to F4 (`StepInSelection`'s `a_whole`).
 - An active cell never stays in a merged cell its whole rows or columns cut: Excel moves it under the merged cell (whole
   columns) or beside it (whole rows), when the selection is made, when a deletion brings a merged cell in, and when
   Enter or Shift+Enter lands in it (measured by keys 2026-12-07, key_diff seed 7936). The grid does it at the
-  frame's start, where every path meets, and `StepInSelection` does it where the step lands.
+  frame's start, where every path meets, and `StepInSelection` does it where the step lands. Two rules that move the
+  active cell run in the order that keeps it in the selection: the merged cell's first cell (B3 of B3:C4) taken first
+  left an AutoSum over row 4 with B3 active, outside the row (key_diff seed 7947).
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
   the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
   plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).
@@ -1109,6 +1118,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   them (a fill of blanks, a cut from another sheet), inside the step so Undo takes it back. Each path that kept a rule
   of its own let a header hold a number, a formula or an array's value (doc_fuzz seeds 10280369, 10290940, 10312766,
   10320462).
+- A rule measured for a table's header row is measured for its totals row: a value typed there is the text it shows
+  too (7 is "7", TRUE and #N/A texts; Excel 16, by keys and through `Range.Value`), and YCGrid had the header's rule
+  only, so a 7 typed under a total stayed a number (key_diff seed 7946).
 - A write under a table is measured by its kind: a value grows the data, a formula (any, typed, Alt+= or
   `Range.Formula`) makes the row the totals row (Excel 16). Taken as data, Alt+='s `=SUM(C3:C6)` grew into the circular
   `=SUM(C3:C7)`, and a unit test written from a random case's value write had claimed the formula's growth as measured.
@@ -1405,7 +1417,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   seconds for a million rows, all of them on the UI thread. A test compares its cells with typing's.
 - `Sheet::used` is a grow-only estimate, a bound for a walk and never an answer a person sees: Go To Special's blanks
   clipped to it, and after Fill Right down column D it reached the last row and the blanks of D:D were a million empty
-  cells (macro_diff seed 516). What the used range is comes from `UsedArea`.
+  cells (macro_diff seed 516). What the used range is comes from `UsedArea`. Nor is it a bound for a range given by its
+  cells: the filter of `Range("A1:A11")` stopped testing at the data's last row and left blank rows 10:11 shown, which
+  Excel hides (data_diff seed 928); the old replay hid this, since earlier cases had grown the estimate. Advanced
+  Filter kept a cut of its own and left the same rows shown (14 measured cases): every filter asks `FilterLastRow`. And `UsedArea`
+  takes merged whole columns in their first row and merged whole rows in their first column, as Excel's UsedRange
+  does: taken whole, the blanks walked a million rows (macro_diff seed 536), and the fix that left them out was
+  measured with A:B merged beside data that already reached B, where both rules agree; F:G beside it told them apart
+  (seed 539). Measure a rule about a place with the place outside what the data already covers.
 - A loop over rows or columns clamps its end to the sheet first: `for (r = r0; r <= r1; ++r)` with the end marker
   0xFFFFFFFF (a whole column's last row) never ends, and 2^31 takes seconds; `Rows.Hidden = False` from Python
   froze YCGrid. Document methods that take a range (`HideRows`, `SetRowHeight`...) clamp it themselves.

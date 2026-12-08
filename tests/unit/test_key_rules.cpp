@@ -159,6 +159,33 @@ TEST_CASE("table: a date, percent or number typed into a header is the text its 
   CHECK(t.T("C1") == "12.50%");
 }
 
+TEST_CASE("table: a number, logical or error typed into the totals row is the text it shows") {
+  // Excel 16, measured 2026-12-08 (key_diff seed 7946): 7 typed into a totals row is the text "7", 1,000 is "1,000"
+  // in #,##0, TRUE and #N/A are texts; a formula stays a formula
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  t.Set("A7", "=1");  // a formula under the table: its totals row
+  REQUIRE(t.d.TableAt(t.sheet(), 6, 0));
+  REQUIRE(t.d.TableAt(t.sheet(), 6, 0)->totals);
+  t.Set("B7", "7");
+  t.Set("C7", "1,000");
+  t.Set("D7", "TRUE");
+  t.Set("A7", "#N/A");
+  CHECK(t.V("B7").IsString());
+  CHECK(t.T("B7") == "7");
+  CHECK(t.V("C7").IsString());
+  CHECK(t.T("C7") == "1,000");
+  CHECK(t.V("D7").IsString());
+  CHECK(t.T("D7") == "TRUE");
+  CHECK(t.V("A7").IsString());
+  t.Set("B7", "=1+1");
+  CHECK(t.V("B7").IsNumber());
+  // a data row's entry stays a number
+  t.Set("B3", "7");
+  CHECK(t.V("B3").IsNumber());
+}
+
 TEST_CASE("table: a calculated column goes on past a cell typed over") {
   yctest::Doc t;
   List(t);

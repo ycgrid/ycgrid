@@ -210,20 +210,7 @@ static bool CutsMerge(const model::Sheet& sh, const std::vector<Rect>& areas) {
 }
 
 // the areas without the merged cells they cut: whole rows or columns, and a Shift+click's area, leave those as they are
-static std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas) {
-  if (sh.merges->empty() || !CutsMerge(sh, areas)) return areas;
-  for (const Rect& m : *sh.merges) {
-    if (std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m) && !a.Contains(m); })) continue;
-    std::vector<Rect> next;
-    for (const Rect& a : areas) {
-      if (!a.Intersects(m) || a.Contains(m)) next.push_back(a);
-      else for (const Rect& p : engine::SubtractRect(a, m)) next.push_back(p);
-    }
-    areas = std::move(next);
-    if (areas.size() > 100'000) break;
-  }
-  return areas;
-}
+using engine::WithoutCutMerges;
 
 std::vector<Rect> FormatAreas(AppState& s) {
   std::vector<Rect> areas = SelAreas(s);
@@ -734,13 +721,16 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (!array && !cse && text.empty() && s.snap) {
     const model::Sheet* esh = s.snap->Sheet(sheet);
     if (esh && esh->IsEmptyCell(r, c) && esh->GetStyle(r, c) == 0 && !esh->notes->count((uint64_t{r} << 16) | c)) {
-      // inside the used range it is a step of its own, which Ctrl+Z takes back first (Excel 16, measured by keys
-      // 2026-12-07, key_diff seed 7940: 7 typed in F3, then F2, Enter on F1 or F2 is a step, on G2 or H2 none, nor on a
-      // fresh list's E2 or F3). The engine asks, since the typing before it may not be in this frame's snapshot yet
+      // in a column of the used range, whatever the row, it is a step of its own, which Ctrl+Z takes back first (Excel 16,
+      // measured by keys 2026-12-07 and 2026-12-08, key_diff seeds 7940 and 7951: 7 typed in F3, then F2, Enter on F1 or
+      // F2 is a step, on G2 or H2 none, nor on a fresh list's E2 or F3; with B2 and D2 used, C5 and B1 are steps, F2 and
+      // F5 none). The exact used range, not the grow-only estimate; the engine asks, since the typing before it may not
+      // be in this frame's snapshot yet
       const std::string label = std::string(TR("Typing \"")) + TR("\" in ") + core::CellA1(r, c);
       s.engine->Post([sheet, r, c, label](Document& d) {
         const model::Sheet* ds = d.S(sheet);
-        if (!ds || !ds->has_used || !ds->used.Contains(r, c)) return;
+        core::Rect u;
+        if (!ds || !engine::UsedArea(*ds, &u) || c < u.c0 || c > u.c1) return;
         d.Begin(label);
         d.NoteEntryCell(sheet, r, c);
         d.Commit();
@@ -2684,7 +2674,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // and a number in B2 is =SUM(B1:B2) under it (Excel 16, measured by keys 2026-12-05, key_diff seed 7906), where
     // a label in B1 sends the totals to the sheet's last row
     const uint32_t start = full_cols ? cut.r0 : cut.c0;
-    if (first != UINT32_MAX && first > start && full_cols && cut.c0 == cut.c1) {  // (one column: measured so)
+    // (one column, and one row: B3 active in 3:3 over 5 in B3 and 8 in E3 is =SUM(A3:B3) in C3, D3 when C3 holds a value;
+    // Excel 16, measured by keys 2026-12-08, key_diff seed 7948)
+    if (first != UINT32_MAX && first > start && (full_cols ? cut.c0 == cut.c1 : cut.r0 == cut.r1)) {
       const Rect above = full_cols ? Rect{cut.r0, cut.c0, first - 1, cut.c1} : Rect{cut.r0, cut.c0, cut.r1, first - 1};
       if (!any_in(above, [&](uint32_t rr, uint32_t cc) { return sh->GetValue(rr, cc).IsString(); })) first = start;
     }
@@ -2705,22 +2697,40 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     if (filled < sel.Count()) {
       not_numbers = sel.c0 == sel.c1 ? 1 : 2;
-      if (!any_in(sel, numeric)) not_numbers = 0;
+      // (but not one in its last cell: that total is redone over the cells before it, E1:E2 with E1 blank and
+      // =SUM(E1,D2) in E2 is =SUM(E1) in E2; Excel 16, measured by keys 2026-12-08, key_diff seed 7952)
+      if (!any_in(sel, numeric) && !(total_of(sel.r1, sel.c1) & not_numbers)) not_numbers = 0;
     }
   }
   const bool any_numeric = any_in(sel, numeric), any_filled = any_numeric || any_in(sel, taken);
   // empty cells: a row or a column of them gets the first cell's proposal, moved for each cell; a block of them, or
   // a first cell without a proposal, the editor as for one cell (and so do cells with no number at all)
+  // a line of blanks ending in its own total: that total redone over the cells before it (E1:E2 with E1 blank and
+  // =SUM(E1,D2) in E2 is =SUM(E1) in E2, the active cell staying; Excel 16, measured by keys 2026-12-08, key_diff seed 7952)
+  if (!any_filled && !collect && !full_rows && !full_cols && (sel.r0 == sel.r1) != (sel.c0 == sel.c1) &&
+      (total_of(sel.r1, sel.c1) & (sel.c0 == sel.c1 ? 1 : 2))) {
+    const core::CellPos at{sel.r1, sel.c1};
+    const std::string text = "=" + call(sel.c0 == sel.c1 ? ref(sel.r0, sel.c0, sel.r1 - 1, sel.c0) : ref(sel.r0, sel.c0, sel.r0, sel.c1 - 1));
+    s.engine->PostUser(TR("AutoSum"), [sheet, at, text](Document& d) { d.SetInput(sheet, at.row, at.col, text); });
+    return;
+  }
   if (!any_filled && (sel.r0 == sel.r1 || sel.c0 == sel.c1)) {
-    const Proposal p = propose_cell(sel.r0, sel.c0);
+    // whole lines take the active cell's proposal, moved along them: B4 active in an empty 4:4 under numbers in B2:B3 writes
+    // =SUM(A2:A3) to =SUM(XFD2:XFD3), and D4 with nothing above it is edited alone (Excel 16, measured by keys and through
+    // ExecuteMso 2026-12-08, key_diff seed 7948); the first cell's proposal left the line without totals
+    const bool whole_line = full_rows || full_cols;
+    const uint32_t br = whole_line ? v.act_r : sel.r0, bc = whole_line ? v.act_c : sel.c0;
+    const Proposal p = propose_cell(br, bc);
     if (!p.ok) return edit_cell(v.act_r, v.act_c);
-    // (a whole empty column or row: down to the used area's end, not a million formulas)
+    // (a whole empty column: down to the used area's end, not a million formulas; a row's 16,384 are Excel's)
     const uint32_t r_end = sel.Rows() > 65536 ? std::max(sel.r0, used_r1 + 1) : sel.r1;
-    const uint32_t c_end = sel.Cols() > 4096 ? std::max(sel.c0, used_c1 + 1) : sel.c1;
+    const uint32_t c_end = sel.c1;
     std::vector<std::pair<core::CellPos, std::string>> out;
     for (uint32_t r = sel.r0; r <= r_end; ++r) {
       for (uint32_t c = sel.c0; c <= c_end; ++c) {
-        std::string text = proposal_text(p, r - sel.r0, c - sel.c0);
+        // (a proposal moved past the sheet's first row or column: no formula there)
+        if (p.totals.empty() && (int64_t{p.range.r0} + r < br || int64_t{p.range.c0} + c < bc)) continue;
+        std::string text = proposal_text(p, r - br, c - bc);
         // under a table: the row becomes its totals row, summed with SUBTOTAL (=SUBTOTAL(109,C3:C6))
         if (sub_total && p.up && p.totals.empty() && under_table(r, c) && text.compare(0, f.size() + 2, "=" + f + "(") == 0) {
           text = "=SUBTOTAL(" + std::to_string(sub_total) + "," + text.substr(f.size() + 2);
@@ -2728,6 +2738,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
         out.push_back({core::CellPos{r, c}, text});
       }
     }
+    if (out.empty()) return edit_cell(v.act_r, v.act_c);
     if (collect) {  // one area of several: its proposals (their texts without the "=" the caller adds)
       for (const auto& [at, text] : out) collect->cells.push_back({at, text.substr(1)});
       collect->grown = sel;
@@ -2745,14 +2756,19 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   if (!any_numeric) return edit_cell(v.act_r, v.act_c);
   // the labels at its start are left out: leading rows and columns without a number (A1:C4 with a header row and a
   // label column sums B2:C4 and selects from B2)
-  Rect a = sel;
+  Rect a = sel, kept = sel;  // kept: the selection afterwards starts past the texts only, a total skipped stays in it
   for (int pass = 0; pass < 2; ++pass) {
     // (one column or one row: blanks at its start stay in, measured by keys 2026-12-01: E2:E7 with E2 blank is =SUM(E2:E6);
     // and so do errors and logicals, only a text is a label: #N/A, =1/0 or TRUE in B4 of B4:C4 is =SUM(B4:C4) in D4,
     // measured through ExecuteMso 2026-12-06, key_diff seed 7922)
-    auto label = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString(); };
+    // (and a total there: D2:D6 with =SUM(D1) in D2 is =SUM(D3:D6) in D7; Excel 16, measured by keys 2026-12-08,
+    // key_diff seed 7954)
+    auto label = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString() || (total_of(r, c) & not_numbers) != 0; };
     while (a.r0 < a.r1 && !row_any(a.r0, a.c0, a.c1, numeric) && (sel.c0 < sel.c1 || label(a.r0, a.c0))) ++a.r0;
     while (a.c0 < a.c1 && !col_any(a.c0, a.r0, a.r1, numeric) && (sel.r0 < sel.r1 || label(a.r0, a.c0))) ++a.c0;
+    auto text = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString(); };
+    while (kept.r0 < kept.r1 && !row_any(kept.r0, kept.c0, kept.c1, numeric) && (sel.c0 < sel.c1 || text(kept.r0, kept.c0))) ++kept.r0;
+    while (kept.c0 < kept.c1 && !col_any(kept.c0, kept.r0, kept.r1, numeric) && (sel.r0 < sel.r1 || text(kept.r0, kept.c0))) ++kept.c0;
   }
   // a last row (column) without a number gets the column (row) totals: inside it when it is empty, below it (to its
   // right) when it holds a label; both: the grand total in the corner too. Otherwise the totals go below each column
@@ -2778,6 +2794,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto row_total = [&](uint32_t r, uint32_t c0, uint32_t c1) { return call(ref(r, c0, r, c1)); };
   std::vector<std::pair<core::CellPos, std::string>> out;
   Rect grown = a;
+  grown.r0 = std::min(grown.r0, kept.r0), grown.c0 = std::min(grown.c0, kept.c0);  // (D2:D7 after the total in D2, measured)
   // whole columns (rows): the totals beside each row (under each column) go as far as the data, not to the sheet's end
   // (Excel 16, measured 2026-11-16: E:I with I empty writes I5:I9 for data in rows 5:9 and the totals in row
   // 1048576, ten formulas; 5:9 with row 9 empty writes E9:I9 and XFD5:XFD9). Every row of E:I got one, a million

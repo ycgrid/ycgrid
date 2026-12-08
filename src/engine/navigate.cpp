@@ -331,7 +331,15 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
     if (t.formula_count || t.style_count) tile(tr, tc, [&](uint32_t i) { return t.formula[i] != 0 || t.style[i] != 0; });
   });
   for (const auto& [k, n] : *s.notes) add(core::Rect::Cell(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
-  for (const core::Rect& m : *s.merges) add(m);
+  // merged whole columns are used in their first row only, merged whole rows in their first column: F:G merged beside
+  // A1:E6 makes UsedRange A1:G6, 8:9 merged A1:E9 (Excel 16, measured 2026-12-08, macro_diff seeds 536 and 539; taken
+  // whole, the blanks of the used range walked a million rows, and left out, F:G's columns weren't used)
+  for (const core::Rect& m : *s.merges) {
+    core::Rect u = m;
+    if (m.r0 == 0 && int64_t{m.r1} + 1 >= s.row_limit) u.r1 = u.r0;
+    if (m.c0 == 0 && int64_t{m.c1} + 1 >= s.col_limit) u.c1 = u.c0;
+    add(u);
+  }
   // rows of a height of their own (hidden ones too) are used, on a sheet without cells column A of them (Excel 16,
   // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
   int64_t sized0 = -1, sized1 = -1;
@@ -634,14 +642,19 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
   // the constants of A1:E6 are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,...); joined into the rows they made areas that overlap
   // once selected, and Insert refused them
   std::vector<core::Rect> whole;
+  std::unordered_set<uint64_t> have;
+  auto have_first = [&](const core::Rect& a) { return have.count((uint64_t{a.r0} << 16) | a.c0) > 0; };
   if (!s.merges->empty() && !cells.empty()) {
-    std::unordered_set<uint64_t> have;
     for (const core::CellPos& p : cells) have.insert((uint64_t{p.row} << 16) | p.col);
     for (const core::Rect& m : *s.merges) {
-      if (m.IsCell() || m.Count() > kMax) continue;
+      if (m.IsCell()) continue;
       bool hit = false;
-      for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
-        for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
+      if (m.Count() <= cells.size()) {
+        for (uint32_t r = m.r0; r <= m.r1 && !hit; ++r) {
+          for (uint32_t c = m.c0; c <= m.c1 && !hit; ++c) hit = have.count((uint64_t{r} << 16) | c) > 0;
+        }
+      } else {  // (whole columns merged: ask the cells found, not the merged cell's two million)
+        hit = std::any_of(cells.begin(), cells.end(), [&](const core::CellPos& q) { return m.Contains(q.row, q.col); });
       }
       if (hit) whole.push_back(m);
     }
@@ -654,7 +667,8 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
   if (whole.empty()) return CellsToRects(std::move(cells));
   // the areas the cells make with every cell of the merged cells, kept when none cuts one: a merged cell inside a block
   // is part of it (measured 2026-12-03, macro_diff seed 425: around C4:D5 the constants of rows 4:6 are $A$4:$D$6)
-  {
+  const bool huge = std::any_of(whole.begin(), whole.end(), [&](const core::Rect& m) { return m.Count() > kMax; });
+  if (!huge) {
     std::vector<core::CellPos> all = cells;
     for (const core::Rect& m : whole) {
       for (uint32_t r = m.r0; r <= m.r1; ++r) {
@@ -680,6 +694,12 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
   }
   rects.swap(joined);
   std::stable_sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+  // a merged cell found by a cell other than its first one comes last (Excel 16, measured 2026-12-08, macro_diff seed
+  // 536: the blanks of A1:E6 with A1:B20 merged over h1 in A1 are E1,D3,C4,C7:E20,A1:B20, with A:B merged E1,D3,C4,A:B)
+  std::stable_partition(rects.begin(), rects.end(), [&](const core::Rect& a) {
+    const bool merged = std::find(whole.begin(), whole.end(), a) != whole.end();
+    return !merged || have_first(a);
+  });
   return rects;
 }
 
