@@ -1483,8 +1483,10 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
-  // header cells a table grew over and the format each takes once SyncTableHeaders made it text: {sheet, r, c, style}
+  // header cells a table grew over to the right and the style its header row shares, which each takes once
+  // SyncTableHeaders made it text: {sheet, r, c, style}
   std::vector<std::array<uint32_t, 4>> grown_header_styles_;
+  void ApplyGrownHeaderStyle(const std::array<uint32_t, 4>& g);
 
   // protection checks: true = refused (and counted)
   enum class Allow : uint8_t {

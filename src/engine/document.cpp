@@ -3503,10 +3503,8 @@ void Document::Commit() {
       CalculateUnderNewFormats(pending_undo_.regions);
       RoundShownIn(pending_undo_.regions);
     }
-    // a grown header that no sync reached takes its format now: none waits into another step
-    for (const auto& g : grown_header_styles_) {
-      if (Sheet* ms = M(g[0])) ms->ShowStyle(g[1], g[2], g[3]);
-    }
+    // a grown header that no sync reached takes its row's style now: none waits into another step
+    for (const auto& g : grown_header_styles_) ApplyGrownHeaderStyle(g);
     grown_header_styles_.clear();
   }
   if (--txn_depth_ > 0) return;
