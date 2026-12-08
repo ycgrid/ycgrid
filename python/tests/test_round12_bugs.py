@@ -1024,6 +1024,43 @@ class Round12Test(unittest.TestCase):
                     ws.Range("F5:F6").ClearFormats()
                 self.assertEqual(std, ws.Rows(5).RowHeight)
 
+    def test_shift_click_on_a_column_that_cuts_the_active_merged_cell_moves_it_under(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7958): D4,7:7 and B3:C4 merged with B3 active, then
+        # Shift+click on column B's header: D4,7:7,B:B with B5 active; YCGrid moved it only when every area was lines
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("B3:C4").Merge()
+        ws.Range("D4,7:7,B3:C4").Select()
+        ws.Range("B3").Activate()
+        ui.state()
+        x0, y0, x1, _ = ui.cell_rect("B1")
+        x, y = int((x0 + x1) / 2), int(y0 - 8)
+        self.keys(f"m:{x},{y}|w:3|H:shift|c:{x},{y}|w:2|h:|w:4")
+        self.assertEqual(("$D$4,$7:$7,$B:$B", "$B$5"), (excel.Selection.Address(), excel.ActiveCell.Address))
+        ws.Range("B3:C4").UnMerge()
+
+    def test_autosum_over_a_cell_and_a_whole_column_writes_the_active_cells_total(self):
+        # Excel 16 (measured by keys and through ExecuteMso 2026-12-09, key_diff seed 7958): F2,D:D with 7 in D1 and D2
+        # active writes =SUM(D1) in D2 and nothing in D1048576 (D:D alone writes its total there); with D5 filled and
+        # D6 active =SUM(D1:D5) in D6
+        from yc import excel, ui
+
+        ws = self.ws
+        for filled, active, want in ((["D1"], "D2", "=SUM(D1)"), (["D5"], "D6", "=SUM(D1:D5)")):
+            with self.subTest(active=active):
+                ws.Cells.Clear()
+                ws.Range("E2").Value = 4
+                for a in filled:
+                    ws.Range(a).Value = 7
+                excel.Union(ws.Range("F2"), ws.Range("D:D")).Select()
+                ws.Range(active).Activate()
+                ui.command("AutoSum")
+                ui.state()
+                self.assertEqual(want, ws.Range(active).Formula)
+                self.assertEqual("=SUM(E2)", ws.Range("F2").Formula)
+                self.assertEqual("", ws.Range("D1048576").Formula)
+
     def test_a_row_a_font_grew_fits_again_when_its_table_is_deleted(self):
         # a row sizes itself as Excel's does: a table with a bigger font in B2 deleted with its cells (ListObject.Delete)
         # leaves row 2 the standard height; YCGrid kept it grown, read it as sized by hand later, and Cells.Clear kept it

@@ -2500,16 +2500,23 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // a merged cell into the selected one (Excel 16, measured by keys 2026-12-07, key_diff seed 7936). This goes first,
     // or the merged cell's first cell below takes the active cell out of the lines (AutoSum over row 4 from A4 left B4
     // of a merged B3:C4 active, then B3, where Excel's is D4; key_diff seed 7947)
-    if (selst.mode == SelectMode::Cols || selst.mode == SelectMode::Rows) {
-      const bool cols = selst.mode == SelectMode::Cols;
+    // Among areas of cells only the active area asks it, when it is whole columns (rows): Shift+click on column B with
+    // B3 of B3:C4 active in D4,7:7,B3:C4 makes B5 active (key_diff seed 7958), while Ctrl+click on F2 of F2:G3 after
+    // column F leaves F2 active in F:F,F2:G3, its area the merged cell (measured by keys 2026-12-09, case 6368)
+    if (selst.mode != SelectMode::All) {
+      const bool all_cols = selst.mode == SelectMode::Cols, all_rows = selst.mode == SelectMode::Rows;
+      auto is_cols = [&](const Rect& a) { return all_cols || (!all_rows && a.r0 == 0 && a.r1 + 1 >= static_cast<uint32_t>(row_limit) && !(a.c0 == 0 && a.c1 + 1 >= static_cast<uint32_t>(col_limit))); };
+      auto is_rows = [&](const Rect& a) { return all_rows || (!all_cols && a.c0 == 0 && a.c1 + 1 >= static_cast<uint32_t>(col_limit) && !(a.r0 == 0 && a.r1 + 1 >= static_cast<uint32_t>(row_limit))); };
       for (int guard = 0; guard < 64; ++guard) {
         const Rect* cut = nullptr;
+        bool cols = false;
         for (const Rect& m : *sheet.merges) {
           if (!m.Contains(selst.act_r, selst.act_c)) continue;
-          for (const Rect& a : selst.areas) {
-            const bool holds = cols ? (a.c0 <= selst.act_c && selst.act_c <= a.c1) : (a.r0 <= selst.act_r && selst.act_r <= a.r1);
-            const bool whole = cols ? (a.c0 <= m.c0 && m.c1 <= a.c1) : (a.r0 <= m.r0 && m.r1 <= a.r1);
-            if (holds && !whole) cut = &m;
+          const bool lines = all_cols || all_rows;
+          for (size_t k = lines ? 0 : (selst.areas.empty() ? 0 : selst.areas.size() - 1); k < selst.areas.size(); ++k) {
+            const Rect& a = selst.areas[k];
+            if (is_cols(a) && a.c0 <= selst.act_c && selst.act_c <= a.c1 && !(a.c0 <= m.c0 && m.c1 <= a.c1)) cut = &m, cols = true;
+            else if (is_rows(a) && a.r0 <= selst.act_r && selst.act_r <= a.r1 && !(a.r0 <= m.r0 && m.r1 <= a.r1)) cut = &m, cols = false;
           }
           break;
         }

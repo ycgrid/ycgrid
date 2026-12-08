@@ -2472,9 +2472,30 @@ void AutoSum(AppState& s, const char* fn) {
     AutoSumWritten written;
     std::optional<core::CellPos> edit;
     std::vector<std::optional<core::CellPos>> firsts;
+    const int64_t rows = s.FocusSheet()->row_limit;
     for (const Rect& a : order) {
       AutoSumOut o;
       AutoSumIn(s, fn, a, &o, written);
+      // whole columns that hold the active cell, among other areas: the active cell gets its own proposal, written, in
+      // place of the total in the sheet's last row, and the active cell goes one down (Excel 16, measured by keys and
+      // through ExecuteMso 2026-12-09, key_diff seed 7958: F2,D:D with 7 in D1 and D2 active writes =SUM(D1) in D2 and
+      // nothing in D1048576, D:D alone =SUM(D1:D1048575) there; with D1:D5 filled and D6 active =SUM(D1:D5) in D6)
+      if (!o.edit && a.r0 == 0 && int64_t{a.r1} >= rows - 1 && a.Contains(v.sel.act_r, v.sel.act_c)) {
+        // (numbers above it in the column: from the column's first row to the cell above, =SUM(D1:D5) in D6 over 11 in
+        // D5 alone; none: the cell's own proposal, =SUM(B2:C2) in D2 under an empty D1)
+        const model::Sheet* fs = s.FocusSheet();
+        bool above = false;
+        for (uint32_t r = 0; r < v.sel.act_r && !above; ++r) above = fs->GetValue(r, v.sel.act_c).IsNumeric();
+        o.cells.clear();
+        if (above) {
+          const std::string top = core::CellA1(0, v.sel.act_c), last = core::CellA1(v.sel.act_r - 1, v.sel.act_c);
+          o.cells.push_back({core::CellPos{v.sel.act_r, v.sel.act_c}, std::string(fn) + "(" + (v.sel.act_r == 1 ? top : top + ":" + last) + ")"});
+        } else {
+          AutoSumOut one;
+          AutoSumIn(s, fn, Rect::Cell(v.sel.act_r, v.sel.act_c), &one, written);
+          if (!one.edit) o.cells = one.cells;
+        }
+      }
       if (o.edit) {
         edit = core::CellPos{a.r0, a.c0};
         break;

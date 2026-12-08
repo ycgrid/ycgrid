@@ -180,6 +180,36 @@ TEST_CASE("Fill Down past a table's last row makes room where the rows below hol
   }
 }
 
+TEST_CASE("Text to Columns reads the rows of the used range, from its first one") {
+  // Excel 16, measured 2026-12-09 (data_diff seed 931): a,b / 1,2 / c,d in A2:A4 split at commas over A1:A4 into A1 go
+  // into rows 1:3 and A4 keeps c,d; with a value in H1 (row 1 used) they stay in their rows
+  for (const bool row1_used : {false, true}) {
+    yctest::Doc t;
+    t.Set("A2", "a,b");
+    t.Set("A3", "1,2");
+    t.Set("A4", "c,d");
+    if (row1_used) t.Set("H1", "z");
+    yc::engine::TextToColumnsOptions o;
+    o.tab = false;
+    o.comma = true;
+    t.d.TextToColumns(t.sheet(), Rect{0, 0, 3, 0}, 0, 0, o);
+    t.d.Recalc();
+    INFO(row1_used);
+    if (!row1_used) {
+      CHECK(t.T("A1") == "a");
+      CHECK(t.T("B1") == "b");
+      CHECK(t.N("A2") == 1);
+      CHECK(t.T("A3") == "c");
+      CHECK(t.T("A4") == "c,d");
+    } else {
+      CHECK(t.V("A1").IsEmpty());
+      CHECK(t.T("A2") == "a");
+      CHECK(t.N("B3") == 2);
+      CHECK(t.T("A4") == "c");
+    }
+  }
+}
+
 TEST_CASE("Text to Columns") {
   yctest::Doc t;
   t.Set("A1", "'a,1,\"x,y\"");
