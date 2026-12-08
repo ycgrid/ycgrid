@@ -989,11 +989,15 @@ bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
     src = up ? runs.back().r1 : runs.front().r0;
   }
   const ClipData top = Copy(sheet, Rect{src, a.c0, src, a.c1});
+  // whole rows take the source row's height too, as any fill of whole rows (`FillEdge`): a row the filter hid hides
+  // the rows it fills (Excel 16, measured 2026-12-08 through ExecuteMso and Rows("2:3").FillDown, data_diff seed 930)
+  const bool whole = a.c0 == 0 && a.c1 >= fs->col_limit - 1;
   for (Rect run : runs) {
     if (run.r0 == src) ++run.r0;
     else if (run.r1 == src) --run.r1;
     if (run.r0 > run.r1) continue;
     PasteRepeated(sheet, run.r0, a.c0, run.r1 - run.r0 + 1, 1, top);
+    if (whole) FillLineSizes(sheet, true, src, src, run.r0, run.r1);
   }
   return true;
 }

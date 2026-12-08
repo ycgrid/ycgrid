@@ -390,6 +390,29 @@ TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_
   CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
 }
 
+TEST_CASE("Ctrl+End goes as far as a formatted column or row, as the used range (Excel 16, key_diff seed 7956)") {
+  // 7 in A1, then column B underlined: Ctrl+End goes to B1 (measured by keys 2026-12-08)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "7");
+  constexpr uint32_t kLastRow = 1048575;
+  t.d.Begin("underline");
+  t.d.ModifyStyle(sh, Rect{0, 1, kLastRow, 1}, [](yc::model::Style& x) { x.underline = yc::model::Underline::Single; });
+  t.d.Commit();
+  Rect used;
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+  const auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.col == used.c1);
+  CHECK(last.col == 1);
+  CHECK(last.row == 0);
+  // and a formatted row under it: row 4 bold
+  t.d.Begin("bold");
+  t.d.ModifyStyle(sh, Rect{3, 0, 3, yc::core::kMaxCols - 1}, [](yc::model::Style& x) { x.bold = true; });
+  t.d.Commit();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == used.r1);
+}
+
 TEST_CASE("Ctrl+End goes as far as the last hidden column, the used range and xlLastCell don't (Excel 16, key_diff seed 7924)") {
   using yc::engine::Special;
   {

@@ -3697,7 +3697,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetMouseCursor((view.resize_kind == 1 ? view.resize_hidden : edge_col_hidden) ? kCursorColUnhide : ImGuiMouseCursor_ResizeEW);
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
-      if (edit.active && edge_col < 0) act.commit_edit = true;  // a click on a header ends an entry, as one on a cell does
+      // a click on a header ends an entry, as one on a cell does, and one the entry refuses leaves the cell edited and
+      // selected (7 typed into part of an array, then column D's header: D5:E5 stays, Excel 16, measured by keys
+      // 2026-12-08, key_diff seed 7955)
+      if (edit.active && edge_col < 0) act.commit_edit = act.click_commit = true, act.sel_before_click = selst;
       if (edge_col >= 0) {
         view.resize_kind = 1;
         view.resize_hidden = edge_col_hidden;
@@ -3807,7 +3810,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetMouseCursor((view.resize_kind == 2 ? view.resize_hidden : edge_row_hidden) ? kCursorRowUnhide : ImGuiMouseCursor_ResizeNS);
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
-      if (edit.active && edge_row < 0) act.commit_edit = true;
+      if (edit.active && edge_row < 0) act.commit_edit = act.click_commit = true, act.sel_before_click = selst;
       if (edge_row >= 0) {
         view.resize_kind = 2;
         view.resize_hidden = edge_row_hidden;

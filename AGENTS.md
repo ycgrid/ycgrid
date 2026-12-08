@@ -741,7 +741,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Excel also keeps records nothing on the screen shows: a row group gives its rows and the row under it one, a column
   group its columns, and they stay after Ungroup; Ctrl+End and `xlCellTypeLastCell` reach them, UsedRange doesn't
   (`Sheet::outline_last_row` / `_col`, saved; key_diff seed 7938). A command that leaves Ctrl+End elsewhere than the
-  cells say gets its last cell measured after it, and after its undoing command.
+  cells say gets its last cell measured after it, and after its undoing command. What makes the used range bigger
+  makes Ctrl+End's corner bigger too: `LastCell` read the grow-only estimate, which no line style grows, and stopped
+  in A1 beside an underlined column B (key_diff seed 7956); a new thing `UsedArea` counts is counted in `LastCell`.
+- What Excel does by itself under a list (Extend data range formats and formulas, `ExtendList`) looks past empty
+  columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
+  above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
+  block with the typed column filled, and the rule fitted to them took the block's edge for the list's.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
@@ -1139,7 +1145,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   both sides from the first measurement, F2, +, a click, Enter beside a table left it as it was (key_diff seed 7923).
 - A click that ends an entry the entry refuses (part of an array, a validation's Retry) leaves the cell edited and
   selected (`GridActions::sel_before_click`): the grid moves the selection at the press, before the commit is asked,
-  and YCGrid selected the clicked cell under the refusal's message (key_diff seed 7923).
+  and YCGrid selected the clicked cell under the refusal's message (key_diff seed 7923). Every place a click ends an
+  entry saves the selection the same way: the headers' clicks didn't, and a refused 7 left column D selected (seed 7955).
 - Whether an array can spill is one rule (`Document::SpillBlocked`: a value or formula, a merged area, another array,
   a table), and a #SPILL! anchor is woken by what frees its range whatever freed it (`RecheckBlockedSpills` before
   every calculation, as a spill a merged area now crosses is calculated again): the paths that woke anchors by the
@@ -1417,10 +1424,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   seconds for a million rows, all of them on the UI thread. A test compares its cells with typing's.
 - `Sheet::used` is a grow-only estimate, a bound for a walk and never an answer a person sees: Go To Special's blanks
   clipped to it, and after Fill Right down column D it reached the last row and the blanks of D:D were a million empty
-  cells (macro_diff seed 516). What the used range is comes from `UsedArea`. Nor is it a bound for a range given by its
-  cells: the filter of `Range("A1:A11")` stopped testing at the data's last row and left blank rows 10:11 shown, which
-  Excel hides (data_diff seed 928); the old replay hid this, since earlier cases had grown the estimate. Advanced
-  Filter kept a cut of its own and left the same rows shown (14 measured cases): every filter asks `FilterLastRow`. And `UsedArea`
+  cells (macro_diff seed 516). What the used range is comes from `UsedArea`. It does stand for Excel's last cell, which
+  also keeps a row written and cleared until it is read: a filter tests no row past it (`FilterLastRow`, `AutoFilterExtent`;
+  `Range("A1:A11").AutoFilter` over A1:A8 is A1:A8). Seed 928 had measured the opposite on a sheet whose last cell the
+  cases before had left low, a fix followed it into dev, and seed 930, measured after `reset` read `UsedRange`, undid it
+  (data_diff seed 930): a rule about the used range is measured on a fresh sheet, never only case after case. And `UsedArea`
   takes merged whole columns in their first row and merged whole rows in their first column, as Excel's UsedRange
   does: taken whole, the blanks walked a million rows (macro_diff seed 536), and the fix that left them out was
   measured with A:B merged beside data that already reached B, where both rules agree; F:G beside it told them apart
@@ -1671,7 +1679,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   underlining and a chart title's text turned into a formula. A new property keeps that test passing.
 - A height worked out for a row (a bigger font, wrapped text) is set through `Document::FitRowHeight`, which leaves a
   hidden row hidden: a hidden row's size is 0, less than any font needs, and `Font.Size = 20` over a list brought the
-  rows its user had hidden back.
+  rows its user had hidden back. A merged cell grows no row (`RowHasUnmergedCell`, for the ribbon's font size and
+  Python's alike): rows 3:4 under B3:C4 grew with B2:B5's font, kept the height after Cells.Clear, and counted in the
+  sheet's last cell, so filters far down a later sheet tested blank rows (data_diff seed 930, found by replaying a
+  shard and printing `wb.info`'s `used` after each case: a state one case leaves is found where it starts, not where it
+  shows). A row sizes itself only while its height is what its cells measure (`RowsToFit`, empty cells with a font of
+  their own included), so what grows a row sets that measured height (`OneLineRowHeight`): a formula of the font size
+  gave another one, the row read as sized by hand, and Clear, ClearFormats or the font set back never shrank it.
 - A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
   keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - The object model sets a border three ways, each measured apart: one edge (`Borders(xlEdgeTop)`) takes the facing

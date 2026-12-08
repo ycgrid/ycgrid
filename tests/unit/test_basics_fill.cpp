@@ -566,7 +566,9 @@ TEST_CASE("Basics fill: a growth that goes down, a date with no such year and a 
   t.Set("D1", "h");
   t.Set("D2", "1");
   t.d.SetAutoFilter(t.sheet(), yctest::Doc::Range("D1:D4"));
-  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D4"));
+  // up to the sheet's last cell, row 3 here (Range("A1:A11").AutoFilter over A1:A8 is A1:A8: Excel 16, measured
+  // 2026-12-08 on fresh sheets, data_diff seed 930; B3:C6 "kept" before was measured with row 6 used beside it)
+  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D3"));
 }
 
 TEST_CASE("Basics: a table's header that looks like a number is edited without an apostrophe (Excel 16, measured)") {

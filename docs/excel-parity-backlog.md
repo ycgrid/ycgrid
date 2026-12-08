@@ -18,6 +18,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   blank cells into areas of their own in Excel 16 (`C1,D1:Z2,B2` for rows 1:2). The areas of Go To Special, Ctrl+[
   and the differences otherwise follow Excel's grouping and order since 2026-12-05 (`engine::CellsToRects`, 166
   patterns in tests/unit/excel_measured_areas.inc); the blank cells' case wasn't measured again.
+- A bigger font on whole columns (or the whole sheet) grows every row of the sheet in Excel 16 (`Columns("B:C").Font.Size
+  = 16` makes rows 10 and 5000 21.5 points too, measured 2026-12-08); YCGrid grows the rows of the used range, 2,000
+  at most, and the rows past them keep the standard height. Their heights are right again after Clear or Clear
+  Formats in both.
 - `Worksheet.Hyperlinks(i)`: the same links as Excel, counted alike, but Excel 16 numbers them in the order they were
   added (a link added at A5 before one at D2 is `Hyperlinks(1)`, measured 2026-12-02) where YCGrid numbers them by
   their cells, row by row; a macro that reads them by number meets them in another order.
@@ -106,6 +110,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   (data_diff seed 902 and a probe of 19 layouts, 2026-12-03, `--queries`); YCGrid takes the first column as X and
   every other column as a series with the next as its sizes. The usual X | Y | sizes table matches. The rule is
   measured from a few layouts only: to measure more before matching it.
+- Charts: the automatic value axis over values near 1,000,000 that span less than about 10 (1000000.2 and 1000000.4;
+  1000001.4 to 1000006.6) takes a wider step in Excel 16 (0.1 where YCGrid's is 0.05, 2 where it is 1), so the bounds
+  differ by a step (data_diff seed 929, 5 cases in 3,000). Excel's rule there depends on the values' size against
+  their span, measured at a handful of points only; ordinary prices and amounts match.
 - `Range.AutoFill` from cells that cut a merged cell: Excel 16 raises in some layouts and fills the cells past the
   merged one in others (a fill right of D3:D4 inside B3:D4 to E3:E4 empties E3:E4; a fill left of D2:E2 through
   E2:F2 changes nothing without an error); YCGrid always refuses ("We can't do that to a merged cell."). Six layouts
@@ -120,6 +128,20 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 ## Kept on purpose (YCGrid extras)
 
 These are not differences to fix; they stay:
+
+- Text to Columns over A1:A4 with a blank A1, `'x',1` in A2 (an apostrophe prefix) and the single quote as the text
+  qualifier: Excel 16 writes every row's result one row up (A2's into A1) and leaves A4 as it was (measured 2026-12-08,
+  data_diff seed 930; the 96 other measured cases with a blank A1 keep their rows). YCGrid splits each row in place.
+
+- Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
+  range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`
+  and Go To Special's blanks still reach column E (`$E$1:$E$6` among the blanks), and after `Rows(1).Delete()` row 6
+  (measured 2026-12-08, macro_diff seed 543; with `ActiveSheet.UsedRange` read first, YCGrid's answers). People know
+  it as the Ctrl+End that goes past the data until a save; YCGrid follows the cells.
+
+- Fill Down, or a copy onto itself, over whole columns that start after column A and reach XFD (`Range("F:XFD")`,
+  `C:XFD`) raises in Excel 16 without a message, its resources run out (measured 2026-12-08, macro_diff seed 540);
+  `A:XFD`, `F:Z`, `F1:XFD1000` and Fill Right fill. YCGrid fills them, a column at a time.
 
 - Fill Left / Fill Up over two or more lines whose source formulas are alike (one R1C1 text): Excel 16 gives every
   filled cell the far edge cell's formula, so a reference pushed off the sheet there is `#REF!` in all of them

@@ -578,6 +578,12 @@ void ApplyStyle(AppState& s, const std::string& label, std::function<void(model:
 std::vector<std::pair<uint32_t, int32_t>> ColumnsToWidenForFormat(AppState& s, uint32_t sheet, const std::vector<Rect>& areas, const std::string& code);
 std::vector<std::pair<uint32_t, int32_t>> FitRowsForStyle(AppState& s, uint32_t sheet, const std::vector<Rect>& areas,
                                                           const std::function<void(model::Style&)>& restyle, const std::string* font = nullptr);
+// whether row r of area has a cell outside every merged area: a bigger font grows only such a row, empty cells too (B3:C4
+// merged and Font.Size 16 over B2:B5 grows rows 2 and 5, not 3:4: Excel 16, measured 2026-12-08, data_diff seed 930)
+bool RowHasUnmergedCell(const model::Sheet& sh, const Rect& area, uint32_t r);
+// the height in px one line of st's font needs, as a row that sizes itself measures an empty cell: what a bigger font
+// over empty cells grows a row to, so the row still reads as sizing itself and fits again when the font goes
+int32_t OneLineRowHeight(AppState& s, const model::Style& st);
 // the rows of areas that size themselves and fit another height once areas are cleared (formats: Clear All)
 std::vector<std::pair<uint32_t, int32_t>> FitRowsAfterClear(AppState& s, uint32_t sheet, const std::vector<Rect>& areas, bool formats);
 // the rows of rect that size themselves and fit another height with texts written (key: row << 16 | col)

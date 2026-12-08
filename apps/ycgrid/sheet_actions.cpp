@@ -132,6 +132,18 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
     return false;
   };
   int cells = 0;  // cells measured: a big selection stops early (the rows done so far still fit)
+  // the columns' styles by style, a few columns each (one of them empty in a row is enough to measure the style there)
+  std::vector<std::pair<uint32_t, std::vector<uint32_t>>> col_groups;
+  for (const auto& [col, sid] : *sh->col_styles) {
+    if (!sid) continue;
+    auto g = std::find_if(col_groups.begin(), col_groups.end(), [&](const auto& x) { return x.first == sid; });
+    if (g == col_groups.end()) {
+      if (col_groups.size() >= 64) continue;
+      col_groups.push_back({sid, {}});
+      g = col_groups.end() - 1;
+    }
+    if (g->second.size() < 16) g->second.push_back(col);
+  }
   auto measure = [&](uint32_t row, bool after) {
     float best = 0;
     auto cell = [&](uint32_t col, model::Style st, const std::string& text, bool numeric) {
@@ -162,6 +174,70 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
         cell(col, st, render::FormatCellText(*s.snap, st, v, -1, nullptr, nullptr, nullptr), v.IsNumeric());
         return ++cells < 200000;
       });
+      // an empty cell sizes its row by its font too, one line of it: a row grown by a bigger font over empty cells fits
+      // again once they are cleared or their font is set back (Excel 16, measured 2026-12-08, data_diff seed 930:
+      // Font.Size = 16 on E5:F6, then Clear, ClearFormats or Font.Size = 11 gives row 5 the standard height, and
+      // ClearFormats on E5 alone keeps F5's). Each style is measured once a row: a row of bordered cells is one style
+      std::vector<std::pair<uint32_t, bool>> seen;
+      engine::ForEachCellInTiles(sh->meta, Rect{row, sh->used.c0, row, sh->used.c1}, [&](uint32_t, uint32_t col, const model::MetaTile& t, uint32_t i) {
+        const uint32_t sid = t.style[i];
+        if (!sid || cells >= 200000 || !sh->IsEmptyCell(row, col)) return;
+        if (after && typed && row == typed_r && col == typed_c) return;
+        if (after && writes && writes->count((uint64_t{row} << 16) | col)) return;
+        for (const Rect& m : *sh->merges) {
+          if (m.Contains(row, col) && !m.IsCell()) return;
+        }
+        const bool gone = after && cleared && in_areas(row, col);
+        const bool changed = after && restyle && in_areas(row, col);
+        const uint32_t key = gone && cleared_formats ? 0 : sid;
+        if (std::find(seen.begin(), seen.end(), std::make_pair(key, changed)) != seen.end()) return;
+        seen.emplace_back(key, changed);
+        ++cells;
+        cell(col, styles.Get(key), "x", false);
+      });
+      // and so does a row's or a column's font in the row's empty cells without a style of their own (a row's style
+      // before the columns', as GetStyle): Font.Size = 16 on columns B:C grows every row (Excel 16, measured
+      // 2026-12-08), and Cells.Clear takes it back; read as "sized by hand", the rows kept it (data_diff seed 930)
+      auto line = [&](uint32_t sid, uint32_t col) {
+        if (cells >= 200000) return;
+        const bool gone = after && cleared && in_areas(row, col);
+        const bool changed = after && restyle && in_areas(row, col);
+        const uint32_t key = gone && cleared_formats ? 0 : sid;
+        if (std::find(seen.begin(), seen.end(), std::make_pair(key, changed)) != seen.end()) return;
+        seen.emplace_back(key, changed);
+        ++cells;
+        cell(col, styles.Get(key), "x", false);
+      };
+      auto bare = [&](uint32_t col) { return !sh->GetOwnStyle(row, col) && sh->IsEmptyCell(row, col); };
+      if (const auto it = sh->row_styles->find(row); it != sh->row_styles->end()) {
+        for (uint32_t col = sh->used.c0; col <= sh->used.c1 + 1 && col < core::kMaxCols; ++col) {
+          if (bare(col)) {
+            line(it->second, col);
+            break;
+          }
+        }
+      } else {
+        for (const auto& [sid, cols] : col_groups) {
+          for (const uint32_t col : cols) {
+            if (bare(col)) {
+              line(sid, col);
+              break;
+            }
+          }
+        }
+      }
+      // whole lines being formatted: their empty cells take the change too (no line style of their own yet)
+      if (after && (restyle || cleared)) {
+        for (const Rect& a : areas) {
+          if (!a.Contains(row, a.c0) || !(a.r0 == 0 && a.r1 + 1 >= sh->row_limit) && !(a.c0 == 0 && a.c1 + 1 >= core::kMaxCols)) continue;
+          for (uint32_t col = a.c0, k = 0; col <= a.c1 && k < 16; ++col, ++k) {
+            if (bare(col)) {
+              line(sh->GetStyle(row, col), col);
+              break;
+            }
+          }
+        }
+      }
     }
     if (after && typed && row == typed_r && !formula::LooksLikeFormula(*typed)) {
       model::Style st = styles.Get(sh->GetStyle(typed_r, typed_c));
@@ -246,6 +322,29 @@ void ApplyStyle(AppState& s, const std::string& label, std::function<void(model:
     }
     for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
   });
+}
+
+int32_t OneLineRowHeight(AppState& s, const model::Style& st) {
+  if (!s.snap) return 0;
+  const model::StyleTable& styles = *s.snap->wb.styles;
+  const std::string name = styles.FontName(st);
+  const float px = styles.FontSize(st) * (96.0f / 72.0f);
+  return static_cast<int32_t>(std::ceil(TextBlockHeight(ui::CellFont(name, st.bold, st.italic), px, 0.0f, "x", name, st.bold, st.italic))) + 2;
+}
+
+bool RowHasUnmergedCell(const model::Sheet& sh, const Rect& area, uint32_t r) {
+  std::vector<std::pair<uint32_t, uint32_t>> spans;  // the area's columns merged cells take in row r
+  for (const Rect& m : *sh.merges) {
+    if (m.IsCell() || r < m.r0 || r > m.r1 || m.c1 < area.c0 || m.c0 > area.c1) continue;
+    spans.emplace_back(std::max(m.c0, area.c0), std::min(m.c1, area.c1));
+  }
+  std::sort(spans.begin(), spans.end());
+  uint64_t next = area.c0;  // the first column not yet covered
+  for (const auto& [a, b] : spans) {
+    if (a > next) return true;
+    next = std::max<uint64_t>(next, uint64_t{b} + 1);
+  }
+  return next <= area.c1;
 }
 
 std::vector<std::pair<uint32_t, int32_t>> FitRowsForStyle(AppState& s, uint32_t sheet, const std::vector<Rect>& areas,
@@ -1999,7 +2098,8 @@ void ClearSelection(AppState& s, int what) {
   // a filtered list: only the rows it shows are cleared (Excel)
   if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterShownRuns(*sh, areas);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets are cleared too (Excel)
-  const auto fit = what == 1 ? std::vector<std::pair<uint32_t, int32_t>>{} : FitRowsAfterClear(s, sheet, areas, what == 2);
+  // (Clear Formats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
+  const auto fit = FitRowsAfterClear(s, sheet, areas, what != 0);
   s.engine->PostUser(what == 0 ? TR("Clear Contents") : (what == 1 ? TR("Clear Formats") : TR("Clear All")), [=](Document& d) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) {
@@ -2348,6 +2448,7 @@ struct AutoSumOut {
   Rect grown{};
   bool any = false;
   bool edit = false;  // its one cell is edited instead
+  std::optional<core::CellPos> first;  // whole lines: their first number, where a label before it gives way
 };
 using AutoSumWritten = std::map<std::pair<uint32_t, uint32_t>, std::string>;  // the totals of the areas before, by row and column
 
@@ -2370,6 +2471,7 @@ void AutoSum(AppState& s, const char* fn) {
     std::vector<Rect> grown;
     AutoSumWritten written;
     std::optional<core::CellPos> edit;
+    std::vector<std::optional<core::CellPos>> firsts;
     for (const Rect& a : order) {
       AutoSumOut o;
       AutoSumIn(s, fn, a, &o, written);
@@ -2378,6 +2480,7 @@ void AutoSum(AppState& s, const char* fn) {
         break;
       }
       grown.push_back(o.any ? o.grown : a);
+      firsts.push_back(o.first);
       for (const auto& [at, text] : o.cells) written[{at.row, at.col}] = text;
       all.insert(all.end(), o.cells.begin(), o.cells.end());
     }
@@ -2394,10 +2497,14 @@ void AutoSum(AppState& s, const char* fn) {
     }
     if (all.empty()) return;
     // the areas grown in place, the active cell where it was (its area keeps its place: the grid's last is active)
-    const uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
+    uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
     size_t active = grown.size() - 1;
     for (size_t k = 0; k < order.size(); ++k)
       if (order[k].Contains(ar, ac)) active = k;
+    // (a label before the numbers of whole lines gives way to the first number, as with those lines alone: D1 of
+    // A5:B6,D:D goes to D3 over D2 with row 4 hidden, Excel 16, measured by keys 2026-12-08, key_diff seed 7955)
+    if (const auto& f = firsts[active]; f && (ar < f->row || ac < f->col)) ar = f->row, ac = f->col;
+    v.sel.act_r = ar, v.sel.act_c = ac;
     std::vector<Rect> areas;
     for (size_t k = 0; k < grown.size(); ++k)
       if (k != active) areas.push_back(grown[k]);
@@ -2874,6 +2981,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     collect->cells = out;
     collect->grown = grown;
     collect->any = true;
+    if (full_cols || full_rows) collect->first = core::CellPos{a.r0, a.c0};
     return;
   }
   // entered as typed: a total written under a table makes its row the totals row (Excel 16, measured: Alt+= over

@@ -945,6 +945,127 @@ class Round12Test(unittest.TestCase):
         self.keys("k:Escape|w:3")
         self.assertEqual(("$D$3", 10), (excel.Selection.Address(), ws.Range("D3").Value))
 
+    def test_a_header_click_that_ends_a_refused_entry_leaves_the_cell_selected(self):
+        # Excel 16 (measured by keys 2026-12-08, key_diff seed 7955): 7 typed in D3 of {=A1:A4*2} in D1:D4, then a click
+        # on column F's header or row 2's, keeps D3 edited and selected, as a click on a cell does; YCGrid selected F:F
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:A4").Value = [[1], [3], [5], [7]]
+        ws.Range("D1:D4").FormulaArray = "=A1:A4*2"
+        for where in ("col", "row"):
+            with self.subTest(where=where):
+                ws.Range("D3").Select()
+                time.sleep(0.2)
+                if where == "col":
+                    x0, y0, x1, _ = ui.cell_rect("F1")
+                    x, y = int((x0 + x1) / 2), int(y0 - 8)
+                else:
+                    x0, y0, _, y1 = ui.cell_rect("A2")
+                    x, y = int(x0 - 8), int((y0 + y1) / 2)
+                self.keys(f"t:7|w:2|m:{x},{y}|w:2|c:{x},{y}|w:4")
+                self.assertEqual("$D$3", excel.Selection.Address())
+                self.keys("k:Escape|w:3|k:Escape|w:3")
+                self.assertEqual(("$D$3", 10), (excel.Selection.Address(), ws.Range("D3").Value))
+
+    def test_a_bigger_font_grows_no_row_a_merged_cell_fills(self):
+        # Excel 16 (measured 2026-12-08, data_diff seed 930): B3:C4 merged, then Font.Size = 16 over B2:B5 grows rows 2
+        # and 5 and leaves rows 3:4 at the standard height; YCGrid grew them too, and kept them grown after Cells.Clear
+        from yc import ui
+
+        ws = self.ws
+        for how in ("python", "ribbon"):
+            with self.subTest(how=how):
+                ws.Cells.Clear()
+                ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None],
+                                           ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+                ws.Range("B3:C4").Merge()
+                if how == "python":
+                    ws.Range("B2:B5").Font.Size = 16
+                else:
+                    ws.Range("B2:B5").Select()
+                    for _ in range(6):
+                        if ws.Range("B2").Font.Size >= 16:
+                            break
+                        ui.command("FontSizeIncrease")
+                        ui.state()
+                    self.assertEqual(16, ws.Range("B2").Font.Size)
+                std = ws.Rows(1).RowHeight  # (untouched: the standard height)
+                self.assertEqual([std, std], [ws.Rows(3).RowHeight, ws.Rows(4).RowHeight])
+                self.assertGreater(ws.Rows(2).RowHeight, std)
+                self.assertGreater(ws.Rows(5).RowHeight, std)
+                ws.Range("B3:C4").UnMerge()
+
+    def test_a_row_a_bigger_font_grew_over_empty_cells_fits_again(self):
+        # Excel 16 (measured 2026-12-08, data_diff seed 930): Font.Size = 16 on the empty E5:F6 grows row 5; Clear,
+        # ClearFormats or Font.Size = 11 gives it the standard height back, ClearFormats on E5 alone keeps it (F5's
+        # font); YCGrid kept every such row grown, and the rows then counted in the sheet's last cell
+        from yc import ui
+
+        ws = self.ws
+        std = ws.Rows(1).RowHeight
+        for how in ("Clear", "ClearFormats", "size", "ribbon", "E5 only"):
+            with self.subTest(how=how):
+                ws.Range("E5:F6").Font.Size = 16
+                self.assertGreater(ws.Rows(5).RowHeight, std)
+                if how == "Clear":
+                    ws.Range("E5:F6").Clear()
+                elif how == "ClearFormats":
+                    ws.Range("E5:F6").ClearFormats()
+                elif how == "size":
+                    ws.Range("E5:F6").Font.Size = 11
+                elif how == "ribbon":
+                    ws.Range("E5:F6").Select()
+                    ui.command("ClearFormats")
+                    ui.state()
+                else:
+                    ws.Range("E5").ClearFormats()
+                    self.assertGreater(ws.Rows(5).RowHeight, std)
+                    ws.Range("F5:F6").ClearFormats()
+                self.assertEqual(std, ws.Rows(5).RowHeight)
+
+    def test_a_row_a_font_grew_fits_again_when_its_table_is_deleted(self):
+        # a row sizes itself as Excel's does: a table with a bigger font in B2 deleted with its cells (ListObject.Delete)
+        # leaves row 2 the standard height; YCGrid kept it grown, read it as sized by hand later, and Cells.Clear kept it
+        from yc import ui
+
+        ws = self.ws
+        std = ws.Rows(1).RowHeight
+        ws.Range("A1:D3").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 1], ["MSFT", 20, 2.25, 2]]
+        t = ws.ListObjects.Add(1, ws.Range("A1:D3"), None, 1)
+        ws.Range("B2").Select()
+        ui.command("FontSizeIncrease")
+        ui.state()
+        self.assertGreater(ws.Rows(2).RowHeight, std)
+        t.Delete()
+        self.assertEqual(std, ws.Rows(2).RowHeight)
+
+    def test_rows_a_whole_column_font_grew_fit_again_after_a_clear(self):
+        # Excel 16 (measured 2026-12-08, data_diff seed 930): A1:D6 filled, Font.Size = 16 on columns B:C grows the rows,
+        # and Cells.Clear gives them the standard height back; YCGrid read the grown rows as sized by hand and kept them,
+        # and they counted in the sheet's last cell
+        from yc import ui
+
+        ws = self.ws
+        std = ws.Rows(1).RowHeight
+        for how in ("python", "ribbon"):
+            with self.subTest(how=how):
+                ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None],
+                                           ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+                if how == "python":
+                    ws.Columns("B:C").Font.Size = 16
+                else:
+                    ws.Columns("B:C").Select()
+                    for _ in range(6):
+                        if ws.Range("B2").Font.Size >= 16:
+                            break
+                        ui.command("FontSizeIncrease")
+                        ui.state()
+                self.assertGreater(ws.Rows(2).RowHeight, std)
+                self.assertGreater(ws.Rows(4).RowHeight, std)  # (C4 is empty)
+                ws.Cells.Clear()
+                self.assertEqual([std] * 6, [ws.Rows(r).RowHeight for r in range(1, 7)])
+
     def test_autosum_leaves_out_a_leading_label_but_not_an_error_or_a_logical(self):
         # Excel 16 (measured through ExecuteMso 2026-12-06, key_diff seed 7922): #N/A, =1/0 or TRUE in B4 of B4:C4 is
         # summed, =SUM(B4:C4) in D4; YCGrid took every cell that isn't a number for a label and wrote =SUM(C4)

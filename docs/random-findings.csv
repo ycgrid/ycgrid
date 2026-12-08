@@ -889,3 +889,25 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-08,macro_diff,539,real,wrong-result,fixed,"Python formats of whole rows or columns (Interior, Font, NumberFormat, alignment, Borders) went into merged cells they cut; Excel leaves those alone as the ribbon does",test_excel_macros
 2026-12-08,macro_diff,537,tool,none,kept,"FillLeft over several lines of one formula gives #REF! in Excel (far edge formula); kept on purpose (backlog)",
 2026-12-08,macro_diff,538,tool,none,kept,"EntireRow.Insert over whole columns pushing data past row 1,048,576 grows the sheet; Excel refuses; kept on purpose (backlog)",
+2026-12-08,key_diff,7955,real,wrong-result,fixed,"AutoSum over A5:B6,D:D from D1 (a label) left D2 active; Excel moves it to the first number (D3 over a hidden row 4), as with D:D alone",test_excel_keys
+2026-12-08,key_diff,7955,real,ui,fixed,"7 typed into part of an array, then a click on a column or row header: Excel refuses and keeps the cell edited and selected, YCGrid selected the column",test_round12_bugs
+2026-12-08,key_diff,7955,tool,none,kept,"A click after End Right to XFD lands on another column: the windows show a different number of columns (case known in the fixture)",
+2026-12-08,data_diff,929,tool,none,kept,"names and flash: with 600 cases a section, one Excel carried state into the names section (all 600 raised); alone 0 of 600 differ",
+2026-12-08,data_diff,929,real,wrong-result,fixed,"AutoFilter equality criteria (=$5, $5) compared the padded text a currency cell shows ($5 with the space of _)) and hid every $5; Excel compares it without the trailing spaces",test_parity_data
+2026-12-08,data_diff,929,tool,none,fixed,"region cases found blanks in a column or row an earlier case had written: Excel works its used range out again only when it is read (reset now reads UsedRange)",
+2026-12-08,data_diff,929,tool,none,kept,"automatic value axis over values near 1,000,000 spanning under 10 takes a wider step in Excel (backlog)",
+2026-12-08,macro_diff,540,tool,none,kept,"FillDown over F:XFD (whole columns from after A to XFD) raises in Excel without a message, its resources; YCGrid fills (backlog)",
+2026-12-08,macro_diff,541,tool,none,kept,"a multi-line copy whose reference leaves the sheet gives #REF! in every cell in Excel (backlog)",
+2026-12-08,key_diff,7956,real,minor,fixed,"Extend data range formulas: Excel extends formula columns past empty columns, and nothing under an empty cell above the typed one; YCGrid stopped at a gap and extended under an empty column",
+2026-12-08,key_diff,7956,real,minor,fixed,"Ctrl+End stopped short of a column or row with a style of its own (column B underlined beside A1)",
+2026-12-08,data_diff,region,tool,none,fixed,"five region cases measured with an earlier case's used range in Excel; measured again after reset reads UsedRange",
+2026-12-08,macro_diff,543,tool,none,kept,"Excel's last cell keeps deleted rows and columns until UsedRange is read or a save (Ctrl+End, xlLastCell, Go To Special blanks); YCGrid follows the cells (backlog)",
+2026-12-08,macro_diff,544,tool,none,kept,"inserting rows over every row grows the sheet; Excel refuses (already in backlog, rows grow on demand)",
+2026-12-08,data_diff,930,real,minor,fixed,"a filter given by its cells tests no row past the sheet's last cell (Range(""A1:A11"").AutoFilter over A1:A8 is A1:A8); seed 928's rule, measured on a stale last cell, had YCGrid hide the blank rows past it",
+2026-12-08,data_diff,930,tool,none,fixed,"178 filter and Advanced Filter cases measured with earlier cases' last cell in Excel; measured again on fresh sheets",
+2026-12-08,data_diff,930,real,minor,fixed,"Fill Down of whole rows under a filter didn't take the hidden source row's height: the filled row stayed shown",
+2026-12-08,data_diff,930,tool,none,kept,"Text to Columns with a single-quote qualifier over an apostrophe-prefixed cell under a blank A1 shifts every result up a row in Excel (backlog)",
+2026-12-08,data_diff,930,tool,none,open,"border commands through ExecuteMso over exactly a whole table do nothing in a hidden Excel; any other selection works; not confirmed by keys",
+2026-12-08,data_diff,930,real,minor,fixed,"a bigger font grew rows that only a merged cell fills (B3:C4 merged, Font.Size over B2:B5 grew rows 3:4); Excel leaves them, and the grown rows then counted as used after Cells.Clear",
+2026-12-08,data_diff,930,real,minor,fixed,"a row a bigger font grew over empty cells never fit again (Clear, ClearFormats, the font set back); it kept its height and counted in the sheet's last cell",
+2026-12-08,data_diff,930,real,minor,fixed,"rows a bigger font grew over whole columns, and a row whose table was deleted with its cells, kept their height (read as sized by hand); the ribbon's font size set a second height a pixel off the measured one",

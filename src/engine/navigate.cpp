@@ -361,7 +361,17 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
 
 core::CellPos LastCell(const model::Sheet& s) {
   core::CellPos p{0, 0};
-  if (s.has_used) p = core::CellPos{s.used.r1, s.used.c1};
+  if (s.has_used) {
+    p = core::CellPos{s.used.r1, s.used.c1};
+    // and the lines with a style of their own, as the used range (`UsedArea`): 7 in A1 and column B underlined, then
+    // Ctrl+End goes to B1 (Excel 16, measured by keys 2026-12-08, key_diff seed 7956)
+    if (const int64_t lr = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false); lr > static_cast<int64_t>(p.row)) {
+      p.row = static_cast<uint32_t>(lr);
+    }
+    if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc > static_cast<int64_t>(p.col)) {
+      p.col = static_cast<uint32_t>(lc);
+    }
+  }
   // Ctrl+End and Ctrl+Shift+End go as far as the last hidden column, though the used range doesn't (Excel 16, measured
   // 2026-12-06 by keys, key_diff seed 7924: B2:E6 with G:H hidden, Ctrl+Shift+End from I10 selects H6:I10 and Ctrl+End
   // goes to F6; an empty sheet with C:D and rows 3:4 hidden goes to D4, shown as B2)

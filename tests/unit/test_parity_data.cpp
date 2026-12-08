@@ -1239,29 +1239,86 @@ TEST_CASE("A table keeps the sheet's filter buttons as it grows down, then acros
   CHECK(t.d.S(sh)->autofilter->range.c1 == 4);
 }
 
-TEST_CASE("A filter given by its cells filters the blank rows it holds past the data") {
-  // Excel 16, measured 2026-12-08 (data_diff seed 928): Range("A1:A11").AutoFilter 1, "<=12.5" over H and numbers in
-  // A2:A9 hides the blanks in A10:A11 too; the rows past the data were never tested and stayed shown
-  yctest::Doc t;
-  const uint32_t sh = t.sheet();
-  t.Set("A1", "H");
-  for (int i = 2; i <= 9; ++i) t.Set(("A" + std::to_string(i)).c_str(), std::to_string(i * 5));
-  REQUIRE(t.d.SetAutoFilter(sh, R("A1:A11"), true));
-  model::FilterColumn fc;
-  fc.field = 0;
-  fc.kind = 1;
-  fc.values = {"10"};
-  fc.blanks = false;
-  t.d.SetFilterColumn(sh, fc);
-  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
-  CHECK(t.d.S(sh)->rows->IsHidden(2));
-  CHECK(t.d.S(sh)->rows->IsHidden(9));
-  CHECK(t.d.S(sh)->rows->IsHidden(10));
+TEST_CASE("A filter given by its cells ends at the sheet's last cell") {
+  // Excel 16, measured 2026-12-08 on fresh sheets (data_diff seed 930): H and 20, 1, 12, 3, 7, 0, 5 in A1:A8, then
+  // Range("A1:A11").AutoFilter 1, ">4": AutoFilter.Range is A1:A8 and rows 9:11 stay shown; with C10 filled it is A1:A10
+  // and row 10 is hidden; with A12 written and cleared (the last cell kept) A1:A11, rows 10:11 hidden
+  auto run = [](const char* extra, bool clear_a12) {
+    auto t = std::make_unique<yctest::Doc>();
+    const uint32_t sh = t->sheet();
+    const char* v[] = {"H", "20", "1", "12", "3", "7", "0", "5"};
+    for (int i = 0; i < 8; ++i) t->Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+    if (*extra) t->Set(extra, "1");
+    if (clear_a12) {
+      t->Set("A12", "1");
+      t->d.ClearContents(sh, R("A12"));
+    }
+    REQUIRE(t->d.SetAutoFilter(sh, R("A1:A11")));
+    model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 1;
+    fc.values = {"20", "12", "7", "5"};
+    fc.blanks = false;
+    t->d.SetFilterColumn(sh, fc);
+    return t;
+  };
+  {
+    auto t = run("", false);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A8"));
+    CHECK(s.rows->IsHidden(2));
+    CHECK_FALSE(s.rows->IsHidden(8));
+    CHECK_FALSE(s.rows->IsHidden(9));
+    CHECK_FALSE(s.rows->IsHidden(10));
+  }
+  {
+    auto t = run("C10", false);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A10"));
+    CHECK(s.rows->IsHidden(8));
+    CHECK(s.rows->IsHidden(9));  // A10 is blank: tested, though C10 holds something
+    CHECK_FALSE(s.rows->IsHidden(10));
+  }
+  {
+    auto t = run("", true);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A11"));
+    CHECK(s.rows->IsHidden(9));
+    CHECK(s.rows->IsHidden(10));
+  }
 }
 
-TEST_CASE("An Advanced Filter in place filters the blank rows its list holds past the data") {
-  // Excel 16, measured (data_diff cases 3449, 13298): A1:B8 with data to row 7 and Sym = AAPL as the criteria hides
-  // the blank row 8 too; the list was cut to the used range and row 8 stayed shown
+TEST_CASE("Fill Down of whole rows under a filter takes the hidden source row's height") {
+  // Excel 16, measured 2026-12-08 (data_diff seed 930): Name / Qty list in A1:B6, Qty filtered to > 15, Fill Down over
+  // rows 2:3 copies row 2 into row 3 and hides row 3 as row 2 is; over A2:B3 row 3 stays shown
+  for (const bool whole : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "s" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string((r - 1) * 10));
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, R("A1:B6")));
+    model::FilterColumn fc;
+    fc.field = 1;
+    fc.kind = 1;
+    fc.values = {"20", "30", "40", "50"};
+    t.d.SetFilterColumn(sh, fc);
+    REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+    t.d.ui_fill = true;
+    REQUIRE(t.d.FillDownShown(sh, whole ? Rect{1, 0, 2, yc::core::kMaxCols - 1} : R("A2:B3")));
+    t.d.ui_fill = false;
+    INFO(whole);
+    CHECK(t.N("B3") == 10);
+    CHECK(t.d.S(sh)->rows->IsHidden(2) == whole);
+  }
+}
+
+TEST_CASE("An Advanced Filter in place ends at the sheet's last cell") {
+  // Excel 16, measured 2026-12-08 on a fresh sheet (data_diff seed 930): over data to row 8, Range("A1:A11")
+  // .AdvancedFilter in place with H > 4 left rows 9:11 shown; here Sym = AAPL over A1:B5 with data to row 3
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   t.Set("A1", "Sym");
@@ -1276,6 +1333,18 @@ TEST_CASE("An Advanced Filter in place filters the blank rows its list holds pas
   REQUIRE(t.d.AdvancedFilter(sh, R("A1:B5"), sh, R("E1:E2"), false, sh, Rect{}, false, &err));
   CHECK(t.d.S(sh)->rows->IsHidden(1));
   CHECK_FALSE(t.d.S(sh)->rows->IsHidden(2));
-  CHECK(t.d.S(sh)->rows->IsHidden(3));
-  CHECK(t.d.S(sh)->rows->IsHidden(4));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(4));
+}
+
+TEST_CASE("A filter's equality criterion matches a number's shown text without its padding") {
+  // Excel 16, measured 2026-12-08 (data_diff seed 929): $5 typed shows "$5 " in $#,##0_);[Red]($#,##0); "=$5", "$5" and
+  // "=$5 " keep its row, "=5" and "=$5.00" don't; YCGrid compared the padded text and hid it every time
+  const yc::core::Value five = yc::core::Value::Number(5);
+  CHECK(yc::engine::MatchCriterion("=$5", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("$5", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("=$5 ", five, "$5 "));
+  CHECK_FALSE(yc::engine::MatchCriterion("=5", five, "$5 "));
+  CHECK_FALSE(yc::engine::MatchCriterion("=$5.00", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("=$1,000", yc::core::Value::Number(1000), "$1,000 "));
 }
