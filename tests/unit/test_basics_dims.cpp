@@ -1622,3 +1622,43 @@ TEST_CASE("A circular reference with a million readers is not calculated again b
   CHECK(u.V("A1", s1).IsError());
   CHECK(u.V("C1", s1).IsError());
 }
+
+TEST_CASE("a row inserted inside a table over the whole sheet fills its calculated columns in a moment") {
+  // basics seq664604: Ctrl+T over the whole sheet (a value in its last cell), then Insert Sheet Rows at H8 counted each
+  // column's formulas cell by cell, 17 billion cells (22 s); the column with a formula still gets it in the new row
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Qty"));
+  REQUIRE(t.Set("B1", "Twice"));
+  for (int r = 2; r <= 6; ++r) {
+    const std::string a = "A" + std::to_string(r), b = "B" + std::to_string(r);
+    REQUIRE(t.Set(a.c_str(), std::to_string(r)));
+    REQUIRE(t.Set(b.c_str(), "=" + a + "*2"));
+  }
+  REQUIRE(t.d.AddTable(sh, yc::core::Rect{0, 0, yc::core::kMaxRows - 2, yc::core::kMaxCols - 1}, true, "") != 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 3, 1);  // above row 4
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.F("B4") == "=A4*2");
+  CHECK(t.F("B5") == "=A5*2");
+}
+
+TEST_CASE("Convert to Range of a table over the whole sheet keeps its look in a moment") {
+  // a cell at a time, the look of a table over A1:XFD1048575 was 17 billion cells
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Qty"));
+  REQUIRE(t.Set("A2", "5"));
+  const uint32_t id = t.d.AddTable(sh, yc::core::Rect{0, 0, yc::core::kMaxRows - 2, yc::core::kMaxCols - 1}, true, "TableStyleMedium2");
+  REQUIRE(id != 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Convert");
+  REQUIRE(t.d.DeleteTable(sh, id, true));
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(20.0));
+  CHECK(t.d.S(sh)->tables->empty());
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0)).bold);  // the header's look stays
+}

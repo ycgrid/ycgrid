@@ -1464,6 +1464,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   does: taken whole, the blanks walked a million rows (macro_diff seed 536), and the fix that left them out was
   measured with A:B merged beside data that already reached B, where both rules agree; F:G beside it told them apart
   (seed 539). Measure a rule about a place with the place outside what the data already covers.
+- A table can be as large as the sheet (Ctrl+T after Ctrl+A with a value in the last cell): what walks its rows and
+  columns (counting a column's formulas for a row inserted inside it, keeping its look on Convert to Range) reads the
+  tiles that hold something and sets alike lines as one rectangle, never cell by cell (17 billion cells, basics
+  seq664604). Test a table operation on a table over the whole sheet with a time limit.
 - A loop over rows or columns clamps its end to the sheet first: `for (r = r0; r <= r1; ++r)` with the end marker
   0xFFFFFFFF (a whole column's last row) never ends, and 2^31 takes seconds; `Rows.Hidden = False` from Python
   froze YCGrid. Document methods that take a range (`HideRows`, `SetRowHeight`...) clamp it themselves.

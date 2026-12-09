@@ -972,3 +972,4 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,567,tool,none,kept,"rows inserted over whole columns (kept)",
 2026-12-10,macro_diff,568,tool,none,kept,"no difference",
 2026-12-10,basics,6644,tool,none,kept,"cut_paste onto part of a merged cell refused with Excel's merged-cell message, as the copy's paste; the allow list named paste and Enter only. Excel's Range.Cut goes through there; its keys need the user's clipboard (backlog)",
+2026-12-10,basics,6646,real,freeze,fixed,"Insert Sheet Rows inside a table over the whole sheet (Ctrl+T after Ctrl+A with a value in the last cell) counted each column's formulas cell by cell, 17 billion cells (22 s); and Convert to Range of such a table set its look a cell at a time (found reading the same code): both go by tiles and alike rectangles now",tests/unit/test_basics_dims.cpp
