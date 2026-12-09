@@ -1729,14 +1729,15 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     }
     return Rect::Cell(r, c);
   };
+  // the active cell in a hidden row or column (picked by the Name Box, Go To, a script or a row deleted above it):
+  // Enter, Tab and their Shift forms leave it where it is, one cell selected or many (Excel 16, measured by keys
+  // 2026-11-28 for one cell: A3, B3 and E3 in hidden row 3, C4 in hidden column C; 2026-12-09 within whole rows,
+  // whole columns and the whole sheet, key_diff seed 7961); YCGrid moved within a selection, as far as C100004
+  if (sheet.rows->IsHidden(sel.act_r) || sheet.cols->IsHidden(sel.act_c)) return;
   const bool fwd = dir == 1 || dir == 3, down = dir <= 2;
   const Rect s = sel.areas.back(), am = merge_at(sel.act_r, sel.act_c);
   if (sel.areas.size() == 1 && (s.IsCell() || s == am)) {
     // one merged cell selected is a single cell: Enter and Tab leave it from its edges
-    // the active cell in a hidden row or column (picked by the Name Box, Go To or a script): Enter, Tab and their
-    // Shift forms leave it where it is (Excel 16, measured 2026-11-28 by keys, hidden by hand and by a filter:
-    // A3, B3 and E3 in hidden row 3, C4 in hidden column C); YCGrid moved to the next cell shown
-    if (sheet.rows->IsHidden(sel.act_r) || sheet.cols->IsHidden(sel.act_c)) return;
     const core::CellPos at = CameIn(sheet, sel);  // out of a merged cell along the row or column the keys came in by
     int64_t r = at.row, c = at.col;
     const uint32_t from = sel.TabFrom();
@@ -1769,8 +1770,14 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
           if (!tb.range.Contains(sel.act_r, sel.act_c) || sel.act_r > d.r0 || d.r0 > d.r1) continue;
           const int64_t last = sheet.rows->NextVisible(int64_t{d.r1}, -1, sheet.row_limit);
           if (last < static_cast<int64_t>(d.r0)) break;
+          // the column before that is shown, from the first shown one the last shown one: with B hidden Shift+Enter
+          // from C1 goes to A6, with A hidden from B2 to D6 (Excel 16, measured by keys 2026-12-09, key_diff seed
+          // 7963); c - 1 landed in the hidden column
+          int64_t pc = c > tb.range.c0 ? sheet.cols->NextVisible(int64_t{c} - 1, -1, sheet.col_limit) : -1;
+          if (pc < static_cast<int64_t>(tb.range.c0)) pc = sheet.cols->NextVisible(tb.range.c1, -1, sheet.col_limit);
+          if (pc < static_cast<int64_t>(tb.range.c0)) break;
           r = last;
-          c = c == tb.range.c0 ? tb.range.c1 : c - 1;
+          c = pc;
           break;
         }
       }
@@ -1920,30 +1927,35 @@ bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, con
   for (const model::Table& tb : *sheet.tables) {
     const Rect body(tb.header ? tb.range.r0 : tb.Data().r0, tb.range.c0, tb.Data().r1, tb.range.c1);
     if (!body.Contains(r, c) || (body.c0 == body.c1 && body.r0 == body.r1)) continue;
-    if (!back && c == body.c1 && r == body.r1) {
+    // its first and last columns shown: with A hidden, Shift+Tab from B1 or B2 goes to the last cell and from B6 to D5
+    // (Excel 16, measured by keys 2026-12-09, key_diff seed 7961); taken from A, B stayed where it was
+    const int64_t first_c = sheet.cols->NextVisible(body.c0, +1, sheet.col_limit), last_c = sheet.cols->NextVisible(body.c1, -1, sheet.col_limit);
+    if (first_c < static_cast<int64_t>(body.c0) || first_c > static_cast<int64_t>(body.c1) || last_c < first_c) return false;
+    const uint32_t c0 = static_cast<uint32_t>(first_c), c1 = static_cast<uint32_t>(last_c);
+    if (!back && c == c1 && r == body.r1) {
       // a totals row under it too: the new row goes in above it, the totals moving down (Excel 16, measured by keys)
       if (body.r1 + 1 >= sheet.row_limit) return false;
       *add_row = tb.id;
-      *nr = body.r1 + 1, *nc = body.c0;
+      *nr = body.r1 + 1, *nc = c0;
       return true;
     }
-    if (!back && c == body.c1) {
+    if (!back && c == c1) {
       const int64_t n = sheet.rows->NextVisible(int64_t{r} + 1, +1, sheet.row_limit);
       if (n < 0 || n > body.r1) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c0;
+      *nr = static_cast<uint32_t>(n), *nc = c0;
       return true;
     }
-    if (back && c == body.c0 && r <= tb.Data().r0) {
+    if (back && c == c0 && r <= tb.Data().r0) {
       // back from the first cell (the header's too) goes to the last one (Excel 16, measured by keys 2026-12-01)
       const int64_t n = sheet.rows->NextVisible(int64_t{body.r1}, -1, sheet.row_limit);
       if (n < static_cast<int64_t>(tb.Data().r0)) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c1;
+      *nr = static_cast<uint32_t>(n), *nc = c1;
       return true;
     }
-    if (back && c == body.c0 && r > body.r0) {
+    if (back && c == c0 && r > body.r0) {
       const int64_t n = sheet.rows->NextVisible(int64_t{r} - 1, -1, sheet.row_limit);
       if (n < static_cast<int64_t>(body.r0)) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c1;
+      *nr = static_cast<uint32_t>(n), *nc = c1;
       return true;
     }
     return false;
@@ -4012,6 +4024,14 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     auto extend = [&](bool rows_dim, int dir, const std::function<int64_t(uint32_t)>& target) {
       view.add_mode = false;
       Rect& g = selst.areas.back();
+      // whole lines that cut a merged cell take it in before the key moves an edge: column B over B3:C4 merged is B:C,
+      // so Shift+Right gives B:D and Shift+Up from B2 B:C (Excel 16, measured by keys 2026-12-09, key_diff seed 7962;
+      // moved from B:B they gave B:C and B:B). The new area is built from the lines as they were, then grown over what
+      // it touches: Ctrl+Shift+Up from F1 of F:F over F2:G3 is F1 (measured case 6523), not F1:G1
+      const Rect orig = g;
+      if (!sheet.merges->empty() && ((g.r0 == 0 && int64_t{g.r1} + 1 >= row_limit) || (g.c0 == 0 && int64_t{g.c1} + 1 >= col_limit))) {
+        g = expand_merges(g);
+      }
       const uint32_t lo = rows_dim ? g.r0 : g.c0, hi = rows_dim ? g.r1 : g.c1;
       // the active cell's row (column), with the rows (columns) of the merged cells of the selection that cross it (Excel
       // 16, measured by keys 2026-12-01: A3:C6 over B3:C4 merged, A4 active, Ctrl+Shift+Up is A1:C4)
@@ -4044,7 +4064,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       for (int guard = 0; guard < 64; ++guard) {
         const int64_t was = t;
         t = std::clamp<int64_t>(target(static_cast<uint32_t>(t)), 0, lim - 1);
-        Rect n = g;
+        Rect n = orig;
         (rows_dim ? n.r0 : n.c0) = std::min(fix0, static_cast<uint32_t>(t));
         (rows_dim ? n.r1 : n.c1) = std::max(fix1, static_cast<uint32_t>(t));
         n = expand_merges(n);  // the merged cells it touches, whole (Excel's Selection is A1:C3, not A1:B2)

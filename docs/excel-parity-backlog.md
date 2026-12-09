@@ -18,6 +18,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   blank cells into areas of their own in Excel 16 (`C1,D1:Z2,B2` for rows 1:2). The areas of Go To Special, Ctrl+[
   and the differences otherwise follow Excel's grouping and order since 2026-12-05 (`engine::CellsToRects`, 166
   patterns in tests/unit/excel_measured_areas.inc); the blank cells' case wasn't measured again.
+- AutoSum over text cells of a table's column (A5:A6 of Name in A1:D6) writes `=SUBTOTAL(109,A2:A4)` and
+  `=SUBTOTAL(109,A3:A5)` over them in Excel 16 (measured through ExecuteMso 2026-12-09, key_diff seed 7963); over the
+  same cells of a plain list it opens the editor. YCGrid changes nothing; one layout measured, the rule not yet.
 - A bigger font on whole columns (or the whole sheet) grows every row of the sheet in Excel 16 (`Columns("B:C").Font.Size
   = 16` makes rows 10 and 5000 21.5 points too, measured 2026-12-08); YCGrid grows the rows of the used range, 2,000
   at most, and the rows past them keep the standard height. Their heights are right again after Clear or Clear
@@ -341,6 +344,9 @@ YCGrid follows US Excel (en-US format codes, US date order). An Excel on a Windo
 things its own way; comparing with it, these are the region, not YCGrid bugs. Don't list them again (measured on
 Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
 
+- A filter's criterion is read as the region types it: `>=1/5/2026` is a text comparison in Taiwan's Excel (dates
+  there are year first), so `AAPL` passes and 50000 is hidden; YCGrid reads it as US Excel does, a date (measured
+  2026-12-09, data_diff seed 933; `>=3`, `<3` and `>=a` agree).
 - What Replace leaves in a cell is read as the region types it: `1/6/2026` stays text in Taiwan's Excel (its dates
   are year first), where `Range.Formula = "1/6/2026"` is a date (formulas are read in en-US); `8:30`, `12.5%` and `$5`
   are numbers in both (measured 2026-12-09, data_diff seeds 930, 931). YCGrid reads the new text as US Excel does.

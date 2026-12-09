@@ -883,11 +883,17 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Ctrl+- and Ctrl+Shift+= its rows or columns without a dialog, `SelectionTable` / `TableRowsCols`), all measured by
   keys. YCGrid had taken whole columns and opened the Delete dialog there since tables came in. Measure a new key in
   a table, and on its header and totals rows, before calling it done.
+- A rule measured on one cell is measured within a selection too, and a rule about a table's edge on its edge as shown:
+  Enter left a hidden active cell alone only when one cell was selected, and within column D it went down (as far as
+  C100004 from a hidden C3), and Shift+Tab wrapped from a table's column A but not from B with A hidden (key_diff seed
+  7961; Excel 16 leaves the one and wraps from the other).
 - Where Tab goes from one cell is `render::TabTarget`, for Tab on the sheet and Tab ending an entry (`MoveActive`)
   alike: a protected sheet's next unlocked cell, a table's next row from its last column, a row added from its last
   cell. Tab after an entry kept a rule of its own and went to the locked cell beside it, and neither knew tables.
 - Enter and Tab move by one function (`render::StepInSelection`) on the sheet and after an entry, and Shift's keys by one
   (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
+  Whole lines that cut a merged cell take it in before the edge moves (B:B over B3:C4 is B:C, Shift+Right B:D; key_diff
+  seed 7962): they are left uncut only while nothing extends them.
   Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
   outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
   through `CameIn`, cleared by `SelectCell`). So is a merged cell pointed at with the arrows while a formula is typed
