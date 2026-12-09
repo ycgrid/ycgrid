@@ -3056,6 +3056,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           inside.push_back(sp.rect);
         }
         for (const Rect& a : inside) d.ClearContents(sheet, a, engine::kSrcPython);
+      } else {
+        // and so does a value: Range("2:3").Value = "00123" through {=B2:B4*2} in G2:G4 changes nothing and raises
+        // nothing, as 5 does (Excel 16, measured 2026-12-10, excel_diff); a text went cell by cell, wrote row 2 up to
+        // G2 and raised there
+        for (const auto& [key, sp] : *s->spills) {
+          if (sp.cse && sp.rect.Intersects(r) && !r.Contains(sp.rect)) return;
+        }
       }
       // fast path: all numbers / booleans / blanks (large numpy writes)
       bool fast = kind != "formula";
