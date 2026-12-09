@@ -2736,6 +2736,7 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
           // goes on. Left to ResolveCycles, the readers set aside with it were marked again, marked the array again
           // through what they feed, and met it pending pass after pass: {=A1:B3*2} in C2:D2 kept D2 at 0 after
           // B1 =VLOOKUP(A1,A1:C9,...) beside {=A1:B3*2} in B3:B5 (doc_fuzz --xlsx seed 24000181430)
+          uint64_t cycle_from = top;
           if (!iterate) {
             host_->record = nullptr;
             host_->soft_self = false;
@@ -2756,8 +2757,13 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
               in_progress_.insert(need);
               continue;
             }
+            // it waits for a cell below it on the stack, which waits for it: the cycle runs from that cell. Taken from
+            // the array alone, Data!B1 {=A1:B3*2} under B2 {=A1:B3*2} (each reads the other's cell) was the cycle and B2
+            // a reader of it, so the two never settled together and =Data!B2+1 showed 0 once the file was opened
+            // (doc_fuzz --xlsx --more seed 24020010050)
+            if (need != ~0ull && need != top && in_progress_.count(need)) cycle_from = need;
           }
-          AbortStack(stack, top);
+          AbortStack(stack, cycle_from);
           continue;
         }
       } catch (const formula::NeedCell& n) {
