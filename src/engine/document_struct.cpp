@@ -1458,20 +1458,36 @@ void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count
     if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
     const uint32_t below = at + count;
     if (at > body.r0) {  // between two of its data rows
+      // a cell of the column typed over next to them is an exception, the column stays calculated (Excel 16, measured
+      // by keys 2026-12-01: text typed over D3's =B3*C3, then a row inserted above it, =B3*C3 in the new D3): each
+      // column's formulas are counted from the tiles that hold some. Read cell by cell, a table over the whole sheet
+      // asked 17 billion cells (InsertRows over 1:1048577 took 22 s, basics seq664604)
+      const uint32_t lo = body.r0, hi = body.r1;
+      std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>> held;  // column -> formula -> cells, its last row
+      ForEachTileInRect(s->meta, body, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+        if (t.formula_count == 0) return;
+        const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
+        const uint32_t r0 = std::max(lo, br), r1 = std::min(hi, br + model::kTileRows - 1);
+        const uint32_t c0 = std::max(body.c0, bc), c1 = std::min(body.c1, bc + model::kTileCols - 1);
+        for (uint32_t c = c0; c <= c1; ++c) {
+          for (uint32_t r = r0; r <= r1; ++r) {
+            if (r >= at && r < below) continue;
+            if (const uint32_t f = t.formula[model::TileIndex(r, c)]) {
+              auto& h = held[c][f];
+              ++h.first;
+              h.second = std::max(h.second, r);
+            }
+          }
+        }
+      });
       for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        const auto it = held.find(c);
+        if (it == held.end()) continue;  // (no formula in the column: nothing to copy, the moved one neither)
         if (same(c, at - 1, below)) {
           cols.emplace_back(c, at - 1);
           continue;
         }
-        // a cell of the column typed over next to them is an exception, the column stays calculated (Excel 16, measured
-        // by keys 2026-12-01: text typed over D3's =B3*C3, then a row inserted above it, =B3*C3 in the new D3)
-        uint32_t lo = body.r0, hi = body.r1;
-        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> held;  // formula -> cells, its last row
-        for (uint32_t r = lo; r <= hi; ++r) {
-          if (r >= at && r < below) continue;
-          if (const uint32_t f = s->GetFormula(r, c)) ++held[f].first, held[f].second = r;
-        }
-        for (const auto& [f, h] : held) {
+        for (const auto& [f, h] : it->second) {
           if (uint64_t{h.first} * 2 > uint64_t{hi} - lo + 1 - count) cols.emplace_back(c, h.second);
         }
       }

@@ -766,9 +766,59 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
     // every cell takes the style's fill, font and lines (Excel keeps the whole look)
     if (const model::TableStyleDef* def = model::FindTableStyle(*wb_.store, copy.style)) {
       const model::TableStyleDef d = *def;
-      for (uint32_t r = copy.range.r0; r <= copy.range.r1; ++r) {
-        for (uint32_t c = copy.range.c0; c <= copy.range.c1; ++c) {
-          ModifyStyle(sheet, Rect::Cell(r, c), [&](model::Style& x) { model::ApplyTableStyle(copy, d, r, c, &x); });
+      // a cell's look depends on its row's place (header, totals, first or last data row, its stripe) and its column's:
+      // cells alike take it in one rectangle. A cell at a time, a table over the whole sheet asked 17 billion cells
+      const Rect all = copy.range, data = copy.Data();
+      // a table across every column is one row's style a stripe; past 100,000 stripes (a table over the whole sheet,
+      // a million rows' styles at 2 ms each) its inside data rows take one stripe's look at once
+      const model::Sheet* ts = S(sheet);
+      const bool all_width = ts && all.c0 == 0 && all.c1 >= ts->col_limit - 1;
+      const bool stripes = copy.banded_rows && !(all_width && data.Rows() / static_cast<uint32_t>(std::max(1, d.row_stripe)) > 100000);
+      auto row_key = [&](uint32_t r) {
+        const uint32_t band = stripes && r >= data.r0 && r <= data.r1 ? 1 + ((r - data.r0) / static_cast<uint32_t>(std::max(1, d.row_stripe))) % 2 : 0;
+        return (r == all.r0 ? 1u : 0u) | (r == all.r1 ? 2u : 0u) | (r == data.r0 ? 4u : 0u) | (r == data.r1 ? 8u : 0u) |
+               (r >= data.r0 && r <= data.r1 ? 16u : 0u) | (band << 5);
+      };
+      auto col_key = [&](uint32_t c) {
+        const uint32_t band = copy.banded_cols ? 1 + ((c - all.c0) / static_cast<uint32_t>(std::max(1, d.col_stripe))) % 2 : 0;
+        return (c == all.c0 ? 1u : 0u) | (c == all.c1 ? 2u : 0u) | (band << 2);
+      };
+      auto runs = [](uint32_t lo, uint32_t hi, auto key) {
+        std::vector<std::pair<uint32_t, uint32_t>> out;  // [first, last] of lines alike
+        for (uint32_t i = lo; i <= hi; ++i) {
+          if (out.empty() || key(i) != key(out.back().second)) out.emplace_back(i, i);
+          else out.back().second = i;
+        }
+        return out;
+      };
+      const auto rows = runs(all.r0, all.r1, row_key);
+      auto cols = runs(all.c0, all.c1, col_key);
+      // columns whose look is the same in every kind of row are one rectangle (no first or last column emphasis, no
+      // column stripes: the whole width at once)
+      std::vector<uint32_t> kinds;  // a row of each kind
+      for (const auto& rr : rows) {
+        if (std::none_of(kinds.begin(), kinds.end(), [&](uint32_t k) { return row_key(k) == row_key(rr.first); })) kinds.push_back(rr.first);
+      }
+      auto looks = [&](uint32_t c) {
+        std::vector<model::Style> v;
+        for (const uint32_t r : kinds) {
+          model::Style x;
+          model::ApplyTableStyle(copy, d, r, c, &x);
+          v.push_back(x);
+        }
+        return v;
+      };
+      std::vector<std::pair<uint32_t, uint32_t>> merged;
+      std::vector<model::Style> last;
+      for (const auto& cr : cols) {
+        std::vector<model::Style> lk = looks(cr.first);
+        if (!merged.empty() && lk == last) merged.back().second = cr.second;
+        else merged.push_back(cr), last = std::move(lk);
+      }
+      for (const auto& rr : rows) {
+        for (const auto& cr : merged) {
+          const uint32_t r = rr.first, c = cr.first;  // (without the stripes, the run's first row gives its look)
+          ModifyStyle(sheet, Rect{rr.first, cr.first, rr.second, cr.second}, [&](model::Style& x) { model::ApplyTableStyle(copy, d, r, c, &x); });
         }
       }
     } else if (copy.header) {

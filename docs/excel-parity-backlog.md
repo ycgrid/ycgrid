@@ -209,6 +209,9 @@ These are not differences to fix; they stay:
     empties the sheet in YCGrid.
   - `DataSeries` over whole columns or rows through a merged cell, and `Sort` with a header of a range whose one data
     row cuts a merged cell, change nothing in Excel; YCGrid raises "all the merged cells need to be the same size".
+  - Convert to Range of a table across every column with more than 100,000 row stripes (a table over the whole sheet)
+    gives its inside data rows one stripe's look, not alternating ones: a row's style a stripe took 2 ms each, half an
+    hour for the sheet (not measured in Excel, which takes as long or refuses; basics seq664604's table).
   - Ctrl+X, Ctrl+V onto part of a merged cell (A5:E5 cut onto J2 of a merged J2:K3) is refused with "We can't do that
     to a merged cell", as a copy's paste is in both; Excel 16's `Range.Cut Destination` moves the cells there (measured
     2026-12-10, as YCGrid's Python does). Excel's keys can't be measured without the user's clipboard (basics seq664420).
