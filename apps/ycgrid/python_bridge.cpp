@@ -2442,14 +2442,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       return cell(first.r0, first.c0);
     });
   }
-  if (m == "range.cuts_merge") {  // a merged cell the range holds part of (arrays: or an array entered with Ctrl+Shift+Enter)
+  if (m == "range.cuts_merge") {  // a merged cell the range holds part of (arrays: or an array entered with Ctrl+Shift+Enter;
+                                   // merges false: the arrays only)
     const Rect want = RectOf(*p.Get("rect"));
-    const bool arrays = p.GetBool("arrays", false);
+    const bool arrays = p.GetBool("arrays", false), merges = p.GetBool("merges", true);
     return MV::Bool(eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
       if (!s) return false;
       for (const Rect& mr : *s->merges) {
-        if (mr.Intersects(want) && !want.Contains(mr)) return true;
+        if (merges && mr.Intersects(want) && !want.Contains(mr)) return true;
       }
       if (arrays) {
         for (const auto& [k, sp] : *s->spills) {

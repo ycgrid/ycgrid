@@ -929,15 +929,37 @@ def run(side, out, args):
             proc.terminate()
 
 
+PART_BYTES = 15_000_000  # a fixture past this goes on in another file (check_boundary reports a tracked file past 20 MB)
+
+
+def fixture_parts(out):
+    """The files of a fixture, in order: OUT, then OUT_2, OUT_3... (each kept under PART_BYTES)."""
+    stem, ext = os.path.splitext(out)
+    parts, n = [out], 2
+    while os.path.exists(f"{stem}_{n}{ext}"):
+        parts.append(f"{stem}_{n}{ext}")
+        n += 1
+    return parts
+
+
+def load_fixture(out):
+    """[(path, cases)] of every file of the fixture."""
+    got = []
+    for path in fixture_parts(out):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                got.append((path, json.load(fh)))
+    return got
+
+
 def fixture(out, files):
     """Measured cases for tests.test_excel_data: section, case, Excel's result. `known` marks those YCGrid doesn't match
-    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in `out` stay, with
-    their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away)."""
-    cases, seen = [], set()
-    if os.path.exists(out):
-        with open(out, encoding="utf-8") as fh:
-            cases = json.load(fh)
-        seen = {c["section"] + json.dumps(c["q"]) for c in cases}
+    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in the fixture stay,
+    with their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away), in
+    its last file, or a new one once that holds PART_BYTES."""
+    parts = load_fixture(out) or [(out, [])]
+    seen = {c["section"] + json.dumps(c["q"]) for _, cases in parts for c in cases}
+    new = []
     for f in files:
         with open(f, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -947,9 +969,20 @@ def fixture(out, files):
                 if key in seen or (isinstance(x["r"], dict) and x["r"].get("hung")):
                     continue
                 seen.add(key)
-                cases.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
-    save_cases(out, cases)
-    print(len(cases), "cases")
+                new.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
+    path, cases = parts[-1]
+    size = sum(len(json.dumps(c, ensure_ascii=True, separators=(",", ":"))) + 2 for c in cases)
+    stem, ext = os.path.splitext(out)
+    for c in new:
+        n = len(json.dumps(c, ensure_ascii=True, separators=(",", ":"))) + 2
+        if cases and size + n > PART_BYTES:
+            save_cases(path, cases)
+            path, cases, size = f"{stem}_{len(parts) + 1}{ext}", [], 0
+            parts.append((path, cases))
+        cases.append(c)
+        size += n
+    save_cases(path, cases)
+    print(sum(len(c) for _, c in parts), "cases")
 
 
 def save_cases(out, cases):
