@@ -197,6 +197,19 @@ These are not differences to fix; they stay:
 - `Range.FillLeft` of formulas moves each by its own distance: `=B2*C2` in D2 filled over B2:D2 is `=A2*B2` in C2, where
   Excel 16 writes `=#REF!*B2` there (measured 2026-11-29, whatever is beside it).
 - `Range.Sort` of a table without `Header` sorts its data rows; Excel 16 sorts the header row in with them.
+- Object-model calls on a filtered list or around a merged cell that Excel 16 answers its own way (measured in a fresh
+  Excel 2026-12-10, excel_diff's more calls; nothing a trader's screen relies on), where YCGrid keeps its rule:
+  - `Find` skips the rows a filter hides; Excel finds them in the range's first row when that row is hidden and the
+    search goes by rows without After (`Range("A2:E3").Find("B")` finds D2's =B2*C2 under row 2 filtered out; with
+    After, by columns or from a shown first row it skips them).
+  - `EntireRow.Insert` over several areas of a filtered list (`A1:B2,D4:E5`) raises in Excel and inserts in YCGrid;
+    `EntireColumn.Delete` of every column (`Range("2:3").EntireColumn`) deletes the rows the filter shows in Excel and
+    empties the sheet in YCGrid.
+  - `DataSeries` over whole columns or rows through a merged cell, and `Sort` with a header of a range whose one data
+    row cuts a merged cell, change nothing in Excel; YCGrid raises "all the merged cells need to be the same size".
+  - `Borders(xlEdgeBottom).LineStyle` read over rows 2:3 that cut a merged cell is 1 in Excel and Null in YCGrid, and
+    read over a filtered list after the line was set it is Excel's own answer (B:B 1, A1:B2,D4:E5 xlNone) where
+    YCGrid reads the cells (the lines set are the same, round the rows shown).
 - Ties in a PivotTable's sort by values keep their label order; Excel 16's sort isn't stable.
 - AutoSum over some of a table's data cells (B3:D3 or B3:B5 of A1:D6) puts the totals beside or under them. Excel 16
   writes `=SUBTOTAL(109,B2)` over the data selected, a calculated column too (measured by keys 2026-12-01): the numbers
@@ -213,11 +226,6 @@ These are not differences to fix; they stay:
 - End, then Left after Tabs keeps the column the Tabs started from for the next Enter in Excel 16 on a list (Tab, Tab,
   End, Left, 7, Enter from B2 of A1:D6 lands in B3) and not on an empty sheet (A3), where Ctrl+Left, Home and the
   arrows forget it in both (measured by keys 2026-12-08, key_diff seed 7954). YCGrid forgets it after any move but Tab.
-- A Ctrl+click on a cell inside the selection while a formula points (C5:G5 selected, `=SUM(`, B3 clicked, D5
-  Ctrl+clicked) adds `,D5` to the formula. Excel 16 takes D5 out of the selection instead, adds nothing, and the entry
-  goes on in the first cell of the last area left (5:5 selected from F5 wrote `=SUM(B3)` into A5 and left F5 empty;
-  measured by clicks 2026-12-08, key_diff seed 7945). A reference lost and an entry moved to another cell is a
-  surprise nobody wants; outside the selection both add the reference.
 - A CSV's fields are never formulas: `=1+1`, `+1+1`, `-1+1`, `--5` and `@SUM(A1)` open as text, where Excel 16
   calculates them (measured 2026-11-19 over 719 fields, Workbooks.Open): a CSV from outside must not run a
   formula (CSV injection). A number of more than 15 significant digits opens as an exact Decimal (PLAN 5.2a),
@@ -454,11 +462,6 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is
   about 800 letters in dialogs people fill with the mouse or Tab, and most of Excel's own can't be measured (its older
   dialogs have no UI Automation tree). One that traders turn out to use by its letters gets them (`DlgKey`).
-- A Ctrl+click while pointing in a formula on a cell inside a selection of several cells (decided 2026-12-07, key_diff
-  seed 7929): Excel 16's Ctrl+click deselect takes the cell out of the selection, moves the active cell to the top area's
-  first cell and the entry goes there (=SUM( in C2 over C2:F8, click B3, Ctrl+click D5, ) Enter writes =SUM(B3) and
-  leaves D5 unselected), where YCGrid adds the reference, as a Ctrl+click while pointing does everywhere else
-  (=SUM(B3,D5)). Measured over five selections; the entry landing in another cell is no habit people rely on.
 - A formula copied from a block written at once (Excel keeps it as one shared formula) onto cells where the first one's
   reference goes past the sheet's edge (decided 2026-12-06, macro_diff seed 485): Excel 16 gives every cell of each
   destination area that #REF! (E4 of E2:E6 =B2*2 copied to C5:D6 makes D5 =#REF!*2, not =A5*2), where a formula typed
