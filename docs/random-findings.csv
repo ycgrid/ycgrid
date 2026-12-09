@@ -973,3 +973,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,568,tool,none,kept,"no difference",
 2026-12-10,basics,6644,tool,none,kept,"cut_paste onto part of a merged cell refused with Excel's merged-cell message, as the copy's paste; the allow list named paste and Enter only. Excel's Range.Cut goes through there; its keys need the user's clipboard (backlog)",
 2026-12-10,basics,6646,real,freeze,fixed,"Insert Sheet Rows inside a table over the whole sheet (Ctrl+T after Ctrl+A with a value in the last cell) counted each column's formulas cell by cell, 17 billion cells (22 s); and Convert to Range of such a table set its look a cell at a time (found reading the same code): both go by tiles and alike rectangles now",tests/unit/test_basics_dims.cpp
+2026-12-10,key_diff,7971,tool,none,kept,"Ctrl+. with every column hidden selects the table range in Excel (backlog); the rest agree",
+2026-12-10,macro_diff,569,real,wrong-result,fixed,"SpecialCells over a sheet with a merged cell listed its areas by first row (A1:A6 before B:C), so Range(Selection, Selection.End(xlDown)) took another area; Excel 16 lists them as CellsToRects does, a column by its last row ($B:$C,$D$1:$D$2,$K$1:$K$2,$A$1:$A$6,$D$4:$D$6)",python:test_excel_macros
+2026-12-10,macro_diff,570,tool,none,kept,"a block written at once copied past the sheet edge is #REF! in Excel (kept)",
+2026-12-10,data_diff,940,tool,none,kept,"bubble layouts, regional dates, times and Normal style (backlog)",
