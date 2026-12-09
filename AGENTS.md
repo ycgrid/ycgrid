@@ -1432,6 +1432,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   waiting at every pass, set aside what read it, and B4 =TRANSPOSE(A1:B2) showed 0 unspilled (doc_fuzz --xlsx seed
   2400534). Something that only might read a cell (a lookup stopped at its error) is no cycle in Excel either: measure
   before calling one.
+- A walk over a range's values (`ForEachValueRowMajor`) never meets a formula just typed: it has no value yet. What
+  asks which cell of a range waits first in reading order asks the pending set too (`FirstPendingInReadingOrder`):
+  A2:B2 {=A1:B3*2} met itself first, read A1 =IFERROR(1/A2,"x") typed after it as empty and settled, so no circular
+  reference was found where Excel 16 shows 0 (doc_fuzz --xlsx seed 24019343067). And a marker value is no proof that
+  nothing read it: settling arrays value by value marked the cells not settled #BLOCKED!, and IFERROR (ISNUMBER, N)
+  turned it into a value, so A1 settled to "x" and {=IFERROR(A1:A2,5)} to 5 where Excel 16 finds a cycle. A value
+  settles when a second calculation with those cells as a number gives it again (`UnsetProbe`).
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

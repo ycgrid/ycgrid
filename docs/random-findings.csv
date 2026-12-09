@@ -945,3 +945,6 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-09,data_diff,930,tool,none,fixed,"(930: run_cmd skips border commands over exactly a table's range on both sides; a hidden Excel's ExecuteMso does nothing there, a person's click does)",
 2026-12-09,key_diff,7965,real,minor,kept,"AutoSum over numbers inside a table (B2:C4) writes SUBTOTALs over them in Excel; the kept table AutoSum rule (backlog)",
 2026-12-09,data_diff,935,real,minor,kept,"a border command over areas in different rows clears an equal facing line in Excel, kept (backlog); the rest regional or kept",
+2026-12-09,macro_diff,559,real,minor,kept,"rows inserted over a whole-column merged area grow the sheet where Excel refuses (rows grow on demand, kept)",
+2026-12-09,macro_diff,560,real,minor,kept,"a sort leaves Excel's last cell a row under the range; Fill Left from the far side and rows over a merged column already kept",
+2026-12-09,doc_fuzz,2401934,real,wrong-result,fixed,"a cycle through an array reading its own cells went unfound: the range walk never met a formula just typed, and arrays settled value by value took IFERROR of the not-settled marker as a value (also {=IFERROR(A1:A2,5)}); Redo differed",

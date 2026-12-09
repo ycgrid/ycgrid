@@ -303,13 +303,17 @@ These are not differences to fix; they stay:
 - A whole row or column in a dynamic array formula is cut to the used area: `=2:2` in E1 spills row 2's filled cells,
   where Excel's 16,384 columns don't fit from column E and show #SPILL! (measured 2026-11-11). A whole column is a
   million cells; formulas that take one (`=SUM(B:B)`, `=B:B*2` beside the data) stay fast.
-- Inserting rows that push data past row 1,048,576 (the last row holds data, or the rows inserted outnumber the empty
-  ones under the data: Ctrl+Shift+Down then Ctrl+Shift+= from row 2, `Columns(1).EntireRow.Insert`) grows the sheet past
+- Inserting rows that push data past row 1,048,576 (the last row holds data or a merged area reaches it, as
+  `Range("B:C").Merge()` does, or the rows inserted outnumber the empty ones under the data: Ctrl+Shift+Down then Ctrl+Shift+= from row 2, `Columns(1).EntireRow.Insert`) grows the sheet past
   1,048,576 rows (rows grow on demand, PLAN 5.1); Excel refuses ("To prevent possible loss of data...", measured
   2026-12-06, key_diff seed 7919, macro_diff seeds 468, 470). Inserting columns that would push data past XFD is
   refused, as in Excel. So a reference to row 1,048,576 moved down by inserted rows names row 1,048,577 (`=R[-1]C`
   in A1 reads A1048576 and is `=A1048577` after a row inserted at 1), where Excel makes it `=#REF!` (measured
   2026-12-05, macro_diff seed 450).
+- A sort leaves Excel 16's last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the cells Go To Special's blanks
+  search) on the row under the sorted range, with or without formats there, while `UsedRange` keeps the data's last
+  row (measured through `Range.Sort` 2026-12-09, macro_diff seed 560): nothing on that row, and YCGrid's last cell stays
+  on the data.
 - The last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the used range Go To Special searches) follows what the
   sheet holds at once: after rows or columns are deleted or the last row cleared, Excel 16 keeps the old corner until
   the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`

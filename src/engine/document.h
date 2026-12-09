@@ -1392,6 +1392,8 @@ class Document : public formula::SheetResolver {
     return interrupted_;
   }
   bool PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) const;
+  // the first cell of the rectangle in reading order that waits, for a walk that meets only cells holding a value
+  bool FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint32_t* row, uint32_t* col) const;
   void RebuildDepsInRegion(uint32_t sheet, const Rect& rect, const model::Workbook& before);
   void NoteRegion(uint32_t sheet, const Rect& rect);
   void NoteFormat(uint32_t sheet, const Rect& rect);  // only formats changed there (undo leaves the values)
