@@ -9765,6 +9765,11 @@ class Range:
 
     def Calculate(self):  # noqa: N802
         """Calculate the formulas of the range only, from the values the other cells show (Excel's Range.Calculate)."""
+        # a range that holds part of an array entered with Ctrl+Shift+Enter raises (G3 or rows 2:3 of {=B2:B4*2} in
+        # G2:G4); all of it, part of a dynamic array's spill or of a merged cell don't (Excel 16, measured 2026-12-09)
+        for a in self._areas:
+            if _rq("range.cuts_merge", sheet=self._sheet, rect=list(a), arrays=True, merges=False):
+                raise ApplicationDefinedError("Calculate method of Range class failed: the range holds part of an array")
         for a in self._areas:
             _rq("calc.run", full=False, sheet=self._sheet, rect=list(a))
 

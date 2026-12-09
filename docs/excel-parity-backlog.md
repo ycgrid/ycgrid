@@ -147,8 +147,9 @@ These are not differences to fix; they stay:
 
 - A border command over areas in different rows (B2,D4) takes away the facing line of the cell beside an area even when
   it is the same line (B1's thin bottom under a thin top on B2): Excel 16 does, over B2 alone or B2,D2 it keeps it, as
-  YCGrid always does (measured through ExecuteMso 2026-12-09, data_diff seed 935). The sheet looks the same either
-  way; only after the rows between are deleted does B1 keep its line in YCGrid.
+  YCGrid always does (measured through ExecuteMso 2026-12-09, data_diff seed 935). So does All Borders over A1:A2,C1:C2
+  for B2's right line under C2's left (data_diff seed 937). The sheet looks the same either way; only after lines are
+  inserted or deleted between them does the line stay on both sides in YCGrid.
 
 - Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
   range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`
@@ -534,6 +535,8 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
 - The last digits and the limits of other functions (measured 2026-11-10: 11,565 formulas against Excel, of which
   the 8,554 that agree are kept as cases in `tests/unit/excel_measured_formulas.inc`). These are written down, not
   chased: the difference shows far behind the decimal point, and only Excel's own order of operations gives it.
+  - A linear Fill Series from several values (the fitted step) differs in the 15th digit: 5, 1, 2 stepped on gives
+    -0.333333333333334 in Excel 16 and -0.333333333333333 in YCGrid (data_diff seed 937).
   - XIRR agrees to about 8 digits: `XIRR({-1,2},{45000,45100})` is 11.553345584869385 in Excel and
     11.553345566348014 in YCGrid.
   - SIN / COS / TAN next to a multiple of pi / 2, and of arguments above about 1E+8, differ from the 11th to the
