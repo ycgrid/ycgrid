@@ -134,7 +134,9 @@ These are not differences to fix; they stay:
 
 - Fill Series by weekdays from a start under 1 (a time of day, or 0, before 1900-01-01): Excel 16 stops one step
   early, 0 then 10 by 7 weekdays to 20 where 1 gives 1, 10, 19 (measured 2026-12-09, data_diff seed 932). YCGrid steps
-  every start alike; a weekday series from a time of day is no one's series.
+  every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
+  1900-01-01 in a block's later row (4 in A2 under 1/31/2026 in A1, by years, step -1) gets `#NUM!` in Excel's cells
+  where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934).
 
 - Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
   range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`

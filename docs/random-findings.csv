@@ -935,3 +935,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-09,macro_diff,553-554,tool,none,kept,"0 and 1 of 30 differ; the one is rows inserted past the sheet end (backlog)",
 2026-12-09,key_diff,7963,real,minor,fixed,"Shift+Enter from a table's first row wrapped into a hidden column (c - 1); Excel takes the column before that is shown, wrapping to the last shown",
 2026-12-09,key_diff,7963,real,minor,open,"AutoSum over text cells of a table's column writes SUBTOTALs over them in Excel (backlog, open)",
+2026-12-09,key_diff,7964,real,minor,fixed,"Ctrl+click on a cell of the selection while a formula is typed added the reference; Excel takes the cell out of the selection and points at nothing",
+2026-12-09,key_diff,7964,tool,none,kept,"a click after End, Down lands on another row: the two windows show a different number of rows at the sheet's end",
+2026-12-09,macro_diff,555-556,tool,none,kept,"Excel's stale last cell after deleting columns; Fill Left over alike formulas (both in the backlog)",
+2026-12-09,data_diff,934,tool,none,kept,"regional filter criterion and times, the open color-scale and whole-table border items, a date series stepping back past 1900 (backlog)",
+2026-12-09,macro_diff,557-558,tool,none,kept,"rows inserted past the sheet end, Fill Left over alike formulas (backlog); seed 558 all agree",

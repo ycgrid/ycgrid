@@ -3209,6 +3209,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.kp_r = r;
         edit.kp_c = c;
         insert_ref(edit.kp_ar, edit.kp_ac, r, c);
+      } else if (io.KeyCtrl && !io.KeyShift && !(selst.areas.size() == 1 && selst.areas[0].IsCell()) &&
+                 std::any_of(sel_areas.begin(), sel_areas.end(), [&](const Rect& a) { return a.Contains(r, c); })) {
+        // Ctrl+click on a cell of the selection takes it out of the selection, while a formula is typed too, and points
+        // at nothing: =sum( B3, Ctrl+click on D5 of D:F leaves D6:F1048576,E5:F5,D1:F4 and enters =SUM(B3) (Excel 16,
+        // measured by clicks 2026-12-09, key_diff seed 7964); outside the selection it adds ,D5
+        std::vector<Rect> order = AreasInExcelOrder(selst);
+        ReplaceAreas(selst, CutAreas(order, merge_at(r, c)), row_limit, col_limit);
+        act.selection_changed = true;
+        edit.focus_request = true;
       } else {
         const Rect whole = merge_at(r, c);  // a merged cell is pointed at by its first cell (measured by clicks)
         r = whole.r0, c = whole.c0;
