@@ -18,9 +18,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   blank cells into areas of their own in Excel 16 (`C1,D1:Z2,B2` for rows 1:2). The areas of Go To Special, Ctrl+[
   and the differences otherwise follow Excel's grouping and order since 2026-12-05 (`engine::CellsToRects`, 166
   patterns in tests/unit/excel_measured_areas.inc); the blank cells' case wasn't measured again.
-- AutoSum over text cells of a table's column (A5:A6 of Name in A1:D6) writes `=SUBTOTAL(109,A2:A4)` and
-  `=SUBTOTAL(109,A3:A5)` over them in Excel 16 (measured through ExecuteMso 2026-12-09, key_diff seed 7963); over the
-  same cells of a plain list it opens the editor. YCGrid changes nothing; one layout measured, the rule not yet.
 - A bigger font on whole columns (or the whole sheet) grows every row of the sheet in Excel 16 (`Columns("B:C").Font.Size
   = 16` makes rows 10 and 5000 21.5 points too, measured 2026-12-08); YCGrid grows the rows of the used range, 2,000
   at most, and the rows past them keep the standard height. Their heights are right again after Clear or Clear
@@ -137,6 +134,21 @@ These are not differences to fix; they stay:
   every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
   1900-01-01 in a block's later row (4 in A2 under 1/31/2026 in A1, by years, step -1) gets `#NUM!` in Excel's cells
   where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934).
+
+- AutoSum over cells that reach a table's last data row: Excel 16 writes a SUBTOTAL into each selected cell over the
+  rows above it, over what the cells held (B5:B6 holding 40, 50 of A1:D6 become `=SUBTOTAL(109,B2:B4)` and
+  `=SUBTOTAL(109,B3:B5)`, A6 alone `=SUBTOTAL(109,A2:A5)`; numbers higher up too, B2:C4 of 7s each a SUBTOTAL over the
+  cells above, B2's over the header; texts above the last row (A3:A4) change nothing, A2:A6 opens the editor;
+  measured through ExecuteMso and by keys 2026-12-09, key_diff seeds 7963 and 7965). YCGrid keeps the data and totals under it, as on a plain list:
+  replacing the very cells a person selected to add up is not something to copy.
+- AutoSum over a cell and a whole column under an empty first cell (F2,D:D with D2 active and D1 empty) writes the
+  same totals in Excel 16 and YCGrid; Excel then leaves only D:D selected (measured by keys 2026-12-09, key_diff
+  seed 7958, one layout). YCGrid keeps both areas selected.
+
+- A border command over areas in different rows (B2,D4) takes away the facing line of the cell beside an area even when
+  it is the same line (B1's thin bottom under a thin top on B2): Excel 16 does, over B2 alone or B2,D2 it keeps it, as
+  YCGrid always does (measured through ExecuteMso 2026-12-09, data_diff seed 935). The sheet looks the same either
+  way; only after the rows between are deleted does B1 keep its line in YCGrid.
 
 - Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
   range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`

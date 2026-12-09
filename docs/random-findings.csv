@@ -808,8 +808,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-06,key_diff,7927,real,wrong-result,fixed,"F2 and Ctrl+Enter on an empty cell with the whole sheet selected was refused as too large to fill; Excel empties every cell it reaches (the rows a filter shows), as Delete does",tests/data/excel_keys_measured.json
 2026-12-07,key_diff,7928,real,wrong-result,fixed,"A table grown by a row (a value, or a formula that makes the totals row) gave only the cells written the formats its columns' data rows share, the totals row none; Excel formats the whole new row (bold D7 under bold D2:D6)",tests/unit/test_round8_tables.cpp
 2026-12-07,key_diff,7928,real,wrong-result,fixed,"F2 and Ctrl+Enter of 50% from a cell already 0% left the other cells General: the entry's format went to them only when the active cell's format changed; Excel types the entry into each cell",tests/data/excel_keys_measured.json
-2026-12-07,key_diff,7928,tool,tool,open,"A probe of Excel failed to read a cell after =a1*2 Ctrl+Entered over A1:E1 (comtypes: typecode 160) and reported a dialog",
-2026-12-07,data_diff,917,tool,tool,open,"The cmd section hung in the probe's Excel (a dialog left open by an ExecuteMso); the round was compared without it",
+2026-12-07,key_diff,7928,tool,tool,fixed,"A probe of Excel failed to read a cell after =a1*2 Ctrl+Entered over A1:E1 (comtypes: typecode 160) and reported a dialog",
+2026-12-07,data_diff,917,tool,tool,fixed,"The cmd section hung in the probe's Excel (a dialog left open by an ExecuteMso); the round was compared without it",
 2026-12-07,test_excel_macros,fixture,tool,tool,fixed,"Two Find cases without LookAt failed once new cases moved the shards' boundaries: Excel keeps the last call's LookAt and the cases were measured in order; each shard now replays the earlier cases' Find and Replace calls first",python/tests/test_excel_macros.py
 2026-12-07,key_diff,7929,real,wrong-result,fixed,"A click pointed at B2, then Down into B3:C4 merged, then Enter in H6 went to H7: Excel takes the move's column (Enter) or row (Tab) from the cell the arrow came into the merged cell by (B7; Tab I3); the rule fitted to arrows alone missed it",tests/data/excel_keys_measured.json
 2026-12-07,key_diff,7929,tool,tool,fixed,"The click on the select-all corner was placed from A1 read while the sheet was scrolled to its last rows, where the row headers are wider: it hit column A's header (A:A); the corner's place is read again after the scroll",scripts/key_diff.py
@@ -907,7 +907,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-08,data_diff,930,tool,none,fixed,"178 filter and Advanced Filter cases measured with earlier cases' last cell in Excel; measured again on fresh sheets",
 2026-12-08,data_diff,930,real,minor,fixed,"Fill Down of whole rows under a filter didn't take the hidden source row's height: the filled row stayed shown",
 2026-12-08,data_diff,930,tool,none,kept,"Text to Columns with a single-quote qualifier over an apostrophe-prefixed cell under a blank A1 shifts every result up a row in Excel (backlog)",
-2026-12-08,data_diff,930,tool,none,open,"border commands through ExecuteMso over exactly a whole table do nothing in a hidden Excel; any other selection works; not confirmed by keys",
+2026-12-08,data_diff,930,tool,none,fixed,"border commands through ExecuteMso over exactly a whole table do nothing in a hidden Excel; any other selection works; not confirmed by keys",
 2026-12-08,data_diff,930,real,minor,fixed,"a bigger font grew rows that only a merged cell fills (B3:C4 merged, Font.Size over B2:B5 grew rows 3:4); Excel leaves them, and the grown rows then counted as used after Cells.Clear",
 2026-12-08,data_diff,930,real,minor,fixed,"a row a bigger font grew over empty cells never fit again (Clear, ClearFormats, the font set back); it kept its height and counted in the sheet's last cell",
 2026-12-08,data_diff,930,real,minor,fixed,"rows a bigger font grew over whole columns, and a row whose table was deleted with its cells, kept their height (read as sized by hand); the ribbon's font size set a second height a pixel off the measured one",
@@ -917,9 +917,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-09,macro_diff,546,tool,none,kept,"inserting rows over every row grows the sheet; Excel refuses (backlog: rows grow on demand)",
 2026-12-09,key_diff,7958,real,minor,fixed,"Shift+click on a column that cuts the active merged cell left it there when other areas were cells; Excel moves it under the merged cell",
 2026-12-09,key_diff,7958,real,minor,fixed,"AutoSum over a cell and a whole column holding the active cell wrote the column's total in row 1048576; Excel writes the active cell's (from row 1 to the cell above) instead",
-2026-12-09,key_diff,7958,real,minor,open,"AutoSum over F2,D:D with D2 active under an empty D1 leaves only D:D selected in Excel; YCGrid keeps F2,D:D (one layout, rule unknown)",
+2026-12-09,key_diff,7958,real,minor,kept,"AutoSum over F2,D:D with D2 active under an empty D1 leaves only D:D selected in Excel; YCGrid keeps F2,D:D (one layout, rule unknown)",
 2026-12-09,data_diff,931,real,minor,fixed,"Text to Columns reads only the used range's rows, from its first one, and writes from the destination (A1 blank: the fields go a row up); YCGrid split every row in place. 96 cases had been measured with row 1 used by earlier cases; seed 930's 'kept' entry was this",
-2026-12-09,data_diff,931,tool,none,regional,"Replace leaves 1/6/2026 as text in Taiwan's Excel (dates are year first there); the text a date cell is searched in is the region's (backlog, regional)",
+2026-12-09,data_diff,931,tool,none,kept,"Replace leaves 1/6/2026 as text in Taiwan's Excel (dates are year first there); the text a date cell is searched in is the region's (backlog, regional)",
 2026-12-09,key_diff,7959,tool,none,kept,"=a1 Ctrl+Entered over A1:G13 makes Excel show its circular reference message; cases with a message are left out of the fixture",
 2026-12-09,key_diff,7960,tool,none,kept,"a click posted on C3 while F2 edits A3 is lost in Excel right after =sum( was pointed at column D's header and entered; with column B's header, or without the step, it selects C3 as in YCGrid",
 2026-12-09,key_diff,7960,real,minor,fixed,"Ctrl+Enter over a whole column of a table wrote the column and grew no table (the path for large selections); Excel grows it and its calculated column",
@@ -930,13 +930,18 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-09,macro_diff,549,tool,none,kept,"rows inserted past the sheet's end grow it; Fill Left over alike formulas is #REF! in Excel (both in the backlog)",
 2026-12-09,macro_diff,550,tool,none,kept,"Fill Left over alike formulas; a reference moved past row 1048576 by inserted rows (backlog)",
 2026-12-09,macro_diff,551-552,tool,none,kept,"0 and 1 of 30 differ; the one is rows inserted past the sheet end (backlog)",
-2026-12-09,data_diff,933,tool,none,regional,"a filter criterion >=1/5/2026 is text in Taiwan Excel (backlog); the rest regional, kept or the open whole-table border question",
+2026-12-09,data_diff,933,tool,none,kept,"a filter criterion >=1/5/2026 is text in Taiwan Excel (backlog); the rest regional, kept or the open whole-table border question",
 2026-12-09,key_diff,7962,real,minor,fixed,"Shift+arrows on a whole column that cuts a merged cell moved the edge of the column alone; Excel grows it over the merged cell first (B:B over B3:C4, Shift+Right is B:D)",
 2026-12-09,macro_diff,553-554,tool,none,kept,"0 and 1 of 30 differ; the one is rows inserted past the sheet end (backlog)",
 2026-12-09,key_diff,7963,real,minor,fixed,"Shift+Enter from a table's first row wrapped into a hidden column (c - 1); Excel takes the column before that is shown, wrapping to the last shown",
-2026-12-09,key_diff,7963,real,minor,open,"AutoSum over text cells of a table's column writes SUBTOTALs over them in Excel (backlog, open)",
+2026-12-09,key_diff,7963,real,minor,kept,"AutoSum over text cells of a table's column writes SUBTOTALs over them in Excel (backlog, open)",
 2026-12-09,key_diff,7964,real,minor,fixed,"Ctrl+click on a cell of the selection while a formula is typed added the reference; Excel takes the cell out of the selection and points at nothing",
 2026-12-09,key_diff,7964,tool,none,kept,"a click after End, Down lands on another row: the two windows show a different number of rows at the sheet's end",
 2026-12-09,macro_diff,555-556,tool,none,kept,"Excel's stale last cell after deleting columns; Fill Left over alike formulas (both in the backlog)",
 2026-12-09,data_diff,934,tool,none,kept,"regional filter criterion and times, the open color-scale and whole-table border items, a date series stepping back past 1900 (backlog)",
 2026-12-09,macro_diff,557-558,tool,none,kept,"rows inserted past the sheet end, Fill Left over alike formulas (backlog); seed 558 all agree",
+2026-12-09,key_diff,7928,tool,tool,fixed,"(the dialog of 7928 was Excel's circular reference warning: =a1*2 over A1:E1 reads A1; cases with a message are left out, and key_diff reads cells one by one when a whole read fails)",
+2026-12-09,data_diff,917,tool,tool,fixed,"(917's hang is what the watchdog since 2026-12-04 ends: the case is recorded as hung and the run goes on in a new Excel)",
+2026-12-09,data_diff,930,tool,none,fixed,"(930: run_cmd skips border commands over exactly a table's range on both sides; a hidden Excel's ExecuteMso does nothing there, a person's click does)",
+2026-12-09,key_diff,7965,real,minor,kept,"AutoSum over numbers inside a table (B2:C4) writes SUBTOTALs over them in Excel; the kept table AutoSum rule (backlog)",
+2026-12-09,data_diff,935,real,minor,kept,"a border command over areas in different rows clears an equal facing line in Excel, kept (backlog); the rest regional or kept",
