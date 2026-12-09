@@ -3694,7 +3694,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool own = p.GetBool("own", false);
     eng.Call([&](Document& d) {
       d.ForeignWrite();
-      for (const Rect& r0 : areas) {
+      // over a filtered list the lines go round the runs of rows it shows, as the other formats do: B:B's bottom line
+      // with row 2 filtered out is B1's, and A1:B2's is A1:B1's (Excel 16, measured 2026-12-10, excel_diff)
+      std::vector<Rect> shown;
+      if (const model::Sheet* fs = d.S(sheet)) {
+        for (const Rect& a : areas) shown.push_back(Clamp(*fs, a));
+        shown = engine::FilterShownRuns(*fs, shown);
+      }
+      for (const Rect& r0 : shown) {
         const model::Sheet* s = d.S(sheet);
         if (!s) break;
         const Rect r = Clamp(*s, r0);

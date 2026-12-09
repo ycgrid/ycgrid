@@ -174,7 +174,12 @@ CLICKS |= {
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
 # typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
 # 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
-HAND = {"type 1/5/2026": "'1/5/2026 Enter", "F2 Enter": "F2 Enter", "c-Quote Tab": "c-Quote Tab",
+HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after a click or not (key_diff seed 7969)
+        "=sum C3 c-C4": "'=sum( M:cell:C3 M:cell:C4:c ') Enter", "=sum F3 c-C4": "'=sum( M:cell:F3 M:cell:C4:c ') Enter",
+        "=sum C3 c-F4": "'=sum( M:cell:C3 M:cell:F4:c ') Enter", "=sum c-C4": "'=sum( M:cell:C4:c ') Enter",
+        "=sum B3 c-C4": "'=sum( M:cell:B3 M:cell:C4:c ') Enter", "=sum F3 c-F4": "'=sum( M:cell:F3 M:cell:F4:c ') Enter",
+        "=sum C3 c-C3": "'=sum( M:cell:C3 M:cell:C3:c ') Enter",
+        "type 1/5/2026": "'1/5/2026 Enter","F2 Enter": "F2 Enter", "c-Quote Tab": "c-Quote Tab",
         "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus",
         # a reference pointed at with one arrow, then Enter or Tab: where the entry ends after pointing into a merged cell
         "point Left": "'= Left Enter", "point Up": "'= Up Enter", "point Right": "'= Right Enter", "point Down": "'= Down Enter",
