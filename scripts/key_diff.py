@@ -282,6 +282,9 @@ class Keys:
         old = bytes(st)
         for on, a, b in ((ctrl, 0x11, 0xA2), (shift, 0x10, 0xA0), (alt, 0x12, 0xA4)):
             st[a] = st[b] = 0x80 if on else 0
+        # Caps Lock off for the keys sent (the state is shared with the machine's keyboard: with the user's Caps Lock on,
+        # every letter typed into Excel came out upper case, key_diff seed 7968); put back with the rest after
+        st[0x14] = 0
         u.SetKeyboardState(st)
         down, up = (0x104, 0x105) if alt else (0x100, 0x101)
         bits = (0x20000000 if alt else 0) | (0x01000000 if ext else 0) | 1

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """One operation over random data (fill, sort, filter, charts, tables, copies...) measured in Excel 16
-(tests/data/excel_data_measured.json, scripts/data_diff.py) and replayed in a hidden YCGrid.
+(tests/data/excel_data_measured.json and its further files, scripts/data_diff.py) and replayed in a hidden YCGrid.
 
 A case marked "known" is one YCGrid doesn't match, or a regional setting decides; a known case that matches is reported
 too. YC_DATA_MARK=1 writes the marks again after a fixture was made."""
@@ -45,8 +45,8 @@ class _ExcelData(ExcelDataBase):
         import data_diff
         from yc import excel
 
-        with open(FIXTURE, encoding="utf-8") as fh:
-            cases = json.load(fh)
+        parts = data_diff.load_fixture(FIXTURE)  # (its files: excel_data_measured.json, _2...)
+        cases = [c for _, part in parts for c in part]
         ws = excel.ActiveSheet
         bad, good = [], []
         for n, c in enumerate(cases):
@@ -68,13 +68,18 @@ class _ExcelData(ExcelDataBase):
                 except FileExistsError:
                     time.sleep(0.2)
             try:
-                with open(FIXTURE, encoding="utf-8") as fh:
-                    cases = json.load(fh)
+                parts = data_diff.load_fixture(FIXTURE)
+                where, base = {}, 0  # a case's number over all the files: its file and its place there
+                for k, (_, part) in enumerate(parts):
+                    for i in range(len(part)):
+                        where[base + i] = (k, i)
+                    base += len(part)
                 for n, *_ in bad:
-                    cases[n]["known"] = 1
+                    parts[where[n][0]][1][where[n][1]]["known"] = 1
                 for n in good:
-                    cases[n].pop("known", None)
-                data_diff.save_cases(FIXTURE, cases)
+                    parts[where[n][0]][1][where[n][1]].pop("known", None)
+                for path, part in parts:
+                    data_diff.save_cases(path, part)
             finally:
                 os.close(fd)
                 os.remove(lock)
