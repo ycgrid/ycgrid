@@ -9554,6 +9554,14 @@ class Range:
         _MERGES.clear()
 
     def UnMerge(self):  # noqa: N802
+        # a range that meets a table raises (B2 or C3:F5 beside a table in A1:C4; G1 and F:F don't: Excel 16, measured
+        # 2026-12-09), as the ribbon's button is grayed there
+        for lo in self.Worksheet.ListObjects:
+            t = lo.Range._a
+            for a in self._areas:
+                r1 = a[2] if a[2] != ROW_END else 1048575
+                if a[0] <= t[2] and t[0] <= r1 and a[1] <= t[3] and t[1] <= a[3]:
+                    raise ApplicationDefinedError("UnMerge method of Range class failed: the range is in a table")
         for a in self._areas:
             _rq("range.unmerge", sheet=self._sheet, rect=list(a))
         _MERGES.clear()
@@ -9569,6 +9577,17 @@ class Range:
         # a fill over part of a merged cell raises (FillCutsMerge in the engine, the fill handle's rule too)
         if tuple(self._a) == tuple(Destination._a):
             raise ApplicationDefinedError("AutoFill method of Range class failed")  # (Excel: the destination is the source)
+        # a whole column filled across by default is a series: B:B to B:D gives 10, 11, 12 and dates a day a column, left
+        # too, where B2:B1048576 or B1:B100 copy the 10 and a whole row filled down copies (Excel 16, measured
+        # 2026-12-09, excel_diff); one column only (B:C goes on by its pairs either way), xlFillCopy copies
+        a, d = self._a, Destination._a
+        whole = lambda x: x[0] == 0 and (x[2] == ROW_END or x[2] >= 1048575)  # noqa: E731
+        if not Type and whole(a) and whole(d) and a[1] == a[3] and d[3] > d[1]:
+            Type = xlFillSeries
+        # whole columns through a table, inside it and below it: Excel 16 raises ("cells within and below a table";
+        # B:B to B:D beside a table in A1:C4, measured), where B2:B4 to B2:D4 inside it fills
+        if whole(a) or whole(d):
+            Destination._not_across_table("AutoFill")
         _rq("range.autofill", sheet=self._sheet, src=list(self._a), dest=list(Destination._a), type=int(Type or 0))
 
     def FillDown(self):  # noqa: N802
