@@ -149,7 +149,9 @@ These are not differences to fix; they stay:
   it is the same line (B1's thin bottom under a thin top on B2): Excel 16 does, over B2 alone or B2,D2 it keeps it, as
   YCGrid always does (measured through ExecuteMso 2026-12-09, data_diff seed 935). So does All Borders over A1:A2,C1:C2
   for B2's right line under C2's left (data_diff seed 937). The sheet looks the same either way; only after lines are
-  inserted or deleted between them does the line stay on both sides in YCGrid.
+  inserted or deleted between them does the line stay on both sides in YCGrid. After Thick Outside Borders over B3:C4
+  and Increase Indent there, Merge Across over A3:D3 takes C3's top line and C2's thick bottom away in Excel 16, and
+  keeps them without the indent, as YCGrid always does (data_diff seed 938).
 
 - Deleting rows or columns shrinks the used range at once: Excel 16 keeps its last cell where it was until the used
   range is read (`UsedRange`) or the file saved, so after `Columns(1).Delete()` under A1:E6 Ctrl+End, `xlCellTypeLastCell`
