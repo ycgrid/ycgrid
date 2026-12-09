@@ -209,6 +209,10 @@ These are not differences to fix; they stay:
     empties the sheet in YCGrid.
   - `DataSeries` over whole columns or rows through a merged cell, and `Sort` with a header of a range whose one data
     row cuts a merged cell, change nothing in Excel; YCGrid raises "all the merged cells need to be the same size".
+  - A row inserted by keys (Shift+Space, Ctrl+Shift+=) on a sheet whose every row is hidden is hidden too in Excel and
+    shown in YCGrid; with some rows hidden, and through `Rows(7).Insert` with every row hidden, both show it (key_diff
+    seed 7970). Ctrl+D over a selection of about 17 billion cells (D5:XFD1048576 among others) answers with a message
+    of Excel's resources there.
   - `Borders(xlEdgeBottom).LineStyle` read over rows 2:3 that cut a merged cell is 1 in Excel and Null in YCGrid, and
     read over a filtered list after the line was set it is Excel's own answer (B:B 1, A1:B2,D4:E5 xlNone) where
     YCGrid reads the cells (the lines set are the same, round the rows shown).

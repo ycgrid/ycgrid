@@ -967,3 +967,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,565,tool,none,kept,"rows inserted over whole columns (rows grow on demand, kept)",
 2026-12-10,macro_diff,566,tool,none,kept,"rows inserted over whole columns (kept)",
 2026-12-10,macro_diff,-,tool,none,fixed,"test_excel_data said Replace over G2:G3 of {=B2:B4*2} leaves the array, from a measurement case after case (Replace keeps earlier calls' settings); a fresh Excel changes it, as YCGrid now does (8 ranges measured)",python:test_excel_data
+2026-12-10,key_diff,7970,tool,none,kept,"a row inserted by keys on a sheet with every row hidden stays hidden in Excel; Ctrl+D over 17 billion cells meets Excel's resource message (backlog); hidden rows above or below, overlapping areas and Ctrl+R agree (10 sequences measured)",
+2026-12-10,data_diff,939,tool,none,kept,"regional date criteria and times, Normal style, a bubble layout (backlog)",
+2026-12-10,macro_diff,567,tool,none,kept,"rows inserted over whole columns (kept)",
+2026-12-10,macro_diff,568,tool,none,kept,"no difference",
