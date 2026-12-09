@@ -577,6 +577,10 @@ ALLOWED = [
     ("*", "paste*", r"can't do that to a merged cell",
      "a paste onto part of a merged cell (a Merge & Center earlier in a sequence, then the copy pasted over a corner of "
      "it, seq329702): Excel 16 refuses with this message (measured: Range.Copy onto part of a merged area)"),
+    ("*", "cut_paste", r"can't do that to a merged cell",
+     "Ctrl+X, Ctrl+V onto part of a merged cell (J2:K3 made by an earlier paste, A5:E5 cut onto J2, seq664420): refused "
+     "as the copy's paste is. Excel 16's Range.Cut Destination goes through there (measured); its keys can't be measured "
+     "without the user's clipboard (kept, docs/excel-parity-backlog.md)"),
     ("*", "copy_paste_enter", r"can't do that to a merged cell",
      "Enter pastes too: a merged J3:J6 copied onto J2 (part of itself) is refused with this message, as Excel 16's "
      "Range.Copy J2 (measured 2026-11-21, seq437536)"),
