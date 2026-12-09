@@ -1109,6 +1109,22 @@ class Round12Test(unittest.TestCase):
                 self.assertEqual(want, excel.ActiveCell.Address)
                 ws.Columns(hide).Hidden = False
 
+    def test_ctrl_click_on_a_selected_cell_while_pointing_takes_it_out(self):
+        # Excel 16 (measured by clicks 2026-12-09, key_diff seed 7964): columns D:F selected, =sum( typed in D1, a click
+        # on B3 and a Ctrl+click on D5: D5 leaves the selection and the formula is =SUM(B3); YCGrid wrote =SUM(B3,D5)
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("B3").Value = 5
+        ws.Range("D5").Value = 11
+        ws.Range("D:F").Select()
+        ws.Range("D1").Activate()
+        b3, d5 = ui.cell_rect("B3"), ui.cell_rect("D5")
+        at = lambda r: f"{int((r[0] + r[2]) / 2)},{int((r[1] + r[3]) / 2)}"
+        self.keys(f"t:=|t:s|t:u|t:m|t:(|w:2|m:{at(b3)}|w:2|c:{at(b3)}|w:3|m:{at(d5)}|w:2|H:ctrl|c:{at(d5)}|w:2|h:|w:2|t:)|k:Enter|w:4")
+        self.assertEqual("=SUM(B3)", ws.Range("D1").Formula)
+        self.assertEqual("$D$6:$F$1048576,$E$5:$F$5,$D$1:$F$4", excel.Selection.Address())
+
     def test_shift_tab_from_a_tables_first_shown_column_wraps(self):
         # Excel 16 (measured by keys 2026-12-09, key_diff seed 7961): a table in A1:D6 with column A hidden, Shift+Tab
         # from B1 goes to D6 and from B6 to D5, as from A1 and A6 when A is shown; YCGrid stayed in B
