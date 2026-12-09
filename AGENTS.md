@@ -1438,7 +1438,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reference was found where Excel 16 shows 0 (doc_fuzz --xlsx seed 24019343067). And a marker value is no proof that
   nothing read it: settling arrays value by value marked the cells not settled #BLOCKED!, and IFERROR (ISNUMBER, N)
   turned it into a value, so A1 settled to "x" and {=IFERROR(A1:A2,5)} to 5 where Excel 16 finds a cycle. A value
-  settles when a second calculation with those cells as a number gives it again (`UnsetProbe`).
+  settles when a second calculation with those cells as a number gives it again (`UnsetProbe`). And a cycle is all
+  that waits in turn: an array whose settling waits for a cell below it on the stack forms the cycle from that cell
+  (`EvaluatePendingSerial`'s `cycle_from`), or the other array is a reader and the two never settle together
+  (Data!B1 and B2, each {=A1:B3*2}, showed as circular only once a saved copy was opened; doc_fuzz seed 24020010050).
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

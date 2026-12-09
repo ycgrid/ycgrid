@@ -2174,3 +2174,24 @@ TEST_CASE("an array of one cell that reads itself through IFERROR is a circular 
     CHECK(t.N("A2") > 0.3333);
   }
 }
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24020010050: two one-cell arrays reading each other's cells settle on open") {
+  // Data!B1 and Data!B2 are each {=A1:B3*2} (A1*2, 0); Sheet1!B11 =Data!B2+1 showed 1, and 0 after the Excel copy
+  // was opened, the arrays taken for a circular reference
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  REQUIRE(t.d.SetArrayFormula(data, yctest::Doc::Range("B2"), "A1:B3*2"));
+  REQUIRE(t.d.SetArrayFormula(data, yctest::Doc::Range("B1"), "A1:B3*2"));
+  REQUIRE(t.Set("B11", "=Data!B2+1", sh));
+  t.d.Recalc();
+  CHECK(t.N("B11", sh) == 1);
+  model::Workbook wb;
+  std::string err;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(t.d.wb()), &wb, &err, nullptr));
+  yc::engine::Document back(std::move(wb));
+  const uint32_t s = back.wb().sheets[0]->id;
+  CHECK(back.GetValue(s, 10, 1).IsNumber());
+  CHECK(back.GetValue(s, 10, 1).number() == 1);
+  CHECK(back.circular_cells.empty());
+}
