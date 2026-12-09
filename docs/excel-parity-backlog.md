@@ -209,6 +209,9 @@ These are not differences to fix; they stay:
     empties the sheet in YCGrid.
   - `DataSeries` over whole columns or rows through a merged cell, and `Sort` with a header of a range whose one data
     row cuts a merged cell, change nothing in Excel; YCGrid raises "all the merged cells need to be the same size".
+  - Ctrl+X, Ctrl+V onto part of a merged cell (A5:E5 cut onto J2 of a merged J2:K3) is refused with "We can't do that
+    to a merged cell", as a copy's paste is in both; Excel 16's `Range.Cut Destination` moves the cells there (measured
+    2026-12-10, as YCGrid's Python does). Excel's keys can't be measured without the user's clipboard (basics seq664420).
   - A row inserted by keys (Shift+Space, Ctrl+Shift+=) on a sheet whose every row is hidden is hidden too in Excel and
     shown in YCGrid; with some rows hidden, and through `Rows(7).Insert` with every row hidden, both show it (key_diff
     seed 7970). Ctrl+D over a selection of about 17 billion cells (D5:XFD1048576 among others) answers with a message
