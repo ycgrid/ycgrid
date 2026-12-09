@@ -1061,6 +1061,71 @@ class Round12Test(unittest.TestCase):
                 self.assertEqual("=SUM(E2)", ws.Range("F2").Formula)
                 self.assertEqual("", ws.Range("D1048576").Formula)
 
+    def test_enter_and_tab_leave_a_hidden_active_cell_within_a_selection(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7961): with row 4 hidden and D4 active in column D or the
+        # whole sheet, Enter, Tab and Shift+Enter leave D4 active; YCGrid moved within the selection
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = 1
+        ws.Rows(4).Hidden = True
+        for sel, key in (("D:D", "Enter"), ("D:D", "Tab"), ("A:XFD", "s-Enter")):
+            with self.subTest(sel=sel, key=key):
+                ws.Range(sel).Select()
+                ws.Range("D4").Activate()
+                self.keys(f"k:{key}|w:3")
+                self.assertEqual("$D$4", excel.ActiveCell.Address)
+        ws.Rows(4).Hidden = False
+
+    def test_shift_arrows_grow_a_whole_column_over_the_merged_cell_it_cuts_first(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7962): B3:C4 merged, column B selected; Shift+Right from
+        # B1 gives B:D, Shift+Up from B2 B:C; YCGrid moved the edge of B:B first (B:C, B:B)
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B3:C4").Merge()
+        for active, key, want in (("B1", "s-RightArrow", "$B:$D"), ("B2", "s-UpArrow", "$B:$C"), ("B1", "s-LeftArrow", "$A:$C")):
+            with self.subTest(active=active, key=key):
+                ws.Range("B:B").Select()
+                ws.Range(active).Activate()
+                self.keys(f"k:{key}|w:3")
+                self.assertEqual(want, excel.Selection.Address())
+        ws.Range("B3:C4").UnMerge()
+
+    def test_shift_enter_from_a_tables_first_row_skips_hidden_columns(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7963): a table in A1:D6, Shift+Enter from C1 with B hidden
+        # goes to A6, from B2 with A hidden to D6; YCGrid went to the hidden column's last row
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 1], ["MSFT", 20, 2.25, 2],
+                                   ["TSMC", 30, 3, 3], ["NVDA", 40, 4.75, 4], ["AMZN", 50, 5, 5]]
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        for hide, start, want in ((2, "C1", "$A$6"), (1, "B2", "$D$6")):
+            with self.subTest(start=start):
+                ws.Columns(hide).Hidden = True
+                ws.Range(start).Select()
+                self.keys("k:s-Enter|w:3")
+                self.assertEqual(want, excel.ActiveCell.Address)
+                ws.Columns(hide).Hidden = False
+
+    def test_shift_tab_from_a_tables_first_shown_column_wraps(self):
+        # Excel 16 (measured by keys 2026-12-09, key_diff seed 7961): a table in A1:D6 with column A hidden, Shift+Tab
+        # from B1 goes to D6 and from B6 to D5, as from A1 and A6 when A is shown; YCGrid stayed in B
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 1], ["MSFT", 20, 2.25, 2],
+                                   ["TSMC", 30, 3, 3], ["NVDA", 40, 4.75, 4], ["AMZN", 50, 5, 5]]
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        ws.Columns(1).Hidden = True
+        for start, want in (("B1", "$D$6"), ("B6", "$D$5")):
+            with self.subTest(start=start):
+                ws.Range(start).Select()
+                self.keys("k:s-Tab|w:3")
+                self.assertEqual(want, excel.ActiveCell.Address)
+        ws.Columns(1).Hidden = False
+
     def test_ctrl_enter_over_a_whole_column_of_a_table_grows_it(self):
         # Excel 16 (measured by keys 2026-12-09, key_diff seed 7960): F2, Ctrl+Enter over column B of a table in A1:D6
         # writes the header's text down the column and grows the table with it, its calculated column too; YCGrid's
