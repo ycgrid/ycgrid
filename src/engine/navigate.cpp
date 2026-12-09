@@ -703,7 +703,13 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
     else joined.push_back(r);
   }
   rects.swap(joined);
-  std::stable_sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+  // in CellsToRects' order: by first row, one column by its last row, then left to right (the constants of A1:D6 with
+  // B:C merged are $B:$C,$D$1:$D$2,$K$1:$K$2,$A$1:$A$6,$D$4:$D$6 in Excel 16, measured 2026-12-10, macro_diff seed 569;
+  // by first row A1:A6 came first and Range(Selection, Selection.End(xlDown)) took it)
+  std::stable_sort(rects.begin(), rects.end(), [](const core::Rect& a, const core::Rect& b) {
+    const uint32_t ka = a.c0 == a.c1 ? a.r1 : a.r0, kb = b.c0 == b.c1 ? b.r1 : b.r0;
+    return ka != kb ? ka < kb : a.c0 < b.c0;
+  });
   // a merged cell found by a cell other than its first one comes last (Excel 16, measured 2026-12-08, macro_diff seed
   // 536: the blanks of A1:E6 with A1:B20 merged over h1 in A1 are E1,D3,C4,C7:E20,A1:B20, with A:B merged E1,D3,C4,A:B)
   std::stable_partition(rects.begin(), rects.end(), [&](const core::Rect& a) {
