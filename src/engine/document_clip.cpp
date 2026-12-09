@@ -4044,13 +4044,14 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
       todo.push_back(Change{r, c, std::string(), true});
       continue;
     }
-    // an array entered with Ctrl+Shift+Enter is one formula, changed where the range holds all of it (Excel 16, measured
-    // 2026-12-01); its cells were refused one by one, and one of a single cell became a plain formula
+    // an array entered with Ctrl+Shift+Enter is one formula, changed where the range holds its first cell, all of it
+    // or part (Excel 16, measured 2026-12-01 and 2026-12-10: rows 2:3 and A2:H3 change {=B2:B4*2} in G2:G4, G3:G4 and
+    // A3:H3 leave it); its cells were refused one by one, and one of a single cell became a plain formula
     Rect array;
     bool is_array = false;
     if (const auto it = in_array.find((uint64_t{r} << 16) | c); it != in_array.end()) {
       array = it->second;
-      if (array.r0 != r || array.c0 != c || !within.Contains(array)) continue;
+      if (array.r0 != r || array.c0 != c) continue;
       is_array = true;
     }
     bool apostrophe = false;
