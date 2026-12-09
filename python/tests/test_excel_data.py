@@ -267,8 +267,12 @@ class ExcelRulesTest(ExcelDataBase, unittest.TestCase):
         ws.Range("B2:C4").Value = [[1, 2], [3, 4], [5, 6]]
         ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
         ws.Range("H2").FormulaArray = "=SUM(B2:B4)"
-        ws.Range("G2:G3").Replace("B", "C", 2)  # part of the array: it stays
+        # part of the array with its first cell: it changes, as a whole (measured again in a fresh Excel 2026-12-10: the
+        # first measurement had said it stays, with Replace's settings left by earlier calls); G3:G4 alone leaves it
+        ws.Range("G3:G4").Replace("B", "C", 2)
         self.assertEqual(ws.Range("G2").FormulaArray, "=B2:B4*2")
+        ws.Range("G2:G3").Replace("B", "C", 2)
+        self.assertEqual(ws.Range("G4").FormulaArray, "=C2:C4*2")
         ws.Range("F1:H6").Replace("B", "C", 2)
         self.assertEqual([ws.Range("G4").FormulaArray, ws.Range("H2").FormulaArray, ws.Range("G4").Value, ws.Range("H2").Value], ["=C2:C4*2", "=SUM(C2:C4)", 12, 12])
         self.assertTrue(ws.Range("H2").HasArray)
