@@ -193,6 +193,7 @@ class CalcHost final : public formula::EvalHost {
           if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) ||
               (!d_.pending_spills_.empty() && d_.PendingSpillAt(sid, rr, cc, &a)) || d_.CycleSpillAt(sid, rr, cc, &a)) {
             at = a;  // (a spilled cell waits for its anchor)
+            stop_r = rr, stop_c = cc;
             return false;
           }
         }
@@ -201,6 +202,18 @@ class CalcHost final : public formula::EvalHost {
         stop_r = rr, stop_c = cc;
         return false;
       });
+      // a cell that waits without a value yet (a formula just typed) is one the walk never meets: it comes first when
+      // it lies before where the walk stopped. Skipped, A2:B2 {=A1:B3*2} read A1 =IFERROR(1/A2,"x") typed after it as
+      // empty, settled, and A1 then read the array: no circular reference, where Excel 16 finds one (doc_fuzz --xlsx
+      // seed 24019343067)
+      if (waits) {
+        uint32_t pr = 0, pc = 0;
+        if (d_.FirstPendingInReadingOrder(sid, live, &pr, &pc) && (!(stopped || at) || pr < stop_r || (pr == stop_r && pc < stop_c))) {
+          stopped = false;
+          at = Key(sid, pr, pc);
+          stop_r = pr, stop_c = pc;
+        }
+      }
       // its own cell comes first when it lies before the stop (a formula just entered has no value the walk meets)
       const uint64_t me = d_.current_cell_;
       if (stopped && KeySheet(me) == sid && live.Contains(KeyRow(me), KeyCol(me)) &&
@@ -877,6 +890,47 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
     }
   }
   return false;
+}
+
+bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint32_t* row, uint32_t* col) const {
+  if (pending_.empty()) return false;
+  bool found = false;
+  uint32_t br = 0, bc = 0;
+  auto better = [&](uint32_t r, uint32_t c) { return !found || r < br || (r == br && c < bc); };
+  auto scan_tile = [&](uint32_t rt, uint32_t ct) {
+    const uint32_t r0 = std::max(rect.r0, rt * model::kTileRows), r1 = std::min(rect.r1, rt * model::kTileRows + model::kTileRows - 1);
+    const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
+    if (!better(r0, c0)) return;  // a cell found before this tile's first one
+    for (uint32_t c = c0; c <= c1; ++c) {
+      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;
+      for (uint32_t r = r0; r <= r1 && better(r, c); ++r) {
+        const uint64_t k = Key(sheet, r, c);
+        if (pending_.count(k) && !cycle_break_.count(k)) {
+          found = true, br = r, bc = c;
+          break;
+        }
+      }
+    }
+  };
+  const uint32_t rt0 = rect.r0 / model::kTileRows, rt1 = rect.r1 / model::kTileRows;
+  const uint32_t ct0 = rect.c0 / model::kTileCols, ct1 = rect.c1 / model::kTileCols;
+  const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
+  if (ntiles > pending_tiles_.size()) {
+    for (const auto& [tk, n] : pending_tiles_) {
+      if ((tk >> 48) != sheet) continue;
+      const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
+      if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
+      scan_tile(rt, ct);
+    }
+  } else {
+    for (uint32_t rt = rt0; rt <= rt1 && !found; ++rt) {  // tile rows in order: a find in one row is before the next
+      for (uint32_t ct = ct0; ct <= ct1; ++ct) {
+        if (pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
+      }
+    }
+  }
+  if (found) *row = br, *col = bc;
+  return found;
 }
 
 // ---- Changes ----
@@ -1997,6 +2051,14 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
   }
 }
 
+// what the cells of arrays being settled read as on a second calculation, beside #BLOCKED! on the first: a number no
+// sheet holds, so a value that reads one gives something else. Not for a volatile formula, whose RAND gives another
+// value at each calculation (it is settled from the first, as before)
+static const Value& UnsetProbe() {
+  static const Value v = Value::Number(-7.0000000000123e-297);
+  return v;
+}
+
 void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
   // the stack's cells wait for each other in turn, the top one for `needed`: when that is on the stack the cells from
   // it up form the cycle; below it, and all of them when `needed` is a cycle's cell met before, they read the cycle
@@ -2184,6 +2246,8 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
   if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
   const Rect t = sp->rect;
+  const formula::CompiledFormula* tf = Formula(s->GetFormula(r, c));
+  const bool probe = !(tf && (tf->flags & model::FormulaDef::kVolatile));  // (UnsetProbe)
   // each round calculates all of it and settles a value at least: the rounds are bounded by the work they take, not the
   // array's size, as most settle in one round ({=A1:A2*2} over row 2, 16,384 cells, showed 0 as a cycle past a cap of
   // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932)
@@ -2240,13 +2304,35 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   Value v;
   std::shared_ptr<formula::Array> arr;
   bool ok = true;
+  // the cells not settled yet, given a value
+  auto set_unsettled = [&](const Value& to) {
+    Sheet* ms = M(sheet);
+    for (uint32_t i = 0; i < rows; ++i) {
+      for (uint32_t j = 0; j < cols; ++j) {
+        if (!done[size_t{i} * cols + j]) ms->SetValue(t.r0 + i, t.c0 + j, to);
+      }
+    }
+  };
+  Value v2;
+  std::shared_ptr<formula::Array> arr2;
   while (ok && left > 0) {
-    work += t.Count();
+    work += 2 * t.Count();
     if (work > kMaxWork || !evaluate(&v, &arr)) {
       ok = false;
       break;
     }
-    ++stats_.evaluated;
+    // a value that caught the error it read (IFERROR, ISNUMBER) still waits: calculated again with the cells not
+    // settled as a number, a value that reads one of them changes (UnsetProbe)
+    if (probe) {
+      set_unsettled(UnsetProbe());
+      const bool probed = evaluate(&v2, &arr2);
+      set_unsettled(unset);
+      if (!probed) {
+        ok = false;
+        break;
+      }
+    }
+    stats_.evaluated += probe ? 2 : 1;
     size_t now = 0;
     Sheet* ms = M(sheet);
     for (uint32_t i = 0; i < rows; ++i) {
@@ -2254,7 +2340,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
         const size_t at = size_t{i} * cols + j;
         if (done[at]) continue;
         Value x = value_at(v, arr.get(), i, j);
-        if (x.IsError() && x.error() == core::Err::Blocked) continue;
+        if ((x.IsError() && x.error() == core::Err::Blocked) || (probe && !x.SameAs(value_at(v2, arr2.get(), i, j)))) continue;
         ms->SetValue(t.r0 + i, t.c0 + j, std::move(x));
         done[at] = 1;
         ++now;
@@ -2295,6 +2381,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     Value v;
     std::shared_ptr<formula::Array> arr;
     bool blocked, pending;
+    bool probe = true;  // (UnsetProbe: not for a volatile formula)
   };
   std::vector<Arr> list;
   uint64_t cells = 0;
@@ -2308,6 +2395,8 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     cells += at.Count();
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
     Arr a{key, sheet, at, {}, std::vector<char>(static_cast<size_t>(at.Count()), 0), {}, nullptr, false, false};
+    const formula::CompiledFormula* af = Formula(s->GetFormula(r, c));
+    a.probe = !(af && (af->flags & model::FormulaDef::kVolatile));
     for (uint32_t i = at.r0; i <= at.r1; ++i) {
       for (uint32_t j = at.c0; j <= at.c1; ++j) a.before.push_back(s->GetValue(i, j));
     }
@@ -2344,6 +2433,16 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
       for (uint32_t j = a.rect.c0; j <= a.rect.c1; ++j) ms->SetValue(i, j, unset);
     }
   }
+  // the cells of them not settled yet, given a value
+  auto set_unsettled = [&](const Value& to) {
+    for (const Arr& b : list) {
+      Sheet* ms = M(b.sheet);
+      const uint32_t bc = static_cast<uint32_t>(b.rect.Cols());
+      for (size_t n = 0; n < b.done.size(); ++n) {
+        if (!b.done[n]) ms->SetValue(b.rect.r0 + static_cast<uint32_t>(n / bc), b.rect.c0 + static_cast<uint32_t>(n % bc), to);
+      }
+    }
+  };
   bool ok = true;
   for (size_t left = cells; ok && left > 0;) {
     size_t now = 0;
@@ -2353,7 +2452,26 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
         ok = false;
         break;
       }
-      ++stats_.evaluated;
+      // a value that caught the error it read (IFERROR, ISNUMBER) still waits: calculated again with the cells not
+      // settled as a number, a value that reads one of them changes (UnsetProbe). A1 =IFERROR(1/A2,"x") beside
+      // A2:B2 {=A1:B3*2} settled to "x" before A2 had a value, a fixed point where Excel 16 finds a circular
+      // reference and shows 0 (doc_fuzz --xlsx seed 24019343067)
+      Value v2 = a.v;
+      std::shared_ptr<formula::Array> arr2 = a.arr;
+      if (a.probe) {
+        const Value v1 = a.v;
+        const std::shared_ptr<formula::Array> arr1 = a.arr;
+        set_unsettled(UnsetProbe());
+        const bool probed = evaluate(a);
+        set_unsettled(unset);
+        if (!probed) {
+          ok = false;
+          break;
+        }
+        v2 = std::exchange(a.v, v1);
+        arr2 = std::exchange(a.arr, arr1);
+      }
+      stats_.evaluated += a.probe ? 2 : 1;
       Sheet* ms = M(a.sheet);
       const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
       for (uint32_t i = 0; i < rows; ++i) {
@@ -2361,7 +2479,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
           const size_t at = size_t{i} * cols + j;
           if (a.done[at]) continue;
           Value x = value_at(a.v, a.arr.get(), i, j);
-          if (x.IsError() && x.error() == core::Err::Blocked) continue;
+          if ((x.IsError() && x.error() == core::Err::Blocked) || !x.SameAs(value_at(v2, arr2.get(), i, j))) continue;
           ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
           a.done[at] = 1;
           ++now;

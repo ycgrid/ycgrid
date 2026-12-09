@@ -2111,3 +2111,66 @@ TEST_CASE("doc_fuzz --more seed 24012051213 (b): a formula set aside by arrays t
   CHECK(t.N("B4") == 0);
   CHECK(Dump(t) == before);
 }
+
+TEST_CASE("doc_fuzz --xlsx seed 24019343067: a formula that closes a cycle through an array reading its own cells shows 0") {
+  // A2:B2 {=A1:B3*2} reads its own cells and settles; A1 =IFERROR(1/A2,"x") then makes A1 and A2 read each other: a
+  // circular reference, A1 typed shows 0 and the array keeps its 0s (Excel 16, measured 2026-12-09). YCGrid settled
+  // the array from A1's "x" (#VALUE!), and Redo, where the array came back first, showed 0
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2:B2"), "A1:B3*2"));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("B3"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("A1", "=IFERROR(1/A2,\"x\")")); });
+  t.d.Recalc();
+  CHECK(t.V("A1").IsNumber());
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("B2") == 0);
+  CHECK(t.N("B3") == 0);
+}
+
+TEST_CASE("doc_fuzz --xlsx seed 24019343067 (b): the cycle through an array reading its own cells, without a reader beside it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2:B2"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("A1", "=IFERROR(1/A2,\"x\")")); });
+  t.d.Recalc();
+  CHECK(t.V("A1").IsNumber());
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("B2") == 0);
+}
+
+TEST_CASE("an array of one cell that reads itself through IFERROR is a circular reference; one that reads past it is not") {
+  // Excel 16, measured 2026-12-09: A1 {=IFERROR(A1,5)} shows 0, A1:A2 {=IFERROR(A1:A2,5)} 0 and 0; with B1 3, A2:B2 {=IFERROR(A1:B3*2,9)} and A1
+  // =IFERROR(1/B2,"x") (B2 is B1*2, which doesn't read A1) A1 is 1/6 and A2 1/3
+  {
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A1"), "IFERROR(A1,5)"));
+    t.d.Recalc();
+    CHECK(t.V("A1").IsNumber());
+    CHECK(t.N("A1") == 0);
+  }
+  {
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A1:A2"), "IFERROR(A1:A2,5)"));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 0);
+    CHECK(t.N("A2") == 0);
+  }
+  {
+    yctest::Doc t;
+    REQUIRE(t.Set("B1", "3"));
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A2:B2"), "IFERROR(A1:B3*2,9)"));
+    REQUIRE(t.Set("A1", "=IFERROR(1/B2,\"x\")"));
+    t.d.Recalc();
+    CHECK(t.N("B2") == 6);
+    CHECK(t.N("A1") > 0.1666);
+    CHECK(t.N("A1") < 0.1667);
+    CHECK(t.N("A2") > 0.3333);
+  }
+}
