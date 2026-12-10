@@ -2195,3 +2195,20 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24020010050: two one-cell arrays reading 
   CHECK(back.GetValue(s, 10, 1).number() == 1);
   CHECK(back.circular_cells.empty());
 }
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24021513935: a dynamic array that closes a cycle spills zeros in its shape") {
+  // B1 =VLOOKUP over A1:C9, A2 {=A1:B3*2}, then C3 =A1:A3*2: a circular reference (C3 reads A2, A2 reads B1, B1 reads C3's
+  // spill). Excel 16 spills 0, 0, 0 (measured 2026-12-10); YCGrid stored one 0, and Redo spilled nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A4", "205"));
+  REQUIRE(t.Set("B1", "=VLOOKUP(A1,A1:C9,2,FALSE)"));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("C3", "=A1:A3*2")); });
+  t.d.Recalc();
+  CHECK(t.V("C4").IsNumber());
+  CHECK(t.V("C5").IsNumber());
+  CHECK(t.N("C3") == 0);
+}

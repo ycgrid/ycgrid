@@ -4944,8 +4944,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else if (one && kind == 12) {
         const std::vector<Rect> vis = engine::SpecialCells(*s, all, engine::Special::Visible, values);
         if (vis.size() != 1 || !(vis[0] == all)) w = all;
-      } else if (one && s->has_used) {
-        w = Rect{0, 0, s->used.r1, s->used.c1};
+      } else if (core::CellPos corner; one && engine::SearchCorner(*s, &corner)) {
+        w = Rect{0, 0, corner.row, corner.col};
       }
       if (kind == -4173 || kind == -4175) {
         // Same: the cells that share a rule with the anchor cell (Go To Special > Conditional formats / Data validation > Same)

@@ -987,3 +987,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,574,tool,none,kept,"no difference",
 2026-12-10,key_diff,7973,tool,none,kept,"a far click lands elsewhere (row heights by region); a dynamic array spilled past row 1,048,576 grows the sheet (kept)",
 2026-12-10,data_diff,942,tool,none,kept,"bubble layouts, regional times and Normal style (backlog)",
+2026-12-10,doc_fuzz,24021513935,real,wrong-result,fixed,"a dynamic array closing a cycle through a CSE array and a VLOOKUP stored one 0 where Excel 16 spills 0 0 0, and after Redo went between 0 and its spill for 64 passes (SettleArraysTogether takes dynamic arrays; a restored one is set once a calculation)",tests/unit/test_fuzz_found.cpp
+2026-12-10,chaos,9718,tool,none,fixed,"debug build only: a million =MAP(...,LAMBDA(...)) by Ctrl+Enter took 118 s debug (6.8 s released) and ui.state timed out; chaos asks a debug build again for a few minutes and gives a big step its own limit",scripts/chaos.py
+2026-12-10,macro_diff,575,real,wrong-result,fixed,"Go To Special and SpecialCells from one cell searched to the used range only, not to a group's records as the last cell does (rows 5:6 grouped under A1:B2: blanks A3:B7); an UnMerge of unmerged cells growing Excel's last cell is kept (backlog)",tests/unit/test_coverage_misc2.cpp
+2026-12-10,macro_diff,576,tool,none,kept,"a formula copied from a block written at once whose first copy goes past the sheet's edge (kept since seed 485)",

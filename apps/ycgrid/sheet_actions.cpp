@@ -1292,10 +1292,10 @@ void SelectSpecial(AppState& s, int kind, int values) {
   if (within.IsCell() && rules) {
     within = Rect{0, 0, sh->row_limit - 1, sh->col_limit - 1};
   } else {
-    if (within.IsCell() && sh->has_used) within = Rect{0, 0, sh->used.r1, sh->used.c1};
-    if (sh->has_used) {
-      within.r1 = std::min(within.r1, sh->used.r1);
-      within.c1 = std::min(within.c1, sh->used.c1);
+    if (core::CellPos corner; engine::SearchCorner(*sh, &corner)) {
+      if (within.IsCell()) within = Rect{0, 0, corner.row, corner.col};
+      within.r1 = std::min(within.r1, corner.row);
+      within.c1 = std::min(within.c1, corner.col);
     }
   }
   std::vector<Rect> areas = engine::SpecialCells(*sh, within, sk, values);

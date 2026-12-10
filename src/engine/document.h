@@ -1687,6 +1687,8 @@ class Document : public formula::SheetResolver {
   uint64_t steps_made_ = 0;  // put back by Undo / Redo since the last calculation
   const Value* RestoredValue(uint64_t key) const;  // its value in restored_version_, when it is the same formula
   void AbortStack(std::vector<uint64_t>& stack, uint64_t needed);  // the stack waits for a cycle: not calculated
+  // the shape of a formula's result, the cycle's cells read as they show (false: one value, or it waits)
+  bool ArrayShapeOf(uint64_t key, const std::vector<uint64_t>& cycle, uint32_t* rows, uint32_t* cols);
   void BeginCycles(int64_t sheet, const Rect& rect);  // before a pass: iteration cells pending again, cycles blocked
   void ResolveCycles();  // after a pass: the cycles it met (iterated, or reported)
   // an array entered with Ctrl+Shift+Enter that met itself as a cycle by reading its own cells: calculated when no
@@ -1696,7 +1698,7 @@ class Document : public formula::SheetResolver {
   // several arrays entered with Ctrl+Shift+Enter that read each other's cells (and nothing else of the cycle): their
   // values settled together, each read of the others' cells waiting until that value is set (doc_fuzz --xlsx seed
   // 24002581569: B3 {=A1:B3*2} and A2:A4 {=A1:B3*2} met as a cycle in one order of calculation, not in another)
-  bool SettleArraysTogether(const std::vector<uint64_t>& anchors);
+  bool SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for = nullptr);
   void RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula);  // RecalcSheet / RecalcRange
   std::unordered_map<uint64_t, uint32_t> pending_tiles_;  // tile key -> number of pending cells
   // (sheet << 32 | column) -> number of pending cells: a range of a column beside pending ones in the same tiles

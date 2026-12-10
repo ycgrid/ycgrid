@@ -2059,6 +2059,32 @@ static const Value& UnsetProbe() {
   return v;
 }
 
+bool Document::ArrayShapeOf(uint64_t key, const std::vector<uint64_t>& cycle, uint32_t* rows, uint32_t* cols) {
+  // the shape of a formula's result, calculated with the cycle's cells read as they show (their values don't change
+  // the shape of =A1:A3*2)
+  const bool soft = host_->soft_self;
+  host_->soft_self = false;
+  host_->ResetSelf();
+  host_->cycle_as_unset = true;
+  std::vector<uint64_t> opened;
+  for (const uint64_t c : cycle) {
+    if (cycle_break_.insert(c).second) opened.push_back(c);
+  }
+  bool ok = false;
+  try {
+    std::shared_ptr<formula::Array> arr;
+    EvaluateFormulaCell(key, &arr);
+    if (arr && (arr->rows > 1 || arr->cols > 1)) *rows = arr->rows, *cols = arr->cols, ok = true;
+  } catch (const formula::NeedCell&) {  // it reads a cell still waiting: no shape to give
+  } catch (const std::exception&) {
+  }
+  for (const uint64_t c : opened) cycle_break_.erase(c);
+  host_->cycle_as_unset = false;
+  host_->soft_self = soft;
+  host_->ResetSelf();
+  return ok;
+}
+
 void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
   // the stack's cells wait for each other in turn, the top one for `needed`: when that is on the stack the cells from
   // it up form the cycle; below it, and all of them when `needed` is a cycle's cell met before, they read the cycle
@@ -2082,7 +2108,13 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     // step that entered it set it, or the cycle left its spill empty (doc_fuzz seed 23 after Redo)
     const model::SpillRange* sp = restored_formulas_.count(k) ? S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
     if (i < from && fresh_formulas_.count(k)) fresh_aborted_.push_back(k);  // a reader of the cycle just entered
-    if (fresh_formulas_.count(k) || (sp && !sp->cse)) StoreResult(k, Value::Number(0), nullptr);
+    if (fresh_formulas_.count(k) || (sp && !sp->cse)) {
+      StoreResult(k, Value::Number(0), nullptr);
+      // set once, as a formula just entered is: met again in the same calculation (its spill woke a reader of the cycle,
+      // the cycle set it aside again) it keeps what it shows. Put back to 0 at every meeting, the array put back by Redo
+      // went between 0 and its spill for 64 passes and stopped on either (doc_fuzz --xlsx --more seed 24021513935)
+      restored_formulas_.erase(k);
+    }
     else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
   }
@@ -2119,12 +2151,26 @@ void Document::ResolveCycles() {
           const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
           if (!ksp) return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) != 0;
           any_array = true;
-          return ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
+          return ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);  // (a dynamic array's anchor too)
         }) && any_array) {
       std::vector<uint64_t> anchors(members.begin(), members.end());
       std::sort(anchors.begin(), anchors.end());
       anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
-      if (SettleArraysTogether(anchors)) settled_keys.insert(anchors.begin(), anchors.end());
+      // they wait for a formula not calculated yet that reads them (C3 =A1:A3*2 under B1's VLOOKUP over A1:C9, beside
+      // A2 {=A1:B3*2}): it is settled with them, as one array waits for the cell it needs
+      for (int more = 0; more < 8; ++more) {
+        uint64_t need = ~0ull;
+        if (SettleArraysTogether(anchors, &need)) {
+          settled_keys.insert(anchors.begin(), anchors.end());
+          break;
+        }
+        const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
+        if (!ns || !IsPending(need) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
+            std::find(anchors.begin(), anchors.end(), need) != anchors.end()) {
+          break;
+        }
+        anchors.push_back(need);
+      }
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
@@ -2371,7 +2417,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   return true;
 }
 
-bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
+bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for) {
   struct Arr {
     uint64_t key;
     uint32_t sheet;
@@ -2382,6 +2428,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     std::shared_ptr<formula::Array> arr;
     bool blocked, pending;
     bool probe = true;  // (UnsetProbe: not for a volatile formula)
+    bool dyn = false;   // a dynamic array: its result is as large as its rectangle
   };
   std::vector<Arr> list;
   uint64_t cells = 0;
@@ -2389,12 +2436,30 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
-    if (sp && (!sp->cse || sp->rect.r0 != r || sp->rect.c0 != c)) return false;
+    if (sp && (sp->rect.r0 != r || sp->rect.c0 != c)) return false;
     if (!sp && !(s && s->GetFormula(r, c))) return false;  // (a formula of one cell takes part as an array of one)
-    const Rect at = sp ? sp->rect : Rect::Cell(r, c);
+    Rect at = sp ? sp->rect : Rect::Cell(r, c);
+    // a dynamic array takes part too, as wide as it spills (a formula just entered: its shape): =A1:A3*2 in C3 reading
+    // A2 {=A1:B3*2} under B1's VLOOKUP over A1:C9 is no cycle, as A2's value doesn't read B1, and spills 0, 0, 0
+    // (Excel 16, measured 2026-12-10; doc_fuzz --xlsx --more seed 24021513935 showed one 0 after Redo)
+    bool dyn = sp && !sp->cse;
+    if (!sp) {
+      uint32_t rows = 0, cols = 0;
+      if (ArrayShapeOf(key, anchors, &rows, &cols)) {
+        if (uint64_t{r} + rows > s->row_limit || uint64_t{c} + cols > s->col_limit) return false;
+        at = Rect{r, c, r + rows - 1, c + cols - 1};
+        dyn = true;
+        for (uint32_t i = at.r0; i <= at.r1; ++i) {  // (a spill that would be blocked: not here)
+          for (uint32_t j = at.c0; j <= at.c1; ++j) {
+            if ((i != r || j != c) && (!s->IsEmptyCell(i, j) || s->MergeAt(i, j))) return false;
+          }
+        }
+      }
+    }
     cells += at.Count();
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
     Arr a{key, sheet, at, {}, std::vector<char>(static_cast<size_t>(at.Count()), 0), {}, nullptr, false, false};
+    a.dyn = dyn;
     const formula::CompiledFormula* af = Formula(s->GetFormula(r, c));
     a.probe = !(af && (af->flags & model::FormulaDef::kVolatile));
     for (uint32_t i = at.r0; i <= at.r1; ++i) {
@@ -2415,8 +2480,10 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
   auto evaluate = [&](Arr& a) {
     try {
       a.v = EvaluateFormulaCell(a.key, &a.arr);
+      if (a.dyn) return a.arr && a.arr->rows == a.rect.Rows() && a.arr->cols == a.rect.Cols();
       return !(a.arr && a.rect.IsCell() && (a.arr->rows > 1 || a.arr->cols > 1) && !S(a.sheet)->SpillOf(a.rect.r0, a.rect.c0));
-    } catch (const formula::NeedCell&) {  // it reads a cell still waiting (of a cycle outside these arrays)
+    } catch (const formula::NeedCell& n) {  // it reads a cell still waiting (of a cycle outside these arrays)
+      if (waits_for) *waits_for = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
       return false;
     } catch (const std::exception&) {
       return false;
@@ -2489,14 +2556,28 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     if (now == 0) ok = false;  // the rest wait for each other: a circular reference
     left -= std::min(left, now);
   }
-  // calculated once more from the values settled, each gives them again
-  for (size_t n = 0; ok && n < list.size(); ++n) {
-    Arr& a = list[n];
-    ok = evaluate(a);
-    const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
-    for (uint32_t i = 0; ok && i < rows; ++i) {
-      for (uint32_t j = 0; ok && j < cols; ++j) ok = value_at(a.v, a.arr.get(), i, j).SameAs(S(a.sheet)->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+  // calculated once more from the values settled, each gives them again. A value settled from a cell not settled yet
+  // that its result didn't show (VLOOKUP of 0 found no row while A2 waited, and none with the probe either) is set
+  // again from the others, a few times, until all of them give themselves: B1's VLOOKUP over A1:C9 beside A2
+  // {=A1:B3*2} is 0 once A2 is (no cycle in Excel 16, measured 2026-12-10, doc_fuzz --xlsx --more seed 24021513935)
+  for (int again = 0; ok; ++again) {
+    bool same = true;
+    for (size_t n = 0; ok && n < list.size(); ++n) {
+      Arr& a = list[n];
+      ok = evaluate(a);
+      const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+      Sheet* ms = M(a.sheet);
+      for (uint32_t i = 0; ok && i < rows; ++i) {
+        for (uint32_t j = 0; ok && j < cols; ++j) {
+          Value x = value_at(a.v, a.arr.get(), i, j);
+          if (x.SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j))) continue;
+          same = false;
+          ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
+        }
+      }
     }
+    if (same) break;
+    if (again >= 3) ok = false;  // still changing: a circular reference
   }
   for (const Arr& a : list) {  // the values from before: StoreResult compares with them and marks what reads them
     Sheet* ms = M(a.sheet);

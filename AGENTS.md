@@ -748,6 +748,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cells say gets its last cell measured after it, and after its undoing command. What makes the used range bigger
   makes Ctrl+End's corner bigger too: `LastCell` read the grow-only estimate, which no line style grows, and stopped
   in A1 beside an underlined column B (key_diff seed 7956); a new thing `UsedArea` counts is counted in `LastCell`.
+  So does what searches up to the last cell: Go To Special and SpecialCells from one cell stopped at the used range,
+  short of a group's records (rows 5:6 grouped under A1:B2: Excel's blanks are A3:B7, macro_diff seed 575). Their
+  three entry points ask `SearchCorner`, and a kind that clips again (Blanks) adds the records to its clip.
 - What Excel does by itself under a list (Extend data range formats and formulas, `ExtendList`) looks past empty
   columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
   above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
@@ -1442,6 +1445,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   that waits in turn: an array whose settling waits for a cell below it on the stack forms the cycle from that cell
   (`EvaluatePendingSerial`'s `cycle_from`), or the other array is a reader and the two never settle together
   (Data!B1 and B2, each {=A1:B3*2}, showed as circular only once a saved copy was opened; doc_fuzz seed 24020010050).
+  A dynamic array is settled with them (its shape found by a calculation with the cycle's cells unset, `ArrayShapeOf`,
+  its spill cells empty): C3 =A1:A3*2 closing a cycle through A2 {=A1:B3*2} and B1 =VLOOKUP(A1,A1:C9,...) spills 0, 0,
+  0 in Excel 16 (measured), where YCGrid stored one 0 a pass, and a restored one, set to 0 at every meeting, went
+  between 0 and its spill for 64 passes and stopped on either after Redo (doc_fuzz --xlsx --more seed 24021513935). The
+  check calculation after settling runs until nothing changes: a lookup settled to #N/A while the probe was missing.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
