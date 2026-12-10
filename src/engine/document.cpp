@@ -1157,7 +1157,7 @@ void Document::EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::st
 
 bool Document::IsTextFormatted(uint32_t sheet, uint32_t r, uint32_t c) const {
   const Sheet* s = S(sheet);
-  return s && wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))) == "@";
+  return s && formula::IsTextFormatCode(wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))));
 }
 
 void Document::SetValue(uint32_t sheet, uint32_t r, uint32_t c, Value v, uint8_t src) {

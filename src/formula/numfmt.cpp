@@ -1655,6 +1655,22 @@ bool IsDateFormat(std::string_view code) {
   return !f->sec.empty() && f->sec[0].is_date;
 }
 
+// a format that makes a cell a Text cell: an @ in a section and no digit, date or time in any (Excel 16, measured
+// 2026-12-10: "ID-"@, @" pcs", [Red]@, _(@_), ;;;@ and General;@ keep 00123 as typed and =1+1 as text; 0;@ and a
+// date's m/d/yyyy;@ are number formats; feature walk f7-2)
+bool IsTextFormatCode(std::string_view code) {
+  auto f = CompileFormat(code);
+  bool text = false;
+  for (const Section& s : f->sec) {
+    if (s.is_date) return false;
+    for (const FTok& t : s.t) {
+      if (t.k == TK::D0 || t.k == TK::DHash || t.k == TK::DQ) return false;
+    }
+    text = text || s.is_text;
+  }
+  return text;
+}
+
 bool IsPercentFormat(std::string_view code) {
   auto f = CompileFormat(code);
   return !f->general && !f->sec.empty() && f->sec[0].percent > 0 && !f->sec[0].is_date && !f->sec[0].is_text;
@@ -1779,16 +1795,19 @@ int KindOfCode(std::string_view code) {
   return kNoKind;
 }
 
-// the built-in formats (and the ones YCGrid's typed input gives) that a typed entry of another kind replaces. The
-// system date and time formats stay whatever is typed (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, h:mm:ss AM/PM, m/d/yy h:mm,
-// m/d/yyyy h:mm, yyyy/m/d h:mm: Excel 16, measured 2026-12-04 by keys and Range.Formula, data_diff seed 908, 23 formats
-// times 16 entries), the others give way (d-mmm-yy, mmm-yy, mm:ss, [h]:mm:ss, hh:mm)
+// the built-in formats (and the ones YCGrid's typed input gives in their place) that a typed entry of another kind
+// replaces: US Excel's built-ins, as YCGrid writes US Excel's codes, the date and time ones too (m/d/yyyy, h:mm,
+// h:mm:ss, h:mm AM/PM, h:mm:ss AM/PM, m/d/yyyy h:mm: 12.5% typed into h:mm is 0.00%), while a custom code stays whatever
+// is typed (hh:mm, m/d/yy h:mm). Excel 16, measured 2026-12-10 with the codes set in en-US (feature walk f7-1, 13 formats
+// times 8 entries); data_diff seed 908 had set them through LCID 0, where a Taiwan Excel reads them as its own codes
+// and m/d/yyyy or h:mm is a custom one there (its built-ins are yyyy/m/d and hh:mm: docs/excel-parity-backlog.md)
 bool BuiltinReplaceable(std::string_view code) {
   static const char* const kCodes[] = {
       "0%", "0.00%", "0.00E+00", "##0.0E+0", "# ?/?", "# ??/??", "$#,##0_);($#,##0)", "$#,##0_);[Red]($#,##0)", "$#,##0.00_);($#,##0.00)",
       "$#,##0.00_);[Red]($#,##0.00)", "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)", "_($* #,##0_);_($* (#,##0);_($* \"-\"_);_(@_)",
       "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)", "d-mmm-yy",
-      "d-mmm", "mmm-yy", "yyyy/m/d", "mm:ss", "[h]:mm:ss", "mm:ss.0", "hh:mm", "hh:mm:ss", "yyyy/m/d hh:mm"};
+      "d-mmm", "mmm-yy", "yyyy/m/d", "mm:ss", "[h]:mm:ss", "mm:ss.0", "m/d/yyyy", "h:mm AM/PM", "h:mm:ss AM/PM", "h:mm", "h:mm:ss",
+      "m/d/yyyy h:mm", "yyyy/m/d h:mm"};
   for (const char* c : kCodes) {
     if (code == c) return true;
   }
@@ -1804,7 +1823,7 @@ bool TypedFormatReplaces(std::string_view cell_code, std::string_view typed_code
 }
 
 bool FractionForNumberFormat(std::string_view text, std::string_view cell_code, double* out) {
-  if (cell_code.empty() || cell_code == "General" || cell_code == "@" || IsDateFormat(cell_code)) return false;
+  if (cell_code.empty() || cell_code == "General" || IsTextFormatCode(cell_code) || IsDateFormat(cell_code)) return false;
   size_t i = 0;
   while (i < text.size() && text[i] == ' ') ++i;
   const bool neg = i < text.size() && text[i] == '-';

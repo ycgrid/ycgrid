@@ -611,17 +611,27 @@ TEST_CASE("Round8: a typed entry's format replaces a built-in format of another 
   SetFmt(t, "A1", "mmm-yy");
   t.Set("A1", "5%");
   CHECK(t.T("A1") == "5%");  // was Jan-00
-  // the system date and time formats stay (Excel 16, measured 2026-12-04 by keys and Range.Formula: 5% typed into a
-  // m/d/yyyy cell keeps m/d/yyyy, a date into an h:mm cell keeps h:mm)
+  // US Excel's built-in date and time formats give way too, a custom one stays (Excel 16, measured 2026-12-10 with the
+  // codes set in en-US, feature walk f7-1: 12.5% into h:mm is 0.00%, into hh:mm stays hh:mm; the 2026-12-04 measurement
+  // had set them through LCID 0, as a Taiwan Excel's own codes)
   SetFmt(t, "A6", "m/d/yyyy");
   t.Set("A6", "5%");
-  CHECK(t.T("A6") == "1/0/1900");
+  CHECK(t.T("A6") == "5%");
+  SetFmt(t, "A7", "h:mm");
+  t.Set("A7", "12.5%");
+  CHECK(t.T("A7") == "12.50%");
+  SetFmt(t, "A8", "hh:mm");
+  t.Set("A8", "12.5%");
+  CHECK(t.T("A8") == "03:00");
+  SetFmt(t, "A9", "m/d/yyyy h:mm");
+  t.Set("A9", "8:30");
+  CHECK(t.T("A9") == "8:30");
   SetFmt(t, "A2", "0%");
   t.Set("A2", "2024/1/7");
   CHECK(t.T("A2") == "2024/1/7");  // was 4529800%
   SetFmt(t, "A3", "h:mm");
   t.Set("A3", "2024/1/7");
-  CHECK(t.T("A3") == "0:00");
+  CHECK(t.T("A3") == "2024/1/7");
   SetFmt(t, "A4", "0.00%");
   t.Set("A4", "5%");
   CHECK(t.T("A4") == "5.00%");  // the same kind: the cell's own stays
@@ -685,4 +695,31 @@ TEST_CASE("Round8 fixes: names from a whole column's first cell (Excel 16, measu
   REQUIRE(defs.size() == 1);
   CHECK(defs[0].name == "qty");
   CHECK(defs[0].refers_to.find("$B$2:$B$1048576") != std::string::npos);
+}
+
+TEST_CASE("feature walk f7-2: a format with an @ and no digit, date or time makes a Text cell") {
+  // Excel 16, measured 2026-12-10: 00123 stays text and =1+1 stays the text =1+1 in these; 0;@ and m/d/yyyy;@ are number
+  // and date formats
+  yctest::Doc t;
+  const char* text_codes[] = {"\"ID-\"@", "@\" pcs\"", "[Red]@", "_(@_)", ";;;@", "General;@", "\"x\";\"y\";\"z\";@", "@@"};
+  int row = 1;
+  for (const char* code : text_codes) {
+    INFO(code);
+    const std::string a = "A" + std::to_string(row), b = "B" + std::to_string(row);
+    ++row;
+    SetFmt(t, a.c_str(), code);
+    SetFmt(t, b.c_str(), code);
+    t.Set(a.c_str(), "00123");
+    t.Set(b.c_str(), "=1+1");
+    CHECK(t.V(a.c_str()).IsString());
+    CHECK(t.V(a.c_str()).str() == "00123");
+    CHECK(t.V(b.c_str()).IsString());
+    CHECK(t.V(b.c_str()).str() == "=1+1");
+  }
+  for (const char* code : {"0;@", "m/d/yyyy;@", "#,##0;(#,##0);\"-\";[Blue]@"}) {
+    INFO(code);
+    SetFmt(t, "D1", code);
+    t.Set("D1", "00123");
+    CHECK(t.V("D1").IsNumber());
+  }
 }

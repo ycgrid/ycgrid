@@ -69,6 +69,7 @@ bool TypedFormatReplaces(std::string_view cell_code, std::string_view typed_code
 bool FractionForNumberFormat(std::string_view text, std::string_view cell_code, double* out);
 
 bool IsDateFormat(std::string_view code);
+bool IsTextFormatCode(std::string_view code);  // a Text cell's format: @ ("ID-"@, @" pcs") and no digit, date or time
 // a format whose first section shows a percentage (an unquoted %: 0%, 0.00%, [Red]0%, %0; not 0"%" or 0\%): a number
 // typed into such a cell is a percentage, Excel's automatic percent entry (Excel 16, measured: 7 typed is 7%)
 bool IsPercentFormat(std::string_view code);
