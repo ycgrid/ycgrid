@@ -1073,7 +1073,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f2-8,real,refusal,open,"Range.MergeCells = False on a table's cells raises (""UnMerge ... the range is in a table""); Excel does nothing and goes on. Every recorded Format Cells > Alignment / Merge & Center macro writes it",
 2026-12-10,feature_walk,f2-9,real,wrong-result,fixed,"`Cells.EntireRow.Hidden = False` / `Rows(""1:10"").Hidden = False` on a filtered list shows the rows the filter hides; Excel leaves them hidden",python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f2-10,real,refusal,open,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",
-2026-12-10,feature_walk,f2-11,real,wrong-result,open,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",
+2026-12-10,feature_walk,f2-11,real,wrong-result,fixed,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",unit:feature walks f2-11, f5-12
 2026-12-10,feature_walk,f2-12,real,cosmetic,open,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",
 2026-12-10,feature_walk,f2-13,real,wrong-result,open,Worksheet.Sort with SetRange over part of a table sorts the whole table; Excel sorts only the range set,
 2026-12-10,feature_walk,f2-14,real,wrong-result,open,Find with LookIn:=xlFormulas matches the values of an array formula's cells and of a spill; Excel matches formula text only there,
@@ -1138,7 +1138,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,key_diff,f5-9,real,wrong-result,open,Ctrl+Enter from the totals row: YCGrid makes every selected cell text; Excel moves the totals row down,
 2026-12-10,key_diff,f5-10,real,wrong-result,open,"Ctrl+Enter over a whole column through a table with a totals row: Excel refuses, YCGrid writes the header too",
 2026-12-10,key_diff,f5-11,real,wrong-result,open,Ctrl+Enter over a cell and a whole column through a table grows the table over the column (Excel doesn't),
-2026-12-10,key_diff,f5-12,real,wrong-result,open,"A table row inserted at the totals row (Shift+Space, Ctrl+Shift+=) gets no calculated-column formula",
+2026-12-10,key_diff,f5-12,real,wrong-result,fixed,"A table row inserted at the totals row (Shift+Space, Ctrl+Shift+=) gets no calculated-column formula",unit:feature walks f2-11, f5-12
 2026-12-10,key_diff,f5-13,real,wrong-result,open,AutoSum in a table's totals row writes SUM where Excel writes SUBTOTAL(109),
 2026-12-10,key_diff,f5-15,real,wrong-result,open,A value typed beside a table's totals row grows the table and stays a number (Excel makes it the totals' text),
 2026-12-10,key_diff,f5-16,real,wrong-result,open,A circular formula typed into a table's calculated column shows the cell's old value in the whole column,

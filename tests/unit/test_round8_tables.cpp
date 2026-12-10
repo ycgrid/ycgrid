@@ -1397,3 +1397,23 @@ TEST_CASE("feature walks f8-9, f1-36: a totals row sums a last column of numbers
   CHECK(func({"", "", ""}) == 103);     // no number: Count
   CHECK(func({"1", "2", "3"}) == 109);
 }
+
+TEST_CASE("feature walks f2-11, f5-12: a row inserted at a table's totals row takes its calculated columns (Excel 16, measured 2026-12-10)") {
+  for (const bool table_row : {false, true}) {
+    yctest::Doc t;
+    const uint32_t id = SalesTable(t);  // A1:C4: Name, Qty, Price
+    REQUIRE(t.d.TableInsertColumn(t.sheet(), id, 3));
+    t.Set("D1", "Total");
+    t.Set("D2", "=[@Qty]*[@Price]");  // a calculated column down D2:D4
+    t.d.Recalc();
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));  // totals in row 5
+    t.d.Recalc();
+    CAPTURE(table_row);
+    if (table_row) REQUIRE(t.d.TableInsertRow(t.sheet(), id, 3));  // a data row at the end, above the totals
+    else t.d.InsertRows(t.sheet(), 4, 1);                          // Rows(5).Insert at the totals row
+    t.d.Recalc();
+    CHECK(TableOf(t, id).range.r1 == 5);  // A1:D6, totals in row 6
+    CHECK(!t.F("D5").empty());
+    CHECK(t.F("D5") == t.F("D4"));
+  }
+}

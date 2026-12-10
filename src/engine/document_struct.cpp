@@ -1460,6 +1460,16 @@ void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count
   };
   for (const auto& tb : *s->tables) {
     const Rect body = tb.Data();
+    // at its totals row: the new rows are the data's last ones, the column's formula from the row above them when the
+    // column is calculated (its two rows above alike, or one data row) (Excel 16, measured 2026-12-10: Rows(7).Insert
+    // at the totals row and Ctrl+Shift+= on it give E7 =B7*2; feature walks f2-11, f5-12 left it empty)
+    if (tb.totals && at > body.r0 && uint64_t{at} + count == uint64_t{body.r1} + 1) {
+      for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        if (GetFormulaA1(sheet, at - 1, c).empty()) continue;
+        if (at - 1 == body.r0 || same(c, at - 2, at - 1)) cols.emplace_back(c, at - 1);
+      }
+      continue;
+    }
     if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
     const uint32_t below = at + count;
     if (at > body.r0) {  // between two of its data rows
