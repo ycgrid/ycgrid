@@ -575,19 +575,26 @@ uint32_t SharedColumnStyle(const model::Sheet& s, model::StyleTable& table, uint
 
 }  // namespace
 
-bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error) {
+bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::string* error, bool above_totals) {
   if (Refuse(sheet, nullptr, Allow::Never)) return false;
   const Table* t = TableById(sheet, id);
   if (!t) return false;
-  const Rect old = t->range;
-  if (rect.r0 != old.r0 || rect.r1 <= rect.r0) {
+  if (asked.r0 != t->range.r0 || asked.r1 <= asked.r0) {
     if (error) *error = TR("The headers must remain in the same row, and the table needs at least one data row.");
     return false;
   }
+  // a range that ends above the totals row is the headers and the data: the totals row goes under it, and the rows it
+  // leaves out move down a row, over the old totals row (Excel 16, measured 2026-12-10: A1:B4 of A1:B6 with its totals
+  // in row 6 is A1:B5, the totals in row 5 and the last data row in row 6, what is under the table stays; a range that
+  // ends on or past the totals row takes them as its last row). The totals were written over the last data row asked
+  // for (feature walk f8-7)
+  Rect rect = asked;
+  if (above_totals && t->totals && asked.r1 < t->range.r1) rect.r1 = asked.r1 + 1;
   if (const std::string why = TableCantHold(sheet, rect, id); !why.empty()) {
     if (error) *error = why;
     return false;
   }
+  const Rect old = t->range;
   const Table before = *t;
   NoteStructural();
   TakeSpillsUnder(sheet, rect);
@@ -618,6 +625,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::s
   if (move_totals) {
     totals = Copy(sheet, Rect{old.r1, keep_c0, old.r1, keep_c1});
     ClearContents(sheet, Rect{old.r1, keep_c0, old.r1, keep_c1}, kSrcCalc);
+    if (above_totals && rect.r1 < old.r1) MoveCells(sheet, Rect{rect.r1, old.c0, old.r1 - 1, old.c1}, sheet, rect.r1 + 1, old.c0);
   }
   Table* m = MutTable(sheet, id);
   m->range = rect;

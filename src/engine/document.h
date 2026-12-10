@@ -554,7 +554,9 @@ class Document : public formula::SheetResolver {
   // ---- Tables (document_table.cpp) ----
   // creates a table (ListObject) over rect; without headers a header row is inserted above. Returns its id (0 = failed)
   uint32_t AddTable(uint32_t sheet, const Rect& rect, bool has_headers, const std::string& style, std::string* error = nullptr);
-  bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr);
+  // above_totals (ListObject.Resize): a range that ends above the totals row is the headers and the data, the totals go
+  // under it; otherwise the range is the whole table, its totals row the last
+  bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr, bool above_totals = false);
   bool RenameTable(uint32_t sheet, uint32_t id, const std::string& name, std::string* error = nullptr);  // formulas follow
   // Convert to Range (keep_look: the table's look stays as cell formats); formulas get ordinary references
   bool DeleteTable(uint32_t sheet, uint32_t id, bool keep_look);

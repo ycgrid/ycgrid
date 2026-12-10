@@ -5293,7 +5293,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else if (m == "table.resize") {
         const auto areas = AreasOf(p);
         if (areas.size() > 1) error = "This can't be done on a multiple range selection. Select a single range and try again.";  // Excel 16 refuses several areas (measured)
-        else if (areas.empty() || !d.ResizeTable(sheet, id, areas[0], &error)) {
+        else if (areas.empty() || !d.ResizeTable(sheet, id, areas[0], &error, /*above_totals=*/true)) {
           if (error.empty()) error = "The table can't be resized to that range";
         }
       } else if (m == "table.delete") {
