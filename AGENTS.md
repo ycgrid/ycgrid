@@ -212,8 +212,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - UI tests: the mouse stays where the last step left it, and a menu opened by keyboard under it lights the item
   under the mouse. Park the mouse (`m:2,2`) before keyboard menu steps, and at the end of a test that drags.
 - A check that resets the sheet between commands (ui_sweep's `sample`) undoes what a command may have done to it
-  first: Hide Sheet left sheet 1 hidden, and `Activate` of a hidden sheet does nothing (Excel 16, measured; `Select`
-  raises), so the sheet never came back; and it keeps the shapes
+  first: Hide Sheet left sheet 1 hidden, and `Activate` of a hidden sheet activates its nearest visible neighbour
+  (right, else left; Excel 16, measured 2026-12-10, feature walk f9-7: "does nothing", measured with the right
+  neighbour already active, held for that layout only; `Select` raises), so the sheet never came back; and it keeps
+  the shapes
   and charts commands insert from piling up (every frame draws them all: the sweep slowed to seconds a command and ran
   past its 60 minutes).
 - A check of the undo list counts on what fills it: Python's writes drop only the steps undone with their whole

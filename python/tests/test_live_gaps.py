@@ -462,6 +462,30 @@ class FilesTest(_Base):
 
 
 @unittest.skipIf(_skip(), "no built ycgrid.exe")
+class HiddenSheetActivateTest(_Base):
+    def test_activate_of_a_hidden_sheet_goes_to_its_nearest_visible_neighbour(self):
+        """Feature walk f9-7: Excel 16 activates the hidden sheet's visible neighbour to the right, else to the left
+        (measured 2026-12-10); YCGrid left the active sheet as it was and the next write went to another sheet."""
+        from yc import excel
+
+        tag = str(int(time.time() * 1000) % 100000)
+        a, b, c = excel.Worksheets.Add(), excel.Worksheets.Add(), excel.Worksheets.Add()  # tab order c, b, a
+        a.Name, b.Name, c.Name = f"Ha{tag}", f"Hb{tag}", f"Hc{tag}"
+        b.Visible = excel.xlSheetHidden
+        c.Activate()
+        b.Activate()
+        self.assertEqual(excel.ActiveSheet.Name, f"Ha{tag}")  # the one to its right
+        excel.Range("A1").Value = 5
+        self.assertEqual(a.Range("A1").Value, 5)
+        # the first sheet hidden goes right too; with none to the right, left
+        b.Visible = excel.xlSheetVisible
+        c.Visible = excel.xlSheetHidden
+        a.Activate()
+        c.Activate()
+        self.assertEqual(excel.ActiveSheet.Name, f"Hb{tag}")
+
+
+@unittest.skipIf(_skip(), "no built ycgrid.exe")
 class PivotTest(_Base):
     def make(self):
         from yc import excel

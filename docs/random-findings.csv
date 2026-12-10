@@ -1220,7 +1220,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-2,real,refusal,open,Worksheet.Protect(Contents:=False) protects the cells anyway: ProtectContents reads True and every write is refused,
 2026-12-10,feature_walk,f9-5,real,wrong-result,open,"With AllowInsertingHyperlinks, Hyperlinks.Add raises on an unlocked cell yet leaves the link, and adds a link to a locked cell",
 2026-12-10,feature_walk,f9-6,real,wrong-result,open,Range.Formula of a hidden formula (FormulaHidden) on a protected sheet is readable from Python,
-2026-12-10,feature_walk,f9-7,real,wrong-result,open,"Activate of a hidden sheet leaves the active sheet where it was; Excel moves to the hidden sheet's nearest visible neighbour (right, else left)",
+2026-12-10,feature_walk,f9-7,real,wrong-result,fixed,"Activate of a hidden sheet leaves the active sheet where it was; Excel moves to the hidden sheet's nearest visible neighbour (right, else left)",python:test_live_gaps.HiddenSheetActivateTest
 2026-12-10,feature_walk,f9-8,real,cosmetic,open,"A copied sheet's table is renamed ""TableN"" instead of keeping its name with a number (Prices -> Prices3)",
 2026-12-10,feature_walk,f9-9,real,wrong-result,open,"A formula naming a table on a deleted sheet keeps the table's name, and comes back to life when another table takes that name",
 2026-12-10,feature_walk,f9-10,real,cosmetic,open,Convert to Range (Unlist) leaves `tbl[#Totals]` as structured text when the table has no totals row,

@@ -7470,9 +7470,18 @@ class Worksheet:
             raise ApplicationDefinedError(f"{what} method of Worksheet class failed: the sheet is hidden")
 
     def Activate(self):  # noqa: N802
-        """Make the sheet the active one. A hidden (or very hidden) sheet can't be active: Excel's Activate then does
-        nothing and raises nothing (Select raises)."""
-        if not self._info()["visible"]:
+        """Make the sheet the active one. A hidden (or very hidden) sheet can't be active: Excel's Activate then
+        activates its nearest visible neighbour, to the right, else to the left, as hiding the active sheet does, and
+        raises nothing (Select raises; Excel 16, measured 2026-12-10 over five layouts; feature walk f9-7 left the
+        active sheet where it was, and the next write went to another sheet)."""
+        info = _sheets_info()
+        me = next((i for i, s in enumerate(info) if s["id"] == self._id), None)
+        if me is None:
+            raise SubscriptOutOfRangeError("The sheet has been deleted")
+        if not info[me]["visible"]:
+            near = next((s for s in info[me + 1:] if s["visible"]), None) or next((s for s in reversed(info[:me]) if s["visible"]), None)
+            if near is not None:
+                _rq("view.set", activate_sheet=near["id"])
             return
         _rq("view.set", activate_sheet=self._id)
 
