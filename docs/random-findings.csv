@@ -1042,7 +1042,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-8,real,cosmetic,open,"Range.Delete of the whole sheet (Cells.Delete, or whole rows selected as a Range and deleted with Shift:=xlUp) takes away the formats the rows were given",
 2026-12-10,feature_walk,f1-9,real,wrong-result,open,A name added with a RefersTo that names no sheet is left without a sheet: it reads the cells of whatever sheet uses it and doesn't follow inserted or deleted rows,
 2026-12-10,feature_walk,f1-10,real,refusal,open,"Fill Right over the whole sheet with a merged pair of whole columns is refused as ""more than 20,000,000 cells"" where Excel fills",
-2026-12-10,feature_walk,f1-11,real,wrong-result,open,Range.Address(External:=True) leaves out the workbook name,
+2026-12-10,feature_walk,f1-11,real,wrong-result,fixed,Range.Address(External:=True) leaves out the workbook name,python:test_round12_bugs.test_an_external_address_names_the_workbook
 2026-12-10,feature_walk,f1-13,real,wrong-result,open,"Rows(""2:4"").ShowDetail = False on a group's detail rows hides them where Excel raises",
 2026-12-10,feature_walk,f1-14,real,wrong-result,open,"Range.Sort doesn't keep Orientation and OrderCustom from the call before, as Excel's documented saved settings do",
 2026-12-10,feature_walk,f1-15,real,wrong-result,fixed,Hidden = False over several rows of a filtered list shows the rows the filter hid; Excel leaves them hidden,python:test_excel_macros (measured Hidden = False on a filtered list)
@@ -1065,7 +1065,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-36,real,wrong-result,fixed,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
 2026-12-10,feature_walk,f1-38,real,wrong-result,fixed,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,unit:feature walk f1-38
-2026-12-10,feature_walk,f2-2,real,wrong-result,open,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,
+2026-12-10,feature_walk,f2-2,real,wrong-result,fixed,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,python:test_round12_bugs.test_merge_cells_reads_null_over_several_merged_areas
 2026-12-10,feature_walk,f2-3,real,cosmetic,open,HorizontalAlignment = xlCenterAcrossSelection on a merged cell stays 7 on its first cell; Excel stores xlCenter on every cell of the merged cell,
 2026-12-10,feature_walk,f2-4,real,wrong-result,open,ColumnWidth reads an unrounded fraction (8.428571428571429 for a default column) and RowHeight a value rounded to 0.75 pt; Excel reads two decimals and the height that was set,
 2026-12-10,feature_walk,f2-5,real,wrong-result,open,Rows.AutoFit leaves hidden rows hidden; Excel's AutoFit shows them at their fitted height,
@@ -1105,11 +1105,11 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-21,real,wrong-result,open,Filter by Color and Sort by Color miss cells colored by conditional formatting (Excel uses the color shown),
 2026-12-10,data_diff,f3-22,real,wrong-result,open,"A chart's date axis reads MinimumScale 0, MaximumScale 1, MajorUnit 0.2 and BaseUnit days whatever its dates",
 2026-12-10,data_diff,f3-23,real,wrong-result,open,"Flash Fill takes a lowercased initial as a constant: `alee` from Ann Lee gives awang, achen ... for the other names",
-2026-12-10,data_diff,f4-2,real,wrong-result,open,"AutoSum's Average / Count Numbers / Max / Min on a filtered list write SUBTOTAL(1/2/4/5, ...); Excel writes the plain function (only Sum becomes SUBTOTAL(9, ...))",
+2026-12-10,data_diff,f4-2,real,wrong-result,fixed,"AutoSum's Average / Count Numbers / Max / Min on a filtered list write SUBTOTAL(1/2/4/5, ...); Excel writes the plain function (only Sum becomes SUBTOTAL(9, ...))",python:test_round12_bugs.test_autosum_average_count_max_min_on_a_filtered_list_write_the_plain_function
 2026-12-10,data_diff,f4-3,real,wrong-result,open,A fill or paste that brings a cell's borders leaves the line the neighbor had on that edge (Excel replaces it),
 2026-12-10,data_diff,f4-4,real,wrong-result,open,"Increase / Decrease Decimal on an accounting or comma format rewrites the zero section's `""-""??` (Excel keeps it)",
 2026-12-10,data_diff,f4-5,real,wrong-result,open,"Find & Select > Formulas / Constants over several areas searches only the active area (""No cells were found."")",
-2026-12-10,data_diff,f4-6,real,wrong-result,open,Sort A to Z / Z to A from one cell selects the whole list afterwards; Excel leaves the selection on that cell,
+2026-12-10,data_diff,f4-6,real,wrong-result,fixed,Sort A to Z / Z to A from one cell selects the whole list afterwards; Excel leaves the selection on that cell,python:test_round12_bugs.test_sort_from_one_cell_leaves_the_selection_on_that_cell
 2026-12-10,data_diff,f4-7,real,wrong-result,open,"Sort A to Z / Z to A takes a first row with its own alignment, borders, font size, wrap, strikethrough, indent or rotation for a header in Excel; YCGrid sorts it in",
 2026-12-10,data_diff,f4-8,real,wrong-result,open,Clear Formats over a filtered list's whole header row keeps the AutoFilter; Excel turns the filter off and shows the rows,
 2026-12-10,data_diff,f4-9,real,cosmetic,open,Merge & Center over a filtered column whose first row is hidden by the filter centers the merged cell; Excel merges it without centering,

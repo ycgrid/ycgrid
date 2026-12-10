@@ -2587,7 +2587,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto numeric = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsNumeric() && !(total_of(r, c) & not_numbers); };
   // a sheet whose AutoFilter hides rows: every AutoSum on it is a SUBTOTAL, a row's total and one away from the list too
   // (Excel 16, measured by keys 2026-12-01: E3 beside A1:D6 is =SUBTOTAL(9,B3:D3), G10 under typed G8:G9 =SUBTOTAL(9,G8:G9))
-  const int sub = f == "SUM" ? 9 : f == "AVERAGE" ? 1 : f == "COUNT" ? 2 : f == "MAX" ? 4 : f == "MIN" ? 5 : 0;
+  // (Sum only: Average, Count Numbers, Max and Min there write the plain function, =AVERAGE(B2:B6) over a filtered B2:B6;
+  // Excel 16, measured 2026-12-10 through ExecuteMso, feature walk f4-2)
+  const int sub = f == "SUM" ? 9 : 0;
   const bool filtering = sub && sh->autofilter->on && !sh->autofilter->hidden.empty();
   auto call = [f, sub, filtering](const std::string& range) {
     return filtering ? "SUBTOTAL(" + std::to_string(sub) + "," + range + ")" : f + "(" + range + ")";
@@ -3212,7 +3214,8 @@ void SortDataRange(AppState& s, bool descending, const DataRange& t) {
     if (in_filter) d.SetFilterSort(sheet, {model::SortLevel{key - a.c0, descending}});
     else if (table) d.SetTableFilterSort(sheet, table, {model::SortLevel{key - a.c0, descending}});  // a table's own filter
   });
-  if (!t.table && !in_filter) render::SelectRange(s.FocusView(), a);
+  // the selection stays: Sort A to Z from B4 of a list leaves B4 selected (Excel 16, measured 2026-12-10 through
+  // ExecuteMso; feature walk f4-6 selected the list); the Sort Warning's Expand selects the list itself
 }
 
 void SplitWindow(AppState& s) {

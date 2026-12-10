@@ -179,6 +179,19 @@ def _quote_sheet(name: str) -> str:
     return name if bare else "'" + name.replace("'", "''") + "'"
 
 
+def _external_prefix(ws) -> str:
+    # Address(External:=True): the workbook in brackets before the sheet, quoted only when a name holds a space or a mark
+    # (Excel 16, measured 2026-12-10: [Book1]P5!$B$2:$C$3, R1C1 [Book1]P5!R2C2, though 'P5' alone is quoted as a cell's
+    # name; feature walk f1-11)
+    try:
+        book = ws.Parent.Name
+    except Exception:  # noqa: BLE001
+        book = ""
+    text = f"[{book}]{ws.Name}"
+    plain = _re.match(r"^[\w.\u0080-\uffff]+$", book) and _re.match(r"^[\w.\u0080-\uffff]+$", ws.Name)
+    return (text if plain else "'" + text.replace("'", "''") + "'") + "!"
+
+
 # ---------------------------------------------------------------------------
 # value conversion
 # ---------------------------------------------------------------------------
@@ -8600,7 +8613,7 @@ class Range:
             parts.append(s)
         out = ",".join(parts)
         if external:
-            out = f"{_quote_sheet(self.Worksheet.Name)}!" + out
+            out = _external_prefix(self.Worksheet) + out
         return out
 
     def _address_r1c1(self, ra, ca, external, relative_to):
@@ -8609,7 +8622,7 @@ class Range:
         base = relative_to._a if relative_to is not None else (0, 0)
         out = ",".join(_r1c1.area_r1c1(a, ROW_END, ra, ca, base[0], base[1]) for a in self._areas)
         if external:
-            out = f"{_quote_sheet(self.Worksheet.Name)}!" + out
+            out = _external_prefix(self.Worksheet) + out
         return out
 
     def AddressLocal(self, RowAbsolute=True, ColumnAbsolute=True, ReferenceStyle=1, External=False, RelativeTo=None):  # noqa: N802,N803
@@ -9235,7 +9248,12 @@ class Range:
         if states == {0}:
             return False
         if states == {1}:
-            return True
+            # every cell in ONE merged area; cells of two merged areas read Null (Excel 16, measured 2026-12-10:
+            # A1:B3 over A1:B2 and A3:B3 merged, A1:B2,D1:E1, A1,A3; feature walk f2-2)
+            first = self._areas[0]
+            m = _rq("range.merge_area", sheet=self._sheet, row=first[0], col=first[1])
+            inside = all(m[0] <= a[0] and m[1] <= a[1] and a[2] <= m[2] and a[3] <= m[3] for a in self._areas)
+            return True if inside else None
         return None
 
     @MergeCells.setter

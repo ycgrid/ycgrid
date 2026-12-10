@@ -202,6 +202,61 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_autosum_average_count_max_min_on_a_filtered_list_write_the_plain_function(self):
+        # feature walk f4-2: Excel 16 (measured 2026-12-10 through ExecuteMso) turns only Sum into a SUBTOTAL while a filter
+        # hides rows; Average, Count Numbers, Max and Min write =AVERAGE(...) and the others
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10, r + 0.25, r * 3] for r in range(2, 7)]
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">25")
+        for cmd, want in (("AutoAverage", "=AVERAGE(B2:B6)"), ("AutoCount", "=COUNT(B2:B6)"), ("AutoMax", "=MAX(B2:B6)"),
+                          ("AutoMin", "=MIN(B2:B6)"), ("AutoSum", "=SUBTOTAL(9,B2:B6)")):
+            ws.Range("B7").ClearContents()
+            ws.Range("B2:B6").Select()
+            self.assertTrue(ui.command(cmd))
+            time.sleep(0.3)
+            self.assertEqual(ws.Range("B7").Formula, want, cmd)
+
+    def test_sort_from_one_cell_leaves_the_selection_on_that_cell(self):
+        # feature walk f4-6: Excel 16 (measured 2026-12-10 through ExecuteMso) sorts the list around B4 by column B and
+        # leaves B4 selected; YCGrid selected the whole list, so the next key acted on all of it
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:C6").Value = [["n", "q", "p"], ["a", 3, 1], ["b", 1, 2], ["c", 5, 3], ["d", 2, 4], ["e", 4, 5]]
+        ws.Range("B4").Select()
+        self.assertTrue(ui.command("SortDescending"))
+        time.sleep(0.3)
+        self.assertEqual([ws.Range(f"B{r}").Value for r in range(2, 7)], [5, 4, 3, 2, 1])
+        self.assertEqual((excel.Selection.Address, excel.ActiveCell.Address), ("$B$4", "$B$4"))
+
+    def test_merge_cells_reads_null_over_several_merged_areas(self):
+        # feature walk f2-2: Excel 16 (measured 2026-12-10) reads True only when every cell lies in one merged area
+        ws = self.ws
+        ws.Range("A1:B2").Merge()
+        ws.Range("A3:B3").Merge()
+        ws.Range("D1:E1").Merge()
+        ws.Range("D2:E2").Merge()
+        for a in ("A1:B3", "D1:E2", "A1:B2,D1:E1", "A1,A3"):
+            self.assertIsNone(ws.Range(a).MergeCells, a)
+        for a in ("A1:B2", "B2", "A1", "D1:E1"):
+            self.assertIs(ws.Range(a).MergeCells, True, a)
+        self.assertIs(ws.Range("G1:H2").MergeCells, False)
+        self.assertIsNone(ws.Range("A1:C2").MergeCells)  # merged and plain cells
+
+    def test_an_external_address_names_the_workbook(self):
+        # feature walk f1-11: Excel 16 (measured 2026-12-10) gives [Book1]P5!$B$2:$C$3, R1C1 [Book1]P5!R2C2, unquoted
+        # after the brackets, and quotes the whole of a name with a space
+        ws = self.ws
+        book = ws.Parent.Name
+        ws.Name = "P5"
+        self.assertEqual(ws.Range("B2:C3").Address(External=True), f"[{book}]P5!$B$2:$C$3")
+        self.assertEqual(ws.Range("B2").Address(ReferenceStyle=-4150, External=True), f"[{book}]P5!R2C2")
+        ws.Name = "My P5"
+        self.assertEqual(ws.Range("B2").Address(External=True), f"'[{book}]My P5'!$B$2")
+        self.assertEqual(ws.Range("B2").Address(), "$B$2")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
