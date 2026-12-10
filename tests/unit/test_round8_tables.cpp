@@ -1335,3 +1335,26 @@ TEST_CASE("feature walk f8-7: Resize to fewer rows on a table with totals keeps 
   CHECK(u.T("A5") == "d");
   CHECK(u.T("A6") == "Total");
 }
+
+TEST_CASE("feature walk f8-41: a header typed with another column's name keeps the formulas on their own column") {
+  // Excel 16, measured 2026-12-10: Px typed over Qty in B1 makes C1 Px2 and =SUM(Tq[Qty]) reads =SUM(Tq[Px]) = 3; it went
+  // on to =SUM(Tq[Px2]) = 30, the other column
+  yctest::Doc t;
+  const char* rows[][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "10"}, {"b", "2", "20"}};
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) t.Set((std::string(1, static_cast<char>('A' + j)) + std::to_string(i + 1)).c_str(), rows[i][j]);
+  }
+  std::string err;
+  const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 2, 2}, true, "", &err);
+  REQUIRE(id);
+  REQUIRE(t.d.RenameTable(t.sheet(), id, "Tq", &err));
+  t.Set("E1", "=SUM(Tq[Qty])");
+  t.Set("E2", "=SUM(Tq[Px])");
+  t.Set("B1", "Px");
+  t.d.Recalc();
+  CHECK(t.T("C1") == "Px2");
+  CHECK(t.F("E1") == "=SUM(Tq[Px])");
+  CHECK(t.N("E1") == 3);
+  CHECK(t.F("E2") == "=SUM(Tq[Px2])");
+  CHECK(t.N("E2") == 30);
+}

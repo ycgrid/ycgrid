@@ -297,18 +297,21 @@ void Document::RenameTableColumns(const std::vector<std::tuple<std::string, std:
     RewriteTableRefs(table, table, from, to);
     return;
   }
-  // the renames in order, at each reference, as one walk a rename each did (a column inserted into a table of 16,384
+  // the renames together, at each reference, in one walk (a column inserted into a table of 16,384
   // columns renamed thousands of headers, each walking every formula and rebuilding the engine's index: minutes)
   std::function<bool(formula::Node&, const Table*)> fix = [&](formula::Node& n, const Table* here) {
     bool changed = false;
     if (n.kind == formula::NK::StructRef) {
-      for (const auto& [table, from, to] : renames) {
-        const bool mine = n.str.empty() ? (here && IEq(here->name, table)) : IEq(n.str, table);
-        if (!mine) continue;
-        for (size_t k = 0; k < 2 && k < n.kids.size(); ++k) {
-          if (!IEq(n.kids[k].str, from)) continue;
+      // each name a reference holds is renamed once, by the rename of the column it named: all the columns' names change
+      // at once. Applied one after another, Qty -> Px then Px -> Px2 (the other column, given a number) took a reference
+      // to Qty on to Px2, and =SUM(Tq[Qty]) summed the other column (feature walk f8-41; Excel 16 follows column B)
+      for (size_t k = 0; k < 2 && k < n.kids.size(); ++k) {
+        for (const auto& [table, from, to] : renames) {
+          const bool mine = n.str.empty() ? (here && IEq(here->name, table)) : IEq(n.str, table);
+          if (!mine || !IEq(n.kids[k].str, from)) continue;
           n.kids[k].str = to;
           changed = true;
+          break;
         }
       }
       return changed;
