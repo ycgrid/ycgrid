@@ -1170,7 +1170,7 @@ void Document::NoteDeferredWrite(uint32_t sheet, const std::vector<Rect>& areas)
   }
 }
 
-void Document::DropDeferredGrowth() { deferred_growth_.clear(); }
+void Document::DropDeferredGrowth() { deferred_growth_.clear(); }  // (a totals row a formula makes still comes)
 
 void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c) {
   const Sheet* s = S(sheet);
@@ -1202,7 +1202,14 @@ void Document::GrowDeferredTables() {
   deferred_calc_.clear();
   const std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
+  const std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
+  deferred_totals_.clear();
   if (!list.empty()) GrowTables(list);
+  if (!totals.empty()) {
+    Begin(TR("Table AutoExpansion"));
+    for (const auto& [sheet, w] : totals) AutoExpandTable(sheet, w, /*formula=*/true);
+    Commit();
+  }
   if (calc.empty()) return;
   Begin(TR("Calculated Column"));
   for (const auto& [sheet, p] : calc) FillCalculatedColumn(sheet, p.row, p.col);
@@ -1283,6 +1290,12 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
       bool other = false;
       for (uint32_t cc = t.range.c0; cc <= t.range.c1 && !other; ++cc) other = !w.Contains(w.r0, cc) && !s->IsEmptyCell(w.r0, cc);
       if (other) break;
+      // a step of its own after the entry's, as a growth: the first Ctrl+Z takes the totals row back and keeps the formula
+      // as a plain cell (Excel 16, measured by keys 2026-12-10; feature walk f5-14: one Ctrl+Z took the typing too)
+      if (defer_table_growth) {
+        if (deferred_totals_.size() < 4096) deferred_totals_.emplace_back(sheet, w);
+        return;
+      }
       const Rect old = t.range;
       NoteStructural();
       Table* mt = MutTable(sheet, t.id);

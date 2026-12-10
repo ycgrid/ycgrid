@@ -23701,3 +23701,5 @@ date,tool,seed,seconds,result,note
 2026-12-10,chaos,9745,361,ok,
 2026-12-10,doc_fuzz,2402171,128,ok,
 2026-12-10,basics,6768,173,ok,
+2026-12-10,chaos,9746,361,ok,
+2026-12-10,chaos,9747,361,ok,
