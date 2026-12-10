@@ -203,8 +203,8 @@ class Round12Test(unittest.TestCase):
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
-        # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats only the visible cells while a filter
-        # hides rows: borders over B1:C6 with column C hidden leave C, and with B:C both hidden every cell is formatted
+        # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
+        # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
         from yc import ui
 
         ws = self.ws
@@ -218,6 +218,12 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("B3").Font.Size, 12)
         self.assertEqual(ws.Range("C3").Font.Size, 11)
         self.assertEqual(ws.Range("B2").Font.Size, 11)  # the row the filter hides
+        ws.Range("B2:D6").Select()
+        self.assertTrue(ui.command("ClearContents"))  # the data loss: C3:C6 were wiped
+        time.sleep(0.3)
+        self.assertEqual([ws.Range(f"C{r}").Value for r in range(3, 7)], [3.25, 4.25, 5.25, 6.25])
+        self.assertIsNone(ws.Range("D3").Value)
+        self.assertEqual(ws.Range("B2").Value, 20)
         ws.Columns("C").Hidden = False
         ws.Range("B:C").Select()
         self.assertTrue(ui.command("HideColumns"))
