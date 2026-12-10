@@ -983,3 +983,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,572,tool,none,kept,"no difference",
 2026-12-10,data_diff,941,tool,none,kept,"bubble layouts, regional times and date criteria (backlog)",
 2026-12-10,chaos,9674,real,crash,fixed,"resizing a chart's title, legend or plot area by a handle past the chart's edge gave std::clamp crossed bounds (a debug build stopped; undefined behavior in release)",scripts/chaos_seeds.txt
+2026-12-10,macro_diff,573,real,wrong-result,fixed,"the used range took hidden or sized rows under the cells only: row 1 hidden over A2:D3 left UsedRange at A2:D3 where Excel 16 makes it A1:D3 (7 layouts measured)",tests/unit/test_basics_dims.cpp
+2026-12-10,macro_diff,574,tool,none,kept,"no difference",
+2026-12-10,key_diff,7973,tool,none,kept,"a far click lands elsewhere (row heights by region); a dynamic array spilled past row 1,048,576 grows the sheet (kept)",
+2026-12-10,data_diff,942,tool,none,kept,"bubble layouts, regional times and Normal style (backlog)",

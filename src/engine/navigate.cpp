@@ -350,6 +350,9 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
     last = std::max(last, model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false));
     if (sized) last = std::max(last, sized1);
     r.r1 = static_cast<uint32_t>(std::min<int64_t>(last, s.row_limit - 1));
+    // above the cells too: row 1 hidden or 30 points high over A2:D3 makes it A1:D3 (Excel 16, measured 2026-12-10,
+    // macro_diff seed 573); only rows under them counted
+    if (sized && sized0 < static_cast<int64_t>(r.r0)) r.r0 = static_cast<uint32_t>(sized0);
     // (a column styled Normal counts too: Columns("E:F").Font.Bold = False under A1:B2 makes it A1:F2, measured)
     if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc >= 0) {
       r.c1 = std::max(r.c1, static_cast<uint32_t>(lc));

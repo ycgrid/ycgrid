@@ -1662,3 +1662,20 @@ TEST_CASE("Convert to Range of a table over the whole sheet keeps its look in a 
   CHECK(t.d.S(sh)->tables->empty());
   CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0)).bold);  // the header's look stays
 }
+
+TEST_CASE("The used range takes a hidden or sized row above the cells as well as under them") {
+  // Excel 16, measured 2026-12-10 (macro_diff seed 573): row 1 hidden or 30 points high over A2:D3 makes UsedRange
+  // A1:D3, row 6 hidden A2:D6; only rows under the cells counted
+  for (int how = 0; how < 3; ++how) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const char* a : {"A2", "D3"}) t.Set(a, "1");
+    const uint32_t row = how == 2 ? 5 : 0;
+    if (how == 1) t.d.SetRowHeight(sh, row, row, 40);
+    else t.d.HideRows(sh, row, row, true);
+    yc::core::Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    INFO(how);
+    CHECK(u == yctest::Doc::Range(how == 2 ? "A2:D6" : "A1:D3"));
+  }
+}
