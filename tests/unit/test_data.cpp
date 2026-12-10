@@ -513,3 +513,16 @@ TEST_CASE("feature walks f3-8, f1-35: Text to Columns splits a number as the for
   CHECK(u.N("A1") == 12);
   CHECK(u.N("B1") == 34);
 }
+
+TEST_CASE("feature walks f3-17, f8-14: Text to Columns reads a year-first date under MDY and DMY (Excel 16, measured 2026-12-10)") {
+  using yc::engine::TextToColumnsDate;
+  for (const int type : {3, 4}) {  // MDY, DMY
+    CAPTURE(type);
+    CHECK(TextToColumnsDate("2026-01-05", type) == "2026-01-05");
+    CHECK(TextToColumnsDate("2026-1-5", type) == "2026-01-05");
+    CHECK(TextToColumnsDate("2026/01/05", type) == "2026-01-05");
+  }
+  CHECK(TextToColumnsDate("12/31/2025", 3) == "2025-12-31");  // as before
+  CHECK(TextToColumnsDate("13/1/2026", 4) == "2026-01-13");
+  CHECK(TextToColumnsDate("1/2/2026", 3) == "2026-01-02");
+}

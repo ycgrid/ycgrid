@@ -403,6 +403,11 @@ std::string TextToColumnsDate(const std::string& field, int type) {
   for (const auto& n : nums) {
     if (n.size() > 4) return "";
   }
+  // a date written year first (2026-01-05, 2026/1/5) is read year, month, day under any order: a CSV's ISO dates in a
+  // column marked MDY or DMY (Excel 16, measured 2026-12-10; feature walks f3-17, f8-14 left them text)
+  if (nums[0].size() == 4 && yi != 0 && std::string_view(field).find_first_not_of("0123456789") != std::string_view::npos) {
+    yi = 0, mi = 1, di = 2;
+  }
   int64_t y = std::stoll(nums[static_cast<size_t>(yi)]);
   const int64_t m = std::stoll(nums[static_cast<size_t>(mi)]), d = std::stoll(nums[static_cast<size_t>(di)]);
   if (nums[static_cast<size_t>(yi)].size() <= 2) y += y < 30 ? 2000 : 1900;  // two-digit years, as Excel reads them
