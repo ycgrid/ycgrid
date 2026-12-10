@@ -800,6 +800,18 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
       std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
     }
   }
+  // and their hyperlinks, which go with the contents the merge empties (Excel 16, measured 2026-12-10: a link on B2
+  // under A1:B2 merged is gone; left there it rode along on later inserts; feature walk f9-47)
+  if (Sheet* ns = M(sheet); ns && !ns->links->empty()) {
+    auto in_blocks = [&](uint64_t k) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
+    };
+    if (std::any_of(ns->links->begin(), ns->links->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
+      NoteTouched();
+      std::erase_if(ns->links.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
+    }
+  }
   s = M(sheet);
   s->Touch(rect.r0, rect.c0);
   s->Touch(rect.r1, rect.c1);
