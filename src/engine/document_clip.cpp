@@ -4051,8 +4051,17 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     if (what.empty()) return true;  // by format only
     std::string text;
     bool apostrophe = false;
-    if (look_in_formulas) text = SearchedInput(*this, sheet, r, c, &apostrophe);
-    else {
+    uint32_t ar = 0, ac = 0;
+    if (look_in_formulas && !s->GetFormula(r, c) && ArrayMemberAt(sheet, r, c, &ar, &ac)) {
+      // the other cells of an array: a Ctrl+Shift+Enter array's hold its formula, a dynamic array's spilled values
+      // hold none (Excel 16, measured 2026-12-10: Find("2", LookIn:=xlFormulas) finds neither G3 of {=B2:B4*2} nor I3
+      // of =SEQUENCE(3); feature walk f2-14 found both)
+      const model::SpillRange* sp = s->SpillOf(ar, ac);
+      if (!sp || !sp->cse) return false;
+      text = GetFormulaA1(sheet, ar, ac);
+    } else if (look_in_formulas) {
+      text = SearchedInput(*this, sheet, r, c, &apostrophe);
+    } else {
       const Value& v = s->GetValue(r, c);
       if (v.IsEmpty()) return false;
       text = DisplayTextOf(v, wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))));

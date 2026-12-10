@@ -761,3 +761,24 @@ TEST_CASE("feature walk f2-12: a function YCGrid doesn't know keeps the case it 
   CHECK(t.Eval("LET(f,LAMBDA(x,x+1),F(2))") == "3");  // a LET variable is found whatever its case
   CHECK(t.Eval("LET(Sq,LAMBDA(n,n*n),sq(5))") == "25");
 }
+
+TEST_CASE("feature walk f2-14: Find in formulas reads an array's formula in its cells and no spilled value, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "3");
+  t.Set("B3", "1");
+  t.Set("B4", "2");
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("G2:G4"), "B2:B4*2", &err));
+  t.Set("I2", "=SEQUENCE(3)");
+  CHECK(t.N("G3") == 2);
+  CHECK(t.N("I3") == 2);
+  uint32_t r = 0, c = 0;
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 6, 4, 6}, "2", 0, 6, true, false, true, true, &r, &c));  // G1:G5
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, true, &r, &c));  // H1:I5
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, false, &r, &c));     // values: I3
+  CHECK((r == 2 && c == 8));
+  REQUIRE(t.d.Find(sh, Rect{0, 6, 4, 6}, "B2:B4", 0, 6, true, false, false, true, &r, &c));  // G2's formula, then G3's
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "SEQ", 0, 7, true, false, false, true, &r, &c));
+  CHECK((r == 1 && c == 8));
+}

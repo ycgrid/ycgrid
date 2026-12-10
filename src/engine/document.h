@@ -1241,6 +1241,9 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // a formula written as one of several areas fills no calculated column (Range("E2,E5").Formula: Excel 16, measured
+  // 2026-12-10, feature walk f2-21); set around the write
+  bool no_calc_fill = false;
   // the fills of FillDownShown / FillRightShown come from the UI: a filtered sheet's rows hidden by hand are skipped too
   bool ui_fill = false;
   // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
@@ -1683,6 +1686,9 @@ class Document : public formula::SheetResolver {
   bool LivePart(int32_t sheet, Rect* rect) const;
   // (r, c) is a cell of an array (a spill) whose anchor is in cycle_block_ (*anchor: it)
   bool CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* anchor) const;
+  // (r, c) is a cell of an array other than its anchor (a spill's or a Ctrl+Shift+Enter array's): its anchor, through
+  // the tile index
+  bool ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const;
   // a cell of rect is in cycle_block_ (*first: it)
   bool CycleBlockedIn(uint32_t sheet, const Rect& rect, uint64_t* first) const;
   bool stale_hit_ = false;               // the formula being calculated read a pending cell as it shows (only_sheet_)

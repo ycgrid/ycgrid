@@ -7030,10 +7030,14 @@ class _ListObjects:
     def Add(self, SourceType=1, Source=None, LinkSource=None, XlListObjectHasHeaders=xlGuess, Destination=None,  # noqa: N802,N803
             TableStyleName=None):
         """Create a table over Source (omitted: the selected cells, or the list around one selected cell)."""
+        as_selected = {}
         if Source is None:
             # the selected cells, the list around one (Excel 16, measured 2026-12-02)
             sel = Selection
-            rng = sel if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell() else ActiveCell._list_region()
+            if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell():
+                rng, as_selected = sel, {"as_selected": True}
+            else:
+                rng = ActiveCell._list_region()
         elif isinstance(Source, str):
             rng = _make_range(self._sheet, Source, None)
         else:
@@ -7044,7 +7048,7 @@ class _ListObjects:
         # xlGuess: YCGrid guesses as Excel does (the Create Table dialog's guess: a blank in the first two rows says no
         # header; text over a number below, or a first row formatted apart, says one)
         guess = {"guess": True} if XlListObjectHasHeaders == xlGuess else {}
-        t = _rq("table.add", sheet=self._sheet, rect=list(a), headers=headers, **guess, **({} if TableStyleName is None else {"style": str(getattr(TableStyleName, "Name", TableStyleName))}))
+        t = _rq("table.add", sheet=self._sheet, rect=list(a), headers=headers, **guess, **as_selected, **({} if TableStyleName is None else {"style": str(getattr(TableStyleName, "Name", TableStyleName))}))
         if not t:
             raise ApplicationDefinedError("A table can't be created here")
         return ListObject(self._sheet, t["id"])
@@ -8830,7 +8834,7 @@ class Range:
             arr._full = full  # whole lines read as far as the sheet holds something (see _set)
         return arr
 
-    def _set(self, kind, value):
+    def _set(self, kind, value, one_of_areas=False):
         a = self._a
         full = getattr(value, "_full", None)
         if full and isinstance(value, VArray) and value and len(self._areas) == 1 and full == (self._nrows(a), a[3] - a[1] + 1):
@@ -8863,11 +8867,11 @@ class Range:
                 top = _r1c1.r1c1_to_a1(rel, area[0], area[1], wrap=False)
                 if top.count("#REF!") == base and _r1c1.r1c1_to_a1(rel, r1, c1, wrap=False).count("#REF!") == base \
                         or (r1 - area[0] + 1) * (c1 - area[1] + 1) > 20000:
-                    Range._from(self._sheet, [area])._set(kind, top)
+                    Range._from(self._sheet, [area])._set(kind, top, one_of_areas=True)
                     continue
                 for r in range(area[0], r1 + 1):
                     for c in range(area[1], c1 + 1):
-                        Range._from(self._sheet, [(r, c, r, c)])._set(kind, _r1c1.r1c1_to_a1(rel, r, c, wrap=False))
+                        Range._from(self._sheet, [(r, c, r, c)])._set(kind, _r1c1.r1c1_to_a1(rel, r, c, wrap=False), one_of_areas=True)
             return
         rows, cols = self._nrows(a), a[3] - a[1] + 1
         payload = _to_wire_2d(value, rows, cols)
@@ -8878,16 +8882,17 @@ class Range:
                 payload = payload * rows
             if cols > 1 and all(len(r) == 1 for r in payload):
                 payload = [r * cols for r in payload]
+        extra = {"one_of_areas": True} if one_of_areas or len(self._areas) > 1 else {}
         for area in self._shown_areas():
             try:
-                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents)
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents, **extra)
             except FormulaError:
                 # what Excel enters all the same: a function's last parenthesis left open (=SUM(A1:A3) and R1C1
                 # (=R1C1, =RC[-1]) written as A1 (Excel 16, measured 2026-12-02)
                 fixed = _entered_formula(payload, area[0], area[1]) if isinstance(payload, str) else None
                 if fixed is None:
                     raise
-                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=fixed, events=Application.EnableEvents)
+                _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=fixed, events=Application.EnableEvents, **extra)
 
     @property
     def Value(self):  # noqa: N802
@@ -10640,6 +10645,20 @@ def Intersect(*Ranges):  # noqa: N802,N803
         cur = nxt
         if not cur:
             return None
+    # pieces of the same columns one under the other are one area (Excel 16, measured 2026-12-10: Intersect of A1:A2,A3:A4
+    # with A1:A9 is $A$1:$A$4, of B2,B3,B4 with B:B $B$2:$B$4; feature walk f1-5 kept each piece)
+    joined = True
+    while joined:
+        joined = False
+        for i, a in enumerate(cur):
+            for j, b in enumerate(cur):
+                if i != j and a[1] == b[1] and a[3] == b[3] and a[2] + 1 == b[0]:
+                    cur[i] = (a[0], a[1], b[2], a[3])
+                    del cur[j]
+                    joined = True
+                    break
+            if joined:
+                break
     return Range._from(sheet, cur)
 
 

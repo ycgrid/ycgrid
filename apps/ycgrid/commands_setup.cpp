@@ -315,6 +315,22 @@ void SyncCommandState(AppState& s) {
         gray("InsertRows");
         gray("DeleteRows");
       }
+      // nothing for them to act on: Clear and Reapply without a filter on the sheet, Show / Hide Detail without an
+      // outline, Add to Print Area without a print area (Excel 16, measured 2026-12-10: GetEnabledMso reads False and
+      // ExecuteMso raises; feature walk f4-11 ran them, and Add to Print Area set one)
+      if (const model::Sheet* fs = s.FocusSheet()) {
+        const bool filter = fs->autofilter->on ||
+                            std::any_of(fs->tables->begin(), fs->tables->end(), [](const model::Table& t) { return t.filter_button; });
+        if (!filter) {
+          gray("ClearFilter");
+          gray("ReapplyFilter");
+        }
+        if (fs->rows->MaxLevel() == 0 && fs->cols->MaxLevel() == 0) {
+          gray("ShowDetail");
+          gray("HideDetail");
+        }
+        if (!fs->page_setup->has_area) gray("AddToPrintArea");
+      }
       // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
       // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
       // columns into the table)

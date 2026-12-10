@@ -3034,9 +3034,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       struct SrcBits {  // restored even when the write throws: later changes must raise their events again
         Document& doc;
-        ~SrcBits() { doc.extra_src_bits = 0; }
+        ~SrcBits() {
+          doc.extra_src_bits = 0;
+          doc.no_calc_fill = false;
+        }
       } src_bits_guard{d};
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
+      d.no_calc_fill = p.GetBool("one_of_areas");
       const bool scalar = !vals || vals->t != MV::T::Array;
       auto cell = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar) return vals;
@@ -3202,7 +3206,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               for (const Rect& k : skip) {
                 std::vector<Rect> next;
                 for (const Rect& a : areas)
-                  for (const Rect& p : engine::SubtractRect(a, k)) next.push_back(p);
+                  for (const Rect& part : engine::SubtractRect(a, k)) next.push_back(part);
                 areas.swap(next);
               }
             }
@@ -3238,8 +3242,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
           // one row: each table column it writes one cell of takes the formula as a typed one does, a calculated
           // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
-          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more)
-          if (r.r0 == r.r1 && sb && !sb->tables->empty()) {
+          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more); one of several areas
+          // fills nothing either (Range("E2,E5").Formula keeps E3, E4 and E6, measured 2026-12-10; feature walk f2-21)
+          if (r.r0 == r.r1 && sb && !sb->tables->empty() && !p.GetBool("one_of_areas")) {
             for (uint32_t j = r.c0; j <= r.c1 && j < core::kMaxCols; ++j) {
               if (!covered(r.r0, j)) d.FillCalculatedColumn(sheet, r.r0, j, true);
             }
@@ -5347,7 +5352,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (engine::UsedArea(*ts, &used) && used.Intersects(rect)) {
             const Rect box{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
-            if (headers || !rect.Contains(engine::ListRegion(*d.wb().styles, *ts, box.r0, box.c0))) rect = box;
+            // the selection taken for a Source left out is the table as selected, its empty rows too (Excel 16, measured
+            // 2026-12-10: A1:C6 over data in A1:C4 makes $A$1:$C$6, A2:C6 $A$2:$C$7 with a header row added; feature
+            // walk f1-18 cut both to the data)
+            if (!p.GetBool("as_selected") && (headers || !rect.Contains(engine::ListRegion(*d.wb().styles, *ts, box.r0, box.c0)))) rect = box;
           } else {
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
           }

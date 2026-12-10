@@ -691,6 +691,68 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(ws.Range("A1").NumberFormat, '_($* #,##0.000_);_($* (#,##0.000);_($* "-"??_);_(@_)')
 
+    def test_intersect_joins_pieces_of_one_column_into_one_area(self):
+        # feature walk f1-5: Excel 16 (measured 2026-12-10) gives one area for each; YCGrid kept every piece
+        from yc.excel import Intersect
+
+        ws = self.ws
+        self.assertEqual(Intersect(ws.Range("A1:A2,A3:A4"), ws.Range("A1:A9")).Address, "$A$1:$A$4")
+        self.assertEqual(Intersect(ws.Range("B2,B3,B4"), ws.Range("B:B")).Address, "$B$2:$B$4")
+        self.assertEqual(Intersect(ws.Range("A1:D2,A3:C3,A4:B4,D4,A5:D6"), ws.Range("D3:E5")).Address, "$D$4:$D$5")
+        self.assertEqual(Intersect(ws.Range("A1:B2,D1:E2"), ws.Range("A1:E1")).Address, "$A$1:$B$1,$D$1:$E$1")
+
+    def test_filter_outline_and_print_area_commands_gray_with_nothing_to_act_on(self):
+        # feature walk f4-11: Excel 16 (measured 2026-12-10: GetEnabledMso False, ExecuteMso raises) grays Clear and
+        # Reapply without a filter, Show / Hide Detail without an outline and Add to Print Area without a print area
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r, r + 1, r + 2] for r in range(2, 7)]
+        ws.Range("B3").Select()
+        time.sleep(0.3)
+        for cmd in ("ClearFilter", "ReapplyFilter", "ShowDetail", "HideDetail", "AddToPrintArea"):
+            self.assertFalse(ui.command(cmd), cmd)
+        self.assertEqual(ws.PageSetup.PrintArea, "")
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">3")
+        ws.Rows("3:4").Group()
+        ws.PageSetup.PrintArea = "A1:B2"
+        ws.Range("B3").Select()
+        time.sleep(0.3)
+        for cmd in ("ReapplyFilter", "HideDetail", "ShowDetail", "AddToPrintArea", "ClearFilter"):
+            self.assertTrue(ui.command(cmd), cmd)
+
+    def test_a_formula_over_several_areas_of_a_calculated_column_writes_only_them(self):
+        # feature walk f2-21: Excel 16 (measured 2026-12-10) writes =ROW() into E2 and E5 and keeps =B3*2, =B4*2, =B6*2;
+        # YCGrid replaced the whole calculated column
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"]] + [[f"r{r}", r, r + 1, r + 2] for r in range(2, 7)]
+        ws.Range("A1").Value = "h0"
+        ws.Range("E1").Value = "e"
+        ws.Range("E2:E6").Formula = "=B2*2"
+        ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+        ws.Range("E2,E5").Formula = "=ROW()"
+        self.assertEqual([ws.Range(f"E{r}").Formula for r in range(2, 7)], ["=ROW()", "=B3*2", "=B4*2", "=ROW()", "=B6*2"])
+        ws.Range("A2:E2,A5:E5").Formula = "=COLUMN()"
+        self.assertEqual([ws.Range(f"E{r}").Formula for r in range(2, 7)], ["=COLUMN()", "=B3*2", "=B4*2", "=COLUMN()", "=B6*2"])
+
+    def test_a_table_added_without_a_source_takes_the_selection_as_it_is(self):
+        # feature walk f1-18: Excel 16 (measured 2026-12-10) makes the table over the selection with its empty rows: A1:C6
+        # over data in A1:C4 is $A$1:$C$6, A2:C6 is $A$2:$C$7 (no header guessed: one is added above); YCGrid cut both
+        from yc import excel
+
+        ws = self.ws
+        data = [["k", "v", "w"], ["a", 1, 2], ["b", 3, 4], ["c", 5, 6]]
+        ws.Range("A1:C4").Value = data
+        ws.Range("A1:C6").Select()
+        self.assertEqual(ws.ListObjects.Add().Range.Address, "$A$1:$C$6")
+        ws2 = excel.Worksheets.Add(After=ws)
+        ws2.Range("A1:C4").Value = data
+        ws2.Range("A2:C6").Select()
+        self.assertEqual(ws2.ListObjects.Add().Range.Address, "$A$2:$C$7")
+        ws3 = excel.Worksheets.Add(After=ws2)
+        ws3.Range("A1:C4").Value = data
+        self.assertEqual(ws3.ListObjects.Add(1, ws3.Range("A1:C6")).Range.Address, "$A$1:$C$4")  # a Source given is cut
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
