@@ -1190,7 +1190,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-14,real,wrong-result,open,"Text to Columns with a date column type (MDY / DMY) leaves year-first dates (2026-01-05, 2026/01/05) as text",
 2026-12-10,feature_walk,f8-15,real,wrong-result,open,"Text to Columns with DecimalSeparator "","" and ThousandsSeparator ""."" reads 1,234.5 as 1.2345; Excel leaves it text",
 2026-12-10,feature_walk,f8-16,real,wrong-result,open,Consolidate into a destination of several cells writes past it; Excel fills only the destination's rows,
-2026-12-10,feature_walk,f8-17,real,wrong-result,open,GoalSeek whose changing cell holds a formula (or whose goal cell holds no formula) returns False; Excel raises,
+2026-12-10,feature_walk,f8-17,real,wrong-result,fixed,GoalSeek whose changing cell holds a formula (or whose goal cell holds no formula) returns False; Excel raises,python:test_excel_macros (measured GoalSeek cases)
 2026-12-10,feature_walk,f8-18,real,wrong-result,open,A sheet AutoFilter beside a filtered table keeps the table's hidden rows hidden; Excel shows the rows the new filter passes,
 2026-12-10,feature_walk,f8-19,real,wrong-result,open,A second Subtotal (Replace:=False) by another column adds a second Grand Total row; Excel keeps one,
 2026-12-10,feature_walk,f8-20,real,cosmetic,open,"Subtotal with PageBreaks:=True puts no break after the grand total row; Excel does (3 breaks, YCGrid 2)",

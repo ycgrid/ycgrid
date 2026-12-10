@@ -9379,6 +9379,10 @@ class Range:
         """Change ChangingCell until this formula cell returns Goal; True when a solution was found."""
         a, c = self._a, ChangingCell._a
         r = _rq("whatif.goalseek", sheet=self._sheet, row=a[0], col=a[1], goal=float(Goal), ch_sheet=ChangingCell._sheet, ch_row=c[0], ch_col=c[1])
+        # a goal cell without a formula or a changing cell holding one raises, as Excel 16's "Reference isn't valid"
+        # (measured 2026-12-10; feature walk f8-17 returned False and the macro went on); not converging returns False
+        if r.get("error"):
+            raise ApplicationDefinedError(f"Reference isn't valid. {r['error']}")
         return bool(r["found"])
 
     def Table(self, RowInput=None, ColumnInput=None):  # noqa: N802,N803
