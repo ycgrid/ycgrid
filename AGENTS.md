@@ -290,6 +290,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `h:mm` set that way is a custom code there. The probes call in 0x409 (`en_us_dispatch` in data_diff.py and
   excel_diff.py, macro_diff's invoke); data_diff's 2,082 entry cases measured with LCID 0 turned 918 results round when
   measured again (feature walk f7-1). A probe of formats checks `NumberFormat` of a General cell reads `General`.
+  In 0x409 the built-ins still act in the region's form (Increase Decimal on `#,##0_);(#,##0)` gives `#,##0.0;-#,##0.0`
+  here): measured again, the 520 number-command cases with a time or date format were taken over only where the new
+  result is YCGrid's (82), the rest left to their `known` marks.
 - What Excel leaves in its cell editor (AutoSum's proposal) can't be read through COM, which refuses every call while
   a cell is edited: show the probe's own Excel (`Visible`, with the user's consent), run the command
   (`CommandBars.ExecuteMso`), read the formula bar through UI Automation (its TextPattern), then kill that Excel by
