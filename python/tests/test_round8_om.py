@@ -632,6 +632,28 @@ class RangeObjectModelRound8Test(unittest.TestCase):
         with self.assertRaises(yc.YcError):
             ws.Range("A2,4:4").Delete()  # whole rows with other cells
 
+    def test_autofilter_by_date_groups_as_recorded_macros_write_it(self):
+        # Excel 16, measured 2026-12-10 (feature walks f8-1, f3-20): Criteria2:=Array(level, date) shows the dates in that
+        # month (1), year (0), day (2) or hour (3); several pairs are or'ed
+        import datetime as dt
+
+        from yc.constants import xlFilterValues
+
+        ws = self.ws
+        days = [dt.datetime(2026, 1, 5), dt.datetime(2026, 2, 17), dt.datetime(2026, 2, 3), dt.datetime(2025, 12, 31),
+                dt.datetime(2026, 3, 1), dt.datetime(2025, 1, 5), dt.datetime(2026, 2, 17, 9, 30)]
+        cases = [((1, "2026/2/15"), [3, 4, 8]), ((1, "2/15/2026"), [3, 4, 8]), ((0, "2026/1/1"), [2, 3, 4, 6, 8]),
+                 ((2, "2026/1/5"), [2]), ((1, "2026/1/1", 1, "2026/3/1"), [2, 6]), ((3, "2026/2/17 9:00"), [8])]
+        for crit, shown in cases:
+            ws.Range("A1:H30").Clear()
+            ws.Range("A1").Value = "D"
+            for i, d in enumerate(days):
+                ws.Range(f"A{i + 2}").Value = d
+            ws.Range("A1:A8").AutoFilter(Field=1, Operator=xlFilterValues, Criteria2=list(crit))
+            self.assertEqual([r for r in range(2, 9) if not ws.Rows(r).Hidden], shown, crit)
+            ws.AutoFilterMode = False
+        ws.Range("A1:H30").Clear()
+
     def test_clearing_the_header_row_of_an_autofilter_ends_it(self):
         # Excel 16, measured 2026-12-10 (feature walk f2-19): Range("A1:E1").ClearContents and Rows("1:2").ClearContents end
         # the sheet's AutoFilter and show its rows; one header cell cleared keeps it
