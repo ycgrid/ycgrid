@@ -95,14 +95,20 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   const EV range = ev.Eval(call.kids[0]);
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
-  // when the criterion doesn't match blanks only non-blank cells need visiting
+  // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
+  // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
+  // 1048572 beside four values, and COUNTIF(A:A,"<>AAPL") counts them too; feature walk f6-4)
   const bool needs_blank = cr.Match(Value());
-  if (!needs_blank && range.k == EV::K::Range) {
-    ev.host().ForEachCell(range.r.sheet, ev.ClampRect(range.r.sheet, range.r.rect), [&](uint32_t, uint32_t, const Value& v) {
+  if (range.k == EV::K::Range && range.r.sheet2 < 0) {
+    const core::Rect r = ev.ClampRect(range.r.sheet, range.r.rect);
+    uint64_t filled = 0;
+    ev.host().ForEachCell(range.r.sheet, r, [&](uint32_t, uint32_t, const Value& v) {
+      if (v.IsEmpty()) return true;
+      ++filled;
       if (cr.Match(v)) ++n;
       return true;
     });
-    return Num(static_cast<double>(n));
+    return Num(static_cast<double>(n) + (needs_blank ? static_cast<double>(r.Count() - filled) : 0.0));
   }
   auto a = ev.ToArray(range);
   if (!a) return Er(Err::Num);
@@ -112,15 +118,24 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   return Num(static_cast<double>(n));
 }
 
-bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, Value* err) {
+// past: the cells each range has past the rows its array keeps (whole columns cut to their data, all alike), when every
+// criterion takes an empty cell: they are rows every criterion passes (COUNTIFS(A:A,"",B:B,"") counts them, Excel 16)
+bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, Value* err, uint64_t* past = nullptr) {
   size_t n = 0;
+  uint64_t cut = UINT64_MAX;
+  bool blanks = true;
   for (int i = first; i + 1 < Argc(call); i += 2) {
-    auto a = ev.ToArray(ev.Eval(call.kids[static_cast<size_t>(i)]));
+    const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
+    auto a = ev.ToArray(e);
     if (!a) {
       *err = Value::Error(Err::Num);
       return false;
     }
     const Criteria cr = ParseCriteria(ev.Scalar(call.kids[static_cast<size_t>(i + 1)]));
+    const uint64_t left = e.k == EV::K::Range && e.r.sheet2 < 0 ? ev.ClampRect(e.r.sheet, e.r.rect).Count() - a->v.size() : 0;
+    cut = cut == UINT64_MAX || cut == left ? left : 0;
+    blanks = blanks && cr.Match(Value());
+    if (past) *past = blanks && cut != UINT64_MAX ? cut : 0;
     if (ok->empty()) {
       ok->assign(a->v.size(), 1);
       n = a->v.size();
@@ -138,8 +153,9 @@ bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, 
 EV FCountIfs(Evaluator& ev, const Node& call) {
   std::vector<char> ok;
   Value err;
-  if (!IfsMask(ev, call, 0, &ok, &err)) return EV::S(err);
-  return Num(static_cast<double>(std::count(ok.begin(), ok.end(), 1)));
+  uint64_t past = 0;
+  if (!IfsMask(ev, call, 0, &ok, &err, &past)) return EV::S(err);
+  return Num(static_cast<double>(std::count(ok.begin(), ok.end(), 1)) + static_cast<double>(past));
 }
 
 // values by mask: kind 0 average, 1 max, 2 min

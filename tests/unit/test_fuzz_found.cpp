@@ -943,6 +943,32 @@ TEST_CASE("calc_fuzz seed 3022: a binary search over a whole column, as Excel 16
   }
 }
 
+TEST_CASE("feature walk f6-4: COUNTIF and COUNTIFS over whole columns count the empty cells past the data") {
+  // Excel 16, measured 2026-12-10: A1:B5 Sym/Px, AAPL/190.5, MSFT/410.25, (blank)/5, AAPL/191
+  yctest::Doc t;
+  const char* a[] = {"Sym", "AAPL", "MSFT", "", "AAPL"};
+  const char* b[] = {"Px", "190.5", "410.25", "5", "191"};
+  for (int i = 0; i < 5; ++i) {
+    if (*a[i]) REQUIRE(t.Set(("A" + std::to_string(i + 1)).c_str(), a[i]));
+    REQUIRE(t.Set(("B" + std::to_string(i + 1)).c_str(), b[i]));
+  }
+  REQUIRE(t.Set("D1", "=COUNTIF(A:A,\"<>AAPL\")"));
+  REQUIRE(t.Set("D2", "=COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D3", "=COUNTIFS(A:A,\"\",B:B,\"\")"));
+  REQUIRE(t.Set("D4", "=ROWS(A:A)-COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D5", "=COUNTIF(A1:A10,\"\")"));
+  REQUIRE(t.Set("D6", "=COUNTIFS(A:A,\"AAPL\",B:B,\">191\")"));
+  REQUIRE(t.Set("D7", "=COUNTIF(A2:A1048576,\"\")"));
+  t.d.Recalc();
+  CHECK(t.N("D1") == 1048574);
+  CHECK(t.N("D2") == 1048572);
+  CHECK(t.N("D3") == 1048571);
+  CHECK(t.N("D4") == 4);
+  CHECK(t.N("D5") == 6);
+  CHECK(t.N("D6") == 0);
+  CHECK(t.N("D7") == 1048572);
+}
+
 TEST_CASE("feature walk f6-1: XLOOKUP over whole columns and rows, as Excel 16 (measured 2026-12-10)") {
   yctest::Doc t;
   REQUIRE(t.Set("A1", "Sym"));
