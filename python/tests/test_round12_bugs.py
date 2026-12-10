@@ -1286,8 +1286,8 @@ class Round12Test(unittest.TestCase):
                 self.assertEqual("=SUM(B4:C4)", ws.Range("D4").Formula)
 
 
-class HistogramTest(unittest.TestCase):
-    """feature walk f12-8: yc.plot's hist with bins="scott" over a NaN or an infinity crashed YCGrid on the next frame."""
+class PlotInputsTest(unittest.TestCase):
+    """What a plot is given never ends YCGrid: a histogram over a NaN (f12-8), a printf format or a colormap (f14-1, f14-2)."""
 
     def test_a_histogram_over_a_missing_value_draws(self):
         from yc import plot, ui
@@ -1303,6 +1303,24 @@ class HistogramTest(unittest.TestCase):
                 self.assertIsNone(proc.poll())
                 self.assertTrue(ui.ping())
                 f.close()
+            # feature walks f14-1, f14-2: a fmt of "%s" and a colormap past ImPlot's ended YCGrid; Python refuses both now,
+            # and the drawing doesn't take them either when they come past it
+            import re
+
+            real_fmt, real_style = plot._ONE_NUMBER_FORMAT, plot._style
+            plot._ONE_NUMBER_FORMAT = re.compile(r"(?s).*")
+            plot._style = lambda kw: {**real_style({k: v for k, v in kw.items() if k != "cmap"}), "cmap": 999}
+            try:
+                f = plot.figure("fmt")
+                f[0].heatmap([[1.0, 2.0], [3.0, 4.0]], fmt="%s")
+                f[0].line([1, 2, 3], [1, 2, 3], tag=True, fmt="%n")
+            finally:
+                plot._ONE_NUMBER_FORMAT, plot._style = real_fmt, real_style
+            time.sleep(1)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(ui.ping())
+            f.close()
         finally:
             proc.kill()
             proc.wait(60)

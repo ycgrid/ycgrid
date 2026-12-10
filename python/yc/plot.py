@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import itertools
 import math
+import re
 from typing import Iterable, Optional, Sequence
 
 from ._conn import YcError, current as _conn
@@ -224,6 +225,9 @@ class Item:
         _conn().request("plot.item", {"fig": self.ax.fig.id, "ax": self.ax.index, "item": self.id, "op": "remove"})
 
 
+_ONE_NUMBER_FORMAT = re.compile(r"[^%]*%[-+ #0]*[0-9]{0,3}(\.[0-9]{0,3})?[eEfFgGaA][^%]*")
+
+
 def _style(kw: dict) -> dict:
     out = {}
     for k, v in kw.items():
@@ -236,9 +240,16 @@ def _style(kw: dict) -> dict:
         elif k == "cmap":
             # ImPlot's maps by number; YCGrid's own ("pnl": loss green, zero black, profit red; "pnl_light") by name
             name = str(v).lower()
+            if isinstance(v, int) and not 0 <= v < 16:  # one of ImPlot's maps: 999 read past its table (f14-2, a crash)
+                raise YcError(f"cmap {v!r} is no colormap: use a name such as 'viridis' or a number from 0 to 15", 1004, "E_ARG")
             out["cmap"] = v if isinstance(v, int) else (name if name in ("pnl", "pnl_light") else _CMAPS.get(name, 4))
-        elif k in ("label", "text", "downsample", "fmt"):
-            out["text" if k == "fmt" else k] = str(v)
+        elif k == "fmt":
+            # printf with one number: "%s" or "%n" read it as a pointer and ended YCGrid (feature walk f14-1)
+            if not _ONE_NUMBER_FORMAT.fullmatch(str(v).replace("%%", "")):
+                raise YcError(f"fmt must hold one number format such as '%.2f' or '%g', not {v!r}", 1004, "E_ARG")
+            out["text"] = str(v)
+        elif k in ("label", "text", "downsample"):
+            out[k] = str(v)
         elif k in ("bins", "capacity", "rows", "cols"):
             out[k] = int(v)
         else:

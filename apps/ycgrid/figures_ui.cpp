@@ -374,6 +374,31 @@ ImU32 Argb(uint32_t argb) {
   return IM_COL32((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, (argb >> 24) & 0xFF ? (argb >> 24) & 0xFF : 255);
 }
 
+// a plot's fmt goes to printf with one double: only a text with exactly one conversion of a number (e f g a, with
+// flags, a width and a precision of up to three digits; %% as itself) is taken, else the default. "%s" or "%n" from
+// Python read the double as a pointer and ended YCGrid (feature walk f14-1)
+bool OneNumberFormat(const std::string& f) {
+  int conversions = 0;
+  for (size_t i = 0; i < f.size(); ++i) {
+    if (f[i] != '%') continue;
+    if (++i < f.size() && f[i] == '%') continue;
+    while (i < f.size() && f[i] != '\0' && std::strchr("-+ #0", f[i])) ++i;
+    for (int d = 0; i < f.size() && std::isdigit(static_cast<unsigned char>(f[i])); ++i) {
+      if (++d > 3) return false;
+    }
+    if (i < f.size() && f[i] == '.') {
+      ++i;
+      for (int d = 0; i < f.size() && std::isdigit(static_cast<unsigned char>(f[i])); ++i) {
+        if (++d > 3) return false;
+      }
+    }
+    if (i >= f.size() || f[i] == '\0' || !std::strchr("eEfFgGaA", f[i])) return false;
+    ++conversions;
+  }
+  return conversions == 1;
+}
+const char* NumberFormatOr(const std::string& f, const char* fallback) { return !f.empty() && OneNumberFormat(f) ? f.c_str() : fallback; }
+
 // rects: many rectangles in data coordinates, each with its color and text (footprint, volume profile, zones)
 void DrawRects(const PlotItem& it, const char* label) {
   const auto& x0 = ColOf(it, "x0");
@@ -396,7 +421,7 @@ void DrawRects(const PlotItem& it, const char* label) {
   ImDrawList* dl = ImPlot::GetPlotDrawList();
   const ImU32 fill = it.color ? Argb(it.color) : IM_COL32(77, 128, 230, 150);
   const ImU32 edge = Argb(it.edge);
-  const char* fmt = it.text.empty() ? "%g" : it.text.c_str();
+  const char* fmt = NumberFormatOr(it.text, "%g");
   const bool has_text = !it.labels.empty() || !v.empty();
   const float th = ImGui::GetTextLineHeight();
   for (size_t i = 0; i < n; ++i) {
@@ -879,7 +904,7 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
     if (it.tag && n > 0 && std::isfinite(y[static_cast<size_t>(n - 1)])) {  // the last value on the y axis
       const ImVec4 c = it.color ? Col(it.color) : ImPlot::GetLastItemColor();
       char tag[96];
-      std::snprintf(tag, sizeof(tag), it.text.empty() ? "%g" : it.text.c_str(), y[static_cast<size_t>(n - 1)]);
+      std::snprintf(tag, sizeof(tag), NumberFormatOr(it.text, "%g"), y[static_cast<size_t>(n - 1)]);
       QueueTagY(y[static_cast<size_t>(n - 1)], c, tag);
     }
   } else if (it.kind == "scatter") {
@@ -949,7 +974,7 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
     }
     if (it.tag) {  // each value on its axis: "STOP 23,074"
       const ImVec4 c = it.color ? Col(it.color) : ImPlot::GetLastItemColor();
-      const char* fmt = it.text.empty() ? "%g" : it.text.c_str();
+      const char* fmt = NumberFormatOr(it.text, "%g");
       for (double val : v) {
         char num[64];
         std::snprintf(num, sizeof(num), fmt, val);
@@ -979,7 +1004,7 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
       ImPlot::PushColormap(static_cast<ImPlotColormap>(it.cmap));
       const size_t ncell = static_cast<size_t>(it.rows) * static_cast<size_t>(it.cols_n);
       const bool labels = ncell <= 400;
-      const char* fmt = it.text.empty() ? "%.2f" : it.text.c_str();
+      const char* fmt = NumberFormatOr(it.text, "%.2f");
       const bool has_nan = std::any_of(z.begin(), z.begin() + static_cast<std::ptrdiff_t>(ncell), [](double v) { return !std::isfinite(v); });
       // cell c, r covers [x0 + c * cw, x0 + (c + 1) * cw] x [y0 + (rows - r - 1) * ch, ...] (row 0 at the top)
       const double x0 = it.has_extent ? it.extent[0] : 0.0, y0b = it.has_extent ? it.extent[2] : 0.0;
@@ -1156,7 +1181,9 @@ void ApplyStyle(PlotItem& it, const MV& p) {
   if (p.Has("bar_width")) it.bar_width = p.GetDouble("bar_width");
   if (p.Has("ref")) it.ref = p.GetDouble("ref");
   if (p.Has("text")) it.text = p.GetStr("text");
-  if (const MV* cm = p.Get("cmap")) it.cmap = cm->t == MV::T::Str ? PlotColormapByName(cm->s) : static_cast<int>(cm->Num());
+  if (const MV* cm = p.Get("cmap")) it.cmap = cm->t == MV::T::Str ? PlotColormapByName(cm->s) : static_cast<int>(std::clamp(cm->Num(), -1.0, 1e6));
+  // a colormap ImPlot has (999 or -1 read past its table: feature walk f14-2, a crash); else the default
+  if (it.cmap < 0 || it.cmap >= ImPlot::GetColormapCount()) it.cmap = 0;
   if (p.Has("capacity")) it.capacity = static_cast<size_t>(std::max<int64_t>(0, p.GetInt("capacity")));
   if (p.Has("downsample")) it.downsample = p.GetStr("downsample", "minmax");
   if (p.Has("rows")) it.rows = static_cast<int>(p.GetInt("rows"));
