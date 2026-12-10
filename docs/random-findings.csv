@@ -1281,7 +1281,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f11-4,real,wrong-result,open,Series.Values / XValues / Points.Count include the rows a chart doesn't plot (hidden or filtered rows),
 2026-12-10,feature_walk,f11-5,real,refusal,open,"Setting a series' ChartType to Bar or Pie in a column / bar chart raises ""Only line, column, area and XY scatter series combine in one chart""",
 2026-12-10,feature_walk,f11-6,real,cosmetic,open,"Chart title and legend after a change of the data: PlotBy loses the title, SetSourceData adds a legend, a pie of two series titled ""Chart Title""",
-2026-12-10,feature_walk,f11-7,real,refusal,open,PivotField.PivotItems / VisibleItems / HiddenItems and PivotTable.PivotFields are no collections: `.PivotItems.Count` raises,
+2026-12-10,feature_walk,f11-7,real,refusal,fixed,PivotField.PivotItems / VisibleItems / HiddenItems and PivotTable.PivotFields are no collections: `.PivotItems.Count` raises,python:test_live_gaps.PivotTest.test_pivot_fields_and_items_are_collections_macros_loop_over
 2026-12-10,feature_walk,f11-8,real,wrong-result,open,"Range.Group(Start:=True, End:=True) on a PivotTable's date labels groups the dates as numbers by 10; Range.Ungroup there raises",
 2026-12-10,feature_walk,f11-9,real,cosmetic,open,Days grouping in a PivotTable: the last group's label runs past the field's end,
 2026-12-10,feature_walk,f11-10,real,wrong-result,open,PivotTable.RefreshTable right after a formula is written into the source uses the cell's old value,

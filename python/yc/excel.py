@@ -4215,19 +4215,10 @@ class _DataPivotField:
         d["values_on_rows"] = int(v) == xlRowField
         self._pt._put(d)
 
-    def PivotItems(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotItems(self):  # noqa: N802
         caps = list(self._pt._get().get("captions", []))
-        items = [_DataPivotItem(self, c) for c in caps]
-        if Index is None:
-            return items
-        if isinstance(Index, int):
-            if not 1 <= Index <= len(items):
-                raise SubscriptOutOfRangeError("PivotItems index out of range")
-            return items[Index - 1]
-        for it in items:
-            if it.Name.lower() == str(Index).lower():
-                return it
-        raise SubscriptOutOfRangeError(f"PivotItem not found: {Index}")
+        return _PivotFieldList([_DataPivotItem(self, c) for c in caps], "PivotItems")
 
 
 class _DataPivotItem:
@@ -4470,19 +4461,10 @@ class PivotField:
         c = _CalculatedItems(self)
         return c if Index is None else c.Item(Index)
 
-    def PivotItems(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotItems(self):  # noqa: N802
         pairs = _rq("pivot.items", sheet=self._pt._sheet, name=self._pt._name, field=self._index(), display=True)
-        items = [PivotItem(self, n, shown) for n, shown in pairs]
-        if Index is None:
-            return items
-        if isinstance(Index, int):
-            if not 1 <= Index <= len(items):
-                raise SubscriptOutOfRangeError("PivotItems index out of range")
-            return items[Index - 1]
-        for it in items:
-            if it.Name.lower() == str(Index).lower() or it.SourceName.lower() == str(Index).lower():
-                return it
-        raise SubscriptOutOfRangeError(f"PivotItem not found: {Index}")
+        return _PivotFieldList([PivotItem(self, n, shown) for n, shown in pairs], "PivotItems")
 
     @property
     def Value(self):  # noqa: N802
@@ -4526,11 +4508,11 @@ class PivotField:
 
     @property
     def VisibleItems(self):  # noqa: N802
-        return [it for it in self.PivotItems() if it.Visible]
+        return _PivotFieldList([it for it in self.PivotItems() if it.Visible], "PivotItems")
 
     @property
     def HiddenItems(self):  # noqa: N802
-        return [it for it in self.PivotItems() if not it.Visible]
+        return _PivotFieldList([it for it in self.PivotItems() if not it.Visible], "PivotItems")
 
     # ---- AutoShow: the top or bottom items by a data field (the field's value filter) ----
     def AutoShow(self, Type, Range=None, Count=None, Field=None):  # noqa: N802,N803
@@ -5006,8 +4988,14 @@ class PivotField:
 
 
 class _PivotFieldList:
-    def __init__(self, items):
+    """PivotFields or PivotItems as Excel returns them: a collection with Count and Item, callable (Coll(i) is its Item,
+    Coll() itself), so `For i = 1 To pf.PivotItems.Count` loops work (feature walk f11-7: they raised). find: a lookup
+    of a name the items don't have (a data field by its caption)."""
+
+    def __init__(self, items, what="PivotFields", find=None):
         self._items = items
+        self._what = what
+        self._find = find
 
     @property
     def Count(self):  # noqa: N802
@@ -5016,12 +5004,18 @@ class _PivotFieldList:
     def Item(self, Index):  # noqa: N802,N803
         if isinstance(Index, int):
             if not 1 <= Index <= len(self._items):
-                raise SubscriptOutOfRangeError("PivotFields index out of range")
+                raise SubscriptOutOfRangeError(f"{self._what} index out of range")
             return self._items[Index - 1]
         for f in self._items:
-            if f.Name.lower() == str(Index).lower() or f.SourceName.lower() == str(Index).lower():
+            if f.Name.lower() == str(Index).lower() or getattr(f, "SourceName", f.Name).lower() == str(Index).lower():
                 return f
-        raise SubscriptOutOfRangeError(f"PivotField not found: {Index}")
+        found = self._find(Index) if self._find else None
+        if found is not None:
+            return found
+        raise SubscriptOutOfRangeError(f"{self._what[:-1]} not found: {Index}")
+
+    def __getitem__(self, i):
+        return self._items[i]
 
     def __call__(self, *args, **kwargs):
         # like Excel: Coll(Index) is Coll.Item(Index), Coll() is the collection itself
@@ -6038,22 +6032,21 @@ class PivotTable:
     def Parent(self):  # noqa: N802
         return Worksheet(self._sheet)
 
-    def PivotFields(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotFields(self):  # noqa: N802
         d = self._get()
-        lst = _PivotFieldList([PivotField(self, n) for n in d["fields"]])
-        if Index is None:
-            return lst
-        try:
-            return lst.Item(Index)
-        except SubscriptOutOfRangeError:
+
+        def data_field(index):
             # a data field by its caption, as recorded macros write PivotFields("Sum of Sales").NumberFormat (Excel 16
             # finds it, measured; gaps_fuzz found YCGrid raising)
-            if isinstance(Index, str):
+            if isinstance(index, str):
                 for i, e in enumerate(d["data"]):
                     f = PivotField(self, d["fields"][e["field"]], i)
-                    if f.Name.lower() == Index.lower():
+                    if f.Name.lower() == index.lower():
                         return f
-            raise
+            return None
+
+        return _PivotFieldList([PivotField(self, n) for n in d["fields"]], "PivotFields", data_field)
 
     def _axis_fields(self, key):
         d = self._get()

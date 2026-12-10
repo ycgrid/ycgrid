@@ -480,6 +480,28 @@ class PivotTest(_Base):
         pt.AddDataField(pt.PivotFields("Sales"), "Sum of Sales", excel.xlSum)
         return dst, pt
 
+    def test_pivot_fields_and_items_are_collections_macros_loop_over(self):
+        """Feature walk f11-7: `For i = 1 To pf.PivotItems.Count` and `pt.PivotFields.Count` raised (Excel 16: 3 items,
+        2 visible after one is hidden, 4 fields; measured)."""
+        from yc import excel
+
+        dst, pt = self.make()
+        pf = pt.PivotFields("Region")
+        self.assertEqual(pf.PivotItems.Count, 3)
+        self.assertEqual(pf.PivotItems().Count, 3)
+        self.assertEqual(pt.PivotFields.Count, 4)
+        self.assertEqual(pt.PivotFields().Count, 4)
+        for i in range(1, pf.PivotItems.Count + 1):
+            if pf.PivotItems(i).Name == "North":
+                pf.PivotItems(i).Visible = False
+        self.assertEqual(pf.VisibleItems.Count, 2)
+        self.assertEqual(pf.HiddenItems.Count, 1)
+        self.assertEqual(pf.HiddenItems(1).Name, "North")
+        self.assertEqual(sorted(it.Name for it in pf.PivotItems), ["East", "North", "West"])
+        self.assertEqual(pt.PivotFields("Sum of Sales").Name, "Sum of Sales")
+        with self.assertRaises(excel.SubscriptOutOfRangeError):
+            pf.PivotItems(9)
+
     def test_report_areas_and_cells_as_excel_measures_them(self):
         from yc import excel
 
