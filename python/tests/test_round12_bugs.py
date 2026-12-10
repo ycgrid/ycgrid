@@ -202,6 +202,25 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_keys_change_no_cell_while_the_window_is_hidden(self):
+        # feature walk f10-14: View > Hide leaves no sheet on the screen; Ctrl+D and Ctrl+B changed the hidden cells
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("C4").Value = 10
+        ws.Range("C5").Value = 5
+        ws.Range("C5").Select()
+        ui.command("HideWindow")
+        try:
+            time.sleep(0.3)
+            self.keys("m:800,600|w:3|k:c-D|w:5|k:c-B|w:5")
+            self.assertEqual(ws.Range("C5").Value, 5)
+            self.assertFalse(ws.Range("C5").Font.Bold)
+        finally:
+            excel.ActiveWindow.Visible = True
+            time.sleep(0.2)
+            ws.Range("C4:C5").Clear()
+
     def test_scroll_area_leaves_a_selection_made_by_code_alone(self):
         # feature walk f9-32: Excel 16 (measured 2026-12-10) limits only what a person reaches; code selects E10 and
         # Selection.Value writes E10. YCGrid clamped the selection every frame and wrote C5.
