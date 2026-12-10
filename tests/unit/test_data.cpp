@@ -656,3 +656,40 @@ TEST_CASE("feature walks f9-48, f2-25: cells deleted that reach a rule's far edg
   CHECK(after(c3d5, Rect{3, 3, 4, 3}, true) == V{c3d5});             // D4:D5 up
   CHECK(after(c3d5, Rect{3, 2, 3, 4}, true) == V{Rect{2, 2, 3, 3}});  // C4:E4 up: C3:D4
 }
+
+TEST_CASE("feature walks f2-29, f1-30: a filter criterion decides every row of the list, and showing all shows them all (Excel 16, measured 2026-12-10)") {
+  auto list = [](yctest::Doc& t) {
+    const char* a[] = {"h1", "b", "a", "c", "a", "a"};
+    for (int r = 0; r < 6; ++r) {
+      t.Set(("A" + std::to_string(r + 1)).c_str(), a[r]);
+      t.Set(("B" + std::to_string(r + 1)).c_str(), std::to_string(r));
+    }
+  };
+  auto hidden = [](yctest::Doc& t, uint32_t r) { return t.d.S(t.sheet())->rows->IsHidden(r); };
+  yc::model::FilterColumn fc;
+  fc.kind = 1;
+  fc.values = {"a"};
+  {
+    yctest::Doc t;
+    list(t);
+    t.d.HideRows(t.sheet(), 2, 3, true);  // rows 3:4 by hand
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 5, 1}));
+    CHECK(hidden(t, 2));  // no criterion: the rows hidden by hand stay
+    t.d.SetFilterColumn(t.sheet(), fc);
+    CHECK(hidden(t, 1));        // b
+    CHECK_FALSE(hidden(t, 2));  // a, hidden by hand before: shown
+    CHECK(hidden(t, 3));        // c
+    t.d.ShowAllData(t.sheet());
+    for (uint32_t r = 1; r <= 5; ++r) CHECK_FALSE(hidden(t, r));
+  }
+  {
+    // rows hidden by a script after the filter are shown by ShowAllData too
+    yctest::Doc t;
+    list(t);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 5, 1}));
+    t.d.SetFilterColumn(t.sheet(), fc);
+    t.d.HideRows(t.sheet(), 1, 5, true);
+    t.d.ShowAllData(t.sheet());
+    for (uint32_t r = 1; r <= 5; ++r) CHECK_FALSE(hidden(t, r));
+  }
+}

@@ -777,6 +777,21 @@ void Document::ShowAllData(uint32_t sheet) {
     lo = std::min(lo, r);
     hi = std::max(hi, r);
   }
+  // a filter with a criterion owns every row of its list: showing all shows the rows hidden by hand or by an outline
+  // too (Excel 16, measured 2026-12-10: Rows(4) hidden, a criterion, ShowAllData shows row 4; feature walks f1-30,
+  // f2-29); a filter without one leaves them
+  if (!af.columns.empty() && af.range.r1 > af.range.r0) {
+    const uint32_t r0 = af.range.r0 + 1, r1 = FilterLastRow(*s, af.range);
+    std::vector<uint32_t> shown;
+    for (const auto& e : s->rows->Entries()) {
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) shown.push_back(static_cast<uint32_t>(e.index));
+    }
+    for (const uint32_t r : shown) {
+      d.Hide(r, false);
+      lo = std::min(lo, r);
+      hi = std::max(hi, r);
+    }
+  }
   af.hidden.clear();
   af.columns.clear();
   if (lo <= hi) MarkChanged(sheet, Rect{lo, 0, hi, core::kMaxCols - 1}, kSrcCalc | kSrcNoEvents);
@@ -1104,11 +1119,18 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
         };
         total_row = f && calls(f->root);
       });
+      // a criterion decides every row of the list: one that passes is shown though a person or an outline hid it, one
+      // that fails is the filter's to show again (Excel 16, measured 2026-12-10: rows 3:4 hidden, a criterion row 3
+      // passes shows row 3; ShowAllData then shows row 4 too; feature walk f2-29 left both hidden)
+      const bool owns = !af.columns.empty();
       for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
         if (total_row && r == rg.r1) continue;
-        if (!test.Passes(r) && !s->rows->IsHidden(r)) {
-          d.Hide(r, true);
+        const bool passes = test.Passes(r), hidden = s->rows->IsHidden(r);
+        if (!passes && (!hidden || owns)) {
+          if (!hidden) d.Hide(r, true), note(r);
           af.hidden[r] = 0;
+        } else if (passes && hidden && owns && !FilterHidRow(*s, r)) {
+          d.Hide(r, false);
           note(r);
         }
       }

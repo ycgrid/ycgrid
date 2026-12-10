@@ -1085,7 +1085,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f2-24,real,cosmetic,open,"small reads that differ (cosmetic, grouped)",
 2026-12-10,feature_walk,f2-25,real,wrong-result,fixed,A cell of a one-column validation / conditional-format range deleted with Shift:=xlToLeft loses the rule; Excel keeps the rule on that cell,unit:feature walks f9-48, f2-25; python:test_excel_macros (20 measured layouts)
 2026-12-10,feature_walk,f2-27,real,wrong-result,open,AutoFill with Type:=xlFillValues doesn't carry the source's data validation; Excel's does,
-2026-12-10,feature_walk,f2-29,real,wrong-result,open,"An AutoFilter criterion leaves rows hidden by hand (or by a collapsed outline) hidden even when they pass, and ShowAllData / removing the filter keeps them hidden; Excel's filter decides every row of the list",
+2026-12-10,feature_walk,f2-29,real,wrong-result,fixed,"An AutoFilter criterion leaves rows hidden by hand (or by a collapsed outline) hidden even when they pass, and ShowAllData / removing the filter keeps them hidden; Excel's filter decides every row of the list",unit:feature walks f2-29, f1-30
 2026-12-10,data_diff,f3-4,real,wrong-result,fixed,Fill Series (Growth) with a Stop value from a negative start fills the wrong way: -100 by 0.5 up to -1 fills nothing,unit:feature walk f3-4
 2026-12-10,data_diff,f3-5,real,wrong-result,fixed,"A ""Cell Value equal to FALSE"" rule doesn't highlight blank cells, and ""less than FALSE"" does (Excel reads a blank as FALSE there)",unit:feature walks f3-5, f3-6
 2026-12-10,data_diff,f3-6,real,cosmetic,fixed,"The duplicate / unique values rule takes `~` as an escape: `~` beside `=""""` counts as a duplicate, `~~` beside `~` too",unit:feature walks f3-5, f3-6
