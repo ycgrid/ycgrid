@@ -1054,7 +1054,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-23,real,wrong-result,open,A table made over rows whose formula column ends in blanks treats it as a calculated column: ListRows.Add writes the formula into the new row,
 2026-12-10,feature_walk,f1-24,real,wrong-result,fixed,"Remove Duplicates breaks the conditional formats of the list: a rule on the column shrinks to its last cell, a rule on the first row goes",unit:feature walk f1-24
 2026-12-10,feature_walk,f1-26,real,wrong-result,open,A table over part of the AutoFilter's list is made (and takes the filter over) where Excel refuses,
-2026-12-10,feature_walk,f1-27,real,wrong-result,open,Subtotal on a list whose filter hides every row writes a total for every group; Excel writes the grand total only,
+2026-12-10,feature_walk,f1-27,real,wrong-result,fixed,Subtotal on a list whose filter hides every row writes a total for every group; Excel writes the grand total only,unit:feature walk f1-27
 2026-12-10,feature_walk,f1-29,real,wrong-result,open,"A title line right above a list's headers: Sort (Header:=xlGuess) sorts the title and the headers into the data, and AutoFilter puts its buttons on the title",
 2026-12-10,feature_walk,f1-30,real,wrong-result,open,ShowAllData and Convert to Range (Unlist) leave rows hidden by hand inside the list hidden; Excel shows them,
 2026-12-10,feature_walk,f1-31,real,refusal,open,Cells.ClearOutline on a sheet with a table clears the outline where Excel raises and keeps it,

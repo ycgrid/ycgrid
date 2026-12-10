@@ -693,3 +693,24 @@ TEST_CASE("feature walks f2-29, f1-30: a filter criterion decides every row of t
     for (uint32_t r = 1; r <= 5; ++r) CHECK_FALSE(hidden(t, r));
   }
 }
+
+TEST_CASE("feature walk f1-27: Subtotal over a list whose filter hides every row writes the grand total only (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* k[] = {"k", "a", "a", "b", "b", "c", "c"};
+  for (int r = 0; r < 7; ++r) {
+    t.Set(("A" + std::to_string(r + 1)).c_str(), k[r]);
+    t.Set(("B" + std::to_string(r + 1)).c_str(), r == 0 ? "v" : std::to_string(r));
+  }
+  REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 6, 1}));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">10";
+  t.d.SetFilterColumn(t.sheet(), fc);
+  std::string err;
+  REQUIRE(t.d.Subtotal(t.sheet(), Rect{0, 0, 6, 1}, 0, 9, {1}, true, false, true, &err));
+  t.d.Recalc();
+  CHECK(t.T("A8") == "Grand Total");
+  CHECK(t.F("B8") == "=SUBTOTAL(9,B2:B7)");
+  CHECK(t.V("A9").IsEmpty());
+}
