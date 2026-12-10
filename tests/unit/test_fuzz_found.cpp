@@ -171,6 +171,31 @@ TEST_CASE("Excel's random cases (rand_*): a sort moves formulas as a copy, but r
   CHECK(t.F("I3") == "=SUM(A1:A2)");
 }
 
+TEST_CASE("feature walk f3-1: a sort cuts a range at the edge by its ends' places, not their written order") {
+  // Excel 16, measured 2026-12-10 (data_diff seed 950): =SUM($A$1:A1) moved up a row is =SUM($A$1:A1), not #REF!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("A2", "1");
+  t.Set("A3", "6");
+  t.Set("B2", "=SUM($A$1:A1)");
+  t.Set("C2", "=SUM(A$1:A1)");
+  t.Set("D2", "=COUNT($A$1:A1)");
+  t.Set("E2", "=SUM(A1:$A$1)");
+  t.d.Sort(sh, Rect{0, 0, 2, 4}, {yc::engine::SortKey{0}}, false);
+  CHECK(t.F("B1") == "=SUM($A$1:A1)");
+  CHECK(t.F("C1") == "=SUM(A$1:A1)");
+  CHECK(t.F("D1") == "=COUNT($A$1:A1)");
+  CHECK(t.F("E1") == "=SUM(A1:$A$1)");
+  yctest::Doc u;  // two rows up
+  u.Set("A1", "5");
+  u.Set("A2", "6");
+  u.Set("A3", "1");
+  u.Set("B3", "=SUM($A$1:A2)");
+  u.d.Sort(u.sheet(), Rect{0, 0, 2, 1}, {yc::engine::SortKey{0}}, false);
+  CHECK(u.F("B1") == "=SUM($A$1:A1)");
+}
+
 TEST_CASE("Excel's random cases (rand_103): arithmetic reads its operands left to right, each as a number") {
   yctest::Doc t;
   t.Set("A1", "=\"Qty\"*#REF!");
