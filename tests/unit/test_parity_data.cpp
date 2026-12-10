@@ -1464,3 +1464,37 @@ TEST_CASE("feature walk f2-28: cells deleted to the left in a filtered table tak
   CHECK(t.T("B1") == "h4");
   CHECK(t.T("B2") == "x");
 }
+
+TEST_CASE("feature walk f2-22: a dynamic array copied or filled with its anchor spills again where it lands") {
+  // Excel 16, measured 2026-12-10: I2:I4 of =SEQUENCE(3) copied to K2 is =SEQUENCE(3) spilling 1, 2, 3; filled down
+  // over I2:I7 by copying, I5 spills and I6:I7 hold nothing of their own. The spilled values went as constants: K2 and
+  // I5 showed #SPILL!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("I2", "=SEQUENCE(3)"));
+  t.d.Recalc();
+  REQUIRE(t.N("I4") == 3);
+  yc::engine::ClipData clip = t.d.Copy(sh, yctest::Doc::Range("I2:I4"));
+  t.d.Paste(sh, 1, 10, clip);  // K2
+  t.d.Recalc();
+  CHECK(t.F("K2") == "=SEQUENCE(3)");
+  CHECK(t.N("K3") == 2);
+  CHECK(t.N("K4") == 3);
+  CHECK(t.d.S(sh)->GetFormula(2, 10) == 0);
+  yc::engine::ClipData part = t.d.Copy(sh, yctest::Doc::Range("I3:I4"));  // without the anchor: values
+  t.d.Paste(sh, 1, 12, part);  // M2
+  t.d.Recalc();
+  CHECK(t.N("M2") == 2);
+  CHECK(t.N("M3") == 3);
+  for (const int type : {1, 0}) {  // the fill handle: Copy Cells and the default fill
+    INFO(type);
+    yctest::Doc u;
+    REQUIRE(u.Set("I2", "=SEQUENCE(3)"));
+    u.d.Recalc();
+    u.d.AutoFill(u.sheet(), yctest::Doc::Range("I2:I4"), yctest::Doc::Range("I2:I7"), type);
+    u.d.Recalc();
+    CHECK(u.F("I5") == "=SEQUENCE(3)");
+    CHECK(u.N("I6") == 2);
+    CHECK(u.N("I7") == 3);
+  }
+}

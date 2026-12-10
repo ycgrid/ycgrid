@@ -211,6 +211,20 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
   for (const Rect& m : *s->merges) {
     if (rect.Contains(m)) clip.merges.push_back(Rect{m.r0 - rect.r0, m.c0 - rect.c0, m.r1 - rect.r0, m.c1 - rect.c0});
   }
+  // a dynamic array copied with its anchor is its formula, which spills again where it lands: the values it spilled
+  // aren't copied as typed ones (Excel 16, measured 2026-12-10: I2:I4 of =SEQUENCE(3) copied to K2 spills there; the
+  // values made K2 #SPILL!; feature walk f2-22). Copied without the anchor, they are values
+  for (const auto& [k, sp] : *s->spills) {
+    const uint32_t ar = static_cast<uint32_t>(k >> 16), ac = static_cast<uint32_t>(k & 0xFFFF);
+    if (sp.cse || sp.rect.IsCell() || !rect.Contains(ar, ac) || !sp.rect.Intersects(rect)) continue;
+    for (uint32_t r = std::max(sp.rect.r0, rect.r0); r <= std::min(sp.rect.r1, rect.r1); ++r) {
+      for (uint32_t c = std::max(sp.rect.c0, rect.c0); c <= std::min(sp.rect.c1, rect.c1); ++c) {
+        if (r == ar && c == ac) continue;
+        ClipCell& cc = clip.cells[static_cast<size_t>(r - rect.r0) * clip.cols + (c - rect.c0)];
+        if (!cc.formula) cc.value = Value();
+      }
+    }
+  }
   for (const auto& [k, sp] : *s->spills) {
     if (!sp.cse || !sp.rect.Intersects(rect)) continue;
     const uint32_t fid = s->GetFormula(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF));
