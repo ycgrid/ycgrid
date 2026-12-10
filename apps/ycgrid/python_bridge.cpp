@@ -4725,8 +4725,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       if (p.Has("hidden")) {
-        if (col) d.HideCols(sheet, first, last, p.GetBool("hidden"));
-        else d.HideRows(sheet, first, last, p.GetBool("hidden"));
+        if (col) {
+          d.HideCols(sheet, first, last, p.GetBool("hidden"));
+        } else if (const model::Sheet* s = d.S(sheet); s && !p.GetBool("hidden")) {
+          // rows shown on a filtered list: the rows it shows, those the filter or a person hid staying hidden, unless
+          // every row asked for is hidden (Excel 16, measured 2026-12-10: Cells.EntireRow.Hidden = False keeps the
+          // filtered rows hidden, Rows(3).Hidden = False shows the one; feature walks f2-9, f1-15)
+          const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
+          for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, std::max(first, end), 0}}, true)) d.HideRows(sheet, run.r0, run.r1, false);
+        } else {
+          d.HideRows(sheet, first, last, p.GetBool("hidden"));
+        }
       } else if (col) {
         d.SetColWidth(sheet, first, last, render::CharsToColPx(p.GetDouble("chars")));
       } else {

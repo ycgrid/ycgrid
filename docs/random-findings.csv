@@ -1045,7 +1045,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-11,real,wrong-result,open,Range.Address(External:=True) leaves out the workbook name,
 2026-12-10,feature_walk,f1-13,real,wrong-result,open,"Rows(""2:4"").ShowDetail = False on a group's detail rows hides them where Excel raises",
 2026-12-10,feature_walk,f1-14,real,wrong-result,open,"Range.Sort doesn't keep Orientation and OrderCustom from the call before, as Excel's documented saved settings do",
-2026-12-10,feature_walk,f1-15,real,wrong-result,open,Hidden = False over several rows of a filtered list shows the rows the filter hid; Excel leaves them hidden,
+2026-12-10,feature_walk,f1-15,real,wrong-result,fixed,Hidden = False over several rows of a filtered list shows the rows the filter hid; Excel leaves them hidden,python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f1-16,real,wrong-result,open,"Subtotal over a list whose group label is a merged cell (A2:A3 ""b"") puts the total inside the merged cell and sums only its first row",
 2026-12-10,feature_walk,f1-17,real,cosmetic,open,"A table made without headers (ListObjects.Add ..., xlNo) gives its new header row no copy of the first row's conditional format",
 2026-12-10,feature_walk,f1-18,real,wrong-result,open,"ListObjects.Add() without a Source makes the table over the data only, where Excel takes the selected range with its blank rows",
@@ -1071,7 +1071,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f2-5,real,wrong-result,open,Rows.AutoFit leaves hidden rows hidden; Excel's AutoFit shows them at their fitted height,
 2026-12-10,feature_walk,f2-6,real,wrong-result,open,Range.Find (LookIn:=xlFormulas) over a range whose rows a filter all hides finds nothing; Excel searches the hidden rows,
 2026-12-10,feature_walk,f2-8,real,refusal,open,"Range.MergeCells = False on a table's cells raises (""UnMerge ... the range is in a table""); Excel does nothing and goes on. Every recorded Format Cells > Alignment / Merge & Center macro writes it",
-2026-12-10,feature_walk,f2-9,real,wrong-result,open,"`Cells.EntireRow.Hidden = False` / `Rows(""1:10"").Hidden = False` on a filtered list shows the rows the filter hides; Excel leaves them hidden",
+2026-12-10,feature_walk,f2-9,real,wrong-result,fixed,"`Cells.EntireRow.Hidden = False` / `Rows(""1:10"").Hidden = False` on a filtered list shows the rows the filter hides; Excel leaves them hidden",python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f2-10,real,refusal,open,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",
 2026-12-10,feature_walk,f2-11,real,wrong-result,open,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",
 2026-12-10,feature_walk,f2-12,real,cosmetic,open,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",
