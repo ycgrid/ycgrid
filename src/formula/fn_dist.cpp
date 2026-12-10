@@ -430,7 +430,9 @@ EV FSkew(Evaluator& ev, const Node& call) {
   double s2 = 0;
   for (double x : v) s2 += (x - m) * (x - m);
   const double sd = std::sqrt(s2 / (n - 1));
-  if (sd == 0) return Er(Err::Div0);
+  // a spread past the double limit (1E+300 beside 2) made every term 0 and the result 0 or -8: Excel 16 gives #DIV/0!
+  // (measured 2026-12-10; feature walk f6-16)
+  if (sd == 0 || !std::isfinite(sd)) return Er(Err::Div0);
   double s3 = 0;
   for (double x : v) s3 += std::pow((x - m) / sd, 3);
   return Result(n / ((n - 1) * (n - 2)) * s3);
@@ -445,7 +447,9 @@ EV FKurt(Evaluator& ev, const Node& call) {
   double s2 = 0;
   for (double x : v) s2 += (x - m) * (x - m);
   const double sd = std::sqrt(s2 / (n - 1));
-  if (sd == 0) return Er(Err::Div0);
+  // a spread past the double limit (1E+300 beside 2) made every term 0 and the result 0 or -8: Excel 16 gives #DIV/0!
+  // (measured 2026-12-10; feature walk f6-16)
+  if (sd == 0 || !std::isfinite(sd)) return Er(Err::Div0);
   double s4 = 0;
   for (double x : v) s4 += std::pow((x - m) / sd, 4);
   return Result(n * (n + 1) / ((n - 1) * (n - 2) * (n - 3)) * s4 - 3 * (n - 1) * (n - 1) / ((n - 2) * (n - 3)));

@@ -282,7 +282,11 @@ EV FMedian(Evaluator& ev, const Node& call) {
   if (v.empty()) return Er(Err::Num);
   std::sort(v.begin(), v.end());
   const size_t n = v.size();
-  return Num(n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2);
+  if (n % 2) return Num(v[n / 2]);
+  // two values past half the double limit overflow their sum: halve them first (MEDIAN(1E+308,1E+308) is 1E+308, Excel
+  // 16, measured; feature walk f6-16)
+  const double a = v[n / 2 - 1], b = v[n / 2], s = a + b;
+  return Num(std::isfinite(s) ? s / 2 : a / 2 + b / 2);
 }
 
 EV FMode(Evaluator& ev, const Node& call) {
@@ -498,6 +502,8 @@ EV FCorrel(Evaluator& ev, const Node& call) {
     syy += (y[i] - my) * (y[i] - my);
   }
   if (sxx == 0 || syy == 0) return Er(Err::Div0);
+  // an overflow inside is #NUM!, not the 0 an infinite spread divides to (Excel 16, measured; feature walk f6-16)
+  if (!std::isfinite(sxx) || !std::isfinite(syy) || !std::isfinite(sxy)) return Er(Err::Num);
   return Num(sxy / std::sqrt(sxx * syy));
 }
 EV FCovarS(Evaluator& ev, const Node& call) {

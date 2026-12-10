@@ -371,7 +371,9 @@ These are not differences to fix; they stay:
   CSC of 134,217,728 (2^27) and beyond, SINH / COSH from 709.79, ASINH / ACOSH from 1.4E+154 and MULTINOMIAL past
   170! (`MULTINOMIAL(100,71)`, `MULTINOMIAL(171)`), all #NUM! in Excel; and AGGREGATE's functions 1 to 13 over an
   array or a calculation instead of a reference (`AGGREGATE(9,6,A1:A7/(A1:A7>3))`, `AGGREGATE(9,6,{1,2,3})`,
-  `AGGREGATE(9,6,5)`, `AGGREGATE(9,6,A1:A3,{1,2})`), #VALUE! in Excel.
+  `AGGREGATE(9,6,5)`, `AGGREGATE(9,6,A1:A3,{1,2})`), #VALUE! in Excel. Near the double limit (measured 2026-12-10, feature walk f6-16):
+  `NPV(0.1,1E+308,1E+308)` and a TRIMMEAN over 1E+308 and -1E+308, #NUM! in Excel, and `FIXED(1E+250)`,
+  `DOLLAR(1E+300,0)`, `TEXT(1E+300,"#,##0")`, #VALUE! in Excel, where YCGrid writes the number's digits.
 - A function passed by its name where a LAMBDA goes (`BYROW(A1:B3,SUM)`, `MAP(A1:A3,ISBLANK)`,
   `REDUCE(0,A1:A3,SUM)`), as Excel 365 takes it; the Excel measured here (16.0 build 20326) answers #NAME?.
 - The newer error values written in a formula (`=#SPILL!`, `=#CALC!`, `=#CONNECT!`, `=#BLOCKED!`, `=#PYTHON!`),

@@ -1155,7 +1155,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f6-13,real,wrong-result,fixed,"AVERAGEIF with an average_range of another size (one cell, as SUMIF takes it) is #VALUE!",unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-14,real,wrong-result,fixed,MAXIFS / MINIFS / AVERAGEIFS take a criteria range of another size than the value range (Excel: #VALUE!),unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-15,real,wrong-result,open,"LAMBDA helpers' shape rules: MAP broadcasts arrays of different shapes, SCAN spills #CALC!, MAKEARRAY takes 2.7 rows",
-2026-12-10,feature_walk,f6-16,real,wrong-result,open,"Statistics over values near the double limit: CORREL / SKEW / KURT overflow to a number (0, -8) instead of #NUM! / #DIV/0!",
+2026-12-10,feature_walk,f6-16,real,wrong-result,fixed,"Statistics over values near the double limit: CORREL / SKEW / KURT overflow to a number (0, -8) instead of #NUM! / #DIV/0!",unit:feature walk f6-16 (NPV / TRIMMEAN / FIXED past 1E+250 kept: backlog)
 2026-12-10,feature_walk,f6-17,real,wrong-result,open,"CELL(""filename"") in a workbook never saved gives ""[Book]Sheet1"" (Excel: empty text); CELL(""width"") gives one value (Excel spills width and TRUE)",
 2026-12-10,feature_walk,f6-18,real,wrong-result,fixed,VSTACK / HSTACK / EXPAND with an argument that is a single error value return a block; Excel returns just that error,unit:feature walk f6-18
 2026-12-10,feature_walk,f7-3,real,wrong-result,open,"1/2 typed into a cell formatted `[Red]General`, `General"" pcs""`, `[Blue]`, `""abc""` or `;;;` becomes the fraction 0.5 where Excel makes it the date 2-Jan",

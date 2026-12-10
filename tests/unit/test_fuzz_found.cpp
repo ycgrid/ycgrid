@@ -2507,3 +2507,23 @@ TEST_CASE("feature walk f6-9: XLOOKUP over one cell returns the whole one-dimens
   CHECK(t.T("G6") == "none");
   CHECK(t.N("G7") == 2);
 }
+
+TEST_CASE("feature walk f6-16: statistics whose spread overflows are errors, not 0; a median of two huge values is that value (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "1E+300"));
+  REQUIRE(t.Set("A2", "2"));
+  REQUIRE(t.Set("A3", "3"));
+  REQUIRE(t.Set("A4", "9E+307"));  // (typed 1E+308 is text, past Excel's numbers; two 9E+307 overflow their sum)
+  REQUIRE(t.Set("B4", "9E+307"));
+  REQUIRE(t.Set("C1", "=CORREL({1,2,1E+300},{1,2,3})"));
+  REQUIRE(t.Set("C2", "=SKEW(A1:A3)"));
+  REQUIRE(t.Set("C3", "=KURT(A1:A3,1,2)"));
+  REQUIRE(t.Set("C4", "=MEDIAN(A4:B4)"));
+  REQUIRE(t.Set("C5", "=MEDIAN(1,3)"));
+  t.d.Recalc();
+  CHECK(t.T("C1") == "#NUM!");
+  CHECK(t.T("C2") == "#DIV/0!");
+  CHECK(t.T("C3") == "#DIV/0!");
+  CHECK(t.N("C4") == 9e307);
+  CHECK(t.N("C5") == 2);
+}
