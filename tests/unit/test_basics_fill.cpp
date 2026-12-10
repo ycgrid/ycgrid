@@ -1019,3 +1019,22 @@ TEST_CASE("feature walk f3-4: a growth series from a negative start goes the way
   CHECK(fill("1", 2, 100) == std::vector<double>{2, 4, 8, 16, 32, 64});  // positive starts as before
   CHECK(fill("100", 0.5, 1) == std::vector<double>{50, 25, 12.5, 6.25, 3.125, 1.5625});
 }
+
+TEST_CASE("feature walk f3-15: Consolidate's Sum and Average show an error among a label's values, Count counts it (Excel 16, measured 2026-12-10)") {
+  for (const int func : {0, 2, 1}) {
+    yctest::Doc t;
+    const char* rows[6][2] = {{"Sym", "Q"}, {"AAPL", "10"}, {"MSFT", "=1/0"}, {"AAPL", "7"}, {"GOOG", "4"}, {"MSFT", "2"}};
+    for (int r = 0; r < 6; ++r) {
+      REQUIRE(t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]));
+      REQUIRE(t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]));
+    }
+    std::string err;
+    REQUIRE(t.d.Consolidate(t.sheet(), 0, 3, {{t.sheet(), yctest::Doc::Range("A1:B6")}}, func, true, true, &err));
+    CAPTURE(func);
+    // D1:E4: Sym/Q header, AAPL, MSFT, GOOG
+    CHECK(t.T("D3") == "MSFT");
+    if (func == 1) CHECK(t.N("E3") == 2);
+    else CHECK(t.T("E3") == "#DIV/0!");
+    CHECK(t.N("E2") == (func == 0 ? 17 : func == 2 ? 8.5 : 2));
+  }
+}

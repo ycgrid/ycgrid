@@ -548,6 +548,13 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   auto aggregate = [&](const std::vector<Src>& vs) -> Value {
     std::vector<double> n;
     size_t nonblank = 0;
+    // Sum and Average of a label with an error among its values show that error (Excel 16, measured 2026-12-10: MSFT's
+    // =1/0 made its total #DIV/0!; feature walk f3-15 left it blank); Count counts it
+    if (func == 0 || func == 2) {
+      for (const Src& x : vs) {
+        if (x.v.IsError()) return x.v;
+      }
+    }
     for (const Src& x : vs) {
       if (!x.v.IsEmpty()) ++nonblank;
       if (x.v.IsNumeric()) n.push_back(x.v.AsDouble());

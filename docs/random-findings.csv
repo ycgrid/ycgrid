@@ -1097,7 +1097,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-12,real,wrong-result,open,"Fill Series with Trend skips or mangles a column whose seed values have a blank among them (1, blank, 3)",
 2026-12-10,data_diff,f3-13,real,wrong-result,fixed,"A date filter (Today, This Week, This Month ...) keeps a plain number whose value falls in the period",unit:feature walk f3-13
 2026-12-10,data_diff,f3-14,real,wrong-result,open,"Ctrl+T / Sort with ""guess"" headers miss a header row marked by a bottom border or a bigger font",
-2026-12-10,data_diff,f3-15,real,wrong-result,open,"Consolidate (Sum, Average) leaves a blank where a source value is an error; Excel shows the error",
+2026-12-10,data_diff,f3-15,real,wrong-result,fixed,"Consolidate (Sum, Average) leaves a blank where a source value is an error; Excel shows the error",unit:feature walk f3-15
 2026-12-10,data_diff,f3-16,real,wrong-result,fixed,"The fill handle copies `Jan.` / `Mon.` (a month or day with a period) instead of going on, and runs `1st Q` past 4th Q",unit:feature walk f3-16
 2026-12-10,data_diff,f3-17,real,wrong-result,open,"Text to Columns with a date column format (MDY or DMY) leaves year-first dates (2026-01-05, 2026/1/5) as text",
 2026-12-10,data_diff,f3-18,real,wrong-result,open,"Flash Fill turns the texts it extracts into numbers: `058` from `Chen-058` becomes 58, `1,000` becomes 1000",
