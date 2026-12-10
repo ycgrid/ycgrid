@@ -1519,3 +1519,25 @@ TEST_CASE("feature walk f2-26: Sort and Remove Duplicates over a dynamic array's
   CHECK(t.N("H4") == 2);
   CHECK(t.d.protect_blocks() > b0);
 }
+
+TEST_CASE("feature walk f4-1: what a person formats on a filtered list leaves its hidden columns alone") {
+  // Excel 16, measured 2026-12-10 through ExecuteMso: A1:D6 filtered (row 2 hidden), column C hidden, the ribbon's
+  // formats over B2:D6 reach B3:B6 and D3:D6; with every selected column hidden, the whole selection
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), r == 1 ? "h" : std::to_string(r * 10 + c));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:D6")));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">25";
+  t.d.SetFilterColumn(sh, fc);
+  REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+  t.d.HideCols(sh, 2, 2, true);
+  const auto runs = yc::engine::FilterVisibleCells(*t.d.S(sh), {yctest::Doc::Range("B2:D6")});
+  CHECK(runs == std::vector<yc::core::Rect>{yctest::Doc::Range("B3:B6"), yctest::Doc::Range("D3:D6")});
+  t.d.HideCols(sh, 1, 3, true);  // every selected column hidden: the selection itself
+  CHECK(yc::engine::FilterVisibleCells(*t.d.S(sh), {yctest::Doc::Range("B2:C6")}) == std::vector<yc::core::Rect>{yctest::Doc::Range("B2:C6")});
+}

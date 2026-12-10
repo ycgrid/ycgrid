@@ -984,6 +984,28 @@ std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>
   return out;
 }
 
+std::vector<Rect> FilterVisibleCells(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden) {
+  std::vector<Rect> rows = FilterShownRuns(s, areas, every_hidden);
+  if (rows == areas) return areas;  // no filter that hides rows here: hidden columns are a person's own (Excel acts on them)
+  std::vector<uint32_t> hidden;  // the hidden columns, once (a selection of many runs asks each)
+  for (const auto& e : s.cols->Entries()) {
+    if (e.size == 0 && e.index >= 0 && e.index < static_cast<int64_t>(core::kMaxCols)) hidden.push_back(static_cast<uint32_t>(e.index));
+  }
+  std::sort(hidden.begin(), hidden.end());
+  hidden.erase(std::unique(hidden.begin(), hidden.end()), hidden.end());
+  if (hidden.empty()) return rows;
+  std::vector<Rect> out;
+  for (const Rect& a : rows) {
+    uint32_t from = a.c0;
+    for (auto it = std::lower_bound(hidden.begin(), hidden.end(), a.c0); it != hidden.end() && *it <= a.c1; ++it) {
+      if (*it > from) out.push_back(Rect{a.r0, from, a.r1, *it - 1});
+      from = *it + 1;
+    }
+    if (from <= a.c1) out.push_back(Rect{a.r0, from, a.r1, a.c1});
+  }
+  return out.empty() ? areas : out;
+}
+
 bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   const Sheet* fs = S(sheet);
   if (!fs) return false;

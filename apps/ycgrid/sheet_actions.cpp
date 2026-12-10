@@ -304,7 +304,8 @@ std::vector<Rect> FormatAreas(AppState& s) {
     }
     const Rect& first = areas[at];
     const bool lines_first = areas.size() == 1 || first.c1 >= core::kMaxCols - 1 || first.r1 >= sh->row_limit - 1 || CutsMerge(*sh, {first});
-    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
+    // (and the columns hidden in it, while the filter hides rows: Excel 16, measured through ExecuteMso; feature walk f4-1)
+    areas = engine::FilterVisibleCells(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
   }
   return areas;
 }
