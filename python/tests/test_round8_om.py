@@ -632,6 +632,21 @@ class RangeObjectModelRound8Test(unittest.TestCase):
         with self.assertRaises(yc.YcError):
             ws.Range("A2,4:4").Delete()  # whole rows with other cells
 
+    def test_whole_lines_written_back_as_they_were_read_change_nothing(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-7): Rows(3:4).Value = Rows(3:4).Value changes nothing, and
+        # Range("G:G").Value = Range("B:B").Value copies the column; YCGrid filled the rest of the lines with #N/A
+        ws = self.ws
+        ws.Range("A1:H30").Clear()
+        ws.Range("A1:D4").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"]]
+        ws.Range("3:4").Value = ws.Range("3:4").Value
+        self.assertEqual(ws.Range("A3:E4").Value2, [["a", 1, 2.5, None, None], ["c", 2, None, "y", None]])
+        self.assertEqual(ws.UsedRange.Address, "$A$1:$D$4")
+        ws.Range("G20").Value = "old"
+        ws.Range("G:G").Value = ws.Range("B:B").Value
+        self.assertEqual(ws.Range("G1:G5").Value2, [["h2"], [3], [1], [2], [None]])
+        self.assertIsNone(self.v("G20"))  # B20 is empty
+        ws.Range("A1:H30").Clear()
+
     def test_several_areas_without_shift_follow_the_first_areas_shape(self):
         # Excel 16, measured 2026-12-10 (feature walk f2-1): Areas(1) decides the way for all of them
         ws = self.ws

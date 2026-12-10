@@ -8709,12 +8709,32 @@ class Range:
                 # a number no date shows (negative, past 9999-12-31) stays a number, as Excel's Value gives it
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v and v + off < _MAX_DATE_SERIAL:
                     values[r][c] = serial_to_datetime(v + off)
-        if len(values) == 1 and len(values[0]) == 1:
+        if len(values) == 1 and len(values[0]) == 1 and self._nrows(self._a) == 1 and self._a[3] == self._a[1]:
             return values[0][0]
-        return VArray(values)
+        arr = VArray(values)
+        full = (self._nrows(self._a), self._a[3] - self._a[1] + 1)
+        if values and (len(values), len(values[0])) != full:
+            arr._full = full  # whole lines read as far as the sheet holds something (see _set)
+        return arr
 
     def _set(self, kind, value):
         a = self._a
+        full = getattr(value, "_full", None)
+        if full and isinstance(value, VArray) and value and len(self._areas) == 1 and full == (self._nrows(a), a[3] - a[1] + 1):
+            # Excel reads whole rows or columns whole, and writes them back changing nothing; YCGrid reads them as far as
+            # the sheet holds something, so that part goes back and the rest of the lines is emptied as Excel's empty
+            # cells would, not filled with #N/A as a smaller array is (Excel 16, measured 2026-12-10:
+            # Rows(3).Value = Rows(3).Value and Range("G:G").Value = Range("B:B").Value; feature walk f2-7)
+            pr, pc = len(value), len(value[0])
+            Range._from(self._sheet, [(a[0], a[1], a[0] + pr - 1, a[1] + pc - 1)])._set(kind, [list(r) for r in value])
+            rest = []
+            if pc < full[1]:
+                rest.append((a[0], a[1] + pc, a[2], a[3]))
+            if pr < full[0]:
+                rest.append((a[0] + pr, a[1], a[2], a[1] + pc - 1))
+            for r in rest:
+                Range._from(self._sheet, [r]).ClearContents()
+            return
         if kind in ("input", "formula") and len(self._areas) > 1 and isinstance(value, str) and value.startswith("=") and len(value) > 1:
             # one formula for several areas is relative to the first area's upper-left cell, as in Excel:
             # Range("A1,C1").Formula = "=B1" puts =D1 in C1 (a reference moved off the sheet is #REF!)
