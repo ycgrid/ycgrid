@@ -632,6 +632,22 @@ class RangeObjectModelRound8Test(unittest.TestCase):
         with self.assertRaises(yc.YcError):
             ws.Range("A2,4:4").Delete()  # whole rows with other cells
 
+    def test_clearing_the_header_row_of_an_autofilter_ends_it(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-19): Range("A1:E1").ClearContents and Rows("1:2").ClearContents end
+        # the sheet's AutoFilter and show its rows; one header cell cleared keeps it
+        ws = self.ws
+        for clear in ("A1:E1", "1:2", "B1"):
+            ws.Range("A1:H30").Clear()
+            ws.Range("A1:E6").Value = [["h1", "h2", "h3", "h4", "h5"], ["b", 3, 1.5, "x", 1], ["a", 1, 2.5, None, 2], ["c", 2, None, "y", 3],
+                                       ["a", 5, 4.5, "z", 4], ["d", 4, 5.5, "x", 5]]
+            ws.Range("A1:E6").AutoFilter(Field=2, Criteria1=">2")
+            self.assertTrue(ws.Rows(3).Hidden)
+            ws.Range(clear).ClearContents()
+            self.assertEqual(ws.AutoFilterMode, clear == "B1", clear)
+            self.assertEqual(ws.Rows(3).Hidden, clear == "B1", clear)
+            ws.AutoFilterMode = False
+        ws.Range("A1:H30").Clear()
+
     def test_merge_cells_property_on_a_filtered_list_takes_the_shown_rows(self):
         # Excel 16, measured 2026-12-10 (feature walk f2-18): rows 3:4 filtered out, B2:C6.MergeCells = True merges B2:C2
         # and B5:C6 and keeps the hidden rows' values; YCGrid merged B2:C6 whole and emptied them
