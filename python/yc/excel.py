@@ -9211,11 +9211,19 @@ class Range:
     def MergeCells(self, v):  # noqa: N802
         if v is None:  # Excel's Null read back: nothing changes
             return
+        # on a filtered list the property acts on each run of rows the filter shows, as the ribbon's formats do (Excel 16,
+        # measured 2026-12-10: B2:C6 with rows 3:4 filtered out merges B2:C2 and B5:C6 and keeps B3:C4's values; False
+        # leaves a merged cell in the hidden rows; feature walk f2-18). Merge() and UnMerge() take every row
+        areas = list(self._areas)
+        if self.Worksheet._filtered():
+            areas = [tuple(x) for a in areas for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))] or areas
         if v:  # Excel 16, measured: unlike Merge(), the upper-left cell keeps its formats and the others go back to Normal
-            for a in self._areas:
+            for a in areas:
                 _rq("range.merge", sheet=self._sheet, rect=list(a), across=False, property=True)
-        else:
+        elif areas == list(self._areas):
             self.UnMerge()
+        else:
+            Range._from(self._sheet, areas).UnMerge()
 
     def BorderAround(self, LineStyle=xlContinuous, Weight=xlThin, ColorIndex=None, Color=None):  # noqa: N802,N803
         # Excel 16 (measured 2026-12-08, macro_diff seed 515): xlNone changes nothing, not even the range's own lines
