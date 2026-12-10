@@ -1570,6 +1570,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's
   weekend): one shared reader for all of them gave 1,400 date formulas 67 differences from Excel.
+- So is what an error inside a range argument makes (measured 2026-12-10, feature walks f6-2, f6-3): PERCENTILE,
+  QUARTILE, CORREL, SLOPE, COVAR, F.TEST, T.TEST, PROB give that error, LINEST, TREND, LOGEST, GROWTH and IRR give
+  #VALUE!, NPV and MIRR pass it on, and text, logicals and blanks there are skipped: a reader that keeps only
+  `IsNumeric` turns a missing price into a wrong statistic without a sign (`FirstErrorIn`).
 - What a function does with an array of references (`OFFSET(A1,{0,1},0)`) is measured per function and set by
   `FuncInfo::ref_mode` (functions.cpp); a function that hands back part of its argument (INDEX with a 0, IF, CHOOSE,
   LET) passes `EV::refs` along with the values, or the next function sees #VALUE! where Excel sees references

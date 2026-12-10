@@ -163,7 +163,12 @@ double YearFraction(double start, double end, int basis);
 double StdNormCdf(double z);
 double StdNormPdf(double z);
 double StdNormInv(double p);
-// numeric pairs of the first two arguments (same-size ranges; pairs with a non-number are skipped); false = #N/A in *err
+// numeric pairs of the first two arguments (same-size ranges; pairs with a text, a logical or a blank are skipped);
+// false = #N/A in *err for ranges of other sizes, or the first error either range holds (Excel 16: an error in the
+// data is the result of CORREL, SLOPE, COVAR..., measured; feature walk f6-2)
 bool CollectPairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector<double>* ys, Value* err);
+// the first error value an array holds in reading order, nullptr for none: a statistic over data with an error in it is
+// that error, where text, logicals and blanks are skipped (PERCENTILE, QUARTILE, F.TEST, T.TEST...; feature walk f6-2)
+const Value* FirstErrorIn(const Array& a);
 
 }  // namespace yc::formula::fn

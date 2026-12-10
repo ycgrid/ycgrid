@@ -404,10 +404,16 @@ EV FStandardize(Evaluator& ev, const Node& call) {
 
 EV Percentile(Evaluator& ev, const Node& call, bool exc, double k_scale) {
   std::vector<double> v;
+  Value bad;  // an error in the data is the result, before k is read (Excel 16, measured; feature walk f6-2)
   ev.ForEachValue(BlankArgAsZero(ev.Eval(call.kids[0])), [&](const Value& x) {
+    if (x.IsError()) {
+      bad = x;
+      return false;
+    }
     if (x.IsNumeric()) v.push_back(x.AsDouble());
     return true;
   });
+  if (bad.IsError()) return EV::S(bad);
   YC_NUM(k, 1);
   if (k_scale != 1) k = std::floor(k);  // QUARTILE takes a whole quart (3.5 is the third quartile, as in Excel)
   k *= k_scale;
@@ -436,6 +442,14 @@ bool Pairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector
   if (!a || !b || a->v.size() != b->v.size()) {
     *err = Value::Error(Err::NA);
     return false;
+  }
+  // an error in either range is the result, the first one's before the second's (Excel 16, measured; feature walk f6-2:
+  // a #N/A price from a lookup gave a correlation or a beta without a sign)
+  for (const Array* r : {a.get(), b.get()}) {
+    if (const Value* e = FirstErrorIn(*r)) {
+      *err = *e;
+      return false;
+    }
   }
   for (size_t i = 0; i < a->v.size(); ++i) {
     if (a->v[i].IsNumeric() && b->v[i].IsNumeric()) {
@@ -506,6 +520,9 @@ EV FForecast(Evaluator& ev, const Node& call) {
   auto ay = ev.ToArray(ev.Eval(call.kids[1]));
   auto ax = ev.ToArray(ev.Eval(call.kids[2]));
   if (!ay || !ax || ay->v.size() != ax->v.size()) return Er(Err::NA);
+  for (const Array* r : {ay.get(), ax.get()}) {  // an error in the data is the result (feature walk f6-2)
+    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
+  }
   std::vector<double> x, y;
   for (size_t i = 0; i < ax->v.size(); ++i) {
     if (ax->v[i].IsNumeric() && ay->v[i].IsNumeric()) {
@@ -544,6 +561,12 @@ double StdNormCdf(double z) { return NormCdf(z); }
 double StdNormPdf(double z) { return NormPdf(z); }
 double StdNormInv(double p) { return NormInv(p); }
 bool CollectPairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector<double>* ys, Value* err) { return Pairs(ev, call, xs, ys, err); }
+const Value* FirstErrorIn(const Array& a) {
+  for (const Value& x : a.v) {
+    if (x.IsError()) return &x;
+  }
+  return nullptr;
+}
 
 void RegisterStat(std::vector<FuncInfo>& t) {
   t.push_back({"AVERAGE", 1, 255, FAverage});

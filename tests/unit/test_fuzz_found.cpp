@@ -2320,3 +2320,68 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24021513935: a dynamic array that closes 
   CHECK(t.V("C5").IsNumber());
   CHECK(t.N("C3") == 0);
 }
+
+TEST_CASE("feature walk f6-2: an error in the data is the result of a statistic over it, as Excel 16 (measured 2026-12-10)") {
+  // A1:A3 1, #N/A, 4 and B1:B3 2, "x", 5: Excel 16 gives #N/A for each of these; YCGrid skipped the #N/A as a blank
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "1"));
+  REQUIRE(t.Set("A2", "=NA()"));
+  REQUIRE(t.Set("A3", "4"));
+  REQUIRE(t.Set("B1", "2"));
+  REQUIRE(t.Set("B2", "x"));
+  REQUIRE(t.Set("B3", "5"));
+  REQUIRE(t.Set("C1", "3"));
+  REQUIRE(t.Set("C2", "6"));
+  REQUIRE(t.Set("C3", "2"));
+  const char* fns[] = {"=PERCENTILE(A1:A3,0.5)",    "=PERCENTILE.INC(A1:A3,0.5)", "=PERCENTILE.EXC(A1:A3,0.5)", "=QUARTILE(A1:A3,1)",
+                       "=QUARTILE.INC(A1:A3,1)",    "=QUARTILE.EXC(A1:A3,1)",     "=CORREL(A1:A3,B1:B3)",       "=PEARSON(A1:A3,B1:B3)",
+                       "=RSQ(B1:B3,A1:A3)",         "=SLOPE(B1:B3,A1:A3)",        "=INTERCEPT(B1:B3,A1:A3)",    "=COVAR(A1:A3,B1:B3)",
+                       "=COVARIANCE.S(A1:A3,B1:B3)", "=STEYX(B1:B3,A1:A3)",       "=FORECAST(2,B1:B3,A1:A3)",   "=FORECAST.LINEAR(2,B1:B3,A1:A3)",
+                       "=T.TEST(A1:A3,C1:C3,2,2)",  "=F.TEST(A1:A3,C1:C3)",       "=CORREL(C1:C3,A1:A3)",
+                       "=PROB(A1:A3,C1:C3,1,4)"};  // (f6-3: PROB gave #NUM!)
+  int row = 11;
+  for (const char* f : fns) {
+    const std::string at = "E" + std::to_string(row++);
+    REQUIRE(t.Set(at.c_str(), f));
+  }
+  t.d.Recalc();
+  for (int r = 11; r < row; ++r) {
+    INFO(fns[r - 11]);
+    CHECK(t.T(("E" + std::to_string(r)).c_str()) == "#N/A");
+  }
+  // text, logicals and blanks in the data are still skipped
+  REQUIRE(t.Set("F1", "=PERCENTILE(B1:B3,0.5)"));
+  REQUIRE(t.Set("F2", "=CORREL(B1:B3,C1:C3)"));
+  t.d.Recalc();
+  CHECK(t.N("F1") == 3.5);
+  CHECK(std::fabs(t.N("F2") + 1) < 1e-12);
+}
+
+TEST_CASE("feature walk f6-3: an error in a regression's data or IRR's values is #VALUE!, NPV and MIRR pass it on (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* a[] = {"5", "3", "=NA()", "8", "1", "9"};
+  const char* e[] = {"-100", "30", "=NA()", "50", "1", "1"};
+  for (int i = 0; i < 6; ++i) {
+    REQUIRE(t.Set(("A" + std::to_string(i + 2)).c_str(), a[i]));
+    REQUIRE(t.Set(("B" + std::to_string(i + 2)).c_str(), std::to_string(i + 1)));
+    REQUIRE(t.Set(("C" + std::to_string(i + 2)).c_str(), std::to_string(9 - i)));
+    REQUIRE(t.Set(("D" + std::to_string(i + 2)).c_str(), i == 2 ? "=NA()" : std::to_string(i + 1)));
+    REQUIRE(t.Set(("E" + std::to_string(i + 2)).c_str(), e[i]));
+  }
+  REQUIRE(t.Set("F1", "=ERROR.TYPE(INDEX(LINEST(A2:A7,B2:B7),1))"));
+  REQUIRE(t.Set("F2", "=ERROR.TYPE(INDEX(LINEST(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F3", "=ERROR.TYPE(INDEX(TREND(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F4", "=ERROR.TYPE(INDEX(TREND(C2:C7,B2:B7,D2:D7),1))"));
+  REQUIRE(t.Set("F5", "=ERROR.TYPE(IRR(E2:E7))"));
+  REQUIRE(t.Set("F6", "=ERROR.TYPE(NPV(0.1,E2:E7))"));
+  REQUIRE(t.Set("F7", "=ERROR.TYPE(MIRR(E2:E7,0.1,0.1))"));
+  REQUIRE(t.Set("F8", "=ERROR.TYPE(INDEX(LOGEST(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F9", "=ERROR.TYPE(INDEX(GROWTH(A2:A7,B2:B7),1))"));
+  REQUIRE(t.Set("F10", "=ERROR.TYPE(INDEX(LINEST(A2:A7),1))"));
+  t.d.Recalc();
+  const double want[] = {3, 3, 3, 3, 3, 7, 7, 3, 3, 3};
+  for (int i = 0; i < 10; ++i) {
+    INFO("F" << (i + 1));
+    CHECK(t.N(("F" + std::to_string(i + 1)).c_str()) == want[i]);
+  }
+}
