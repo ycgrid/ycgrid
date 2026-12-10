@@ -422,6 +422,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An Excel cursor ImGui has no shape for is a `render::GridCursor` value passed to `ImGui::SetMouseCursor` (main.cpp
   shows it); `ui.state()["cursor"]` names the last frame's cursor, so a test hovers and checks it.
 
+- A read over a merged cell answers for the merged cell: `SpecialCells(xlCellTypeAllValidation)` gives a merged area
+  whole when its first cell has a rule, though the rule is on that cell only (UnMerge shows `$A$1`). f9-51 read the
+  first as every cell taking the rule, against a measurement of 2026-11-29 (feature walk f9-51): measure what a cell
+  holds after UnMerge, and how a read reports it while merged, apart.
 - A probe reads the cells it set: a layout written past the rows it reads (B10:C11 read through a grid of seven rows)
   comes back empty, which looks like Excel clearing it. A test written from such a reading said Merge clears the
   lines between merged cells, where Excel 16 gives every cell the first cell's right and bottom lines (measured
