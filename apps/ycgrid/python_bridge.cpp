@@ -3342,6 +3342,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         ~SrcBits() { doc.extra_src_bits = 0; }
       } src_bits_guard{d};
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
+      // several areas are asked all first: one the sheet's protection refuses leaves the others as they are (Excel 16,
+      // measured 2026-12-10: B2,A5 with B2 unlocked raises and keeps B2; feature walk f2-20 cleared B2 first)
+      if (what != 1 && areas.size() > 1) {
+        for (const Rect& r0 : areas) {
+          const model::Sheet* s = d.S(sheet);
+          const Rect r = s ? Clamp(*s, r0) : r0;
+          if (d.RefuseCells(sheet, r)) return;
+        }
+      }
       for (const Rect& r0 : areas) {
         const model::Sheet* s = d.S(sheet);
         if (!s) break;

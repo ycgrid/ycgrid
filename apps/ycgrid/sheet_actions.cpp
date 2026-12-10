@@ -1302,7 +1302,26 @@ void SelectSpecial(AppState& s, int kind, int values) {
       within.c1 = std::min(within.c1, corner.col);
     }
   }
-  std::vector<Rect> areas = engine::SpecialCells(*sh, within, sk, values);
+  std::vector<Rect> areas;
+  if (view.sel.areas.size() > 1) {
+    // several areas: every one is searched, in Excel's order, a one-cell area as that cell (Excel 16, measured
+    // 2026-12-10 through ExecuteMso: Formulas over A1:D1,D3:D4 gives D3:D4, Constants over A1:A2,C1:D2 A1:A2,D1,C1:C2;
+    // feature walk f4-5 searched the active area alone and said "No cells were found.")
+    core::CellPos corner{};
+    const bool clip = !rules && engine::SearchCorner(*sh, &corner);
+    for (Rect a : render::AreasInExcelOrder(view.sel)) {
+      if (clip) {
+        if (a.r0 > corner.row || a.c0 > corner.col) continue;
+        a.r1 = std::min(a.r1, corner.row);
+        a.c1 = std::min(a.c1, corner.col);
+      }
+      std::vector<Rect> part = engine::SpecialCells(*sh, a, sk, values);
+      areas.insert(areas.end(), part.begin(), part.end());
+      if (areas.size() > 10000) break;
+    }
+  } else {
+    areas = engine::SpecialCells(*sh, within, sk, values);
+  }
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;

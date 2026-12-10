@@ -394,6 +394,57 @@ class Round12Test(unittest.TestCase):
         self.assertIsNone(ws.Columns(9).NumberFormat)  # row 8 formatted crosses it
         self.assertEqual(ws.Range("C3:D3").NumberFormat, "0.00")
 
+    def test_find_select_formulas_and_constants_search_every_area(self):
+        # feature walk f4-5: Excel 16 (measured 2026-12-10 through ExecuteMso) searches every area of the selection
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:D1").Value = [["Name", "Qty", "Price", "Total"]]
+        for r, (n, q, p) in enumerate((("AAPL", 10, 1.5), ("MSFT", 20, 2.25), ("TSMC", 30, 3)), start=2):
+            ws.Range(f"A{r}:C{r}").Value = [[n, q, p]]
+            ws.Range(f"D{r}").Formula = f"=B{r}*C{r}"
+        ws.Range("A1:D1,D3:D4").Select()
+        self.assertTrue(ui.command("SelectFormulas"))
+        time.sleep(0.3)
+        self.assertEqual((excel.Selection.Address, excel.ActiveCell.Address), ("$D$3:$D$4", "$D$3"))
+        ws.Range("A1:A2,C1:D2").Select()
+        self.assertTrue(ui.command("SelectConstants"))
+        time.sleep(0.3)
+        self.assertEqual(sorted(excel.Selection.Address.split(",")), sorted(["$A$1:$A$2", "$D$1", "$C$1:$C$2"]))
+
+    def test_clear_contents_over_areas_one_of_them_locked_changes_nothing(self):
+        # feature walk f2-20: Excel 16 (measured 2026-12-10) raises and keeps B2, whatever the order of the areas
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:E6").Value = 3
+        ws.Range("B2:C4").Locked = False
+        ws.Protect()
+        try:
+            for a in ("B2,A5", "A5,B2"):
+                with self.assertRaises(excel.YcError):
+                    ws.Range(a).ClearContents()
+                self.assertEqual(ws.Range("B2").Value, 3, a)
+            with self.assertRaises(excel.YcError):
+                ws.Range("B2,A5").Clear()
+            self.assertEqual(ws.Range("B2").Value, 3)
+            ws.Range("B2,C3").ClearContents()  # both unlocked
+            self.assertIsNone(ws.Range("C3").Value)
+        finally:
+            ws.Unprotect()
+
+    def test_find_over_rows_a_filter_all_hides_searches_them(self):
+        # feature walk f2-6: Excel 16 (measured 2026-12-10) finds A4 in A3:B4 filtered out with xlFormulas; over the
+        # whole list the hidden rows are passed over, and xlValues finds nothing either way
+        ws = self.ws
+        ws.Range("A1:B6").Value = [["h", "n"], ["b", 3], ["a", 1], ["c", 2], ["a", 5], ["d", 4]]
+        ws.Range("A1:B6").AutoFilter(Field=2, Criteria1=">2")  # hides rows 3:4
+        found = ws.Range("A3:B4").Find(What="c", LookIn=-4123, LookAt=1)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.Address, "$A$4")
+        self.assertIsNone(ws.Range("A1:B6").Find(What="c", LookIn=-4123, LookAt=1))
+        self.assertIsNone(ws.Range("A3:B4").Find(What="c", LookIn=-4163, LookAt=1))
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

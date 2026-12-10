@@ -4037,8 +4037,13 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     }
     return false;
   };
+  // ... unless it hides every row searched: then they are searched, as what acts on the rows a filter shows acts on
+  // the cells themselves (Excel 16, measured 2026-12-10: Range("A3:B4").Find("c", xlFormulas) over rows 3:4 filtered
+  // out is A4; feature walk f2-6 found nothing)
+  bool all_filtered = within.r0 <= within.r1;
+  for (uint32_t r = within.r0; r <= within.r1 && all_filtered; ++r) all_filtered = filtered(r);
   auto matches = [&](uint32_t r, uint32_t c) {
-    if (filtered(r)) return false;
+    if (!all_filtered && filtered(r)) return false;
     // Look in Values searches what the sheet shows: a hidden row or column is passed over, where Look in Formulas
     // finds it (Excel 16, measured 2026-11-28: Find("TSMC", LookIn:=xlValues) skips D2 in a hidden column)
     if (!look_in_formulas && (s->rows->IsHidden(r) || s->cols->IsHidden(c))) return false;
