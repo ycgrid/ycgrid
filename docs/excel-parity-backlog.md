@@ -410,6 +410,7 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
   28 formats). The built-ins are the region's: Taiwan's are yyyy/m/d, hh:mm, hh:mm:ss, m/d/yy, d-mmm, mmm-yy, mm:ss,
   so m/d/yyyy, h:mm, h:mm:ss and h:mm AM/PM keep their format there, where US Excel's built-ins (YCGrid's) replace them.
+  The key sequences typed into the `dates` sheet (key cases 6173, 6174 and 6176) were measured so and are marked known.
 - A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
   second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
   (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
