@@ -1250,6 +1250,46 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
 
 }  // namespace
 
+// Insert Copied / Cut Cells is several writes: every part is asked before the first, or a refused insertion in a
+// filtered list let the cut cells be moved over the rows there and their old place closed up, a row of data lost under
+// the refusal's message (feature walk f10-16, a Shift+drag of a row in an AutoFilter list)
+bool Document::InsertClipAt(uint32_t sheet, int what, const Rect& dest, uint32_t src_sheet, const Rect& src, bool cut, const ClipData& clip) {
+  const uint32_t n_rows = static_cast<uint32_t>(src.Rows()), n_cols = static_cast<uint32_t>(src.Cols());
+  if (what == 1 ? RefuseRowsCols(sheet, true, true, dest.r0, n_rows)
+      : what == 2 ? RefuseRowsCols(sheet, false, true, dest.c0, n_cols)
+                  : RefuseInsertCells(sheet, dest, what == 3)) {
+    return false;
+  }
+  if (cut && (what == 1 ? RefuseRowsCols(src_sheet, true, false, src.r0, n_rows)
+              : what == 2 ? RefuseRowsCols(src_sheet, false, false, src.c0, n_cols)
+                          : RefuseDeleteCells(src_sheet, src, what == 3))) {
+    return false;
+  }
+  Rect from = src;  // where the source is after the insert
+  const bool same = src_sheet == sheet;
+  if (what == 1) {
+    InsertRows(sheet, dest.r0, n_rows);
+    if (same && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+  } else if (what == 2) {
+    InsertCols(sheet, dest.c0, n_cols);
+    if (same && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  } else {
+    if (!InsertCells(sheet, dest, what == 3)) return false;
+    if (same && what == 3 && from.c0 >= dest.c0 && from.c1 <= dest.c1 && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+    if (same && what == 4 && from.r0 >= dest.r0 && from.r1 <= dest.r1 && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  }
+  if (!cut) {
+    Paste(sheet, dest.r0, dest.c0, clip);
+    return true;
+  }
+  MoveCells(src_sheet, from, sheet, dest.r0, dest.c0);
+  // the cut cells' old place closes up (Excel moves them: no empty row / column is left behind)
+  if (what == 1) DeleteRows(src_sheet, from.r0, n_rows);
+  else if (what == 2) DeleteCols(src_sheet, from.c0, n_cols);
+  else DeleteCells(src_sheet, from, what == 3);
+  return true;
+}
+
 bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sheet, uint32_t dr, uint32_t dc) {
   if (!S(src_sheet)) return false;
   // whole columns (rows open-ended, as Python's D:D sends them) end at the sheet's last row

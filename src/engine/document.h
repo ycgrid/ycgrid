@@ -898,6 +898,10 @@ class Document : public formula::SheetResolver {
   bool OutlineGroupClosed(uint32_t sheet, bool rows, const OutlineGroup& g) const;
   // moves cells like Excel's drag and drop / cut and paste: formulas that point at the moved cells follow them
   bool MoveCells(uint32_t src_sheet, const Rect& src, uint32_t dst_sheet, uint32_t dst_r, uint32_t dst_c);
+  // Insert Copied / Cut Cells (and a Shift+drag): room made at `dest` (what: 1 rows, 2 columns, 3 cells shifted down,
+  // 4 right), the clip pasted or the cut cells moved there, and the cut cells' old place closed up. Every part is asked
+  // before any is done: false, nothing changed, when one is refused
+  bool InsertClipAt(uint32_t sheet, int what, const Rect& dest, uint32_t src_sheet, const Rect& src, bool cut, const ClipData& clip);
   // Evaluate Formula: every step of the formula in (r,c), innermost part first, the result last
   // step_in_constant: a cell without a formula gives one step, its value (Step In on a constant)
   std::vector<EvalStep> EvaluateSteps(uint32_t sheet, uint32_t r, uint32_t c, bool step_in_constant = false);

@@ -1387,3 +1387,25 @@ TEST_CASE("feature walk f3-2: a filter compares a cell's text and its criterion 
   CHECK(t.d.S(sh)->rows->IsHidden(2));
   CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
 }
+
+TEST_CASE("feature walk f10-16: Insert Cut Cells asks every part first, and a refused one changes nothing") {
+  // a Shift+drag of A2:B2 below A5 in an AutoFilter list: the insertion in the filtered range is refused, and the cut
+  // cells were moved over row 5 and their row closed up anyway, "E 45" lost under the message
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"Sym", "A", "B", "C", "D", "E", "F"};
+  for (int i = 0; i < 7; ++i) {
+    t.Set(("A" + std::to_string(i + 1)).c_str(), names[i]);
+    if (i) t.Set(("B" + std::to_string(i + 1)).c_str(), std::to_string(i * 10 - 5));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:B7")));
+  const auto r = yctest::Doc::Range("A2:B2");
+  const bool refused = t.d.RefuseInsertCells(sh, yctest::Doc::Range("A6:B6"), true);
+  const bool done = t.d.InsertClipAt(sh, 3, yctest::Doc::Range("A6:B6"), sh, r, true, yc::engine::ClipData{});
+  CHECK(done == !refused);
+  std::vector<std::string> got;
+  for (int i = 2; i <= 7; ++i) got.push_back(t.T(("A" + std::to_string(i)).c_str()));
+  std::sort(got.begin(), got.end());
+  CHECK(got == std::vector<std::string>{"A", "B", "C", "D", "E", "F"});
+  if (!done) CHECK(t.T("A6") == "E");
+}
