@@ -1519,3 +1519,24 @@ TEST_CASE("feature walk f1-38: a table made without headers leaves a merged cell
   const auto& mg = *t.d.S(t.sheet())->merges;
   CHECK(std::find(mg.begin(), mg.end(), Rect{5, 0, 7, 3}) != mg.end());
 }
+
+TEST_CASE("A formula Ctrl+Entered into the one cell under a table makes its totals row, as Enter does (Excel 16, measured by keys, key case 5608)") {
+  // the grid's Ctrl+Enter: the entry, then the fill over the selection, then the deferred growth
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);  // A1:C4
+  t.Set("D1", "Total");
+  REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 3, 3}, nullptr));
+  t.Set("D2", "=B2*C2");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.F("D4") == "=B4*C4");  // a calculated column
+  t.d.defer_table_growth = true;
+  t.d.Begin("Enter");
+  REQUIRE(t.d.SetInput(t.sheet(), 4, 0, "=A1*2"));
+  t.d.FillFrom(t.sheet(), 4, 0, {Rect::Cell(4, 0)});
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  CHECK(TableOf(t, id).range.r1 == 4);
+  CHECK(TableOf(t, id).totals);
+  CHECK(t.F("A5") == "=A1*2");
+  CHECK(t.F("D5").empty());
+}

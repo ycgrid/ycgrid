@@ -1226,10 +1226,14 @@ void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);
   deferred_calc_.clear();
-  const std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
+  std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
   const std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
   deferred_totals_.clear();
+  // a formula Ctrl+Entered into the one cell under a table makes its totals row, as Enter does: the fill over that
+  // cell noted the same write as data, which grew the table by a data row first and filled its calculated columns
+  // there (Excel 16, measured by keys: =A1*2 Ctrl+Entered in A7 under A1:D6 leaves D7 empty, key case 5608)
+  std::erase_if(list, [&](const auto& g) { return std::find(totals.begin(), totals.end(), g) != totals.end(); });
   if (!list.empty()) GrowTables(list);
   if (!totals.empty()) {
     Begin(TR("Table AutoExpansion"));
