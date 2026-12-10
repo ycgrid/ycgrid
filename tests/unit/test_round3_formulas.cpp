@@ -197,33 +197,49 @@ TEST_CASE("Apply Names puts the names in place of the references they stand for"
 }
 
 TEST_CASE("Misleading number formats: a formula shown unlike the cells it reads") {
+  // Excel 16, measured 2026-12-10 in en-US (feature walk f10-3): only a formula that is a reference to one date or time
+  // cell, shown as something else, is marked; arithmetic, currency and percents are not
   yctest::Doc t;
   const uint32_t sh = t.sheet();
+  auto general = [&](const char* a1) {
+    const auto p = yctest::Doc::Range(a1);
+    t.d.ModifyStyle(sh, p, [](yc::model::Style& st) { st.numfmt = 0; });
+  };
+  ErrorCheckOptions o;
   t.Set("A1", "$10");
   t.Set("A2", "$20");  // currency, as typed
   t.Set("B1", "=A1+A2");
-  // the formula takes A1's currency format as it is entered (Excel); set back to General, it misleads
-  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 1)).numfmt != 0);
-  t.d.ModifyStyle(sh, Rect::Cell(0, 1), [](yc::model::Style& st) { st.numfmt = 0; });
-  ErrorCheckOptions o;
-  // the result in General: a plain number for money is misleading (Excel's rule)
-  uint32_t fmt = 0;
-  int kind = 0;
-  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 1, o) == kErrMisleadingFormat);
-  REQUIRE(MisleadingFormat(t.d.wb(), *t.d.S(sh), 0, 1, &fmt, &kind));
-  CHECK(kind == kFmtCurrency);
-  // Update Format to Currency: no error
-  t.d.ModifyStyle(sh, Rect::Cell(0, 1), [fmt](yc::model::Style& st) { st.numfmt = fmt; });
+  t.Set("B2", "=A1");
+  general("B1");
+  general("B2");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 1, o) == kErrNone);
-  // a function that gives another kind of number (YEAR of a date) is left alone
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 1, o) == kErrNone);
   t.Set("C1", "2024-05-01");
   t.Set("D1", "=YEAR(C1)");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 3, o) == kErrNone);
-  t.Set("D2", "=C1+1");  // takes C1's date format as it is entered; set back to General, a date shown as a number
-  t.d.ModifyStyle(sh, Rect::Cell(1, 3), [](yc::model::Style& st) { st.numfmt = 0; });
-  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 3, o) == kErrMisleadingFormat);
-  o.misleading_format = false;
+  t.Set("D2", "=C1+1");
+  general("D2");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 3, o) == kErrNone);
+  t.Set("D3", "=C1");  // takes C1's date format as it is entered; set back to General, a date shown as a number
+  general("D3");
+  uint32_t fmt = 0;
+  int kind = 0;
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrMisleadingFormat);
+  REQUIRE(MisleadingFormat(t.d.wb(), *t.d.S(sh), 2, 3, &fmt, &kind));
+  CHECK(kind == kFmtDate);
+  t.d.ModifyStyle(sh, yctest::Doc::Range("D3"), [fmt](yc::model::Style& st) { st.numfmt = fmt; });  // Update Format to Date
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrNone);
+  t.Set("E1", "8:30");
+  t.Set("E2", "=E1");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("E2"), [&](yc::model::Style& st) { st.numfmt = t.d.wb_mut().styles.mut().InternString("0.00"); });
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 4, o) == kErrMisleadingFormat);
+  t.Set("F1", "25%");
+  t.Set("F2", "=F1");
+  general("F2");
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 5, o) == kErrNone);
+  general("D3");
+  o.misleading_format = false;
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrNone);
   CHECK(FormatKindOf("0.00%") == kFmtPercent);
   CHECK(FormatKindOf("_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)") == kFmtAccounting);
   CHECK(FormatKindOf("[$-409]h:mm AM/PM") == kFmtTime);

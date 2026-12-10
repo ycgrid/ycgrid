@@ -1078,8 +1078,22 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     if table:
         p["table"] = table
     op = int(Operator or 1)
-    if Criteria1 is None and op != 14:
+    if Criteria1 is None and op != 14 and not (op == 7 and Criteria2 is not None):
         p["kind"] = 0
+    elif op == 7 and Criteria2 is not None:
+        # the filter menu's date tree as a recorded macro writes it: Criteria2:=Array(level, date, ...), level 0 year, 1
+        # month, 2 day, 3 hour, 4 minute, 5 second, the dates in the region's order or US Excel's (Excel 16, measured
+        # 2026-12-10; feature walks f8-1, f3-20: the call filtered nothing and cleared the column's criterion)
+        pairs = list(Criteria2) if isinstance(Criteria2, (list, tuple)) else [Criteria2]
+        items = []
+        for i in range(0, len(pairs) - 1, 2):
+            items.append(f"d{int(pairs[i])}:{_group_date(pairs[i + 1])!r}")
+        if Criteria1 is not None:
+            vals = Criteria1 if isinstance(Criteria1, (list, tuple)) else [Criteria1]
+            items += ["t:" + str(v).lstrip("=") for v in vals if v not in ("", "=")]
+        if not items:
+            raise ApplicationDefinedError("AutoFilter method of Range class failed: Criteria2 holds no date")
+        p.update(kind=8, values=items)
     elif op == 7:  # xlFilterValues
         vals = Criteria1 if isinstance(Criteria1, (list, tuple)) else [Criteria1]
         p.update(kind=1, values=[str(v).lstrip("=") for v in vals if v not in ("", "=")], blanks=any(v in ("", "=") for v in vals))
@@ -1122,6 +1136,30 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
             p.update(crit2=c2, **{"or": op == 2})
     _rq("af.column", **p)
     return True
+
+
+def _group_date(v):
+    """A date of Criteria2's date groups as a serial: a date, a number, or a text in year-first or US order with an
+    optional time ("2026/2/3", "2/3/2026", "2026/2/17 9:00")."""
+    import datetime as dt
+
+    from .types import datetime_to_serial
+
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    if isinstance(v, (dt.datetime, dt.date)):
+        return float(datetime_to_serial(v if isinstance(v, dt.datetime) else dt.datetime(v.year, v.month, v.day)))
+    text = str(v).strip()
+    day, _, clock = text.partition(" ")
+    parts = [int(x) for x in day.replace("-", "/").split("/")]
+    if len(parts) != 3:
+        raise ApplicationDefinedError(f"AutoFilter method of Range class failed: {v!r} is no date")
+    y, m, d = parts if parts[0] > 31 else (parts[2], parts[0], parts[1])
+    h = mi = s = 0
+    if clock:
+        hms = [int(float(x)) for x in clock.split(":")]
+        h, mi, s = (hms + [0, 0, 0])[:3]
+    return float(datetime_to_serial(dt.datetime(y, m, d, h, mi, s)))
 
 
 def _filter_rect(rng):

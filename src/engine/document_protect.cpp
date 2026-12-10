@@ -484,6 +484,24 @@ bool Document::RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool mult
   return true;
 }
 
+// Sort and Remove Duplicates over a dynamic array's spill: Excel 16 raises "You can't change part of an array." whether
+// the range holds all of it or part (measured 2026-12-10: Sort over H2:I4 beside =SEQUENCE(3) in I2); sorted, the spilled
+// values became constants and the formula was gone (feature walk f2-26)
+bool Document::RefuseSpillRearrange(uint32_t sheet, const Rect& cells) {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  for (const auto& [k, sp] : *s->spills) {
+    if (sp.cse || sp.rect.IsCell() || !sp.rect.Intersects(cells)) continue;
+    CountBlock(BlockReason::Array);
+    block_sheet_ = sheet;
+    block_cells_ = sp.rect;
+    block_range_ = -1;
+    block_python_ = python_call;
+    return true;
+  }
+  return false;
+}
+
 bool Document::RefuseArrayShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band) {
   if (count == 0) return false;
   const uint64_t last = uint64_t{at} + count - 1;

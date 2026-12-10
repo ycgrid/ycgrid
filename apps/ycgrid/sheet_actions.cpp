@@ -304,7 +304,8 @@ std::vector<Rect> FormatAreas(AppState& s) {
     }
     const Rect& first = areas[at];
     const bool lines_first = areas.size() == 1 || first.c1 >= core::kMaxCols - 1 || first.r1 >= sh->row_limit - 1 || CutsMerge(*sh, {first});
-    areas = engine::FilterShownRuns(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
+    // (and the columns hidden in it, while the filter hides rows: Excel 16, measured through ExecuteMso; feature walk f4-1)
+    areas = engine::FilterVisibleCells(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
   }
   return areas;
 }
@@ -2110,7 +2111,9 @@ void ClearSelection(AppState& s, int what) {
     areas = WithoutCutMerges(*sh, std::move(areas));
   }
   // a filtered list: only the rows it shows are cleared (Excel)
-  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterShownRuns(*sh, areas);
+  // and the columns hidden in it, while the filter hides rows (Excel 16, measured through ExecuteMso: Clear Contents over
+  // B2:D6 with column C hidden keeps C3:C6; feature walk f4-1, they were wiped)
+  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterVisibleCells(*sh, areas);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets are cleared too (Excel)
   // (Clear Formats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
   const auto fit = FitRowsAfterClear(s, sheet, areas, what != 0);

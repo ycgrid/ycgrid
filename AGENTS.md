@@ -285,6 +285,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Excel's code: `m/d/yyyy` shows 2024/1/7 and `$#,##0_);($#,##0)` -$1 on Taiwan's Windows. Every such regional
   difference found is listed under "Regional settings, not differences" in docs/excel-parity-backlog.md: read it
   before reporting a difference, and add a new one there instead of changing YCGrid.
+  NumberFormat is en-US only when the call says so: IDispatch with LCID 0 (macro_diff's invoke, comtypes' dynamic
+  dispatch and its lazybind `_invoke`) reads and writes a Taiwan Excel's own codes (`G/...`, its built-ins), and
+  `h:mm` set that way is a custom code there. The probes call in 0x409 (`en_us_dispatch` in data_diff.py and
+  excel_diff.py, macro_diff's invoke); data_diff's 2,082 entry cases measured with LCID 0 turned 918 results round when
+  measured again (feature walk f7-1). A probe of formats checks `NumberFormat` of a General cell reads `General`.
 - What Excel leaves in its cell editor (AutoSum's proposal) can't be read through COM, which refuses every call while
   a cell is edited: show the probe's own Excel (`Visible`, with the user's consent), run the command
   (`CommandBars.ExecuteMso`), read the formula bar through UI Automation (its TextPattern), then kill that Excel by
@@ -701,9 +706,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
   Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
   entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
-  cell's own is measured per format, not per kind: the system date and time formats (m/d/yyyy, h:mm, h:mm:ss, h:mm
-  AM/PM) keep theirs whatever is typed, while mmm-yy, mm:ss and [h]:mm:ss give way (`TypedFormatReplaces`); a test
-  had claimed "5% typed into a m/d/yyyy cell shows 5%" as Excel's without a measurement (data_diff seed 908).
+  cell's own is measured per format, not per kind: US Excel's built-in formats give way, the date and time ones too
+  (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, mmm-yy, mm:ss), and a custom code stays whatever is typed (hh:mm)
+  (`TypedFormatReplaces`). Seed 908 had measured the opposite through a probe that set the codes with LCID 0, where a
+  Taiwan Excel reads m/d/yyyy and h:mm as custom codes of its own; measured in en-US, the rule turned round (feature
+  walk f7-1). So is a Text cell: any code with an @ and no digit, date or time (`"ID-"@`, `@" pcs"`) keeps 00123 and
+  =1+1 as typed (`formula::IsTextFormatCode`, f7-2), not only the code `@`.
   Ctrl+Enter types the entry into every cell, so every cell asks that question for itself (`FillEntryFormat`): taken
   from whether the active cell's format changed, 50% Ctrl+Entered from a cell already 0% left the others General.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
@@ -1800,6 +1808,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Python's warnings are messages, not errors: the host sends them as `log` of kind `warning` (`warnings.showwarning`),
   which the Error Log keeps with its messages. Left on stderr, numpy's RuntimeWarning from a PY cell fed zeros was
   logged as an error (chaos seed 5111).
+- What a script gives a building block is checked twice: refused in Python with a YcError where it comes in, and
+  bounded in C++ where it is used, since a request can come past Python. A plot's fmt went to printf (`%s` read a
+  pointer), a colormap number indexed ImPlot's table, a bin count and ImPlot's Scott rule over a NaN overflowed: each
+  ended the trader's YCGrid (feature walks f12-8, f14-1, f14-2). A new number or text that reaches ImPlot, printf or
+  an index gets both checks, and a live test that sends it past Python.
 - The skill documents only what runs: check each member against `python/yc` and an event against a hidden YCGrid
   before writing it down, and mark planned ones (P2). An object that accepts any name (`__getattr__` returning a
   caller, `__setattr__` storing anything) hides a planned or misspelled member: refuse names it doesn't know, as

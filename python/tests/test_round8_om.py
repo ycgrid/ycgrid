@@ -632,6 +632,77 @@ class RangeObjectModelRound8Test(unittest.TestCase):
         with self.assertRaises(yc.YcError):
             ws.Range("A2,4:4").Delete()  # whole rows with other cells
 
+    def test_autofilter_by_date_groups_as_recorded_macros_write_it(self):
+        # Excel 16, measured 2026-12-10 (feature walks f8-1, f3-20): Criteria2:=Array(level, date) shows the dates in that
+        # month (1), year (0), day (2) or hour (3); several pairs are or'ed
+        import datetime as dt
+
+        from yc.constants import xlFilterValues
+
+        ws = self.ws
+        days = [dt.datetime(2026, 1, 5), dt.datetime(2026, 2, 17), dt.datetime(2026, 2, 3), dt.datetime(2025, 12, 31),
+                dt.datetime(2026, 3, 1), dt.datetime(2025, 1, 5), dt.datetime(2026, 2, 17, 9, 30)]
+        cases = [((1, "2026/2/15"), [3, 4, 8]), ((1, "2/15/2026"), [3, 4, 8]), ((0, "2026/1/1"), [2, 3, 4, 6, 8]),
+                 ((2, "2026/1/5"), [2]), ((1, "2026/1/1", 1, "2026/3/1"), [2, 6]), ((3, "2026/2/17 9:00"), [8])]
+        for crit, shown in cases:
+            ws.Range("A1:H30").Clear()
+            ws.Range("A1").Value = "D"
+            for i, d in enumerate(days):
+                ws.Range(f"A{i + 2}").Value = d
+            ws.Range("A1:A8").AutoFilter(Field=1, Operator=xlFilterValues, Criteria2=list(crit))
+            self.assertEqual([r for r in range(2, 9) if not ws.Rows(r).Hidden], shown, crit)
+            ws.AutoFilterMode = False
+        ws.Range("A1:H30").Clear()
+
+    def test_clearing_the_header_row_of_an_autofilter_ends_it(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-19): Range("A1:E1").ClearContents and Rows("1:2").ClearContents end
+        # the sheet's AutoFilter and show its rows; one header cell cleared keeps it
+        ws = self.ws
+        for clear in ("A1:E1", "1:2", "B1"):
+            ws.Range("A1:H30").Clear()
+            ws.Range("A1:E6").Value = [["h1", "h2", "h3", "h4", "h5"], ["b", 3, 1.5, "x", 1], ["a", 1, 2.5, None, 2], ["c", 2, None, "y", 3],
+                                       ["a", 5, 4.5, "z", 4], ["d", 4, 5.5, "x", 5]]
+            ws.Range("A1:E6").AutoFilter(Field=2, Criteria1=">2")
+            self.assertTrue(ws.Rows(3).Hidden)
+            ws.Range(clear).ClearContents()
+            self.assertEqual(ws.AutoFilterMode, clear == "B1", clear)
+            self.assertEqual(ws.Rows(3).Hidden, clear == "B1", clear)
+            ws.AutoFilterMode = False
+        ws.Range("A1:H30").Clear()
+
+    def test_merge_cells_property_on_a_filtered_list_takes_the_shown_rows(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-18): rows 3:4 filtered out, B2:C6.MergeCells = True merges B2:C2
+        # and B5:C6 and keeps the hidden rows' values; YCGrid merged B2:C6 whole and emptied them
+        ws = self.ws
+        ws.Range("A1:H30").Clear()
+        ws.Range("A1:E6").Value = [["h1", "h2", "h3", "h4", "h5"], ["b", 3, 1.5, "x", 1], ["a", 1, 2.5, None, 2], ["c", 2, None, "y", 3],
+                                   ["a", 5, 4.5, "z", 4], ["d", 4, 5.5, "x", 5]]
+        ws.Range("A1:E6").AutoFilter(Field=2, Criteria1=">2")
+        try:
+            ws.Range("B2:C6").MergeCells = True
+            self.assertEqual(ws.Range("B2").MergeArea.Address, "$B$2:$C$2")
+            self.assertEqual(ws.Range("B5").MergeArea.Address, "$B$5:$C$6")
+            self.assertEqual((self.v("B3"), self.v("B4"), self.v("C3")), (1, 2, 2.5))
+        finally:
+            ws.AutoFilterMode = False
+            ws.Range("A1:H30").UnMerge()
+            ws.Range("A1:H30").Clear()
+
+    def test_whole_lines_written_back_as_they_were_read_change_nothing(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-7): Rows(3:4).Value = Rows(3:4).Value changes nothing, and
+        # Range("G:G").Value = Range("B:B").Value copies the column; YCGrid filled the rest of the lines with #N/A
+        ws = self.ws
+        ws.Range("A1:H30").Clear()
+        ws.Range("A1:D4").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"]]
+        ws.Range("3:4").Value = ws.Range("3:4").Value
+        self.assertEqual(ws.Range("A3:E4").Value2, [["a", 1, 2.5, None, None], ["c", 2, None, "y", None]])
+        self.assertEqual(ws.UsedRange.Address, "$A$1:$D$4")
+        ws.Range("G20").Value = "old"
+        ws.Range("G:G").Value = ws.Range("B:B").Value
+        self.assertEqual(ws.Range("G1:G5").Value2, [["h2"], [3], [1], [2], [None]])
+        self.assertIsNone(self.v("G20"))  # B20 is empty
+        ws.Range("A1:H30").Clear()
+
     def test_several_areas_without_shift_follow_the_first_areas_shape(self):
         # Excel 16, measured 2026-12-10 (feature walk f2-1): Areas(1) decides the way for all of them
         ws = self.ws

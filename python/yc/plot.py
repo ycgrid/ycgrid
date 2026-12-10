@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import itertools
 import math
+import re
 from typing import Iterable, Optional, Sequence
 
 from ._conn import YcError, current as _conn
@@ -224,6 +225,9 @@ class Item:
         _conn().request("plot.item", {"fig": self.ax.fig.id, "ax": self.ax.index, "item": self.id, "op": "remove"})
 
 
+_ONE_NUMBER_FORMAT = re.compile(r"[^%]*%[-+ #0]*[0-9]{0,3}(\.[0-9]{0,3})?[eEfFgGaA][^%]*")
+
+
 def _style(kw: dict) -> dict:
     out = {}
     for k, v in kw.items():
@@ -236,9 +240,16 @@ def _style(kw: dict) -> dict:
         elif k == "cmap":
             # ImPlot's maps by number; YCGrid's own ("pnl": loss green, zero black, profit red; "pnl_light") by name
             name = str(v).lower()
+            if isinstance(v, int) and not 0 <= v < 16:  # one of ImPlot's maps: 999 read past its table (f14-2, a crash)
+                raise YcError(f"cmap {v!r} is no colormap: use a name such as 'viridis' or a number from 0 to 15", 1004, "E_ARG")
             out["cmap"] = v if isinstance(v, int) else (name if name in ("pnl", "pnl_light") else _CMAPS.get(name, 4))
-        elif k in ("label", "text", "downsample", "fmt"):
-            out["text" if k == "fmt" else k] = str(v)
+        elif k == "fmt":
+            # printf with one number: "%s" or "%n" read it as a pointer and ended YCGrid (feature walk f14-1)
+            if not _ONE_NUMBER_FORMAT.fullmatch(str(v).replace("%%", "")):
+                raise YcError(f"fmt must hold one number format such as '%.2f' or '%g', not {v!r}", 1004, "E_ARG")
+            out["text"] = str(v)
+        elif k in ("label", "text", "downsample"):
+            out[k] = str(v)
         elif k in ("bins", "capacity", "rows", "cols"):
             out[k] = int(v)
         else:
@@ -698,6 +709,9 @@ class Axes:
         """A histogram; bins: a count, or "sturges" / "sqrt" / "rice" / "scott" (default Sturges)."""
         named = {"sqrt": -1, "sturges": -2, "rice": -3, "scott": -4}
         b = named.get(bins, -2) if not isinstance(bins, int) else bins
+        if isinstance(bins, int) and not 1 <= bins <= 100_000:
+            # a count of -5 or 2**31 crashed the drawing, 10**8 froze it (feature walk f12-8)
+            raise YcError(f"hist: bins must be a count from 1 to 100000 or a rule name, not {bins!r}", 1004, "E_ARG")
         return self._add("hist", (values,), {}, dict(label=label, color=color, bins=b))
 
     def fill_between(self, x, y1, y2=None, ref=0.0, label=None, color=None) -> Item:

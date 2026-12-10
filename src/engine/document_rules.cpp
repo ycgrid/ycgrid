@@ -980,6 +980,26 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
         double lo2 = 0, hi2 = 0;
         show = v.IsNumeric() && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
       }
+    } else if (fc.kind == 8) {
+      // date groups, as the filter menu's date tree records them (Criteria2:=Array(1, "2026/2/3")): "d<level>:<serial>"
+      // shows the cells in that year (0), month (1), day (2), hour (3), minute (4) or second (5); "t:<text>" a value as
+      // kind 1 (Excel 16, measured 2026-12-10; feature walks f8-1, f3-20: the call filtered nothing)
+      show = false;
+      const std::string t = Lower(std::string(TrimSpaces(text_of(c))));
+      for (const std::string& item : fc.values) {
+        if (item.size() > 2 && item[0] == 't' && item[1] == ':') {
+          show = !t.empty() && t == Lower(std::string(TrimSpaces(std::string_view(item).substr(2))));
+        } else if (item.size() > 3 && item[0] == 'd' && item[2] == ':' && v.IsNumeric() && v.AsDouble() >= 0) {
+          const int level = item[1] - '0';
+          const double g = std::strtod(item.c_str() + 3, nullptr), x = v.AsDouble();
+          int y1 = 0, m1 = 0, d1 = 0, y2 = 0, m2 = 0, d2 = 0;
+          if (!formula::SerialToYmd(std::floor(x), &y1, &m1, &d1) || !formula::SerialToYmd(std::floor(g), &y2, &m2, &d2)) continue;
+          const double per = level >= 3 ? (level == 3 ? 24.0 : level == 4 ? 1440.0 : 86400.0) : 1.0;
+          show = y1 == y2 && (level < 1 || m1 == m2) && (level < 2 || d1 == d2) &&
+                 (level < 3 || std::floor((x - std::floor(x)) * per + 1e-7) == std::floor((g - std::floor(g)) * per + 1e-7));
+        }
+        if (show) break;
+      }
     } else if (fc.kind == 7) {
       // Filter by Cell Icon: the icon conditional formatting shows in the cell (none: No Cell Icon)
       const auto& col = icons_[i];

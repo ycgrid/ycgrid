@@ -862,6 +862,7 @@ def run(side, out, args):
     if side == "excel":
         sys.path.insert(0, args.comtypes)
         import comtypes.client
+        en_us_dispatch()
         from comtypes.automation import VARIANT
 
         missing = VARIANT.missing
@@ -1057,6 +1058,30 @@ def compare(a, b, limit, width):
                         print("      ", i, "excel", json.dumps(u, ensure_ascii=False)[:width], "yc", json.dumps(v, ensure_ascii=False)[:width])
             else:
                 print("       excel", json.dumps(x, ensure_ascii=False)[:width], "\n       yc   ", json.dumps(y, ensure_ascii=False)[:width])
+
+
+
+def en_us_dispatch():
+    """comtypes' dynamic dispatch in en-US (LCID 0x409), as macros are written: with its default LCID 0 a Taiwan Excel
+    reads and writes NumberFormat in its own codes, and m/d/yyyy or h:mm set that way is a custom code there, not US
+    Excel's built-in (feature walk f7-1, measured 2026-12-10)."""
+    import comtypes.automation as ca
+
+    if getattr(ca.IDispatch.Invoke, "_en_us", False):
+        return
+    plain_invoke = ca.IDispatch.Invoke
+
+    def invoke(self, dispid, *args, **kw):
+        kw.setdefault("_lcid", 0x409)
+        return plain_invoke(self, dispid, *args, **kw)
+
+    def invoke_lazy(self, memid, invkind, lcid, *args):  # (lazybind's properties and methods: their LCID is 0)
+        return plain_lazy(self, memid, invkind, lcid or 0x409, *args)
+
+    plain_lazy = ca.IDispatch._invoke
+    invoke._en_us = True
+    ca.IDispatch.Invoke = invoke
+    ca.IDispatch._invoke = invoke_lazy
 
 
 def main():

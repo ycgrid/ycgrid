@@ -211,6 +211,20 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
   for (const Rect& m : *s->merges) {
     if (rect.Contains(m)) clip.merges.push_back(Rect{m.r0 - rect.r0, m.c0 - rect.c0, m.r1 - rect.r0, m.c1 - rect.c0});
   }
+  // a dynamic array copied with its anchor is its formula, which spills again where it lands: the values it spilled
+  // aren't copied as typed ones (Excel 16, measured 2026-12-10: I2:I4 of =SEQUENCE(3) copied to K2 spills there; the
+  // values made K2 #SPILL!; feature walk f2-22). Copied without the anchor, they are values
+  for (const auto& [k, sp] : *s->spills) {
+    const uint32_t ar = static_cast<uint32_t>(k >> 16), ac = static_cast<uint32_t>(k & 0xFFFF);
+    if (sp.cse || sp.rect.IsCell() || !rect.Contains(ar, ac) || !sp.rect.Intersects(rect)) continue;
+    for (uint32_t r = std::max(sp.rect.r0, rect.r0); r <= std::min(sp.rect.r1, rect.r1); ++r) {
+      for (uint32_t c = std::max(sp.rect.c0, rect.c0); c <= std::min(sp.rect.c1, rect.c1); ++c) {
+        if (r == ar && c == ac) continue;
+        ClipCell& cc = clip.cells[static_cast<size_t>(r - rect.r0) * clip.cols + (c - rect.c0)];
+        if (!cc.formula) cc.value = Value();
+      }
+    }
+  }
   for (const auto& [k, sp] : *s->spills) {
     if (!sp.cse || !sp.rect.Intersects(rect)) continue;
     const uint32_t fid = s->GetFormula(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF));
@@ -970,6 +984,28 @@ std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>
   return out;
 }
 
+std::vector<Rect> FilterVisibleCells(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden) {
+  std::vector<Rect> rows = FilterShownRuns(s, areas, every_hidden);
+  if (rows == areas) return areas;  // no filter that hides rows here: hidden columns are a person's own (Excel acts on them)
+  std::vector<uint32_t> hidden;  // the hidden columns, once (a selection of many runs asks each)
+  for (const auto& e : s.cols->Entries()) {
+    if (e.size == 0 && e.index >= 0 && e.index < static_cast<int64_t>(core::kMaxCols)) hidden.push_back(static_cast<uint32_t>(e.index));
+  }
+  std::sort(hidden.begin(), hidden.end());
+  hidden.erase(std::unique(hidden.begin(), hidden.end()), hidden.end());
+  if (hidden.empty()) return rows;
+  std::vector<Rect> out;
+  for (const Rect& a : rows) {
+    uint32_t from = a.c0;
+    for (auto it = std::lower_bound(hidden.begin(), hidden.end(), a.c0); it != hidden.end() && *it <= a.c1; ++it) {
+      if (*it > from) out.push_back(Rect{a.r0, from, a.r1, *it - 1});
+      from = *it + 1;
+    }
+    if (from <= a.c1) out.push_back(Rect{a.r0, from, a.r1, a.c1});
+  }
+  return out.empty() ? areas : out;
+}
+
 bool Document::FillDownShown(uint32_t sheet, const Rect& a_in, bool up) {
   const Sheet* fs = S(sheet);
   if (!fs) return false;
@@ -1106,6 +1142,13 @@ void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up)
   // shifting up on a sheet whose filter hides rows takes whole rows, those it shows, beside the list and below it too, as
   // Excel 16 does (measured: C3:C4 deletes row 4, C8:C9 rows 8 and 9, G1 row 1): its records stay whole
   const bool rows = shift_up && fs && FilterHidesRows(*fs);
+  // cells shifted left inside a table take the table's columns, once: split into the runs the filter shows, each run
+  // took the columns again, and B2:C6 deleted four of a filtered table's columns where Excel 16 deletes B:C (measured
+  // 2026-12-10; feature walk f2-28)
+  if (!shift_up && fs && std::any_of(fs->tables->begin(), fs->tables->end(), [&](const model::Table& t) { return t.Data().Intersects(rect); })) {
+    DeleteCells(sheet, rect, false);
+    return;
+  }
   const std::vector<Rect> runs = fs && rect.r1 < fs->row_limit ? FilterShownRuns(*fs, {rect}) : std::vector<Rect>{rect};
   for (size_t i = runs.size(); i-- > 0;) {
     if (rows) DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
@@ -3208,7 +3251,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   // an array formula entered with Ctrl+Shift+Enter in the list, whole or in part: Excel 16 sorts nothing (measured
   // 2026-11-20: G:G, G2:G4 or A1:G4 over G2:G4's array raise). Whole, its cells were sorted as values and the array
   // moved with its references shifted (=B1:B3*2 in G1). An array of one cell is sorted as a cell (measured)
-  if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true)) return;
+  if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true) || RefuseSpillRearrange(sheet, rect)) return;
   const ClipData data = Copy(sheet, rect);
   if (data.rows == 0) return;
   const auto cf_before = s->cond_formats;  // copy on write: cheap
@@ -3644,6 +3687,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   const uint32_t len = to_stop ? edge : static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
   uint32_t extent = 0;  // the most values a line took
   std::vector<std::pair<uint32_t, uint32_t>> took;  // each line and the values it took
+  bool seen_number = false;  // a line before this one started with a number
   // a series of months or years with a Stop value takes as many steps as the whole months (years) between a line's
   // start and the Stop value, the days left out, divided by the step: the most any line of the selection may take, each
   // line also ending at a value past the Stop value (Excel 16, measured 2026-12-06, data_diff seed 913: 1/5/2026 by half
@@ -3671,9 +3715,13 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
     const Value v0 = S(sheet)->GetValue(r0, c0);
     if (!v0.IsNumeric()) {
-      took.emplace_back(li, 0);
+      // a line that doesn't start with a number is emptied when it comes before the first line that does, and left as it
+      // is after one (Excel 16, measured 2026-12-10 in fresh Excels: a, 5, 3 in A beside 4s in B is emptied, in B beside
+      // 4s in A kept; h, 7, 8 in B beside 0 in A kept: feature walk f9-30, where YCGrid emptied it)
+      took.emplace_back(li, seen_number ? UINT32_MAX : 0);
       continue;
     }
+    seen_number = true;
     const uint32_t style0 = S(sheet)->GetStyle(r0, c0);
     const double start = v0.AsDouble();
     double x = start;
@@ -3757,13 +3805,13 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       if (fmt) ModifyStyle(sheet, line, [fmt](model::Style& st) { st.numfmt = fmt; });
     }
   }
-  // every line is emptied after its own values as far as the longest line went: a line that doesn't start with a
-  // number, or stops at once at the Stop value, keeps only its first cell (Excel 16, measured by data_diff over
-  // two-line blocks, each case in an Excel of its own: `a`, 5, 3 beside 4 and a step of 2 leaves `a` and blanks, 1/5/2026
-  // twice by 7 up to 20 beside 4, 11, 18 leaves 1/5/2026 alone, where `a`, 5, 3 alone stay as they are; seeds 909, 910)
+  // every line is emptied after its own values as far as the longest line went: one that doesn't start with a number
+  // (before the first that does) or stops at once at the Stop value keeps only its first cell (Excel 16, measured by
+  // data_diff over two-line blocks, each case in an Excel of its own: `a`, 5, 3 beside 4 and a step of 2 leaves `a` and
+  // blanks, 1/5/2026 twice by 7 up to 20 beside 4, 11, 18 leaves 1/5/2026 alone; seeds 909, 910)
   if (extent > 0) {
     for (const auto& [li, n] : took) {
-      if (n >= extent) continue;
+      if (n >= extent) continue;  // (and the lines that don't start with a number)
       const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
       const Rect line = by_cols ? Rect{r0 + n + 1, c0, r0 + extent, c0} : Rect{r0, c0 + n + 1, r0, c0 + extent};
       const Sheet* sh = S(sheet);

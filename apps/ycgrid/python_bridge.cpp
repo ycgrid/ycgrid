@@ -3322,6 +3322,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (!s) break;
         const Rect r = Clamp(*s, r0);
         if (what != 1) d.ClearTablesIn(sheet, r);  // a whole table cleared goes away (Excel)
+        // and an AutoFilter whose whole header row is cleared, as a person's Delete (Excel 16's object model alike,
+        // measured 2026-12-10: Range("A1:E1").ClearContents ends it and shows its rows; feature walk f2-19)
+        if (what != 1) d.ClearFilterIn(sheet, r);
         if (what == 0) d.ClearContents(sheet, r, engine::kSrcPython);
         else if (what == 1) d.ClearFormats(sheet, r);
         else d.ClearAll(sheet, r, engine::kSrcPython, /*everything=*/true);

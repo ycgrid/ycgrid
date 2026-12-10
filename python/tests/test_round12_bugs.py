@@ -202,6 +202,59 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
+        # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
+        # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10, r + 0.25, r * 3] for r in range(2, 7)]
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">25")
+        ws.Range("C:C").Select()
+        self.assertTrue(ui.command("HideColumns"))
+        ws.Range("B1:C6").Select()
+        self.assertTrue(ui.command("FontSizeIncrease"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("B3").Font.Size, 12)
+        self.assertEqual(ws.Range("C3").Font.Size, 11)
+        self.assertEqual(ws.Range("B2").Font.Size, 11)  # the row the filter hides
+        ws.Range("B2:D6").Select()
+        self.assertTrue(ui.command("ClearContents"))  # the data loss: C3:C6 were wiped
+        time.sleep(0.3)
+        self.assertEqual([ws.Range(f"C{r}").Value for r in range(3, 7)], [3.25, 4.25, 5.25, 6.25])
+        self.assertIsNone(ws.Range("D3").Value)
+        self.assertEqual(ws.Range("B2").Value, 20)
+        ws.Columns("C").Hidden = False
+        ws.Range("B:C").Select()
+        self.assertTrue(ui.command("HideColumns"))
+        ws.Range("B1:C6").Select()
+        self.assertTrue(ui.command("FontSizeIncrease"))  # no cell shown: all of them, the filtered row too
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("B2").Font.Size, ws.Range("B1").Font.Size)  # (the active cell's next size: 14)
+        self.assertEqual(ws.Range("C2").Font.Size, ws.Range("B1").Font.Size)
+        ws.Columns("B:C").Hidden = False
+        ws.AutoFilterMode = False
+        ws.Columns("C").Hidden = False
+
+    def test_keys_change_no_cell_while_the_window_is_hidden(self):
+        # feature walk f10-14: View > Hide leaves no sheet on the screen; Ctrl+D and Ctrl+B changed the hidden cells
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("C4").Value = 10
+        ws.Range("C5").Value = 5
+        ws.Range("C5").Select()
+        ui.command("HideWindow")
+        try:
+            time.sleep(0.3)
+            self.keys("m:800,600|w:3|k:c-D|w:5|k:c-B|w:5")
+            self.assertEqual(ws.Range("C5").Value, 5)
+            self.assertFalse(ws.Range("C5").Font.Bold)
+        finally:
+            excel.ActiveWindow.Visible = True
+            time.sleep(0.2)
+            ws.Range("C4:C5").Clear()
+
     def test_scroll_area_leaves_a_selection_made_by_code_alone(self):
         # feature walk f9-32: Excel 16 (measured 2026-12-10) limits only what a person reaches; code selects E10 and
         # Selection.Value writes E10. YCGrid clamped the selection every frame and wrote C5.
@@ -1265,6 +1318,50 @@ class Round12Test(unittest.TestCase):
                 time.sleep(0.3)
                 ui.state()
                 self.assertEqual("=SUM(B4:C4)", ws.Range("D4").Formula)
+
+
+class PlotInputsTest(unittest.TestCase):
+    """What a plot is given never ends YCGrid: a histogram over a NaN (f12-8), a printf format or a colormap (f14-1, f14-2)."""
+
+    def test_a_histogram_over_a_missing_value_draws(self):
+        from yc import plot, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 1000))  # (a window large enough to draw the plot)
+        try:
+            yc.connect(target=proc.pid)
+            for data in ([1, 2, float("nan")], [1, 2, float("inf"), 3], [5, 5, 5]):
+                f = plot.figure("hist")
+                f[0].hist(data, bins="scott")
+                # f14-3: a heatmap with an infinity, or values spanning past 1.8e308
+                f[0].heatmap([[float("inf"), float("-inf"), 1.0]])
+                f[0].heatmap([[1e308, -1e308, 1.0]])
+                f[0].surface([1, 2], [1, 2], [[1e308, -1e308], [1.0, 2.0]])
+                time.sleep(1)
+                yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+                self.assertIsNone(proc.poll())
+                self.assertTrue(ui.ping())
+                f.close()
+            # feature walks f14-1, f14-2: a fmt of "%s" and a colormap past ImPlot's ended YCGrid; Python refuses both now,
+            # and the drawing doesn't take them either when they come past it
+            import re
+
+            real_fmt, real_style = plot._ONE_NUMBER_FORMAT, plot._style
+            plot._ONE_NUMBER_FORMAT = re.compile(r"(?s).*")
+            plot._style = lambda kw: {**real_style({k: v for k, v in kw.items() if k != "cmap"}), "cmap": 999}
+            try:
+                f = plot.figure("fmt")
+                f[0].heatmap([[1.0, 2.0], [3.0, 4.0]], fmt="%s")
+                f[0].line([1, 2, 3], [1, 2, 3], tag=True, fmt="%n")
+            finally:
+                plot._ONE_NUMBER_FORMAT, plot._style = real_fmt, real_style
+            time.sleep(1)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(ui.ping())
+            f.close()
+        finally:
+            proc.kill()
+            proc.wait(60)
 
 
 if __name__ == "__main__":

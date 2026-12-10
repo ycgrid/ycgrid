@@ -1521,9 +1521,15 @@ void Shortcuts() {
       {ImGuiMod_Alt | ImGuiKey_Apostrophe, "NewCellStyle"},          // the Style dialog for the active cell's formats
       {ImGuiMod_Ctrl | ImGuiKey_Q, "QuickAnalysis"},
   };
+  // View > Hide with no other window: no sheet is shown, so no key changes one (Excel has no active sheet then and grays
+  // the cells' commands); Ctrl+D filled and Ctrl+B formatted the hidden window's cells (feature walk f10-14)
+  const bool no_sheet = g_app.main_hidden && g_app.focus_win == 0;
+  static const char* const kNoSheetSafe[] = {"FileSave", "FileSaveAs", "FileOpen", "FileNew", "FileClose", "Screenshot", "CommandSearch",
+                                             "Macros", "OpenVSCode", "NextWindow", "PrevWindow"};
   for (const Sc& s : kShortcuts) {
     if (!ImGui::IsKeyChordPressed(s.chord)) continue;
     if (on_object && std::none_of(std::begin(kObjectSafe), std::end(kObjectSafe), [&](const char* c) { return std::strcmp(c, s.cmd) == 0; })) continue;
+    if (no_sheet && std::none_of(std::begin(kNoSheetSafe), std::end(kNoSheetSafe), [&](const char* c) { return std::strcmp(c, s.cmd) == 0; })) continue;
     // Ctrl+D and Ctrl+R act where the ribbon's Fill Down / Right is grayed (an active area in row 1 or column A with
     // nothing to fill from): over several areas they fill the others (Excel 16, measured by keys, key_diff case 2827)
     ui::Command* kc = ui::Commands().Find(s.cmd);
@@ -1536,7 +1542,7 @@ void Shortcuts() {
     ui::Commands().Execute(s.cmd);
   }
   // Shift+F10 or the Menu key: the cell's context menu next to the active cell; the arrows and Enter choose in it
-  if ((ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F10) || ImGui::IsKeyChordPressed(ImGuiKey_Menu)) && g_app.FocusSheet()) {
+  if ((ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F10) || ImGui::IsKeyChordPressed(ImGuiKey_Menu)) && g_app.FocusSheet() && !no_sheet) {
     const auto& v = g_app.FocusView();
     const ImRect rc = RangeScreenRect(*g_app.FocusSheet(), v, Rect::Cell(v.sel.act_r, v.sel.act_c));
     // a cell scrolled out of view would put the menu off the grid (an OS window elsewhere with viewports on)
@@ -1544,7 +1550,7 @@ void Shortcuts() {
     app::OpenCellContextMenuAt(at, v.sel.mode == render::SelectMode::Rows ? 1 : v.sel.mode == render::SelectMode::Cols ? 2 : 0);
   }
   // Ctrl+Y and F4: Redo after an Undo, otherwise Repeat (Excel)
-  if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || (!on_object && ImGui::IsKeyChordPressed(ImGuiKey_F4))) app::RedoOrRepeat(g_app);
+  if (!no_sheet && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || (!on_object && ImGui::IsKeyChordPressed(ImGuiKey_F4)))) app::RedoOrRepeat(g_app);
   if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !g_esc_closed_popup) {
     g_app.marquee = false;
     g_app.format_painter = false;

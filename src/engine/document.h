@@ -339,6 +339,11 @@ bool WildFind(std::string_view pattern, std::string_view text, size_t from, bool
 // measured 2026-12-05: Bold, borders, number formats, Ctrl+D and Ctrl+R over A3:D5 with the filter on and row 4 hidden by
 // hand leave row 4), where the object model's writes reach them
 std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden = false);
+// what a person's command acts on while a filter hides rows: the cells shown, hidden columns left out too, or the whole
+// selection when none is shown (Excel 16, measured 2026-12-10: Clear Contents, Fill Down, borders and Comma Style over
+// B2:D6 with column C hidden leave C alone, as SpecialCells(xlCellTypeVisible); feature walk f4-1). Without a filter that
+// hides rows, the areas as they are
+std::vector<Rect> FilterVisibleCells(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden = false);
 // does an area take part of a merged cell without all of it (Excel's object model refuses or skips such a write)
 bool CutsMerge(const model::Sheet& s, const Rect& area);
 // a fill (AutoFill) of src over dest that would cut a merged cell: one partly in the cells filled, one of the source's cut
@@ -1546,6 +1551,7 @@ class Document : public formula::SheetResolver {
   bool RefusePartOfArray(uint32_t sheet, const Rect& cells);
   // ... and Paste Special with an operation over any of one (it can't combine an array cell by cell)
   bool RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool multi_cell_only = false);
+  bool RefuseSpillRearrange(uint32_t sheet, const Rect& cells);  // Sort / Remove Duplicates over a dynamic array's spill
   // ... and inserting or deleting rows (rows) or columns through it: count lines at `at`, within band's columns
   // (rows) or rows (columns) when band is given (Insert / Delete with a shift)
   bool RefuseArrayShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band);
