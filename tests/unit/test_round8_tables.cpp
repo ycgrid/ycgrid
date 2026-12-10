@@ -1442,3 +1442,18 @@ TEST_CASE("feature walk f8-10: ListRows.Add and Resize grow a range over a colum
     CHECK(t.F("D3") == "=B4");
   }
 }
+
+TEST_CASE("feature walk f8-22: Range.Sort over a table and empty cells past it is refused; the table with its totals row sorts (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);  // A1:C4, Qty 1..3
+  yc::engine::SortKey k;
+  k.col = 1;
+  k.descending = true;
+  t.d.Sort(t.sheet(), Rect{0, 0, 3, 3}, {k}, true);  // A1:D4: one empty column past the table
+  CHECK(t.N("B2") == 1);  // nothing sorted
+  REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.Sort(t.sheet(), Rect{0, 0, 5, 2}, {k}, true);  // A1:C6: the table, its totals row and a row under it
+  CHECK(t.N("B2") == 1);
+  t.d.Sort(t.sheet(), Rect{0, 0, 4, 2}, {k}, true);  // A1:C5: exactly the table with its totals row
+  CHECK(t.N("B2") == 3);
+}

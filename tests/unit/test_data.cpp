@@ -563,3 +563,17 @@ TEST_CASE("feature walk f1-24: Remove Duplicates leaves the conditional formats 
     CHECK(t.d.S(t.sheet())->cond_formats->front().ranges == std::vector<Rect>{Rect{0, 0, 0, 0}});
   }
 }
+
+TEST_CASE("feature walk f8-29: a list with subtotals has subtotal rows, one without has none (Remove Duplicates refuses the first: Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* rows[6][2] = {{"Sym", "Qty"}, {"a", "1"}, {"a", "2"}, {"b", "4"}, {"b", "5"}, {"c", "6"}};
+  for (int r = 0; r < 6; ++r) {
+    t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]);
+    t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]);
+  }
+  CHECK_FALSE(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 5, 1}));
+  std::string err;
+  REQUIRE(t.d.Subtotal(t.sheet(), Rect{0, 0, 5, 1}, 0, 9, {1}, true, false, true, &err));
+  CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 9, 1}));
+  CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 3, 1}));  // the first group and its total
+}

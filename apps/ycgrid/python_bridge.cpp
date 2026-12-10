@@ -2554,8 +2554,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const MV& x : cv->a) cols.push_back(areas[0].c0 + static_cast<uint32_t>(std::max<int64_t>(1, (x.t == MV::T::Double ? static_cast<int64_t>(x.d) : x.i)) - 1));
     }
     const bool header = p.GetBool("header", false);
-    return MV::Int(eng.Call([&](Document& d) {
+    std::string refused;
+    const MV n = MV::Int(eng.Call([&](Document& d) -> uint32_t {
       Settle(d);
+      if (d.HasSubtotalRows(sheet, areas[0])) {  // (Excel 16 raises, measured 2026-12-10; feature walk f8-29)
+        refused = "Remove Duplicates can't be used on a list with subtotals. Remove the subtotals first.";
+        return 0;
+      }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
       if (const model::Sheet* ds = d.S(sheet)) {
         for (const auto& tb : *ds->tables) {
@@ -2568,6 +2573,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.Commit();
       return n;
     }));
+    if (!refused.empty()) return Err(ec, em, "E_APP", refused), MV();
+    return n;
   }
   // Range.TextToColumns
   if (m == "range.text_to_columns") {

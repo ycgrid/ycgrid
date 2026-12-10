@@ -3165,6 +3165,22 @@ void Document::ShiftTableColumns(uint32_t sheet, uint32_t r, uint32_t c, uint32_
   RegisterFormulaCell(sheet, r, c, nid);
 }
 
+bool Document::HasSubtotalRows(uint32_t sheet, const Rect& rect_in) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  const Rect rect = ClampToUsed(*s, rect_in);
+  const auto& lv = s->rows->Levels();
+  // a total sits where the level changes: only those rows are asked (an outline of a million rows has few of them)
+  for (auto it = lv.lower_bound(rect.r0); it != lv.end() && it->first <= int64_t{rect.r1}; ++it) {
+    const int64_t r = it->first;
+    if (s->rows->Level(r + 1) == it->second) continue;
+    for (const int64_t q : {r, r + 1}) {  // the last grouped row of a run, and the row after it
+      if (q >= int64_t{rect.r0} && q <= int64_t{rect.r1} && IsSubtotalRow(sheet, static_cast<uint32_t>(q), rect.c0, rect.c1)) return true;
+    }
+  }
+  return false;
+}
+
 bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
   const Sheet* s = S(sheet);
   if (!s) return false;
@@ -3189,7 +3205,10 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   const Sheet* s = S(sheet);
   if (!s || keys.empty()) return;
   Rect rect = ClampToUsed(*s, rect_in);
-  if (RefuseTableOutsideList(sheet, rect)) return;
+  // the range as given, empty cells past the table included: A1:D4 over a table on A1:C4 is refused though D is empty
+  // (Excel 16, measured 2026-12-10; feature walk f8-22 sorted it); whole lines keep the used part
+  const bool whole_lines = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= s->col_limit - 1;
+  if (RefuseTableOutsideList(sheet, whole_lines ? rect : Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, s->col_limit - 1)})) return;
   // cells inside a table sort the table: its whole data body, whatever part of it was given and whether a header was
   // named (Excel 16's Range.Sort, measured: C2:C4 of a table over A1:G6 sorts A2:G6 by C; A2:G4 with a header too)
   if (!left_to_right) {

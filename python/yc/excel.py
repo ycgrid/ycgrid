@@ -2629,7 +2629,11 @@ class SortObj:
         # xlGuess is no header here, whatever the first row holds (Excel 16, measured 2026-12-02: a bold row of text
         # labels over numbers was sorted in); Range.Sort's xlGuess does look
         header = not ltr and self.Header == xlYes
-        keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
+        # no sort field: nothing is sorted, without an error (Excel 16, measured 2026-12-10; feature walk f8-25 sorted by
+        # the first column)
+        if not self.SortFields._f:
+            return
+        keys = [f._key(ltr) for f in self.SortFields._f]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
 
