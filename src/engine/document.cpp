@@ -1523,7 +1523,9 @@ bool Document::RefuseClearFormatsSize(uint32_t sheet, const Rect& rect) {
 }
 
 void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats, bool to_lines) {
-  if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
+  // Clear Formats on a protected sheet takes unlocked cells only, whether or not it allows formatting cells (Excel 16,
+  // measured 2026-12-10; feature walk f9-3): it would lock them, and take a locked cell's protection away
+  if (Refuse(sheet, to_lines ? nullptr : &rect, to_lines ? Allow::FormatCells : Allow::ClearFormats)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   if (to_lines) {

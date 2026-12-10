@@ -59,6 +59,63 @@ TEST_CASE("protected sheets refuse changes to locked cells") {
   CHECK(t.Set("A1", "3"));
 }
 
+TEST_CASE("feature walk f9-4: Delete Columns on a protected sheet that allows it takes only columns of unlocked cells") {
+  // Excel 16, measured 2026-12-10: with AllowDeletingColumns, deleting a column of locked cells is refused, with data
+  // or without; a column unlocked before protecting is deleted
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "B1", "C1", "A3", "B3", "C3"}) t.Set(a, "15");
+  t.Set("I1", "x");
+  t.d.ModifyStyle(sh, Rect{0, 7, yc::core::kMaxRows - 1, 7}, [](yc::model::Style& s) { s.locked = false; });  // H:H
+  yc::model::SheetProtection p;
+  p.delete_columns = true;
+  REQUIRE(t.d.ProtectSheet(sh, p, ""));
+  t.d.DeleteCols(sh, 1, 1);  // B: locked, with data
+  CHECK(t.N("B1") == 15);
+  CHECK(t.N("C1") == 15);
+  t.d.DeleteCols(sh, 6, 1);  // G: locked, empty
+  CHECK(t.T("I1") == "x");
+  t.d.DeleteCols(sh, 7, 1);  // H: every cell unlocked
+  CHECK(t.T("H1") == "x");
+}
+
+TEST_CASE("feature walk f9-3: a protected sheet keeps what protects its cells, and clears the formats of unlocked cells only") {
+  // Excel 16, measured 2026-12-10: with AllowFormattingCells, Range.Locked and FormulaHidden raise (unlocked cells too),
+  // Bold goes through, ClearFormats raises on a locked cell and clears an unlocked one; without it ClearFormats of an
+  // unlocked cell goes through too
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto style = [&](const char* a1) {
+    const auto p = yctest::Doc::Range(a1);
+    return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(p.r0, p.c0));
+  };
+  t.Set("A1", "1");
+  t.Set("B1", "=A1");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C1:C2"), [](yc::model::Style& s) { s.locked = false; });
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A1:C2"), [](yc::model::Style& s) { s.bold = true; });
+  yc::model::SheetProtection p;
+  p.format_cells = true;
+  REQUIRE(t.d.ProtectSheet(sh, p, ""));
+  t.d.ModifyStyle(sh, yctest::Doc::Range("B1"), [](yc::model::Style& s) { s.locked = false; });
+  CHECK(style("B1").locked);
+  CHECK_FALSE(t.Set("B1", "7"));
+  CHECK(t.F("B1") == "=A1");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C1"), [](yc::model::Style& s) { s.hidden = true; });
+  CHECK_FALSE(style("C1").hidden);
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C1"), [](yc::model::Style& s) { s.locked = true; });
+  CHECK_FALSE(style("C1").locked);
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A2"), [](yc::model::Style& s) { s.italic = true; });  // a format: allowed
+  CHECK(style("A2").italic);
+  t.d.ClearFormats(sh, yctest::Doc::Range("A1"));
+  CHECK(style("A1").bold);
+  t.d.ClearFormats(sh, yctest::Doc::Range("C1"));
+  CHECK_FALSE(style("C1").bold);
+  REQUIRE(t.d.UnprotectSheet(sh, ""));
+  REQUIRE(t.d.ProtectSheet(sh, yc::model::SheetProtection{}, ""));
+  t.d.ClearFormats(sh, yctest::Doc::Range("C2"));
+  CHECK_FALSE(style("C2").bold);
+}
+
 TEST_CASE("protected workbook structure") {
   yctest::Doc t;
   REQUIRE(t.d.ProtectWorkbook("w", true, false));

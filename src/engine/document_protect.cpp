@@ -642,6 +642,7 @@ bool Document::Refuse(uint32_t sheet, const Rect* cells, Allow allow) {
     case Allow::Pivot: ok = pr.pivot || (pr.ui_only && pr.enable_pivot); break;
     case Allow::Scenarios: ok = pr.scenarios; break;
     case Allow::Never: ok = false; break;
+    case Allow::ClearFormats: break;
   }
   int need = -1;
   if (ok && cells && IsLockedRange(sheet, *cells, &need)) ok = false;

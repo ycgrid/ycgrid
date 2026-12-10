@@ -1042,6 +1042,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   measured 2026-11-16: Rows.Insert / Delete and Columns.Insert inside the report raise, Rows(1).Insert above it moves
   it a row down). A row inserted inside the report stretched it over an empty row. A new object that owns cells (a report, a spill of its own) asks the same
   question in all six structure entry points, not only where the UI calls them.
+- A permission a protected sheet gives (AllowDeletingColumns, AllowFormattingCells) still asks the cells it changes, as
+  Excel 16 does (measured): deleting columns asks that every cell is unlocked, as deleting rows did (columns of locked
+  data were deleted), Clear Formats asks the cells' locks and not the formatting permission, and what protects a cell
+  (Locked, Hidden) is no format at all: `ChangesProtection` refuses it in ModifyStyle whatever is allowed (a script
+  unlocked a locked formula and wrote over it; feature walks f9-3, f9-4). The rows' rule and the columns' are one
+  question asked twice: a fix to one is looked for in the other.
 - Text is UTF-8: a wildcard `?` is one character and a scan for a match starts only at a character's first byte
   (`WildcardMatch`, `FindAt`); `?` taken as one byte made COUNTIF of a family name and `?` find nothing. Case is folded by
   `formula::FoldCase` (beyond ASCII, same UTF-8 length) wherever text is compared, in formulas and in the engine

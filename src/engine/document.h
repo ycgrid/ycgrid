@@ -585,6 +585,7 @@ class Document : public formula::SheetResolver {
   // marks_used: the cells formatted are used though the format is what they had (Excel); off where Excel's own
   // records go (the Normal style, the facing borders a border set clears)
   void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool marks_used = true);
+  static bool ChangesProtection(const std::function<void(model::Style&)>& fn);  // sets Locked or Hidden
   // Page Layout > Themes: colors that refer to the theme change everywhere; new theme fonts change the default font
   void SetTheme(const model::Theme& t);
   // Page Layout > Effects: the theme's effect scheme (msgpack of its name, the store's view.theme_effects), one Undo
@@ -1492,7 +1493,8 @@ class Document : public formula::SheetResolver {
 
   // protection checks: true = refused (and counted)
   enum class Allow : uint8_t {
-    Cells, FormatCells, FormatColumns, FormatRows, InsertColumns, InsertRows, InsertHyperlinks, DeleteColumns, DeleteRows, Sort, AutoFilter, Objects, Pivot, Scenarios, Never
+    Cells, FormatCells, FormatColumns, FormatRows, InsertColumns, InsertRows, InsertHyperlinks, DeleteColumns, DeleteRows, Sort, AutoFilter, Objects, Pivot, Scenarios, Never,
+    ClearFormats  // the cells' formats taken away: unlocked cells only, whatever the protection allows
   };
   bool Refuse(uint32_t sheet, const Rect* cells, Allow allow = Allow::Cells);
   // read-only mode (or Protected View) only: every UI change that sheet or workbook protection doesn't govern (rules,
