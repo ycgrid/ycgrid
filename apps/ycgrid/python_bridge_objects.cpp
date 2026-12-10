@@ -3653,7 +3653,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
   }
   if (m == "container.add") {
     const std::string name = p.GetStr("name");
-    const double l = p.GetDouble("left", -1), t = p.GetDouble("top", -1), w = p.GetDouble("width", 640), h = p.GetDouble("height", 420);
+    // finite numbers a screen can hold, as container.dock (feature walk f14-8)
+    auto points = [](double v, double dflt) { return std::isfinite(v) ? std::clamp(v, -1.0, 12288.0) : dflt; };
+    const double l = points(p.GetDouble("left", -1), -1), t = points(p.GetDouble("top", -1), -1), w = points(p.GetDouble("width", 640), 640),
+                 h = points(p.GetDouble("height", 420), 420);
     return OnUi([name, l, t, w, h](AppState& s) {
       for (const auto& c : s.containers) {
         if (c.name == name) {
@@ -3696,8 +3699,11 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     const MV* item = p.Get("item");
     const std::string kind = item ? item->GetStr("kind") : std::string(), iname = item ? item->GetStr("name") : std::string();
     const std::string target = p.GetStr("name"), pos = p.GetStr("position", "tab");
-    const double ratio = p.GetDouble("ratio", 0.3);
-    const double l = p.GetDouble("left", -1), t = p.GetDouble("top", -1), w = p.GetDouble("width", -1), h = p.GetDouble("height", -1);
+    // finite numbers a screen can hold (feature walk f14-8: a NaN ratio, a 1e9 size)
+    const double ratio_in = p.GetDouble("ratio", 0.3), ratio = std::isfinite(ratio_in) ? std::clamp(ratio_in, 0.05, 0.95) : 0.3;
+    auto points = [](double v) { return std::isfinite(v) ? std::clamp(v, -1.0, 12288.0) : -1.0; };
+    const double l = points(p.GetDouble("left", -1)), t = points(p.GetDouble("top", -1)), w = points(p.GetDouble("width", -1)),
+                 h = points(p.GetDouble("height", -1));
     std::string err;
     MV r = OnUi([&, kind, iname, target, pos, ratio](AppState& s) {
       if (kind == "sheet") {
@@ -3736,6 +3742,30 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         return MV();
       }
       const ImGuiID ds = ui::dock::ContainerDockspaceId(ct->id);
+      // a container never goes into itself or into a container it holds: either made ImGui's dock nodes a loop and the
+      // window stood still in DockNodeUpdate (feature walk f14-17). Walk up from the target container's window through
+      // the dockspaces holding it; meeting the item's own dockspace or window means the target is inside the item
+      if (kind == "container") {
+        const Container* moved = nullptr;
+        for (const auto& c : s.containers) {
+          if (c.name == iname) moved = &c;
+        }
+        if (moved) {
+          const ImGuiID moved_ds = ui::dock::ContainerDockspaceId(moved->id);
+          bool inside = moved == ct;
+          ImGuiWindow* up = ImGui::FindWindowByName(WindowNameFor(s, "container", target).c_str());
+          for (int guard = 0; !inside && up && up->DockNode && guard < 64; ++guard) {
+            ImGuiDockNode* root = ImGui::DockNodeGetRootNode(up->DockNode);
+            inside = root->ID == moved_ds || up->Name == wn;
+            up = root->HostWindow;
+            inside = inside || (up && up->Name == wn);
+          }
+          if (inside) {
+            err = "A container can't be docked into itself or into a container it holds";
+            return MV();
+          }
+        }
+      }
       // out of its old place first: the node it leaves is deleted at once and may be the leaf split below
       if (ImGuiWindow* dw = ImGui::FindWindowByName(wn.c_str()); dw && (dw->DockNode || dw->DockId)) ui::dock::UndockWindow(wn.c_str());
       ImGuiDockNode* node = ImGui::DockBuilderGetNode(ds);

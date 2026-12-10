@@ -1305,20 +1305,20 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f12-7,real,wrong-result,open,A spin button or scroll bar linked to a cell leaves the cell empty until it is clicked (Excel writes its current value at once),
 2026-12-10,basics,f13-1,real,wrong-result,open,"With calculation set to Manual, Application.Evaluate (and the Function Arguments dialog of a function with two or more arguments) calculates the whole workbook",
 2026-12-10,basics,f13-2,real,wrong-result,open,"With calculation set to Manual, a copied or filled formula is calculated at its destination; Excel shows the value it was copied with until F9",
-2026-12-10,feature_walk,f14-4,real,hang,open,a filled polygon of a few thousand points freezes YCGrid (every frame re-triangulates it),
-2026-12-10,feature_walk,f14-5,real,hang,open,"step lines are never downsampled, and a line whose x goes back once is not either: 10 M points take 0.3-1 s a frame",
+2026-12-10,feature_walk,f14-4,real,hang,fixed,a filled polygon of a few thousand points freezes YCGrid (every frame re-triangulates it),python:test_round12_bugs.PlotInputsTest.test_dense_shapes_and_lines_keep_the_frames_fast
+2026-12-10,feature_walk,f14-5,real,hang,fixed,"step lines are never downsampled, and a line whose x goes back once is not either: 10 M points take 0.3-1 s a frame",python:test_round12_bugs.PlotInputsTest.test_dense_shapes_and_lines_keep_the_frames_fast
 2026-12-10,feature_walk,f14-6,real,wrong-result,open,dom_ladder example: a double-click on a size sends two orders (txo_market_maker's ladder has no duplicate window either),
-2026-12-10,feature_walk,f14-7,real,crash,open,"a scatter of more than 100,000 points whose values span more than 1.8e308 crashes YCGrid",
-2026-12-10,feature_walk,f14-8,real,hang,open,"Figure.Dock(Ratio=NaN) makes the figure vanish with an ImGui assert every frame; Figure.Float(.., width 1e9) freezes YCGrid",
+2026-12-10,feature_walk,f14-7,real,crash,fixed,"a scatter of more than 100,000 points whose values span more than 1.8e308 crashes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
+2026-12-10,feature_walk,f14-8,real,hang,fixed,"Figure.Dock(Ratio=NaN) makes the figure vanish with an ImGui assert every frame; Figure.Float(.., width 1e9) freezes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-9,real,wrong-result,open,yc.interact.on_click ranges don't follow inserted rows or columns: the clicks land on the old addresses,
 2026-12-10,feature_walk,f14-10,real,refusal,open,"writing a Python int of 2**64 or more raises ""struct.error: 'b' format requires -128 <= number <= 127"" (negative ones work)",
 2026-12-10,feature_walk,f14-11,real,wrong-result,open,"plot input YCGrid can't show is accepted silently: a heatmap set_data with a flat array blanks it, figure(rows=10) makes 8 rows",
-2026-12-10,feature_walk,f14-12,real,crash,open,"hist(bins=""scott"") also crashes on constant data and on one large outlier; bins=0 asserts (more triggers of f12-8)",
+2026-12-10,feature_walk,f14-12,real,crash,fixed,"hist(bins=""scott"") also crashes on constant data and on one large outlier; bins=0 asserts (more triggers of f12-8)",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-13,real,refusal,open,"Range.Font.Size takes any number (500, 1e9; also yc_format_range): the row grows to 1.2e9 points and fills the screen",
 2026-12-10,feature_walk,f14-14,real,cosmetic,open,"heatmap values are written into every cell even when they don't fit, so they run into each other (strategy_lab opens that way)",
 2026-12-10,feature_walk,f14-15,real,wrong-result,open,"a panel added with Width=NaN vanishes (assert every frame); a ycSlider with Max beyond 1.7e38 (inf, 1e308) asserts every frame",
 2026-12-10,feature_walk,f14-16,real,wrong-result,open,"after another script takes a figure over by key, the old script's appends land in the new owner's line",
-2026-12-10,feature_walk,f14-17,real,hang,open,"Container.Dock(itself), or two containers docked into each other, freezes YCGrid",
+2026-12-10,feature_walk,f14-17,real,hang,fixed,"Container.Dock(itself), or two containers docked into each other, freezes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-18,real,wrong-result,open,Range.Value = numpy datetime64[ns] writes 1.70407E+18 (raw nanoseconds) when a time has sub-microsecond digits,
 2026-12-10,feature_walk,f14-19,real,wrong-result,open,"set_data on a 3-D surface does nothing: the surface keeps its first data, with no error",
 2026-12-10,feature_walk,f15-1,real,wrong-result,open,"Go To Special > Row / Column differences takes ""A"" and ""a"" (and a text '1 and the number 1) for different cells; Excel takes them for the same",

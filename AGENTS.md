@@ -497,7 +497,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `AddConcavePolyFilled` cuts the polygon into triangles at every call, and a long run of points on one line (an area
   chart's base and the empty cells along its top) made it take minutes a frame: a polygon a chart builds from data
   drops its collinear vertices (`DropCollinear`), and a chart that draws a mark a category draws at most 2,000 of
-  them (`Thinned`), as the radar draws 720.
+  them (`Thinned`), as the radar draws 720. So does a polygon a script plots (`yc.plot` polygon: a channel over 5,000
+  bars took 160 ms a frame, 20,000 points froze the window; feature walk f14-4): its fill takes vertices half a pixel
+  apart, at most 1,000, and its outline every point.
 - `ImDrawList::AddRect` and `AddPolyline` take thickness before flags in this ImGui version (`rounding, thickness,
   flags`; `col, thickness, flags`): the other order is a deleted overload.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
@@ -1816,7 +1818,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   bounded in C++ where it is used, since a request can come past Python. A plot's fmt went to printf (`%s` read a
   pointer), a colormap number indexed ImPlot's table, a bin count and ImPlot's Scott rule over a NaN overflowed: each
   ended the trader's YCGrid (feature walks f12-8, f14-1, f14-2). A new number or text that reaches ImPlot, printf or
-  an index gets both checks, and a live test that sends it past Python.
+  an index gets both checks, and a live test that sends it past Python. `std::clamp` keeps a NaN (a dock ratio of
+  0 / 0 asserted every frame), a span of 1e308 and -1e308 is infinite (a scatter's cell index went to INT_MIN), a
+  size of 1e9 asks ImPlot for a billion pixels of ticks, and a layout that docks a container into one it holds
+  loops ImGui's dock nodes (feature walks f14-7, f14-8, f14-17): check `isfinite` first, work spans on halves, bound
+  sizes to a screen and walk a dock's parents before docking.
 - The skill documents only what runs: check each member against `python/yc` and an event against a hidden YCGrid
   before writing it down, and mark planned ones (P2). An object that accepts any name (`__getattr__` returning a
   caller, `__setattr__` storing anything) hides a planned or misspelled member: refuse names it doesn't know, as
