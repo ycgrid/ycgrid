@@ -584,9 +584,35 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       } else {
         for (const auto& rule : *s.validations) src.insert(src.end(), rule.ranges.begin(), rule.ranges.end());
       }
+      // a merged cell whose first cell has a validation is found whole, though the rule is on its first cell only (Excel
+      // 16, measured 2026-12-10: validation on A1 merged over A1:B2 is $A$1:$B$2, and $A$1 again after UnMerge; feature
+      // walk f9-51 read $A$1)
+      bool merged = false;
+      if (kind == Special::AllValidation && !s.merges->empty()) {
+        const size_t n0 = src.size();
+        for (const core::Rect& m : *s.merges) {
+          for (size_t i = 0; i < n0; ++i) {
+            if (src[i].Contains(m.r0, m.c0)) {
+              src.push_back(m);
+              merged = true;
+              break;
+            }
+          }
+        }
+      }
       for (const core::Rect& r : src) {
         core::Rect o;
         if (clip(r, &o)) out.push_back(o);
+      }
+      if (merged) {
+        std::vector<core::Rect> kept;
+        for (size_t i = 0; i < out.size(); ++i) {
+          bool inside = false;
+          for (size_t j = 0; j < out.size() && !inside; ++j) inside = j != i && out[j].Contains(out[i]) && !(out[j] == out[i] && j > i);
+          if (!inside) kept.push_back(out[i]);
+        }
+        std::sort(kept.begin(), kept.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+        out = std::move(kept);
       }
       return out;
     }

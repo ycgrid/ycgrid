@@ -1258,7 +1258,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-48,real,wrong-result,fixed,Cells deleted with a shift left that start inside a rule's range and reach past its edge take the rule off the cells that shift in; Excel keeps the rule's rectangle,unit:feature walks f9-48, f2-25; python:test_excel_macros (20 measured layouts)
 2026-12-10,feature_walk,f9-49,real,wrong-result,fixed,"Deleting a table's totals row leaves ShowTotals True with no totals row, and ShowTotals = True then can't bring it back",unit:feature walk f9-49
 2026-12-10,feature_walk,f9-50,real,wrong-result,fixed,Cut onto cells with data validation or a conditional format takes the rule off them; Excel keeps the destination's rules on a cut (a copy removes them in both),unit:feature walk f9-50
-2026-12-10,feature_walk,f9-51,real,wrong-result,open,Merge gives the merged cell's data validation to its first cell only; Excel gives the first cell's rule to every cell of the merge,
+2026-12-10,feature_walk,f9-51,real,wrong-result,fixed,Merge gives the merged cell's data validation to its first cell only; Excel gives the first cell's rule to every cell of the merge,python:test_excel_macros (measured: SpecialCells finds a merged cell whole; the rule stays on its first cell)
 2026-12-10,feature_walk,f9-52,real,wrong-result,open,Application.Goto to a cell or name on a hidden sheet switches to another sheet; Excel raises and stays,
 2026-12-10,feature_walk,f10-1,real,wrong-result,open,Format Cells > Number: Tab from the Category list never reaches Decimal places (keyboard can't set decimals),
 2026-12-10,feature_walk,f10-2,real,wrong-result,open,Right-click 8-9 px inside a selected chart's edge opens the cell menu of the cell behind it (chart deselected),
