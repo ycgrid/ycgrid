@@ -973,12 +973,15 @@ TEST_CASE("feature walks f9-33, f5-8: Ctrl+arrow and End stop at a table's edge 
     u.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
   }
   const uint32_t id2 = u.d.AddTable(s2, yc::core::Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);
-  REQUIRE(u.d.UpdateTable(s2, id2, [](yc::model::Table& x) {
-    x.totals = true;
-    x.columns.back().totals_func = 0;  // B5 empty
-  }));
+  REQUIRE(u.d.UpdateTable(s2, id2, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(u.d.SetTableTotal(s2, id2, 1, 0, ""));  // B5 empty
+  REQUIRE(u.F("B5").empty());
   const auto& s2s = *u.d.S(s2);
   CHECK(CtrlJump(s2s, 6, 1, true, -1) == 4);  // B7 up: B5, the empty totals cell
   CHECK(CtrlJump(s2s, 4, 1, true, -1) == 3);  // B5 up: B4
+  // a filled totals cell is part of the table's block: A2 down goes on into A5's label (key case 8312)
+  REQUIRE(!s2s.IsEmptyCell(4, 0));
+  CHECK(CtrlJump(s2s, 1, 0, true, 1) == 4);  // A2 down: A5
+  CHECK(CtrlJump(s2s, 1, 1, true, 1) == 4);  // B2 down: B5, the empty totals cell, where the data ends
   (void)id;
 }

@@ -59,22 +59,30 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   // outside it stops on the table's first cell it meets; its totals row is a part of its own, whose empty cells stop a
   // walk up or down (Excel 16, measured 2026-12-10: in a table A1:B3 with C1:C4 and A4:C4 filled, A1's End(xlToRight) is
   // B1 and End(xlDown) A3, C1's End(xlToLeft) B1, A4's End(xlUp) A3; Ctrl+Up from under an empty totals cell stops on
-  // it; feature walks f9-33, f5-8 walked the filled cells as one block)
+  // it; feature walks f9-33, f5-8 walked the filled cells as one block). A filled totals cell is part of the table's
+  // block (Ctrl+Down from A2 goes on into A7's total under the data; key case 8312), and an empty one the walk starts
+  // on is empty (from B7, Ctrl+Up goes to B6)
   auto part = [&](int64_t i) -> int64_t {
     const uint32_t rr = vertical ? static_cast<uint32_t>(i) : r, cc = vertical ? c : static_cast<uint32_t>(i);
     int64_t k = 0;
     for (const model::Table& t : *s.tables) {
       ++k;
-      if (t.range.Contains(rr, cc)) return t.totals && rr == t.range.r1 ? 2 * k : 2 * k - 1;
+      if (t.range.Contains(rr, cc)) return k;
     }
     return 0;
   };
   const bool tables = !s.tables->empty();
-  auto totals_cell = [&](int64_t i) { return tables && vertical && part(i) > 0 && part(i) % 2 == 0; };
+  const uint32_t cur = vertical ? r : c;
+  auto totals_cell = [&](int64_t i) {
+    if (!tables || !vertical || i == int64_t{cur}) return false;
+    for (const model::Table& t : *s.tables) {
+      if (t.totals && int64_t{t.range.r1} == i && t.range.c0 <= c && c <= t.range.c1) return true;
+    }
+    return false;
+  };
   auto at = [&](int64_t i) {
     return (vertical ? Has(s, static_cast<uint32_t>(i), c) : Has(s, r, static_cast<uint32_t>(i))) || totals_cell(i);
   };
-  const uint32_t cur = vertical ? r : c;
   // the last shown line in dir (the edge Ctrl+arrow stops at when nothing is found)
   int64_t edge = dir > 0 ? limit - 1 : 0;
   while (edge != cur && dims.IsHidden(edge)) edge -= dir;
