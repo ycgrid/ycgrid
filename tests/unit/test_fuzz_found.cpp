@@ -895,6 +895,40 @@ TEST_CASE("calc_fuzz seed 3022: a binary search over a whole column, as Excel 16
   }
 }
 
+TEST_CASE("feature walk f6-1: XLOOKUP over whole columns and rows, as Excel 16 (measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "Sym"));
+  REQUIRE(t.Set("B1", "Px"));
+  REQUIRE(t.Set("A2", "AAPL"));
+  REQUIRE(t.Set("B2", "1"));
+  REQUIRE(t.Set("A3", "MSFT"));
+  REQUIRE(t.Set("B3", "2"));
+  REQUIRE(t.Set("D11", "=XLOOKUP(\"MSFT\",A:A,B:B)"));
+  REQUIRE(t.Set("D12", "=XLOOKUP(\"Px\",1:1,2:2)"));
+  REQUIRE(t.Set("D13", "=XLOOKUP(\"zz\",A:A,B:B,\"no\")"));
+  REQUIRE(t.Set("D14", "=XLOOKUP(\"MSFT\",A:A,C:C)"));
+  REQUIRE(t.Set("D15", "=XLOOKUP(\"MSFT\",A1:A3,B:B)"));  // lengths differ: #VALUE! in Excel too
+  REQUIRE(t.Set("F11", "=XLOOKUP(\"MSFT\",A:A,A:B)"));
+  REQUIRE(t.Set("D16", "=XMATCH(\"MSFT\",A:A)"));
+  t.d.Recalc();
+  CHECK(t.T("D11") == "2");
+  CHECK(t.T("D12") == "1");
+  CHECK(t.T("D13") == "no");
+  CHECK(t.T("D14") == "0");
+  CHECK(t.T("D15") == "#VALUE!");
+  CHECK(t.T("F11") == "MSFT");
+  CHECK(t.T("G11") == "2");
+  CHECK(t.N("D16") == 3);
+  REQUIRE(t.Set("B5", "9"));
+  REQUIRE(t.Set("J11", "=ROWS(FILTER(A:B,A:A=\"MSFT\"))"));
+  REQUIRE(t.Set("K11", "=INDEX(SORTBY(A:A,B:B),1)"));
+  REQUIRE(t.Set("L11", "=SUMPRODUCT(--(A:A=\"MSFT\"),B:B)"));
+  t.d.Recalc();
+  CHECK(t.T("J11") == "1");
+  CHECK(t.T("K11") == "AAPL");
+  CHECK(t.T("L11") == "2");
+}
+
 TEST_CASE("doc_fuzz seed 10420333: a formula naming a deleted sheet is the formula its text reads back as") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

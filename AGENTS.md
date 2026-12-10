@@ -1178,7 +1178,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What cuts a reference down never depends on what the formula itself writes: whole columns in an array formula are
   cut to the last row their own columns hold (`LastRowIn`), not the sheet's used range, which the formula's spill
   widens (=B:B*2 spilled further at each calculation, doc_fuzz seed 26213328), as whole rows are kept whole (seed
-  20920008).
+  20920008). And every whole column in one formula is cut alike (`Evaluator::TallRows`), as Excel's are all one
+  length: A:A cut to 3 rows beside B:B cut to 5 made SUMPRODUCT, FILTER and SORTBY #VALUE!, and XLOOKUP compared its
+  return column with the lookup column's cut part (feature walk f6-1). A size check between two ranges compares
+  their whole sizes, never the part the used range left of one.
 - A binary search over whole rows or columns (approximate MATCH, VLOOKUP, LOOKUP, XMATCH's search modes 2 / -2) runs
   over the range's whole length, the cells past the used range empty (`Grid::full_rows`), as Excel's (measured: the
   answer over unsorted data doesn't change when other columns grow). Cut to the used range, a paste elsewhere changed
