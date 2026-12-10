@@ -12420,7 +12420,10 @@ class Name:
 
     @RefersTo.setter
     def RefersTo(self, v):  # noqa: N802
-        self._update(refers_to=_refers_text(v))
+        if isinstance(v, str) and not v.startswith("="):  # read as typed, as Names.Add (feature walk f9-11)
+            self._update(refers_to=v, typed=True)
+        else:
+            self._update(refers_to=_refers_text(v))
 
     RefersToLocal = RefersTo
 
@@ -12600,10 +12603,15 @@ class _Names:
         if RefersTo is None:
             raise ApplicationDefinedError("Names.Add needs RefersTo")
         # relative references are relative to the active cell, as in Excel (=Sheet1!A1 with B1 active: the cell left)
-        params = dict(name=str(name), refers_to=str(RefersTo) if r1c1 else _refers_text(RefersTo), scope=scope,
+        # text without "=" is read as typed into a cell (the engine's ParseInput: "5" is =5, "5%" =0.05), the rest a text
+        # constant (feature walk f9-11)
+        typed = not r1c1 and isinstance(RefersTo, str) and not RefersTo.startswith("=")
+        params = dict(name=str(name), refers_to=str(RefersTo) if r1c1 or typed else _refers_text(RefersTo), scope=scope,
                       visible=bool(Visible))
         if r1c1:
             params["r1c1"] = True
+        if typed:
+            params["typed"] = True
         if Comment is not None:
             params["comment"] = str(Comment)
         _rq("names.add", **params)

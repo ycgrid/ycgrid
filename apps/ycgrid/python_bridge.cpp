@@ -34,6 +34,7 @@
 #include "net.h"
 #include "titlebar/titlebar.h"
 
+#include <charconv>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <psapi.h>
@@ -415,6 +416,23 @@ const formula::Node* KeptUnion(const formula::Node& root) {
   if (root.kind != formula::NK::Paren || root.kids.size() != 1 || root.kids[0].kind != formula::NK::Paren || root.kids[0].kids.size() != 1) return nullptr;
   const formula::Node& u = root.kids[0].kids[0];
   return u.kind == formula::NK::Binary && u.op == ',' ? &u : nullptr;
+}
+
+// Names.Add's RefersTo given without "=": Excel 16 reads it as text typed into a cell (5% is =0.05, 1/2 the date, $5 and
+// " 5" are =5, TRUE, #N/A) and keeps what isn't a value as a text constant (abc is ="abc"; measured 2026-12-10, feature
+// walk f9-11: "5" was the text "5", ISNUMBER false)
+std::string TypedNameConstant(const std::string& t) {
+  const core::Value v = formula::ParseInput(t).value;
+  if (v.IsNumeric()) {
+    char buf[64];
+    const auto r = std::to_chars(buf, buf + sizeof buf, v.AsDouble());
+    return "=" + std::string(buf, r.ptr);
+  }
+  if (v.IsBool()) return v.boolean() ? "=TRUE" : "=FALSE";
+  if (v.IsError()) return std::string("=") + core::ErrorText(v.error());
+  std::string q = "=\"";
+  for (const char c : t) q += c == '"' ? std::string("\"\"") : std::string(1, c);
+  return q + "\"";
 }
 
 std::string WrapUnionText(const std::string& text, const formula::SheetResolver* sheets, bool r1c1) {
@@ -4785,7 +4803,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // typed relative to the active cell (Excel's Names.Add), kept relative to A1; r1c1: RefersToR1C1
       if (p.Has("refers_to")) {
         // a union written without parentheses (=Data!$A$1,Data!$A$3) is taken, as in Excel
-        const std::string typed = WrapUnionText(p.GetStr("refers_to"), &d, p.GetBool("r1c1"));
+        const std::string given = p.GetBool("typed") ? TypedNameConstant(p.GetStr("refers_to")) : p.GetStr("refers_to");
+        const std::string typed = WrapUnionText(given, &d, p.GetBool("r1c1"));
         def.refers_to = formula::MoveRelativeText(typed, at, core::CellPos{0, 0}, &d, p.GetBool("r1c1"));
       }
       if (p.Has("scope")) def.sheet_scope = static_cast<int32_t>(p.GetInt("scope", -1));

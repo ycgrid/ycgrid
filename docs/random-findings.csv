@@ -1224,7 +1224,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-8,real,cosmetic,open,"A copied sheet's table is renamed ""TableN"" instead of keeping its name with a number (Prices -> Prices3)",
 2026-12-10,feature_walk,f9-9,real,wrong-result,open,"A formula naming a table on a deleted sheet keeps the table's name, and comes back to life when another table takes that name",
 2026-12-10,feature_walk,f9-10,real,cosmetic,open,Convert to Range (Unlist) leaves `tbl[#Totals]` as structured text when the table has no totals row,
-2026-12-10,feature_walk,f9-11,real,wrong-result,open,"Names.Add with a number without ""="" (RefersTo:=""5"", ""0.05"") makes a text constant instead of a number",
+2026-12-10,feature_walk,f9-11,real,wrong-result,fixed,"Names.Add with a number without ""="" (RefersTo:=""5"", ""0.05"") makes a text constant instead of a number",python:test_excel_macros (measured Names.Add RefersTo without =)
 2026-12-10,feature_walk,f9-12,real,wrong-result,open,"Workbook.Names(""x"") returns the workbook-level name where Excel returns the active sheet's own name of that name",
 2026-12-10,feature_walk,f9-13,real,cosmetic,open,Deleting all the frozen rows (columns) unfreezes the window; Excel keeps one frozen line,
 2026-12-10,feature_walk,f9-14,real,cosmetic,open,FreezePanes with A1 active does nothing; Excel freezes at the middle of the window,
