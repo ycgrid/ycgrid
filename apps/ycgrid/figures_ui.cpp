@@ -995,17 +995,24 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
         lo = std::numeric_limits<double>::infinity();
         hi = -lo;
         for (double v : z) {
-          if (std::isnan(v)) continue;
+          if (!std::isfinite(v)) continue;  // (an infinity is drawn as a missing value, gray)
           lo = std::min(lo, v);
           hi = std::max(hi, v);
         }
-        if (!(hi > lo)) hi = lo + 1;
       }
+      // a scale ImPlot can map: finite ends, hi above lo, and a span that is a number. An infinity in the data or a span
+      // past 1.8e308 made the mapping NaN and ImPlot read its color table with it (feature walk f14-3, a crash); values so
+      // far apart are drawn halved, which keeps every color where it was
+      if (!std::isfinite(lo) || !std::isfinite(hi)) lo = 0, hi = 1;
+      if (!(hi > lo)) hi = std::isfinite(lo + 1) && lo + 1 > lo ? lo + 1 : std::nextafter(lo, std::numeric_limits<double>::infinity());
+      if (!(hi > lo)) lo = std::nextafter(hi, -std::numeric_limits<double>::infinity());
+      const double scale = std::isfinite(hi - lo) ? 1.0 : 0.5;
+      lo *= scale, hi *= scale;
       ImPlot::PushColormap(static_cast<ImPlotColormap>(it.cmap));
       const size_t ncell = static_cast<size_t>(it.rows) * static_cast<size_t>(it.cols_n);
       const bool labels = ncell <= 400;
       const char* fmt = NumberFormatOr(it.text, "%.2f");
-      const bool has_nan = std::any_of(z.begin(), z.begin() + static_cast<std::ptrdiff_t>(ncell), [](double v) { return !std::isfinite(v); });
+      const bool has_nan = scale != 1.0 || std::any_of(z.begin(), z.begin() + static_cast<std::ptrdiff_t>(ncell), [](double v) { return !std::isfinite(v); });
       // cell c, r covers [x0 + c * cw, x0 + (c + 1) * cw] x [y0 + (rows - r - 1) * ch, ...] (row 0 at the top)
       const double x0 = it.has_extent ? it.extent[0] : 0.0, y0b = it.has_extent ? it.extent[2] : 0.0;
       const double cw = it.has_extent ? (it.extent[1] - it.extent[0]) / it.cols_n : 1.0;
@@ -1016,9 +1023,7 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
       } else {
         // missing values (NaN): ImPlot can't color them; they are drawn as gray cells without a label
         std::vector<double> zz(z.begin(), z.begin() + static_cast<std::ptrdiff_t>(ncell));
-        for (double& v : zz) {
-          if (!std::isfinite(v)) v = lo;
-        }
+        for (double& v : zz) v = std::isfinite(v) ? v * scale : lo;
         ImPlot::PlotHeatmap(label.c_str(), zz.data(), it.rows, it.cols_n, lo, hi, nullptr, bmin, bmax, sp);
         ImDrawList* dl = ImPlot::GetPlotDrawList();
         ImPlot::PushPlotClipRect();
@@ -1032,7 +1037,8 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
               char buf[64];
               std::snprintf(buf, sizeof(buf), fmt, v);
               const ImVec2 ctr = ImPlot::PlotToPixels(cx + cw * 0.5, cy + ch * 0.5), ts = ImGui::CalcTextSize(buf);
-              const ImVec4 col = ImPlot::SampleColormap(static_cast<float>(std::clamp((v - lo) / (hi - lo), 0.0, 1.0)));
+              const double t = (v * scale - lo) / (hi - lo);
+              const ImVec4 col = ImPlot::SampleColormap(static_cast<float>(std::isfinite(t) ? std::clamp(t, 0.0, 1.0) : 0.0));
               const float lum = 0.299f * col.x + 0.587f * col.y + 0.114f * col.z;
               dl->AddText(ImVec2(ctr.x - ts.x * 0.5f, ctr.y - ts.y * 0.5f), lum > 0.5f ? IM_COL32_BLACK : IM_COL32_WHITE, buf);
             }
@@ -1319,7 +1325,8 @@ void DrawSurface3D(PlotAxes& ax) {
         q.p[2] = project(xs[i + 1], ys[j + 1], zz[2], &d[2]);
         q.p[3] = project(xs[i], ys[j + 1], zz[3], &d[3]);
         q.depth = (d[0] + d[1] + d[2] + d[3]) * 0.25f;
-        const double t = std::clamp(((zz[0] + zz[1] + zz[2] + zz[3]) * 0.25 - lo) / span(lo, hi), 0.0, 1.0);
+        const double tr = ((zz[0] + zz[1] + zz[2] + zz[3]) * 0.25 - lo) / span(lo, hi);  // (NaN over a span past 1.8e308: f14-3)
+        const double t = std::isfinite(tr) ? std::clamp(tr, 0.0, 1.0) : 0.0;
         const ImVec4 col = ImPlot::SampleColormap(static_cast<float>(t), it.cmap);
         q.fill = wire ? 0 : ImGui::ColorConvertFloat4ToU32(ImVec4(col.x, col.y, col.z, 0.95f));
         q.line = wire ? ImGui::ColorConvertFloat4ToU32(col) : IM_COL32(40, 40, 40, 70);

@@ -1298,6 +1298,10 @@ class PlotInputsTest(unittest.TestCase):
             for data in ([1, 2, float("nan")], [1, 2, float("inf"), 3], [5, 5, 5]):
                 f = plot.figure("hist")
                 f[0].hist(data, bins="scott")
+                # f14-3: a heatmap with an infinity, or values spanning past 1.8e308
+                f[0].heatmap([[float("inf"), float("-inf"), 1.0]])
+                f[0].heatmap([[1e308, -1e308, 1.0]])
+                f[0].surface([1, 2], [1, 2], [[1e308, -1e308], [1.0, 2.0]])
                 time.sleep(1)
                 yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
                 self.assertIsNone(proc.poll())
