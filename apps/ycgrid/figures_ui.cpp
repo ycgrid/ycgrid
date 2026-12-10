@@ -842,6 +842,32 @@ void FlushTagsY() {
   g_ytags.clear();
 }
 
+// a histogram's number of bins over finite values: a count as given, or ImPlot's rules (-1 square root, -2 Sturges,
+// -3 Rice, -4 Scott) worked out here, where a spread of 0 or values far apart can't make it overflow; 1..100,000
+int HistogramBins(const std::vector<double>& v, int asked) {
+  constexpr int kMaxBins = 100000;
+  const double n = static_cast<double>(v.size());
+  double b = asked;
+  if (asked <= 0) {
+    switch (asked) {
+      case -1: b = std::ceil(std::sqrt(n)); break;
+      case -3: b = std::ceil(2 * std::cbrt(n)); break;
+      case -4: {
+        const auto [lo, hi] = std::minmax_element(v.begin(), v.end());
+        double mean = 0, sq = 0;
+        for (const double d : v) mean += d / n;
+        for (const double d : v) sq += (d - mean) * (d - mean) / n;
+        const double width = 3.49 * std::sqrt(sq) / std::cbrt(n);
+        b = width > 0 ? std::round((*hi - *lo) / width) : 1;
+        break;
+      }
+      default: b = std::ceil(1 + std::log2(std::max(1.0, n)));  // -2 Sturges, and any other count
+    }
+  }
+  if (!std::isfinite(b)) b = 1;
+  return static_cast<int>(std::clamp(b, 1.0, static_cast<double>(kMaxBins)));
+}
+
 void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
   const std::string label = (it.label.empty() ? std::string() : it.label) + "##" + uid;
   const ImPlotSpec sp = SpecOf(it);
@@ -890,8 +916,16 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
       ImPlot::Annotation(x[static_cast<size_t>(i)], y[static_cast<size_t>(i)], bg, ImVec2(S(8), -S(8)), true, "%s", t);
     }
   } else if (it.kind == "hist") {
-    const auto& v = ColOf(it, "values");
-    ImPlot::PlotHistogram(label.c_str(), v.data(), static_cast<int>(v.size()), it.bins, 1.0, ImPlotRange(), sp);
+    // the finite values only, in a number of bins worked out here and bounded: ImPlot's Scott rule over a NaN or an
+    // infinity (a missing price) gave a bin count past int's range and the drawing wrote out of bounds, and a count of
+    // -5 or 2^31 from Python did the same (feature walk f12-8: a crash; 10^8 bins froze the frame)
+    const auto& raw = ColOf(it, "values");
+    std::vector<double> v;
+    v.reserve(raw.size());
+    for (const double d : raw) {
+      if (std::isfinite(d)) v.push_back(d);
+    }
+    if (!v.empty()) ImPlot::PlotHistogram(label.c_str(), v.data(), static_cast<int>(v.size()), HistogramBins(v, it.bins), 1.0, ImPlotRange(), sp);
   } else if (it.kind == "fill") {
     const auto& y2 = ColOf(it, "y2");
     if (!y2.empty()) ImPlot::PlotShaded(label.c_str(), x.data(), y.data(), y2.data(), std::min(n, static_cast<int>(y2.size())), sp);

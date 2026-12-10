@@ -1286,5 +1286,27 @@ class Round12Test(unittest.TestCase):
                 self.assertEqual("=SUM(B4:C4)", ws.Range("D4").Formula)
 
 
+class HistogramTest(unittest.TestCase):
+    """feature walk f12-8: yc.plot's hist with bins="scott" over a NaN or an infinity crashed YCGrid on the next frame."""
+
+    def test_a_histogram_over_a_missing_value_draws(self):
+        from yc import plot, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 1000))  # (a window large enough to draw the plot)
+        try:
+            yc.connect(target=proc.pid)
+            for data in ([1, 2, float("nan")], [1, 2, float("inf"), 3], [5, 5, 5]):
+                f = plot.figure("hist")
+                f[0].hist(data, bins="scott")
+                time.sleep(1)
+                yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+                self.assertIsNone(proc.poll())
+                self.assertTrue(ui.ping())
+                f.close()
+        finally:
+            proc.kill()
+            proc.wait(60)
+
+
 if __name__ == "__main__":
     unittest.main()

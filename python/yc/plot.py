@@ -698,6 +698,9 @@ class Axes:
         """A histogram; bins: a count, or "sturges" / "sqrt" / "rice" / "scott" (default Sturges)."""
         named = {"sqrt": -1, "sturges": -2, "rice": -3, "scott": -4}
         b = named.get(bins, -2) if not isinstance(bins, int) else bins
+        if isinstance(bins, int) and not 1 <= bins <= 100_000:
+            # a count of -5 or 2**31 crashed the drawing, 10**8 froze it (feature walk f12-8)
+            raise YcError(f"hist: bins must be a count from 1 to 100000 or a rule name, not {bins!r}", 1004, "E_ARG")
         return self._add("hist", (values,), {}, dict(label=label, color=color, bins=b))
 
     def fill_between(self, x, y1, y2=None, ref=0.0, label=None, color=None) -> Item:
