@@ -3665,6 +3665,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   const uint32_t len = to_stop ? edge : static_cast<uint32_t>(by_cols ? rect.Rows() : rect.Cols());
   uint32_t extent = 0;  // the most values a line took
   std::vector<std::pair<uint32_t, uint32_t>> took;  // each line and the values it took
+  bool seen_number = false;  // a line before this one started with a number
   // a series of months or years with a Stop value takes as many steps as the whole months (years) between a line's
   // start and the Stop value, the days left out, divided by the step: the most any line of the selection may take, each
   // line also ending at a value past the Stop value (Excel 16, measured 2026-12-06, data_diff seed 913: 1/5/2026 by half
@@ -3692,9 +3693,13 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
     const Value v0 = S(sheet)->GetValue(r0, c0);
     if (!v0.IsNumeric()) {
-      took.emplace_back(li, 0);
+      // a line that doesn't start with a number is emptied when it comes before the first line that does, and left as it
+      // is after one (Excel 16, measured 2026-12-10 in fresh Excels: a, 5, 3 in A beside 4s in B is emptied, in B beside
+      // 4s in A kept; h, 7, 8 in B beside 0 in A kept: feature walk f9-30, where YCGrid emptied it)
+      took.emplace_back(li, seen_number ? UINT32_MAX : 0);
       continue;
     }
+    seen_number = true;
     const uint32_t style0 = S(sheet)->GetStyle(r0, c0);
     const double start = v0.AsDouble();
     double x = start;
@@ -3778,13 +3783,13 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
       if (fmt) ModifyStyle(sheet, line, [fmt](model::Style& st) { st.numfmt = fmt; });
     }
   }
-  // every line is emptied after its own values as far as the longest line went: a line that doesn't start with a
-  // number, or stops at once at the Stop value, keeps only its first cell (Excel 16, measured by data_diff over
-  // two-line blocks, each case in an Excel of its own: `a`, 5, 3 beside 4 and a step of 2 leaves `a` and blanks, 1/5/2026
-  // twice by 7 up to 20 beside 4, 11, 18 leaves 1/5/2026 alone, where `a`, 5, 3 alone stay as they are; seeds 909, 910)
+  // every line is emptied after its own values as far as the longest line went: one that doesn't start with a number
+  // (before the first that does) or stops at once at the Stop value keeps only its first cell (Excel 16, measured by
+  // data_diff over two-line blocks, each case in an Excel of its own: `a`, 5, 3 beside 4 and a step of 2 leaves `a` and
+  // blanks, 1/5/2026 twice by 7 up to 20 beside 4, 11, 18 leaves 1/5/2026 alone; seeds 909, 910)
   if (extent > 0) {
     for (const auto& [li, n] : took) {
-      if (n >= extent) continue;
+      if (n >= extent) continue;  // (and the lines that don't start with a number)
       const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
       const Rect line = by_cols ? Rect{r0 + n + 1, c0, r0 + extent, c0} : Rect{r0, c0 + n + 1, r0, c0 + extent};
       const Sheet* sh = S(sheet);

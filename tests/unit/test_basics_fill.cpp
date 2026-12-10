@@ -950,3 +950,28 @@ TEST_CASE("A run of texts with numbers not evenly spaced among other seeds repea
   CHECK(t.T("K9") == "Item5");
   CHECK(t.T("L9") == "Item7");
 }
+
+TEST_CASE("feature walk f9-30: Fill Series leaves a line of text after a line of numbers as it was") {
+  // Excel 16, measured 2026-12-10 in fresh Excels: 0 in A1 and h, 7, 8 in B1:B3, A1:B5 by columns: A2:A5 1..4, B kept;
+  // 4s in A1:A3 and a, 5, 3 in B1:B3 by 2 over A1:B8: B kept (a, 5, 3 in A beside 4s in B is emptied: seed 909 above)
+  yctest::Doc t;
+  t.Set("A1", "0");
+  t.Set("B1", "h");
+  t.Set("B2", "7");
+  t.Set("B3", "8");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:B5"), true, 0, 0, 1, false, 0);
+  CHECK(t.N("A5") == 4);
+  CHECK(t.T("B1") == "h");
+  CHECK(t.N("B2") == 7);
+  CHECK(t.N("B3") == 8);
+  yctest::Doc u;
+  for (const char* a : {"A1", "A2", "A3"}) u.Set(a, "4");
+  u.Set("B1", "a");
+  u.Set("B2", "5");
+  u.Set("B3", "3");
+  u.d.FillSeries(u.sheet(), yctest::Doc::Range("A1:B8"), true, 0, 0, 2, false, 0);
+  CHECK(u.N("A8") == 18);
+  CHECK(u.N("B2") == 5);
+  CHECK(u.N("B3") == 3);
+  CHECK(u.V("B4").IsEmpty());
+}
