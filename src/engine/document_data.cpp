@@ -1736,6 +1736,26 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       d->rich.mut()[(rr << 16) | cc] = rt;
     }
   }
+  // the cut cells' notes and links take the place of those under them, none where they have none (Excel 16, measured
+  // 2026-12-10: a cell without a note cut onto D1 takes D1's note away; feature walk f9-36)
+  auto held_in = [&](const auto& m) {
+    return std::any_of(m.begin(), m.end(), [&](const auto& kv) { return dst.Contains(static_cast<uint32_t>(kv.first >> 16), static_cast<uint32_t>(kv.first & 0xFFFF)); });
+  };
+  if (const Sheet* ds = S(dst_sheet); ds && (held_in(*ds->notes) || held_in(*ds->links))) {
+    std::vector<uint64_t> gone;
+    for (const auto& [k, n] : *ds->notes) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone.push_back(k);
+    }
+    std::vector<uint64_t> gone_links;
+    for (const auto& [k, l] : *ds->links) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone_links.push_back(k);
+    }
+    Sheet* w = M(dst_sheet);
+    for (const uint64_t k : gone) w->notes.mut().erase(k);
+    for (const uint64_t k : gone_links) w->links.mut().erase(k);
+    NoteTouched();
+    d = M(dst_sheet);
+  }
   if (!notes.empty() || !links.empty()) {
     Sheet* s = M(src_sheet);
     for (const auto& [k, n] : notes) s->notes.mut().erase(k);

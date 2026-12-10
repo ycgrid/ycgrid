@@ -839,6 +839,9 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     s = M(sheet);
   }
   if (all_like && !clip.cut && clip.carry_notes) {
+    // the copied cells' notes, in place of those under the paste, none where they have none (Excel 16, measured
+    // 2026-12-10: E1 without a note copied onto D1 takes D1's note away; feature walk f9-36); Skip Blanks keeps them
+    if (!skip_blanks) ClearNotes(sheet, whole);
     paste_notes();
     paste_validation();
     s = M(sheet);

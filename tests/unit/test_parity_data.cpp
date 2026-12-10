@@ -1409,3 +1409,29 @@ TEST_CASE("feature walk f10-16: Insert Cut Cells asks every part first, and a re
   CHECK(got == std::vector<std::string>{"A", "B", "C", "D", "E", "F"});
   if (!done) CHECK(t.T("A6") == "E");
 }
+
+TEST_CASE("feature walk f9-36: a copy or a cut onto a cell with a note takes its note away when the source has none") {
+  // Excel 16, measured 2026-12-10: Range("E1").Copy / Cut Destination:=D1 leaves no note on D1; a source note replaces it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto has_note = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->notes->count((uint64_t{r} << 16) | c) != 0; };
+  t.d.SetNote(sh, 0, 3, "me", "dd");
+  t.Set("D1", "4");
+  t.Set("E1", "1");
+  yc::engine::ClipData clip = t.d.Copy(sh, yctest::Doc::Range("E1"));
+  clip.carry_notes = true;  // the clipboard's copy
+  t.d.Paste(sh, 0, 3, clip);
+  CHECK(t.N("D1") == 1);
+  CHECK_FALSE(has_note(0, 3));
+  t.d.SetNote(sh, 1, 3, "me", "dd");  // D2
+  t.Set("E2", "2");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E2"), sh, 1, 3));
+  CHECK(t.N("D2") == 2);
+  CHECK_FALSE(has_note(1, 3));
+  t.d.SetNote(sh, 2, 4, "me", "ee");  // E3's own note goes with it
+  t.d.SetNote(sh, 2, 3, "me", "dd");
+  t.Set("E3", "3");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E3"), sh, 2, 3));
+  REQUIRE(has_note(2, 3));
+  CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 3).text == "ee");
+}
