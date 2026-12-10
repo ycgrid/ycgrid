@@ -582,6 +582,9 @@ class Document : public formula::SheetResolver {
   const model::Table* TableAt(uint32_t sheet, uint32_t r, uint32_t c) const;
   const model::Table* TableById(uint32_t sheet, uint32_t id) const;
   std::string NextTableName() const;
+  // the last number NextTableName gave: Excel counts on and never gives one again in the session (Table1, Unlist, the
+  // next is Table2)
+  mutable int table_number_ = 0;
   int ResolveStructRef(uint32_t sheet, const formula::Node& n, core::CellPos origin, uint32_t* out_sheet, Rect* out) const;
 
   // ---- Dynamic arrays ----

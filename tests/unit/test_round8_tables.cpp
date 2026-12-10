@@ -1554,3 +1554,25 @@ TEST_CASE("feature walk f2-10: a totals cell, part of the table's width, deleted
   CHECK_FALSE(t.d.RefuseDeleteCells(t.sheet(), Rect{4, 0, 4, 2}, true));  // the whole totals row goes (f9-49)
   CHECK_FALSE(t.d.RefuseDeleteCells(t.sheet(), Rect{2, 1, 2, 1}, true));  // a data cell takes its row (measured)
 }
+
+TEST_CASE("feature walk f8-23: default table names count on and never give a number again (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "k");
+  t.Set("B1", "v");
+  t.Set("A2", "1");
+  t.Set("B2", "2");
+  t.Set("D1", "k");
+  t.Set("E1", "v");
+  t.Set("D2", "1");
+  t.Set("E2", "2");
+  std::string err;
+  const uint32_t a = t.d.AddTable(sh, Rect{0, 0, 1, 1}, true, "TableStyleMedium2", &err);
+  CHECK(TableOf(t, a).name == "Table1");
+  REQUIRE(t.d.DeleteTable(sh, a, true));  // Unlist
+  const uint32_t b = t.d.AddTable(sh, Rect{0, 0, 1, 1}, true, "TableStyleMedium2", &err);
+  CHECK(TableOf(t, b).name == "Table2");
+  REQUIRE(t.d.RenameTable(sh, b, "Px", &err));
+  const uint32_t c = t.d.AddTable(sh, Rect{0, 3, 1, 4}, true, "TableStyleMedium2", &err);
+  CHECK(TableOf(t, c).name == "Table3");
+}

@@ -165,9 +165,15 @@ std::string Document::TableCantHold(uint32_t sheet, const Rect& rect, uint32_t t
 }
 
 std::string Document::NextTableName() const {
-  for (int n = 1;; ++n) {
+  // a workbook-wide count that never gives a number again, after an Unlist or a rename too (Excel 16, measured
+  // 2026-12-10: Table1, Unlist, Table2, rename to Px, Table3; the 7th table made is Table7 though four remain; feature
+  // walk f8-23 took the lowest free number). Not saved: a workbook opened again starts from the lowest free number
+  for (int n = table_number_ + 1;; ++n) {
     const std::string name = TR("Table") + std::to_string(n);  // in the UI's language, as Excel's
-    if (ValidTableName(name, 0, nullptr)) return name;
+    if (ValidTableName(name, 0, nullptr)) {
+      table_number_ = n;
+      return name;
+    }
   }
 }
 

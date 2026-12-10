@@ -1196,7 +1196,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-20,real,cosmetic,open,"Subtotal with PageBreaks:=True puts no break after the grand total row; Excel does (3 breaks, YCGrid 2)",
 2026-12-10,feature_walk,f8-21,real,cosmetic,open,Subtotal over a list whose last rows have no label outlines the Grand Total at level 1; Excel at level 2,
 2026-12-10,feature_walk,f8-22,real,wrong-result,fixed,Range.Sort over a range that holds a table and cells outside it sorts; Excel refuses,unit:feature walk f8-22
-2026-12-10,feature_walk,f8-23,real,cosmetic,open,"Default table names reuse numbers (Table1 again after Unlist or a rename); Excel counts on (Table2, Table3)",
+2026-12-10,feature_walk,f8-23,real,cosmetic,fixed,"Default table names reuse numbers (Table1 again after Unlist or a rename); Excel counts on (Table2, Table3)",unit:feature walk f8-23
 2026-12-10,feature_walk,f8-24,real,cosmetic,open,"Resize that takes columns out of a table leaves the header names it made (Column1, Column2) in the cells; Excel empties them",
 2026-12-10,feature_walk,f8-25,real,wrong-result,fixed,Worksheet.Sort.Apply with no sort fields sorts by the first column; Excel changes nothing,python:test_excel_macros (measured Sort.Apply without fields)
 2026-12-10,feature_walk,f8-26,real,cosmetic,open,AutoFilter.Filters(i).Criteria1 of a Top 10 filter reads back the count; Excel reads the threshold it found,
@@ -1247,7 +1247,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-35,real,wrong-result,open,"Range(""name"") of a name with relative references reads it from the active cell; Excel reads it from A1",
 2026-12-10,feature_walk,f9-37,real,wrong-result,open,Subtotal by a column with a merged cell over two rows starts a new group at the merged cell's second row; Excel counts it in the merged cell's group,
 2026-12-10,feature_walk,f9-38,real,wrong-result,open,Text to Columns over a formula cell replaces the formula by its value split; Excel splits the formula's text (and leaves it alone without a delimiter),
-2026-12-10,feature_walk,f9-39,real,cosmetic,open,ShowTotals on a table whose last column is empty puts Sum there; Excel puts Count,
+2026-12-10,feature_walk,f9-39,real,cosmetic,fixed,ShowTotals on a table whose last column is empty puts Sum there; Excel puts Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f9-40,real,wrong-result,open,"Merging a range from code grows the current selection to the merged cell; Excel keeps the selection, so Selection.EntireRow.Delete deletes more rows",
 2026-12-10,feature_walk,f9-41,real,refusal,fixed,AddComment on several areas whose first area is one cell raises in YCGrid; Excel puts the note on that cell,python:test_round12_bugs.test_add_comment_asks_only_the_first_area
 2026-12-10,feature_walk,f9-42,real,wrong-result,open,A rule cut to another sheet keeps pointing at the old sheet's cells (=Src!$C$1:$C$2); Excel's keeps its text and reads the new sheet,
