@@ -187,9 +187,10 @@ class Round3FormulasTest(unittest.TestCase):
         from yc import excel
 
         ws = self.ws
-        self.keys("g:A1|w:2|t:$10|k:Enter|t:$20|k:Enter|t:=A1+A2|k:Enter|w:4")
-        # the formula takes A1's currency format as it is entered (Excel); set back to General, it misleads
-        self.assertIn("$", ws.Range("A3").NumberFormat)
+        # Excel 16, measured 2026-12-10 in en-US (feature walk f10-3): a reference to a date shown as a number is marked;
+        # =A1+A2 over currency in General is not
+        self.keys("g:A1|w:2|t:2026/1/6|k:Enter|k:Enter|t:=A1|k:Enter|w:4")
+        self.assertIn("d", ws.Range("A3").NumberFormat)  # the formula takes A1's date format as it is entered
         ws.Range("A3").NumberFormat = "General"
         self.keys("w:4")
         self.assertTrue(ws.Range("A3").Errors(k.xlMisleadingFormat).Value)
@@ -197,9 +198,9 @@ class Round3FormulasTest(unittest.TestCase):
         self.keys("g:A3|w:4")
         self.click("Error Options")
         self.assertIn("Misleading Number Format", self.labels())
-        self.click("Update Format to Currency")
+        self.click("Update Format to Date")
         self.keys("w:4")
-        self.assertIn("$", ws.Range("A3").NumberFormat)
+        self.assertIn("d", ws.Range("A3").NumberFormat)
         self.assertFalse(ws.Range("A3").Errors(k.xlMisleadingFormat).Value)
 
     def test_error_checking_options_from_python(self):

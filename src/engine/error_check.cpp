@@ -143,30 +143,6 @@ bool InconsistentColumnFormula(const model::Workbook& wb, const model::Sheet& s,
   return own || !s.GetValue(r, c).IsEmpty();
 }
 
-// a formula Misleading number formats looks at: references, numbers, arithmetic and the functions whose result is
-// in the unit of their arguments (=A1+B1, =SUM(B2:B9)*2); =YEAR(A1) or =COUNT(A:A) give another kind of number
-bool KeepsUnit(const formula::Node& n) {
-  using formula::NK;
-  switch (n.kind) {
-    case NK::Num: case NK::Ref: case NK::Name: case NK::Paren: case NK::Unary: case NK::Percent: break;
-    case NK::Binary:
-      if (n.op != '+' && n.op != '-' && n.op != '*' && n.op != '/' && n.op != ':') return false;
-      break;
-    case NK::Func: {
-      static const char* const kSame[] = {"SUM", "AVERAGE", "MIN", "MAX", "MEDIAN", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "MROUND", "FLOOR", "CEILING", "SUBTOTAL"};
-      bool ok = false;
-      for (const char* f : kSame) ok = ok || n.str == f;
-      if (!ok) return false;
-      break;
-    }
-    default: return false;
-  }
-  for (const formula::Node& k : n.kids) {
-    if (!KeepsUnit(k)) return false;
-  }
-  return true;
-}
-
 bool BreaksTableValidation(const model::Workbook& wb, const model::Sheet& s, uint32_t r, uint32_t c) {
   if (s.validations->empty() || s.tables->empty()) return false;
   const core::Value& v = s.GetValue(r, c);
@@ -248,41 +224,28 @@ const char* FormatKindName(int kind) {
   }
 }
 
+// Excel 16's rule, measured 2026-12-10 in en-US (feature walk f10-3): a formula that is only a reference to one cell
+// holding a date or a time, in a cell not shown as a date or time (General, 0.00, #,##0.00). =C1+1, =A1+A2 over
+// currency, =F1 over a percent, =C1 in 0.00 over a date added to are not marked; the rule that took arithmetic and
+// SUM over currency and percents for misleading put green triangles on ordinary formulas
 bool MisleadingFormat(const model::Workbook& wb, const model::Sheet& s, uint32_t r, uint32_t c, uint32_t* numfmt, int* kind) {
   const formula::CompiledFormula* f = Compiled(wb, s.GetFormula(r, c));
-  if (!f || !s.GetValue(r, c).IsNumeric() || !KeepsUnit(f->root)) return false;
+  if (!f || !s.GetValue(r, c).IsNumeric()) return false;
+  const formula::Node* n = &f->root;
+  while (n->kind == formula::NK::Paren && !n->kids.empty()) n = &n->kids[0];
+  if (n->kind != formula::NK::Ref) return false;
   std::vector<formula::ResolvedRef> refs;
   formula::CollectRefs(f->root, core::CellPos{r, c}, &refs);
+  if (refs.size() != 1 || !refs[0].rect.IsCell()) return false;
+  const model::Sheet* rs = refs[0].sheet < 0 ? &s : wb.SheetById(static_cast<uint32_t>(refs[0].sheet));
+  if (!rs || !rs->GetValue(refs[0].rect.r0, refs[0].rect.c0).IsNumeric()) return false;
   const model::StyleTable& st = *wb.styles;
-  int common = -1, seen = 0;
-  uint32_t first_fmt = 0;
-  for (const auto& ref : refs) {
-    const model::Sheet* rs = ref.sheet < 0 ? &s : wb.SheetById(static_cast<uint32_t>(ref.sheet));
-    if (!rs || !rs->has_used) continue;
-    const core::Rect q{ref.rect.r0, ref.rect.c0, std::min(ref.rect.r1, rs->used.r1), std::min(ref.rect.c1, rs->used.c1)};
-    for (uint32_t rr = q.r0; rr <= q.r1 && seen < 64; ++rr) {
-      for (uint32_t cc = q.c0; cc <= q.c1 && seen < 64; ++cc) {
-        if (!rs->GetValue(rr, cc).IsNumeric()) continue;
-        ++seen;
-        const model::Style& cs = st.Get(rs->GetStyle(rr, cc));
-        const int k = FormatKindOf(st.NumberFormat(cs));
-        if (common < 0) {
-          common = k;
-          first_fmt = cs.numfmt;
-        } else if (k != common) {
-          return false;
-        }
-      }
-    }
-  }
-  if (common != kFmtCurrency && common != kFmtAccounting && common != kFmtPercent && common != kFmtDate && common != kFmtTime && common != kFmtFraction &&
-      common != kFmtScientific)
-    return false;
+  const model::Style& cs = st.Get(rs->GetStyle(refs[0].rect.r0, refs[0].rect.c0));
+  const int common = FormatKindOf(st.NumberFormat(cs));
+  if (common != kFmtDate && common != kFmtTime) return false;
   const int own = FormatKindOf(st.NumberFormat(st.Get(s.GetStyle(r, c))));
-  if (own == common) return false;
-  // General shows a plain number: misleading for dates, times, percentages and currency only
-  if (own == kFmtGeneral && common != kFmtDate && common != kFmtTime && common != kFmtPercent && common != kFmtCurrency) return false;
-  if (numfmt) *numfmt = first_fmt;
+  if (own == kFmtDate || own == kFmtTime) return false;
+  if (numfmt) *numfmt = cs.numfmt;
   if (kind) *kind = common;
   return true;
 }
