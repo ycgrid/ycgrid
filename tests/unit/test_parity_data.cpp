@@ -1435,3 +1435,32 @@ TEST_CASE("feature walk f9-36: a copy or a cut onto a cell with a note takes its
   REQUIRE(has_note(2, 3));
   CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 3).text == "ee");
 }
+
+TEST_CASE("feature walk f2-28: cells deleted to the left in a filtered table take its columns once") {
+  // Excel 16, measured 2026-12-10: B2:C6 of a table A1:E6 filtered on h2 > 2, deleted to the left, deletes columns h2
+  // and h3: the table is A1:C6 with h1, h4 and the formula column
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      if (*rows[i][j]) t.Set((std::string(1, static_cast<char>('A' + j)) + std::to_string(i + 1)).c_str(), rows[i][j]);
+    }
+    if (i) t.Set(("E" + std::to_string(i + 1)).c_str(), "=B" + std::to_string(i + 1) + "*2");
+  }
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "", &err);
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">2";
+  t.d.SetFilterColumn(sh, fc);  // the first table's buttons are the sheet's
+  REQUIRE(t.d.S(sh)->rows->IsHidden(2));
+  t.d.DeleteCellsShown(sh, yctest::Doc::Range("B2:C6"), false);
+  const yc::model::Table* tb = t.d.TableById(sh, id);
+  REQUIRE(tb);
+  CHECK(tb->range == yctest::Doc::Range("A1:C6"));
+  CHECK(t.T("B1") == "h4");
+  CHECK(t.T("B2") == "x");
+}

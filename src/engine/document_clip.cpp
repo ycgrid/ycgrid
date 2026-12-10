@@ -1106,6 +1106,13 @@ void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up)
   // shifting up on a sheet whose filter hides rows takes whole rows, those it shows, beside the list and below it too, as
   // Excel 16 does (measured: C3:C4 deletes row 4, C8:C9 rows 8 and 9, G1 row 1): its records stay whole
   const bool rows = shift_up && fs && FilterHidesRows(*fs);
+  // cells shifted left inside a table take the table's columns, once: split into the runs the filter shows, each run
+  // took the columns again, and B2:C6 deleted four of a filtered table's columns where Excel 16 deletes B:C (measured
+  // 2026-12-10; feature walk f2-28)
+  if (!shift_up && fs && std::any_of(fs->tables->begin(), fs->tables->end(), [&](const model::Table& t) { return t.Data().Intersects(rect); })) {
+    DeleteCells(sheet, rect, false);
+    return;
+  }
   const std::vector<Rect> runs = fs && rect.r1 < fs->row_limit ? FilterShownRuns(*fs, {rect}) : std::vector<Rect>{rect};
   for (size_t i = runs.size(); i-- > 0;) {
     if (rows) DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
