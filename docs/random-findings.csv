@@ -1149,7 +1149,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f6-7,real,wrong-result,open,"A spill reference inside a range (`E1#:G5`, `E1#:F1#`, `A1:F1#`) is rewritten: the `#` moves to the other end or is dropped",
 2026-12-10,feature_walk,f6-8,real,wrong-result,fixed,HYPGEOM.DIST / HYPGEOMDIST with a sample count outside what the draw allows is #NUM! instead of 0 (or 1 cumulative),unit:feature walk f6-8
 2026-12-10,feature_walk,f6-9,real,wrong-result,fixed,XLOOKUP with a one-cell lookup array returns only the first value of a longer return array,unit:feature walk f6-9
-2026-12-10,feature_walk,f6-10,real,refusal,open,"COUNTIF / SUMIF / SUMIFS take an array-returning function where Excel requires a range: `=COUNTIF(SORT(A1:A5),"">2"")`",
+2026-12-10,feature_walk,f6-10,real,refusal,kept,"COUNTIF / SUMIF / SUMIFS take an array-returning function where Excel requires a range: `=COUNTIF(SORT(A1:A5),"">2"")`",backlog: Kept on purpose
 2026-12-10,feature_walk,f6-11,real,wrong-result,fixed,"SWITCH skips a case value that is an error, and doesn't spill over an array of case values",unit:feature walk f6-11
 2026-12-10,feature_walk,f6-12,real,wrong-result,open,FORECAST.ETS family: the detected seasonality and the forecasts differ from Excel's (12 vs 10 on a 12-month cycle),
 2026-12-10,feature_walk,f6-13,real,wrong-result,fixed,"AVERAGEIF with an average_range of another size (one cell, as SUMIF takes it) is #VALUE!",unit:feature walks f6-13, f6-14

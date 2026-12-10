@@ -129,6 +129,12 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- A range argument (COUNTIF's, SUMIF's, the *IFS' ranges) given a function whose result is an array or a value
+  (`COUNTIF(SORT(A1:A5),">2")`, SEQUENCE, FILTER, UNIQUE, VSTACK, IFERROR, SUM, ROUND...) is calculated over that
+  result, where Excel 16 refuses the formula as it is typed and takes only the functions that may hand back a
+  reference (INDEX, TAKE, DROP, IF, IFS, CHOOSE, SWITCH, XLOOKUP, OFFSET, INDIRECT, LET, a LAMBDA; 28 measured
+  2026-12-10, feature walk f6-10). Refused in the parser, every workbook that already holds such a formula would
+  open with it as #N/A (a parse failure on open), and the result YCGrid gives is the one the formula reads as.
 - Fill Series by weekdays from a start under 1 (a time of day, or 0, before 1900-01-01): Excel 16 stops one step
   early, 0 then 10 by 7 weekdays to 20 where 1 gives 1, 10, 19 (measured 2026-12-09, data_diff seed 932). YCGrid steps
   every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
