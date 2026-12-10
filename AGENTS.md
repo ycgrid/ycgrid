@@ -800,7 +800,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cells shifted up takes the shown rows whole, and inserting cells that shift the list is refused. Rows hidden by
   hand get everything from the object model, and nothing from a person while the filter is on: the ribbon's formats
   and Ctrl+D / Ctrl+R skip every hidden row then (`FilterShownRuns(..., true)`, `Document::ui_fill`; Bold over A3:D5
-  with row 4 hidden by hand, measured 2026-12-05). Measure a filtered list's rule both ways. An array of values and `Copy Destination` are their own rules. A table other than the first
+  with row 4 hidden by hand, measured 2026-12-05). Hidden columns too: a person's Clear, formats, Delete Sheet Rows /
+  Columns and fills act on the cells they can see while the filter is on, the whole selection when none is visible
+  (`engine::FilterVisibleCells`; a hidden column's data was cleared and deleted, feature walks f4-1, f4-25, f4-12). A
+  person's command on a filtered sheet asks which hidden lines are in it, rows and columns, by filter or by hand.
+  Measure a filtered list's rule both ways. An array of values and `Copy Destination` are their own rules. A table other than the first
   filters with its own `Table::filter`, not the sheet's: `FilterShownRuns` reads both, and a new rule about filtered
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it

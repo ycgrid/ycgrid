@@ -2367,9 +2367,12 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   if (insert && what == 1 && sh) {
     // rows inserted over rows a filter hides: as many as it shows (Excel 16, measured by keys 2026-12-01: rows 1:6 with
     // row 2 filtered out insert five; rows hidden by hand count)
+    // (and while the filter hides rows, those hidden by hand: rows 3:5 with row 4 hidden by hand insert two; Excel 16,
+    // measured through ExecuteMso 2026-12-10, feature walk f4-25)
+    const bool filtered = engine::FilterHidesRows(*sh);
     for (Rect& x : order) {
       uint32_t hid = 0;
-      for (uint32_t r = x.r0; r <= std::min(x.r1, sh->row_limit - 1); ++r) hid += engine::FilterHidRow(*sh, r) ? 1 : 0;
+      for (uint32_t r = x.r0; r <= std::min(x.r1, sh->row_limit - 1); ++r) hid += engine::FilterHidRow(*sh, r) || (filtered && sh->rows->IsHidden(r)) ? 1 : 0;
       if (hid && hid < x.Rows()) x.r1 -= hid;
     }
     if (order.size() == 1 && areas.size() == 1 && !(order[0] == a) && s.FocusView().sel.mode == render::SelectMode::Rows) {
@@ -2378,8 +2381,24 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
       if (rsel.act_r > order[0].r1) rsel.act_r = order[0].r0;
     }
   }
+  // while a filter hides rows a person deletes the lines they can see: the rows hidden by hand and the hidden columns in
+  // the selection stay (Excel 16, measured through ExecuteMso 2026-12-10: B3:D3 with column C hidden deletes B and D,
+  // B3:B5 with row 4 hidden by hand rows 3 and 5; feature walk f4-25, the hidden data went with them)
   if (!insert && what == 1 && sh) {
-    std::vector<Rect> shown = engine::FilterShownRuns(*sh, order);
+    std::vector<Rect> shown = engine::FilterShownRuns(*sh, order, true);
+    if (!shown.empty()) order = std::move(shown);
+  }
+  if (!insert && what == 2 && sh && engine::FilterHidesRows(*sh)) {
+    std::vector<Rect> shown;
+    for (const Rect& x : order) {
+      uint32_t from = x.c0;
+      for (uint32_t c = x.c0; c <= std::min(x.c1, core::kMaxCols - 1); ++c) {
+        if (!sh->cols->IsHidden(c)) continue;
+        if (c > from) shown.push_back(Rect{x.r0, from, x.r1, c - 1});
+        from = c + 1;
+      }
+      if (from <= x.c1) shown.push_back(Rect{x.r0, from, x.r1, x.c1});
+    }
     if (!shown.empty()) order = std::move(shown);
   }
   std::sort(order.begin(), order.end(), [&](const Rect& x, const Rect& y) {
@@ -3062,6 +3081,9 @@ void FillSelection(AppState& s, int dir) {
         for (const uint32_t sheet : group) {
           // (one of them cuts a merged cell: nothing at all, as below)
           if (std::any_of(areas.begin(), areas.end(), [&](const Rect& x) { return d.CutsMerge(sheet, x); })) continue;
+          // a line a filter hides (or that is hidden while it filters) is no source: nothing (Excel 16, measured through
+          // ExecuteMso 2026-12-10: Fill Up over A1:A2,C1:C2 with row 2 filtered out leaves the headers; feature walk f4-12)
+          if (const model::Sheet* fs0 = d.S(sheet); fs0 && engine::FilterHidesRows(*fs0) && (down_up ? fs0->rows->IsHidden(at) : fs0->cols->IsHidden(at))) continue;
           const Rect line = down_up ? Rect{at, areas[0].c0, at, areas[0].c1} : Rect{areas[0].r0, at, areas[0].r1, at};
           const engine::ClipData clip = d.Copy(sheet, line);
           for (Rect x : areas) {
@@ -3104,6 +3126,14 @@ void FillSelection(AppState& s, int dir) {
     // an area that cuts a merged cell (a row among others, a Shift+click's): nothing (Excel 16, measured by clicks 2026-12-01:
     // Ctrl+R over F4 and row 4 beside B3:C4 merged wrote A4 over the whole row)
     if ((each.size() > 1 || dir >= 2) && d.CutsMerge(sheet, a)) continue;
+    // among several areas, one whose source line a filter hides (or that is hidden while it filters) takes nothing (Excel 16,
+    // measured through ExecuteMso 2026-12-10: Fill Up over A1:A2,C1:C2 with row 2 filtered out leaves the headers, where
+    // one area A1:A2 takes row 2; feature walk f4-12)
+    if (each.size() > 1) {
+      const model::Sheet* fs0 = d.S(sheet);
+      const uint32_t src = dir == 0 ? a.r0 : dir == 2 ? a.r1 : dir == 1 ? a.c0 : a.c1;
+      if (fs0 && engine::FilterHidesRows(*fs0) && (dir == 0 || dir == 2 ? fs0->rows->IsHidden(src) : fs0->cols->IsHidden(src))) continue;
+    }
     // one line takes the line before it (Ctrl+D on a single row copies the row above)
     const Rect with_src = dir == 0 && a.r0 == a.r1 && a.r0 > 0   ? Rect{a.r0 - 1, a.c0, a.r1, a.c1}
                           : dir == 1 && a.c0 == a.c1 && a.c0 > 0 ? Rect{a.r0, a.c0 - 1, a.r1, a.c1}

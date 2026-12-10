@@ -236,6 +236,55 @@ class Round12Test(unittest.TestCase):
         ws.AutoFilterMode = False
         ws.Columns("C").Hidden = False
 
+    def _filtered_list(self):
+        ws = self.ws
+        ws.Range("A1:H20").Clear()
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2.25, 45],
+                                   ["TSMC", 30, 3, 90], ["NVDA", 40, 4.75, 190], ["AMD", 50, 5, 250]]
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">15")  # hides row 2
+        return ws
+
+    def test_sheet_lines_deleted_on_a_filtered_list_leave_the_hidden_ones(self):
+        # feature walks f4-25, f4-12: Excel 16 (measured 2026-12-10 through ExecuteMso) deletes the lines a person sees
+        # while a filter hides rows, and takes no hidden row as a fill's source
+        from yc import ui
+
+        ws = self._filtered_list()
+        ws.Range("C:C").Select()
+        self.assertTrue(ui.command("HideColumns"))
+        ws.Range("B3:D3").Select()
+        self.assertTrue(ui.command("DeleteColumns"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("B1").Value, "Price")  # the hidden column stayed (now B)
+        self.assertTrue(ws.Columns("B").Hidden)
+        ws.AutoFilterMode = False
+        ws.Columns("B").Hidden = False
+        ws = self._filtered_list()
+        ws.Range("4:4").Select()
+        self.assertTrue(ui.command("HideRows"))
+        ws.Range("B3:B5").Select()
+        self.assertTrue(ui.command("DeleteRows"))
+        time.sleep(0.3)
+        self.assertEqual((ws.Range("A3").Value, ws.Range("A4").Value), ("TSMC", "AMD"))  # the row hidden by hand stayed
+        ws.AutoFilterMode = False
+        ws.Rows("1:10").Hidden = False
+        ws = self._filtered_list()
+        ws.Range("4:4").Select()
+        self.assertTrue(ui.command("HideRows"))
+        ws.Range("B3:B5").Select()
+        self.assertTrue(ui.command("InsertRows"))  # two rows, one per row shown
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A5").Value, "MSFT")
+        ws.AutoFilterMode = False
+        ws.Rows("1:12").Hidden = False
+        ws = self._filtered_list()
+        ws.Range("A1:A2,C1:C2").Select()
+        self.assertTrue(ui.command("FillUp"))
+        time.sleep(0.3)
+        self.assertEqual((ws.Range("A1").Value, ws.Range("C1").Value), ("Name", "Price"))
+        ws.AutoFilterMode = False
+        ws.Range("A1:H20").Clear()
+
     def test_keys_change_no_cell_while_the_window_is_hidden(self):
         # feature walk f10-14: View > Hide leaves no sheet on the screen; Ctrl+D and Ctrl+B changed the hidden cells
         from yc import excel, ui
