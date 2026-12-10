@@ -577,3 +577,57 @@ TEST_CASE("feature walk f8-29: a list with subtotals has subtotal rows, one with
   CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 9, 1}));
   CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 3, 1}));  // the first group and its total
 }
+
+TEST_CASE("feature walk f9-50: cells cut without a rule onto cells with one leave the destination's rules (Excel 16, measured 2026-12-10)") {
+  auto setup = [](yctest::Doc& t) {
+    yc::model::DvRule v;
+    v.type = yc::model::DvType::WholeNumber;
+    v.op = yc::model::CmpOp::Between;
+    v.formula1 = "1";
+    v.formula2 = "9";
+    t.d.SetValidation(t.sheet(), Rect{0, 0, 2, 2}, v);  // A1:C3
+    yc::model::CfRule c;
+    c.type = yc::model::CfType::CellValue;
+    c.op = yc::model::CmpOp::Greater;
+    c.formula1 = "5";
+    c.ranges = {Rect{0, 0, 2, 2}};
+    t.d.AddCondFormat(t.sheet(), c);
+    for (const char* a : {"B5", "C5", "D5"}) t.Set(a, "1");
+  };
+  auto cells = [](const std::vector<Rect>& v) {
+    uint64_t n = 0;
+    for (const Rect& r : v) n += r.Count();
+    return n;
+  };
+  {
+    yctest::Doc t;
+    setup(t);
+    REQUIRE(t.d.MoveCells(t.sheet(), Rect{4, 1, 4, 3}, t.sheet(), 2, 0));  // B5:D5 cut to A3
+    const auto& s = *t.d.S(t.sheet());
+    REQUIRE(s.validations->size() == 1);
+    CHECK(cells(s.validations->front().ranges) == 9);
+    REQUIRE(s.cond_formats->size() == 1);
+    CHECK(cells(s.cond_formats->front().ranges) == 9);
+  }
+  {
+    yctest::Doc t;
+    setup(t);
+    REQUIRE(t.d.MoveCells(t.sheet(), Rect{4, 1, 4, 1}, t.sheet(), 1, 1));  // B5 cut to B2
+    CHECK(cells(t.d.S(t.sheet())->validations->front().ranges) == 9);
+  }
+  {
+    // a cell that brings a rule of its own takes the destination cell's place in its kind
+    yctest::Doc t;
+    setup(t);
+    yc::model::DvRule w;
+    w.type = yc::model::DvType::Decimal;
+    w.op = yc::model::CmpOp::Greater;
+    w.formula1 = "0";
+    t.d.SetValidation(t.sheet(), Rect{4, 1, 4, 1}, w);  // B5
+    REQUIRE(t.d.MoveCells(t.sheet(), Rect{4, 1, 4, 1}, t.sheet(), 1, 1));
+    uint64_t whole = 0, dec = 0;
+    for (const auto& r : *t.d.S(t.sheet())->validations) (r.type == yc::model::DvType::WholeNumber ? whole : dec) += cells(r.ranges);
+    CHECK(whole == 8);
+    CHECK(dec == 1);
+  }
+}

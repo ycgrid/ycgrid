@@ -1515,7 +1515,24 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     }
     if (any) wb_.parameters.mut() = std::move(v);
   }
-  // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes
+  // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes where a moved
+  // rule of the same kind lands on them: cells cut without a rule keep the destination's (Excel 16, measured
+  // 2026-12-10: B5:D5 cut onto A3 under a validation and a format on A1:C3 leaves both on A1:C3; a copy takes them off;
+  // feature walk f9-50 took them off on a cut)
+  auto landed = [&](const auto& rules) {
+    std::vector<Rect> out;
+    for (const auto& r : rules) {
+      for (const Rect& x : r.ranges) {
+        if (!x.Intersects(src)) continue;
+        const Rect i{std::max(x.r0, src.r0), std::max(x.c0, src.c0), std::min(x.r1, src.r1), std::min(x.c1, src.c1)};
+        out.push_back(Rect{static_cast<uint32_t>(i.r0 + drow), static_cast<uint32_t>(i.c0 + dcol), static_cast<uint32_t>(i.r1 + drow),
+                           static_cast<uint32_t>(i.c1 + dcol)});
+      }
+    }
+    return out;
+  };
+  const std::vector<Rect> cf_landed = landed(*S(src_sheet)->cond_formats), dv_landed = landed(*S(src_sheet)->validations);
+  const std::vector<Rect>* covered = nullptr;  // the kind being split: where its moved rules land
   auto split = [&](const std::vector<Rect>& ranges, uint32_t sid, std::vector<Rect>* stay, std::vector<Rect>* moved) {
     for (const Rect& x : ranges) {
       std::vector<Rect> rest{x};
@@ -1526,9 +1543,21 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
         rest = SubtractRect(x, src);
       }
       for (const Rect& y : rest) {
-        if (sid != dst_sheet) stay->push_back(y);
-        else
-          for (const Rect& z : SubtractRect(y, dst)) stay->push_back(z);
+        if (sid != dst_sheet || !covered) {
+          stay->push_back(y);
+          continue;
+        }
+        std::vector<Rect> left{y};
+        for (const Rect& cov : *covered) {
+          std::vector<Rect> next;
+          for (const Rect& z : left) {
+            if (!z.Intersects(cov)) next.push_back(z);
+            else
+              for (const Rect& w : SubtractRect(z, cov)) next.push_back(w);
+          }
+          left.swap(next);
+        }
+        stay->insert(stay->end(), left.begin(), left.end());
       }
     }
   };
@@ -1558,7 +1587,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           continue;
         }
         std::vector<Rect> stay, moved;
+        covered = &cf_landed;
         split(r.ranges, sid, &stay, &moved);
+        any = any || (sid == dst_sheet && std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(dst); }));
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
         model::CfRule kept;
         if (!stay.empty()) {
@@ -1606,7 +1637,10 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           continue;
         }
         std::vector<Rect> stay, moved;
+        covered = &dv_landed;
         split(r.ranges, sid, &stay, &moved);
+        // (ClearAll over the destination below takes its rules off: one that stays there is set again)
+        any = any || (sid == dst_sheet && std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(dst); }));
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
         if (!stay.empty()) {
           model::DvRule k = r;
