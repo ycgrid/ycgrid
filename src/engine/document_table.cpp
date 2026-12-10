@@ -1127,7 +1127,13 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     if (same < 4) continue;
     const formula::CompiledFormula* f = Formula(fid);
     if (!f) continue;
-    // every cell of the new row it reads holds something (=B6*C6 waits for C6; $F$1 and other rows don't count)
+    // every cell of the new row it reads holds something (=B6*C6 waits for C6; $F$1 and other rows don't count), of the
+    // kind the cell above holds: a text, TRUE or #N/A in B7 under numbers stops =B7*C7, a number under texts stops
+    // =A7&"x", whatever the cells it doesn't read hold (Excel 16, measured by keys 2026-12-10, key_diff seed 7972)
+    auto kind = [&](uint32_t rr, uint32_t cc) {
+      const core::Value& v = s->GetValue(rr, cc);
+      return v.IsNumeric() ? 1 : v.IsString() ? 2 : v.IsBool() ? 3 : v.IsError() ? 4 : 0;
+    };
     bool ready = true;
     formula::Node probe = f->root;
     formula::ForEachRef(probe, [&](formula::RefSpec& ref) {
@@ -1135,7 +1141,10 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;
       for (int64_t cc = std::min(a, b); cc <= std::max(a, b) && ready; ++cc) {
-        if (cc < 0 || cc >= static_cast<int64_t>(core::kMaxCols) || s->IsEmptyCell(r, static_cast<uint32_t>(cc))) ready = false;
+        if (cc < 0 || cc >= static_cast<int64_t>(core::kMaxCols) || s->IsEmptyCell(r, static_cast<uint32_t>(cc)) ||
+            kind(r, static_cast<uint32_t>(cc)) != kind(r - 1, static_cast<uint32_t>(cc))) {
+          ready = false;
+        }
       }
     });
     if (ready) Paste(sheet, r, k, Copy(sheet, Rect::Cell(r - 1, k)), PasteMode::Formulas);

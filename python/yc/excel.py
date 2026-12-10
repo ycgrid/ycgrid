@@ -8422,9 +8422,12 @@ class Range:
         a = a[0]
         if a[0] == a[2] and a[1] == a[3]:
             return True
-        if a[2] == ROW_END or (a[2] - a[0] + 1) * (a[3] - a[1] + 1) > 1000000:
+        # (a merged cell of whole columns too: Columns(1) over A:B merged is one cell, and its SpecialCells search the
+        # sheet; Excel 16, measured 2026-12-10, macro_diff seed 571)
+        m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]) or ())
+        if len(m) != 4 or m[:2] != tuple(a[:2]) or m[3] != a[3]:
             return False
-        return tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]) or ()) == tuple(a)
+        return m[2] == a[2] or (a[2] == ROW_END and m[2] >= self.Worksheet.RowLimit - 1)
 
     def _whole_if_cell(self):
         """One cell searches the whole sheet, as Excel 16 does (measured 2026-11-20: Range("A1").Find("MSFT") finds A3,

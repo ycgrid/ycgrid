@@ -31,3 +31,4 @@
 9042  en  360  # the Python host restarted on a thread of its own while the UI started it for a formula: abort
 9273  zh-TW  360  # F7 checked every cell in one frame through COM and the UI stood still past 30 s (spelling in slices now)
 9496  zh-TW  60  # a question opened while the fill handle was dragged was dragged down to its title bar (it fits its contents now)
+9674  en  360  # resizing a chart's title or legend by a handle past the chart's edge crossed std::clamp's bounds (a debug build stopped)
