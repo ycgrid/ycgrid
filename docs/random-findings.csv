@@ -1089,7 +1089,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-4,real,wrong-result,open,Fill Series (Growth) with a Stop value from a negative start fills the wrong way: -100 by 0.5 up to -1 fills nothing,
 2026-12-10,data_diff,f3-5,real,wrong-result,open,"A ""Cell Value equal to FALSE"" rule doesn't highlight blank cells, and ""less than FALSE"" does (Excel reads a blank as FALSE there)",
 2026-12-10,data_diff,f3-6,real,cosmetic,open,"The duplicate / unique values rule takes `~` as an escape: `~` beside `=""""` counts as a duplicate, `~~` beside `~` too",
-2026-12-10,data_diff,f3-7,real,refusal,open,Data Validation whose limit cell is empty refuses entries; Excel lets every value of the type in,
+2026-12-10,data_diff,f3-7,real,refusal,fixed,Data Validation whose limit cell is empty refuses entries; Excel lets every value of the type in,unit:validation: a limit that refers to an empty cell is skipped
 2026-12-10,data_diff,f3-8,real,wrong-result,open,"Text to Columns by comma splits a number shown with a thousands separator: 1,234 becomes 1 and 234",
 2026-12-10,data_diff,f3-9,real,cosmetic,open,Subtotal over a list whose last rows have a blank label puts the grand total row at outline level 1; Excel at 2,
 2026-12-10,data_diff,f3-10,real,cosmetic,open,A PivotTable row field mixing dates with TRUE / errors orders the dates before them; Excel puts dates after,

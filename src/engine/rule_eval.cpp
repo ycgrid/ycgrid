@@ -830,6 +830,35 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     if (pr.ok) return host.Evaluate(sheet, pr.root, r, c);
     return formula::ParseInput(f).value;
   };
+  // a limit that refers to an empty cell is skipped: every value of the type passes, as long as either limit is blank
+  // (an order-size rule between =$H$1 and =$H$2 with the cells not filled in yet); a text limit (="") puts no number
+  // between the limits, so Between fails and Not Between passes (Excel 16, measured 2026-12-10 over 130 cases; feature
+  // walk f3-7 read the empty cell as 0 and refused typed entries). 1: passes, 2: the comparison is decided by `in`
+  // a limit is blank when it is a reference to one cell that is empty (its value reads 0, as =C1 in a cell shows); a
+  // relative one is read for this cell
+  auto blank_limit = [&](const std::string& f) {
+    if (f.size() < 2 || f[0] != '=') return false;
+    formula::ParseResult pr = formula::Parse(std::string_view(f).substr(1), base, &host);
+    if (!pr.ok) return false;
+    const formula::Node* n = &pr.root;
+    while (n->kind == formula::NK::Paren && n->kids.size() == 1) n = &n->kids[0];
+    if (n->kind != formula::NK::Ref) return false;
+    std::vector<formula::ResolvedRef> refs;
+    formula::CollectRefs(*n, core::CellPos{r, c}, &refs);
+    if (refs.size() != 1 || refs[0].rect.r0 != refs[0].rect.r1 || refs[0].rect.c0 != refs[0].rect.c1) return false;
+    const int32_t rs = refs[0].sheet < 0 ? static_cast<int32_t>(sheet) : refs[0].sheet;
+    return host.Cell(rs, refs[0].rect.r0, refs[0].rect.c0).IsEmpty();
+  };
+  auto limits = [&](bool* in) -> int {
+    const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
+    if (blank_limit(rule.formula1) || (two && blank_limit(rule.formula2))) return 1;
+    const Value a = operand(rule.formula1), b = two ? operand(rule.formula2) : Value();
+    if (two && (a.IsString() || b.IsString())) {
+      *in = rule.op == CmpOp::NotBetween;
+      return 2;
+    }
+    return 0;
+  };
   switch (rule.type) {
     case model::DvType::List: {
       std::vector<Value> item_values;
@@ -917,6 +946,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     case model::DvType::TextLength: {
       if (v.IsError()) return fail(TR("The text length doesn't meet the restriction."));  // #N/A isn't 4 characters long
       const Value len = Value::Number(static_cast<double>(Utf16Units(formula::Evaluator::ToText(v))));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The text length doesn't meet the restriction."));
       if (CompareOp(rule.op, len, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The text length doesn't meet the restriction."));
     }
@@ -931,6 +963,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       }
       if (!v.IsNumeric()) return fail(TR("You must enter a number."));
       if (rule.type == model::DvType::WholeNumber && std::floor(v.AsDouble()) != v.AsDouble()) return fail(TR("You must enter a whole number."));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The value is outside the allowed range."));
       if (CompareOp(rule.op, v, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The value is outside the allowed range."));
     }
