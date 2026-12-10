@@ -1901,6 +1901,7 @@ struct TextSeries {
   std::string suffix;               // what follows the number (x1y)
   size_t width = 0;                 // a trailing number keeps its leading zeros to this many digits
   double base = 0, step = 0;        // the position (list index, quarter, number) at the first cell, per cell
+  bool quarters = false;            // an ordinal before Q alone (1st Q): 1st to 4th, then 1st again
 };
 
 // what kind of series one text is in and its place there (the list's index, the quarter, the number); spaces after it
@@ -1910,7 +1911,9 @@ bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int*
   while (!s.empty() && s.back() == ' ') s.pop_back();
   *ts = TextSeries{};
   int at = -1, idx = 0, q = 0;
-  if (FindInFillLists(text, &at, &idx)) {
+  // a list's item with a period after it (Jan., mon.) goes on through the list without one (Excel 16, measured
+  // 2026-12-10: Jan. is followed by Feb, Mar; Monday. by Tuesday; feature walk f3-16 copied it)
+  if (FindInFillLists(text, &at, &idx) || (s.size() > 1 && s.back() == '.' && FindInFillLists(s.substr(0, s.size() - 1), &at, &idx))) {
     ts->kind = 1;
     ts->items = AllFillLists()[static_cast<size_t>(at)];
     *num = idx;
@@ -1921,6 +1924,12 @@ bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int*
     ts->kind = 5;
   } else if (SplitOrdinal(s, num, &ts->affix)) {
     ts->kind = 3;
+    // 1st Q, 2nd Q... wrap after 4th Q (1st Qtr and 1st Quarter count on: Excel 16, measured 2026-12-10; feature walk
+    // f3-16 went on to 5th Q)
+    std::string rest = ts->affix;
+    while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+    while (!rest.empty() && rest.back() == ' ') rest.pop_back();
+    ts->quarters = (rest == "Q" || rest == "q") && *num >= 1 && *num <= 4;
   } else if (SplitTrailingNumber(s, &ts->affix, num, &ts->width, &ts->suffix)) {
     ts->kind = 4;
   } else {
@@ -1958,7 +1967,7 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
     if (k == 0) {
       ts = one;
       list0 = list;
-      cycle = ts.kind == 1 ? static_cast<int64_t>(ts.items.size()) : ts.kind == 2 ? 4 : 0;
+      cycle = ts.kind == 1 ? static_cast<int64_t>(ts.items.size()) : ts.kind == 2 || (ts.kind == 3 && ts.quarters) ? 4 : 0;
       pos[0] = static_cast<double>(num);
     } else {
       // the words around the number are compared without case and the spaces beside it (Excel 16, measured: Item1,
@@ -1990,7 +1999,7 @@ std::string TextSeriesAt(const TextSeries& ts, double x) {
       return ts.items[static_cast<size_t>((p % cycle + cycle) % cycle)];
     }
     case 2: return ts.affix + std::to_string((p % 4 + 4) % 4 + 1) + ts.suffix;
-    case 3: return Ordinal(p < 0 ? -p : p) + ts.affix;
+    case 3: return Ordinal(ts.quarters ? ((p - 1) % 4 + 4) % 4 + 1 : p < 0 ? -p : p) + ts.affix;
     case 5: {
       const int64_t wrap = ts.width == 2 ? 400 : 40000, at = (p % wrap + wrap) % wrap;
       std::string year = std::to_string(at / 4);

@@ -975,3 +975,28 @@ TEST_CASE("feature walk f9-30: Fill Series leaves a line of text after a line of
   CHECK(u.N("B3") == 3);
   CHECK(u.V("B4").IsEmpty());
 }
+
+TEST_CASE("feature walk f3-16: the fill handle goes on from Jan. and Mon. without the period, and 1st Q wraps after 4th Q (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* seeds[] = {"Jan.", "mon.", "Monday.", "1st Q", "4th Q", "1ST Q", "Sept.", "1st Qtr"};
+  for (int i = 0; i < 8; ++i) {
+    const std::string at = std::string(1, static_cast<char>('A' + i)) + "1";
+    REQUIRE(t.Set(at.c_str(), seeds[i]));
+    const std::string to = at + ":" + std::string(1, static_cast<char>('A' + i)) + "6";
+    t.d.AutoFill(sh, yctest::Doc::Range(at.c_str()), yctest::Doc::Range(to.c_str()));
+  }
+  auto col = [&](char c) {
+    std::vector<std::string> v;
+    for (int r = 2; r <= 6; ++r) v.push_back(t.T((std::string(1, c) + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(col('A') == std::vector<std::string>{"Feb", "Mar", "Apr", "May", "Jun"});
+  CHECK(col('B') == std::vector<std::string>{"Tue", "Wed", "Thu", "Fri", "Sat"});
+  CHECK(col('C') == std::vector<std::string>{"Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"});
+  CHECK(col('D') == std::vector<std::string>{"2nd Q", "3rd Q", "4th Q", "1st Q", "2nd Q"});
+  CHECK(col('E') == std::vector<std::string>{"1st Q", "2nd Q", "3rd Q", "4th Q", "1st Q"});
+  CHECK(col('F').front() == "2nd Q");
+  CHECK(col('G') == std::vector<std::string>{"Sept.", "Sept.", "Sept.", "Sept.", "Sept."});  // not a list item: copied
+  CHECK(col('H') == std::vector<std::string>{"2nd Qtr", "3rd Qtr", "4th Qtr", "5th Qtr", "6th Qtr"});
+}
