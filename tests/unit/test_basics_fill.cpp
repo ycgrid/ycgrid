@@ -1000,3 +1000,22 @@ TEST_CASE("feature walk f3-16: the fill handle goes on from Jan. and Mon. withou
   CHECK(col('G') == std::vector<std::string>{"Sept.", "Sept.", "Sept.", "Sept.", "Sept."});  // not a list item: copied
   CHECK(col('H') == std::vector<std::string>{"2nd Qtr", "3rd Qtr", "4th Qtr", "5th Qtr", "6th Qtr"});
 }
+
+TEST_CASE("feature walk f3-4: a growth series from a negative start goes the way its first step takes it (Excel 16, measured 2026-12-10)") {
+  auto fill = [](const char* start, double step, double stop) {
+    yctest::Doc t;
+    REQUIRE(t.Set("A1", start));
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A12"), true, 1, 0, step, true, stop);
+    std::vector<double> v;
+    for (int r = 2; r <= 12 && t.V(("A" + std::to_string(r)).c_str()).IsNumeric(); ++r) v.push_back(t.N(("A" + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(fill("-100", 0.5, -1) == std::vector<double>{-50, -25, -12.5, -6.25, -3.125, -1.5625});
+  CHECK(fill("-100", 2, -1000) == std::vector<double>{-200, -400, -800});
+  CHECK(fill("-1", 3, -100) == std::vector<double>{-3, -9, -27, -81});
+  CHECK(fill("-1", 3, 100).empty());
+  CHECK(fill("-1", 2, 0).empty());
+  CHECK(fill("-1", -1, 0).empty());
+  CHECK(fill("1", 2, 100) == std::vector<double>{2, 4, 8, 16, 32, 64});  // positive starts as before
+  CHECK(fill("100", 0.5, 1) == std::vector<double>{50, 25, 12.5, 6.25, 3.125, 1.5625});
+}

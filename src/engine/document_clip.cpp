@@ -3789,8 +3789,10 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
         vals.push_back(Value::Error(core::Err::Num));
         continue;
       }
-      // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
-      const bool up = type == 1 ? step > 1 : step >= 0;
+      // a growth series goes the way its first step takes it: up when start x step is above the start (2 by 0.5 with
+      // stop 46100 fills nothing; -100 by 0.5 up to -1 halves toward it: Excel 16, measured 2026-12-10; feature walk f3-4
+      // took the way from the factor alone, the opposite for a negative start)
+      const bool up = type == 1 ? start * step > start : step >= 0;
       if (has_stop && (up ? x > stop : x < stop)) break;
       // with a Stop value a growth by 1 ends at once, its value not moving (Excel 16, measured by data_diff over blocks,
       // seed 912: 1/31/2026 by a factor of 1 up to 20 fills nothing); months and years by part of one go on, the steps
