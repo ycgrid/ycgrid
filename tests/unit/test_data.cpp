@@ -483,3 +483,33 @@ TEST_CASE("Text to Columns keeps an apostrophe at the start of a field (measured
   CHECK(std::string(t.V("A1").str()) == "'5");
   CHECK(t.N("B1") == 6);
 }
+
+TEST_CASE("feature walks f3-8, f1-35: Text to Columns splits a number as the formula bar shows it, not as the cell does (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  t.Set("A1", "1,234");    // a number shown 1,234
+  t.Set("A2", "$1,234");
+  t.Set("A3", "1,234.5");
+  t.Set("A4", "'a,b");
+  yc::engine::TextToColumnsOptions o;
+  o.tab = false;
+  o.comma = true;
+  t.d.TextToColumns(t.sheet(), Rect{0, 0, 3, 0}, 0, 0, o);
+  t.d.Recalc();
+  CHECK(t.N("A1") == 1234);
+  CHECK(t.V("B1").IsEmpty());
+  CHECK(t.N("A2") == 1234);
+  CHECK(t.V("B2").IsEmpty());
+  CHECK(t.N("A3") == 1234.5);
+  CHECK(t.T("A4") == "a");
+  CHECK(t.T("B4") == "b");
+  // fixed widths over 1,234 cut "1234"
+  yctest::Doc u;
+  u.Set("A1", "1,234");
+  yc::engine::TextToColumnsOptions f;
+  f.fixed = true;
+  f.breaks = {2};
+  u.d.TextToColumns(u.sheet(), Rect{0, 0, 0, 0}, 0, 0, f);
+  u.d.Recalc();
+  CHECK(u.N("A1") == 12);
+  CHECK(u.N("B1") == 34);
+}

@@ -474,10 +474,12 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
       row.text = true;
       row.parts = SplitColumns(std::string(v.str()), o);
     } else if (v.IsNumeric() && !s->GetFormula(r, src.c0)) {
-      // a number is split as it shows (Excel: 20240115 at fixed widths 4, 2 gives 2024 | 1 | 15; 12.5 at "." 12 | 5)
+      // a number is split as the formula bar shows it, not as the cell does (Excel 16, measured: 20240115 at fixed
+      // widths 4, 2 gives 2024 | 1 | 15; 12.5 at "." 12 | 5; 1,234 in #,##0 by commas stays 1234, $5 by $ stays 5:
+      // feature walks f3-8, f1-35 cut every number over 999 in two)
       const auto& st = *wb_.styles;
       row.text = true;
-      row.parts = SplitColumns(DisplayTextOf(v, st.NumberFormat(st.Get(s->GetStyle(r, src.c0)))), o);
+      row.parts = SplitColumns(InputTextOf(v, st.NumberFormat(st.Get(s->GetStyle(r, src.c0)))), o);
     } else {
       row.value = v;  // blanks, logical values and formulas stay as they are
     }

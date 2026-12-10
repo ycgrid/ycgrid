@@ -1061,7 +1061,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-32,real,cosmetic,open,Remove Duplicates moves the list's bottom border up with the last row; Excel drops it,
 2026-12-10,feature_walk,f1-33,real,cosmetic,open,"Interior.Color and Font.Bold of a PivotTable's cells read the report's style; Excel reads the cells' own formats (white, not bold)",
 2026-12-10,feature_walk,f1-34,real,cosmetic,open,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),
-2026-12-10,feature_walk,f1-35,real,wrong-result,open,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",
+2026-12-10,feature_walk,f1-35,real,wrong-result,fixed,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",unit:feature walks f3-8, f1-35
 2026-12-10,feature_walk,f1-36,real,wrong-result,open,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,
 2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
 2026-12-10,feature_walk,f1-38,real,wrong-result,open,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,
@@ -1090,7 +1090,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-5,real,wrong-result,fixed,"A ""Cell Value equal to FALSE"" rule doesn't highlight blank cells, and ""less than FALSE"" does (Excel reads a blank as FALSE there)",unit:feature walks f3-5, f3-6
 2026-12-10,data_diff,f3-6,real,cosmetic,fixed,"The duplicate / unique values rule takes `~` as an escape: `~` beside `=""""` counts as a duplicate, `~~` beside `~` too",unit:feature walks f3-5, f3-6
 2026-12-10,data_diff,f3-7,real,refusal,fixed,Data Validation whose limit cell is empty refuses entries; Excel lets every value of the type in,unit:validation: a limit that refers to an empty cell is skipped
-2026-12-10,data_diff,f3-8,real,wrong-result,open,"Text to Columns by comma splits a number shown with a thousands separator: 1,234 becomes 1 and 234",
+2026-12-10,data_diff,f3-8,real,wrong-result,fixed,"Text to Columns by comma splits a number shown with a thousands separator: 1,234 becomes 1 and 234",unit:feature walks f3-8, f1-35
 2026-12-10,data_diff,f3-9,real,cosmetic,open,Subtotal over a list whose last rows have a blank label puts the grand total row at outline level 1; Excel at 2,
 2026-12-10,data_diff,f3-10,real,cosmetic,open,A PivotTable row field mixing dates with TRUE / errors orders the dates before them; Excel puts dates after,
 2026-12-10,data_diff,f3-11,real,wrong-result,open,"Create from Selection turns ""Price ($)"" into the name Price____ and ""Chg%"" into Chg_; Excel makes Price and Chg",
