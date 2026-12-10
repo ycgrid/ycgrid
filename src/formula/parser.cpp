@@ -857,11 +857,14 @@ class Parser {
     Next();  // (
     Node n;
     n.kind = NK::Func;
-    std::string up = Upper(name.text);
-    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6);
-    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6);
-    n.str = up;
+    std::string up = Upper(name.text), typed = name.text;
+    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
+    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
     n.func_id = FindFunction(up);
+    // a function YCGrid doesn't know (a Python function, a typo) keeps the case it was typed in, a known one is
+    // upper-cased (Excel 16, measured 2026-12-10: =foo(1), =SUM(1)+myFunc(2); feature walk f2-12 read =FOO(1)); what
+    // looks a name up (a LET variable, a defined name, the host's functions) compares without case
+    n.str = n.func_id >= 0 ? up : typed;
     if (Peek().t == TT::RParen) {
       Next();
     } else {

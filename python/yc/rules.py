@@ -32,7 +32,7 @@ def _f(v) -> str:
         return repr(v)
     s = str(v)
     if hasattr(v, "Address"):
-        return "=" + v.Address(External=True)
+        return "=" + v.Address(External="sheet")
     return s
 
 
@@ -1185,7 +1185,13 @@ def _filter_rect(rng):
     # under it, raise "This can't be applied to the selected range."; feature walks f8-34, f9-29 put buttons there)
     from . import excel
 
-    if not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
+    # beside a table they do (F1:F6 right of a table A1:E6, Excel 16 measured: TableEdgeTest)
+    tables = _rq("table.list", sheet=rng._sheet)
+    r1 = a[2] if a[2] < 1 << 30 else rng.Worksheet.RowLimit - 1
+    touches = any(t[0] - 1 <= r1 and a[0] <= t[2] + 1 and t[1] - 1 <= a[3] and a[1] <= t[3] + 1
+                  for t in (x["range"] for x in (tables if isinstance(tables, list) else [])
+                            if isinstance(x, dict) and "range" in x))
+    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
         raise ApplicationDefinedError("This can't be applied to the selected range. Select a single cell in a range and try again.")
     return list(a)
 

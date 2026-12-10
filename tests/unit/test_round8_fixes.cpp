@@ -723,3 +723,41 @@ TEST_CASE("feature walk f7-2: a format with an @ and no digit, date or time make
     CHECK(t.V("D1").IsNumber());
   }
 }
+
+TEST_CASE("feature walk f3-11: Create from Selection drops what a name can't hold at a label's ends, as Excel 16") {
+  yctest::Doc t;
+  const char* labels[] = {"Price ($)", "Qty%",  "%chg",      " lead",  "trail ",        "a(b)",          "Qty (lots)",
+                          "Pr. ($)",   "$A$1",  "x?y",       "?x",     "$",             "_",             "RC",
+                          "C1",        "R2",    "C2R",       "R1C1C",  "a\xE3\x80\x80" "b", "\xC2\xA0" "a", "=NA()",
+                          "5%",        "10:30", "1/5/2026"};
+  const uint32_t n = sizeof(labels) / sizeof(labels[0]);
+  for (uint32_t i = 0; i < n; ++i) {
+    t.d.SetInput(t.sheet(), i, 0, labels[i]);
+    t.d.SetInput(t.sheet(), i, 1, "5");
+  }
+  const auto names = t.d.NamesFromSelection(t.sheet(), Rect{0, 0, n - 1, 1}, false, true, false, false);
+  std::vector<std::string> got;
+  for (const auto& d : names) got.push_back(d.name);
+  CHECK(got == std::vector<std::string>{"Price", "Qty", "chg", "lead", "trail", "a_b", "Qty__lots", "Pr.", "A_1", "x?y",
+                                        "_?x", "RC_", "_C1", "_R2", "_C2R", "_R1C1C", "a_b", "a", "_2026_1_5"});
+  std::string err;
+  for (const auto& d : names) {
+    if (d.name == "a_b" && d.refers_to.find("$B$19") != std::string::npos) continue;  // the same name again: kept as the last
+    CHECK(t.d.DefineName(d, &err));
+  }
+}
+
+TEST_CASE("feature walk f2-12: a function YCGrid doesn't know keeps the case it was typed in, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetInput(sh, 0, 0, "=foo(1)");
+  t.d.SetInput(sh, 1, 0, "=sum(1)+myFunc(2)");
+  t.d.SetInput(sh, 2, 0, "=SUMx(1)");
+  t.d.SetInput(sh, 3, 0, "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.d.GetFormulaA1(sh, 0, 0) == "=foo(1)");
+  CHECK(t.d.GetFormulaA1(sh, 1, 0) == "=SUM(1)+myFunc(2)");
+  CHECK(t.d.GetFormulaA1(sh, 2, 0) == "=SUMx(1)");
+  CHECK(t.d.GetFormulaA1(sh, 3, 0) == "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.Eval("LET(f,LAMBDA(x,x+1),F(2))") == "3");  // a LET variable is found whatever its case
+  CHECK(t.Eval("LET(Sq,LAMBDA(n,n*n),sq(5))") == "25");
+}

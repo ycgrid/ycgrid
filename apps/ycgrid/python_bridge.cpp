@@ -2322,7 +2322,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       static const char* kKeys[] = {"font_name", "font_size", "bold", "italic", "underline", "strike", "font_color", "fill_color",
                                     "font_theme", "fill_theme", "pattern", "pattern_color", "gradient", "halign", "valign", "wrap",
-                                    "shrink", "indent", "rotation", "script", "numfmt", "locked", "hidden", "reading_order"};
+                                    "shrink", "indent", "rotation", "script", "numfmt", "locked", "hidden", "reading_order",
+                                    // AddIndent and Style read Null where cells differ too (Excel 16, measured 2026-12-10;
+                                    // feature walks f7-7, f7-9 read the first cell's)
+                                    "justify_last_line", "cell_style"};
       auto compare = [&](const MV& o) {
         for (const char* k : kKeys) {
           const MV* a = out.Get(k);

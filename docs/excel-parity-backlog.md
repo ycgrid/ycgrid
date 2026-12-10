@@ -498,7 +498,11 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   84) where it is (0, 170, 85); no rule fits the few points measured and nobody sees 1/255 of a channel.
 - Subtotal's outline when every label of the group-by column is blank (decided 2026-12-06, data_diff seed 916): Excel 16
   writes no group total, as YCGrid does, and outlines the grand total row a level deeper (2, with the data) where YCGrid
-  leaves it at 1. A list without labels to group by isn't one people subtotal.
+  leaves it at 1. A list without labels to group by isn't one people subtotal. The same holds when only the last rows'
+  labels are blank (feature walk f3-9, measured 2026-12-10): Excel outlines its grand total at level 2 there too.
+- `RowHeight` read back as set to a twentieth of a point (decided 2026-12-11, feature walk f2-4): Excel 16 keeps a row's
+  height in twips and reads 20.3 back; YCGrid keeps rows in pixels and reads the 20.25 it draws, as `Height` does in
+  Excel. A height that differs behind the drawn pixel changes nothing on the sheet. (Widths read as Excel's.)
 - `Range(Cell1, Cell2)` refusing a range of more than 2^32 cells given by address (decided 2026-12-06): Excel 16 raises
   for `Range(Cells, Range("A3"))`, `Range(Range("B1:XFD1048576"), ...)` and `Range("A1:XFD1048575")` as an argument,
   but not for `Columns("A:XFD")` or `Rows("1:1048576")`, which hold as many (an overflow of its count, macro_diff seed

@@ -1067,14 +1067,14 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-38,real,wrong-result,fixed,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,unit:feature walk f1-38
 2026-12-10,feature_walk,f2-2,real,wrong-result,fixed,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,python:test_round12_bugs.test_merge_cells_reads_null_over_several_merged_areas
 2026-12-10,feature_walk,f2-3,real,cosmetic,open,HorizontalAlignment = xlCenterAcrossSelection on a merged cell stays 7 on its first cell; Excel stores xlCenter on every cell of the merged cell,
-2026-12-10,feature_walk,f2-4,real,wrong-result,open,ColumnWidth reads an unrounded fraction (8.428571428571429 for a default column) and RowHeight a value rounded to 0.75 pt; Excel reads two decimals and the height that was set,
+2026-12-10,feature_walk,f2-4,real,wrong-result,fixed,ColumnWidth reads an unrounded fraction (8.428571428571429 for a default column) and RowHeight a value rounded to 0.75 pt; Excel reads two decimals and the height that was set,python:test_round12_bugs.test_a_column_width_reads_with_two_decimals_and_a_narrow_one_as_set
 2026-12-10,feature_walk,f2-5,real,wrong-result,fixed,Rows.AutoFit leaves hidden rows hidden; Excel's AutoFit shows them at their fitted height,python:test_round12_bugs.test_rows_autofit_shows_hidden_rows_but_not_a_filters
 2026-12-10,feature_walk,f2-6,real,wrong-result,fixed,Range.Find (LookIn:=xlFormulas) over a range whose rows a filter all hides finds nothing; Excel searches the hidden rows,python:test_round12_bugs.test_find_over_rows_a_filter_all_hides_searches_them
 2026-12-10,feature_walk,f2-8,real,refusal,fixed,"Range.MergeCells = False on a table's cells raises (""UnMerge ... the range is in a table""); Excel does nothing and goes on. Every recorded Format Cells > Alignment / Merge & Center macro writes it",python:test_round12_bugs.test_merge_cells_false_on_a_table_changes_nothing
 2026-12-10,feature_walk,f2-9,real,wrong-result,fixed,"`Cells.EntireRow.Hidden = False` / `Rows(""1:10"").Hidden = False` on a filtered list shows the rows the filter hides; Excel leaves them hidden",python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f2-10,real,refusal,fixed,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",unit:feature walk f2-10
 2026-12-10,feature_walk,f2-11,real,wrong-result,fixed,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",unit:feature walks f2-11, f5-12
-2026-12-10,feature_walk,f2-12,real,cosmetic,open,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",
+2026-12-10,feature_walk,f2-12,real,cosmetic,fixed,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",unit:feature walk f2-12
 2026-12-10,feature_walk,f2-13,real,wrong-result,open,Worksheet.Sort with SetRange over part of a table sorts the whole table; Excel sorts only the range set,
 2026-12-10,feature_walk,f2-14,real,wrong-result,open,Find with LookIn:=xlFormulas matches the values of an array formula's cells and of a spill; Excel matches formula text only there,
 2026-12-10,feature_walk,f2-15,real,refusal,open,Worksheet.Sort.Apply on a protected sheet is refused; Excel's Sort object sorts there (Range.Sort is refused in both),
@@ -1091,9 +1091,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-6,real,cosmetic,fixed,"The duplicate / unique values rule takes `~` as an escape: `~` beside `=""""` counts as a duplicate, `~~` beside `~` too",unit:feature walks f3-5, f3-6
 2026-12-10,data_diff,f3-7,real,refusal,fixed,Data Validation whose limit cell is empty refuses entries; Excel lets every value of the type in,unit:validation: a limit that refers to an empty cell is skipped
 2026-12-10,data_diff,f3-8,real,wrong-result,fixed,"Text to Columns by comma splits a number shown with a thousands separator: 1,234 becomes 1 and 234",unit:feature walks f3-8, f1-35
-2026-12-10,data_diff,f3-9,real,cosmetic,open,Subtotal over a list whose last rows have a blank label puts the grand total row at outline level 1; Excel at 2,
+2026-12-10,data_diff,f3-9,real,cosmetic,kept,Subtotal over a list whose last rows have a blank label puts the grand total row at outline level 1; Excel at 2,backlog: Not planned
 2026-12-10,data_diff,f3-10,real,cosmetic,open,A PivotTable row field mixing dates with TRUE / errors orders the dates before them; Excel puts dates after,
-2026-12-10,data_diff,f3-11,real,wrong-result,open,"Create from Selection turns ""Price ($)"" into the name Price____ and ""Chg%"" into Chg_; Excel makes Price and Chg",
+2026-12-10,data_diff,f3-11,real,wrong-result,fixed,"Create from Selection turns ""Price ($)"" into the name Price____ and ""Chg%"" into Chg_; Excel makes Price and Chg",unit:feature walk f3-11
 2026-12-10,data_diff,f3-12,real,wrong-result,open,"Fill Series with Trend skips or mangles a column whose seed values have a blank among them (1, blank, 3)",
 2026-12-10,data_diff,f3-13,real,wrong-result,fixed,"A date filter (Today, This Week, This Month ...) keeps a plain number whose value falls in the period",unit:feature walk f3-13
 2026-12-10,data_diff,f3-14,real,wrong-result,open,"Ctrl+T / Sort with ""guess"" headers miss a header row marked by a bottom border or a bigger font",
@@ -1107,7 +1107,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-23,real,wrong-result,open,"Flash Fill takes a lowercased initial as a constant: `alee` from Ann Lee gives awang, achen ... for the other names",
 2026-12-10,data_diff,f4-2,real,wrong-result,fixed,"AutoSum's Average / Count Numbers / Max / Min on a filtered list write SUBTOTAL(1/2/4/5, ...); Excel writes the plain function (only Sum becomes SUBTOTAL(9, ...))",python:test_round12_bugs.test_autosum_average_count_max_min_on_a_filtered_list_write_the_plain_function
 2026-12-10,data_diff,f4-3,real,wrong-result,open,A fill or paste that brings a cell's borders leaves the line the neighbor had on that edge (Excel replaces it),
-2026-12-10,data_diff,f4-4,real,wrong-result,open,"Increase / Decrease Decimal on an accounting or comma format rewrites the zero section's `""-""??` (Excel keeps it)",
+2026-12-10,data_diff,f4-4,real,wrong-result,fixed,"Increase / Decrease Decimal on an accounting or comma format rewrites the zero section's `""-""??` (Excel keeps it)",python:test_round12_bugs.test_increase_and_decrease_decimal_keep_accountings_zero_section
 2026-12-10,data_diff,f4-5,real,wrong-result,fixed,"Find & Select > Formulas / Constants over several areas searches only the active area (""No cells were found."")",python:test_round12_bugs.test_find_select_formulas_and_constants_search_every_area
 2026-12-10,data_diff,f4-6,real,wrong-result,fixed,Sort A to Z / Z to A from one cell selects the whole list afterwards; Excel leaves the selection on that cell,python:test_round12_bugs.test_sort_from_one_cell_leaves_the_selection_on_that_cell
 2026-12-10,data_diff,f4-7,real,wrong-result,open,"Sort A to Z / Z to A takes a first row with its own alignment, borders, font size, wrap, strikethrough, indent or rotation for a header in Excel; YCGrid sorts it in",
@@ -1117,7 +1117,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f4-11,real,cosmetic,open,"Sort & Filter > Clear and Reapply, Data > Show Detail / Hide Detail and Page Layout > Add to Print Area stay enabled where Excel grays them",
 2026-12-10,data_diff,f4-13,real,refusal,fixed,"Insert Sheet Columns with two cells of a table selected (B2,D4) inserts two columns into the table; Excel refuses",python:test_round12_bugs.test_insert_sheet_columns_over_cells_of_a_table_in_several_areas_is_refused
 2026-12-10,data_diff,f4-14,real,cosmetic,open,"Insert Sheet Rows over two cells of a table (D4,B2) fills the calculated column into the upper new row; Excel leaves it empty",
-2026-12-10,data_diff,f4-15,real,wrong-result,open,"`PageSetup.PrintArea` reads `$C$3:$C$3`, `$A$2:$XFD$3`, `$B$1:$C$1048576` where Excel reads `$C$3`, `$2:$3`, `$B:$C`",
+2026-12-10,data_diff,f4-15,real,wrong-result,fixed,"`PageSetup.PrintArea` reads `$C$3:$C$3`, `$A$2:$XFD$3`, `$B$1:$C$1048576` where Excel reads `$C$3`, `$2:$3`, `$B:$C`",python:test_round12_bugs.test_a_print_area_reads_as_excel_writes_its_address
 2026-12-10,data_diff,f4-16,real,wrong-result,fixed,"Freeze Panes with A1 selected does nothing (status ""Panes frozen""); Excel freezes at the middle of the window",python:test_round12_bugs.test_freeze_panes_from_the_top_left_cell_freezes_at_the_middle_of_the_window
 2026-12-10,data_diff,f4-17,real,wrong-result,fixed,Hide Detail with the active cell inside the group leaves it in a hidden row; Excel moves the selection to the summary row,python:test_round12_bugs.test_hide_detail_moves_the_selection_to_the_summary_row
 2026-12-10,data_diff,f4-18,real,wrong-result,open,AutoSum's Average / Max / Count again over a block with those totals under it fills the gaps; Excel writes a new row of totals under them,
@@ -1162,9 +1162,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f7-4,real,cosmetic,open,"A time with fractional seconds on a half (8:30:15.25, 12:00:00.5) is shown rounded the other way: 8:30:15.3 / 12:00:01 where Excel shows 8:30:15.2 / 12:00:00",
 2026-12-10,feature_walk,f7-5,real,cosmetic,open,"Range.NumberFormat reads back a code exactly as written, where Excel reads back its own canonical form (`""$""#,##0` -> `$#,##0`, `[Red]` -> `[Red]General`, `MMM D, YYYY` -> `mmm d, yyyy`)",
 2026-12-10,feature_walk,f7-6,real,wrong-result,open,An indent above 15 is cut to 15 (Excel takes up to 250),
-2026-12-10,feature_walk,f7-7,real,cosmetic,open,Range.AddIndent over cells that differ reads True instead of Null,
+2026-12-10,feature_walk,f7-7,real,cosmetic,fixed,Range.AddIndent over cells that differ reads True instead of Null,python:test_round12_bugs.test_add_indent_and_style_over_cells_that_differ_read_null
 2026-12-10,feature_walk,f7-8,real,cosmetic,open,"Colors read back through the object model: Font.ColorIndex = xlColorIndexAutomatic reads 1, and the theme members of a plain color read None",
-2026-12-10,feature_walk,f7-9,real,cosmetic,open,Range.Style over cells of different styles reads the first cell's style instead of Null,
+2026-12-10,feature_walk,f7-9,real,cosmetic,fixed,Range.Style over cells of different styles reads the first cell's style instead of Null,python:test_round12_bugs.test_add_indent_and_style_over_cells_that_differ_read_null
 2026-12-10,feature_walk,f7-10,real,cosmetic,open,"Border members read differently from Excel: inside lines of one cell, the Borders collection, edges over several cells, the two diagonals",
 2026-12-10,feature_walk,f7-11,real,wrong-result,open,"A format of one conditional section (`[>5]0`, `[=7]""seven""`, `[>=0]0.00`) applies to every value; Excel shows the values that fail the condition in General (-1234.5 under `[>5]0` shows ""1235"" without its minus)",
 2026-12-10,feature_walk,f7-12,real,wrong-result,open,"Fraction formats overflow on large numbers: 1E+19 in `# ?/?` shows ""-9223372036854775808"", and `?/16` shows ""0/16""",
@@ -1230,8 +1230,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-14,real,cosmetic,fixed,FreezePanes with A1 active does nothing; Excel freezes at the middle of the window,python:test_round12_bugs.test_freeze_panes_from_the_top_left_cell_freezes_at_the_middle_of_the_window
 2026-12-10,feature_walk,f9-15,real,cosmetic,open,A 3D reference keeps the order it was typed in; Excel writes it in tab order,
 2026-12-10,feature_walk,f9-16,real,cosmetic,open,"Names.Add keeps the RefersTo text as typed: a sheet whose name looks like a cell (N1, Q1, FY2024) stays unquoted",
-2026-12-10,feature_walk,f9-17,real,cosmetic,open,"Hyperlinks.Add of a bare domain keeps ""https://example.com""; Excel writes ""https://example.com/""",
-2026-12-10,feature_walk,f9-19,real,cosmetic,open,Move / Copy After the last sheet when that sheet is hidden puts the sheet after it; Excel puts it before the hidden sheet,
+2026-12-10,feature_walk,f9-17,real,cosmetic,fixed,"Hyperlinks.Add of a bare domain keeps ""https://example.com""; Excel writes ""https://example.com/""",python:test_round12_bugs.test_a_web_address_without_a_path_gets_its_slash
+2026-12-10,feature_walk,f9-19,real,cosmetic,fixed,Move / Copy After the last sheet when that sheet is hidden puts the sheet after it; Excel puts it before the hidden sheet,python:test_round12_bugs.test_move_and_copy_after_a_hidden_last_sheet_go_before_it
 2026-12-10,feature_walk,f9-20,real,wrong-result,open,"CELL(""address"", OtherSheet!B2) names the workbook ""[Book]"" instead of its name; CELL(""filename"") of an unsaved workbook isn't empty",
 2026-12-10,feature_walk,f9-21,real,cosmetic,open,Hyperlinks.Add over a range (Anchor A1:B2) links only its first cell,
 2026-12-10,feature_walk,f9-22,real,wrong-result,fixed,Range.AutoFilter / ShowAllData from code on a sheet protected with AllowFiltering filter it; Excel's object model refuses,python:test_round12_bugs.test_code_cannot_filter_a_protected_sheet_that_only_allows_filtering

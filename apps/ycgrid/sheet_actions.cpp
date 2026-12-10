@@ -3486,7 +3486,7 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
   constexpr size_t npos = std::string::npos;
   std::vector<size_t> ph;  // digit placeholders (0 # ?) outside quotes, brackets and escapes
   size_t dot = npos, exp = npos, dash_end = npos;
-  bool skip = false, fill = false, digits = false;
+  bool skip = false, digits = false;
   for (size_t i = 0; i < sec.size(); ++i) {
     const char ch = sec[i];
     if (ch == '"') {
@@ -3501,7 +3501,6 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
       continue;
     }
     if (ch == '*') {  // the fill character follows
-      fill = true;
       ++i;
       continue;
     }
@@ -3540,17 +3539,9 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
     if (ch == '.' && dot == npos && exp == npos) dot = i;
   }
   if (skip) return sec;
-  if (!digits && dash_end != npos) {
-    // accounting's zero section ("-"??): one ? per decimal
-    size_t last_q = npos;
-    for (size_t p : ph) {
-      if (p > dash_end) last_q = p;
-    }
-    if (last_q == npos && !fill) return sec;  // a plain "-" (#,##0.00;-#,##0.00;"-") stays
-    if (delta > 0) sec.insert((last_q != npos ? last_q : dash_end) + 1, "?");
-    else if (last_q != npos) sec.erase(last_q, 1);
-    return sec;
-  }
+  // accounting's zero section ("-"??) stays as it is: only the number sections change (Excel 16, measured 2026-12-10 on
+  // US Accounting, Comma Style and Taiwan's comma code; feature walk f4-4 gave it one ? per decimal)
+  if (!digits && dash_end != npos) return sec;
   if (ph.empty()) return sec;
   const size_t last = ph.back();  // the mantissa's last placeholder
   if (delta > 0) {

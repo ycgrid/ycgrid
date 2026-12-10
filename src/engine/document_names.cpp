@@ -3,6 +3,7 @@
 #include "engine/document.h"
 #include "core/i18n.h"
 #include "engine/tile_iter.h"
+#include "formula/numfmt.h"
 
 #include <algorithm>
 #include <tuple>
@@ -333,24 +334,32 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
   // $B$2:$B$1048576, measured 2026-12-02)
   const Rect r{r_in.r0, r_in.c0, std::min(r_in.r1, s->row_limit - 1), std::min(r_in.c1, core::kMaxCols - 1)};
   const std::string q = core::QuoteSheetName(s->name) + "!";
-  auto clean = [](std::string t) {
-    // invalid characters become underscores; a leading digit gets an underscore (like Excel)
-    std::string o;
-    for (char ch : t) {
-      const unsigned char u = static_cast<unsigned char>(ch);
-      o += (u >= 0x80 || std::isalnum(u) || ch == '_' || ch == '.') ? ch : '_';
+  auto clean = [](const std::string& t) {
+    // a character a name can't hold is dropped at the label's start and end and becomes an underscore inside it
+    // (Price ($) -> Price, a(b) -> a_b, Qty (lots) -> Qty__lots, $A$1 -> A_1); ? stays, and a full-width or no-break
+    // space is a space (Excel 16, measured 2026-12-10; feature walk f3-11 kept every one as an underscore)
+    std::vector<std::pair<std::string, bool>> chars;  // each character, and whether a name holds it
+    for (size_t i = 0; i < t.size();) {
+      const unsigned char u = static_cast<unsigned char>(t[i]);
+      const size_t n = std::min<size_t>(u < 0xC0 ? 1 : u < 0xE0 ? 2 : u < 0xF0 ? 3 : 4, t.size() - i);
+      std::string ch = t.substr(i, n);
+      i += n;
+      const bool ok = n == 1 ? (std::isalnum(u) || u == '_' || u == '.' || u == '?') : (ch != "\xE3\x80\x80" && ch != "\xC2\xA0");
+      chars.emplace_back(std::move(ch), ok);
     }
-    if (!o.empty() && (std::isdigit(static_cast<unsigned char>(o[0])) || o[0] == '.')) o = "_" + o;
-    // a label that reads as a cell or an R1C1 reference (Row1, C) gets an underscore after it (Excel 16, measured:
-    // Row1_, C_)
-    // (R1C1 itself one before it: _R1C1)
+    size_t b = 0, e = chars.size();
+    while (b < e && !chars[b].second) ++b;
+    while (e > b && !chars[e - 1].second) --e;
+    std::string o;
+    for (size_t i = b; i < e; ++i) o += chars[i].second ? chars[i].first : std::string("_");
+    if (o.empty() || o == "_") return std::string();  // a label of an underscore alone makes no name either (measured)
+    const unsigned char f = static_cast<unsigned char>(o[0]);
+    if (std::isdigit(f) || f == '.' || f == '?') return "_" + o;  // 1st -> _1st, ?x -> _?x
+    // a label that starts as an R1C1 row or column with its number gets an underscore before it (R1, C1, C2R, R1C1C ->
+    // _R1, _C1, _C2R, _R1C1C); one that reads as a cell or as R, C, RC one after it (Row1_, C_, RC_; measured)
+    if ((f == 'R' || f == 'r' || f == 'C' || f == 'c') && o.size() > 1 && std::isdigit(static_cast<unsigned char>(o[1]))) return "_" + o;
     core::CellPos p;
-    size_t k = 1;
-    while (k < o.size() && std::isdigit(static_cast<unsigned char>(o[k]))) ++k;
-    bool r1c1 = k < o.size() && (o[0] == 'R' || o[0] == 'r') && (o[k] == 'C' || o[k] == 'c');
-    for (size_t i = k + 1; r1c1 && i < o.size(); ++i) r1c1 = std::isdigit(static_cast<unsigned char>(o[i])) != 0;
-    if (r1c1) o = "_" + o;
-    else if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
+    if (core::ParseCellA1(o, &p) || formula::IsR1C1LikeName(o)) o += "_";
     return o;
   };
   auto text = [&](uint32_t row, uint32_t col) {
@@ -361,9 +370,13 @@ std::vector<model::NameDef> Document::NamesFromSelection(uint32_t sheet, const R
   };
   const uint32_t dr0 = r.r0 + (top ? 1 : 0), dr1 = r.r1 - (bottom ? 1 : 0), dc0 = r.c0 + (left ? 1 : 0), dc1 = r.c1 - (right ? 1 : 0);
   if (dr0 > dr1 || dc0 > dc1) return out;
-  // a number is no label: Excel makes no name for it (measured: 12 beside a row gives none)
+  // a number is no label: Excel makes no name for it (measured: 12 beside a row gives none), nor for an error value; a
+  // date is named from the text it shows (2026/1/5 -> _2026_1_5), a percent or a time isn't (Excel 16, measured
+  // 2026-12-10, f3-11)
   auto add = [&](uint32_t row, uint32_t col, std::string ref) {
-    if (s->GetValue(row, col).IsNumeric()) return;
+    const auto v = s->GetValue(row, col);
+    if (v.IsError()) return;
+    if (v.IsNumeric() && !formula::FormatShowsDate(wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(row, col))))) return;
     std::string label = clean(text(row, col));
     if (label.empty()) return;
     out.push_back(NameDef{label, ref, -1});

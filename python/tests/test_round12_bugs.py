@@ -606,6 +606,91 @@ class Round12Test(unittest.TestCase):
         finally:
             ws.Unprotect()
 
+    def test_add_indent_and_style_over_cells_that_differ_read_null(self):
+        # feature walks f7-7, f7-9: Excel 16 (measured 2026-12-10) reads Null for AddIndent and Style over cells that differ
+        ws = self.ws
+        ws.Range("A1").AddIndent = True
+        self.assertIsNone(ws.Range("A1:B1").AddIndent)
+        self.assertTrue(ws.Range("A1").AddIndent)
+        ws.Range("B2").Style = "Percent"
+        self.assertIsNone(ws.Range("B2:C2").Style)
+        self.assertEqual(ws.Range("B2").Style.Name, "Percent")
+
+    def test_a_web_address_without_a_path_gets_its_slash(self):
+        # feature walk f9-17: Excel 16 (measured 2026-12-10) writes https://example.com/; a path or www. stays as given
+        ws = self.ws
+        ws.Hyperlinks.Add(Anchor=ws.Range("A1"), Address="https://example.com")
+        self.assertEqual(ws.Range("A1").Value, "https://example.com/")
+        self.assertEqual(ws.Range("A1").Hyperlinks(1).Address, "https://example.com/")
+        ws.Hyperlinks.Add(Anchor=ws.Range("A2"), Address="https://example.com/x?a=1")
+        self.assertEqual(ws.Range("A2").Hyperlinks(1).Address, "https://example.com/x?a=1")
+
+    def test_move_and_copy_after_a_hidden_last_sheet_go_before_it(self):
+        # feature walk f9-19: Excel 16 (measured 2026-12-10) puts the sheet after the last shown sheet, before the hidden
+        # one it was placed after
+        from yc import excel
+
+        n = excel.Worksheets.Count
+        last = excel.Worksheets(n)
+        a = excel.Worksheets.Add(After=last)
+        b = excel.Worksheets.Add(After=a)
+        h = excel.Worksheets.Add(After=b)
+        h.Visible = excel.xlSheetHidden
+        try:
+            a.Move(After=excel.Worksheets(excel.Worksheets.Count))
+            self.assertEqual([excel.Worksheets(i).Name for i in range(n + 1, n + 4)], [b.Name, a.Name, h.Name])
+            b.Copy(After=excel.Worksheets(excel.Worksheets.Count))
+            self.assertEqual(excel.Worksheets(excel.Worksheets.Count).Name, h.Name)
+            self.assertEqual(excel.Worksheets(excel.Worksheets.Count - 1).Name, b.Name + " (2)")
+        finally:
+            h.Visible = excel.xlSheetVisible
+
+    def test_a_print_area_reads_as_excel_writes_its_address(self):
+        # feature walk f4-15: Excel 16 (measured 2026-12-10, Set Print Area through ExecuteMso) reads $C$3, $2:$3, $B:$C and
+        # $B$2,$D$4; YCGrid read $C$3:$C$3, $A$2:$XFD$3, $B$1:$C$1048576 and $B$2:$B$2,$D$4:$D$4
+        from yc import ui
+
+        ws = self.ws
+        for sel, want in (("C3", "$C$3"), ("2:3", "$2:$3"), ("B:C", "$B:$C"), ("B2,D4", "$B$2,$D$4"), ("B2:C4", "$B$2:$C$4")):
+            ws.Range(sel).Select()
+            self.assertTrue(ui.command("SetPrintArea"))
+            time.sleep(0.3)
+            self.assertEqual(ws.PageSetup.PrintArea, want, sel)
+
+    def test_a_column_width_reads_with_two_decimals_and_a_narrow_one_as_set(self):
+        # feature walk f2-4: Excel 16 (measured 2026-12-10) reads widths with two decimals (US Excel's default 8.43, 12.345
+        # set reads the 12.29 its pixels make) and a column under one character as set (0.5); YCGrid read
+        # 8.428571428571429, 12.285714285714286 and 0.5714285714285714
+        ws = self.ws
+        self.assertEqual(ws.Columns("D").ColumnWidth, 8.43)
+        ws.Columns("B").ColumnWidth = 12.345
+        self.assertEqual(ws.Columns("B").ColumnWidth, 12.29)
+        ws.Columns("E").ColumnWidth = 0.5
+        self.assertEqual(ws.Columns("E").ColumnWidth, 0.5)
+        ws.Columns("F").ColumnWidth = 1
+        self.assertEqual(ws.Columns("F").ColumnWidth, 1)
+
+    def test_increase_and_decrease_decimal_keep_accountings_zero_section(self):
+        # feature walk f4-4: Excel 16 (measured 2026-12-10 through ExecuteMso) changes only the number sections of US
+        # Accounting and Comma Style; YCGrid gave the zero section's "-"?? one ? per decimal
+        from yc import ui
+
+        ws = self.ws
+        acc = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)'
+        ws.Range("A1:A3").Value = [[1.5], [0], [-2.25]]
+        ws.Range("A1:A3").NumberFormat = acc
+        ws.Range("A1:A3").Select()
+        self.assertTrue(ui.command("DecimalDecrease"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A1").NumberFormat, '_($* #,##0.0_);_($* (#,##0.0);_($* "-"??_);_(@_)')
+        self.assertTrue(ui.command("DecimalDecrease"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A1").NumberFormat, '_($* #,##0_);_($* (#,##0);_($* "-"??_);_(@_)')
+        ws.Range("A1:A3").NumberFormat = acc
+        self.assertTrue(ui.command("DecimalIncrease"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("A1").NumberFormat, '_($* #,##0.000_);_($* (#,##0.000);_($* "-"??_);_(@_)')
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
