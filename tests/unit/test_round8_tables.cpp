@@ -859,6 +859,24 @@ TEST_CASE("A table's growth after typing beside it is an Undo step of its own", 
   t.d.GrowDeferredTables();
   CHECK(TableOf(t, id).range.c1 == 3);
   CHECK(t.d.UndoDepth() == 2);
+  // a formula under it that makes its totals row: a step of its own too, Ctrl+Z keeps the formula as a plain cell (Excel
+  // 16, measured by keys 2026-12-10; feature walk f5-14)
+  yctest::Doc u;
+  const uint32_t uid = SalesTable(u);  // A1:C4
+  u.d.ClearUndo();
+  u.d.defer_table_growth = true;
+  u.d.Begin("typing");
+  REQUIRE(u.d.SetInput(u.sheet(), 4, 1, "=SUM(B2:B4)"));
+  u.d.Commit();
+  CHECK_FALSE(TableOf(u, uid).totals);
+  u.d.GrowDeferredTables();
+  CHECK(TableOf(u, uid).totals);
+  CHECK(TableOf(u, uid).range.r1 == 4);
+  CHECK(u.d.UndoDepth() == 2);
+  REQUIRE(u.d.Undo());
+  CHECK_FALSE(TableOf(u, uid).totals);
+  CHECK(TableOf(u, uid).range.r1 == 3);
+  CHECK(u.F("B5") == "=SUM(B2:B4)");
 }
 
 TEST_CASE("A calculated column's fill is an Undo step of its own after the typing", "[table][round8]") {
