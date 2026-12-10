@@ -8138,10 +8138,12 @@ class Range:
         return self.PivotCell.PivotItem
 
     # ---- Outline ----
-    def _outline_dim(self):
+    def _outline_dim(self, cells_by_cols=False):
         # Excel 16 (measured 2026-11-20): whole rows group their rows and whole columns their columns, whichever lines
         # were asked for (Range("3:5").Columns.Group groups rows 3:5, Range("B:B").Rows.Group column B); the whole
-        # sheet groups the lines asked for, its columns when none were; other ranges their rows unless columns were
+        # sheet groups the lines asked for, its columns when none were; other ranges their rows unless columns were.
+        # cells_by_cols: Group and Ungroup of a range of cells act on its columns (Range("A2:B3").Group groups A:B,
+        # Excel 16, measured 2026-12-10; feature walk f8-12 grouped rows 2:3)
         a = self._a
         mark = getattr(self, "_by", None) or getattr(self, "_whole", None)
         wide = a[1] == 0 and a[3] == MAX_COLS - 1
@@ -8151,6 +8153,8 @@ class Range:
         if wide:
             return True, a[0], a[2]
         if tall or mark in ("cols", "col"):
+            return False, a[1], a[3]
+        if cells_by_cols and mark not in ("rows", "row"):
             return False, a[1], a[3]
         return True, a[0], a[2]
 
@@ -8169,13 +8173,13 @@ class Range:
                 return True
         if _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
             return True
-        rows, lo, hi = self._outline_dim()
+        rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=True)
         return True
 
     def Ungroup(self):  # noqa: N802
         _one_area(self)
-        rows, lo, hi = self._outline_dim()
+        rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=False)
         return True
 

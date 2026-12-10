@@ -1185,7 +1185,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-9,real,wrong-result,fixed,A table's totals row gives Sum to a last column holding text; Excel gives Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f8-10,real,wrong-result,fixed,ListRows.Add (and Resize) don't grow a formula outside the table that sums the whole column (=SUM(B2:B4) stays),unit:feature walk f8-10
 2026-12-10,feature_walk,f8-11,real,wrong-result,open,Subtotal without SummaryBelowData puts the totals below even when the sheet's outline says summary rows above,
-2026-12-10,feature_walk,f8-12,real,wrong-result,open,Range.Group on cells that aren't whole rows groups rows; Excel groups the columns,
+2026-12-10,feature_walk,f8-12,real,wrong-result,fixed,Range.Group on cells that aren't whole rows groups rows; Excel groups the columns,python:test_excel_macros (measured Range.Group of cells)
 2026-12-10,feature_walk,f8-13,real,cosmetic,open,An emptied table header is named Column1 where Excel continues the number of the header to its left,
 2026-12-10,feature_walk,f8-14,real,wrong-result,open,"Text to Columns with a date column type (MDY / DMY) leaves year-first dates (2026-01-05, 2026/01/05) as text",
 2026-12-10,feature_walk,f8-15,real,wrong-result,open,"Text to Columns with DecimalSeparator "","" and ThousandsSeparator ""."" reads 1,234.5 as 1.2345; Excel leaves it text",
