@@ -1067,3 +1067,26 @@ TEST_CASE("feature walk f8-30: Consolidate with links writes a detail row for ea
   CHECK(a_total == 34);
   CHECK(single.find(':') == std::string::npos);
 }
+
+TEST_CASE("feature walk f1-3: whole rows filled down or up take the source row's style across the row (Excel 16, measured 2026-12-10)") {
+  using yc::core::kMaxCols;
+  auto italic = [](yctest::Doc& t, uint32_t r, uint32_t c) {
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(r, c)).italic;
+  };
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillDown(t.sheet(), Rect{0, 0, 1, kMaxCols - 1});  // Rows(2).FillDown
+    CHECK(italic(t, 1, 0));
+    CHECK(italic(t, 1, 6));   // G2, past the used columns
+    CHECK(italic(t, 1, 25));  // Z2
+  }
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillEdge(t.sheet(), Rect{0, 0, 1, kMaxCols - 1}, 2);  // Rows(1).FillUp from a plain row 2
+    CHECK_FALSE(italic(t, 0, 6));
+  }
+}

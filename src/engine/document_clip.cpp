@@ -1397,6 +1397,27 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     } else {
       for (uint32_t c = dest.c0; c <= dest.c1; ++c) Paste(sheet, rect.r0, c, line);
     }
+    // whole rows filled down or up take the source row's own style across the row, or lose theirs when it has none (Excel
+    // 16, measured 2026-12-10: Rows(1) yellow, Rows(2).FillDown makes G2 and Z2 yellow; a centered Rows(1) filled up from
+    // a plain row 2 is General; feature walk f1-3 changed only the used columns), as the bulk way does
+    if (vertical && dest.c0 == 0 && dest.c1 >= core::kMaxCols - 1) {
+      Sheet* ms = M(sheet);
+      const auto found = ms->row_styles->find(edge.r0);
+      const uint32_t from = found == ms->row_styles->end() ? 0 : found->second;
+      bool differs = false;
+      for (uint32_t r = dest.r0; r <= dest.r1 && !differs; ++r) {
+        const auto it = ms->row_styles->find(r);
+        differs = (it == ms->row_styles->end() ? 0 : it->second) != from;
+      }
+      if (differs) {
+        NoteDims(sheet, true, dest.r0, dest.r1);
+        auto& rs = M(sheet)->row_styles.mut();
+        for (uint32_t r = dest.r0; r <= dest.r1; ++r) {
+          if (from) rs[r] = from;
+          else rs.erase(r);
+        }
+      }
+    }
     syncing_tables_ = was;
     if (!was) SyncTableHeaders(sheet);
   } else {
