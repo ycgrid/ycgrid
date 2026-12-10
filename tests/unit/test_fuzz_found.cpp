@@ -2527,3 +2527,39 @@ TEST_CASE("feature walk f6-16: statistics whose spread overflows are errors, not
   CHECK(t.N("C4") == 9e307);
   CHECK(t.N("C5") == 2);
 }
+
+TEST_CASE("feature walk f6-15: MAP pairs its arrays by position, #N/A where one has no element, a constant beside them is #VALUE! (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  int v = 1;
+  for (const char* r : {"1", "2", "3"}) {
+    for (const char* c : {"A", "B", "C"}) REQUIRE(t.Set((std::string(c) + r).c_str(), std::to_string(v++)));
+  }
+  REQUIRE(t.Set("E1", "=MAP(A1:A3,B1,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("G1", "=MAP(A1:A3,5,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("E5", "=MAP(A1:A3,B1:B2,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("G5", "=MAP(A1:B1,A1:A2,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("E9", "=MAP(A1:A3,B1:C1,LAMBDA(a,b,IFERROR(a+b,\"x\")))"));
+  REQUIRE(t.Set("I1", "=MAP(A1:C1,LAMBDA(a,a*2))"));
+  REQUIRE(t.Set("I5", "=SCAN(0,A1:C3,LAMBDA(a,v,{1,2}))"));
+  REQUIRE(t.Set("I9", "=MAKEARRAY(2.7,1,LAMBDA(r,c,r))"));
+  REQUIRE(t.Set("I12", "=MAKEARRAY(2,1,LAMBDA(r,c,r))"));
+  t.d.Recalc();
+  CHECK(t.T("I5") == "#CALC!");
+  CHECK(t.V("J5").IsEmpty());
+  CHECK(t.T("I9") == "#VALUE!");
+  CHECK(t.N("I13") == 2);
+  CHECK(t.N("E1") == 3);
+  CHECK(t.T("E2") == "#N/A");
+  CHECK(t.T("E3") == "#N/A");
+  CHECK(t.T("G1") == "#VALUE!");
+  CHECK(t.N("E5") == 3);
+  CHECK(t.N("E6") == 9);
+  CHECK(t.T("E7") == "#N/A");
+  CHECK(t.N("G5") == 2);
+  CHECK(t.T("H5") == "#N/A");
+  CHECK(t.T("G6") == "#N/A");
+  CHECK(t.T("H6") == "#N/A");
+  CHECK(t.N("E9") == 3);
+  CHECK(t.T("F9") == "#N/A");  // not called: no "x"
+  CHECK(t.N("K1") == 6);
+}

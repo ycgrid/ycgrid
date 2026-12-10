@@ -622,7 +622,8 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
     MAP over a whole column gives 1,048,576 rows in Excel (and its SUM #N/A) where YCGrid maps the used rows;
     `LAMBDA(a,[b],ISOMITTED(b))(1,IF(TRUE,,))` is TRUE in Excel, FALSE in YCGrid (a blank handed on isn't an
     omitted argument); Excel refuses a parameter name with spaces or a period (`[ y ]`, `[x.1]`) and a constant
-    that overflows (`=1E+308*10`), which YCGrid takes.
+    that overflows (`=1E+308*10`), which YCGrid takes; Excel takes a cell's address as a LET variable
+    (`=LET(A1,5,A1)` is 5, measured 2026-12-10, feature walk f6-15), which YCGrid refuses as it is typed.
   - Windows' linguistic equality of text: in Excel the German sharp s equals `ss`, the ligatures of `ae`, `oe`,
     `ij`, `dz` and `fi` and the thorn (`th`) equal their letters, the two Greek small sigmas are equal, a
     full-width `A` equals `A`, a letter followed by a combining accent equals the accented letter
