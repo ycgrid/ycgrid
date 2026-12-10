@@ -2017,7 +2017,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       if (m == "sheet.delete") {
         if (!d.DeleteSheet(id)) {
-          err = "A workbook must contain at least one visible sheet";
+          const model::Sheet* gone = d.S(id);
+          err = gone && gone->very_hidden ? "Delete method of Worksheet class failed: the sheet is very hidden"
+                                          : "A workbook must contain at least one visible sheet";
           return false;
         }
         return true;
@@ -4944,8 +4946,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else if (one && kind == 12) {
         const std::vector<Rect> vis = engine::SpecialCells(*s, all, engine::Special::Visible, values);
         if (vis.size() != 1 || !(vis[0] == all)) w = all;
-      } else if (one && s->has_used) {
-        w = Rect{0, 0, s->used.r1, s->used.c1};
+      } else if (core::CellPos corner; one && engine::SearchCorner(*s, &corner)) {
+        w = Rect{0, 0, corner.row, corner.col};
       }
       if (kind == -4173 || kind == -4175) {
         // Same: the cells that share a rule with the anchor cell (Go To Special > Conditional formats / Data validation > Same)
@@ -5293,7 +5295,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       } else if (m == "table.resize") {
         const auto areas = AreasOf(p);
         if (areas.size() > 1) error = "This can't be done on a multiple range selection. Select a single range and try again.";  // Excel 16 refuses several areas (measured)
-        else if (areas.empty() || !d.ResizeTable(sheet, id, areas[0], &error)) {
+        else if (areas.empty() || !d.ResizeTable(sheet, id, areas[0], &error, /*above_totals=*/true)) {
           if (error.empty()) error = "The table can't be resized to that range";
         }
       } else if (m == "table.delete") {
@@ -5388,8 +5390,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             ranges.push_back(std::move(er));
           }
         }
-        d.SetAllowEditRanges(sheet, std::move(ranges));
-        return MV::Bool(true);
+        if (!d.SetAllowEditRanges(sheet, std::move(ranges))) error = "You can't use this command on a protected sheet. To use this command, you must first unprotect the sheet.";
+        return MV::Bool(error.empty());
       }
       const auto& pr = *s->protection;
       MV x = MV::Map();

@@ -203,6 +203,39 @@ EV Evaluator::EvalRef(const RefSpec& r) {
   return EV::R(RangeRef{sh, core::Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)}, r.sheet2});
 }
 
+// the rows a tall range (over 65,536 rows) of this height keeps in the formula's arrays: the most any tall range of
+// the same height in the formula needs for the cells its own columns hold (0 when the formula isn't known)
+uint32_t Evaluator::TallRows(uint32_t height) {
+  if (!root_) return 0;
+  if (!tall_done_) {
+    tall_done_ = true;
+    std::function<void(const Node&)> walk = [&](const Node& n) {
+      if (n.kind == NK::Ref && !n.ref.spill && !n.ref.bad && n.ref.sheet2 < 0) {
+        const EV e = EvalRef(n.ref);
+        if (e.k == EV::K::Range && e.r.rect.Rows() > 65536) {
+          const core::Rect& q = e.r.rect;
+          const uint32_t last = host_.LastRowIn(e.r.sheet, q.c0, std::min(q.c1, core::kMaxCols - 1));
+          const uint32_t need = last >= q.r0 ? std::min(last, q.r1) - q.r0 + 1 : 1;
+          bool found = false;
+          for (auto& [h, rows] : tall_rows_) {
+            if (h == q.Rows()) {
+              rows = std::max(rows, need);
+              found = true;
+            }
+          }
+          if (!found) tall_rows_.emplace_back(static_cast<uint32_t>(q.Rows()), need);
+        }
+      }
+      for (const Node& k : n.kids) walk(k);
+    };
+    walk(*root_);
+  }
+  for (const auto& [h, rows] : tall_rows_) {
+    if (h == height) return rows;
+  }
+  return 0;
+}
+
 Value Evaluator::ToScalar(const EV& e) {
   switch (e.k) {
     case EV::K::Scalar: return e.s;
@@ -235,8 +268,15 @@ std::shared_ptr<Array> Evaluator::ToArray(const EV& e) {
   // entire-column and entire-row references are clamped so no 1M-row array is allocated: to the last row the
   // columns themselves hold, not the sheet's used range, which the formula's own spill widens (=B:B*2 in D5 spilled
   // to the used range's end, and calculated again it spilled further: Redo gave another size, doc_fuzz seed 26213328)
+  // Every tall range of one height in the formula keeps as many rows (`TallRows`), as Excel's whole columns are all
+  // of one length: A:A cut to its 3 rows beside B:B cut to its 5 made SUMPRODUCT((A:A="x")*B:B), FILTER(A:B,A:A="x")
+  // and SORTBY(A:A,B:B) #VALUE! (feature walk f6-1, Excel 16 measured)
   const core::Rect used = host_.UsedRect(e.r.sheet);
-  if (r.Rows() > 65536) r.r1 = std::max(r.r0, std::min(r.r1, host_.LastRowIn(e.r.sheet, r.c0, std::min(r.c1, core::kMaxCols - 1))));
+  if (r.Rows() > 65536) {
+    const uint32_t keep = TallRows(static_cast<uint32_t>(r.Rows()));
+    r.r1 = std::max(r.r0, std::min(r.r1, host_.LastRowIn(e.r.sheet, r.c0, std::min(r.c1, core::kMaxCols - 1))));
+    if (keep > 0) r.r1 = std::max(r.r1, std::min(e.r.rect.r1, r.r0 + keep - 1));
+  }
   // whole rows are only 16,384 cells a row: kept whole while they fit, as Excel's array is (measured: =A3:XFD4*2 in
   // B10 is #SPILL!, past XFD; in A20 it spills). Cut to the used columns, its size followed what the sheet held, and the
   // spill itself, widening the used range, made Redo spill another size (doc_fuzz --wide seed 20920008)
@@ -491,6 +531,7 @@ EV Evaluator::Percent(const EV& a) {
 }
 
 EV Evaluator::Eval(const Node& n) {
+  if (!root_) root_ = &n;
   if (frame_.call) {
     const auto& kids = frame_.call->kids;
     const auto addr = reinterpret_cast<uintptr_t>(&n), base = reinterpret_cast<uintptr_t>(kids.data());
@@ -1030,6 +1071,7 @@ EV Evaluator::Invoke(const Lambda& fn, const std::vector<EV>& args, const std::v
 // residue itself. "Cancels" is CancelsToZero: the result's exponent 50 or more below the left operand's (measured;
 // "smaller than the larger operand by 2^-48" zeroed results Excel keeps, such as =(1-2^-50)-1 and =2-(2-2^-48)).
 EV Evaluator::EvalTop(const Node& root) {
+  if (!root_) root_ = &root;
   if (root.kind != NK::Binary || (root.op != '+' && root.op != '-') || root.kids.size() != 2) return Eval(root);
   const EV a = Eval(root.kids[0]);
   const EV b = Eval(root.kids[1]);

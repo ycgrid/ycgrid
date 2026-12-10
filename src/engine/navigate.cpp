@@ -362,6 +362,15 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
   return any;
 }
 
+bool SearchCorner(const model::Sheet& s, core::CellPos* out) {
+  bool any = s.has_used;
+  core::CellPos p = any ? core::CellPos{s.used.r1, s.used.c1} : core::CellPos{0, 0};
+  if (s.outline_last_row >= 0) p.row = std::max(p.row, static_cast<uint32_t>(s.outline_last_row)), any = true;
+  if (s.outline_last_col >= 0) p.col = std::max(p.col, static_cast<uint32_t>(s.outline_last_col)), any = true;
+  *out = p;
+  return any;
+}
+
 core::CellPos LastCell(const model::Sheet& s) {
   core::CellPos p{0, 0};
   if (s.has_used) {
@@ -576,8 +585,13 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       // blanks are not limited to tiles with values: limit them to the used range (like Excel), the exact one, not the
       // grow-only estimate (after Fill Right over column D that reached the last row, and the blanks of D:D were a
       // million cells; macro_diff seed 516)
-      core::Rect u, w;
-      if (!UsedArea(s, &u) || !clip(core::Rect{0, 0, u.r1, u.c1}, &w)) return out;
+      // and as far as the lines a group made records of, as the last cell (rows 5:6 grouped under A1:B2: A3:B7, Excel
+      // 16 measured 2026-12-10, macro_diff seed 575)
+      core::Rect u{0, 0, 0, 0}, w;
+      bool any = UsedArea(s, &u);
+      if (s.outline_last_row >= 0) u.r1 = std::max(u.r1, static_cast<uint32_t>(s.outline_last_row)), any = true;
+      if (s.outline_last_col >= 0) u.c1 = std::max(u.c1, static_cast<uint32_t>(s.outline_last_col)), any = true;
+      if (!any || !clip(core::Rect{0, 0, u.r1, u.c1}, &w)) return out;
       for (uint32_t r = w.r0; r <= w.r1 && cells.size() < kMax; ++r) {
         for (uint32_t c = w.c0; c <= w.c1; ++c) {
           if (s.GetValue(r, c).IsEmpty() && s.GetFormula(r, c) == 0) cells.push_back(core::CellPos{r, c});

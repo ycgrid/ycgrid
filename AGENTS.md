@@ -748,6 +748,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cells say gets its last cell measured after it, and after its undoing command. What makes the used range bigger
   makes Ctrl+End's corner bigger too: `LastCell` read the grow-only estimate, which no line style grows, and stopped
   in A1 beside an underlined column B (key_diff seed 7956); a new thing `UsedArea` counts is counted in `LastCell`.
+  So does what searches up to the last cell: Go To Special and SpecialCells from one cell stopped at the used range,
+  short of a group's records (rows 5:6 grouped under A1:B2: Excel's blanks are A3:B7, macro_diff seed 575). Their
+  three entry points ask `SearchCorner`, and a kind that clips again (Blanks) adds the records to its clip.
 - What Excel does by itself under a list (Extend data range formats and formulas, `ExtendList`) looks past empty
   columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
   above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
@@ -1039,6 +1042,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   measured 2026-11-16: Rows.Insert / Delete and Columns.Insert inside the report raise, Rows(1).Insert above it moves
   it a row down). A row inserted inside the report stretched it over an empty row. A new object that owns cells (a report, a spill of its own) asks the same
   question in all six structure entry points, not only where the UI calls them.
+- A permission a protected sheet gives (AllowDeletingColumns, AllowFormattingCells) still asks the cells it changes, as
+  Excel 16 does (measured): deleting columns asks that every cell is unlocked, as deleting rows did (columns of locked
+  data were deleted), Clear Formats asks the cells' locks and not the formatting permission, and what protects a cell
+  (Locked, Hidden) is no format at all: `ChangesProtection` refuses it in ModifyStyle whatever is allowed (a script
+  unlocked a locked formula and wrote over it; feature walks f9-3, f9-4). The rows' rule and the columns' are one
+  question asked twice: a fix to one is looked for in the other.
 - Text is UTF-8: a wildcard `?` is one character and a scan for a match starts only at a character's first byte
   (`WildcardMatch`, `FindAt`); `?` taken as one byte made COUNTIF of a family name and `?` find nothing. Case is folded by
   `formula::FoldCase` (beyond ASCII, same UTF-8 length) wherever text is compared, in formulas and in the engine
@@ -1175,7 +1184,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What cuts a reference down never depends on what the formula itself writes: whole columns in an array formula are
   cut to the last row their own columns hold (`LastRowIn`), not the sheet's used range, which the formula's spill
   widens (=B:B*2 spilled further at each calculation, doc_fuzz seed 26213328), as whole rows are kept whole (seed
-  20920008).
+  20920008). And every whole column in one formula is cut alike (`Evaluator::TallRows`), as Excel's are all one
+  length: A:A cut to 3 rows beside B:B cut to 5 made SUMPRODUCT, FILTER and SORTBY #VALUE!, and XLOOKUP compared its
+  return column with the lookup column's cut part (feature walk f6-1). A size check between two ranges compares
+  their whole sizes, never the part the used range left of one.
 - A binary search over whole rows or columns (approximate MATCH, VLOOKUP, LOOKUP, XMATCH's search modes 2 / -2) runs
   over the range's whole length, the cells past the used range empty (`Grid::full_rows`), as Excel's (measured: the
   answer over unsorted data doesn't change when other columns grow). Cut to the used range, a paste elsewhere changed
@@ -1292,6 +1304,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   without a measurement, and typed lists let `aapl` in.
   The filter menu's search box is such a criterion too, with a rule of its own (measured): text is found inside the
   values, a pattern with `*` or `?` is the whole value (`SearchMatches`); a plain `find` there found nothing for `t?`.
+  An AutoFilter also compares texts without the spaces before and after them, the cell's and the criterion's, by value
+  list and by criterion alike (`TrimSpaces` in document_rules.cpp): `AAPL ` pasted from a web page was hidden by a
+  filter for AAPL (feature walk f3-2). A fix for one kind of padding (a format's, seed 929) is asked of all of them.
 - A setting Excel keeps in the workbook (the calculation mode and iterative calculation: `calc_mode`, `calc_iterate`,
   WKBK key 7) is saved with it and set by opening it (measured 2026-11-16: a file saved manual with iteration opens
   manual with iteration in a new Excel), not only kept in settings.json: a model built on a cycle opened on another machine showed the circular
@@ -1442,6 +1457,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   that waits in turn: an array whose settling waits for a cell below it on the stack forms the cycle from that cell
   (`EvaluatePendingSerial`'s `cycle_from`), or the other array is a reader and the two never settle together
   (Data!B1 and B2, each {=A1:B3*2}, showed as circular only once a saved copy was opened; doc_fuzz seed 24020010050).
+  A dynamic array is settled with them (its shape found by a calculation with the cycle's cells unset, `ArrayShapeOf`,
+  its spill cells empty): C3 =A1:A3*2 closing a cycle through A2 {=A1:B3*2} and B1 =VLOOKUP(A1,A1:C9,...) spills 0, 0,
+  0 in Excel 16 (measured), where YCGrid stored one 0 a pass, and a restored one, set to 0 at every meeting, went
+  between 0 and its spill for 64 passes and stopped on either after Redo (doc_fuzz --xlsx --more seed 24021513935). The
+  check calculation after settling runs until nothing changes: a lookup settled to #N/A while the probe was missing.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

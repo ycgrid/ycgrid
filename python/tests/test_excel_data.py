@@ -30,7 +30,7 @@ class ExcelDataBase:  # (a mixin: each test class names unittest.TestCase, so ch
     @classmethod
     def tearDownClass(cls):
         cls.proc.kill()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
 
 SHARDS = 8  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each

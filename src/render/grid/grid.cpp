@@ -1968,7 +1968,7 @@ void EnsureVisible(const model::Sheet& sheet, GridView& view, uint32_t r, uint32
   // be the unscaled 1.0, which made the window look wider than it is and left the cell off the screen
   const double sc = view.px_scale > 0 ? view.px_scale : static_cast<double>(Dpi()) * view.zoom;
   const ImRect& cells = view.cells_rect;
-  const uint32_t fr = view.frozen_top + view.freeze_rows, fc = view.frozen_left + view.freeze_cols;
+  const uint32_t fr = view.FrozenRowEnd(), fc = view.FrozenColEnd();
   // cells in the frozen area are always visible (split panes scroll like the main pane)
   if (view.split || view.freeze_rows == 0 || r >= fr) {
     const int64_t frozen_px = view.freeze_rows ? sheet.rows->Offset(fr) - sheet.rows->Offset(view.frozen_top) : 0;
@@ -2363,7 +2363,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
 
   // ---- Panes (up to 4 with frozen panes) ----
-  const uint32_t fr_end = view.frozen_top + view.freeze_rows, fc_end = view.frozen_left + view.freeze_cols;
+  const uint32_t fr_end = view.FrozenRowEnd(), fc_end = view.FrozenColEnd();
   // frozen panes: the main pane starts after them; split panes scroll on their own
   view.v.first = std::max<int64_t>(view.v.first, view.split ? 0 : fr_end);
   view.h.first = std::max<int64_t>(view.h.first, view.split ? 0 : fc_end);

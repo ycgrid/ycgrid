@@ -62,6 +62,14 @@ namespace {
 // a wildcard; ? is one UTF-8 character)
 bool Glob(std::string_view p, std::string_view s) { return formula::fn::WildcardMatch(p, s); }
 
+// a text without the spaces before and after it: AutoFilter compares texts so, the cell's and the criterion's (Excel 16,
+// measured 2026-12-10: =AAPL and Array("AAPL") show `AAPL `, >a hides `a `, =a? doesn't show `a `; feature walk f3-2)
+std::string_view TrimSpaces(std::string_view s) {
+  while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+  while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+  return s;
+}
+
 }  // namespace
 
 // a custom AutoFilter criterion as Excel 16 applies it (measured on 20 kinds of cells and 29 criteria):
@@ -83,31 +91,25 @@ bool MatchCriterion(const std::string& crit, const core::Value& v, const std::st
       break;
     }
   }
-  const std::string operand(c);
   const bool blank = v.IsEmpty() || (v.IsString() && v.str().empty());
-  if (operand.empty()) return op == "=" ? blank : (op == "<>" ? !blank : false);
+  if (c.empty()) return op == "=" ? blank : (op == "<>" ? !blank : false);
+  const std::string operand(TrimSpaces(c));
   const bool pattern = operand.find_first_of("*?") != std::string::npos;
-  const std::string a = formula::FoldCase(text), b = formula::FoldCase(operand);
+  const std::string a = formula::FoldCase(TrimSpaces(text)), b = formula::FoldCase(operand);
   if (op == "=" || op == "<>") {
     bool same;
     if (pattern) {
       same = v.IsString() && Glob(b, a);
-    } else if (op == "=" && v.IsNumeric()) {
-      // a number's shown text without the spaces its format pads it with: "=$5", "$5" and "=$5 " keep the $5 that
-      // $#,##0_);[Red]($#,##0) shows as "$5 ", "=5" and "=$5.00" don't (Excel 16, measured 2026-12-08, data_diff seed 929)
-      auto trimmed = [](std::string_view s) {
-        while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
-        return s;
-      };
-      same = trimmed(a) == trimmed(b);
     } else if (op == "=") {
+      // (a number's shown text without the spaces its format pads it with: "=$5", "$5" and "=$5 " keep the $5 that
+      // $#,##0_);[Red]($#,##0) shows as "$5 ", "=5" and "=$5.00" don't: Excel 16, measured 2026-12-08, data_diff seed 929)
       same = a == b;
     } else {
       const core::Value k = formula::ParseInput(operand).value;
       if (k.IsNumeric()) same = v.IsNumeric() && v.AsDouble() == k.AsDouble();
       else if (k.IsBool()) same = v.IsBool() && v.boolean() == k.boolean();
       else if (k.IsError()) same = v.IsError() && v.error() == k.error();
-      else same = v.IsString() && formula::FoldCase(v.str()) == b;
+      else same = v.IsString() && formula::FoldCase(TrimSpaces(v.str())) == b;
     }
     return op == "=" ? same : !same;
   }
@@ -865,7 +867,7 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
   values_.resize(af.columns.size());
   for (size_t i = 0; i < af.columns.size(); ++i) {
     if (af.columns[i].kind != 1) continue;
-    for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(v));
+    for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(std::string(TrimSpaces(v))));
   }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
@@ -951,7 +953,7 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
     if (fc.kind == 1) {
       const std::string t = text_of(c);
       if (t.empty()) show = fc.blanks;
-      else show = values_[i].count(Lower(t)) != 0;
+      else show = values_[i].count(Lower(std::string(TrimSpaces(t)))) != 0;
     } else if (fc.kind == 2) {
       const std::string t = text_of(c);
       const bool a = fc.crit1.empty() || MatchCriterion(fc.crit1, v, t);

@@ -326,18 +326,19 @@ EV FXLookup(Evaluator& ev, const Node& call) {
   const bool vertical = g.cols == 1;
   const uint32_t n = vertical ? g.rows : g.cols;
   {
-    // the return array runs the same length as the lookup array (Excel: #VALUE! otherwise)
+    // the return array runs the same length as the lookup array (Excel: #VALUE! otherwise), the lookup array's whole
+    // length, not the part the used range leaves of a whole column: XLOOKUP(x,A:A,B:B) is a lookup (Excel 16, measured)
     uint32_t rr = 1, rc = 1;
     if (ret.k == EV::K::Range) {
       const core::Rect rect = ev.ClampRect(ret.r.sheet, ret.r.rect);
-      rr = static_cast<uint32_t>(ret.r.rect.Rows());
+      rr = static_cast<uint32_t>(rect.Rows());
       rc = static_cast<uint32_t>(rect.Cols());
     } else if (ret.k == EV::K::Array && ret.a) {
       rr = ret.a->rows;
       rc = ret.a->cols;
     }
     const bool one = g.rows == 1 && g.cols == 1;
-    if (!one && (vertical ? rr : rc) != n) return Er(Err::Value);
+    if (!one && (vertical ? rr : rc) != (vertical ? g.full_rows : g.full_cols)) return Er(Err::Value);
   }
   const int64_t p = XFind(ev, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
                           vertical ? g.full_rows : g.full_cols);

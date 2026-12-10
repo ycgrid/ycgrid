@@ -343,7 +343,10 @@ These are not differences to fix; they stay:
   the used range is read (`UsedRange`) or the file saved, so Ctrl+End lands past the data and `xlCellTypeBlanks`
   finds the emptied cells (measured 2026-12-05 by keys and through the object model, macro_diff seed 451). Its record
   also grows by cells inserted with a shift right (D1 inserted under A1:E6 gives F6) and by a sort, one row under the
-  sorted list (E7), though nothing is there (measured 2026-12-08, macro_diff seeds 515, 516). Ctrl+End on an empty
+  sorted list (E7), though nothing is there (measured 2026-12-08, macro_diff seeds 515, 516), and by an UnMerge of
+  cells that aren't merged (`Range("G8").UnMerge()` under A1:B2 gives G8 and blanks over A1:G8 while `UsedRange` stays
+  A1:B2; over whole columns only their column, over lines to the sheet's edge the line before, as formats; deleting
+  the rows or columns keeps it, inserting moves it; measured 2026-12-10, macro_diff seed 575). Ctrl+End on an empty
   cell is one of Excel's best-known surprises, and nobody's work depends on it.
 - End, then an arrow across hidden rows or columns moves as Ctrl+the arrow does, over the lines shown. Excel 16 takes
   the hidden cells in there and lands where no rule we fitted says: past hidden D5 (B5:D5 filled) on F5 whatever

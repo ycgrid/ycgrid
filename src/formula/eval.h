@@ -226,6 +226,11 @@ class Evaluator {
   ArgFrame frame_;
   // the function being called refuses logicals where a number goes (FuncInfo::no_logical); set by CallFunction
   bool arg_no_logical_ = false;
+  // the formula being evaluated (the first node evaluated), and the rows its tall ranges keep (TallRows)
+  const Node* root_ = nullptr;
+  bool tall_done_ = false;
+  std::vector<std::pair<uint32_t, uint32_t>> tall_rows_;  // a tall range's own height -> the rows its arrays keep
+  uint32_t TallRows(uint32_t height);
 };
 
 // evaluate one formula and return the cell value. With spill set, a result of several cells (array or range) is

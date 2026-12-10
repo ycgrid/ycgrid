@@ -193,7 +193,7 @@ class Chaos:
             return
         self.problem(kind, f"{detail} (CPU {busy:.0%} in use)")
 
-    def health(self, tag):
+    def health(self, tag, big=False):
         from yc import ui
 
         if self.p.poll() is not None:
@@ -202,8 +202,21 @@ class Chaos:
             self.start()
             return
         t0, mark = time.time(), self.cpu_times()
+        # a debug build answers late while it calculates a heavy step (a million =MAP(...,LAMBDA(...)) by Ctrl+Enter took
+        # 118 s debug, 6.8 s released, seed 9718: its heap lock slows the frames too): it is asked again for a few
+        # minutes before it counts as frozen; a released build is asked once
+        st, err = None, None
+        for _ in range(1 + (6 if self.slow_scale > 1 else 0)):
+            try:
+                st = ui.state()
+                break
+            except Exception as e:  # noqa: BLE001
+                err = e
+                if self.p.poll() is not None:
+                    break
         try:
-            st = ui.state()
+            if st is None:
+                raise err
         except Exception as e:  # noqa: BLE001
             try:
                 self.p.wait(5)   # a lost connection: did the process end, and how?
@@ -218,7 +231,8 @@ class Chaos:
                 self.p.terminate()
             self.start()
             return
-        if time.time() - t0 > 2.0 * self.slow_scale:
+        # (after a step of over a million cells the state comes once its calculation is done: the step's own limit)
+        if time.time() - t0 > (10.0 * 5 if big else 2.0) * self.slow_scale:
             self.slow("SLOW", f"ui.state took {time.time() - t0:.1f}s after {tag}", mark)
         # a dialog that hid part of itself under its edge (it scrolled) or cut its contents on the right, once each
         # (the Name Manager's question, Insert Function's description and Function Arguments' help hid OK and Cancel)
@@ -681,7 +695,7 @@ class Chaos:
             big, self.big_step = getattr(self, "big_step", False), False
             if dt > 10 * self.slow_scale * (5 if big else 1):
                 self.slow("SLOW_ACTION", f"{what} took {dt:.1f}s", mark)
-            self.health(what)
+            self.health(what, big)
         self.log("done:", n, "actions")
         try:
             from yc.mcp import tools

@@ -46,6 +46,10 @@ core::CellPos LastCell(const model::Sheet& s);
 // what Ctrl+End goes to: the last cell, or the last row and column shown before it when it is hidden (Excel 16, measured by
 // keys 2026-12-02: column D hidden by Ctrl+0, Ctrl+End went to C6)
 core::CellPos LastShownCell(const model::Sheet& s);
+// the corner of what Go To Special and SpecialCells search from one cell, and the edge a larger selection is cut to:
+// the used estimate (Sheet::used) and the lines a group made records of, as the last cell (Rows("5:6").Group under
+// A1:B2 makes the blanks from A1 A3:B7, Excel 16 measured 2026-12-10, macro_diff seed 575). false: neither
+bool SearchCorner(const model::Sheet& s, core::CellPos* out);
 
 // selection statistics (average, count, sum in the status bar); only visits tiles with values
 struct RangeStats {

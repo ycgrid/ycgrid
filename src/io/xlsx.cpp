@@ -1412,6 +1412,9 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
                     "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">";
     const core::Rect used = sh.has_used ? sh.used : core::Rect{0, 0, 0, 0};
     x += "<dimension ref=\"" + CellRef(used.r0, used.c0) + (used.IsCell() ? "" : ":" + CellRef(used.r1, used.c1)) + "\"/>";
+    // a sheetView, even an empty one: without <sheetViews> Excel 16 opens every custom row height at two thirds of
+    // what ht says (30 pt reads 20; measured 2026-12-10, feature walk f11-15)
+    x += "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>";
     x += "<sheetFormatPr defaultRowHeight=\"" + Num(sh.rows->default_size() * 72.0 / 96.0) + "\"";
     if (sh.cols->default_size() != 64) x += " defaultColWidth=\"" + Num((sh.cols->default_size() - 5) / 7.0) + "\"";
     x += "/>";

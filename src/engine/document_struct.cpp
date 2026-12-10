@@ -1398,7 +1398,12 @@ bool Document::RefuseRowsCols(uint32_t sheet, bool rows, bool insert, uint32_t a
   if (rows && !insert) {
     const Rect band{at, 0, at + std::max<uint32_t>(count, 1) - 1, core::kMaxCols - 1};
     if (Refuse(sheet, S(sheet) && S(sheet)->has_used ? &band : nullptr, Allow::DeleteRows)) return true;
-  } else if (Refuse(sheet, nullptr, rows ? Allow::InsertRows : insert ? Allow::InsertColumns : Allow::DeleteColumns)) {
+  } else if (!rows && !insert) {
+    // columns are deleted only when all their cells are unlocked, as rows are (Excel 16, measured; feature walk f9-4)
+    const uint32_t c1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{at} + std::max<uint32_t>(count, 1) - 1, core::kMaxCols - 1));
+    const Rect band{0, at, (S(sheet) ? S(sheet)->row_limit : core::kMaxRows) - 1, c1};
+    if (Refuse(sheet, S(sheet) && S(sheet)->has_used ? &band : nullptr, Allow::DeleteColumns)) return true;
+  } else if (Refuse(sheet, nullptr, rows ? Allow::InsertRows : Allow::InsertColumns)) {
     return true;
   }
   if (!S(sheet)) return true;
@@ -1787,6 +1792,8 @@ bool Document::DeleteSheet(uint32_t id) {
   int visible = 0;
   for (const auto& s : wb_.sheets) visible += s->visible ? 1 : 0;
   if (visible <= 1 && wb_.sheets[static_cast<size_t>(i)]->visible) return false;
+  // a very hidden sheet is made visible before it can go (Excel 16, measured 2026-12-10: Delete raises; feature walk f9-18)
+  if (wb_.sheets[static_cast<size_t>(i)]->very_hidden) return false;
   {
     StructOp op{StructOp::DeleteSheet, wb_.sheets[static_cast<size_t>(i)]->name};
     op.index = i;

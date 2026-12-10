@@ -85,7 +85,7 @@ void TouchSizedRows(model::Sheet* s, uint32_t r0, uint32_t r1) {
 
 void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatCells)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   Rect rect = rect_in;
@@ -287,9 +287,24 @@ void Document::ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::fun
   NoteFormat(sheet, Rect{rect.r0, 0, rect.r1, cols - 1});
 }
 
+// a format that sets what protects a cell (Locked, Hidden): a protected sheet refuses it whatever it allows, on
+// unlocked cells too (Excel 16, measured 2026-12-10: Range.Locked = False and FormulaHidden = True raise with
+// AllowFormattingCells; feature walk f9-3: a script unlocked a locked formula and wrote over it)
+bool Document::ChangesProtection(const std::function<void(Style&)>& fn) {
+  for (const bool locked : {false, true}) {
+    Style a;
+    a.locked = locked;
+    a.hidden = !locked;
+    Style b = a;
+    fn(b);
+    if (b.locked != a.locked || b.hidden != a.hidden) return true;
+  }
+  return false;
+}
+
 void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
@@ -366,7 +381,7 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
 
 void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatColumns)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{0, c0, s->row_limit - 1, c1});
@@ -783,6 +798,18 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     if (std::any_of(ns->notes->begin(), ns->notes->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
       NoteTouched();
       std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
+    }
+  }
+  // and their hyperlinks, which go with the contents the merge empties (Excel 16, measured 2026-12-10: a link on B2
+  // under A1:B2 merged is gone; left there it rode along on later inserts; feature walk f9-47)
+  if (Sheet* ns = M(sheet); ns && !ns->links->empty()) {
+    auto in_blocks = [&](uint64_t k) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
+    };
+    if (std::any_of(ns->links->begin(), ns->links->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
+      NoteTouched();
+      std::erase_if(ns->links.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
     }
   }
   s = M(sheet);

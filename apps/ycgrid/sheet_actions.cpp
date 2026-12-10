@@ -1292,10 +1292,10 @@ void SelectSpecial(AppState& s, int kind, int values) {
   if (within.IsCell() && rules) {
     within = Rect{0, 0, sh->row_limit - 1, sh->col_limit - 1};
   } else {
-    if (within.IsCell() && sh->has_used) within = Rect{0, 0, sh->used.r1, sh->used.c1};
-    if (sh->has_used) {
-      within.r1 = std::min(within.r1, sh->used.r1);
-      within.c1 = std::min(within.c1, sh->used.c1);
+    if (core::CellPos corner; engine::SearchCorner(*sh, &corner)) {
+      if (within.IsCell()) within = Rect{0, 0, corner.row, corner.col};
+      within.r1 = std::min(within.r1, corner.row);
+      within.c1 = std::min(within.c1, corner.col);
     }
   }
   std::vector<Rect> areas = engine::SpecialCells(*sh, within, sk, values);
@@ -2139,30 +2139,8 @@ void InsertCellsAt(AppState& s, int what, const Rect& at, uint32_t src_sheet, co
   if (what == 1) dest = Rect{at.r0, src.c0, at.r0 + n_rows - 1, src.c1};
   else if (what == 2) dest = Rect{src.r0, at.c0, src.r1, at.c0 + n_cols - 1};
   else dest = Rect{at.r0, at.c0, at.r0 + n_rows - 1, at.c0 + n_cols - 1};
-  s.engine->PostUser(cut ? TR("Insert Cut Cells") : TR("Insert Copied Cells"), [=](Document& d) {
-    Rect from = src;  // where the source is after the insert
-    const bool same = src_sheet == sheet;
-    if (what == 1) {
-      d.InsertRows(sheet, at.r0, n_rows);
-      if (same && from.r0 >= at.r0) from.r0 += n_rows, from.r1 += n_rows;
-    } else if (what == 2) {
-      d.InsertCols(sheet, at.c0, n_cols);
-      if (same && from.c0 >= at.c0) from.c0 += n_cols, from.c1 += n_cols;
-    } else {
-      d.InsertCells(sheet, dest, what == 3);
-      if (same && what == 3 && from.c0 >= dest.c0 && from.c1 <= dest.c1 && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
-      if (same && what == 4 && from.r0 >= dest.r0 && from.r1 <= dest.r1 && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
-    }
-    if (!cut) {
-      d.Paste(sheet, dest.r0, dest.c0, *clip);
-      return;
-    }
-    d.MoveCells(src_sheet, from, sheet, dest.r0, dest.c0);
-    // the cut cells' old place closes up (Excel moves them: no empty row / column is left behind)
-    if (what == 1) d.DeleteRows(src_sheet, from.r0, n_rows);
-    else if (what == 2) d.DeleteCols(src_sheet, from.c0, n_cols);
-    else d.DeleteCells(src_sheet, from, what == 3);
-  });
+  s.engine->PostUser(cut ? TR("Insert Cut Cells") : TR("Insert Copied Cells"),
+                     [=](Document& d) { d.InsertClipAt(sheet, what, dest, src_sheet, src, cut, *clip); });
   // the inserted cells end up where they were inserted (a source above them closed up first)
   Rect sel = dest;
   if (cut && src_sheet == sheet) {

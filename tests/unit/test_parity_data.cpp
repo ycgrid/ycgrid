@@ -1348,3 +1348,90 @@ TEST_CASE("A filter's equality criterion matches a number's shown text without i
   CHECK_FALSE(yc::engine::MatchCriterion("=$5.00", five, "$5 "));
   CHECK(yc::engine::MatchCriterion("=$1,000", yc::core::Value::Number(1000), "$1,000 "));
 }
+
+TEST_CASE("feature walk f3-2: a filter compares a cell's text and its criterion without the spaces around them") {
+  // Excel 16, measured 2026-12-10 (data_diff, fresh instance): =a and the value a show "a ", "a  " and " a"; =AAPL shows
+  // "AAPL "; =x y shows "x y "; =? shows "a "; >a hides "a "; <>a hides all four; =a? shows "ab" and not "a "
+  using yc::core::Value;
+  using yc::engine::MatchCriterion;
+  auto s = [](const char* x) { return Value::String(x); };
+  for (const char* cell : {"a ", "a", "a  ", " a"}) {
+    INFO(cell);
+    CHECK(MatchCriterion("=a", s(cell), cell));
+    CHECK(MatchCriterion("a", s(cell), cell));
+    CHECK(MatchCriterion("=a ", s(cell), cell));
+    CHECK(MatchCriterion("=?", s(cell), cell));
+    CHECK(MatchCriterion("*a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("<>a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion(">a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("=a?", s(cell), cell));
+  }
+  CHECK(MatchCriterion("=AAPL", s("AAPL "), "AAPL "));
+  CHECK(MatchCriterion("=x y", s("x y "), "x y "));
+  CHECK_FALSE(MatchCriterion("=xy", s("x y "), "x y "));
+  CHECK(MatchCriterion("=a?", s("ab"), "ab"));
+  // the value list too: Array("AAPL") shows "AAPL ", Array("10 ") shows the text "10 "
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "H");
+  t.Set("A2", "AAPL ");
+  t.Set("A3", "b");
+  t.Set("A4", " AAPL");
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"AAPL"};
+  t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:A4"), true);
+  t.d.SetFilterColumn(sh, fc);
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+}
+
+TEST_CASE("feature walk f10-16: Insert Cut Cells asks every part first, and a refused one changes nothing") {
+  // a Shift+drag of A2:B2 below A5 in an AutoFilter list: the insertion in the filtered range is refused, and the cut
+  // cells were moved over row 5 and their row closed up anyway, "E 45" lost under the message
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"Sym", "A", "B", "C", "D", "E", "F"};
+  for (int i = 0; i < 7; ++i) {
+    t.Set(("A" + std::to_string(i + 1)).c_str(), names[i]);
+    if (i) t.Set(("B" + std::to_string(i + 1)).c_str(), std::to_string(i * 10 - 5));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:B7")));
+  const auto r = yctest::Doc::Range("A2:B2");
+  const bool refused = t.d.RefuseInsertCells(sh, yctest::Doc::Range("A6:B6"), true);
+  const bool done = t.d.InsertClipAt(sh, 3, yctest::Doc::Range("A6:B6"), sh, r, true, yc::engine::ClipData{});
+  CHECK(done == !refused);
+  std::vector<std::string> got;
+  for (int i = 2; i <= 7; ++i) got.push_back(t.T(("A" + std::to_string(i)).c_str()));
+  std::sort(got.begin(), got.end());
+  CHECK(got == std::vector<std::string>{"A", "B", "C", "D", "E", "F"});
+  if (!done) CHECK(t.T("A6") == "E");
+}
+
+TEST_CASE("feature walk f9-36: a copy or a cut onto a cell with a note takes its note away when the source has none") {
+  // Excel 16, measured 2026-12-10: Range("E1").Copy / Cut Destination:=D1 leaves no note on D1; a source note replaces it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto has_note = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->notes->count((uint64_t{r} << 16) | c) != 0; };
+  t.d.SetNote(sh, 0, 3, "me", "dd");
+  t.Set("D1", "4");
+  t.Set("E1", "1");
+  yc::engine::ClipData clip = t.d.Copy(sh, yctest::Doc::Range("E1"));
+  clip.carry_notes = true;  // the clipboard's copy
+  t.d.Paste(sh, 0, 3, clip);
+  CHECK(t.N("D1") == 1);
+  CHECK_FALSE(has_note(0, 3));
+  t.d.SetNote(sh, 1, 3, "me", "dd");  // D2
+  t.Set("E2", "2");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E2"), sh, 1, 3));
+  CHECK(t.N("D2") == 2);
+  CHECK_FALSE(has_note(1, 3));
+  t.d.SetNote(sh, 2, 4, "me", "ee");  // E3's own note goes with it
+  t.d.SetNote(sh, 2, 3, "me", "dd");
+  t.Set("E3", "3");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E3"), sh, 2, 3));
+  REQUIRE(has_note(2, 3));
+  CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 3).text == "ee");
+}

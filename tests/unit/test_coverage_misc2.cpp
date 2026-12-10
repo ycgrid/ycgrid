@@ -851,6 +851,29 @@ TEST_CASE("Ctrl+End goes as far as the lines a group made records of, the used r
   CHECK(back.wb.sheets[0]->outline_last_row == 6);
 }
 
+TEST_CASE("Go To Special from one cell searches as far as a group's records, as the last cell (Excel 16, macro_diff seed 575)") {
+  // A1:B2 filled, rows 5:6 grouped: the blanks from A1 are A3:B7 (measured 2026-12-10); the search stopped at B2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+  t.d.GroupOutline(sh, true, 4, 5, true);
+  yc::core::CellPos corner;
+  REQUIRE(yc::engine::SearchCorner(*t.d.S(sh), &corner));
+  CHECK(corner.row == 6);
+  CHECK(corner.col == 1);
+  const auto blanks = yc::engine::SpecialCells(*t.d.S(sh), yc::core::Rect{0, 0, corner.row, corner.col}, yc::engine::Special::Blanks, 0);
+  REQUIRE(blanks.size() == 1);
+  CHECK(blanks[0] == (yc::core::Rect{2, 0, 6, 1}));
+  // a group alone on an empty sheet still gives a corner, columns grouped too
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  CHECK_FALSE(yc::engine::SearchCorner(*u.d.S(s2), &corner));
+  u.d.GroupOutline(s2, false, 2, 3, true);
+  REQUIRE(yc::engine::SearchCorner(*u.d.S(s2), &corner));
+  CHECK(corner.row == 0);
+  CHECK(corner.col == 3);
+}
+
 
 TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not at what stands under them (Excel 16, key_diff seed 7941)") {
   using yc::core::Rect;

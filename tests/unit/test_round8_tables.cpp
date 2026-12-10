@@ -1292,3 +1292,46 @@ TEST_CASE("Extend list: a formula extends only over cells of the kind the row ab
   CHECK(row7({{"A7", "5"}}).second.empty());
   CHECK(row7({{"A7", "TRUE"}}).second.empty());
 }
+
+TEST_CASE("feature walk f8-7: Resize to fewer rows on a table with totals keeps every data row") {
+  // Excel 16, measured 2026-12-10: A1:B5 with totals in row 6 resized to A1:B4 is A1:B5, c 3 in row 4, the totals in
+  // row 5 and d 4 moved down to row 6 over the old totals row; to A1:B5 nothing changes; to A1:B7
+  // the totals go to row 7. YCGrid wrote the totals over c 3
+  auto make = [](yctest::Doc& t) {
+    const char* rows[][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "4"}};
+    for (int i = 0; i < 5; ++i) {
+      t.Set(("A" + std::to_string(i + 1)).c_str(), rows[i][0]);
+      t.Set(("B" + std::to_string(i + 1)).c_str(), rows[i][1]);
+    }
+    t.Set("C5", "z");
+    t.Set("A8", "below");
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 4, 1}, true, "", &err);
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    t.d.Recalc();
+    return id;
+  };
+  std::string err;
+  yctest::Doc t;
+  const uint32_t id = make(t);
+  REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 3, 1}, &err, true));
+  t.d.Recalc();
+  CHECK(TableOf(t, id).range == Rect{0, 0, 4, 1});
+  CHECK(t.T("A4") == "c");
+  CHECK(t.N("B4") == 3);
+  CHECK(t.T("A5") == "Total");
+  CHECK(t.F("B5") == "=SUBTOTAL(109,[Qty])");
+  CHECK(t.N("B5") == 6);
+  CHECK(t.T("A6") == "d");
+  CHECK(t.N("B6") == 4);
+  CHECK(t.V("A7").IsEmpty());
+  CHECK(t.T("A9") == "below");  // the totals pushed it from A8; the resize leaves what is under the table (Excel 16)
+  CHECK(t.T("C5") == "z");  // beside the table: stays
+  yctest::Doc u;
+  const uint32_t uid = make(u);
+  REQUIRE(u.d.ResizeTable(u.sheet(), uid, Rect{0, 0, 4, 1}, &err, true));
+  u.d.Recalc();
+  CHECK(TableOf(u, uid).range == Rect{0, 0, 5, 1});
+  CHECK(u.T("A5") == "d");
+  CHECK(u.T("A6") == "Total");
+}

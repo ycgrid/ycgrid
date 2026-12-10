@@ -715,25 +715,31 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     opt.preview_table = app::TableStylePreview(g_app, ui::ribbon::St().hovered_tile);
   }
   if (!g_app.interactive) opt.keyboard = false;
-  // Worksheet.ScrollArea: the selection and the scroll position stay inside the range
-  auto clamp_to_area = [&]() {
+  // Worksheet.ScrollArea: what a person does with the selection stays inside the range, and so does the scroll position;
+  // a selection made by code doesn't (Excel 16, measured 2026-12-10: Range("E10").Select outside A1:C5 selects E10, and
+  // Selection.Value = 1 writes there; clamped every frame it wrote C5: feature walk f9-32)
+  auto clamp_to_area = [&](bool selection) {
     auto it = g_app.scroll_areas.find(id);
     if (it == g_app.scroll_areas.end()) return;
     const Rect a = it->second;
     auto& sel = view.sel;
-    sel.act_r = std::clamp(sel.act_r, a.r0, a.r1);
-    sel.act_c = std::clamp(sel.act_c, a.c0, a.c1);
-    sel.anc_r = std::clamp(sel.anc_r, a.r0, a.r1);
-    sel.anc_c = std::clamp(sel.anc_c, a.c0, a.c1);
-    for (auto& ar : sel.areas) {
-      ar = Rect{std::clamp(ar.r0, a.r0, a.r1), std::clamp(ar.c0, a.c0, a.c1), std::clamp(ar.r1, a.r0, a.r1), std::clamp(ar.c1, a.c0, a.c1)};
+    if (selection) {
+      sel.act_r = std::clamp(sel.act_r, a.r0, a.r1);
+      sel.act_c = std::clamp(sel.act_c, a.c0, a.c1);
+      sel.anc_r = std::clamp(sel.anc_r, a.r0, a.r1);
+      sel.anc_c = std::clamp(sel.anc_c, a.c0, a.c1);
+      for (auto& ar : sel.areas) {
+        ar = Rect{std::clamp(ar.r0, a.r0, a.r1), std::clamp(ar.c0, a.c0, a.c1), std::clamp(ar.r1, a.r0, a.r1), std::clamp(ar.c1, a.c0, a.c1)};
+      }
     }
-    view.v.first = std::clamp<int64_t>(view.v.first, std::max<int64_t>(a.r0, view.freeze_rows ? view.frozen_top + view.freeze_rows : 0), a.r1);
-    view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.frozen_left + view.freeze_cols : 0), a.c1);
+    view.v.first = std::clamp<int64_t>(view.v.first, std::max<int64_t>(a.r0, view.freeze_rows ? view.FrozenRowEnd() : 0), a.r1);
+    view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.FrozenColEnd() : 0), a.c1);
   };
-  clamp_to_area();
+  clamp_to_area(false);
+  const std::vector<Rect> areas_before = view.sel.areas;
+  const uint32_t act_r_before = view.sel.act_r, act_c_before = view.sel.act_c;
   render::GridResult res = render::DrawGrid(*g_app.snap, *sh, view, g_app.edit, r, opt, tabs);
-  clamp_to_area();
+  clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
   if (wide_cols && res.act.resize_kind == 1) res.act.resize_px = std::max(0, res.act.resize_px / 2);  // the stored width
   if (res.act.clicked) {
     app::ClearObjectSelection();
@@ -2263,7 +2269,7 @@ std::string ParseScript(const std::string& src) {
 // screen rectangle of a range (window of the active sheet; inside/outside frozen panes are converted separately)
 ImRect RangeScreenRect(const model::Sheet& sh, const render::GridView& v, const Rect& r) {
   const double sc = v.px_scale;
-  const uint32_t fr = v.frozen_top + v.freeze_rows, fc = v.frozen_left + v.freeze_cols;
+  const uint32_t fr = v.FrozenRowEnd(), fc = v.FrozenColEnd();
   const auto& rows = *sh.rows;
   const auto& cols = *sh.cols;
   const double top_h = v.freeze_rows ? static_cast<double>(rows.Offset(fr) - rows.Offset(v.frozen_top)) * sc : 0.0;
@@ -2313,15 +2319,15 @@ void ProcessShots() {
       if (q.target == "range" && sh && core::ParseRectA1(q.address, &r)) {
         auto& v = g_app.FocusView();
         // put the range's upper-left corner at the upper-left of the visible area (so the headers line up)
-        v.v.first = std::max<int64_t>(r.r0, v.frozen_top + v.freeze_rows);
-        v.h.first = std::max<int64_t>(r.c0, v.frozen_left + v.freeze_cols);
+        v.v.first = std::max<int64_t>(r.r0, v.FrozenRowEnd());
+        v.h.first = std::max<int64_t>(r.c0, v.FrozenColEnd());
       }
       uint32_t cr = 0, cc = 0;
       if (q.target == "chart" && sh && !sh->chart_sheet && app::ChartTopLeftCell(g_app, sh->id, q.address, &cr, &cc)) {
         // a chart's picture (Chart.CopyPicture / Export, Paste as Picture): the chart in view first
         auto& v = g_app.FocusView();
-        v.v.first = std::max<int64_t>(cr > 0 ? cr - 1 : 0, v.frozen_top + v.freeze_rows);
-        v.h.first = std::max<int64_t>(cc > 0 ? cc - 1 : 0, v.frozen_left + v.freeze_cols);
+        v.v.first = std::max<int64_t>(cr > 0 ? cr - 1 : 0, v.FrozenRowEnd());
+        v.h.first = std::max<int64_t>(cc > 0 ? cc - 1 : 0, v.FrozenColEnd());
       }
     }
     if (--q.wait_frames > 0) {

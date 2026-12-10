@@ -499,7 +499,7 @@ class Document : public formula::SheetResolver {
   bool UnprotectSheet(uint32_t sheet, std::string_view password);  // false: wrong password
   bool ProtectWorkbook(std::string_view password, bool structure, bool windows);
   bool UnprotectWorkbook(std::string_view password);
-  void SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges);
+  bool SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges);  // false: refused (a protected sheet)
   bool UnlockEditRange(uint32_t sheet, size_t index, std::string_view password);  // for this session
   // a cell of r is locked by the sheet's protection; *range_needing_password: an edit range whose password would open it
   bool IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password = nullptr) const;
@@ -554,7 +554,9 @@ class Document : public formula::SheetResolver {
   // ---- Tables (document_table.cpp) ----
   // creates a table (ListObject) over rect; without headers a header row is inserted above. Returns its id (0 = failed)
   uint32_t AddTable(uint32_t sheet, const Rect& rect, bool has_headers, const std::string& style, std::string* error = nullptr);
-  bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr);
+  // above_totals (ListObject.Resize): a range that ends above the totals row is the headers and the data, the totals go
+  // under it; otherwise the range is the whole table, its totals row the last
+  bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr, bool above_totals = false);
   bool RenameTable(uint32_t sheet, uint32_t id, const std::string& name, std::string* error = nullptr);  // formulas follow
   // Convert to Range (keep_look: the table's look stays as cell formats); formulas get ordinary references
   bool DeleteTable(uint32_t sheet, uint32_t id, bool keep_look);
@@ -585,6 +587,7 @@ class Document : public formula::SheetResolver {
   // marks_used: the cells formatted are used though the format is what they had (Excel); off where Excel's own
   // records go (the Normal style, the facing borders a border set clears)
   void ModifyStyle(uint32_t sheet, const Rect& rect, const std::function<void(model::Style&)>& fn, bool marks_used = true);
+  static bool ChangesProtection(const std::function<void(model::Style&)>& fn);  // sets Locked or Hidden
   // Page Layout > Themes: colors that refer to the theme change everywhere; new theme fonts change the default font
   void SetTheme(const model::Theme& t);
   // Page Layout > Effects: the theme's effect scheme (msgpack of its name, the store's view.theme_effects), one Undo
@@ -897,6 +900,10 @@ class Document : public formula::SheetResolver {
   bool OutlineGroupClosed(uint32_t sheet, bool rows, const OutlineGroup& g) const;
   // moves cells like Excel's drag and drop / cut and paste: formulas that point at the moved cells follow them
   bool MoveCells(uint32_t src_sheet, const Rect& src, uint32_t dst_sheet, uint32_t dst_r, uint32_t dst_c);
+  // Insert Copied / Cut Cells (and a Shift+drag): room made at `dest` (what: 1 rows, 2 columns, 3 cells shifted down,
+  // 4 right), the clip pasted or the cut cells moved there, and the cut cells' old place closed up. Every part is asked
+  // before any is done: false, nothing changed, when one is refused
+  bool InsertClipAt(uint32_t sheet, int what, const Rect& dest, uint32_t src_sheet, const Rect& src, bool cut, const ClipData& clip);
   // Evaluate Formula: every step of the formula in (r,c), innermost part first, the result last
   // step_in_constant: a cell without a formula gives one step, its value (Step In on a constant)
   std::vector<EvalStep> EvaluateSteps(uint32_t sheet, uint32_t r, uint32_t c, bool step_in_constant = false);
@@ -1492,7 +1499,8 @@ class Document : public formula::SheetResolver {
 
   // protection checks: true = refused (and counted)
   enum class Allow : uint8_t {
-    Cells, FormatCells, FormatColumns, FormatRows, InsertColumns, InsertRows, InsertHyperlinks, DeleteColumns, DeleteRows, Sort, AutoFilter, Objects, Pivot, Scenarios, Never
+    Cells, FormatCells, FormatColumns, FormatRows, InsertColumns, InsertRows, InsertHyperlinks, DeleteColumns, DeleteRows, Sort, AutoFilter, Objects, Pivot, Scenarios, Never,
+    ClearFormats  // the cells' formats taken away: unlocked cells only, whatever the protection allows
   };
   bool Refuse(uint32_t sheet, const Rect* cells, Allow allow = Allow::Cells);
   // read-only mode (or Protected View) only: every UI change that sheet or workbook protection doesn't govern (rules,
@@ -1687,6 +1695,8 @@ class Document : public formula::SheetResolver {
   uint64_t steps_made_ = 0;  // put back by Undo / Redo since the last calculation
   const Value* RestoredValue(uint64_t key) const;  // its value in restored_version_, when it is the same formula
   void AbortStack(std::vector<uint64_t>& stack, uint64_t needed);  // the stack waits for a cycle: not calculated
+  // the shape of a formula's result, the cycle's cells read as they show (false: one value, or it waits)
+  bool ArrayShapeOf(uint64_t key, const std::vector<uint64_t>& cycle, uint32_t* rows, uint32_t* cols);
   void BeginCycles(int64_t sheet, const Rect& rect);  // before a pass: iteration cells pending again, cycles blocked
   void ResolveCycles();  // after a pass: the cycles it met (iterated, or reported)
   // an array entered with Ctrl+Shift+Enter that met itself as a cycle by reading its own cells: calculated when no
@@ -1696,7 +1706,7 @@ class Document : public formula::SheetResolver {
   // several arrays entered with Ctrl+Shift+Enter that read each other's cells (and nothing else of the cycle): their
   // values settled together, each read of the others' cells waiting until that value is set (doc_fuzz --xlsx seed
   // 24002581569: B3 {=A1:B3*2} and A2:A4 {=A1:B3*2} met as a cycle in one order of calculation, not in another)
-  bool SettleArraysTogether(const std::vector<uint64_t>& anchors);
+  bool SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for = nullptr);
   void RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula);  // RecalcSheet / RecalcRange
   std::unordered_map<uint64_t, uint32_t> pending_tiles_;  // tile key -> number of pending cells
   // (sheet << 32 | column) -> number of pending cells: a range of a column beside pending ones in the same tiles

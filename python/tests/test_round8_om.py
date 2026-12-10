@@ -632,6 +632,27 @@ class RangeObjectModelRound8Test(unittest.TestCase):
         with self.assertRaises(yc.YcError):
             ws.Range("A2,4:4").Delete()  # whole rows with other cells
 
+    def test_several_areas_without_shift_follow_the_first_areas_shape(self):
+        # Excel 16, measured 2026-12-10 (feature walk f2-1): Areas(1) decides the way for all of them
+        ws = self.ws
+        ws.Range("A1:F8").ClearContents()
+        block = [[r * 5 + c + 1 for c in range(5)] for r in range(5)]
+        ws.Range("B2:F6").Value = block
+        ws.Range("B2:B3,D4:E5").Delete()  # B2:B3 is taller than wide: both shift left
+        self.assertEqual(ws.Range("B4:F4").Value2, [[11, 12, 15, None, None]])
+        self.assertEqual(ws.Range("B6:F6").Value2, [[21, 22, 23, 24, 25]])
+        ws.Range("A1:F8").ClearContents()
+        ws.Range("B2:F6").Value = block
+        ws.Range("D4:D6,B2:C2").Delete()  # D4:D6 first: B2:C2 goes left too
+        self.assertEqual(ws.Range("B2:F2").Value2, [[3, 4, 5, None, None]])
+        self.assertEqual(ws.Range("B4:F4").Value2, [[11, 12, 14, 15, None]])
+        ws.Range("A1:F8").ClearContents()
+        ws.Range("B2:F6").Value = block
+        ws.Range("D4:E5,B2:B3").Insert()  # D4:E5 is square: both shift down
+        self.assertEqual(self.v("B4"), 1)
+        self.assertIsNone(self.v("B2"))
+        ws.Range("A1:H10").ClearContents()
+
     def test_insert_and_delete_without_shift_follow_the_shape(self):
         ws = self.ws
         ws.Range("A1:B2").Value = [["a", "b"], ["c", "d"]]

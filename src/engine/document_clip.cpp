@@ -839,6 +839,9 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     s = M(sheet);
   }
   if (all_like && !clip.cut && clip.carry_notes) {
+    // the copied cells' notes, in place of those under the paste, none where they have none (Excel 16, measured
+    // 2026-12-10: E1 without a note copied onto D1 takes D1's note away; feature walk f9-36); Skip Blanks keeps them
+    if (!skip_blanks) ClearNotes(sheet, whole);
     paste_notes();
     paste_validation();
     s = M(sheet);
@@ -3446,10 +3449,15 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
         return;
       }
       if (!ref.is_range) return;  // one cell past the edge: #REF! (the paste's FixOutOfBounds)
-      const int64_t a = lo.Resolve(at), z = hi.Resolve(at);
+      // the range's ends by their places, not by the order they are written in: `$A$1:A1` moved a row up is A1:A0,
+      // whose first end written is its bottom (Excel 16 cuts it to $A$1:A1, measured; feature walk f3-1)
+      const bool in_order = lo.Resolve(at) <= hi.Resolve(at);
+      formula::RefCoord& top = in_order ? lo : hi;
+      formula::RefCoord& bottom = in_order ? hi : lo;
+      const int64_t a = top.Resolve(at), z = bottom.Resolve(at);
       if (z < 0 || a >= limit) return;  // all of it past the edge: #REF! too
-      if (a < 0) lo.v = lo.abs ? 0 : -at, changed = true;
-      if (z >= limit) hi.v = hi.abs ? limit - 1 : limit - 1 - at, changed = true;
+      if (a < 0) top.v = top.abs ? 0 : -at, changed = true;
+      if (z >= limit) bottom.v = bottom.abs ? limit - 1 : limit - 1 - at, changed = true;
     });
     if (!changed) return;
     // two statements: in one, `wb_.formulas->` is read before InternFormula copies a table a snapshot shares, and

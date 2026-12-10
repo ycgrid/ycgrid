@@ -9223,7 +9223,7 @@ class Range:
     def Clear(self):  # noqa: N802
         _rq("range.clear", **self._p(what=2, events=Application.EnableEvents))
 
-    def _no_lines_through_table(self, areas, Shift, insert):  # noqa: N803
+    def _no_lines_through_table(self, areas, Shift, insert, first=None):  # noqa: N803
         # whole rows or columns in several areas that run through a table: Excel 16 refuses them all, inserted or
         # deleted, the areas outside the table's cells too (measured 2026-11-28: EntireRow.Delete of B2,B4 or H2,H4
         # beside a table in A1:E6, EntireColumn.Insert of B8,D8); one area goes ahead
@@ -9235,16 +9235,18 @@ class Range:
         af = _rq("af.get", sheet=self._sheet)
         af_cols = af["range"] if insert and af and af.get("on") and af.get("range") else None
         for a in areas:
-            mode = self._shift_mode(a, Shift, insert)
+            mode = self._shift_mode(a, Shift, insert, first)
             if af_cols and mode == "cols" and a[1] <= af_cols[3] and af_cols[1] <= a[3]:
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a filtered range.")
             for t in tables:
                 if (mode == "rows" and a[0] <= t[2] and t[0] <= a[2]) or (mode == "cols" and a[1] <= t[3] and t[1] <= a[3]):
                     raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
 
-    def _shift_mode(self, a, Shift, insert):  # noqa: N803
+    def _shift_mode(self, a, Shift, insert, first=None):  # noqa: N803
         """How Delete / Insert moves the cells of area a: whole columns or rows, else Shift; without Shift, Excel's
-        rule: an area with more rows than columns shifts sideways (Range("A1:A2").Delete shifts left), others up / down."""
+        rule: an area with more rows than columns shifts sideways (Range("A1:A2").Delete shifts left), others up / down.
+        With several areas the first one's shape decides for all (`first`, Areas(1)): Excel 16 deletes B2:B3,D4:E5 to
+        the left, both of them, and inserts D4:E5,B2:B3 down (measured 2026-12-10, 14 layouts; feature walk f2-1)."""
         # the whole sheet is its rows when it was made of rows (Range("B:B").EntireRow, Rows): its columns were deleted
         mark = getattr(self, "_by", None) or getattr(self, "_whole", None)
         wide = a[1] == 0 and a[3] == MAX_COLS - 1
@@ -9253,7 +9255,8 @@ class Range:
         if wide:
             return "rows"
         if Shift is None:
-            sideways = self._nrows(a) > a[3] - a[1] + 1
+            s = first if first is not None and first[2] != ROW_END and not (first[1] == 0 and first[3] == MAX_COLS - 1) else a
+            sideways = self._nrows(s) > s[3] - s[1] + 1
         else:
             sideways = Shift == (xlShiftToRight if insert else xlShiftToLeft)
         if insert:
@@ -9287,11 +9290,12 @@ class Range:
         if len(shown) != len(self._areas):
             return Range._from(self._sheet, shown).Delete(Shift)
         areas = self._areas_last_first()
+        first = self._areas[0] if len(self._areas) > 1 else None
         # shifted left, the rightmost first: a cell to the left of another area in its rows would take that area's cells
         # before they go (Excel 16, measured 2026-12-07, macro_diff seed 493: B1:G3,A3 left empties A3; A3 first took 1)
-        if len(areas) > 1 and all(self._shift_mode(a, Shift, False) in ("left", "left_auto") for a in areas):
+        if len(areas) > 1 and all(self._shift_mode(a, Shift, False, first) in ("left", "left_auto") for a in areas):
             areas = sorted(areas, key=lambda a: (a[1], a[0]), reverse=True)
-        self._no_lines_through_table(areas, Shift, False)
+        self._no_lines_through_table(areas, Shift, False, first)
         # several areas of whole rows or columns: each is asked before any is deleted, as Excel 16 refuses them all at
         # once (measured 2026-11-28: EntireRow.Delete of B2:C3,E5 through an array in G2:G4 deletes nothing; row 5 was
         # deleted first). Cells shifted are deleted area by area from the last, up to one refused (measured: Delete
@@ -9305,40 +9309,41 @@ class Range:
             # several areas in a table: shifted left they are refused, shifted up when two share a row (measured
             # 2026-11-28, table A1:E6: B2,B4 and B2,D4 left raise, B2,D2 and B2:B4,D2:D4 up raise, B2,D4 up deletes
             # rows 2 and 4 of it)
-            modes = [self._shift_mode(a, Shift, False) for a in areas]
+            modes = [self._shift_mode(a, Shift, False, first) for a in areas]
             rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m in ("up", "up_auto"))
             if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
-        if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False) in ("rows", "cols") for a in areas)):
+        if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
-                _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), check=True)
+                _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
         # areas over the same rows of a filtered list, shifted up: one deletion of the rows it shows, as Excel 16 does
         # (measured 2026-11-28: B2:B4,D2:D4 with row 2 filtered out deletes rows 3 and 4 once; each area deleted them)
-        if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False) not in ("rows", "cols", "left") for a in areas):
+        if len(areas) > 1 and len({(a[0], a[2]) for a in areas}) == 1 and self.Worksheet.AutoFilterMode and all(self._shift_mode(a, Shift, False, first) not in ("rows", "cols", "left") for a in areas):
             areas = [(areas[0][0], min(a[1] for a in areas), areas[0][2], max(a[3] for a in areas))]
         for a in areas:
             # (several areas go by their shape alone: A2,A4,A6 all shift up, measured 2026-12-02)
-            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False), by_shape=len(areas) > 1)
+            _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), by_shape=len(areas) > 1)
 
     def Insert(self, Shift=None, CopyOrigin=None):  # noqa: N802,N803
         areas = self._areas_last_first()
+        first = self._areas[0] if len(self._areas) > 1 else None
         if len(areas) == 1:
             a = areas[0]
             # cells copied or cut (CutCopyMode): Insert Copied Cells / Insert Cut Cells there, as in Excel
             if _rq("app.cut_copy_mode") and _rq("cells.insert_copied", sheet=self._sheet, rect=list(a),
-                                                  mode=self._shift_mode(a, Shift, True).replace("_auto", "")):
+                                                  mode=self._shift_mode(a, Shift, True, first).replace("_auto", "")):
                 return
         # shifted right, the rightmost first, as Delete shifted left (Excel 16, measured 2026-12-07: B1:C3,A3 right puts
         # A3's a in B3 and leaves D3 empty)
-        if len(areas) > 1 and all(self._shift_mode(a, Shift, True) in ("right", "right_auto") for a in areas):
+        if len(areas) > 1 and all(self._shift_mode(a, Shift, True, first) in ("right", "right_auto") for a in areas):
             areas = sorted(areas, key=lambda a: (a[1], a[0]), reverse=True)
-        self._no_lines_through_table(areas, Shift, True)
+        self._no_lines_through_table(areas, Shift, True, first)
         if len(areas) > 1:  # each asked first, as Delete
             for a in areas:
-                _rq("range.insert", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, True), check=True)
+                _rq("range.insert", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, True, first), check=True)
         for a in areas:
             # CopyOrigin: xlFormatFromLeftOrAbove (default) or xlFormatFromRightOrBelow, the formats the new cells take
-            _rq("range.insert", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, True), origin=1 if CopyOrigin == 1 else 0)
+            _rq("range.insert", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, True, first), origin=1 if CopyOrigin == 1 else 0)
 
     def Justify(self):  # noqa: N802
         """Home > Fill > Justify: the text of the first column spread over lines as wide as the range, one per row."""

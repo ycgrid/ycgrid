@@ -171,6 +171,54 @@ TEST_CASE("Excel's random cases (rand_*): a sort moves formulas as a copy, but r
   CHECK(t.F("I3") == "=SUM(A1:A2)");
 }
 
+TEST_CASE("feature walks f3-3, f8-5: Remove Duplicates compares General numbers by their exact values") {
+  // Excel 16, measured 2026-12-10: =0.1+0.2 and 0.3 are two, =1/3 and 0.333333333333333 too; =0.3 and 0.3 are one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "v");
+  t.Set("A2", "=0.1+0.2");
+  t.Set("A3", "0.3");
+  t.Set("A4", "=0.3");
+  t.Set("A5", "=1/3");
+  t.Set("A6", "0.333333333333333");
+  t.Set("A7", "=1+2^-48");
+  t.Set("A8", "1");
+  t.d.Recalc();
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 7, 0}, {0}, true) == 1);
+  CHECK(t.F("A2") == "=0.1+0.2");
+  CHECK(t.T("A3") == "0.3");
+  CHECK(t.F("A4") == "=1/3");
+  CHECK(t.N("A5") == 0.333333333333333);
+  CHECK(t.F("A6") == "=1+2^-48");
+  CHECK(t.T("A7") == "1");
+  CHECK(t.T("A8") == "");
+}
+
+TEST_CASE("feature walk f3-1: a sort cuts a range at the edge by its ends' places, not their written order") {
+  // Excel 16, measured 2026-12-10 (data_diff seed 950): =SUM($A$1:A1) moved up a row is =SUM($A$1:A1), not #REF!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("A2", "1");
+  t.Set("A3", "6");
+  t.Set("B2", "=SUM($A$1:A1)");
+  t.Set("C2", "=SUM(A$1:A1)");
+  t.Set("D2", "=COUNT($A$1:A1)");
+  t.Set("E2", "=SUM(A1:$A$1)");
+  t.d.Sort(sh, Rect{0, 0, 2, 4}, {yc::engine::SortKey{0}}, false);
+  CHECK(t.F("B1") == "=SUM($A$1:A1)");
+  CHECK(t.F("C1") == "=SUM(A$1:A1)");
+  CHECK(t.F("D1") == "=COUNT($A$1:A1)");
+  CHECK(t.F("E1") == "=SUM(A1:$A$1)");
+  yctest::Doc u;  // two rows up
+  u.Set("A1", "5");
+  u.Set("A2", "6");
+  u.Set("A3", "1");
+  u.Set("B3", "=SUM($A$1:A2)");
+  u.d.Sort(u.sheet(), Rect{0, 0, 2, 1}, {yc::engine::SortKey{0}}, false);
+  CHECK(u.F("B1") == "=SUM($A$1:A1)");
+}
+
 TEST_CASE("Excel's random cases (rand_103): arithmetic reads its operands left to right, each as a number") {
   yctest::Doc t;
   t.Set("A1", "=\"Qty\"*#REF!");
@@ -893,6 +941,66 @@ TEST_CASE("calc_fuzz seed 3022: a binary search over a whole column, as Excel 16
     CHECK(t.N("A3") == 12);
     CHECK(t.N("A4") == 20);
   }
+}
+
+TEST_CASE("feature walk f6-4: COUNTIF and COUNTIFS over whole columns count the empty cells past the data") {
+  // Excel 16, measured 2026-12-10: A1:B5 Sym/Px, AAPL/190.5, MSFT/410.25, (blank)/5, AAPL/191
+  yctest::Doc t;
+  const char* a[] = {"Sym", "AAPL", "MSFT", "", "AAPL"};
+  const char* b[] = {"Px", "190.5", "410.25", "5", "191"};
+  for (int i = 0; i < 5; ++i) {
+    if (*a[i]) REQUIRE(t.Set(("A" + std::to_string(i + 1)).c_str(), a[i]));
+    REQUIRE(t.Set(("B" + std::to_string(i + 1)).c_str(), b[i]));
+  }
+  REQUIRE(t.Set("D1", "=COUNTIF(A:A,\"<>AAPL\")"));
+  REQUIRE(t.Set("D2", "=COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D3", "=COUNTIFS(A:A,\"\",B:B,\"\")"));
+  REQUIRE(t.Set("D4", "=ROWS(A:A)-COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D5", "=COUNTIF(A1:A10,\"\")"));
+  REQUIRE(t.Set("D6", "=COUNTIFS(A:A,\"AAPL\",B:B,\">191\")"));
+  REQUIRE(t.Set("D7", "=COUNTIF(A2:A1048576,\"\")"));
+  t.d.Recalc();
+  CHECK(t.N("D1") == 1048574);
+  CHECK(t.N("D2") == 1048572);
+  CHECK(t.N("D3") == 1048571);
+  CHECK(t.N("D4") == 4);
+  CHECK(t.N("D5") == 6);
+  CHECK(t.N("D6") == 0);
+  CHECK(t.N("D7") == 1048572);
+}
+
+TEST_CASE("feature walk f6-1: XLOOKUP over whole columns and rows, as Excel 16 (measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "Sym"));
+  REQUIRE(t.Set("B1", "Px"));
+  REQUIRE(t.Set("A2", "AAPL"));
+  REQUIRE(t.Set("B2", "1"));
+  REQUIRE(t.Set("A3", "MSFT"));
+  REQUIRE(t.Set("B3", "2"));
+  REQUIRE(t.Set("D11", "=XLOOKUP(\"MSFT\",A:A,B:B)"));
+  REQUIRE(t.Set("D12", "=XLOOKUP(\"Px\",1:1,2:2)"));
+  REQUIRE(t.Set("D13", "=XLOOKUP(\"zz\",A:A,B:B,\"no\")"));
+  REQUIRE(t.Set("D14", "=XLOOKUP(\"MSFT\",A:A,C:C)"));
+  REQUIRE(t.Set("D15", "=XLOOKUP(\"MSFT\",A1:A3,B:B)"));  // lengths differ: #VALUE! in Excel too
+  REQUIRE(t.Set("F11", "=XLOOKUP(\"MSFT\",A:A,A:B)"));
+  REQUIRE(t.Set("D16", "=XMATCH(\"MSFT\",A:A)"));
+  t.d.Recalc();
+  CHECK(t.T("D11") == "2");
+  CHECK(t.T("D12") == "1");
+  CHECK(t.T("D13") == "no");
+  CHECK(t.T("D14") == "0");
+  CHECK(t.T("D15") == "#VALUE!");
+  CHECK(t.T("F11") == "MSFT");
+  CHECK(t.T("G11") == "2");
+  CHECK(t.N("D16") == 3);
+  REQUIRE(t.Set("B5", "9"));
+  REQUIRE(t.Set("J11", "=ROWS(FILTER(A:B,A:A=\"MSFT\"))"));
+  REQUIRE(t.Set("K11", "=INDEX(SORTBY(A:A,B:B),1)"));
+  REQUIRE(t.Set("L11", "=SUMPRODUCT(--(A:A=\"MSFT\"),B:B)"));
+  t.d.Recalc();
+  CHECK(t.T("J11") == "1");
+  CHECK(t.T("K11") == "AAPL");
+  CHECK(t.T("L11") == "2");
 }
 
 TEST_CASE("doc_fuzz seed 10420333: a formula naming a deleted sheet is the formula its text reads back as") {
@@ -2194,4 +2302,21 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24020010050: two one-cell arrays reading 
   CHECK(back.GetValue(s, 10, 1).IsNumber());
   CHECK(back.GetValue(s, 10, 1).number() == 1);
   CHECK(back.circular_cells.empty());
+}
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24021513935: a dynamic array that closes a cycle spills zeros in its shape") {
+  // B1 =VLOOKUP over A1:C9, A2 {=A1:B3*2}, then C3 =A1:A3*2: a circular reference (C3 reads A2, A2 reads B1, B1 reads C3's
+  // spill). Excel 16 spills 0, 0, 0 (measured 2026-12-10); YCGrid stored one 0, and Redo spilled nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A4", "205"));
+  REQUIRE(t.Set("B1", "=VLOOKUP(A1,A1:C9,2,FALSE)"));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("C3", "=A1:A3*2")); });
+  t.d.Recalc();
+  CHECK(t.V("C4").IsNumber());
+  CHECK(t.V("C5").IsNumber());
+  CHECK(t.N("C3") == 0);
 }

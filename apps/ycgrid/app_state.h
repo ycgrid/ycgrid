@@ -676,6 +676,7 @@ inline void UnfreezeView(render::GridView& v) {
   if (v.freeze_rows) v.v.first = v.frozen_top;
   if (v.freeze_cols) v.h.first = v.frozen_left;
   v.freeze_rows = v.freeze_cols = 0;
+  v.frozen_top = v.frozen_left = 0;
 }
 void Goto(AppState& s, const std::string& ref);
 // a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)

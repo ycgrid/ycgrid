@@ -40,9 +40,13 @@ void CarryKeptLinks(const ClipData& all, const std::vector<uint32_t>& keep, Clip
 // text "1" or #N/A and the text "#N/A" are not (Excel 16, measured)
 void ValueKey(const Value& v, std::string_view numfmt, std::string& k) {
   k += v.IsNumeric() ? 'n' : (v.IsString() || v.IsBool()) ? 's' : v.IsError() ? 'e' : '_';
-  // in General every digit counts, not the eleven characters shown (10 and 10.0000000001 are two, measured: the second
-  // row was deleted)
-  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) k += formula::NumberToText(v.number());
+  // in General the exact value counts, not the eleven characters shown nor 15 digits (10 and 10.0000000001 are two,
+  // =0.1+0.2 and 0.3 too, =1/3 and 0.333333333333333 too: Excel 16, measured 2026-12-10, feature walks f3-3, f8-5)
+  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.17g", v.number() == 0 ? 0.0 : v.number());
+    k += buf;
+  }
   else if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
   k += '\x1f';
 }
@@ -1246,6 +1250,46 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
 
 }  // namespace
 
+// Insert Copied / Cut Cells is several writes: every part is asked before the first, or a refused insertion in a
+// filtered list let the cut cells be moved over the rows there and their old place closed up, a row of data lost under
+// the refusal's message (feature walk f10-16, a Shift+drag of a row in an AutoFilter list)
+bool Document::InsertClipAt(uint32_t sheet, int what, const Rect& dest, uint32_t src_sheet, const Rect& src, bool cut, const ClipData& clip) {
+  const uint32_t n_rows = static_cast<uint32_t>(src.Rows()), n_cols = static_cast<uint32_t>(src.Cols());
+  if (what == 1 ? RefuseRowsCols(sheet, true, true, dest.r0, n_rows)
+      : what == 2 ? RefuseRowsCols(sheet, false, true, dest.c0, n_cols)
+                  : RefuseInsertCells(sheet, dest, what == 3)) {
+    return false;
+  }
+  if (cut && (what == 1 ? RefuseRowsCols(src_sheet, true, false, src.r0, n_rows)
+              : what == 2 ? RefuseRowsCols(src_sheet, false, false, src.c0, n_cols)
+                          : RefuseDeleteCells(src_sheet, src, what == 3))) {
+    return false;
+  }
+  Rect from = src;  // where the source is after the insert
+  const bool same = src_sheet == sheet;
+  if (what == 1) {
+    InsertRows(sheet, dest.r0, n_rows);
+    if (same && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+  } else if (what == 2) {
+    InsertCols(sheet, dest.c0, n_cols);
+    if (same && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  } else {
+    if (!InsertCells(sheet, dest, what == 3)) return false;
+    if (same && what == 3 && from.c0 >= dest.c0 && from.c1 <= dest.c1 && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+    if (same && what == 4 && from.r0 >= dest.r0 && from.r1 <= dest.r1 && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  }
+  if (!cut) {
+    Paste(sheet, dest.r0, dest.c0, clip);
+    return true;
+  }
+  MoveCells(src_sheet, from, sheet, dest.r0, dest.c0);
+  // the cut cells' old place closes up (Excel moves them: no empty row / column is left behind)
+  if (what == 1) DeleteRows(src_sheet, from.r0, n_rows);
+  else if (what == 2) DeleteCols(src_sheet, from.c0, n_cols);
+  else DeleteCells(src_sheet, from, what == 3);
+  return true;
+}
+
 bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sheet, uint32_t dr, uint32_t dc) {
   if (!S(src_sheet)) return false;
   // whole columns (rows open-ended, as Python's D:D sends them) end at the sheet's last row
@@ -1691,6 +1735,26 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       const uint64_t rr = dst.r0 + idx / clip.cols, cc = dst.c0 + idx % clip.cols;
       d->rich.mut()[(rr << 16) | cc] = rt;
     }
+  }
+  // the cut cells' notes and links take the place of those under them, none where they have none (Excel 16, measured
+  // 2026-12-10: a cell without a note cut onto D1 takes D1's note away; feature walk f9-36)
+  auto held_in = [&](const auto& m) {
+    return std::any_of(m.begin(), m.end(), [&](const auto& kv) { return dst.Contains(static_cast<uint32_t>(kv.first >> 16), static_cast<uint32_t>(kv.first & 0xFFFF)); });
+  };
+  if (const Sheet* ds = S(dst_sheet); ds && (held_in(*ds->notes) || held_in(*ds->links))) {
+    std::vector<uint64_t> gone;
+    for (const auto& [k, n] : *ds->notes) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone.push_back(k);
+    }
+    std::vector<uint64_t> gone_links;
+    for (const auto& [k, l] : *ds->links) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone_links.push_back(k);
+    }
+    Sheet* w = M(dst_sheet);
+    for (const uint64_t k : gone) w->notes.mut().erase(k);
+    for (const uint64_t k : gone_links) w->links.mut().erase(k);
+    NoteTouched();
+    d = M(dst_sheet);
   }
   if (!notes.empty() || !links.empty()) {
     Sheet* s = M(src_sheet);
