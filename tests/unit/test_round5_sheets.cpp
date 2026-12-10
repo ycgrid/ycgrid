@@ -155,3 +155,31 @@ TEST_CASE("Round5: Find / Replace, filters and Remove Duplicates ignore case bey
   CHECK_FALSE(rows.IsHidden(2));
   CHECK(rows.IsHidden(3));
 }
+
+TEST_CASE("feature walk f9-18: a very hidden sheet isn't deleted until it is made visible") {
+  // Excel 16, measured 2026-12-10: Sheets("Vh").Delete raises for xlSheetVeryHidden; a sheet hidden xlSheetHidden goes
+  yctest::Doc t;
+  const uint32_t vh = t.d.AddSheet("Vh");
+  const uint32_t h = t.d.AddSheet("H");
+  REQUIRE(t.d.SetSheetVisible(vh, false, true));
+  REQUIRE(t.d.SetSheetVisible(h, false, false));
+  CHECK_FALSE(t.d.DeleteSheet(vh));
+  CHECK(t.d.S(vh) != nullptr);
+  CHECK(t.d.DeleteSheet(h));
+  REQUIRE(t.d.SetSheetVisible(vh, true));
+  CHECK(t.d.DeleteSheet(vh));
+}
+
+TEST_CASE("feature walk f9-47: Merge takes the hyperlinks of the cells it empties") {
+  // Excel 16, measured 2026-12-10: a link on B2 under A1:B2 merged is gone, a link on A1 stays
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+  yc::model::Hyperlink l;
+  l.address = "https://a.example/";
+  t.d.SetHyperlink(sh, 1, 1, l);  // B2
+  t.d.SetHyperlink(sh, 0, 0, l);  // A1
+  REQUIRE(t.d.Merge(sh, Rect{0, 0, 1, 1}, false));
+  CHECK(t.d.S(sh)->links->count((uint64_t{1} << 16) | 1) == 0);
+  CHECK(t.d.S(sh)->links->count(0) == 1);
+}

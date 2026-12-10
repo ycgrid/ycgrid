@@ -1792,6 +1792,8 @@ bool Document::DeleteSheet(uint32_t id) {
   int visible = 0;
   for (const auto& s : wb_.sheets) visible += s->visible ? 1 : 0;
   if (visible <= 1 && wb_.sheets[static_cast<size_t>(i)]->visible) return false;
+  // a very hidden sheet is made visible before it can go (Excel 16, measured 2026-12-10: Delete raises; feature walk f9-18)
+  if (wb_.sheets[static_cast<size_t>(i)]->very_hidden) return false;
   {
     StructOp op{StructOp::DeleteSheet, wb_.sheets[static_cast<size_t>(i)]->name};
     op.index = i;

@@ -2017,7 +2017,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       if (m == "sheet.delete") {
         if (!d.DeleteSheet(id)) {
-          err = "A workbook must contain at least one visible sheet";
+          const model::Sheet* gone = d.S(id);
+          err = gone && gone->very_hidden ? "Delete method of Worksheet class failed: the sheet is very hidden"
+                                          : "A workbook must contain at least one visible sheet";
           return false;
         }
         return true;
