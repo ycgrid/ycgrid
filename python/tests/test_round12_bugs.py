@@ -445,6 +445,40 @@ class Round12Test(unittest.TestCase):
         self.assertIsNone(ws.Range("A1:B6").Find(What="c", LookIn=-4123, LookAt=1))
         self.assertIsNone(ws.Range("A3:B4").Find(What="c", LookIn=-4163, LookAt=1))
 
+    def test_show_detail_of_several_rows_raises(self):
+        # feature walk f1-13: Excel 16 (measured 2026-12-10) raises for Rows("2:4") under A2:A4 grouped and hides
+        # nothing; the summary row, and one row of the group, collapse it
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = 1
+        ws.Range("A2:A4").Rows.Group()
+        with self.assertRaises(excel.YcError):
+            ws.Rows("2:4").ShowDetail = False
+        self.assertFalse(ws.Rows(3).Hidden)
+        ws.Rows(5).ShowDetail = False
+        self.assertTrue(ws.Rows(3).Hidden)
+        ws.Rows(5).ShowDetail = True
+        ws.Rows(3).ShowDetail = False
+        self.assertTrue(ws.Rows(2).Hidden)
+
+    def test_freeze_panes_from_the_top_left_cell_freezes_at_the_middle_of_the_window(self):
+        # feature walk f4-16: Excel 16 (measured 2026-12-10 through ExecuteMso) freezes A1's window at its middle (SplitRow
+        # 20, SplitColumn 9 there; the place follows the window's size); YCGrid froze nothing and said "Panes frozen"
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1").Select()
+        win = excel.ActiveWindow
+        try:
+            self.assertTrue(ui.command("FreezePanes"))
+            time.sleep(0.3)
+            self.assertTrue(win.FreezePanes)
+            self.assertGreater(win.SplitRow, 1)
+            self.assertGreater(win.SplitColumn, 1)
+        finally:
+            win.FreezePanes = False
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

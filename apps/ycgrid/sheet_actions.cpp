@@ -3319,8 +3319,15 @@ void FreezePanes(AppState& s, int kind) {
     v.frozen_left = static_cast<uint32_t>(std::min<int64_t>(v.h.first, c));
     v.freeze_rows = r - v.frozen_top;
     v.freeze_cols = c - v.frozen_left;
-    v.v.first = r;
-    v.h.first = c;
+    // from the window's top-left cell it freezes at the window's middle, as View > Split does (Excel 16, measured
+    // 2026-12-10 through ExecuteMso: A1 gives SplitRow 20, SplitColumn 9 in its window; feature walk f4-16 froze nothing
+    // and said "Panes frozen")
+    if (v.freeze_rows == 0 && v.freeze_cols == 0) {
+      v.freeze_rows = static_cast<uint32_t>(std::max<int64_t>(1, v.vis_rows / 2));
+      v.freeze_cols = static_cast<uint32_t>(std::max<int64_t>(1, v.vis_cols / 2));
+    }
+    v.v.first = v.frozen_top + v.freeze_rows;
+    v.h.first = v.frozen_left + v.freeze_cols;
   }
   s.SetStatus(TR("Panes frozen"));
 }

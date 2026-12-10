@@ -1043,7 +1043,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-9,real,wrong-result,open,A name added with a RefersTo that names no sheet is left without a sheet: it reads the cells of whatever sheet uses it and doesn't follow inserted or deleted rows,
 2026-12-10,feature_walk,f1-10,real,refusal,open,"Fill Right over the whole sheet with a merged pair of whole columns is refused as ""more than 20,000,000 cells"" where Excel fills",
 2026-12-10,feature_walk,f1-11,real,wrong-result,fixed,Range.Address(External:=True) leaves out the workbook name,python:test_round12_bugs.test_an_external_address_names_the_workbook
-2026-12-10,feature_walk,f1-13,real,wrong-result,open,"Rows(""2:4"").ShowDetail = False on a group's detail rows hides them where Excel raises",
+2026-12-10,feature_walk,f1-13,real,wrong-result,fixed,"Rows(""2:4"").ShowDetail = False on a group's detail rows hides them where Excel raises",python:test_round12_bugs.test_show_detail_of_several_rows_raises
 2026-12-10,feature_walk,f1-14,real,wrong-result,open,"Range.Sort doesn't keep Orientation and OrderCustom from the call before, as Excel's documented saved settings do",
 2026-12-10,feature_walk,f1-15,real,wrong-result,fixed,Hidden = False over several rows of a filtered list shows the rows the filter hid; Excel leaves them hidden,python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f1-16,real,wrong-result,open,"Subtotal over a list whose group label is a merged cell (A2:A3 ""b"") puts the total inside the merged cell and sums only its first row",
@@ -1118,7 +1118,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f4-13,real,refusal,fixed,"Insert Sheet Columns with two cells of a table selected (B2,D4) inserts two columns into the table; Excel refuses",python:test_round12_bugs.test_insert_sheet_columns_over_cells_of_a_table_in_several_areas_is_refused
 2026-12-10,data_diff,f4-14,real,cosmetic,open,"Insert Sheet Rows over two cells of a table (D4,B2) fills the calculated column into the upper new row; Excel leaves it empty",
 2026-12-10,data_diff,f4-15,real,wrong-result,open,"`PageSetup.PrintArea` reads `$C$3:$C$3`, `$A$2:$XFD$3`, `$B$1:$C$1048576` where Excel reads `$C$3`, `$2:$3`, `$B:$C`",
-2026-12-10,data_diff,f4-16,real,wrong-result,open,"Freeze Panes with A1 selected does nothing (status ""Panes frozen""); Excel freezes at the middle of the window",
+2026-12-10,data_diff,f4-16,real,wrong-result,fixed,"Freeze Panes with A1 selected does nothing (status ""Panes frozen""); Excel freezes at the middle of the window",python:test_round12_bugs.test_freeze_panes_from_the_top_left_cell_freezes_at_the_middle_of_the_window
 2026-12-10,data_diff,f4-17,real,wrong-result,fixed,Hide Detail with the active cell inside the group leaves it in a hidden row; Excel moves the selection to the summary row,python:test_round12_bugs.test_hide_detail_moves_the_selection_to_the_summary_row
 2026-12-10,data_diff,f4-18,real,wrong-result,open,AutoSum's Average / Max / Count again over a block with those totals under it fills the gaps; Excel writes a new row of totals under them,
 2026-12-10,data_diff,f4-19,real,wrong-result,open,Sort A to Z guesses a header differently from Excel for a block whose first row has a blank (both directions),

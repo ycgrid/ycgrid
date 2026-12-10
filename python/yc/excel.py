@@ -8244,6 +8244,10 @@ class Range:
             if _rq("pivot.details", sheet=self._sheet, row=a[0], col=a[1]) != -1:
                 return
         rows, lo, hi = self._outline_dim()
+        # one row (column) only: several raise, a group's detail rows too (Excel 16, measured 2026-12-10:
+        # Rows("2:4").ShowDetail = False under A2:A4 grouped raises and hides nothing; feature walk f1-13)
+        if hi > lo:
+            raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: it takes one row or column")
         if not _rq("outline.detail", sheet=self._sheet, rows=rows, index=lo, show=bool(v)):
             raise ApplicationDefinedError("Unable to set the ShowDetail property of the Range class: the row or column is in no group, or its group is as asked already")
 
