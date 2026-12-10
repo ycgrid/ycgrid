@@ -257,6 +257,78 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("B2").Address(External=True), f"'[{book}]My P5'!$B$2")
         self.assertEqual(ws.Range("B2").Address(), "$B$2")
 
+    def test_merge_cells_false_on_a_table_changes_nothing(self):
+        # feature walk f2-8: Excel 16 (measured 2026-12-10) leaves a table alone, where UnMerge raises; a recorded
+        # Alignment block writes .MergeCells = False
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["n", "q", "p"], ["a", 1, 2], ["b", 3, 4], ["c", 5, 6]]
+        ws.ListObjects.Add(1, ws.Range("A1:C4"), None, 1)
+        ws.Range("B2:C3").MergeCells = False
+        ws.Range("B2").MergeCells = False
+        self.assertIs(ws.Range("B2:C3").MergeCells, False)
+        with self.assertRaises(excel.YcError):
+            ws.Range("B2:C3").UnMerge()
+
+    def test_clear_outline_over_a_table_raises_and_keeps_the_outline(self):
+        # feature walk f1-31: Excel 16 (measured 2026-12-10) raises and keeps the row group
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C6").Value = [["n", "q", "p"]] + [[f"r{r}", r, r * 2] for r in range(2, 7)]
+        ws.Range("A2:A3").Rows.Group()
+        ws.ListObjects.Add(1, ws.Range("A1:C6"), None, 1)
+        with self.assertRaises(excel.YcError):
+            ws.Cells.ClearOutline()
+        self.assertEqual(ws.Rows(2).OutlineLevel, 2)
+        ws.Range("H1:H2").Value = 1
+        ws.Range("H1:H2").Rows.Group()  # rows 1:2, the table's rows too: still over the table
+        with self.assertRaises(excel.YcError):
+            ws.Range("A1").ClearOutline()
+
+    def test_clear_formats_over_a_filtered_list_header_turns_the_filter_off(self):
+        # feature walk f4-8: Excel 16 (measured 2026-12-10 through ExecuteMso) turns the AutoFilter off and shows the
+        # rows when Clear Formats takes the whole header row; part of it keeps the filter
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10, r + 0.25, r * 3] for r in range(2, 7)]
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">25")
+        ws.Range("A1:B6").Select()
+        self.assertTrue(ui.command("ClearFormats"))
+        time.sleep(0.3)
+        self.assertTrue(ws.AutoFilterMode)
+        self.assertTrue(ws.Rows(2).Hidden)
+        ws.Range("A1:D1").Select()
+        self.assertTrue(ui.command("ClearFormats"))
+        time.sleep(0.3)
+        self.assertFalse(ws.AutoFilterMode)
+        self.assertFalse(ws.Rows(2).Hidden)
+
+    def test_hide_detail_moves_the_selection_to_the_summary_row(self):
+        # feature walk f4-17: Excel 16 (measured 2026-12-10 through ExecuteMso) moves B3 of rows 3:4 grouped over row 5
+        # to B5, B3:C4 to B5:C5; nested under rows 2:3, B3 goes to B4
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10, r + 0.25, r * 3] for r in range(2, 7)]
+        ws.Rows("3:4").Group()
+        for sel, want in (("B3", "$B$5"), ("B3:C4", "$B$5:$C$5")):
+            ws.Rows("3:4").Hidden = False
+            ws.Range(sel).Select()
+            self.assertTrue(ui.command("HideDetail"))
+            time.sleep(0.3)
+            self.assertTrue(ws.Rows(3).Hidden)
+            self.assertEqual(excel.Selection.Address, want, sel)
+            self.assertEqual(excel.ActiveCell.Address, "$B$5")
+        ws.Rows("3:4").Hidden = False
+        ws.Rows("2:3").Group()
+        ws.Range("B3").Select()
+        self.assertTrue(ui.command("HideDetail"))
+        time.sleep(0.3)
+        self.assertEqual(excel.ActiveCell.Address, "$B$4")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

@@ -8281,6 +8281,12 @@ class Range:
         if a[0] == a[2] and a[1] == a[3]:
             a = (0, 0, ROW_END, MAX_COLS - 1)
         r1 = a[2] if a[2] != ROW_END else self.Worksheet.RowLimit - 1
+        # over a table Excel raises and keeps the outline (Excel 16, measured 2026-12-10: Cells.ClearOutline on a sheet
+        # with a table; feature walk f1-31 cleared it)
+        tables = _rq("table.list", sheet=self._sheet)
+        for t in (x["range"] for x in tables if isinstance(tables, list) and isinstance(x, dict) and "range" in x):
+            if t[0] <= r1 and a[0] <= t[2] and t[1] <= a[3] and a[1] <= t[3]:
+                raise ApplicationDefinedError("ClearOutline method of Range class failed: the range holds a table")
         _rq("outline.level", sheet=self._sheet, rows=True, index=a[0], b=r1, set=1, clear=True)
         _rq("outline.level", sheet=self._sheet, rows=False, index=a[1], b=a[3], set=1, clear=True)
 
@@ -9259,6 +9265,10 @@ class Range:
     @MergeCells.setter
     def MergeCells(self, v):  # noqa: N802
         if v is None:  # Excel's Null read back: nothing changes
+            return
+        # False over cells none of which is merged changes nothing, a table's too, where UnMerge raises (Excel 16, measured
+        # 2026-12-10: every recorded Alignment block writes .MergeCells = False; feature walk f2-8)
+        if not v and self.MergeCells is False:
             return
         # on a filtered list the property acts on each run of rows the filter shows, as the ribbon's formats do (Excel 16,
         # measured 2026-12-10: B2:C6 with rows 3:4 filtered out merges B2:C2 and B5:C6 and keeps B3:C4's values; False

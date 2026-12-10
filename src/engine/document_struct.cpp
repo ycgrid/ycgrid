@@ -1665,7 +1665,10 @@ bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift
     // A1:E6: A1, B1, A1:A3 and A1:E1 deleted left raise; A1:A6 and A2 delete column A of it). The header's cell was
     // taken with the column's data cells, and the table lost a column
     const Rect& g = t.range;
-    if (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1) {
+    // so are cells of its totals row, short of its whole width, deleted up (Excel 16, measured 2026-12-10: A7 or B7 of a
+    // table A1:E7 with totals raises; feature walk f2-10 took the totals row away)
+    const bool totals_part = shift_up && t.totals && g.Contains(rect_in) && rect_in.r1 == g.r1 && (rect_in.c0 > g.c0 || rect_in.c1 < g.c1);
+    if (totals_part || (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1)) {
       CountBlock(BlockReason::TableShift);
       block_sheet_ = sheet;
       block_cells_ = g;

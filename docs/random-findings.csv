@@ -1057,7 +1057,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-27,real,wrong-result,fixed,Subtotal on a list whose filter hides every row writes a total for every group; Excel writes the grand total only,unit:feature walk f1-27
 2026-12-10,feature_walk,f1-29,real,wrong-result,open,"A title line right above a list's headers: Sort (Header:=xlGuess) sorts the title and the headers into the data, and AutoFilter puts its buttons on the title",
 2026-12-10,feature_walk,f1-30,real,wrong-result,open,ShowAllData and Convert to Range (Unlist) leave rows hidden by hand inside the list hidden; Excel shows them,
-2026-12-10,feature_walk,f1-31,real,refusal,open,Cells.ClearOutline on a sheet with a table clears the outline where Excel raises and keeps it,
+2026-12-10,feature_walk,f1-31,real,refusal,fixed,Cells.ClearOutline on a sheet with a table clears the outline where Excel raises and keeps it,python:test_round12_bugs.test_clear_outline_over_a_table_raises_and_keeps_the_outline
 2026-12-10,feature_walk,f1-32,real,cosmetic,open,Remove Duplicates moves the list's bottom border up with the last row; Excel drops it,
 2026-12-10,feature_walk,f1-33,real,cosmetic,open,"Interior.Color and Font.Bold of a PivotTable's cells read the report's style; Excel reads the cells' own formats (white, not bold)",
 2026-12-10,feature_walk,f1-34,real,cosmetic,open,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),
@@ -1070,9 +1070,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f2-4,real,wrong-result,open,ColumnWidth reads an unrounded fraction (8.428571428571429 for a default column) and RowHeight a value rounded to 0.75 pt; Excel reads two decimals and the height that was set,
 2026-12-10,feature_walk,f2-5,real,wrong-result,open,Rows.AutoFit leaves hidden rows hidden; Excel's AutoFit shows them at their fitted height,
 2026-12-10,feature_walk,f2-6,real,wrong-result,open,Range.Find (LookIn:=xlFormulas) over a range whose rows a filter all hides finds nothing; Excel searches the hidden rows,
-2026-12-10,feature_walk,f2-8,real,refusal,open,"Range.MergeCells = False on a table's cells raises (""UnMerge ... the range is in a table""); Excel does nothing and goes on. Every recorded Format Cells > Alignment / Merge & Center macro writes it",
+2026-12-10,feature_walk,f2-8,real,refusal,fixed,"Range.MergeCells = False on a table's cells raises (""UnMerge ... the range is in a table""); Excel does nothing and goes on. Every recorded Format Cells > Alignment / Merge & Center macro writes it",python:test_round12_bugs.test_merge_cells_false_on_a_table_changes_nothing
 2026-12-10,feature_walk,f2-9,real,wrong-result,fixed,"`Cells.EntireRow.Hidden = False` / `Rows(""1:10"").Hidden = False` on a filtered list shows the rows the filter hides; Excel leaves them hidden",python:test_excel_macros (measured Hidden = False on a filtered list)
-2026-12-10,feature_walk,f2-10,real,refusal,open,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",
+2026-12-10,feature_walk,f2-10,real,refusal,fixed,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",unit:feature walk f2-10
 2026-12-10,feature_walk,f2-11,real,wrong-result,fixed,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",unit:feature walks f2-11, f5-12
 2026-12-10,feature_walk,f2-12,real,cosmetic,open,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",
 2026-12-10,feature_walk,f2-13,real,wrong-result,open,Worksheet.Sort with SetRange over part of a table sorts the whole table; Excel sorts only the range set,
@@ -1111,7 +1111,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f4-5,real,wrong-result,open,"Find & Select > Formulas / Constants over several areas searches only the active area (""No cells were found."")",
 2026-12-10,data_diff,f4-6,real,wrong-result,fixed,Sort A to Z / Z to A from one cell selects the whole list afterwards; Excel leaves the selection on that cell,python:test_round12_bugs.test_sort_from_one_cell_leaves_the_selection_on_that_cell
 2026-12-10,data_diff,f4-7,real,wrong-result,open,"Sort A to Z / Z to A takes a first row with its own alignment, borders, font size, wrap, strikethrough, indent or rotation for a header in Excel; YCGrid sorts it in",
-2026-12-10,data_diff,f4-8,real,wrong-result,open,Clear Formats over a filtered list's whole header row keeps the AutoFilter; Excel turns the filter off and shows the rows,
+2026-12-10,data_diff,f4-8,real,wrong-result,fixed,Clear Formats over a filtered list's whole header row keeps the AutoFilter; Excel turns the filter off and shows the rows,python:test_round12_bugs.test_clear_formats_over_a_filtered_list_header_turns_the_filter_off
 2026-12-10,data_diff,f4-9,real,cosmetic,open,Merge & Center over a filtered column whose first row is hidden by the filter centers the merged cell; Excel merges it without centering,
 2026-12-10,data_diff,f4-10,real,wrong-result,open,Fill > Justify leaves the original selection; Excel selects the cells the justified text ends up in,
 2026-12-10,data_diff,f4-11,real,cosmetic,open,"Sort & Filter > Clear and Reapply, Data > Show Detail / Hide Detail and Page Layout > Add to Print Area stay enabled where Excel grays them",
@@ -1119,7 +1119,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f4-14,real,cosmetic,open,"Insert Sheet Rows over two cells of a table (D4,B2) fills the calculated column into the upper new row; Excel leaves it empty",
 2026-12-10,data_diff,f4-15,real,wrong-result,open,"`PageSetup.PrintArea` reads `$C$3:$C$3`, `$A$2:$XFD$3`, `$B$1:$C$1048576` where Excel reads `$C$3`, `$2:$3`, `$B:$C`",
 2026-12-10,data_diff,f4-16,real,wrong-result,open,"Freeze Panes with A1 selected does nothing (status ""Panes frozen""); Excel freezes at the middle of the window",
-2026-12-10,data_diff,f4-17,real,wrong-result,open,Hide Detail with the active cell inside the group leaves it in a hidden row; Excel moves the selection to the summary row,
+2026-12-10,data_diff,f4-17,real,wrong-result,fixed,Hide Detail with the active cell inside the group leaves it in a hidden row; Excel moves the selection to the summary row,python:test_round12_bugs.test_hide_detail_moves_the_selection_to_the_summary_row
 2026-12-10,data_diff,f4-18,real,wrong-result,open,AutoSum's Average / Max / Count again over a block with those totals under it fills the gaps; Excel writes a new row of totals under them,
 2026-12-10,data_diff,f4-19,real,wrong-result,open,Sort A to Z guesses a header differently from Excel for a block whose first row has a blank (both directions),
 2026-12-10,data_diff,f4-20,real,wrong-result,open,AutoSum pressed a second time over B2:E6 keeps `=SUM(B2:D2)` in E; Excel rewrites the row totals as `=SUM(D2)`,

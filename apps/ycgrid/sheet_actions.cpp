@@ -2121,7 +2121,9 @@ void ClearSelection(AppState& s, int what) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) {
         if (what != 1) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
-        if (what != 1) d.ClearFilterIn(g, a);  // and an AutoFilter whose header is
+        // and an AutoFilter whose whole header row is, Clear Formats too (Excel 16, measured 2026-12-10 through ExecuteMso:
+        // A1:D1 of a filtered A1:D6 turns the filter off and shows its rows, A1:B6 keeps it; feature walk f4-8)
+        d.ClearFilterIn(g, a);
         if (what == 0) d.ClearContents(g, a);
         else if (what == 1) d.ClearFormats(g, a);
         else d.ClearAll(g, a, engine::kSrcUser, /*everything=*/true);
