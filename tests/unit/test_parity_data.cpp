@@ -1348,3 +1348,42 @@ TEST_CASE("A filter's equality criterion matches a number's shown text without i
   CHECK_FALSE(yc::engine::MatchCriterion("=$5.00", five, "$5 "));
   CHECK(yc::engine::MatchCriterion("=$1,000", yc::core::Value::Number(1000), "$1,000 "));
 }
+
+TEST_CASE("feature walk f3-2: a filter compares a cell's text and its criterion without the spaces around them") {
+  // Excel 16, measured 2026-12-10 (data_diff, fresh instance): =a and the value a show "a ", "a  " and " a"; =AAPL shows
+  // "AAPL "; =x y shows "x y "; =? shows "a "; >a hides "a "; <>a hides all four; =a? shows "ab" and not "a "
+  using yc::core::Value;
+  using yc::engine::MatchCriterion;
+  auto s = [](const char* x) { return Value::String(x); };
+  for (const char* cell : {"a ", "a", "a  ", " a"}) {
+    INFO(cell);
+    CHECK(MatchCriterion("=a", s(cell), cell));
+    CHECK(MatchCriterion("a", s(cell), cell));
+    CHECK(MatchCriterion("=a ", s(cell), cell));
+    CHECK(MatchCriterion("=?", s(cell), cell));
+    CHECK(MatchCriterion("*a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("<>a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion(">a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("=a?", s(cell), cell));
+  }
+  CHECK(MatchCriterion("=AAPL", s("AAPL "), "AAPL "));
+  CHECK(MatchCriterion("=x y", s("x y "), "x y "));
+  CHECK_FALSE(MatchCriterion("=xy", s("x y "), "x y "));
+  CHECK(MatchCriterion("=a?", s("ab"), "ab"));
+  // the value list too: Array("AAPL") shows "AAPL ", Array("10 ") shows the text "10 "
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "H");
+  t.Set("A2", "AAPL ");
+  t.Set("A3", "b");
+  t.Set("A4", " AAPL");
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"AAPL"};
+  t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:A4"), true);
+  t.d.SetFilterColumn(sh, fc);
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+}

@@ -1304,6 +1304,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   without a measurement, and typed lists let `aapl` in.
   The filter menu's search box is such a criterion too, with a rule of its own (measured): text is found inside the
   values, a pattern with `*` or `?` is the whole value (`SearchMatches`); a plain `find` there found nothing for `t?`.
+  An AutoFilter also compares texts without the spaces before and after them, the cell's and the criterion's, by value
+  list and by criterion alike (`TrimSpaces` in document_rules.cpp): `AAPL ` pasted from a web page was hidden by a
+  filter for AAPL (feature walk f3-2). A fix for one kind of padding (a format's, seed 929) is asked of all of them.
 - A setting Excel keeps in the workbook (the calculation mode and iterative calculation: `calc_mode`, `calc_iterate`,
   WKBK key 7) is saved with it and set by opening it (measured 2026-11-16: a file saved manual with iteration opens
   manual with iteration in a new Excel), not only kept in settings.json: a model built on a cycle opened on another machine showed the circular
