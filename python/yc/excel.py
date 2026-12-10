@@ -1760,6 +1760,10 @@ class _Application:
 
     def Goto(self, Reference, Scroll=False):  # noqa: N802,N803
         rng = Reference if isinstance(Reference, Range) else Range(Reference)
+        # a cell or a name on a hidden sheet raises and the active sheet stays (Excel 16, measured 2026-12-10; feature
+        # walk f9-52 went to the hidden sheet's neighbour, as Activate does)
+        if rng.Worksheet.Visible != xlSheetVisible:
+            raise ApplicationDefinedError("Goto method of Application class failed: the sheet is hidden")
         rng.Select()
         if Scroll:
             ActiveWindow.ScrollRow = rng.Row
@@ -9942,8 +9946,10 @@ class Range:
 
     def AddComment(self, Text=""):  # noqa: N802,N803
         # Excel 16 refuses several cells, but takes several areas of one cell each and puts the note on the first
-        # area's cell (measured 2026-11-20 and 2026-11-28: B2,D4 notes B2, D4,B2 notes D4, B2:C2,D4 raises)
-        if any(x[0] != x[2] or x[1] != x[3] for x in self._areas):
+        # area's cell (measured 2026-11-20 and 2026-11-28: B2,D4 notes B2, D4,B2 notes D4, B2:C2,D4 raises); only the first
+        # area is asked (measured 2026-12-10: E2,G4:G5 notes E2; feature walk f9-41 raised)
+        x = self._areas[0]
+        if x[0] != x[2] or x[1] != x[3]:
             raise ApplicationDefinedError("AddComment method of Range class failed: a note goes on one cell")
         if _rq("note.get", sheet=self._sheet, row=self._a[0], col=self._a[1]):
             # Excel refuses a second note (error 1004): change it with Comment.Text, or ClearComments first
@@ -12643,8 +12649,14 @@ class _Names:
             hit = [n for n in lst if n["scope"] == sid and n["name"].lower() == local.lower()]
         else:
             hit = [n for n in lst if n["name"].lower() == key.lower()]
-            # same name: a sheet collection -> that sheet; the workbook collection -> workbook level first, then the active sheet
-            hit.sort(key=lambda n: (n["scope"] != (self._sheet if self._sheet is not None else -1), n["scope"] != _active_sheet_id()))
+            # same name: a sheet collection -> that sheet; the workbook collection -> the active sheet's own first, then the
+            # workbook's (Excel 16, measured 2026-12-10: Names("dup") is Kn_b!dup while Kn_b is active; feature walk f9-12
+            # gave the workbook's)
+            if self._sheet is not None:
+                hit.sort(key=lambda n: n["scope"] != self._sheet)
+            else:
+                active = _active_sheet_id()
+                hit.sort(key=lambda n: (n["scope"] != active, n["scope"] != -1))
         return hit[0] if hit else None
 
     def __call__(self, Index=None, IndexLocal=None, RefersTo=None):  # noqa: N803

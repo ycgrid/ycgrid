@@ -1207,7 +1207,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-31,real,wrong-result,open,ListObjects.Add() without a source takes a last row of totals into the table; Excel leaves it out,
 2026-12-10,feature_walk,f8-32,real,wrong-result,open,"Advanced Filter's CopyToRange with no field names (a filled cell, blank cells, an unknown name) copies anyway, over the cells there; Excel refuses",
 2026-12-10,feature_walk,f8-33,real,wrong-result,open,AutoFilter on a list an in-place Advanced Filter (Unique) filtered keeps the Advanced Filter's hidden rows; Excel starts from all rows,
-2026-12-10,feature_walk,f8-34,real,wrong-result,open,AutoFilter on a selection of empty cells makes a filter there; Excel refuses,
+2026-12-10,feature_walk,f8-34,real,wrong-result,fixed,AutoFilter on a selection of empty cells makes a filter there; Excel refuses,python:test_round12_bugs.test_autofilter_over_empty_cells_raises
 2026-12-10,feature_walk,f8-35,real,wrong-result,open,Subtotal over a selection of data rows right under the header takes the first selected row as the header; Excel takes the header above,
 2026-12-10,feature_walk,f8-36,real,wrong-result,open,Subtotal and Remove All (RemoveSubtotal) leave the sheet's column groups; Excel clears the whole outline,
 2026-12-10,feature_walk,f8-37,real,wrong-result,open,Cut from a table's last row and the cells beside it into the table moves the cells; Excel refuses,
@@ -1225,9 +1225,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-9,real,wrong-result,open,"A formula naming a table on a deleted sheet keeps the table's name, and comes back to life when another table takes that name",
 2026-12-10,feature_walk,f9-10,real,cosmetic,open,Convert to Range (Unlist) leaves `tbl[#Totals]` as structured text when the table has no totals row,
 2026-12-10,feature_walk,f9-11,real,wrong-result,fixed,"Names.Add with a number without ""="" (RefersTo:=""5"", ""0.05"") makes a text constant instead of a number",python:test_excel_macros (measured Names.Add RefersTo without =)
-2026-12-10,feature_walk,f9-12,real,wrong-result,open,"Workbook.Names(""x"") returns the workbook-level name where Excel returns the active sheet's own name of that name",
+2026-12-10,feature_walk,f9-12,real,wrong-result,fixed,"Workbook.Names(""x"") returns the workbook-level name where Excel returns the active sheet's own name of that name",python:test_round12_bugs.test_names_of_the_workbook_give_the_active_sheets_own_name_first
 2026-12-10,feature_walk,f9-13,real,cosmetic,open,Deleting all the frozen rows (columns) unfreezes the window; Excel keeps one frozen line,
-2026-12-10,feature_walk,f9-14,real,cosmetic,open,FreezePanes with A1 active does nothing; Excel freezes at the middle of the window,
+2026-12-10,feature_walk,f9-14,real,cosmetic,fixed,FreezePanes with A1 active does nothing; Excel freezes at the middle of the window,python:test_round12_bugs.test_freeze_panes_from_the_top_left_cell_freezes_at_the_middle_of_the_window
 2026-12-10,feature_walk,f9-15,real,cosmetic,open,A 3D reference keeps the order it was typed in; Excel writes it in tab order,
 2026-12-10,feature_walk,f9-16,real,cosmetic,open,"Names.Add keeps the RefersTo text as typed: a sheet whose name looks like a cell (N1, Q1, FY2024) stays unquoted",
 2026-12-10,feature_walk,f9-17,real,cosmetic,open,"Hyperlinks.Add of a bare domain keeps ""https://example.com""; Excel writes ""https://example.com/""",
@@ -1240,7 +1240,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-26,real,cosmetic,open,"AllowEditRanges: a second range with the same title is added, and a range whose cells were all deleted disappears",
 2026-12-10,feature_walk,f9-27,real,refusal,open,"Range.Sort from one cell of a table with data right beside the table is refused (""would shift cells in a table""); Excel sorts the table",
 2026-12-10,feature_walk,f9-28,real,wrong-result,open,Subtotal from a blank header cell stops its list above the rows a merged cell adds under the data; Excel takes them,
-2026-12-10,feature_walk,f9-29,real,wrong-result,open,Range.AutoFilter on an empty whole row under (or apart from) a list sets a filter on that row; Excel refuses,
+2026-12-10,feature_walk,f9-29,real,wrong-result,fixed,Range.AutoFilter on an empty whole row under (or apart from) a list sets a filter on that row; Excel refuses,python:test_round12_bugs.test_autofilter_over_empty_cells_raises
 2026-12-10,feature_walk,f9-31,real,wrong-result,open,ListObjects.Add() without a range takes a last row of totals into the table as data; Excel leaves it out,
 2026-12-10,feature_walk,f9-33,real,wrong-result,fixed,Range.End crosses a table's edge into cells beside it; Excel stops at the table's edge (both ways),unit:feature walks f9-33, f5-8; python:test_excel_macros
 2026-12-10,feature_walk,f9-34,real,wrong-result,open,"ListObjects.Add() over a list whose first data row is a merged cell guesses ""no headers"" and inserts a header row; Excel keeps row 1 as the headers",
@@ -1249,7 +1249,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-38,real,wrong-result,open,Text to Columns over a formula cell replaces the formula by its value split; Excel splits the formula's text (and leaves it alone without a delimiter),
 2026-12-10,feature_walk,f9-39,real,cosmetic,open,ShowTotals on a table whose last column is empty puts Sum there; Excel puts Count,
 2026-12-10,feature_walk,f9-40,real,wrong-result,open,"Merging a range from code grows the current selection to the merged cell; Excel keeps the selection, so Selection.EntireRow.Delete deletes more rows",
-2026-12-10,feature_walk,f9-41,real,refusal,open,AddComment on several areas whose first area is one cell raises in YCGrid; Excel puts the note on that cell,
+2026-12-10,feature_walk,f9-41,real,refusal,fixed,AddComment on several areas whose first area is one cell raises in YCGrid; Excel puts the note on that cell,python:test_round12_bugs.test_add_comment_asks_only_the_first_area
 2026-12-10,feature_walk,f9-42,real,wrong-result,open,A rule cut to another sheet keeps pointing at the old sheet's cells (=Src!$C$1:$C$2); Excel's keeps its text and reads the new sheet,
 2026-12-10,feature_walk,f9-43,real,cosmetic,open,"The window's ScrollRow after rows are inserted in frozen rows, or hidden / shown around it, stays put; Excel moves it",
 2026-12-10,feature_walk,f9-44,real,refusal,open,"On a sheet protected with AllowFormattingCells, Font.Size and FormatConditions.Add are refused; Excel allows both",
@@ -1259,7 +1259,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-49,real,wrong-result,fixed,"Deleting a table's totals row leaves ShowTotals True with no totals row, and ShowTotals = True then can't bring it back",unit:feature walk f9-49
 2026-12-10,feature_walk,f9-50,real,wrong-result,fixed,Cut onto cells with data validation or a conditional format takes the rule off them; Excel keeps the destination's rules on a cut (a copy removes them in both),unit:feature walk f9-50
 2026-12-10,feature_walk,f9-51,real,wrong-result,fixed,Merge gives the merged cell's data validation to its first cell only; Excel gives the first cell's rule to every cell of the merge,python:test_excel_macros (measured: SpecialCells finds a merged cell whole; the rule stays on its first cell)
-2026-12-10,feature_walk,f9-52,real,wrong-result,open,Application.Goto to a cell or name on a hidden sheet switches to another sheet; Excel raises and stays,
+2026-12-10,feature_walk,f9-52,real,wrong-result,fixed,Application.Goto to a cell or name on a hidden sheet switches to another sheet; Excel raises and stays,python:test_round12_bugs.test_goto_a_hidden_sheet_raises_and_stays
 2026-12-10,feature_walk,f10-1,real,wrong-result,open,Format Cells > Number: Tab from the Category list never reaches Decimal places (keyboard can't set decimals),
 2026-12-10,feature_walk,f10-2,real,wrong-result,open,Right-click 8-9 px inside a selected chart's edge opens the cell menu of the cell behind it (chart deselected),
 2026-12-10,feature_walk,f10-4,real,wrong-result,open,Enter in an open drop-down list inside a dialog presses the dialog's OK instead of picking the item,

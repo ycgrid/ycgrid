@@ -1169,6 +1169,12 @@ def _filter_rect(rng):
         if list_._areas[0] == a and rng.Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
             raise ApplicationDefinedError("AutoFilter method of Range class failed: there is no data around the cell")
         return list(list_._areas[0])
+    # cells that hold nothing at all take no filter (Excel 16, measured 2026-12-10: A10:C12 under a list, or row 7 and row 9
+    # under it, raise "This can't be applied to the selected range."; feature walks f8-34, f9-29 put buttons there)
+    from . import excel
+
+    if not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
+        raise ApplicationDefinedError("This can't be applied to the selected range. Select a single cell in a range and try again.")
     return list(a)
 
 

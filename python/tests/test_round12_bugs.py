@@ -479,6 +479,66 @@ class Round12Test(unittest.TestCase):
         finally:
             win.FreezePanes = False
 
+    def test_autofilter_over_empty_cells_raises(self):
+        # feature walks f8-34, f9-29: Excel 16 (measured 2026-12-10) refuses a filter over cells that hold nothing (A10:C12
+        # under a list, the empty row 7 under it); over the list with empty cells around it the filter is cut to the data
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["h1", "h2", "h3"], ["a", 1, 2], ["b", 3, 4], ["c", 5, 6]]
+        with self.assertRaises(excel.YcError):
+            ws.Range("A10:C12").AutoFilter()
+        with self.assertRaises(excel.YcError):
+            ws.Range("7:7").AutoFilter(Field=3, Criteria1=1)
+        self.assertFalse(ws.AutoFilterMode)
+        ws.Range("A1:D6").AutoFilter()
+        self.assertTrue(ws.AutoFilterMode)
+
+    def test_goto_a_hidden_sheet_raises_and_stays(self):
+        # feature walk f9-52: Excel 16 (measured 2026-12-10) raises and keeps the active sheet
+        from yc import excel
+
+        ws = self.ws
+        hidden = excel.Worksheets.Add(After=ws)
+        hidden.Name = "Gh_b" + str(ws.Index)
+        ws.Activate()
+        hidden.Visible = excel.xlSheetHidden
+        try:
+            with self.assertRaises(excel.YcError):
+                excel.Application.Goto(hidden.Range("B2"))
+            self.assertEqual(excel.ActiveSheet.Name, ws.Name)
+        finally:
+            hidden.Visible = excel.xlSheetVisible
+            ws.Activate()
+
+    def test_add_comment_asks_only_the_first_area(self):
+        # feature walk f9-41: Excel 16 (measured 2026-12-10) puts the note on E2 of E2,G4:G5; D1:D2 raises
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("E2,G4:G5").AddComment("note")
+        self.assertEqual(ws.Comments.Count, 1)
+        self.assertEqual(ws.Comments(1).Parent.Address, "$E$2")
+        with self.assertRaises(excel.YcError):
+            ws.Range("D1:D2").AddComment("x")
+
+    def test_names_of_the_workbook_give_the_active_sheets_own_name_first(self):
+        # feature walk f9-12: Excel 16 (measured 2026-12-10) gives the sheet's own name while that sheet is active, the
+        # workbook's from another sheet
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = 2
+        nm = "dup_" + str(ws.Index)
+        excel.ActiveWorkbook.Names.Add(Name=nm, RefersTo=f"='{ws.Name}'!$A$1")
+        ws.Names.Add(Name=nm, RefersTo=f"='{ws.Name}'!$A$2:$A$3")
+        self.assertIn("$A$2:$A$3", excel.ActiveWorkbook.Names(nm).RefersTo)
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            self.assertIn("$A$1", excel.ActiveWorkbook.Names(nm).RefersTo)
+        finally:
+            ws.Activate()
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
