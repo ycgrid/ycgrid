@@ -132,9 +132,9 @@ class FormatsTest(unittest.TestCase):
         # a "-" zero section was taken for accounting's and got a ?
         self.assertEqual(self.decimals('#,##0.00;-#,##0.00;"-"', -1234.5678, 1), '#,##0.000;-#,##0.000;"-"')
         self.assertEqual(self.decimals('0.00;-0.00;"zero"', 5, 1), '0.000;-0.000;"zero"')
-        # accounting's own zero section still follows the decimals
+        # accounting's own zero section stays too: only the number sections change (Excel 16, measured 2026-12-10, f4-4)
         self.assertEqual(self.decimals('_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)', 5, -1),
-                         '_($* #,##0.0_);_($* (#,##0.0);_($* "-"?_);_(@_)')
+                         '_($* #,##0.0_);_($* (#,##0.0);_($* "-"??_);_(@_)')
 
     def test_decimals_on_general_follow_what_general_shows(self):
         # E notation stays E notation; no decimals to take away and text keep General

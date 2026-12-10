@@ -74,7 +74,9 @@ def sheet_filter(ws):
 
 def sheet_table(ws):
     put(ws, LIST)
-    ws.ListObjects.Add(1, ws.Range("A1:D6"), MISSING, 1)
+    # the case's table is Table1, as in the new workbook Excel measured each case in: YCGrid's replay makes every case's
+    # table in one workbook, whose default names count on (feature walk f8-23)
+    ws.ListObjects.Add(1, ws.Range("A1:D6"), MISSING, 1).Name = "Table1"
 
 
 def sheet_arrays(ws):

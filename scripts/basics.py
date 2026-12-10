@@ -520,6 +520,8 @@ ALLOWED = [
      "Replace All reports what it replaced, or that it found nothing, as Excel's Find and Replace does (Alt+A reached the ribbon behind the dialog before)"),
     ("rules", "*", r"must enter a (whole )?number|outside the allowed range|doesn't match", "a value the cell's data validation refuses: Excel stops it too"),
     ("*", "sort_asc", r"can't be applied to the selected range", "Sort on an empty cell: Excel's own message"),
+    ("*", "sort_asc", r"part of an array",
+     "Sort over a list holding a dynamic array's spill: Excel 16 refuses (measured 2026-12-10, feature walk f2-26)"),
     ("*", "sort_asc", r"shift cells in a table",
      "Sort over cells that meet a table they aren't inside: Excel 16 refuses Range.Sort and the Sort A to Z button there (measured 2026-11-21: tblrange_ cases; ExecuteMso over row 3 crossing a table fails)"),
     ("used_to_end*", "*", r"can't shift nonblank cells off of the worksheet",
