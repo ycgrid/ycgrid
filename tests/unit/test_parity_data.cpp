@@ -1541,3 +1541,30 @@ TEST_CASE("feature walk f4-1: what a person formats on a filtered list leaves it
   t.d.HideCols(sh, 1, 3, true);  // every selected column hidden: the selection itself
   CHECK(yc::engine::FilterVisibleCells(*t.d.S(sh), {yctest::Doc::Range("B2:C6")}) == std::vector<yc::core::Rect>{yctest::Doc::Range("B2:C6")});
 }
+
+TEST_CASE("feature walks f8-4, f1-20: Remove Duplicates on a filtered list shrinks the filter and filters again") {
+  // Excel 16, measured 2026-12-10: Sym/Qty x 1, y 2, x 1, z 3, x 4 filtered on x; Remove Duplicates by Sym leaves x, y, z,
+  // the filter's range A1:B4, rows 3 and 4 (y, z) hidden and row 2 shown
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[][2] = {{"Sym", "Qty"}, {"x", "1"}, {"y", "2"}, {"x", "1"}, {"z", "3"}, {"x", "4"}};
+  for (int i = 0; i < 6; ++i) {
+    t.Set(("A" + std::to_string(i + 1)).c_str(), rows[i][0]);
+    t.Set(("B" + std::to_string(i + 1)).c_str(), rows[i][1]);
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:B6")));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"x"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  REQUIRE(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.RemoveDuplicates(sh, yctest::Doc::Range("A1:B6"), {0}, true) == 2);
+  CHECK(t.d.S(sh)->autofilter->range == yctest::Doc::Range("A1:B4"));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.S(sh)->rows->IsHidden(3));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(4));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(5));
+}

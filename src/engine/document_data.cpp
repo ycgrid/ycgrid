@@ -287,6 +287,19 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     wb_.dirty = true;
   }
   move_notes();
+  // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
+  // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
+  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20)
+  if (removed) {
+    const Sheet* fs = S(sheet);
+    if (fs && fs->autofilter->on && fs->autofilter->range.r0 < first && fs->autofilter->range.r1 >= rect.r1 &&
+        fs->autofilter->range.c0 <= rect.c1 && rect.c0 <= fs->autofilter->range.c1) {
+      NoteTouched();
+      auto& af = M(sheet)->autofilter.mut();
+      af.range.r1 = std::max(af.range.r0, af.range.r1 - std::min(removed, af.range.r1 - af.range.r0));
+      ApplyAutoFilter(sheet);
+    }
+  }
   return removed;
 }
 
