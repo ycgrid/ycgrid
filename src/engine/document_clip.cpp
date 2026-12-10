@@ -3229,7 +3229,7 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   // an array formula entered with Ctrl+Shift+Enter in the list, whole or in part: Excel 16 sorts nothing (measured
   // 2026-11-20: G:G, G2:G4 or A1:G4 over G2:G4's array raise). Whole, its cells were sorted as values and the array
   // moved with its references shifted (=B1:B3*2 in G1). An array of one cell is sorted as a cell (measured)
-  if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true)) return;
+  if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true) || RefuseSpillRearrange(sheet, rect)) return;
   const ClipData data = Copy(sheet, rect);
   if (data.rows == 0) return;
   const auto cf_before = s->cond_formats;  // copy on write: cheap

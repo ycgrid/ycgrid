@@ -146,6 +146,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
       return 0;
     }
   }
+  if (RefuseSpillRearrange(sheet, Rect{first, rect.c0, rect.r1, rect.c1})) return 0;
   // the columns that hold something in the rows compared: an empty cell's key is the same in every row, so only those
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
   // Over the whole sheet with a value in XFD1048576 every row was compared and copied across 16,384 columns (17

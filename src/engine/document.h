@@ -1546,6 +1546,7 @@ class Document : public formula::SheetResolver {
   bool RefusePartOfArray(uint32_t sheet, const Rect& cells);
   // ... and Paste Special with an operation over any of one (it can't combine an array cell by cell)
   bool RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool multi_cell_only = false);
+  bool RefuseSpillRearrange(uint32_t sheet, const Rect& cells);  // Sort / Remove Duplicates over a dynamic array's spill
   // ... and inserting or deleting rows (rows) or columns through it: count lines at `at`, within band's columns
   // (rows) or rows (columns) when band is given (Insert / Delete with a shift)
   bool RefuseArrayShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band);

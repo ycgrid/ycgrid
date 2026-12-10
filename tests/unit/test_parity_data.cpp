@@ -1498,3 +1498,24 @@ TEST_CASE("feature walk f2-22: a dynamic array copied or filled with its anchor 
     CHECK(u.N("I7") == 3);
   }
 }
+
+TEST_CASE("feature walk f2-26: Sort and Remove Duplicates over a dynamic array's spill change nothing") {
+  // Excel 16, measured 2026-12-10: both raise "You can't change part of an array."; YCGrid sorted the spilled values
+  // into constants and the formula was gone
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("I2", "=SEQUENCE(3)"));
+  for (const char* a : {"H2", "H3", "H4"}) t.Set(a, std::string(1, a[1]));
+  t.d.Recalc();
+  const uint32_t b0 = t.d.protect_blocks();
+  t.d.Sort(sh, yctest::Doc::Range("H2:I4"), {yc::engine::SortKey{7, true}}, false);
+  CHECK(t.F("I2") == "=SEQUENCE(3)");
+  CHECK(t.N("H2") == 2);
+  t.Set("H1", "k");
+  t.Set("I1", "v");
+  t.Set("H4", "2");
+  CHECK(t.d.RemoveDuplicates(sh, yctest::Doc::Range("H1:I4"), {7}, true) == 0);
+  CHECK(t.F("I2") == "=SEQUENCE(3)");
+  CHECK(t.N("H4") == 2);
+  CHECK(t.d.protect_blocks() > b0);
+}
