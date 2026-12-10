@@ -2385,3 +2385,29 @@ TEST_CASE("feature walk f6-3: an error in a regression's data or IRR's values is
     CHECK(t.N(("F" + std::to_string(i + 1)).c_str()) == want[i]);
   }
 }
+
+TEST_CASE("feature walks f6-13, f6-14: AVERAGEIF grows its average range as SUMIF, the *IFS want ranges of one size (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* a[] = {"1", "2", "3", "", "5"};
+  for (int i = 0; i < 5; ++i) {
+    if (*a[i]) REQUIRE(t.Set(("A" + std::to_string(i + 1)).c_str(), a[i]));
+    if (*a[i]) REQUIRE(t.Set(("B" + std::to_string(i + 1)).c_str(), std::to_string((i + 1) * 10)));
+  }
+  REQUIRE(t.Set("D1", "=AVERAGEIF(A1:A5,\">1\",B1)"));
+  REQUIRE(t.Set("D2", "=AVERAGEIF(A1:A5,\">1\",B2)"));
+  REQUIRE(t.Set("D3", "=AVERAGEIF(A1:A5,\">1\",B1:B2)"));
+  REQUIRE(t.Set("D4", "=MAXIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D5", "=MINIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D6", "=AVERAGEIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D7", "=MAXIFS(B1:B5,A1:E1,\">0\")"));
+  REQUIRE(t.Set("D8", "=MAXIFS(B1:B5,A1:A5,\">0\")"));
+  t.d.Recalc();
+  CHECK(std::fabs(t.N("D1") - 100.0 / 3) < 1e-9);
+  CHECK(t.N("D2") == 30);
+  CHECK(std::fabs(t.N("D3") - 100.0 / 3) < 1e-9);
+  CHECK(t.T("D4") == "#VALUE!");
+  CHECK(t.T("D5") == "#VALUE!");
+  CHECK(t.T("D6") == "#VALUE!");
+  CHECK(t.T("D7") == "#VALUE!");
+  CHECK(t.N("D8") == 50);
+}
