@@ -650,6 +650,8 @@ class Document : public formula::SheetResolver {
   bool RefuseFormatDims(uint32_t sheet, bool cols) { return Refuse(sheet, nullptr, cols ? Allow::FormatColumns : Allow::FormatRows); }
   // whether a write to these cells would be refused (protection, arrays, read-only mode), counted as a refusal
   bool RefuseCells(uint32_t sheet, const Rect& cells) { return Refuse(sheet, &cells); }
+  // a format of the sheet's cells that their locks don't govern (a conditional format): what AllowFormattingCells lets in
+  bool RefuseFormatCells(uint32_t sheet) { return Refuse(sheet, nullptr, Allow::FormatCells); }
   // Excel's Standard Width (Home > Format > Default Width, Worksheet.StandardWidth): every column not sized by hand
   void SetStandardWidth(uint32_t sheet, int32_t px);
   void HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden);

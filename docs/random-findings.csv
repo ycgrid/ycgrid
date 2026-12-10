@@ -1214,7 +1214,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-38,real,wrong-result,open,Sort with SortMethod:=xlPinYin (Sort Options > phonetic order) sorts Chinese names by strokes; Taiwan's Excel sorts them by Zhuyin,
 2026-12-10,feature_walk,f8-39,real,wrong-result,open,AutoFilter from the empty cell above a list stops before the list's last rows when they are a merged cell,
 2026-12-10,feature_walk,f8-40,real,wrong-result,open,ListObjects.Add() over a list with a merged cell that sticks out past it and a formula column guesses no header row; Excel guesses one,
-2026-12-10,feature_walk,f8-42,real,wrong-result,open,ListRows(i).Delete on a filtered table deletes the row; Excel refuses while the table is filtered,
+2026-12-10,feature_walk,f8-42,real,wrong-result,fixed,ListRows(i).Delete on a filtered table deletes the row; Excel refuses while the table is filtered,python:test_round12_bugs.test_list_row_delete_on_a_filtered_table_raises
 2026-12-10,feature_walk,f8-43,real,wrong-result,open,AutoFilter on a list beside a merged whole-column cell that holds a value filters whole columns (A:E); Excel stops at the data (A1:E6),
 2026-12-10,feature_walk,f9-1,real,wrong-result,fixed,"Range(""name"") of a union name (several areas) gives only its first area: Select, Value, Goto act on one cell",python:test_excel_macros (measured union names)
 2026-12-10,feature_walk,f9-2,real,refusal,open,Worksheet.Protect(Contents:=False) protects the cells anyway: ProtectContents reads True and every write is refused,
@@ -1234,7 +1234,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-19,real,cosmetic,open,Move / Copy After the last sheet when that sheet is hidden puts the sheet after it; Excel puts it before the hidden sheet,
 2026-12-10,feature_walk,f9-20,real,wrong-result,open,"CELL(""address"", OtherSheet!B2) names the workbook ""[Book]"" instead of its name; CELL(""filename"") of an unsaved workbook isn't empty",
 2026-12-10,feature_walk,f9-21,real,cosmetic,open,Hyperlinks.Add over a range (Anchor A1:B2) links only its first cell,
-2026-12-10,feature_walk,f9-22,real,wrong-result,open,Range.AutoFilter / ShowAllData from code on a sheet protected with AllowFiltering filter it; Excel's object model refuses,
+2026-12-10,feature_walk,f9-22,real,wrong-result,fixed,Range.AutoFilter / ShowAllData from code on a sheet protected with AllowFiltering filter it; Excel's object model refuses,python:test_round12_bugs.test_code_cannot_filter_a_protected_sheet_that_only_allows_filtering
 2026-12-10,feature_walk,f9-23,real,wrong-result,fixed,Cells inserted (shift down) through a table's data rows and past its sides go in; Excel refuses (deleting the same cells is refused in both),unit:feature walk f9-23
 2026-12-10,feature_walk,f9-24,real,refusal,open,An AllowEditRange over several areas keeps only its first area: writes to the other areas are refused on the protected sheet,
 2026-12-10,feature_walk,f9-26,real,cosmetic,open,"AllowEditRanges: a second range with the same title is added, and a range whose cells were all deleted disappears",
@@ -1252,7 +1252,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-41,real,refusal,fixed,AddComment on several areas whose first area is one cell raises in YCGrid; Excel puts the note on that cell,python:test_round12_bugs.test_add_comment_asks_only_the_first_area
 2026-12-10,feature_walk,f9-42,real,wrong-result,open,A rule cut to another sheet keeps pointing at the old sheet's cells (=Src!$C$1:$C$2); Excel's keeps its text and reads the new sheet,
 2026-12-10,feature_walk,f9-43,real,cosmetic,open,"The window's ScrollRow after rows are inserted in frozen rows, or hidden / shown around it, stays put; Excel moves it",
-2026-12-10,feature_walk,f9-44,real,refusal,open,"On a sheet protected with AllowFormattingCells, Font.Size and FormatConditions.Add are refused; Excel allows both",
+2026-12-10,feature_walk,f9-44,real,refusal,fixed,"On a sheet protected with AllowFormattingCells, Font.Size and FormatConditions.Add are refused; Excel allows both",python:test_round12_bugs.test_a_sheet_that_allows_formatting_cells_takes_a_font_size_and_a_rule
 2026-12-10,feature_walk,f9-45,real,wrong-result,open,Moving a sheet onto its own place (Move After itself) drops it from a two-sheet 3D reference,
 2026-12-10,feature_walk,f9-46,real,cosmetic,open,ListObjects.Add() from a selection with an empty column at its edge leaves that column out; Excel makes the table over the whole selection,
 2026-12-10,feature_walk,f9-48,real,wrong-result,fixed,Cells deleted with a shift left that start inside a rule's range and reach past its edge take the rule off the cells that shift in; Excel keeps the rule's rectangle,unit:feature walks f9-48, f2-25; python:test_excel_macros (20 measured layouts)

@@ -3725,6 +3725,11 @@ class ListRow:
         return self._t.DataBodyRange.Rows(self._i + 1)
 
     def Delete(self):  # noqa: N802
+        # refused while the table's filter hides rows, a shown row too (Excel 16, measured 2026-12-10; feature walk f8-42
+        # deleted rows nobody could see)
+        af = _rq("af.get", sheet=self._t._sheet, table=self._t._id)
+        if af and af.get("on") and af.get("hidden_rows", 0) > 0:
+            raise ApplicationDefinedError("Delete method of ListRow class failed: the table is filtered")
         _rq("table.row", sheet=self._t._sheet, id=self._t._id, add=False, pos=self._i)
 
 
@@ -7728,6 +7733,9 @@ class Worksheet:
         """Shows the rows a filter hides; raises when there is none to show, as Excel."""
         if not self.FilterMode:
             raise ApplicationDefinedError("ShowAllData method of Worksheet class failed: no filter hides rows")
+        from . import rules
+
+        rules.refuse_code_filter(self._id)
         own = self._active_table_filter()
         if own is not None:
             own.ShowAllData()

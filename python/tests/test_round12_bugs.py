@@ -539,6 +539,73 @@ class Round12Test(unittest.TestCase):
         finally:
             ws.Activate()
 
+    def test_list_row_delete_on_a_filtered_table_raises(self):
+        # feature walk f8-42: Excel 16 (measured 2026-12-10) refuses ListRows(i).Delete while the table's filter hides rows
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:B5").Value = [["Sym", "Qty"], ["a", 1], ["b", 2], ["c", 3], ["d", 4]]
+        lo = ws.ListObjects.Add(1, ws.Range("A1:B5"), None, 1)
+        lo.Range.AutoFilter(Field=2, Criteria1=">2")
+        for i in (1, 3):
+            with self.assertRaises(excel.YcError):
+                lo.ListRows(i).Delete()
+        self.assertEqual(lo.ListRows.Count, 4)
+        lo.Range.AutoFilter(Field=2)
+        lo.ListRows(1).Delete()
+        self.assertEqual(lo.ListRows.Count, 3)
+
+    def test_code_cannot_filter_a_protected_sheet_that_only_allows_filtering(self):
+        # feature walk f9-22: Excel 16 (measured 2026-12-10) refuses Range.AutoFilter and ShowAllData from code on a sheet
+        # protected with AllowFiltering; UserInterfaceOnly lets code in
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Value = "h"
+        ws.Range("A2:A4").Value = 3
+        ws.Range("A3").Value = 1
+        ws.Range("A1:A4").AutoFilter()
+        ws.Protect(AllowFiltering=True)
+        try:
+            with self.assertRaises(excel.YcError):
+                ws.Range("A1:A4").AutoFilter(Field=1, Criteria1="3")
+            self.assertFalse(ws.Rows(3).Hidden)
+        finally:
+            ws.Unprotect()
+        ws.Protect(AllowFiltering=True, UserInterfaceOnly=True)
+        try:
+            ws.Range("A1:A4").AutoFilter(Field=1, Criteria1="3")
+            self.assertTrue(ws.Rows(3).Hidden)
+            ws.ShowAllData()
+            self.assertFalse(ws.Rows(3).Hidden)
+        finally:
+            ws.Unprotect()
+
+    def test_a_sheet_that_allows_formatting_cells_takes_a_font_size_and_a_rule(self):
+        # feature walk f9-44: Excel 16 (measured 2026-12-10) takes Font.Size and FormatConditions.Add under
+        # AllowFormattingCells; Validation.Add stays refused
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C3").Value = 1
+        ws.Protect(AllowFormattingCells=True)
+        try:
+            ws.Range("A1").Font.Size = 20
+            self.assertEqual(ws.Range("A1").Font.Size, 20)
+            ws.Range("A2").FormatConditions.Add(Type=1, Operator=5, Formula1="0")
+            self.assertEqual(ws.Range("A2").FormatConditions.Count, 1)
+            with self.assertRaises(excel.YcError):
+                ws.Range("A3").Validation.Add(Type=1, AlertStyle=1, Operator=1, Formula1="0", Formula2="9")
+        finally:
+            ws.Unprotect()
+        ws.Protect()
+        try:
+            with self.assertRaises(excel.YcError):
+                ws.Range("B1").Font.Size = 20
+            self.assertEqual(ws.Range("B1").Font.Size, 11)
+        finally:
+            ws.Unprotect()
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

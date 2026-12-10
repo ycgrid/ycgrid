@@ -3703,11 +3703,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const bool has_numfmt = pr.Has("numfmt");
       const std::string nf = pr.GetStr("numfmt");
       const uint32_t numfmt_id = has_numfmt ? (nf == "General" || nf.empty() ? 0 : tbl.InternString(nf)) : 0;
+      const uint32_t refused_before = d.protect_blocks();
       for (const Rect& r : areas) {
         d.ModifyStyle(sheet, r, [&](model::Style& x) {
           ApplyStyleProps(x, pr, font_id, has_numfmt, numfmt_id);
         });
       }
+      const bool styled = d.protect_blocks() == refused_before;
+      // what the format does to the rows and columns that size themselves is part of the format: a sheet that allows
+      // formatting cells and not rows takes a bigger font (Excel 16, measured 2026-12-10: Font.Size = 20 under
+      // AllowFormattingCells; feature walk f9-44 refused it for the row it grew), as a typed entry's widening is
+      struct EntryFormat {
+        Document& doc;
+        bool was;
+        ~EntryFormat() { doc.entry_format = was; }
+      } entry_guard{d, d.entry_format};
+      d.entry_format = styled;
       for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
       // a bigger font grows rows without a height of their own, empty cells too (SetFontSize, the ribbon's)

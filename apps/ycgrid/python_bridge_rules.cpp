@@ -382,7 +382,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     MV out = eng.Call([&](Document& d) {
       model::CfRule c;
       ApplyCf(c, *rule);
-      if (c.ranges.empty() || d.RefuseProtectedSheet(sheet)) return MV();
+      // a protected sheet takes a rule when it allows formatting cells, locked cells too (Excel 16, measured 2026-12-10:
+      // FormatConditions.Add under AllowFormattingCells; feature walk f9-44 refused it)
+      if (c.ranges.empty() || d.RefuseFormatCells(sheet)) return MV();
       const core::CellPos at{c.ranges.front().r0, c.ranges.front().c0};
       if (names_table(d, c.formula1, at) || names_table(d, c.formula2, at)) {
         refused_table_ref = true;

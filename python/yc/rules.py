@@ -1051,8 +1051,20 @@ def _check_dv(rule: dict):
 _TOP = {3: (True, False), 4: (False, False), 5: (True, True), 6: (False, True)}
 
 
+def refuse_code_filter(sheet: int) -> None:
+    """A protected sheet's filter isn't code's to change, AllowFiltering or not: that lets a person use the buttons. Only
+    UserInterfaceOnly lets code in (Excel 16, measured 2026-12-10: Range.AutoFilter and ShowAllData raise; feature walk
+    f9-22 filtered)."""
+    from .errors import ProtectedError
+
+    p = _rq("protect.get", sheet=sheet)
+    if p and p.get("on") and not p.get("ui_only"):
+        raise ProtectedError("You can't use this command on a protected sheet.")
+
+
 def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None, VisibleDropDown=True):
     sheet = rng._sheet
+    refuse_code_filter(sheet)
     a0 = rng._areas[0]
     # a table holding the range: its own filter (the Filter Button turned on when it is off), and without arguments its
     # Filter Button on or off; elsewhere the sheet's AutoFilter, which a table's buttons never are (Excel 16, measured
@@ -1199,6 +1211,7 @@ class AutoFilter:
         return self._get()["hidden_rows"] > 0
 
     def ShowAllData(self):  # noqa: N802
+        refuse_code_filter(self._sheet)
         _rq("af.show_all", sheet=self._sheet, table=self._table)
 
     def ApplyFilter(self):  # noqa: N802
