@@ -171,6 +171,29 @@ TEST_CASE("Excel's random cases (rand_*): a sort moves formulas as a copy, but r
   CHECK(t.F("I3") == "=SUM(A1:A2)");
 }
 
+TEST_CASE("feature walks f3-3, f8-5: Remove Duplicates compares General numbers by their exact values") {
+  // Excel 16, measured 2026-12-10: =0.1+0.2 and 0.3 are two, =1/3 and 0.333333333333333 too; =0.3 and 0.3 are one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "v");
+  t.Set("A2", "=0.1+0.2");
+  t.Set("A3", "0.3");
+  t.Set("A4", "=0.3");
+  t.Set("A5", "=1/3");
+  t.Set("A6", "0.333333333333333");
+  t.Set("A7", "=1+2^-48");
+  t.Set("A8", "1");
+  t.d.Recalc();
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 7, 0}, {0}, true) == 1);
+  CHECK(t.F("A2") == "=0.1+0.2");
+  CHECK(t.T("A3") == "0.3");
+  CHECK(t.F("A4") == "=1/3");
+  CHECK(t.N("A5") == 0.333333333333333);
+  CHECK(t.F("A6") == "=1+2^-48");
+  CHECK(t.T("A7") == "1");
+  CHECK(t.T("A8") == "");
+}
+
 TEST_CASE("feature walk f3-1: a sort cuts a range at the edge by its ends' places, not their written order") {
   // Excel 16, measured 2026-12-10 (data_diff seed 950): =SUM($A$1:A1) moved up a row is =SUM($A$1:A1), not #REF!
   yctest::Doc t;

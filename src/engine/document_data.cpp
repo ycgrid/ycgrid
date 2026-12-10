@@ -40,9 +40,13 @@ void CarryKeptLinks(const ClipData& all, const std::vector<uint32_t>& keep, Clip
 // text "1" or #N/A and the text "#N/A" are not (Excel 16, measured)
 void ValueKey(const Value& v, std::string_view numfmt, std::string& k) {
   k += v.IsNumeric() ? 'n' : (v.IsString() || v.IsBool()) ? 's' : v.IsError() ? 'e' : '_';
-  // in General every digit counts, not the eleven characters shown (10 and 10.0000000001 are two, measured: the second
-  // row was deleted)
-  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) k += formula::NumberToText(v.number());
+  // in General the exact value counts, not the eleven characters shown nor 15 digits (10 and 10.0000000001 are two,
+  // =0.1+0.2 and 0.3 too, =1/3 and 0.333333333333333 too: Excel 16, measured 2026-12-10, feature walks f3-3, f8-5)
+  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.17g", v.number() == 0 ? 0.0 : v.number());
+    k += buf;
+  }
   else if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
   k += '\x1f';
 }
