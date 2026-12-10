@@ -1457,3 +1457,20 @@ TEST_CASE("feature walk f8-22: Range.Sort over a table and empty cells past it i
   t.d.Sort(t.sheet(), Rect{0, 0, 4, 2}, {k}, true);  // A1:C5: exactly the table with its totals row
   CHECK(t.N("B2") == 3);
 }
+
+TEST_CASE("feature walk f9-49: deleting a table's totals row turns its totals off, and turning them on brings the row back (Excel 16, measured 2026-12-10)") {
+  for (const bool cells : {false, true}) {
+    yctest::Doc t;
+    const uint32_t id = SalesTable(t);  // A1:C4
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));  // totals in row 5
+    CAPTURE(cells);
+    if (cells) t.d.DeleteCells(t.sheet(), Rect{4, 0, 4, 2}, true);  // A5:C5 deleted up
+    else t.d.DeleteRows(t.sheet(), 4, 1);
+    CHECK_FALSE(TableOf(t, id).totals);
+    CHECK(TableOf(t, id).range == Rect{0, 0, 3, 2});
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    t.d.Recalc();
+    CHECK(TableOf(t, id).range == Rect{0, 0, 4, 2});
+    CHECK(!t.F("C5").empty());
+  }
+}

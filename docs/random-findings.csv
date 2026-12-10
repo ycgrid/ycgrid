@@ -1256,7 +1256,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-45,real,wrong-result,open,Moving a sheet onto its own place (Move After itself) drops it from a two-sheet 3D reference,
 2026-12-10,feature_walk,f9-46,real,cosmetic,open,ListObjects.Add() from a selection with an empty column at its edge leaves that column out; Excel makes the table over the whole selection,
 2026-12-10,feature_walk,f9-48,real,wrong-result,open,Cells deleted with a shift left that start inside a rule's range and reach past its edge take the rule off the cells that shift in; Excel keeps the rule's rectangle,
-2026-12-10,feature_walk,f9-49,real,wrong-result,open,"Deleting a table's totals row leaves ShowTotals True with no totals row, and ShowTotals = True then can't bring it back",
+2026-12-10,feature_walk,f9-49,real,wrong-result,fixed,"Deleting a table's totals row leaves ShowTotals True with no totals row, and ShowTotals = True then can't bring it back",unit:feature walk f9-49
 2026-12-10,feature_walk,f9-50,real,wrong-result,open,Cut onto cells with data validation or a conditional format takes the rule off them; Excel keeps the destination's rules on a cut (a copy removes them in both),
 2026-12-10,feature_walk,f9-51,real,wrong-result,open,Merge gives the merged cell's data validation to its first cell only; Excel gives the first cell's rule to every cell of the merge,
 2026-12-10,feature_walk,f9-52,real,wrong-result,open,Application.Goto to a cell or name on a hidden sheet switches to another sheet; Excel raises and stays,

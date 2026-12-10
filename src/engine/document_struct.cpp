@@ -1126,6 +1126,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       }
       model::Table nt = t;
       nt.range = r2;
+      // its totals row deleted (the row, or its cells shifted up across its width): the table has no totals row, so
+      // ShowTotals reads False and setting it again brings the row back (Excel 16, measured 2026-12-10; feature walk
+      // f9-49 kept the flag on without the row)
+      if (rows && delta < 0 && t.totals && t.range.r1 >= at && int64_t{t.range.r1} < int64_t{at} - delta &&
+          (!band || (band->c0 <= t.range.c0 && band->c1 >= t.range.c1))) {
+        nt.totals = false;
+      }
       shift_hidden(nt.filter.hidden);
       shift_fields(nt.filter, t.range, r2);
       // its columns deleted (whole columns, or cells shifted left across all its rows): their entries go, so the
