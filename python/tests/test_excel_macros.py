@@ -79,7 +79,7 @@ class _Macros:
                     bad.append(" ; ".join(case["lines"])[-220:] + "\n    " + "\n    ".join(diffs[:5]))
         finally:
             proc.kill()
-            proc.wait(10)
+            proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
         self.assertEqual(bad, [], "\n" + "\n".join(bad))
 
 

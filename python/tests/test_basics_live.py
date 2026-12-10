@@ -29,7 +29,7 @@ class BasicsLiveTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
     def setUp(self):
         from yc import excel
@@ -265,7 +265,7 @@ class SecondWindowTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
     def keys(self, script, timeout=20):
         return self.conn.request("ui.input", {"script": script + "|w:2", "timeout_ms": int(timeout * 1000)}, timeout=timeout + 20)
