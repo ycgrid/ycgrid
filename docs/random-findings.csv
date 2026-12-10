@@ -1179,7 +1179,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f7-21,real,wrong-result,open,"Out-of-range formatting values are taken or clamped silently where Excel raises (Font.Size 410 or 0.5, Borders Weight 5, LineStyle 99, alignment 99, a 40-letter font name), and Font.Size reads back float noise (1.3 -> 1.",
 2026-12-10,feature_walk,f7-22,real,wrong-result,open,"Characters(...).Font on a number keeps a partly bold number (Excel bolds the whole cell), a new value after a partly bold text drops the bold (Excel keeps the first character's font), and Characters.Count needs parenthes",
 2026-12-10,feature_walk,f7-23,real,cosmetic,open,Full-width #N/A text typed into a cell becomes the error value #N/A where Excel keeps the text,
-2026-12-10,feature_walk,f8-2,real,wrong-result,open,Worksheet.FilterMode is False (and ShowAllData raises) when a filter criterion is set but hides no row,
+2026-12-10,feature_walk,f8-2,real,wrong-result,fixed,Worksheet.FilterMode is False (and ShowAllData raises) when a filter criterion is set but hides no row,python:test_excel_macros (measured FilterMode cases)
 2026-12-10,feature_walk,f8-3,real,wrong-result,open,"Advanced Filter defines no Criteria / Extract / _FilterDatabase names, so a later AdvancedFilter without CriteriaRange ignores the criteria Excel reuses",
 2026-12-10,feature_walk,f8-6,real,wrong-result,open,Setting a criterion on a new column of a filtered list re-applies the other columns' criteria to edited rows (Excel doesn't),
 2026-12-10,feature_walk,f8-9,real,wrong-result,fixed,A table's totals row gives Sum to a last column holding text; Excel gives Count,unit:feature walks f8-9, f1-36

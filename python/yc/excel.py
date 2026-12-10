@@ -7683,7 +7683,15 @@ class Worksheet:
         if own is not None:
             return bool(own.FilterMode)
         af = _rq("af.get", sheet=self._id)
-        return bool(af and (af["on"] and not af.get("table_owned") or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
+        if not af:
+            return False
+        # a criterion set is FilterMode, whether it hides a row or not (Excel 16, measured 2026-12-10: >0 over 1, 2, 3 reads
+        # True and ShowAllData works; feature walk f8-2 read False and the macro idiom If FilterMode Then ShowAllData
+        # left the criterion); an Advanced Filter in place while it hides rows
+        crit = any(c.get("kind", 0) != 0 for c in af.get("columns", []))
+        if af["on"] and not af.get("table_owned") and (crit or af["hidden_rows"] > 0):
+            return True
+        return bool(af.get("adv") and af["hidden_rows"] > 0)
 
     def _filtered(self):
         """Whether a filter on the sheet hides rows: its AutoFilter, an Advanced Filter or a table's."""
