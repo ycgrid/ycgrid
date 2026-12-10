@@ -1808,6 +1808,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Python's warnings are messages, not errors: the host sends them as `log` of kind `warning` (`warnings.showwarning`),
   which the Error Log keeps with its messages. Left on stderr, numpy's RuntimeWarning from a PY cell fed zeros was
   logged as an error (chaos seed 5111).
+- What a script gives a building block is checked twice: refused in Python with a YcError where it comes in, and
+  bounded in C++ where it is used, since a request can come past Python. A plot's fmt went to printf (`%s` read a
+  pointer), a colormap number indexed ImPlot's table, a bin count and ImPlot's Scott rule over a NaN overflowed: each
+  ended the trader's YCGrid (feature walks f12-8, f14-1, f14-2). A new number or text that reaches ImPlot, printf or
+  an index gets both checks, and a live test that sends it past Python.
 - The skill documents only what runs: check each member against `python/yc` and an event against a hidden YCGrid
   before writing it down, and mark planned ones (P2). An object that accepts any name (`__getattr__` returning a
   caller, `__setattr__` storing anything) hides a planned or misspelled member: refuse names it doesn't know, as
