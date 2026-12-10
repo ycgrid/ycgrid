@@ -1038,3 +1038,32 @@ TEST_CASE("feature walk f3-15: Consolidate's Sum and Average show an error among
     CHECK(t.N("E2") == (func == 0 ? 17 : func == 2 ? 8.5 : 2));
   }
 }
+
+TEST_CASE("feature walk f8-30: Consolidate with links writes a detail row for each row of a source that holds the label (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  const uint32_t s2 = t.d.AddSheet("Src2");
+  const char* a[4][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "2"}, {"a", "3"}};
+  for (int r = 0; r < 4; ++r) {
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 0, a[r][0]);
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 1, a[r][1]);
+  }
+  const char* b[3][2] = {{"Sym", "Qty"}, {"c", "10"}, {"a", "30"}};
+  for (int r = 0; r < 3; ++r) {
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 0, b[r][0]);
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 1, b[r][1]);
+  }
+  const uint32_t out = t.d.AddSheet("Out");
+  std::string err;
+  REQUIRE(t.d.Consolidate(out, 0, 0, {{s1, Rect{0, 0, 3, 1}}, {s2, Rect{0, 0, 2, 1}}}, 0, true, true, &err, true));
+  t.d.Recalc();
+  // label a: three linked rows (Src1 B2, Src1 B4, Src2 B3) and their total 34; b and c: one row each, =SUM(C2)
+  double a_total = -1;
+  std::string single;
+  for (uint32_t r = 0; r < 12; ++r) {
+    if (t.d.GetInputText(out, r, 0) == "a") a_total = t.d.S(out)->GetValue(r, 2).AsDouble();
+    if (t.d.GetInputText(out, r, 0) == "b") single = t.d.GetInputText(out, r, 2);
+  }
+  CHECK(a_total == 34);
+  CHECK(single.find(':') == std::string::npos);
+}

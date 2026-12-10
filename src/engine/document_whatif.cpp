@@ -625,14 +625,23 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   if (book.empty()) book = "Book1";
   const uint32_t first_val = lead + 1;  // the book column comes after the labels
   uint32_t out_rows = top_row ? 1 : 0;
-  for (size_t i = 0; i < row_labels.size(); ++i) {
-    std::vector<char> used(sources.size(), 0);
+  // one detail row for each row of a source that holds the label: a label repeated within one source has a row for each
+  // (Excel 16, measured 2026-12-10: a, 1 and a, 3 in one source are two linked rows; feature walk f8-30 kept the last
+  // and its total was short by the first)
+  auto source_rows = [&](size_t i, size_t si) {
+    std::set<uint32_t> rows;
     for (size_t j = 0; j < col_labels.size(); ++j) {
       auto it = cells.find({i, j});
       if (it == cells.end()) continue;
-      for (const Src& x : it->second) used[x.source] = 1;
+      for (const Src& x : it->second) {
+        if (x.source == si) rows.insert(x.r);
+      }
     }
-    out_rows += static_cast<uint32_t>(std::count(used.begin(), used.end(), 1)) + 1;
+    return rows;
+  };
+  for (size_t i = 0; i < row_labels.size(); ++i) {
+    for (size_t si = 0; si < sources.size(); ++si) out_rows += static_cast<uint32_t>(source_rows(i, si).size());
+    ++out_rows;
   }
   const Rect dest{dr, dc, dr + out_rows - 1, dc + first_val + static_cast<uint32_t>(col_labels.size()) - 1};
   if (Refuse(dest_sheet, &dest)) return false;
@@ -645,20 +654,18 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   for (size_t i = 0; i < row_labels.size(); ++i) {
     const uint32_t d0 = r;
     for (size_t si = 0; si < sources.size(); ++si) {
-      bool any = false;
-      for (size_t j = 0; j < col_labels.size(); ++j) {
-        auto it = cells.find({i, j});
-        if (it == cells.end()) continue;
-        for (const Src& x : it->second) {
-          if (x.source != si) continue;
-          const Sheet* xs = S(x.sheet);
-          std::string e;
-          SetFormula(dest_sheet, r, dc + first_val + static_cast<uint32_t>(j),
-                     (xs ? core::QuoteSheetName(xs->name) + "!" : std::string()) + core::CellA1(x.r, x.c, true, true), &e, kSrcUser);
-          any = true;
+      for (const uint32_t src_row : source_rows(i, si)) {
+        for (size_t j = 0; j < col_labels.size(); ++j) {
+          auto it = cells.find({i, j});
+          if (it == cells.end()) continue;
+          for (const Src& x : it->second) {
+            if (x.source != si || x.r != src_row) continue;
+            const Sheet* xs = S(x.sheet);
+            std::string e;
+            SetFormula(dest_sheet, r, dc + first_val + static_cast<uint32_t>(j),
+                       (xs ? core::QuoteSheetName(xs->name) + "!" : std::string()) + core::CellA1(x.r, x.c, true, true), &e, kSrcUser);
+          }
         }
-      }
-      if (any) {
         SetValue(dest_sheet, r, dc + lead, Value::String(book));
         ++r;
       }
@@ -669,7 +676,8 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       if (cells.find({i, j}) == cells.end() || d1 < d0) continue;
       const uint32_t c = dc + first_val + static_cast<uint32_t>(j);
       std::string e;
-      SetFormula(dest_sheet, r, c, fname + "(" + core::CellA1(d0, c) + ":" + core::CellA1(d1, c) + ")", &e, kSrcUser);
+      // one detail row is written as its cell, =SUM(C2), as Excel does
+      SetFormula(dest_sheet, r, c, fname + "(" + core::CellA1(d0, c) + (d1 > d0 ? ":" + core::CellA1(d1, c) : std::string()) + ")", &e, kSrcUser);
     }
     if (d1 >= d0) {
       GroupOutline(dest_sheet, true, d0, d1, true);

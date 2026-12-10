@@ -1203,7 +1203,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-27,real,refusal,fixed,"Range.Borders(xlTop / xlBottom / xlLeft / xlRight) raises ""Invalid border index""; Excel takes them",python:test_excel_macros (measured cases xlTop..xlRight)
 2026-12-10,feature_walk,f8-28,real,cosmetic,open,DisplayFormat.NumberFormat of a cell a conditional format gives a number format reads that format; Excel reads the cell's own,
 2026-12-10,feature_walk,f8-29,real,wrong-result,open,Remove Duplicates over a list with subtotals runs and breaks the subtotal formulas; Excel refuses,
-2026-12-10,feature_walk,f8-30,real,wrong-result,open,"Consolidate with CreateLinks drops a label's repeated rows within one source, so its total is wrong",
+2026-12-10,feature_walk,f8-30,real,wrong-result,fixed,"Consolidate with CreateLinks drops a label's repeated rows within one source, so its total is wrong",unit:feature walk f8-30
 2026-12-10,feature_walk,f8-31,real,wrong-result,open,ListObjects.Add() without a source takes a last row of totals into the table; Excel leaves it out,
 2026-12-10,feature_walk,f8-32,real,wrong-result,open,"Advanced Filter's CopyToRange with no field names (a filled cell, blank cells, an unknown name) copies anyway, over the cells there; Excel refuses",
 2026-12-10,feature_walk,f8-33,real,wrong-result,open,AutoFilter on a list an in-place Advanced Filter (Unique) filtered keeps the Advanced Filter's hidden rows; Excel starts from all rows,
