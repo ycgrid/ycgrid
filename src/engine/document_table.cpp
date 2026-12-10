@@ -670,6 +670,14 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
       }
     }
   }
+  // a range over a column's data rows grows with them, as when the table grows by a write under it (Excel 16, measured
+  // 2026-12-10: =SUM(B2:B4) beside the table is =SUM(B2:B6) after Resize to A1:B6; feature walk f8-10)
+  {
+    const uint32_t old_last = old.r1 - (before.totals ? 1 : 0), new_last = rect.r1 - (before.totals ? 1 : 0);
+    if (new_last > old_last && rect.r0 == old.r0) {
+      GrowRangesWithTable(sheet, old.r0, old_last, new_last, std::max(old.c0, rect.c0), std::min(old.c1, rect.c1), old.r0 + (before.header ? 1 : 0));
+    }
+  }
   RebuildAll();
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
@@ -1460,7 +1468,8 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
   }
 }
 
-void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1) {
+void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1,
+                                   int64_t from_data) {
   // Excel 16 (measured, tblgrow_refs_ cases): a range of two rows or more inside the table's columns, from its first
   // row on, ending at its last row grows to the new last row, $ or not, from any sheet and through a name (=SUM(B2:C3)
   // under B1:C3 is =SUM(B2:C4) once C4 is typed); one row (C3:C3), one cell (=C3), a range wider than the table
@@ -1475,6 +1484,9 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
     const int64_t ca = std::min(ref.c0.Resolve(origin.col), ref.c1.Resolve(origin.col));
     const int64_t cb = std::max(ref.c0.Resolve(origin.col), ref.c1.Resolve(origin.col));
     if (rb != int64_t{old_last} || ra >= rb || ra < int64_t{first} || ca < int64_t{c0} || cb > int64_t{c1}) return false;
+    // ListRows.Add and Resize grow only a range over the whole column's data: =SUM(B3:B4) of B2:B4 stays (Excel 16,
+    // measured 2026-12-10; feature walk f8-10), where a write under the table grows it
+    if (from_data >= 0 && ra != from_data) return false;
     hi->v = hi->abs ? int64_t{new_last} : int64_t{new_last} - origin.row;
     return true;
   };
@@ -1633,7 +1645,12 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(rows) ? (d.r0 <= d.r1 ? d.r1 + 1 : d.r0) : d.r0 + static_cast<uint32_t>(pos);
   const Rect band{at, t->range.c0, at, t->range.c1};
   const bool inside = at <= t->range.r1;
+  const Rect was = t->range;
   if (!InsertCells(sheet, band, true)) return false;  // refused: the formulas below went into the row it didn't make
+  // a row added after the last data row (above the totals row) grows the ranges over the column's data rows, as a
+  // write under the table does (Excel 16, measured 2026-12-10: =SUM(B2:B4) is =SUM(B2:B5) after ListRows.Add; feature
+  // walk f8-10); outside the table ResizeTable does it
+  if (inside && d.r0 <= d.r1 && at == d.r1 + 1) GrowRangesWithTable(sheet, was.r0, d.r1, at, was.c0, was.c1, d.r0);
   if (!inside) {
     const Table* t2 = TableById(sheet, id);
     if (t2) {

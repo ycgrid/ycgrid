@@ -1482,7 +1482,9 @@ class Document : public formula::SheetResolver {
   void AutoExpandTable(uint32_t sheet, const Rect& w, bool formula = false, bool keep_formats = false);
   // a table on `sheet` (columns c0..c1, first row first) grew down from its last row old_last to new_last: the ranges
   // that end at old_last inside it grow with it (cell formulas, names, rules, objects)
-  void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1);
+  // from_data: only a range from the column's first data row (ListRows.Add, Resize), not one from any row on (a write)
+  void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1,
+                           int64_t from_data = -1);
 
  public:
   // Extend data range formats and formulas (Application.ExtendList), after a value typed at (r, c) in the row under a

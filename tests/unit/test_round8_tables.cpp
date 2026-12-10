@@ -1417,3 +1417,28 @@ TEST_CASE("feature walks f2-11, f5-12: a row inserted at a table's totals row ta
     CHECK(t.F("D5") == t.F("D4"));
   }
 }
+
+TEST_CASE("feature walk f8-10: ListRows.Add and Resize grow a range over a column's data rows, as a write under the table does (Excel 16, measured 2026-12-10)") {
+  for (const int how : {0, 1, 2}) {  // ListRows.Add, ListRows.Add with a totals row, Resize
+    yctest::Doc t;
+    t.Set("A1", "Sym");
+    t.Set("B1", "Qty");
+    const char* sym[] = {"a", "b", "c"};
+    for (int i = 0; i < 3; ++i) {
+      t.Set(("A" + std::to_string(i + 2)).c_str(), sym[i]);
+      t.Set(("B" + std::to_string(i + 2)).c_str(), std::to_string(i + 1));
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);
+    t.Set("D1", "=SUM(B2:B4)");
+    t.Set("D2", "=SUM(B3:B4)");
+    t.Set("D3", "=B4");
+    CAPTURE(how);
+    if (how == 1) REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    if (how < 2) REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1));
+    else REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 5, 1}));
+    CHECK(t.F("D1") == (how == 2 ? "=SUM(B2:B6)" : "=SUM(B2:B5)"));
+    CHECK(t.F("D2") == "=SUM(B3:B4)");
+    CHECK(t.F("D3") == "=B4");
+  }
+}
