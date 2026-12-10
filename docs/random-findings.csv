@@ -1150,14 +1150,14 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f6-8,real,wrong-result,open,HYPGEOM.DIST / HYPGEOMDIST with a sample count outside what the draw allows is #NUM! instead of 0 (or 1 cumulative),
 2026-12-10,feature_walk,f6-9,real,wrong-result,open,XLOOKUP with a one-cell lookup array returns only the first value of a longer return array,
 2026-12-10,feature_walk,f6-10,real,refusal,open,"COUNTIF / SUMIF / SUMIFS take an array-returning function where Excel requires a range: `=COUNTIF(SORT(A1:A5),"">2"")`",
-2026-12-10,feature_walk,f6-11,real,wrong-result,open,"SWITCH skips a case value that is an error, and doesn't spill over an array of case values",
+2026-12-10,feature_walk,f6-11,real,wrong-result,fixed,"SWITCH skips a case value that is an error, and doesn't spill over an array of case values",unit:feature walk f6-11
 2026-12-10,feature_walk,f6-12,real,wrong-result,open,FORECAST.ETS family: the detected seasonality and the forecasts differ from Excel's (12 vs 10 on a 12-month cycle),
 2026-12-10,feature_walk,f6-13,real,wrong-result,fixed,"AVERAGEIF with an average_range of another size (one cell, as SUMIF takes it) is #VALUE!",unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-14,real,wrong-result,fixed,MAXIFS / MINIFS / AVERAGEIFS take a criteria range of another size than the value range (Excel: #VALUE!),unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-15,real,wrong-result,open,"LAMBDA helpers' shape rules: MAP broadcasts arrays of different shapes, SCAN spills #CALC!, MAKEARRAY takes 2.7 rows",
 2026-12-10,feature_walk,f6-16,real,wrong-result,open,"Statistics over values near the double limit: CORREL / SKEW / KURT overflow to a number (0, -8) instead of #NUM! / #DIV/0!",
 2026-12-10,feature_walk,f6-17,real,wrong-result,open,"CELL(""filename"") in a workbook never saved gives ""[Book]Sheet1"" (Excel: empty text); CELL(""width"") gives one value (Excel spills width and TRUE)",
-2026-12-10,feature_walk,f6-18,real,wrong-result,open,VSTACK / HSTACK / EXPAND with an argument that is a single error value return a block; Excel returns just that error,
+2026-12-10,feature_walk,f6-18,real,wrong-result,fixed,VSTACK / HSTACK / EXPAND with an argument that is a single error value return a block; Excel returns just that error,unit:feature walk f6-18
 2026-12-10,feature_walk,f7-3,real,wrong-result,open,"1/2 typed into a cell formatted `[Red]General`, `General"" pcs""`, `[Blue]`, `""abc""` or `;;;` becomes the fraction 0.5 where Excel makes it the date 2-Jan",
 2026-12-10,feature_walk,f7-4,real,cosmetic,open,"A time with fractional seconds on a half (8:30:15.25, 12:00:00.5) is shown rounded the other way: 8:30:15.3 / 12:00:01 where Excel shows 8:30:15.2 / 12:00:00",
 2026-12-10,feature_walk,f7-5,real,cosmetic,open,"Range.NumberFormat reads back a code exactly as written, where Excel reads back its own canonical form (`""$""#,##0` -> `$#,##0`, `[Red]` -> `[Red]General`, `MMM D, YYYY` -> `mmm d, yyyy`)",

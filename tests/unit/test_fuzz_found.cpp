@@ -2411,3 +2411,55 @@ TEST_CASE("feature walks f6-13, f6-14: AVERAGEIF grows its average range as SUMI
   CHECK(t.T("D7") == "#VALUE!");
   CHECK(t.N("D8") == 50);
 }
+
+TEST_CASE("feature walk f6-11: SWITCH stops at a case value that is an error and spills over an array of case values (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "5"));
+  REQUIRE(t.Set("A2", "=1/0"));
+  REQUIRE(t.Set("A3", "3"));
+  REQUIRE(t.Set("C1", "=SWITCH(A1,A2,\"x\",5,\"y\")"));
+  REQUIRE(t.Set("C2", "=SWITCH(1,NA(),\"a\",1,\"b\")"));
+  REQUIRE(t.Set("C3", "=SWITCH(A1,A2,\"x\")"));
+  REQUIRE(t.Set("C4", "=SWITCH(1,1,\"a\",NA(),\"b\")"));  // a match before the error: the error doesn't matter
+  REQUIRE(t.Set("E1", "=SWITCH(\"a\",{\"b\",\"a\"},1,0)"));
+  REQUIRE(t.Set("E3", "=SWITCH(A1,A2:A3,\"x\",\"d\")"));
+  t.d.Recalc();
+  CHECK(t.T("C1") == "#DIV/0!");
+  CHECK(t.T("C2") == "#N/A");
+  CHECK(t.T("C3") == "#DIV/0!");
+  CHECK(t.T("C4") == "a");
+  CHECK(t.N("E1") == 0);
+  CHECK(t.N("F1") == 1);
+  CHECK(t.T("E3") == "#DIV/0!");
+  CHECK(t.T("E4") == "d");
+}
+
+TEST_CASE("feature walk f6-18: an array function given one error value is that error, a reference to an error cell is stacked (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "a"));
+  REQUIRE(t.Set("A2", "b"));
+  REQUIRE(t.Set("A3", "c"));
+  REQUIRE(t.Set("B1", "1"));
+  REQUIRE(t.Set("B2", "=1/0"));
+  REQUIRE(t.Set("B3", "3"));
+  REQUIRE(t.Set("D1", "=VSTACK(A1:A3,NA())"));
+  REQUIRE(t.Set("F1", "=HSTACK(A1:A3,NA())"));
+  REQUIRE(t.Set("H1", "=HSTACK(A1:A3,XLOOKUP(\"q\",A1:A3,B1:B3))"));
+  REQUIRE(t.Set("J1", "=HSTACK(A1:A3,FILTER(B1:B3,B1:B3>100,\"\"))"));
+  REQUIRE(t.Set("L1", "=EXPAND(NA(),2,2)"));
+  REQUIRE(t.Set("N1", "=WRAPROWS(VSTACK(1,NA(),3),2)"));
+  REQUIRE(t.Set("P1", "=HSTACK(A1:A3,B2)"));
+  t.d.Recalc();
+  CHECK(t.T("D1") == "#N/A");
+  CHECK(t.V("D2").IsEmpty());
+  CHECK(t.T("F1") == "#N/A");
+  CHECK(t.V("G1").IsEmpty());
+  CHECK(t.T("H1") == "#N/A");
+  CHECK(t.T("J1") == "#DIV/0!");
+  CHECK(t.T("L1") == "#N/A");
+  CHECK(t.V("M1").IsEmpty());
+  CHECK(t.T("N1") == "#N/A");
+  CHECK(t.V("O1").IsEmpty());
+  CHECK(t.T("P1") == "a");
+  CHECK(t.T("Q1") == "#DIV/0!");
+}
