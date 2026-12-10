@@ -7735,8 +7735,9 @@ def _split_top(text: str, sep: str):
     return parts
 
 
-def _resolve_ref(sheet_id, part: str):
-    """One address or name -> (sheet id, (r0, c0, r1, c1)). Names may be sheet-level, "Sheet!Name" or dynamic."""
+def _resolve_ref(sheet_id, part: str, all_areas=None):
+    """One address or name -> (sheet id, (r0, c0, r1, c1)). Names may be sheet-level, "Sheet!Name" or dynamic.
+    all_areas: a list that gets every area of a union name (=Dat!$A$1,Dat!$A$3:$A$4), as Range("nU") takes them all."""
     sheet_name, rest = _split_sheet(part)
     if sheet_name is not None:
         sheet_id = Worksheets(sheet_name)._id
@@ -7758,6 +7759,8 @@ def _resolve_ref(sheet_id, part: str):
         n = _rq("names.resolve", name=rest, sheet=sheet_id)
         if not n:
             raise ApplicationDefinedError(f"Invalid address or name: {part.strip()}") from None
+        if all_areas is not None and n.get("areas"):
+            all_areas.extend(tuple(a) for a in n["areas"])
         return n["sheet"], tuple(n["rect"])
 
 
@@ -7798,7 +7801,17 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
         pieces = [x for x in _split_top(part, None) if x]
         if not pieces:
             raise ApplicationDefinedError(f"Invalid address: {Cell1}")
-        sid, area = _resolve_ref(sheet_id, pieces[0])
+        union = [] if len(pieces) == 1 else None
+        sid, area = _resolve_ref(sheet_id, pieces[0], union)
+        if union and len(union) > 1:
+            # a union name is all its areas (Range("nU").Address is $A$1,$A$3:$A$4, Excel 16, measured 2026-12-10;
+            # feature walk f9-1 took the first: Select, Value and Goto acted on one cell)
+            if sheet is None:
+                sheet = sid
+            elif sid != sheet:
+                raise ApplicationDefinedError("Multiple ranges must be on the same sheet")
+            areas.extend(union)
+            continue
         for extra in pieces[1:]:  # intersection operator (space)
             sid2, area2 = _resolve_ref(sid, extra)
             area = _intersect_areas(area, area2) if sid2 == sid else None

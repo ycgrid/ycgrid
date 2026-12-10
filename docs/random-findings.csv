@@ -1216,7 +1216,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-40,real,wrong-result,open,ListObjects.Add() over a list with a merged cell that sticks out past it and a formula column guesses no header row; Excel guesses one,
 2026-12-10,feature_walk,f8-42,real,wrong-result,open,ListRows(i).Delete on a filtered table deletes the row; Excel refuses while the table is filtered,
 2026-12-10,feature_walk,f8-43,real,wrong-result,open,AutoFilter on a list beside a merged whole-column cell that holds a value filters whole columns (A:E); Excel stops at the data (A1:E6),
-2026-12-10,feature_walk,f9-1,real,wrong-result,open,"Range(""name"") of a union name (several areas) gives only its first area: Select, Value, Goto act on one cell",
+2026-12-10,feature_walk,f9-1,real,wrong-result,fixed,"Range(""name"") of a union name (several areas) gives only its first area: Select, Value, Goto act on one cell",python:test_excel_macros (measured union names)
 2026-12-10,feature_walk,f9-2,real,refusal,open,Worksheet.Protect(Contents:=False) protects the cells anyway: ProtectContents reads True and every write is refused,
 2026-12-10,feature_walk,f9-5,real,wrong-result,open,"With AllowInsertingHyperlinks, Hyperlinks.Add raises on an unlocked cell yet leaves the link, and adds a link to a locked cell",
 2026-12-10,feature_walk,f9-6,real,wrong-result,open,Range.Formula of a hidden formula (FormulaHidden) on a protected sheet is readable from Python,
