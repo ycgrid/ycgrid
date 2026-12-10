@@ -38,7 +38,15 @@ TEST_CASE("protected sheets refuse changes to locked cells") {
   CHECK(t.Set("A2", "9"));
   t.d.python_call = false;
   // allow edit ranges: open without a password, or after unlocking
-  t.d.SetAllowEditRanges(t.sheet(), {{"open", Rect::Cell(5, 0), 0}, {"secret", Rect::Cell(6, 0), yc::model::ProtectionHash("k")}});
+  const std::vector<yc::model::AllowEditRange> ranges = {{"open", Rect::Cell(5, 0), 0}, {"secret", Rect::Cell(6, 0), yc::model::ProtectionHash("k")}};
+  // changed while the sheet is unprotected only (Excel 16, measured 2026-12-10; feature walk f9-25: code opened locked
+  // cells without the password)
+  CHECK_FALSE(t.d.SetAllowEditRanges(t.sheet(), ranges));
+  CHECK(t.d.S(t.sheet())->protection->ranges.empty());
+  CHECK_FALSE(t.Set("A6", "6"));
+  REQUIRE(t.d.UnprotectSheet(t.sheet(), "pw"));
+  CHECK(t.d.SetAllowEditRanges(t.sheet(), ranges));
+  REQUIRE(t.d.ProtectSheet(t.sheet(), p, "pw"));
   CHECK(t.Set("A6", "6"));
   CHECK_FALSE(t.Set("A7", "7"));
   CHECK(t.d.block_range() == 1);

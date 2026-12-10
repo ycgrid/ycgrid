@@ -5388,8 +5388,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             ranges.push_back(std::move(er));
           }
         }
-        d.SetAllowEditRanges(sheet, std::move(ranges));
-        return MV::Bool(true);
+        if (!d.SetAllowEditRanges(sheet, std::move(ranges))) error = "You can't use this command on a protected sheet. To use this command, you must first unprotect the sheet.";
+        return MV::Bool(error.empty());
       }
       const auto& pr = *s->protection;
       MV x = MV::Map();

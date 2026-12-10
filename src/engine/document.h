@@ -499,7 +499,7 @@ class Document : public formula::SheetResolver {
   bool UnprotectSheet(uint32_t sheet, std::string_view password);  // false: wrong password
   bool ProtectWorkbook(std::string_view password, bool structure, bool windows);
   bool UnprotectWorkbook(std::string_view password);
-  void SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges);
+  bool SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges);  // false: refused (a protected sheet)
   bool UnlockEditRange(uint32_t sheet, size_t index, std::string_view password);  // for this session
   // a cell of r is locked by the sheet's protection; *range_needing_password: an edit range whose password would open it
   bool IsLockedRange(uint32_t sheet, const Rect& r, int* range_needing_password = nullptr) const;

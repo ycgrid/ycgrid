@@ -61,12 +61,17 @@ bool Document::UnprotectWorkbook(std::string_view password) {
   return true;
 }
 
-void Document::SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges) {
-  if (!S(sheet) || RefuseReadOnly(sheet)) return;
+bool Document::SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges) {
+  if (!S(sheet) || RefuseReadOnly(sheet)) return false;
+  // the ranges a protected sheet lets people edit are changed while it is unprotected only (Excel 16, measured
+  // 2026-12-10: AllowEditRanges.Add raises on a protected sheet); taken, code opened any locked cell without the
+  // password (feature walk f9-25)
+  if (S(sheet)->protection->on && Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   s->protection.mut().ranges = std::move(ranges);
   for (auto it = unlocked_ranges_.begin(); it != unlocked_ranges_.end();) it = it->first == sheet ? unlocked_ranges_.erase(it) : std::next(it);
   wb_.dirty = true;
+  return true;
 }
 
 bool Document::UnlockEditRange(uint32_t sheet, size_t index, std::string_view password) {
