@@ -34,6 +34,7 @@
 #include "net.h"
 #include "titlebar/titlebar.h"
 
+#include <charconv>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <psapi.h>
@@ -415,6 +416,23 @@ const formula::Node* KeptUnion(const formula::Node& root) {
   if (root.kind != formula::NK::Paren || root.kids.size() != 1 || root.kids[0].kind != formula::NK::Paren || root.kids[0].kids.size() != 1) return nullptr;
   const formula::Node& u = root.kids[0].kids[0];
   return u.kind == formula::NK::Binary && u.op == ',' ? &u : nullptr;
+}
+
+// Names.Add's RefersTo given without "=": Excel 16 reads it as text typed into a cell (5% is =0.05, 1/2 the date, $5 and
+// " 5" are =5, TRUE, #N/A) and keeps what isn't a value as a text constant (abc is ="abc"; measured 2026-12-10, feature
+// walk f9-11: "5" was the text "5", ISNUMBER false)
+std::string TypedNameConstant(const std::string& t) {
+  const core::Value v = formula::ParseInput(t).value;
+  if (v.IsNumeric()) {
+    char buf[64];
+    const auto r = std::to_chars(buf, buf + sizeof buf, v.AsDouble());
+    return "=" + std::string(buf, r.ptr);
+  }
+  if (v.IsBool()) return v.boolean() ? "=TRUE" : "=FALSE";
+  if (v.IsError()) return std::string("=") + core::ErrorText(v.error());
+  std::string q = "=\"";
+  for (const char c : t) q += c == '"' ? std::string("\"\"") : std::string(1, c);
+  return q + "\"";
 }
 
 std::string WrapUnionText(const std::string& text, const formula::SheetResolver* sheets, bool r1c1) {
@@ -2536,8 +2554,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const MV& x : cv->a) cols.push_back(areas[0].c0 + static_cast<uint32_t>(std::max<int64_t>(1, (x.t == MV::T::Double ? static_cast<int64_t>(x.d) : x.i)) - 1));
     }
     const bool header = p.GetBool("header", false);
-    return MV::Int(eng.Call([&](Document& d) {
+    std::string refused;
+    const MV n = MV::Int(eng.Call([&](Document& d) -> uint32_t {
       Settle(d);
+      if (d.HasSubtotalRows(sheet, areas[0])) {  // (Excel 16 raises, measured 2026-12-10; feature walk f8-29)
+        refused = "Remove Duplicates can't be used on a list with subtotals. Remove the subtotals first.";
+        return 0;
+      }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
       if (const model::Sheet* ds = d.S(sheet)) {
         for (const auto& tb : *ds->tables) {
@@ -2550,6 +2573,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.Commit();
       return n;
     }));
+    if (!refused.empty()) return Err(ec, em, "E_APP", refused), MV();
+    return n;
   }
   // Range.TextToColumns
   if (m == "range.text_to_columns") {
@@ -4707,8 +4732,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       d.ForeignWrite();
       if (p.Has("hidden")) {
-        if (col) d.HideCols(sheet, first, last, p.GetBool("hidden"));
-        else d.HideRows(sheet, first, last, p.GetBool("hidden"));
+        if (col) {
+          d.HideCols(sheet, first, last, p.GetBool("hidden"));
+        } else if (const model::Sheet* s = d.S(sheet); s && !p.GetBool("hidden")) {
+          // rows shown on a filtered list: the rows it shows, those the filter or a person hid staying hidden, unless
+          // every row asked for is hidden (Excel 16, measured 2026-12-10: Cells.EntireRow.Hidden = False keeps the
+          // filtered rows hidden, Rows(3).Hidden = False shows the one; feature walks f2-9, f1-15)
+          const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
+          for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, std::max(first, end), 0}}, true)) d.HideRows(sheet, run.r0, run.r1, false);
+        } else {
+          d.HideRows(sheet, first, last, p.GetBool("hidden"));
+        }
       } else if (col) {
         d.SetColWidth(sheet, first, last, render::CharsToColPx(p.GetDouble("chars")));
       } else {
@@ -4785,7 +4819,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       // typed relative to the active cell (Excel's Names.Add), kept relative to A1; r1c1: RefersToR1C1
       if (p.Has("refers_to")) {
         // a union written without parentheses (=Data!$A$1,Data!$A$3) is taken, as in Excel
-        const std::string typed = WrapUnionText(p.GetStr("refers_to"), &d, p.GetBool("r1c1"));
+        const std::string given = p.GetBool("typed") ? TypedNameConstant(p.GetStr("refers_to")) : p.GetStr("refers_to");
+        const std::string typed = WrapUnionText(given, &d, p.GetBool("r1c1"));
         def.refers_to = formula::MoveRelativeText(typed, at, core::CellPos{0, 0}, &d, p.GetBool("r1c1"));
       }
       if (p.Has("scope")) def.sheet_scope = static_cast<int32_t>(p.GetInt("scope", -1));

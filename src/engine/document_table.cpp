@@ -480,10 +480,27 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
       ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { below_empty = below_empty && mt.formula[i] == 0; });
       for (const Rect& m : *S(sheet)->merges) below_empty = below_empty && !m.Intersects(below);
     }
+    // what lies under the empty row doesn't move, merged cells there included: they are set aside while the insertion
+    // and the deletion of the empty row pass under them (Excel 16, measured 2026-12-10: A6:D8 merged under a list in
+    // A1:C4 stays merged; feature walk f1-38 unmerged it, the shift crossing part of it)
+    std::vector<Rect> set_aside;
+    if (below_empty) {
+      for (const Rect& m : *S(sheet)->merges) {
+        if (m.r0 > rect.r1 + 1 && m.c0 <= rect.c1 && m.c1 >= rect.c0) set_aside.push_back(m);
+      }
+      if (!set_aside.empty()) {
+        NoteTouched();
+        std::erase_if(M(sheet)->merges.mut(), [&](const Rect& m) { return std::find(set_aside.begin(), set_aside.end(), m) != set_aside.end(); });
+      }
+    }
     if (!InsertCells(sheet, header_row, true)) return 0;
     if (below_empty) {
       const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
       if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);
+      if (!set_aside.empty()) {
+        auto& mm = M(sheet)->merges.mut();
+        mm.insert(mm.end(), set_aside.begin(), set_aside.end());
+      }
     }
     rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
   }
@@ -668,6 +685,14 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
           if (S(sheet)->IsEmptyCell(r, c)) Paste(sheet, r, c, one, PasteMode::Formulas);
         }
       }
+    }
+  }
+  // a range over a column's data rows grows with them, as when the table grows by a write under it (Excel 16, measured
+  // 2026-12-10: =SUM(B2:B4) beside the table is =SUM(B2:B6) after Resize to A1:B6; feature walk f8-10)
+  {
+    const uint32_t old_last = old.r1 - (before.totals ? 1 : 0), new_last = rect.r1 - (before.totals ? 1 : 0);
+    if (new_last > old_last && rect.r0 == old.r0) {
+      GrowRangesWithTable(sheet, old.r0, old_last, new_last, std::max(old.c0, rect.c0), std::min(old.c1, rect.c1), old.r0 + (before.header ? 1 : 0));
     }
   }
   RebuildAll();
@@ -952,14 +977,15 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
   if (after.totals != before.totals) {
     Rect r = after.range;
     if (after.totals) {
-      // Excel's default: Total under the first column, and the last column summed when it holds numbers, counted
-      // when it holds only text
-      bool numbers = false, text = false;
+      // Excel's default: Total under the first column, and the last column summed when it holds numbers and nothing
+      // else, counted otherwise: a text among its numbers, or no number at all (Excel 16, measured 2026-12-10; feature
+      // walks f8-9, f1-36 summed a column of 1, x, 3)
+      bool numbers = false, other = false;
       if (const Sheet* s = S(sheet)) {
-        for (uint32_t rr = r.r0 + (after.header ? 1 : 0); rr <= r.r1 && !numbers; ++rr) {
+        for (uint32_t rr = r.r0 + (after.header ? 1 : 0); rr <= r.r1 && !other; ++rr) {
           const Value& v = s->GetValue(rr, r.c1);
-          numbers = v.IsNumeric();
-          text = text || !v.IsEmpty();
+          if (v.IsNumeric()) numbers = true;
+          else if (!v.IsEmpty()) other = true;
         }
       }
       // what is under the table moves down a row, also when the row right under it is empty (Excel 16, measured
@@ -972,7 +998,7 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
         for (const auto& c : after.columns) any = any || c.totals_func || !c.totals_label.empty();
         if (!any) {
           after.columns.front().totals_label = "Total";
-          after.columns.back().totals_func = text && !numbers ? 103 : 109;  // COUNTA or SUM
+          after.columns.back().totals_func = numbers && !other ? 109 : 103;  // SUM or COUNTA
         }
       }
     } else {
@@ -1200,10 +1226,14 @@ void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);
   deferred_calc_.clear();
-  const std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
+  std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
   const std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
   deferred_totals_.clear();
+  // a formula Ctrl+Entered into the one cell under a table makes its totals row, as Enter does: the fill over that
+  // cell noted the same write as data, which grew the table by a data row first and filled its calculated columns
+  // there (Excel 16, measured by keys: =A1*2 Ctrl+Entered in A7 under A1:D6 leaves D7 empty, key case 5608)
+  std::erase_if(list, [&](const auto& g) { return std::find(totals.begin(), totals.end(), g) != totals.end(); });
   if (!list.empty()) GrowTables(list);
   if (!totals.empty()) {
     Begin(TR("Table AutoExpansion"));
@@ -1459,7 +1489,8 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
   }
 }
 
-void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1) {
+void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1,
+                                   int64_t from_data) {
   // Excel 16 (measured, tblgrow_refs_ cases): a range of two rows or more inside the table's columns, from its first
   // row on, ending at its last row grows to the new last row, $ or not, from any sheet and through a name (=SUM(B2:C3)
   // under B1:C3 is =SUM(B2:C4) once C4 is typed); one row (C3:C3), one cell (=C3), a range wider than the table
@@ -1474,6 +1505,9 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
     const int64_t ca = std::min(ref.c0.Resolve(origin.col), ref.c1.Resolve(origin.col));
     const int64_t cb = std::max(ref.c0.Resolve(origin.col), ref.c1.Resolve(origin.col));
     if (rb != int64_t{old_last} || ra >= rb || ra < int64_t{first} || ca < int64_t{c0} || cb > int64_t{c1}) return false;
+    // ListRows.Add and Resize grow only a range over the whole column's data: =SUM(B3:B4) of B2:B4 stays (Excel 16,
+    // measured 2026-12-10; feature walk f8-10), where a write under the table grows it
+    if (from_data >= 0 && ra != from_data) return false;
     hi->v = hi->abs ? int64_t{new_last} : int64_t{new_last} - origin.row;
     return true;
   };
@@ -1632,7 +1666,12 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   const uint32_t at = pos < 0 || pos >= static_cast<int64_t>(rows) ? (d.r0 <= d.r1 ? d.r1 + 1 : d.r0) : d.r0 + static_cast<uint32_t>(pos);
   const Rect band{at, t->range.c0, at, t->range.c1};
   const bool inside = at <= t->range.r1;
+  const Rect was = t->range;
   if (!InsertCells(sheet, band, true)) return false;  // refused: the formulas below went into the row it didn't make
+  // a row added after the last data row (above the totals row) grows the ranges over the column's data rows, as a
+  // write under the table does (Excel 16, measured 2026-12-10: =SUM(B2:B4) is =SUM(B2:B5) after ListRows.Add; feature
+  // walk f8-10); outside the table ResizeTable does it
+  if (inside && d.r0 <= d.r1 && at == d.r1 + 1) GrowRangesWithTable(sheet, was.r0, d.r1, at, was.c0, was.c1, d.r0);
   if (!inside) {
     const Table* t2 = TableById(sheet, id);
     if (t2) {

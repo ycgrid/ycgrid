@@ -975,3 +975,118 @@ TEST_CASE("feature walk f9-30: Fill Series leaves a line of text after a line of
   CHECK(u.N("B3") == 3);
   CHECK(u.V("B4").IsEmpty());
 }
+
+TEST_CASE("feature walk f3-16: the fill handle goes on from Jan. and Mon. without the period, and 1st Q wraps after 4th Q (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* seeds[] = {"Jan.", "mon.", "Monday.", "1st Q", "4th Q", "1ST Q", "Sept.", "1st Qtr"};
+  for (int i = 0; i < 8; ++i) {
+    const std::string at = std::string(1, static_cast<char>('A' + i)) + "1";
+    REQUIRE(t.Set(at.c_str(), seeds[i]));
+    const std::string to = at + ":" + std::string(1, static_cast<char>('A' + i)) + "6";
+    t.d.AutoFill(sh, yctest::Doc::Range(at.c_str()), yctest::Doc::Range(to.c_str()));
+  }
+  auto col = [&](char c) {
+    std::vector<std::string> v;
+    for (int r = 2; r <= 6; ++r) v.push_back(t.T((std::string(1, c) + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(col('A') == std::vector<std::string>{"Feb", "Mar", "Apr", "May", "Jun"});
+  CHECK(col('B') == std::vector<std::string>{"Tue", "Wed", "Thu", "Fri", "Sat"});
+  CHECK(col('C') == std::vector<std::string>{"Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"});
+  CHECK(col('D') == std::vector<std::string>{"2nd Q", "3rd Q", "4th Q", "1st Q", "2nd Q"});
+  CHECK(col('E') == std::vector<std::string>{"1st Q", "2nd Q", "3rd Q", "4th Q", "1st Q"});
+  CHECK(col('F').front() == "2nd Q");
+  CHECK(col('G') == std::vector<std::string>{"Sept.", "Sept.", "Sept.", "Sept.", "Sept."});  // not a list item: copied
+  CHECK(col('H') == std::vector<std::string>{"2nd Qtr", "3rd Qtr", "4th Qtr", "5th Qtr", "6th Qtr"});
+}
+
+TEST_CASE("feature walk f3-4: a growth series from a negative start goes the way its first step takes it (Excel 16, measured 2026-12-10)") {
+  auto fill = [](const char* start, double step, double stop) {
+    yctest::Doc t;
+    REQUIRE(t.Set("A1", start));
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A12"), true, 1, 0, step, true, stop);
+    std::vector<double> v;
+    for (int r = 2; r <= 12 && t.V(("A" + std::to_string(r)).c_str()).IsNumeric(); ++r) v.push_back(t.N(("A" + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(fill("-100", 0.5, -1) == std::vector<double>{-50, -25, -12.5, -6.25, -3.125, -1.5625});
+  CHECK(fill("-100", 2, -1000) == std::vector<double>{-200, -400, -800});
+  CHECK(fill("-1", 3, -100) == std::vector<double>{-3, -9, -27, -81});
+  CHECK(fill("-1", 3, 100).empty());
+  CHECK(fill("-1", 2, 0).empty());
+  CHECK(fill("-1", -1, 0).empty());
+  CHECK(fill("1", 2, 100) == std::vector<double>{2, 4, 8, 16, 32, 64});  // positive starts as before
+  CHECK(fill("100", 0.5, 1) == std::vector<double>{50, 25, 12.5, 6.25, 3.125, 1.5625});
+}
+
+TEST_CASE("feature walk f3-15: Consolidate's Sum and Average show an error among a label's values, Count counts it (Excel 16, measured 2026-12-10)") {
+  for (const int func : {0, 2, 1}) {
+    yctest::Doc t;
+    const char* rows[6][2] = {{"Sym", "Q"}, {"AAPL", "10"}, {"MSFT", "=1/0"}, {"AAPL", "7"}, {"GOOG", "4"}, {"MSFT", "2"}};
+    for (int r = 0; r < 6; ++r) {
+      REQUIRE(t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]));
+      REQUIRE(t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]));
+    }
+    std::string err;
+    REQUIRE(t.d.Consolidate(t.sheet(), 0, 3, {{t.sheet(), yctest::Doc::Range("A1:B6")}}, func, true, true, &err));
+    CAPTURE(func);
+    // D1:E4: Sym/Q header, AAPL, MSFT, GOOG
+    CHECK(t.T("D3") == "MSFT");
+    if (func == 1) CHECK(t.N("E3") == 2);
+    else CHECK(t.T("E3") == "#DIV/0!");
+    CHECK(t.N("E2") == (func == 0 ? 17 : func == 2 ? 8.5 : 2));
+  }
+}
+
+TEST_CASE("feature walk f8-30: Consolidate with links writes a detail row for each row of a source that holds the label (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  const uint32_t s2 = t.d.AddSheet("Src2");
+  const char* a[4][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "2"}, {"a", "3"}};
+  for (int r = 0; r < 4; ++r) {
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 0, a[r][0]);
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 1, a[r][1]);
+  }
+  const char* b[3][2] = {{"Sym", "Qty"}, {"c", "10"}, {"a", "30"}};
+  for (int r = 0; r < 3; ++r) {
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 0, b[r][0]);
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 1, b[r][1]);
+  }
+  const uint32_t out = t.d.AddSheet("Out");
+  std::string err;
+  REQUIRE(t.d.Consolidate(out, 0, 0, {{s1, Rect{0, 0, 3, 1}}, {s2, Rect{0, 0, 2, 1}}}, 0, true, true, &err, true));
+  t.d.Recalc();
+  // label a: three linked rows (Src1 B2, Src1 B4, Src2 B3) and their total 34; b and c: one row each, =SUM(C2)
+  double a_total = -1;
+  std::string single;
+  for (uint32_t r = 0; r < 12; ++r) {
+    if (t.d.GetInputText(out, r, 0) == "a") a_total = t.d.S(out)->GetValue(r, 2).AsDouble();
+    if (t.d.GetInputText(out, r, 0) == "b") single = t.d.GetInputText(out, r, 2);
+  }
+  CHECK(a_total == 34);
+  CHECK(single.find(':') == std::string::npos);
+}
+
+TEST_CASE("feature walk f1-3: whole rows filled down or up take the source row's style across the row (Excel 16, measured 2026-12-10)") {
+  using yc::core::kMaxCols;
+  auto italic = [](yctest::Doc& t, uint32_t r, uint32_t c) {
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(r, c)).italic;
+  };
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillDown(t.sheet(), Rect{0, 0, 1, kMaxCols - 1});  // Rows(2).FillDown
+    CHECK(italic(t, 1, 0));
+    CHECK(italic(t, 1, 6));   // G2, past the used columns
+    CHECK(italic(t, 1, 25));  // Z2
+  }
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillEdge(t.sheet(), Rect{0, 0, 1, kMaxCols - 1}, 2);  // Rows(1).FillUp from a plain row 2
+    CHECK_FALSE(italic(t, 0, 6));
+  }
+}

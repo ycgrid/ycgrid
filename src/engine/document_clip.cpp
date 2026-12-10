@@ -1397,6 +1397,27 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     } else {
       for (uint32_t c = dest.c0; c <= dest.c1; ++c) Paste(sheet, rect.r0, c, line);
     }
+    // whole rows filled down or up take the source row's own style across the row, or lose theirs when it has none (Excel
+    // 16, measured 2026-12-10: Rows(1) yellow, Rows(2).FillDown makes G2 and Z2 yellow; a centered Rows(1) filled up from
+    // a plain row 2 is General; feature walk f1-3 changed only the used columns), as the bulk way does
+    if (vertical && dest.c0 == 0 && dest.c1 >= core::kMaxCols - 1) {
+      Sheet* ms = M(sheet);
+      const auto found = ms->row_styles->find(edge.r0);
+      const uint32_t from = found == ms->row_styles->end() ? 0 : found->second;
+      bool differs = false;
+      for (uint32_t r = dest.r0; r <= dest.r1 && !differs; ++r) {
+        const auto it = ms->row_styles->find(r);
+        differs = (it == ms->row_styles->end() ? 0 : it->second) != from;
+      }
+      if (differs) {
+        NoteDims(sheet, true, dest.r0, dest.r1);
+        auto& rs = M(sheet)->row_styles.mut();
+        for (uint32_t r = dest.r0; r <= dest.r1; ++r) {
+          if (from) rs[r] = from;
+          else rs.erase(r);
+        }
+      }
+    }
     syncing_tables_ = was;
     if (!was) SyncTableHeaders(sheet);
   } else {
@@ -1901,6 +1922,7 @@ struct TextSeries {
   std::string suffix;               // what follows the number (x1y)
   size_t width = 0;                 // a trailing number keeps its leading zeros to this many digits
   double base = 0, step = 0;        // the position (list index, quarter, number) at the first cell, per cell
+  bool quarters = false;            // an ordinal before Q alone (1st Q): 1st to 4th, then 1st again
 };
 
 // what kind of series one text is in and its place there (the list's index, the quarter, the number); spaces after it
@@ -1910,7 +1932,9 @@ bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int*
   while (!s.empty() && s.back() == ' ') s.pop_back();
   *ts = TextSeries{};
   int at = -1, idx = 0, q = 0;
-  if (FindInFillLists(text, &at, &idx)) {
+  // a list's item with a period after it (Jan., mon.) goes on through the list without one (Excel 16, measured
+  // 2026-12-10: Jan. is followed by Feb, Mar; Monday. by Tuesday; feature walk f3-16 copied it)
+  if (FindInFillLists(text, &at, &idx) || (s.size() > 1 && s.back() == '.' && FindInFillLists(s.substr(0, s.size() - 1), &at, &idx))) {
     ts->kind = 1;
     ts->items = AllFillLists()[static_cast<size_t>(at)];
     *num = idx;
@@ -1921,6 +1945,12 @@ bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int*
     ts->kind = 5;
   } else if (SplitOrdinal(s, num, &ts->affix)) {
     ts->kind = 3;
+    // 1st Q, 2nd Q... wrap after 4th Q (1st Qtr and 1st Quarter count on: Excel 16, measured 2026-12-10; feature walk
+    // f3-16 went on to 5th Q)
+    std::string rest = ts->affix;
+    while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+    while (!rest.empty() && rest.back() == ' ') rest.pop_back();
+    ts->quarters = (rest == "Q" || rest == "q") && *num >= 1 && *num <= 4;
   } else if (SplitTrailingNumber(s, &ts->affix, num, &ts->width, &ts->suffix)) {
     ts->kind = 4;
   } else {
@@ -1958,7 +1988,7 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
     if (k == 0) {
       ts = one;
       list0 = list;
-      cycle = ts.kind == 1 ? static_cast<int64_t>(ts.items.size()) : ts.kind == 2 ? 4 : 0;
+      cycle = ts.kind == 1 ? static_cast<int64_t>(ts.items.size()) : ts.kind == 2 || (ts.kind == 3 && ts.quarters) ? 4 : 0;
       pos[0] = static_cast<double>(num);
     } else {
       // the words around the number are compared without case and the spaces beside it (Excel 16, measured: Item1,
@@ -1990,7 +2020,7 @@ std::string TextSeriesAt(const TextSeries& ts, double x) {
       return ts.items[static_cast<size_t>((p % cycle + cycle) % cycle)];
     }
     case 2: return ts.affix + std::to_string((p % 4 + 4) % 4 + 1) + ts.suffix;
-    case 3: return Ordinal(p < 0 ? -p : p) + ts.affix;
+    case 3: return Ordinal(ts.quarters ? ((p - 1) % 4 + 4) % 4 + 1 : p < 0 ? -p : p) + ts.affix;
     case 5: {
       const int64_t wrap = ts.width == 2 ? 400 : 40000, at = (p % wrap + wrap) % wrap;
       std::string year = std::to_string(at / 4);
@@ -3156,6 +3186,22 @@ void Document::ShiftTableColumns(uint32_t sheet, uint32_t r, uint32_t c, uint32_
   RegisterFormulaCell(sheet, r, c, nid);
 }
 
+bool Document::HasSubtotalRows(uint32_t sheet, const Rect& rect_in) const {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  const Rect rect = ClampToUsed(*s, rect_in);
+  const auto& lv = s->rows->Levels();
+  // a total sits where the level changes: only those rows are asked (an outline of a million rows has few of them)
+  for (auto it = lv.lower_bound(rect.r0); it != lv.end() && it->first <= int64_t{rect.r1}; ++it) {
+    const int64_t r = it->first;
+    if (s->rows->Level(r + 1) == it->second) continue;
+    for (const int64_t q : {r, r + 1}) {  // the last grouped row of a run, and the row after it
+      if (q >= int64_t{rect.r0} && q <= int64_t{rect.r1} && IsSubtotalRow(sheet, static_cast<uint32_t>(q), rect.c0, rect.c1)) return true;
+    }
+  }
+  return false;
+}
+
 bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
   const Sheet* s = S(sheet);
   if (!s) return false;
@@ -3180,7 +3226,10 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   const Sheet* s = S(sheet);
   if (!s || keys.empty()) return;
   Rect rect = ClampToUsed(*s, rect_in);
-  if (RefuseTableOutsideList(sheet, rect)) return;
+  // the range as given, empty cells past the table included: A1:D4 over a table on A1:C4 is refused though D is empty
+  // (Excel 16, measured 2026-12-10; feature walk f8-22 sorted it); whole lines keep the used part
+  const bool whole_lines = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= s->col_limit - 1;
+  if (RefuseTableOutsideList(sheet, whole_lines ? rect : Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, s->col_limit - 1)})) return;
   // cells inside a table sort the table: its whole data body, whatever part of it was given and whether a header was
   // named (Excel 16's Range.Sort, measured: C2:C4 of a table over A1:G6 sorts A2:G6 by C; A2:G4 with a header too)
   if (!left_to_right) {
@@ -3780,8 +3829,10 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
         vals.push_back(Value::Error(core::Err::Num));
         continue;
       }
-      // a growth series goes down when its factor isn't over 1 (Excel 16, measured: 2 by 0.5 with stop 46100 fills nothing)
-      const bool up = type == 1 ? step > 1 : step >= 0;
+      // a growth series goes the way its first step takes it: up when start x step is above the start (2 by 0.5 with
+      // stop 46100 fills nothing; -100 by 0.5 up to -1 halves toward it: Excel 16, measured 2026-12-10; feature walk f3-4
+      // took the way from the factor alone, the opposite for a negative start)
+      const bool up = type == 1 ? start * step > start : step >= 0;
       if (has_stop && (up ? x > stop : x < stop)) break;
       // with a Stop value a growth by 1 ends at once, its value not moving (Excel 16, measured by data_diff over blocks,
       // seed 912: 1/31/2026 by a factor of 1 up to 20 fills nothing); months and years by part of one go on, the steps

@@ -129,6 +129,12 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- A range argument (COUNTIF's, SUMIF's, the *IFS' ranges) given a function whose result is an array or a value
+  (`COUNTIF(SORT(A1:A5),">2")`, SEQUENCE, FILTER, UNIQUE, VSTACK, IFERROR, SUM, ROUND...) is calculated over that
+  result, where Excel 16 refuses the formula as it is typed and takes only the functions that may hand back a
+  reference (INDEX, TAKE, DROP, IF, IFS, CHOOSE, SWITCH, XLOOKUP, OFFSET, INDIRECT, LET, a LAMBDA; 28 measured
+  2026-12-10, feature walk f6-10). Refused in the parser, every workbook that already holds such a formula would
+  open with it as #N/A (a parse failure on open), and the result YCGrid gives is the one the formula reads as.
 - Fill Series by weekdays from a start under 1 (a time of day, or 0, before 1900-01-01): Excel 16 stops one step
   early, 0 then 10 by 7 weekdays to 20 where 1 gives 1, 10, 19 (measured 2026-12-09, data_diff seed 932). YCGrid steps
   every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
@@ -365,7 +371,9 @@ These are not differences to fix; they stay:
   CSC of 134,217,728 (2^27) and beyond, SINH / COSH from 709.79, ASINH / ACOSH from 1.4E+154 and MULTINOMIAL past
   170! (`MULTINOMIAL(100,71)`, `MULTINOMIAL(171)`), all #NUM! in Excel; and AGGREGATE's functions 1 to 13 over an
   array or a calculation instead of a reference (`AGGREGATE(9,6,A1:A7/(A1:A7>3))`, `AGGREGATE(9,6,{1,2,3})`,
-  `AGGREGATE(9,6,5)`, `AGGREGATE(9,6,A1:A3,{1,2})`), #VALUE! in Excel.
+  `AGGREGATE(9,6,5)`, `AGGREGATE(9,6,A1:A3,{1,2})`), #VALUE! in Excel. Near the double limit (measured 2026-12-10, feature walk f6-16):
+  `NPV(0.1,1E+308,1E+308)` and a TRIMMEAN over 1E+308 and -1E+308, #NUM! in Excel, and `FIXED(1E+250)`,
+  `DOLLAR(1E+300,0)`, `TEXT(1E+300,"#,##0")`, #VALUE! in Excel, where YCGrid writes the number's digits.
 - A function passed by its name where a LAMBDA goes (`BYROW(A1:B3,SUM)`, `MAP(A1:A3,ISBLANK)`,
   `REDUCE(0,A1:A3,SUM)`), as Excel 365 takes it; the Excel measured here (16.0 build 20326) answers #NAME?.
 - The newer error values written in a formula (`=#SPILL!`, `=#CALC!`, `=#CONNECT!`, `=#BLOCKED!`, `=#PYTHON!`),
@@ -402,6 +410,7 @@ Excel 16 with Taiwan's regional settings and the Traditional Chinese UI):
   entry's own format (12.5% typed shows 0.00%), any other date / time format stays (Excel 16, measured 2026-12-03 over
   28 formats). The built-ins are the region's: Taiwan's are yyyy/m/d, hh:mm, hh:mm:ss, m/d/yy, d-mmm, mmm-yy, mm:ss,
   so m/d/yyyy, h:mm, h:mm:ss and h:mm AM/PM keep their format there, where US Excel's built-ins (YCGrid's) replace them.
+  The key sequences typed into the `dates` sheet (key cases 6173, 6174 and 6176) were measured so and are marked known.
 - A date in an AutoFilter criterion is read in the region's order: `>=1/5/2026` (`Range.AutoFilter`, with or without a
   second criterion) is text in Taiwan's Excel, which keeps only the texts after it and hides every number and date
   (`<1/5/2026` hides all), where US Excel and YCGrid compare it as the date (data_diff seed 903, measured 2026-12-03).
@@ -614,7 +623,8 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
     MAP over a whole column gives 1,048,576 rows in Excel (and its SUM #N/A) where YCGrid maps the used rows;
     `LAMBDA(a,[b],ISOMITTED(b))(1,IF(TRUE,,))` is TRUE in Excel, FALSE in YCGrid (a blank handed on isn't an
     omitted argument); Excel refuses a parameter name with spaces or a period (`[ y ]`, `[x.1]`) and a constant
-    that overflows (`=1E+308*10`), which YCGrid takes.
+    that overflows (`=1E+308*10`), which YCGrid takes; Excel takes a cell's address as a LET variable
+    (`=LET(A1,5,A1)` is 5, measured 2026-12-10, feature walk f6-15), which YCGrid refuses as it is typed.
   - Windows' linguistic equality of text: in Excel the German sharp s equals `ss`, the ligatures of `ae`, `oe`,
     `ij`, `dz` and `fi` and the thorn (`th`) equal their letters, the two Greek small sigmas are equal, a
     full-width `A` equals `A`, a letter followed by a combining accent equals the accented letter

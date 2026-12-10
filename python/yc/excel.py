@@ -2629,7 +2629,11 @@ class SortObj:
         # xlGuess is no header here, whatever the first row holds (Excel 16, measured 2026-12-02: a bold row of text
         # labels over numbers was sorted in); Range.Sort's xlGuess does look
         header = not ltr and self.Header == xlYes
-        keys = [f._key(ltr) for f in self.SortFields._f] or [[a[0] if ltr else a[1], False]]
+        # no sort field: nothing is sorted, without an error (Excel 16, measured 2026-12-10; feature walk f8-25 sorted by
+        # the first column)
+        if not self.SortFields._f:
+            return
+        keys = [f._key(ltr) for f in self.SortFields._f]
         _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
 
 
@@ -4215,19 +4219,10 @@ class _DataPivotField:
         d["values_on_rows"] = int(v) == xlRowField
         self._pt._put(d)
 
-    def PivotItems(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotItems(self):  # noqa: N802
         caps = list(self._pt._get().get("captions", []))
-        items = [_DataPivotItem(self, c) for c in caps]
-        if Index is None:
-            return items
-        if isinstance(Index, int):
-            if not 1 <= Index <= len(items):
-                raise SubscriptOutOfRangeError("PivotItems index out of range")
-            return items[Index - 1]
-        for it in items:
-            if it.Name.lower() == str(Index).lower():
-                return it
-        raise SubscriptOutOfRangeError(f"PivotItem not found: {Index}")
+        return _PivotFieldList([_DataPivotItem(self, c) for c in caps], "PivotItems")
 
 
 class _DataPivotItem:
@@ -4470,19 +4465,10 @@ class PivotField:
         c = _CalculatedItems(self)
         return c if Index is None else c.Item(Index)
 
-    def PivotItems(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotItems(self):  # noqa: N802
         pairs = _rq("pivot.items", sheet=self._pt._sheet, name=self._pt._name, field=self._index(), display=True)
-        items = [PivotItem(self, n, shown) for n, shown in pairs]
-        if Index is None:
-            return items
-        if isinstance(Index, int):
-            if not 1 <= Index <= len(items):
-                raise SubscriptOutOfRangeError("PivotItems index out of range")
-            return items[Index - 1]
-        for it in items:
-            if it.Name.lower() == str(Index).lower() or it.SourceName.lower() == str(Index).lower():
-                return it
-        raise SubscriptOutOfRangeError(f"PivotItem not found: {Index}")
+        return _PivotFieldList([PivotItem(self, n, shown) for n, shown in pairs], "PivotItems")
 
     @property
     def Value(self):  # noqa: N802
@@ -4526,11 +4512,11 @@ class PivotField:
 
     @property
     def VisibleItems(self):  # noqa: N802
-        return [it for it in self.PivotItems() if it.Visible]
+        return _PivotFieldList([it for it in self.PivotItems() if it.Visible], "PivotItems")
 
     @property
     def HiddenItems(self):  # noqa: N802
-        return [it for it in self.PivotItems() if not it.Visible]
+        return _PivotFieldList([it for it in self.PivotItems() if not it.Visible], "PivotItems")
 
     # ---- AutoShow: the top or bottom items by a data field (the field's value filter) ----
     def AutoShow(self, Type, Range=None, Count=None, Field=None):  # noqa: N802,N803
@@ -5006,8 +4992,14 @@ class PivotField:
 
 
 class _PivotFieldList:
-    def __init__(self, items):
+    """PivotFields or PivotItems as Excel returns them: a collection with Count and Item, callable (Coll(i) is its Item,
+    Coll() itself), so `For i = 1 To pf.PivotItems.Count` loops work (feature walk f11-7: they raised). find: a lookup
+    of a name the items don't have (a data field by its caption)."""
+
+    def __init__(self, items, what="PivotFields", find=None):
         self._items = items
+        self._what = what
+        self._find = find
 
     @property
     def Count(self):  # noqa: N802
@@ -5016,12 +5008,18 @@ class _PivotFieldList:
     def Item(self, Index):  # noqa: N802,N803
         if isinstance(Index, int):
             if not 1 <= Index <= len(self._items):
-                raise SubscriptOutOfRangeError("PivotFields index out of range")
+                raise SubscriptOutOfRangeError(f"{self._what} index out of range")
             return self._items[Index - 1]
         for f in self._items:
-            if f.Name.lower() == str(Index).lower() or f.SourceName.lower() == str(Index).lower():
+            if f.Name.lower() == str(Index).lower() or getattr(f, "SourceName", f.Name).lower() == str(Index).lower():
                 return f
-        raise SubscriptOutOfRangeError(f"PivotField not found: {Index}")
+        found = self._find(Index) if self._find else None
+        if found is not None:
+            return found
+        raise SubscriptOutOfRangeError(f"{self._what[:-1]} not found: {Index}")
+
+    def __getitem__(self, i):
+        return self._items[i]
 
     def __call__(self, *args, **kwargs):
         # like Excel: Coll(Index) is Coll.Item(Index), Coll() is the collection itself
@@ -6038,22 +6036,21 @@ class PivotTable:
     def Parent(self):  # noqa: N802
         return Worksheet(self._sheet)
 
-    def PivotFields(self, Index=None):  # noqa: N802,N803
+    @property
+    def PivotFields(self):  # noqa: N802
         d = self._get()
-        lst = _PivotFieldList([PivotField(self, n) for n in d["fields"]])
-        if Index is None:
-            return lst
-        try:
-            return lst.Item(Index)
-        except SubscriptOutOfRangeError:
+
+        def data_field(index):
             # a data field by its caption, as recorded macros write PivotFields("Sum of Sales").NumberFormat (Excel 16
             # finds it, measured; gaps_fuzz found YCGrid raising)
-            if isinstance(Index, str):
+            if isinstance(index, str):
                 for i, e in enumerate(d["data"]):
                     f = PivotField(self, d["fields"][e["field"]], i)
-                    if f.Name.lower() == Index.lower():
+                    if f.Name.lower() == index.lower():
                         return f
-            raise
+            return None
+
+        return _PivotFieldList([PivotField(self, n) for n in d["fields"]], "PivotFields", data_field)
 
     def _axis_fields(self, key):
         d = self._get()
@@ -7473,9 +7470,18 @@ class Worksheet:
             raise ApplicationDefinedError(f"{what} method of Worksheet class failed: the sheet is hidden")
 
     def Activate(self):  # noqa: N802
-        """Make the sheet the active one. A hidden (or very hidden) sheet can't be active: Excel's Activate then does
-        nothing and raises nothing (Select raises)."""
-        if not self._info()["visible"]:
+        """Make the sheet the active one. A hidden (or very hidden) sheet can't be active: Excel's Activate then
+        activates its nearest visible neighbour, to the right, else to the left, as hiding the active sheet does, and
+        raises nothing (Select raises; Excel 16, measured 2026-12-10 over five layouts; feature walk f9-7 left the
+        active sheet where it was, and the next write went to another sheet)."""
+        info = _sheets_info()
+        me = next((i for i, s in enumerate(info) if s["id"] == self._id), None)
+        if me is None:
+            raise SubscriptOutOfRangeError("The sheet has been deleted")
+        if not info[me]["visible"]:
+            near = next((s for s in info[me + 1:] if s["visible"]), None) or next((s for s in reversed(info[:me]) if s["visible"]), None)
+            if near is not None:
+                _rq("view.set", activate_sheet=near["id"])
             return
         _rq("view.set", activate_sheet=self._id)
 
@@ -7686,7 +7692,15 @@ class Worksheet:
         if own is not None:
             return bool(own.FilterMode)
         af = _rq("af.get", sheet=self._id)
-        return bool(af and (af["on"] and not af.get("table_owned") or af.get("adv")) and af["hidden_rows"] > 0)  # (an Advanced Filter in place too)
+        if not af:
+            return False
+        # a criterion set is FilterMode, whether it hides a row or not (Excel 16, measured 2026-12-10: >0 over 1, 2, 3 reads
+        # True and ShowAllData works; feature walk f8-2 read False and the macro idiom If FilterMode Then ShowAllData
+        # left the criterion); an Advanced Filter in place while it hides rows
+        crit = any(c.get("kind", 0) != 0 for c in af.get("columns", []))
+        if af["on"] and not af.get("table_owned") and (crit or af["hidden_rows"] > 0):
+            return True
+        return bool(af.get("adv") and af["hidden_rows"] > 0)
 
     def _filtered(self):
         """Whether a filter on the sheet hides rows: its AutoFilter, an Advanced Filter or a table's."""
@@ -7730,8 +7744,9 @@ def _split_top(text: str, sep: str):
     return parts
 
 
-def _resolve_ref(sheet_id, part: str):
-    """One address or name -> (sheet id, (r0, c0, r1, c1)). Names may be sheet-level, "Sheet!Name" or dynamic."""
+def _resolve_ref(sheet_id, part: str, all_areas=None):
+    """One address or name -> (sheet id, (r0, c0, r1, c1)). Names may be sheet-level, "Sheet!Name" or dynamic.
+    all_areas: a list that gets every area of a union name (=Dat!$A$1,Dat!$A$3:$A$4), as Range("nU") takes them all."""
     sheet_name, rest = _split_sheet(part)
     if sheet_name is not None:
         sheet_id = Worksheets(sheet_name)._id
@@ -7753,6 +7768,8 @@ def _resolve_ref(sheet_id, part: str):
         n = _rq("names.resolve", name=rest, sheet=sheet_id)
         if not n:
             raise ApplicationDefinedError(f"Invalid address or name: {part.strip()}") from None
+        if all_areas is not None and n.get("areas"):
+            all_areas.extend(tuple(a) for a in n["areas"])
         return n["sheet"], tuple(n["rect"])
 
 
@@ -7793,7 +7810,17 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
         pieces = [x for x in _split_top(part, None) if x]
         if not pieces:
             raise ApplicationDefinedError(f"Invalid address: {Cell1}")
-        sid, area = _resolve_ref(sheet_id, pieces[0])
+        union = [] if len(pieces) == 1 else None
+        sid, area = _resolve_ref(sheet_id, pieces[0], union)
+        if union and len(union) > 1:
+            # a union name is all its areas (Range("nU").Address is $A$1,$A$3:$A$4, Excel 16, measured 2026-12-10;
+            # feature walk f9-1 took the first: Select, Value and Goto acted on one cell)
+            if sheet is None:
+                sheet = sid
+            elif sid != sheet:
+                raise ApplicationDefinedError("Multiple ranges must be on the same sheet")
+            areas.extend(union)
+            continue
         for extra in pieces[1:]:  # intersection operator (space)
             sid2, area2 = _resolve_ref(sid, extra)
             area = _intersect_areas(area, area2) if sid2 == sid else None
@@ -8141,10 +8168,12 @@ class Range:
         return self.PivotCell.PivotItem
 
     # ---- Outline ----
-    def _outline_dim(self):
+    def _outline_dim(self, cells_by_cols=False):
         # Excel 16 (measured 2026-11-20): whole rows group their rows and whole columns their columns, whichever lines
         # were asked for (Range("3:5").Columns.Group groups rows 3:5, Range("B:B").Rows.Group column B); the whole
-        # sheet groups the lines asked for, its columns when none were; other ranges their rows unless columns were
+        # sheet groups the lines asked for, its columns when none were; other ranges their rows unless columns were.
+        # cells_by_cols: Group and Ungroup of a range of cells act on its columns (Range("A2:B3").Group groups A:B,
+        # Excel 16, measured 2026-12-10; feature walk f8-12 grouped rows 2:3)
         a = self._a
         mark = getattr(self, "_by", None) or getattr(self, "_whole", None)
         wide = a[1] == 0 and a[3] == MAX_COLS - 1
@@ -8154,6 +8183,8 @@ class Range:
         if wide:
             return True, a[0], a[2]
         if tall or mark in ("cols", "col"):
+            return False, a[1], a[3]
+        if cells_by_cols and mark not in ("rows", "row"):
             return False, a[1], a[3]
         return True, a[0], a[2]
 
@@ -8172,13 +8203,13 @@ class Range:
                 return True
         if _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
             return True
-        rows, lo, hi = self._outline_dim()
+        rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=True)
         return True
 
     def Ungroup(self):  # noqa: N802
         _one_area(self)
-        rows, lo, hi = self._outline_dim()
+        rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=False)
         return True
 
@@ -9382,6 +9413,10 @@ class Range:
         """Change ChangingCell until this formula cell returns Goal; True when a solution was found."""
         a, c = self._a, ChangingCell._a
         r = _rq("whatif.goalseek", sheet=self._sheet, row=a[0], col=a[1], goal=float(Goal), ch_sheet=ChangingCell._sheet, ch_row=c[0], ch_col=c[1])
+        # a goal cell without a formula or a changing cell holding one raises, as Excel 16's "Reference isn't valid"
+        # (measured 2026-12-10; feature walk f8-17 returned False and the macro went on); not converging returns False
+        if r.get("error"):
+            raise ApplicationDefinedError(f"Reference isn't valid. {r['error']}")
         return bool(r["found"])
 
     def Table(self, RowInput=None, ColumnInput=None):  # noqa: N802,N803
@@ -11355,6 +11390,7 @@ _PATTERN_OUT = {v: k for k, v in _PATTERN_IN.items()}
 # borders: Excel's LineStyle + Weight <-> the 13 internal line styles
 _EDGE_IN = {xlEdgeLeft: "left", xlEdgeTop: "top", xlEdgeRight: "right", xlEdgeBottom: "bottom", xlDiagonalDown: "diag_down",
             xlDiagonalUp: "diag_up", xlInsideVertical: "inside_v", xlInsideHorizontal: "inside_h"}
+_CELL_SIDE = {xlTop: ("top", "inside_h"), xlBottom: ("bottom", "inside_h"), xlLeft: ("left", "inside_v"), xlRight: ("right", "inside_v")}
 
 
 def _line_to_internal(style, weight):
@@ -11543,6 +11579,10 @@ class Borders:
             raise AttributeError(f"Borders has no settable property {name}")
 
     def __call__(self, Index):  # noqa: N803
+        # xlTop / xlBottom / xlLeft / xlRight (older macros and much code on the web) are every cell's side: the range's
+        # edge and the lines inside it across that way (Excel 16, measured 2026-12-10; feature walk f8-27 raised)
+        if Index in _CELL_SIDE:
+            return Border(self._r, list(_CELL_SIDE[Index]))
         if Index not in _EDGE_IN:
             raise SubscriptOutOfRangeError(f"Invalid border index: {Index}")
         return Border(self._r, [_EDGE_IN[Index]])
@@ -12422,7 +12462,10 @@ class Name:
 
     @RefersTo.setter
     def RefersTo(self, v):  # noqa: N802
-        self._update(refers_to=_refers_text(v))
+        if isinstance(v, str) and not v.startswith("="):  # read as typed, as Names.Add (feature walk f9-11)
+            self._update(refers_to=v, typed=True)
+        else:
+            self._update(refers_to=_refers_text(v))
 
     RefersToLocal = RefersTo
 
@@ -12602,10 +12645,15 @@ class _Names:
         if RefersTo is None:
             raise ApplicationDefinedError("Names.Add needs RefersTo")
         # relative references are relative to the active cell, as in Excel (=Sheet1!A1 with B1 active: the cell left)
-        params = dict(name=str(name), refers_to=str(RefersTo) if r1c1 else _refers_text(RefersTo), scope=scope,
+        # text without "=" is read as typed into a cell (the engine's ParseInput: "5" is =5, "5%" =0.05), the rest a text
+        # constant (feature walk f9-11)
+        typed = not r1c1 and isinstance(RefersTo, str) and not RefersTo.startswith("=")
+        params = dict(name=str(name), refers_to=str(RefersTo) if r1c1 or typed else _refers_text(RefersTo), scope=scope,
                       visible=bool(Visible))
         if r1c1:
             params["r1c1"] = True
+        if typed:
+            params["typed"] = True
         if Comment is not None:
             params["comment"] = str(Comment)
         _rq("names.add", **params)

@@ -367,15 +367,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
       // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
       // 2026-12-03 over 56 rules, data_diff seed 906)
+      // a blank against a logical is FALSE, as =A1=FALSE is TRUE for a blank A1 (Excel 16, measured 2026-12-10: equal to
+      // FALSE colors the blanks, less than FALSE doesn't; feature walk f3-5)
+      auto as = [](const Value& x) { return x.IsString() ? Value::String("") : x.IsBool() ? Value::Bool(false) : Value::Number(0); };
       if (v.IsEmpty() && two) {
-        auto as = [](const Value& x) { return x.IsString() ? Value::String("") : Value::Number(0); };
         bool o1 = true, o2 = true, o3 = true, o4 = true;
         const bool ge_a = formula::Evaluator::Compare(as(a), a, &o1) >= 0, le_b = formula::Evaluator::Compare(as(b), b, &o2) <= 0;
         const bool ge_b = formula::Evaluator::Compare(as(b), b, &o3) >= 0, le_a = formula::Evaluator::Compare(as(a), a, &o4) <= 0;
         if (!o1 || !o2 || !o3 || !o4) return false;
         const bool in = (ge_a && le_b) || (ge_b && le_a);
         if (rule.op == CmpOp::Between ? !in : in) return false;
-      } else if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) {
+      } else if (!CompareOp(rule.op, v.IsEmpty() ? as(a) : v, a, b)) {
         return false;
       }
       Apply(rule.fmt, out);
@@ -497,10 +499,14 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
       // (the cell's own text counts as itself: ~q, which as a pattern is a q, is unique among texts without a q, Excel 16,
       // data_diff seed 904)
-      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
+      // a tilde is an ordinary character here, not an escape: ~ beside ="" and ~~ beside ~ are unique (Excel 16,
+      // measured 2026-12-10; feature walk f3-6)
+      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?") != std::string_view::npos) {
         const std::string own = KeyOf(v);
+        std::string pattern;
+        for (const char ch : v.str()) pattern += ch == '~' ? std::string("~~") : std::string(1, ch);
         for (const auto& [key, count] : st.counts) {
-          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(pattern, std::string_view(key).substr(1))) n += count;
         }
       }
       if (rule.duplicate ? n < 2 : n != 1) return false;
@@ -830,6 +836,35 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     if (pr.ok) return host.Evaluate(sheet, pr.root, r, c);
     return formula::ParseInput(f).value;
   };
+  // a limit that refers to an empty cell is skipped: every value of the type passes, as long as either limit is blank
+  // (an order-size rule between =$H$1 and =$H$2 with the cells not filled in yet); a text limit (="") puts no number
+  // between the limits, so Between fails and Not Between passes (Excel 16, measured 2026-12-10 over 130 cases; feature
+  // walk f3-7 read the empty cell as 0 and refused typed entries). 1: passes, 2: the comparison is decided by `in`
+  // a limit is blank when it is a reference to one cell that is empty (its value reads 0, as =C1 in a cell shows); a
+  // relative one is read for this cell
+  auto blank_limit = [&](const std::string& f) {
+    if (f.size() < 2 || f[0] != '=') return false;
+    formula::ParseResult pr = formula::Parse(std::string_view(f).substr(1), base, &host);
+    if (!pr.ok) return false;
+    const formula::Node* n = &pr.root;
+    while (n->kind == formula::NK::Paren && n->kids.size() == 1) n = &n->kids[0];
+    if (n->kind != formula::NK::Ref) return false;
+    std::vector<formula::ResolvedRef> refs;
+    formula::CollectRefs(*n, core::CellPos{r, c}, &refs);
+    if (refs.size() != 1 || refs[0].rect.r0 != refs[0].rect.r1 || refs[0].rect.c0 != refs[0].rect.c1) return false;
+    const int32_t rs = refs[0].sheet < 0 ? static_cast<int32_t>(sheet) : refs[0].sheet;
+    return host.Cell(rs, refs[0].rect.r0, refs[0].rect.c0).IsEmpty();
+  };
+  auto limits = [&](bool* in) -> int {
+    const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
+    if (blank_limit(rule.formula1) || (two && blank_limit(rule.formula2))) return 1;
+    const Value a = operand(rule.formula1), b = two ? operand(rule.formula2) : Value();
+    if (two && (a.IsString() || b.IsString())) {
+      *in = rule.op == CmpOp::NotBetween;
+      return 2;
+    }
+    return 0;
+  };
   switch (rule.type) {
     case model::DvType::List: {
       std::vector<Value> item_values;
@@ -917,6 +952,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     case model::DvType::TextLength: {
       if (v.IsError()) return fail(TR("The text length doesn't meet the restriction."));  // #N/A isn't 4 characters long
       const Value len = Value::Number(static_cast<double>(Utf16Units(formula::Evaluator::ToText(v))));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The text length doesn't meet the restriction."));
       if (CompareOp(rule.op, len, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The text length doesn't meet the restriction."));
     }
@@ -931,6 +969,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       }
       if (!v.IsNumeric()) return fail(TR("You must enter a number."));
       if (rule.type == model::DvType::WholeNumber && std::floor(v.AsDouble()) != v.AsDouble()) return fail(TR("You must enter a whole number."));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The value is outside the allowed range."));
       if (CompareOp(rule.op, v, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The value is outside the allowed range."));
     }

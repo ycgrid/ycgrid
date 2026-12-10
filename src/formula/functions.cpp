@@ -50,7 +50,10 @@ void ApplyLifting(std::vector<FuncInfo>& list) {
       {"NETWORKDAYS.INTL WORKDAY.INTL", bits({0, 1, 2}), false},
       // information and logical
       {"ISNUMBER ISTEXT ISNONTEXT ISBLANK ISLOGICAL ISERROR ISERR ISNA ISEVEN ISODD ERROR.TYPE NOT ADDRESS", kAll, false},
-      {"IF IFERROR IFNA SWITCH CHOOSE", bits({0}), true},
+      {"IF IFERROR IFNA CHOOSE", bits({0}), true},
+      // SWITCH compares each value of an array of case values and spills (SWITCH("a",{"b","a"},1,0) is {0,1}, Excel 16,
+      // measured; feature walk f6-11): the expression and the case values (arguments 0, 1, 3, 5...)
+      {"SWITCH", 0xAAAAAAABu, true},
       {"IFS", 0x55555555u, true},
       // financial and distributions
       {"PV FV PMT NPER RATE IPMT PPMT", kAll, false},

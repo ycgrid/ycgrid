@@ -993,6 +993,18 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
         const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
         const uint32_t hi = rows ? m.r1 : m.c1;
         if (ohi >= b0 && olo <= b1 && (olo < b0 || ohi > b1) && hi >= at) {
+          // cells deleted that reach its far edge along the shift (its last column deleting left, its last row deleting
+          // up) leave it whole, the cells that shift in taking its rule, unless they take all of it along the shift
+          // from its first column (row) at its first or last row (column), where it shrinks by them (Excel 16, measured
+          // 2026-12-10 over 22 layouts: B4 of B2:B6 deleted left leaves B2:B6, B2 makes it B3:B6; B2:E2 under A1:C3 and
+          // D4:D5 of C3:D5 deleted up leave them; B2 of A1:C3 is split as before; feature walks f9-48, f2-25)
+          const uint32_t lo = rows ? m.r0 : m.c0;
+          const bool reaches = delta < 0 && int64_t{at} - delta - 1 >= int64_t{hi};
+          const bool shrinks = at <= lo && (b0 <= olo || b1 >= ohi);
+          if (reaches && !shrinks) {
+            out.push_back(m);
+            continue;
+          }
           auto part = [&](uint32_t from, uint32_t to) {
             Rect x = m;
             (rows ? x.c0 : x.r0) = from;
@@ -1126,6 +1138,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       }
       model::Table nt = t;
       nt.range = r2;
+      // its totals row deleted (the row, or its cells shifted up across its width): the table has no totals row, so
+      // ShowTotals reads False and setting it again brings the row back (Excel 16, measured 2026-12-10; feature walk
+      // f9-49 kept the flag on without the row)
+      if (rows && delta < 0 && t.totals && t.range.r1 >= at && int64_t{t.range.r1} < int64_t{at} - delta &&
+          (!band || (band->c0 <= t.range.c0 && band->c1 >= t.range.c1))) {
+        nt.totals = false;
+      }
       shift_hidden(nt.filter.hidden);
       shift_fields(nt.filter, t.range, r2);
       // its columns deleted (whole columns, or cells shifted left across all its rows): their entries go, so the
@@ -1460,6 +1479,16 @@ void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count
   };
   for (const auto& tb : *s->tables) {
     const Rect body = tb.Data();
+    // at its totals row: the new rows are the data's last ones, the column's formula from the row above them when the
+    // column is calculated (its two rows above alike, or one data row) (Excel 16, measured 2026-12-10: Rows(7).Insert
+    // at the totals row and Ctrl+Shift+= on it give E7 =B7*2; feature walks f2-11, f5-12 left it empty)
+    if (tb.totals && at > body.r0 && uint64_t{at} + count == uint64_t{body.r1} + 1) {
+      for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        if (GetFormulaA1(sheet, at - 1, c).empty()) continue;
+        if (at - 1 == body.r0 || same(c, at - 2, at - 1)) cols.emplace_back(c, at - 1);
+      }
+      continue;
+    }
     if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
     const uint32_t below = at + count;
     if (at > body.r0) {  // between two of its data rows

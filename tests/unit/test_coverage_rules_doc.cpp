@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.h"
+#include "formula/datetime.h"
 
 #include <algorithm>
 
@@ -13,10 +14,20 @@ using yc::model::FilterColumn;
 
 namespace {
 
-// a list of dates around today in A1:A12 (A1 is the header): each row's date is a formula of TODAY()
-const char* kDates[] = {"=TODAY()",           "=TODAY()-1",          "=TODAY()+1",           "=TODAY()-7",
-                        "=TODAY()+7",         "=EDATE(TODAY(),-1)",  "=EDATE(TODAY(),1)",    "=EDATE(TODAY(),-3)",
-                        "=EDATE(TODAY(),3)",  "=EDATE(TODAY(),-12)", "=EDATE(TODAY(),12)"};
+// a list of dates around today in A1:A12 (A1 is the header): each row's date is a formula of TODAY() that shows as a
+// date (a date filter takes dates only, and EDATE's result is a plain number in General, as in Excel: feature walk f3-13);
+// the months' rows are their first day
+const char* kDates[] = {"=TODAY()",
+                        "=TODAY()-1",
+                        "=TODAY()+1",
+                        "=TODAY()-7",
+                        "=TODAY()+7",
+                        "=DATE(YEAR(TODAY()),MONTH(TODAY())-1,1)",
+                        "=DATE(YEAR(TODAY()),MONTH(TODAY())+1,1)",
+                        "=DATE(YEAR(TODAY()),MONTH(TODAY())-3,1)",
+                        "=DATE(YEAR(TODAY()),MONTH(TODAY())+3,1)",
+                        "=DATE(YEAR(TODAY())-1,MONTH(TODAY()),1)",
+                        "=DATE(YEAR(TODAY())+1,MONTH(TODAY()),1)"};
 enum Row { kToday = 2, kYesterday, kTomorrow, kLastWeek, kNextWeek, kLastMonth, kNextMonth, kLastQuarter, kNextQuarter, kLastYear, kNextYear };
 
 }  // namespace
@@ -170,4 +181,22 @@ TEST_CASE("Rules coverage: a table's filter button and sort levels; rules change
   t.d.SetNote(sh, 5, 5, "me", "");
   t.d.SetComment(sh, 6, 6, "me", "", 0);
   CHECK(t.d.wb().sheets[0]->notes->empty());
+}
+
+TEST_CASE("feature walk f3-13: a date filter hides a plain number whose value falls in the period (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  t.Set("A1", "H");
+  t.Set("A2", "=TODAY()");
+  const double today = std::floor(yc::formula::NowSerial());
+  t.d.SetValue(t.sheet(), 2, 0, yc::core::Value::Number(today));  // A3: today's serial in General
+  REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 2, 0}));
+  for (const int dynamic : {1, 4, 7, 10, 13, 16}) {
+    FilterColumn fc;
+    fc.kind = 6;
+    fc.dynamic = dynamic;
+    t.d.SetFilterColumn(t.sheet(), fc);
+    CAPTURE(dynamic);
+    CHECK_FALSE(t.d.wb().sheets[0]->rows->IsHidden(1));
+    CHECK(t.d.wb().sheets[0]->rows->IsHidden(2));
+  }
 }

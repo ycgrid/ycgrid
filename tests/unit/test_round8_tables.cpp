@@ -1376,3 +1376,167 @@ TEST_CASE("feature walk f8-41: a header typed with another column's name keeps t
   CHECK(t.F("E2") == "=SUM(Tq[Px2])");
   CHECK(t.N("E2") == 30);
 }
+
+TEST_CASE("feature walks f8-9, f1-36: a totals row sums a last column of numbers only and counts one with text or no number (Excel 16, measured 2026-12-10)") {
+  auto func = [](std::vector<const char*> px) {
+    yctest::Doc t;
+    t.Set("A1", "Sym");
+    t.Set("B1", "Px");
+    for (size_t i = 0; i < px.size(); ++i) {
+      t.Set(("A" + std::to_string(i + 2)).c_str(), "s");
+      if (*px[i]) t.Set(("B" + std::to_string(i + 2)).c_str(), px[i]);
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, static_cast<uint32_t>(px.size()), 1}, true, "TableStyleMedium2", &err);
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    return TableOf(t, id).columns[1].totals_func;
+  };
+  CHECK(func({"1", "x", "3"}) == 103);  // a text among the numbers: Count
+  CHECK(func({"1", "", "3"}) == 109);   // a blank among them: Sum
+  CHECK(func({"x", "1", "2"}) == 103);
+  CHECK(func({"", "", ""}) == 103);     // no number: Count
+  CHECK(func({"1", "2", "3"}) == 109);
+}
+
+TEST_CASE("feature walks f2-11, f5-12: a row inserted at a table's totals row takes its calculated columns (Excel 16, measured 2026-12-10)") {
+  for (const bool table_row : {false, true}) {
+    yctest::Doc t;
+    const uint32_t id = SalesTable(t);  // A1:C4: Name, Qty, Price
+    REQUIRE(t.d.TableInsertColumn(t.sheet(), id, 3));
+    t.Set("D1", "Total");
+    t.Set("D2", "=[@Qty]*[@Price]");  // a calculated column down D2:D4
+    t.d.Recalc();
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));  // totals in row 5
+    t.d.Recalc();
+    CAPTURE(table_row);
+    if (table_row) REQUIRE(t.d.TableInsertRow(t.sheet(), id, 3));  // a data row at the end, above the totals
+    else t.d.InsertRows(t.sheet(), 4, 1);                          // Rows(5).Insert at the totals row
+    t.d.Recalc();
+    CHECK(TableOf(t, id).range.r1 == 5);  // A1:D6, totals in row 6
+    CHECK(!t.F("D5").empty());
+    CHECK(t.F("D5") == t.F("D4"));
+  }
+}
+
+TEST_CASE("feature walk f8-10: ListRows.Add and Resize grow a range over a column's data rows, as a write under the table does (Excel 16, measured 2026-12-10)") {
+  for (const int how : {0, 1, 2}) {  // ListRows.Add, ListRows.Add with a totals row, Resize
+    yctest::Doc t;
+    t.Set("A1", "Sym");
+    t.Set("B1", "Qty");
+    const char* sym[] = {"a", "b", "c"};
+    for (int i = 0; i < 3; ++i) {
+      t.Set(("A" + std::to_string(i + 2)).c_str(), sym[i]);
+      t.Set(("B" + std::to_string(i + 2)).c_str(), std::to_string(i + 1));
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);
+    t.Set("D1", "=SUM(B2:B4)");
+    t.Set("D2", "=SUM(B3:B4)");
+    t.Set("D3", "=B4");
+    CAPTURE(how);
+    if (how == 1) REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    if (how < 2) REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1));
+    else REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 5, 1}));
+    CHECK(t.F("D1") == (how == 2 ? "=SUM(B2:B6)" : "=SUM(B2:B5)"));
+    CHECK(t.F("D2") == "=SUM(B3:B4)");
+    CHECK(t.F("D3") == "=B4");
+  }
+}
+
+TEST_CASE("feature walk f8-22: Range.Sort over a table and empty cells past it is refused; the table with its totals row sorts (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);  // A1:C4, Qty 1..3
+  yc::engine::SortKey k;
+  k.col = 1;
+  k.descending = true;
+  t.d.Sort(t.sheet(), Rect{0, 0, 3, 3}, {k}, true);  // A1:D4: one empty column past the table
+  CHECK(t.N("B2") == 1);  // nothing sorted
+  REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.Sort(t.sheet(), Rect{0, 0, 5, 2}, {k}, true);  // A1:C6: the table, its totals row and a row under it
+  CHECK(t.N("B2") == 1);
+  t.d.Sort(t.sheet(), Rect{0, 0, 4, 2}, {k}, true);  // A1:C5: exactly the table with its totals row
+  CHECK(t.N("B2") == 3);
+}
+
+TEST_CASE("feature walk f9-49: deleting a table's totals row turns its totals off, and turning them on brings the row back (Excel 16, measured 2026-12-10)") {
+  for (const bool cells : {false, true}) {
+    yctest::Doc t;
+    const uint32_t id = SalesTable(t);  // A1:C4
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));  // totals in row 5
+    CAPTURE(cells);
+    if (cells) t.d.DeleteCells(t.sheet(), Rect{4, 0, 4, 2}, true);  // A5:C5 deleted up
+    else t.d.DeleteRows(t.sheet(), 4, 1);
+    CHECK_FALSE(TableOf(t, id).totals);
+    CHECK(TableOf(t, id).range == Rect{0, 0, 3, 2});
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    t.d.Recalc();
+    CHECK(TableOf(t, id).range == Rect{0, 0, 4, 2});
+    CHECK(!t.F("C5").empty());
+  }
+}
+
+TEST_CASE("feature walk f9-23: cells inserted down among a table's data rows and past its sides are refused (Excel 16, measured 2026-12-10)") {
+  auto table = [](yctest::Doc& t) {
+    t.Set("A1", "k");
+    t.Set("B1", "v");
+    for (const char* a : {"A2", "B2", "A3", "B3", "A4", "B4"}) t.Set(a, "1");
+    std::string err;
+    return t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);  // A1:B4
+  };
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), Rect{1, 0, 1, 2}, true));  // A2:C2
+    CHECK(TableOf(t, id).range == Rect{0, 0, 3, 1});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK(t.d.InsertCells(t.sheet(), Rect{1, 0, 1, 1}, true));  // A2:B2: a table row
+    CHECK(TableOf(t, id).range == Rect{0, 0, 4, 1});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK(t.d.InsertCells(t.sheet(), Rect{0, 0, 0, 2}, true));  // A1:C1 over the header: the table moves down
+    CHECK(TableOf(t, id).range == Rect{1, 0, 4, 1});
+  }
+}
+
+TEST_CASE("feature walk f1-38: a table made without headers leaves a merged cell under the list's empty row merged (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* rows[4][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}};
+  for (int r = 0; r < 4; ++r) {
+    for (int c = 0; c < 4; ++c) {
+      if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+    }
+  }
+  REQUIRE(t.d.Merge(t.sheet(), Rect{5, 0, 7, 3}, false, false));  // A6:D8
+  std::string err;
+  const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2", &err);  // A1:C4, xlNo
+  REQUIRE(id);
+  CHECK(TableOf(t, id).range == Rect{0, 0, 4, 2});  // A1:C5: the data took the empty row
+  const auto& mg = *t.d.S(t.sheet())->merges;
+  CHECK(std::find(mg.begin(), mg.end(), Rect{5, 0, 7, 3}) != mg.end());
+}
+
+TEST_CASE("A formula Ctrl+Entered into the one cell under a table makes its totals row, as Enter does (Excel 16, measured by keys, key case 5608)") {
+  // the grid's Ctrl+Enter: the entry, then the fill over the selection, then the deferred growth
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);  // A1:C4
+  t.Set("D1", "Total");
+  REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 3, 3}, nullptr));
+  t.Set("D2", "=B2*C2");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.F("D4") == "=B4*C4");  // a calculated column
+  t.d.defer_table_growth = true;
+  t.d.Begin("Enter");
+  REQUIRE(t.d.SetInput(t.sheet(), 4, 0, "=A1*2"));
+  t.d.FillFrom(t.sheet(), 4, 0, {Rect::Cell(4, 0)});
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  CHECK(TableOf(t, id).range.r1 == 4);
+  CHECK(TableOf(t, id).totals);
+  CHECK(t.F("A5") == "=A1*2");
+  CHECK(t.F("D5").empty());
+}

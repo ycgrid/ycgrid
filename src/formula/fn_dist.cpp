@@ -430,7 +430,9 @@ EV FSkew(Evaluator& ev, const Node& call) {
   double s2 = 0;
   for (double x : v) s2 += (x - m) * (x - m);
   const double sd = std::sqrt(s2 / (n - 1));
-  if (sd == 0) return Er(Err::Div0);
+  // a spread past the double limit (1E+300 beside 2) made every term 0 and the result 0 or -8: Excel 16 gives #DIV/0!
+  // (measured 2026-12-10; feature walk f6-16)
+  if (sd == 0 || !std::isfinite(sd)) return Er(Err::Div0);
   double s3 = 0;
   for (double x : v) s3 += std::pow((x - m) / sd, 3);
   return Result(n / ((n - 1) * (n - 2)) * s3);
@@ -445,7 +447,9 @@ EV FKurt(Evaluator& ev, const Node& call) {
   double s2 = 0;
   for (double x : v) s2 += (x - m) * (x - m);
   const double sd = std::sqrt(s2 / (n - 1));
-  if (sd == 0) return Er(Err::Div0);
+  // a spread past the double limit (1E+300 beside 2) made every term 0 and the result 0 or -8: Excel 16 gives #DIV/0!
+  // (measured 2026-12-10; feature walk f6-16)
+  if (sd == 0 || !std::isfinite(sd)) return Er(Err::Div0);
   double s4 = 0;
   for (double x : v) s4 += std::pow((x - m) / sd, 4);
   return Result(n * (n + 1) / ((n - 1) * (n - 2) * (n - 3)) * s4 - 3 * (n - 1) * (n - 1) / ((n - 2) * (n - 3)));
@@ -779,6 +783,9 @@ EV FFTest(Evaluator& ev, const Node& call) {
   const auto a = ev.ToArray(ev.Eval(call.kids[0]));
   const auto b = ev.ToArray(ev.Eval(call.kids[1]));
   if (!a || !b) return Er(Err::Value);
+  for (const Array* r : {a.get(), b.get()}) {  // an error in the data is the result (feature walk f6-2)
+    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
+  }
   const auto x = NumsOf(*a), y = NumsOf(*b);
   if (x.size() < 2 || y.size() < 2) return Er(Err::Div0);
   const double v1 = SampleVar(x), v2 = SampleVar(y);
@@ -797,6 +804,9 @@ EV FTTest(Evaluator& ev, const Node& call) {
   const auto a = ev.ToArray(ev.Eval(call.kids[0]));
   const auto b = ev.ToArray(ev.Eval(call.kids[1]));
   if (!a || !b) return Er(Err::Value);
+  for (const Array* r : {a.get(), b.get()}) {  // an error in the data is the result (feature walk f6-2)
+    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
+  }
   double t, df;
   if (type == 1) {
     if (a->v.size() != b->v.size()) return Er(Err::NA);
@@ -891,7 +901,11 @@ EV Hypgeom(Evaluator& ev, const Node& call, bool has_cum) {
   n = std::trunc(n);
   kk = std::trunc(kk);
   nn = std::trunc(nn);
-  if (k < 0 || k > n || k > kk || n <= 0 || n > nn || kk <= 0 || kk > nn || nn <= 0 || k < n - nn + kk) return Er(Err::Num);
+  if (k < 0 || n <= 0 || n > nn || kk <= 0 || kk > nn || nn <= 0) return Er(Err::Num);
+  // a count of successes the draw can't hold is a probability, not an error: above min(n, K) 0 (cumulative 1), below
+  // max(0, n + K - N) 0 (Excel 16, measured 2026-12-10; feature walk f6-8 gave #NUM!)
+  if (k > std::min(n, kk)) return Result(cum ? 1 : 0);
+  if (k < n - nn + kk) return Result(0);
   auto pmf = [&](double x) { return std::exp(LogComb(kk, x) + LogComb(nn - kk, n - x) - LogComb(nn, n)); };
   if (!cum) return Result(pmf(k));
   double s = 0;
@@ -943,6 +957,9 @@ EV FProb(Evaluator& ev, const Node& call) {
   std::shared_ptr<Array> x, p;
   Value err;
   if (!SameShape(ev, call.kids[0], call.kids[1], &x, &p, &err)) return EV::S(err);
+  for (const Array* r : {x.get(), p.get()}) {  // an error in the data is the result (Excel 16: #N/A; feature walk f6-3)
+    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
+  }
   YC_NUM(lo, 2);
   double hi = lo;
   if (Has(call, 3)) {
@@ -967,6 +984,7 @@ EV FProb(Evaluator& ev, const Node& call) {
 EV FQuartileExc(Evaluator& ev, const Node& call) {
   const auto a = ev.ToArray(ev.Eval(call.kids[0]));
   if (!a) return Er(Err::Value);
+  if (const Value* e = FirstErrorIn(*a)) return EV::S(*e);  // an error in the data is the result (feature walk f6-2)
   YC_NUM(q, 1);
   q = std::trunc(q);
   if (q < 1 || q > 3) return Er(Err::Num);
@@ -1049,9 +1067,11 @@ bool ReadRegression(Evaluator& ev, const Node& call, int yi, int xi, bool log_y,
   r->y_rows = ya->rows;
   r->y_cols = ya->cols;
   r->by_rows = ya->rows == 1 && ya->cols > 1;
+  // an error in the known y's or x's is #VALUE!, as any other non-number there (Excel 16, measured 2026-12-10 for
+  // LINEST, LOGEST, TREND and GROWTH; feature walk f6-3: YCGrid passed the #N/A on)
   for (const Value& v : ya->v) {
     if (v.IsError()) {
-      *err = EV::S(v);
+      *err = Er(Err::Value);
       return false;
     }
     if (!v.IsNumeric()) {
@@ -1077,7 +1097,7 @@ bool ReadRegression(Evaluator& ev, const Node& call, int yi, int xi, bool log_y,
     }
     for (const Value& v : xa->v) {
       if (v.IsError()) {
-        *err = EV::S(v);
+        *err = Er(Err::Value);
         return false;
       }
       if (!v.IsNumeric()) {

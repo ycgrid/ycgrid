@@ -55,8 +55,34 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
     while (i >= 0 && i < limit && dims.IsHidden(i)) i += dir;
     return i;
   };
-  auto at = [&](int64_t i) { return vertical ? Has(s, static_cast<uint32_t>(i), c) : Has(s, r, static_cast<uint32_t>(i)); };
+  // a table's edge ends a block as an empty cell would: from inside, the walk stops at its last row or column, and from
+  // outside it stops on the table's first cell it meets; its totals row is a part of its own, whose empty cells stop a
+  // walk up or down (Excel 16, measured 2026-12-10: in a table A1:B3 with C1:C4 and A4:C4 filled, A1's End(xlToRight) is
+  // B1 and End(xlDown) A3, C1's End(xlToLeft) B1, A4's End(xlUp) A3; Ctrl+Up from under an empty totals cell stops on
+  // it; feature walks f9-33, f5-8 walked the filled cells as one block). A filled totals cell is part of the table's
+  // block (Ctrl+Down from A2 goes on into A7's total under the data; key case 8312), and an empty one the walk starts
+  // on is empty (from B7, Ctrl+Up goes to B6)
+  auto part = [&](int64_t i) -> int64_t {
+    const uint32_t rr = vertical ? static_cast<uint32_t>(i) : r, cc = vertical ? c : static_cast<uint32_t>(i);
+    int64_t k = 0;
+    for (const model::Table& t : *s.tables) {
+      ++k;
+      if (t.range.Contains(rr, cc)) return k;
+    }
+    return 0;
+  };
+  const bool tables = !s.tables->empty();
   const uint32_t cur = vertical ? r : c;
+  auto totals_cell = [&](int64_t i) {
+    if (!tables || !vertical || i == int64_t{cur}) return false;
+    for (const model::Table& t : *s.tables) {
+      if (t.totals && int64_t{t.range.r1} == i && t.range.c0 <= c && c <= t.range.c1) return true;
+    }
+    return false;
+  };
+  auto at = [&](int64_t i) {
+    return (vertical ? Has(s, static_cast<uint32_t>(i), c) : Has(s, r, static_cast<uint32_t>(i))) || totals_cell(i);
+  };
   // the last shown line in dir (the edge Ctrl+arrow stops at when nothing is found)
   int64_t edge = dir > 0 ? limit - 1 : 0;
   while (edge != cur && dims.IsHidden(edge)) edge -= dir;
@@ -64,11 +90,12 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   const int64_t next = shown_from(int64_t{cur} + dir);
   if (next < 0 || next >= limit) return cur;
   if (at(cur) && at(next)) {
+    if (tables && part(next) != part(cur)) return static_cast<uint32_t>(next);  // across a table's edge: its first cell
     // walk to the last cell of the contiguous block
     int64_t i = next;
     while (true) {
       const int64_t n = shown_from(i + dir);
-      if (n < 0 || n >= limit || !at(n)) break;
+      if (n < 0 || n >= limit || !at(n) || (tables && part(n) != part(i))) break;
       i = n;
     }
     return static_cast<uint32_t>(i);
@@ -84,11 +111,22 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
       if (last > r && (!NextNonEmpty(s, r, c, true, 1, &found) || found > t.range.r1)) return static_cast<uint32_t>(last);
     }
   }
+  // an empty totals cell between here and what the walk finds stops it there
+  int64_t totals_stop = -1;
+  if (tables && vertical) {
+    for (const model::Table& t : *s.tables) {
+      if (!t.totals || c < t.range.c0 || c > t.range.c1 || dims.IsHidden(t.range.r1)) continue;
+      const int64_t tr = t.range.r1;
+      if ((dir > 0 ? tr > int64_t{cur} : tr < int64_t{cur}) && (totals_stop < 0 || (dir > 0 ? tr < totals_stop : tr > totals_stop))) totals_stop = tr;
+    }
+  }
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
+    if (totals_stop >= 0 && (dir > 0 ? int64_t{out} > totals_stop : int64_t{out} < totals_stop)) return static_cast<uint32_t>(totals_stop);
     if (!dims.IsHidden(out)) return out;
     (vertical ? rr : cc) = out;  // a value in a hidden row: look on past it
   }
+  if (totals_stop >= 0) return static_cast<uint32_t>(totals_stop);
   return static_cast<uint32_t>(edge);
 }
 
@@ -554,9 +592,35 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       } else {
         for (const auto& rule : *s.validations) src.insert(src.end(), rule.ranges.begin(), rule.ranges.end());
       }
+      // a merged cell whose first cell has a validation is found whole, though the rule is on its first cell only (Excel
+      // 16, measured 2026-12-10: validation on A1 merged over A1:B2 is $A$1:$B$2, and $A$1 again after UnMerge; feature
+      // walk f9-51 read $A$1)
+      bool merged = false;
+      if (kind == Special::AllValidation && !s.merges->empty()) {
+        const size_t n0 = src.size();
+        for (const core::Rect& m : *s.merges) {
+          for (size_t i = 0; i < n0; ++i) {
+            if (src[i].Contains(m.r0, m.c0)) {
+              src.push_back(m);
+              merged = true;
+              break;
+            }
+          }
+        }
+      }
       for (const core::Rect& r : src) {
         core::Rect o;
         if (clip(r, &o)) out.push_back(o);
+      }
+      if (merged) {
+        std::vector<core::Rect> kept;
+        for (size_t i = 0; i < out.size(); ++i) {
+          bool inside = false;
+          for (size_t j = 0; j < out.size() && !inside; ++j) inside = j != i && out[j].Contains(out[i]) && !(out[j] == out[i] && j > i);
+          if (!inside) kept.push_back(out[i]);
+        }
+        std::sort(kept.begin(), kept.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
+        out = std::move(kept);
       }
       return out;
     }

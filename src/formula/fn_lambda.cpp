@@ -88,11 +88,13 @@ Value One(Evaluator& ev, const EV& r) {
 struct Source {
   std::shared_ptr<Array> a;  // the values; with is_ref, a(r, c) is the cell (r0 + r, c0 + c) of the sheet
   bool is_ref = false;
+  bool scalar = false;  // one value, neither a reference nor an array
   int32_t sheet = -1;
   uint32_t r0 = 0, c0 = 0;
 
   bool Read(Evaluator& ev, const Node& n) {
     const EV e = ev.Eval(n);
+    scalar = e.k == EV::K::Scalar;
     a = ev.ToArray(e);
     if (!a) return false;
     if (e.k == EV::K::Range && e.r.sheet2 < 0) {
@@ -137,6 +139,14 @@ EV FMap(Evaluator& ev, const Node& call) {
     rows = std::max(rows, in[i].a->rows);
     cols = std::max(cols, in[i].a->cols);
   }
+  // arrays of several are paired by position, never repeated: where one has no element the result is #N/A, and a
+  // single value that isn't an array or a reference makes the whole call #VALUE! (Excel 16, measured 2026-12-10:
+  // MAP(A1:A3,B1:C1,...) is 3, #N/A...; MAP(A1:A3,5,...) #VALUE!; feature walk f6-15 broadcast them as arithmetic)
+  if (in.size() > 1) {
+    for (const Source& s : in) {
+      if (s.scalar) return Er(Err::Value);
+    }
+  }
   if (uint64_t{rows} * cols > kMaxCells) return Er(Err::Num);
   auto out = std::make_shared<Array>();
   out->rows = rows;
@@ -145,10 +155,15 @@ EV FMap(Evaluator& ev, const Node& call) {
   std::vector<EV> args(in.size());
   for (uint32_t r = 0; r < rows; ++r) {
     for (uint32_t c = 0; c < cols; ++c) {
-      for (size_t i = 0; i < in.size(); ++i) {
+      bool all = true;
+      for (size_t i = 0; i < in.size() && all; ++i) {
         const Array& a = *in[i].a;
-        const bool ok = (a.rows == 1 || r < a.rows) && (a.cols == 1 || c < a.cols);
-        args[i] = ok ? in[i].At(a.rows == 1 ? 0 : r, a.cols == 1 ? 0 : c) : Er(Err::NA);
+        all = r < a.rows && c < a.cols;
+        if (all) args[i] = in[i].At(r, c);
+      }
+      if (!all) {  // an array without an element here: #N/A, the LAMBDA isn't called
+        out->At(r, c) = Value::Error(Err::NA);
+        continue;
       }
       const EV res = ev.Invoke(*fn, args);
       if (Several(res)) return Er(Err::Calc);
@@ -190,6 +205,8 @@ EV Fold(Evaluator& ev, const Node& call, bool scan) {
     args[0] = acc;
     args[1] = src.At(static_cast<uint32_t>(i / a->cols), static_cast<uint32_t>(i % a->cols));
     acc = ev.Invoke(*fn, args);
+    // a step that gives several values makes SCAN one #CALC!, not a block of them (Excel 16, measured; feature walk f6-15)
+    if (scan && Several(acc)) return Er(Err::Calc);
     if (scan) out->v[i] = One(ev, acc);
   }
   if (scan) return EV::A(out);
@@ -229,6 +246,8 @@ EV FMakeArray(Evaluator& ev, const Node& call) {
   EV err;
   auto fn = LambdaArg(ev, call.kids[2], 2, &err);
   if (!fn) return err;
+  // a count that isn't whole is #VALUE! (MAKEARRAY(2.7,1,...), Excel 16, measured; SEQUENCE truncates; feature walk f6-15)
+  if (rf != std::trunc(rf) || cf != std::trunc(cf)) return Er(Err::Value);
   const int64_t rows = static_cast<int64_t>(rf), cols = static_cast<int64_t>(cf);
   if (rows < 1 || cols < 1) return Er(Err::Value);
   if (static_cast<uint64_t>(rows) * static_cast<uint64_t>(cols) > kMaxCells) return Er(Err::Num);

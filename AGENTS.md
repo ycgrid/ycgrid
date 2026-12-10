@@ -212,8 +212,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - UI tests: the mouse stays where the last step left it, and a menu opened by keyboard under it lights the item
   under the mouse. Park the mouse (`m:2,2`) before keyboard menu steps, and at the end of a test that drags.
 - A check that resets the sheet between commands (ui_sweep's `sample`) undoes what a command may have done to it
-  first: Hide Sheet left sheet 1 hidden, and `Activate` of a hidden sheet does nothing (Excel 16, measured; `Select`
-  raises), so the sheet never came back; and it keeps the shapes
+  first: Hide Sheet left sheet 1 hidden, and `Activate` of a hidden sheet activates its nearest visible neighbour
+  (right, else left; Excel 16, measured 2026-12-10, feature walk f9-7: "does nothing", measured with the right
+  neighbour already active, held for that layout only; `Select` raises), so the sheet never came back; and it keeps
+  the shapes
   and charts commands insert from piling up (every frame draws them all: the sweep slowed to seconds a command and ran
   past its 60 minutes).
 - A check of the undo list counts on what fills it: Python's writes drop only the steps undone with their whole
@@ -290,6 +292,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `h:mm` set that way is a custom code there. The probes call in 0x409 (`en_us_dispatch` in data_diff.py and
   excel_diff.py, macro_diff's invoke); data_diff's 2,082 entry cases measured with LCID 0 turned 918 results round when
   measured again (feature walk f7-1). A probe of formats checks `NumberFormat` of a General cell reads `General`.
+  In 0x409 the built-ins still act in the region's form (Increase Decimal on `#,##0_);(#,##0)` gives `#,##0.0;-#,##0.0`
+  here): measured again, the 520 number-command cases with a time or date format were taken over only where the new
+  result is YCGrid's (82), the rest left to their `known` marks.
 - What Excel leaves in its cell editor (AutoSum's proposal) can't be read through COM, which refuses every call while
   a cell is edited: show the probe's own Excel (`Visible`, with the user's consent), run the command
   (`CommandBars.ExecuteMso`), read the formula bar through UI Automation (its TextPattern), then kill that Excel by
@@ -417,6 +422,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - An Excel cursor ImGui has no shape for is a `render::GridCursor` value passed to `ImGui::SetMouseCursor` (main.cpp
   shows it); `ui.state()["cursor"]` names the last frame's cursor, so a test hovers and checks it.
 
+- A read over a merged cell answers for the merged cell: `SpecialCells(xlCellTypeAllValidation)` gives a merged area
+  whole when its first cell has a rule, though the rule is on that cell only (UnMerge shows `$A$1`). f9-51 read the
+  first as every cell taking the rule, against a measurement of 2026-11-29 (feature walk f9-51): measure what a cell
+  holds after UnMerge, and how a read reports it while merged, apart.
 - A probe reads the cells it set: a layout written past the rows it reads (B10:C11 read through a grid of seven rows)
   comes back empty, which looks like Excel clearing it. A test written from such a reading said Merge clears the
   lines between merged cells, where Excel 16 gives every cell the first cell's right and bottom lines (measured
@@ -497,7 +506,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `AddConcavePolyFilled` cuts the polygon into triangles at every call, and a long run of points on one line (an area
   chart's base and the empty cells along its top) made it take minutes a frame: a polygon a chart builds from data
   drops its collinear vertices (`DropCollinear`), and a chart that draws a mark a category draws at most 2,000 of
-  them (`Thinned`), as the radar draws 720.
+  them (`Thinned`), as the radar draws 720. So does a polygon a script plots (`yc.plot` polygon: a channel over 5,000
+  bars took 160 ms a frame, 20,000 points froze the window; feature walk f14-4): its fill takes vertices half a pixel
+  apart, at most 1,000, and its outline every point.
 - `ImDrawList::AddRect` and `AddPolyline` take thickness before flags in this ImGui version (`rounding, thickness,
   flags`; `col, thickness, flags`): the other order is a deleted overload.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
@@ -1355,7 +1366,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   stayed where a cell was deleted up, and the print area and PivotTable sources ignored shifted cells (excel_diff's
   rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there. A rule's range is a set of cells, not
   one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
-  it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
+  it as they take their neighbor's formats (`CopyNeighborRules`), cells deleted that reach its far edge along the
+  shift leave it whole unless they take its edge lines from its first column (row): a rule measured on one layout
+  (B2:C3 of B2:B6) was wrong for the next (B4 of B2:B6, feature walks f9-48, f2-25; 22 layouts measured), and a
+  clip built by hand (a sort's lines, a fill's
   cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
   carries the source cell's rules (Excel 16, measured 2026-11-29). A copy and a fill differ: a fill grows the rule, a
   copy is a rule of its own (first) unless it lands on its rule or makes one line with it, and a cut keeps its cells in
@@ -1568,6 +1582,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's
   weekend): one shared reader for all of them gave 1,400 date formulas 67 differences from Excel.
+- So is what an error inside a range argument makes (measured 2026-12-10, feature walks f6-2, f6-3): PERCENTILE,
+  QUARTILE, CORREL, SLOPE, COVAR, F.TEST, T.TEST, PROB give that error, LINEST, TREND, LOGEST, GROWTH and IRR give
+  #VALUE!, NPV and MIRR pass it on, and text, logicals and blanks there are skipped: a reader that keeps only
+  `IsNumeric` turns a missing price into a wrong statistic without a sign (`FirstErrorIn`).
 - What a function does with an array of references (`OFFSET(A1,{0,1},0)`) is measured per function and set by
   `FuncInfo::ref_mode` (functions.cpp); a function that hands back part of its argument (INDEX with a 0, IF, CHOOSE,
   LET) passes `EV::refs` along with the values, or the next function sees #VALUE! where Excel sees references
@@ -1816,7 +1834,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   bounded in C++ where it is used, since a request can come past Python. A plot's fmt went to printf (`%s` read a
   pointer), a colormap number indexed ImPlot's table, a bin count and ImPlot's Scott rule over a NaN overflowed: each
   ended the trader's YCGrid (feature walks f12-8, f14-1, f14-2). A new number or text that reaches ImPlot, printf or
-  an index gets both checks, and a live test that sends it past Python.
+  an index gets both checks, and a live test that sends it past Python. `std::clamp` keeps a NaN (a dock ratio of
+  0 / 0 asserted every frame), a span of 1e308 and -1e308 is infinite (a scatter's cell index went to INT_MIN), a
+  size of 1e9 asks ImPlot for a billion pixels of ticks, and a layout that docks a container into one it holds
+  loops ImGui's dock nodes (feature walks f14-7, f14-8, f14-17): check `isfinite` first, work spans on halves, bound
+  sizes to a screen and walk a dock's parents before docking.
 - The skill documents only what runs: check each member against `python/yc` and an event against a hidden YCGrid
   before writing it down, and mark planned ones (P2). An object that accepts any name (`__getattr__` returning a
   caller, `__setattr__` storing anything) hides a planned or misspelled member: refuse names it doesn't know, as

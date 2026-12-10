@@ -120,8 +120,12 @@ EV FCountIf(Evaluator& ev, const Node& call) {
 
 // past: the cells each range has past the rows its array keeps (whole columns cut to their data, all alike), when every
 // criterion takes an empty cell: they are rows every criterion passes (COUNTIFS(A:A,"",B:B,"") counts them, Excel 16)
-bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, Value* err, uint64_t* past = nullptr) {
+// shape: the criteria ranges' rows and columns, which every range of the call has (a column against a row of as many cells
+// is #VALUE!, Excel 16, measured; feature walk f6-14)
+bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, Value* err, uint64_t* past = nullptr,
+             std::pair<size_t, size_t>* shape = nullptr) {
   size_t n = 0;
+  std::pair<size_t, size_t> dims{0, 0};
   uint64_t cut = UINT64_MAX;
   bool blanks = true;
   for (int i = first; i + 1 < Argc(call); i += 2) {
@@ -139,7 +143,8 @@ bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, 
     if (ok->empty()) {
       ok->assign(a->v.size(), 1);
       n = a->v.size();
-    } else if (a->v.size() != n) {
+      dims = {a->rows, a->cols};
+    } else if (a->v.size() != n || std::pair<size_t, size_t>{a->rows, a->cols} != dims) {
       *err = Value::Error(Err::Value);
       return false;
     }
@@ -147,6 +152,7 @@ bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, 
       if ((*ok)[k] && !cr.Match(a->v[k])) (*ok)[k] = 0;
     }
   }
+  if (shape) *shape = dims;
   return true;
 }
 
@@ -163,19 +169,38 @@ EV IfsAgg(Evaluator& ev, const Node& call, int kind, bool ifs) {
   std::vector<char> ok;
   Value err;
   std::shared_ptr<Array> vals;
+  std::pair<size_t, size_t> shape{0, 0};
   if (ifs) {
-    if (!IfsMask(ev, call, 1, &ok, &err)) return EV::S(err);
+    if (!IfsMask(ev, call, 1, &ok, &err, nullptr, &shape)) return EV::S(err);
     vals = ev.ToArray(ev.Eval(call.kids[0]));
   } else {
     // AVERAGEIF(range, criteria, [average_range])
-    auto a = ev.ToArray(ev.Eval(call.kids[0]));
+    const EV range = ev.Eval(call.kids[0]);
+    auto a = ev.ToArray(range);
     if (!a) return Er(Err::Num);
     const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
     ok.resize(a->v.size());
     for (size_t i = 0; i < a->v.size(); ++i) ok[i] = cr.Match(a->v[i]) ? 1 : 0;
-    vals = Has(call, 2) ? ev.ToArray(ev.Eval(call.kids[2])) : a;
+    if (Has(call, 2)) {
+      // the average range is taken from its upper-left cell at the range's size, as SUMIF's (Excel 16, measured:
+      // AVERAGEIF(A1:A5,">1",B2) averages B2:B6; feature walk f6-13 gave #VALUE!)
+      EV avg = ev.Eval(call.kids[2]);
+      if (avg.k == EV::K::Range && range.k == EV::K::Range) {
+        core::Rect r = avg.r.rect;
+        r.r1 = r.r0 + static_cast<uint32_t>(range.r.rect.Rows() - 1);
+        r.c1 = r.c0 + static_cast<uint32_t>(range.r.rect.Cols() - 1);
+        avg.r.rect = r;
+      }
+      vals = ev.ToArray(avg);
+    } else {
+      vals = a;
+    }
   }
-  if (!vals || vals->v.size() < ok.size()) return Er(Err::Value);
+  // the *IFS functions take a value range of the criteria ranges' size only, as SUMIFS (Excel 16: #VALUE!, measured;
+  // feature walk f6-14: MAXIFS(B1:B5,A1:A4,">0") gave a number)
+  if (!vals || (ifs ? vals->v.size() != ok.size() || std::pair<size_t, size_t>{vals->rows, vals->cols} != shape : vals->v.size() < ok.size())) {
+    return Er(Err::Value);
+  }
   double sum = 0, best = 0;
   size_t n = 0;
   for (size_t i = 0; i < ok.size(); ++i) {
@@ -257,7 +282,11 @@ EV FMedian(Evaluator& ev, const Node& call) {
   if (v.empty()) return Er(Err::Num);
   std::sort(v.begin(), v.end());
   const size_t n = v.size();
-  return Num(n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2);
+  if (n % 2) return Num(v[n / 2]);
+  // two values past half the double limit overflow their sum: halve them first (MEDIAN(1E+308,1E+308) is 1E+308, Excel
+  // 16, measured; feature walk f6-16)
+  const double a = v[n / 2 - 1], b = v[n / 2], s = a + b;
+  return Num(std::isfinite(s) ? s / 2 : a / 2 + b / 2);
 }
 
 EV FMode(Evaluator& ev, const Node& call) {
@@ -404,10 +433,16 @@ EV FStandardize(Evaluator& ev, const Node& call) {
 
 EV Percentile(Evaluator& ev, const Node& call, bool exc, double k_scale) {
   std::vector<double> v;
+  Value bad;  // an error in the data is the result, before k is read (Excel 16, measured; feature walk f6-2)
   ev.ForEachValue(BlankArgAsZero(ev.Eval(call.kids[0])), [&](const Value& x) {
+    if (x.IsError()) {
+      bad = x;
+      return false;
+    }
     if (x.IsNumeric()) v.push_back(x.AsDouble());
     return true;
   });
+  if (bad.IsError()) return EV::S(bad);
   YC_NUM(k, 1);
   if (k_scale != 1) k = std::floor(k);  // QUARTILE takes a whole quart (3.5 is the third quartile, as in Excel)
   k *= k_scale;
@@ -437,6 +472,14 @@ bool Pairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector
     *err = Value::Error(Err::NA);
     return false;
   }
+  // an error in either range is the result, the first one's before the second's (Excel 16, measured; feature walk f6-2:
+  // a #N/A price from a lookup gave a correlation or a beta without a sign)
+  for (const Array* r : {a.get(), b.get()}) {
+    if (const Value* e = FirstErrorIn(*r)) {
+      *err = *e;
+      return false;
+    }
+  }
   for (size_t i = 0; i < a->v.size(); ++i) {
     if (a->v[i].IsNumeric() && b->v[i].IsNumeric()) {
       xs->push_back(a->v[i].AsDouble());
@@ -459,6 +502,8 @@ EV FCorrel(Evaluator& ev, const Node& call) {
     syy += (y[i] - my) * (y[i] - my);
   }
   if (sxx == 0 || syy == 0) return Er(Err::Div0);
+  // an overflow inside is #NUM!, not the 0 an infinite spread divides to (Excel 16, measured; feature walk f6-16)
+  if (!std::isfinite(sxx) || !std::isfinite(syy) || !std::isfinite(sxy)) return Er(Err::Num);
   return Num(sxy / std::sqrt(sxx * syy));
 }
 EV FCovarS(Evaluator& ev, const Node& call) {
@@ -506,6 +551,9 @@ EV FForecast(Evaluator& ev, const Node& call) {
   auto ay = ev.ToArray(ev.Eval(call.kids[1]));
   auto ax = ev.ToArray(ev.Eval(call.kids[2]));
   if (!ay || !ax || ay->v.size() != ax->v.size()) return Er(Err::NA);
+  for (const Array* r : {ay.get(), ax.get()}) {  // an error in the data is the result (feature walk f6-2)
+    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
+  }
   std::vector<double> x, y;
   for (size_t i = 0; i < ax->v.size(); ++i) {
     if (ax->v[i].IsNumeric() && ay->v[i].IsNumeric()) {
@@ -544,6 +592,12 @@ double StdNormCdf(double z) { return NormCdf(z); }
 double StdNormPdf(double z) { return NormPdf(z); }
 double StdNormInv(double p) { return NormInv(p); }
 bool CollectPairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector<double>* ys, Value* err) { return Pairs(ev, call, xs, ys, err); }
+const Value* FirstErrorIn(const Array& a) {
+  for (const Value& x : a.v) {
+    if (x.IsError()) return &x;
+  }
+  return nullptr;
+}
 
 void RegisterStat(std::vector<FuncInfo>& t) {
   t.push_back({"AVERAGE", 1, 255, FAverage});

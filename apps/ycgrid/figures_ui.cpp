@@ -8,6 +8,7 @@
 // per pixel column whatever the zoom. A figure can follow a table: the active row's x value is marked on the plots, and
 // clicking a plot selects the table row nearest to that x. Figures belong to this session (they aren't saved).
 #include "app_state.h"
+#include "error_log.h"
 #include "core/i18n.h"
 #include "dock/dock_layout.h"
 #include "python_bridge.h"
@@ -90,6 +91,7 @@ struct PlotItem {
   size_t capacity = 0;     // appends keep the newest points (0 = all)
   std::string downsample = "minmax";  // "minmax", "lttb", "none"
   bool sorted = true;      // x ascending (enables visible-range search and downsampling)
+  bool warned_unsorted = false;  // the Error Log said once that a long line out of order is drawn whole
   std::vector<Pyramid> pyr;
   std::vector<double> lttb_x, lttb_y;
   bool dirty = true;
@@ -248,7 +250,9 @@ void BuildPyramid(PlotItem& it) {
   const size_t n = std::min(x.size(), y.size());
   it.sorted = true;
   for (size_t i = 1; i < x.size() && it.sorted; ++i) it.sorted = !(x[i] < x[i - 1]);
-  if (n < 200000 || !it.sorted || it.kind != "line") return;
+  // steps too: min / max per pixel column draws stairs as they look at that density (feature walk f14-5: a step of
+  // 10 M points was drawn whole, 0.3-1 s a frame)
+  if (n < 200000 || !it.sorted || (it.kind != "line" && it.kind != "step")) return;
   // level 0: buckets of 64 points; each next level merges two buckets
   Pyramid p;
   p.shift = 6;
@@ -338,6 +342,15 @@ void Prepare(PlotItem& it) {
   it.built = now;
   ++it.version;
   BuildPyramid(it);
+  // a long line whose x goes back is drawn whole (its order is its picture: a loop, a path), and one late tick in a
+  // feed's times does that silently, 300 times slower (feature walk f14-5): the Error Log says so once
+  if (!it.sorted && !it.warned_unsorted && (it.kind == "line" || it.kind == "step") &&
+      std::min(ColOf(it, "x").size(), ColOf(it, "y").size()) >= 200000) {
+    it.warned_unsorted = true;
+    ReportError("Plot", TR("Warning"),
+                TR("A line of more than 200,000 points whose x values aren't in ascending order is drawn whole, without downsampling: sort it by x to keep the screen fast"),
+                false);
+  }
   if (it.kind == "line" && it.downsample == "lttb" && ColOf(it, "x").size() > 20000) Lttb(ColOf(it, "x"), ColOf(it, "y"), 4000, &it.lttb_x, &it.lttb_y);
   else it.lttb_x.clear(), it.lttb_y.clear();
 }
@@ -466,10 +479,25 @@ void DrawShapes(const PlotItem& it, const char* label) {
         if (std::isfinite(x[i]) && std::isfinite(y[i])) ImPlot::FitPoint(ImPlotPoint(x[i], y[i]));
       }
     }
-    std::vector<ImVec2> pts;
+    std::vector<ImVec2> pts, fill;
+    // ImGui cuts a concave polygon into triangles at every frame, in time that grows with the square of its vertices: a
+    // channel over 5,000 bars took 160 ms a frame and 20,000 random points froze the window (feature walk f14-4). The
+    // fill takes a vertex only half a pixel or more from the last one it took, and at most kMaxFill of them (every
+    // k-th), as a chart's areas are bounded (DropCollinear, Thinned); the outline is drawn through every point
+    constexpr size_t kMaxFill = 1000;
     auto flush = [&] {
       if (pts.size() >= 3) {
-        dl->AddConcavePolyFilled(pts.data(), static_cast<int>(pts.size()), col);
+        fill.clear();
+        for (const ImVec2& q : pts) {
+          if (fill.empty() || std::fabs(q.x - fill.back().x) >= 0.5f || std::fabs(q.y - fill.back().y) >= 0.5f) fill.push_back(q);
+        }
+        if (fill.size() > kMaxFill) {
+          const size_t k = (fill.size() + kMaxFill - 1) / kMaxFill;
+          size_t w = 0;
+          for (size_t i = 0; i < fill.size(); i += k) fill[w++] = fill[i];
+          fill.resize(w);
+        }
+        if (fill.size() >= 3) dl->AddConcavePolyFilled(fill.data(), static_cast<int>(fill.size()), col);
         if (it.edge) dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), Argb(it.edge), it.width, ImDrawFlags_Closed);
       }
       pts.clear();
@@ -479,7 +507,8 @@ void DrawShapes(const PlotItem& it, const char* label) {
         flush();
         continue;
       }
-      pts.push_back(ImPlot::PlotToPixels(x[i], y[i]));
+      const ImVec2 q = ImPlot::PlotToPixels(x[i], y[i]);
+      if (std::isfinite(q.x) && std::isfinite(q.y)) pts.push_back(q);
     }
     flush();
   } else {  // arrows
@@ -656,7 +685,7 @@ void DrawLine(PlotItem& it, const char* label, float px_width) {
   const auto [a, b] = fit_x ? std::pair<size_t, size_t>{0, static_cast<size_t>(n)} : Visible(x, lim.X.Min, lim.X.Max);
   const size_t count = b > a ? b - a : 0;
   const size_t budget = static_cast<size_t>(std::max(256.f, px_width)) * 2;
-  if (count <= budget * 32 || it.kind == "step") {
+  if (count <= budget * 32) {
     PlotLineStyled(it, label, x.data() + a, y.data() + a, static_cast<int>(count), sp);
     return;
   }
@@ -763,15 +792,21 @@ ScatterResult Decimate(std::shared_ptr<const std::vector<double>> xs, std::share
   }
   if (std::isnan(lim.X.Min)) return r;
   const int gw = std::max(1, static_cast<int>(sz.x / 2)), gh = std::max(1, static_cast<int>(sz.y / 2));
-  const double sx = gw / std::max(lim.X.Max - lim.X.Min, 1e-300), sy = gh / std::max(lim.Y.Max - lim.Y.Min, 1e-300);
+  // a value's cell, worked out on halves: a span past 1.8e308 (a feed's -1e308 sentinel beside a 1e308) made the span
+  // infinite, the scale 0, inf * 0 a NaN and the cast INT_MIN, and the write went far outside the cells (feature walk
+  // f14-7: a crash); whatever isn't a finite place inside the grid is no cell
+  auto cell = [](double v, double lo, double hi, int g) {
+    const double c = (v * 0.5 - lo * 0.5) / std::max(hi * 0.5 - lo * 0.5, 1e-300) * g;
+    return c >= 0 && c < g ? static_cast<int>(c) : (c >= g && std::isfinite(c) ? g - 1 : -1);
+  };
   std::vector<uint8_t> seen(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0);
   for (size_t i = 0; i < n; ++i) {
     const double px = x[i], py = y[i];
     if (!(px >= lim.X.Min && px <= lim.X.Max && py >= lim.Y.Min && py <= lim.Y.Max)) continue;
     double fy = py;
     if (log_y && py > 0 && lim.Y.Min > 0) fy = lim.Y.Min + (std::log10(py) - std::log10(lim.Y.Min)) / (std::log10(lim.Y.Max) - std::log10(lim.Y.Min)) * (lim.Y.Max - lim.Y.Min);
-    const int cx = std::min(gw - 1, static_cast<int>((px - lim.X.Min) * sx));
-    const int cy = std::min(gh - 1, static_cast<int>((fy - lim.Y.Min) * sy));
+    const int cx = cell(px, lim.X.Min, lim.X.Max, gw), cy = cell(fy, lim.Y.Min, lim.Y.Max, gh);
+    if (cx < 0 || cy < 0) continue;
     uint8_t& c = seen[static_cast<size_t>(cy) * static_cast<size_t>(gw) + static_cast<size_t>(cx)];
     if (c) continue;
     c = 1;
@@ -1908,9 +1943,12 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
     f.link_x = p.GetBool("link_x", f.link_x);
     if (p.Has("sync_cursor")) f.sync = p.GetStr("sync_cursor");
     if (p.Has("theme")) f.theme = PlotThemeFromName(p.GetStr("theme").c_str());
-    if (const MV* sz = p.Get("size"); sz && sz->a.size() == 2) f.size = ImVec2(static_cast<float>(sz->a[0].Num()), static_cast<float>(sz->a[1].Num()));
+    // a size or place from a script is a finite number of points a screen can hold: Float(1e9, 1e9, 1e9, 1e9) asked
+    // ImPlot for the ticks of a 1e9-pixel axis and froze the window (feature walk f14-8)
+    auto points = [](double v, double lo, double hi) { return static_cast<float>(std::isfinite(v) ? std::clamp(v, lo, hi) : lo); };
+    if (const MV* sz = p.Get("size"); sz && sz->a.size() == 2) f.size = ImVec2(points(sz->a[0].Num(), 1, 16384), points(sz->a[1].Num(), 1, 16384));
     if (const MV* ps = p.Get("place"); ps && ps->a.size() == 2) {  // not "pos": that names a frame in the data channel
-      f.pos = ImVec2(static_cast<float>(ps->a[0].Num()), static_cast<float>(ps->a[1].Num()));
+      f.pos = ImVec2(points(ps->a[0].Num(), -16384, 16384), points(ps->a[1].Num(), -16384, 16384));
       f.place = true;
     }
     f.axes.resize(static_cast<size_t>(f.rows * f.cols));
@@ -1964,7 +2002,10 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
   if (m == "plot.dock") {  // Figure.Dock: into the main window beside the sheets (containers: container.dock)
     const std::string pos = p.GetStr("position", "right");
     f.dock_dir = pos == "left" ? 0 : pos == "right" ? 1 : pos == "top" ? 2 : pos == "bottom" ? 3 : 4;
-    f.dock_ratio = static_cast<float>(std::clamp(p.GetDouble("ratio", 0.3), 0.05, 0.95));
+    // (std::clamp keeps a NaN: a ratio of 0 / 0 left the figure's node a negative size, an ImGui assert a frame and the
+    // figure off the screen; feature walk f14-8)
+    const double ratio = p.GetDouble("ratio", 0.3);
+    f.dock_ratio = static_cast<float>(std::isfinite(ratio) ? std::clamp(ratio, 0.05, 0.95) : 0.3);
     f.dock_anchor = p.GetInt("anchor", 0);
     f.dock_tries = 0;
     f.dock_pending = true;

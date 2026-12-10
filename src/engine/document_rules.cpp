@@ -777,6 +777,21 @@ void Document::ShowAllData(uint32_t sheet) {
     lo = std::min(lo, r);
     hi = std::max(hi, r);
   }
+  // a filter with a criterion owns every row of its list: showing all shows the rows hidden by hand or by an outline
+  // too (Excel 16, measured 2026-12-10: Rows(4) hidden, a criterion, ShowAllData shows row 4; feature walks f1-30,
+  // f2-29); a filter without one leaves them
+  if (!af.columns.empty() && af.range.r1 > af.range.r0) {
+    const uint32_t r0 = af.range.r0 + 1, r1 = FilterLastRow(*s, af.range);
+    std::vector<uint32_t> shown;
+    for (const auto& e : s->rows->Entries()) {
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) shown.push_back(static_cast<uint32_t>(e.index));
+    }
+    for (const uint32_t r : shown) {
+      d.Hide(r, false);
+      lo = std::min(lo, r);
+      hi = std::max(hi, r);
+    }
+  }
   af.hidden.clear();
   af.columns.clear();
   if (lo <= hi) MarkChanged(sheet, Rect{lo, 0, hi, core::kMaxCols - 1}, kSrcCalc | kSrcNoEvents);
@@ -917,6 +932,9 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
 bool FilterTester::Passes(uint32_t r, int except_field) const {
   const auto& tbl = *wb_.styles;
   auto text_of = [&](uint32_t c) { return DisplayTextOf(s_.GetValue(r, c), tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
+  // a date filter (Today, This Month, a quarter...) takes dates: a plain number whose value falls in the period is
+  // hidden (46366 in General on 2026-12-10, Excel 16, measured; feature walk f3-13)
+  auto is_date = [&](uint32_t c) { return formula::IsDateFormat(tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
   // dynamic date ranges [lo, hi)
   const double today = today_;
   const int ty = ty_, tm = tm_;
@@ -974,11 +992,11 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
         show = v.IsNumeric() && (fc.dynamic == 33 ? v.AsDouble() > thresholds_[i] : v.AsDouble() < thresholds_[i]);
       } else if (fc.dynamic >= 17 && fc.dynamic <= 32) {
         int y = 0, m = 0, dd = 0;
-        show = v.IsNumeric() && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
+        show = v.IsNumeric() && is_date(c) && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
                (fc.dynamic <= 20 ? (m - 1) / 3 == fc.dynamic - 17 : m == fc.dynamic - 20);
       } else {
         double lo2 = 0, hi2 = 0;
-        show = v.IsNumeric() && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
+        show = v.IsNumeric() && is_date(c) && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
       }
     } else if (fc.kind == 8) {
       // date groups, as the filter menu's date tree records them (Criteria2:=Array(1, "2026/2/3")): "d<level>:<serial>"
@@ -1101,11 +1119,18 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
         };
         total_row = f && calls(f->root);
       });
+      // a criterion decides every row of the list: one that passes is shown though a person or an outline hid it, one
+      // that fails is the filter's to show again (Excel 16, measured 2026-12-10: rows 3:4 hidden, a criterion row 3
+      // passes shows row 3; ShowAllData then shows row 4 too; feature walk f2-29 left both hidden)
+      const bool owns = !af.columns.empty();
       for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
         if (total_row && r == rg.r1) continue;
-        if (!test.Passes(r) && !s->rows->IsHidden(r)) {
-          d.Hide(r, true);
+        const bool passes = test.Passes(r), hidden = s->rows->IsHidden(r);
+        if (!passes && (!hidden || owns)) {
+          if (!hidden) d.Hide(r, true), note(r);
           af.hidden[r] = 0;
+        } else if (passes && hidden && owns && !FilterHidRow(*s, r)) {
+          d.Hide(r, false);
           note(r);
         }
       }

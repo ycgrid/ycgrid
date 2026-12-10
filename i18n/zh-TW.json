@@ -243,6 +243,7 @@
  "A constraint has no right side.": "限制式沒有右側。",
  "A defined name with that name already exists.": "已經有同名的定義名稱。",
  "A dump with every thread's stack was written to: ": "已將所有執行緒的堆疊寫入傾印檔：",
+ "A line of more than 200,000 points whose x values aren't in ascending order is drawn whole, without downsampling: sort it by x to keep the screen fast": "超過 200,000 點且 x 值未遞增排序的線會整條繪製、不做降取樣：請先依 x 排序，畫面才會快",
  "A list needs at least two entries.": "清單至少需要兩個項目。",
  "A name can't be R or C.": "名稱不可是 R 或 C。",
  "A name can't be the same as a cell reference (e.g. A1, XFD100).": "名稱不可與儲存格參照相同（例如 A1、XFD100）。",

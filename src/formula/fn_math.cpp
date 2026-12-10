@@ -79,8 +79,12 @@ EV FSumIf(Evaluator& ev, const Node& call) {
 }
 
 // shared by SUMIFS / COUNTIFS / AVERAGEIFS / MAXIFS / MINIFS: returns the indexes that meet every criterion
-bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, size_t* n, Value* err) {
+// (every range of the call has the first criteria range's rows and columns: a column against a row of as many cells is
+// #VALUE!, Excel 16, measured; feature walk f6-14) *shape: those rows and columns
+bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, size_t* n, Value* err,
+              std::pair<size_t, size_t>* shape = nullptr) {
   *n = 0;
+  std::pair<size_t, size_t> dims{0, 0};
   for (int i = first; i + 1 < Argc(call); i += 2) {
     auto a = ev.ToArray(ev.Eval(call.kids[static_cast<size_t>(i)]));
     if (!a) {
@@ -91,7 +95,8 @@ bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok,
     if (ok->empty()) {
       ok->assign(a->v.size(), 1);
       *n = a->v.size();
-    } else if (a->v.size() != *n) {
+      dims = {a->rows, a->cols};
+    } else if (a->v.size() != *n || std::pair<size_t, size_t>{a->rows, a->cols} != dims) {
       *err = Value::Error(Err::Value);
       return false;
     }
@@ -99,6 +104,7 @@ bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok,
       if ((*ok)[k] && !cr.Match(a->v[k])) (*ok)[k] = 0;
     }
   }
+  if (shape) *shape = dims;
   return true;
 }
 
@@ -106,9 +112,10 @@ EV FSumIfs(Evaluator& ev, const Node& call) {
   std::vector<char> ok;
   size_t n;
   Value err;
-  if (!MatchIfs(ev, call, 1, &ok, &n, &err)) return EV::S(err);
+  std::pair<size_t, size_t> shape;
+  if (!MatchIfs(ev, call, 1, &ok, &n, &err, &shape)) return EV::S(err);
   auto s = ev.ToArray(ev.Eval(call.kids[0]));
-  if (!s || s->v.size() != n) return Er(Err::Value);
+  if (!s || s->v.size() != n || std::pair<size_t, size_t>{s->rows, s->cols} != shape) return Er(Err::Value);
   double sum = 0;
   for (size_t i = 0; i < n; ++i) {
     if (!ok[i]) continue;

@@ -944,3 +944,44 @@ TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not a
   t.Set("A7", "x");
   CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
 }
+
+TEST_CASE("feature walks f9-33, f5-8: Ctrl+arrow and End stop at a table's edge and on an empty totals cell (Excel 16, measured 2026-12-10)") {
+  using yc::engine::CtrlJump;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "k");
+  t.Set("B1", "v");
+  t.Set("C1", "w");
+  for (const char* a : {"A2", "B2", "C2", "A3", "B3", "C3"}) t.Set(a, "1");
+  for (const char* a : {"A4", "B4", "C4"}) t.Set(a, "2");
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, yc::core::Rect{0, 0, 2, 1}, true, "TableStyleMedium2", &err);  // A1:B3
+  const auto& s = *t.d.S(sh);
+  CHECK(CtrlJump(s, 0, 0, false, 1) == 1);   // A1 right: B1
+  CHECK(CtrlJump(s, 0, 0, true, 1) == 2);    // A1 down: A3
+  CHECK(CtrlJump(s, 0, 2, false, -1) == 1);  // C1 left: B1
+  CHECK(CtrlJump(s, 3, 0, true, -1) == 2);   // A4 up: A3
+  CHECK(CtrlJump(s, 1, 0, false, 1) == 1);   // A2 right: B2
+  CHECK(CtrlJump(s, 1, 1, true, 1) == 2);    // B2 down: B3
+  // an empty totals cell stops a walk up from under it, and from it the walk goes on into the data
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  u.Set("A1", "Name");
+  u.Set("B1", "Qty");
+  for (int r = 2; r <= 4; ++r) {
+    u.Set(("A" + std::to_string(r)).c_str(), "x");
+    u.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id2 = u.d.AddTable(s2, yc::core::Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);
+  REQUIRE(u.d.UpdateTable(s2, id2, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(u.d.SetTableTotal(s2, id2, 1, 0, ""));  // B5 empty
+  REQUIRE(u.F("B5").empty());
+  const auto& s2s = *u.d.S(s2);
+  CHECK(CtrlJump(s2s, 6, 1, true, -1) == 4);  // B7 up: B5, the empty totals cell
+  CHECK(CtrlJump(s2s, 4, 1, true, -1) == 3);  // B5 up: B4
+  // a filled totals cell is part of the table's block: A2 down goes on into A5's label (key case 8312)
+  REQUIRE(!s2s.IsEmptyCell(4, 0));
+  CHECK(CtrlJump(s2s, 1, 0, true, 1) == 4);  // A2 down: A5
+  CHECK(CtrlJump(s2s, 1, 1, true, 1) == 4);  // B2 down: B5, the empty totals cell, where the data ends
+  (void)id;
+}

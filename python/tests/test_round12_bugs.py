@@ -1378,7 +1378,8 @@ class PlotInputsTest(unittest.TestCase):
         proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 1000))  # (a window large enough to draw the plot)
         try:
             yc.connect(target=proc.pid)
-            for data in ([1, 2, float("nan")], [1, 2, float("inf"), 3], [5, 5, 5]):
+            # f14-12: a price that didn't move, one value, one far outlier
+            for data in ([1, 2, float("nan")], [1, 2, float("inf"), 3], [5, 5, 5], [5.0] * 1000, [5.0], [0.1 * i for i in range(1000)] + [1e300]):
                 f = plot.figure("hist")
                 f[0].hist(data, bins="scott")
                 # f14-3: a heatmap with an infinity, or values spanning past 1.8e308
@@ -1390,6 +1391,18 @@ class PlotInputsTest(unittest.TestCase):
                 self.assertIsNone(proc.poll())
                 self.assertTrue(ui.ping())
                 f.close()
+            # f14-7: a scatter big enough to be thinned (over 100,000 points) whose values span past 1.8e308
+            import random
+
+            xs = [random.random() for _ in range(200000)]
+            xs[0], xs[1] = 1e308, -1e308
+            f = plot.figure("scatter")
+            f[0].scatter(xs, [random.random() for _ in range(200000)])
+            time.sleep(2)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(ui.ping())
+            f.close()
             # feature walks f14-1, f14-2: a fmt of "%s" and a colormap past ImPlot's ended YCGrid; Python refuses both now,
             # and the drawing doesn't take them either when they come past it
             import re
@@ -1408,6 +1421,76 @@ class PlotInputsTest(unittest.TestCase):
             self.assertIsNone(proc.poll())
             self.assertTrue(ui.ping())
             f.close()
+            # f14-8: a NaN dock ratio asserted every frame and left the figure off the screen; a 1e9 float size froze it
+            asserts = ui.state().get("imgui_asserts", 0)
+            f = plot.figure("dock")
+            f[0].line([1, 2], [1, 2])
+            f.Dock(2, Ratio=float("nan"))
+            time.sleep(1)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertEqual(asserts, ui.state().get("imgui_asserts", 0))
+            f.Float(1e9, 1e9, 1e9, 1e9)
+            time.sleep(1)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(ui.ping())
+            # f14-17: a container docked into itself, or two into each other, froze the window
+            from yc.errors import YcError
+
+            c = ui.Containers.Add("C3")
+            with self.assertRaises(YcError):
+                c.Dock(c)
+            a, b = ui.Containers.Add("C6"), ui.Containers.Add("C7")
+            a.Dock(b)
+            time.sleep(0.5)
+            with self.assertRaises(YcError):
+                b.Dock(a)
+            time.sleep(0.5)
+            yc._conn.current().request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+            self.assertIsNone(proc.poll())
+            self.assertTrue(ui.ping())
+            f.close()
+        finally:
+            proc.kill()
+            proc.wait(60)
+
+    def test_dense_shapes_and_lines_keep_the_frames_fast(self):
+        """Feature walks f14-4 and f14-5: a polygon of 20,000 points froze the window (ImGui cut it into triangles at
+        every frame) and a step line of millions of points was drawn whole; a long line out of order says so once."""
+        import random
+
+        from yc import plot, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en", size=(1600, 1000))
+        try:
+            conn = yc.connect(target=proc.pid)
+
+            def frame_ms(figure):
+                time.sleep(1.5)
+                conn.request("ui.input", {"script": "w:10", "timeout_ms": 5000}, timeout=30)
+                conn.request("perf.stats", {"last": 1, "reset_latency": True})
+                conn.request("ui.input", {"script": "w:30", "timeout_ms": 20000}, timeout=60)
+                ms = conn.request("perf.stats", {"last": 30})["frame_cpu_max_ms"]
+                figure.close()
+                return ms
+
+            f = plot.figure("poly")
+            f[0].polygon([random.random() for _ in range(20000)], [random.random() for _ in range(20000)])
+            self.assertLess(frame_ms(f), 250)
+            n = 2_000_000
+            f = plot.figure("step")
+            y, v = [], 0.0
+            for _ in range(n):
+                v += random.random() - 0.5
+                y.append(v)
+            f[0].step([float(i) for i in range(n)], y)
+            self.assertLess(frame_ms(f), 60)
+            xs = [float(i) for i in range(300000)]
+            xs[5] = 0.0  # a late tick
+            f = plot.figure("late")
+            f[0].line(xs, y[:300000])
+            frame_ms(f)
+            self.assertTrue(any("drawn whole" in str(e) for e in ui.errors()), ui.errors())
         finally:
             proc.kill()
             proc.wait(60)

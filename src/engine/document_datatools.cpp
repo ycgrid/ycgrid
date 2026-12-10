@@ -156,8 +156,14 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // rows hidden by hand don't count
   const Rect body{list.r0 + 1, list.c0, list.r1, list.c1};
   const std::vector<Rect> shown = FilterShownRuns(*s, {body});
-  const bool filtered = !(shown.size() == 1 && shown[0] == body);
-  if (filtered) {
+  // a filter that hides every row of it: no group gets a total, only the grand total is written (Excel 16, measured
+  // 2026-12-10; feature walk f1-27 totaled every group: FilterShownRuns gives the whole body back then)
+  bool all_hidden = body.r0 <= body.r1;
+  for (uint32_t r = body.r0; r <= body.r1 && all_hidden; ++r) all_hidden = FilterHidRow(*s, r);
+  const bool filtered = all_hidden || !(shown.size() == 1 && shown[0] == body);
+  if (all_hidden) {
+    for (Grp& g : groups) g.total = false;
+  } else if (filtered) {
     for (Grp& g : groups) {
       const bool seen = std::any_of(shown.begin(), shown.end(), [&](const Rect& x) { return x.r0 <= g.b && g.a <= x.r1; });
       if (!seen) g.total = false;

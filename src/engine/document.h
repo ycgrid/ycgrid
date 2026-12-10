@@ -1185,6 +1185,9 @@ class Document : public formula::SheetResolver {
   uint32_t RemoveSubtotal(uint32_t sheet, const Rect& list);
   // a sort of rect takes Subtotal's totals away first (all of a subtotaled list's rows shown); the UI asks before it
   bool SortRemovesSubtotals(uint32_t sheet, const Rect& rect) const;
+  // a row of Subtotal's totals among the grouped rows of rect (Remove Duplicates refuses such a list: Excel 16 raises,
+  // measured 2026-12-10; feature walk f8-29 removed rows and left the SUBTOTALs reading the wrong ones)
+  bool HasSubtotalRows(uint32_t sheet, const Rect& rect) const;
   bool IsSubtotalRow(uint32_t sheet, uint32_t r, uint32_t c0, uint32_t c1) const;
   void SetConsolidateSettings(uint32_t sheet, model::ConsolidateSettings co);  // Consolidate's dialog settings (.ycg SHET 81)
   // Scenario Manager > Merge: copies the scenarios of src_sheet (a name in use gets a number); returns how many
@@ -1482,7 +1485,9 @@ class Document : public formula::SheetResolver {
   void AutoExpandTable(uint32_t sheet, const Rect& w, bool formula = false, bool keep_formats = false);
   // a table on `sheet` (columns c0..c1, first row first) grew down from its last row old_last to new_last: the ranges
   // that end at old_last inside it grow with it (cell formulas, names, rules, objects)
-  void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1);
+  // from_data: only a range from the column's first data row (ListRows.Add, Resize), not one from any row on (a write)
+  void GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_last, uint32_t new_last, uint32_t c0, uint32_t c1,
+                           int64_t from_data = -1);
 
  public:
   // Extend data range formats and formulas (Application.ExtendList), after a value typed at (r, c) in the row under a
