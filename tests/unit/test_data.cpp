@@ -526,3 +526,40 @@ TEST_CASE("feature walks f3-17, f8-14: Text to Columns reads a year-first date u
   CHECK(TextToColumnsDate("13/1/2026", 4) == "2026-01-13");
   CHECK(TextToColumnsDate("1/2/2026", 3) == "2026-01-02");
 }
+
+TEST_CASE("feature walk f1-24: Remove Duplicates leaves the conditional formats on their cells, without the rows left at the bottom (Excel 16, measured 2026-12-10)") {
+  auto list = [](yctest::Doc& t) {
+    const char* rows[6][2] = {{"h1", "h2"}, {"b", "3"}, {"a", "1"}, {"c", "2"}, {"a", "5"}, {"d", "4"}};
+    for (int r = 0; r < 6; ++r) {
+      t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]);
+      t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]);
+    }
+  };
+  {
+    yctest::Doc t;
+    list(t);
+    yc::model::CfRule r;
+    r.type = yc::model::CfType::CellValue;
+    r.op = yc::model::CmpOp::Greater;
+    r.formula1 = "2";
+    r.ranges = {Rect{1, 1, 5, 1}};  // B2:B6
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(t.d.RemoveDuplicates(t.sheet(), Rect{0, 0, 5, 1}, {0}, true) == 1);
+    REQUIRE(t.d.S(t.sheet())->cond_formats->size() == 1);
+    CHECK(t.d.S(t.sheet())->cond_formats->front().ranges == std::vector<Rect>{Rect{1, 1, 4, 1}});  // B2:B5
+  }
+  {
+    // a rule on the list's first row (no header) stays
+    yctest::Doc t;
+    list(t);
+    yc::model::CfRule r;
+    r.type = yc::model::CfType::CellValue;
+    r.op = yc::model::CmpOp::Greater;
+    r.formula1 = "2";
+    r.ranges = {Rect{0, 0, 0, 0}};  // A1
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(t.d.RemoveDuplicates(t.sheet(), Rect{0, 0, 5, 1}, {0}, false) == 1);
+    REQUIRE(t.d.S(t.sheet())->cond_formats->size() == 1);
+    CHECK(t.d.S(t.sheet())->cond_formats->front().ranges == std::vector<Rect>{Rect{0, 0, 0, 0}});
+  }
+}

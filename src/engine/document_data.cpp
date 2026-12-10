@@ -193,6 +193,28 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   for (const auto& [key, n] : *s->notes) {
     if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
   }
+  // the conditional formats stay on their cells and lose the rows left at the bottom, as cells deleted up would (Excel
+  // 16, measured 2026-12-10: a rule on B2:B6 is on B2:B5 after one row goes, a rule on the list's first row stays;
+  // feature walk f1-24 moved them with the pasted cells: B6 alone, or none)
+  const std::vector<model::CfRule> rules_before = *s->cond_formats;
+  auto keep_rules = [&] {
+    const Rect cleared{first + static_cast<uint32_t>(keep.size()), rect.c0, rect.r1, rect.c1};
+    std::vector<model::CfRule> rules;
+    for (model::CfRule rule : rules_before) {
+      std::vector<Rect> ranges;
+      for (const Rect& a : rule.ranges) {
+        if (!a.Intersects(cleared)) {
+          ranges.push_back(a);
+          continue;
+        }
+        for (const Rect& part : SubtractRect(a, cleared)) ranges.push_back(part);
+      }
+      if (ranges.empty()) continue;
+      rule.ranges = std::move(ranges);
+      rules.push_back(std::move(rule));
+    }
+    if (rules != *S(sheet)->cond_formats) SetCondFormats(sheet, std::move(rules));
+  };
   auto move_notes = [&] {
     if (notes_before.empty()) return;
     std::vector<uint32_t> to(total);  // a row's place after the removal, from `first`
@@ -233,6 +255,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
     ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    keep_rules();
     move_notes();
     return removed;
   }
@@ -286,6 +309,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     }
     wb_.dirty = true;
   }
+  keep_rules();
   move_notes();
   // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
   // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
