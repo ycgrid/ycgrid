@@ -367,15 +367,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
       // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
       // 2026-12-03 over 56 rules, data_diff seed 906)
+      // a blank against a logical is FALSE, as =A1=FALSE is TRUE for a blank A1 (Excel 16, measured 2026-12-10: equal to
+      // FALSE colors the blanks, less than FALSE doesn't; feature walk f3-5)
+      auto as = [](const Value& x) { return x.IsString() ? Value::String("") : x.IsBool() ? Value::Bool(false) : Value::Number(0); };
       if (v.IsEmpty() && two) {
-        auto as = [](const Value& x) { return x.IsString() ? Value::String("") : Value::Number(0); };
         bool o1 = true, o2 = true, o3 = true, o4 = true;
         const bool ge_a = formula::Evaluator::Compare(as(a), a, &o1) >= 0, le_b = formula::Evaluator::Compare(as(b), b, &o2) <= 0;
         const bool ge_b = formula::Evaluator::Compare(as(b), b, &o3) >= 0, le_a = formula::Evaluator::Compare(as(a), a, &o4) <= 0;
         if (!o1 || !o2 || !o3 || !o4) return false;
         const bool in = (ge_a && le_b) || (ge_b && le_a);
         if (rule.op == CmpOp::Between ? !in : in) return false;
-      } else if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) {
+      } else if (!CompareOp(rule.op, v.IsEmpty() ? as(a) : v, a, b)) {
         return false;
       }
       Apply(rule.fmt, out);
@@ -497,10 +499,14 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
       // (the cell's own text counts as itself: ~q, which as a pattern is a q, is unique among texts without a q, Excel 16,
       // data_diff seed 904)
-      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
+      // a tilde is an ordinary character here, not an escape: ~ beside ="" and ~~ beside ~ are unique (Excel 16,
+      // measured 2026-12-10; feature walk f3-6)
+      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?") != std::string_view::npos) {
         const std::string own = KeyOf(v);
+        std::string pattern;
+        for (const char ch : v.str()) pattern += ch == '~' ? std::string("~~") : std::string(1, ch);
         for (const auto& [key, count] : st.counts) {
-          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(pattern, std::string_view(key).substr(1))) n += count;
         }
       }
       if (rule.duplicate ? n < 2 : n != 1) return false;
