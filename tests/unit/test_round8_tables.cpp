@@ -1502,3 +1502,20 @@ TEST_CASE("feature walk f9-23: cells inserted down among a table's data rows and
     CHECK(TableOf(t, id).range == Rect{1, 0, 4, 1});
   }
 }
+
+TEST_CASE("feature walk f1-38: a table made without headers leaves a merged cell under the list's empty row merged (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* rows[4][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}};
+  for (int r = 0; r < 4; ++r) {
+    for (int c = 0; c < 4; ++c) {
+      if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+    }
+  }
+  REQUIRE(t.d.Merge(t.sheet(), Rect{5, 0, 7, 3}, false, false));  // A6:D8
+  std::string err;
+  const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2", &err);  // A1:C4, xlNo
+  REQUIRE(id);
+  CHECK(TableOf(t, id).range == Rect{0, 0, 4, 2});  // A1:C5: the data took the empty row
+  const auto& mg = *t.d.S(t.sheet())->merges;
+  CHECK(std::find(mg.begin(), mg.end(), Rect{5, 0, 7, 3}) != mg.end());
+}

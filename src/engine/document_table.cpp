@@ -480,10 +480,27 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
       ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { below_empty = below_empty && mt.formula[i] == 0; });
       for (const Rect& m : *S(sheet)->merges) below_empty = below_empty && !m.Intersects(below);
     }
+    // what lies under the empty row doesn't move, merged cells there included: they are set aside while the insertion
+    // and the deletion of the empty row pass under them (Excel 16, measured 2026-12-10: A6:D8 merged under a list in
+    // A1:C4 stays merged; feature walk f1-38 unmerged it, the shift crossing part of it)
+    std::vector<Rect> set_aside;
+    if (below_empty) {
+      for (const Rect& m : *S(sheet)->merges) {
+        if (m.r0 > rect.r1 + 1 && m.c0 <= rect.c1 && m.c1 >= rect.c0) set_aside.push_back(m);
+      }
+      if (!set_aside.empty()) {
+        NoteTouched();
+        std::erase_if(M(sheet)->merges.mut(), [&](const Rect& m) { return std::find(set_aside.begin(), set_aside.end(), m) != set_aside.end(); });
+      }
+    }
     if (!InsertCells(sheet, header_row, true)) return 0;
     if (below_empty) {
       const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
       if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);
+      if (!set_aside.empty()) {
+        auto& mm = M(sheet)->merges.mut();
+        mm.insert(mm.end(), set_aside.begin(), set_aside.end());
+      }
     }
     rect.r1 = std::min(rect.r1 + 1, S(sheet)->row_limit - 1);  // (whole columns stay the sheet's rows, as Excel's)
   }

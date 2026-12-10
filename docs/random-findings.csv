@@ -1064,7 +1064,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-35,real,wrong-result,fixed,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",unit:feature walks f3-8, f1-35
 2026-12-10,feature_walk,f1-36,real,wrong-result,fixed,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
-2026-12-10,feature_walk,f1-38,real,wrong-result,open,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,
+2026-12-10,feature_walk,f1-38,real,wrong-result,fixed,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,unit:feature walk f1-38
 2026-12-10,feature_walk,f2-2,real,wrong-result,open,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,
 2026-12-10,feature_walk,f2-3,real,cosmetic,open,HorizontalAlignment = xlCenterAcrossSelection on a merged cell stays 7 on its first cell; Excel stores xlCenter on every cell of the merged cell,
 2026-12-10,feature_walk,f2-4,real,wrong-result,open,ColumnWidth reads an unrounded fraction (8.428571428571429 for a default column) and RowHeight a value rounded to 0.75 pt; Excel reads two decimals and the height that was set,
