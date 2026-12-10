@@ -202,6 +202,34 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
+        # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats only the visible cells while a filter
+        # hides rows: borders over B1:C6 with column C hidden leave C, and with B:C both hidden every cell is formatted
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10, r + 0.25, r * 3] for r in range(2, 7)]
+        ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">25")
+        ws.Range("C:C").Select()
+        self.assertTrue(ui.command("HideColumns"))
+        ws.Range("B1:C6").Select()
+        self.assertTrue(ui.command("FontSizeIncrease"))
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("B3").Font.Size, 12)
+        self.assertEqual(ws.Range("C3").Font.Size, 11)
+        self.assertEqual(ws.Range("B2").Font.Size, 11)  # the row the filter hides
+        ws.Columns("C").Hidden = False
+        ws.Range("B:C").Select()
+        self.assertTrue(ui.command("HideColumns"))
+        ws.Range("B1:C6").Select()
+        self.assertTrue(ui.command("FontSizeIncrease"))  # no cell shown: all of them, the filtered row too
+        time.sleep(0.3)
+        self.assertEqual(ws.Range("B2").Font.Size, ws.Range("B1").Font.Size)  # (the active cell's next size: 14)
+        self.assertEqual(ws.Range("C2").Font.Size, ws.Range("B1").Font.Size)
+        ws.Columns("B:C").Hidden = False
+        ws.AutoFilterMode = False
+        ws.Columns("C").Hidden = False
+
     def test_keys_change_no_cell_while_the_window_is_hidden(self):
         # feature walk f10-14: View > Hide leaves no sheet on the screen; Ctrl+D and Ctrl+B changed the hidden cells
         from yc import excel, ui
