@@ -338,7 +338,10 @@ bool Document::RefuseTablePartShift(uint32_t sheet, const Rect& rect, bool verti
     // as tall as it doesn't (E1:E9 right is refused)
     const bool across = g.Intersects(rect) && !g.Contains(rect) && !rect.Contains(g);
     if (across) {
-      if (insert && vertical && b0 <= t0 && b1 >= t1) continue;
+      // ... from its header row up, a wider insertion moves the whole table down; among its data rows only one exactly
+      // as wide goes in (Excel 16, measured 2026-12-10: A2:C2 down through a table on A1:B4 is refused, A1:C1 and A2:B2
+      // go in; feature walk f9-23 let the table and the cells beside it move apart)
+      if (insert && vertical && b0 <= t0 && b1 >= t1 && (rect.r0 <= g.r0 || (b0 == t0 && b1 == t1))) continue;
     } else {
       if (b1 < t0 || b0 > t1 || (b0 <= t0 && b1 >= t1)) continue;  // beside it, or all of its width
       const uint32_t from = vertical ? rect.r0 : rect.c0, tend = vertical ? g.r1 : g.c1;

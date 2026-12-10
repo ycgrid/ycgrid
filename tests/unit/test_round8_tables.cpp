@@ -1474,3 +1474,31 @@ TEST_CASE("feature walk f9-49: deleting a table's totals row turns its totals of
     CHECK(!t.F("C5").empty());
   }
 }
+
+TEST_CASE("feature walk f9-23: cells inserted down among a table's data rows and past its sides are refused (Excel 16, measured 2026-12-10)") {
+  auto table = [](yctest::Doc& t) {
+    t.Set("A1", "k");
+    t.Set("B1", "v");
+    for (const char* a : {"A2", "B2", "A3", "B3", "A4", "B4"}) t.Set(a, "1");
+    std::string err;
+    return t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);  // A1:B4
+  };
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK_FALSE(t.d.InsertCells(t.sheet(), Rect{1, 0, 1, 2}, true));  // A2:C2
+    CHECK(TableOf(t, id).range == Rect{0, 0, 3, 1});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK(t.d.InsertCells(t.sheet(), Rect{1, 0, 1, 1}, true));  // A2:B2: a table row
+    CHECK(TableOf(t, id).range == Rect{0, 0, 4, 1});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = table(t);
+    CHECK(t.d.InsertCells(t.sheet(), Rect{0, 0, 0, 2}, true));  // A1:C1 over the header: the table moves down
+    CHECK(TableOf(t, id).range == Rect{1, 0, 4, 1});
+  }
+}

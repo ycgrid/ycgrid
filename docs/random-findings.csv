@@ -1235,7 +1235,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-20,real,wrong-result,open,"CELL(""address"", OtherSheet!B2) names the workbook ""[Book]"" instead of its name; CELL(""filename"") of an unsaved workbook isn't empty",
 2026-12-10,feature_walk,f9-21,real,cosmetic,open,Hyperlinks.Add over a range (Anchor A1:B2) links only its first cell,
 2026-12-10,feature_walk,f9-22,real,wrong-result,open,Range.AutoFilter / ShowAllData from code on a sheet protected with AllowFiltering filter it; Excel's object model refuses,
-2026-12-10,feature_walk,f9-23,real,wrong-result,open,Cells inserted (shift down) through a table's data rows and past its sides go in; Excel refuses (deleting the same cells is refused in both),
+2026-12-10,feature_walk,f9-23,real,wrong-result,fixed,Cells inserted (shift down) through a table's data rows and past its sides go in; Excel refuses (deleting the same cells is refused in both),unit:feature walk f9-23
 2026-12-10,feature_walk,f9-24,real,refusal,open,An AllowEditRange over several areas keeps only its first area: writes to the other areas are refused on the protected sheet,
 2026-12-10,feature_walk,f9-26,real,cosmetic,open,"AllowEditRanges: a second range with the same title is added, and a range whose cells were all deleted disappears",
 2026-12-10,feature_walk,f9-27,real,refusal,open,"Range.Sort from one cell of a table with data right beside the table is refused (""would shift cells in a table""); Excel sorts the table",
