@@ -1362,7 +1362,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   stayed where a cell was deleted up, and the print area and PivotTable sources ignored shifted cells (excel_diff's
   rules state, 2026-11-29). A new per-cell map or rectangle gets its slot there. A rule's range is a set of cells, not
   one rectangle: cells shifted through part of it move that part (the range is split), lines inserted beside it join
-  it as they take their neighbor's formats (`CopyNeighborRules`), and a clip built by hand (a sort's lines, a fill's
+  it as they take their neighbor's formats (`CopyNeighborRules`), cells deleted that reach its far edge along the
+  shift leave it whole unless they take its edge lines from its first column (row): a rule measured on one layout
+  (B2:C3 of B2:B6) was wrong for the next (B4 of B2:B6, feature walks f9-48, f2-25; 22 layouts measured), and a
+  clip built by hand (a sort's lines, a fill's
   cell) says what it means for the rules under it: a sort leaves them on their cells and moves the notes, a fill
   carries the source cell's rules (Excel 16, measured 2026-11-29). A copy and a fill differ: a fill grows the rule, a
   copy is a rule of its own (first) unless it lands on its rule or makes one line with it, and a cut keeps its cells in

@@ -631,3 +631,28 @@ TEST_CASE("feature walk f9-50: cells cut without a rule onto cells with one leav
     CHECK(dec == 1);
   }
 }
+
+TEST_CASE("feature walks f9-48, f2-25: cells deleted that reach a rule's far edge leave it whole unless they take its edge rows (Excel 16, measured 2026-12-10)") {
+  auto after = [](Rect rule, Rect del, bool up) {
+    yctest::Doc t;
+    yc::model::CfRule c;
+    c.type = yc::model::CfType::CellValue;
+    c.op = yc::model::CmpOp::Greater;
+    c.formula1 = "=$H$1";
+    c.ranges = {rule};
+    t.d.AddCondFormat(t.sheet(), c);
+    t.d.DeleteCells(t.sheet(), del, up);
+    const auto& cf = *t.d.S(t.sheet())->cond_formats;
+    return cf.empty() ? std::vector<Rect>{} : cf.front().ranges;
+  };
+  using V = std::vector<Rect>;
+  const Rect b26{1, 1, 5, 1}, a1c3{0, 0, 2, 2}, c3d5{2, 2, 4, 3};
+  CHECK(after(b26, Rect{3, 1, 3, 1}, false) == V{b26});              // B4 left: B2:B6
+  CHECK(after(b26, Rect{1, 1, 1, 1}, false) == V{Rect{2, 1, 5, 1}});  // B2 left: B3:B6
+  CHECK(after(b26, Rect{1, 1, 2, 2}, false) == V{Rect{3, 1, 5, 1}});  // B2:C3 left: B4:B6
+  CHECK(after(b26, Rect{3, 0, 3, 1}, false) == V{b26});              // A4:B4 left
+  CHECK(after(a1c3, Rect{1, 1, 1, 4}, false) == V{a1c3});            // B2:E2 left
+  CHECK(after(a1c3, Rect{0, 1, 0, 2}, false) == V{a1c3});            // B1:C1 left
+  CHECK(after(c3d5, Rect{3, 3, 4, 3}, true) == V{c3d5});             // D4:D5 up
+  CHECK(after(c3d5, Rect{3, 2, 3, 4}, true) == V{Rect{2, 2, 3, 3}});  // C4:E4 up: C3:D4
+}

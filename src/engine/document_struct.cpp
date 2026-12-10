@@ -993,6 +993,18 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
         const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
         const uint32_t hi = rows ? m.r1 : m.c1;
         if (ohi >= b0 && olo <= b1 && (olo < b0 || ohi > b1) && hi >= at) {
+          // cells deleted that reach its far edge along the shift (its last column deleting left, its last row deleting
+          // up) leave it whole, the cells that shift in taking its rule, unless they take all of it along the shift
+          // from its first column (row) at its first or last row (column), where it shrinks by them (Excel 16, measured
+          // 2026-12-10 over 22 layouts: B4 of B2:B6 deleted left leaves B2:B6, B2 makes it B3:B6; B2:E2 under A1:C3 and
+          // D4:D5 of C3:D5 deleted up leave them; B2 of A1:C3 is split as before; feature walks f9-48, f2-25)
+          const uint32_t lo = rows ? m.r0 : m.c0;
+          const bool reaches = delta < 0 && int64_t{at} - delta - 1 >= int64_t{hi};
+          const bool shrinks = at <= lo && (b0 <= olo || b1 >= ohi);
+          if (reaches && !shrinks) {
+            out.push_back(m);
+            continue;
+          }
           auto part = [&](uint32_t from, uint32_t to) {
             Rect x = m;
             (rows ? x.c0 : x.r0) = from;
