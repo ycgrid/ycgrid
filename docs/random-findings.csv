@@ -1134,7 +1134,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,key_diff,f5-5,real,wrong-result,open,AutoSum over a selection holding a merged cell writes no total under the merged cell's second column,
 2026-12-10,key_diff,f5-6,real,wrong-result,open,AutoSum over a whole column under a self-referencing SUM leaves that cell out,
 2026-12-10,key_diff,f5-7,real,wrong-result,open,A click that ends an entry which shrinks its row selects two cells (the click becomes a drag),
-2026-12-10,key_diff,f5-8,real,wrong-result,open,Ctrl+Up from under a table's totals row stops at the empty totals cell in Excel,
+2026-12-10,key_diff,f5-8,real,wrong-result,fixed,Ctrl+Up from under a table's totals row stops at the empty totals cell in Excel,unit:feature walks f9-33, f5-8; python:test_excel_macros
 2026-12-10,key_diff,f5-9,real,wrong-result,open,Ctrl+Enter from the totals row: YCGrid makes every selected cell text; Excel moves the totals row down,
 2026-12-10,key_diff,f5-10,real,wrong-result,open,"Ctrl+Enter over a whole column through a table with a totals row: Excel refuses, YCGrid writes the header too",
 2026-12-10,key_diff,f5-11,real,wrong-result,open,Ctrl+Enter over a cell and a whole column through a table grows the table over the column (Excel doesn't),
@@ -1242,7 +1242,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-28,real,wrong-result,open,Subtotal from a blank header cell stops its list above the rows a merged cell adds under the data; Excel takes them,
 2026-12-10,feature_walk,f9-29,real,wrong-result,open,Range.AutoFilter on an empty whole row under (or apart from) a list sets a filter on that row; Excel refuses,
 2026-12-10,feature_walk,f9-31,real,wrong-result,open,ListObjects.Add() without a range takes a last row of totals into the table as data; Excel leaves it out,
-2026-12-10,feature_walk,f9-33,real,wrong-result,open,Range.End crosses a table's edge into cells beside it; Excel stops at the table's edge (both ways),
+2026-12-10,feature_walk,f9-33,real,wrong-result,fixed,Range.End crosses a table's edge into cells beside it; Excel stops at the table's edge (both ways),unit:feature walks f9-33, f5-8; python:test_excel_macros
 2026-12-10,feature_walk,f9-34,real,wrong-result,open,"ListObjects.Add() over a list whose first data row is a merged cell guesses ""no headers"" and inserts a header row; Excel keeps row 1 as the headers",
 2026-12-10,feature_walk,f9-35,real,wrong-result,open,"Range(""name"") of a name with relative references reads it from the active cell; Excel reads it from A1",
 2026-12-10,feature_walk,f9-37,real,wrong-result,open,Subtotal by a column with a merged cell over two rows starts a new group at the merged cell's second row; Excel counts it in the merged cell's group,
