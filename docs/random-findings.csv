@@ -977,3 +977,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,macro_diff,569,real,wrong-result,fixed,"SpecialCells over a sheet with a merged cell listed its areas by first row (A1:A6 before B:C), so Range(Selection, Selection.End(xlDown)) took another area; Excel 16 lists them as CellsToRects does, a column by its last row ($B:$C,$D$1:$D$2,$K$1:$K$2,$A$1:$A$6,$D$4:$D$6)",python:test_excel_macros
 2026-12-10,macro_diff,570,tool,none,kept,"a block written at once copied past the sheet edge is #REF! in Excel (kept)",
 2026-12-10,data_diff,940,tool,none,kept,"bubble layouts, regional dates, times and Normal style (backlog)",
+2026-12-10,key_diff,7972,real,wrong-result,fixed,"Extend data range formulas filled a list's formula into a new row whatever the cells it reads held; Excel 16 extends it only over cells of the kind the row above holds (TRUE, a text or #N/A in B7 under numbers stops =B7*C7; a number under texts stops =A7&""x""); 25 sequences measured",tests/unit/test_round8_tables.cpp
+2026-12-10,key_diff,7972,tool,none,kept,"far clicks land on other cells (row heights and widths differ by region), a circular reference Excel answered with its warning, Ctrl+D over the whole sheet (Excel's resource message)",
+2026-12-10,macro_diff,571,real,python,fixed,"a merged cell of whole columns (Columns(1) over A:B merged) was not one cell to SpecialCells, Find and the like, so SpecialCells found nothing where Excel 16 searches the sheet",python:test_excel_macros
+2026-12-10,macro_diff,572,tool,none,kept,"no difference",
+2026-12-10,data_diff,941,tool,none,kept,"bubble layouts, regional times and date criteria (backlog)",
+2026-12-10,chaos,9674,real,crash,fixed,"resizing a chart's title, legend or plot area by a handle past the chart's edge gave std::clamp crossed bounds (a debug build stopped; undefined behavior in release)",scripts/chaos_seeds.txt

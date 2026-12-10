@@ -6385,10 +6385,13 @@ void DrawSheetObjects(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
     if (const int hd = u.elem_drag_handle; hd >= 0) {
       // resizing by a handle: its sides follow the mouse, inside the chart, never smaller than a few pixels
       const float mn = S(16);
-      if (hd == 0 || hd == 6 || hd == 7) nr.Min.x = std::clamp(nr.Min.x + d.x, fr.Min.x, nr.Max.x - mn);
-      if (hd == 2 || hd == 3 || hd == 4) nr.Max.x = std::clamp(nr.Max.x + d.x, nr.Min.x + mn, fr.Max.x);
-      if (hd == 0 || hd == 1 || hd == 2) nr.Min.y = std::clamp(nr.Min.y + d.y, fr.Min.y, nr.Max.y - mn);
-      if (hd == 4 || hd == 5 || hd == 6) nr.Max.y = std::clamp(nr.Max.y + d.y, nr.Min.y + mn, fr.Max.y);
+      // (an element smaller than that, or past the chart's edge, makes the bounds cross: the upper one is floored to the
+      // lower, as std::clamp with lo > hi is undefined and a debug build stops on it, chaos seed 9674)
+      auto bounded = [](float v, float lo, float hi) { return std::clamp(v, lo, std::max(lo, hi)); };
+      if (hd == 0 || hd == 6 || hd == 7) nr.Min.x = bounded(nr.Min.x + d.x, fr.Min.x, nr.Max.x - mn);
+      if (hd == 2 || hd == 3 || hd == 4) nr.Max.x = bounded(nr.Max.x + d.x, nr.Min.x + mn, fr.Max.x);
+      if (hd == 0 || hd == 1 || hd == 2) nr.Min.y = bounded(nr.Min.y + d.y, fr.Min.y, nr.Max.y - mn);
+      if (hd == 4 || hd == 5 || hd == 6) nr.Max.y = bounded(nr.Max.y + d.y, nr.Min.y + mn, fr.Max.y);
     } else {
       nr.Translate(d);
     }

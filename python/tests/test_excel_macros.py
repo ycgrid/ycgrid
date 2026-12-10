@@ -18,7 +18,8 @@ import macro_diff  # noqa: E402
 import yc  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
-SHARDS = 8  # (6 shards ran past check_parallel's hour: block 4 took 3,600 s with 6,066 cases)
+SHARDS = 12  # (6 shards ran past check_parallel's hour: block 4 took 3,600 s with 6,066 cases; with 8, block 5 took 57
+# minutes alone at 6,871 cases: every case after 4324's two million formulas in its YCGrid takes 8 s a line)
 
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
@@ -112,6 +113,22 @@ class Macros6(_Macros, unittest.TestCase):
 
 class Macros7(_Macros, unittest.TestCase):
     shard = 7
+
+
+class Macros8(_Macros, unittest.TestCase):
+    shard = 8
+
+
+class Macros9(_Macros, unittest.TestCase):
+    shard = 9
+
+
+class Macros10(_Macros, unittest.TestCase):
+    shard = 10
+
+
+class Macros11(_Macros, unittest.TestCase):
+    shard = 11
 
 
 if __name__ == "__main__":

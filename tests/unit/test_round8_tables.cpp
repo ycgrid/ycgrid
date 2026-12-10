@@ -1256,3 +1256,39 @@ TEST_CASE("Round8 tables: the whole row a table grows by takes what its columns'
     CHECK_FALSE(t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(4, 2)).bold);
   }
 }
+
+TEST_CASE("Extend list: a formula extends only over cells of the kind the row above holds") {
+  // Excel 16, measured by keys 2026-12-10 (key_diff seed 7972): D2:D6 =B*C over numbers; in row 7 a text, TRUE or #N/A
+  // in B7 or C7 stops it, a text or TRUE in A7 (not read) doesn't; E2:E6 =A&"x" over names extends under a typed name
+  // and not under a number or TRUE
+  auto list = [](yctest::Doc& t) {
+    const char* names[] = {"AAPL", "MSFT", "TSMC", "NVDA", "AMZN"};
+    for (int r = 2; r <= 6; ++r) {
+      const std::string n = std::to_string(r);
+      t.Set(("A" + n).c_str(), names[r - 2]);
+      t.Set(("B" + n).c_str(), std::to_string(r * 10));
+      t.Set(("C" + n).c_str(), "2");
+      t.Set(("D" + n).c_str(), "=B" + n + "*C" + n);
+      t.Set(("E" + n).c_str(), "=A" + n + "&\"x\"");
+    }
+    t.d.Recalc();
+  };
+  auto row7 = [&](std::vector<std::pair<const char*, const char*>> cells) {
+    yctest::Doc t;
+    list(t);
+    for (const auto& [a, text] : cells) {
+      const yc::core::CellPos p = yctest::Doc::P(a);
+      REQUIRE(t.d.SetInput(t.sheet(), p.row, p.col, text));
+      t.d.ExtendList(t.sheet(), p.row, p.col);
+    }
+    return std::make_pair(t.F("D7"), t.F("E7"));
+  };
+  CHECK(row7({{"A7", "z"}, {"B7", "5"}, {"C7", "7"}}).first == "=B7*C7");
+  CHECK(row7({{"A7", "TRUE"}, {"B7", "5"}, {"C7", "7"}}).first == "=B7*C7");
+  CHECK(row7({{"A7", "z"}, {"B7", "x"}, {"C7", "7"}}).first.empty());
+  CHECK(row7({{"A7", "z"}, {"B7", "5"}, {"C7", "TRUE"}}).first.empty());
+  CHECK(row7({{"A7", "z"}, {"B7", "#N/A"}, {"C7", "7"}}).first.empty());
+  CHECK(row7({{"A7", "zzz"}}).second == "=A7&\"x\"");
+  CHECK(row7({{"A7", "5"}}).second.empty());
+  CHECK(row7({{"A7", "TRUE"}}).second.empty());
+}
