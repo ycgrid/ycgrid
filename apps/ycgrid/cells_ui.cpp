@@ -141,7 +141,7 @@ void NextPane(AppState& s, bool back) {
     ui::ribbon::St().keytip_level = 1;
     return;
   }
-  const uint32_t fr = v.frozen_top + v.freeze_rows, fc = v.frozen_left + v.freeze_cols;
+  const uint32_t fr = v.FrozenRowEnd(), fc = v.FrozenColEnd();
   // the panes in Excel's order (clockwise from the top left), each by the first cell it shows
   struct P {
     uint32_t r, c;

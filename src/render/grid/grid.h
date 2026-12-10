@@ -201,6 +201,11 @@ struct GridView {  // = Excel's Window (one per sheet)
   int page_view = 0;  // Window.View: 0 Normal, 1 Page Break Preview, 2 Page Layout (drawn by the app's overlay)
   uint32_t freeze_rows = 0, freeze_cols = 0;  // frozen rows / columns (0 = not frozen)
   uint32_t frozen_top = 0, frozen_left = 0;   // first row / column of the frozen area
+  // where the scrolling part starts: no floor without frozen rows (columns), whatever frozen_top (frozen_left) says. A
+  // freeze of columns alone made while scrolled kept frozen_top at the top row, and the rows above it were out of reach,
+  // after Unfreeze and in a copy of the sheet too (feature walk f10-7)
+  uint32_t FrozenRowEnd() const { return freeze_rows ? frozen_top + freeze_rows : 0; }
+  uint32_t FrozenColEnd() const { return freeze_cols ? frozen_left + freeze_cols : 0; }
   // View > Split: the same panes as frozen ones, but each scrolls on its own (frozen_top / frozen_left scroll the top / left panes)
   bool split = false;
   int split_drag = 0;  // dragging a split bar: 1 the horizontal one (rows), 2 the vertical one (columns)

@@ -202,6 +202,30 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_columns_frozen_while_scrolled_leave_every_row_in_reach(self):
+        # feature walk f10-7: frozen at B3 with row 3 at the top, only column A freezes; Excel 16 (measured 2026-12-10)
+        # still scrolls to rows 1:2, and after Unfreeze too. YCGrid kept the rows above row 3 out of reach.
+        from yc import excel
+
+        win = excel.ActiveWindow
+        win.FreezePanes = False
+        win.Split = False
+        win.ScrollRow, win.ScrollColumn = 3, 1
+        self.ws.Range("B3").Select()
+        win.FreezePanes = True
+        try:
+            self.assertEqual((win.SplitRow, win.SplitColumn), (0, 1))
+            win.ScrollRow = 1
+            self.assertEqual(win.ScrollRow, 1)
+            win.ScrollRow = 3
+            win.FreezePanes = False
+            win.ScrollRow = 1
+            self.assertEqual(win.ScrollRow, 1)
+        finally:
+            win.FreezePanes = False
+            win.Split = False
+            win.ScrollRow, win.ScrollColumn = 1, 1
+
     def test_frozen_panes_follow_their_rows_and_read_as_a_split(self):
         from yc import excel
 
