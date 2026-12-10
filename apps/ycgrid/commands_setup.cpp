@@ -315,6 +315,16 @@ void SyncCommandState(AppState& s) {
         gray("InsertRows");
         gray("DeleteRows");
       }
+      // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
+      // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
+      // columns into the table)
+      if (const model::Sheet* fs = s.FocusSheet(); fs && !fs->tables->empty() && s.FocusView().sel.areas.size() > 1) {
+        const auto& areas = s.FocusView().sel.areas;
+        const bool in_table = std::any_of(areas.begin(), areas.end(), [&](const Rect& a) {
+          return std::any_of(fs->tables->begin(), fs->tables->end(), [&](const model::Table& t) { return t.range.Intersects(a); });
+        });
+        if (in_table) gray("InsertColumns");
+      }
       // a fill with no line to fill from: the active cell's area one column wide in column A grays Fill Right, one row
       // in row 1 Fill Down, and the same at the sheet's far edges for Fill Left and Fill Up (Excel 16, measured through
       // ExecuteMso 2026-12-05: A1:A2,C1:C2 grays Fill Right, C1:C2,A1:A2 doesn't)

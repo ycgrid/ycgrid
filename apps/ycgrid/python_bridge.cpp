@@ -4760,6 +4760,29 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // a protected sheet that doesn't allow formatting columns (rows) refuses it here, as Excel 16's AutoFit raises
     // (measured 2026-11-20); the fit the UI posted was refused later, where the request no longer saw it
     if (eng.Call([&](Document& d) { return d.RefuseFormatDims(sheet, col); })) return MV();
+    // Rows.AutoFit shows the rows hidden among them, at their fitted height, except those a filter hides while it shows
+    // others of the range (Excel 16, measured 2026-12-10: Rows("1:6").AutoFit over rows 3:4 hidden shows them, as does
+    // A3:E4 all hidden by a filter, where the whole list keeps its filtered rows; feature walk f2-5). Columns, measured
+    // too, already show theirs
+    if (!col) {
+      eng.Call([&](Document& d) {
+        const model::Sheet* s = d.S(sheet);
+        if (!s) return 0;
+        const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
+        if (first > end) return 0;
+        std::vector<Rect> hidden;
+        for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, end, 0}})) {
+          bool any = false;
+          for (uint32_t r = run.r0; r <= run.r1 && !any; ++r) any = s->rows->IsHidden(r);
+          if (any) hidden.push_back(run);
+        }
+        if (hidden.empty()) return 0;
+        d.Begin("AutoFit");
+        for (const Rect& run : hidden) d.HideRows(sheet, run.r0, run.r1, false);
+        d.Commit();
+        return 0;
+      });
+    }
     // measure what Python just wrote: wait for the engine, then use its latest snapshot
     // (the UI thread's snapshot can still be from before those writes)
     eng.Sync();

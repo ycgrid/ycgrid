@@ -329,6 +329,71 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(excel.ActiveCell.Address, "$B$4")
 
+    def test_insert_sheet_columns_over_cells_of_a_table_in_several_areas_is_refused(self):
+        # feature walk f4-13: Excel 16 (measured 2026-12-10 through ExecuteMso) refuses B2,D4 of a table; one cell inserts
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r, r * 2, r * 3] for r in range(2, 7)]
+        lo = ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        ws.Range("B2,D4").Select()
+        ui.command("InsertColumns")
+        time.sleep(0.3)
+        self.assertEqual(lo.Range.Address, "$A$1:$D$6")
+        self.assertEqual(ws.Range("B1").Value, "q")
+        ws.Range("B2").Select()
+        self.assertTrue(ui.command("InsertColumns"))
+        time.sleep(0.3)
+        self.assertEqual(lo.Range.Address, "$A$1:$E$6")
+
+    def test_ctrl_enter_over_a_whole_table_removes_it(self):
+        # feature walk f5-3: Excel 16 (measured by keys 2026-12-10) leaves 24 sevens and no table; over part of it the
+        # table stays
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r, r * 2, r * 3] for r in range(2, 7)]
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        self.keys("g:A1:D1|t:7|k:c-Enter")
+        self.assertEqual(ws.ListObjects.Count, 1)
+        self.keys("g:A1:D6|t:7|k:c-Enter")
+        self.assertEqual(ws.ListObjects.Count, 0)
+        self.assertEqual([ws.Range(a).Value for a in ("A1", "D1", "B4", "D6")], [7, 7, 7, 7])
+
+    def test_rows_autofit_shows_hidden_rows_but_not_a_filters(self):
+        # feature walk f2-5: Excel 16 (measured 2026-12-10) shows rows hidden by hand at their fitted height; over a
+        # whole filtered list the filtered rows stay hidden, over rows the filter all hides they show
+        ws = self.ws
+        ws.Range("A1:A6").Value = [[1], [2], [3], [4], [5], [6]]
+        ws.Rows("3:4").Hidden = True
+        ws.Rows("1:6").AutoFit()
+        self.assertFalse(ws.Rows(3).Hidden)
+        self.assertGreater(ws.Rows(3).RowHeight, 0)
+        ws.Rows(5).RowHeight = 0
+        ws.Range("A5").EntireRow.AutoFit()
+        self.assertFalse(ws.Rows(5).Hidden)
+        ws.Range("C1:D6").Value = [["k", "v"]] + [[f"r{r}", r * 10] for r in range(2, 7)]
+        ws.Range("C1:D6").AutoFilter(Field=2, Criteria1=">35")  # hides rows 2:3
+        ws.Rows("1:6").AutoFit()
+        self.assertTrue(ws.Rows(2).Hidden)
+        self.assertTrue(ws.Rows(3).Hidden)
+        ws.Range("C2:D3").Rows.AutoFit()
+        self.assertFalse(ws.Rows(2).Hidden)
+
+    def test_number_format_of_a_whole_line_reads_null_when_the_rest_of_it_is_general(self):
+        # feature walk f2-16: Excel 16 (measured 2026-12-10) reads Null for Rows(3) after A3:D3 = "0.00" and Columns(2)
+        # after B1:B6 = "0.0"; a line formatted whole reads its format
+        ws = self.ws
+        ws.Range("A1:D6").Value = 1
+        ws.Range("A3:D3").NumberFormat = "0.00"
+        ws.Range("B1:B6").NumberFormat = "0.0"
+        self.assertIsNone(ws.Rows(3).NumberFormat)
+        self.assertIsNone(ws.Columns(2).NumberFormat)
+        ws.Columns(6).NumberFormat = "0%"
+        self.assertEqual(ws.Columns(6).NumberFormat, "0%")
+        ws.Rows(8).NumberFormat = "0.000"
+        self.assertEqual(ws.Rows(8).NumberFormat, "0.000")
+        self.assertIsNone(ws.Columns(9).NumberFormat)  # row 8 formatted crosses it
+        self.assertEqual(ws.Range("C3:D3").NumberFormat, "0.00")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

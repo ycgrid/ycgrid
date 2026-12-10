@@ -3077,9 +3077,10 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       SetArrayFormula(sheet, x, formula::ToA1(copy, core::CellPos{x.r0, x.c0}, this), nullptr, kSrcUser);
     }
   }
-  // the source's data validation repeats with it (FillValidations; Fill Formatting Only and Fill Without Formatting,
-  // not measured, leave it)
-  if (type != 3 && type != 4) {
+  // the source's data validation repeats with it (FillValidations), Fill Without Formatting's too; Fill Formatting Only
+  // leaves it (Excel 16, measured 2026-12-10: AutoFill Type:=xlFillValues takes B2:B4's list to B6, xlFillFormats
+  // doesn't; feature walk f2-27)
+  if (type != 3) {
     Rect target = dest;
     if (dir == 0) target.r0 = src.r1 + 1;
     else if (dir == 1) target.c0 = src.c1 + 1;

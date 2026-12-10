@@ -788,6 +788,9 @@ bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int mo
 namespace {
 // Ctrl+Enter over whole arrays entered with Ctrl+Shift+Enter replaces them, over a large selection too
 void ClearWholeArrays(Document& d, uint32_t sheet, const std::vector<Rect>& areas) {
+  // a whole table under the entry goes too, as when it is cleared (Excel 16, measured by keys 2026-12-10: 7 Ctrl+Entered
+  // over A1:D6, a table, leaves 24 sevens and no table; part of it, header included, keeps it; feature walk f5-3)
+  for (const Rect& a : areas) d.ClearTablesIn(sheet, a);
   const model::Sheet* as = d.S(sheet);
   if (!as || as->spills->empty()) return;
   std::vector<Rect> whole;

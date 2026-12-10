@@ -9002,10 +9002,35 @@ class Range:
             each = {Range._from(self._sheet, [a]).NumberFormat for a in self._areas}
             return each.pop() if len(each) == 1 else None
         v = self._get("numfmt")
-        if isinstance(v, list):
-            codes = {x for row in v for x in (row if isinstance(row, list) else [row])}
-            return codes.pop() if len(codes) == 1 else None
-        return v
+        codes = {x for row in v for x in (row if isinstance(row, list) else [row])} if isinstance(v, list) else {v}
+        codes |= self._formats_past_used()
+        return codes.pop() if len(codes) == 1 else None
+
+    def _formats_past_used(self):
+        # whole rows or columns are read up to the used range: the cells past it show their line's format, General
+        # unless the row or column has one of its own, and a format of the used part alone reads Null (Excel 16, measured
+        # 2026-12-10: Rows(3).NumberFormat after A3:D3 = "0.00" is Null; feature walk f2-16)
+        a = self._a
+        whole_cols, whole_rows = a[0] == 0 and a[2] >= ROW_END, a[1] == 0 and a[3] >= MAX_COLS - 1
+        if not (whole_cols or whole_rows) or (whole_cols and whole_rows):
+            return set()
+        used = self.Worksheet.UsedRange._a
+        out = set()
+        if whole_cols:
+            r = used[2] + 1
+            if r >= self.Worksheet.RowLimit:
+                return out
+            cols = range(a[1], a[3] + 1) if a[3] - a[1] < 64 else (a[1], a[3])
+            for c in cols:
+                out.add(Range._from(self._sheet, [(r, c, r, c)]).NumberFormat)
+        else:
+            c = used[3] + 1
+            if c >= MAX_COLS:
+                return out
+            rows = range(a[0], a[2] + 1) if a[2] - a[0] < 64 else (a[0], a[2])
+            for r in rows:
+                out.add(Range._from(self._sheet, [(r, c, r, c)]).NumberFormat)
+        return out
 
     @NumberFormat.setter
     def NumberFormat(self, v):  # noqa: N802
