@@ -952,14 +952,15 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
   if (after.totals != before.totals) {
     Rect r = after.range;
     if (after.totals) {
-      // Excel's default: Total under the first column, and the last column summed when it holds numbers, counted
-      // when it holds only text
-      bool numbers = false, text = false;
+      // Excel's default: Total under the first column, and the last column summed when it holds numbers and nothing
+      // else, counted otherwise: a text among its numbers, or no number at all (Excel 16, measured 2026-12-10; feature
+      // walks f8-9, f1-36 summed a column of 1, x, 3)
+      bool numbers = false, other = false;
       if (const Sheet* s = S(sheet)) {
-        for (uint32_t rr = r.r0 + (after.header ? 1 : 0); rr <= r.r1 && !numbers; ++rr) {
+        for (uint32_t rr = r.r0 + (after.header ? 1 : 0); rr <= r.r1 && !other; ++rr) {
           const Value& v = s->GetValue(rr, r.c1);
-          numbers = v.IsNumeric();
-          text = text || !v.IsEmpty();
+          if (v.IsNumeric()) numbers = true;
+          else if (!v.IsEmpty()) other = true;
         }
       }
       // what is under the table moves down a row, also when the row right under it is empty (Excel 16, measured
@@ -972,7 +973,7 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
         for (const auto& c : after.columns) any = any || c.totals_func || !c.totals_label.empty();
         if (!any) {
           after.columns.front().totals_label = "Total";
-          after.columns.back().totals_func = text && !numbers ? 103 : 109;  // COUNTA or SUM
+          after.columns.back().totals_func = numbers && !other ? 109 : 103;  // SUM or COUNTA
         }
       }
     } else {

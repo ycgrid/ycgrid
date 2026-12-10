@@ -1376,3 +1376,24 @@ TEST_CASE("feature walk f8-41: a header typed with another column's name keeps t
   CHECK(t.F("E2") == "=SUM(Tq[Px2])");
   CHECK(t.N("E2") == 30);
 }
+
+TEST_CASE("feature walks f8-9, f1-36: a totals row sums a last column of numbers only and counts one with text or no number (Excel 16, measured 2026-12-10)") {
+  auto func = [](std::vector<const char*> px) {
+    yctest::Doc t;
+    t.Set("A1", "Sym");
+    t.Set("B1", "Px");
+    for (size_t i = 0; i < px.size(); ++i) {
+      t.Set(("A" + std::to_string(i + 2)).c_str(), "s");
+      if (*px[i]) t.Set(("B" + std::to_string(i + 2)).c_str(), px[i]);
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), Rect{0, 0, static_cast<uint32_t>(px.size()), 1}, true, "TableStyleMedium2", &err);
+    REQUIRE(t.d.UpdateTable(t.sheet(), id, [](yc::model::Table& x) { x.totals = true; }));
+    return TableOf(t, id).columns[1].totals_func;
+  };
+  CHECK(func({"1", "x", "3"}) == 103);  // a text among the numbers: Count
+  CHECK(func({"1", "", "3"}) == 109);   // a blank among them: Sum
+  CHECK(func({"x", "1", "2"}) == 103);
+  CHECK(func({"", "", ""}) == 103);     // no number: Count
+  CHECK(func({"1", "2", "3"}) == 109);
+}

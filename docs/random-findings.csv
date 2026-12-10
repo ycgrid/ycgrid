@@ -1062,7 +1062,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-33,real,cosmetic,open,"Interior.Color and Font.Bold of a PivotTable's cells read the report's style; Excel reads the cells' own formats (white, not bold)",
 2026-12-10,feature_walk,f1-34,real,cosmetic,open,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),
 2026-12-10,feature_walk,f1-35,real,wrong-result,fixed,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",unit:feature walks f3-8, f1-35
-2026-12-10,feature_walk,f1-36,real,wrong-result,open,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,
+2026-12-10,feature_walk,f1-36,real,wrong-result,fixed,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
 2026-12-10,feature_walk,f1-38,real,wrong-result,open,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,
 2026-12-10,feature_walk,f2-2,real,wrong-result,open,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,
@@ -1182,7 +1182,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-2,real,wrong-result,open,Worksheet.FilterMode is False (and ShowAllData raises) when a filter criterion is set but hides no row,
 2026-12-10,feature_walk,f8-3,real,wrong-result,open,"Advanced Filter defines no Criteria / Extract / _FilterDatabase names, so a later AdvancedFilter without CriteriaRange ignores the criteria Excel reuses",
 2026-12-10,feature_walk,f8-6,real,wrong-result,open,Setting a criterion on a new column of a filtered list re-applies the other columns' criteria to edited rows (Excel doesn't),
-2026-12-10,feature_walk,f8-9,real,wrong-result,open,A table's totals row gives Sum to a last column holding text; Excel gives Count,
+2026-12-10,feature_walk,f8-9,real,wrong-result,fixed,A table's totals row gives Sum to a last column holding text; Excel gives Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f8-10,real,wrong-result,open,ListRows.Add (and Resize) don't grow a formula outside the table that sums the whole column (=SUM(B2:B4) stays),
 2026-12-10,feature_walk,f8-11,real,wrong-result,open,Subtotal without SummaryBelowData puts the totals below even when the sheet's outline says summary rows above,
 2026-12-10,feature_walk,f8-12,real,wrong-result,open,Range.Group on cells that aren't whole rows groups rows; Excel groups the columns,
