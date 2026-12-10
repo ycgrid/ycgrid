@@ -202,6 +202,27 @@ class Round12Test(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual((win.FreezePanes, win.ScrollRow, win.ScrollColumn), (False, 1, 1))
 
+    def test_scroll_area_leaves_a_selection_made_by_code_alone(self):
+        # feature walk f9-32: Excel 16 (measured 2026-12-10) limits only what a person reaches; code selects E10 and
+        # Selection.Value writes E10. YCGrid clamped the selection every frame and wrote C5.
+        from yc import excel
+
+        ws = self.ws
+        ws.ScrollArea = "A1:C5"
+        try:
+            ws.Range("E10").Select()
+            time.sleep(0.3)  # frames pass
+            excel.Selection.Value = 1
+            self.assertEqual(ws.Range("E10").Value, 1)
+            self.assertIsNone(ws.Range("C5").Value)
+            ws.Range("B2:E3").Select()
+            time.sleep(0.3)
+            self.assertEqual(excel.Selection.Address, "$B$2:$E$3")
+        finally:
+            ws.ScrollArea = ""
+            ws.Range("E10").ClearContents()
+            ws.Range("A1").Select()
+
     def test_columns_frozen_while_scrolled_leave_every_row_in_reach(self):
         # feature walk f10-7: frozen at B3 with row 3 at the top, only column A freezes; Excel 16 (measured 2026-12-10)
         # still scrolls to rows 1:2, and after Unfreeze too. YCGrid kept the rows above row 3 out of reach.
