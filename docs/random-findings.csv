@@ -1200,7 +1200,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-24,real,cosmetic,open,"Resize that takes columns out of a table leaves the header names it made (Column1, Column2) in the cells; Excel empties them",
 2026-12-10,feature_walk,f8-25,real,wrong-result,open,Worksheet.Sort.Apply with no sort fields sorts by the first column; Excel changes nothing,
 2026-12-10,feature_walk,f8-26,real,cosmetic,open,AutoFilter.Filters(i).Criteria1 of a Top 10 filter reads back the count; Excel reads the threshold it found,
-2026-12-10,feature_walk,f8-27,real,refusal,open,"Range.Borders(xlTop / xlBottom / xlLeft / xlRight) raises ""Invalid border index""; Excel takes them",
+2026-12-10,feature_walk,f8-27,real,refusal,fixed,"Range.Borders(xlTop / xlBottom / xlLeft / xlRight) raises ""Invalid border index""; Excel takes them",python:test_excel_macros (measured cases xlTop..xlRight)
 2026-12-10,feature_walk,f8-28,real,cosmetic,open,DisplayFormat.NumberFormat of a cell a conditional format gives a number format reads that format; Excel reads the cell's own,
 2026-12-10,feature_walk,f8-29,real,wrong-result,open,Remove Duplicates over a list with subtotals runs and breaks the subtotal formulas; Excel refuses,
 2026-12-10,feature_walk,f8-30,real,wrong-result,open,"Consolidate with CreateLinks drops a label's repeated rows within one source, so its total is wrong",

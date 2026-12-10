@@ -11355,6 +11355,7 @@ _PATTERN_OUT = {v: k for k, v in _PATTERN_IN.items()}
 # borders: Excel's LineStyle + Weight <-> the 13 internal line styles
 _EDGE_IN = {xlEdgeLeft: "left", xlEdgeTop: "top", xlEdgeRight: "right", xlEdgeBottom: "bottom", xlDiagonalDown: "diag_down",
             xlDiagonalUp: "diag_up", xlInsideVertical: "inside_v", xlInsideHorizontal: "inside_h"}
+_CELL_SIDE = {xlTop: ("top", "inside_h"), xlBottom: ("bottom", "inside_h"), xlLeft: ("left", "inside_v"), xlRight: ("right", "inside_v")}
 
 
 def _line_to_internal(style, weight):
@@ -11543,6 +11544,10 @@ class Borders:
             raise AttributeError(f"Borders has no settable property {name}")
 
     def __call__(self, Index):  # noqa: N803
+        # xlTop / xlBottom / xlLeft / xlRight (older macros and much code on the web) are every cell's side: the range's
+        # edge and the lines inside it across that way (Excel 16, measured 2026-12-10; feature walk f8-27 raised)
+        if Index in _CELL_SIDE:
+            return Border(self._r, list(_CELL_SIDE[Index]))
         if Index not in _EDGE_IN:
             raise SubscriptOutOfRangeError(f"Invalid border index: {Index}")
         return Border(self._r, [_EDGE_IN[Index]])
