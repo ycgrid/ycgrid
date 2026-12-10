@@ -1147,8 +1147,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f6-5,real,wrong-result,open,XLOOKUP / XMATCH binary search (search_mode 2 / -2) never compares across types: a text or logical key over numbers is #N/A,
 2026-12-10,feature_walk,f6-6,real,wrong-result,open,"The Analysis ToolPak functions take a multi-cell range and spill (`=EDATE(A1:A2,1)`), where Excel 16 gives #VALUE!",
 2026-12-10,feature_walk,f6-7,real,wrong-result,open,"A spill reference inside a range (`E1#:G5`, `E1#:F1#`, `A1:F1#`) is rewritten: the `#` moves to the other end or is dropped",
-2026-12-10,feature_walk,f6-8,real,wrong-result,open,HYPGEOM.DIST / HYPGEOMDIST with a sample count outside what the draw allows is #NUM! instead of 0 (or 1 cumulative),
-2026-12-10,feature_walk,f6-9,real,wrong-result,open,XLOOKUP with a one-cell lookup array returns only the first value of a longer return array,
+2026-12-10,feature_walk,f6-8,real,wrong-result,fixed,HYPGEOM.DIST / HYPGEOMDIST with a sample count outside what the draw allows is #NUM! instead of 0 (or 1 cumulative),unit:feature walk f6-8
+2026-12-10,feature_walk,f6-9,real,wrong-result,fixed,XLOOKUP with a one-cell lookup array returns only the first value of a longer return array,unit:feature walk f6-9
 2026-12-10,feature_walk,f6-10,real,refusal,open,"COUNTIF / SUMIF / SUMIFS take an array-returning function where Excel requires a range: `=COUNTIF(SORT(A1:A5),"">2"")`",
 2026-12-10,feature_walk,f6-11,real,wrong-result,fixed,"SWITCH skips a case value that is an error, and doesn't spill over an array of case values",unit:feature walk f6-11
 2026-12-10,feature_walk,f6-12,real,wrong-result,open,FORECAST.ETS family: the detected seasonality and the forecasts differ from Excel's (12 vs 10 on a 12-month cycle),

@@ -339,6 +339,15 @@ EV FXLookup(Evaluator& ev, const Node& call) {
     }
     const bool one = g.rows == 1 && g.cols == 1;
     if (!one && (vertical ? rr : rc) != (vertical ? g.full_rows : g.full_cols)) return Er(Err::Value);
+    // one cell to look in: the return array is the found "column" (or row) and comes back whole when it has one
+    // dimension, a block is #VALUE! (Excel 16, measured 2026-12-10: XLOOKUP(1,A1,B1:B3) spills B1:B3; feature walk f6-9
+    // gave its first value)
+    if (one && (rr > 1 || rc > 1)) {
+      if (rr > 1 && rc > 1) return Er(Err::Value);
+      const int64_t found = XFind(ev, key, [&](uint32_t) { return g.At(0, 0); }, 1, static_cast<int>(mode), static_cast<int>(search), 1);
+      if (found < 0) return Has(call, 3) ? ev.Eval(call.kids[3]) : Er(Err::NA);
+      return ret;
+    }
   }
   const int64_t p = XFind(ev, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
                           vertical ? g.full_rows : g.full_cols);

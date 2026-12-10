@@ -2463,3 +2463,47 @@ TEST_CASE("feature walk f6-18: an array function given one error value is that e
   CHECK(t.T("P1") == "a");
   CHECK(t.T("Q1") == "#DIV/0!");
 }
+
+TEST_CASE("feature walk f6-8: HYPGEOM.DIST of a count the draw can't hold is 0 or 1, not #NUM! (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "=HYPGEOM.DIST(11,10,20,50,TRUE)"));
+  REQUIRE(t.Set("A2", "=HYPGEOM.DIST(11,10,20,50,FALSE)"));
+  REQUIRE(t.Set("A3", "=HYPGEOMDIST(11,10,20,50)"));
+  REQUIRE(t.Set("A4", "=HYPGEOM.DIST(5,10,3,50,TRUE)"));
+  REQUIRE(t.Set("A5", "=HYPGEOM.DIST(2,45,20,50,TRUE)"));
+  REQUIRE(t.Set("A6", "=HYPGEOM.DIST(-1,10,20,50,TRUE)"));
+  REQUIRE(t.Set("A7", "=HYPGEOM.DIST(3,10,20,50,TRUE)"));
+  t.d.Recalc();
+  CHECK(t.N("A1") == 1);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("A3") == 0);
+  CHECK(t.N("A4") == 1);
+  CHECK(t.N("A5") == 0);
+  CHECK(t.T("A6") == "#NUM!");
+  CHECK(t.N("A7") > 0.1);
+  CHECK(t.N("A7") < 0.5);
+}
+
+TEST_CASE("feature walk f6-9: XLOOKUP over one cell returns the whole one-dimensional return array (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* rows[3][3] = {{"1", "10", "x"}, {"2", "20", "y"}, {"3", "30", "z"}};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) REQUIRE(t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]));
+  }
+  REQUIRE(t.Set("E1", "=XLOOKUP(\"x\",C1,A1:A3)"));
+  REQUIRE(t.Set("F1", "=XLOOKUP(1,A1,B1:B3)"));
+  REQUIRE(t.Set("G1", "=XLOOKUP(1,A1,{5,6})"));
+  REQUIRE(t.Set("G5", "=XLOOKUP(\"x\",C1,A1:B3)"));
+  REQUIRE(t.Set("G6", "=XLOOKUP(\"q\",C1,A1:A3,\"none\")"));
+  REQUIRE(t.Set("G7", "=COUNTIF(XLOOKUP(\"x\",C1,A1:A3),\">1\")"));
+  t.d.Recalc();
+  CHECK(t.N("E1") == 1);
+  CHECK(t.N("E2") == 2);
+  CHECK(t.N("E3") == 3);
+  CHECK(t.N("F3") == 30);
+  CHECK(t.N("G1") == 5);
+  CHECK(t.N("H1") == 6);
+  CHECK(t.T("G5") == "#VALUE!");
+  CHECK(t.T("G6") == "none");
+  CHECK(t.N("G7") == 2);
+}

@@ -897,7 +897,11 @@ EV Hypgeom(Evaluator& ev, const Node& call, bool has_cum) {
   n = std::trunc(n);
   kk = std::trunc(kk);
   nn = std::trunc(nn);
-  if (k < 0 || k > n || k > kk || n <= 0 || n > nn || kk <= 0 || kk > nn || nn <= 0 || k < n - nn + kk) return Er(Err::Num);
+  if (k < 0 || n <= 0 || n > nn || kk <= 0 || kk > nn || nn <= 0) return Er(Err::Num);
+  // a count of successes the draw can't hold is a probability, not an error: above min(n, K) 0 (cumulative 1), below
+  // max(0, n + K - N) 0 (Excel 16, measured 2026-12-10; feature walk f6-8 gave #NUM!)
+  if (k > std::min(n, kk)) return Result(cum ? 1 : 0);
+  if (k < n - nn + kk) return Result(0);
   auto pmf = [&](double x) { return std::exp(LogComb(kk, x) + LogComb(nn - kk, n - x) - LogComb(nn, n)); };
   if (!cum) return Result(pmf(k));
   double s = 0;
