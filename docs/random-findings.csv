@@ -1095,7 +1095,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,data_diff,f3-10,real,cosmetic,open,A PivotTable row field mixing dates with TRUE / errors orders the dates before them; Excel puts dates after,
 2026-12-10,data_diff,f3-11,real,wrong-result,open,"Create from Selection turns ""Price ($)"" into the name Price____ and ""Chg%"" into Chg_; Excel makes Price and Chg",
 2026-12-10,data_diff,f3-12,real,wrong-result,open,"Fill Series with Trend skips or mangles a column whose seed values have a blank among them (1, blank, 3)",
-2026-12-10,data_diff,f3-13,real,wrong-result,open,"A date filter (Today, This Week, This Month ...) keeps a plain number whose value falls in the period",
+2026-12-10,data_diff,f3-13,real,wrong-result,fixed,"A date filter (Today, This Week, This Month ...) keeps a plain number whose value falls in the period",unit:feature walk f3-13
 2026-12-10,data_diff,f3-14,real,wrong-result,open,"Ctrl+T / Sort with ""guess"" headers miss a header row marked by a bottom border or a bigger font",
 2026-12-10,data_diff,f3-15,real,wrong-result,open,"Consolidate (Sum, Average) leaves a blank where a source value is an error; Excel shows the error",
 2026-12-10,data_diff,f3-16,real,wrong-result,fixed,"The fill handle copies `Jan.` / `Mon.` (a month or day with a period) instead of going on, and runs `1st Q` past 4th Q",unit:feature walk f3-16

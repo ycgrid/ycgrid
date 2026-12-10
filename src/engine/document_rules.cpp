@@ -917,6 +917,9 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
 bool FilterTester::Passes(uint32_t r, int except_field) const {
   const auto& tbl = *wb_.styles;
   auto text_of = [&](uint32_t c) { return DisplayTextOf(s_.GetValue(r, c), tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
+  // a date filter (Today, This Month, a quarter...) takes dates: a plain number whose value falls in the period is
+  // hidden (46366 in General on 2026-12-10, Excel 16, measured; feature walk f3-13)
+  auto is_date = [&](uint32_t c) { return formula::IsDateFormat(tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
   // dynamic date ranges [lo, hi)
   const double today = today_;
   const int ty = ty_, tm = tm_;
@@ -974,11 +977,11 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
         show = v.IsNumeric() && (fc.dynamic == 33 ? v.AsDouble() > thresholds_[i] : v.AsDouble() < thresholds_[i]);
       } else if (fc.dynamic >= 17 && fc.dynamic <= 32) {
         int y = 0, m = 0, dd = 0;
-        show = v.IsNumeric() && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
+        show = v.IsNumeric() && is_date(c) && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
                (fc.dynamic <= 20 ? (m - 1) / 3 == fc.dynamic - 17 : m == fc.dynamic - 20);
       } else {
         double lo2 = 0, hi2 = 0;
-        show = v.IsNumeric() && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
+        show = v.IsNumeric() && is_date(c) && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
       }
     } else if (fc.kind == 8) {
       // date groups, as the filter menu's date tree records them (Criteria2:=Array(1, "2026/2/3")): "d<level>:<serial>"

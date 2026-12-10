@@ -439,10 +439,10 @@ TEST_CASE("color, dynamic and average filters") {
   CHECK(hidden(4));   // 3
   CHECK_FALSE(hidden(5));  // 4
   // dates: this month / last year
-  const double today = std::floor(yc::formula::NowSerial());
+  // dates (a date filter hides a plain number in the period: Excel 16, measured 2026-12-10; feature walk f3-13)
   t.Set("B1", "When");
-  t.d.SetValue(t.sheet(), 1, 1, yc::core::Value::Number(today));
-  t.d.SetValue(t.sheet(), 2, 1, yc::core::Value::Number(today - 400));
+  t.Set("B2", "=TODAY()");
+  t.Set("B3", "=TODAY()-400");
   t.d.ClearAutoFilter(t.sheet());
   REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 6, 1}));
   fc = {};
