@@ -6175,6 +6175,27 @@ def _panels() -> list:
     return _rq("panel.list")
 
 
+# numbers a panel or a control is drawn from: a NaN or an infinity (a width worked out from an empty layout) left the
+# panel off the screen and failed an ImGui check every frame (feature walk f14-15); a slider's range is a float's
+_PANEL_NUMBERS = {"width": 1e6, "height": 1e6, "left": 1e6, "top": 1e6, "min": 1e37, "max": 1e37, "font_size": 409,
+                  "small_change": 1e37}
+
+
+def _check_panel_numbers(props: dict, what: str) -> dict:
+    import math
+    for k, lim in _PANEL_NUMBERS.items():
+        v = props.get(k)
+        if v is None or isinstance(v, bool):
+            continue
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            raise ApplicationDefinedError(f"{what}: {k} must be a number, not {v!r}") from None
+        if not math.isfinite(x) or abs(x) > lim:
+            raise ApplicationDefinedError(f"{what}: {k} must be a finite number up to {lim:g}, not {v!r}")
+    return props
+
+
 def _panel_def(name: str) -> dict:
     for p in _panels():
         if p["name"] == name:
@@ -6196,7 +6217,7 @@ class PanelControl:
         raise SubscriptOutOfRangeError(f"Panel control not found: {self._n}")
 
     def _set(self, **props):
-        _rq("panel.ctl_set", panel=self._p, name=self._n, props=props)
+        _rq("panel.ctl_set", panel=self._p, name=self._n, props=_check_panel_numbers(props, "PanelControl"))
 
     @property
     def Name(self):  # noqa: N802
@@ -6386,6 +6407,7 @@ class PanelControls:
              "chart": Chart.Name if hasattr(Chart, "Name") else str(Chart or ""), "on_action": "" if callable(OnAction) else str(OnAction or "")}
         if Value is not None:
             c["value"] = ("TRUE" if Value else "FALSE") if isinstance(Value, bool) else str(Value)
+        _check_panel_numbers(c, "PanelControls.Add")
         defs = [d for d in defs if d["name"] != c["name"]] + [c]
         _rq("panel.set", panel={"name": self._panel._name, "controls": defs, "keep_values": True})
         if callable(OnAction):
@@ -6446,7 +6468,7 @@ class Panel:
         raise AttributeError(f"The panel has no member {name}")
 
     def _set(self, **props):
-        _rq("panel.set", panel={"name": self._name, **props})
+        _rq("panel.set", panel={"name": self._name, **_check_panel_numbers(props, "Panel")})
 
     @property
     def Name(self):  # noqa: N802
@@ -6538,6 +6560,7 @@ class _Panels:
         dock = _DOCK_NAMES.get(Dock, str(Dock).lower()) if not isinstance(Dock, str) else Dock.lower()
         p = {"name": str(Name), "caption": str(Caption if Caption is not None else Name), "dock": dock, "width": float(Width),
              "height": float(Height), "visible": bool(Visible)}
+        _check_panel_numbers(p, "Panels.Add")
         _rq("panel.set", panel=p)
         return Panel(str(Name))
 

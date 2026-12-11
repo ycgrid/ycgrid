@@ -2122,14 +2122,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             row.Push(ValueToMV(v));
             if (what == "value" && v.IsNumber()) {
               const uint32_t sid = s->GetStyle(rr, cc);
-              if (sid && formula::IsDateFormat(tbl.NumberFormat(tbl.Get(sid)))) {
+              // a format with a date part only: a time alone (h:mm:ss, [h]:mm) reads as the number (Excel 16, measured
+              // 2026-12-10: =1/3 in h:mm:ss is 0.3333333333333333; feature walk f7-14 read a datetime)
+              if (sid && formula::FormatShowsDate(tbl.NumberFormat(tbl.Get(sid)))) {
                 MV x = MV::Array();
                 x.Push(MV::Int(rr - r.r0));
                 x.Push(MV::Int(cc - r.c0));
                 dates.Push(std::move(x));
               }
             }
-          } else if (what == "formula") {
+          } else if (what == "formula" || what == "formula_shown") {
+            // Range.Formula of a hidden formula (Format Cells > Protection > Hidden) on a protected sheet raises, as
+            // Excel 16 (measured 2026-12-10; feature walk f9-6 read it); "formula" is YCGrid's own read
+            if (what == "formula_shown" && s->protection->on && !s->protection->ui_only && s->GetFormula(rr, cc) &&
+                tbl.Get(s->GetStyle(rr, cc)).hidden) {
+              err = "Unable to get the Formula property of the Range class: the formula is hidden on a protected sheet";
+              return;
+            }
             std::string f = d.GetFormulaA1(sheet, rr, cc);
             if (f.empty() && !s->data_tables->empty()) {
               // a data table cell: =TABLE(row_input,col_input), like Excel's Range.Formula

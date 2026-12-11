@@ -5,6 +5,7 @@
 #include "core/i18n.h"
 
 #include <cstring>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -61,4 +62,14 @@ TEST_CASE("SourceOf: a translation's English text, for the letters of a KeyTip")
   CHECK(std::string_view(yc::i18n::SourceOf("not a translation")) == "not a translation");
   yc::i18n::SetCurrent(yc::i18n::Lang::En);
   CHECK(std::string_view(yc::i18n::SourceOf("Greater Than")) == "Greater Than");
+}
+
+TEST_CASE("The Data tab's Outline group and a border's Outline are two words in Chinese") {
+  // feature walk f12-5: one key served both, and the group read as a shape's outline
+  yc::i18n::SetCurrent(yc::i18n::Lang::ZhTW);
+  const std::string group = TR("Outline##ctx_group"), border = TR("Outline");
+  yc::i18n::SetCurrent(yc::i18n::Lang::En);
+  CHECK(group == "\xe5\xa4\xa7\xe7\xb6\xb1");
+  CHECK(border != group);
+  CHECK(std::string_view(TR("Outline##ctx_group")) == "Outline");
 }

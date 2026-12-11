@@ -2085,7 +2085,10 @@ void DrawMiscDialogs(AppState& s) {
     ImGui::TextUnformatted(TR("Step value:"));
     ImGui::SameLine(S(90));
     ImGui::SetNextItemWidth(S(100));
-    ImGui::InputText("##step", m.fs_step, sizeof(m.fs_step));
+    // Excel opens the dialog with the keyboard in Step value, its text selected: Alt, H, F, I, S, 2.5, Enter steps by
+    // 2.5 (feature walk f10-13: no box had the keyboard and the typed step was lost)
+    if (ImGui::IsWindowAppearing() && !(m.fs_type == 3 || (m.fs_trend && m.fs_type < 2))) ImGui::SetKeyboardFocusHere();
+    ImGui::InputText("##step", m.fs_step, sizeof(m.fs_step), ImGuiInputTextFlags_AutoSelectAll);
     ImGui::SameLine(S(210));
     ImGui::TextUnformatted(TR("Stop value:"));
     ImGui::SameLine(S(300));

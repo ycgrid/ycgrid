@@ -638,7 +638,14 @@ std::string FormatNumber(const Section& s, double v, const core::Dec* dec, bool 
       }
       frac_blank = !zero_in_num;
     }
-    ip = whole > 0 ? std::to_string(static_cast<long long>(whole)) : std::string(frac_blank ? "0" : "");
+    // the whole part's digits from the double, as a number's are: a cast to 64 bits overflowed from 9.3E+18 and 1E+19
+    // in "# ?/?" showed -9223372036854775808 (Excel 16 shows 10000000000000000000, measured 2026-12-10; feature walk f7-12)
+    if (whole > 0) {
+      std::string wf;
+      SplitDigits(whole, 0, &ip, &wf);
+    } else {
+      ip = frac_blank ? "0" : "";
+    }
     // numerator and denominator borrow fp / ep
     fp = std::to_string(num);
     ep = std::to_string(den);
@@ -1855,8 +1862,20 @@ bool FractionForNumberFormat(std::string_view text, std::string_view cell_code, 
   if (cell_code.empty() || cell_code == "General" || IsTextFormatCode(cell_code) || IsDateFormat(cell_code)) return false;
   size_t i = 0;
   while (i < text.size() && text[i] == ' ') ++i;
-  const bool neg = i < text.size() && text[i] == '-';
-  if (neg) ++i;
+  // one sign and one $ before it, either first: +1/2, $-3/4, -$25/12 are fractions (Excel 16, measured 2026-12-10;
+  // feature walk f7-17 left them text)
+  bool neg = false, sign = false, dollar = false;
+  while (i < text.size()) {
+    if ((text[i] == '-' || text[i] == '+') && !sign) {
+      sign = true;
+      neg = text[i] == '-';
+    } else if (text[i] == '$' && !dollar) {
+      dollar = true;
+    } else {
+      break;
+    }
+    ++i;
+  }
   auto digits = [&](uint64_t* v) {
     const size_t start = i;
     uint64_t n = 0;
@@ -2097,7 +2116,8 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     }
     if (half != t) {
       InputParse h = ParseInput(half, excel_15_digit_input);
-      if (!h.value.IsString()) return h;
+      // an error value is taken only as typed: full-width #N/A stays text (Excel 16, measured 2026-12-10; f7-23)
+      if (!h.value.IsString() && !h.value.IsError()) return h;
     }
   }
   // the error values Excel takes typed, without spaces: #CALC!, #SPILL!, #BLOCKED! and #CONNECT! stay text, as
@@ -2121,7 +2141,7 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     r.typed_only = form == DateForm::NumberMonthYear;
     const bool zh_date = t.find("\345\271\264") != std::string_view::npos;  // 2024\u5e741\u67087\u65e5
     const bool zh_time = t.find("\346\231\202") != std::string_view::npos;  // 9\u664230\u5206
-    const bool has_time = t.find(':') != std::string_view::npos;
+    bool has_time = t.find(':') != std::string_view::npos;
     const bool has_date = form != DateForm::Numbers || t.find('/') != std::string_view::npos || t.find('-') != std::string_view::npos;
     std::string dt;  // spaces beside a date's separators don't count (1 / 2 is 1/2)
     for (size_t k = 0; k < t.size(); ++k) {
@@ -2130,6 +2150,13 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     }
     const size_t space = dt.find(' ');
     const std::string_view date_part = space == std::string::npos ? std::string_view(dt) : std::string_view(dt).substr(0, space);
+    // an hour with AM / PM after the date is a time too (2024/1/5 9 PM shows 21:00 in Excel 16, measured 2026-12-10;
+    // feature walk f7-19 gave it the date's format and hid the time)
+    if (!has_time && has_date && space != std::string::npos) {
+      const std::string_view rest = std::string_view(dt).substr(space + 1);
+      double hour_tf = 0;
+      has_time = rest.find_first_of("aApP") != std::string_view::npos && ParseTimeOfDay(rest, &hour_tf);
+    }
     const bool month_day = form == DateForm::Numbers && std::count_if(date_part.begin(), date_part.end(), [](char ch) { return ch == '/' || ch == '-'; }) == 1;
     double tf = 0;
     const bool long_time = has_date && has_time && space != std::string_view::npos && ParseTimeOfDay(std::string_view(dt).substr(space + 1), &tf) && tf >= 1;

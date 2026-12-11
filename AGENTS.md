@@ -583,6 +583,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A ribbon button runs on the mouse release: a double-click is `IsMouseReleased(0) && io.MouseClickedLastCount[0] >= 2`
   (`IsMouseDoubleClicked` is only true on the second press, so the release saw a second plain click). A large split
   button opens its menu from its lower part; its middle runs the command.
+- A check box on the ribbon is a command too: the command flips the setting (`Item::exec_toggles`), or the same button
+  added to the Quick Access Toolbar and Python's `ui.command` do nothing (Gridlines, Headings and Formula Bar had an empty
+  `execute`, feature walk f10-8). Test a command by its id as well as by its ribbon control.
 - The ribbon's app hooks (`menu_picture`, `menu_entry_height`, `tile_menu`, `submenu_body`) are shared by several
   files: always chain the one already set (`[prev = St().tile_menu]`, call `prev` for ids that aren't yours), never
   assign over it (Cell Styles' tile menu silently replaced Format as Table's).

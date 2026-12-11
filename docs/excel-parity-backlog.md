@@ -484,6 +484,10 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Protecting a sheet's drawing objects or scenarios without its cells (`Worksheet.Protect(Contents:=False)`, decided
+  2026-12-12, feature walk f9-2): YCGrid leaves the sheet unprotected there, so the cells take writes as in Excel 16, and its
+  shapes and scenarios stay editable. A sheet protected for its objects alone is a form layout nobody among traders and
+  researchers asked for, and it would need a second protection state in the file and every check.
 - Access keys (Alt + a letter, or the letter alone off a text box) for the remaining options of dialogs (decided
   2026-12-01): Paste Special, Insert and Delete, Go To and Go To Special, Find and Replace, Sort, Remove Duplicates, Text to
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is

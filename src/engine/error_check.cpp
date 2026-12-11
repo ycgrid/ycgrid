@@ -27,9 +27,12 @@ const formula::CompiledFormula* Compiled(const model::Workbook& wb, uint32_t id)
   return id ? static_cast<const formula::CompiledFormula*>(wb.formulas->Get(id)) : nullptr;
 }
 
+// a number typed into the cell: a formula beside a range is no cell the range omits (Excel 16, measured 2026-12-10: a
+// Subtotal's grand total beside the last group's total got a green triangle; feature walk f10-17)
 bool IsNumberCell(const model::Sheet& s, int64_t r, int64_t c) {
   if (r < 0 || c < 0 || r >= s.row_limit || c >= s.col_limit) return false;
-  return s.GetValue(static_cast<uint32_t>(r), static_cast<uint32_t>(c)).IsNumeric();
+  const uint32_t rr = static_cast<uint32_t>(r), cc = static_cast<uint32_t>(c);
+  return !s.GetFormula(rr, cc) && s.GetValue(rr, cc).IsNumeric();
 }
 
 // text that reads as a date whose year has two digits ("12/31/99", "31-Dec-99"): the last group of digits is the year

@@ -262,6 +262,11 @@ void SyncCommandState(AppState& s) {
     off_this_frame.push_back(c);
   };
   if (s.snap) {
+    // a protected workbook structure grays what the sheet tab's menu offers to change the sheets (Excel 16; feature walk
+    // f10-10: every entry was offered, and only refused afterwards)
+    if (s.snap->wb.protect_structure) {
+      for (const char* id : {"InsertSheet", "DeleteSheet", "RenameSheet", "CopySheet", "TabColor", "HideSheet", "UnhideSheet"}) gray(id);
+    }
     // the frame's version can be behind the engine (an undo still running, edits queued): Ctrl+Z / Ctrl+Y pressed
     // quickly stay enabled and the engine decides (an empty list does nothing), or the keys were lost
     const bool behind = s.undo_move || (s.engine && (s.engine->BusySeconds() > 0 || s.engine->Current() != s.snap));
@@ -687,6 +692,22 @@ void RegisterCommands(AppState& s) {
     else EditSelectionFormat(s, [](model::RichRun& r, const model::RunFont&) { r.font = ui::ribbon::St().font_name; });
   };
   add(Make("FontSize", TR("Font Size"), nullptr, "Ctrl+Shift+P", TR("Change the size of your text."))).execute = [&s](Command&) {
+    {
+      // Excel 16: text that isn't a number says so and changes nothing (feature walk f10-11)
+      const std::string& t = ui::ribbon::St().font_size;
+      char* end = nullptr;
+      std::strtod(t.c_str(), &end);
+      while (end && *end == ' ') ++end;
+      if (t.find_first_not_of(' ') == std::string::npos || !end || *end) {
+        s.ShowMessage("YCGrid", TR("This is not a valid number."));
+        if (const model::Style* st = ActiveStyle(s)) {  // the box shows the cells' size again
+          char b[32];
+          std::snprintf(b, sizeof(b), "%g", s.snap->wb.styles->FontSize(*st));
+          ui::ribbon::St().font_size = b;
+        }
+        return;
+      }
+    }
     if (!Editing(s)) SetFontSize(s, std::strtof(ui::ribbon::St().font_size.c_str(), nullptr));
     else if (const float pt = std::strtof(ui::ribbon::St().font_size.c_str(), nullptr); pt >= 1 && pt <= 409)
       EditSelectionFormat(s, [pt](model::RichRun& r, const model::RunFont&) { r.size = pt; });
@@ -1391,9 +1412,11 @@ void RegisterCommands(AppState& s) {
   add(Make("InsertChartScatter", TR("Scatter"), icon::ChartScatter)).execute = chart(3, TR("Scatter"));
 
   // ---- View ----
-  add(Make("ToggleGridlines", TR("Gridlines"))).execute = [](Command&) {};
-  add(Make("ToggleHeadings", TR("Headings"))).execute = [](Command&) {};
-  add(Make("ToggleFormulaBar", TR("Formula Bar"))).execute = [](Command&) {};
+  // the View tab's check boxes leave the flip to these, so the same buttons on the Quick Access Toolbar, their KeyTips and
+  // Python's ui.command toggle the setting (feature walk f10-8: they did nothing)
+  add(Make("ToggleGridlines", TR("Gridlines"))).execute = [&s](Command&) { s.show_gridlines = !s.show_gridlines; };
+  add(Make("ToggleHeadings", TR("Headings"))).execute = [&s](Command&) { s.show_headings = !s.show_headings; };
+  add(Make("ToggleFormulaBar", TR("Formula Bar"))).execute = [&s](Command&) { s.show_formula_bar = !s.show_formula_bar; };
   add(Make("ZoomDialog", TR("Zoom"), icon::Zoom, "", TR("Set the zoom level."))).execute = [&s](Command&) { s.OpenDialog(Dialog::ZoomDialog); };
   add(Make("Zoom100", "100%", icon::Zoom100)).execute = [&s](Command&) { s.FocusView().zoom = 1.0f; };
   add(Make("ZoomToSelection", TR("Zoom to\nSelection"), icon::ZoomSelection, "", TR("Zoom the sheet so the selected cells fill the window."))).execute = [&s](Command&) {

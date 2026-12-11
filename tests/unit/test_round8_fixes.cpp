@@ -909,3 +909,55 @@ TEST_CASE("feature walk f8-24: Resize that takes columns out of a table empties 
   CHECK(t.V("E1").IsEmpty());
   CHECK(t.V("C1").str() == "c");
 }
+
+TEST_CASE("feature walk f7-12: a fraction format shows a whole part past 64 bits, as Excel 16") {
+  using yc::core::Value;
+  const std::string one = yc::formula::FormatValue(Value::Number(1), "# ?/?").text;  // "1" and the fraction's blanks
+  REQUIRE(one.size() > 1);
+  const std::string blanks = one.substr(1);
+  CHECK(yc::formula::FormatValue(Value::Number(1e19), "# ?/?").text == "10000000000000000000" + blanks);
+  CHECK(yc::formula::FormatValue(Value::Number(-1e20), "# ?/?").text == "-100000000000000000000" + blanks);
+  CHECK(yc::formula::FormatValue(Value::Number(2.5), "# ?/?").text == "2 1/2");
+}
+
+TEST_CASE("feature walk f7-19: a date typed with an hour and AM / PM shows its time, as Excel 16") {
+  const yc::formula::InputParse p = yc::formula::ParseInput("2024/1/5 9 PM");
+  REQUIRE(p.value.IsNumber());
+  CHECK(std::fabs(p.value.AsDouble() - (45296 + 21.0 / 24)) < 1e-9);
+  CHECK(yc::formula::FormatShowsDate(p.format));
+  CHECK(p.format.find('h') != std::string::npos);  // the hour shows
+  const yc::formula::InputParse q = yc::formula::ParseInput("1/5/2024 3 pm");
+  CHECK(q.format.find('h') != std::string::npos);
+  CHECK(yc::formula::ParseInput("2024/1/5").format.find('h') == std::string::npos);
+  CHECK(yc::formula::ParseInput("5 Apr 2024").format.find('h') == std::string::npos);  // a month's name isn't a time
+}
+
+TEST_CASE("feature walk f7-17: a fraction typed with + or a $ into a number-formatted cell is a fraction, as Excel 16") {
+  double v = 0;
+  REQUIRE(yc::formula::FractionForNumberFormat("+1/2", "0.00", &v));
+  CHECK(v == 0.5);
+  REQUIRE(yc::formula::FractionForNumberFormat("$-3/4", "0.00", &v));
+  CHECK(v == -0.75);
+  REQUIRE(yc::formula::FractionForNumberFormat("-$25/12", "$#,##0.00", &v));
+  CHECK(std::fabs(v + 25.0 / 12) < 1e-12);
+  CHECK_FALSE(yc::formula::FractionForNumberFormat("+-1/2", "0.00", &v));
+  CHECK_FALSE(yc::formula::FractionForNumberFormat("$$1/2", "0.00", &v));
+}
+
+TEST_CASE("feature walk f7-23: full-width #N/A typed stays text, full-width digits are still a number") {
+  // Excel 16 (measured 2026-12-10): the error value is taken only as typed in half-width characters
+  CHECK(yc::formula::ParseInput("\xef\xbc\x83\xef\xbc\xae\xef\xbc\x8f\xef\xbc\xa1").value.IsString());
+  CHECK(yc::formula::ParseInput("#N/A").value.IsError());
+  CHECK(yc::formula::ParseInput("\xef\xbc\x91\xef\xbc\x92").value.AsDouble() == 12);
+}
+
+TEST_CASE("feature walk f11-19: functions that take a reference pass a #REF! argument on") {
+  // Excel 16 (measured 2026-12-10): #REF! for all five; YCGrid gave #VALUE! and #N/A
+  yctest::Doc t;
+  CHECK(t.Eval("OFFSET(INDIRECT(\"nosheet!A1\"),1,1)") == "#REF!");
+  CHECK(t.Eval("CELL(\"address\",INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("SHEET(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("ROW(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("OFFSET(#REF!,1,1)") == "#REF!");
+  CHECK(t.Eval("ROW(IF(TRUE,1))") == "#VALUE!");  // a value, not a reference: still #VALUE!
+}
