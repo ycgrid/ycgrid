@@ -2122,7 +2122,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             row.Push(ValueToMV(v));
             if (what == "value" && v.IsNumber()) {
               const uint32_t sid = s->GetStyle(rr, cc);
-              if (sid && formula::IsDateFormat(tbl.NumberFormat(tbl.Get(sid)))) {
+              // a format with a date part only: a time alone (h:mm:ss, [h]:mm) reads as the number (Excel 16, measured
+              // 2026-12-10: =1/3 in h:mm:ss is 0.3333333333333333; feature walk f7-14 read a datetime)
+              if (sid && formula::FormatShowsDate(tbl.NumberFormat(tbl.Get(sid)))) {
                 MV x = MV::Array();
                 x.Push(MV::Int(rr - r.r0));
                 x.Push(MV::Int(cc - r.c0));

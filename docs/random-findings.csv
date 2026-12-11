@@ -1167,14 +1167,14 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f7-9,real,cosmetic,fixed,Range.Style over cells of different styles reads the first cell's style instead of Null,python:test_round12_bugs.test_add_indent_and_style_over_cells_that_differ_read_null
 2026-12-10,feature_walk,f7-10,real,cosmetic,open,"Border members read differently from Excel: inside lines of one cell, the Borders collection, edges over several cells, the two diagonals",
 2026-12-10,feature_walk,f7-11,real,wrong-result,open,"A format of one conditional section (`[>5]0`, `[=7]""seven""`, `[>=0]0.00`) applies to every value; Excel shows the values that fail the condition in General (-1234.5 under `[>5]0` shows ""1235"" without its minus)",
-2026-12-10,feature_walk,f7-12,real,wrong-result,open,"Fraction formats overflow on large numbers: 1E+19 in `# ?/?` shows ""-9223372036854775808"", and `?/16` shows ""0/16""",
+2026-12-10,feature_walk,f7-12,real,wrong-result,fixed,"Fraction formats overflow on large numbers: 1E+19 in `# ?/?` shows ""-9223372036854775808"", and `?/16` shows ""0/16""",unit:test_round8_fixes
 2026-12-10,feature_walk,f7-13,real,wrong-result,fixed,"Number format codes Excel refuses are taken: `0.00%%`, `0E0`",unit:feature walk f7-13
-2026-12-10,feature_walk,f7-14,real,wrong-result,open,"Range.Value of a time-only cell is a datetime (Excel: a Double), of a currency cell a full double (Excel: Currency rounded to 4 decimals)",
+2026-12-10,feature_walk,f7-14,real,wrong-result,fixed,"Range.Value of a time-only cell is a datetime (Excel: a Double), of a currency cell a full double (Excel: Currency rounded to 4 decimals)",python:test_round12_bugs.test_a_time_only_cell_reads_as_a_number
 2026-12-10,feature_walk,f7-15,real,cosmetic,open,Range.PrefixCharacter is empty for 'abc and '=1 (Excel: the apostrophe),
 2026-12-10,feature_walk,f7-16,real,wrong-result,open,"Changing the Normal style through Styles(""Normal"") changes no cell (a custom style changed the same way does)",
-2026-12-10,feature_walk,f7-17,real,wrong-result,open,"In a number-formatted cell, a fraction typed with a plus sign or a currency mark (`+1/2`, `$-3/4`, `-$25/12`) stays text",
+2026-12-10,feature_walk,f7-17,real,wrong-result,fixed,"In a number-formatted cell, a fraction typed with a plus sign or a currency mark (`+1/2`, `$-3/4`, `-$25/12`) stays text",unit:test_round8_fixes
 2026-12-10,feature_walk,f7-18,real,wrong-result,open,"A time typed with a trailing minus (`8:30-`) stays text where Excel takes the time, and a date typed with a trailing `-` or `,` (`5-Jan-`, `Jan-5-`, `Mar 2024-`, `5-Jan,`) becomes a date where Excel keeps the text",
-2026-12-10,feature_walk,f7-19,real,wrong-result,open,"A date typed with an hour and AM/PM but no minutes (`2024/1/5 9 AM`) gets a date-only format, so its time is hidden",
+2026-12-10,feature_walk,f7-19,real,wrong-result,fixed,"A date typed with an hour and AM/PM but no minutes (`2024/1/5 9 AM`) gets a date-only format, so its time is hidden",unit:test_round8_fixes
 2026-12-10,feature_walk,f7-20,real,cosmetic,open,"Buddhist-era year codes (`bb`, `bbbb`) show the Gregorian year, and calendar prefixes `B1` / `B2` print as digits",
 2026-12-10,feature_walk,f7-21,real,wrong-result,open,"Out-of-range formatting values are taken or clamped silently where Excel raises (Font.Size 410 or 0.5, Borders Weight 5, LineStyle 99, alignment 99, a 40-letter font name), and Font.Size reads back float noise (1.3 -> 1.",
 2026-12-10,feature_walk,f7-22,real,wrong-result,open,"Characters(...).Font on a number keeps a partly bold number (Excel bolds the whole cell), a new value after a partly bold text drops the bold (Excel keeps the first character's font), and Characters.Count needs parenthes",

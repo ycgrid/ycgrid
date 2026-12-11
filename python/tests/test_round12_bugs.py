@@ -1055,6 +1055,22 @@ class Round12Test(unittest.TestCase):
         fc.NumberFormat = "0.0;(0.0)"
         self.assertEqual(ws.Range("A2").DisplayFormat.NumberFormat, "General")
 
+    def test_a_time_only_cell_reads_as_a_number(self):
+        # feature walk f7-14: Excel 16 (measured 2026-12-10) reads Value of =1/3 in h:mm:ss or [h]:mm as the Double; only a
+        # format with a date part gives a date. YCGrid gave a datetime
+        import datetime
+
+        ws = self.ws
+        for i, code in enumerate(("h:mm:ss", "[h]:mm")):
+            cell = ws.Range(f"A{i + 1}")
+            cell.NumberFormat = code
+            cell.Formula = "=1/3"
+            self.assertIsInstance(cell.Value, float, code)
+            self.assertAlmostEqual(cell.Value, 1 / 3, places=12)
+        ws.Range("A3").NumberFormat = "yyyy-mm-dd hh:mm"
+        ws.Range("A3").Formula = "=45678.5"
+        self.assertIsInstance(ws.Range("A3").Value, datetime.datetime)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
