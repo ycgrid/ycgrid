@@ -187,6 +187,7 @@ EV Evaluator::EvalRef(const RefSpec& r) {
   int64_t r0 = r.r0.Resolve(origin_.row), c0 = r.c0.Resolve(origin_.col);
   if (r.sheet2 == -2 || (r.sheet2 >= 0 && host_.SheetIndex(r.sheet2) <= 0)) return EV::Err(Err::Ref);
   if (r.spill) {
+    if (r.is_range) return EV::Err(Err::Ref);  // A1:F1#: a range is no anchor (Excel 16, measured)
     if (r0 < 0 || c0 < 0 || c0 >= core::kMaxCols || r0 >= int64_t{rl}) return EV::Err(Err::Ref);
     core::Rect sp;
     if (!host_.SpillRange(sh, static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), &sp)) return EV::Err(Err::Ref);
@@ -819,6 +820,7 @@ EV Evaluator::CallPlain(const FuncInfo& fi, const Node& n, bool preset) {
   };
   for (size_t i = 0; i < argc; ++i) {
     if (lifted(i) && n.kids[i].kind != NK::Missing && !take(i)) return EV::Err(Err::Num);
+    if (fi.range_value && lifted(i) && set[i] && args[i].k == EV::K::Range && !args[i].r.rect.IsCell()) return EV::Err(Err::Value);
   }
   const ArgFrame saved = frame_;
   struct Restore {

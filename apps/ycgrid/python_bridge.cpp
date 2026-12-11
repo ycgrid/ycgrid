@@ -296,7 +296,7 @@ engine::FormatSpec FormatSpecOf(const MV* m) {
   if (has("numfmt")) f.mask |= kFmNumber, f.numfmt = m->GetStr("numfmt");
   if (has("halign")) f.mask |= kFmHAlign, x.halign = static_cast<model::HAlign>(std::clamp<int64_t>(m->GetInt("halign"), 0, 7));
   if (has("valign")) f.mask |= kFmVAlign, x.valign = static_cast<model::VAlign>(std::clamp<int64_t>(m->GetInt("valign"), 0, 4));
-  if (has("indent")) f.mask |= kFmIndent, x.indent = static_cast<uint8_t>(std::clamp<int64_t>(m->GetInt("indent"), 0, 15));
+  if (has("indent")) f.mask |= kFmIndent, x.indent = static_cast<uint8_t>(std::clamp<int64_t>(m->GetInt("indent"), 0, 250));
   if (has("wrap")) f.mask |= kFmWrap, x.wrap = m->GetBool("wrap");
   if (has("shrink")) f.mask |= kFmShrink, x.shrink = m->GetBool("shrink");
   if (has("rotation")) f.mask |= kFmRotation, x.rotation = static_cast<int16_t>(m->GetInt("rotation"));
@@ -357,7 +357,7 @@ void ApplyStyleProps(model::Style& x, const MV& pr, uint32_t font_id, bool has_n
   if (pr.Has("wrap")) x.wrap = pr.GetBool("wrap");
   if (pr.Has("shrink")) x.shrink = pr.GetBool("shrink");
   if (pr.Has("indent")) {
-    x.indent = static_cast<uint8_t>(std::clamp<int64_t>(pr.GetInt("indent"), 0, 15));
+    x.indent = static_cast<uint8_t>(std::clamp<int64_t>(pr.GetInt("indent"), 0, 250));  // Excel's 0..250 (f7-6)
     // Excel: an indent on a cell aligned otherwise than Left, Right or Distributed makes it Left (General, Center);
     // given to several cells at once (indent_block) it makes every one Left, Right ones too (Excel 16, measured
     // 2026-11-28: Range("A3:A4").IndentLevel = 1, InsertIndent)
@@ -2160,7 +2160,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           } else if (what == "numfmt") {
             row.Push(MV::Str(tbl.NumberFormat(tbl.Get(s->GetStyle(rr, cc)))));
           } else if (what == "has_formula") {
-            row.Push(MV::Bool(s->GetFormula(rr, cc) != 0));
+            // every cell of an array entered with Ctrl+Shift+Enter has the formula (Excel 16, measured 2026-12-10:
+            // G2 of {=B2:B4*2} in G1:G3 reads True; feature walk f11-16 read False), a dynamic array's spilled cell not
+            bool has = s->GetFormula(rr, cc) != 0;
+            uint32_t ar = 0, ac = 0;
+            if (!has && d.ArrayMemberAt(sheet, rr, cc, &ar, &ac)) {
+              const model::SpillRange* sp = s->SpillOf(ar, ac);
+              has = sp && sp->cse;
+            }
+            row.Push(MV::Bool(has));
           } else if (what == "prefix") {  // Range.PrefixCharacter: ' when text was typed after an apostrophe
             const std::string in = d.GetInputText(sheet, rr, cc);
             row.Push(MV::Str(!in.empty() && in[0] == '\'' && v.IsString() && !s->GetFormula(rr, cc) ? "'" : ""));
@@ -4906,8 +4914,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return {};
   }
   if (m == "names.resolve") {
-    // name -> range: sheet-level names first, supports "Sheet!Name" and dynamic names (OFFSET, INDEX...)
-    const core::CellPos at = ActiveCellNow();
+    // name -> range: sheet-level names first, supports "Sheet!Name" and dynamic names (OFFSET, INDEX...); a relative name
+    // follows the active cell (RefersToRange), or reads from A1 as kept (Range("name"): Excel 16, measured 2026-12-10,
+    // feature walk f9-35 wrote F6 for a name of B2)
+    const core::CellPos at = p.GetBool("at_a1") ? core::CellPos{0, 0} : ActiveCellNow();
     return eng.Call([&](Document& d) {
       uint32_t sid = 0;
       Rect r;

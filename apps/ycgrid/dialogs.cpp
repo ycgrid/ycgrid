@@ -985,7 +985,7 @@ void DrawFormatCells(AppState& s) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth(S(80));
             if (ImGui::InputInt("##indent", &ind)) {
-              f.edit.indent = static_cast<uint8_t>(std::clamp(ind, 0, 15));
+              f.edit.indent = static_cast<uint8_t>(std::clamp(ind, 0, 250));  // Excel's 0..250 (f7-6)
               if (f.edit.indent && f.edit.halign == H::General) f.edit.halign = H::Left;
             }
             ImGui::EndDisabled();

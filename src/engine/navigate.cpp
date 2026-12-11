@@ -2,11 +2,13 @@
 #include "engine/navigate.h"
 
 #include "engine/tile_iter.h"
+#include "formula/functions.h"
 #include "formula/parser.h"
 
 #include <algorithm>
 #include <tuple>
 #include <cctype>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -839,7 +841,17 @@ std::vector<core::Rect> DifferenceCells(const model::Sheet& s, core::Rect within
     const core::Value& b = s.GetValue(r2, c2);
     if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() == b.IsEmpty();
     if (a.IsNumeric() && b.IsNumeric()) return a.AsDouble() == b.AsDouble();
-    if (a.IsString() && b.IsString()) return a.str() == b.str();
+    // the cells' text is compared without case, and a text that reads as the number beside it is that number: A = a,
+    // '1 = 1 (Excel 16, measured 2026-12-10 through RowDifferences / ColumnDifferences; feature walk f15-1 took them for
+    // different cells). A formula still differs from a constant (above)
+    if (a.IsString() && b.IsString()) return formula::FoldCase(a.str()) == formula::FoldCase(b.str());
+    if (a.IsString() != b.IsString() && (a.IsNumeric() || b.IsNumeric())) {
+      const std::string text(a.IsString() ? a.str() : b.str());
+      const double n = a.IsNumeric() ? a.AsDouble() : b.AsDouble();
+      char* end = nullptr;
+      const double t = std::strtod(text.c_str(), &end);
+      return !text.empty() && end == text.c_str() + text.size() && !std::isspace(static_cast<unsigned char>(text[0])) && t == n;
+    }
     if (a.IsBool() && b.IsBool()) return a.boolean() == b.boolean();
     return false;
   };

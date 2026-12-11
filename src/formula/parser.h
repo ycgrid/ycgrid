@@ -81,7 +81,7 @@ std::string MoveRelativeText(std::string_view text, core::CellPos from, core::Ce
 // kept relative references, which then read as absolute ones)
 std::string AbsoluteRefText(std::string_view text, const SheetResolver* sheets);
 // the text (relative to A1) with every reference that names no sheet naming `sheet` (Names.Add takes the active
-// sheet for them, as Excel does)
+// sheet for them, as Excel does), written as the parser reads it whenever it holds a reference
 std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetResolver* sheets);
 
 // the references in a formula's text, in order, with where each one is ([begin, end) bytes): every word outside strings

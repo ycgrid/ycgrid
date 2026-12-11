@@ -865,6 +865,109 @@ class Round12Test(unittest.TestCase):
         self.assertEqual([ws.Range(f"B{r}").Value for r in range(2, 7)], [3, 2, 1, 5, 4])
         self.assertEqual([ws.Range(f"A{r}").Value for r in range(2, 7)], ["b", "a", "c", "a", "d"])
 
+    def test_a_font_size_is_from_1_to_409_in_steps_of_a_twentieth(self):
+        # feature walks f14-13, f7-21: Excel 16 (measured 2026-12-10) raises for 0.5, 410 and 1E+9 and keeps the size it
+        # had; 1.3 reads 1.3 and 10.33 reads 10.35. YCGrid took 1E+9 (the row grew past the screen) and read float noise
+        import yc
+
+        ws = self.ws
+        ws.Range("A1").Value = "x"
+        for bad in (0.5, 0, -1, 410, 1e9):
+            with self.assertRaises(yc.YcError, msg=bad):
+                ws.Range("A1").Font.Size = bad
+        self.assertEqual(ws.Range("A1").Font.Size, 11)
+        for given, read in ((1, 1), (409, 409), (1.3, 1.3), (10.33, 10.35)):
+            ws.Range("A1").Font.Size = given
+            self.assertEqual(ws.Range("A1").Font.Size, read, given)
+        ws.Range("A1").Font.Size = 11
+
+    def test_an_indent_goes_up_to_250(self):
+        # feature walks f7-6, f7-21: Excel 16 (measured 2026-12-10) reads 250 back and raises for 251; YCGrid cut it to 15
+        import yc
+
+        ws = self.ws
+        ws.Range("A1").Value = "x"
+        ws.Range("A1").IndentLevel = 250
+        self.assertEqual(ws.Range("A1").IndentLevel, 250)
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1").IndentLevel = 251
+        self.assertEqual(ws.Range("A1").IndentLevel, 250)
+        ws.Range("A1").IndentLevel = 2
+        self.assertEqual(ws.Range("A1").IndentLevel, 2)
+
+    def test_every_cell_of_an_array_formula_has_the_formula(self):
+        # feature walk f11-16: Excel 16 (measured 2026-12-10) reads HasFormula True for every cell of {=B2:B4*2}; YCGrid
+        # read False past the first, and a macro clearing the cells without formulas cleared part of the array
+        ws = self.ws
+        ws.Range("B2:B4").Value = [[1], [2], [3]]
+        ws.Range("G1:G3").FormulaArray = "=B2:B4*2"
+        self.assertEqual([ws.Range(f"G{r}").HasFormula for r in (1, 2, 3)], [True, True, True])
+        self.assertTrue(ws.Range("G1:G3").HasFormula)
+        ws.Range("I1").Formula2 = "=SEQUENCE(3)"
+        self.assertEqual([ws.Range(f"I{r}").HasFormula for r in (1, 2)], [True, False])
+
+    def test_a_nanosecond_numpy_time_is_written_as_a_date(self):
+        # feature walk f14-18: datetime64[ns] with digits past the microsecond went as an int, 1.70407E+18 in General;
+        # it is written as the date and time (to the microsecond), as a [us] array and write_frame write it
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        ws = self.ws
+        a = np.array(["2024-01-01T09:30:00.123456789"], "datetime64[ns]")
+        ws.Range("A1").Value = a.reshape(1, 1)
+        ws.Range("B1").Value = np.datetime64("2024-01-01T09:30:00.123456789")
+        for cell in ("A1", "B1"):
+            v = ws.Range(cell).Value2
+            self.assertAlmostEqual(v, 45292 + (9.5 * 3600 + 0.123456) / 86400, places=9, msg=cell)
+
+    def test_a_name_on_a_sheet_named_like_a_cell_reads_quoted(self):
+        # feature walk f9-16: Excel 16 (measured 2026-12-10) reads ='N1'!$A$2:$A$4 back; YCGrid kept =N1!$A$2:$A$4
+        from yc import excel
+
+        ws = excel.Worksheets.Add(After=self.ws)
+        ws.Name = "N1"
+        try:
+            excel.ActiveWorkbook.Names.Add(Name="nAbs_f916", RefersTo="=N1!$A$2:$A$4")
+            self.assertEqual(excel.ActiveWorkbook.Names("nAbs_f916").RefersTo, "='N1'!$A$2:$A$4")
+            excel.ActiveWorkbook.Names("nAbs_f916").Delete()
+        finally:
+            excel.Application.DisplayAlerts = False
+            ws.Delete()
+
+    def test_range_of_a_relative_name_reads_it_from_a1(self):
+        # feature walk f9-35: Excel 16 (measured 2026-12-10) reads Range("relM") of =Sheet!B2 (typed with A1 active) as
+        # $B$2 whatever cell is active, while RefersToRange follows the active cell; YCGrid followed it in both, and
+        # Range("relM").Value = 7 wrote F6
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Select()
+        excel.ActiveWorkbook.Names.Add(Name="relM_f935", RefersTo=f"={ws.Name}!B2")
+        ws.Range("C3").Select()
+        self.assertEqual(ws.Range("relM_f935").Address, "$B$2")
+        self.assertEqual(excel.ActiveWorkbook.Names("relM_f935").RefersToRange.Address, "$D$4")
+        ws.Range("E5").Select()
+        ws.Range("relM_f935").Value = 7
+        self.assertEqual((ws.Range("B2").Value, ws.Range("F6").Value), (7, None))
+        excel.ActiveWorkbook.Names("relM_f935").Delete()
+
+    def test_a_relative_name_keeps_the_sheet_it_was_made_on(self):
+        # feature walk f11-18: Excel 16 (measured 2026-12-10) reads RefersTo =Main!B3 for =RC[-1] made on Main's C3, and
+        # =LeftCell on another sheet's C3 reads Main's B3 (9), not that sheet's (100)
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B3").Value = 9
+        ws.Range("C3").Select()
+        excel.ActiveWorkbook.Names.Add(Name="LeftCell_f1118", RefersToR1C1="=RC[-1]")
+        self.assertEqual(excel.ActiveWorkbook.Names("LeftCell_f1118").RefersTo, f"={ws.Name}!B3")
+        other = excel.Worksheets.Add(After=ws)
+        other.Range("B3").Value = 100
+        other.Range("C3").Formula = "=LeftCell_f1118"
+        self.assertEqual(other.Range("C3").Value, 9)
+        excel.ActiveWorkbook.Names("LeftCell_f1118").Delete()
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

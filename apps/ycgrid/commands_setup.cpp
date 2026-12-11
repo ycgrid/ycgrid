@@ -914,7 +914,7 @@ void RegisterCommands(AppState& s) {
     if (Editing(s)) return;
     const bool many = many_cells();
     ApplyStyle(s, TR("Increase Indent"), [many](model::Style& x) {
-      if (x.indent < 15) ++x.indent;
+      if (x.indent < 250) ++x.indent;  // Excel's 0..250 (f7-6)
       // centered (filled, justified) text becomes left-aligned with the indent; one cell aligned Right or Distributed
       // keeps it, several cells don't
       // (rotated text becomes horizontal and keeps its alignment; Excel 16, measured 2026-12-01)

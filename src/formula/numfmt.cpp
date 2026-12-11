@@ -1316,7 +1316,36 @@ std::shared_ptr<const NumberFormat> CompileFormat(std::string_view code) {
   return f;
 }
 
-bool ValidFormatCode(std::string_view code) { return !CompileFormat(code)->bad; }
+bool ValidFormatCode(std::string_view code) {
+  // Excel 16 also refuses a code past 255 characters, two percent signs together and an E not followed by + or -
+  // (measured 2026-12-10: 0.00%% and 0E0 raise, 0.00E+00, 0.00E-0, 0.00\%, 0 "%" and %0 are taken; feature walk f7-13)
+  if (code.size() > 255) return false;
+  for (size_t i = 0; i < code.size(); ++i) {
+    const char ch = code[i];
+    if (ch == '"') {
+      const size_t close = code.find('"', i + 1);
+      if (close == std::string_view::npos) break;
+      i = close;
+      continue;
+    }
+    if (ch == '[') {
+      const size_t close = code.find(']', i + 1);
+      if (close == std::string_view::npos) break;
+      i = close;
+      continue;
+    }
+    if (ch == '\\' || ch == '_' || ch == '*') {  // the next character is literal (or a width, or a fill)
+      ++i;
+      continue;
+    }
+    if (ch == '%' && i + 1 < code.size() && code[i + 1] == '%') return false;
+    if ((ch == 'E' || ch == 'e') && i > 0 && (code[i - 1] == '0' || code[i - 1] == '#' || code[i - 1] == '?') && i + 1 < code.size() &&
+        (code[i + 1] == '0' || code[i + 1] == '#' || code[i + 1] == '?')) {
+      return false;
+    }
+  }
+  return !CompileFormat(code)->bad;
+}
 
 std::string FormatGeneral(double v, int max_chars) {
   if (v == 0) return "0";
