@@ -279,6 +279,20 @@ std::string AutoLinkAddress(std::string_view t) {
   return {};
 }
 
+namespace {
+// the line a cell shows on an edge: its own, else the facing edge of the cell beside it (a line between two cells is kept
+// on either)
+model::LineStyle ShownEdge(const model::StyleTable& styles, const model::Sheet& s, uint32_t rr, uint32_t cc, int e) {
+  const model::LineStyle own = styles.Get(s.GetStyle(rr, cc)).border[e].style;
+  if (own != model::LineStyle::None) return own;
+  if (e == model::kTop && rr > 0) return styles.Get(s.GetStyle(rr - 1, cc)).border[model::kBottom].style;
+  if (e == model::kBottom && rr + 1 < s.row_limit) return styles.Get(s.GetStyle(rr + 1, cc)).border[model::kTop].style;
+  if (e == model::kLeft && cc > 0) return styles.Get(s.GetStyle(rr, cc - 1)).border[model::kRight].style;
+  if (e == model::kRight && cc + 1 < core::kMaxCols) return styles.Get(s.GetStyle(rr, cc + 1)).border[model::kLeft].style;
+  return model::LineStyle::None;
+}
+}  // namespace
+
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth) {
   if (r.r1 <= r.r0) return false;
   const uint32_t c1 = std::min<uint32_t>(r.c1, r.c0 + 16383), last = std::min<uint32_t>(r.r1, r.r0 + depth - 1);
@@ -342,6 +356,17 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
     const model::Style& a = styles.Get(s.GetStyle(r.r0, c));
     const model::Style& b = styles.Get(s.GetStyle(r.r0 + 1, c));
     if (a.bold != b.bold || a.italic != b.italic || a.underline != b.underline || a.fill_color != b.fill_color || a.font_color != b.font_color) return true;
+    // the rest of a first row's look sets it apart too: its font name and size, alignment, wrap, strikethrough, the Text
+    // format and its lines (a bottom border, thick or double, a top border on the second row, a box around it, inside
+    // horizontal lines over every row), not lines or a fill the rows all share (Excel 16, measured 2026-12-10 by Sort,
+    // Create Table and Remove Duplicates with xlGuess; feature walk f3-14 took such a header for data)
+    if (styles.FontName(a) != styles.FontName(b) || styles.FontSize(a) != styles.FontSize(b) || a.halign != b.halign || a.wrap != b.wrap ||
+        a.strike != b.strike || (styles.NumberFormat(a) == "@") != (styles.NumberFormat(b) == "@")) {
+      return true;
+    }
+    for (const int e : {model::kLeft, model::kTop, model::kRight, model::kBottom}) {
+      if (ShownEdge(styles, s, r.r0, c, e) != ShownEdge(styles, s, r.r0 + 1, c, e)) return true;
+    }
   }
   return false;
 }

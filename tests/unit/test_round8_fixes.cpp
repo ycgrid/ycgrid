@@ -782,3 +782,49 @@ TEST_CASE("feature walk f2-14: Find in formulas reads an array's formula in its 
   REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "SEQ", 0, 7, true, false, false, true, &r, &c));
   CHECK((r == 1 && c == 8));
 }
+
+TEST_CASE("feature walk f3-14: a first row set apart by a border, a font size or a Text format is a guessed header, as Excel 16") {
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Tk");
+    t.Set("A2", "zed");
+    t.Set("B2", "q");
+    t.Set("A3", "amy");
+    t.Set("B3", "b");
+    t.Set("A4", "bob");
+    t.Set("B4", "c");
+  };
+  const Rect list{0, 0, 3, 1};
+  auto guess = [&](yctest::Doc& t) { return yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), list); };
+  {
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(guess(t));  // nothing sets row 1 apart
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.border[yc::model::kBottom].style = yc::model::LineStyle::Thin; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.font_size = 14; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.halign = yc::model::HAlign::Center; });
+    CHECK(guess(t));
+  }
+  {  // every cell boxed alike: no header
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), list, [](yc::model::Style& st) {
+      for (int e : {yc::model::kLeft, yc::model::kTop, yc::model::kRight, yc::model::kBottom}) st.border[e].style = yc::model::LineStyle::Thin;
+    });
+    CHECK_FALSE(guess(t));
+  }
+}
