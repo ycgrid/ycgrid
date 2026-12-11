@@ -167,12 +167,27 @@ class DomLadderTest(ScreenBase):
         px = self.ladder()[k][2]
         for _ in range(4):
             row = next(i for i, r in enumerate(self.ladder()) if r[2] == px)
-            self.click(f"C{6 + row}", 0.4)
+            self.click(f"C{6 + row}", 0.7)  # (apart: a second click within a double-click's time is no order)
         time.sleep(1.0)
         mine = sum(r[4] - (r[6] or 0) for r in self.working() if r[5] == px)
         shown = next(r[0] for r in self.ladder() if r[2] == px)
         self.assertEqual(shown, mine)
         self.assertGreaterEqual(mine, 4)
+        self.assertClean()
+
+    def test_a_double_click_on_a_size_sends_one_order(self):
+        """A double-click on a size sent two orders 15 ms apart (feature walk f14-6): its second click sends none."""
+        from yc import ui
+
+        def sent():  # every order the blotter lists, filled or not: a fill within the wait is still one order
+            return sum(1 for r in self.ws.Range("H9:P60").Value if r[0] not in (None, ""))
+
+        n0 = sent()
+        k = self.bid_row()
+        x0, y0, x1, y1 = ui.cell_rect(f"C{6 + k}")
+        x, y = int((x0 + x1) / 2), int((y0 + y1) / 2)
+        self.keys(f"m:{x},{y}|w:2|D:{x},{y}|w:6", 1.5)
+        self.assertEqual(sent(), n0 + 1)
         self.assertClean()
 
     def test_a_drag_over_the_sizes_sends_nothing(self):

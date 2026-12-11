@@ -1653,7 +1653,9 @@ Value Document::EvaluateFormula(uint32_t sheet, std::string_view text, std::stri
     if (error) *error = pr.error;
     return Value::Error(core::Err::Name);
   }
-  Recalc();
+  // in Manual, what waits for F9 keeps waiting: Application.Evaluate and Insert Function's preview read the cells as
+  // they show (Excel 16, measured 2026-12-10; feature walk f13-1 calculated the whole workbook)
+  SettleForRead();
   const uint64_t saved = current_cell_;
   current_cell_ = Key(sheet, 0, 0);
   Value v;

@@ -170,6 +170,9 @@ struct Figure {
   std::string owner_name;  // "host", "script 1234"
   bool persist = true;     // false: closes when its owner goes away (host figures by default)
   bool alive = true;       // its owner is still connected
+  // connections whose figure another one took over by its key: their requests are refused, or a strategy still
+  // running from before a restart wrote its points into the new owner's line (feature walk f14-16)
+  std::vector<int64_t> taken_from;
   std::vector<float> row_ratios, col_ratios;  // relative plot heights / widths (empty = equal)
   int dock_dir = -1;       // plot.dock into the main window: 0 left, 1 right, 2 top, 3 bottom, 4 tab (beside the sheets)
   float dock_ratio = 0.3f;
@@ -1917,6 +1920,11 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
     Figure& f = g.figs[id];
     if (!key.empty()) f.key = key;
     if (g_request_owner || !taken_over) {  // the connection that made (or took over) the figure owns it
+      if (taken_over && f.owner && f.owner != g_request_owner &&
+          std::find(f.taken_from.begin(), f.taken_from.end(), f.owner) == f.taken_from.end()) {
+        f.taken_from.push_back(f.owner);
+      }
+      std::erase(f.taken_from, g_request_owner);  // (a connection taking it back owns it again)
       f.owner = g_request_owner;
       f.owner_name = g_request_owner_name;
       f.alive = true;
@@ -1962,6 +1970,10 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
     return MV();
   }
   Figure& f = it->second;
+  if (g_request_owner && std::find(f.taken_from.begin(), f.taken_from.end(), g_request_owner) != f.taken_from.end()) {
+    *err = "The figure \"" + f.key + "\" was taken over by " + f.owner_name + "; make a new figure to draw again";
+    return MV();
+  }
   if (m == "plot.close") {
     g.figs.erase(it);
     return MV::Bool(true);

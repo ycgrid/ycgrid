@@ -2,6 +2,7 @@
 // yc_ui_items.cpp - Dear ImGui's test engine hooks, recording the controls drawn (yc_ui_items.h)
 #include "yc_ui_items.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstring>
 #include <unordered_map>
@@ -118,6 +119,53 @@ void NoteItemChecked(ImGuiID id, bool checked) {
   auto it = g_items.find(id);
   if (it == g_items.end() || it->second.frame != g->FrameCount) return;  // not added this frame (clipped by the window)
   it->second.checked = checked ? 1 : 0;
+}
+
+bool ComboKeys(ImGuiID id, int* current, const char* const* items, int count) {
+  if (!current || !items || count <= 0 || !ImGui::IsItemFocused()) return false;
+  const ImGuiID popup = ImHashStr("##ComboPopup", 0, id);  // as ImGui::BeginCombo names its list
+  if (ImGui::IsPopupOpen(popup, ImGuiPopupFlags_None)) return false;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (io.KeyCtrl) return false;
+  if (io.KeyAlt) {
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)) {
+      ImGui::OpenPopupEx(popup, ImGuiPopupFlags_None);
+      ImGui::NavMoveRequestCancel();
+    }
+    return false;
+  }
+  int next = *current;
+  if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+    next = std::min(*current + 1, count - 1);
+    ImGui::NavMoveRequestCancel();  // (the arrow changes the choice, not the control that has the keyboard)
+  } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+    next = std::max(*current - 1, 0);
+    ImGui::NavMoveRequestCancel();
+  } else {
+    for (int k = ImGuiKey_A; k <= ImGuiKey_Z; ++k) {
+      if (!ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) continue;
+      const char letter = static_cast<char>('a' + (k - ImGuiKey_A));
+      for (int step = 1; step <= count; ++step) {
+        const int i = (*current + step) % count;
+        const char* t = items[i];
+        if (t && (t[0] | 0x20) == letter) {
+          next = i;
+          break;
+        }
+      }
+      break;
+    }
+  }
+  if (next == *current || next < 0 || next >= count) return false;
+  *current = next;
+  ImGui::MarkItemEdited(id);
+  return true;
+}
+
+bool ComboKeysZ(ImGuiID id, int* current, const char* items_separated_by_zeros) {
+  std::vector<const char*> items;
+  for (const char* p = items_separated_by_zeros; p && *p; p += std::strlen(p) + 1) items.push_back(p);
+  return ComboKeys(id, current, items.data(), static_cast<int>(items.size()));
 }
 
 void NameUiItem(ImGuiID id, const char* label) {

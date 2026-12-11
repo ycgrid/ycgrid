@@ -23,6 +23,25 @@ TEST_CASE("Goal Seek finds the input value") {
   CHECK_FALSE(t.d.GoalSeek(t.sheet(), 0, 0, 1, t.sheet(), 0, 1).found);
 }
 
+TEST_CASE("Goal Seek lands a linear model on its exact root (f10-6)") {
+  // Excel 16 (measured 2026-12-10): C2 is exactly 25 and C3 the double nearest 1100/3; YCGrid stopped within its
+  // tolerance at 24.999999999999982
+  yctest::Doc t;
+  t.Set("C2", "20");
+  t.Set("D2", "600");
+  t.Set("F10", "=C2*D2");
+  auto r = t.d.GoalSeek(t.sheet(), 9, 5, 15000, t.sheet(), 1, 2);
+  REQUIRE(r.found);
+  CHECK(t.N("C2") == 25);
+  CHECK(t.N("F10") == 15000);
+  t.Set("C3", "1");
+  t.Set("D3", "3");
+  t.Set("F11", "=C3*D3-100");
+  r = t.d.GoalSeek(t.sheet(), 10, 5, 1000, t.sheet(), 2, 2);
+  REQUIRE(r.found);
+  CHECK(t.N("C3") == 1100.0 / 3);
+}
+
 TEST_CASE("Data tables: one and two variables, recalculated, locked") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

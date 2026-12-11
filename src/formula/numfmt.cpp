@@ -2120,6 +2120,13 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
       if (!h.value.IsString() && !h.value.IsError()) return h;
     }
   }
+  // a time typed with a minus after it is the time: 8:30- is 8:30 in h:mm, 9:15 pm- 21:15 (Excel 16, measured
+  // 2026-12-10; feature walk f7-18 left it text)
+  if (t.size() > 1 && t.back() == '-' && t.find(':') != std::string_view::npos && t.find('/') == std::string_view::npos &&
+      t.find('-') == t.size() - 1) {
+    InputParse h = ParseInput(t.substr(0, t.size() - 1), excel_15_digit_input);
+    if (h.value.IsNumeric() && h.format.find_first_of("hs") != std::string::npos) return h;
+  }
   // the error values Excel takes typed, without spaces: #CALC!, #SPILL!, #BLOCKED! and #CONNECT! stay text, as
   // " #N/A" and "#N/A " do (Excel 16, measured)
   core::Err e;

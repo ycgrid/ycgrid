@@ -200,6 +200,12 @@ class Item:
         """Replace the data: same arguments as the call that made the item (x, y / values / t, o, h, l, c / z). A heatmap
         may change its shape, and its extent=(x0, x1, y0, y1)."""
         style = None
+        if self.kind == "surface":
+            x, y, z = (list(args) + [cols.pop(k, None) for k in ("x", "y", "z")][len(args):])[:3]
+            if x is None or y is None or z is None:
+                raise YcError("surface: set_data takes x, y and z, as surface() does", 1004, "E_ARG")
+            self._send("set", *self.ax._surface_frame(x, y, z))
+            return self
         if self.kind == "heatmap" and args:
             np = _np()
             shape = np.shape(args[0])
@@ -214,6 +220,8 @@ class Item:
 
     def append(self, *args, **cols):
         """Add points at the end (live data); `capacity` given when the item was made keeps the newest points."""
+        if self.kind in ("surface", "heatmap"):
+            raise YcError(f"{self.kind}: points can't be appended; give the whole grid to set_data", 1004, "E_ARG")
         cols = self.ax._columns(self.kind, args, cols)
         self._send("append", cols)
         return self
@@ -766,19 +774,23 @@ class Axes:
     def surface(self, x, y, z, cmap="viridis", vmin=None, vmax=None, wireframe=False, label=None) -> Item:
         """A 3-D surface: z[j][i] over x[i] (columns) and y[j] (rows), e.g. implied volatility by strike and expiry. The
         plot becomes a 3-D view: drag to turn, wheel to zoom, double-click to reset; hover shows a point's values."""
+        cols, style = self._surface_frame(x, y, z)
+        it = Item(self, "surface", f"i{next(_items)}")
+        it._send("set", cols, {**_style(dict(cmap=cmap, vmin=vmin, vmax=vmax, label=label, text="wireframe" if wireframe else "")),
+                               **style})
+        return it
+
+    def _surface_frame(self, x, y, z):
+        """A surface's columns (x and y padded to the length of z, one frame) and its rows / cols."""
         np = _np()
         xs, _ = _array(x)
         ys, _ = _array(y)
         zs = np.asarray(z, dtype="float64")
         if zs.shape != (len(ys), len(xs)):
             raise YcError(f"surface: z must have the shape (len(y), len(x)) = ({len(ys)}, {len(xs)}), not {zs.shape}", 1004, "E_ARG")
-        it = Item(self, "surface", f"i{next(_items)}")
-        n = zs.size  # one frame: x and y padded to the length of z
+        n = zs.size
         pad = lambda a: np.concatenate([a.ravel(), np.full(n - a.size, np.nan)]) if a.size < n else a.ravel()  # noqa: E731
-        it._send("set", {"x": pad(xs), "y": pad(ys), "z": zs.ravel()},
-                 _style(dict(cmap=cmap, vmin=vmin, vmax=vmax, label=label, text="wireframe" if wireframe else "",
-                             rows=len(ys), cols=len(xs))))
-        return it
+        return {"x": pad(xs), "y": pad(ys), "z": zs.ravel()}, {"rows": len(ys), "cols": len(xs)}
 
     def hline(self, values, label=None, color=None, width=1.0, tag=False, fmt=None, text=None, style=None) -> Item:
         """Horizontal lines across the plot. tag: each value on the y axis in the line's color, after text ("STOP 23,074";

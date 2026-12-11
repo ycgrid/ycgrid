@@ -944,6 +944,17 @@ TEST_CASE("feature walk f7-17: a fraction typed with + or a $ into a number-form
   CHECK_FALSE(yc::formula::FractionForNumberFormat("$$1/2", "0.00", &v));
 }
 
+TEST_CASE("feature walk f7-18: a time with a minus after it is the time, a named date with - or , after it is text") {
+  // Excel 16 (measured 2026-12-10)
+  const yc::formula::InputParse a = yc::formula::ParseInput("8:30-");
+  REQUIRE(a.value.IsNumeric());
+  CHECK(std::fabs(a.value.AsDouble() - 8.5 / 24) < 1e-12);
+  CHECK(a.format == "h:mm");
+  CHECK(yc::formula::ParseInput("9:15 pm-").value.IsNumeric());
+  for (const char* text : {"5-Jan-", "Jan-5-", "Mar 2024-", "5-Jan,"}) CHECK(yc::formula::ParseInput(text).value.IsString());
+  CHECK(yc::formula::ParseInput("5-Jan").value.IsNumeric());
+}
+
 TEST_CASE("feature walk f7-23: full-width #N/A typed stays text, full-width digits are still a number") {
   // Excel 16 (measured 2026-12-10): the error value is taken only as typed in half-width characters
   CHECK(yc::formula::ParseInput("\xef\xbc\x83\xef\xbc\xae\xef\xbc\x8f\xef\xbc\xa1").value.IsString());
