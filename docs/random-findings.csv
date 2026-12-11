@@ -1201,7 +1201,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-25,real,wrong-result,fixed,Worksheet.Sort.Apply with no sort fields sorts by the first column; Excel changes nothing,python:test_excel_macros (measured Sort.Apply without fields)
 2026-12-10,feature_walk,f8-26,real,cosmetic,open,AutoFilter.Filters(i).Criteria1 of a Top 10 filter reads back the count; Excel reads the threshold it found,
 2026-12-10,feature_walk,f8-27,real,refusal,fixed,"Range.Borders(xlTop / xlBottom / xlLeft / xlRight) raises ""Invalid border index""; Excel takes them",python:test_excel_macros (measured cases xlTop..xlRight)
-2026-12-10,feature_walk,f8-28,real,cosmetic,open,DisplayFormat.NumberFormat of a cell a conditional format gives a number format reads that format; Excel reads the cell's own,
+2026-12-10,feature_walk,f8-28,real,cosmetic,fixed,DisplayFormat.NumberFormat of a cell a conditional format gives a number format reads that format; Excel reads the cell's own,python:test_round12_bugs.test_display_format_number_format_is_the_cells_own
 2026-12-10,feature_walk,f8-29,real,wrong-result,fixed,Remove Duplicates over a list with subtotals runs and breaks the subtotal formulas; Excel refuses,unit:feature walk f8-29; python:test_excel_macros (measured)
 2026-12-10,feature_walk,f8-30,real,wrong-result,fixed,"Consolidate with CreateLinks drops a label's repeated rows within one source, so its total is wrong",unit:feature walk f8-30
 2026-12-10,feature_walk,f8-31,real,wrong-result,fixed,ListObjects.Add() without a source takes a last row of totals into the table; Excel leaves it out,python:test_round12_bugs.test_a_table_around_the_active_cell_leaves_its_totals_row_out
@@ -1296,13 +1296,13 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f11-20,real,wrong-result,open,A 3D reference in a function that doesn't take one gives a number from the first sheet instead of #VALUE! / #REF!,
 2026-12-10,feature_walk,f11-21,real,refusal,open,"A PivotTable over a defined name: a dynamic name (OFFSET) is refused, and a plain name is turned into its address, so a refresh never follows the name",
 2026-12-10,feature_walk,f11-22,real,cosmetic,open,Square blocks for stock and bar-of-pie charts: series by columns / one series where Excel takes rows,
-2026-12-10,feature_walk,f12-1,real,wrong-result,open,Data Analysis numbers typed in its dialogs are kept as single-precision floats (0.05 becomes 0.0500000007450581),
+2026-12-10,feature_walk,f12-1,real,wrong-result,fixed,Data Analysis numbers typed in its dialogs are kept as single-precision floats (0.05 becomes 0.0500000007450581),python:test_live.UserFlowTest.test_exponential_smoothing_writes_the_damping_factor_as_typed
 2026-12-10,feature_walk,f12-2,real,cosmetic,open,"In the Chinese UI the new workbook has its Chinese name in the title bar but ""Book1"" in Workbook.Name, New Window, Switch Windows and Unhide",
-2026-12-10,feature_walk,f12-3,real,wrong-result,open,"Scenario Summary report is laid out one row up and one column left of Excel's (title in B1, values in column C)",
+2026-12-10,feature_walk,f12-3,real,wrong-result,fixed,"Scenario Summary report is laid out one row up and one column left of Excel's (title in B1, values in column C)",unit:Scenario summaries
 2026-12-10,feature_walk,f12-4,real,wrong-result,open,"Forecast Sheet's numbers differ from Excel's: FORECAST.ETS fits other smoothing parameters, and its confidence interval is up to 5x wider",
 2026-12-10,feature_walk,f12-5,real,cosmetic,open,Chinese UI: the Data tab's Outline group is labeled with the word for a border (one translation key shared by two meanings),
 2026-12-10,feature_walk,f12-6,real,cosmetic,open,"Chinese UI: a set of gallery names are left in English (shape styles, shadow / bevel / 3-D presets, theme names, theme colors and effects)",
-2026-12-10,feature_walk,f12-7,real,wrong-result,open,A spin button or scroll bar linked to a cell leaves the cell empty until it is clicked (Excel writes its current value at once),
+2026-12-10,feature_walk,f12-7,real,wrong-result,fixed,A spin button or scroll bar linked to a cell leaves the cell empty until it is clicked (Excel writes its current value at once),python:test_round12_bugs.test_a_spin_button_writes_its_value_when_linked
 2026-12-10,basics,f13-1,real,wrong-result,open,"With calculation set to Manual, Application.Evaluate (and the Function Arguments dialog of a function with two or more arguments) calculates the whole workbook",
 2026-12-10,basics,f13-2,real,wrong-result,open,"With calculation set to Manual, a copied or filled formula is calculated at its destination; Excel shows the value it was copied with until F9",
 2026-12-10,feature_walk,f14-4,real,hang,fixed,a filled polygon of a few thousand points freezes YCGrid (every frame re-triangulates it),python:test_round12_bugs.PlotInputsTest.test_dense_shapes_and_lines_keep_the_frames_fast

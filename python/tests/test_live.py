@@ -1799,6 +1799,25 @@ class UserFlowTest(unittest.TestCase):
         rows = {r[0]: r for r in out.Range("A1:B20").Value if r[0]}
         self.assertAlmostEqual(rows["Index"][1], 1.5, delta=0.05)   # Labels stayed ticked: the header names the row
 
+    def test_exponential_smoothing_writes_the_damping_factor_as_typed(self):
+        # feature walk f12-1: the dialog kept its numbers as floats, and the default damping factor 0.3 was written as
+        # =0.699999988079071*A3+0.300000011920929*...; Excel 16 writes 0.7 and 0.3 (measured 2026-12-10)
+        from yc import excel, ui
+
+        self.ws.Range("A1:A11").Value = [["P"]] + [[12.5 + i] for i in range(10)]
+        self.keys("g:A1|w:2")
+        ui.command("DataAnalysis")
+        time.sleep(0.4)
+        self.keys("k:E|w:2|k:Enter|w:8")   # a letter jumps through the list: Exponential Smoothing
+        self.keys("t:$A$2:$A$11|w:2|k:Enter|w:15")   # Input Range, OK (damping factor 0.3, a new worksheet)
+        self.assertEqual(ui.state()["dialog"], 0)
+        out = excel.Application.ActiveSheet
+        self.assertNotEqual(out.Name, self.ws.Name)
+        formulas = [f for row in out.Range("A1:C20").Formula for f in row if isinstance(f, str) and "*" in f]
+        self.assertTrue(formulas, "the smoothing formulas")
+        self.assertTrue(all("0.699999" not in f and "0.300000011" not in f for f in formulas), formulas[:3])
+        self.assertTrue(any("0.7*" in f for f in formulas), formulas[:3])
+
     def test_find_next_with_enter(self):
         from yc import ui
 

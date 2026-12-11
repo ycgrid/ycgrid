@@ -32,22 +32,24 @@ struct AnalysisUi {
   int out_kind = 1;  // 0 output range, 1 new worksheet ply, 2 new workbook
   bool chart_output = false, residual_plots = false, line_fit_plots = false;
   bool by_rows = false, labels = false;
-  float alpha = 0.05f;
+  // numbers typed in the dialogs are kept as typed: as floats, 0.05 was 0.0500000007450581 in the cells the tools wrote
+  // (Exponential Smoothing's =0.699999988079071*A3; Excel 16 writes 0.7, measured 2026-12-10, feature walk f12-1)
+  double alpha = 0.05;
   // tool options
   bool summary = true, conf_on = true, k1_on = false, k2_on = false;
-  float conf = 95;
+  double conf = 95;
   int k1 = 1, k2 = 1;
   int rows_per_sample = 2;
-  float damping = 0.3f;
+  double damping = 0.3;
   int interval = 3;
   bool std_errors = false;
-  float diff = 0, var1 = 0, var2 = 0;
+  double diff = 0, var1 = 0, var2 = 0;
   bool inverse = false, pareto = false, cumulative = false;
   int variables = 1, points = 10, distribution = 0;
-  float p[5] = {0, 1, 1, 1, 1};
+  double p[5] = {0, 1, 1, 1, 1};
   int seed = 0;
   bool zero_constant = false, confidence_on = false, residuals = false, std_residuals = false, normal_prob = false;
-  float confidence = 95;
+  double confidence = 95;
   int sample_method = 0, period = 2, count = 10;
 };
 
@@ -130,12 +132,12 @@ void Field(AppState& s, const char* label, char* buf, size_t n) {
   RangeBox(s, label, buf, n, S(250), 0, label);
 }
 
-void FloatField(const char* label, float* v, const char* fmt = "%g") {
+void FloatField(const char* label, double* v, const char* fmt = "%g") {
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(label);
   ImGui::SameLine(S(190));
   ImGui::SetNextItemWidth(S(100));
-  ImGui::InputFloat((std::string("##") + label).c_str(), v, 0, 0, fmt);
+  ImGui::InputDouble((std::string("##") + label).c_str(), v, 0, 0, fmt);
 }
 
 void IntField(const char* label, int* v) {
@@ -395,7 +397,7 @@ void ToolOptions(AppState& s) {
     if (a.confidence_on) {
       ImGui::SameLine();
       ImGui::SetNextItemWidth(S(70));
-      ImGui::InputFloat("%##regconf", &a.confidence, 0, 0, "%g");
+      ImGui::InputDouble("%##regconf", &a.confidence, 0, 0, "%g");
     }
   }
   ImGui::SeparatorText(TR("Output options"));
@@ -417,7 +419,7 @@ void ToolOptions(AppState& s) {
       ImGui::Checkbox(TR("Confidence Level for Mean:"), &a.conf_on);
       ImGui::SameLine();
       ImGui::SetNextItemWidth(S(70));
-      ImGui::InputFloat("%##conf", &a.conf, 0, 0, "%g");
+      ImGui::InputDouble("%##conf", &a.conf, 0, 0, "%g");
       ImGui::Checkbox(TR("Kth Largest:"), &a.k1_on);
       ImGui::SameLine();
       ImGui::SetNextItemWidth(S(70));

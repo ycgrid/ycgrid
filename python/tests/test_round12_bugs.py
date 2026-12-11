@@ -1030,6 +1030,31 @@ class Round12Test(unittest.TestCase):
             for s in made:
                 s.Delete()
 
+    def test_a_spin_button_writes_its_value_when_linked(self):
+        # feature walk f12-7: Excel 16 (measured 2026-12-10) writes 4 into E1 as soon as LinkedCell is set, and 7 for a
+        # scroll bar; YCGrid left the cells empty until the first click
+        ws = self.ws
+        sp = ws.Shapes.AddFormControl(9, 100, 30, 20, 60)
+        sp.ControlFormat.Max = 10
+        sp.ControlFormat.SmallChange = 2
+        sp.ControlFormat.Value = 4
+        sp.ControlFormat.LinkedCell = "$E$1"
+        self.assertEqual(ws.Range("E1").Value, 4)
+        sb = ws.Shapes.AddFormControl(8, 140, 30, 20, 60)
+        sb.ControlFormat.Max = 50
+        sb.ControlFormat.Value = 7
+        sb.ControlFormat.LinkedCell = "$G$1"
+        self.assertEqual(ws.Range("G1").Value, 7)
+
+    def test_display_format_number_format_is_the_cells_own(self):
+        # feature walk f8-28: Excel 16 (measured 2026-12-10) reads General for A2 under a rule's 0.0;(0.0); YCGrid read
+        # the rule's format
+        ws = self.ws
+        ws.Range("A1:A4").Value = [[1.5], [-2.25], [1000], [0]]
+        fc = ws.Range("A1:A4").FormatConditions.Add(Type=1, Operator=6, Formula1="0")
+        fc.NumberFormat = "0.0;(0.0)"
+        self.assertEqual(ws.Range("A2").DisplayFormat.NumberFormat, "General")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

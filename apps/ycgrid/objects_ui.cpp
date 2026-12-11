@@ -322,6 +322,21 @@ std::vector<const Control*> FormOptionGroup(const model::Sheet& sh, const Contro
   return out;
 }
 
+void WriteNewlyLinked(Document& d, uint32_t sheet, uint32_t id, const std::string& was_linked) {
+  // Excel 16 writes a spin button's or a scroll bar's current value into its cell as soon as it is linked (measured
+  // 2026-12-10: LinkedCell = "$E$1" with Value 4 makes E1 4; a check box leaves its cell empty); feature walk f12-7 left
+  // the cell empty until the first click
+  const model::Sheet* sh = d.S(sheet);
+  if (!sh) return;
+  for (const auto& x : *sh->controls) {
+    if (x.id != id) continue;
+    if ((x.kind == ControlKind::SpinButton || x.kind == ControlKind::ScrollBar) && !x.linked_cell.empty() && x.linked_cell != was_linked) {
+      ApplyControlValue(d, sheet, id, x.value.empty() ? std::string("0") : x.value, -1);
+    }
+    return;
+  }
+}
+
 void ApplyControlValue(Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index) {
   const model::Sheet* sh = d.S(sheet);
   if (!sh) return;
@@ -8356,7 +8371,14 @@ void DrawFormatControlDialog(AppState& s) {
       m.height = (turned ? ts.x : ts.y) + mt + mb;
     }
     const Control w = m;
-    s.engine->PostUser(TR("Format Control"), [o, w](Document& d) { d.UpdateControl(o.sheet, o.id, [&](Control& x) { x = w; }); });
+    s.engine->PostUser(TR("Format Control"), [o, w](Document& d) {
+      std::string was;
+      d.UpdateControl(o.sheet, o.id, [&](Control& x) {
+        was = x.linked_cell;
+        x = w;
+      });
+      WriteNewlyLinked(d, o.sheet, o.id, was);
+    });
     close = true;
   }
   ImGui::SameLine();

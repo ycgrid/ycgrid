@@ -1327,6 +1327,8 @@ void ReleaseTexture(ImTextureID t);
 // engine thread: a control's value set by the user (or a simulated click): its linked cell follows (TRUE / FALSE for check boxes,
 // option and toggle buttons), and an option button that turns on turns the others in its group off
 void ApplyControlValue(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index);
+// a spin button or scroll bar whose linked cell changed (was_linked: the cell before) writes its current value there
+void WriteNewlyLinked(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& was_linked);
 bool DecodeImageRgba(const std::string& bytes, std::vector<uint8_t>* px, int* w, int* h);  // any thread
 ImTextureID TextureFromRgba(const uint8_t* px, int w, int h);
 

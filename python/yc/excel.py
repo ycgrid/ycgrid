@@ -10928,6 +10928,7 @@ class _DisplayFormat:
 
     def __init__(self, rng):
         self._dr = _DisplayRange(rng)
+        self._rng = rng
 
     def _d(self):
         return self._dr._style_get()
@@ -10946,7 +10947,9 @@ class _DisplayFormat:
 
     @property
     def NumberFormat(self):  # noqa: N802
-        return self._d()["numfmt"]
+        # the cell's own format, though a conditional format shows the value in another (Excel 16, measured 2026-12-10:
+        # a rule's 0.0;(0.0) over A2 reads General; feature walk f8-28 read the rule's)
+        return self._rng.NumberFormat
 
     NumberFormatLocal = NumberFormat
 
