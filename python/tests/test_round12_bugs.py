@@ -1313,6 +1313,34 @@ class Round12Test(unittest.TestCase):
         self.keys("k:Escape|w:4")
         self.assertEqual(ui.state()["dialog"], 0)
 
+    def test_show_detail_of_a_report_value_activates_its_sheet(self):
+        # feature walk f11-14: the detail sheet was made but the report's sheet stayed active, so the next line of a
+        # macro wrote into the report (Excel 16 activates the new sheet)
+        from yc import excel
+
+        self.ws.Range("A1:B5").Value = [["Sym", "Qty"], ["AAPL", 10], ["MSFT", 50], ["AAPL", 5], ["MSFT", 1]]
+        pc = excel.ActiveWorkbook.PivotCaches().Create(excel.xlDatabase, self.ws.Name + "!A1:B5")
+        pt = pc.CreatePivotTable(self.ws.Name + "!D3")
+        pt.PivotFields("Sym").Orientation = excel.xlRowField
+        pt.AddDataField(pt.PivotFields("Qty"))
+        self.keys("w:6")
+        cell = next(c for c in ("E4", "E5") if self.ws.Range(c).Value == 15)
+        mine = self.ws.Name
+        self.ws.Range(cell).ShowDetail = True
+        self.assertNotEqual(excel.ActiveSheet.Name, mine)
+        self.assertEqual(excel.ActiveSheet.Range("B2").Value + excel.ActiveSheet.Range("B3").Value, 15)
+
+    def test_a_second_allow_edit_range_with_a_title_raises(self):
+        # feature walk f9-26: a second range with the same title was added (Excel 16 raises and keeps one)
+        from yc import excel
+
+        aer = self.ws.Protection.AllowEditRanges
+        n = aer.Count
+        aer.Add(Title="rA", Range=self.ws.Range("A1"))
+        with self.assertRaises(excel.ApplicationDefinedError):
+            aer.Add(Title="rA", Range=self.ws.Range("A2"))
+        self.assertEqual(aer.Count, n + 1)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

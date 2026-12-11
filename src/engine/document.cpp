@@ -1768,7 +1768,9 @@ std::string InputTextOf(const Value& v, std::string_view numfmt) {
     case core::VType::StrInline:
     case core::VType::StrHeap: {
       std::string s(v.str());
-      // text that looks like a number: needs a leading ' to round-trip as text
+      // text that looks like a number or a formula: needs a leading ' to round-trip as text (Excel 16 shows '=1 for a
+      // text =1, and its PrefixCharacter is ': F2, Enter turned it into a formula, feature walk f7-15)
+      if (formula::LooksLikeFormula(s)) return "'" + s;
       const formula::InputParse p = formula::ParseInput(s);
       if (!p.value.IsString() && !s.empty()) return "'" + s;
       return s;

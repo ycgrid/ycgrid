@@ -235,9 +235,10 @@ int64_t XBinary(const Value& key, const std::function<Value(uint32_t)>& at, uint
   }
   if (eq >= 0) return pos(eq);
   if (mode == 0) return -1;
-  // next smaller (-1) / next larger (1), of the key's own type
+  // next smaller (-1) / next larger (1) across types, in the order numbers < text < logicals (Excel 16, measured
+  // 2026-12-10, feature walk f6-5: XLOOKUP("b",{1;2;3},..,-1,2) is the 3's row, XMATCH("7",{1;2;3},-1,2) is 3)
   const int64_t pick = mode == -1 ? below : above;
-  return pick >= 0 && TypeEq(val(pick), key) ? pos(pick) : -1;
+  return pick >= 0 ? pos(pick) : -1;
 }
 
 // order of values for XMATCH's next smaller / larger in a linear search: numbers, text, logical values, then empty

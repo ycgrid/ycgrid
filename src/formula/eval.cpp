@@ -244,7 +244,9 @@ Value Evaluator::ToScalar(const EV& e) {
     case EV::K::Lambda: return Value::Error(Err::Calc);  // a LAMBDA that isn't called
     case EV::K::Array: return e.a && !e.a->v.empty() ? e.a->v[0] : Value::Error(Err::Value);
     case EV::K::Range: {
-      if (e.r.sheet2 >= 0) return Value::Error(Err::Value);  // a 3D reference is only for functions such as SUM
+      // a 3D reference is only for functions such as SUM: as a value it is #REF! (Excel 16, measured 2026-12-10,
+      // feature walk f11-20: =Wk_a:Wk_b!A1, =Wk_a:Wk_b!A1+1, SUMPRODUCT(Wk_a:Wk_b!A1))
+      if (e.r.sheet2 >= 0) return Value::Error(Err::Ref);
       const core::Rect& r = e.r.rect;
       if (r.IsCell()) return host_.Cell(e.r.sheet, r.r0, r.c0);
       // implicit intersection
@@ -263,7 +265,7 @@ std::shared_ptr<Array> Evaluator::ToArray(const EV& e) {
   auto a = std::make_shared<Array>();
   if (e.k == EV::K::Scalar || e.k == EV::K::Lambda || e.r.sheet2 >= 0) {
     a->rows = a->cols = 1;
-    a->v.push_back(e.k == EV::K::Scalar ? e.s : Value::Error(e.k == EV::K::Lambda ? Err::Calc : Err::Value));
+    a->v.push_back(e.k == EV::K::Scalar ? e.s : Value::Error(e.k == EV::K::Lambda ? Err::Calc : Err::Ref));
     return a;
   }
   core::Rect r = e.r.rect;
@@ -585,6 +587,13 @@ bool TakesAreaLists(std::string_view f) {
   return false;
 }
 
+// the functions measured to refuse a 3D reference with #VALUE! (Excel 16, 2026-12-10); SUM, COUNT, AVERAGE, MAX, MIN,
+// PRODUCT and the STDEV / VAR family read every sheet
+bool Refuses3D(std::string_view name) {
+  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF", "INDEX", "VLOOKUP", "ROWS", "AREAS"};
+  return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+
 }  // namespace
 
 EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
@@ -599,6 +608,13 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     Node with = n;
     with.kids[i] = std::move(u);
     return CallFunction(fi, with);
+  }
+  // a 3D reference where a function reads one rectangle is #VALUE! (Excel 16, measured 2026-12-10, feature walk
+  // f11-20): read as its first sheet's cells, COUNTIF(Wk_a:Wk_b!A1,">5") counted 0 beside Wk_b's 10
+  if (Refuses3D(fi.name)) {
+    for (const Node& k : n.kids) {
+      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Err::Value);
+    }
   }
   // a union argument (rare): the functions that take lists of areas get its areas one by one
   for (const Node& k : n.kids) {

@@ -577,3 +577,20 @@ TEST_CASE("pivot parity: older files keep loading; new kinds degrade for older r
   CHECK(lp.autofit);
   CHECK(lp.rows[0].sort_by == -1);
 }
+
+TEST_CASE("feature walk f11-10: a refresh right after a formula is written into the source reads its value") {
+  // Excel 16 (measured 2026-12-10): RefreshTable after D3 = =500+1 shows 511 for MSFT, not the old 50 + 10
+  English en;
+  yctest::Doc t;
+  Fill(t);
+  auto p = Base(t);
+  p.rows = {Axis(0)};  // Region
+  p.data = {Data(2)};  // Sales
+  const uint32_t id = t.d.AddPivot(t.sheet(), p);
+  REQUIRE(id != 0);
+  REQUIRE(t.T("G4") == "West");
+  CHECK(t.N("H4") == 70);
+  t.d.SetInput(t.sheet(), 3, 2, "=500+1");  // C4, a West row, not calculated yet
+  REQUIRE(t.d.RefreshPivot(t.sheet(), id));
+  CHECK(t.N("H4") == 541);
+}

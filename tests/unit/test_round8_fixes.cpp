@@ -972,3 +972,45 @@ TEST_CASE("feature walk f11-19: functions that take a reference pass a #REF! arg
   CHECK(t.Eval("OFFSET(#REF!,1,1)") == "#REF!");
   CHECK(t.Eval("ROW(IF(TRUE,1))") == "#VALUE!");  // a value, not a reference: still #VALUE!
 }
+
+TEST_CASE("feature walk f7-15: text that reads as a formula is edited with its apostrophe, so F2, Enter keeps it text") {
+  // Excel 16 (measured 2026-12-10): '=1 typed shows '=1 in the formula bar, and its PrefixCharacter is '
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "'=1");
+  t.Set("A2", "'+A1");
+  t.Set("A3", "'abc");
+  CHECK(t.V("A1").IsString());
+  CHECK(t.d.GetInputText(sh, 0, 0) == "'=1");
+  CHECK(t.d.GetInputText(sh, 1, 0) == "'+A1");
+  CHECK(t.d.GetInputText(sh, 2, 0) == "abc");
+  t.Set("A1", t.d.GetInputText(sh, 0, 0).c_str());  // F2, Enter
+  CHECK(t.V("A1").IsString());
+}
+
+TEST_CASE("feature walk f7-3: only a code with a digit placeholder reads a typed a/b as a fraction") {
+  // Excel 16 (measured 2026-12-10): 1/2 in [Red]General, General" pcs", [Blue], "abc", \a or ;;; is the date 2-Jan
+  double v = 0;
+  for (const char* code : {"[Red]General", "General;General", "General\" pcs\"", "[Blue]", "\"abc\"", "\\a", ";;;"}) {
+    CHECK_FALSE(yc::formula::FractionForNumberFormat("1/2", code, &v));
+  }
+  for (const char* code : {"0.00", "0;;;", ";0", "[<100]0;General", "# ?/?", "0%", "$#,##0.00"}) {
+    CHECK(yc::formula::FractionForNumberFormat("1/2", code, &v));
+  }
+}
+
+TEST_CASE("feature walk f7-11: one conditional section shows the values it leaves out in General") {
+  // Excel 16 (measured 2026-12-10, Text with a column 40 wide)
+  using yc::core::Value;
+  auto fv = [](double d, const char* code) { return yc::formula::FormatValue(Value::Number(d), code).text; };
+  CHECK(fv(-1234.5, "[>5]0") == "-1234.5");
+  CHECK(fv(0.05, "[>5]0") == "0.05");
+  CHECK(fv(7, "[>5]0") == "7");
+  CHECK(fv(7, "[<5]0.0") == "7");
+  CHECK(fv(-1, "[=7]\"seven\"") == "-1");
+  CHECK(fv(7, "[=7]\"seven\"") == "seven");
+  CHECK(fv(0, "[>5]\"big\"") == "0");
+  CHECK(fv(-1234.5, "[>=0]0.00") == "1234.5");
+  CHECK(fv(-1, "[>=0]0.00") == "1");
+  CHECK(fv(2, "[>=0]0.00") == "2.00");
+}

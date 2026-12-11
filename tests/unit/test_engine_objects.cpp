@@ -643,3 +643,36 @@ TEST_CASE("Cells of a table's header row deleted left, short of its height, are 
     CHECK((*t.d.S(t.sheet())->tables)[0].range == (goes ? R("A1:D6") : R("A1:E6")));
   }
 }
+
+TEST_CASE("feature walks f9-8, f1-34: a copied sheet's table keeps its name with a number after it") {
+  // Excel 16 (measured 2026-12-10): Prices is Prices3, Px Px_3 (Px3 is a cell), Table4 Table4_6, Sales2 Sales26; the
+  // number is Excel's own count, the workbook's table count here
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto table = [&](const char* name, uint32_t col) {
+    t.d.SetInput(sh, 0, col, "h");
+    t.d.SetInput(sh, 1, col, "1");
+    const uint32_t id = t.d.AddTable(sh, Rect{0, col, 1, col}, true, "");
+    REQUIRE(id);
+    if (*name) REQUIRE(t.d.RenameTable(sh, id, name));
+  };
+  table("Prices", 0);
+  table("Px", 2);
+  table("Sales2", 4);
+  table("", 6);  // a default name
+  const std::string deflt = t.d.S(sh)->tables->back().name;
+  const uint32_t cp = t.d.CopySheet(sh, -1);
+  REQUIRE(cp);
+  std::vector<std::string> names;
+  for (const model::Table& x : *t.d.S(cp)->tables) names.push_back(x.name);
+  REQUIRE(names.size() == 4);
+  CHECK(names[0].rfind("Prices", 0) == 0);
+  CHECK(names[0].find('_') == std::string::npos);
+  CHECK(names[1].rfind("Px_", 0) == 0);
+  CHECK(names[2].rfind("Sales2", 0) == 0);
+  CHECK(names[2].find('_') == std::string::npos);
+  CHECK(names[3].rfind(deflt + "_", 0) == 0);
+  for (size_t i = 0; i < names.size(); ++i) {
+    for (size_t j = i + 1; j < names.size(); ++j) CHECK(names[i] != names[j]);
+  }
+}

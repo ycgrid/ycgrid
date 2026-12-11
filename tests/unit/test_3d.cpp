@@ -60,7 +60,7 @@ TEST_CASE("3D references") {
   t.Set("C5", "=MAX(Sheet2:Sheet1!A1)", s4);  // reversed order works too
   CHECK(t.N("C5", s4) == 10);
   t.Set("C6", "=Sheet1:Sheet2!A1", s4);
-  CHECK(t.T("C6", s4) == "#VALUE!");
+  CHECK(t.T("C6", s4) == "#REF!");  // (Excel 16, measured 2026-12-10)
   // values change, sheets move into or out of the span
   t.Set("A1", "20", s2);
   CHECK(t.N("C1", s4) == 21);
@@ -108,4 +108,51 @@ TEST_CASE("R1C1 reference style") {
   CHECK(yc::formula::RangeR1C1(yc::core::Rect{0, 0, 1, 1}, nullptr) == "R1C1:R2C2");
   const yc::core::CellPos o{2, 2};
   CHECK(yc::formula::RangeR1C1(yc::core::Rect::Cell(2, 0), &o) == "RC[-2]");
+}
+
+TEST_CASE("feature walk f11-20: a 3D reference where a function reads one rectangle is #VALUE!, as a value #REF!") {
+  // Excel 16 (measured 2026-12-10)
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  t.d.RenameSheet(s1, "Wk_a");
+  const uint32_t s2 = t.d.AddSheet("Wk_b");
+  const uint32_t s3 = t.d.AddSheet("Out");
+  t.Set("A1", "1", s1);
+  t.Set("A1", "10", s2);
+  const char* value_err[] = {"=COUNTIF(Wk_a:Wk_b!A1,\">5\")", "=SUMIF(Wk_a:Wk_b!A1,1)", "=INDEX(Wk_a:Wk_b!A1,1)",
+                             "=VLOOKUP(1,Wk_a:Wk_b!A1:B2,1)", "=ROWS(Wk_a:Wk_b!A1:A3)", "=AREAS(Wk_a:Wk_b!A1)"};
+  for (const char* f : value_err) {
+    t.Set("C1", f, s3);
+    CHECK(t.T("C1", s3) == "#VALUE!");
+  }
+  for (const char* f : {"=SUMPRODUCT(Wk_a:Wk_b!A1)", "=Wk_a:Wk_b!A1", "=Wk_a:Wk_b!A1+1"}) {
+    t.Set("C1", f, s3);
+    CHECK(t.T("C1", s3) == "#REF!");
+  }
+  t.Set("C1", "=SUM(Wk_a:Wk_b!A1)", s3);
+  CHECK(t.N("C1", s3) == 11);
+}
+
+TEST_CASE("feature walk f6-5: XLOOKUP / XMATCH's binary search compares across types, numbers < text < logicals") {
+  // Excel 16 (measured 2026-12-10)
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("A2", "2");
+  t.Set("A3", "3");
+  t.Set("B1", "10");
+  t.Set("B2", "20");
+  t.Set("B3", "30");
+  CHECK(t.Eval("XLOOKUP(\"b\",A1:A3,B1:B3,,-1,2)") == "30");
+  CHECK(t.Eval("XLOOKUP(TRUE,A1:A3,B1:B3,,-1,2)") == "30");
+  CHECK(t.Eval("XMATCH(\"7\",A1:A3,-1,2)") == "3");
+  t.Set("C1", "1");
+  t.Set("C2", "2");
+  t.Set("C3", "a");
+  t.Set("C4", "c");
+  t.Set("C5", "TRUE");
+  for (int i = 1; i <= 5; ++i) t.Set(("D" + std::to_string(i)).c_str(), std::to_string(i * 100).c_str());
+  CHECK(t.Eval("XLOOKUP(2.5,C1:C5,D1:D5,,1,2)") == "300");
+  CHECK(t.Eval("XLOOKUP(\"d\",C1:C5,D1:D5,,1,2)") == "500");
+  CHECK(t.Eval("XLOOKUP(\"7\",C1:C5,D1:D5,,-1,2)") == "200");
+  CHECK(t.Eval("XMATCH(2,A1:A3,0,2)") == "2");
 }
