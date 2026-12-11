@@ -889,3 +889,23 @@ TEST_CASE("feature walk f6-7: a spill reference inside a range keeps its place, 
   CHECK(t.V("K4").IsError());
   CHECK(t.V("K5").IsError());
 }
+
+TEST_CASE("feature walk f8-24: Resize that takes columns out of a table empties the header names it made, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "a");
+  t.Set("B1", "b");
+  t.Set("C1", "c");
+  for (int r = 2; r <= 4; ++r) {
+    for (const char* c : {"A", "B", "C"}) t.Set((std::string(c) + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:C4"), true, "");
+  REQUIRE(id != 0);
+  std::string err;
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:E4"), &err));
+  CHECK(t.V("D1").str() == "Column1");
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:C4"), &err));
+  CHECK(t.V("D1").IsEmpty());
+  CHECK(t.V("E1").IsEmpty());
+  CHECK(t.V("C1").str() == "c");
+}

@@ -968,6 +968,68 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(other.Range("C3").Value, 9)
         excel.ActiveWorkbook.Names("LeftCell_f1118").Delete()
 
+    def test_a_table_around_the_active_cell_leaves_its_totals_row_out(self):
+        # feature walks f8-31, f9-31: Excel 16 (measured 2026-12-10) makes ListObjects.Add() from A1 over A1:B4, the
+        # row of =SUBTOTAL(9,B2:B4) left outside; YCGrid took it in as a data row
+        ws = self.ws
+        ws.Range("A1:B4").Value = [["Sym", "Qty"], ["a", 1], ["b", 2], ["c", 3]]
+        ws.Range("A5").Value = "Total"
+        ws.Range("B5").Formula = "=SUBTOTAL(9,B2:B4)"
+        ws.Range("A1").Select()
+        lo = ws.ListObjects.Add()
+        self.assertEqual((lo.Range.Address, lo.ShowTotals), ("$A$1:$B$4", False))
+        self.assertEqual(ws.Range("B5").Formula, "=SUBTOTAL(9,B2:B4)")
+
+    def test_deleting_every_frozen_row_keeps_one_frozen(self):
+        # feature walk f9-13: Excel 16 (measured 2026-12-10) keeps the row that moves up frozen: FreezePanes True,
+        # SplitRow 1, ScrollRow 2; YCGrid unfroze the window
+        from yc import excel
+
+        ws = self.ws
+        win = excel.ActiveWindow
+        ws.Range("A1:A10").Value = [[i] for i in range(1, 11)]
+        ws.Range("A3").Select()
+        win.FreezePanes = True
+        try:
+            ws.Rows("1:2").Delete()
+            time.sleep(0.3)
+            self.assertEqual((win.FreezePanes, win.SplitRow, win.ScrollRow), (True, 1, 2))
+        finally:
+            win.FreezePanes = False
+
+    def test_unlist_turns_a_totals_reference_without_totals_into_the_table_range(self):
+        # feature walk f9-10: Excel 16 (measured 2026-12-10) writes the whole table's range; YCGrid left tblU[#Totals]
+        ws = self.ws
+        ws.Range("A1").Value = "k"
+        ws.Range("B1").Value = "v"
+        ws.Range("A2:B4").Value = 3
+        ws.ListObjects.Add(1, ws.Range("A1:B4"), None, 1).Name = "tblU_f910"
+        ws.Range("E4").Formula = "=SUM(tblU_f910[#Totals])"
+        ws.ListObjects(1).Unlist()
+        self.assertEqual(ws.Range("E4").Formula.replace("'", ""), f"=SUM({ws.Name}!$A$1:$B$4)")
+
+    def test_moving_a_sheet_after_itself_keeps_a_3d_reference(self):
+        # feature walk f9-45: Excel 16 (measured 2026-12-10) changes nothing; YCGrid dropped the sheet from M1a:M1b
+        from yc import excel
+
+        made = []
+        try:
+            for name, v in (("M1c_f945", 100), ("M1b_f945", 10), ("M1a_f945", 1)):
+                s = excel.Worksheets.Add(After=self.ws)
+                s.Name = name
+                s.Range("A1:A4").Value = v
+                made.append(s)
+            ws = self.ws
+            ws.Range("H6").Formula = "=SUM(M1a_f945:M1b_f945!A1:A2)"
+            self.assertEqual(ws.Range("H6").Value, 22)
+            excel.Worksheets("M1a_f945").Move(After=excel.Worksheets("M1a_f945"))
+            self.assertEqual(ws.Range("H6").Formula, "=SUM(M1a_f945:M1b_f945!A1:A2)")
+            self.assertEqual(ws.Range("H6").Value, 22)
+        finally:
+            excel.Application.DisplayAlerts = False
+            for s in made:
+                s.Delete()
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

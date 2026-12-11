@@ -649,6 +649,21 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     if (own) named.emplace_back(core::CellPos{r, c}, formula::ToA1(root, core::CellPos{r, c}, this));
   });
   for (const auto& [at, text] : named) SetFormula(sheet, at.row, at.col, text);
+  // a header name the table made (Column1, Column2) leaves with its column: Excel empties the cell (Excel 16, measured
+  // 2026-12-10: Resize from A1:E4 back to A1:C4 leaves D1:E1 empty; feature walk f8-24 left the names as text). A name
+  // a person typed wasn't measured and stays
+  if (before.header) {
+    const std::string made = TR("Column");
+    for (uint32_t c = old.c0; c <= old.c1; ++c) {
+      if (c >= rect.c0 && c <= rect.c1) continue;
+      const Value& v = S(sheet)->GetValue(old.r0, c);
+      if (!v.IsString() || S(sheet)->GetFormula(old.r0, c)) continue;
+      const std::string_view s = v.str();
+      if (s.size() <= made.size() || s.substr(0, made.size()) != made) continue;
+      if (s.substr(made.size()).find_first_not_of("0123456789") != std::string_view::npos) continue;
+      ClearContents(sheet, Rect::Cell(old.r0, c), kSrcCalc);
+    }
+  }
   const bool move_totals = before.totals && rect.r1 != old.r1 && keep_c0 <= keep_c1;
   ClipData totals;
   if (move_totals) {
@@ -800,6 +815,11 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
               const bool mine = n.str.empty() ? copy.range.Contains(r, c) && sh.id == sheet : IEq(n.str, copy.name);
               if (mine && ResolveStructRef(sh.id, n, core::CellPos{r, c}, &ts, &rr) == 0) {
                 n = absolute(ts, rr, (static_cast<uint8_t>(n.op) & model::kItemThisRow) != 0);
+                changed = true;
+              } else if (mine && !copy.totals && (static_cast<uint8_t>(n.op) & model::kItemTotals) != 0) {
+                // [#Totals] of a table without a totals row is the whole table's range (Excel 16, measured 2026-12-10;
+                // feature walk f9-10 left tbl[#Totals] naming a table that no longer exists)
+                n = absolute(sheet, copy.range, false);
                 changed = true;
               }
               return;

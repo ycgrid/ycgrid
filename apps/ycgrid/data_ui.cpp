@@ -2059,6 +2059,9 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
       const int64_t d0 = x.at, d1 = int64_t{x.at} - x.delta;  // deleted [d0, d1)
       new_top -= std::max<int64_t>(0, std::min<int64_t>(d1, top) - d0);
       new_n -= std::max<int64_t>(0, std::min<int64_t>(d1, line) - std::max<int64_t>(d0, top));
+      // every frozen line deleted: the line that moves up stays frozen (Excel 16, measured 2026-12-10: rows 1:2 frozen and
+      // deleted leave SplitRow 1, ScrollRow 2; feature walk f9-13 unfroze the window)
+      if (new_n <= 0) new_n = 1;
     }
     new_top = std::max<int64_t>(0, new_top), new_n = std::max<int64_t>(0, new_n);
     auto& first = x.rows ? v.v.first : v.h.first;

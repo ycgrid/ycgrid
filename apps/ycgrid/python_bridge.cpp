@@ -5364,6 +5364,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // 2026-12-03 on a new sheet a case: data_diff's sheet, cleared between cases, keeps Excel's used range from before.
         bool headers = p.GetBool("headers", true);
         Rect rect = areas.empty() ? Rect{} : areas[0];
+        // the list around the active cell (ListObjects.Add without a Source) leaves out a last row of totals, as Create
+        // Table proposes (Excel 16, measured 2026-12-10; feature walks f8-31, f9-31 made it a data row)
+        if (const model::Sheet* ts = d.S(sheet); ts && p.GetBool("as_listed") && engine::LastRowIsTotals(d.wb(), sheet, *ts, rect)) rect.r1 -= 1;
         if (const model::Sheet* ts = d.S(sheet); ts && p.GetBool("guess", false) && areas.size() == 1) {
           Rect used;
           if (engine::UsedArea(*ts, &used) && used.Intersects(rect)) {

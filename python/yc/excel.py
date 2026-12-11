@@ -7050,7 +7050,7 @@ class _ListObjects:
             if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell():
                 rng, as_selected = sel, {"as_selected": True}
             else:
-                rng = ActiveCell._list_region()
+                rng, as_selected = ActiveCell._list_region(), {"as_listed": True}  # without a last row of totals
         elif isinstance(Source, str):
             rng = _make_range(self._sheet, Source, None)
         else:
@@ -7601,6 +7601,13 @@ class Worksheet:
         return ws
 
     def Move(self, Before=None, After=None):  # noqa: N802,N803
+        # before or after itself: the order doesn't change, and nothing moves (Excel 16, measured 2026-12-10: a 3D
+        # reference over it keeps it; feature walk f9-45 dropped it from M1a:M1b)
+        target = Before if Before is not None else After
+        if target is not None and getattr(target, "_id", None) == self._id:
+            if self.Visible == xlSheetVisible:
+                self.Activate()
+            return
         if Before is not None:
             index = Before.Index - 1
             if self.Index < Before.Index:
