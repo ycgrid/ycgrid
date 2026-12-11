@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "engine/navigate.h"
 
+#include "engine/snapshot.h"
 #include "engine/tile_iter.h"
+#include "formula/functions.h"
 #include "formula/parser.h"
 
 #include <algorithm>
 #include <tuple>
 #include <cctype>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -367,6 +370,36 @@ bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, cons
     for (const int e : {model::kLeft, model::kTop, model::kRight, model::kBottom}) {
       if (ShownEdge(styles, s, r.r0, c, e) != ShownEdge(styles, s, r.r0 + 1, c, e)) return true;
     }
+  }
+  return false;
+}
+
+// Create Table's proposal leaves out a last row of totals: a cell there whose formula is one function of cells above
+// it in its own column (Excel 16, measured by Ctrl+T 2026-11-29 under data in B2:B6: =SUM(B2:B6), =AVERAGE(B2:B6),
+// =SUBTOTAL(9,B2:B6), =COUNT(B2:B6), =SUM(B2), =SUM(B1:B6) and =SUM(B2:B3,B5) in B7 leave row 7 out, wherever the
+// active cell is; =B2*2, =B2+B3, =MAX(B2:B6)+1, =SUM(C2:C6), =SUM(H1:H3), a number or a text keep it, and so does a
+// row after it). YCGrid proposed the whole region and the totals row became a data row of the table. ListObjects.Add
+// without a Source leaves it out too (Excel 16, measured 2026-12-10; feature walks f8-31, f9-31)
+bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::Sheet& sh, const core::Rect& r) {
+  if (r.Rows() < 3) return false;
+  const uint32_t last = r.r1;
+  for (uint32_t c = r.c0; c <= r.c1 && c - r.c0 < 16384; ++c) {
+    if (!sh.GetFormula(last, c)) continue;
+    const std::string text = engine::FormulaTextOf(wb, sheet, last, c);
+    formula::ParseResult pr = formula::Parse(std::string_view(text).substr(!text.empty() && text[0] == '=' ? 1 : 0), core::CellPos{last, c}, nullptr);
+    if (!pr.ok || pr.root.kind != formula::NK::Func) continue;
+    bool any = false, above = true;
+    formula::ForEachRef(pr.root, [&](formula::RefSpec& ref) {
+      any = true;
+      if (ref.sheet != -1 || ref.sheet2 != -1 || ref.bad || ref.whole_cols || ref.whole_rows || ref.spill) {
+        above = false;
+        return;
+      }
+      const int64_t c0 = ref.c0.Resolve(c), c1 = ref.is_range ? ref.c1.Resolve(c) : c0;
+      const int64_t r0 = ref.r0.Resolve(last), r1 = ref.is_range ? ref.r1.Resolve(last) : r0;
+      if (c0 != c || c1 != c || std::max(r0, r1) >= int64_t{last}) above = false;
+    });
+    if (any && above) return true;
   }
   return false;
 }
@@ -839,7 +872,17 @@ std::vector<core::Rect> DifferenceCells(const model::Sheet& s, core::Rect within
     const core::Value& b = s.GetValue(r2, c2);
     if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() == b.IsEmpty();
     if (a.IsNumeric() && b.IsNumeric()) return a.AsDouble() == b.AsDouble();
-    if (a.IsString() && b.IsString()) return a.str() == b.str();
+    // the cells' text is compared without case, and a text that reads as the number beside it is that number: A = a,
+    // '1 = 1 (Excel 16, measured 2026-12-10 through RowDifferences / ColumnDifferences; feature walk f15-1 took them for
+    // different cells). A formula still differs from a constant (above)
+    if (a.IsString() && b.IsString()) return formula::FoldCase(a.str()) == formula::FoldCase(b.str());
+    if (a.IsString() != b.IsString() && (a.IsNumeric() || b.IsNumeric())) {
+      const std::string text(a.IsString() ? a.str() : b.str());
+      const double n = a.IsNumeric() ? a.AsDouble() : b.AsDouble();
+      char* end = nullptr;
+      const double t = std::strtod(text.c_str(), &end);
+      return !text.empty() && end == text.c_str() + text.size() && !std::isspace(static_cast<unsigned char>(text[0])) && t == n;
+    }
     if (a.IsBool() && b.IsBool()) return a.boolean() == b.boolean();
     return false;
   };

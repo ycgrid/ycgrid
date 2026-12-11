@@ -10,6 +10,7 @@
 #include "core/geometry.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
+#include "formula/numfmt.h"
 #include "test_helpers.h"
 
 #include <cmath>
@@ -827,4 +828,84 @@ TEST_CASE("feature walk f3-14: a first row set apart by a border, a font size or
     });
     CHECK_FALSE(guess(t));
   }
+}
+
+TEST_CASE("feature walk f15-1: row and column differences take A and a, and '1 and 1, for the same, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "a");
+  t.Set("B1", "A");
+  t.Set("C1", "b");
+  t.Set("A3", "1");
+  t.Set("B3", "'1");
+  t.Set("C3", "2");
+  t.Set("A5", "1");
+  t.Set("A6", "'1");
+  t.Set("A7", "=1");
+  auto rect = [](const char* a) { return yctest::Doc::Range(a); };
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A1:C1"), 0, 0, true) == std::vector<Rect>{rect("C1")});
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A3:C3"), 2, 0, true) == std::vector<Rect>{rect("C3")});
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A5:A7"), 4, 0, false) == std::vector<Rect>{rect("A7")});
+}
+
+TEST_CASE("feature walk f7-13: number format codes Excel refuses are refused, as Excel 16") {
+  using yc::formula::ValidFormatCode;
+  CHECK_FALSE(ValidFormatCode("0.00%%"));
+  CHECK_FALSE(ValidFormatCode("0E0"));
+  CHECK_FALSE(ValidFormatCode("0.00" + std::string(252, 'x')));
+  for (const char* ok : {"0.00E+00", "0E+00", "0.00E-0", "0.00\\%", "0 \"%\"", "%0", "0%", "\"%%\"0", "General", "yyyy-mm-dd", "[Red]0.00"}) {
+    INFO(ok);
+    CHECK(ValidFormatCode(ok));
+  }
+}
+
+TEST_CASE("feature walk f6-6: the Analysis ToolPak functions refuse a range of several cells where a value goes, as Excel 16") {
+  yctest::Doc t;
+  t.Set("A1", "1/31/2026");
+  t.Set("A2", "2/15/2026");
+  t.Set("B1", "5");
+  t.Set("B2", "6");
+  CHECK(t.Eval("EDATE(A1:A2,1)") == "#VALUE!");
+  CHECK(t.Eval("SUM(EDATE(A1:A2,1))") == "#VALUE!");
+  CHECK(t.Eval("MROUND(B1:B2,2)") == "#VALUE!");
+  CHECK(t.Eval("ISEVEN(B1:B2)") == "#VALUE!");
+  CHECK(t.Eval("WORKDAY(A1:A2,1)") == "#VALUE!");
+  CHECK(t.Eval("SUM(EDATE(A1:A2+0,1))") == "92177");  // an array is lifted
+  CHECK(t.Eval("EDATE(A1,1)") == "46081");
+  CHECK(t.Eval("SUM(ISOWEEKNUM(A1:A2))") != "#VALUE!");  // ISOWEEKNUM takes a range (measured)
+}
+
+TEST_CASE("feature walk f6-7: a spill reference inside a range keeps its place, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("E1", "=SEQUENCE(3)");
+  t.Set("F1", "=SEQUENCE(3,2)");
+  const char* texts[] = {"=SUM(E1#:F1#)", "=SUM(E1#:G5)", "=COLUMNS(E1#:F1#)", "=SUM(A1:F1#)", "=SUM(E1:F1#)"};
+  for (uint32_t i = 0; i < 5; ++i) t.Set(("K" + std::to_string(i + 1)).c_str(), texts[i]);
+  for (uint32_t i = 0; i < 5; ++i) CHECK(t.d.GetFormulaA1(sh, i, 10) == texts[i]);
+  CHECK(t.N("K1") == 27);
+  CHECK(t.N("K2") == 27);
+  CHECK(t.N("K3") == 3);
+  CHECK(t.V("K4").IsError());
+  CHECK(t.V("K5").IsError());
+}
+
+TEST_CASE("feature walk f8-24: Resize that takes columns out of a table empties the header names it made, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "a");
+  t.Set("B1", "b");
+  t.Set("C1", "c");
+  for (int r = 2; r <= 4; ++r) {
+    for (const char* c : {"A", "B", "C"}) t.Set((std::string(c) + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:C4"), true, "");
+  REQUIRE(id != 0);
+  std::string err;
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:E4"), &err));
+  CHECK(t.V("D1").str() == "Column1");
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:C4"), &err));
+  CHECK(t.V("D1").IsEmpty());
+  CHECK(t.V("E1").IsEmpty());
+  CHECK(t.V("C1").str() == "c");
 }

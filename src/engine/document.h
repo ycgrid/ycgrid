@@ -590,6 +590,9 @@ class Document : public formula::SheetResolver {
   // ---- Dynamic arrays ----
   // the spill range or array formula covering (r,c): its anchor and range; false when none
   bool SpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c, Rect* rect) const;
+  // (r, c) is a cell of an array other than its anchor (a spill's or a Ctrl+Shift+Enter array's): its anchor, through
+  // the tile index
+  bool ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const;
 
   // ---- Formatting ----
   // marks_used: the cells formatted are used though the format is what they had (Excel); off where Excel's own
@@ -1687,9 +1690,6 @@ class Document : public formula::SheetResolver {
   bool LivePart(int32_t sheet, Rect* rect) const;
   // (r, c) is a cell of an array (a spill) whose anchor is in cycle_block_ (*anchor: it)
   bool CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* anchor) const;
-  // (r, c) is a cell of an array other than its anchor (a spill's or a Ctrl+Shift+Enter array's): its anchor, through
-  // the tile index
-  bool ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const;
   // a cell of rect is in cycle_block_ (*first: it)
   bool CycleBlockedIn(uint32_t sheet, const Rect& rect, uint64_t* first) const;
   bool stale_hit_ = false;               // the formula being calculated read a pending cell as it shows (only_sheet_)

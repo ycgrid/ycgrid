@@ -110,6 +110,12 @@ void ApplyLifting(std::vector<FuncInfo>& list) {
       list[it->second].lift_rest = l.rest;
     }
   }
+  // the Analysis ToolPak functions measured to refuse a range of several cells where a value goes (feature walk f6-6;
+  // ISOWEEKNUM, GCD, DAYS, DATEDIF and EFFECT take ranges, measured too)
+  for (const char* name : {"EDATE", "EOMONTH", "WORKDAY", "WORKDAY.INTL", "NETWORKDAYS", "NETWORKDAYS.INTL", "YEARFRAC", "WEEKNUM",
+                           "MROUND", "QUOTIENT", "ISEVEN", "ISODD", "DEC2BIN", "CONVERT"}) {
+    if (auto it = idx.find(name); it != idx.end()) list[it->second].range_value = true;
+  }
 }
 
 const Registry& Reg() {

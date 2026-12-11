@@ -246,8 +246,19 @@ def _to_wire(v: Any) -> Any:
     if isinstance(v, Range):
         return v.Value
     if hasattr(v, "item") and not hasattr(v, "__len__"):
-        return v.item()  # numpy scalars
+        return _numpy_time(v).item()  # numpy scalars
     return str(v)
+
+
+def _numpy_time(a):
+    """numpy datetime64 / timedelta64 of any unit in microseconds, so tolist / item give datetime / timedelta: in
+    nanoseconds they gave an int (1.7E+18) whenever a time had digits past the microsecond (feature walk f14-18)."""
+    kind = getattr(getattr(a, "dtype", None), "kind", "")
+    if kind == "M":
+        return a.astype("datetime64[us]")
+    if kind == "m":
+        return a.astype("timedelta64[us]")
+    return a
 
 
 def _formula_number_text(x) -> str:
@@ -276,7 +287,7 @@ def _to_wire_2d(value: Any, rows: int, cols: int):
     """Value to write -> 2D list (scalars fill the range; 1D is one row, like Excel; any other iterable except text,
     bytes and dicts is read like a list, so generators and ranges work)."""
     if hasattr(value, "tolist") and hasattr(value, "ndim"):
-        value = value.tolist()
+        value = _numpy_time(value).tolist()
     if not isinstance(value, (list, tuple, str, bytes, dict)) and hasattr(value, "__iter__"):
         value = [list(x) if (not isinstance(x, (list, tuple, str, bytes, dict)) and hasattr(x, "__iter__")) else x for x in value]
     if isinstance(value, (list, tuple)):
@@ -7039,7 +7050,7 @@ class _ListObjects:
             if isinstance(sel, Range) and sel.Worksheet._id == self._sheet and not sel._one_cell():
                 rng, as_selected = sel, {"as_selected": True}
             else:
-                rng = ActiveCell._list_region()
+                rng, as_selected = ActiveCell._list_region(), {"as_listed": True}  # without a last row of totals
         elif isinstance(Source, str):
             rng = _make_range(self._sheet, Source, None)
         else:
@@ -7590,6 +7601,13 @@ class Worksheet:
         return ws
 
     def Move(self, Before=None, After=None):  # noqa: N802,N803
+        # before or after itself: the order doesn't change, and nothing moves (Excel 16, measured 2026-12-10: a 3D
+        # reference over it keeps it; feature walk f9-45 dropped it from M1a:M1b)
+        target = Before if Before is not None else After
+        if target is not None and getattr(target, "_id", None) == self._id:
+            if self.Visible == xlSheetVisible:
+                self.Activate()
+            return
         if Before is not None:
             index = Before.Index - 1
             if self.Index < Before.Index:
@@ -7837,7 +7855,7 @@ def _resolve_ref(sheet_id, part: str, all_areas=None):
             got = [_resolve_ref(sheet_id, x) for x in rest.split(":")]
             if all(g[0] == got[0][0] for g in got):
                 return got[0][0], (min(g[1][0] for g in got), min(g[1][1] for g in got), max(g[1][2] for g in got), max(g[1][3] for g in got))
-        n = _rq("names.resolve", name=rest, sheet=sheet_id)
+        n = _rq("names.resolve", name=rest, sheet=sheet_id, at_a1=True)  # Range("name") reads it from A1 (Excel 16)
         if not n:
             raise ApplicationDefinedError(f"Invalid address or name: {part.strip()}") from None
         if all_areas is not None and n.get("areas"):
@@ -9253,6 +9271,9 @@ class Range:
     def IndentLevel(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
+        # 0 to 250 (Excel 16, measured 2026-12-10: 250 reads 250, 251 raises; feature walks f7-6, f7-21 cut it to 15)
+        if not 0 <= int(v) <= 250:
+            raise ApplicationDefinedError("Unable to set the IndentLevel property of the Range class: an indent is from 0 to 250")
         # several cells (a merged cell is one) are indented as a block: every one becomes Left-aligned, Right ones too
         block = self._cell_count() > 1
         if block and len(self._areas) == 1:
@@ -9263,8 +9284,8 @@ class Range:
         self._style(indent=int(v), **({"indent_block": True} if block else {}))
 
     def InsertIndent(self, InsertAmount):  # noqa: N802,N803
-        """Add InsertAmount (may be negative) to the indent level (0..15)."""
-        self.IndentLevel = max(0, min(15, int(self.IndentLevel or 0) + int(InsertAmount)))
+        """Add InsertAmount (may be negative) to the indent level (0..250)."""
+        self.IndentLevel = max(0, min(250, int(self.IndentLevel or 0) + int(InsertAmount)))
 
     @property
     def ReadingOrder(self):  # noqa: N802
@@ -10907,6 +10928,7 @@ class _DisplayFormat:
 
     def __init__(self, rng):
         self._dr = _DisplayRange(rng)
+        self._rng = rng
 
     def _d(self):
         return self._dr._style_get()
@@ -10925,7 +10947,9 @@ class _DisplayFormat:
 
     @property
     def NumberFormat(self):  # noqa: N802
-        return self._d()["numfmt"]
+        # the cell's own format, though a conditional format shows the value in another (Excel 16, measured 2026-12-10:
+        # a rule's 0.0;(0.0) over A2 reads General; feature walk f8-28 read the rule's)
+        return self._rng.NumberFormat
 
     NumberFormatLocal = NumberFormat
 
@@ -11005,13 +11029,20 @@ class Font(_StyleObj):
 
     @property
     def Size(self):  # noqa: N802
-        return self._g()["font_size"]
+        v = self._g()["font_size"]
+        # kept in steps of 0.05 point, as Excel reads them (10.33 is 10.35, 1.3 is 1.3, not 1.2999999523162842)
+        return round(round(v * 20) / 20, 2) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
 
     @Size.setter
     def Size(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(font_size=float(v))
+        # 1 to 409 points (Excel 16, measured 2026-12-10: 0.5, 410, 500 and 1E+9 raise "Unable to set the Size property of
+        # the Font class"; feature walks f14-13, f7-21 took 1E+9 and grew the row past the screen)
+        x = float(v)
+        if not 1 <= x <= 409:
+            raise ApplicationDefinedError("Unable to set the Size property of the Font class: a font size is from 1 to 409")
+        self._s(font_size=round(x * 20) / 20)
 
     @property
     def Bold(self):  # noqa: N802

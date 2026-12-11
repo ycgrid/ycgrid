@@ -83,9 +83,16 @@ TEST_CASE("Scenarios: show and summary") {
   const uint32_t rep = t.d.ScenarioSummary(sh, {CellPos{1, 0}}, &err);
   REQUIRE(rep);
   t.d.Recalc();
-  CHECK(t.d.GetValue(rep, 4, 2).AsDouble() == 100);   // current value of $A$1
-  CHECK(t.d.GetValue(rep, 4, 3).AsDouble() == 500);   // High
-  CHECK(t.d.GetValue(rep, 6, 4).AsDouble() == 20);    // result $A$2 under Low
+  // Excel's layout (measured 2026-12-10, feature walk f12-3): $A$1 in C6, its current value in D6, High in E6, Low in
+  // F6; Result Cells: in B7, $A$2 in C8; the title in B2, Current Values: in D3
+  CHECK(t.d.GetValue(rep, 1, 1).str() == "Scenario Summary");
+  CHECK(t.d.GetValue(rep, 2, 3).str() == "Current Values:");
+  CHECK(t.d.GetValue(rep, 5, 2).str() == "$A$1");
+  CHECK(t.d.GetValue(rep, 5, 3).AsDouble() == 100);   // current value of $A$1
+  CHECK(t.d.GetValue(rep, 5, 4).AsDouble() == 500);   // High
+  CHECK(t.d.GetValue(rep, 7, 2).str() == "$A$2");
+  CHECK(t.d.GetValue(rep, 7, 5).AsDouble() == 20);    // result $A$2 under Low
+  CHECK(t.d.S(rep)->rows->IsHidden(3));               // no comments: their row is hidden
   CHECK(t.N("A1", sh) == 100);                        // left as it was
   auto res = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
   REQUIRE(res.ok);

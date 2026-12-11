@@ -494,13 +494,17 @@ class Parser {
         lhs = std::move(n);
         continue;
       }
-      if (op == ":" && lhs.kind == NK::Ref && rhs.kind == NK::Ref && !lhs.ref.is_range && !rhs.ref.is_range &&
+      // a spill on the left is the range operator, from the spill to the other end (E1#:G5, E1#:F1#), kept as two
+      // references; one on the right only follows the whole range (A1:F1# is #REF!, no anchor) and keeps its # there
+      // (Excel 16, measured 2026-12-10; feature walk f6-7 moved the # or dropped it)
+      if (op == ":" && lhs.kind == NK::Ref && rhs.kind == NK::Ref && !lhs.ref.is_range && !rhs.ref.is_range && !lhs.ref.spill &&
           (rhs.ref.sheet == -1 || rhs.ref.sheet == lhs.ref.sheet)) {
         // A1:B2 -> one range reference
         Node n = std::move(lhs);
         n.ref.is_range = true;
         n.ref.r1 = rhs.ref.r0;
         n.ref.c1 = rhs.ref.c0;
+        n.ref.spill = rhs.ref.spill;
         if (!r1c1_) Normalize(n.ref);
         lhs = std::move(n);
         continue;
@@ -1747,11 +1751,13 @@ std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetReso
   if (eq) body.remove_prefix(1);
   ParseResult pr = Parse(body, CellPos{0, 0}, sheets, false, true);
   if (!pr.ok) return std::string(text);
+  // written back whenever it holds a reference: Excel keeps the formula it read, so a sheet named like a cell is quoted
+  // ('N1'!$A$2:$A$4: Excel 16, measured 2026-12-10; feature walk f9-16 kept =N1!$A$2:$A$4 as typed)
   bool any = false;
   ForEachRef(pr.root, [&](RefSpec& r) {
+    any = true;
     if (r.sheet != -1 || r.bad) return;
     r.sheet = sheet;
-    any = true;
   });
   if (!any) return std::string(text);
   return (eq ? "=" : "") + ToA1(pr.root, CellPos{0, 0}, sheets, true);

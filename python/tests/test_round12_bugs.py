@@ -865,6 +865,196 @@ class Round12Test(unittest.TestCase):
         self.assertEqual([ws.Range(f"B{r}").Value for r in range(2, 7)], [3, 2, 1, 5, 4])
         self.assertEqual([ws.Range(f"A{r}").Value for r in range(2, 7)], ["b", "a", "c", "a", "d"])
 
+    def test_a_font_size_is_from_1_to_409_in_steps_of_a_twentieth(self):
+        # feature walks f14-13, f7-21: Excel 16 (measured 2026-12-10) raises for 0.5, 410 and 1E+9 and keeps the size it
+        # had; 1.3 reads 1.3 and 10.33 reads 10.35. YCGrid took 1E+9 (the row grew past the screen) and read float noise
+        import yc
+
+        ws = self.ws
+        ws.Range("A1").Value = "x"
+        for bad in (0.5, 0, -1, 410, 1e9):
+            with self.assertRaises(yc.YcError, msg=bad):
+                ws.Range("A1").Font.Size = bad
+        self.assertEqual(ws.Range("A1").Font.Size, 11)
+        for given, read in ((1, 1), (409, 409), (1.3, 1.3), (10.33, 10.35)):
+            ws.Range("A1").Font.Size = given
+            self.assertEqual(ws.Range("A1").Font.Size, read, given)
+        ws.Range("A1").Font.Size = 11
+
+    def test_an_indent_goes_up_to_250(self):
+        # feature walks f7-6, f7-21: Excel 16 (measured 2026-12-10) reads 250 back and raises for 251; YCGrid cut it to 15
+        import yc
+
+        ws = self.ws
+        ws.Range("A1").Value = "x"
+        ws.Range("A1").IndentLevel = 250
+        self.assertEqual(ws.Range("A1").IndentLevel, 250)
+        with self.assertRaises(yc.YcError):
+            ws.Range("A1").IndentLevel = 251
+        self.assertEqual(ws.Range("A1").IndentLevel, 250)
+        ws.Range("A1").IndentLevel = 2
+        self.assertEqual(ws.Range("A1").IndentLevel, 2)
+
+    def test_every_cell_of_an_array_formula_has_the_formula(self):
+        # feature walk f11-16: Excel 16 (measured 2026-12-10) reads HasFormula True for every cell of {=B2:B4*2}; YCGrid
+        # read False past the first, and a macro clearing the cells without formulas cleared part of the array
+        ws = self.ws
+        ws.Range("B2:B4").Value = [[1], [2], [3]]
+        ws.Range("G1:G3").FormulaArray = "=B2:B4*2"
+        self.assertEqual([ws.Range(f"G{r}").HasFormula for r in (1, 2, 3)], [True, True, True])
+        self.assertTrue(ws.Range("G1:G3").HasFormula)
+        ws.Range("I1").Formula2 = "=SEQUENCE(3)"
+        self.assertEqual([ws.Range(f"I{r}").HasFormula for r in (1, 2)], [True, False])
+
+    def test_a_nanosecond_numpy_time_is_written_as_a_date(self):
+        # feature walk f14-18: datetime64[ns] with digits past the microsecond went as an int, 1.70407E+18 in General;
+        # it is written as the date and time (to the microsecond), as a [us] array and write_frame write it
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        ws = self.ws
+        a = np.array(["2024-01-01T09:30:00.123456789"], "datetime64[ns]")
+        ws.Range("A1").Value = a.reshape(1, 1)
+        ws.Range("B1").Value = np.datetime64("2024-01-01T09:30:00.123456789")
+        for cell in ("A1", "B1"):
+            v = ws.Range(cell).Value2
+            self.assertAlmostEqual(v, 45292 + (9.5 * 3600 + 0.123456) / 86400, places=9, msg=cell)
+
+    def test_a_name_on_a_sheet_named_like_a_cell_reads_quoted(self):
+        # feature walk f9-16: Excel 16 (measured 2026-12-10) reads ='N1'!$A$2:$A$4 back; YCGrid kept =N1!$A$2:$A$4
+        from yc import excel
+
+        ws = excel.Worksheets.Add(After=self.ws)
+        ws.Name = "N1"
+        try:
+            excel.ActiveWorkbook.Names.Add(Name="nAbs_f916", RefersTo="=N1!$A$2:$A$4")
+            self.assertEqual(excel.ActiveWorkbook.Names("nAbs_f916").RefersTo, "='N1'!$A$2:$A$4")
+            excel.ActiveWorkbook.Names("nAbs_f916").Delete()
+        finally:
+            excel.Application.DisplayAlerts = False
+            ws.Delete()
+
+    def test_range_of_a_relative_name_reads_it_from_a1(self):
+        # feature walk f9-35: Excel 16 (measured 2026-12-10) reads Range("relM") of =Sheet!B2 (typed with A1 active) as
+        # $B$2 whatever cell is active, while RefersToRange follows the active cell; YCGrid followed it in both, and
+        # Range("relM").Value = 7 wrote F6
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Select()
+        excel.ActiveWorkbook.Names.Add(Name="relM_f935", RefersTo=f"={ws.Name}!B2")
+        ws.Range("C3").Select()
+        self.assertEqual(ws.Range("relM_f935").Address, "$B$2")
+        self.assertEqual(excel.ActiveWorkbook.Names("relM_f935").RefersToRange.Address, "$D$4")
+        ws.Range("E5").Select()
+        ws.Range("relM_f935").Value = 7
+        self.assertEqual((ws.Range("B2").Value, ws.Range("F6").Value), (7, None))
+        excel.ActiveWorkbook.Names("relM_f935").Delete()
+
+    def test_a_relative_name_keeps_the_sheet_it_was_made_on(self):
+        # feature walk f11-18: Excel 16 (measured 2026-12-10) reads RefersTo =Main!B3 for =RC[-1] made on Main's C3, and
+        # =LeftCell on another sheet's C3 reads Main's B3 (9), not that sheet's (100)
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B3").Value = 9
+        ws.Range("C3").Select()
+        excel.ActiveWorkbook.Names.Add(Name="LeftCell_f1118", RefersToR1C1="=RC[-1]")
+        self.assertEqual(excel.ActiveWorkbook.Names("LeftCell_f1118").RefersTo, f"={ws.Name}!B3")
+        other = excel.Worksheets.Add(After=ws)
+        other.Range("B3").Value = 100
+        other.Range("C3").Formula = "=LeftCell_f1118"
+        self.assertEqual(other.Range("C3").Value, 9)
+        excel.ActiveWorkbook.Names("LeftCell_f1118").Delete()
+
+    def test_a_table_around_the_active_cell_leaves_its_totals_row_out(self):
+        # feature walks f8-31, f9-31: Excel 16 (measured 2026-12-10) makes ListObjects.Add() from A1 over A1:B4, the
+        # row of =SUBTOTAL(9,B2:B4) left outside; YCGrid took it in as a data row
+        ws = self.ws
+        ws.Range("A1:B4").Value = [["Sym", "Qty"], ["a", 1], ["b", 2], ["c", 3]]
+        ws.Range("A5").Value = "Total"
+        ws.Range("B5").Formula = "=SUBTOTAL(9,B2:B4)"
+        ws.Range("A1").Select()
+        lo = ws.ListObjects.Add()
+        self.assertEqual((lo.Range.Address, lo.ShowTotals), ("$A$1:$B$4", False))
+        self.assertEqual(ws.Range("B5").Formula, "=SUBTOTAL(9,B2:B4)")
+
+    def test_deleting_every_frozen_row_keeps_one_frozen(self):
+        # feature walk f9-13: Excel 16 (measured 2026-12-10) keeps the row that moves up frozen: FreezePanes True,
+        # SplitRow 1, ScrollRow 2; YCGrid unfroze the window
+        from yc import excel
+
+        ws = self.ws
+        win = excel.ActiveWindow
+        ws.Range("A1:A10").Value = [[i] for i in range(1, 11)]
+        ws.Range("A3").Select()
+        win.FreezePanes = True
+        try:
+            ws.Rows("1:2").Delete()
+            time.sleep(0.3)
+            self.assertEqual((win.FreezePanes, win.SplitRow, win.ScrollRow), (True, 1, 2))
+        finally:
+            win.FreezePanes = False
+
+    def test_unlist_turns_a_totals_reference_without_totals_into_the_table_range(self):
+        # feature walk f9-10: Excel 16 (measured 2026-12-10) writes the whole table's range; YCGrid left tblU[#Totals]
+        ws = self.ws
+        ws.Range("A1").Value = "k"
+        ws.Range("B1").Value = "v"
+        ws.Range("A2:B4").Value = 3
+        ws.ListObjects.Add(1, ws.Range("A1:B4"), None, 1).Name = "tblU_f910"
+        ws.Range("E4").Formula = "=SUM(tblU_f910[#Totals])"
+        ws.ListObjects(1).Unlist()
+        self.assertEqual(ws.Range("E4").Formula.replace("'", ""), f"=SUM({ws.Name}!$A$1:$B$4)")
+
+    def test_moving_a_sheet_after_itself_keeps_a_3d_reference(self):
+        # feature walk f9-45: Excel 16 (measured 2026-12-10) changes nothing; YCGrid dropped the sheet from M1a:M1b
+        from yc import excel
+
+        made = []
+        try:
+            for name, v in (("M1c_f945", 100), ("M1b_f945", 10), ("M1a_f945", 1)):
+                s = excel.Worksheets.Add(After=self.ws)
+                s.Name = name
+                s.Range("A1:A4").Value = v
+                made.append(s)
+            ws = self.ws
+            ws.Range("H6").Formula = "=SUM(M1a_f945:M1b_f945!A1:A2)"
+            self.assertEqual(ws.Range("H6").Value, 22)
+            excel.Worksheets("M1a_f945").Move(After=excel.Worksheets("M1a_f945"))
+            self.assertEqual(ws.Range("H6").Formula, "=SUM(M1a_f945:M1b_f945!A1:A2)")
+            self.assertEqual(ws.Range("H6").Value, 22)
+        finally:
+            excel.Application.DisplayAlerts = False
+            for s in made:
+                s.Delete()
+
+    def test_a_spin_button_writes_its_value_when_linked(self):
+        # feature walk f12-7: Excel 16 (measured 2026-12-10) writes 4 into E1 as soon as LinkedCell is set, and 7 for a
+        # scroll bar; YCGrid left the cells empty until the first click
+        ws = self.ws
+        sp = ws.Shapes.AddFormControl(9, 100, 30, 20, 60)
+        sp.ControlFormat.Max = 10
+        sp.ControlFormat.SmallChange = 2
+        sp.ControlFormat.Value = 4
+        sp.ControlFormat.LinkedCell = "$E$1"
+        self.assertEqual(ws.Range("E1").Value, 4)
+        sb = ws.Shapes.AddFormControl(8, 140, 30, 20, 60)
+        sb.ControlFormat.Max = 50
+        sb.ControlFormat.Value = 7
+        sb.ControlFormat.LinkedCell = "$G$1"
+        self.assertEqual(ws.Range("G1").Value, 7)
+
+    def test_display_format_number_format_is_the_cells_own(self):
+        # feature walk f8-28: Excel 16 (measured 2026-12-10) reads General for A2 under a rule's 0.0;(0.0); YCGrid read
+        # the rule's format
+        ws = self.ws
+        ws.Range("A1:A4").Value = [[1.5], [-2.25], [1000], [0]]
+        fc = ws.Range("A1:A4").FormatConditions.Add(Type=1, Operator=6, Formula1="0")
+        fc.NumberFormat = "0.0;(0.0)"
+        self.assertEqual(ws.Range("A2").DisplayFormat.NumberFormat, "General")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

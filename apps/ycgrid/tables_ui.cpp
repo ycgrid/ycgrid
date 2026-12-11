@@ -106,35 +106,6 @@ const model::AutoFilter* FreeAutoFilter(const model::Sheet& sh) {
   return &af;
 }
 
-// Create Table's proposal leaves out a last row of totals: a cell there whose formula is one function of cells above
-// it in its own column (Excel 16, measured by Ctrl+T 2026-11-29 under data in B2:B6: =SUM(B2:B6), =AVERAGE(B2:B6),
-// =SUBTOTAL(9,B2:B6), =COUNT(B2:B6), =SUM(B2), =SUM(B1:B6) and =SUM(B2:B3,B5) in B7 leave row 7 out, wherever the
-// active cell is; =B2*2, =B2+B3, =MAX(B2:B6)+1, =SUM(C2:C6), =SUM(H1:H3), a number or a text keep it, and so does a
-// row after it). YCGrid proposed the whole region and the totals row became a data row of the table
-bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::Sheet& sh, const Rect& r) {
-  if (r.Rows() < 3) return false;
-  const uint32_t last = r.r1;
-  for (uint32_t c = r.c0; c <= r.c1 && c - r.c0 < 16384; ++c) {
-    if (!sh.GetFormula(last, c)) continue;
-    const std::string text = engine::FormulaTextOf(wb, sheet, last, c);
-    formula::ParseResult pr = formula::Parse(std::string_view(text).substr(!text.empty() && text[0] == '=' ? 1 : 0), core::CellPos{last, c}, nullptr);
-    if (!pr.ok || pr.root.kind != formula::NK::Func) continue;
-    bool any = false, above = true;
-    formula::ForEachRef(pr.root, [&](formula::RefSpec& ref) {
-      any = true;
-      if (ref.sheet != -1 || ref.sheet2 != -1 || ref.bad || ref.whole_cols || ref.whole_rows || ref.spill) {
-        above = false;
-        return;
-      }
-      const int64_t c0 = ref.c0.Resolve(c), c1 = ref.is_range ? ref.c1.Resolve(c) : c0;
-      const int64_t r0 = ref.r0.Resolve(last), r1 = ref.is_range ? ref.r1.Resolve(last) : r0;
-      if (c0 != c || c1 != c || std::max(r0, r1) >= int64_t{last}) above = false;
-    });
-    if (any && above) return true;
-  }
-  return false;
-}
-
 // Insert -> Table / Format as Table: the Create Table dialog for the current region
 void OpenCreate(AppState& s, const std::string& style) {
   const model::Sheet* sh = s.FocusSheet();
@@ -148,7 +119,7 @@ void OpenCreate(AppState& s, const std::string& style) {
   Rect r = SelRect(s);
   if (r.IsCell()) {
     r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
-    if (LastRowIsTotals(s.snap->wb, s.focus_sheet, *sh, r)) r.r1 -= 1;
+    if (engine::LastRowIsTotals(s.snap->wb, s.focus_sheet, *sh, r)) r.r1 -= 1;
   }
   TablesUi& u = T();
   std::snprintf(u.range, sizeof(u.range), "%s", RangeText(r).c_str());

@@ -2092,9 +2092,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         return MV::Bool(true);
       }
       const MV* props = p.Get("props");
-      std::string linked, value;
+      std::string linked, value, was_linked;
       bool write_linked = false;
       d.UpdateControl(sheet, id, [&](Control& x) {
+        was_linked = x.linked_cell;
         if (props) ApplyControl(x, *props);
         if (props && (props->Has("value") || props->Has("list_index")) && (!x.linked_cell.empty() || x.form)) {
           write_linked = true;
@@ -2108,6 +2109,8 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
           if (x.id == id) index = x.list_index;
         }
         ApplyControlValue(d, sheet, id, value, index);
+      } else {
+        WriteNewlyLinked(d, sheet, id, was_linked);
       }
       d.ForeignWrite();
       for (const auto& x : *d.S(sheet)->controls) {

@@ -28,6 +28,9 @@ core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& s, ui
 // whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
 // rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);
+// Create Table's proposal (and ListObjects.Add without a Source) leaves out a last row of totals: a cell there whose
+// formula is one function of cells above it in its own column
+bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::Sheet& s, const core::Rect& r);
 // AutoFormat As You Type's link for typed text, "" when it isn't an address (Excel 16, measured by keys): http://,
 // https://, ftp:// followed by a host (a "/" added when there is no path), www. (http:// in front), mailto:, and
 // text with one @ (mailto: in front); nothing with a space or a line break in it

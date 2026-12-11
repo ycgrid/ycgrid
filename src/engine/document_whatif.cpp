@@ -407,44 +407,55 @@ uint32_t Document::ScenarioSummary(uint32_t sheet, const std::vector<core::CellP
   const uint32_t out = AddSheet("Scenario Summary", index);
   auto set = [&](uint32_t r, uint32_t c, const Value& v) { SetValue(out, r, c, v, kSrcUser); };
   auto text = [&](uint32_t r, uint32_t c, const std::string& t) { set(r, c, Value::String(t)); };
-  text(0, 1, "Scenario Summary");
-  text(2, 2, "Current Values:");
-  for (size_t k = 0; k < scs.size(); ++k) text(2, static_cast<uint32_t>(3 + k), scs[k].name);
-  text(3, 1, "Changing Cells:");
-  uint32_t row = 4;
+  // Excel's layout (Excel 16, measured 2026-12-10: the title in B2, Current Values: in D3 and the scenarios' names beside
+  // it, their comments in row 4 (hidden when none), Changing Cells: in B5, each cell's address in column C with its
+  // values from column D, then Result Cells:, and the notes under them; feature walk f12-3 was a row up and a column left)
+  text(1, 1, "Scenario Summary");
+  text(2, 3, "Current Values:");
+  bool comments = false;
+  for (size_t k = 0; k < scs.size(); ++k) {
+    text(2, static_cast<uint32_t>(4 + k), scs[k].name);
+    if (!scs[k].comment.empty()) {
+      text(3, static_cast<uint32_t>(4 + k), scs[k].comment);
+      comments = true;
+    }
+  }
+  if (!comments) HideRows(out, 3, 3, true);
+  text(4, 1, "Changing Cells:");
+  uint32_t row = 5;
   for (size_t i = 0; i < cells.size(); ++i, ++row) {
-    text(row, 1, core::CellA1(cells[i].row, cells[i].col, true, true));
-    set(row, 2, current[i]);
+    text(row, 2, core::CellA1(cells[i].row, cells[i].col, true, true));
+    set(row, 3, current[i]);
     for (size_t k = 0; k < scs.size(); ++k) {
       Value v;
       for (size_t j = 0; j < scs[k].cells.size(); ++j) {
         if (scs[k].cells[j].row == cells[i].row && scs[k].cells[j].col == cells[i].col) v = scs[k].values[j];
       }
-      set(row, static_cast<uint32_t>(3 + k), v);
+      set(row, static_cast<uint32_t>(4 + k), v);
     }
   }
   if (!results.empty()) {
     text(row++, 1, "Result Cells:");
     for (size_t i = 0; i < results.size(); ++i, ++row) {
-      text(row, 1, core::CellA1(results[i].row, results[i].col, true, true));
-      set(row, 2, current_results[i]);
-      for (size_t k = 0; k < scs.size(); ++k) set(row, static_cast<uint32_t>(3 + k), res[k][i]);
+      text(row, 2, core::CellA1(results[i].row, results[i].col, true, true));
+      set(row, 3, current_results[i]);
+      for (size_t k = 0; k < scs.size(); ++k) set(row, static_cast<uint32_t>(4 + k), res[k][i]);
     }
   }
-  text(row + 1, 1, "Notes: Current Values column represents values of changing cells at");
-  text(row + 2, 1, "time Scenario Summary Report was created. Changing cells for each");
-  text(row + 3, 1, "scenario are highlighted in gray.");
+  text(row, 1, "Notes: Current Values column represents values of changing cells at");
+  text(row + 1, 1, "time Scenario Summary Report was created. Changing cells for each");
+  text(row + 2, 1, "scenario are highlighted in gray.");
   // header style
-  ModifyStyle(out, Rect{2, 1, 2, static_cast<uint32_t>(2 + scs.size())}, [](model::Style& x) {
+  ModifyStyle(out, Rect{2, 1, 2, static_cast<uint32_t>(3 + scs.size())}, [](model::Style& x) {
     x.bold = true;
     x.fill_color = 0xFF808080;
     x.font_color = 0xFFFFFFFF;
   });
-  ModifyStyle(out, Rect{0, 1, 0, 1}, [](model::Style& x) {
+  ModifyStyle(out, Rect{1, 1, 1, 1}, [](model::Style& x) {
     x.bold = true;
     x.font_size = 14;
   });
-  ModifyStyle(out, Rect{4, 3, 3 + static_cast<uint32_t>(cells.size()), static_cast<uint32_t>(2 + scs.size())}, [](model::Style& x) { x.fill_color = 0xFFD9D9D9; });
+  ModifyStyle(out, Rect{5, 4, 4 + static_cast<uint32_t>(cells.size()), static_cast<uint32_t>(3 + scs.size())}, [](model::Style& x) { x.fill_color = 0xFFD9D9D9; });
   return out;
 }
 
