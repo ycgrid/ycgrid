@@ -831,6 +831,7 @@ class ProtectionRequestTest(RequestShapeTest):
         from yc import rules
 
         self.reply = {"on": True}
+        self.replies["protect.get"] = {"on": False}  # an unprotected sheet: code may filter it
         rules.range_autofilter(excel.Range._from(1, [(0, 0, 5, 2)]), 2, 0x00FFFF, excel.xlFilterCellColor)
         self.assertEqual(self.sent[-1][1]["kind"], 4)
         self.assertEqual(self.sent[-1][1]["color"], 0xFFFFFF00)

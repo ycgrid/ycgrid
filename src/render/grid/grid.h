@@ -51,8 +51,12 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y);
 
 // Excel's column width units: characters of the default font (7 px each) plus 5 px of padding; 8.43 = 64 px.
 // The Column Width dialog, the border-drag tip and Python's Range.ColumnWidth all convert with these.
-inline double ColPxToChars(int32_t px) { return px <= 5 ? 0.0 : (px - 5) / 7.0; }
-inline int32_t CharsToColPx(double chars) { return chars <= 0 ? 0 : static_cast<int32_t>(chars * 7.0 + 5.0 + 0.5); }
+// a column narrower than one character is 12 pixels a character, the digit's 7 and the 5 of padding (Excel's rule:
+// ColumnWidth = 0.5 reads 0.5, Excel 16 measured 2026-12-10; feature walk f2-4 read 0.5714)
+inline double ColPxToChars(int32_t px) { return px <= 0 ? 0.0 : px < 12 ? px / 12.0 : (px - 5) / 7.0; }
+inline int32_t CharsToColPx(double chars) {
+  return chars <= 0 ? 0 : chars < 1 ? static_cast<int32_t>(chars * 12.0 + 0.5) : static_cast<int32_t>(chars * 7.0 + 5.0 + 0.5);
+}
 
 struct ScrollAxis {
   int64_t first = 0;   // first visible row / column of the scrollable pane

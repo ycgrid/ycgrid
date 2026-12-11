@@ -64,7 +64,7 @@ class ObjectModelRound4Test(unittest.TestCase):
         self.assertIsNone(ws.Range("A1:C1").MergeCells)  # some cells merged, some not: Excel's Null (it read True)
         self.assertFalse(ws.Range("D1:E2").MergeCells)
         ws.Range("D1:E1").Merge()
-        self.assertTrue(excel_union(ws, "A1:B2", "D1:E1").MergeCells)
+        self.assertIsNone(excel_union(ws, "A1:B2", "D1:E1").MergeCells)  # two merged areas: Null (Excel 16, measured 2026-12-10, f2-2)
         ws.Range("A1:C1").MergeCells = None  # read back: nothing changes
         self.assertTrue(ws.Range("A1:B2").MergeCells)
 

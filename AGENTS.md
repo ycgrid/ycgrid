@@ -1866,6 +1866,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `pid`), never as "an instance that wasn't there before": Workbooks.Add took a YCGrid another script started at that
   moment, and Workbooks.OpenText wrote its file into it (two gaps_fuzz runs side by side found it; `Open` matches its
   file).
+- A public member YCGrid's own code also calls is changed for both readers: `Address(External=True)` made Excel's
+  `[Book1]Sheet1!$A$1` (feature walk f1-11), and every chart, PivotTable source, Consolidate and worksheet function
+  that passed a range as that text broke (34 jobs of a replay). Internal callers ask for what they need
+  (`External="sheet"`): grep the member's callers before changing what it returns.
 - A member that writes and reads a place uses one origin both ways: `Chart.Shapes.AddLine` took points from the
   chart's corner and `Shape.Left` read them from the sheet's, so the line "moved" when the chart did (Excel 16 reads
   the chart's, measured). Frozen panes and split panes are numbered differently by Excel (measured both): a rule

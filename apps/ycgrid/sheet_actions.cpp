@@ -788,6 +788,9 @@ bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int mo
 namespace {
 // Ctrl+Enter over whole arrays entered with Ctrl+Shift+Enter replaces them, over a large selection too
 void ClearWholeArrays(Document& d, uint32_t sheet, const std::vector<Rect>& areas) {
+  // a whole table under the entry goes too, as when it is cleared (Excel 16, measured by keys 2026-12-10: 7 Ctrl+Entered
+  // over A1:D6, a table, leaves 24 sevens and no table; part of it, header included, keeps it; feature walk f5-3)
+  for (const Rect& a : areas) d.ClearTablesIn(sheet, a);
   const model::Sheet* as = d.S(sheet);
   if (!as || as->spills->empty()) return;
   std::vector<Rect> whole;
@@ -1299,7 +1302,26 @@ void SelectSpecial(AppState& s, int kind, int values) {
       within.c1 = std::min(within.c1, corner.col);
     }
   }
-  std::vector<Rect> areas = engine::SpecialCells(*sh, within, sk, values);
+  std::vector<Rect> areas;
+  if (view.sel.areas.size() > 1) {
+    // several areas: every one is searched, in Excel's order, a one-cell area as that cell (Excel 16, measured
+    // 2026-12-10 through ExecuteMso: Formulas over A1:D1,D3:D4 gives D3:D4, Constants over A1:A2,C1:D2 A1:A2,D1,C1:C2;
+    // feature walk f4-5 searched the active area alone and said "No cells were found.")
+    core::CellPos corner{};
+    const bool clip = !rules && engine::SearchCorner(*sh, &corner);
+    for (Rect a : render::AreasInExcelOrder(view.sel)) {
+      if (clip) {
+        if (a.r0 > corner.row || a.c0 > corner.col) continue;
+        a.r1 = std::min(a.r1, corner.row);
+        a.c1 = std::min(a.c1, corner.col);
+      }
+      std::vector<Rect> part = engine::SpecialCells(*sh, a, sk, values);
+      areas.insert(areas.end(), part.begin(), part.end());
+      if (areas.size() > 10000) break;
+    }
+  } else {
+    areas = engine::SpecialCells(*sh, within, sk, values);
+  }
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
@@ -2121,7 +2143,9 @@ void ClearSelection(AppState& s, int what) {
     for (const uint32_t g : group) {
       for (const Rect& a : areas) {
         if (what != 1) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
-        if (what != 1) d.ClearFilterIn(g, a);  // and an AutoFilter whose header is
+        // and an AutoFilter whose whole header row is, Clear Formats too (Excel 16, measured 2026-12-10 through ExecuteMso:
+        // A1:D1 of a filtered A1:D6 turns the filter off and shows its rows, A1:B6 keeps it; feature walk f4-8)
+        d.ClearFilterIn(g, a);
         if (what == 0) d.ClearContents(g, a);
         else if (what == 1) d.ClearFormats(g, a);
         else d.ClearAll(g, a, engine::kSrcUser, /*everything=*/true);
@@ -2587,7 +2611,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto numeric = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsNumeric() && !(total_of(r, c) & not_numbers); };
   // a sheet whose AutoFilter hides rows: every AutoSum on it is a SUBTOTAL, a row's total and one away from the list too
   // (Excel 16, measured by keys 2026-12-01: E3 beside A1:D6 is =SUBTOTAL(9,B3:D3), G10 under typed G8:G9 =SUBTOTAL(9,G8:G9))
-  const int sub = f == "SUM" ? 9 : f == "AVERAGE" ? 1 : f == "COUNT" ? 2 : f == "MAX" ? 4 : f == "MIN" ? 5 : 0;
+  // (Sum only: Average, Count Numbers, Max and Min there write the plain function, =AVERAGE(B2:B6) over a filtered B2:B6;
+  // Excel 16, measured 2026-12-10 through ExecuteMso, feature walk f4-2)
+  const int sub = f == "SUM" ? 9 : 0;
   const bool filtering = sub && sh->autofilter->on && !sh->autofilter->hidden.empty();
   auto call = [f, sub, filtering](const std::string& range) {
     return filtering ? "SUBTOTAL(" + std::to_string(sub) + "," + range + ")" : f + "(" + range + ")";
@@ -3212,7 +3238,8 @@ void SortDataRange(AppState& s, bool descending, const DataRange& t) {
     if (in_filter) d.SetFilterSort(sheet, {model::SortLevel{key - a.c0, descending}});
     else if (table) d.SetTableFilterSort(sheet, table, {model::SortLevel{key - a.c0, descending}});  // a table's own filter
   });
-  if (!t.table && !in_filter) render::SelectRange(s.FocusView(), a);
+  // the selection stays: Sort A to Z from B4 of a list leaves B4 selected (Excel 16, measured 2026-12-10 through
+  // ExecuteMso; feature walk f4-6 selected the list); the Sort Warning's Expand selects the list itself
 }
 
 void SplitWindow(AppState& s) {
@@ -3292,8 +3319,15 @@ void FreezePanes(AppState& s, int kind) {
     v.frozen_left = static_cast<uint32_t>(std::min<int64_t>(v.h.first, c));
     v.freeze_rows = r - v.frozen_top;
     v.freeze_cols = c - v.frozen_left;
-    v.v.first = r;
-    v.h.first = c;
+    // from the window's top-left cell it freezes at the window's middle, as View > Split does (Excel 16, measured
+    // 2026-12-10 through ExecuteMso: A1 gives SplitRow 20, SplitColumn 9 in its window; feature walk f4-16 froze nothing
+    // and said "Panes frozen")
+    if (v.freeze_rows == 0 && v.freeze_cols == 0) {
+      v.freeze_rows = static_cast<uint32_t>(std::max<int64_t>(1, v.vis_rows / 2));
+      v.freeze_cols = static_cast<uint32_t>(std::max<int64_t>(1, v.vis_cols / 2));
+    }
+    v.v.first = v.frozen_top + v.freeze_rows;
+    v.h.first = v.frozen_left + v.freeze_cols;
   }
   s.SetStatus(TR("Panes frozen"));
 }
@@ -3452,7 +3486,7 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
   constexpr size_t npos = std::string::npos;
   std::vector<size_t> ph;  // digit placeholders (0 # ?) outside quotes, brackets and escapes
   size_t dot = npos, exp = npos, dash_end = npos;
-  bool skip = false, fill = false, digits = false;
+  bool skip = false, digits = false;
   for (size_t i = 0; i < sec.size(); ++i) {
     const char ch = sec[i];
     if (ch == '"') {
@@ -3467,7 +3501,6 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
       continue;
     }
     if (ch == '*') {  // the fill character follows
-      fill = true;
       ++i;
       continue;
     }
@@ -3506,17 +3539,9 @@ std::string ShiftSectionDecimals(std::string sec, int delta) {
     if (ch == '.' && dot == npos && exp == npos) dot = i;
   }
   if (skip) return sec;
-  if (!digits && dash_end != npos) {
-    // accounting's zero section ("-"??): one ? per decimal
-    size_t last_q = npos;
-    for (size_t p : ph) {
-      if (p > dash_end) last_q = p;
-    }
-    if (last_q == npos && !fill) return sec;  // a plain "-" (#,##0.00;-#,##0.00;"-") stays
-    if (delta > 0) sec.insert((last_q != npos ? last_q : dash_end) + 1, "?");
-    else if (last_q != npos) sec.erase(last_q, 1);
-    return sec;
-  }
+  // accounting's zero section ("-"??) stays as it is: only the number sections change (Excel 16, measured 2026-12-10 on
+  // US Accounting, Comma Style and Taiwan's comma code; feature walk f4-4 gave it one ? per decimal)
+  if (!digits && dash_end != npos) return sec;
   if (ph.empty()) return sec;
   const size_t last = ph.back();  // the mantissa's last placeholder
   if (delta > 0) {

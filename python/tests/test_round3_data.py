@@ -358,7 +358,7 @@ class DataRound3Test(unittest.TestCase):
         self.click("Create links to source data", wait=3)
         self.keys("k:Enter|w:8")
         self.assertEqual(dest.Range("C1").Formula.replace("'", ""), f"={src.Name}!$B$1")
-        self.assertEqual(dest.Range("C2").Formula, "=SUM(C1:C1)")
+        self.assertEqual(dest.Range("C2").Formula, "=SUM(C1)")  # one detail row: its cell, as Excel 16 writes it (f8-30)
         self.assertEqual(dest.Range("C2").Value, 7)
         self.keys("g:H1|w:2|x:Consolidate|w:6")
         self.assertIn(ref, self.labels(), "the reference list is kept with the sheet")

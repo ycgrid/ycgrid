@@ -32,7 +32,7 @@ def _f(v) -> str:
         return repr(v)
     s = str(v)
     if hasattr(v, "Address"):
-        return "=" + v.Address(External=True)
+        return "=" + v.Address(External="sheet")
     return s
 
 
@@ -1051,8 +1051,20 @@ def _check_dv(rule: dict):
 _TOP = {3: (True, False), 4: (False, False), 5: (True, True), 6: (False, True)}
 
 
+def refuse_code_filter(sheet: int) -> None:
+    """A protected sheet's filter isn't code's to change, AllowFiltering or not: that lets a person use the buttons. Only
+    UserInterfaceOnly lets code in (Excel 16, measured 2026-12-10: Range.AutoFilter and ShowAllData raise; feature walk
+    f9-22 filtered)."""
+    from .errors import ProtectedError
+
+    p = _rq("protect.get", sheet=sheet)
+    if p and p.get("on") and not p.get("ui_only"):
+        raise ProtectedError("You can't use this command on a protected sheet.")
+
+
 def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None, VisibleDropDown=True):
     sheet = rng._sheet
+    refuse_code_filter(sheet)
     a0 = rng._areas[0]
     # a table holding the range: its own filter (the Filter Button turned on when it is off), and without arguments its
     # Filter Button on or off; elsewhere the sheet's AutoFilter, which a table's buttons never are (Excel 16, measured
@@ -1164,11 +1176,27 @@ def _group_date(v):
 
 def _filter_rect(rng):
     a = rng._areas[0]
-    if a[0] == a[2] and a[1] == a[3]:
+    # one merged cell is one cell: the list around it (Excel 16, measured 2026-12-10: B3 of B3:C4 merged inside A1:E6
+    # filters $A$1:$E$6; feature walk f1-19 filtered B3:C6)
+    if (a[0] == a[2] and a[1] == a[3]) or rng._one_cell():
         list_ = rng._list_region()
-        if list_._areas[0] == a and rng.Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
+        g = list_._areas[0]
+        inside = a[0] <= g[0] and g[2] <= a[2] and a[1] <= g[1] and g[3] <= a[3]
+        if inside and rng.Cells(1, 1).Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
             raise ApplicationDefinedError("AutoFilter method of Range class failed: there is no data around the cell")
         return list(list_._areas[0])
+    # cells that hold nothing at all take no filter (Excel 16, measured 2026-12-10: A10:C12 under a list, or row 7 and row 9
+    # under it, raise "This can't be applied to the selected range."; feature walks f8-34, f9-29 put buttons there)
+    from . import excel
+
+    # beside a table they do (F1:F6 right of a table A1:E6, Excel 16 measured: TableEdgeTest)
+    tables = _rq("table.list", sheet=rng._sheet)
+    r1 = a[2] if a[2] < 1 << 30 else rng.Worksheet.RowLimit - 1
+    touches = any(t[0] - 1 <= r1 and a[0] <= t[2] + 1 and t[1] - 1 <= a[3] and a[1] <= t[3] + 1
+                  for t in (x["range"] for x in (tables if isinstance(tables, list) else [])
+                            if isinstance(x, dict) and "range" in x))
+    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
+        raise ApplicationDefinedError("This can't be applied to the selected range. Select a single cell in a range and try again.")
     return list(a)
 
 
@@ -1193,6 +1221,7 @@ class AutoFilter:
         return self._get()["hidden_rows"] > 0
 
     def ShowAllData(self):  # noqa: N802
+        refuse_code_filter(self._sheet)
         _rq("af.show_all", sheet=self._sheet, table=self._table)
 
     def ApplyFilter(self):  # noqa: N802

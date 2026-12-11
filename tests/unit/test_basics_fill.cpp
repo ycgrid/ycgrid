@@ -484,6 +484,21 @@ TEST_CASE("Fill Down, Fill Right and the fill handle carry data validation and n
   CHECK(t.d.S(sh)->validations->size() == 5);
 }
 
+TEST_CASE("feature walk f2-27: AutoFill without formatting carries data validation, formats only doesn't (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  model::DvRule list;
+  list.type = model::DvType::List;
+  list.formula1 = "10,20,30,40,50";
+  for (const char* a : {"B2", "B3", "B4", "D2", "D3", "D4"}) t.Set(a, "10");
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B4"), list);
+  t.d.SetValidation(sh, yctest::Doc::Range("D2:D4"), list);
+  t.d.AutoFill(sh, yctest::Doc::Range("B2:B4"), yctest::Doc::Range("B2:B6"), 4);  // xlFillValues
+  t.d.AutoFill(sh, yctest::Doc::Range("D2:D4"), yctest::Doc::Range("D2:D6"), 3);  // xlFillFormats
+  CHECK(yc::engine::FindValidation(*t.d.S(sh), 5, 1));
+  CHECK_FALSE(yc::engine::FindValidation(*t.d.S(sh), 5, 3));
+}
+
 namespace {
 
 struct BlockFill {

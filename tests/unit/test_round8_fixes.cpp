@@ -723,3 +723,108 @@ TEST_CASE("feature walk f7-2: a format with an @ and no digit, date or time make
     CHECK(t.V("D1").IsNumber());
   }
 }
+
+TEST_CASE("feature walk f3-11: Create from Selection drops what a name can't hold at a label's ends, as Excel 16") {
+  yctest::Doc t;
+  const char* labels[] = {"Price ($)", "Qty%",  "%chg",      " lead",  "trail ",        "a(b)",          "Qty (lots)",
+                          "Pr. ($)",   "$A$1",  "x?y",       "?x",     "$",             "_",             "RC",
+                          "C1",        "R2",    "C2R",       "R1C1C",  "a\xE3\x80\x80" "b", "\xC2\xA0" "a", "=NA()",
+                          "5%",        "10:30", "1/5/2026"};
+  const uint32_t n = sizeof(labels) / sizeof(labels[0]);
+  for (uint32_t i = 0; i < n; ++i) {
+    t.d.SetInput(t.sheet(), i, 0, labels[i]);
+    t.d.SetInput(t.sheet(), i, 1, "5");
+  }
+  const auto names = t.d.NamesFromSelection(t.sheet(), Rect{0, 0, n - 1, 1}, false, true, false, false);
+  std::vector<std::string> got;
+  for (const auto& d : names) got.push_back(d.name);
+  CHECK(got == std::vector<std::string>{"Price", "Qty", "chg", "lead", "trail", "a_b", "Qty__lots", "Pr.", "A_1", "x?y",
+                                        "_?x", "RC_", "_C1", "_R2", "_C2R", "_R1C1C", "a_b", "a", "_2026_1_5"});
+  std::string err;
+  for (const auto& d : names) {
+    if (d.name == "a_b" && d.refers_to.find("$B$19") != std::string::npos) continue;  // the same name again: kept as the last
+    CHECK(t.d.DefineName(d, &err));
+  }
+}
+
+TEST_CASE("feature walk f2-12: a function YCGrid doesn't know keeps the case it was typed in, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetInput(sh, 0, 0, "=foo(1)");
+  t.d.SetInput(sh, 1, 0, "=sum(1)+myFunc(2)");
+  t.d.SetInput(sh, 2, 0, "=SUMx(1)");
+  t.d.SetInput(sh, 3, 0, "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.d.GetFormulaA1(sh, 0, 0) == "=foo(1)");
+  CHECK(t.d.GetFormulaA1(sh, 1, 0) == "=SUM(1)+myFunc(2)");
+  CHECK(t.d.GetFormulaA1(sh, 2, 0) == "=SUMx(1)");
+  CHECK(t.d.GetFormulaA1(sh, 3, 0) == "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.Eval("LET(f,LAMBDA(x,x+1),F(2))") == "3");  // a LET variable is found whatever its case
+  CHECK(t.Eval("LET(Sq,LAMBDA(n,n*n),sq(5))") == "25");
+}
+
+TEST_CASE("feature walk f2-14: Find in formulas reads an array's formula in its cells and no spilled value, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "3");
+  t.Set("B3", "1");
+  t.Set("B4", "2");
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("G2:G4"), "B2:B4*2", &err));
+  t.Set("I2", "=SEQUENCE(3)");
+  CHECK(t.N("G3") == 2);
+  CHECK(t.N("I3") == 2);
+  uint32_t r = 0, c = 0;
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 6, 4, 6}, "2", 0, 6, true, false, true, true, &r, &c));  // G1:G5
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, true, &r, &c));  // H1:I5
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, false, &r, &c));     // values: I3
+  CHECK((r == 2 && c == 8));
+  REQUIRE(t.d.Find(sh, Rect{0, 6, 4, 6}, "B2:B4", 0, 6, true, false, false, true, &r, &c));  // G2's formula, then G3's
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "SEQ", 0, 7, true, false, false, true, &r, &c));
+  CHECK((r == 1 && c == 8));
+}
+
+TEST_CASE("feature walk f3-14: a first row set apart by a border, a font size or a Text format is a guessed header, as Excel 16") {
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Tk");
+    t.Set("A2", "zed");
+    t.Set("B2", "q");
+    t.Set("A3", "amy");
+    t.Set("B3", "b");
+    t.Set("A4", "bob");
+    t.Set("B4", "c");
+  };
+  const Rect list{0, 0, 3, 1};
+  auto guess = [&](yctest::Doc& t) { return yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), list); };
+  {
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(guess(t));  // nothing sets row 1 apart
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.border[yc::model::kBottom].style = yc::model::LineStyle::Thin; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.font_size = 14; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.halign = yc::model::HAlign::Center; });
+    CHECK(guess(t));
+  }
+  {  // every cell boxed alike: no header
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), list, [](yc::model::Style& st) {
+      for (int e : {yc::model::kLeft, yc::model::kTop, yc::model::kRight, yc::model::kBottom}) st.border[e].style = yc::model::LineStyle::Thin;
+    });
+    CHECK_FALSE(guess(t));
+  }
+}

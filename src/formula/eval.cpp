@@ -6,6 +6,7 @@
 #include "formula/numfmt.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -914,7 +915,9 @@ EV Evaluator::EvalNode(const Node& n) {
         omitted.push_back(k.kind == NK::Missing);
       }
       if (fn) return Invoke(*fn, args, &omitted);
-      return host_.CallUdf(n.str, args, sheet_, origin_);
+      std::string udf = n.str;  // the host knows its functions by their upper-case names
+      for (char& ch : udf) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      return host_.CallUdf(udf, args, sheet_, origin_);
     }
     case NK::Call: {
       const EV callee = Eval(n.kids[0]);

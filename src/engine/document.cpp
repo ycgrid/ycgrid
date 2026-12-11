@@ -1088,8 +1088,8 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     if (!SetFormula(sheet, r, c, text.substr(1), error, src, r1c1)) return false;
     if (table_rules) {
       // the formula's own table loses its name at once; the column's fill may wait as a step of its own
-      FillCalculatedColumn(sheet, r, c, !defer_table_growth);
-      if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+      FillCalculatedColumn(sheet, r, c, !defer_table_growth && !no_calc_fill);
+      if (defer_table_growth && !no_calc_fill && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
     }
     return true;
   }
@@ -1101,8 +1101,8 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     if (SetFormula(sheet, r, c, body, &err, src, r1c1)) {
       // a formula typed with + or - first is one typed with = (+Table1[@Total] beside the table fills the new column)
       if (table_rules) {
-        FillCalculatedColumn(sheet, r, c, !defer_table_growth);
-        if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+        FillCalculatedColumn(sheet, r, c, !defer_table_growth && !no_calc_fill);
+        if (defer_table_growth && !no_calc_fill && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
       }
       return true;
     }
@@ -2697,6 +2697,20 @@ bool Document::LivePart(int32_t sheet, Rect* rect) const {
   rect->r1 = std::min(rect->r1, only_rect_.r1);
   rect->c1 = std::min(rect->c1, only_rect_.c1);
   return true;
+}
+
+bool Document::ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const {
+  auto it = spill_tiles_.find(TileKeyOf(Key(sheet, r, c)));
+  if (it == spill_tiles_.end()) return false;
+  for (uint64_t a : it->second) {
+    auto sp = spill_anchor_.find(a);
+    if (sp == spill_anchor_.end() || !sp->second.Contains(r, c)) continue;
+    if (sp->second.r0 == r && sp->second.c0 == c) return false;  // the anchor itself
+    *anchor_r = sp->second.r0;
+    *anchor_c = sp->second.c0;
+    return true;
+  }
+  return false;
 }
 
 bool Document::CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* anchor) const {

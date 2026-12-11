@@ -286,6 +286,27 @@ void Detail(AppState& s, bool show) {
     }
     if (level <= 0) continue;
     s.engine->PostUser(show ? TR("Show Detail") : TR("Hide Detail"), [=](Document& d) { d.SetGroupCollapsed(sheet, rows, index, level, !show); });
+    // a selection in the detail hidden goes to the group's summary row (column), as Excel 16 does (measured 2026-12-10
+    // through ExecuteMso: B3 of rows 3:4 grouped over row 5 is B5, B3:C4 B5:C5; feature walk f4-17 left the active cell
+    // in a hidden row)
+    if (!show) {
+      uint32_t g0 = index, g1 = index;
+      const uint32_t last = rows ? sh->row_limit - 1 : core::kMaxCols - 1;
+      while (g0 > 0 && dim.Level(g0 - 1) >= level) --g0;
+      while (g1 < last && dim.Level(g1 + 1) >= level) ++g1;
+      const int64_t summary = after ? int64_t{g1} + 1 : int64_t{g0} - 1;
+      if (i >= g0 && i <= g1 && summary >= 0 && summary <= int64_t{last}) {
+        auto& sv = s.FocusView().sel;
+        const uint32_t to = static_cast<uint32_t>(summary);
+        for (Rect& a : sv.areas) {
+          uint32_t& a0 = rows ? a.r0 : a.c0;
+          uint32_t& a1 = rows ? a.r1 : a.c1;
+          if (a0 >= g0 && a1 <= g1) a0 = a1 = to;
+        }
+        (rows ? sv.act_r : sv.act_c) = to;
+        (rows ? sv.anc_r : sv.anc_c) = to;
+      }
+    }
     return;
   }
 }

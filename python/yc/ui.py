@@ -240,7 +240,7 @@ def _addr(v) -> str:
         return v
     addr = getattr(v, "Address", None)
     if addr is not None:
-        return addr(External=True)
+        return addr(External="sheet")
     raise ApplicationDefinedError(f"A range or an address string is required: {v!r}")
 
 

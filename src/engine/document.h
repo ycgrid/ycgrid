@@ -582,6 +582,9 @@ class Document : public formula::SheetResolver {
   const model::Table* TableAt(uint32_t sheet, uint32_t r, uint32_t c) const;
   const model::Table* TableById(uint32_t sheet, uint32_t id) const;
   std::string NextTableName() const;
+  // the last number NextTableName gave: Excel counts on and never gives one again in the session (Table1, Unlist, the
+  // next is Table2)
+  mutable int table_number_ = 0;
   int ResolveStructRef(uint32_t sheet, const formula::Node& n, core::CellPos origin, uint32_t* out_sheet, Rect* out) const;
 
   // ---- Dynamic arrays ----
@@ -648,6 +651,10 @@ class Document : public formula::SheetResolver {
   void SetColWidth(uint32_t sheet, uint32_t c0, uint32_t c1, int32_t px);
   // a change of widths (heights) the sheet's protection refuses (counted as a refusal, as SetColWidth's)
   bool RefuseFormatDims(uint32_t sheet, bool cols) { return Refuse(sheet, nullptr, cols ? Allow::FormatColumns : Allow::FormatRows); }
+  // whether a write to these cells would be refused (protection, arrays, read-only mode), counted as a refusal
+  bool RefuseCells(uint32_t sheet, const Rect& cells) { return Refuse(sheet, &cells); }
+  // a format of the sheet's cells that their locks don't govern (a conditional format): what AllowFormattingCells lets in
+  bool RefuseFormatCells(uint32_t sheet) { return Refuse(sheet, nullptr, Allow::FormatCells); }
   // Excel's Standard Width (Home > Format > Default Width, Worksheet.StandardWidth): every column not sized by hand
   void SetStandardWidth(uint32_t sheet, int32_t px);
   void HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden);
@@ -982,8 +989,9 @@ class Document : public formula::SheetResolver {
   bool FillTrend(uint32_t sheet, const Rect& rect, bool by_cols, bool growth);
   // hidden rows stay; Options: match_case (lowercase before uppercase, as Excel), left_to_right (the columns are sorted
   // by the rows the keys name in SortKey::col)
+  // as_given: the range as it is inside a table too (Worksheet.Sort's SetRange), never grown to the table's data body
   void Sort(uint32_t sheet, const Rect& rect, const std::vector<SortKey>& keys, bool has_header, bool visible_only = true, bool match_case = false,
-            bool left_to_right = false);
+            bool left_to_right = false, bool as_given = false);
   // find: returns the next match (by rows or by columns)
   // fmt: Find Format (the cell's format must have its fields; with an empty what, any cell with that format)
   bool Find(uint32_t sheet, const Rect& within, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
@@ -1234,6 +1242,9 @@ class Document : public formula::SheetResolver {
   // Ctrl+Z takes back the column's fill, the next the growth, the next the typing (measured by keys; Ctrl+D takes
   // growth and fill back at once). Set around the write; GrowDeferredTables makes what was noted meanwhile
   bool defer_table_growth = false;
+  // a formula written as one of several areas fills no calculated column (Range("E2,E5").Formula: Excel 16, measured
+  // 2026-12-10, feature walk f2-21); set around the write
+  bool no_calc_fill = false;
   // the fills of FillDownShown / FillRightShown come from the UI: a filtered sheet's rows hidden by hand are skipped too
   bool ui_fill = false;
   // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
@@ -1676,6 +1687,9 @@ class Document : public formula::SheetResolver {
   bool LivePart(int32_t sheet, Rect* rect) const;
   // (r, c) is a cell of an array (a spill) whose anchor is in cycle_block_ (*anchor: it)
   bool CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* anchor) const;
+  // (r, c) is a cell of an array other than its anchor (a spill's or a Ctrl+Shift+Enter array's): its anchor, through
+  // the tile index
+  bool ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const;
   // a cell of rect is in cycle_block_ (*first: it)
   bool CycleBlockedIn(uint32_t sheet, const Rect& rect, uint64_t* first) const;
   bool stale_hit_ = false;               // the formula being calculated read a pending cell as it shows (only_sheet_)

@@ -857,11 +857,14 @@ class Parser {
     Next();  // (
     Node n;
     n.kind = NK::Func;
-    std::string up = Upper(name.text);
-    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6);
-    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6);
-    n.str = up;
+    std::string up = Upper(name.text), typed = name.text;
+    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
+    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
     n.func_id = FindFunction(up);
+    // a function YCGrid doesn't know (a Python function, a typo) keeps the case it was typed in, a known one is
+    // upper-cased (Excel 16, measured 2026-12-10: =foo(1), =SUM(1)+myFunc(2); feature walk f2-12 read =FOO(1)); what
+    // looks a name up (a LET variable, a defined name, the host's functions) compares without case
+    n.str = n.func_id >= 0 ? up : typed;
     if (Peek().t == TT::RParen) {
       Next();
     } else {
@@ -1736,6 +1739,22 @@ std::string MoveRelativeText(std::string_view text, CellPos from, CellPos to, co
   if (!pr.ok || (!r1c1 && !HasRelativeRef(pr.root))) return std::string(text);
   RelativeTo(pr.root, to);
   return (eq ? "=" : "") + ToA1(pr.root, to, sheets, keep_order);
+}
+
+std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetResolver* sheets) {
+  std::string_view body = text;
+  const bool eq = !body.empty() && body.front() == '=';
+  if (eq) body.remove_prefix(1);
+  ParseResult pr = Parse(body, CellPos{0, 0}, sheets, false, true);
+  if (!pr.ok) return std::string(text);
+  bool any = false;
+  ForEachRef(pr.root, [&](RefSpec& r) {
+    if (r.sheet != -1 || r.bad) return;
+    r.sheet = sheet;
+    any = true;
+  });
+  if (!any) return std::string(text);
+  return (eq ? "=" : "") + ToA1(pr.root, CellPos{0, 0}, sheets, true);
 }
 
 std::string AbsoluteRefText(std::string_view text, const SheetResolver* sheets) {

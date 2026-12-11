@@ -2322,7 +2322,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       static const char* kKeys[] = {"font_name", "font_size", "bold", "italic", "underline", "strike", "font_color", "fill_color",
                                     "font_theme", "fill_theme", "pattern", "pattern_color", "gradient", "halign", "valign", "wrap",
-                                    "shrink", "indent", "rotation", "script", "numfmt", "locked", "hidden", "reading_order"};
+                                    "shrink", "indent", "rotation", "script", "numfmt", "locked", "hidden", "reading_order",
+                                    // AddIndent and Style read Null where cells differ too (Excel 16, measured 2026-12-10;
+                                    // feature walks f7-7, f7-9 read the first cell's)
+                                    "justify_last_line", "cell_style"};
       auto compare = [&](const MV& o) {
         for (const char* k : kKeys) {
           const MV* a = out.Get(k);
@@ -3031,9 +3034,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       struct SrcBits {  // restored even when the write throws: later changes must raise their events again
         Document& doc;
-        ~SrcBits() { doc.extra_src_bits = 0; }
+        ~SrcBits() {
+          doc.extra_src_bits = 0;
+          doc.no_calc_fill = false;
+        }
       } src_bits_guard{d};
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
+      d.no_calc_fill = p.GetBool("one_of_areas");
       const bool scalar = !vals || vals->t != MV::T::Array;
       auto cell = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar) return vals;
@@ -3199,7 +3206,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
               for (const Rect& k : skip) {
                 std::vector<Rect> next;
                 for (const Rect& a : areas)
-                  for (const Rect& p : engine::SubtractRect(a, k)) next.push_back(p);
+                  for (const Rect& part : engine::SubtractRect(a, k)) next.push_back(part);
                 areas.swap(next);
               }
             }
@@ -3235,8 +3242,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
           // one row: each table column it writes one cell of takes the formula as a typed one does, a calculated
           // column's formula replaced in every row (Excel 16, measured 2026-11-28: B2:D2 =ROW() over a table whose D
-          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more)
-          if (r.r0 == r.r1 && sb && !sb->tables->empty()) {
+          // is =[@Qty]*[@Px] fills D3:D6; a formula over D3:D4, two rows, fills nothing more); one of several areas
+          // fills nothing either (Range("E2,E5").Formula keeps E3, E4 and E6, measured 2026-12-10; feature walk f2-21)
+          if (r.r0 == r.r1 && sb && !sb->tables->empty() && !p.GetBool("one_of_areas")) {
             for (uint32_t j = r.c0; j <= r.c1 && j < core::kMaxCols; ++j) {
               if (!covered(r.r0, j)) d.FillCalculatedColumn(sheet, r.r0, j, true);
             }
@@ -3342,6 +3350,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         ~SrcBits() { doc.extra_src_bits = 0; }
       } src_bits_guard{d};
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
+      // several areas are asked all first: one the sheet's protection refuses leaves the others as they are (Excel 16,
+      // measured 2026-12-10: B2,A5 with B2 unlocked raises and keeps B2; feature walk f2-20 cleared B2 first)
+      if (what != 1 && areas.size() > 1) {
+        for (const Rect& r0 : areas) {
+          const model::Sheet* s = d.S(sheet);
+          const Rect r = s ? Clamp(*s, r0) : r0;
+          if (d.RefuseCells(sheet, r)) return;
+        }
+      }
       for (const Rect& r0 : areas) {
         const model::Sheet* s = d.S(sheet);
         if (!s) break;
@@ -3694,11 +3711,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const bool has_numfmt = pr.Has("numfmt");
       const std::string nf = pr.GetStr("numfmt");
       const uint32_t numfmt_id = has_numfmt ? (nf == "General" || nf.empty() ? 0 : tbl.InternString(nf)) : 0;
+      const uint32_t refused_before = d.protect_blocks();
       for (const Rect& r : areas) {
         d.ModifyStyle(sheet, r, [&](model::Style& x) {
           ApplyStyleProps(x, pr, font_id, has_numfmt, numfmt_id);
         });
       }
+      const bool styled = d.protect_blocks() == refused_before;
+      // what the format does to the rows and columns that size themselves is part of the format: a sheet that allows
+      // formatting cells and not rows takes a bigger font (Excel 16, measured 2026-12-10: Font.Size = 20 under
+      // AllowFormattingCells; feature walk f9-44 refused it for the row it grew), as a typed entry's widening is
+      struct EntryFormat {
+        Document& doc;
+        bool was;
+        ~EntryFormat() { doc.entry_format = was; }
+      } entry_guard{d, d.entry_format};
+      d.entry_format = styled;
       for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
       for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
       // a bigger font grows rows without a height of their own, empty cells too (SetFontSize, the ribbon's)
@@ -3988,7 +4016,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       Settle(d);
       d.ClearUndo();
-      d.Sort(sheet, r, keys, header, true, match_case, left_to_right);
+      d.Sort(sheet, r, keys, header, true, match_case, left_to_right, p.GetBool("as_given"));
     });
     return {};
   }
@@ -4760,6 +4788,29 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // a protected sheet that doesn't allow formatting columns (rows) refuses it here, as Excel 16's AutoFit raises
     // (measured 2026-11-20); the fit the UI posted was refused later, where the request no longer saw it
     if (eng.Call([&](Document& d) { return d.RefuseFormatDims(sheet, col); })) return MV();
+    // Rows.AutoFit shows the rows hidden among them, at their fitted height, except those a filter hides while it shows
+    // others of the range (Excel 16, measured 2026-12-10: Rows("1:6").AutoFit over rows 3:4 hidden shows them, as does
+    // A3:E4 all hidden by a filter, where the whole list keeps its filtered rows; feature walk f2-5). Columns, measured
+    // too, already show theirs
+    if (!col) {
+      eng.Call([&](Document& d) {
+        const model::Sheet* s = d.S(sheet);
+        if (!s) return 0;
+        const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
+        if (first > end) return 0;
+        std::vector<Rect> hidden;
+        for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, end, 0}})) {
+          bool any = false;
+          for (uint32_t r = run.r0; r <= run.r1 && !any; ++r) any = s->rows->IsHidden(r);
+          if (any) hidden.push_back(run);
+        }
+        if (hidden.empty()) return 0;
+        d.Begin("AutoFit");
+        for (const Rect& run : hidden) d.HideRows(sheet, run.r0, run.r1, false);
+        d.Commit();
+        return 0;
+      });
+    }
     // measure what Python just wrote: wait for the engine, then use its latest snapshot
     // (the UI thread's snapshot can still be from before those writes)
     eng.Sync();
@@ -4800,6 +4851,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string err;
     const bool update = m == "names.update";
     const core::CellPos at = ActiveCellNow();
+    const uint32_t active_sheet = ui_focus_sheet_.load();
     const bool ok = eng.Call([&](Document& d) {
       model::NameDef def;
       const model::NameDef* old = nullptr;
@@ -4822,6 +4874,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const std::string given = p.GetBool("typed") ? TypedNameConstant(p.GetStr("refers_to")) : p.GetStr("refers_to");
         const std::string typed = WrapUnionText(given, &d, p.GetBool("r1c1"));
         def.refers_to = formula::MoveRelativeText(typed, at, core::CellPos{0, 0}, &d, p.GetBool("r1c1"));
+        // a reference that names no sheet names the active one (Excel 16, measured 2026-12-10: RefersTo "=$B$2:$B$6"
+        // on K4 reads ='K4'!$B$2:$B$6, follows K4's rows and reads K4's cells from another sheet; feature walk f1-9 left
+        // it without a sheet)
+        if (!p.GetBool("typed") && active_sheet != UINT32_MAX && d.S(active_sheet)) {
+          def.refers_to = formula::QualifyRefText(def.refers_to, static_cast<int32_t>(active_sheet), &d);
+        }
       }
       if (p.Has("scope")) def.sheet_scope = static_cast<int32_t>(p.GetInt("scope", -1));
       if (p.Has("comment")) def.comment = p.GetStr("comment");
@@ -5301,7 +5359,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (engine::UsedArea(*ts, &used) && used.Intersects(rect)) {
             const Rect box{std::max(rect.r0, used.r0), std::max(rect.c0, used.c0), std::min(rect.r1, used.r1), std::min(rect.c1, used.c1)};
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, box);
-            if (headers || !rect.Contains(engine::ListRegion(*d.wb().styles, *ts, box.r0, box.c0))) rect = box;
+            // the selection taken for a Source left out is the table as selected, its empty rows too (Excel 16, measured
+            // 2026-12-10: A1:C6 over data in A1:C4 makes $A$1:$C$6, A2:C6 $A$2:$C$7 with a header row added; feature
+            // walk f1-18 cut both to the data)
+            if (!p.GetBool("as_selected") && (headers || !rect.Contains(engine::ListRegion(*d.wb().styles, *ts, box.r0, box.c0)))) rect = box;
           } else {
             headers = engine::GuessHeaderRow(*d.wb().styles, *ts, rect);
           }

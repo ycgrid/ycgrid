@@ -3077,9 +3077,10 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       SetArrayFormula(sheet, x, formula::ToA1(copy, core::CellPos{x.r0, x.c0}, this), nullptr, kSrcUser);
     }
   }
-  // the source's data validation repeats with it (FillValidations; Fill Formatting Only and Fill Without Formatting,
-  // not measured, leave it)
-  if (type != 3 && type != 4) {
+  // the source's data validation repeats with it (FillValidations), Fill Without Formatting's too; Fill Formatting Only
+  // leaves it (Excel 16, measured 2026-12-10: AutoFill Type:=xlFillValues takes B2:B4's list to B6, xlFillFormats
+  // doesn't; feature walk f2-27)
+  if (type != 3) {
     Rect target = dest;
     if (dir == 0) target.r0 = src.r1 + 1;
     else if (dir == 1) target.c0 = src.c1 + 1;
@@ -3221,7 +3222,7 @@ bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
 }
 
 void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortKey>& keys, bool has_header, bool visible_only, bool match_case,
-                    bool left_to_right) {
+                    bool left_to_right, bool as_given) {
   if (Refuse(sheet, &rect_in, Allow::Sort)) return;
   const Sheet* s = S(sheet);
   if (!s || keys.empty()) return;
@@ -3232,7 +3233,14 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   if (RefuseTableOutsideList(sheet, whole_lines ? rect : Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, s->col_limit - 1)})) return;
   // cells inside a table sort the table: its whole data body, whatever part of it was given and whether a header was
   // named (Excel 16's Range.Sort, measured: C2:C4 of a table over A1:G6 sorts A2:G6 by C; A2:G4 with a header too)
-  if (!left_to_right) {
+  // Worksheet.Sort's SetRange is the range as given inside a table: B2:C4 of a table on A1:E6 sorts B2:C4 alone, and a
+  // range that meets the totals row changes nothing (Excel 16, measured 2026-12-10; feature walk f2-13 sorted the table)
+  if (as_given && !left_to_right) {
+    for (const model::Table& t : *s->tables) {
+      if (t.totals && t.range.Contains(rect) && rect.r1 == t.range.r1) return;
+    }
+  }
+  if (!left_to_right && !as_given) {
     for (const model::Table& t : *s->tables) {
       if (!t.range.Contains(rect) || !t.HasData()) continue;
       rect = t.Data();
@@ -4036,8 +4044,13 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     }
     return false;
   };
+  // ... unless it hides every row searched: then they are searched, as what acts on the rows a filter shows acts on
+  // the cells themselves (Excel 16, measured 2026-12-10: Range("A3:B4").Find("c", xlFormulas) over rows 3:4 filtered
+  // out is A4; feature walk f2-6 found nothing)
+  bool all_filtered = within.r0 <= within.r1;
+  for (uint32_t r = within.r0; r <= within.r1 && all_filtered; ++r) all_filtered = filtered(r);
   auto matches = [&](uint32_t r, uint32_t c) {
-    if (filtered(r)) return false;
+    if (!all_filtered && filtered(r)) return false;
     // Look in Values searches what the sheet shows: a hidden row or column is passed over, where Look in Formulas
     // finds it (Excel 16, measured 2026-11-28: Find("TSMC", LookIn:=xlValues) skips D2 in a hidden column)
     if (!look_in_formulas && (s->rows->IsHidden(r) || s->cols->IsHidden(c))) return false;
@@ -4045,8 +4058,17 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     if (what.empty()) return true;  // by format only
     std::string text;
     bool apostrophe = false;
-    if (look_in_formulas) text = SearchedInput(*this, sheet, r, c, &apostrophe);
-    else {
+    uint32_t ar = 0, ac = 0;
+    if (look_in_formulas && !s->GetFormula(r, c) && ArrayMemberAt(sheet, r, c, &ar, &ac)) {
+      // the other cells of an array: a Ctrl+Shift+Enter array's hold its formula, a dynamic array's spilled values
+      // hold none (Excel 16, measured 2026-12-10: Find("2", LookIn:=xlFormulas) finds neither G3 of {=B2:B4*2} nor I3
+      // of =SEQUENCE(3); feature walk f2-14 found both)
+      const model::SpillRange* sp = s->SpillOf(ar, ac);
+      if (!sp || !sp->cse) return false;
+      text = GetFormulaA1(sheet, ar, ac);
+    } else if (look_in_formulas) {
+      text = SearchedInput(*this, sheet, r, c, &apostrophe);
+    } else {
       const Value& v = s->GetValue(r, c);
       if (v.IsEmpty()) return false;
       text = DisplayTextOf(v, wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))));
