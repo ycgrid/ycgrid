@@ -7918,7 +7918,7 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
 
 
 _last_find = None  # search settings of Range.Find (reused by FindNext / FindPrevious)
-_last_sort = {}  # Range.Sort's saved settings: Orientation and OrderCustom left out take the last call's
+_last_sort = {}  # sheet id -> Range.Sort's saved settings: Orientation and OrderCustom left out take the last call's there
 
 
 def _entered_formula(text: str, row: int, col: int):
@@ -9930,15 +9930,17 @@ class Range:
         sorts its current region, as in Excel. The arguments come in Excel's order (MatchCase, Orientation,
         SortMethod and the DataOptions after OrderCustom), so a call written with all of them by position works."""
         _one_area(self)
-        # Orientation and OrderCustom left out take the last sort's, as Excel saves them (Excel 16, measured 2026-12-10: a
-        # sort left to right, then one without Orientation, sorts left to right again; feature walk f1-14)
+        # Orientation and OrderCustom left out take the last sort's on the same sheet, as Excel saves them with the
+        # worksheet (Excel 16, measured 2026-12-10: a sort left to right, then one without Orientation, sorts left to right
+        # again; feature walk f1-14)
+        saved = _last_sort.setdefault(self._sheet, {})
         if Orientation is None:
             Orientation = kw.get("Orientation")
         if Orientation is None:
-            Orientation = _last_sort.get("Orientation", xlTopToBottom)
+            Orientation = saved.get("Orientation", xlTopToBottom)
         if OrderCustom is None:
-            OrderCustom = _last_sort.get("OrderCustom")
-        _last_sort.update(Orientation=Orientation, OrderCustom=OrderCustom)
+            OrderCustom = saved.get("OrderCustom")
+        saved.update(Orientation=Orientation, OrderCustom=OrderCustom)
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
         ltr = Orientation == xlLeftToRight
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
