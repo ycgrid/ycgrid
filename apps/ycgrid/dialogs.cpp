@@ -3561,6 +3561,9 @@ void FinishModalCopy(AppState& s) {
 void BeginRenameSheet(AppState& s, uint32_t sheet_id) {
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh || RefuseReadOnlyUi(s)) return;  // read-only mode: no name box opens on the tab (a double-click, Rename)
+  // nor on a protected structure: a double-click on a tab does nothing there (Excel 16; feature walk f10-10 got a box
+  // that could only be refused, with a message box)
+  if (s.snap->wb.protect_structure) return;
   g_rename_sheet = sheet_id;
   std::snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", sh->name.c_str());
   g_rename_inplace = true;
@@ -4100,12 +4103,13 @@ void DrawContextMenus(AppState& s) {
     s.focus_sheet = g_tab_menu_sheet;
     MenuCmd("InsertSheet", TR("Insert"));
     MenuCmd("DeleteSheet", TR("Delete"));
-    if (ImGui::MenuItem(TR("Rename"))) BeginRenameSheet(s, g_tab_menu_sheet);
+    const bool structure = s.snap && s.snap->wb.protect_structure;  // (grayed there, as Excel's)
+    if (ImGui::MenuItem(TR("Rename"), nullptr, false, !structure)) BeginRenameSheet(s, g_tab_menu_sheet);
     MenuCmd("CopySheet", TR("Move or Copy..."));
     MenuCmd("ViewCode");
     MenuCmd("ProtectSheet", TR("Protect Sheet..."));
     // Tab Color: Excel's palette in a submenu (No Color, theme and standard colors, More Colors...)
-    if (ImGui::BeginMenu(TR("Tab Color"))) {
+    if (ImGui::BeginMenu(TR("Tab Color"), !structure)) {
       uint32_t ref = 0;
       if (ui::ribbon::PaletteSwatches(&ref, TR("No Color")) && s.engine) {
         const uint32_t sheet = g_tab_menu_sheet;

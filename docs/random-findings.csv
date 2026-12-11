@@ -1217,9 +1217,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f8-42,real,wrong-result,fixed,ListRows(i).Delete on a filtered table deletes the row; Excel refuses while the table is filtered,python:test_round12_bugs.test_list_row_delete_on_a_filtered_table_raises
 2026-12-10,feature_walk,f8-43,real,wrong-result,open,AutoFilter on a list beside a merged whole-column cell that holds a value filters whole columns (A:E); Excel stops at the data (A1:E6),
 2026-12-10,feature_walk,f9-1,real,wrong-result,fixed,"Range(""name"") of a union name (several areas) gives only its first area: Select, Value, Goto act on one cell",python:test_excel_macros (measured union names)
-2026-12-10,feature_walk,f9-2,real,refusal,open,Worksheet.Protect(Contents:=False) protects the cells anyway: ProtectContents reads True and every write is refused,
+2026-12-10,feature_walk,f9-2,real,refusal,fixed,Worksheet.Protect(Contents:=False) protects the cells anyway: ProtectContents reads True and every write is refused,python:test_round12_bugs.test_protect_without_contents_leaves_the_cells_writable
 2026-12-10,feature_walk,f9-5,real,wrong-result,open,"With AllowInsertingHyperlinks, Hyperlinks.Add raises on an unlocked cell yet leaves the link, and adds a link to a locked cell",
-2026-12-10,feature_walk,f9-6,real,wrong-result,open,Range.Formula of a hidden formula (FormulaHidden) on a protected sheet is readable from Python,
+2026-12-10,feature_walk,f9-6,real,wrong-result,fixed,Range.Formula of a hidden formula (FormulaHidden) on a protected sheet is readable from Python,python:test_round12_bugs.test_a_hidden_formula_on_a_protected_sheet_cannot_be_read
 2026-12-10,feature_walk,f9-7,real,wrong-result,fixed,"Activate of a hidden sheet leaves the active sheet where it was; Excel moves to the hidden sheet's nearest visible neighbour (right, else left)",python:test_live_gaps.HiddenSheetActivateTest
 2026-12-10,feature_walk,f9-8,real,cosmetic,open,"A copied sheet's table is renamed ""TableN"" instead of keeping its name with a number (Prices -> Prices3)",
 2026-12-10,feature_walk,f9-9,real,wrong-result,open,"A formula naming a table on a deleted sheet keeps the table's name, and comes back to life when another table takes that name",
@@ -1265,12 +1265,12 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f10-4,real,wrong-result,open,Enter in an open drop-down list inside a dialog presses the dialog's OK instead of picking the item,
 2026-12-10,feature_walk,f10-5,real,wrong-result,open,"The Data Validation ""Allow"" combo (and other dialog combos) can't be changed from the keyboard",
 2026-12-10,feature_walk,f10-6,real,wrong-result,open,"Goal Seek on a linear model lands a few ulps off (24.999999999999982, not 25)",
-2026-12-10,feature_walk,f10-8,real,wrong-result,open,Gridlines / Headings / Formula Bar added to the Quick Access Toolbar do nothing (also `ui.command`),
+2026-12-10,feature_walk,f10-8,real,wrong-result,fixed,Gridlines / Headings / Formula Bar added to the Quick Access Toolbar do nothing (also `ui.command`),python:test_round12_bugs.test_the_view_toggles_work_from_a_command_and_the_ribbon_alike
 2026-12-10,feature_walk,f10-9,real,wrong-result,open,Page Setup > Rows / Columns to repeat: a click on a row or column header doesn't fill the box,
-2026-12-10,feature_walk,f10-10,real,wrong-result,open,Protected workbook structure: double-click on a sheet tab still opens the rename box; Enter shows a message box and leaves the box open,
+2026-12-10,feature_walk,f10-10,real,wrong-result,fixed,Protected workbook structure: double-click on a sheet tab still opens the rename box; Enter shows a message box and leaves the box open,python:test_round12_bugs.test_a_protected_structure_opens_no_name_box_on_a_tab
 2026-12-10,feature_walk,f10-11,real,cosmetic,fixed,Typing a non-number in the Font Size box makes an empty Undo step and says nothing,python:test_round12_bugs.test_text_in_the_font_size_box_is_not_a_valid_number
 2026-12-10,feature_walk,f10-12,real,wrong-result,open,"Application.Windows counts sheets, not windows; New Window adds none; closing the second window tries to close the workbook",
-2026-12-10,feature_walk,f10-13,real,wrong-result,open,Home > Fill > Series opens with no keyboard focus: a typed step value is lost,
+2026-12-10,feature_walk,f10-13,real,wrong-result,fixed,Home > Fill > Series opens with no keyboard focus: a typed step value is lost,python:test_round12_bugs.test_the_series_dialog_opens_with_the_keyboard_in_step_value
 2026-12-10,feature_walk,f10-15,real,cosmetic,open,Format Cells > Number page is taller than the dialog: its description is hidden under a scroll bar (and `clipped_windows` doesn't say so),
 2026-12-10,feature_walk,f10-17,real,wrong-result,fixed,"""Formula omits adjacent cells"" flags a total whose omitted neighbour is a formula (every Data > Subtotal grand total gets a green triangle)",unit:test_round3_formulas
 2026-12-10,feature_walk,f10-18,real,wrong-result,open,"A print area of whole rows or columns is stored as a fixed rectangle (the used part, or out to XFD), not `$1:$2`",

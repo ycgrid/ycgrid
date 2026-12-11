@@ -69,6 +69,7 @@ struct Item {
   ImU32* color = nullptr;         // current color of ColorSplit
   uint32_t* theme_ref = nullptr;  // ColorSplit: the theme color picked (model::MakeThemeColor), 0 = the RGB in *color
   bool* check = nullptr;          // state of Check
+  bool exec_toggles = false;      // Check: the command flips *check itself (it also runs from the QAT and Python)
   bool label_in_rows = false;     // whether text is shown next to the icon in a Rows layout
   std::string gallery;            // Gallery: name passed to SetGallery
   std::function<void(const ImRect&)> draw;  // Custom: draws (and handles) the item in its box

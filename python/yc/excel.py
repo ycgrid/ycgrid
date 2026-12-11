@@ -7492,7 +7492,11 @@ class Worksheet:
                 AllowFormattingCells=False, AllowFormattingColumns=False, AllowFormattingRows=False, AllowInsertingColumns=False,
                 AllowInsertingRows=False, AllowInsertingHyperlinks=False, AllowDeletingColumns=False, AllowDeletingRows=False,
                 AllowSorting=False, AllowFiltering=False, AllowUsingPivotTables=False):
-        """Protect the sheet: locked cells (Range.Locked) can't be changed. UserInterfaceOnly=True still lets Python change it."""
+        """Protect the sheet: locked cells (Range.Locked) can't be changed. UserInterfaceOnly=True still lets Python change it.
+        Contents=False leaves the cells unprotected, as Excel 16 (measured 2026-12-10: ProtectContents False, writes taken;
+        feature walk f9-2); YCGrid doesn't protect drawing objects or scenarios without the cells (excel-parity-backlog)."""
+        if not Contents:
+            return
         flags = {"format_cells": AllowFormattingCells, "format_columns": AllowFormattingColumns, "format_rows": AllowFormattingRows,
                  "insert_columns": AllowInsertingColumns, "insert_rows": AllowInsertingRows, "insert_hyperlinks": AllowInsertingHyperlinks,
                  "delete_columns": AllowDeletingColumns, "delete_rows": AllowDeletingRows, "sort": AllowSorting, "autofilter": AllowFiltering,
@@ -9006,8 +9010,9 @@ class Range:
 
     @property
     def Formula(self):  # noqa: N802
-        """The formula, or for a constant the text of the formula bar (always text, as in Excel: 5 reads "5")."""
-        return self._formula_texts(self._get("formula"))
+        """The formula, or for a constant the text of the formula bar (always text, as in Excel: 5 reads "5"). A hidden
+        formula (FormulaHidden) on a protected sheet raises, as in Excel."""
+        return self._formula_texts(self._get("formula_shown"))
 
     @Formula.setter
     def Formula(self, v):  # noqa: N802
@@ -9016,7 +9021,7 @@ class Range:
     @property
     def FormulaR1C1(self):  # noqa: N802
         """R1C1-style formula (relative references are expressed from each cell's own position, e.g. =R[-1]C+1)."""
-        return self._formula_texts(self._get("formula"), r1c1=True)
+        return self._formula_texts(self._get("formula_shown"), r1c1=True)
 
     @FormulaR1C1.setter
     def FormulaR1C1(self, v):  # noqa: N802

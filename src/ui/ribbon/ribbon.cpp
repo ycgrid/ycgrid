@@ -1533,10 +1533,10 @@ void DrawCheck(const Item& it, ImRect r) {
   dl->AddText(ImVec2(b0.x + box + S(6), r.GetCenter().y - ImGui::GetFontSize() * 0.5f), T().btn_text,
               OneLine(LabelOf(it.cmd)).c_str());
   if (h.clicked) {
-    if (it.check) *it.check = !*it.check;
+    if (it.check && !it.exec_toggles) *it.check = !*it.check;
     Exec(it.cmd);
   }
-  ItemExtras(it, r, nullptr, it.check);
+  ItemExtras(it, r, nullptr, it.exec_toggles ? nullptr : it.check);
   ImGui::PopID();
 }
 
@@ -2496,6 +2496,13 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
     it.check = v;
     return it;
   };
+  // a check box whose command flips the setting: added to the Quick Access Toolbar or run by Python, it works too
+  // (feature walk f10-8: Gridlines, Headings and Formula Bar there did nothing)
+  auto check_cmd = [&check](const char* cmd, bool* v) {
+    Item it = check(cmd, v);
+    it.exec_toggles = true;
+    return it;
+  };
 
   g_tabs.clear();
   {
@@ -2803,8 +2810,8 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
         {TR("Workbook Views"), icon::ViewNormal, {large({btn("ViewNormal"), btn("ViewPageBreakPreview"), btn("ViewPageLayout"), btn("CustomViews")})}, ""});
     // Excel's Show group: Ruler and Gridlines, Formula Bar and Headings
     t.groups.push_back({TR("Show"), icon::DisplayGroup,
-                        {stack({check("ToggleRuler", &Context().ruler), check("ToggleGridlines", show_gridlines)}),
-                         stack({check("ToggleFormulaBar", show_formula_bar), check("ToggleHeadings", show_headings)}), large({btn("FocusCell", K::Toggle)})},
+                        {stack({check("ToggleRuler", &Context().ruler), check_cmd("ToggleGridlines", show_gridlines)}),
+                         stack({check_cmd("ToggleFormulaBar", show_formula_bar), check_cmd("ToggleHeadings", show_headings)}), large({btn("FocusCell", K::Toggle)})},
                         ""});
     t.groups.push_back({TR("Zoom"), icon::Zoom, {large({btn("ZoomDialog"), btn("Zoom100"), btn("ZoomToSelection")})}, ""});
     // Excel's Window group: New Window, Arrange All, Freeze Panes; Split / Hide / Unhide; View Side by Side /

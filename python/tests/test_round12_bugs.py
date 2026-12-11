@@ -1137,6 +1137,102 @@ class Round12Test(unittest.TestCase):
         self.keys("k:Escape|k:Escape")
         self.assertEqual(self.ws.Range("A1").Font.Size, 11)
 
+    def test_the_view_toggles_work_from_a_command_and_the_ribbon_alike(self):
+        # feature walk f10-8: ToggleGridlines / ToggleHeadings / ToggleFormulaBar (the QAT's buttons, ui.command) did
+        # nothing; the View tab's check boxes now leave the flip to the command, so a click toggles once
+        from yc import excel, ui
+
+        win = excel.ActiveWindow
+        for cid, read in (("ToggleGridlines", lambda: win.DisplayGridlines), ("ToggleHeadings", lambda: win.DisplayHeadings),
+                          ("ToggleFormulaBar", lambda: excel.Application.DisplayFormulaBar)):
+            before = read()
+            ui.command(cid)
+            self.keys("w:3")
+            self.assertEqual(read(), not before, cid)
+            ui.command(cid)
+            self.keys("w:3")
+            self.assertEqual(read(), before, cid)
+        ui.IRibbonUI().ActivateTabMso("TabView")
+        ui.items()
+        self.keys("w:4")
+        box = [i for i in ui.ribbon_items() if i.get("cmd") == "ToggleGridlines"]
+        self.assertTrue(box, "no Gridlines check box")
+        before = win.DisplayGridlines
+        r = box[0]["rect"]
+        x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+        self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:4")
+        self.assertEqual(win.DisplayGridlines, not before)
+        self.keys(f"c:{x},{y}|w:4|m:2,2")
+        self.assertEqual(win.DisplayGridlines, before)
+        ui.IRibbonUI().ActivateTabMso("TabHome")
+
+    def test_the_series_dialog_opens_with_the_keyboard_in_step_value(self):
+        # feature walk f10-13: Excel's Series dialog opens in Step value with its 1 selected; YCGrid's typed step was lost
+        ws = self.ws
+        ws.Range("A1").Value = 5
+        self.keys("g:A1:A6|w:3|x:FillSeries|w:8|t:2.5|w:3|k:Enter|w:6")
+        self.assertEqual([ws.Range(f"A{r}").Value for r in range(1, 7)], [5, 7.5, 10, 12.5, 15, 17.5])
+
+    def test_a_protected_structure_opens_no_name_box_on_a_tab(self):
+        # feature walk f10-10: Excel 16 grays the tab menu's Insert, Delete, Rename, Move or Copy, Tab Color, Hide and
+        # Unhide, and a double-click on a tab does nothing; YCGrid opened a name box that could only be refused
+        from yc import excel, ui
+
+        name = self.ws.Name
+        n = len(ui.errors() or [])
+        excel.ActiveWorkbook.Protect(Structure=True)
+        try:
+            self.keys("w:4")
+            self.assertFalse(ui.command("RenameSheet"))
+            self.assertFalse(ui.command("DeleteSheet"))
+            ui.items()
+            self.keys("w:4")
+            tab = [i for i in ui.items() if i["id"] == f"{name}##sheettab"]
+            self.assertTrue(tab, "no tab")
+            r = tab[0]["rect"]
+            x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+            self.keys(f"m:{x},{y}|w:3|D:{x},{y}|w:6|t:zz|w:3|k:Enter|w:5")
+            self.assertEqual(self.ws.Name, name)
+            self.assertEqual([], [e.get("text", "") for e in (ui.errors() or [])[n:] if "answered automatically" in e.get("text", "")])
+        finally:
+            excel.ActiveWorkbook.Unprotect()
+        self.keys("w:4")
+        self.assertTrue(any(c["id"] == "RenameSheet" and c["enabled"] for c in ui.commands()))
+
+    def test_protect_without_contents_leaves_the_cells_writable(self):
+        # feature walk f9-2: Excel 16 reads ProtectContents False and takes the write; YCGrid protected the cells anyway
+        ws = self.ws
+        ws.Range("A1:A3").Value = 1
+        ws.Protect(Contents=False)
+        try:
+            self.assertFalse(ws.ProtectContents)
+            ws.Range("A1").Value = 5
+            self.assertEqual(ws.Range("A1").Value, 5)
+        finally:
+            ws.Unprotect()
+
+    def test_a_hidden_formula_on_a_protected_sheet_cannot_be_read(self):
+        # feature walk f9-6: Excel 16 raises reading Formula of a hidden formula (and of a range holding one) on a
+        # protected sheet; HasFormula and Value still read
+        from yc.errors import YcError
+
+        ws = self.ws
+        ws.Range("A1").Value = 20
+        ws.Range("B1").Formula = "=A1*2"
+        ws.Range("B1").FormulaHidden = True
+        ws.Protect()
+        try:
+            with self.assertRaises(YcError):
+                ws.Range("B1").Formula
+            with self.assertRaises(YcError):
+                ws.Range("A1:C3").FormulaR1C1
+            self.assertTrue(ws.Range("B1").HasFormula)
+            self.assertEqual(ws.Range("B1").Value, 40)
+            self.assertEqual(ws.Range("A1").Formula, "20")
+        finally:
+            ws.Unprotect()
+        self.assertEqual(ws.Range("B1").Formula, "=A1*2")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
