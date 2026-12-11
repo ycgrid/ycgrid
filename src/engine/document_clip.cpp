@@ -3222,7 +3222,7 @@ bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
 }
 
 void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortKey>& keys, bool has_header, bool visible_only, bool match_case,
-                    bool left_to_right) {
+                    bool left_to_right, bool as_given) {
   if (Refuse(sheet, &rect_in, Allow::Sort)) return;
   const Sheet* s = S(sheet);
   if (!s || keys.empty()) return;
@@ -3233,7 +3233,14 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   if (RefuseTableOutsideList(sheet, whole_lines ? rect : Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, s->col_limit - 1)})) return;
   // cells inside a table sort the table: its whole data body, whatever part of it was given and whether a header was
   // named (Excel 16's Range.Sort, measured: C2:C4 of a table over A1:G6 sorts A2:G6 by C; A2:G4 with a header too)
-  if (!left_to_right) {
+  // Worksheet.Sort's SetRange is the range as given inside a table: B2:C4 of a table on A1:E6 sorts B2:C4 alone, and a
+  // range that meets the totals row changes nothing (Excel 16, measured 2026-12-10; feature walk f2-13 sorted the table)
+  if (as_given && !left_to_right) {
+    for (const model::Table& t : *s->tables) {
+      if (t.totals && t.range.Contains(rect) && rect.r1 == t.range.r1) return;
+    }
+  }
+  if (!left_to_right && !as_given) {
     for (const model::Table& t : *s->tables) {
       if (!t.range.Contains(rect) || !t.HasData()) continue;
       rect = t.Data();

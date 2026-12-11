@@ -464,7 +464,10 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   const bool af_free = af.on && std::none_of(s->tables->begin(), s->tables->end(), [&](const Table& t) { return TableOwnsSheetFilter(*s, t); });
   bool drop_filter = false;
   if (af_free && af.range.Intersects(rect)) {
-    if (rect.r0 > af.range.r0 || rect.r1 < af.range.r0 || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
+    // with headers it starts on the filter's header row: A1:D7 over a list on A2:D7 is refused too (Excel 16, measured
+    // 2026-12-10; feature walk f1-26 made it)
+    const bool above = has_headers && rect.r0 < af.range.r0;
+    if (above || rect.r0 > af.range.r0 || rect.r1 < af.range.r0 || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
       if (error) *error = TR("This will change a filtered range on your worksheet. To complete this task, please remove AutoFilters.");
       return 0;
     }
@@ -742,6 +745,21 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   if (!t) return false;
   const Table copy = *t;
   NoteStructural();
+  // Convert to Range shows the rows hidden inside the table's data, those hidden by hand too (Excel 16, measured
+  // 2026-12-10: Rows(4) hidden, ListObjects.Add, Unlist shows row 4; feature walk f1-30 left it hidden)
+  if (keep_look && copy.range.r1 > copy.range.r0) {
+    const uint32_t r0 = copy.range.r0 + (copy.header ? 1 : 0), r1 = copy.range.r1;
+    std::vector<uint32_t> hidden;
+    for (const auto& e : S(sheet)->rows->Entries()) {
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) hidden.push_back(static_cast<uint32_t>(e.index));
+    }
+    for (size_t i = 0; i < hidden.size();) {  // a run at a time: HideRows marks what reads hidden rows (SUBTOTAL)
+      size_t j = i;
+      while (j + 1 < hidden.size() && hidden[j + 1] == hidden[j] + 1) ++j;
+      HideRows(sheet, hidden[i], hidden[j], false);
+      i = j + 1;
+    }
+  }
   if (!keep_look) {
     // ListObject.Delete (the cells go too): what pointed at the table is #REF!, as in Excel (=SUM(#REF!))
     RewriteTableRefs(copy.name, std::string(), std::string(), std::string());

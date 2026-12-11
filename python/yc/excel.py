@@ -2666,7 +2666,9 @@ class SortObj:
         if not self.SortFields._f:
             return
         keys = [f._key(ltr) for f in self.SortFields._f]
-        _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr)
+        # the range set is sorted as it is, inside a table too (Excel 16, measured 2026-12-10, feature walk f2-13)
+        _rq("range.sort", sheet=self._rng._sheet, rect=list(a), keys=keys, header=header, match_case=bool(self.MatchCase), left_to_right=ltr,
+            as_given=True)
 
 
 class _TableSort(SortObj):
@@ -7916,6 +7918,7 @@ def _make_range(sheet_id, Cell1, Cell2=None, base=None):
 
 
 _last_find = None  # search settings of Range.Find (reused by FindNext / FindPrevious)
+_last_sort = {}  # Range.Sort's saved settings: Orientation and OrderCustom left out take the last call's
 
 
 def _entered_formula(text: str, row: int, col: int):
@@ -9927,8 +9930,15 @@ class Range:
         sorts its current region, as in Excel. The arguments come in Excel's order (MatchCase, Orientation,
         SortMethod and the DataOptions after OrderCustom), so a call written with all of them by position works."""
         _one_area(self)
+        # Orientation and OrderCustom left out take the last sort's, as Excel saves them (Excel 16, measured 2026-12-10: a
+        # sort left to right, then one without Orientation, sorts left to right again; feature walk f1-14)
         if Orientation is None:
-            Orientation = kw.get("Orientation", xlTopToBottom)
+            Orientation = kw.get("Orientation")
+        if Orientation is None:
+            Orientation = _last_sort.get("Orientation", xlTopToBottom)
+        if OrderCustom is None:
+            OrderCustom = _last_sort.get("OrderCustom")
+        _last_sort.update(Orientation=Orientation, OrderCustom=OrderCustom)
         MatchCase = bool(MatchCase or kw.get("MatchCase", False))
         ltr = Orientation == xlLeftToRight
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."

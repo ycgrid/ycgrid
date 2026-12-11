@@ -4016,7 +4016,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Call([&](Document& d) {
       Settle(d);
       d.ClearUndo();
-      d.Sort(sheet, r, keys, header, true, match_case, left_to_right);
+      d.Sort(sheet, r, keys, header, true, match_case, left_to_right, p.GetBool("as_given"));
     });
     return {};
   }
@@ -4851,6 +4851,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string err;
     const bool update = m == "names.update";
     const core::CellPos at = ActiveCellNow();
+    const uint32_t active_sheet = ui_focus_sheet_.load();
     const bool ok = eng.Call([&](Document& d) {
       model::NameDef def;
       const model::NameDef* old = nullptr;
@@ -4873,6 +4874,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const std::string given = p.GetBool("typed") ? TypedNameConstant(p.GetStr("refers_to")) : p.GetStr("refers_to");
         const std::string typed = WrapUnionText(given, &d, p.GetBool("r1c1"));
         def.refers_to = formula::MoveRelativeText(typed, at, core::CellPos{0, 0}, &d, p.GetBool("r1c1"));
+        // a reference that names no sheet names the active one (Excel 16, measured 2026-12-10: RefersTo "=$B$2:$B$6"
+        // on K4 reads ='K4'!$B$2:$B$6, follows K4's rows and reads K4's cells from another sheet; feature walk f1-9 left
+        // it without a sheet)
+        if (!p.GetBool("typed") && active_sheet != UINT32_MAX && d.S(active_sheet)) {
+          def.refers_to = formula::QualifyRefText(def.refers_to, static_cast<int32_t>(active_sheet), &d);
+        }
       }
       if (p.Has("scope")) def.sheet_scope = static_cast<int32_t>(p.GetInt("scope", -1));
       if (p.Has("comment")) def.comment = p.GetStr("comment");

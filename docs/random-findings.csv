@@ -1040,23 +1040,23 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-6,real,cosmetic,open,Merge of whole columns or the whole sheet doesn't give every cell the first value cell's formats,
 2026-12-10,feature_walk,f1-7,real,cosmetic,open,Remove Duplicates over an empty formatted range takes the formats away,
 2026-12-10,feature_walk,f1-8,real,cosmetic,open,"Range.Delete of the whole sheet (Cells.Delete, or whole rows selected as a Range and deleted with Shift:=xlUp) takes away the formats the rows were given",
-2026-12-10,feature_walk,f1-9,real,wrong-result,open,A name added with a RefersTo that names no sheet is left without a sheet: it reads the cells of whatever sheet uses it and doesn't follow inserted or deleted rows,
+2026-12-10,feature_walk,f1-9,real,wrong-result,fixed,A name added with a RefersTo that names no sheet is left without a sheet: it reads the cells of whatever sheet uses it and doesn't follow inserted or deleted rows,python:test_round12_bugs.test_a_name_without_a_sheet_takes_the_active_sheet
 2026-12-10,feature_walk,f1-10,real,refusal,open,"Fill Right over the whole sheet with a merged pair of whole columns is refused as ""more than 20,000,000 cells"" where Excel fills",
 2026-12-10,feature_walk,f1-11,real,wrong-result,fixed,Range.Address(External:=True) leaves out the workbook name,python:test_round12_bugs.test_an_external_address_names_the_workbook
 2026-12-10,feature_walk,f1-13,real,wrong-result,fixed,"Rows(""2:4"").ShowDetail = False on a group's detail rows hides them where Excel raises",python:test_round12_bugs.test_show_detail_of_several_rows_raises
-2026-12-10,feature_walk,f1-14,real,wrong-result,open,"Range.Sort doesn't keep Orientation and OrderCustom from the call before, as Excel's documented saved settings do",
+2026-12-10,feature_walk,f1-14,real,wrong-result,fixed,"Range.Sort doesn't keep Orientation and OrderCustom from the call before, as Excel's documented saved settings do",python:test_round12_bugs.test_sort_keeps_orientation_from_the_sort_before
 2026-12-10,feature_walk,f1-15,real,wrong-result,fixed,Hidden = False over several rows of a filtered list shows the rows the filter hid; Excel leaves them hidden,python:test_excel_macros (measured Hidden = False on a filtered list)
 2026-12-10,feature_walk,f1-16,real,wrong-result,open,"Subtotal over a list whose group label is a merged cell (A2:A3 ""b"") puts the total inside the merged cell and sums only its first row",
 2026-12-10,feature_walk,f1-17,real,cosmetic,open,"A table made without headers (ListObjects.Add ..., xlNo) gives its new header row no copy of the first row's conditional format",
 2026-12-10,feature_walk,f1-18,real,wrong-result,fixed,"ListObjects.Add() without a Source makes the table over the data only, where Excel takes the selected range with its blank rows",python:test_round12_bugs.test_a_table_added_without_a_source_takes_the_selection_as_it_is
-2026-12-10,feature_walk,f1-19,real,wrong-result,open,"AutoFilter from a merged cell filters the merged cell's columns down, not the list around it",
-2026-12-10,feature_walk,f1-21,real,refusal,open,Range.Sort over a whole table plus empty rows or columns beside it sorts the table where Excel raises,
+2026-12-10,feature_walk,f1-19,real,wrong-result,fixed,"AutoFilter from a merged cell filters the merged cell's columns down, not the list around it",python:test_round12_bugs.test_autofilter_from_a_merged_cell_filters_the_list_around_it
+2026-12-10,feature_walk,f1-21,real,refusal,fixed,Range.Sort over a whole table plus empty rows or columns beside it sorts the table where Excel raises,python:test_round12_bugs.test_sort_over_a_whole_table_and_empty_lines_beside_it_raises
 2026-12-10,feature_walk,f1-23,real,wrong-result,open,A table made over rows whose formula column ends in blanks treats it as a calculated column: ListRows.Add writes the formula into the new row,
 2026-12-10,feature_walk,f1-24,real,wrong-result,fixed,"Remove Duplicates breaks the conditional formats of the list: a rule on the column shrinks to its last cell, a rule on the first row goes",unit:feature walk f1-24
 2026-12-10,feature_walk,f1-26,real,wrong-result,open,A table over part of the AutoFilter's list is made (and takes the filter over) where Excel refuses,
 2026-12-10,feature_walk,f1-27,real,wrong-result,fixed,Subtotal on a list whose filter hides every row writes a total for every group; Excel writes the grand total only,unit:feature walk f1-27
 2026-12-10,feature_walk,f1-29,real,wrong-result,open,"A title line right above a list's headers: Sort (Header:=xlGuess) sorts the title and the headers into the data, and AutoFilter puts its buttons on the title",
-2026-12-10,feature_walk,f1-30,real,wrong-result,open,ShowAllData and Convert to Range (Unlist) leave rows hidden by hand inside the list hidden; Excel shows them,
+2026-12-10,feature_walk,f1-30,real,wrong-result,fixed,ShowAllData and Convert to Range (Unlist) leave rows hidden by hand inside the list hidden; Excel shows them,python:test_round12_bugs.test_unlist_shows_the_rows_hidden_inside_the_table
 2026-12-10,feature_walk,f1-31,real,refusal,fixed,Cells.ClearOutline on a sheet with a table clears the outline where Excel raises and keeps it,python:test_round12_bugs.test_clear_outline_over_a_table_raises_and_keeps_the_outline
 2026-12-10,feature_walk,f1-32,real,cosmetic,open,Remove Duplicates moves the list's bottom border up with the last row; Excel drops it,
 2026-12-10,feature_walk,f1-33,real,cosmetic,open,"Interior.Color and Font.Bold of a PivotTable's cells read the report's style; Excel reads the cells' own formats (white, not bold)",
@@ -1075,7 +1075,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f2-10,real,refusal,fixed,"In a table with a totals row, a single cell of the totals row deleted (Shift:=xlUp) removes the totals row; Excel refuses",unit:feature walk f2-10
 2026-12-10,feature_walk,f2-11,real,wrong-result,fixed,"A row inserted at a table's totals row (Rows(7).Insert, EntireRow.Insert) gets no calculated-column formula; Excel fills it",unit:feature walks f2-11, f5-12
 2026-12-10,feature_walk,f2-12,real,cosmetic,fixed,"A function name YCGrid doesn't know (a UDF, a typo) is upper-cased in the formula; Excel keeps it as typed",unit:feature walk f2-12
-2026-12-10,feature_walk,f2-13,real,wrong-result,open,Worksheet.Sort with SetRange over part of a table sorts the whole table; Excel sorts only the range set,
+2026-12-10,feature_walk,f2-13,real,wrong-result,fixed,Worksheet.Sort with SetRange over part of a table sorts the whole table; Excel sorts only the range set,python:test_round12_bugs.test_the_sort_object_sorts_only_the_range_set_inside_a_table
 2026-12-10,feature_walk,f2-14,real,wrong-result,fixed,Find with LookIn:=xlFormulas matches the values of an array formula's cells and of a spill; Excel matches formula text only there,unit:feature walk f2-14
 2026-12-10,feature_walk,f2-15,real,refusal,open,Worksheet.Sort.Apply on a protected sheet is refused; Excel's Sort object sorts there (Range.Sort is refused in both),
 2026-12-10,feature_walk,f2-16,real,wrong-result,fixed,NumberFormat of a whole row or column reads the format its used cells share; Excel reads Null when the rest of the line is General,python:test_round12_bugs.test_number_format_of_a_whole_line_reads_null_when_the_rest_of_it_is_general

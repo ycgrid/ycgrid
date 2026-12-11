@@ -1741,6 +1741,22 @@ std::string MoveRelativeText(std::string_view text, CellPos from, CellPos to, co
   return (eq ? "=" : "") + ToA1(pr.root, to, sheets, keep_order);
 }
 
+std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetResolver* sheets) {
+  std::string_view body = text;
+  const bool eq = !body.empty() && body.front() == '=';
+  if (eq) body.remove_prefix(1);
+  ParseResult pr = Parse(body, CellPos{0, 0}, sheets, false, true);
+  if (!pr.ok) return std::string(text);
+  bool any = false;
+  ForEachRef(pr.root, [&](RefSpec& r) {
+    if (r.sheet != -1 || r.bad) return;
+    r.sheet = sheet;
+    any = true;
+  });
+  if (!any) return std::string(text);
+  return (eq ? "=" : "") + ToA1(pr.root, CellPos{0, 0}, sheets, true);
+}
+
 std::string AbsoluteRefText(std::string_view text, const SheetResolver* sheets) {
   std::string_view body = text;
   const bool eq = !body.empty() && body.front() == '=';

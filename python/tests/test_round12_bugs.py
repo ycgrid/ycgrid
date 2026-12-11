@@ -753,6 +753,118 @@ class Round12Test(unittest.TestCase):
         ws3.Range("A1:C4").Value = data
         self.assertEqual(ws3.ListObjects.Add(1, ws3.Range("A1:C6")).Range.Address, "$A$1:$C$4")  # a Source given is cut
 
+    def test_autofilter_from_a_merged_cell_filters_the_list_around_it(self):
+        # feature walk f1-19: Excel 16 (measured 2026-12-10) takes one merged cell as one cell: the filter goes on the list
+        # $A$1:$E$6; YCGrid filtered the merged cell's columns from its row down
+        from yc import excel
+
+        data = [["h1", "h2", "h3", "h4", "h5"], ["b", 3, 1.5, "x", 1], ["a", 1, 2.5, None, 2], ["c", 2, None, "y", 3],
+                ["a", 5, 4.5, "z", 4], ["d", 4, 5.5, "x", 5]]
+        ws = self.ws
+        ws.Range("A1:E6").Value = data
+        ws.Range("B3:C4").Merge()
+        ws.Range("B3").Select()
+        excel.Selection.AutoFilter()
+        self.assertEqual(ws.AutoFilter.Range.Address, "$A$1:$E$6")
+        ws2 = excel.Worksheets.Add(After=ws)
+        ws2.Range("A1:E6").Value = data
+        ws2.Range("A1:D5").Merge()
+        ws2.Range("A1:D5").Select()
+        excel.Selection.AutoFilter()
+        self.assertEqual(ws2.AutoFilter.Range.Address, "$A$1:$E$6")
+
+    def test_sort_over_a_whole_table_and_empty_lines_beside_it_raises(self):
+        # feature walk f1-21: Excel 16 (measured 2026-12-10) raises for A1:D7 or A1:E6 over a table on A1:D6 and sorts
+        # nothing; YCGrid sorted the table
+        import yc
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                   ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1)
+        for rng in ("A1:D7", "A1:E6"):
+            with self.assertRaises(yc.YcError, msg=rng):
+                ws.Range(rng).Sort(Key1=ws.Range("B1"), Order1=2, Header=1)
+            self.assertEqual([ws.Range(f"B{r}").Value for r in range(2, 7)], [3, 1, 2, 5, 4], rng)
+
+    def test_unlist_shows_the_rows_hidden_inside_the_table(self):
+        # feature walk f1-30: Excel 16 (measured 2026-12-10) shows row 4, hidden by hand, when the table is converted to a
+        # range, and ShowAllData shows it under a criterion; YCGrid left it hidden
+        ws = self.ws
+        data = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"], ["a", 5, 4.5, "z"],
+                ["d", 4, 5.5, "x"]]
+        ws.Range("A1:D6").Value = data
+        ws.Rows(4).Hidden = True
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1).Unlist()
+        self.assertFalse(ws.Rows(4).Hidden)
+        ws.Rows(4).Hidden = True
+        ws.Range("A1:D6").AutoFilter(Field=1, Criteria1="a")
+        ws.ShowAllData()
+        self.assertEqual([ws.Rows(r).Hidden for r in range(2, 7)], [False] * 5)
+
+    def test_sort_keeps_orientation_from_the_sort_before(self):
+        # feature walk f1-14: Excel 16 (measured 2026-12-10) saves Orientation: a sort without it after one left to right
+        # sorts left to right again (A4:B7's columns by row 4: the number before the text, so nothing moves)
+        ws = self.ws
+        try:
+            ws.Range("A1:D2").Value = [[3, 1, 4, 2], ["c", "a", "d", "b"]]
+            ws.Range("A1:D2").Sort(Key1=ws.Range("A1"), Order1=1, Orientation=2, Header=2)
+            self.assertEqual([ws.Range("A1:D1").Cells(1, c).Value for c in range(1, 5)], [1, 2, 3, 4])
+            ws.Range("A4:B7").Value = [[3, "c"], [1, "a"], [4, "d"], [2, "b"]]
+            ws.Range("A4:B7").Sort(Key1=ws.Range("A4"), Order1=1, Header=2)
+            self.assertEqual([ws.Range(f"A{r}").Value for r in range(4, 8)], [3, 1, 4, 2])
+        finally:
+            ws.Range("A9:A10").Value = [[2], [1]]
+            ws.Range("A9:A10").Sort(Key1=ws.Range("A9"), Order1=1, Orientation=1, Header=2)  # top to bottom again for later tests
+
+    def test_a_table_starting_above_the_autofilter_header_is_refused(self):
+        # feature walk f1-26 (TF4): Excel 16 (measured 2026-12-10) raises for a table that starts a row above the filter's
+        # header row and keeps the filter; YCGrid made the table
+        import yc
+
+        ws = self.ws
+        ws.Range("A2:D7").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                   ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("A2:D7").AutoFilter()
+        with self.assertRaises(yc.YcError):
+            ws.ListObjects.Add(1, ws.Range("A1:D7"), None, 1)
+        self.assertEqual((ws.ListObjects.Count, ws.AutoFilter.Range.Address), (0, "$A$2:$D$7"))
+
+    def test_a_name_without_a_sheet_takes_the_active_sheet(self):
+        # feature walk f1-9: Excel 16 (measured 2026-12-10) gives RefersTo "=$B$2:$B$6" the active sheet at once: it reads
+        # ='K4'!$B$2:$B$6, follows the rows inserted there, and =SUM(myblk) on another sheet sums K4's cells
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("B1:B6").Value = [[1], [2], [3], [4], [5], [6]]
+        excel.ActiveWorkbook.Names.Add(Name="myblk_f19", RefersTo="=$B$2:$B$6")
+        self.assertEqual(excel.ActiveWorkbook.Names("myblk_f19").RefersTo, f"={ws.Name}!$B$2:$B$6")
+        ws.Rows(1).Insert()
+        self.assertEqual(excel.ActiveWorkbook.Names("myblk_f19").RefersTo, f"={ws.Name}!$B$3:$B$7")
+        ws2 = excel.Worksheets.Add(After=ws)
+        ws2.Range("B1:B6").Value = [[10], [20], [30], [40], [50], [60]]
+        ws2.Range("D2").Formula = "=SUM(myblk_f19)"
+        self.assertEqual(ws2.Range("D2").Value, 20)
+        excel.ActiveWorkbook.Names("myblk_f19").Delete()
+
+    def test_the_sort_object_sorts_only_the_range_set_inside_a_table(self):
+        # feature walk f2-13: Excel 16 (measured 2026-12-10) sorts only B2:C4 of a table on A1:E6 (B2:B6 reads 3, 2, 1, 5,
+        # 4; column A unchanged), and A2:E4 rows 2:4 only; YCGrid sorted the whole data body
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                   ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("E1").Value = "h5"
+        ws.Range("E2:E6").Formula = "=B2*2"
+        ws.ListObjects.Add(1, ws.Range("A1:E6"), None, 1)
+        srt = ws.Sort
+        srt.SortFields.Clear()
+        srt.SortFields.Add2(Key=ws.Range("B2:B4"), Order=2)
+        srt.SetRange(ws.Range("B2:C4"))
+        srt.Header = 2
+        srt.Apply()
+        self.assertEqual([ws.Range(f"B{r}").Value for r in range(2, 7)], [3, 2, 1, 5, 4])
+        self.assertEqual([ws.Range(f"A{r}").Value for r in range(2, 7)], ["b", "a", "c", "a", "d"])
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

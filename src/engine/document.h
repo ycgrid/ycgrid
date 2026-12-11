@@ -989,8 +989,9 @@ class Document : public formula::SheetResolver {
   bool FillTrend(uint32_t sheet, const Rect& rect, bool by_cols, bool growth);
   // hidden rows stay; Options: match_case (lowercase before uppercase, as Excel), left_to_right (the columns are sorted
   // by the rows the keys name in SortKey::col)
+  // as_given: the range as it is inside a table too (Worksheet.Sort's SetRange), never grown to the table's data body
   void Sort(uint32_t sheet, const Rect& rect, const std::vector<SortKey>& keys, bool has_header, bool visible_only = true, bool match_case = false,
-            bool left_to_right = false);
+            bool left_to_right = false, bool as_given = false);
   // find: returns the next match (by rows or by columns)
   // fmt: Find Format (the cell's format must have its fields; with an empty what, any cell with that format)
   bool Find(uint32_t sheet, const Rect& within, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
