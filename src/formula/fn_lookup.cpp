@@ -535,7 +535,7 @@ EV OffsetOne(Evaluator& ev, const RangeRef& base, double dr, double dc, double h
 
 EV FOffset(Evaluator& ev, const Node& call) {
   const EV base = ev.Eval(call.kids[0]);
-  if (base.k != EV::K::Range) return Er(Err::Value);
+  if (base.k != EV::K::Range) return Er(base.k == EV::K::Scalar && base.s.IsError() && base.s.error() == Err::Ref ? Err::Ref : Err::Value);  // (f11-19)
   // rows, cols, [height], [width]; any of them may hold several values: OFFSET(A1,{0,1},0) is an array of references
   double v[5] = {0, 0, 0, static_cast<double>(base.r.rect.Rows()), static_cast<double>(base.r.rect.Cols())};
   std::shared_ptr<Array> many[5];
@@ -689,7 +689,8 @@ EV FIndirect(Evaluator& ev, const Node& call) {
 EV RowCol(Evaluator& ev, const Node& call, bool row) {
   if (!Has(call, 0)) return Num((row ? ev.origin().row : ev.origin().col) + 1.0);
   RangeRef r;
-  if (!ev.ArgRange(call.kids[0], &r)) return Er(Err::Value);
+  Err fail = Err::Value;
+  if (!ev.ArgRange(call.kids[0], &r, &fail)) return Er(fail);
   const uint32_t first = row ? r.rect.r0 : r.rect.c0;
   const uint64_t n = row ? r.rect.Rows() : r.rect.Cols();
   if (n == 1) return Num(first + 1.0);

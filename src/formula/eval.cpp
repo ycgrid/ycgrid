@@ -370,9 +370,12 @@ bool Evaluator::ArgBool(const Node& n, bool* out, Value* err) {
   return true;
 }
 
-bool Evaluator::ArgRange(const Node& n, RangeRef* out) {
+bool Evaluator::ArgRange(const Node& n, RangeRef* out, Err* fail) {
   const EV e = Eval(n);
-  if (e.k != EV::K::Range) return false;
+  if (e.k != EV::K::Range) {
+    if (fail) *fail = e.k == EV::K::Scalar && e.s.IsError() && e.s.error() == Err::Ref ? Err::Ref : Err::Value;
+    return false;
+  }
   *out = e.r;
   return true;
 }

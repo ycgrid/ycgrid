@@ -1071,6 +1071,72 @@ class Round12Test(unittest.TestCase):
         ws.Range("A3").Formula = "=45678.5"
         self.assertIsInstance(ws.Range("A3").Value, datetime.datetime)
 
+    def test_a_panel_refuses_a_size_or_range_that_is_not_a_finite_number(self):
+        # feature walk f14-15: Width=NaN left the panel off the screen and a slider with Max=inf failed an ImGui check
+        # every frame; Python refuses them, and the bridge bounds what comes past Python
+        from yc import ui
+        from yc.constants import ycSlider
+        from yc.errors import YcError
+
+        with self.assertRaises(YcError):
+            ui.Panels.Add("P14n", Caption="Risk", Width=float("nan"))
+        p = ui.Panels.Add("P14s", Caption="Risk")
+        try:
+            for bad in (float("inf"), 1e308, float("nan")):
+                with self.assertRaises(YcError):
+                    p.Controls.Add(ycSlider, "c1", Min=0, Max=bad, LinkedCell="A1")
+            self.conn.request("panel.set", {"panel": {"name": "P14s", "width": float("nan"),
+                                                      "controls": [{"type": "slider", "name": "s", "min": 0, "max": float("inf")}]}})
+            d = next(x for x in self.conn.request("panel.list") if x["name"] == "P14s")
+            self.assertEqual(d["width"], 320)
+            self.assertLessEqual(d["controls"][0]["max"], 1e37)
+            st = yc.ui.state()
+            self.assertFalse(st.get("imgui_asserts"), st.get("imgui_asserts"))
+        finally:
+            p.Delete()
+
+    def test_a_plot_refuses_a_flat_heatmap_and_more_than_eight_rows(self):
+        # feature walk f14-11: set_data with a flattened grid blanked the heatmap, and figure(rows=10) made 8 rows; both
+        # are refused where they come in
+        import numpy as np
+        from yc import plot
+        from yc.errors import YcError
+
+        f = plot.figure("f14-11")
+        try:
+            hm = f[0].heatmap(np.ones((10, 10)))
+            with self.assertRaises(YcError):
+                hm.set_data(np.ones(50))
+            hm.set_data(np.zeros((4, 5)))  # another shape is taken
+            with self.assertRaises(YcError):
+                plot.figure("f14-11b", rows=10)
+            with self.assertRaises(YcError):
+                plot.figure("f14-11c", cols=0)
+        finally:
+            f.close()
+
+    def test_text_in_the_font_size_box_is_not_a_valid_number(self):
+        # feature walk f10-11: Excel 16 says "This is not a valid number." and changes nothing; YCGrid took no letters,
+        # and Enter made an Undo step that changed nothing
+        from yc import ui
+
+        self.ws.Range("A1").Value = 5
+        self.keys("g:A1:B2|k:Escape")
+        ui.items()  # turn the recording on
+        self.keys("w:4")
+        box = [i for i in ui.items() if i["id"].endswith("##size")]
+        self.assertTrue(box, "no font size box")
+        made = ui.state()["undo"]["made"]
+        n = len(ui.errors() or [])
+        r = box[0]["rect"]
+        x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+        self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:3|k:c-A|t:abc|w:3|k:Enter|w:6")
+        self.assertEqual(ui.state()["undo"]["made"], made)
+        texts = [e.get("text", "") for e in (ui.errors() or [])[n:]]
+        self.assertTrue(any(t.startswith("This is not a valid number.") for t in texts), texts)
+        self.keys("k:Escape|k:Escape")
+        self.assertEqual(self.ws.Range("A1").Font.Size, 11)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

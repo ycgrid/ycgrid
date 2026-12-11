@@ -271,3 +271,24 @@ TEST_CASE("Apply Names with row and column names writes their intersection") {
   o.use_row_column = false;
   CHECK(t.d.ApplyNames(t.sheet(), Rect::Cell(7, 4), {"Jan", "Sales"}, o) == 0);
 }
+
+TEST_CASE("a formula beside a range is no cell the range omits (f10-17)") {
+  // Excel 16 (measured 2026-12-10): =SUM(B2:B7) under a 5 in B8 omits it; under =D7*1 or a SUBTOTAL it omits nothing,
+  // so a Subtotal's grand total gets no green triangle
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  ErrorCheckOptions o;
+  for (const char* col : {"B", "D", "F"}) {
+    for (int r = 2; r <= 7; ++r) t.Set((std::string(col) + std::to_string(r)).c_str(), "3");
+  }
+  t.Set("B8", "5");
+  t.Set("B9", "=SUM(B2:B7)");
+  t.Set("D8", "=D7*1");
+  t.Set("D9", "=SUM(D2:D7)");
+  t.Set("F8", "=SUBTOTAL(9,F7:F7)");
+  t.Set("F9", "=SUBTOTAL(9,F2:F7)");
+  const auto& wb = t.d.wb();
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 1, o) == kErrOmittedCells);
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 3, o) == kErrNone);
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 5, o) == kErrNone);
+}

@@ -1027,6 +1027,12 @@ MV PanelToMV(const model::Panel& p) {
   return x;
 }
 
+// a number from a request a panel is drawn from: NaN and infinities fail ImGui's checks every frame (feature walk f14-15)
+static double PanelNum(const MV& v, double fallback, double lim) {
+  const double x = v.Num();
+  return std::isfinite(x) ? std::clamp(x, -lim, lim) : fallback;
+}
+
 void ApplyPanelControl(model::PanelControl& c, const MV& m) {
   if (const MV* v = m.Get("type")) c.type = LowerStr(v->s);
   if (const MV* v = m.Get("name")) c.name = v->s;
@@ -1041,29 +1047,29 @@ void ApplyPanelControl(model::PanelControl& c, const MV& m) {
     one.Push(*v);
     c.value = ToStrList(one).front();
   }
-  if (const MV* v = m.Get("min")) c.min = v->Num();
-  if (const MV* v = m.Get("max")) c.max = v->Num();
+  if (const MV* v = m.Get("min")) c.min = PanelNum(*v, 0, 1e37);
+  if (const MV* v = m.Get("max")) c.max = PanelNum(*v, 100, 1e37);
   if (const MV* v = m.Get("enabled")) c.enabled = v->b;
   if (const MV* v = m.Get("visible")) c.visible = v->b;
-  if (const MV* v = m.Get("left")) c.left = v->Num();
-  if (const MV* v = m.Get("top")) c.top = v->Num();
-  if (const MV* v = m.Get("width")) c.width = v->Num();
-  if (const MV* v = m.Get("height")) c.height = v->Num();
+  if (const MV* v = m.Get("left")) c.left = PanelNum(*v, 0, 1e6);
+  if (const MV* v = m.Get("top")) c.top = PanelNum(*v, 0, 1e6);
+  if (const MV* v = m.Get("width")) c.width = PanelNum(*v, 0, 1e6);
+  if (const MV* v = m.Get("height")) c.height = PanelNum(*v, 0, 1e6);
   if (const MV* v = m.Get("group")) c.group = v->s;
   if (const MV* v = m.Get("back_color")) c.back_color = static_cast<int64_t>(v->Num());
   if (const MV* v = m.Get("fore_color")) c.fore_color = static_cast<int64_t>(v->Num());
-  if (const MV* v = m.Get("font_size")) c.font_size = v->Num();
+  if (const MV* v = m.Get("font_size")) c.font_size = PanelNum(*v, 0, 409);
   if (const MV* v = m.Get("bold")) c.bold = v->b;
   if (const MV* v = m.Get("number_format")) c.number_format = v->s;
-  if (const MV* v = m.Get("small_change")) c.small_change = std::max(1e-9, v->Num());
+  if (const MV* v = m.Get("small_change")) c.small_change = std::max(1e-9, PanelNum(*v, 1, 1e37));
 }
 
 void ApplyPanel(model::Panel& p, const MV& m) {
   if (const MV* v = m.Get("name")) p.name = v->s;
   if (const MV* v = m.Get("caption")) p.caption = v->s;
   if (const MV* v = m.Get("dock")) p.dock = LowerStr(v->s);
-  if (const MV* v = m.Get("width")) p.width = v->Num();
-  if (const MV* v = m.Get("height")) p.height = v->Num();
+  if (const MV* v = m.Get("width")) p.width = std::max(0.0, PanelNum(*v, 320, 1e6));
+  if (const MV* v = m.Get("height")) p.height = std::max(0.0, PanelNum(*v, 240, 1e6));
   if (const MV* v = m.Get("visible")) p.visible = v->b;
   if (const MV* v = m.Get("form")) p.form = v->b;
   if (const MV* v = m.Get("modal")) p.modal = v->b;

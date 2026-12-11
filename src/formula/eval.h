@@ -117,6 +117,7 @@ class EvalHost {
   virtual uint32_t LastRowIn(int32_t sheet, uint32_t c0, uint32_t c1) { (void)c0; (void)c1; return UsedRect(sheet).r1; }
   virtual int32_t FindSheet(std::string_view name) = 0;
   virtual std::string SheetName(int32_t sheet) = 0;
+  virtual std::string BookPath() { return {}; }  // the workbook's file, empty while it was never saved (CELL)
   virtual int32_t SheetIndex(int32_t sheet) = 0;  // 1-based (SHEET function)
   virtual int32_t SheetCount() = 0;
   virtual int32_t SheetIdAt(int32_t index) { (void)index; return -1; }  // 1-based tab position -> id
@@ -142,6 +143,7 @@ class EvalHost {
     uint8_t halign = 0;
     bool locked = true;
     double width = 8.43;
+    bool standard_width = true;  // the column has the sheet's standard width (CELL("width")'s second value)
   };
   virtual CellLook LookOf(int32_t sheet, uint32_t r, uint32_t c) { (void)sheet; (void)r; (void)c; return {}; }
   virtual std::string FormulaText(int32_t sheet, uint32_t r, uint32_t c) { (void)sheet; (void)r; (void)c; return {}; }
@@ -182,7 +184,9 @@ class Evaluator {
   bool ArgNumber(const Node& n, double* out, Value* err);
   bool ArgText(const Node& n, std::string* out, Value* err);
   bool ArgBool(const Node& n, bool* out, Value* err);
-  bool ArgRange(const Node& n, RangeRef* out);  // the argument must be a reference
+  // the argument must be a reference; *fail says what not one gives: #REF! for a #REF! (a deleted sheet, INDIRECT to a
+  // sheet that isn't there: ROW, OFFSET and CELL pass it on in Excel 16, measured 2026-12-10, f11-19), else #VALUE!
+  bool ArgRange(const Node& n, RangeRef* out, core::Err* fail = nullptr);
   // visit every value of a range or array (ranges only visit non-blank cells unless include_empty)
   void ForEachValue(const EV& e, const std::function<bool(const Value&)>& fn, bool include_empty = false);
 

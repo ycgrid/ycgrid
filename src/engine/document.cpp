@@ -289,6 +289,7 @@ class CalcHost final : public formula::EvalHost {
   }
   int32_t FindSheet(std::string_view name) override { return d_.FindSheet(name); }
   std::string SheetName(int32_t sheet) override { return d_.SheetName(sheet); }
+  std::string BookPath() override { return d_.wb_.path; }
   int32_t SheetIndex(int32_t sheet) override { return d_.wb_.IndexOfId(static_cast<uint32_t>(sheet)) + 1; }
   int32_t SheetCount() override { return static_cast<int32_t>(d_.wb_.sheets.size()); }
   int32_t SheetIdAt(int32_t index) override {
@@ -477,6 +478,7 @@ class CalcHost final : public formula::EvalHost {
     look.locked = st.locked;
     const int32_t px = s->cols->Size(c);
     look.width = px <= 5 ? 0.0 : (px - 5) / 7.0;  // pixels to characters, as the column header's tip
+    look.standard_width = !s->cols->IsCustom(c);
     return look;
   }
   bool HasFormula(int32_t sheet, uint32_t r, uint32_t c) override {

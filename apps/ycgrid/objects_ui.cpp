@@ -10299,7 +10299,9 @@ void DrawPanel(AppState& s, const model::Panel& p) {
         it = u.panel_slider.end();
       }
       float v = it != u.panel_slider.end() ? it->second.v : static_cast<float>(std::atof(value.c_str()));
-      const float lo = static_cast<float>(std::min(pc.min, pc.max)), hi = static_cast<float>(std::max(pc.min, pc.max));
+      // ImGui's float slider takes a range within FLT_MAX / 2 (a NaN or 1e308 failed its check every frame, f14-15)
+      auto bound = [](double x) { return static_cast<float>(std::isfinite(x) ? std::clamp(x, -1e37, 1e37) : 0.0); };
+      const float lo = bound(std::min(pc.min, pc.max)), hi = bound(std::max(pc.min, pc.max));
       ImGui::SetNextItemWidth(-1);
       ImGui::SliderFloat("##s", &v, lo, hi > lo ? hi : lo + 1.0f, "%.2f");
       if (ImGui::IsItemActive()) u.panel_slider[key] = UiState::SliderLive{v, "", 0};

@@ -687,6 +687,22 @@ void RegisterCommands(AppState& s) {
     else EditSelectionFormat(s, [](model::RichRun& r, const model::RunFont&) { r.font = ui::ribbon::St().font_name; });
   };
   add(Make("FontSize", TR("Font Size"), nullptr, "Ctrl+Shift+P", TR("Change the size of your text."))).execute = [&s](Command&) {
+    {
+      // Excel 16: text that isn't a number says so and changes nothing (feature walk f10-11)
+      const std::string& t = ui::ribbon::St().font_size;
+      char* end = nullptr;
+      std::strtod(t.c_str(), &end);
+      while (end && *end == ' ') ++end;
+      if (t.find_first_not_of(' ') == std::string::npos || !end || *end) {
+        s.ShowMessage("YCGrid", TR("This is not a valid number."));
+        if (const model::Style* st = ActiveStyle(s)) {  // the box shows the cells' size again
+          char b[32];
+          std::snprintf(b, sizeof(b), "%g", s.snap->wb.styles->FontSize(*st));
+          ui::ribbon::St().font_size = b;
+        }
+        return;
+      }
+    }
     if (!Editing(s)) SetFontSize(s, std::strtof(ui::ribbon::St().font_size.c_str(), nullptr));
     else if (const float pt = std::strtof(ui::ribbon::St().font_size.c_str(), nullptr); pt >= 1 && pt <= 409)
       EditSelectionFormat(s, [pt](model::RichRun& r, const model::RunFont&) { r.size = pt; });

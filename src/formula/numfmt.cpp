@@ -2116,7 +2116,8 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     }
     if (half != t) {
       InputParse h = ParseInput(half, excel_15_digit_input);
-      if (!h.value.IsString()) return h;
+      // an error value is taken only as typed: full-width #N/A stays text (Excel 16, measured 2026-12-10; f7-23)
+      if (!h.value.IsString() && !h.value.IsError()) return h;
     }
   }
   // the error values Excel takes typed, without spaces: #CALC!, #SPILL!, #BLOCKED! and #CONNECT! stay text, as

@@ -943,3 +943,21 @@ TEST_CASE("feature walk f7-17: a fraction typed with + or a $ into a number-form
   CHECK_FALSE(yc::formula::FractionForNumberFormat("+-1/2", "0.00", &v));
   CHECK_FALSE(yc::formula::FractionForNumberFormat("$$1/2", "0.00", &v));
 }
+
+TEST_CASE("feature walk f7-23: full-width #N/A typed stays text, full-width digits are still a number") {
+  // Excel 16 (measured 2026-12-10): the error value is taken only as typed in half-width characters
+  CHECK(yc::formula::ParseInput("\xef\xbc\x83\xef\xbc\xae\xef\xbc\x8f\xef\xbc\xa1").value.IsString());
+  CHECK(yc::formula::ParseInput("#N/A").value.IsError());
+  CHECK(yc::formula::ParseInput("\xef\xbc\x91\xef\xbc\x92").value.AsDouble() == 12);
+}
+
+TEST_CASE("feature walk f11-19: functions that take a reference pass a #REF! argument on") {
+  // Excel 16 (measured 2026-12-10): #REF! for all five; YCGrid gave #VALUE! and #N/A
+  yctest::Doc t;
+  CHECK(t.Eval("OFFSET(INDIRECT(\"nosheet!A1\"),1,1)") == "#REF!");
+  CHECK(t.Eval("CELL(\"address\",INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("SHEET(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("ROW(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("OFFSET(#REF!,1,1)") == "#REF!");
+  CHECK(t.Eval("ROW(IF(TRUE,1))") == "#VALUE!");  // a value, not a reference: still #VALUE!
+}

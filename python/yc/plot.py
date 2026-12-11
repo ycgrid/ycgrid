@@ -203,8 +203,9 @@ class Item:
         if self.kind == "heatmap" and args:
             np = _np()
             shape = np.shape(args[0])
-            if len(shape) == 2:
-                style = {"rows": int(shape[0]), "cols": int(shape[1])}
+            if len(shape) != 2:  # a flattened grid blanked the heatmap without an error (feature walk f14-11)
+                raise YcError(f"heatmap: z must be a 2-D array, not of shape {shape}", 1004, "E_ARG")
+            style = {"rows": int(shape[0]), "cols": int(shape[1])}
             if extent is not None:
                 style = {**(style or {}), "extent": self.ax._extent(extent)}
         cols = self.ax._columns(self.kind, args, cols)
@@ -811,6 +812,11 @@ class Figure:
         if self.theme not in ("light", "dark", "trading"):  # a misspelled theme would silently draw the light one
             raise YcError(f"plot theme is light or dark, not {self.theme!r}", 1004, "E_ARG")
         p = {"title": title or "", "link_x": bool(link_x), "theme": self.theme}
+        # YCGrid lays out at most 8 x 8 plots: a figure of 10 rows made 8, and fig[9] failed far from its cause (feature
+        # walk f14-11)
+        for name, n in (("rows", rows), ("cols", cols)):
+            if n is not None and not 1 <= int(n) <= 8:
+                raise YcError(f"figure: {name} must be from 1 to 8, not {n!r}", 1004, "E_ARG")
         if rows is not None or not (key and reuse):
             p["rows"] = int(rows or 1)
         if cols is not None or not (key and reuse):
