@@ -1473,6 +1473,20 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(lo.Range.Address(), "$A$1:$C$3")
         self.assertEqual(ws.Range("C1").Value, "Column1")
 
+    def test_merge_and_center_over_a_filtered_out_first_row_doesnt_center(self):
+        # feature walk f4-9: Excel 16 merges B2:B5 with row 2 filtered out and leaves it General
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Sym", "Qty", "Px", "S"], ["a", 10, 1, "x"], ["b", 20, 2, "y"], ["c", 30, 3, "z"],
+                                   ["d", 40, 4, "x"], ["e", 50, 5, "y"]]
+        ws.Range("A1:D6").AutoFilter(2, ">15")
+        self.keys("g:B2:B5|w:3")
+        ui.command("MergeCenter")
+        self.keys("w:6|k:Enter|w:4")
+        self.assertTrue(ws.Range("B3").MergeCells)
+        self.assertEqual(ws.Range("B2").HorizontalAlignment, excel.xlGeneral)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

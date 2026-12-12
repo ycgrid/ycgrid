@@ -1517,6 +1517,7 @@ class Document : public formula::SheetResolver {
 
  private:
   bool syncing_tables_ = false;
+  bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   bool no_column_fill_ = false;  // Replace: a formula it changes isn't a calculated column's new one
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row

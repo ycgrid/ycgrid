@@ -964,3 +964,56 @@ TEST_CASE("feature walk f9-37: Subtotal counts a merged cell's rows in its group
   CHECK(t.d.GetFormulaA1(sh, 6, 1) == "=SUBTOTAL(9,B5:B6)");
   CHECK(t.N("B7") == 7);
 }
+
+TEST_CASE("feature walk f1-16: Subtotal over a merged group label totals its rows under it, outside the merge") {
+  // Excel 16 (measured 2026-12-10): b Total in row 4, =SUBTOTAL(9,B2:B3), A2:A3 stays the merged cell
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][3] = {{"k", "v", "w"}, {"b", "3", "1"}, {"", "1", "2"}, {"c", "2", "3"}, {"c", "5", "4"}, {"d", "4", "5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) {
+      if (*rows[r][c]) t.d.SetInput(sh, r, c, rows[r][c]);
+    }
+  }
+  t.d.Merge(sh, yctest::Doc::Range("A2:A3"));
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {1}, true, false, true, &err));
+  CHECK(t.d.GetFormulaA1(sh, 3, 1) == "=SUBTOTAL(9,B2:B3)");
+  bool merge_kept = false;
+  for (const Rect& m : *t.d.S(sh)->merges) merge_kept = merge_kept || m == yctest::Doc::Range("A2:A3");
+  CHECK(merge_kept);
+}
+
+TEST_CASE("feature walk f4-23: rows each merged across stay merged when they are sorted") {
+  // Excel 16 (measured 2026-12-10): A2:A6 AAPL, AMZN, MSFT, NVDA, TSMC and every row still merged A:D
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[6] = {"Name", "AAPL", "MSFT", "TSMC", "NVDA", "AMZN"};
+  for (uint32_t r = 0; r < 6; ++r) t.d.SetInput(sh, r, 0, names[r]);
+  REQUIRE(t.d.Merge(sh, Rect{0, 0, 5, 3}, true));
+  REQUIRE(t.d.S(sh)->merges->size() == 6);
+  t.d.Sort(sh, Rect{1, 0, 5, 3}, {yc::engine::SortKey{0}}, false);
+  const char* want[5] = {"AAPL", "AMZN", "MSFT", "NVDA", "TSMC"};
+  for (uint32_t r = 1; r <= 5; ++r) CHECK(t.d.S(sh)->GetValue(r, 0).str() == want[r - 1]);
+  CHECK(t.d.S(sh)->merges->size() == 6);
+  for (uint32_t r = 0; r <= 5; ++r) {
+    bool found = false;
+    for (const Rect& m : *t.d.S(sh)->merges) found = found || (m.r0 == r && m.r1 == r && m.c0 == 0 && m.c1 == 3);
+    CHECK(found);
+  }
+}
+
+TEST_CASE("feature walk f4-3: a border a paste brings takes the place of the line the neighbor had on that edge") {
+  // Excel 16 (measured 2026-12-10): B1's thin bottom is gone under the double top C2 brought to B2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetBorders(sh, yctest::Doc::Range("A1:D1"), yc::engine::BorderPreset::Bottom);
+  t.d.SetBorders(sh, yctest::Doc::Range("C2"), yc::engine::BorderPreset::All, yc::model::LineStyle::Double);
+  t.d.Paste(sh, 1, 1, t.d.Copy(sh, yctest::Doc::Range("C2")));
+  const auto& st = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 1));
+  CHECK(st.border[yc::model::kBottom].style != yc::model::LineStyle::Thin);
+  const auto& b2 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 1));
+  CHECK(b2.border[yc::model::kTop].style == yc::model::LineStyle::Double);
+  const auto& a1 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0));
+  CHECK(a1.border[yc::model::kBottom].style == yc::model::LineStyle::Thin);
+}

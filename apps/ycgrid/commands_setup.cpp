@@ -972,8 +972,12 @@ void RegisterCommands(AppState& s) {
                 if (m.Intersects(a)) d.ModifyStyle(sheet, m, [](model::Style& x) { x.halign = model::HAlign::General, x.indent = 0; });
               }
             }
+            // a merged cell whose own cell a filter hides isn't centered: the ribbon formats what a filter shows (Excel
+            // 16, measured through ExecuteMso 2026-12-10, feature walk f4-9: B2:B5 with row 2 filtered out is General)
+            const model::Sheet* fs = d.S(sheet);
+            const bool first_hidden = fs && fs->autofilter->on && fs->rows->IsHidden(a.r0);
             if (unmerge || merged) d.Unmerge(sheet, a);
-            else d.Merge(sheet, a, across, center);
+            else d.Merge(sheet, a, across, center && !first_hidden);
           }
         });
       };

@@ -876,6 +876,24 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       }
     }
   }
+  // a line the pasted cells bring on an outer edge takes the place of the one the cell across it had there, as a border
+  // set directly does (Excel 16, measured 2026-12-10, feature walk f4-3: C2's double border copied to B2, filled left
+  // or by the fill handle, makes B1's bottom double; B1 kept its thin one)
+  if (want_styles && !numfmt_only && mode != PasteMode::NoBorders && !sorting_lines_ && dest.Count() <= 100000) {
+    for (uint32_t rr = dest.r0; rr <= dest.r1; ++rr) {
+      for (uint32_t cc2 = dest.c0; cc2 <= dest.c1; ++cc2) {
+        if (rr != dest.r0 && rr != dest.r1 && cc2 != dest.c0 && cc2 != dest.c1) continue;
+        const model::Style& st = wb_.styles->Get(S(sheet)->GetStyle(rr, cc2));
+        std::vector<std::pair<int, model::BorderSide>> sides;
+        const std::pair<bool, int> edges[4] = {{rr == dest.r0, model::kTop}, {rr == dest.r1, model::kBottom}, {cc2 == dest.c0, model::kLeft},
+                                               {cc2 == dest.c1, model::kRight}};
+        for (const auto& [on, e] : edges) {
+          if (on && st.border[e].style != model::LineStyle::None) sides.emplace_back(e, st.border[e]);
+        }
+        if (!sides.empty()) ClearFacingBorders(sheet, Rect::Cell(rr, cc2), sides);
+      }
+    }
+  }
   MarkChanged(sheet, to_end ? whole : dest, kSrcUser);
   return dest;
 }
@@ -3516,6 +3534,14 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     };
     order = sorted(0, lines, true);
   }
+  // a merged cell of one row goes with its row (Excel 16, measured 2026-12-10, feature walk f4-23: rows each merged
+  // across, sorted, are all still merged; the rows that moved came apart)
+  std::vector<Rect> row_merges;
+  if (!left_to_right && rec == 1) {
+    for (const Rect& m : *s->merges) {
+      if (m.r0 == m.r1 && rect.Contains(m)) row_merges.push_back(m);
+    }
+  }
   // a record's lines follow its first one, and the merged cells stay where they are (put back after the lines' pastes)
   std::vector<Rect> merges_kept;
   if (rec > 1) {
@@ -3606,7 +3632,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
         line.arrays.push_back(ClipData::ArrayPart{Rect{part.rect.r0, 0, part.rect.r0, 0}, tmp.formula});
       }
       carry(line, [&](uint32_t i, uint32_t j) { return j == order[k] ? static_cast<int64_t>(i) : -1; });
+      sorting_lines_ = true;
       Paste(sheet, rect.r0, rect.c0 + slots[k], line);
+      sorting_lines_ = false;
     } else {
       line.rows = 1;
       line.cols = data.cols;
@@ -3623,7 +3651,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
         line.arrays.push_back(ClipData::ArrayPart{Rect{0, part.rect.c0, 0, part.rect.c0}, tmp.formula});
       }
       carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
+      sorting_lines_ = true;
       Paste(sheet, rect.r0 + slots[k], rect.c0, line);
+      sorting_lines_ = false;
     }
   }
   if (!merges_kept.empty()) {
@@ -3632,6 +3662,21 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     auto& mm = M(sheet)->merges.mut();
     std::erase_if(mm, [&](const Rect& x) { return x.Intersects(rect); });
     mm.insert(mm.end(), merges_kept.begin(), merges_kept.end());
+    wb_.dirty = true;
+  }
+  if (!row_merges.empty()) {
+    std::unordered_map<uint32_t, uint32_t> to;  // a line's old place -> its new one
+    for (size_t k = 0; k < order.size() && k < slots.size(); ++k) to[order[k]] = slots[k];
+    NoteTouched();
+    NoteFormat(sheet, rect);
+    auto& mm = M(sheet)->merges.mut();
+    std::erase_if(mm, [&](const Rect& x) { return x.r0 == x.r1 && rect.Contains(x); });
+    for (const Rect& m : row_merges) {
+      const uint32_t line = m.r0 - rect.r0;
+      const auto it = to.find(line);
+      const uint32_t r = rect.r0 + (it == to.end() ? line : it->second);
+      mm.push_back(Rect{r, m.c0, r, m.c1});
+    }
     wb_.dirty = true;
   }
   if (outline_moves && order != slots) {  // the levels, the closed groups and their hidden rows go with the lines
