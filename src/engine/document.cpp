@@ -944,7 +944,7 @@ void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
   if (policy.input && !in_tables_) tables_dirty_ = true;
   // Python, live tables, topics and co-authors aren't undone; the user's changes undone with the whole version are
   // dropped so undo can't put old live values back (ADR 0013)
-  if (txn_depth_ == 0 && policy.foreign && !(undo_.empty() && redo_.empty())) ForeignWrite();
+  if (txn_depth_ == 0 && policy.foreign && !live_topic_write_ && !(undo_.empty() && redo_.empty())) ForeignWrite();
   // the same cells changed twice before a publish are noted once, but every write still does what a write does: a
   // fill through a spill, a calculation that spilled it again, then a formula typed into the same cell left the
   // array spilled over it (doc_fuzz seed 10592817)
@@ -1165,8 +1165,11 @@ bool Document::IsTextFormatted(uint32_t sheet, uint32_t r, uint32_t c) const {
 void Document::SetValue(uint32_t sheet, uint32_t r, uint32_t c, Value v, uint8_t src) {
   if (PolicyFor(src).table_rules && !v.IsEmpty()) AutoExpandTable(sheet, r, c);
   {
+    // a live value pushed into a bound cell isn't a person's edit: sheet protection and read-only mode don't stop it, as
+    // Excel's live (RTD) cells and =QUOTE() go on updating there (finder f19-7: a protected quote screen froze its
+    // prices); part of an array still refuses it
     const Rect cell = Rect::Cell(r, c);
-    if (Refuse(sheet, &cell)) return;
+    if (PolicyFor(src).live ? RefusePartOfArray(sheet, cell) : Refuse(sheet, &cell)) return;
   }
   if (c >= core::kMaxCols) return;
   EnsureRowLimit(sheet, r);
@@ -3489,13 +3492,50 @@ void Document::SetUdfResult(const std::string& key, Value v) {
   }
 }
 
+void Document::ReapplyLiveValues() {
+  RefreshLiveIndex();
+  const bool was = live_topic_write_;
+  live_topic_write_ = true;
+  for (const auto& [name, t] : topics_) {
+    if (!t.has_value) continue;
+    for (const uint64_t k : t.bound) {
+      const Sheet* s = S(KeySheet(k));
+      if (s && !(s->GetValue(KeyRow(k), KeyCol(k)) == t.value)) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), t.value, kSrcLive);
+    }
+  }
+  live_topic_write_ = was;
+}
+
+void Document::RefreshLiveIndex() {
+  bool same = live_seen_.size() == wb_.sheets.size();
+  for (size_t i = 0; same && i < wb_.sheets.size(); ++i) {
+    same = live_seen_[i].first == wb_.sheets[i]->id && live_seen_[i].second.get() == &*wb_.sheets[i]->live;
+  }
+  if (same) return;
+  for (auto& [name, t] : topics_) t.bound.clear();
+  live_seen_.clear();
+  for (const auto& sc : wb_.sheets) {
+    live_seen_.emplace_back(sc->id, sc->live.share());  // (held: a map freed and made again at its address isn't taken for it)
+    for (const auto& [k, name] : *sc->live) {
+      topics_[name].bound.insert(Key(sc->id, static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+    }
+  }
+}
+
 void Document::UpdateTopic(const std::string& topic, Value v) {
   ++topic_updates_;
-  auto it = topics_.find(topic);
-  if (it == topics_.end()) return;
+  RefreshLiveIndex();
+  // a topic no cell uses yet keeps its latest value too: a =QUOTE() typed or a cell bound after the push shows it at
+  // once (finder f19-8: #CONNECT! or an empty cell until the instrument traded again, a quiet option for an hour)
+  auto it = topics_.try_emplace(topic).first;
   it->second.value = std::move(v);
   it->second.has_value = true;
-  for (uint64_t k : it->second.bound) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), it->second.value, kSrcLive);
+  {
+    const bool was = live_topic_write_;
+    live_topic_write_ = true;
+    for (uint64_t k : it->second.bound) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), it->second.value, kSrcLive);
+    live_topic_write_ = was;
+  }
   for (auto c = it->second.cells.begin(); c != it->second.cells.end();) {
     const Sheet* s = S(KeySheet(*c));
     if (s && s->GetFormula(KeyRow(*c), KeyCol(*c))) {
@@ -3513,15 +3553,13 @@ void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<st
   size_t i = 0;
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c, ++i) {
-      const uint64_t k = Key(sheet, r, c);
-      if (auto old = bound_topic_.find(k); old != bound_topic_.end()) {
-        if (auto t = topics_.find(old->second); t != topics_.end()) t->second.bound.erase(k);
-        bound_topic_.erase(old);
+      const uint64_t k = (uint64_t{r} << 16) | c;
+      if (i >= topics.size() || topics[i].empty()) {
+        if (S(sheet)->live->count(k)) M(sheet)->live.mut().erase(k);
+        continue;
       }
-      if (i >= topics.size() || topics[i].empty()) continue;
+      M(sheet)->live.mut()[k] = topics[i];
       Topic& t = topics_[topics[i]];
-      t.bound.insert(k);
-      bound_topic_[k] = topics[i];
       if (t.has_value) SetValue(sheet, r, c, t.value, kSrcLive);
     }
   }
@@ -3530,11 +3568,8 @@ void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<st
 void Document::UnbindTopics(uint32_t sheet, const Rect& rect) {
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
-      const uint64_t k = Key(sheet, r, c);
-      auto old = bound_topic_.find(k);
-      if (old == bound_topic_.end()) continue;
-      if (auto t = topics_.find(old->second); t != topics_.end()) t->second.bound.erase(k);
-      bound_topic_.erase(old);
+      const uint64_t k = (uint64_t{r} << 16) | c;
+      if (const Sheet* s = S(sheet); s && s->live->count(k)) M(sheet)->live.mut().erase(k);
     }
   }
 }
@@ -3543,8 +3578,9 @@ std::vector<std::string> Document::BoundTopics(uint32_t sheet, const Rect& rect)
   std::vector<std::string> out;
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
-      auto it = bound_topic_.find(Key(sheet, r, c));
-      out.push_back(it == bound_topic_.end() ? std::string() : it->second);
+      const Sheet* s = S(sheet);
+      const auto it = s ? s->live->find((uint64_t{r} << 16) | c) : std::map<uint64_t, std::string>::const_iterator{};
+      out.push_back(s && it != s->live->end() ? it->second : std::string());
     }
   }
   return out;
@@ -4220,6 +4256,7 @@ bool Document::Undo() {
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
+  ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -4256,6 +4293,7 @@ bool Document::Redo() {
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
+  ReapplyLiveValues();
   undo_.push_back(std::move(undo));
   return true;
 }

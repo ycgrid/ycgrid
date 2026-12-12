@@ -623,6 +623,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     if (error) *error = why;
     return false;
   }
+  const std::vector<ChartTableTie> chart_ties = ChartTableTies(sheet);  // (finder f23-5: a smaller table kept the chart's rows)
   const Rect old = t->range;
   const Table before = *t;
   NoteStructural();
@@ -722,6 +723,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
       GrowRangesWithTable(sheet, old.r0, old_last, new_last, std::max(old.c0, rect.c0), std::min(old.c1, rect.c1), old.r0 + (before.header ? 1 : 0));
     }
   }
+  FollowChartTableTies(chart_ties);
   RebuildAll();
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;

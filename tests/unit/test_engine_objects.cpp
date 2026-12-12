@@ -833,3 +833,23 @@ TEST_CASE("finder f17-10: a structured reference without its table's name copied
   CHECK(t.d.GetFormulaA1(sh, 6, 1) == "=SUBTOTAL(109," + name + "[Total])");
   CHECK(t.N("B7") == 60);
 }
+
+TEST_CASE("finder f18-20: =[@Px]*[@Q] copied out of its table takes the table's name and calculates") {
+  // Excel 16 (measured 2026-12-12): the copy reads =T[@Px]*T[@Q]
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[3] = {"Px", "Q", "V"};
+  for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  t.d.SetInput(sh, 1, 0, "2");
+  t.d.SetInput(sh, 1, 1, "3");
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 1, 2}, true, "");
+  REQUIRE(id);
+  REQUIRE(t.d.RenameTable(sh, id, "T"));
+  t.d.SetInput(sh, 1, 2, "=[@Px]*[@Q]");
+  t.d.Recalc();
+  REQUIRE(t.N("C2") == 6);
+  t.d.Paste(sh, 1, 5, t.d.Copy(sh, Rect::Cell(1, 2)));  // F2, same row, outside the table
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(sh, 1, 5) == "=T[@Px]*T[@Q]");
+  CHECK(t.N("F2") == 6);
+}

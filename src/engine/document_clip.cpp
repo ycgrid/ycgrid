@@ -574,7 +574,13 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   auto& table = wb_.styles.mut();
   // the copied table's look goes with the cells to a place outside every table (ClipData::look)
   const Rect pasted_at{r, c, r + (transpose ? clip.cols : clip.rows) - 1, c + (transpose ? clip.rows : clip.cols) - 1};
-  const bool with_look = !clip.look.empty() && std::none_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return t.range.Intersects(pasted_at); });
+  // (cells right beside a table or right under it are taken into it as it grows over them: no look of their own,
+  // key_diff case 4952: Ctrl+R from a table's header into E1 beside it leaves E1 unformatted in Excel 16)
+  const bool with_look = !clip.look.empty() && !filling && !ui_fill && std::none_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
+    const bool beside = t.range.c1 + 1 == pasted_at.c0 && pasted_at.r0 <= t.range.r1 && t.range.r0 <= pasted_at.r1;
+    const bool under = t.range.r1 + 1 == pasted_at.r0 && pasted_at.c0 <= t.range.c1 && t.range.c0 <= pasted_at.c1;
+    return t.range.Intersects(pasted_at) || beside || under;
+  });
   for (uint32_t i = 0; i < clip.rows; ++i) {
     for (uint32_t j = 0; j < clip.cols; ++j) {
       const ClipCell& cc = clip.cells[static_cast<size_t>(i) * clip.cols + j];
@@ -1117,6 +1123,7 @@ Rect FilledPart(const Rect& src, const Rect& dest) {
 }
 
 bool Document::FillKeysOverMerges(uint32_t sheet, const Rect& rect, int dir, bool quiet) {
+  FillScope fill_scope(filling);  // (no table look: Document::filling)
   const Sheet* s = S(sheet);
   if (!s || s->merges->empty() || dir < 0 || dir > 3) return false;
   const bool down = dir == 0 || dir == 2, back = dir >= 2;  // back: up and left, the block at the far end
@@ -1328,6 +1335,7 @@ std::vector<Rect> SameValidationAreas(const model::Sheet& sh, uint32_t r, uint32
 }
 
 void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole_target) {
+  FillScope fill_scope(filling);  // (no table look: Document::filling)
   if (RefuseReadOnly(sheet)) return;  // once, not once per row (and no Change event for the first row)
   const Sheet* s0 = S(sheet);
   if (!s0) return;
@@ -1595,6 +1603,7 @@ void Document::FillFormatsPastLine(uint32_t sheet, const Rect& edge, const Rect&
 }
 
 void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& dest, bool vertical, const ClipData& line) {
+  FillScope fill_scope(filling);  // (no table look: Document::filling)
   if (Refuse(sheet, &dest)) return;
   if (dest.Count() > 1'000'000 && txn_depth_ > 0) pending_undo_.structural = true;  // undone with the whole version
   EnsureRowLimit(sheet, dest.r1);
@@ -1793,6 +1802,7 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
 }
 
 void Document::FillFrom(uint32_t sheet, uint32_t r, uint32_t c, const std::vector<Rect>& areas) {
+  FillScope fill_scope(filling);  // (no table look: Document::filling)
   const ClipData one = Copy(sheet, Rect::Cell(r, c));
   if (one.rows != 1 || one.cols != 1) return;
   const ClipCell& cell = one.cells[0];
@@ -2682,6 +2692,7 @@ std::string Document::AutoFillTip(const model::Workbook& wb, const model::Sheet&
 }
 
 void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int type) {
+  FillScope fill_scope(filling);  // (no table look: Document::filling)
   if (RefuseReadOnly(sheet)) return;
   const Sheet* s0 = S(sheet);
   if (!s0) return;
@@ -3393,6 +3404,10 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   for (const auto& [key, n] : *s->notes) {
     if (rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
   }
+  std::vector<std::pair<uint64_t, std::string>> live_before;  // live bindings go with their lines too (finder f19-6)
+  for (const auto& [key, n] : *s->live) {
+    if (rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) live_before.emplace_back(key, n);
+  }
   // the lines moved: rows, or columns when sorting left to right; the keys name a column (a row) of the list
   const uint32_t lines = left_to_right ? data.cols : data.rows;
   auto cell = [&](uint32_t line, uint32_t key) -> const ClipCell& {
@@ -3757,6 +3772,19 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   if (S(sheet)->cond_formats.operator->() != cf_before.operator->()) {
     M(sheet)->cond_formats = cf_before;
     NoteTouched();
+  }
+  if (!live_before.empty()) {
+    std::vector<uint32_t> to(lines);
+    for (uint32_t k = 0; k < lines; ++k) to[k] = k;
+    for (size_t k = 0; k < slots.size(); ++k) to[order[k]] = slots[k];
+    auto& live = M(sheet)->live.mut();
+    for (const auto& [key, n] : live_before) live.erase(key);
+    for (const auto& [key, n] : live_before) {
+      uint32_t r = static_cast<uint32_t>(key >> 16), c = static_cast<uint32_t>(key & 0xFFFF);
+      if (left_to_right) c = rect.c0 + to[c - rect.c0];
+      else r = rect.r0 + to[r - rect.r0];
+      live[(uint64_t{r} << 16) | c] = n;
+    }
   }
   if (!notes_before.empty()) {
     std::vector<uint32_t> to(lines);  // a line's place after the sort

@@ -1100,7 +1100,8 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     if table:
         p["table"] = table
     op = int(Operator or 1)
-    if Criteria1 is None and op != 14 and not (op == 7 and Criteria2 is not None):
+    # (xlFilterNoFill, xlFilterAutomaticFontColor and xlFilterNoIcon take no Criteria1: finder f18-24 cleared the column)
+    if Criteria1 is None and op not in (12, 13, 14) and not (op == 7 and Criteria2 is not None):
         p["kind"] = 0
     elif op == 7 and Criteria2 is not None:
         # the filter menu's date tree as a recorded macro writes it: Criteria2:=Array(level, date, ...), level 0 year, 1

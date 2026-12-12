@@ -472,29 +472,44 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
     t.pop_back();
   }
   if (!minus && dec == '.' && th == ',') return field;  // the usual reading
+  // written again with the usual separators, so the typing that reads it gives a number with a thousands separator its
+  // #,##0 format and a percent its own (Excel 16, measured 2026-12-12: 1.234,56 with "," / "." is 1,234.56 in #,##0.00,
+  // 12,5% is 0.125 in 0.00%; finder f19-14 left them General and the percent text). Thousands separators stand between
+  // groups of three digits, the first of one to three: 0,25- and 12,34- stay text (they read -25 and -1234)
   std::string out;
-  bool digit = false, decimals = false;
+  bool digit = false, decimals = false, grouped = false, percent = false;
+  int run = 0;  // digits since the last separator
   for (size_t i = 0; i < t.size(); ++i) {
     const char ch = t[i];
+    if (percent) return "'" + field;  // (the % ends it)
     if (ch >= '0' && ch <= '9') {
       out += ch;
       digit = true;
+      ++run;
     } else if (ch == th && th != dec) {
       // a thousands separator after the decimal one isn't a number: the text as it is (Excel 16, measured 2026-12-10,
       // feature walk f8-15: 1,234.5 with "," for decimals and "." for thousands stays text; it read 1.2345)
       if (decimals) return "'" + field;
-      continue;
+      if (grouped ? run != 3 : (run < 1 || run > 3)) return "'" + field;
+      grouped = true;
+      run = 0;
+      out += ',';
     } else if (ch == dec) {
       if (decimals) return "'" + field;
+      if (grouped && run != 3) return "'" + field;
       decimals = true;
       out += '.';
     } else if ((ch == '-' || ch == '+') && i == 0 && !minus) {
       out += ch;
+    } else if (ch == '%' && digit) {
+      percent = true;
+      out += '%';
     } else {
       return field;  // not a number: as it is
     }
   }
   if (!digit) return field;
+  if (grouped && !decimals && run != 3) return "'" + field;
   return minus ? "-" + out : out;
 }
 
@@ -1571,6 +1586,37 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     }
     if (any) wb_.parameters.mut() = std::move(v);
   }
+  // a data table's input cells and a scenario's changing cells follow their cells cut on their sheet (Excel 16, measured
+  // 2026-12-12: B2 cut to K2 makes =TABLE(,K2), and B2:B3 of a scenario's B2:B3,D4 are K2:K3; finder f23-10, f23-11 kept
+  // B2, and the table and Show Scenario wrote into the emptied cells)
+  if (src_sheet == dst_sheet) {
+    auto cell_follows = [&](uint32_t* r, uint32_t* c) {
+      Rect cell = Rect::Cell(*r, *c);
+      if (!follows(src_sheet, &cell)) return false;
+      *r = cell.r0, *c = cell.c0;
+      return true;
+    };
+    if (!S(src_sheet)->data_tables->empty()) {
+      std::vector<model::DataTable> v = *S(src_sheet)->data_tables;
+      bool any = false;
+      for (auto& t : v) {
+        if (t.has_row) any = cell_follows(&t.row_r, &t.row_c) || any;
+        if (t.has_col) any = cell_follows(&t.col_r, &t.col_c) || any;
+      }
+      if (any) {
+        M(src_sheet)->data_tables.mut() = std::move(v);
+        tables_dirty_ = true;
+      }
+    }
+    if (!S(src_sheet)->scenarios->empty()) {
+      std::vector<model::Scenario> v = *S(src_sheet)->scenarios;
+      bool any = false;
+      for (auto& sc : v) {
+        for (auto& p : sc.cells) any = cell_follows(&p.row, &p.col) || any;
+      }
+      if (any) M(src_sheet)->scenarios.mut() = std::move(v);
+    }
+  }
   // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes where a moved
   // rule of the same kind lands on them: cells cut without a rule keep the destination's (Excel 16, measured
   // 2026-12-10: B5:D5 cut onto A3 under a validation and a format on A1:C3 leaves both on A1:C3; a copy takes them off;
@@ -1892,6 +1938,17 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     for (const uint64_t k : gone_links) w->links.mut().erase(k);
     NoteTouched();
     d = M(dst_sheet);
+  }
+  {
+    std::vector<std::pair<uint64_t, std::string>> live;  // live bindings go with the cut cells (finder f19-6)
+    for (const auto& [k, n] : *S(src_sheet)->live) {
+      if (src.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) live.emplace_back(k, n);
+    }
+    if (!live.empty()) {
+      for (const auto& [k, n] : live) M(src_sheet)->live.mut().erase(k);
+      for (const auto& [k, n] : live) M(dst_sheet)->live.mut()[((k >> 16) + drow) << 16 | ((k & 0xFFFF) + dcol)] = n;
+      d = M(dst_sheet);
+    }
   }
   if (!notes.empty() || !links.empty()) {
     Sheet* s = M(src_sheet);

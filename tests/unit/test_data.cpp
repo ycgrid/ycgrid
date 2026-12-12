@@ -1047,3 +1047,22 @@ TEST_CASE("finder f18-16: Replace with nothing to find fills the range's empty c
   CHECK(t.N("A5") == 0);
   CHECK(t.V("A7").IsEmpty());
 }
+
+TEST_CASE("finder f19-1: a filter by values takes * and ? in its values as wildcards") {
+  // Excel 16 (measured 2026-12-12): A* among the values shows AAPL and AMZN
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[5] = {"Sym", "AAPL", "MSFT", "AMZN", "TSMC"};
+  for (uint32_t r = 0; r < 5; ++r) t.d.SetInput(sh, r, 0, vals[r]);
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 4, 0}));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"A*", "TSMC"};
+  t.d.SetFilterColumn(sh, fc);
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK_FALSE(s->rows->IsHidden(3));
+  CHECK_FALSE(s->rows->IsHidden(4));
+}

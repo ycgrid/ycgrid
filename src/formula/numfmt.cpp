@@ -1147,6 +1147,9 @@ std::string FormatDate(const Section& s, const Value& v, bool* bad) {
         const int wd = Weekday(std::floor(p.serial)) - 1;
         if (t.lit == "zh") out += AaaDay(wd, t.n, s.lcid);  // aaa / aaaa
         else if (t.n <= 2) out += num(p.d, t.n);
+        // dddd in a Japanese, Simplified Chinese or Korean section: the day in its language (Excel 16, measured
+        // 2026-12-12: [$-411]dddd is the Japanese name, [$-804]dddd the Chinese one; finder f19-13 showed Monday)
+        else if (t.n >= 4 && (s.lcid == 0x411 || s.lcid == 0x804 || s.lcid == 0x412)) out += AaaDay(wd, t.n, s.lcid);
         else if (s.locale_zh) out += (t.n == 3 ? std::string("\351\200\261") : std::string("\346\230\237\346\234\237")) + kDayZh[wd];
         else if (t.n == 3) out += std::string(kDayEn[wd]).substr(0, 3);
         else out += kDayEn[wd];
@@ -1173,7 +1176,11 @@ std::string FormatDate(const Section& s, const Value& v, bool* bad) {
       case TK::ElapsedM: out += Pad(static_cast<int64_t>(std::floor(p.serial * 1440)), t.n); break;
       case TK::ElapsedS: out += Pad(static_cast<int64_t>(std::floor(p.serial * 86400)), t.n); break;
       case TK::AmPm:
-        if (t.ampm == 3) out += p.h < 12 ? "\344\270\212\345\215\210" : "\344\270\213\345\215\210";
+        // a Traditional Chinese or Korean section's AM/PM, A/P and am/pm all show its own markers (Excel 16, measured
+        // 2026-12-12: [$-404]h:mm AM/PM and [$-404]A/P h:mm give the Chinese afternoon marker, [$-412] the Korean one;
+        // finder f19-13 showed PM, which Taiwan's own time formats carry)
+        if (t.ampm == 3 || s.locale_zh) out += p.h < 12 ? "\344\270\212\345\215\210" : "\344\270\213\345\215\210";
+        else if (s.lcid == 0x412) out += p.h < 12 ? "\354\230\244\354\240\204" : "\354\230\244\355\233\204";
         else if (t.ampm == 2) out += p.h < 12 ? t.lit.substr(0, 1) : t.lit.substr(2, 1);  // a/p: "a" or "p"
         else out += p.h < 12 ? t.lit.substr(0, 2) : t.lit.substr(3, 2);                    // am/pm: "am" or "pm"
         break;

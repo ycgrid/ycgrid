@@ -390,3 +390,14 @@ TEST_CASE("a number past the largest is shown, never read for its exponent (the 
     for (const char* code : {"General", "0.00", "0.00E+00", "# ?/?", "yyyy/m/d", "h:mm:ss", "#,##0", "0%", "@", "##0.0E+0", "[h]:mm"}) yc::engine::DisplayTextOf(yc::core::Value::Number(v), code);
   }
 }
+
+TEST_CASE("finder f19-13: a locale tag's AM / PM marker and day names") {
+  // Excel 16, measured 2026-12-12: 2026/1/5 13:30
+  using yc::formula::FormatValue;
+  const yc::core::Value v = yc::core::Value::Number(46027.5625);
+  CHECK(FormatValue(v, "[$-404]h:mm AM/PM").text == "1:30 \344\270\213\345\215\210");
+  CHECK(FormatValue(v, "[$-404]A/P h:mm").text == "\344\270\213\345\215\210 1:30");
+  CHECK(FormatValue(v, "[$-412]AM/PM h:mm").text == "\354\230\244\355\233\204 1:30");
+  CHECK(FormatValue(v, "[$-409]h:mm AM/PM").text == "1:30 PM");
+  CHECK(FormatValue(v, "[$-804]dddd").text == "\346\230\237\346\234\237\344\270\200");
+}

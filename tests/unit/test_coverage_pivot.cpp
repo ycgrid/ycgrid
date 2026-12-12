@@ -580,3 +580,21 @@ TEST_CASE("finder f18-6: GETPIVOTDATA reads a value shown as a percent of the to
   REQUIRE(yc::engine::PivotLookup(p, cache, pv, {}, &v));
   CHECK(v.AsDouble() == 1);
 }
+
+TEST_CASE("finder f18-27: a PivotTable's begins / ends with / contains filters take * and ? as wildcards") {
+  English en;
+  yctest::Doc t;
+  Fill(t);
+  auto p = Base(t);
+  p.rows = {Axis(0)};
+  p.data = {Data(2)};
+  auto labels = [&](int type, const char* v1) {
+    p.rows[0].label_filter = PivotFilter{type, 0, v1, ""};
+    return Labels(Report(t, p));
+  };
+  using L = std::vector<std::string>;
+  CHECK(labels(17, "?a") == L{"East"});         // begins with any letter, then a
+  CHECK(labels(21, "o*h") == L{"North"});       // contains o ... h
+  CHECK(labels(19, "?t") == L{"East", "West"});  // ends with a letter and t
+  CHECK(labels(22, "r?h") == L{"East", "West"});
+}

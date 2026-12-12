@@ -637,6 +637,26 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       }
     }
     SetValues(dest_sheet, dest, out, kSrcUser);
+    // the results take their sources' number format ($, %, dates), the first one a source cell has (Excel 16, measured
+    // 2026-12-12: a Sum over $#,##0.00, 0.0% and yyyy-mm-dd columns keeps them; finder f19-16 wrote General)
+    if (func == 0 || func == 2 || func == 3 || func == 4) {
+      for (size_t i = 0; i < row_labels.size(); ++i) {
+        for (size_t j = 0; j < col_labels.size(); ++j) {
+          auto it = cells.find({i, j});
+          if (it == cells.end()) continue;
+          uint32_t fmt = 0;
+          for (const Src& x : it->second) {
+            const Sheet* xs = S(x.sheet);
+            if (!xs || !x.v.IsNumeric()) continue;
+            fmt = wb_.styles->Get(xs->GetStyle(x.r, x.c)).numfmt;
+            if (fmt) break;
+          }
+          if (!fmt) continue;
+          const uint32_t r = dr + static_cast<uint32_t>(i + (top_row ? 1 : 0)), c = dc + static_cast<uint32_t>(j + lead);
+          ModifyStyle(dest_sheet, Rect::Cell(r, c), [fmt](model::Style& st) { st.numfmt = fmt; });
+        }
+      }
+    }
     return true;
   }
   // Create links to source data, as Excel: under each label, one hidden row per source holding links to its cells
@@ -1185,6 +1205,25 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
     constexpr uint32_t kBeside = 64;  // and the columns beside it (a region as wide as the sheet: 16,384 a row)
     region.c0 = std::max(region.c0, c > kBeside ? c - kBeside : 0u);
     region.c1 = std::min(region.c1, c + kBeside);
+  }
+  // cells under a data validation rule are never flash filled (Excel 16, measured 2026-12-12, finder f22-1: FlashFill
+  // over a validated column raises and writes nothing, whatever the rule); its preview filled them past a Stop rule, the
+  // typed cell included, without a word
+  for (const model::DvRule& rule : *s->validations) {
+    for (const Rect& x : rule.ranges) {
+      if (x.Intersects(Rect{region.r0, c, region.r1, c})) {
+        if (error) *error = TR("Flash Fill doesn't fill cells that have data validation.");
+        return 0;
+      }
+    }
+  }
+  // [YC] nor parameter cells, which take only what is typed into each (finder f22-8: the preview filled B3 beside a
+  // pattern, the parameter refused the fill, and the 50 typed there was lost with "This is a parameter cell")
+  for (const model::ParameterDef& p : *wb_.parameters) {
+    if (p.sheet == sheet && p.col == c && p.row >= region.r0 && p.row <= region.r1) {
+      if (error) *error = TR("Flash Fill doesn't fill parameter cells.");
+      return 0;
+    }
   }
   std::vector<uint32_t> src_cols;
   for (uint32_t k = region.c0; k <= region.c1; ++k) {

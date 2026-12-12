@@ -127,10 +127,20 @@ def randomize(scale=None):
     scale = volatility() if scale is None else scale
     opens = {code: price for code, _name, price in PRODUCTS}
     rows = []
-    for code, _name, now in ws.Range("A2:C11").Value:  # by symbol: the user may have sorted the rows
+    # by symbol, wherever it is: the user may have sorted the rows or put one in (a blank row in the list stopped the
+    # tick for good, finder f21-4)
+    cells = ws.Range("A2:C40").Value
+    at = [i for i, (code, _name, now) in enumerate(cells) if str(code) in opens and isinstance(now, (int, float))]
+    if not at:
+        return rows
+    block = ws.Range(f"C{at[0] + 2}:D{at[-1] + 2}")
+    out = [list(r) for r in block.Formula]  # (one write a tick; the rows between keep what they hold)
+    for i in at:
+        code, _name, now = cells[i]
         price = float(now) * (1 + random.uniform(-scale, scale))
-        rows.append([round(price, 2), round(price / opens[str(code)] - 1, 4)])
-    ws.Range("C2:D11").Value = rows
+        out[i - at[0]] = [round(price, 2), round(price / opens[str(code)] - 1, 4)]
+        rows.append([str(code)] + out[i - at[0]])
+    block.Formula = out
     return rows
 
 
@@ -139,12 +149,14 @@ def tick():
     pending = False
     if not running:
         return
-    rows = randomize()
-    ws = Worksheets("Quotes")
-    codes = [str(r[0]) for r in ws.Range("A2:A11").Value]
-    tsmc = rows[codes.index(PRODUCTS[0][0])][0]  # TSMC's row, wherever a sort put it
-    ws.ChartObjects("Live").Chart.SeriesCollection(1).AppendData(y=tsmc)
-    schedule_tick()
+    try:
+        rows = randomize()
+        ws = Worksheets("Quotes")
+        tsmc = [r[1] for r in rows if r[0] == PRODUCTS[0][0]]  # TSMC's row, wherever a sort put it
+        if tsmc:
+            ws.ChartObjects("Live").Chart.SeriesCollection(1).AppendData(y=tsmc[0])
+    finally:
+        schedule_tick()  # (an error in one tick doesn't end the quotes)
 
 
 def schedule_tick():

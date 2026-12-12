@@ -166,6 +166,9 @@ class Sheet {
   core::Cow<std::vector<core::Rect>> ignored_errors;  // Ignore Error: cells error checking leaves alone (.ycg sheet key 47)
   core::Cow<std::map<uint64_t, Hyperlink>> links;  // key = row << 16 | col
   core::Cow<std::map<uint64_t, RichText>> rich;    // key = row << 16 | col: fonts inside the text (stale once the text changes)
+  // key = row << 16 | col: the live topic a cell is bound to (Range.BindTopics). The running session's: not saved (a
+  // workbook binds again in Workbook_Open), kept here so the binding moves with its cell and Undo puts it back
+  core::Cow<std::map<uint64_t, std::string>> live;
   core::Cow<std::map<std::string, std::string>> store;  // sheet KV (values are msgpack bytes)
   core::Cow<std::vector<CfRule>> cond_formats;   // conditional formats (by priority)
   core::Cow<std::vector<DvRule>> validations;    // data validation

@@ -1860,6 +1860,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         x.Set("very_hidden", MV::Bool(s.very_hidden));
         x.Set("row_limit", MV::Int(s.row_limit));
         x.Set("tab_color", MV::Int(model::IsThemeColor(s.tab_color) ? (0xFF000000u | model::ResolveColor(s.tab_color)) : s.tab_color));
+        x.Set("tab_theme", MV::Int(model::IsThemeColor(s.tab_color) ? s.tab_color : 0));  // (Tab.ThemeColor)
         x.Set("standard_width", MV::Double(render::ColPxToChars(s.cols->default_size())));
         x.Set("chart", MV::Bool(s.chart_sheet));
         x.Set("used", s.has_used ? rect4(s.used) : MV::Nil());
@@ -2071,6 +2072,24 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       });
     }
     return {};
+  }
+  if (m == "sheets.copy") {  // Sheets(Array(a, b)).Copy: copied together, each naming the others' copies
+    std::vector<uint32_t> ids;
+    if (const MV* a = p.Get("ids")) {
+      for (const MV& x : a->a) ids.push_back(static_cast<uint32_t>(x.i));
+    }
+    const int32_t index = p.Has("index") ? static_cast<int32_t>(p.GetInt("index")) : -1;
+    const std::vector<uint32_t> made = eng.Call([&](Document& d) {
+      d.ClearUndo();
+      return d.CopySheets(ids, index);
+    });
+    OnUi([ids, made](AppState& s) {
+      for (size_t i = 0; i < made.size() && i < ids.size(); ++i) CopySheetWin(s, ids[i], made[i]);
+      return MV();
+    });
+    MV r = MV::Array();
+    for (const uint32_t nid : made) r.Push(MV::Int(nid));
+    return r;
   }
   if (m == "sheet.copy") {
     const uint32_t id = static_cast<uint32_t>(p.GetInt("id"));
@@ -2619,7 +2638,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const std::string dec = p.GetStr("decimal"), th = p.GetStr("thousands");
     o.decimal = dec.empty() ? 0 : dec[0];
     o.thousands = th.empty() ? 0 : th[0];
-    o.trailing_minus = p.GetBool("trailing_minus", true);
+    o.trailing_minus = p.GetBool("trailing_minus", false);
     if (const MV* b = p.Get("breaks"); b && b->t == MV::T::Array) {
       for (const MV& x : b->a) o.breaks.push_back(static_cast<uint32_t>(std::max<int64_t>(0, (x.t == MV::T::Double ? static_cast<int64_t>(x.d) : x.i))));
     }
@@ -2865,16 +2884,42 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (size_t i = 0; i < k; ++i) others.push_back(i);
       if (p.GetBool("previous")) {
         // search backwards (FindPrevious, SearchDirection:=xlPrevious): the last match before the start, wrapping round
-        auto all = [&](size_t i) { return d.FindAll(sheet, ar[i], what, by_rows, match_case, whole, formulas, 1000000, fp); };
-        const auto own = all(k);
-        for (auto it = own.rbegin(); it != own.rend(); ++it) {
-          if (key(it->row, it->col) < sk) return cell(it->row, it->col);
-        }
+        // the last match of an area before `below`, found from the area's end a band at a time: a list of the first
+        // million matches ended before the last ones (Cells.Find("*", SearchDirection:=xlPrevious) over 200,000 rows of
+        // five columns gave $E$200000 where Excel 16 gives $E$200001; finder f18-25)
+        auto last_in = [&](const Rect& area, uint64_t below, core::CellPos* out) {
+          Rect a = area;
+          if (const model::Sheet* fs = d.S(sheet)) {
+            if (!fs->has_used) return false;
+            a.r1 = std::min(a.r1, fs->used.r1);
+            a.c1 = std::min(a.c1, fs->used.c1);
+          }
+          if (a.r0 > a.r1 || a.c0 > a.c1) return false;
+          const uint64_t across = by_rows ? uint64_t{a.c1} - a.c0 + 1 : uint64_t{a.r1} - a.r0 + 1;
+          const int64_t step = static_cast<int64_t>(std::max<uint64_t>(1, 500000 / across));
+          const int64_t first = by_rows ? a.r0 : a.c0;
+          for (int64_t hi = by_rows ? a.r1 : a.c1; hi >= first; hi -= step) {
+            Rect b = a;
+            const uint32_t lo = static_cast<uint32_t>(std::max<int64_t>(first, hi - step + 1));
+            if (by_rows) b.r0 = lo, b.r1 = static_cast<uint32_t>(hi);
+            else b.c0 = lo, b.c1 = static_cast<uint32_t>(hi);
+            if (key(b.r0, b.c0) >= below) continue;  // all of the band is at or after the start
+            const auto m = d.FindAll(sheet, b, what, by_rows, match_case, whole, formulas, 1000000, fp);
+            for (auto it = m.rbegin(); it != m.rend(); ++it) {
+              if (key(it->row, it->col) < below) {
+                *out = *it;
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        core::CellPos at{};
+        if (last_in(ar[k], sk, &at)) return cell(at.row, at.col);
         for (auto it = others.rbegin(); it != others.rend(); ++it) {
-          const auto m = all(*it);
-          if (!m.empty()) return cell(m.back().row, m.back().col);
+          if (last_in(ar[*it], UINT64_MAX, &at)) return cell(at.row, at.col);
         }
-        if (!own.empty() && key(own.back().row, own.back().col) >= sk) return cell(own.back().row, own.back().col);
+        if (last_in(ar[k], UINT64_MAX, &at) && key(at.row, at.col) >= sk) return cell(at.row, at.col);
         return MV();
       }
       uint32_t r = 0, c2 = 0;
@@ -4367,12 +4412,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "range.fill") {
     const Rect r = RectOf(*p.Get("rect"));
+    // (a fill: the table look copies carry isn't written, Document::filling)
     const int dir = static_cast<int>(p.GetInt("dir"));
     // the range the script gave, before a line beside it was taken in (FillDown on B3 fills B2:B3): what a filter
     // shows of it decides the fill
     const Rect orig = p.Get("orig") ? RectOf(*p.Get("orig")) : r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      engine::Document::FillScope fill_scope(d.filling);
       // a fill over merged cells: what Ctrl+D and Ctrl+R do (up and left mirrored), over the range grown at the side it is
       // filled from over a merged cell that crosses it; one that crosses another side, or that the keys refuse, changes
       // nothing (Excel 16, 374 fills measured 2026-12-01)

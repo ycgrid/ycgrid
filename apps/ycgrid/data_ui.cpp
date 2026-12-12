@@ -544,6 +544,12 @@ DataRange FindDataRange(AppState& s) {
   }
   if (sel.IsCell()) {
     out.rect = engine::ListRegion(*s.snap->wb.styles, *sh, sel.r0, sel.c0);
+    // an empty cell beside or under a table is no list of its own: nothing is sorted (Excel 16, measured 2026-12-12
+    // through ExecuteMso from D7 under A1:D6 and E3 beside it; finder f17-23 sorted the table)
+    if (sh->IsEmptyCell(ar, ac) && std::any_of(sh->tables->begin(), sh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(out.rect); })) {
+      out.rect = sel;
+      return out;
+    }
     out.header = GuessHeader(s, *sh, out.rect);
     return out;
   }

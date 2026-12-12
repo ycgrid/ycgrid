@@ -683,6 +683,8 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
       // the cells are one range, neighbours of different rules joined (Excel 16, measured 2026-12-12, finder f18-10:
       // rules on G2:G5 and H2:H5 are $G$2:$H$5, one area)
       core::TidyAreas(&out);
+      // in reading order, as Excel lists them (macro case: $A$1:$B$2,$C$1, where the joining put C1 first)
+      std::sort(out.begin(), out.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
       return out;
     }
     case Special::Visible: {

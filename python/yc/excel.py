@@ -1978,6 +1978,14 @@ class _Application:
         raise AttributeError(f"Application has no member {name!r} that can be set")
 
 
+def _find_text(v) -> str:
+    """What Find and Replace look for: a whole number given as a float is its digits (What=7.0 finds 7, as Excel's
+    variant does; finder f18-19 found nothing for "7.0")."""
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return str(v)
+
+
 def _from_wire(v):
     # an array result (rows of values) reads like Range.Value: arr(i, j) 1-based, arr[i][j] 0-based
     if isinstance(v, list) and v and isinstance(v[0], list):
@@ -3373,6 +3381,8 @@ class _Worksheets:
         if isinstance(Index, (list, tuple)):  # Sheets(Array("Sheet1", "Sheet2")): several sheets, to group or fill across
             return _SheetGroup([self(i) for i in Index])
         sheets = self._infos()
+        if isinstance(Index, float):
+            Index = _whole(Index)  # noqa: N806 (Sheets(1.0): the first sheet, as in Excel)
         if isinstance(Index, bool) or not isinstance(Index, (int, str)):
             raise TypeMismatchError()
         if isinstance(Index, int):
@@ -3490,9 +3500,20 @@ class _SheetGroup:
             After = None if Before is not None else s
 
     def Copy(self, Before=None, After=None):  # noqa: N802,N803
-        for s in self._sheets:
-            s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
-            After = None if Before is not None else Application.ActiveSheet
+        """The sheets copied together, side by side: each copy's formulas and names that read another sheet of the set
+        read its copy, and the first copy is active (Excel 16, measured 2026-12-12; finder f19-12 kept them on the
+        sources)."""
+        sheets = list(self._sheets)
+        if len(sheets) < 2 or not all(isinstance(s, Worksheet) for s in sheets):
+            for s in sheets:
+                s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
+                After = None if Before is not None else Application.ActiveSheet
+            return
+        After = _after_shown(After) if Before is None else After
+        index = Before.Index - 1 if Before is not None else (After.Index if After is not None else None)
+        made = _rq("sheets.copy", ids=[s._id for s in sheets], index=index)
+        if made:
+            Worksheet(made[0]).Activate()
 
     @property
     def Visible(self):  # noqa: N802
@@ -3541,12 +3562,38 @@ class _Tab:
 
     @property
     def Color(self):  # noqa: N802
+        """The tab's color (BGR); False when it has none (Excel 16, measured 2026-12-12; finder f19-3 read -4142)."""
         argb = self._ws._info()["tab_color"]
-        return _argb_to_bgr(argb) if argb else xlNone
+        return _argb_to_bgr(argb) if argb else False
 
     @Color.setter
     def Color(self, v):  # noqa: N802
-        _rq("sheet.tab_color", id=self._ws._id, color=0 if v in (xlNone, None, False) else _color_to_argb(v))
+        _rq("sheet.tab_color", id=self._ws._id, color=0 if v is False or v in (xlNone, None) else _color_to_argb(v))
+
+    @property
+    def ThemeColor(self):  # noqa: N802
+        """The theme color the tab follows (xlThemeColorDark1 ...), None for a fixed color or none. A recorded tab color
+        sets it (finder f19-3: the macro stopped there)."""
+        raw = int(self._ws._info().get("tab_theme", 0))
+        return _theme_slot((raw >> 16) & 0xFF) + 1 if (raw >> 24) == 0xFE else None
+
+    @ThemeColor.setter
+    def ThemeColor(self, v):  # noqa: N802
+        if v is None:
+            return
+        _rq("sheet.tab_color", id=self._ws._id, color=_theme_tag(v, 0.0))
+
+    @property
+    def ColorIndex(self):  # noqa: N802
+        """The palette's nearest color, xlColorIndexNone without one; recorded as xlColorIndexNone for No Color."""
+        c = self.Color
+        return xlNone if c is False else _palette_index(c)
+
+    @ColorIndex.setter
+    def ColorIndex(self, v):  # noqa: N802
+        if v is None:
+            return
+        _rq("sheet.tab_color", id=self._ws._id, color=_index_argb(v))
 
 
 class _AllowEditRange:
@@ -6994,7 +7041,10 @@ class SparklineGroups:
         return self._r.Address(False, False)  # the location is always on the range's own sheet
 
     def _groups(self):
-        return _rq("spark.list", sheet=self._r._sheet, range=self._addr())
+        # the whole sheet: every group (its address, 1:1048576, found none; finder f23-4)
+        a = self._r._a
+        whole = len(self._r._areas) == 1 and a[0] == 0 and a[1] == 0 and a[2] >= 1048575 and a[3] >= MAX_COLS - 1
+        return _rq("spark.list", sheet=self._r._sheet, range="" if whole else self._addr())
 
     def Add(self, Type, SourceData):  # noqa: N802,N803
         """Draw sparklines of SourceData (an address) in this range: one per row (or column) of the data."""
@@ -8072,7 +8122,7 @@ class Range:
         # a cell of a merged cell, or one merged cell whole, steps over the merged cell and is one cell there (Excel 16,
         # measured 2026-12-01, B3:C4 merged: B3 and B3:C4 moved by 1, 1 are D5, by -1, 0 B2; C4 by 1, 0 C5); macros walk
         # a sheet so (ActiveCell.Offset(1, 0))
-        RowOffset, ColumnOffset = RowOffset or 0, ColumnOffset or 0  # noqa: N806 (an argument left out)
+        RowOffset, ColumnOffset = _whole(RowOffset or 0), _whole(ColumnOffset or 0)  # noqa: N806 (an argument left out)
         a = self._a
         if len(self._areas) == 1 and a[2] != ROW_END and _has_merges(self._sheet):
             m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]))
@@ -8242,7 +8292,9 @@ class Range:
         FieldInfo: delimited [[column, xlGeneralFormat / xlTextFormat / xlMDYFormat ... xlYDMFormat / xlSkipColumn], ...];
         fixed width [[start position, format], ...] (positions in characters, the first is 0).
         DecimalSeparator / ThousandsSeparator: how General columns read numbers ("." and "," by default);
-        TrailingMinusNumbers (default True): "123-" is -123."""
+        TrailingMinusNumbers: "123-" is -123 (left out, it stays text, as in Excel 16's object model).
+        FieldInfo's entries go to the 1st, 2nd, ... column in order of their numbers, whatever the numbers (Excel 16,
+        measured 2026-12-12: Array(Array(2, 9)) skips the first column)."""
         _one_area(self)
         a = self._a
         dest = Destination if isinstance(Destination, Range) else (Range(Destination) if isinstance(Destination, str) else None)
@@ -8256,15 +8308,12 @@ class Range:
                 breaks = [int(x[0]) for x in items if int(x[0]) > 0]
                 types = [int(x[1]) for x in items]
             else:
-                width = max(int(x[0]) for x in items)
-                types = [xlGeneralFormat] * width
-                for col, fmt in items:
-                    types[int(col) - 1] = int(fmt)
+                types = [int(x[1]) for x in items]  # (finder f19-2 put each by its number)
         return _rq("range.text_to_columns", sheet=self._sheet, rect=list(a), dest_row=dr, dest_col=dc, fixed=DataType == xlFixedWidth,
                    tab=bool(Tab), semicolon=bool(Semicolon), comma=bool(Comma), space=bool(Space),
                    other=(OtherChar or "")[:1] if Other else "", consecutive=bool(ConsecutiveDelimiter), qualifier=qual,
                    breaks=breaks, types=types, decimal=(DecimalSeparator or "")[:1], thousands=(ThousandsSeparator or "")[:1],
-                   trailing_minus=True if TrailingMinusNumbers is None else bool(TrailingMinusNumbers))
+                   trailing_minus=bool(TrailingMinusNumbers))
 
     @property
     def DisplayFormat(self):  # noqa: N802
@@ -8331,7 +8380,10 @@ class Range:
                 PivotTable(self._sheet, f["name"]).PivotFields(f["field"]).Group(True if Start is None else Start, True if End is None else End,
                                                                                 By, Periods)
                 return True
-        if _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
+        # whole rows or columns are an outline group even where they cross a report (Excel 16, measured 2026-12-12:
+        # Rows("3:4").Group beside a PivotTable outlines the rows; finder f19-9 grouped the report's items)
+        whole = (a[1] == 0 and a[3] == MAX_COLS - 1) or (a[0] == 0 and a[2] >= 1048575)
+        if not whole and _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
             return True
         rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=True)
@@ -8583,9 +8635,9 @@ class Range:
         order = SearchOrder if SearchOrder is not None else prev.get("order", xlByRows)
         look_at = LookAt if LookAt is not None else prev.get("look_at", 2)
         look_in = LookIn if LookIn is not None else prev.get("look_in", xlFormulas)
-        opts = dict(what=str(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
+        opts = dict(what=_find_text(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
                     whole=look_at == xlWhole, formulas=look_in == xlFormulas)
-        _last_find = dict(what=str(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
+        _last_find = dict(what=_find_text(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
         return self._find(opts, After, SearchDirection == xlPrevious)
 
     def _one_cell(self):
@@ -9849,6 +9901,12 @@ class Range:
         # too, where B2:B1048576 or B1:B100 copy the 10 and a whole row filled down copies (Excel 16, measured
         # 2026-12-09, excel_diff); one column only (B:C goes on by its pairs either way), xlFillCopy copies
         a, d = self._a, Destination._a
+        # the destination begins or ends with the source, along one direction (Excel 16 raises otherwise and changes
+        # nothing, measured 2026-12-12, finder f18-29: B2:B3 to B5:B8 filled and wrote over B5:B8)
+        rows_ok = d[1] == a[1] and d[3] == a[3] and (d[0] == a[0] or d[2] == a[2]) and d[0] <= a[0] and d[2] >= a[2]
+        cols_ok = d[0] == a[0] and d[2] == a[2] and (d[1] == a[1] or d[3] == a[3]) and d[1] <= a[1] and d[3] >= a[3]
+        if not (rows_ok or cols_ok):
+            raise ApplicationDefinedError("AutoFill method of Range class failed: the destination must begin or end with the source")
         whole = lambda x: x[0] == 0 and (x[2] == ROW_END or x[2] >= 1048575)  # noqa: E731
         if not Type and whole(a) and whole(d) and a[1] == a[3] and d[3] > d[1]:
             Type = xlFillSeries
@@ -9982,7 +10040,7 @@ class Range:
         written into each replaced cell (What="" with SearchFormat: every cell with the format, its contents kept).
         Returns True, as Excel's Replace does, whether or not anything was replaced."""
         try:
-            _rq("range.replace", **self._whole_if_cell()._p(what=str(What), repl=str(Replacement), whole=LookAt == xlWhole,
+            _rq("range.replace", **self._whole_if_cell()._p(what=_find_text(What), repl=_find_text(Replacement), whole=LookAt == xlWhole,
                                                            match_case=bool(MatchCase), by_columns=SearchOrder == xlByColumns,
                                                            fmt=_find_format._spec() if SearchFormat else None,
                                                            repl_fmt=_replace_format._spec() if ReplaceFormat else None))
@@ -10459,6 +10517,17 @@ class _AsRange:
         return getattr(self._as_range(), name)
 
 
+def _whole(v):
+    """A whole number as VBA's CLng makes it from what a macro passes: a float rounded half to even (Offset(1.5) is 2,
+    Cells(2.7, 1) row 3), a one-cell Range its value (Excel 16, measured 2026-12-12; finder f18-30 raised a TypeError,
+    made the address $A$2.5 or cut 2.7 to 2)."""
+    if isinstance(v, Range):
+        v = v.Value
+    if isinstance(v, float):
+        return int(round(v))
+    return int(v)
+
+
 class _CellsAccessor(_AsRange):
     """Cells, Cells(r, c), Cells(Rows.Count, 1)."""
 
@@ -10474,14 +10543,14 @@ class _CellsAccessor(_AsRange):
             return Range._from(self._sheet, [(0, 0, ROW_END, MAX_COLS - 1)])
         if ColumnIndex is None:
             # Cells(n): the n-th cell in row-major order
-            n = int(RowIndex) - 1
+            n = _whole(RowIndex) - 1
             ncols = (self._base[3] - self._base[1] + 1) if self._base else MAX_COLS
             # divided as Excel divides, toward zero: Cells(0) of B2:C3 is A2, the cell left of the first (Excel 16,
             # measured 2026-11-29; floor division gave C1)
             q = -((-n) // ncols) if n < 0 else n // ncols
             RowIndex, ColumnIndex = q + 1, n - q * ncols + 1
-        c = _col_index(ColumnIndex) if isinstance(ColumnIndex, str) else int(ColumnIndex) - 1
-        r = int(RowIndex) - 1
+        c = _col_index(ColumnIndex) if isinstance(ColumnIndex, str) else _whole(ColumnIndex) - 1
+        r = _whole(RowIndex) - 1
         if self._base:
             r += self._base[0]
             c += self._base[1]

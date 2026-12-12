@@ -679,6 +679,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   script's next key waits for it, as typing ahead does in Excel), what is asked every frame is posted and shown
   when its answer comes. Time a key a frame after a heavy step, not only on an idle engine
   (`test_live.UserFlowTest.test_keys_that_ask_the_engine_keep_the_screen_live_while_it_works`).
+  The other side of it: an entry handed to a busy engine isn't in the frame's snapshot yet, and the keys after it read
+  the sheet from before it (F2 opened empty, Ctrl+Down went past the list just typed, Undo's selection came after the
+  next typing, a percent cell's format set a moment before was missed, a refused formula was lost; finder f22-2 to
+  f22-7). A script's next key waits until what was typed is on the screen (`UiWaitsForEngine`: entries handed over,
+  `UserActionsPending`, an Undo's selection), what an entry reads of its cell is read in the engine's work (the percent
+  format), and entries handed over queue in order, a refused one keeping those after it from being made.
 - A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
   loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
   still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame

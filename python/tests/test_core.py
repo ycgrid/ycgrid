@@ -309,7 +309,7 @@ class RequestShapeTest(unittest.TestCase):
         m, p = self.sent[-1]
         self.assertEqual(m, "range.text_to_columns")
         self.assertTrue(p["comma"])
-        self.assertEqual(p["types"], [1, 1, 9])
+        self.assertEqual(p["types"], [1, 9])  # in order of their numbers, to the 1st, 2nd column (Excel 16, measured: finder f19-2)
         self.assertEqual(p["qualifier"], '"')
         rng.TextToColumns(DataType=excel.xlFixedWidth, FieldInfo=[[0, 1], [5, 2], [9, 1]])
         self.assertEqual(self.sent[-1][1]["breaks"], [5, 9])

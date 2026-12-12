@@ -116,12 +116,21 @@ void SelectDifferences(AppState& s, bool rows) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh) return;
   auto& view = s.FocusView();
-  Rect w = SelRect(s);
-  if (sh->has_used) {
-    w.r1 = std::min(w.r1, std::max(sh->used.r1, w.r0));
-    w.c1 = std::min(w.c1, std::max(sh->used.c1, w.c0));
+  // every area of the selection, each against the active cell's column (row): Row differences over A2:A6,C2:D4 with A2
+  // active is C2:D4 (Excel 16, measured 2026-12-12; finder f20-5 looked in the active area alone)
+  std::vector<Rect> areas;
+  const std::vector<Rect> from = render::AreasInExcelOrder(view.sel);
+  if (!(from.size() == 1 && from[0].IsCell())) {
+    for (Rect w : from) {
+      if (sh->has_used) {
+        w.r1 = std::min(w.r1, std::max(sh->used.r1, w.r0));
+        w.c1 = std::min(w.c1, std::max(sh->used.c1, w.c0));
+      }
+      std::vector<Rect> part = engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
+      areas.insert(areas.end(), part.begin(), part.end());
+      if (areas.size() > 10000) break;
+    }
   }
-  std::vector<Rect> areas = w.IsCell() ? std::vector<Rect>{} : engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
@@ -1055,5 +1064,8 @@ io::MV CellsRequest(AppState& s, const std::string& m, const io::MV& p, std::str
   *err = "unknown request " + m;
   return MV();
 }
+
+// Go To Special's Row / Column differences: the keys' own search (Ctrl+\, every area)
+void SelectRowColumnDifferences(AppState& s, bool rows) { SelectDifferences(s, rows); }
 
 }  // namespace yc::app

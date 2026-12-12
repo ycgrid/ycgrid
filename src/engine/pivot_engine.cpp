@@ -457,12 +457,13 @@ bool LabelPass(const model::PivotFilter& f, const std::string& text, const Value
   switch (f.type) {
     case 15: return WildMatch(t, 0, a, 0);
     case 16: return !WildMatch(t, 0, a, 0);
-    case 17: return t.rfind(a, 0) == 0;
-    case 18: return t.rfind(a, 0) != 0;
-    case 19: return t.size() >= a.size() && t.compare(t.size() - a.size(), a.size(), a) == 0;
-    case 20: return !(t.size() >= a.size() && t.compare(t.size() - a.size(), a.size(), a) == 0);
-    case 21: return t.find(a) != std::string::npos;
-    case 22: return t.find(a) == std::string::npos;
+    // begins / ends with, contains: * and ? are wildcards there too (Excel 16, measured 2026-12-12, finder f18-27)
+    case 17: return WildMatch(t, 0, a + "*", 0);
+    case 18: return !WildMatch(t, 0, a + "*", 0);
+    case 19: return WildMatch(t, 0, "*" + a, 0);
+    case 20: return !WildMatch(t, 0, "*" + a, 0);
+    case 21: return WildMatch(t, 0, "*" + a + "*", 0);
+    case 22: return !WildMatch(t, 0, "*" + a + "*", 0);
     case 23: return cmp(a, f.v1) > 0;
     case 24: return cmp(a, f.v1) >= 0;
     case 25: return cmp(a, f.v1) < 0;

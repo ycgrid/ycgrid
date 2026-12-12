@@ -974,8 +974,21 @@ ValidationResult CheckValidation(AppState& s, uint32_t sheet, uint32_t r, uint32
   if (!sh || sh->validations->empty()) return ValidationResult::Accept;
   const model::DvRule* rule = engine::FindValidation(*sh, r, c);
   if (!rule || !rule->show_error) return ValidationResult::Accept;
+  // the entries typed just before are part of what the rule reads (an item added to its list, a limit lowered): while
+  // the engine is still taking them, the check waits for them, a cell under a rule only (finder f22-2: under a
+  // recalculation a lowered limit let 50 in and a ticker just added was refused)
+  // (a snapshot of its own: the frame's s.snap stays the one everything drawn so far reads)
+  std::shared_ptr<const engine::Snapshot> fresh = s.snap;
+  if (s.engine && s.snap && s.engine->UserActionsPending(*s.snap)) {
+    s.engine->Sync();
+    fresh = s.engine->Current();
+    sh = fresh ? fresh->Sheet(sheet) : nullptr;
+    if (!sh) return ValidationResult::Accept;
+    rule = engine::FindValidation(*sh, r, c);
+    if (!rule || !rule->show_error) return ValidationResult::Accept;
+  }
   std::string msg;
-  if (engine::ValidateInput(s.snap->wb, sheet, r, c, text, *rule, &msg)) return ValidationResult::Accept;
+  if (engine::ValidateInput(fresh->wb, sheet, r, c, text, *rule, &msg)) return ValidationResult::Accept;
   // a rule without a message of its own says Excel's one sentence, whatever the reason (Excel 16, read through UI
   // Automation from its alert); the reason stays the engine's for Python
   if (rule->error_message.empty()) msg = TR("This value doesn't match the data validation restrictions defined for this cell.");

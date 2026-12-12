@@ -401,7 +401,7 @@ Range, Cells, Rows, Columns = Me.Range, Me.Cells, Me.Rows, Me.Columns
 | `ProtectContents`, `ProtectDrawingObjects`, `ProtectScenarios`, `ProtectionMode` | read-only (`ProtectScenarios`: protected without Protect Sheet's "Edit scenarios"; then scenarios can't be added, changed or deleted) |
 | `EnableSelection` | `xlNoRestrictions` (0), `xlUnlockedCells` (1: clicks and arrow keys skip locked cells), `xlNoSelection` (-4142); applies while the sheet is protected (Review > Protect Sheet's "Select locked / unlocked cells"). On a protected sheet Tab / Shift+Tab go to the next / previous unlocked cell |
 | `Protection` | `AllowFormattingCells` and the other `Allow...` flags (read-only), `AllowEditRanges` (`Add(Title, Range, Password=None)`, `Count`, `Item(i or title)` with `Title`, `Range`, `ChangePassword(p)`, `Delete()`, `Users` (Permissions...: `Count`, `Item(i or name)` with `Name`, `AllowEdit`, `Delete()`; `Add(Name, AllowEdit)`, `DeleteAll()`; a Windows account `"DOMAIN\user"` allowed edits the range without its password)) |
-| `Tab.Color` | tab color (`xlNone`: none); `Tab.ThemeColor` is P2 |
+| `Tab.Color` / `Tab.ThemeColor` / `Tab.ColorIndex` / `Tab.TintAndShade` | tab color (`Color` reads False without one; `ColorIndex = xlColorIndexNone` or `Color = False` takes it away) |
 | `StandardWidth` | default column width |
 | `ProtectContents` | read-only |
 | [YC] `bind(data, key=None, name=None, at="A1", formats=None, flash=None, stale_after=0, show_age=False, columns=None, replace=True, record=True, render=None)` | a live table updated by key through shared memory; returns a `BoundTable` (`update`, `append`, `delete`, `replace`, `sync`, `set_format`, `set_flash`, `set_render`, `to_frame`, `record`, `age`, `unbind`); see data-binding.md |

@@ -96,6 +96,20 @@ class MarketWatchTest(ScreenBase):
             self.assertTrue(top["title"].startswith(codes[1] + " "), top["title"])
         self.assertClean()
 
+    def test_protecting_and_unprotecting_the_screen_keeps_the_quotes_moving(self):
+        # finder f21-4: the live thread's write to a protected sheet ended it, and the prices stayed frozen after Unprotect
+        from yc import excel
+
+        ws = excel.ActiveSheet
+        ws.Protect()
+        time.sleep(2.0)
+        self.assertIn("protected", str(excel.Application.StatusBar))
+        ws.Unprotect()
+        time.sleep(3.0)
+        before = ws.Range("B2:F2").Value
+        time.sleep(2.0)
+        self.assertNotEqual(ws.Range("B2:F2").Value, before)
+
     def test_rows_clicked_fast_while_quotes_stream_chart_one_set_of_lines(self):
         """A click runs on the host's thread beside the live loop: both drew the chart without a lock, each saw the
         symbol change and added its lines, and every price tag showed twice."""
@@ -282,6 +296,20 @@ class DemoTest(ScreenBase):
             self.press("Pause / Resume Live Updates")
         self.assertLess(self.updates_a_second(), 1.6)
         self.assertClean()
+
+    def test_a_row_put_into_the_quotes_and_taken_out_keeps_the_quotes_moving(self):
+        """A blank row inserted into the quote list stopped the tick for good (it read the rows by position and met
+        the blank; finder f21-4)."""
+        from yc import ui
+
+        self.click("A5", 0.2)
+        self.assertTrue(ui.command("InsertRows"))
+        time.sleep(2.5)
+        self.assertGreater(self.updates_a_second(3), 0.3)
+        self.click("A5", 0.2)
+        self.assertTrue(ui.command("DeleteRows"))
+        time.sleep(1.5)
+        self.assertGreater(self.updates_a_second(3), 0.3)
 
     def test_a_sorted_table_keeps_each_change_against_its_own_open(self):
         """The prices were written back by position against the opens in their first order: after a sort every Change

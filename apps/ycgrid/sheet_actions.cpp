@@ -572,6 +572,9 @@ static bool SpilledValueAt(const AppState& s, uint32_t sheet, uint32_t r, uint32
 void StartEdit(AppState& s, bool replace, std::string initial, bool in_formula_bar) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.snap) return;
+  // F2 shows the cell as the entries before it left it: while the engine still takes them it waits, as a key typed
+  // ahead does (finder f22-5: 50 Enter, Up, F2 opened an empty editor under a recalculation and 1 Enter left 1)
+  if (!replace && DeferWhileEngineBusy(s, [in_formula_bar](AppState& st) { StartEdit(st, false, {}, in_formula_bar); }, true)) return;
   const auto& sel = s.FocusView().sel;
   const Rect anchor = AnchorOf(*sh, sel.act_r, sel.act_c);
   if (RefuseLockedEdit(s, s.focus_sheet, anchor.r0, anchor.c0)) return;  // protected sheet: like Excel, refuse before typing
@@ -825,7 +828,8 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // AutoComplete's entry as the column has it (APP, then Enter, is Apple), AutoCorrect's words (Spelling >
   // AutoCorrect), then a percent cell's percentage
   const std::string typed = !e.ac_full.empty() && formula::FoldCase(e.text) == formula::FoldCase(e.ac_full) ? e.ac_full : e.text;
-  const std::string text = PercentTyped(s, e, ApplyAutoCorrect(AutoCloseParensQuietly(typed)));
+  const std::string corrected = ApplyAutoCorrect(AutoCloseParensQuietly(typed));
+  const std::string text = PercentTyped(s, e, corrected);
   const uint32_t sheet = e.sheet, r = e.r, c = e.c;
   const bool r1c1 = e.r1c1;
   if (!cse && e.text.empty() && e.original.empty() && SpilledValueAt(s, sheet, r, c)) {
@@ -898,8 +902,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       auto pc = std::make_shared<AppState::PendingCommit>();
       pc->edit = e;
       pc->hint = false;
-      s.pending_commit = pc;
-      s.engine->Post([pc, sheet, target, text, r1c1](Document& d) {
+      if (!s.pending_commits.empty()) pc->before = s.pending_commits.back();
+      s.pending_commits.push_back(pc);
+      s.engine->Post([pc, sheet, target, text, r1c1, eng = s.engine.get()](Document& d) {
+        if (const auto cur = eng->Current()) pc->published = cur->version;
+        if (pc->SkipAfterRefused()) return;
         d.Begin(TR("Enter"));
         pc->ok = d.SetArrayFormula(sheet, target, std::string_view(text).substr(1), &pc->error, engine::kSrcUser, r1c1);
         if (pc->ok && target.IsCell()) d.GrowTablesOver(sheet, target);  // (beside a table, as a formula typed there)
@@ -911,6 +918,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       return;
     }
     const bool ok = s.engine->Call([&](Document& d) {
+      if (const auto cur = s.engine->Current()) s.entry_after_version = cur->version;
       d.Begin(TR("Enter"));
       const bool r_ok = d.SetArrayFormula(sheet, target, std::string_view(text).substr(1), &error, engine::kSrcUser, r1c1);
       if (r_ok && target.IsCell()) d.GrowTablesOver(sheet, target);
@@ -1072,20 +1080,24 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     d.defer_table_growth = defer_growth;
     d.Begin(label);
     d.param_commit = param;
+    // a percent cell's percentage as the cell is now: the Percent Style just before may be in no snapshot yet (finder
+    // f22-4: under a recalculation 50 typed after Ctrl+Shift+% went in as 50, 5000%)
+    const model::Sheet* ps = d.S(sheet);
+    const std::string entry = ps ? formula::PercentEntry(corrected, d.wb().styles->NumberFormat(d.wb().styles->Get(ps->GetStyle(r, c)))) : text;
     const uint32_t fmt_before = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
     const engine::ClipData kept = keep_active ? d.Copy(sheet, Rect::Cell(r, c)) : engine::ClipData{};
     // Ctrl+Enter over whole arrays entered with Ctrl+Shift+Enter replaces them (Excel 16, measured by keys: 7 over
     // D1:D4 or D1:D6 that holds {D1:D4}); the active cell was refused as part of an array
     if (array) ClearWholeArrays(d, sheet, areas);
-    const bool r_ok = d.SetInput(sheet, r, c, text, error, engine::kSrcUser, r1c1);
+    const bool r_ok = d.SetInput(sheet, r, c, entry, error, engine::kSrcUser, r1c1);
     d.param_commit = false;
     if (r_ok && extend) d.ExtendList(sheet, r, c);
     for (const uint32_t g : group) {
       if (!r_ok) break;
       std::string ignored;
-      if (d.SetInput(g, r, c, text, &ignored, engine::kSrcUser, r1c1) && array) {
+      if (d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1) && array) {
         uint32_t fr = r, fc = c;
-        if (FillSourceCell(d, g, areas, text, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
+        if (FillSourceCell(d, g, areas, entry, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
       }
     }
     // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
@@ -1102,7 +1114,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       else if (had) d.SetRichText(sheet, r, c, model::RichText{});
       // a typed date, time or formatted number wider than a column of the standard width widens it, as in Excel
       // (General numbers shrink to fit instead; formulas and columns the user sized are left alone)
-      if (ds && v.IsNumber() && !text.empty() && !formula::LooksLikeFormula(text) && !ds->cols->IsCustom(c)) {
+      if (ds && v.IsNumber() && !entry.empty() && !formula::LooksLikeFormula(entry) && !ds->cols->IsCustom(c)) {
         const std::string& code = d.wb().styles->NumberFormat(d.wb().styles->Get(ds->GetStyle(r, c)));
         if (!code.empty() && code != "General") {
           const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
@@ -1120,9 +1132,9 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       // (Excel 16, measured by keys 2026-11-29: 7 over B2:D4 with B2:C4 unlocked fills B2:C4); only the active cell did
       const std::vector<Rect> fill = d.UnlockedParts(sheet, areas);
       uint32_t fr = r, fc = c;
-      if (FillSourceCell(d, sheet, fill, text, r1c1, &fr, &fc)) {
+      if (FillSourceCell(d, sheet, fill, entry, r1c1, &fr, &fc)) {
         d.FillFrom(sheet, fr, fc, fill);
-        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill, text);
+        FillEntryFormat(d, sheet, fr, fc, fmt_before, fill, entry);
         d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
@@ -1156,8 +1168,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (EngineBehind(s) && !s.in_request) {
     auto pc = std::make_shared<AppState::PendingCommit>();
     pc->edit = e;
-    s.pending_commit = pc;
-    s.engine->Post([work, pc](Document& d) {
+    if (!s.pending_commits.empty()) pc->before = s.pending_commits.back();
+    s.pending_commits.push_back(pc);
+    s.engine->Post([work, pc, eng = s.engine.get()](Document& d) {
+      if (const auto cur = eng->Current()) pc->published = cur->version;
+      if (pc->SkipAfterRefused()) return;
       pc->ok = work(d, &pc->error);
       pc->done = true;
     });
@@ -1165,7 +1180,10 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     if (!array) MoveActive(s, move, over, grew);
     return;
   }
-  const bool ok = s.engine->Call([&](Document& d) { return work(d, &error); });
+  const bool ok = s.engine->Call([&](Document& d) {
+    if (const auto cur = s.engine->Current()) s.entry_after_version = cur->version;
+    return work(d, &error);
+  });
   if (!ok) {
     // an entry the engine refused without a reason (a data table's cell) has its refusal's own message (Cannot change
     // part of a data table.), as Excel shows only that; a formula problem says what it is
@@ -1182,14 +1200,33 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
 
 // an entry handed to a busy engine (CommitEdit): when it was refused, its message and the editor come back
 void ApplyPendingCommit(AppState& s) {
-  if (!s.pending_commit) return;
-  if (!s.pending_commit->done) {
-    ui::RequestRedrawIn(1.0 / 30);
-    return;
+  std::shared_ptr<AppState::PendingCommit> pc;
+  while (!s.pending_commits.empty()) {
+    if (!s.pending_commits.front()->done || !s.snap || s.snap->version <= s.pending_commits.front()->published) {
+      ui::RequestRedrawIn(1.0 / 30);
+      return;
+    }
+    pc = s.pending_commits.front();
+    s.pending_commits.erase(s.pending_commits.begin());
+    if (!pc->ok && !pc->skipped) break;
+    pc = nullptr;
   }
-  const std::shared_ptr<AppState::PendingCommit> pc = std::move(s.pending_commit);
-  if (pc->ok) return;
+  if (!pc) return;
+  // refused: the editor comes back in its cell with what was typed after it, as the keys went on into it where the
+  // engine wasn't busy (=SUM()) Enter, 42 is =SUM())42 in B2's editor; the 42 went into B2 under the new text, or into
+  // B3 with the formula lost, finder f22-3). The entries typed after it were never made (SkipAfterRefused)
+  std::string later;
+  for (const auto& next : s.pending_commits) later += next->edit.text;
+  s.pending_commits.clear();
+  if (s.edit.active) later += s.edit.text;
   s.edit = pc->edit;
+  if (!later.empty()) render::SetEditText(s.edit, s.edit.text + later, static_cast<int>(s.edit.text.size() + later.size()));
+  if (s.edit.sheet == s.focus_sheet) {
+    auto& v = s.FocusView();
+    if (v.sel.areas.size() == 1 && v.sel.areas[0].IsCell() && (v.sel.act_r != s.edit.r || v.sel.act_c != s.edit.c)) {
+      render::SelectRange(v, Rect::Cell(s.edit.r, s.edit.c));
+    }
+  }
   s.edit.focus_request = true;
   if (pc->error.empty()) return;  // refused: the refusal says why (as above)
   // (the active cell already moved on: a correction taken is entered where the editor is, and the cell stays)
@@ -1237,7 +1274,10 @@ void RunDeferred(AppState& s) {
   if (!s.deferred.empty()) ui::RequestRedrawIn(1.0 / 30);
 }
 
-bool UiWaitsForEngine(const AppState& s) { return !s.deferred.empty() || s.after_copy != nullptr; }
+bool UiWaitsForEngine(const AppState& s) {
+  return !s.deferred.empty() || s.after_copy != nullptr || s.undo_move != nullptr || !s.pending_commits.empty() ||
+         (s.engine && s.snap && s.engine->UserActionsPending(*s.snap)) || (s.snap && s.snap->version <= s.entry_after_version);
+}
 
 void CancelEdit(AppState& s) { s.edit.active = false; }
 
@@ -2950,7 +2990,11 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     const uint32_t r_end = sel.Rows() > 65536 ? std::max(sel.r0, used_r1 + 1) : sel.r1;
     const uint32_t c_end = sel.c1;
     std::vector<std::pair<core::CellPos, std::string>> out;
+    const bool filtered = engine::FilterHidesRows(*sh);
     for (uint32_t r = sel.r0; r <= r_end; ++r) {
+      // a row the filter hides gets none (Excel 16, measured by keys 2026-12-12: E2:E6 beside A1:D6 filtered on row 2
+      // writes E3:E6; finder f17-5 wrote into the hidden E2 too)
+      if (filtered && sh->rows->IsHidden(r)) continue;
       for (uint32_t c = sel.c0; c <= c_end; ++c) {
         // (a proposal moved past the sheet's first row or column: no formula there)
         if (p.totals.empty() && (int64_t{p.range.r0} + r < br || int64_t{p.range.c0} + c < bc)) continue;
@@ -3052,8 +3096,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     if (tc >= 0) {
       const uint32_t sc1 = last_col_in ? a.c1 - 1 : a.c1;
+      const bool filtered = engine::FilterHidesRows(*sh);
       for (uint32_t r = a.r0; r <= data_r1; ++r) {
         if (r != a.r0 && !row_any(r, a.c0, sc1, numeric)) continue;  // a row without a number: no total (measured)
+        // a row the filter hides gets none (Excel 16, measured by keys 2026-12-12: E2:E6 beside A1:D6 filtered on
+        // row 2 writes E3:E6; finder f17-5 wrote into the hidden E2 too)
+        if (filtered && sh->rows->IsHidden(r)) continue;
         out.push_back({core::CellPos{r, static_cast<uint32_t>(tc)}, row_total(r, a.c0, sc1)});
       }
       if (!last_col_in) grown.c1 = a.c1 + 1;
@@ -3197,11 +3245,32 @@ void FillSelection(AppState& s, int dir) {
       return;
     }
   }
+  // among several areas, one that is a single row in row 1 (Fill Down) or a single column in column A (Fill Right) has
+  // no line to take, and the command fills none of them (Excel 16, measured by keys 2026-12-12: A2,C4:D5 and A3:A4,3:3
+  // with Ctrl+R, C1,C4:D5 with Ctrl+D change nothing; finder f17-20 filled the others, row 3 over its data)
+  if (areas.size() > 1 && std::any_of(areas.begin(), areas.end(), [&](const Rect& x) {
+        return (dir == 0 && x.r0 == 0 && x.r1 == 0) || (dir == 1 && x.c0 == 0 && x.c1 == 0);
+      })) {
+    return;
+  }
   const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {
    d.ui_fill = true;  // (a filtered sheet's rows hidden by hand are skipped too, as Excel's keys and ribbon do)
    for (const uint32_t sheet : group) {
    for (const Rect& a : each) {
+    // Ctrl+D down into a table's totals row makes it a data row: a row is added above the totals row, which moves down,
+    // and the fill lands in it (Excel 16, measured by keys 2026-12-12, finder f17-8: A6:D7 or D7 alone over the totals
+    // row in row 7 gives a data row 7 and the totals in row 8; the totals were written over)
+    if (dir == 0 && each.size() == 1) {
+      if (const model::Sheet* ts = d.S(sheet)) {
+        for (const model::Table& tb : *ts->tables) {
+          if (!tb.totals || !tb.HasData() || a.r1 != tb.range.r1 || a.c0 < tb.range.c0 || a.c1 > tb.range.c1) continue;
+          if (a.r0 == a.r1 && a.r0 == tb.Data().r0) continue;  // (nothing above it in the data)
+          d.TableInsertRow(sheet, tb.id, -1);
+          break;
+        }
+      }
+    }
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
     // A5:C5,4:4 changes nothing); each took the line before it and wrote over what it held
     if (each.size() > 1 && (dir == 0 || dir == 2 ? a.r0 == a.r1 : a.c0 == a.c1)) continue;

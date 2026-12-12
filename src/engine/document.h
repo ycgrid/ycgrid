@@ -81,6 +81,7 @@ struct WritePolicy {
   bool foreign = false;       // outside Undo: written outside a step, it drops the user's undo history (ADR 0013)
   bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
                                // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
+  bool live = false;           // a live value pushed into a bound cell: sheet protection and read-only mode don't stop it
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -92,6 +93,7 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.infer_format = base == kSrcUser || base == kSrcPython;
   p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
+  p.live = (src & kSrcLive) != 0;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";
   return p;
@@ -378,6 +380,8 @@ class FilterTester {
   std::vector<double> thresholds_;
   // kind 1 (by value): each column's allowed texts, lowercased (Excel's list is case-insensitive)
   std::vector<std::unordered_set<std::string>> values_;
+  // ... and those of them that hold * or ?: wildcards, matched against the whole text (finder f19-1)
+  std::vector<std::vector<std::string>> wild_values_;
   // Filter by Cell Icon (kind 7): each data row's icon in that column (icon set << 8 | icon, -1 none), by column
   std::vector<std::vector<int>> icons_;
   // Filter by Color (kinds 4, 5): each data row's color as shown, a conditional format's over the cell's own (empty: no
@@ -707,6 +711,9 @@ class Document : public formula::SheetResolver {
   bool RenameSheet(uint32_t id, std::string_view name, std::string* error = nullptr, bool reserved_ok = false);
   bool MoveSheet(uint32_t id, int32_t new_index);
   uint32_t CopySheet(uint32_t id, int32_t new_index = -1);
+  // several sheets copied together (Sheets(Array(a, b)).Copy): side by side from new_index, each copy's formulas, names,
+  // rules and objects naming another sheet of the set name its copy, as one sheet's copy names itself
+  std::vector<uint32_t> CopySheets(const std::vector<uint32_t>& ids, int32_t new_index = -1);
   // false when refused: the last visible sheet can't be hidden. very: xlSheetVeryHidden (not offered by Unhide)
   bool SetSheetVisible(uint32_t id, bool visible, bool very = false);
   void SetTabColor(uint32_t id, uint32_t color);
@@ -1258,6 +1265,15 @@ class Document : public formula::SheetResolver {
   bool no_calc_fill = false;
   // the fills of FillDownShown / FillRightShown come from the UI: a filtered sheet's rows hidden by hand are skipped too
   bool ui_fill = false;
+  // a fill's own pastes (Fill Down / Right, the fill handle, Ctrl+Enter): the copied cells' table look isn't written, as
+  // the table grows over what a fill writes beside it (key_diff cases 4952, 6625); a copy and a cut take it (f17-2)
+  bool filling = false;
+  struct FillScope {
+    bool& f;
+    bool was;
+    explicit FillScope(bool& flag) : f(flag), was(flag) { f = true; }
+    ~FillScope() { f = was; }
+  };
   // formulas written into several cells of a column at once don't fill the rest of it (AutoSum's totals over E2:E4 beside
   // a table are three formulas, Excel 16, measured by keys 2026-12-01). Set around the writes
   bool no_calculated_fill = false;
@@ -1311,7 +1327,11 @@ class Document : public formula::SheetResolver {
     uint64_t updates = 0;
     size_t topics = 0, bound_cells = 0;
   };
-  TopicStats GetTopicStats() const { return TopicStats{topic_updates_, topics_.size(), bound_topic_.size()}; }
+  TopicStats GetTopicStats() const {
+    size_t bound = 0;
+    for (const auto& sc : wb_.sheets) bound += sc->live->size();
+    return TopicStats{topic_updates_, topics_.size(), bound};
+  }
 
   // ---- [YC] bound tables: tables fed by Python by key (document_bind.cpp, model/bind.h, ADR 0007) ----
   // creates a table at (r0, c0) with the key column first, then the other columns; the definition is saved
@@ -1475,6 +1495,16 @@ class Document : public formula::SheetResolver {
   // formula offsets for structural changes: f maps old coordinates to new ones (-1 = deleted)
   using MapFn = std::function<int64_t(int64_t)>;
   void ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
+  // a chart range that is a table's columns (their data, or their header and data) is tied to the table, as Excel ties
+  // it: rows put in at the table's top and a Resize smaller take the chart with them (finder f23-5)
+  struct ChartTableTie {
+    uint32_t chart_sheet = 0, chart_id = 0;
+    size_t text = 0;  // the chart's text, in ForEachChartRefText's order
+    uint32_t table_sheet = 0, table_id = 0;
+    bool with_header = false;
+  };
+  std::vector<ChartTableTie> ChartTableTies(uint32_t sheet);
+  void FollowChartTableTies(const std::vector<ChartTableTie>& ties);
   uint8_t filter_shift_ = 0;  // what ShiftSheet did to a filter: 1 a criterion's column went, 2 the filter itself
   void AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
 
@@ -1768,7 +1798,15 @@ class Document : public formula::SheetResolver {
     bool subscribed = false;
   };
   std::unordered_map<std::string, Topic> topics_;
-  std::unordered_map<uint64_t, std::string> bound_topic_;  // cell -> topic
+  // the sheets' live bindings (Sheet::live) as they were when topics_'s bound cells were worked out: a sheet's map
+  // shared or another sheet list means the index is worked out again (RefreshLiveIndex)
+  std::vector<std::pair<uint32_t, std::shared_ptr<const std::map<uint64_t, std::string>>>> live_seen_;
+  void RefreshLiveIndex();
+  // a topic's value written into its bound cells: no undo entry is dropped for it (ADR 0013's drop is for writes Undo
+  // would take back): a whole-version Undo / Redo writes the latest values in again (ReapplyLiveValues). Every tick
+  // emptied the undo list of row and table steps (finder f21-1: deleted rows lost while a price ticked)
+  bool live_topic_write_ = false;
+  void ReapplyLiveValues();
   uint64_t topic_updates_ = 0;
 
   // bound tables at run time: key -> body row, and the rows' update times (by lowercase table name)

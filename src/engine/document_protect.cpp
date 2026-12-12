@@ -569,8 +569,29 @@ bool Document::RefuseFilterShift(uint32_t sheet, const Rect& rect, bool shift_do
 
 bool Document::RefusePivotShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band) {
   const Sheet* s = S(sheet);
-  if (count == 0 || !s || s->pivots->empty() || pivot_writing_) return false;
+  if (count == 0 || !s) return false;
   const uint64_t last = uint64_t{at} + count - 1;
+  // a What-If data table is refused as a whole: lines or cells put in inside it, or deleted through part of it ("Cannot
+  // change part of a data table", Excel 16, measured 2026-12-12: Rows(2).Insert, Rows(3).Delete, Columns(6).Insert and
+  // A3:F3 shifted down through E1:F4; rows above or below it pass; finder f23-9 stretched or cut it)
+  if (!table_writing_) {
+    for (const auto& t : *s->data_tables) {
+      const Rect& a = t.rect;
+      const uint32_t lo = rows ? a.r0 : a.c0, hi = rows ? a.r1 : a.c1;
+      const uint32_t x0 = rows ? a.c0 : a.r0, x1 = rows ? a.c1 : a.r1;
+      if (band && ((rows ? band->c1 : band->r1) < x0 || (rows ? band->c0 : band->r0) > x1)) continue;
+      const bool cut = insert ? (lo < at && at <= hi) : (uint64_t{hi} >= at && lo <= last && !(lo >= at && uint64_t{hi} <= last));
+      if (!cut) continue;
+      CountBlock(BlockReason::DataTable);
+      block_sheet_ = sheet;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = false;
+      block_table_ = true;
+      return true;
+    }
+  }
+  if (s->pivots->empty() || pivot_writing_) return false;
   for (const auto& p : *s->pivots) {
     const Rect a = PivotArea(p);
     const uint32_t lo = rows ? a.r0 : a.c0, hi = rows ? a.r1 : a.c1;

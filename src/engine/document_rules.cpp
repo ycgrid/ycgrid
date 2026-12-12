@@ -891,6 +891,12 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
   for (size_t i = 0; i < af.columns.size(); ++i) {
     if (af.columns[i].kind != 1) continue;
     for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(std::string(TrimSpaces(v))));
+    // a value with * or ? among them is a pattern (Excel 16, measured 2026-12-12, finder f19-1: Criteria1:=Array("A*")
+    // with xlFilterValues shows AAPL and AMZN; it looked for the text "A*")
+    if (wild_values_.size() < values_.size()) wild_values_.resize(values_.size());
+    for (const std::string& v : values_[i]) {
+      if (v.find_first_of("*?") != std::string::npos) wild_values_[i].push_back(v);
+    }
   }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
@@ -1004,7 +1010,19 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
     if (fc.kind == 1) {
       const std::string t = text_of(c);
       if (t.empty()) show = fc.blanks;
-      else show = values_[i].count(Lower(std::string(TrimSpaces(t)))) != 0;
+      else {
+        const std::string low = Lower(std::string(TrimSpaces(t)));
+        show = values_[i].count(low) != 0;
+        if (!show && i < wild_values_.size()) {
+          size_t at = 0, len = 0;
+          for (const std::string& w : wild_values_[i]) {
+            if (WildFind(w, low, 0, true, &at, &len)) {
+              show = true;
+              break;
+            }
+          }
+        }
+      }
     } else if (fc.kind == 2) {
       const std::string t = text_of(c);
       const bool a = fc.crit1.empty() || MatchCriterion(fc.crit1, v, t);

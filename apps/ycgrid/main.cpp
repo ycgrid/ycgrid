@@ -3048,7 +3048,7 @@ std::string QueueUiScript(const std::string& script) {
 // (a paste waiting for a copy the engine still makes counts: the script's result is the pasted cells)
 bool UiScriptBusy() {
   return g_script_pos < g_script.size() || g_script_wait > 0 || g_key_release != nullptr || g_click_phase != 0 || g_drag != nullptr ||
-         g_app.after_copy != nullptr || !g_app.deferred.empty() || g_app.pending_commit != nullptr;
+         g_app.after_copy != nullptr || !g_app.deferred.empty() || !g_app.pending_commits.empty() || g_app.undo_move != nullptr;
 }
 
 bool RangeWindowRect(const std::string& addr, float out[4]) {

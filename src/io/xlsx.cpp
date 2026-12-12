@@ -1592,6 +1592,21 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
 }
 
 bool ExportXlsx(const model::Workbook& wb, const std::wstring& path, std::string* error) {
+  // a workbook encrypted with a password isn't written to .xlsx, which YCGrid doesn't encrypt: refused, never a plain
+  // file of what the person asked to protect (finder f19-20: SaveAs .xlsx with Password and an .xlsx copy of an encrypted
+  // workbook were unencrypted zip files, without a word)
+  if (!wb.open_password.empty()) {
+    if (error) *error = TR("An encrypted workbook isn't saved as .xlsx (YCGrid encrypts .ycg files only): save it as .ycg, or remove the password first.");
+    return false;
+  }
+  // nor a sheet whose cells reach past row 1,048,576 (rows inserted above data at the end grow the sheet): Excel can't
+  // open such a file (finder f19-19: it failed to open, and a 13 MB copy didn't open again in YCGrid in time)
+  for (const auto& sc : wb.sheets) {
+    if (sc->has_used && sc->used.r1 >= core::kDefaultRows) {
+      if (error) *error = TR("The sheet") + std::string(" ") + sc->name + TR(" has cells past row 1,048,576, which an .xlsx file can't hold: delete those rows first, or save as .ycg.");
+      return false;
+    }
+  }
   const std::string bytes = ExportXlsxBytes(wb);
   return WriteFileAtomic(path, bytes, error);
 }

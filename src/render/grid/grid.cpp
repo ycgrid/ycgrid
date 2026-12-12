@@ -131,6 +131,31 @@ void ScrollBy(ScrollAxis& ax, const model::DimIndex& dim, int64_t lo, int64_t li
 
 std::string ColName(int64_t c) { return core::ColumnName(static_cast<uint32_t>(c)); }
 
+// the line `n` shown lines on from `from` in `dir` (hidden lines not counted), stopping at the last shown one before
+// `lo` or the limit
+int64_t ShownStep(const model::DimIndex& dim, int64_t from, int64_t n, int dir, int64_t lo, int64_t limit) {
+  int64_t at = from;
+  for (int64_t k = 0; k < n; ++k) {
+    const int64_t nx = dim.NextVisible(at + dir, dir, limit);
+    if (nx < 0 || nx < lo || nx >= limit) break;
+    at = nx;
+  }
+  return at;
+}
+
+// how many shown lines lie from `first` to `x` (x's place on the screen), -1 when x is before `first`, cap + 1 past `cap`
+int64_t ShownOffset(const model::DimIndex& dim, int64_t first, int64_t x, int64_t limit, int64_t cap) {
+  if (x < first) return -1;
+  int64_t k = 0, at = first;
+  while (at < x) {
+    const int64_t nx = dim.NextVisible(at + 1, +1, limit);
+    if (nx < 0 || nx > x) break;
+    at = nx;
+    if (++k > cap) return cap + 1;
+  }
+  return k;
+}
+
 // Excel scroll bars (PLAN §8.2)
 void Scrollbar(const char* id, bool vertical, const ImRect& r, ScrollAxis& ax, const model::DimIndex& dim, int64_t lo, int64_t limit, int64_t used,
                int64_t last_visible, int64_t active, float view_len, double sc, int64_t page) {
@@ -3375,6 +3400,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           if (filled) end = rr - 1;
         }
       }
+      // in a table its totals row ends it: the fill stops at the last data row (Excel 16, measured by clicks 2026-12-12;
+      // finder f17-22 wrote over the total)
+      for (const model::Table& tb : *sheet.tables) {
+        if (tb.totals && tb.range.Contains(s) && s.r1 < tb.range.r1) end = std::min<int64_t>(end, int64_t{tb.range.r1} - 1);
+      }
       view.fill_dragging = false;
       if (end > static_cast<int64_t>(s.r1)) {
         const Rect dest{s.r0, s.c0, static_cast<uint32_t>(end), s.c1};
@@ -3997,6 +4027,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     GridView::NavReplay nav = view.nav_replay;
     view.nav_replay = {};
     if (ImGui::GetFrameCount() - nav.frame > 4) nav = {};
+    // an entry ended by a Shift+arrow ends Tab's way back to its first column (Excel 16, measured by keys 2026-12-12 in
+    // a fresh Excel a case, finder f17-3: D1, F2, Tab, 7, Shift+Right, Shift+Left, Enter goes to E2); a Shift+arrow
+    // alone keeps it (measured the same day: B2, Tab, Shift+Right, Shift+Left, Enter is B3)
+    if (nav.key != ImGuiKey_None && nav.shift) selst.tab_from = UINT32_MAX;
     auto key_pressed = [&](ImGuiKey k, bool repeat = true) { return ImGui::IsKeyPressed(k, repeat) || nav.key == k; };
     const bool key_shift = nav.key != ImGuiKey_None ? nav.shift : io.KeyShift;
     const bool key_ctrl = nav.key != ImGuiKey_None ? nav.ctrl : io.KeyCtrl;
@@ -4180,16 +4214,30 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     if (arrow) view.end_mode = false;
     const int64_t page = std::max<int64_t>(1, view.vis_rows - 1);
+    // A page is a screen of shown lines, and the active cell keeps its place on the screen: in a list filtered to every
+    // third row Page Down from A1 goes 17 shown rows on (A51), Alt+Page Down from C4 to P4 (C the third column shown),
+    // and from a frozen header row to the top of the scrolling pane's next screen (Excel 16, measured 2026-12-12; finder
+    // f20-1 counted sheet rows, f20-2 took the screen's first column, f20-3 counted the frozen rows into the step)
     auto page_key = [&](int dir) {
-      if (io.KeyAlt) {
-        ScrollBy(view.h, *sheet.cols, fc_end, col_limit, dir * std::max<int64_t>(1, view.vis_cols - 1));
-        if (shift) extend(false, dir, [&](uint32_t) { return view.h.first; });
-        else move_to(r, view.h.first);
-      } else {
-        ScrollBy(view.v, *sheet.rows, fr_end, row_limit, dir * page);
-        if (shift) extend(true, dir, [&](uint32_t at) { return int64_t{at} + dir * page; });
-        else move_to(int64_t{r} + dir * page, c);
+      const bool horiz = io.KeyAlt;
+      const model::DimIndex& dim = horiz ? *sheet.cols : *sheet.rows;
+      ScrollAxis& ax = horiz ? view.h : view.v;
+      const int64_t lo = horiz ? fc_end : fr_end, lim = horiz ? col_limit : row_limit;
+      const int64_t n = horiz ? std::max<int64_t>(1, view.vis_cols - 1) : page;
+      const int64_t at = horiz ? c : r;
+      const bool frozen_part = (horiz ? view.freeze_cols : view.freeze_rows) && at < lo;
+      const int64_t place = frozen_part ? 0 : ShownOffset(dim, ax.first, at, lim, n);
+      const int64_t first = ShownStep(dim, ax.first, n, dir, lo, lim);
+      if (first >= lo) ax.first = first;
+      if (shift) {
+        if (horiz) extend(false, dir, [&](uint32_t) { return view.h.first; });
+        else extend(true, dir, [&](uint32_t from) { return ShownStep(dim, from, n, dir, 0, lim); });
+        return;
       }
+      // the cell off the screen: a page of shown lines on from it
+      const int64_t to = place >= 0 && place <= n ? ShownStep(dim, ax.first, place, +1, lo, lim) : ShownStep(dim, at, n, dir, 0, lim);
+      if (horiz) move_to(r, to);
+      else move_to(to, c);
     };
     // Ctrl+PgDn / Ctrl+PgUp switch sheets (main.cpp) and don't also page the sheet they leave: its active cell went a
     // screen down at every switch
@@ -4464,7 +4512,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // way Enter moves, Home the first in reading order; every other move (Ctrl or End with an arrow, Ctrl+Home,
     // Ctrl+End, Page Up / Down, Shift with an arrow, Ctrl+A, Shift+Space, Ctrl+Space) leaves the active cell. The keys
     // above went to locked cells (Home to column A, Page Down a screen down, Shift+Right over C2)
-    if (opt.selectable && !io.KeyAlt && !lock_scroll && !act.paste_enter) {
+    // (Alt+Page Down / Up only scroll there: the active cell stays, measured 2026-12-12; finder f20-9 selected N3)
+    const bool alt_page = io.KeyAlt && !io.KeyCtrl && (key_pressed(ImGuiKey_PageDown) || key_pressed(ImGuiKey_PageUp));
+    if (opt.selectable && (!io.KeyAlt || alt_page) && !lock_scroll && !act.paste_enter) {
       const bool k_right = key_pressed(ImGuiKey_RightArrow), k_left = key_pressed(ImGuiKey_LeftArrow);
       const bool k_down = key_pressed(ImGuiKey_DownArrow), k_up = key_pressed(ImGuiKey_UpArrow);
       const bool k_enter = (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) && !ctrl;
@@ -4498,7 +4548,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // (Alt+F2 is Save As, Alt+Shift+F2 Save: they don't start editing)
     if (ImGui::IsKeyPressed(ImGuiKey_F2) && !io.KeyShift && !ImGui::GetIO().KeyCtrl && !io.KeyAlt) act.start_edit_f2 = true;
     if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && ctrl) {
-      // Ctrl+Backspace: scroll the active cell into view (Excel)
+      // Ctrl+Backspace: scroll the active cell into view, in the middle of the screen when it was off it (Excel 16,
+      // measured 2026-12-12: N18 off the screen of 17 rows makes row 10 the first; finder f20-4 made it the top row)
+      const int64_t whole = std::max<int64_t>(1, view.vis_rows - 1);
+      const int64_t ar = selst.act_r;
+      const bool frozen_part = view.freeze_rows && ar < fr_end;
+      const int64_t place = frozen_part ? 0 : ShownOffset(*sheet.rows, view.v.first, ar, row_limit, whole);
+      if (place < 0 || place >= whole) {
+        const int64_t first = ShownStep(*sheet.rows, ar, whole / 2, -1, fr_end, row_limit);
+        if (first >= fr_end) view.v.first = first;
+      }
       EnsureVisible(sheet, view, selst.act_r, selst.act_c);
     } else if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && io.KeyShift) {
       // Shift+Backspace: the selection shrinks to the active cell (Excel), nothing is cleared
