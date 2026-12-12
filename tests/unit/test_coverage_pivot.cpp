@@ -528,3 +528,28 @@ TEST_CASE("Pivot coverage: GETPIVOTDATA under a value filter reads what the repo
   // Show Details still lists every record: the value filter doesn't apply there (Excel 16, measured)
   CHECK(yc::engine::PivotDetailRecords(p, cache, {}).size() == 6);
 }
+
+TEST_CASE("feature walk f11-11: a date filter on a row field keeps the dates it names") {
+  // Excel 16 (measured 2026-12-10): xlAfter 2026/2/1 keeps 2026/2/3, 2026/3/9 ...
+  English en;
+  yctest::Doc t;
+  const char* rows[5][2] = {{"Date", "Qty"}, {"2026/1/5", "1"}, {"2026/2/3", "2"}, {"2026/3/9", "3"}, {"2027/1/4", "4"}};
+  for (int r = 0; r < 5; ++r) {
+    t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]);
+    t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]);
+  }
+  auto p = Base(t, Rect{0, 0, 4, 1});
+  p.rows = {Axis(0)};
+  p.data = {Data(1)};
+  auto count = [&](int type, const char* v1, const char* v2 = "") {
+    p.rows[0].label_filter = PivotFilter{type, 0, v1, v2};
+    return Labels(Report(t, p)).size();
+  };
+  CHECK(count(33, "2026/2/1") == 3);  // after
+  CHECK(count(33, "46054") == 3);
+  CHECK(count(31, "2026/2/3") == 1);  // before
+  CHECK(count(32, "2026/2/3") == 2);
+  CHECK(count(29, "2026/3/9") == 1);  // that day
+  CHECK(count(35, "2026/2/1", "2026/12/31") == 2);  // between
+  CHECK(count(36, "2026/2/1", "2026/12/31") == 2);
+}

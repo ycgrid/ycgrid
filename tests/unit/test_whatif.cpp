@@ -494,3 +494,56 @@ TEST_CASE("feature walk f8-33: an AutoFilter set over an Advanced Filter in plac
   CHECK(s->rows->IsHidden(4));
   CHECK_FALSE(s->rows->IsHidden(5));
 }
+
+TEST_CASE("feature walks f3-18, f3-23: Flash Fill writes texts for a text example and takes a lowercased initial") {
+  // Excel 16 (measured 2026-12-10): '906 from Smith-906 gives the text 058 for Chen-058; alee from Ann Lee gives bwang
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* codes[5] = {"Smith-906", "Smith-766", "Chen-058", "Ng-678", "Ng-114"};
+  for (uint32_t r = 0; r < 5; ++r) t.d.SetInput(sh, r, 0, codes[r]);
+  t.d.SetInput(sh, 0, 1, "'906");
+  std::string err;
+  REQUIRE(t.d.FlashFill(sh, 1, 1, &err) == 4);
+  CHECK(t.V("B3").IsString());
+  CHECK(t.T("B3") == "058");
+  yctest::Doc u;
+  const uint32_t us = u.sheet();
+  const char* names[5] = {"Ann Lee", "Bob Wang", "Carl Chen", "Dee Ng", "Eve Smith"};
+  for (uint32_t r = 0; r < 5; ++r) u.d.SetInput(us, r, 0, names[r]);
+  u.d.SetInput(us, 0, 1, "alee");
+  REQUIRE(u.d.FlashFill(us, 1, 1, &err) == 4);
+  CHECK(u.T("B2") == "bwang");
+  CHECK(u.T("B5") == "esmith");
+  u.d.SetInput(us, 0, 2, "al");
+  REQUIRE(u.d.FlashFill(us, 1, 2, &err) == 4);
+  CHECK(u.T("C2") == "bw");
+}
+
+TEST_CASE("feature walk f8-3: Advanced Filter names its list and criteria, and a later one without criteria reuses them") {
+  // Excel 16 (measured 2026-12-10): _FilterDatabase and Criteria for the sheet; Unique alone then shows only a,1
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[5][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "5"}, {"a", "1"}, {"c", "3"}};
+  for (uint32_t r = 0; r < 5; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.Set("F1", "Sym");
+  t.Set("F2", "a");
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 4, 1}, sh, yctest::Doc::Range("F1:F2"), false, sh, Rect{}, false, &err));
+  bool db = false, crit = false;
+  for (const auto& n : *t.d.wb().names) {
+    if (n.sheet_scope != static_cast<int32_t>(sh)) continue;
+    db = db || (n.name == "_FilterDatabase" && n.hidden);
+    crit = crit || (n.name == "Criteria" && n.refers_to.find("$F$1:$F$2") != std::string::npos);
+  }
+  CHECK(db);
+  CHECK(crit);
+  t.d.ShowAllData(sh);
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 4, 1}, 0, Rect{}, false, sh, Rect{}, true, &err));
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK(s->rows->IsHidden(3));
+  CHECK(s->rows->IsHidden(4));
+}

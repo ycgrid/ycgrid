@@ -899,3 +899,68 @@ TEST_CASE("feature walk f9-42: a rule cut to another sheet keeps its references 
   REQUIRE(!t.d.S(c)->validations->empty());
   CHECK(t.d.S(c)->validations->front().formula1 == "=$A$5:$A$6");
 }
+
+TEST_CASE("feature walk f8-20: Subtotal's page breaks include one under the grand total") {
+  // Excel 16 (measured 2026-12-10): above rows 6, 9 and 13
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[8][3] = {{"Sym", "Side", "Qty"}, {"a", "B", "1"}, {"a", "B", "2"}, {"a", "S", "4"},
+                            {"b", "S", "5"},       {"b", "B", "6"},  {"c", "B", "7"},  {"c", "S", "9"}};
+  for (uint32_t r = 0; r < 8; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 7, 2}, 0, 9, {2}, true, true, true, &err));
+  CHECK(t.d.S(sh)->page_setup->row_breaks == std::vector<uint32_t>{5, 8, 12});
+}
+
+TEST_CASE("feature walk f8-21: a grand total under rows without a label takes their outline level") {
+  // Excel 16 (measured 2026-12-10): rows 7:8 and the Grand Total in row 9 at level 2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"Sym", "Qty"}, {"a", "1"}, {"a", "2"}, {"b", "4"}, {"", "6"}, {"", "7"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) {
+      if (*rows[r][c]) t.d.SetInput(sh, r, c, rows[r][c]);
+    }
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 1}, 0, 9, {1}, true, false, true, &err));
+  REQUIRE(t.T("A9") == "Grand Total");
+  CHECK(t.d.S(sh)->rows->Level(8) == t.d.S(sh)->rows->Level(6));
+  CHECK(t.d.S(sh)->rows->Level(8) > 0);
+}
+
+TEST_CASE("feature walk f9-38: Text to Columns splits a formula's text and leaves one without a delimiter alone") {
+  // Excel 16 (measured 2026-12-10): =B2&C3 at commas stays; ="p,q" is ="p and q"
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "3");
+  t.Set("C3", "2.5");
+  t.Set("A1", "=B2&C3");
+  t.Set("A2", "=\"p,q\"");
+  yc::engine::TextToColumnsOptions o;
+  o.tab = false;
+  o.comma = true;
+  t.d.TextToColumns(sh, Rect{0, 0, 0, 0}, 0, 0, o);
+  CHECK(t.d.GetFormulaA1(sh, 0, 0) == "=B2&C3");
+  t.d.TextToColumns(sh, Rect{1, 0, 1, 0}, 1, 0, o);
+  CHECK(t.T("A2") == "=\"p");
+  CHECK(t.T("B2") == "q\"");
+}
+
+TEST_CASE("feature walk f9-37: Subtotal counts a merged cell's rows in its group") {
+  // Excel 16 (measured 2026-12-10): "b" merged over rows 4:5 gives one b Total in row 7, =SUBTOTAL(9,B5:B6)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"g", "v"}, {"a", "1"}, {"a", "2"}, {"b", "3"}, {"b", "4"}, {"c", "5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.d.Merge(sh, yctest::Doc::Range("A4:A5"));
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 1}, 0, 9, {1}, true, false, true, &err));
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(sh, 6, 1) == "=SUBTOTAL(9,B5:B6)");
+  CHECK(t.N("B7") == 7);
+}

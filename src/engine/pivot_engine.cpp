@@ -469,8 +469,35 @@ bool LabelPass(const model::PivotFilter& f, const std::string& text, const Value
     case 26: return cmp(a, f.v1) <= 0;
     case 27: return cmp(a, f.v1) >= 0 && cmp(b, f.v2) <= 0;
     case 28: return !(cmp(a, f.v1) >= 0 && cmp(b, f.v2) <= 0);
-    default: return true;
+    default: break;
   }
+  // date filters (xlSpecificDate ... xlDateNotBetween), by whole days: an item that isn't a date passes none (Excel 16,
+  // measured 2026-12-10, feature walk f11-11: xlAfter 2026/2/1 kept 2026/2/3 and later; every date stayed)
+  if (f.type >= 29 && f.type <= 36) {
+    auto day = [](const std::string& s, double* out) {
+      if (ParseNum(s, out)) return true;
+      const formula::InputParse p = formula::ParseInput(s);
+      if (!p.value.IsNumeric()) return false;
+      *out = p.value.AsDouble();
+      return true;
+    };
+    double d1 = 0, d2 = 0;
+    if (!v.IsNumeric() || !day(f.v1, &d1)) return false;
+    if ((f.type == 35 || f.type == 36) && !day(f.v2, &d2)) return false;
+    const double x = std::floor(v.AsDouble());
+    d1 = std::floor(d1), d2 = std::floor(d2);
+    switch (f.type) {
+      case 29: return x == d1;
+      case 30: return x != d1;
+      case 31: return x < d1;
+      case 32: return x <= d1;
+      case 33: return x > d1;
+      case 34: return x >= d1;
+      case 35: return x >= std::min(d1, d2) && x <= std::max(d1, d2);
+      default: return !(x >= std::min(d1, d2) && x <= std::max(d1, d2));
+    }
+  }
+  return true;
 }
 
 // records that pass the report filters (page items, hidden items, label filters, slicers, timelines)
@@ -484,7 +511,7 @@ std::vector<size_t> FilteredRecords(const model::PivotTable& pt, const PivotCach
   auto gate = [&](const model::PivotAxisField& f, bool page) {
     if (!ValidAxis(cache, f.field)) return;
     const auto& items = cache.items[static_cast<size_t>(f.field)];
-    const bool label = f.label_filter.type >= 15 && f.label_filter.type <= 28 && !page;
+    const bool label = f.label_filter.type >= 15 && f.label_filter.type <= 36 && !page;
     if (f.hidden.empty() && !(page && !f.page_item.empty()) && !label) return;
     Gate g{f.field, std::vector<char>(items.size(), 1)};
     for (size_t i = 0; i < items.size(); ++i) {

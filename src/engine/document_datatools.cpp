@@ -140,7 +140,17 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       open = false;
       continue;
     }
-    const Value& v = s->GetValue(r, group_col);
+    // a merged cell's later rows hold its value for the grouping: one group over the merge (Excel 16, measured
+    // 2026-12-10, feature walk f9-37: "b" merged over rows 4:5 is one b Total, =SUBTOTAL(9,B5:B6))
+    Value v = s->GetValue(r, group_col);
+    if (v.IsEmpty()) {
+      for (const Rect& m : *s->merges) {
+        if (m.Contains(r, group_col)) {
+          v = s->GetValue(m.r0, m.c0);
+          break;
+        }
+      }
+    }
     // blank keys: no total under them, one over each (Excel 16, measured)
     if (open && SameKey(groups.back().key, v) && (summary_below || !v.IsEmpty())) {
       groups.back().b = r;
@@ -264,6 +274,11 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // a grand row is at the outline's top level, nested ones too (Excel 16, measured 2026-12-10, feature walk f8-19:
   // Grand Max over Grand Total at level 1; inserted inside the first outline it took level 2)
   if (nested && !filtered) dim.SetLevel(grand_row, 0);
+  // under a last run of blank labels (no total of their own) the grand total takes their level (Excel 16, measured
+  // 2026-12-10, feature walk f8-21: rows 7:8 blank and the Grand Total in row 9 at level 2)
+  if (!nested && !filtered && summary_below && !groups.back().total) {
+    dim.SetLevel(grand_row, dim.Level(groups.back().b + groups.back().before));
+  }
   NoteTouched();
   changes_.push_back(CellChange{sheet, Rect{std::min(first, grand_row), 0, std::max(last, grand_row), core::kMaxCols - 1}, kSrcUser});
   SetOutlineSettings(sheet, summary_below, ms->outline_right, ms->outline_styles);
@@ -276,6 +291,11 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
         // a new page starts with the next group (its first row, or its summary row when summaries are above)
         const uint32_t at = summary_below ? g.b + i + 2 : groups[gi + 1].a + i + 1 + shift_all;
         if (std::find(ps.row_breaks.begin(), ps.row_breaks.end(), at) == ps.row_breaks.end()) ps.row_breaks.push_back(at);
+      }
+      // and one under the grand total (Excel 16, measured 2026-12-10, feature walk f8-20: breaks above rows 6, 9 and 13
+      // for three groups whose grand total is row 12)
+      if (summary_below && std::find(ps.row_breaks.begin(), ps.row_breaks.end(), grand_row + 1) == ps.row_breaks.end()) {
+        ps.row_breaks.push_back(grand_row + 1);
       }
       std::sort(ps.row_breaks.begin(), ps.row_breaks.end());
     });

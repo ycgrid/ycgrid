@@ -8806,8 +8806,8 @@ class Range:
     def RowHeight(self, v):  # noqa: N802
         if v is None:  # Excel's Null (rows that differ) read back: nothing changes
             return
-        if not 0 <= float(v) <= 409:  # Excel refuses it rather than clamp it
-            raise ApplicationDefinedError("Unable to set the RowHeight property: the height must be from 0 to 409 points")
+        if not 0 <= float(v) <= 409.5:  # Excel refuses it rather than clamp it; 409.5 is its limit (measured, f7-21)
+            raise ApplicationDefinedError("Unable to set the RowHeight property: the height must be from 0 to 409.5 points")
         areas = self._shown_areas()
         # a filtered list: the rows it shows, the ones it hides staying hidden (Excel 16, measured 2026-11-28:
         # RowHeight = 30 over B2:C3 with row 2 filtered out reads back Null); they were shown at 30 points
@@ -9244,7 +9244,9 @@ class Range:
     def HorizontalAlignment(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._style(halign=_HALIGN_IN.get(v, 0))
+        if v not in _HALIGN_IN:  # (Excel 16 raises for 99, measured 2026-12-10, f7-21; it was General)
+            raise ApplicationDefinedError(f"Unable to set the HorizontalAlignment property of the Range class: {v!r}")
+        self._style(halign=_HALIGN_IN[v])
 
     @property
     def VerticalAlignment(self):  # noqa: N802
@@ -9255,7 +9257,9 @@ class Range:
     def VerticalAlignment(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._style(valign=_VALIGN_IN.get(v, 0))
+        if v not in _VALIGN_IN:
+            raise ApplicationDefinedError(f"Unable to set the VerticalAlignment property of the Range class: {v!r}")
+        self._style(valign=_VALIGN_IN[v])
 
     @property
     def WrapText(self):  # noqa: N802
@@ -10010,7 +10014,7 @@ class Range:
         header = not ltr and (Header == xlYes or (Header == xlGuess and _guess_header(self._sheet, self._a)))
         _rq("range.sort", sheet=self._sheet, rect=list(self._a), keys=keys, header=header, match_case=MatchCase, left_to_right=ltr)
 
-    def Subtotal(self, GroupBy, Function, TotalList, Replace=True, PageBreaks=False, SummaryBelowData=1):  # noqa: N802,N803
+    def Subtotal(self, GroupBy, Function, TotalList, Replace=True, PageBreaks=False, SummaryBelowData=None):  # noqa: N802,N803
         """Data > Subtotal: GroupBy and TotalList are field numbers (1 = the list's first column); Function xlSum,
         xlCount, xlAverage, xlMax, xlMin, xlProduct, xlCountNums, xlStDev, xlStDevP, xlVar, xlVarP. One cell: its
         current region is the list (header row first)."""
@@ -10019,7 +10023,16 @@ class Range:
         if Function not in funcs:
             raise ApplicationDefinedError(f"Unknown subtotal function: {Function}")
         rng = self._list_region() if self._one_cell() else self
-        a = rng._a
+        a = list(rng._a)
+        if not self._one_cell():
+            # data rows selected right under the list's header take that header in (Excel 16, measured 2026-12-10,
+            # feature walk f8-35: A2:C5 under the header in row 1 is the list A1:C5; A3:C4 keeps its own first row)
+            region = Range._from(self._sheet, [(a[0], a[1], a[0], a[1])])._list_region()._a
+            if region[0] == a[0] - 1:
+                a[0] = region[0]
+        if SummaryBelowData is None:
+            # left out, it follows the sheet's outline setting (Excel 16, measured 2026-12-10, feature walk f8-11)
+            SummaryBelowData = Worksheet(self._sheet).Outline.SummaryRow
         totals = TotalList if isinstance(TotalList, (list, tuple)) else [TotalList]
         _rq("range.subtotal", sheet=self._sheet, rect=list(a), group=a[1] + int(GroupBy) - 1, func=funcs[Function],
             totals=[a[1] + int(t) - 1 for t in totals], replace=bool(Replace), page_breaks=bool(PageBreaks), below=SummaryBelowData != 0)
@@ -10834,6 +10847,8 @@ def _theme_props(cls, color_key, theme_key):
         return t[1] if t else 0.0
 
     def set_tint(self, v):
+        if not -1 <= float(v) <= 1:  # (Excel 16 raises for 1.5, measured 2026-12-10, f7-21)
+            raise ApplicationDefinedError("Unable to set the TintAndShade property: it is from -1 to 1")
         g = self._g()
         t = g.get(theme_key)
         if t:
@@ -11046,6 +11061,8 @@ class Font(_StyleObj):
     def Name(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
+        if len(str(v)) > 31:  # a font name is at most 31 characters (Excel 16 raises, measured 2026-12-10, f7-21)
+            raise ApplicationDefinedError("Unable to set the Name property of the Font class: a font name is at most 31 characters")
         self._s(font_name=str(v))
 
     @property
@@ -11094,7 +11111,9 @@ class Font(_StyleObj):
     def Underline(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
-        self._s(underline=_UNDERLINE_IN.get(v, 1))
+        if v not in _UNDERLINE_IN:  # Underline = 99 raises (Excel 16, measured 2026-12-10, f7-21); it underlined
+            raise ApplicationDefinedError(f"Unable to set the Underline property of the Font class: {v!r}")
+        self._s(underline=_UNDERLINE_IN[v])
 
     @property
     def Strikethrough(self):  # noqa: N802
@@ -11117,6 +11136,8 @@ class Font(_StyleObj):
     def Color(self, v):  # noqa: N802
         if v is None:  # Excel's Null (cells that differ) read back: nothing changes
             return
+        if not isinstance(v, str) and int(v) < 0:
+            v = 0  # a negative color is black (Excel 16, measured 2026-12-10, f7-21: -1 was white)
         self._s(font_color=_color_to_argb(v))
 
     @property
@@ -11685,6 +11706,12 @@ class Border:
         return first if all(list(g) == list(first) for g in got) else [None, 0]
 
     def _set(self, style=None, weight=None, color=None):
+        # a style or weight Excel has no line for raises and draws nothing (Excel 16, measured 2026-12-10, f7-21: Weight 5
+        # or 0, LineStyle 99 made a continuous line)
+        if style is not None and style not in (xlContinuous, xlDash, xlDashDot, xlDashDotDot, xlDot, xlDouble, xlSlantDashDot, xlLineStyleNone):
+            raise ApplicationDefinedError(f"Unable to set the LineStyle property of the Border class: {style!r}")
+        if weight is not None and weight not in (xlHairline, xlThin, xlMedium, xlThick):
+            raise ApplicationDefinedError(f"Unable to set the Weight property of the Border class: {weight!r}")
         cur_style, cur_weight = _INTERNAL_TO_LINE.get(self._get()[0], (xlContinuous, xlThin))
         if style is None and weight is not None and weight not in _LINE_WEIGHTS.get(cur_style, (weight,)):
             cur_style = xlContinuous  # Excel: a weight the style has no line for makes it continuous (xlDot, then Weight = xlHairline)

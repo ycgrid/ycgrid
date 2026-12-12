@@ -730,12 +730,37 @@ std::shared_ptr<formula::Array> ReadArray(const Sheet& s, const Rect& r) {
 
 }  // namespace
 
-bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_sheet, const Rect& criteria0, bool copy, uint32_t dest_sheet, const Rect& dest,
-                              bool unique, std::string* error) {
+bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_sheet_in, const Rect& criteria_in, bool copy, uint32_t dest_sheet,
+                              const Rect& dest, bool unique, std::string* error) {
+  // the sheet's Criteria name, left by an earlier Advanced Filter, stands for a criteria range left out (Excel 16,
+  // measured 2026-12-10, feature walk f8-3: Unique alone after a filter by F1:F2 still applies F1:F2)
+  uint32_t crit_sheet = crit_sheet_in;
+  Rect criteria0 = criteria_in;
+  const bool no_criteria = criteria0.r0 == 0 && criteria0.c0 == 0 && criteria0.r1 == 0 && criteria0.c1 == 0 && crit_sheet == 0;
+  if (no_criteria) {
+    for (const model::NameDef& n : *wb_.names) {
+      if (n.sheet_scope != static_cast<int32_t>(sheet) || LowerAscii(n.name) != "criteria") continue;
+      std::vector<std::pair<uint32_t, Rect>> parts;
+      if (ParseRefList(n.refers_to, sheet, &parts) && parts.size() == 1) crit_sheet = parts[0].first, criteria0 = parts[0].second;
+    }
+  }
   const Sheet* s = S(sheet);
   const Sheet* cs = S(crit_sheet);
   if (!s) return false;
   Rect list = list0;
+  // what Excel names after it: the list (_FilterDatabase, hidden), the criteria (Criteria) and a copy's destination
+  // (Extract), each for the list's sheet (Excel 16, measured 2026-12-10, feature walk f8-3; macros read Range("Criteria"))
+  auto name_parts = [&](const Rect* extract) {
+    auto text = [&](uint32_t sid, const Rect& r) {
+      const Sheet* x = S(sid);
+      return (x ? core::QuoteSheetName(x->name) : std::string()) + "!" + core::CellA1(r.r0, r.c0, true, true) + ":" + core::CellA1(r.r1, r.c1, true, true);
+    };
+    const bool had = !(criteria0.r0 == 0 && criteria0.c0 == 0 && criteria0.r1 == 0 && criteria0.c1 == 0 && crit_sheet == 0);
+    model::NameDef db{"_FilterDatabase", text(sheet, list), static_cast<int32_t>(sheet), {}, true};
+    DefineName(db);
+    if (had) DefineName(model::NameDef{"Criteria", text(crit_sheet, criteria0), static_cast<int32_t>(sheet), {}, false});
+    if (extract) DefineName(model::NameDef{"Extract", text(dest_sheet, *extract), static_cast<int32_t>(sheet), {}, false});
+  };
   if (list.IsCell()) list = ListRegion(*wb_.styles, *s, list.r0, list.c0);
   list.r1 = FilterLastRow(*s, list);
   if (list.Rows() < 2) {
@@ -865,6 +890,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
     MarkChanged(sheet, Rect{list.r0, 0, list.r1, core::kMaxCols - 1}, kSrcCalc | kSrcNoEvents);
     NoteTouched();
     wb_.dirty = true;
+    name_parts(nullptr);
     return true;
   }
   std::vector<Value> out;
@@ -891,6 +917,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
     for (uint32_t k : cols) fmt.cells.push_back(all.cells[static_cast<size_t>(r) * all.cols + k]);
   }
   if (fmt.cells.size() == static_cast<size_t>(fmt.rows) * fmt.cols) Paste(dest_sheet, target.r0, target.c0, fmt, PasteMode::Formats);
+  name_parts(&dest);
   return true;
 }
 
@@ -905,7 +932,7 @@ struct FfPart {
   int kind = 0;
   std::string text, text2;
   int col = 0, index = 0;  // token index (negative = from the end)
-  int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character
+  int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character, 5 it lowercased, 6 uppercased
 };
 using FfProgram = std::vector<FfPart>;
 
@@ -985,6 +1012,10 @@ std::string Xf(const std::string& s, int xf) {
       o = o.substr(0, n);
       break;
     }
+    // the first character in lower or upper case: alee from Ann Lee is bwang for Bob Wang (Excel 16, measured
+    // 2026-12-10, feature walk f3-23: the a was taken as a constant, awang)
+    case 5: return Xf(Xf(o, 4), 2);
+    case 6: return Xf(Xf(o, 4), 1);
     default: break;
   }
   return o;
@@ -1040,9 +1071,9 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
     for (int col = 0; col < static_cast<int>(src.size()); ++col) {
       const auto toks = Tokens(src[static_cast<size_t>(col)]);
       const int n = static_cast<int>(toks.size());
-      for (int xf = 0; xf <= 4; ++xf) {
+      for (int xf = 0; xf <= 6; ++xf) {
         const std::string whole = Xf(src[static_cast<size_t>(col)], xf);
-        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
+        if (xf < 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
         if (xf == 0) {
           const std::string caps = Capitals(src[static_cast<size_t>(col)]);
           if (caps.size() > 1 && out.compare(i, caps.size(), caps) == 0) at[i].push_back(Cand{FfPart{6, {}, {}, col, 0, 0}, caps.size()});
@@ -1050,7 +1081,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
         // what follows (comes before) a separator's first or last occurrence: the domain after "@" (Excel 16, measured
         // 2026-11-28: x.com from a@x.com gives mail.tw for c.d@mail.tw, where tokens gave d.tw)
         const std::string& raw_src = src[static_cast<size_t>(col)];
-        for (size_t q = 0; xf != 4 && q < raw_src.size(); ++q) {
+        for (size_t q = 0; xf < 4 && q < raw_src.size(); ++q) {
           const auto ch = static_cast<unsigned char>(raw_src[q]);
           if (ch >= 0x80 || std::isalnum(ch) || raw_src.find(raw_src[q]) != q) continue;  // each separator once
           const std::string sep(1, raw_src[q]);
@@ -1062,7 +1093,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
             }
           }
           // what lies between it and another separator's last occurrence
-          for (size_t q2 = 0; xf != 4 && q2 < raw_src.size(); ++q2) {
+          for (size_t q2 = 0; xf < 4 && q2 < raw_src.size(); ++q2) {
             const auto ch2 = static_cast<unsigned char>(raw_src[q2]);
             if (ch2 >= 0x80 || std::isalnum(ch2) || raw_src.find(raw_src[q2]) != q2) continue;
             const std::string sep2(1, raw_src[q2]);
@@ -1199,6 +1230,11 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
       if (!ok) continue;
       // a program made only of constants copies the example: no pattern
       if (std::all_of(p.begin(), p.end(), [](const FfPart& x) { return x.kind == 0; })) continue;
+      // what is filled takes the example's kind: a text example gives texts (058 keeps its zero, 1,000 its comma) and
+      // the example's text format; a number one numbers (Excel 16, measured 2026-12-10, feature walk f3-18)
+      const bool as_text = s->GetValue(examples[first].r, c).IsString();
+      const std::string ex_code = wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(examples[first].r, c)));
+      const bool text_code = formula::IsTextFormatCode(ex_code);
       uint32_t filled = 0;
       for (const Row& t : todo) {
         if (t.r < examples[first].r) continue;
@@ -1208,7 +1244,17 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
         ++filled;
         if (dry_run) continue;  // the live preview: only what would be filled
         if (Refuse(sheet, &cell)) return filled - 1;
-        SetInput(sheet, t.r, c, o.empty() || o[0] == '=' ? "'" + o : o, nullptr, kSrcUser);
+        if (as_text) {
+          SetValue(sheet, t.r, c, Value::String(o), kSrcUser);
+          if (text_code) {
+            const bool was = entry_format;
+            entry_format = true;
+            ModifyStyle(sheet, cell, [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString(ex_code); });
+            entry_format = was;
+          }
+        } else {
+          SetInput(sheet, t.r, c, o.empty() || o[0] == '=' ? "'" + o : o, nullptr, kSrcUser);
+        }
       }
       return filled;
     }

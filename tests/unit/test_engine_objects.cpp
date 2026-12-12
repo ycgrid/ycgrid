@@ -726,3 +726,22 @@ TEST_CASE("feature walk f5-15: a value typed beside a table's totals row grows t
   CHECK(t.d.S(sh)->GetValue(6, 4).IsString());
   CHECK(t.d.S(sh)->GetValue(6, 4).str() == "7");
 }
+
+TEST_CASE("feature walk f8-37: cells cut from a table's last row and around it don't go into the table") {
+  // Excel 16 (measured 2026-12-10): C6:F7 cut to B6 raises and nothing moves; cut to B9 they move
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""},
+                            {"c", "2", "", "y"},       {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 4; ++c) {
+      if (*rows[r][c]) t.d.SetInput(sh, r, c, rows[r][c]);
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, ""));
+  CHECK_FALSE(t.d.MoveCells(sh, yctest::Doc::Range("C6:F7"), sh, 5, 1));
+  CHECK(t.N("B6") == 4);
+  CHECK(t.N("C6") == 5.5);
+  CHECK(t.d.MoveCells(sh, yctest::Doc::Range("C6:F7"), sh, 8, 1));
+  CHECK(t.N("B9") == 5.5);
+}
