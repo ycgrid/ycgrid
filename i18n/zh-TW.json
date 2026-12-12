@@ -4962,6 +4962,7 @@
  "The destination reference isn't valid.": "目的地參照無效。",
  "The ending number must be greater than the starting number.": "結束數字必須大於起始數字。",
  "The error check is complete for the entire sheet.": "已完成整張工作表的錯誤檢查。",
+ "The extract range has a missing or invalid field name.": "擷取範圍中有遺漏或無效的欄位名稱。",
  "The file can't be read: ": "無法讀取檔案：",
  "The file contains no sheets.": "檔案中沒有工作表。",
  "The file dialog chose ": "檔案對話方塊選了 ",

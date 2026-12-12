@@ -188,6 +188,16 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // places (a formula written before a later insertion above it would wait for a recalculation at its old place)
   // (summaries above their detail: a new row takes the formats of the detail under it, not of the last group's row
   // above, as Excel 16 does, measured)
+  // a nested subtotal (Replace off) of the function whose grand total ends the list keeps that one grand row, its
+  // formulas rewritten over the new totals: by another column it added a second Grand Total (Excel 16, measured
+  // 2026-12-10, feature walk f8-19); another function adds its own grand row above it
+  bool reuse_grand = false;
+  if (nested && summary_below) {
+    for (uint32_t c = list.c0; c <= list.c1 && !reuse_grand; ++c) {
+      const Value& v = s->GetValue(list.r1, c);
+      reuse_grand = v.IsString() && v.str() == grand;
+    }
+  }
   uint32_t n = 0;  // the totals
   for (Grp& g : groups) {
     g.before = n;
@@ -200,7 +210,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // list's last row), as Excel 16 does (measured: the Max grand total above the Sum one, under the last group's totals)
   const uint32_t last_detail = groups.back().b + groups.back().before;  // the last group's last row, once the totals are in
   const uint32_t grand_row = !summary_below ? list.r0 + 1 : nested ? list.r1 + n : list.r1 + n + 1;
-  InsertRows(sheet, grand_row, 1, summary_below ? 0 : 1);
+  if (!reuse_grand) InsertRows(sheet, grand_row, 1, summary_below ? 0 : 1);
   const uint32_t shift = summary_below ? 0 : 1;  // summaries above: everything under the grand row moved down by one
   for (uint32_t gi = 0; gi < groups.size(); ++gi) {
     const Grp& g = groups[gi];
@@ -214,9 +224,18 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // over a total in row 11, measured)
   // (above: from the first row of detail, the first group's total left out, as Excel writes it: =SUBTOTAL(9,C4:C12)
   // under a grand total in row 2 and the first total in row 3, measured)
-  if (summary_below) write_total(grand_row, grand, list.r0 + 1, last_detail);
+  if (reuse_grand) {
+    for (uint32_t c : cols) {
+      std::string e;
+      SetFormula(sheet, grand_row, c, "SUBTOTAL(" + fn + "," + core::CellA1(list.r0 + 1, c) + ":" + core::CellA1(last_detail, c) + ")", &e);
+    }
+  } else if (summary_below) {
+    write_total(grand_row, grand, list.r0 + 1, last_detail);
+  }
   else write_total(grand_row, grand, grand_row + 2, list.r1 + n + 1);
-  // the outline: each group's detail one level below its summary row (Excel's levels 1 grand, 2 groups, 3 detail)
+  // the outline: each group's detail one level below its summary row (Excel's levels 1 grand, 2 groups, 3 detail);
+  // the sheet's column groups go (Excel 16, measured 2026-12-10, feature walk f8-36: B:C grouped are level 1 after it)
+  ClearOutline(sheet, false);
   Sheet* ms = M(sheet);
   auto& dim = ms->rows.mut();
   const uint32_t shift_all = shift;
@@ -242,6 +261,9 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     first = std::min(first, std::min(total, d0));
     last = std::max(last, std::max(total, d1));
   }
+  // a grand row is at the outline's top level, nested ones too (Excel 16, measured 2026-12-10, feature walk f8-19:
+  // Grand Max over Grand Total at level 1; inserted inside the first outline it took level 2)
+  if (nested && !filtered) dim.SetLevel(grand_row, 0);
   NoteTouched();
   changes_.push_back(CellChange{sheet, Rect{std::min(first, grand_row), 0, std::max(last, grand_row), core::kMaxCols - 1}, kSrcUser});
   SetOutlineSettings(sheet, summary_below, ms->outline_right, ms->outline_styles);
@@ -273,16 +295,12 @@ uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in) {
     DeleteRows(sheet, r, 1);
     ++removed;
   }
-  // the list's outline and the page breaks inside it go too (Remove All)
+  // the sheet's whole outline, rows and columns, and the page breaks inside the list go too (Remove All; Excel 16,
+  // measured 2026-12-10, feature walk f8-36: row groups made by hand and column groups E:F go with it)
   const uint32_t end = list.r1 - removed;
-  Sheet* ms = M(sheet);
-  if (!ms) return removed;
-  auto& dim = ms->rows.mut();
-  for (uint32_t r = list.r0; r <= end + 1; ++r) {
-    if (dim.Level(r) == 0) continue;
-    dim.SetLevel(r, 0);
-    if (dim.IsHidden(r)) dim.Hide(r, false);
-  }
+  if (!M(sheet)) return removed;
+  ClearOutline(sheet, true);
+  ClearOutline(sheet, false);
   UpdatePageSetup(sheet, [&](model::PageSetup& ps) {
     ps.row_breaks.erase(std::remove_if(ps.row_breaks.begin(), ps.row_breaks.end(), [&](uint32_t b) { return b > list.r0 && b <= end + 1; }), ps.row_breaks.end());
   });

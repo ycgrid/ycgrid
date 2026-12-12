@@ -676,3 +676,53 @@ TEST_CASE("feature walks f9-8, f1-34: a copied sheet's table keeps its name with
     for (size_t j = i + 1; j < names.size(); ++j) CHECK(names[i] != names[j]);
   }
 }
+
+TEST_CASE("feature walk f9-9: formulas naming a table on a deleted sheet are #REF!, and stay so") {
+  // Excel 16 (measured 2026-12-10): =SUM(#REF!) and =COUNT(#REF!); a later table named tblW changes nothing
+  yctest::Doc t;
+  const uint32_t a = t.d.AddSheet("Ul_b");
+  t.d.SetInput(a, 0, 0, "p");
+  for (uint32_t r = 1; r <= 4; ++r) t.d.SetInput(a, r, 0, "1");
+  const uint32_t id = t.d.AddTable(a, Rect{0, 0, 4, 0}, true, "");
+  REQUIRE(id);
+  REQUIRE(t.d.RenameTable(a, id, "tblW"));
+  const uint32_t c = t.d.AddSheet("Ul_c");
+  t.d.SetInput(c, 0, 0, "=SUM(tblW[p])");
+  t.d.SetInput(c, 1, 0, "=COUNT(tblW)");
+  t.d.Recalc();
+  CHECK(t.d.S(c)->GetValue(0, 0).AsDouble() == 4);
+  REQUIRE(t.d.DeleteSheet(a));
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(c, 0, 0) == "=SUM(#REF!)");
+  CHECK(t.d.GetFormulaA1(c, 1, 0) == "=COUNT(#REF!)");
+  const uint32_t b = t.d.AddSheet("Ul_d");
+  t.d.SetInput(b, 0, 0, "p");
+  t.d.SetInput(b, 1, 0, "2");
+  t.d.SetInput(b, 2, 0, "2");
+  const uint32_t id2 = t.d.AddTable(b, Rect{0, 0, 2, 0}, true, "");
+  REQUIRE(id2);
+  REQUIRE(t.d.RenameTable(b, id2, "tblW"));
+  t.d.Recalc();
+  CHECK(t.d.S(c)->GetValue(0, 0).IsError());
+}
+
+TEST_CASE("feature walk f5-15: a value typed beside a table's totals row grows the table and is the totals' text") {
+  // Excel 16 (measured by keys 2026-12-10): the table grows to A1:E7 and E7 is the text "7"
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[4] = {"Sym", "Qty", "Px", "Side"};
+  for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 5; ++r) {
+    for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, r, c, c == 0 || c == 3 ? "x" : std::to_string(r * 10).c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, "");
+  REQUIRE(id);
+  t.d.SetInput(sh, 6, 1, "=SUBTOTAL(109,B2:B6)");  // a formula under it: the totals row
+  REQUIRE(t.d.S(sh)->tables->front().totals);
+  REQUIRE(t.d.S(sh)->tables->front().range.r1 == 6);
+  t.d.SetInput(sh, 6, 4, "7");  // E7
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.S(sh)->tables->front().range.c1 == 4);
+  CHECK(t.d.S(sh)->GetValue(6, 4).IsString());
+  CHECK(t.d.S(sh)->GetValue(6, 4).str() == "7");
+}

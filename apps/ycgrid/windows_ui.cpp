@@ -386,7 +386,7 @@ void DrawUnhideWindowDialog(AppState& s) {
     return;
   }
   bool close = !open || ImGui::IsKeyPressed(ImGuiKey_Escape);
-  const std::string book = s.file_path.empty() ? std::string("Book1") : ToUtf8(fs::path(s.file_path).filename().wstring());
+  const std::string book = s.file_path.empty() ? std::string(TR("Book1")) : ToUtf8(fs::path(s.file_path).filename().wstring());
   std::vector<std::pair<std::string, uint32_t>> hidden;  // (name, window: 0 = the first one)
   if (s.main_hidden) hidden.push_back({s.extra_wins.empty() ? book : book + ":1", 0});
   for (const auto& w : s.extra_wins) {
@@ -671,7 +671,7 @@ void UpdateWindowsUi(AppState& s) {
   if (now < next) return;
   next = now + 0.5;
   g_switch.clear();
-  const std::string book = s.file_path.empty() ? std::string("Book1") : ToUtf8(fs::path(s.file_path).filename().wstring());
+  const std::string book = s.file_path.empty() ? std::string(TR("Book1")) : ToUtf8(fs::path(s.file_path).filename().wstring());
   g_switch.push_back({s.extra_wins.empty() ? book : book + ":1", 0, nullptr});
   for (const auto& w : s.extra_wins) g_switch.push_back({book + ":" + std::to_string(w.id), w.id, nullptr});
   // (a hidden instance lists only its own windows: Ctrl+F6 in a test went to the user's YCGrid and brought it forward)

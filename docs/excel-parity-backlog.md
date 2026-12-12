@@ -497,6 +497,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   a value activates the new sheet as in Excel.
 - An allowed edit range whose cells were all deleted (decided 2026-12-12, feature walk f9-26): Excel 16 keeps its entry,
   whose Range raises; YCGrid drops it. A second range with a title already given raises in both.
+- `Range.NumberFormat` read back in Excel's own spelling of a code (decided 2026-12-12, feature walk f7-5): Excel 16
+  rewrites what it is given (`"$"#,##0` reads `$#,##0`, `[Red]` `[Red]General`, `MMM D, YYYY` `mmm d, yyyy`, `0;0;0`
+  `0;0`, `;@` `;;;@`); YCGrid keeps the code as written. Every cell shows the same text either way, and the section
+  rules measured don't fit one model (`;0` grows a section, `0;0;0` loses one); a macro compares codes it wrote itself.
 - Fractions of a second exactly on a half of the shown unit (decided 2026-12-12, feature walk f7-4): Excel 16 shows
   12:00:00.5 in h:mm:ss as 12:00:00 and 8:30:15.25 in h:mm:ss.0 as 15.2, but 0:00:37.5 as 00:00:38 and 0:00:00.15 as 00.2;
   no rule fits the 255 cases measured (the exact binary value decides for some, plain rounding for others), YCGrid rounds

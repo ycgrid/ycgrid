@@ -1341,6 +1341,93 @@ class Round12Test(unittest.TestCase):
             aer.Add(Title="rA", Range=self.ws.Range("A2"))
         self.assertEqual(aer.Count, n + 1)
 
+    def test_a_top_10_filter_reads_back_its_threshold(self):
+        # feature walk f8-26: Criteria1 of a Top 10 filter read the count; Excel 16 reads the threshold it found
+        from yc import excel
+
+        self.ws.Range("A1:B5").Value = [["Sym", "Qty"], ["a", 1000], ["b", 2000], ["c", 1000.4], ["d", -3000]]
+        self.ws.Range("A1:B5").AutoFilter(Field=2, Criteria1="2", Operator=excel.xlTop10Items)
+        f = self.ws.AutoFilter.Filters(2)
+        self.assertEqual((f.Operator, f.Criteria1), (excel.xlTop10Items, ">=1000.4"))
+        self.ws.Range("A1:B5").AutoFilter(Field=2, Criteria1="50", Operator=excel.xlTop10Percent)
+        self.assertEqual(self.ws.AutoFilter.Filters(2).Criteria1, ">=1000.4")
+        self.ws.Range("A1:B5").AutoFilter(Field=2, Criteria1="1", Operator=excel.xlBottom10Items)
+        self.assertEqual(self.ws.AutoFilter.Filters(2).Criteria1, "<=-3000")
+
+    def test_sort_from_one_cell_of_a_table_sorts_the_table(self):
+        # feature walk f9-27: data right beside the table made the sort take the region and refuse it
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1").Value, ws.Range("B1").Value = "k", "v"
+        ws.Range("A2:A4").Value = [[1], [3], [2]]
+        ws.Range("B2:B4").Value = 7
+        ws.Range("C2:C4").Value = [[5], [6], [4]]
+        ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:B4"), None, excel.xlYes)
+        for header in (excel.xlGuess, excel.xlNo):
+            ws.Range("A2:A4").Value = [[1], [3], [2]]
+            ws.Range("A3").Sort(Key1=ws.Range("A3"), Order1=excel.xlAscending, Header=header)
+            self.assertEqual([r[0] for r in ws.Range("A2:A4").Value], [1, 2, 3])
+            self.assertEqual([r[0] for r in ws.Range("C2:C4").Value], [5, 6, 4])
+
+    def test_autosum_in_a_tables_totals_row_writes_subtotal(self):
+        # feature walk f5-13: Alt+= in a totals row wrote =SUM([Qty]); Excel 16 writes =SUBTOTAL(109,[Qty])
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["Sym", "Qty", "Px"], ["a", 10, 1], ["b", 20, 2], ["c", 30, 3]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:C4"), None, excel.xlYes)
+        lo.ShowTotals = True
+        ws.Range("B5").ClearContents()
+        self.keys("w:3")
+        self.keys("g:B5|w:3|k:a-Equal|w:4|k:Enter|w:6")
+        f = ws.Range("B5").Formula
+        self.assertIn("SUBTOTAL(109,", f)
+        self.assertEqual(ws.Range("B5").Value, 60)
+
+    def test_a_print_area_of_whole_rows_or_columns_stays_whole(self):
+        # feature walk f10-18: $1:$1 read back $A$1:$C$1 and a column filled later was left off the print area
+        ps = self.ws.PageSetup
+        self.ws.Range("A1").Value = "h"
+        self.ws.Range("C7").Value = 5
+        for text in ("$1:$1", "$A:$B", "$1:$2"):
+            ps.PrintArea = text
+            self.assertEqual(ps.PrintArea, text)
+        self.ws.Range("F1").Value = 1
+        self.assertEqual(ps.PrintArea, "$1:$2")
+
+    def test_a_link_on_a_protected_sheet_needs_an_unlocked_cell(self):
+        # feature walk f9-5: with AllowInsertingHyperlinks a link on a locked cell raised and was added all the same,
+        # and one on an unlocked cell raised
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A3").Locked = False
+        ws.Protect(AllowInsertingHyperlinks=True)
+        try:
+            with self.assertRaises(excel.YcError):
+                ws.Hyperlinks.Add(Anchor=ws.Range("A1"), Address="https://example.com")
+            self.assertEqual(ws.Hyperlinks.Count, 0)
+            ws.Hyperlinks.Add(Anchor=ws.Range("A3"), Address="https://example.com")
+            self.assertEqual(ws.Hyperlinks.Count, 1)
+            self.assertEqual(ws.Range("A3").Value, "https://example.com/")
+        finally:
+            ws.Unprotect()
+
+    def test_ctrl_enter_over_a_cell_and_a_whole_column_grows_no_table(self):
+        # feature walk f5-11: F2,B:B with Ctrl+Enter grew the table over column B's million rows; Excel 16 leaves it
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Sym", "Qty", "Px", "Val"]] + [[f"s{i}", i, 10 * i, None] for i in range(1, 6)]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        x0, y0, x1, y1 = ui.cell_rect("B1")
+        hx = int((x0 + x1) / 2)
+        hy = int(y0) - 8  # column B's header, above row 1
+        self.keys(f"g:F2|w:3|m:{hx},{hy}|w:2|H:ctrl|c:{hx},{hy}|h:|w:4|t:7|k:c-Enter|w:30")
+        self.assertEqual(ws.Range("F2").Value, 7)
+        self.assertEqual(lo.Range.Address(), "$A$1:$D$6")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

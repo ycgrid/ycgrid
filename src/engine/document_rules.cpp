@@ -339,15 +339,19 @@ int Document::ConvertNotesToComments(uint32_t sheet, const Rect& area, double da
   return n;
 }
 
-void Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link) {
-  if (Refuse(sheet, nullptr, Allow::InsertHyperlinks)) return;
+bool Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link) {
+  // the cell is asked too: AllowInsertingHyperlinks lets a link into an unlocked cell only (Excel 16, measured
+  // 2026-12-10, feature walk f9-5: one on a locked A1 raised and was added all the same)
+  const Rect cell = Rect::Cell(r, c);
+  if (Refuse(sheet, &cell, Allow::InsertHyperlinks)) return false;
   Sheet* s = M(sheet);
-  if (!s) return;
+  if (!s) return false;
   NoteTouched();
   const uint64_t key = (uint64_t{r} << 16) | c;
   if (link.address.empty() && link.sub_address.empty()) s->links.mut().erase(key);
   else s->links.mut()[key] = link;
   wb_.dirty = true;
+  return true;
 }
 
 void Document::ClearHyperlinks(uint32_t sheet, const Rect& area) {
@@ -723,6 +727,10 @@ bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact) {
     s->autofilter.mut() = model::AutoFilter{};
   } else if (s->autofilter->on) {
     ClearAutoFilter(sheet);
+  } else if (!s->autofilter->hidden.empty()) {
+    // an Advanced Filter in place: the AutoFilter replaces it, from every row (Excel 16, measured 2026-12-10, feature
+    // walk f8-33); dropped with its record, the rows it hid stayed hidden for good
+    ShowAllData(sheet);
   }
   NoteTouched();
   auto& af = s->autofilter.mut();
@@ -911,6 +919,31 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
       }
     }
   }
+  // Filter by Color: the color a conditional format shows counts, as Excel's (Excel 16, measured 2026-12-10, feature
+  // walk f3-21: a rule's red fill over 8 and 9, filtered by red, shows them; the cell's own fill alone hid every row)
+  shown_colors_.assign(af.columns.size(), {});
+  bool any_color = false;
+  for (const auto& fc : af.columns) any_color = any_color || fc.kind == 4 || fc.kind == 5;
+  if (any_color && rg_.r1 > rg_.r0) {
+    CondFormatEval ev(wb, s.id);
+    for (size_t i = 0; i < af.columns.size() && !ev.Empty(); ++i) {
+      const int kind = af.columns[i].kind;
+      if (kind != 4 && kind != 5) continue;
+      const uint32_t c = rg_.c0 + af.columns[i].field;
+      auto& col = shown_colors_[i];
+      col.assign(rg_.r1 - rg_.r0, 0);
+      for (uint32_t r = rg_.r0 + 1; r <= rg_.r1; ++r) {
+        const model::Style& st = wb.styles->Get(s.GetStyle(r, c));
+        uint32_t have = kind == 4 ? st.fill_color : st.font_color;
+        CfVisual v;
+        if (ev.Eval(r, c, &v)) {
+          if (kind == 4 && v.has_fill) have = v.fill;
+          if (kind == 5 && v.has_font) have = v.font;
+        }
+        col[r - rg_.r0 - 1] = have;
+      }
+    }
+  }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
     if (fc.kind != 3) continue;
@@ -984,7 +1017,8 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
       show = v.IsNumeric() && (fc.top ? v.AsDouble() >= thresholds_[i] : v.AsDouble() <= thresholds_[i]);
     } else if (fc.kind == 4 || fc.kind == 5) {
       const model::Style& st = tbl.Get(s_.GetStyle(r, c));
-      const uint32_t have = fc.kind == 4 ? st.fill_color : st.font_color;
+      const auto& shown = shown_colors_[i];
+      const uint32_t have = r > rg_.r0 && r - rg_.r0 - 1 < shown.size() ? shown[r - rg_.r0 - 1] : fc.kind == 4 ? st.fill_color : st.font_color;
       const bool none = (have >> 24) == 0, want_none = (fc.color >> 24) == 0;
       show = none ? want_none : (!want_none && (have & 0xFFFFFF) == (fc.color & 0xFFFFFF));
     } else if (fc.kind == 6) {

@@ -2909,8 +2909,10 @@ class Workbook:
     def Name(self):  # noqa: N802
         import os
 
-        p = self._info().get("path") or ""
-        return os.path.basename(p) if p else "Book1"
+        info = self._info()
+        p = info.get("path") or ""
+        # never saved: the UI's own name for it, 活頁簿1 in the Chinese UI as Excel's (feature walk f12-2)
+        return os.path.basename(p) if p else (info.get("untitled") or "Book1")
 
     @property
     def FullName(self):  # noqa: N802
@@ -9979,6 +9981,13 @@ class Range:
         invalid = "The sort reference is not valid. Make sure that it's within the data you want to sort."
         # (one merged cell is one cell: D2:G2 merged sorts its list, Excel 16 measured 2026-12-03, macro_diff seed 404)
         one = self._one_cell()
+        if one:
+            # one cell of a table sorts the table's data, whatever lies beside it (Excel 16, measured 2026-12-10,
+            # feature walk f9-27: the region took column C beside the table in and the sort was refused)
+            lo = self.ListObject
+            body = lo.DataBodyRange if lo is not None else None
+            if body is not None and tuple(body._a) != tuple(self._a):
+                return body.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, xlNo, OrderCustom, MatchCase, Orientation)
         region = self._list_region() if one else self
         if region._cell_count() > 1 and one and tuple(region._a) != tuple(self._a):
             return region.Sort(Key1, Order1, Key2, Type, Order2, Key3, Order3, Header, OrderCustom, MatchCase, Orientation)

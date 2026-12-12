@@ -1004,7 +1004,12 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     // a table the cells written go on from grows over them, as with a smaller selection (Excel 16, measured by keys
     // 2026-12-09, key_diff seed 7960: F2, Ctrl+Enter over column B of a table in A1:D6 grows it down the sheet and its
     // calculated column with it); this path wrote the cells and grew nothing. Whole rows grow no table
-    const bool whole_rows = s.FocusView().sel.mode == render::SelectMode::Rows;
+    // nor does a whole column among other areas (Excel 16, measured by keys 2026-12-10, feature walk f5-11: 7 Ctrl+Entered
+    // over F2,B:B writes both and leaves the table A1:D6; B:B alone grows it)
+    const bool several_with_column = areas.size() > 1 && std::any_of(areas.begin(), areas.end(), [](const Rect& a) {
+      return a.r0 == 0 && a.r1 + 1 >= core::kDefaultRows;
+    });
+    const bool whole_rows = s.FocusView().sel.mode == render::SelectMode::Rows || several_with_column;
     s.engine->PostUser(TR("Enter"), [sheet, r, c, text, r1c1, areas, keep_active, whole_rows](Document& d) {
       std::string err;
       const uint32_t fmt0 = d.S(sheet) ? d.wb().styles->Get(d.S(sheet)->GetStyle(r, c)).numfmt : 0;
@@ -2621,9 +2626,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // the table a cell is right under, without its totals row: AutoSum there makes the row the totals row and sums
   // with SUBTOTAL(109...) as Excel 16 does (measured: Alt+= in C7 under B2:D6 is =SUBTOTAL(109,[Qty]), over C7:D7
   // =SUBTOTAL(109,C3:C6) and =SUBTOTAL(109,D3:D6))
+  // (and a cell of its totals row: =SUBTOTAL(109,[Qty]) there too, Excel 16, measured by keys 2026-12-10, feature
+  // walk f5-13; YCGrid wrote =SUM([Qty]), which counts the rows a filter hides)
   auto under_table = [&](uint32_t r, uint32_t c) -> const model::Table* {
     for (const model::Table& t : *sh->tables) {
-      if (!t.totals && r == t.range.r1 + 1 && c >= t.range.c0 && c <= t.range.c1 && t.HasData()) return &t;
+      const bool row = t.totals ? r == t.range.r1 : r == t.range.r1 + 1;
+      if (row && c >= t.range.c0 && c <= t.range.c1 && t.HasData()) return &t;
     }
     return nullptr;
   };

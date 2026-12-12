@@ -3582,7 +3582,7 @@ void DrawPageSetupDialog(AppState& s) {
         const size_t comma = a.find(',', at);
         uint32_t sid = 0;
         Rect r;
-        ok = ResolveRangeText(s.snap->wb, u.edit_sheet, a.substr(at, comma == std::string::npos ? std::string::npos : comma - at), &sid, &r) && sid == u.edit_sheet;
+        ok = ResolveAreaText(s.snap->wb, u.edit_sheet, a.substr(at, comma == std::string::npos ? std::string::npos : comma - at), &sid, &r) && sid == u.edit_sheet;
         if (ok) all.push_back(r);
         if (comma == std::string::npos) break;
         at = comma + 1;

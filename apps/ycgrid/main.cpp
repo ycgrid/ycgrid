@@ -1973,7 +1973,7 @@ void BuildFrame(double last_frame_ms) {
       xw.view.sheet = g_app.active_sheet;
       xs = g_app.snap->Sheet(xw.view.sheet);
     }
-    const std::string book = g_app.file_path.empty() ? std::string("Book1") : app::ToUtf8(std::filesystem::path(g_app.file_path).filename().wstring());
+    const std::string book = g_app.file_path.empty() ? std::string(TR("Book1")) : app::ToUtf8(std::filesystem::path(g_app.file_path).filename().wstring());
     const std::string name = book + ":" + std::to_string(xw.id) + " - " + (xs ? xs->name : std::string()) + "###yc_xwin" + std::to_string(xw.id);
     ImGui::SetNextWindowSize(ImVec2(S(760), S(480)), ImGuiCond_FirstUseEver);
     if (ImGuiWindow* host = ImGui::FindWindowByName(app::kGridHostWindow)) {

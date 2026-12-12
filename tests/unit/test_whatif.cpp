@@ -435,3 +435,62 @@ TEST_CASE("Solver: linear, nonlinear, integer, evolutionary") {
   CHECK(r.status == 1);
   CHECK(t.N("E2") > 0.9);
 }
+
+TEST_CASE("feature walk f8-32: Advanced Filter refuses a Copy to range without the list's field names") {
+  // Excel 16 (measured 2026-12-10): "x" in H1, a blank E1:F1 and Px / Bad raise and write nothing; one blank cell
+  // copies every column
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[4][3] = {{"Sym", "Qty", "Px"}, {"a", "3", "1"}, {"b", "1", "2"}, {"c", "2", "3"}};
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  const Rect list{0, 0, 3, 2};
+  std::string err;
+  t.Set("H1", "x");
+  t.Set("H2", "y");
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("H1"), false, &err));
+  CHECK_FALSE(err.empty());
+  CHECK(t.T("H2") == "y");
+  CHECK(t.T("I1").empty());
+  err.clear();
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2").empty());
+  t.Set("E1", "Px");
+  t.Set("F1", "Bad");
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2").empty());
+  REQUIRE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("J1"), false, &err));
+  CHECK(t.T("J1") == "Sym");
+  CHECK(t.T("L4") == "3");
+  t.Set("E1", "Qty");
+  t.Set("F1", "Sym");
+  REQUIRE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2") == "3");
+  CHECK(t.T("F2") == "a");
+}
+
+TEST_CASE("feature walk f8-33: an AutoFilter set over an Advanced Filter in place starts from every row") {
+  // Excel 16 (measured 2026-12-10): rows 4 and 6 the Advanced Filter hid come back, only Qty 1 and 2 are hidden
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"Sym", "Qty"}, {"a", "3"}, {"b", "1"}, {"a", "9"}, {"b", "2"}, {"a", "3"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 5, 0}, 0, Rect{}, false, sh, Rect{}, true, &err));
+  REQUIRE(t.d.S(sh)->rows->IsHidden(3));
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 1}));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">2";
+  t.d.SetFilterColumn(sh, fc);
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK_FALSE(s->rows->IsHidden(3));
+  CHECK(s->rows->IsHidden(4));
+  CHECK_FALSE(s->rows->IsHidden(5));
+}

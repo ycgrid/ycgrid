@@ -824,11 +824,20 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         d.SetNote(sheet, r, c, author, p.GetStr("text"), p.GetBool("keep_empty"));
       } else {
         model::Hyperlink l{p.GetStr("address"), p.GetStr("sub_address"), p.GetStr("tip")};
-        if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
-        // Hyperlinks.Add gives the cell the Hyperlink style: its font (a red or bold one too), its number format kept
-        // (Excel 16, measured 2026-11-28)
-        if (p.GetBool("style", true)) d.ApplyCellStyle(sheet, Rect::Cell(r, c), "Hyperlink");
-        d.SetHyperlink(sheet, r, c, l);
+        // the link first: refused (a protected sheet without AllowInsertingHyperlinks, or a locked cell) nothing is
+        // written; let in, its text and look are part of it, as an entry's format is (Excel 16, measured 2026-12-10,
+        // feature walk f9-5: the link on an unlocked A3 under AllowInsertingHyperlinks comes without an error)
+        if (d.SetHyperlink(sheet, r, c, l)) {
+          if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
+          // Hyperlinks.Add gives the cell the Hyperlink style: its font (a red or bold one too), its number format kept
+          // (Excel 16, measured 2026-11-28)
+          if (p.GetBool("style", true)) {
+            const bool was = d.entry_format;
+            d.entry_format = true;
+            d.ApplyCellStyle(sheet, Rect::Cell(r, c), "Hyperlink");
+            d.entry_format = was;
+          }
+        }
       }
       d.ForeignWrite();
     });
