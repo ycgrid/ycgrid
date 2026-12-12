@@ -501,6 +501,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   rewrites what it is given (`"$"#,##0` reads `$#,##0`, `[Red]` `[Red]General`, `MMM D, YYYY` `mmm d, yyyy`, `0;0;0`
   `0;0`, `;@` `;;;@`); YCGrid keeps the code as written. Every cell shows the same text either way, and the section
   rules measured don't fit one model (`;0` grows a section, `0;0;0` loses one); a macro compares codes it wrote itself.
+- One hyperlink over several cells (`Hyperlinks.Add` with an Anchor of A1:B2; decided 2026-12-12, feature walk f9-21):
+  Excel 16 keeps one link whose range is the block, and a second link added on one of its cells is another; YCGrid keeps a
+  link per cell and gives the anchor's first cell the link. A link is clicked on the cell that shows its text, and the
+  Insert Hyperlink dialog already links every cell of a selection; a range-wide link object would be a second model.
 - Fractions of a second exactly on a half of the shown unit (decided 2026-12-12, feature walk f7-4): Excel 16 shows
   12:00:00.5 in h:mm:ss as 12:00:00 and 8:30:15.25 in h:mm:ss.0 as 15.2, but 0:00:37.5 as 00:00:38 and 0:00:00.15 as 00.2;
   no rule fits the 255 cases measured (the exact binary value decides for some, plain rounding for others), YCGrid rounds

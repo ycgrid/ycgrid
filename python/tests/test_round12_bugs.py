@@ -1428,6 +1428,51 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("F2").Value, 7)
         self.assertEqual(lo.Range.Address(), "$A$1:$D$6")
 
+    def test_subtotal_follows_the_outline_setting_and_takes_the_header_above(self):
+        # feature walks f8-11, f8-35: SummaryBelowData left out put the totals below whatever Outline.SummaryRow said, and
+        # A2:C5 selected under the header took row 2 for the header
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:B5").Value = [["Sym", "Qty"], ["a", 1], ["a", 2], ["b", 4], ["b", 5]]
+        ws.Outline.SummaryRow = excel.xlSummaryAbove
+        ws.Range("A1:B5").Subtotal(GroupBy=1, Function=excel.xlSum, TotalList=2)
+        self.assertEqual(ws.Range("B2").Formula, "=SUBTOTAL(9,B4:B8)")
+        ws.Range("A1:B8").RemoveSubtotal()
+        ws.Outline.SummaryRow = excel.xlSummaryBelow
+        ws.Cells.Clear()
+        ws.Range("A1:C6").Value = [["Sym", "Qty", "Px"], ["a", 1, 5], ["a", 2, 4], ["b", 3, 3], ["b", 4, 2], ["c", 5, 1]]
+        ws.Range("A2:C5").Subtotal(GroupBy=1, Function=excel.xlSum, TotalList=3)
+        self.assertEqual(ws.Range("C4").Formula, "=SUBTOTAL(9,C2:C3)")
+        self.assertEqual(ws.Range("C8").Formula, "=SUBTOTAL(9,C2:C6)")
+
+    def test_formatting_values_outside_excels_range_raise(self):
+        # feature walk f7-21: these were taken or clamped silently
+        from yc import excel
+
+        c = self.ws.Range("B2")
+        c.Value = "x"
+        for setter in (lambda: setattr(c.Font, "Underline", 99), lambda: setattr(c.Font, "Name", "A" * 40),
+                       lambda: setattr(c.Font, "TintAndShade", 1.5), lambda: setattr(c, "HorizontalAlignment", 99),
+                       lambda: setattr(c, "VerticalAlignment", 99), lambda: setattr(c.Borders(excel.xlEdgeTop), "Weight", 5),
+                       lambda: setattr(c.Borders(excel.xlEdgeTop), "LineStyle", 99)):
+            with self.assertRaises(excel.ApplicationDefinedError):
+                setter()
+        self.assertEqual(c.Borders(excel.xlEdgeTop).LineStyle, excel.xlLineStyleNone)
+        c.Font.Color = -1
+        self.assertEqual(c.Font.Color, 0)
+        c.RowHeight = 409.5
+        self.assertEqual(c.RowHeight, 409.5)
+
+    def test_listobjects_add_from_a_selection_keeps_its_empty_edge_column(self):
+        # feature walk f9-46: A1:C3 selected over data in A1:B3 made the table A1:B3; Excel 16 makes A1:C3 (C1 Column1)
+        ws = self.ws
+        ws.Range("A1:B3").Value = [["k", "v"], ["a", 1], ["b", 2]]
+        ws.Range("A1:C3").Select()
+        lo = ws.ListObjects.Add()
+        self.assertEqual(lo.Range.Address(), "$A$1:$C$3")
+        self.assertEqual(ws.Range("C1").Value, "Column1")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

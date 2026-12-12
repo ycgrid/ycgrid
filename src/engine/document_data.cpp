@@ -521,7 +521,17 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
   for (uint32_t r = src.r0; r <= src.r1; ++r) {
     Row row;
     const Value& v = s->GetValue(r, src.c0);
-    if (v.IsString()) {
+    if (s->GetFormula(r, src.c0)) {
+      // a formula is split as its text, and one whose text holds no delimiter stays as it is (Excel 16, measured
+      // 2026-12-10, feature walk f9-38: =B2&C3 split at commas kept; ="p,q" is ="p | q"; YCGrid wrote its value)
+      std::vector<std::string> parts = SplitColumns(GetFormulaA1(sheet, r, src.c0), o);
+      if (parts.size() > 1) {
+        row.text = true;
+        row.parts = std::move(parts);
+      } else {
+        row.value = v;
+      }
+    } else if (v.IsString()) {
       row.text = true;
       row.parts = SplitColumns(std::string(v.str()), o);
     } else if (v.IsNumeric() && !s->GetFormula(r, src.c0)) {
@@ -1395,6 +1405,27 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       block_range_ = -1;
       block_python_ = python_call;
       block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = block_table_shift_ = false;
+      return false;
+    }
+  }
+  // cells cut from part of a table and from around it don't go into a table (Excel 16, measured 2026-12-10, feature walk
+  // f8-37: C6:F7 from a table's last row and the cells below and beside it, cut to B6, raises; to B9 they move)
+  {
+    const bool straddles = std::any_of(S(src_sheet)->tables->begin(), S(src_sheet)->tables->end(), [&](const model::Table& t) {
+      return t.range.Intersects(src) && !t.range.Contains(src) && !src.Contains(t.range);
+    });
+    const bool into = straddles && std::any_of(S(dst_sheet)->tables->begin(), S(dst_sheet)->tables->end(), [&](const model::Table& t) {
+      return t.range.Intersects(dst) && !(src_sheet == dst_sheet && src.Contains(t.range));
+    });
+    if (into) {
+      CountBlock(BlockReason::TableShift);
+      block_sheet_ = dst_sheet;
+      block_cells_ = dst;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = false;
+      block_table_shift_ = true;
+      block_filter_shift_ = false;
       return false;
     }
   }
