@@ -1781,8 +1781,16 @@ class _Application:
     CalculateFullRebuild = CalculateFull
 
     def Evaluate(self, Name: str, _sheet: Optional[int] = None):  # noqa: N802,N803
+        # an address or a defined name is the Range itself, as Excel's (Evaluate("B3").Value, Evaluate("blk").Address;
+        # Excel 16, measured 2026-12-12, finder f18-4: YCGrid gave its values)
+        bare = Name[1:].strip() if Name.startswith("=") else Name.strip()
+        if _REF_TEXT.fullmatch(bare) and bare.upper() not in ("TRUE", "FALSE"):
+            try:
+                return Worksheet(_sheet).Range(bare) if _sheet is not None else Range(bare)
+            except (YcError, ValueError, KeyError, IndexError, TypeError):
+                pass
         text = Name if Name.startswith("=") else "=" + Name
-        return _from_wire(_rq("eval", formula=text, sheet=_sheet))
+        return _array_result(_rq("eval", formula=text, sheet=_sheet))
 
     def Goto(self, Reference, Scroll=False):  # noqa: N802,N803
         rng = Reference if isinstance(Reference, Range) else Range(Reference)
@@ -1975,6 +1983,25 @@ def _from_wire(v):
     if isinstance(v, list) and v and isinstance(v[0], list):
         return VArray(v)
     return v
+
+
+class VArray1(list):
+    """A one-row array from Evaluate or a worksheet function: one-dimensional, as Excel gives it (arr(i) 1-based, arr[i]
+    0-based): WorksheetFunction.Transpose(Range("A2:A4"))[0] is the first value (finder f18-5)."""
+
+    def __call__(self, i: int):
+        return self[i - 1]
+
+
+def _array_result(v):
+    v = _from_wire(v)
+    if isinstance(v, VArray) and len(v) == 1 and len(v[0]) > 1:
+        return VArray1(v[0])
+    return v
+
+
+# an address (B3, $A$1:$C$4, Sheet1!B2, 'My sheet'!B2:C3) or a name: what Evaluate gives as a Range
+_REF_TEXT = _re.compile(r"(?:'(?:[^']|'')+'!|[A-Za-z_][\w.]*!)?(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|[A-Za-z_\\][\w.]*)")
 
 
 # ---------------------------------------------------------------------------
@@ -4516,9 +4543,10 @@ class PivotField:
             d[key].insert(max(0, int(v) - 1), e)
         self._pt._put(d)
 
-    def CalculatedItems(self, Index=None):  # noqa: N802,N803
-        c = _CalculatedItems(self)
-        return c if Index is None else c.Item(Index)
+    @property
+    def CalculatedItems(self):  # noqa: N802
+        """A callable collection, as recorded macros write it (CalculatedItems.Add ..., CalculatedItems(1); finder f18-3)."""
+        return _CalculatedItems(self)
 
     @property
     def PivotItems(self):  # noqa: N802
@@ -6166,8 +6194,10 @@ class PivotTable:
         _rq("pivot.refresh", sheet=self._sheet, name=self._name, alerts=_alerts())
         return True
 
+    @property
     def CalculatedFields(self):  # noqa: N802
-        """Fields computed from other fields' sums: CalculatedFields().Add("Unit", "=Sales/Qty")."""
+        """Fields computed from other fields' sums: CalculatedFields.Add("Unit", "=Sales/Qty") as recorded macros write it,
+        or CalculatedFields().Add (a callable collection; finder f18-3 raised on the first)."""
         return _CalculatedFields(self)
 
     def PivotCache(self):  # noqa: N802
@@ -12950,7 +12980,7 @@ def _call_function(name: str, args, raise_errors: bool):
     elif "." in fn and fn.replace(".", "") in ("VLOOKUP", "HLOOKUP"):
         fn = fn.replace(".", "")
     text = "=" + fn + "(" + ",".join(_literal(a) for a in args) + ")"
-    v = _from_wire(_rq("eval", formula=text, sheet=None))
+    v = _array_result(_rq("eval", formula=text, sheet=None))
     if raise_errors and isinstance(v, XlError):
         raise ApplicationDefinedError(f"WorksheetFunction.{name} returned the error value {v.Text}")
     return v

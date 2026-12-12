@@ -1070,6 +1070,16 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     # Filter Button on or off; elsewhere the sheet's AutoFilter, which a table's buttons never are (Excel 16, measured
     # 2026-12-02: a list beside a table gets its filter, the table keeps its own; the call turned the table's off)
     table = _rq("af.owner", sheet=sheet, row=a0[0], col=a0[1], any=True, rect=list(a0)) or 0
+    # an empty cell outside the table, beside it (A1 right above a table in A2:D7), filters nothing: Excel raises (Excel 16,
+    # measured 2026-12-12, finder f18-12; YCGrid filtered the table); a plain list there is filtered from it, as in Excel
+    if rng._one_cell() and rng.ListObject is None and rng.Value2 in (None, ""):
+        from .excel import Worksheet
+
+        f = _filter_rect(rng)
+        for lo in Worksheet(sheet).ListObjects:
+            b = lo.Range._a
+            if f and f[0] <= b[2] and b[0] <= f[2] and f[1] <= b[3] and b[1] <= f[3]:
+                raise ApplicationDefinedError("AutoFilter method of Range class failed: the cell is outside the table")
     af = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
     on = bool(af and af.get("on")) and (bool(table) or not af.get("table_owned"))
     if Field is None and Criteria1 is None:

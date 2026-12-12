@@ -1180,6 +1180,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule measured for a table's header row is measured for its totals row: a value typed there is the text it shows
   too (7 is "7", TRUE and #N/A texts; Excel 16, by keys and through `Range.Value`), and YCGrid had the header's rule
   only, so a 7 typed under a total stayed a number (key_diff seed 7946).
+  A write that comes down from the data into the totals row (the fill handle, Ctrl+D, Ctrl+Enter) is a new data row:
+  Excel inserts rows above the totals row and moves it down (finders f17-1, f17-8); YCGrid wrote over the totals. Every
+  way of writing a table's last rows is asked what it does to a totals row under them, and one rule serves all of them.
 - A write under a table is measured by its kind: a value grows the data, a formula (any, typed, Alt+= or
   `Range.Formula`) makes the row the totals row (Excel 16). Taken as data, Alt+='s `=SUM(C3:C6)` grew into the circular
   `=SUM(C3:C7)`, and a unit test written from a random case's value write had claimed the formula's growth as measured.

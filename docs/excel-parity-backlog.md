@@ -508,6 +508,9 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
 - `Worksheet.Sort.Apply` on a protected sheet that doesn't allow sorting (decided 2026-12-12, feature walk f2-15): Excel 16's
   Sort object sorts there (locked cells too) while `Range.Sort` and the ribbon raise; YCGrid refuses all three. A sheet
   protected against sorting stays so for every path; a macro that sorts it unprotects it first, as it does for Range.Sort.
+- Fill > Series (`Range.DataSeries`) over whole columns past the data (decided 2026-12-12, feature walk f1-37): Excel 16
+  continues the series down to row 1,048,576, a million numbers; YCGrid fills the selection's rows up to the data. Nobody asks for a million-row counter by selecting a
+  column; a series of a chosen length is a selection of that length or a Stop value.
 - Fractions of a second exactly on a half of the shown unit (decided 2026-12-12, feature walk f7-4): Excel 16 shows
   12:00:00.5 in h:mm:ss as 12:00:00 and 8:30:15.25 in h:mm:ss.0 as 15.2, but 0:00:37.5 as 00:00:38 and 0:00:00.15 as 00.2;
   no rule fits the 255 cases measured (the exact binary value decides for some, plain rounding for others), YCGrid rounds

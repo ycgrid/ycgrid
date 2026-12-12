@@ -214,6 +214,9 @@ struct ClipData {
   // what a paste must fit on the sheet (PasteRunsOffSheet); empty for a clip not copied from cells (rows x cols then)
   Rect area;
   std::vector<ClipCell> cells;  // row-major
+  // the cells' formats with the look of the table they were copied from (row-major; empty: none was in a table): what a
+  // paste outside every table writes, as Excel pastes a table's look as cell formats (finder f17-2)
+  std::vector<model::Style> look;
   std::vector<Rect> merges;     // relative to the upper-left corner
   std::vector<int32_t> col_widths;
   bool cut_down = false;  // src is area cut down to the used range

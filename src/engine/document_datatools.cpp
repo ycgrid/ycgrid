@@ -152,7 +152,16 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       }
     }
     // blank keys: no total under them, one over each (Excel 16, measured)
-    if (open && SameKey(groups.back().key, v) && (summary_below || !v.IsEmpty())) {
+    // a label differs from the one above by spaces before or after it only: one group (Excel 16, measured 2026-12-12,
+    // finder f18-2: "AAPL" then "AAPL " is one AAPL Total; a no-break space or one inside the text is another label)
+    auto trimmed = [](const Value& x) {
+      if (!x.IsString()) return x;
+      std::string_view t = x.str();
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+      while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+      return Value::String(std::string(t));
+    };
+    if (open && SameKey(trimmed(groups.back().key), trimmed(v)) && (summary_below || !v.IsEmpty())) {
       groups.back().b = r;
     } else {
       groups.push_back(Grp{r, r, v, s->rows->Level(r)});

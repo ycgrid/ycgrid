@@ -170,3 +170,17 @@ TEST_CASE("feature walk f9-15: a 3D reference is written in tab order, first she
   CHECK(t.F("A1", u) == "=SUM(Td_a:Td_b!A1)");
   CHECK(t.N("A1", u) == 3);
 }
+
+TEST_CASE("finder f18-14: a deleted reference where a criteria or lookup function reads a range is #REF!") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("A2", "x");
+  for (const char* f : {"COUNTIF(#REF!,#REF!)", "COUNTIF(#REF!,1)", "COUNTIFS(#REF!,1)", "SUMIF(#REF!,1)", "SUMIFS(A1:A3,#REF!,1)",
+                        "AVERAGEIF(#REF!,1)", "MAXIFS(A1:A3,#REF!,1)", "MATCH(1,#REF!,0)", "XMATCH(1,#REF!)", "VLOOKUP(1,#REF!,1,0)",
+                        "XLOOKUP(1,#REF!,A1:A3)", "COUNTBLANK(#REF!)", "AGGREGATE(9,6,#REF!)"}) {
+    CAPTURE(f);
+    CHECK(t.Eval(f) == "#REF!");
+  }
+  CHECK(t.Eval("COUNTIF(A1:A3,1)") == "1");
+}

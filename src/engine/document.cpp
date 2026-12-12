@@ -1301,7 +1301,9 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       if (n.str == "DATE" || n.str == "TODAY") return {ResultFormat::Code, DateFormatCode(false)};
       if (n.str == "NOW") return {ResultFormat::Code, DateFormatCode(true)};
       if (n.str == "TIME") return {ResultFormat::Code, "h:mm AM/PM"};
-      return {ResultFormat::General, {}};
+      // any other function gives no format of its own and takes none away: =A2+NETWORKDAYS(A2,A13) shows A2's date,
+      // =LEN(B2)+C2 C2's currency (Excel 16, measured 2026-12-12, finder f18-1; General wiped the reference's format out)
+      return {};
     }
     default:
       return {ResultFormat::General, {}};

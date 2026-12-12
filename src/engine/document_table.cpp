@@ -702,7 +702,10 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
         }
       }
       for (uint32_t c = std::max(nd.c0, od.c0); c <= std::min(nd.c1, od.c1); ++c) {
-        const int64_t from = CalculatedRow(*S(sheet), c, od.r0, od.r1);
+        // (a column with empty data cells isn't a calculated column: finder / feature walk f1-23, as TableInsertRow)
+        bool gaps = false;
+        for (uint32_t r = od.r0; r <= od.r1 && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+        const int64_t from = gaps ? -1 : CalculatedRow(*S(sheet), c, od.r0, od.r1);
         if (from < 0) continue;
         const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
         for (uint32_t r = od.r1 + 1; r <= nd.r1; ++r) {
@@ -1743,7 +1746,11 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   if (t3 && at > t3->Data().r0) {
     for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
       const Rect body = t3->Data();  // (the new row, empty, counted among them)
-      const int64_t from = S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+      // a column with empty data cells isn't a calculated column (Excel 16, measured 2026-12-10, feature walk f1-23: a
+      // formula in D2:D4 of a table A1:D6 leaves the new row's D empty; with every row holding it the row gets it)
+      bool gaps = false;
+      for (uint32_t r = body.r0; r < at && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+      const int64_t from = gaps ? -1 : S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
       if (from >= 0) Paste(sheet, at, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c)), PasteMode::Formulas);
     }
   } else if (t3 && at == t3->Data().r0) {

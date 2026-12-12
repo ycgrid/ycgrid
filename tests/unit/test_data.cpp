@@ -1017,3 +1017,33 @@ TEST_CASE("feature walk f4-3: a border a paste brings takes the place of the lin
   const auto& a1 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0));
   CHECK(a1.border[yc::model::kBottom].style == yc::model::LineStyle::Thin);
 }
+
+TEST_CASE("finder f18-2: Subtotal takes labels that differ by spaces before or after them as one group") {
+  // Excel 16 (measured 2026-12-12): AAPL, "AAPL " are one group; MSFT, " MSFT", msft another
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"Sym", "Vol"}, {"AAPL", "1"}, {"AAPL ", "2"}, {"MSFT", "3"}, {" MSFT", "4"}, {"msft", "5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 1}, 0, 9, {1}, true, false, true, &err));
+  CHECK(t.d.GetFormulaA1(sh, 3, 1) == "=SUBTOTAL(9,B2:B3)");
+  CHECK(t.d.GetFormulaA1(sh, 7, 1) == "=SUBTOTAL(9,B5:B7)");
+  CHECK(t.d.GetFormulaA1(sh, 8, 1) == "=SUBTOTAL(9,B2:B7)");
+}
+
+TEST_CASE("finder f18-16: Replace with nothing to find fills the range's empty cells inside the used range") {
+  // Excel 16 (measured 2026-12-12): A3 and A5 become 0; A7, past the used range, stays empty
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[6] = {"Vol", "100", "", "200", "", "300"};
+  for (uint32_t r = 0; r < 6; ++r) {
+    if (*vals[r]) t.d.SetInput(sh, r, 0, vals[r]);
+  }
+  CHECK(t.d.Replace(sh, yctest::Doc::Range("A1:A8"), "", "0", false, true) == 2);
+  CHECK(t.N("A3") == 0);
+  CHECK(t.V("A3").IsNumeric());
+  CHECK(t.N("A5") == 0);
+  CHECK(t.V("A7").IsEmpty());
+}

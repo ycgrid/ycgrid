@@ -3758,7 +3758,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.anc_r = selst.act_r;
         } else {
           selst.anc_c = selst.act_c = c;
-          selst.anc_r = selst.act_r = static_cast<uint32_t>(view.v.first);
+          selst.anc_r = selst.act_r = static_cast<uint32_t>(view.freeze_rows && !view.split ? view.frozen_top : view.v.first);  // (frozen: its first row, finder f17-4)
         }
         selst.in_r = selst.in_c = UINT32_MAX;
         // Ctrl+click on a selected one takes it out of the selection; with nothing left its first cell stays (measured)
@@ -3866,7 +3866,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.anc_c = selst.act_c;
         } else {
           selst.anc_r = selst.act_r = r;
-          selst.anc_c = selst.act_c = static_cast<uint32_t>(view.h.first);
+          selst.anc_c = selst.act_c = static_cast<uint32_t>(view.freeze_cols && !view.split ? view.frozen_left : view.h.first);  // (frozen: its first column, finder f17-4)
         }
         selst.in_r = selst.in_c = UINT32_MAX;
         // Ctrl+click on a selected one takes it out of the selection; with nothing left its first cell stays (measured)
@@ -3930,8 +3930,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     ImGui::SetCursorScreenPos(rect.Min);
     if (ImGui::InvisibleButton("##all", ImVec2(std::max(1.0f, row_hdr_w), std::max(1.0f, header_h)))) {
       selst.areas.assign(1, Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)});
-      selst.anc_r = selst.act_r = static_cast<uint32_t>(view.v.first);
-      selst.anc_c = selst.act_c = static_cast<uint32_t>(view.h.first);
+      selst.anc_r = selst.act_r = static_cast<uint32_t>(view.freeze_rows && !view.split ? view.frozen_top : view.v.first);  // (frozen: its first row, finder f17-4)
+      selst.anc_c = selst.act_c = static_cast<uint32_t>(view.freeze_cols && !view.split ? view.frozen_left : view.h.first);  // (frozen: its first column, finder f17-4)
       selst.mode = SelectMode::All;
       act.clicked = true;
       act.selection_changed = true;

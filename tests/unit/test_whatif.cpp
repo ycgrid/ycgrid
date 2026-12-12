@@ -547,3 +547,20 @@ TEST_CASE("feature walk f8-3: Advanced Filter names its list and criteria, and a
   CHECK(s->rows->IsHidden(3));
   CHECK(s->rows->IsHidden(4));
 }
+
+TEST_CASE("finder f18-15: Advanced Filter reads a criterion written as a formula by its value") {
+  // Excel 16 (measured 2026-12-12): ="<"&190 under Close copies the rows under 190
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[4][2] = {{"Sym", "Close"}, {"AAPL", "185.5"}, {"MSFT", "370"}, {"TSMC", "112"}};
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.d.SetInput(sh, 0, 7, "Close");
+  t.d.SetInput(sh, 1, 7, "=\"<\"&190");  // not calculated yet
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 3, 1}, sh, yctest::Doc::Range("H1:H2"), true, sh, yctest::Doc::Range("J1"), false, &err));
+  CHECK(t.T("J2") == "AAPL");
+  CHECK(t.T("J3") == "TSMC");
+  CHECK(t.T("J4").empty());
+}

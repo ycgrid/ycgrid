@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // document_clip.cpp - copy and paste, fill, AutoFill, sort, find and replace
+#include "model/table_style.h"
 #include "engine/navigate.h"
 #include "engine/document.h"
 #include "core/i18n.h"
@@ -210,6 +211,23 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
   }
   for (const Rect& m : *s->merges) {
     if (rect.Contains(m)) clip.merges.push_back(Rect{m.r0 - rect.r0, m.c0 - rect.c0, m.r1 - rect.r0, m.c1 - rect.c0});
+  }
+  // cells of a table: their formats with the table's look, for a paste outside every table (Excel 16, measured
+  // 2026-12-12, finder f17-2: A1:B3 of a table copied to F1 is bold white on the header's blue, the bands filled)
+  if (clip.cells.size() <= 1'000'000) {
+    for (const model::Table& t : *s->tables) {
+      if (!t.range.Intersects(rect)) continue;
+      const model::TableStyleDef* def = model::FindTableStyle(*wb_.store, t.style);
+      if (!def) continue;
+      if (clip.look.empty()) {
+        clip.look.resize(clip.cells.size());
+        for (size_t i = 0; i < clip.cells.size(); ++i) clip.look[i] = clip.cells[i].has_style ? clip.cells[i].style : model::Style{};
+      }
+      const Rect in{std::max(t.range.r0, rect.r0), std::max(t.range.c0, rect.c0), std::min(t.range.r1, rect.r1), std::min(t.range.c1, rect.c1)};
+      for (uint32_t r = in.r0; r <= in.r1; ++r) {
+        for (uint32_t c = in.c0; c <= in.c1; ++c) model::ApplyTableStyle(t, *def, r, c, &clip.look[static_cast<size_t>(r - rect.r0) * clip.cols + (c - rect.c0)]);
+      }
+    }
   }
   // a dynamic array copied with its anchor is its formula, which spills again where it lands: the values it spilled
   // aren't copied as typed ones (Excel 16, measured 2026-12-10: I2:I4 of =SEQUENCE(3) copied to K2 spills there; the
@@ -554,6 +572,9 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     s = M(sheet);
   }
   auto& table = wb_.styles.mut();
+  // the copied table's look goes with the cells to a place outside every table (ClipData::look)
+  const Rect pasted_at{r, c, r + (transpose ? clip.cols : clip.rows) - 1, c + (transpose ? clip.rows : clip.cols) - 1};
+  const bool with_look = !clip.look.empty() && std::none_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) { return t.range.Intersects(pasted_at); });
   for (uint32_t i = 0; i < clip.rows; ++i) {
     for (uint32_t j = 0; j < clip.cols; ++j) {
       const ClipCell& cc = clip.cells[static_cast<size_t>(i) * clip.cols + j];
@@ -572,6 +593,24 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
           own = true;
         }
         own = FixOutOfBounds(copy, core::CellPos{dr, dc}, s->row_limit) || own;
+        // a structured reference without its table's name ([Total]) means the table the copied cell was in: outside
+        // that table it takes the name (Excel 16, measured by keys 2026-12-12, finder f17-10: a totals row filled under
+        // the table is =SUBTOTAL(109,Table1[Total]); without the name it was an error)
+        if (const Sheet* ss = S(clip.src_sheet); ss && !ss->tables->empty()) {
+          const uint32_t sr = clip.src.r0 + i, scc = clip.src.c0 + j;
+          for (const model::Table& tb : *ss->tables) {
+            if (!tb.range.Contains(sr, scc) || (clip.src_sheet == sheet && tb.range.Contains(dr, dc))) continue;
+            std::function<void(formula::Node&)> name = [&](formula::Node& nd) {
+              if (nd.kind == formula::NK::StructRef && nd.str.empty()) {
+                nd.str = tb.name;
+                own = true;
+              }
+              for (auto& k : nd.kids) name(k);
+            };
+            name(copy);
+            break;
+          }
+        }
       }
       bool combined = false;
       if (want_values && op != PasteOp::None) {
@@ -656,7 +695,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
         }
       }
       if (want_styles) {
-        Style st = cc.has_style ? cc.style : Style{};
+        Style st = with_look ? clip.look[static_cast<size_t>(i) * clip.cols + j] : cc.has_style ? cc.style : Style{};
         if (numfmt_only) {
           const uint32_t fmt = st.numfmt;
           st = table.Get(s->GetStyle(dr, dc));
@@ -2667,6 +2706,26 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     if (target.r0 <= target.r1 && target.c0 <= target.c1 && Refuse(sheet, &target)) return;
   }
   if (FillCutsMerge(*s0, src, dest)) return;
+  // a fill down from a table's data into or past its totals row adds data rows first: the totals row moves down and the
+  // fill lands in the new rows, its calculated columns filled (Excel 16, measured 2026-12-12, finder f17-1: B5:B6 filled
+  // to B9 over a totals row in row 7 makes B7:B9 data and the totals row 10; YCGrid wrote 60 into the total)
+  if (dir == 0) {
+    uint32_t grow_id = 0, k = 0;
+    for (const model::Table& t : *s0->tables) {
+      if (!t.totals || !t.HasData() || src.c0 < t.range.c0 || src.c1 > t.range.c1) continue;
+      if (src.r1 < t.Data().r0 || src.r1 > t.Data().r1 || dest.r1 < t.range.r1) continue;
+      grow_id = t.id;
+      k = dest.r1 - t.range.r1 + 1;
+      break;
+    }
+    if (grow_id && k <= 100000) {
+      for (uint32_t i = 0; i < k; ++i) {
+        if (!TableInsertRow(sheet, grow_id, -1)) return;
+      }
+      s0 = S(sheet);
+      if (!s0) return;
+    }
+  }
   // whole rows (columns) filled down (right): only the columns (rows) that hold something anywhere have lanes; Copy
   // cut whole rows down to the used range and the lanes past it read outside the copy (a crash, dragging rows 3:4)
   Rect lanes_src = src;
@@ -4172,6 +4231,21 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
   const Sheet* s = S(sheet);
   if (find_fmt && !find_fmt->Any()) find_fmt = nullptr;
   if (repl_fmt && !repl_fmt->Any()) repl_fmt = nullptr;
+  // nothing to find and something to put: every empty cell of the range, within the used range, takes it (Excel 16,
+  // measured 2026-12-12, finder f18-16: the habit of replacing nothing with 0 in a list with gaps; it changed nothing)
+  if (s && s->has_used && what.empty() && !find_fmt && !repl_fmt && !with.empty()) {
+    const Rect area = ClampToUsed(*s, within_in);
+    if (area.Count() > 20'000'000) return 0;
+    std::vector<std::pair<uint32_t, uint32_t>> blanks;
+    for (uint32_t r = area.r0; r <= area.r1; ++r) {
+      for (uint32_t c = area.c0; c <= area.c1; ++c) {
+        if (s->IsEmptyCell(r, c) && !s->GetFormula(r, c)) blanks.emplace_back(r, c);
+      }
+    }
+    if (blanks.empty() || Refuse(sheet, &area)) return 0;
+    for (const auto& [r, c] : blanks) SetInput(sheet, r, c, std::string(with));
+    return static_cast<uint32_t>(blanks.size());
+  }
   if (!s || !s->has_used || (what.empty() && !find_fmt && !repl_fmt)) return 0;
   if (UnpairedTilde(what)) return 0;
   const Rect within = ClampToUsed(*s, within_in);

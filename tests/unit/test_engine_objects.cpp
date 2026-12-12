@@ -745,3 +745,91 @@ TEST_CASE("feature walk f8-37: cells cut from a table's last row and around it d
   CHECK(t.d.MoveCells(sh, yctest::Doc::Range("C6:F7"), sh, 8, 1));
   CHECK(t.N("B9") == 5.5);
 }
+
+TEST_CASE("feature walk f1-23: a column whose formulas stop before the table's last row isn't continued by a new row") {
+  // Excel 16 (measured 2026-12-10): D7 stays empty after ListRows.Add over a table A1:D6 with =A2*2 in D2:D4 only
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[4] = {"a", "b", "c", "d"};
+  for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 3; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, std::to_string(r * 3 + c).c_str());
+    t.d.SetInput(sh, r, 3, ("=A" + std::to_string(r + 1) + "*2").c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, "");
+  REQUIRE(id);
+  CHECK(t.d.GetFormulaA1(sh, 4, 3).empty());  // (no formula made in the empty rows)
+  CHECK(t.d.GetFormulaA1(sh, 5, 3).empty());
+  REQUIRE(t.d.TableInsertRow(sh, id, -1));
+  CHECK(t.d.S(sh)->tables->front().range.r1 == 6);
+  CHECK(t.d.GetFormulaA1(sh, 6, 3).empty());
+}
+
+TEST_CASE("finder f17-1: a fill down into a table's totals row adds data rows and moves the totals row down") {
+  // Excel 16 (measured 2026-12-12): B5:B6 filled to B9 over a totals row in row 7 gives B7:B9 60, 70, 80 as data,
+  // D7:D9 the calculated column, and the totals row in row 10
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[4] = {"Name", "Qty", "Price", "Total"};
+  for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 5; ++r) {
+    t.d.SetInput(sh, r, 0, ("n" + std::to_string(r)).c_str());
+    t.d.SetInput(sh, r, 1, std::to_string(r * 10).c_str());
+    t.d.SetInput(sh, r, 2, "2");
+    t.d.SetInput(sh, r, 3, ("=B" + std::to_string(r + 1) + "*C" + std::to_string(r + 1)).c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, "");
+  REQUIRE(id);
+  REQUIRE(t.d.UpdateTable(sh, id, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(t.d.S(sh)->tables->front().range.r1 == 6);
+  t.d.AutoFill(sh, yctest::Doc::Range("B5:B6"), yctest::Doc::Range("B5:B9"));
+  t.d.Recalc();
+  const auto& tb = t.d.S(sh)->tables->front();
+  CHECK(tb.range.r1 == 9);
+  CHECK(tb.totals);
+  CHECK(t.N("B7") == 60);
+  CHECK(t.N("B9") == 80);
+  CHECK(!t.d.GetFormulaA1(sh, 6, 3).empty());
+}
+
+TEST_CASE("finder f17-2: cells copied out of a table take its look as their own formats") {
+  // Excel 16 (measured 2026-12-12): A1:B3 of a TableStyleMedium2 table copied to F1: F1 bold white on a fill, F2 filled
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[3][2] = {{"Name", "Qty"}, {"a", "1"}, {"b", "2"}};
+  for (uint32_t r = 0; r < 3; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, 2, 1}, true, "TableStyleMedium2"));
+  t.d.Paste(sh, 0, 5, t.d.Copy(sh, Rect{0, 0, 2, 1}));
+  const auto& f1 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 5));
+  CHECK(f1.bold);
+  CHECK(f1.fill_color != 0);
+  const auto& f2 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 5));
+  CHECK(f2.fill_color != 0);
+  // the table keeps its own cells' formats: nothing was written into it
+  CHECK(t.d.S(sh)->GetStyle(0, 0) == 0);
+}
+
+TEST_CASE("finder f17-10: a structured reference without its table's name copied out of the table takes the name") {
+  // Excel 16 (measured by keys 2026-12-12): D7's =SUBTOTAL(109,[Total]) filled to D8 under the table is
+  // =SUBTOTAL(109,Table1[Total])
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[2] = {"Qty", "Total"};
+  for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 3; ++r) {
+    t.d.SetInput(sh, r, 0, std::to_string(r).c_str());
+    t.d.SetInput(sh, r, 1, std::to_string(r * 10).c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 3, 1}, true, "");
+  REQUIRE(id);
+  const std::string name = t.d.S(sh)->tables->front().name;
+  REQUIRE(t.d.UpdateTable(sh, id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.SetInput(sh, 4, 1, "=SUBTOTAL(109,[Total])");
+  REQUIRE(t.d.GetFormulaA1(sh, 4, 1).find("[Total]") != std::string::npos);
+  t.d.Paste(sh, 6, 1, t.d.Copy(sh, Rect::Cell(4, 1)));
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(sh, 6, 1) == "=SUBTOTAL(109," + name + "[Total])");
+  CHECK(t.N("B7") == 60);
+}

@@ -985,3 +985,17 @@ TEST_CASE("feature walks f9-33, f5-8: Ctrl+arrow and End stop at a table's edge 
   CHECK(CtrlJump(s2s, 1, 1, true, 1) == 4);  // B2 down: B5, the empty totals cell, where the data ends
   (void)id;
 }
+
+TEST_CASE("finder f18-10: Go To Special joins neighbouring rules' cells into one area") {
+  // Excel 16 (measured 2026-12-12): validations on G2:G5 and H2:H5 are $G$2:$H$5
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  yc::model::DvRule dv;
+  dv.type = yc::model::DvType::Decimal;
+  dv.formula1 = "0";
+  t.d.SetValidation(sh, yctest::Doc::Range("G2:G5"), dv);
+  dv.formula1 = "5";
+  t.d.SetValidation(sh, yctest::Doc::Range("H2:H5"), dv);
+  const auto got = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1:J9"), yc::engine::Special::AllValidation);
+  CHECK(got == std::vector<Rect>{yctest::Doc::Range("G2:H5")});
+}

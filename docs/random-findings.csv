@@ -1051,7 +1051,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-18,real,wrong-result,fixed,"ListObjects.Add() without a Source makes the table over the data only, where Excel takes the selected range with its blank rows",python:test_round12_bugs.test_a_table_added_without_a_source_takes_the_selection_as_it_is
 2026-12-10,feature_walk,f1-19,real,wrong-result,fixed,"AutoFilter from a merged cell filters the merged cell's columns down, not the list around it",python:test_round12_bugs.test_autofilter_from_a_merged_cell_filters_the_list_around_it
 2026-12-10,feature_walk,f1-21,real,refusal,fixed,Range.Sort over a whole table plus empty rows or columns beside it sorts the table where Excel raises,python:test_round12_bugs.test_sort_over_a_whole_table_and_empty_lines_beside_it_raises
-2026-12-10,feature_walk,f1-23,real,wrong-result,open,A table made over rows whose formula column ends in blanks treats it as a calculated column: ListRows.Add writes the formula into the new row,
+2026-12-10,feature_walk,f1-23,real,wrong-result,fixed,A table made over rows whose formula column ends in blanks treats it as a calculated column: ListRows.Add writes the formula into the new row,tests/unit/test_engine_objects.cpp
 2026-12-10,feature_walk,f1-24,real,wrong-result,fixed,"Remove Duplicates breaks the conditional formats of the list: a rule on the column shrinks to its last cell, a rule on the first row goes",unit:feature walk f1-24
 2026-12-10,feature_walk,f1-26,real,wrong-result,open,A table over part of the AutoFilter's list is made (and takes the filter over) where Excel refuses,
 2026-12-10,feature_walk,f1-27,real,wrong-result,fixed,Subtotal on a list whose filter hides every row writes a total for every group; Excel writes the grand total only,unit:feature walk f1-27
@@ -1063,7 +1063,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-34,real,cosmetic,fixed,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),tests/unit/test_engine_objects.cpp
 2026-12-10,feature_walk,f1-35,real,wrong-result,fixed,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",unit:feature walks f3-8, f1-35
 2026-12-10,feature_walk,f1-36,real,wrong-result,fixed,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,unit:feature walks f8-9, f1-36
-2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
+2026-12-10,feature_walk,f1-37,real,wrong-result,kept,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",docs/excel-parity-backlog.md
 2026-12-10,feature_walk,f1-38,real,wrong-result,fixed,Making a table without headers (xlNo) unmerges a merged cell further down the same columns,unit:feature walk f1-38
 2026-12-10,feature_walk,f2-2,real,wrong-result,fixed,Range.MergeCells reads True over a range made of several merged cells; Excel reads Null,python:test_round12_bugs.test_merge_cells_reads_null_over_several_merged_areas
 2026-12-10,feature_walk,f2-3,real,cosmetic,open,HorizontalAlignment = xlCenterAcrossSelection on a merged cell stays 7 on its first cell; Excel stores xlCenter on every cell of the merged cell,
@@ -1322,3 +1322,71 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f14-18,real,wrong-result,fixed,Range.Value = numpy datetime64[ns] writes 1.70407E+18 (raw nanoseconds) when a time has sub-microsecond digits,python:test_round12_bugs.test_a_nanosecond_numpy_time_is_written_as_a_date
 2026-12-10,feature_walk,f14-19,real,wrong-result,fixed,"set_data on a 3-D surface does nothing: the surface keeps its first data, with no error",python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f15-1,real,wrong-result,fixed,"Go To Special > Row / Column differences takes ""A"" and ""a"" (and a text '1 and the number 1) for different cells; Excel takes them for the same",unit:feature walk f15-1
+2026-12-12,finder,f17-1,real,wrong-result,fixed,AutoFill (and the fill handle) from a table's last data rows into or past its totals row writes over the totals row and outside the table; Excel inserts table rows and moves the totals row down,tests/unit/test_engine_objects.cpp
+2026-12-12,finder,f17-2,real,cosmetic,fixed,"Cells copied or moved out of a table arrive plain; Excel pastes them with the table's look (header fill, bold white font, banded fill, lines) as their own formats",tests/unit/test_engine_objects.cpp
+2026-12-12,finder,f17-3,real,wrong-result,open,"After a Tab, an entry ended with Shift+Right (then Shift+Left) leaves Enter going back to the Tab's starting column; Excel goes down the current column",
+2026-12-12,finder,f17-4,real,wrong-result,fixed,"With panes frozen, a click on a row header, a column header or the corner makes the scrolling pane's first cell active (B7, D2, B2); Excel makes the line's first cell on the screen active (A7, D1, A1)",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-5,real,wrong-result,open,AutoSum over row totals beside a filtered list writes a total into the rows the filter hides; Excel writes only the shown rows,
+2026-12-12,finder,f17-6,real,wrong-result,fixed,"AutoSum beside a filtered table writes `=SUBTOTAL(9,B2:D2)` down the new column; Excel writes the calculated column `=SUM(Table1[@[Qty]:[Total]])` as without the filter",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-7,real,wrong-result,fixed,"Ctrl+Enter of a text entry over several cells leaves each cell its own font; Excel gives every cell the active cell's font (bold, italic, underline spread, or are taken away)",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-8,real,wrong-result,open,Ctrl+D (and Ctrl+Enter) over a table's totals row writes over the totals row; Excel inserts a data row there and moves the totals row down,
+2026-12-12,finder,f17-9,real,refusal,fixed,"Shift+Space, Ctrl+- on a table's totals row does nothing; Excel deletes the totals row",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-10,real,wrong-result,fixed,"A totals row copied below the table (Shift+Space, Ctrl+D under it) gives `=SUBTOTAL(109,[Total])` outside the table: #REF!-like error; Excel writes `=SUBTOTAL(109,Table1[Total])`",tests/unit/test_engine_objects.cpp
+2026-12-12,finder,f17-11,real,wrong-result,fixed,"Deleting table rows by keys on a filtered table (Shift+Space, Ctrl+-) also deletes the rows the filter hides; Excel deletes only the shown rows",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-12,real,wrong-result,fixed,Inserting table rows or columns by keys on a filtered table inserts them (from B2:B6 even four columns); Excel changes nothing,python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-13,real,wrong-result,fixed,"Delete over a whole filtered table (header included) clears the headers to Column1..Column4 and keeps the table and the filter; Excel deletes the table, keeps the hidden row's data and shows it",python/tests/test_round12_bugs.py
+2026-12-12,finder,f17-14,real,refusal,open,"Sort A to Z / Z to A from a cell of a list under a merged title row is refused (""To do this, all the merged cells need to be the same size.""); Excel sorts the rows under the header row",
+2026-12-12,finder,f17-15,real,refusal,open,Ctrl+D / Fill Down on the cell under a merged title (A2 or B2 under A1:D1 merged) is refused with the merged-cells message; Excel fills it with the title's value,
+2026-12-12,finder,f17-16,real,wrong-result,open,One cell pasted onto a merged cell unmerges it and repeats the value into every cell; Excel keeps the merged cell and puts the value in it,
+2026-12-12,finder,f17-17,real,wrong-result,open,"Typing under a list extends a formula column that reads the row above (a running total `=E6+B7`, a previous price `=C6`); Excel 16 extends only formulas that read the new row alone",
+2026-12-12,finder,f17-18,real,wrong-result,open,"On a protected sheet, Enter after a Tab that jumped to the next unlocked cell goes down that cell's column; Excel goes back to the column the Tab started from",
+2026-12-12,finder,f17-19,real,wrong-result,open,"On a protected sheet, Tab and Shift+Tab inside a selection visit every cell; Excel visits only the unlocked ones",
+2026-12-12,finder,f17-20,real,wrong-result,open,Ctrl+D / Ctrl+R over several areas when one area sits in row 1 / column A fills the other areas; Excel fills none,
+2026-12-12,finder,f17-21,real,wrong-result,open,"Fill Up of a formula column into a table's header makes the header ""0""; Excel makes it the source cell's value (""15"")",
+2026-12-12,finder,f17-22,real,wrong-result,open,A double-click on the fill handle inside a table with a totals row fills down over the totals row; Excel stops at the last data row,
+2026-12-12,finder,f17-23,real,wrong-result,open,Sort A to Z / Z to A from an empty cell beside or under a table sorts the table; Excel sorts nothing,
+2026-12-12,finder,f17-24,real,wrong-result,open,"After a cell of a calculated column is cleared, rows inserted into the table get no formula; Excel still fills them",
+2026-12-12,finder,f17-25,real,wrong-result,open,"Ctrl+Down (End, Down; Ctrl+Shift+Down) down a table column stops on its empty totals cell; Excel stops on the last data row",
+2026-12-12,finder,f17-26,real,cosmetic,open,"Pointing at a table cell, then Ctrl+clicking another cell, keeps the first reference structured (`=SUM([@Qty],D5)`); Excel writes both as cell references (`=SUM(B3,D5)`)",
+2026-12-12,finder,f17-27,real,wrong-result,open,"Typing in a table with a totals row, AutoComplete offers the totals row's label: `to` becomes ""Total"", `t` isn't completed to TSMC",
+2026-12-12,finder,f17-28,real,cosmetic,open,Enter after pointing Up into a merged title row goes to the merged cell's last column (Excel) vs its first (YCGrid),
+2026-12-12,finder,f17-29,real,wrong-result,open,"Alt+Down (Pick From Drop-down List) offers the list's header (""Name"", ""Price"", ""Total""); Excel leaves the header out",
+2026-12-12,finder,f17-30,real,wrong-result,open,Ctrl+Enter of a formula over a filtered table column whose active cell is in a hidden row writes the active cell's old value (or nothing) into the shown rows; Excel writes the formula,
+2026-12-12,finder,f17-31,real,cosmetic,open,A formula typed into a calculated column refills the column but leaves the other rows' number format; Excel gives the whole column the edited cell's format,
+2026-12-12,finder,f17-32,real,wrong-result,open,"With sheets grouped, Ctrl+Shift+% / ^ / ! / $ and Ctrl+9 change the active sheet only; Excel changes every grouped sheet",
+2026-12-12,finder,f17-33,real,wrong-result,open,Ctrl+Z after AutoSum under a table takes the total away with the totals row; Excel's first Ctrl+Z takes back only the totals row and leaves the SUBTOTAL,
+2026-12-12,finder,f17-34,real,cosmetic,open,"Formats, borders, Insert / Delete Sheet Rows beside a filtered table skip the rows the table's filter hides; Excel acts on them (only the sheet's AutoFilter makes Excel skip hidden rows outside the list)",
+2026-12-12,finder,f17-35,real,cosmetic,open,"With panes frozen, Ctrl+Shift+Home from a selection that reaches the frozen column extends to A2; Excel extends to the scrolling pane's corner B2",
+2026-12-12,finder,f18-1,real,wrong-result,fixed,"A formula that adds a function's result to a date or an amount (`=A2+NETWORKDAYS(A2,A13)`, `=EDATE(A2,1)-A2`, `=SUMPRODUCT(C2:C3)+C2`) gets General where Excel gives the reference's date / currency format",tests/unit/test_round8_fixes.cpp
+2026-12-12,finder,f18-2,real,wrong-result,fixed,"Subtotal starts a new group at a label that differs only by spaces before or after it (""AAPL"" then ""AAPL ""): Excel takes them as one group",tests/unit/test_data.cpp
+2026-12-12,finder,f18-3,real,refusal,fixed,"`PivotTable.CalculatedFields.Add(...)` as recorded macros write it raises (""'function' object has no attribute 'Add'"")",python/tests/test_core.py
+2026-12-12,finder,f18-4,real,refusal,open,"`Evaluate(""B2:B4"")`, `Evaluate(""name"")`, `Evaluate(""OFFSET(...)"")` and `WorksheetFunction.Index(rng, n)` give values, not a Range: `.Address`, `.Value` raise",
+2026-12-12,finder,f18-5,real,wrong-result,fixed,"A one-row array from WorksheetFunction / Evaluate comes back two-dimensional: `WorksheetFunction.Transpose(Range(""A2:A4""))[0]` is the whole row, not ""AAPL""",python/tests/test_round12_bugs.py
+2026-12-12,finder,f18-6,real,wrong-result,fixed,"GETPIVOTDATA of a value shown as ""% of Grand Total"" or ""Running Total"" returns the plain sum (350, 1050) where Excel returns what the report shows (0.3333, 650, 1)",tests/unit/test_coverage_pivot.cpp
+2026-12-12,finder,f18-7,real,refusal,open,"PivotField.NumberFormat on a row or column field (dates as labels) raises ""Date is not a data field""; Excel formats the labels",
+2026-12-12,finder,f18-8,real,cosmetic,open,"small PivotTable reads that differ (grouped, cosmetic)",
+2026-12-12,finder,f18-9,real,wrong-result,open,Copying cells under two conditional-format rules reverses the rules' order at the destination (priority swapped),
+2026-12-12,finder,f18-10,real,cosmetic,fixed,SpecialCells(xlCellTypeAllValidation / xlCellTypeAllFormatConditions) gives one area per rule; Excel joins neighbouring rules' cells into one area,tests/unit/test_coverage_misc2.cpp
+2026-12-12,finder,f18-11,real,wrong-result,open,"A whole table copied (Range.Copy Destination, or Ctrl+C / Ctrl+V) pastes plain cells; Excel pastes a new table (Px_4)",
+2026-12-12,finder,f18-12,real,wrong-result,fixed,Range.AutoFilter from the empty cell right above a table filters the table; Excel raises and filters nothing,python/tests/test_round12_bugs.py
+2026-12-12,finder,f18-13,real,wrong-result,open,"ODDFPRICE / ODDFYIELD with a long first coupon period, and ODDLPRICE / ODDLYIELD with basis 1-3, differ from Excel (by 2.5 points of price for the long first period)",
+2026-12-12,finder,f18-14,real,wrong-result,fixed,"After the column a lookup or a conditional sum reads is deleted, COUNTIF / SUMIF / SUMIFS / AVERAGEIF / MAXIFS / MATCH / XMATCH / VLOOKUP / XLOOKUP / COUNTBLANK / AGGREGATE show 0, #N/A or #VALUE! where Excel shows #REF!",tests/unit/test_3d.cpp
+2026-12-12,finder,f18-15,real,wrong-result,fixed,"Advanced Filter with Action xlFilterCopy takes a criteria cell holding a formula (`="">=""&DATE(...)`, `=""=AAPL""`, `=185.5`) as a computed criterion: every row (or none) is copied; Excel uses the formula's result as the criterion",tests/unit/test_whatif.cpp
+2026-12-12,finder,f18-16,real,wrong-result,fixed,"Replace with an empty ""Find what"" doesn't fill the blank cells (Excel's way to put 0 in every empty cell of a list)",tests/unit/test_data.cpp
+2026-12-12,finder,f18-17,real,cosmetic,open,"""% of Parent Row Total"" / ""% of Parent Total"" show #N/A in the report's empty cells; Excel leaves them blank",
+2026-12-12,finder,f18-18,real,wrong-result,open,Remove Duplicates over rows that are grouped (an outline row group inside the list) removes rows; Excel refuses,
+2026-12-12,finder,f18-19,real,wrong-result,open,"Range.Find / Replace with a whole number given as a Python float (`What=7.0`, `1200.0`) finds nothing",
+2026-12-12,finder,f18-20,real,wrong-result,open,A table formula with an unqualified reference (`=[@Px]*[@Q]`) copied out of the table stays unqualified and shows #REF!; Excel writes the table's name in (`=T[@Px]*T[@Q]`) and it calculates,
+2026-12-12,finder,f18-21,real,cosmetic,open,"small object-model reads that differ (grouped, cosmetic)",
+2026-12-12,finder,f18-22,real,wrong-result,open,Show Report Filter Pages (PivotTable.ShowPages) puts each page's report at the source report's address (F3); Excel puts it at A3 with the filter in A1,
+2026-12-12,finder,f18-23,real,refusal,open,"The Values field (DataPivotField) in a pivot's rows or columns can't be moved: `DataPivotField.Position = 1` raises, `PivotFields(""Sym"").Position = 2` is ignored, and RowFields / ColumnFields leave ""Values"" out",
+2026-12-12,finder,f18-24,real,wrong-result,open,AutoFilter with Operator xlFilterNoFill / xlFilterAutomaticFontColor (no Criteria1) filters nothing,
+2026-12-12,finder,f18-25,real,wrong-result,open,"`Cells.Find(""*"", SearchDirection:=xlPrevious)` (the ""last used row"" idiom) returns a cell before the last one once more than 1,000,000 cells match",
+2026-12-12,finder,f18-26,real,cosmetic,open,"chart reads that differ after AddChart2 over a price table (grouped, cosmetic)",
+2026-12-12,finder,f18-27,real,wrong-result,open,PivotTable label filters Contains / Begins With / Ends With / Does Not Contain take ? and * literally; Excel treats them as wildcards,
+2026-12-12,finder,f18-28,real,wrong-result,open,`ListObject.ShowAutoFilterDropDown = False` removes the table's filter (filtered rows come back); Excel only hides the buttons,
+2026-12-12,finder,f18-29,real,wrong-result,open,Range.AutoFill whose Destination doesn't begin or end with the source fills anyway (and writes over cells); Excel raises and changes nothing,
+2026-12-12,finder,f18-30,real,refusal,open,"Float arguments where Excel takes a whole number: `Range(""A1"").Offset(1.0, 2.0)` and `Sheets(1.0)` raise, `Offset(RowOffset=1.5)` returns the address `$A$2.5`, `Cells(2.7, 1)` truncates",
+2026-12-12,finder,f18-31,real,wrong-result,open,"Conditional formats: a higher rule's explicit ""No Color"" fill doesn't cover a lower rule's fill, and a rule's borders don't show in DisplayFormat",
+2026-12-12,finder,f18-32,real,refusal,open,AutoFilter on an empty selection that sits on top of data in its columns is refused; Excel filters the selection's columns down to the data,
+2026-12-12,finder,f18-33,real,refusal,open,A PivotTable calculated field that uses another calculated field (`=Notional/Vol`) is refused; Excel takes it,

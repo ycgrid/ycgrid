@@ -553,3 +553,30 @@ TEST_CASE("feature walk f11-11: a date filter on a row field keeps the dates it 
   CHECK(count(35, "2026/2/1", "2026/12/31") == 2);  // between
   CHECK(count(36, "2026/2/1", "2026/12/31") == 2);
 }
+
+TEST_CASE("finder f18-6: GETPIVOTDATA reads a value shown as a percent of the total or a running total as shown") {
+  // Excel 16 (measured 2026-12-12): MSFT 0.3333 of the grand total, 650 running in Sym, the grand total 1
+  English en;
+  yctest::Doc t;
+  const char* rows[7][3] = {{"Date", "Sym", "Vol"}, {"46027", "AAPL", "100"}, {"46027", "MSFT", "300"}, {"46028", "AAPL", "200"},
+                            {"46029", "TSMC", "400"}, {"46029", "AAPL", ""},  {"46030", "MSFT", "50"}};
+  for (int r = 0; r < 7; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+    }
+  }
+  auto p = Base(t, Rect{0, 0, 6, 2});
+  p.rows = {Axis(1)};
+  p.data = {Data(2, PivotFunc::Sum, PivotShowAs::PercentOfGrandTotal), Data(2, PivotFunc::Sum, PivotShowAs::RunningTotal, 1)};
+  yc::engine::PivotCache cache;
+  std::string err;
+  REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &cache, &err));
+  const std::string pv = yc::engine::PivotDataCaption(p, cache, 0), rv = yc::engine::PivotDataCaption(p, cache, 1);
+  Value v;
+  REQUIRE(yc::engine::PivotLookup(p, cache, pv, {{"Sym", "MSFT"}}, &v));
+  CHECK(std::fabs(v.AsDouble() - 350.0 / 1050.0) < 1e-12);
+  REQUIRE(yc::engine::PivotLookup(p, cache, rv, {{"Sym", "MSFT"}}, &v));
+  CHECK(v.AsDouble() == 650);
+  REQUIRE(yc::engine::PivotLookup(p, cache, pv, {}, &v));
+  CHECK(v.AsDouble() == 1);
+}

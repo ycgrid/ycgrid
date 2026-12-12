@@ -2349,6 +2349,81 @@ bool PivotLookup(const model::PivotTable& pt0, const PivotCache& cache, const st
       d = static_cast<int>(i);
   }
   if (d < 0) return false;
+  // a value shown as % of the grand / row / column total or as a running total is read as the report shows it (Excel 16,
+  // measured 2026-12-12, finder f18-6: GETPIVOTDATA("PV",$F$1,"Sym","MSFT") is 0.3333 under % of Grand Total, 650 as a
+  // running total in Sym; YCGrid gave the sums behind them)
+  {
+    using SA = model::PivotShowAs;
+    const model::PivotDataField& df = pt.data[static_cast<size_t>(d)];
+    if (df.show_as == SA::PercentOfGrandTotal || df.show_as == SA::PercentOfRowTotal || df.show_as == SA::PercentOfColumnTotal ||
+        df.show_as == SA::RunningTotal) {
+      model::PivotTable plain = pt0;
+      if (static_cast<size_t>(d) < plain.data.size()) plain.data[static_cast<size_t>(d)].show_as = SA::Normal;
+      auto look = [&](const std::vector<std::pair<std::string, std::string>>& ps, double* x) {
+        Value v;
+        if (!PivotLookup(plain, cache, data_field, ps, &v) || !v.IsNumeric()) return false;
+        *x = v.AsDouble();
+        return true;
+      };
+      auto field_of = [&](const std::string& name) {
+        for (size_t i = 0; i < cache.names.size(); ++i) {
+          if (LowerStr(cache.names[i]) == LowerStr(name) || LowerStr(PivotFieldCaption(pt, cache, static_cast<int>(i))) == LowerStr(name)) return static_cast<int>(i);
+        }
+        return -1;
+      };
+      auto on = [](const std::vector<model::PivotAxisField>& v, int f) {
+        return std::any_of(v.begin(), v.end(), [&](const model::PivotAxisField& a) { return a.field == f; });
+      };
+      double x = 0;
+      if (!look(pairs, &x)) return false;
+      if (df.show_as == SA::RunningTotal) {
+        const int base = df.base_field >= 0 ? df.base_field : pt.rows.empty() ? -1 : pt.rows.back().field;
+        size_t at = pairs.size();
+        for (size_t i = 0; i < pairs.size(); ++i) {
+          if (field_of(pairs[i].first) == base) at = i;
+        }
+        if (at == pairs.size() || !ValidAxis(cache, base)) {
+          *out = Value::Number(x);
+          return true;
+        }
+        // the base field's items in the report's order (ascending, or descending when the field is sorted so)
+        const auto& vals = cache.item_values[static_cast<size_t>(base)];
+        std::vector<size_t> order(vals.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        bool desc = false;
+        for (const auto* v : {&pt.rows, &pt.cols}) {
+          for (const auto& af : *v) desc = desc || (af.field == base && af.descending);
+        }
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+          bool ok = true;
+          const int c = formula::Evaluator::Compare(vals[a], vals[b], &ok);
+          return desc ? c > 0 : c < 0;
+        });
+        const std::string want = LowerStr(pairs[at].second);
+        double run = 0;
+        for (const size_t i : order) {
+          const auto& disp = cache.display[static_cast<size_t>(base)][i];
+          std::vector<std::pair<std::string, std::string>> ps = pairs;
+          ps[at].second = disp;
+          double y = 0;
+          if (look(ps, &y)) run += y;
+          if (LowerStr(disp) == want || LowerStr(cache.items[static_cast<size_t>(base)][i]) == want) break;
+        }
+        *out = Value::Number(run);
+        return true;
+      }
+      std::vector<std::pair<std::string, std::string>> denom;
+      for (const auto& p : pairs) {
+        const int f = field_of(p.first);
+        if (df.show_as == SA::PercentOfRowTotal && on(pt.rows, f)) denom.push_back(p);
+        if (df.show_as == SA::PercentOfColumnTotal && on(pt.cols, f)) denom.push_back(p);
+      }
+      double total = 0;
+      if (!look(denom, &total)) return false;
+      *out = total == 0 ? Value::Error(core::Err::Div0) : Value::Number(x / total);
+      return true;
+    }
+  }
   // the fields named in the pairs must be on the report (rows, columns or filters); items match as shown or as General
   std::vector<std::pair<int, std::vector<char>>> want;
   for (const auto& [field, item] : pairs) {

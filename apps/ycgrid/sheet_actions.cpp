@@ -716,6 +716,21 @@ static bool FillSourceCell(Document& d, uint32_t sheet, const std::vector<Rect>&
 void FillEntryFormat(Document& d, uint32_t sheet, uint32_t r, uint32_t c, uint32_t before, const std::vector<Rect>& areas, const std::string& text) {
   const model::Sheet* s = d.S(sheet);
   if (!s) return;
+  // a text entry carries the active cell's bold, italic and underline into every cell (Excel 16, measured by keys
+  // 2026-12-12, finder f17-7: xy Ctrl+Entered from a bold A1 over A1:B3 bolds them all, from a plain one takes B3's
+  // underline away; a number entry leaves each cell its own font)
+  if (!text.empty() && !formula::LooksLikeFormula(text) && formula::ParseInput(text).value.IsString()) {
+    const model::Style act = d.wb().styles->Get(s->GetStyle(r, c));
+    for (const Rect& a : areas) {
+      d.ModifyStyle(sheet, a, [act](model::Style& x) {
+        x.bold = act.bold;
+        x.italic = act.italic;
+        x.underline = act.underline;
+      });
+    }
+    s = d.S(sheet);
+    if (!s) return;
+  }
   // every cell takes what the entry typed into it would: F2 on a 0% cell holding 50%, then Ctrl+Enter over it and a
   // General cell, makes both 0% (Excel 16, measured by keys 2026-12-06, key_diff seed 7928), though the active cell's
   // format didn't change; a cell in another format keeps it where typing would (TypedFormatReplaces)
@@ -2140,14 +2155,20 @@ void ClearSelection(AppState& s, int what) {
   // a filtered list: only the rows it shows are cleared (Excel)
   // and the columns hidden in it, while the filter hides rows (Excel 16, measured through ExecuteMso: Clear Contents over
   // B2:D6 with column C hidden keeps C3:C6; feature walk f4-1, they were wiped)
+  // whether a whole table is cleared is asked of the selection, not of the rows its filter shows: the table goes, its
+  // hidden rows shown with their data (Excel 16, measured by keys 2026-12-12, finder f17-13; it kept the table and its
+  // header became Column1..Column4)
+  const std::vector<Rect> selected = areas;
   if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterVisibleCells(*sh, areas);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets are cleared too (Excel)
   // (Clear Formats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
   const auto fit = FitRowsAfterClear(s, sheet, areas, what != 0);
   s.engine->PostUser(what == 0 ? TR("Clear Contents") : (what == 1 ? TR("Clear Formats") : TR("Clear All")), [=](Document& d) {
     for (const uint32_t g : group) {
+      if (what != 1) {
+        for (const Rect& a : selected) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
+      }
       for (const Rect& a : areas) {
-        if (what != 1) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
         // and an AutoFilter whose whole header row is, Clear Formats too (Excel 16, measured 2026-12-10 through ExecuteMso:
         // A1:D1 of a filtered A1:D6 turns the filter off and shows its rows, A1:B6 keeps it; feature walk f4-8)
         d.ClearFilterIn(g, a);
@@ -2240,16 +2261,38 @@ bool TableRowsCols(AppState& s, bool insert, int what) {
   const model::Table* t = SelectionTable(s, &a);
   if (!t || !s.engine) return false;
   const uint32_t sheet = s.focus_sheet, id = t->id;
+  // a table its filter hides rows of: its rows are deleted as shown, and none is inserted (Excel 16, measured by keys
+  // 2026-12-12, finders f17-11, f17-12: Shift+Space, Ctrl+- over A2:D6 keeps the hidden AAPL row; Ctrl+Shift+= changes
+  // nothing, Insert Table Rows is grayed there)
+  const model::Sheet* fsh = s.FocusSheet();
+  const bool filtered = !t->filter.hidden.empty() ||
+                        (fsh && fsh->autofilter->on && fsh->autofilter->range == t->range && !fsh->autofilter->hidden.empty());
+  if (filtered && insert) return true;
   std::vector<uint32_t> lines;  // the table's data rows or columns the selection takes, as indexes
   if (what == 1) {
     const Rect d = t->Data();
-    for (uint32_t r = std::max(a.r0, d.r0); d.r0 <= d.r1 && r <= std::min(a.r1, d.r1); ++r) lines.push_back(r - d.r0);
+    for (uint32_t r = std::max(a.r0, d.r0); d.r0 <= d.r1 && r <= std::min(a.r1, d.r1); ++r) {
+      if (filtered && fsh && fsh->rows->IsHidden(r)) continue;
+      lines.push_back(r - d.r0);
+    }
   } else {
     for (uint32_t c = a.c0; c <= a.c1; ++c) lines.push_back(c - t->range.c0);
   }
   // the header or totals row alone: Ctrl+- does nothing, Ctrl+Shift+= takes them as cells and opens the Insert dialog
   // (Excel 16, measured by keys 2026-12-05 in Excels of their own, key_diff seed 7913: Shift+Space on the header then
   // Ctrl+Shift+= waits in a dialog; YCGrid did nothing)
+  // ... but Ctrl+- over the totals row's cells takes the totals row away, the cells above selected (Excel 16, measured by
+  // keys 2026-12-12, finder f17-9: Shift+Space, Ctrl+- on row 7 of A1:D7 leaves A1:D6 without totals, A6:D6 selected)
+  if (lines.empty() && !insert && what == 1 && t->totals && a.r0 == t->range.r1 && a.r1 == t->range.r1) {
+    if (RefuseReadOnlyUi(s)) return true;
+    s.engine->PostUser(TR("Delete Table Rows"), [=](Document& d) { d.UpdateTable(sheet, id, [](model::Table& x) { x.totals = false; }); });
+    auto& sel = s.FocusView().sel;
+    if (a.r0 > 0) {
+      sel.areas.assign(1, Rect{a.r0 - 1, a.c0, a.r1 - 1, a.c1});
+      sel.act_r = sel.anc_r = a.r0 - 1;
+    }
+    return true;
+  }
   if (lines.empty()) return !insert;
   if (RefuseReadOnlyUi(s)) return true;
   s.repeat_command.clear();
@@ -2619,7 +2662,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // (Sum only: Average, Count Numbers, Max and Min there write the plain function, =AVERAGE(B2:B6) over a filtered B2:B6;
   // Excel 16, measured 2026-12-10 through ExecuteMso, feature walk f4-2)
   const int sub = f == "SUM" ? 9 : 0;
-  const bool filtering = sub && sh->autofilter->on && !sh->autofilter->hidden.empty();
+  // a row's total in a table or right beside it isn't a filtered sum: the table grows a calculated column of
+  // =SUM(Table1[@[Qty]:[Total]]) as without the filter (Excel 16, measured by keys 2026-12-12, finder f17-6)
+  const bool by_table = std::any_of(sh->tables->begin(), sh->tables->end(), [&](const model::Table& t) {
+    return selected.r0 > t.range.r0 && selected.r1 <= t.range.r1 && selected.c0 >= t.range.c0 && selected.c0 <= t.range.c1 + 1;
+  });
+  const bool filtering = sub && sh->autofilter->on && !sh->autofilter->hidden.empty() && !by_table;
   auto call = [f, sub, filtering](const std::string& range) {
     return filtering ? "SUBTOTAL(" + std::to_string(sub) + "," + range + ")" : f + "(" + range + ")";
   };

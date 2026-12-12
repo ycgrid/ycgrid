@@ -587,6 +587,20 @@ bool TakesAreaLists(std::string_view f) {
   return false;
 }
 
+// a range argument that is a deleted reference (#REF!) makes these functions #REF! (Excel 16, measured 2026-12-12,
+// finder f18-14: =COUNTIF(#REF!,1), =SUMIFS(A1:A3,#REF!,1), =MATCH(1,#REF!,0) after a column was deleted; YCGrid
+// counted 0 or 1, gave #N/A or #VALUE!). Whether argument i is such a range
+bool RefusesRefRange(std::string_view name, size_t i) {
+  if (name == "COUNTIF" || name == "COUNTBLANK") return i == 0;
+  if (name == "COUNTIFS") return i % 2 == 0;
+  if (name == "SUMIF" || name == "AVERAGEIF") return i == 0 || i == 2;
+  if (name == "SUMIFS" || name == "AVERAGEIFS" || name == "MAXIFS" || name == "MINIFS") return i == 0 || i % 2 == 1;
+  if (name == "MATCH" || name == "XMATCH" || name == "VLOOKUP" || name == "HLOOKUP") return i == 1;
+  if (name == "XLOOKUP") return i == 1 || i == 2;
+  if (name == "AGGREGATE") return i >= 2;
+  return false;
+}
+
 // the functions measured to refuse a 3D reference with #VALUE! (Excel 16, 2026-12-10); SUM, COUNT, AVERAGE, MAX, MIN,
 // PRODUCT and the STDEV / VAR family read every sheet
 bool Refuses3D(std::string_view name) {
@@ -611,6 +625,11 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
   }
   // a 3D reference where a function reads one rectangle is #VALUE! (Excel 16, measured 2026-12-10, feature walk
   // f11-20): read as its first sheet's cells, COUNTIF(Wk_a:Wk_b!A1,">5") counted 0 beside Wk_b's 10
+  for (size_t i = 0; i < n.kids.size(); ++i) {
+    const Node& k = n.kids[i];
+    const bool lost = (k.kind == NK::Err && k.err == Err::Ref) || (k.kind == NK::Ref && k.ref.bad);
+    if (lost && RefusesRefRange(fi.name, i)) return EV::Err(Err::Ref);
+  }
   if (Refuses3D(fi.name)) {
     for (const Node& k : n.kids) {
       if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Err::Value);

@@ -1014,3 +1014,28 @@ TEST_CASE("feature walk f7-11: one conditional section shows the values it leave
   CHECK(fv(-1, "[>=0]0.00") == "1");
   CHECK(fv(2, "[>=0]0.00") == "2.00");
 }
+
+TEST_CASE("finder f18-1: a function without a format of its own leaves a reference's format to + and -") {
+  // Excel 16 (measured 2026-12-12, NumberFormat in en-US)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "46027");
+  t.Set("A13", "46034");
+  const uint32_t date_fmt = t.d.wb_mut().styles.mut().InternString("yyyy-mm-dd");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A2:A13"), [&](yc::model::Style& x) { x.numfmt = date_fmt; });
+  t.Set("A3", "46028");
+  t.Set("C2", "185.5");
+  t.Set("C3", "370.2");
+  const uint32_t money_fmt = t.d.wb_mut().styles.mut().InternString("$#,##0.00");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C2:C3"), [&](yc::model::Style& x) { x.numfmt = money_fmt; });
+  REQUIRE(t.d.InferredFormat(sh, 0, 6, "A2+1") == "yyyy-mm-dd");  // (the formats are there)
+  CHECK(t.d.InferredFormat(sh, 0, 6, "A2+NETWORKDAYS(A2,A13)") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "EDATE(A2,1)-A2") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "COUNT(A2:A13)+A2") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "SUMPRODUCT(C2:C3)+C2") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "LEN(B2)+C2") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "SUM(EOMONTH(A2,0),C2)") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "ABS(C2)+0").empty());   // nothing formatted
+  CHECK(t.d.InferredFormat(sh, 0, 6, "C2*2+A2").empty());     // * gives General, which wins
+  CHECK(t.d.InferredFormat(sh, 0, 6, "A2-A3+C2").empty());   // two dates cancel to General
+}

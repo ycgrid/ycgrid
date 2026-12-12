@@ -1487,6 +1487,113 @@ class Round12Test(unittest.TestCase):
         self.assertTrue(ws.Range("B3").MergeCells)
         self.assertEqual(ws.Range("B2").HorizontalAlignment, excel.xlGeneral)
 
+    def test_evaluate_of_a_reference_is_a_range_and_a_one_row_array_is_flat(self):
+        # finder f18-4: Evaluate("B3") / ("blk") gave values; f18-5: a one-row array came back two-dimensional
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C4").Value = [["Sym", "Px", "Q"], ["AAPL", 1, 2], ["MSFT", 3, 4], ["TSMC", 5, 6]]
+        ws.Range("A1:C4").Name = "blk"
+        self.assertEqual(ws.Evaluate("B3").Value, 3)
+        self.assertEqual(ws.Evaluate("B2:B4").Address(), "$B$2:$B$4")
+        self.assertEqual(ws.Evaluate("blk").Address(), "$A$1:$C$4")
+        self.assertEqual(ws.Evaluate("B3*2"), 6)
+        t = excel.WorksheetFunction.Transpose(ws.Range("A2:A4"))
+        self.assertEqual((t[0], len(t)), ("AAPL", 3))
+        self.assertEqual(len(excel.WorksheetFunction.Transpose(ws.Range("A2:C2"))), 3)  # several rows stay rows
+
+    def test_a_header_click_over_frozen_panes_activates_the_frozen_cell(self):
+        # finder f17-4: with row 1 and column A frozen, a click on row 7's header made B7 active; Excel 16 makes A7
+        from yc import excel, ui
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Sym", "Qty", "Px", "S"]] + [[f"s{i}", i, i * 2, "x"] for i in range(1, 6)]
+        self.keys("g:B2|w:3")
+        excel.ActiveWindow.FreezePanes = True
+        self.keys("g:D4|w:4")
+        x0, y0, x1, y1 = ui.cell_rect("A7")
+        hx, hy = int(x0) - 10, int((y0 + y1) / 2)  # row 7's header, left of column A
+        self.keys(f"c:{hx},{hy}|w:4")
+        self.assertEqual(excel.ActiveCell.Address, "$A$7")
+        excel.ActiveWindow.FreezePanes = False
+
+    def test_autofilter_from_the_empty_cell_above_a_table_raises(self):
+        # finder f18-12: Excel 16 raises and hides nothing; YCGrid filtered the table
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A2:D7").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"],
+                                   ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A2:D7"), None, excel.xlYes)
+        with self.assertRaises(excel.ApplicationDefinedError):
+            ws.Range("A1").AutoFilter(Field=1, Criteria1="a")
+        self.assertFalse(any(ws.Rows(i).Hidden for i in range(1, 9)))
+
+    def test_autosum_beside_a_filtered_table_writes_its_calculated_column(self):
+        # finder f17-6: Excel 16 writes =SUM(Table1[@[Qty]:[Total]]) down the new column as without the filter
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[f"n{i}", i * 10, i, i * 10 * i] for i in range(1, 6)]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        lo.Range.AutoFilter(2, ">15")
+        self.keys("g:E5|w:3|k:a-Equal|w:4|k:Enter|w:6")
+        f = ws.Range("E5").Formula
+        self.assertNotIn("SUBTOTAL", f)
+        self.assertIn("SUM(", f)
+
+    def test_ctrl_enter_of_text_takes_the_active_cells_font(self):
+        # finder f17-7: Excel 16 bolds every cell of A1:B3 when xy is Ctrl+Entered from a bold A1
+        ws = self.ws
+        ws.Range("A1").Font.Bold = True
+        self.keys("g:A1:B3|w:3|t:xy|k:c-Enter|w:6")
+        self.assertEqual(ws.Range("B3").Value, "xy")
+        self.assertTrue(ws.Range("B3").Font.Bold)
+        ws.Range("A1").Font.Bold = False
+        self.keys("g:A1:B3|w:3|t:7|k:c-Enter|w:6")
+        self.assertTrue(ws.Range("B3").Font.Bold)  # a number entry leaves each cell its own font
+
+    def test_ctrl_minus_on_the_totals_row_takes_it_away(self):
+        # finder f17-9: Shift+Space, Ctrl+- on a table's totals row did nothing; Excel 16 turns the totals row off
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[f"n{i}", i, i, i * i] for i in range(1, 6)]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        lo.ShowTotals = True
+        self.keys("g:D7|w:3|k:s-Space|w:3|k:c-Minus|w:6")
+        self.assertFalse(lo.ShowTotals)
+        self.assertEqual(lo.Range.Address(), "$A$1:$D$6")
+
+    def test_table_rows_deleted_by_keys_on_a_filtered_table_keep_the_hidden_ones(self):
+        # finder f17-11: Excel 16 deletes rows 3:6 and keeps the hidden AAPL row in row 2
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40],
+                                   ["TSMC", 30, 3, 90], ["NVDA", 40, 4, 160], ["AMZN", 50, 5, 250]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        lo.Range.AutoFilter(2, ">15")
+        self.keys("g:B2:B6|w:3|k:s-Space|w:3|k:c-Minus|w:6")
+        self.assertEqual(ws.Range("A2").Value, "AAPL")
+        self.keys("g:B2|w:3|k:s-Space|w:3|k:c-s-Equal|w:6")  # inserting rows into a filtered table does nothing
+        self.assertEqual(ws.Range("A2").Value, "AAPL")
+
+    def test_delete_over_a_whole_filtered_table_deletes_it_and_keeps_the_hidden_rows(self):
+        # finder f17-13: Excel 16 deletes the table, shows row 2 and keeps its data
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 10, 1.5, 15], ["MSFT", 20, 2, 40],
+                                   ["TSMC", 30, 3, 90], ["NVDA", 40, 4, 160], ["AMZN", 50, 5, 250]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        lo.Range.AutoFilter(2, ">15")
+        self.keys("g:A1:D6|w:3|k:Delete|w:6")
+        self.assertEqual(ws.ListObjects.Count, 0)
+        self.assertEqual(ws.Range("A2").Value, "AAPL")
+        self.assertFalse(ws.Rows(2).Hidden)
+        self.assertIsNone(ws.Range("A3").Value)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted
