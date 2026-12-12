@@ -545,7 +545,9 @@ uint32_t Document::AddCondFormat(uint32_t sheet, model::CfRule rule) {
 }
 
 bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function<void(model::CfRule&)>& fn) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   for (auto& r : s->cond_formats.mut()) {
@@ -560,7 +562,9 @@ bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function
 }
 
 bool Document::DeleteCondFormat(uint32_t sheet, uint32_t id) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   auto& v = s->cond_formats.mut();

@@ -376,3 +376,48 @@ TEST_CASE("finder f23-3: cells shifted through a rule that reads another column 
     CHECK(rules(t).size() == 1);
   }
 }
+
+TEST_CASE("finder f24-3: whole rows inserted or deleted inside a rule that reads the next row split it") {
+  // Excel 16 (measured 2026-12-12)
+  auto rules = [](yctest::Doc& t) {
+    std::vector<std::string> out;
+    for (const auto& r : *t.d.S(t.sheet())->cond_formats) {
+      std::string a;
+      for (const auto& x : r.ranges) a += (a.empty() ? "" : ",") + yc::core::RectA1(x);
+      out.push_back(r.formula1 + " " + a);
+    }
+    return out;
+  };
+  auto add = [](yctest::Doc& t, const char* f, const char* range) {
+    yc::model::CfRule cf;
+    cf.type = yc::model::CfType::Expression;
+    cf.formula1 = f;
+    cf.ranges = {yctest::Doc::Range(range)};
+    t.d.AddCondFormat(t.sheet(), cf);
+  };
+  {
+    yctest::Doc t;
+    add(t, "=A1>A2", "A1:A6");
+    t.d.InsertRows(t.sheet(), 3, 1);
+    CHECK(rules(t) == std::vector<std::string>{"=A1>A2 A1:A2,A5:A7", "=A3>A5 A3:A4"});
+  }
+  {
+    yctest::Doc t;
+    add(t, "=A1>A2", "A1:A6");
+    t.d.DeleteRows(t.sheet(), 3, 1);
+    CHECK(rules(t) == std::vector<std::string>{"=A1>A2 A1:A2,A4:A5", "=A3>#REF! A3"});
+  }
+  {
+    yctest::Doc t;
+    add(t, "=A2>A1", "A1:A6");
+    t.d.InsertRows(t.sheet(), 3, 1);
+    CHECK(rules(t) == std::vector<std::string>{"=A2>A1 A1:A2,A5:A7", "=A5>A3 A3:A4"});
+  }
+  {
+    // a rule reading its own row only stays one rule
+    yctest::Doc t;
+    add(t, "=A1>$B$1", "A1:A6");
+    t.d.InsertRows(t.sheet(), 3, 1);
+    CHECK(rules(t) == std::vector<std::string>{"=A1>$B$1 A1:A7"});
+  }
+}

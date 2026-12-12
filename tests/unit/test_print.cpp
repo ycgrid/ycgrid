@@ -119,3 +119,54 @@ TEST_CASE("page setup: saved, and the print area follows inserted rows") {
   CHECK(lp.gridlines);
   CHECK(!lp.headings);
 }
+
+TEST_CASE("finder f28-6, f28-3: fit to one page wide keeps the manual breaks down; trailing blank pages aren't printed") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  t.Set("A1", "x");
+  t.Set("A67", "y");
+  const auto& sh = *t.d.S(t.sheet());
+  yc::model::PageSetup ps;
+  ps.zoom = 0;
+  ps.fit_wide = 1;
+  ps.fit_tall = 0;
+  ps.row_breaks = {19};
+  auto L = yc::engine::LayoutPages(sh, ps);
+  REQUIRE(L.row_segs.size() >= 2);
+  CHECK(L.row_segs[0] == Seg{0, 18});
+  // x in A1 and y in K1 over two page columns, z in A60: the page right of z holds nothing and isn't printed
+  yctest::Doc u;
+  u.Set("A1", "x");
+  u.Set("K1", "y");
+  u.Set("A60", "z");
+  const auto& sh2 = *u.d.S(u.sheet());
+  auto L2 = yc::engine::LayoutPages(sh2, yc::model::PageSetup{});
+  REQUIRE(L2.pages.size() == 4);
+  yc::engine::TrimTrailingBlankPages(sh2, &L2);
+  CHECK(L2.pages.size() == 3);
+}
+
+TEST_CASE("finder f28-11: a print area cut whole to another sheet is gone") {
+  // Excel 16 (measured 2026-12-12): the sheet prints its data again
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t other = t.d.AddSheet("Other");
+  t.Set("A1", "x");
+  t.Set("B2", "y");
+  t.d.UpdatePageSetup(sh, [](yc::model::PageSetup& p) {
+    p.has_area = true;
+    p.area = Rect{0, 0, 1, 1};
+  });
+  REQUIRE(t.d.MoveCells(sh, Rect{0, 0, 1, 1}, other, 4, 4));
+  CHECK_FALSE(t.d.S(sh)->page_setup->has_area);
+}
+
+TEST_CASE("finder f28-2: a manual page break moves with its whole row when it is cut") {
+  // Excel 16 (measured 2026-12-12): the break above row 20 goes with row 20 to row 41, and the one there before goes
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A20", "x");
+  t.d.UpdatePageSetup(sh, [](yc::model::PageSetup& p) { p.row_breaks = {19, 40}; });
+  REQUIRE(t.d.MoveCells(sh, Rect{19, 0, 19, yc::core::kMaxCols - 1}, sh, 40, 0));
+  CHECK(t.d.S(sh)->page_setup->row_breaks == std::vector<uint32_t>{40});
+}

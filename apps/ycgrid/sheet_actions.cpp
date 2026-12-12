@@ -534,7 +534,7 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   // Enter and Tab on the sheet and after an entry move alike: an entry's own rule went onto the hidden rows of a
   // filtered list and walked whole rows and columns within the used range
   if (selectable) render::WalkSelectable(*sh, v, move, false, selectable);
-  else render::StepInSelection(*sh, v, move, tab);
+  else render::StepInSelection(*sh, v, move, tab, tab ? unlocked : std::function<bool(uint32_t, uint32_t)>{});
 }
 
 }  // namespace
@@ -3013,12 +3013,16 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
       collect->any = true;
       return;
     }
-    // entered as typed: a total under a table makes its row the totals row (as typing it does)
+    // entered as typed: a total under a table makes its row the totals row (as typing it does), in a step of its own
+    // after the AutoSum's: the first Ctrl+Z takes back the totals row and leaves the SUBTOTAL (Excel 16, measured by keys
+    // 2026-12-12, finder f17-33)
     s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
+      d.defer_table_growth = true;
       d.no_calculated_fill = out.front().first.row != out.back().first.row;
       for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, text);
       d.no_calculated_fill = false;
     });
+    s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
     return;
   }
   if (!any_numeric) return edit_cell(v.act_r, v.act_c);
@@ -3180,6 +3184,36 @@ static bool FilterSplits(const Document& d, uint32_t sheet, const Rect& a) {
   return false;
 }
 
+// Ctrl+D (Ctrl+R) on one line whose line before it crosses merged cells one line deep (a title merged across): each
+// cell takes the merged cell's value, no merge made (Excel 16, measured 2026-12-12 by keys and ExecuteMso, finder
+// f17-15: A2 or B2 under A1:D1 merged takes "Report"; refused before). Deeper merged cells keep their own rules
+static bool FillFromThinMerge(Document& d, uint32_t sheet, const Rect& a, int dir) {
+  const model::Sheet* s = d.S(sheet);
+  if (!s || (dir == 0 ? a.r0 == 0 : a.c0 == 0)) return false;
+  const Rect line = dir == 0 ? Rect{a.r0 - 1, a.c0, a.r0 - 1, a.c1} : Rect{a.r0, a.c0 - 1, a.r1, a.c0 - 1};
+  bool any = false;
+  for (const Rect& m : *s->merges) {
+    if (!m.Intersects(line)) continue;
+    if (dir == 0 ? m.r0 != m.r1 : m.c0 != m.c1) return false;
+    any = true;
+  }
+  if (!any) return false;
+  engine::ClipData clip = d.Copy(sheet, line);
+  clip.merges.clear();
+  for (uint32_t i = 0; i < clip.rows; ++i) {
+    for (uint32_t j = 0; j < clip.cols; ++j) {
+      const uint32_t pr = line.r0 + i, pc = line.c0 + j;
+      const Rect* m = s->MergeAt(pr, pc);
+      if (!m || (m->r0 == pr && m->c0 == pc)) continue;
+      engine::ClipCell& cc = clip.cells[static_cast<size_t>(i) * clip.cols + j];
+      cc.value = s->GetValue(m->r0, m->c0);
+      cc.formula = nullptr;
+    }
+  }
+  d.Paste(sheet, a.r0, a.c0, clip);
+  return true;
+}
+
 void FillSelection(AppState& s, int dir) {
   if (!s.engine) return;
   if (AskBeforeLargeOperation(s, SelectionCells(s), [&s, dir]() { FillSelection(s, dir); })) return;
@@ -3307,6 +3341,8 @@ void FillSelection(AppState& s, int dir) {
     } else if (dir == 1 && !(with_src == a) && a.r0 < a.r1 && FilterSplits(d, sheet, a)) {
       // one column over two runs of rows a filter shows: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R over B1:B6
       // or E1:E6 with row 2 filtered out; over E3:E6, or C2:C9, it fills)
+    } else if (!(with_src == a) && (dir == 0 || dir == 1) && each.size() == 1 && FillFromThinMerge(d, sheet, a, dir)) {
+      // a title merged across above it: its value
     } else if (!(with_src == a) && d.CutsMerge(sheet, dir == 0 ? Rect{with_src.r0, a.c0, with_src.r0, a.c1} : Rect{a.r0, with_src.c0, a.r1, with_src.c0})) {
       // the line before it is part of a merged cell: nothing (Excel 16, measured by keys 2026-12-01: Ctrl+R in D3 beside
       // B3:C4, Ctrl+D in B5 under it; they emptied the cell)
@@ -3804,14 +3840,21 @@ void ApplyNumberFormat(AppState& s, const std::string& code, const std::string& 
   EndCopyMode(s);  // Excel: formatting ends cut / copy mode
   // format code strings must be interned on the engine thread (the style table is only written there)
   const auto areas = FormatAreas(s);
-  const uint32_t sheet = s.focus_sheet;
-  const auto widen = ColumnsToWidenForFormat(s, sheet, areas, code);
-  for (const auto& [c, px] : widen) s.auto_widened[{sheet, c}] = px;
+  // grouped sheets get the format too (Excel 16, measured by keys 2026-12-12, finder f17-32: Ctrl+Shift+% reached the
+  // active sheet only)
+  const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);
+  std::vector<std::pair<uint32_t, std::vector<std::pair<uint32_t, int32_t>>>> widen;  // sheet, its columns widened
+  for (const uint32_t sheet : group) {
+    widen.emplace_back(sheet, ColumnsToWidenForFormat(s, sheet, areas, code));
+    for (const auto& [c, px] : widen.back().second) s.auto_widened[{sheet, c}] = px;
+  }
   // one Undo step: the format and the columns it widened
-  s.engine->PostUser(label, [areas, sheet, code, widen](Document& d) {
+  s.engine->PostUser(label, [areas, code, widen](Document& d) {
     const uint32_t id = code == "General" ? 0 : d.wb_mut().styles.mut().InternString(code);
-    for (const Rect& a : areas) d.ModifyStyle(sheet, a, [id](model::Style& x) { x.numfmt = id; });
-    for (const auto& [c, px] : widen) d.SetColWidth(sheet, c, c, px);
+    for (const auto& [sheet, cols] : widen) {
+      for (const Rect& a : areas) d.ModifyStyle(sheet, a, [id](model::Style& x) { x.numfmt = id; });
+      for (const auto& [c, px] : cols) d.SetColWidth(sheet, c, c, px);
+    }
   });
 }
 

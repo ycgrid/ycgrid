@@ -1938,6 +1938,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     };
     // a .ycg: the file is written here, off the UI thread, so live screens go on while a large workbook saves
     const std::wstring wpath = FromUtf8(path);
+    // SaveAs xlText / xlUnicodeText: the sheet as tab-separated text, Unicode Text in UTF-16LE (Excel 16, measured
+    // 2026-12-12, finder f27-12 wrote commas in UTF-8 for both); an export copy, as .csv is (ADR 0004)
+    if (const std::string tf = p.GetStr("text_format"); !tf.empty() && !wpath.empty()) {
+      std::error_code dir_ec;
+      std::filesystem::create_directories(std::filesystem::path(wpath).parent_path(), dir_ec);
+      const uint32_t shown = static_cast<uint32_t>(OnUi([](AppState& s) { return MV::Int(s.focus_sheet); }).i);
+      std::string err;
+      const auto snap = eng.Current();
+      if (!io::ExportCsv(*snap, shown, wpath, &err, '\t', tf == "unicode")) throw refused(err);
+      return MV::Bool(true);
+    }
     if (!copy) {
       auto plan = std::make_shared<YcgSave>();
       // 1: prepared here; 0: the UI thread does it all (.xlsx / .csv, read-only, Save with no file yet: the dialog)
@@ -4559,6 +4570,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
         return;
       }
+      // a protected sheet's hidden formulas go as their values: the values of formulas just written are calculated first
+      if (const model::Sheet* ps = d.S(sheet); ps && ps->protection->on) d.SettleForRead();
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
       // a merged cell the copy cuts but whose first cell it holds is pasted as the part it took, merged when that is more
@@ -5513,7 +5526,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return out;
   }
   // ---- protection: Worksheet.Protect / Unprotect / Protection, Workbook.Protect / Unprotect ----
-  if (m == "protect.sheet" || m == "protect.unsheet" || m == "protect.get" || m == "protect.ranges" || m == "protect.selection") {
+  if (m == "protect.sheet" || m == "protect.unsheet" || m == "protect.get" || m == "protect.ranges" || m == "protect.unlock_range" || m == "protect.selection") {
     std::string error;
     MV out = eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
@@ -5594,6 +5607,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         if (!d.SetAllowEditRanges(sheet, std::move(ranges))) error = "You can't use this command on a protected sheet. To use this command, you must first unprotect the sheet.";
+        return MV::Bool(error.empty());
+      }
+      if (m == "protect.unlock_range") {
+        // AllowEditRange.Unprotect(Password): the range opens for the session, as its password typed at a cell does
+        if (!d.UnlockEditRange(sheet, static_cast<size_t>(p.GetInt("index")), p.GetStr("password"))) error = "The password you supplied is not correct";
         return MV::Bool(error.empty());
       }
       const auto& pr = *s->protection;
@@ -6157,7 +6175,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (params.Has("lower_row")) v.v.first = std::clamp<int64_t>(params.GetInt("lower_row"), 0, sh->row_limit - 1);
       if (params.Has("right_col")) v.h.first = std::clamp<int64_t>(params.GetInt("right_col"), 0, sh->col_limit - 1);
       if (params.Has("zoom")) v.zoom = static_cast<float>(std::clamp(params.GetDouble("zoom"), 0.1, 4.0));
-      if (params.Has("page_view")) render::SetPageView(v, static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2)));
+      if (params.Has("page_view")) {
+        const int mode = static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2));
+        render::SetPageView(v, mode);
+        if (mode != 0) s.Win(sid).page_breaks = true;  // back in Normal view they show (Excel 16, measured: finder f28-8)
+      }
       if (params.Has("split")) {
         // Window.Split: on at the active cell (like View -> Split), off removes it
         const bool want = params.GetBool("split");

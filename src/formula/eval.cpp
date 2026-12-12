@@ -604,7 +604,17 @@ bool RefusesRefRange(std::string_view name, size_t i) {
 // the functions measured to refuse a 3D reference with #VALUE! (Excel 16, 2026-12-10); SUM, COUNT, AVERAGE, MAX, MIN,
 // PRODUCT and the STDEV / VAR family read every sheet
 bool Refuses3D(std::string_view name) {
-  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF", "INDEX", "VLOOKUP", "ROWS", "AREAS"};
+  // (the criteria and lookup functions, the ones that read a reference's place, SUBTOTAL and AGGREGATE: Excel 16,
+  // measured 2026-12-12, finder f32-2 answered from the first sheet)
+  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF",  "INDEX",   "VLOOKUP",   "ROWS",   "AREAS",   "SUMIFS",
+                                                "COUNTIFS", "MAXIFS", "AVERAGEIF", "MATCH",   "XMATCH", "HLOOKUP", "XLOOKUP",
+                                                "LOOKUP",  "OFFSET", "ROW",     "COLUMN",    "COLUMNS", "CELL",    "SUBTOTAL",
+                                                "AGGREGATE", "COUNTBLANK"};
+  return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+// the dynamic array functions that read one rectangle: #REF! for a 3D reference (Excel 16, measured 2026-12-12, finder f32-2)
+bool Refuses3DRef(std::string_view name) {
+  static constexpr std::string_view kNames[] = {"SORT", "UNIQUE", "TRANSPOSE"};
   return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
 }
 
@@ -630,9 +640,9 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     const bool lost = (k.kind == NK::Err && k.err == Err::Ref) || (k.kind == NK::Ref && k.ref.bad);
     if (lost && RefusesRefRange(fi.name, i)) return EV::Err(Err::Ref);
   }
-  if (Refuses3D(fi.name)) {
+  if (Refuses3D(fi.name) || Refuses3DRef(fi.name)) {
     for (const Node& k : n.kids) {
-      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Err::Value);
+      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Refuses3DRef(fi.name) ? Err::Ref : Err::Value);
     }
   }
   // a union argument (rare): the functions that take lists of areas get its areas one by one

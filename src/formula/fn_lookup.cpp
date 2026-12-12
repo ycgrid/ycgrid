@@ -629,8 +629,14 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   if (!core::SplitSheetRef(text, &sheet_name, &addr)) addr = text;
   int32_t sheet = ev.sheet();
   if (!sheet_name.empty()) {
-    // a sheet name that needs quotes (My Sheet, TRUE) must have them: Excel's INDIRECT("My Sheet!A1") is #REF!
-    if (text.front() != '\'' && core::QuoteSheetName(sheet_name).front() == '\'') return Er(Err::Ref);
+    // a sheet name with a space or another mark must have its quotes: Excel's INDIRECT("My Sheet!A1") is #REF!; one
+    // that starts with a digit or reads as a cell needn't (INDIRECT("2330!B2"), "Q1!B2": Excel 16, measured 2026-12-12,
+    // finder f32-3)
+    if (text.front() != '\'') {
+      for (const unsigned char ch : sheet_name) {
+        if (ch < 0x80 && !std::isalnum(ch) && ch != '_' && ch != '.') return Er(Err::Ref);
+      }
+    }
     sheet = ev.host().FindSheet(sheet_name);
     if (sheet < 0) return Er(Err::Ref);
   }
@@ -639,6 +645,8 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
     if (!core::ParseRectA1(addr, &r)) {
       EV out;
       if (sheet_name.empty() && ev.host().ResolveName(text, ev.sheet(), ev.origin(), &out)) return out;
+      // a name of that sheet (INDIRECT("'Day 1'!Rate"): Excel 16, measured 2026-12-12, finder f32-8)
+      if (!sheet_name.empty() && ev.host().ResolveName(addr, sheet, ev.origin(), &out)) return out;
       // a structured reference (Table1[Qty], Table1[#All], [@Qty]) read at the formula's cell, as Excel's INDIRECT does
       if (addr.find('[') != std::string_view::npos) {
         const ParseResult pr = Parse(addr, ev.origin(), nullptr);

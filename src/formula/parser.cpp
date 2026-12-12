@@ -197,6 +197,15 @@ class Lexer {
           t.spill = true;
           ++i_;
         }
+      } else if (size_t w = i_; std::isdigit(c) && [&] {
+                   while (w < s_.size() && IsIdentChar(static_cast<unsigned char>(s_[w]))) ++w;
+                   return w < s_.size() && s_[w] == '!';
+                 }()) {
+        // a sheet named with a digit first, unquoted (=2330!B2, =1Q!B2, =2330.TW!B2): Excel 16 takes it and writes the
+        // quotes (measured 2026-12-12, finder f32-9 refused it as an unrecognized character)
+        t.t = TT::Sheet;
+        t.text = std::string(s_.substr(i_, w - i_));
+        i_ = w + 1;
       } else if (std::isdigit(c) || (c == '.' && i_ + 1 < s_.size() && std::isdigit(static_cast<unsigned char>(s_[i_ + 1])))) {
         size_t j = i_;
         while (j < s_.size() && std::isdigit(static_cast<unsigned char>(s_[j]))) ++j;
@@ -1857,33 +1866,100 @@ std::vector<RefSpan> FindRefSpans(std::string_view text, CellPos origin, const S
   return out;
 }
 
-std::string FoldFullWidthFormula(std::string_view text) {
+std::string FoldFullWidthFormula(std::string_view text, const std::function<bool(std::string_view)>& is_name) {
   // a formula begun with = or the full-width = (U+FF1D): every full-width ASCII form and the ideographic space outside
   // its texts is the half-width one (Excel 16, measured 2026-12-12: =IF(A1>3，"y"，"n") is =IF(A1>3,"y","n"), =SUM（A1）
   // =SUM(A1), =A1　+1 =A1 +1, ="ＡＢ" stays; finder f27-1 refused them or showed #NAME?, as a Chinese IME types them)
   if (text.empty() || !(text[0] == '=' || (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBC\x9D"))) return std::string(text);
+  // the full-width form at i (U+FF01..U+FF5E), or 0
+  auto full_at = [&](size_t i) -> uint32_t {
+    const unsigned char b0 = static_cast<unsigned char>(text[i]);
+    if (b0 != 0xEF || i + 2 >= text.size()) return 0;
+    const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+    return cp >= 0xFF01 && cp <= 0xFF5E ? cp : 0;
+  };
+  // a character of a word (a name, a sheet, a reference): ASCII letters, digits, _ and ., their full-width forms, and
+  // other characters past ASCII but the full-width marks and the ideographic space
+  auto word_len = [&](size_t i) -> size_t {
+    const unsigned char b0 = static_cast<unsigned char>(text[i]);
+    if (b0 < 0x80) return std::isalnum(b0) || b0 == '_' || b0 == '.' ? 1 : 0;
+    if (const uint32_t cp = full_at(i)) {
+      const char half = static_cast<char>(cp - 0xFEE0);
+      return std::isalnum(static_cast<unsigned char>(half)) || half == '_' ? 3 : 0;
+    }
+    if (b0 == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') return 0;
+    const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    return std::min(n, text.size() - i);
+  };
   std::string out;
   out.reserve(text.size());
-  bool quoted = false;
-  for (size_t i = 0; i < text.size(); ++i) {
-    const unsigned char b0 = static_cast<unsigned char>(text[i]);
-    if (!quoted && b0 == 0xEF && i + 2 < text.size()) {
-      const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
-      if (cp >= 0xFF01 && cp <= 0xFF5E) {
-        const char half = static_cast<char>(cp - 0xFEE0);
-        out += half;
-        if (half == '"') quoted = true;
-        i += 2;
+  char quote = 0;      // the text or sheet name being read: " or '
+  bool full_quote = false;  // the text was opened by a full-width quote, which closes it too (=A1&\uff02AB\uff02)
+  for (size_t i = 0; i < text.size();) {
+    if (quote) {
+      if (quote == '"' && full_quote && full_at(i) == 0xFF02) {
+        out += '"';
+        quote = 0;
+        i += 3;
         continue;
       }
-    }
-    if (!quoted && b0 == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') {  // ideographic space
-      out += ' ';
-      i += 2;
+      if (text[i] == quote) quote = 0;
+      out += text[i++];
       continue;
     }
-    if (text[i] == '"') quoted = !quoted;
-    out += text[i];
+    if (text[i] == '"' || text[i] == '\'') {
+      quote = text[i];
+      full_quote = false;
+      out += text[i++];
+      continue;
+    }
+    // a word: kept as typed when it names something (a sheet named in full-width digits, a defined name), else folded
+    if (size_t n = word_len(i); n > 0) {
+      size_t j = i;
+      bool has_full = false;
+      while (j < text.size() && (n = word_len(j)) > 0) {
+        has_full = has_full || full_at(j) != 0;
+        j += n;
+      }
+      const std::string_view w = text.substr(i, j - i);
+      if (has_full && is_name && is_name(w)) {
+        out.append(w);
+      } else {
+        for (size_t k = i; k < j;) {
+          if (const uint32_t cp = full_at(k)) {
+            out += static_cast<char>(cp - 0xFEE0);
+            k += 3;
+          } else {
+            out += text[k++];
+          }
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (const uint32_t cp = full_at(i)) {
+      const char half = static_cast<char>(cp - 0xFEE0);
+      // a full-width # stays: an error value typed in full-width is no error value (Excel 16 refuses the formula,
+      // measured 2026-12-12, finder f27-16)
+      if (half == '#') {
+        out.append(text.substr(i, 3));
+        i += 3;
+        continue;
+      }
+      out += half;
+      if (half == '"' || half == '\'') {
+        quote = half;
+        full_quote = half == '"';
+      }
+      i += 3;
+      continue;
+    }
+    if (static_cast<unsigned char>(text[i]) == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') {  // ideographic space
+      out += ' ';
+      i += 3;
+      continue;
+    }
+    out += text[i++];
   }
   return out;
 }

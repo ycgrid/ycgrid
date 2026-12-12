@@ -966,6 +966,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A value derived under a cell's format (precision as displayed rounds a result to what it shows) is derived again
   when the format changes, in the step and in its Undo and Redo (`CalculateUnderNewFormats`): a spilled value kept
   the old rounding until a reopen calculated the array again (doc_fuzz --xlsx --gaps seed 24006751937).
+- What a person's action leaves out is left out on the person's path, never in the shared primitive: a protected
+  sheet's hidden formula copied off it is its value (Excel 16, measured), done in `CopyShown` (Ctrl+C, Range.Copy),
+  since `Copy` also serves a sort, the fills and the tables, which would have lost the formulas they move (finder
+  f26-16). So does printing: the blank pages after the last one that prints something are dropped by the print paths
+  (`TrimTrailingBlankPages`), not by `LayoutPages`, which the Page Layout view draws and types into (finder f28-3).
 - What only one path does goes where that path is, not where every path meets: a formula entered on a sheet whose
   calculation is off shows 0, and that 0 set in `RegisterFormulaCell` (Undo, moves, copies and inserts register
   formulas too) made Undo there show 0 (doc_fuzz --gaps 700022). Ask which paths reach the shared code first.
@@ -1454,6 +1459,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formula language reads a union only inside parentheses: every place that shows a Refers To goes through
   `engine::ShownNameUnion` (the Name Manager and Paste List showed the kept pairs), and a formula that uses the name
   reads it as its areas (`SUM(U)`, `AREAS(U)`), never as one value (#VALUE!).
+- A value files already store keeps its meaning: PageSetup's first page number 0 is Automatic in every saved .ycg, so
+  the 0 a person sets (Excel prints Page 0) is a value no file holds (`model::kFirstPageZero`), read through one helper
+  (`FirstPageOf`), never a new reading of the old 0 (finder f28-4).
 - A reader of a file format never allocates what the file says (a ZIP entry's uncompressed size, a chunk's length)
   without a cap, does its offset arithmetic in 64 bits, and every importer (`ImportXlsx`, `ImportCsv`, `LoadYcg`) is
   called inside `try` in `OpenWorkbook`: a crafted file is an error message, not the end of YCGrid. Sizes multiplied
@@ -1515,6 +1523,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
 - A command that finds nothing to change is still a step when Excel makes one: a sort of lines already in order leaves an Undo step in Excel 16 (measured 2026-11-16, `Undo` enabled after sorting 1, 2, 3), and YCGrid's made none, so the next Ctrl+Z took back the edit before it (`NoteRegion` over the sorted range). Measure whether Excel's no-op leaves a step before skipping it. And measure it in more than one place, not only first on a fresh list: an empty entry on an empty cell is no step outside the used range and a step of its own inside it (F2, Enter on F1 after 7 typed in F3; Ctrl+Z took the typing back, key_diff seed 7940). Taken as "a step right after typing" from the first cases, the rule failed the next four.
+- Text folded before it is read (a formula typed in full-width, `FoldFullWidthFormula`) asks what each word names
+  first: a sheet, a defined name or a table spelled in full-width keeps its characters, as Excel 16 keeps them
+  (measured), and a quoted sheet name is never folded. Folded blind, `='1 month'!A1` with a full-width 1 was #REF! and
+  a full-width defined name #NAME? (finder f27-15, from the fix for f27-1). A rule that rewrites text a person typed
+  is measured on names in that text too, and the same fold is applied where the name is checked (`ValidateName`).
 - A copy-on-write table is read and changed in separate statements: `wb_.formulas->Share(InternFormula(x))` reads the `->` first, InternFormula copies the table a snapshot shares and appends there, and the lookup in the old table finds nothing (a sorted formula was pasted as its value, only in a running YCGrid, whose frames hold snapshots). A unit test of such code holds a copy of the workbook first (`const model::Workbook snapshot = t.d.wb();`); `check_lessons.py` (`cow-order`) fails on the pattern.
 - Arithmetic reads its operands left to right, each as a number: `="Qty"*#REF!` is #VALUE! (Excel 16, measured), the left text failing before the right side's error; `&` and comparisons give the first error.
 - An importer decides once what may become a formula (`ImportCsv`: `=` and whatever `LooksLikeFormula` takes stay
@@ -1605,6 +1618,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's
   weekend): one shared reader for all of them gave 1,400 date formulas 67 differences from Excel.
+- So is what a 3D reference makes (`Refuses3D`, `Refuses3DRef` in eval.cpp): the first six functions measured said
+  #VALUE!, and every criteria, lookup and place function left off the list answered from the first sheet, SORT and
+  UNIQUE #REF! in Excel (finder f32-2). A rule found for some functions of a family is measured over the whole family
+  the day it is written, as is what an error where a range goes makes (COUNTIF over INDIRECT of a missing sheet is
+  #REF!, it counted 0; finder f32-10).
 - So is what an error inside a range argument makes (measured 2026-12-10, feature walks f6-2, f6-3): PERCENTILE,
   QUARTILE, CORREL, SLOPE, COVAR, F.TEST, T.TEST, PROB give that error, LINEST, TREND, LOGEST, GROWTH and IRR give
   #VALUE!, NPV and MIRR pass it on, and text, logicals and blanks there are skipped: a reader that keeps only

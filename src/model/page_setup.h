@@ -25,7 +25,7 @@ struct PageSetup {
   uint32_t title_r0 = 0, title_r1 = 0, title_c0 = 0, title_c1 = 0;
   bool gridlines = false, headings = false, center_h = false, center_v = false, black_and_white = false;
   bool over_then_down = false;  // page order (default: down, then over)
-  int first_page_number = 0;    // 0 = automatic (1)
+  int first_page_number = 0;    // 0 = automatic (1); kFirstPageZero = 0 itself (FirstPageOf reads it)
   std::string header_left, header_center, header_right, footer_left, footer_center, footer_right;  // with &P, &N, &D, &T, &F, &A codes
   // Header/Footer: Different first page / Different odd and even pages (their own six texts: left, center, right header,
   // then footer), Scale with document and Align with page margins (stored negated: the old default stays)
@@ -55,6 +55,14 @@ struct PageSetup {
 
   bool operator==(const PageSetup&) const = default;
 };
+
+// FirstPageNumber 0 as set (0 itself means Automatic in files): Excel prints Page 0, and negative numbers as given
+// (Excel 16, measured 2026-12-12, finder f28-4 numbered such pages from 1)
+constexpr int kFirstPageZero = -2147483647 - 1;
+// the number the first printed page shows
+inline int FirstPageOf(const PageSetup& ps) {
+  return ps.first_page_number == kFirstPageZero ? 0 : ps.first_page_number == 0 ? 1 : ps.first_page_number;
+}
 
 // the header / footer text a page prints (which: 0-2 header left / center / right, 3-5 footer): page_index counts the
 // sheet's pages from 0, page_number is the number printed on it (odd / even pages)

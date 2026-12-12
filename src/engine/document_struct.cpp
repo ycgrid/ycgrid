@@ -573,6 +573,144 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
         }
         v = std::move(out);
       }
+      // whole rows or columns inserted or deleted inside a rule whose formula reads other lines relative to each cell
+      // (=A1>A2, the row below) split it the same way: the lines whose moved formula reads other cells than the rule's
+      // own (the row above the insertion, a moved row reading above it) become rules of their own (Excel 16, measured
+      // 2026-12-12: =A1>A2 over A1:A6, Rows(4).Insert, is =A1>A2 over A1:A2,A5:A7 and =A3>A5 over A3:A4;
+      // Rows(4).Delete =A1>A2 over A1:A2,A4:A5 and =A3>#REF! over A3; finder f24-3 kept one rule)
+      if (!band && sid == sheet) {
+        const int64_t end = delta > 0 ? int64_t{at} : int64_t{at} - delta;  // the first line that moves, before
+        std::vector<model::CfRule> out;
+        for (const model::CfRule& r : v) {
+          out.push_back(r);
+          if (r.ranges.size() != 1) continue;
+          const Rect g = r.ranges[0];
+          const int64_t lo = rows ? g.r0 : g.c0, hi = rows ? g.r1 : g.c1;
+          const core::CellPos base{g.r0, g.c0};
+          const int64_t b = rows ? g.r0 : g.c0;
+          // how far along the shift the formulas read from each cell, before and after it
+          int64_t ahead = 0, behind = 0;
+          std::vector<std::pair<bool, formula::Node>> parsed;  // (starts with =, the formula)
+          bool readable = true;
+          model::CfRule probe = r;
+          model::ForEachCfRefText(probe, [&](std::string& text) {
+            std::string_view tv = text;
+            const bool eq = !tv.empty() && tv[0] == '=';
+            if (eq) tv.remove_prefix(1);
+            formula::ParseResult pr = formula::Parse(tv, base, this);
+            if (!pr.ok) {
+              readable = readable && text.empty();
+              return;
+            }
+            formula::ForEachRef(pr.root, [&](formula::RefSpec& x) {
+              if (static_cast<uint32_t>(x.TargetSheet(static_cast<int32_t>(sid))) != sheet) return;
+              if (rows ? x.whole_cols : x.whole_rows) return;
+              const auto see = [&](const auto& e) {
+                if (e.abs) return;
+                const int64_t d = e.Resolve(static_cast<uint32_t>(b)) - b;
+                ahead = std::max(ahead, d);
+                behind = std::min(behind, d);
+              };
+              see(rows ? x.r0 : x.c0);
+              if (x.is_range) see(rows ? x.r1 : x.c1);
+            });
+            parsed.emplace_back(eq, std::move(pr.root));
+          });
+          if (!readable || parsed.empty() || (ahead == 0 && behind == 0)) continue;
+          ahead = std::min<int64_t>(ahead, 256);
+          behind = std::max<int64_t>(behind, -256);
+          // the lines whose formulas may read across the change: before it reading at or past it, moved ones reading
+          // before it
+          std::vector<int64_t> lines;
+          for (int64_t l = std::max(lo, int64_t{at} - ahead); l <= std::min(hi, int64_t{at} - 1); ++l) lines.push_back(l);
+          for (int64_t l = std::max(lo, end); l <= std::min(hi, end - behind - 1); ++l) lines.push_back(l);
+          if (lines.empty()) continue;
+          // a line's formulas after the move, in R1C1 at its new place: lines alike are one rule
+          auto key_of = [&](int64_t l) {
+            const core::CellPos oo = rows ? core::CellPos{static_cast<uint32_t>(l), g.c0} : core::CellPos{g.r0, static_cast<uint32_t>(l)};
+            core::CellPos no = oo;
+            if (l >= end) (rows ? no.row : no.col) = static_cast<uint32_t>(l + delta);
+            std::string k;
+            for (const auto& one : parsed) {
+              formula::Node copy = one.second;
+              AdjustAst(copy, sid, oo, no, sp);
+              k += formula::ToR1C1(copy, no, this);
+              k += '\n';
+            }
+            return k;
+          };
+          // the rule's own formulas: those of a line the change doesn't reach
+          int64_t plain = -1;
+          for (int64_t l = lo; l <= hi && plain < 0; ++l) {
+            if ((l >= int64_t{at} && l < end) || std::find(lines.begin(), lines.end(), l) != lines.end()) continue;
+            plain = l;
+          }
+          const std::string own = plain >= 0 ? key_of(plain) : std::string();
+          std::vector<std::pair<std::string, std::vector<int64_t>>> groups;  // a part: its key and its lines
+          std::vector<int64_t> away;  // the lines that leave the rule
+          for (const int64_t l : lines) {
+            const std::string k = key_of(l);
+            if (k == own) continue;
+            away.push_back(l);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& gp) { return gp.first == k; });
+            if (it == groups.end()) groups.push_back({k, {l}});
+            else it->second.push_back(l);
+          }
+          if (away.empty() || (plain < 0 && groups.size() < 2)) continue;
+          auto line_rect = [&](int64_t l0, int64_t l1) {
+            Rect x = g;
+            (rows ? x.r0 : x.c0) = static_cast<uint32_t>(l0);
+            (rows ? x.r1 : x.c1) = static_cast<uint32_t>(l1);
+            return x;
+          };
+          // the runs of lines, as ranges
+          auto runs = [&](std::vector<int64_t> ls) {
+            std::sort(ls.begin(), ls.end());
+            std::vector<Rect> rs;
+            for (size_t i = 0; i < ls.size();) {
+              size_t j = i;
+              while (j + 1 < ls.size() && ls[j + 1] == ls[j] + 1) ++j;
+              rs.push_back(line_rect(ls[i], ls[j]));
+              i = j + 1;
+            }
+            return rs;
+          };
+          // a part's formulas written for its own first cell, as the rule reads them there
+          auto rebase = [&](model::CfRule& part) {
+            const core::CellPos now{part.ranges[0].r0, part.ranges[0].c0};
+            if (now == base) return;
+            model::ForEachCfRefText(part, [&](std::string& text) {
+              std::string_view tv = text;
+              const bool eq = !tv.empty() && tv[0] == '=';
+              if (eq) tv.remove_prefix(1);
+              formula::ParseResult pr = formula::Parse(tv, base, this);
+              if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, now, this);
+            });
+          };
+          std::sort(away.begin(), away.end());
+          model::CfRule kept = r;
+          kept.ranges.clear();
+          int64_t from = lo;
+          for (const int64_t l : away) {
+            if (l > from) kept.ranges.push_back(line_rect(from, l - 1));
+            from = l + 1;
+          }
+          if (from <= hi) kept.ranges.push_back(line_rect(from, hi));
+          out.pop_back();
+          if (!kept.ranges.empty()) {
+            rebase(kept);
+            out.push_back(std::move(kept));
+          }
+          for (auto& gp : groups) {
+            model::CfRule part = r;
+            part.ranges = runs(gp.second);
+            rebase(part);
+            out.push_back(std::move(part));
+          }
+          any = true;
+        }
+        v = std::move(out);
+      }
       for (auto& r : v) {
         core::CellPos no;
         if (r.ranges.empty() || !new_base(r.ranges.front(), &no)) continue;

@@ -3072,6 +3072,12 @@ class Workbook:
         elif FileFormat is not None and int(FileFormat) in (6, 62) and not path.lower().endswith(".csv"):
             path += ".csv"  # xlCSV / xlCSVUTF8
         p = {"path": path}
+        # xlText (and its Windows / MS-DOS forms) is tab-separated, xlUnicodeText tab-separated UTF-16 (Excel 16,
+        # measured 2026-12-12, finder f27-12)
+        if FileFormat is not None and int(FileFormat) in (-4158, 20, 21, 42):
+            if not path.lower().endswith((".txt", ".tsv", ".csv")):
+                path += ".txt"
+            p = {"path": path, "text_format": "unicode" if int(FileFormat) == 42 else "tab"}
         if Password is not None:
             p["password"] = str(Password)
         if not self._before_save(False):
@@ -3337,6 +3343,10 @@ def _decode_text(raw: bytes, origin=None) -> str:
     xlMacintosh), or a byte order mark, UTF-8, else the system's code page."""
     codecs = {xlWindows: "mbcs", xlMSDOS: "oem", xlMacintosh: "mac-roman", 65001: "utf-8", 1200: "utf-16-le",
               1201: "utf-16-be", 65000: "utf-7"}
+    # a UTF-16 byte order mark decides whatever the Origin, and goes (Excel 16, measured 2026-12-12, finder f27-14:
+    # Origin 950 or 65001 read a Unicode Text file as broken characters and NULs, 1200 kept the mark as text)
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
     if origin is not None:
         o = int(origin)
         name = codecs.get(o, f"cp{o}")
@@ -3495,9 +3505,23 @@ class _SheetGroup:
             s.Delete()
 
     def Move(self, Before=None, After=None):  # noqa: N802,N803
-        for s in self._sheets:
-            s.Move(Before=Before) if Before is not None else s.Move(After=After)
-            After = None if Before is not None else s
+        # moved one by one in the order that never takes one past another of the set: rightward from the last, leftward
+        # from the first, so a 3D reference between two of them keeps its ends (Excel 16, measured 2026-12-12, finder
+        # f32-5: =SUM(Feb:Mar!B2) became =SUM(Mar!B2) after Sheets(Array("Feb", "Mar")).Move After:=Apr)
+        sheets = list(self._sheets)
+        target = Before if Before is not None else After
+        rightward = target is not None and all(target.Index > s.Index for s in sheets)
+        if rightward and Before is not None:
+            for s in reversed(sheets):
+                s.Move(Before=Before)
+                Before = s
+        elif rightward:
+            for s in reversed(sheets):
+                s.Move(After=After)
+        else:
+            for s in sheets:
+                s.Move(Before=Before) if Before is not None else s.Move(After=After)
+                After = None if Before is not None else s
 
     def Copy(self, Before=None, After=None):  # noqa: N802,N803
         """The sheets copied together, side by side: each copy's formulas and names that read another sheet of the set
@@ -3607,10 +3631,21 @@ class _AllowEditRange:
     def Title(self):  # noqa: N802
         return self._all()[self._index][0]
 
+    @Title.setter
+    def Title(self, v):  # noqa: N802
+        # refused while the sheet is protected, as Excel's (finder f26-8)
+        rs = self._all()
+        rs[self._index][0] = str(v)
+        _rq("protect.ranges", sheet=self._sheet, ranges=rs)
+
     @property
     def Range(self):  # noqa: N802
         r = self._all()[self._index]
         return Range._from(self._sheet, [tuple(r[1:5])])
+
+    def Unprotect(self, Password=None):  # noqa: N802,N803
+        """Opens the range for the session with its password, as typing the password at one of its cells does."""
+        _rq("protect.unlock_range", sheet=self._sheet, index=self._index, password=str(Password or ""))
 
     def ChangePassword(self, Password):  # noqa: N802,N803
         rs = self._all()
@@ -3715,6 +3750,9 @@ class _AllowEditRanges:
 
     def Add(self, Title, Range, Password=None):  # noqa: N802,N803
         """A range users may edit while the sheet is protected (Password: asked for before the first change)."""
+        # a title of 1 to 255 characters and a password of at most 255 (Excel 16, measured 2026-12-12, finder f26-18)
+        if not 1 <= len(str(Title)) <= 255 or (Password is not None and len(str(Password)) > 255):
+            raise ApplicationDefinedError("The title must have 1 to 255 characters and the password at most 255")
         rng = Range if not isinstance(Range, str) else _make_range(self._sheet, Range, None)
         a = rng._a
         rs = self._all()
@@ -5792,8 +5830,13 @@ class _PivotCacheObj:
         co.Chart.SetSourceData(pt.TableRange1)
         return co
 
-    def CreatePivotTable(self, TableDestination, TableName=None, ReadData=True, DefaultVersion=None):  # noqa: N802,N803
-        """A new PivotTable at TableDestination (a Range or an address such as "Sheet2!R3C1" / "Sheet2!A3")."""
+    def CreatePivotTable(self, TableDestination=None, TableName=None, ReadData=True, DefaultVersion=None):  # noqa: N802,N803
+        """A new PivotTable at TableDestination (a Range or an address such as "Sheet2!R3C1" / "Sheet2!A3"); left out or
+        empty, on a new sheet added before the active one, at its A3."""
+        if TableDestination is None or (not isinstance(TableDestination, Range) and str(TableDestination).strip() == ""):
+            # Excel's "new worksheet" (measured 2026-12-12, finder f26-15: the report went over its own source at A1);
+            # refused under workbook structure protection, as adding the sheet is
+            TableDestination = Worksheets.Add().Range("A3")
         if isinstance(TableDestination, Range):
             sheet = TableDestination._sheet
             dest = TableDestination.Address(External="sheet")
@@ -5817,6 +5860,17 @@ class _PivotCacheObj:
             self._pt.RefreshTable()
         else:
             _rq("pivot.refresh_all")
+
+
+def _page_value(v, allowed, what):
+    """A PageSetup value Excel takes, as an int; else Excel's error."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise ApplicationDefinedError(f"Unable to set the {what} property of the PageSetup class") from None
+    if n not in allowed:
+        raise ApplicationDefinedError(f"Unable to set the {what} property of the PageSetup class")
+    return n
 
 
 def _source_a1(text) -> str:
@@ -6530,8 +6584,11 @@ class _PageSetup:
 
         return property(g, s)
 
-    Orientation = _prop("landscape", lambda v: xlLandscape if v else xlPortrait, lambda v: int(v) == xlLandscape)
-    PaperSize = _prop("paper", int, int)
+    # a value Excel refuses raises, the setting left as it was (Excel 16, measured 2026-12-12, finder f28-5: Orientation 3,
+    # PaperSize 999, Order 5 and PrintErrors 9 were stored or clamped)
+    Orientation = _prop("landscape", lambda v: xlLandscape if v else xlPortrait,
+                        lambda v: _page_value(v, (xlPortrait, xlLandscape), "Orientation") == xlLandscape)
+    PaperSize = _prop("paper", int, lambda v: _page_value(v, range(1, 257), "PaperSize"))
     LeftMargin = _prop("left", float, float)
     RightMargin = _prop("right", float, float)
     TopMargin = _prop("top", float, float)
@@ -6543,8 +6600,11 @@ class _PageSetup:
     CenterHorizontally = _prop("center_h", bool, bool)
     CenterVertically = _prop("center_v", bool, bool)
     BlackAndWhite = _prop("black_and_white", bool, bool)
-    Order = _prop("over_then_down", lambda v: xlOverThenDown if v else xlDownThenOver, lambda v: int(v) == xlOverThenDown)
-    FirstPageNumber = _prop("first_page_number", lambda v: v if v > 0 else xlAutomatic, lambda v: 0 if int(v) == xlAutomatic else int(v))
+    Order = _prop("over_then_down", lambda v: xlOverThenDown if v else xlDownThenOver,
+                  lambda v: _page_value(v, (xlDownThenOver, xlOverThenDown), "Order") == xlOverThenDown)
+    # 0 itself is kept apart from Automatic (Excel prints Page 0; finder f28-4), as -2147483648 in the file
+    FirstPageNumber = _prop("first_page_number", lambda v: xlAutomatic if v == 0 else 0 if v == -2147483648 else v,
+                            lambda v: 0 if int(v) == xlAutomatic else -2147483648 if int(v) == 0 else int(v))
     LeftHeader = _prop("header_left", str, str)
     CenterHeader = _prop("header_center", str, str)
     RightHeader = _prop("header_right", str, str)
@@ -6554,7 +6614,7 @@ class _PageSetup:
     PrintArea = _prop("print_area", lambda v: _print_area_text(v), lambda v: _print_ref(v))
     PrintComments = _prop("print_comments", lambda v: {0: xlPrintNoComments, 1: xlPrintSheetEnd, 2: xlPrintInPlace}[int(v)],
                           lambda v: {xlPrintNoComments: 0, xlPrintSheetEnd: 1, xlPrintInPlace: 2}[int(v)])
-    PrintErrors = _prop("print_errors", int, int)
+    PrintErrors = _prop("print_errors", int, lambda v: _page_value(v, range(0, 4), "PrintErrors"))
     Draft = _prop("draft", bool, bool)
     PrintTitleRows = _prop("title_rows", lambda v: v or "", lambda v: _print_ref(v))
     PrintTitleColumns = _prop("title_cols", lambda v: v or "", lambda v: _print_ref(v))
@@ -6589,6 +6649,8 @@ class _PageSetup:
 
     @Zoom.setter
     def Zoom(self, v):  # noqa: N802
+        if not (v is False or v is None):
+            _page_value(v, range(10, 401), "Zoom")
         self._set(zoom=0 if v is False or v is None else int(v))
 
     @property
@@ -6598,6 +6660,9 @@ class _PageSetup:
 
     @FitToPagesWide.setter
     def FitToPagesWide(self, v):  # noqa: N802
+        # (0 is VBA's False, what recorded macros write: automatic; a negative number is refused)
+        if not (v is False or v is None or v == 0):
+            _page_value(v, range(1, 32768), "FitToPagesWide")
         self._set(fit_wide=0 if v is False or v is None else int(v))
 
     @property
@@ -6607,6 +6672,9 @@ class _PageSetup:
 
     @FitToPagesTall.setter
     def FitToPagesTall(self, v):  # noqa: N802
+        # (0 is VBA's False, what recorded macros write: automatic; a negative number is refused)
+        if not (v is False or v is None or v == 0):
+            _page_value(v, range(1, 32768), "FitToPagesTall")
         self._set(fit_tall=0 if v is False or v is None else int(v))
 
     @property
@@ -7570,8 +7638,16 @@ class Worksheet:
 
     def ExportAsFixedFormat(self, Type=0, Filename=None, Quality=0, IncludeDocProperties=True, IgnorePrintAreas=False, From=None, To=None,  # noqa: N802,N803
                             OpenAfterPublish=False, FixedFormatExtClassPtr=None):
-        """Save the sheet as PDF with its page setup (Type=xlTypePDF); returns the file's full path."""
-        return _export_pdf([self._id], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish)
+        """Save the sheet as PDF with its page setup (Type=xlTypePDF); returns the file's full path. A sheet grouped with
+        others exports the group into one file (Excel 16, measured 2026-12-12, finder f28-12: the active sheet alone)."""
+        ids = [self._id]
+        try:
+            group = [int(i) for i in _rq("cells.group_get")]
+            if self._id in group and len(group) > 1:
+                ids = [s["id"] for s in _sheets_info() if s["id"] in group]  # in the workbook's order
+        except Exception:  # noqa: BLE001 - no window to ask: this sheet
+            pass
+        return _export_pdf(ids, Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish)
 
     def ClearArrows(self):  # noqa: N802
         """Remove the tracer arrows of formula auditing."""
@@ -7585,6 +7661,9 @@ class Worksheet:
         """Protect the sheet: locked cells (Range.Locked) can't be changed. UserInterfaceOnly=True still lets Python change it.
         Contents=False leaves the cells unprotected, as Excel 16 (measured 2026-12-10: ProtectContents False, writes taken;
         feature walk f9-2); YCGrid doesn't protect drawing objects or scenarios without the cells (excel-parity-backlog)."""
+        # a password over 255 characters is refused, the sheet left as it was (Excel 16, measured 2026-12-12, finder f26-18)
+        if Password is not None and len(str(Password)) > 255:
+            raise ApplicationDefinedError("A password can have at most 255 characters")
         if not Contents:
             return
         flags = {"format_cells": AllowFormattingCells, "format_columns": AllowFormattingColumns, "format_rows": AllowFormattingRows,
@@ -9857,6 +9936,21 @@ class Range:
             _rq("ui.copy", sheet=self._sheet, rect=list(self._a), cut=True)
             return
         d = Destination._a
+        # a destination smaller than the cut grows to its size only over empty cells; over cells that hold something the cut
+        # is refused and nothing moves (Excel 16, measured 2026-12-12, finder f28-10: Rows("2:3").Cut(Rows(10)) wrote over
+        # A11)
+        a = self._a
+        h, w = a[2] - a[0], a[3] - a[1]
+        if (d[2] - d[0], d[3] - d[1]) != (0, 0) and (h > d[2] - d[0] or w > d[3] - d[1]):
+            extra = []
+            if h > d[2] - d[0]:
+                extra.append((d[2] + 1, d[1], d[0] + h, d[1] + w))
+            if w > d[3] - d[1]:
+                extra.append((d[0], d[3] + 1, d[0] + h, d[1] + w))
+            for e in extra:
+                if Application.WorksheetFunction.CountA(Range._from(Destination._sheet, [e])):
+                    raise ApplicationDefinedError("You can't paste this here because the Cut area and paste area aren't the same size. "
+                                                  "Select just one cell in the paste area or an area that's the same size, and try pasting again.")
         _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=True)
 
     def PasteSpecial(self, Paste=None, Operation=None, SkipBlanks=False, Transpose=False):  # noqa: N802,N803
@@ -14036,16 +14130,19 @@ class _Note:
         self._sheet, self._r, self._c, self._d = sheet, r, c, data
 
     def Text(self, Text=None, Start=None, Overwrite=False):  # noqa: N802,N803
-        """The note's text; Text(t) replaces it, Text(t, Start) puts t at character Start (1-based): inserted, or written
-        over the characters there with Overwrite=True, as Excel's Comment.Text."""
+        """The note's text; Text(t) replaces it, Text(t, Start) replaces the text from character Start (1-based) on, as
+        Excel 16's Comment.Text does (measured 2026-12-12, finder f31-6: Text("Q", 3) of "abcdef" is "abQ"; Overwrite:=True
+        raises there)."""
         if Text is None:
             return self._d["text"]
         new = str(Text)
         if Start is not None:
+            if Overwrite:
+                raise ApplicationDefinedError("Application-defined or object-defined error")
             n = _rq("note.get", sheet=self._sheet, row=self._r, col=self._c)
             cur = (n or {}).get("text", self._d["text"]) or ""
             i = min(max(int(Start) - 1, 0), len(cur))
-            new = cur[:i] + new + (cur[i + len(new):] if Overwrite else cur[i:])
+            new = cur[:i] + new
         _rq("note.set", sheet=self._sheet, row=self._r, col=self._c, text=new)
         self._d["text"] = new
         return new
@@ -14156,14 +14253,29 @@ class _NoteTextFrame:
         self._n = note
 
     def Characters(self, Start=None, Length=None):  # noqa: N802,N803
+        """The note's text, or a part of it (1-based Start, Length to the end when left out; finder f31-1)."""
         n = self._n
+
+        def span(text):
+            if Start is None and Length is None:
+                return 0, len(text)
+            a = min(len(text), max(1, int(Start or 1)) - 1)
+            return a, len(text) if Length is None else min(len(text), a + max(0, int(Length)))
 
         class _Chars:
             Font = _NoteFont(n)
 
             @property
             def Text(self):  # noqa: N802
-                return n.Text()
+                text = n.Text()
+                a, b = span(text)
+                return text[a:b]
+
+            @Text.setter
+            def Text(self, v):  # noqa: N802
+                text = n.Text()
+                a, b = span(text)
+                n.Text(text[:a] + str(v) + text[b:])
 
         return _Chars()
 

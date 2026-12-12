@@ -1175,9 +1175,11 @@ void RegisterCommands(AppState& s) {
   };
   add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
-    const uint32_t sheet = s.focus_sheet;
+    const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);  // grouped sheets too (Excel 16, measured: finder f17-32)
     s.engine->PostUser(TR("Hide Rows"), [=](Document& d) {
-      for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      for (const uint32_t sheet : group) {
+        for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      }
     });
     collapse_if_all(areas, true);
   };

@@ -9,6 +9,7 @@
 #include "model/sheet.h"
 #include "model/table.h"
 #include "model/workbook.h"
+#include "formula/collate.h"
 #include "formula/datetime.h"
 #include "formula/eval.h"
 #include "formula/functions.h"
@@ -132,7 +133,9 @@ bool ItemLess(const Value& a, const Value& b, bool custom) {
         if (ka != kb) return ka < kb;
       }
     }
-    return la < lb;
+    // in the order Sort and < give text, Chinese by strokes (Excel 16, measured 2026-12-12, finder f27-13 ordered
+    // labels by code point)
+    return formula::CollateLowered(la, lb) < 0;
   }
   if (ra == 2) return !a.boolean() && b.boolean();
   return false;

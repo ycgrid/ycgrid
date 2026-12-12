@@ -174,7 +174,7 @@ class _CfInterior:
         if v is None:
             return
         if int(v) == -4142:
-            self._fc._set(fill=None)
+            self._fc._set(fill_none=True)  # No Color: the cell's own fill doesn't show where the rule is true
         elif int(v) != -4105:  # (xlColorIndexAutomatic: no fill of the rule's own)
             self._fc._set(fill=_palette_bgr(v))
 
@@ -194,7 +194,10 @@ class _CfInterior:
     @Pattern.setter
     def Pattern(self, v):  # noqa: N802
         v = int(v)
-        self._fc._set(pattern=None if v in (-4142, 1) else _CfInterior._PATTERNS.get(v, 0))
+        if v == -4142:  # No Color (Excel 16, measured 2026-12-12, finder f24-5)
+            self._fc._set(pattern=None, fill_none=True)
+            return
+        self._fc._set(pattern=None if v == 1 else _CfInterior._PATTERNS.get(v, 0))
 
     @property
     def PatternColor(self):  # noqa: N802

@@ -402,6 +402,20 @@ TEST_CASE("finder f19-13: a locale tag's AM / PM marker and day names") {
   CHECK(FormatValue(v, "[$-804]dddd").text == "\346\230\237\346\234\237\344\270\200");
 }
 
+TEST_CASE("finder f27-3: [DBNum3]General reads the number out in full-width digits") {
+  // Excel 16 (measured 2026-12-12): [DBNum1]'s reading with each Chinese digit written full-width
+  CHECK(F(1234, "[DBNum3]General") == "１千２百３十４");
+  CHECK(F(-56.789, "[DBNum3]General") == "-５十６.７８９");
+  CHECK(F(100000, "[DBNum3]General") == "１十萬");
+  CHECK(F(1010, "[DBNum3]General") == "１千０１十");
+  CHECK(F(10, "[DBNum3]General") == "１十");
+  CHECK(F(100.05, "[DBNum3]General") == "１百.０５");
+  CHECK(F(12345678, "[DBNum3]General") == "１千２百３十４萬５千６百７十８");
+  CHECK(F(0, "[DBNum3]General") == "０");
+  CHECK(F(0.5, "[DBNum3]General") == "０.５");
+  CHECK(F(1234, "[DBNum3]0") == "１２３４");
+}
+
 TEST_CASE("finder f27-4: a [DBNum] code with a percent, an exponent or a fraction is refused") {
   // Excel 16 (measured 2026-12-12)
   using yc::formula::ValidFormatCode;

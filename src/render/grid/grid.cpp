@@ -1753,7 +1753,7 @@ std::vector<Rect> AreasInExcelOrder(const Selection& sel) {
   return out;
 }
 
-void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab) {
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab, const std::function<bool(uint32_t, uint32_t)>& unlocked) {
   // every row or every column hidden: no cell to land on, Enter and Tab leave the active cell where it is (Excel
   // 16, measured: also right after an entry)
   if (dir < 1 || dir > 4 || sheet.rows->Offset(sheet.row_limit) == 0 || sheet.cols->Offset(sheet.col_limit) == 0) return;
@@ -1896,7 +1896,12 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     // area decides, not the selection's mode: F:F beside F2:G3 merged and selected is cells of several kinds, and
     // Enter from F1 still goes to F4 (measured, tests.test_excel_keys case 2940)
     const bool a_whole = (a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1);
-    if (dm.r0 == r && dm.c0 == c && (!cut || !a_whole) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
+    // a protected sheet: its unlocked cells only (Excel 16, measured by keys 2026-12-12, finder f17-19: Tab in B5:E5 with
+    // only B5 unlocked stays at B5; within A1:D6 from B2 it goes to B3)
+    if (dm.r0 == r && dm.c0 == c && (!cut || !a_whole) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c) &&
+        (!unlocked || unlocked(static_cast<uint32_t>(r), static_cast<uint32_t>(c)))) {
+      break;
+    }
     // whole columns (rows) land in it and leave it for the cell under it (to its right), whichever way the step goes:
     // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
     // keys 2026-12-07, key_diff seed 7936). Whole rows stepped back pass it over instead: Shift+Tab or Shift+Enter from
@@ -1908,6 +1913,7 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
       break;
     }
   }
+  if (unlocked && !unlocked(static_cast<uint32_t>(r), static_cast<uint32_t>(c))) return;  // (no unlocked cell reached)
   sel.act_r = static_cast<uint32_t>(r);
   sel.act_c = static_cast<uint32_t>(c);
   EnsureVisible(sheet, view, sel.act_r, sel.act_c);
@@ -4483,7 +4489,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     // Enter / Tab: move the active cell within the selection (a multi-cell selection is kept)
     auto move_in_selection = [&](int dir, bool tab) {
-      StepInSelection(sheet, view, dir, tab);
+      StepInSelection(sheet, view, dir, tab, tab ? opt.unlocked : std::function<bool(uint32_t, uint32_t)>{});
       act.selection_changed = true;
     };
     // Enter with Ctrl or Alt moves nothing outside an entry (Excel 16, measured: Ctrl+Enter, Alt+Enter, Ctrl+Shift+Enter)

@@ -43,12 +43,13 @@ uint32_t Document::AddShape(uint32_t sheet, model::ShapeObj sh) {
   return id;
 }
 
-bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn) {
+bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn, bool unguarded) {
   // read-only mode: no shape moves or changes, locked or not (a linked picture's image follows its cells: app_refresh)
   if (RefuseReadOnly(sheet)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   for (const auto& x : *s->shapes) {
+    if (unguarded) break;
     // a locked shape on a protected sheet (without "Edit objects") can't be moved, sized or formatted (Excel)
     if (x.id == id && x.locked && Refuse(sheet, nullptr, Allow::Objects)) return false;
   }

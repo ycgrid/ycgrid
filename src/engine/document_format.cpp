@@ -1040,7 +1040,18 @@ bool Document::ApplyCellStyle(uint32_t sheet, const Rect& rect, std::string_view
   if (!def) return false;
   uint32_t id = 0;
   const model::NamedStyle ns = Prepared(*def, wb_.styles.mut(), &id);
-  ModifyStyle(sheet, rect, [&](Style& x) { model::ApplyNamedStyle(x, ns, id); }, id != 0);
+  // a protected sheet that allows formatting takes the style without its protection part: the cells keep their Locked
+  // and Hidden (Excel 16, measured 2026-12-12, finder f26-9: Normal was refused whole, and over an unlocked input
+  // cell it would have locked it)
+  const bool keep_protection = ProtectionApplies(sheet);
+  ModifyStyle(sheet, rect, [&](Style& x) {
+    const bool locked = x.locked, hidden = x.hidden;
+    model::ApplyNamedStyle(x, ns, id);
+    if (keep_protection) {
+      x.locked = locked;
+      x.hidden = hidden;
+    }
+  }, id != 0);
   return true;
 }
 

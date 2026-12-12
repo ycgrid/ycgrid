@@ -878,6 +878,78 @@ TEST_CASE("finder f27-1: full-width commas, parentheses and operators in a formu
   CHECK(t.N("B3") == 10);
 }
 
+TEST_CASE("finder f27-15, f27-16: full-width sheet and defined names stay, full-width quotes close their text") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  const uint32_t month = t.d.AddSheet("１月");
+  const uint32_t abc = t.d.AddSheet("ＡＢＣ");
+  t.d.SetInput(month, 0, 0, "7");
+  t.d.SetInput(abc, 0, 0, "8");
+  REQUIRE(t.d.AddName("ＰＥ", "=15"));
+  t.Set("A1", "3");
+  t.Set("B1", "='１月'!A1");
+  t.Set("B2", "=ＡＢＣ!A1");
+  t.Set("B3", "=ＰＥ+1");
+  t.Set("B4", "=A1&＂ＡＢ＂");
+  t.Set("B5", "=SUM（Ａ１，ＡＢＣ！Ａ１）");
+  t.d.Recalc();
+  CHECK(t.N("B1") == 7);
+  CHECK(t.N("B2") == 8);
+  CHECK(t.N("B3") == 16);
+  CHECK(t.T("B4") == "3ＡＢ");
+  CHECK(t.F("B4") == "=A1&\"ＡＢ\"");
+  CHECK(t.N("B5") == 11);
+  // a full-width error value is no error value: the formula is refused
+  CHECK_FALSE(t.d.SetInput(t.sheet(), 5, 1, "=＃Ｎ／Ａ"));
+}
+
+TEST_CASE("finder f27-17: a full-width name follows the name rules of its half-width form") {
+  // Excel 16 (measured 2026-12-12): refused as 1A, A1, rc, R1C1, a name with ( ) or ! or %
+  yctest::Doc t;
+  for (const char* bad : {"１Ａ", "Ａ１", "ｒｃ", "Ｒ１Ｃ１", "價格（元）", "股價！", "價％"}) CHECK_FALSE(t.d.AddName(bad, "=1"));
+  CHECK(t.d.AddName("ＰＥ", "=1"));
+  CHECK(t.d.AddName("價格", "=1"));
+}
+
+TEST_CASE("finder f27-7: Chinese dates with a two-digit year and times with the morning or afternoon mark first") {
+  // Excel 16 (measured 2026-12-12)
+  using yc::formula::ParseInput;
+  CHECK(ParseInput("26年1月5日").value.AsDouble() == 46027);
+  CHECK(ParseInput("29年1月5日").value.AsDouble() == 47123);
+  CHECK(ParseInput("30年1月5日").value.AsDouble() == 10963);
+  CHECK(ParseInput("99年1月5日").value.AsDouble() == 36165);
+  CHECK(ParseInput("0年1月5日").value.AsDouble() == 36530);
+  CHECK(ParseInput("2026年1月5日").value.AsDouble() == 46027);
+  CHECK(ParseInput("民國115年1月5日").value.IsString());
+  const auto am = ParseInput("上午9時30分");
+  REQUIRE(am.value.IsNumber());
+  CHECK(std::abs(am.value.AsDouble() - 0.395833) < 1e-6);
+  CHECK(am.format == "上午/下午h\"時\"mm\"分\"");
+  CHECK(std::abs(ParseInput("下午3時30分").value.AsDouble() - 0.645833) < 1e-6);
+  CHECK(ParseInput("25時0分").value.IsString());
+  CHECK(ParseInput("9時60分").value.IsString());
+  CHECK(ParseInput("9時5分").value.IsNumber());
+  yctest::Doc t;
+  t.Set("A1", "=DATEVALUE(\"26年1月5日\")");
+  t.Set("A2", "=TIMEVALUE(\"下午3時30分\")");
+  t.Set("A3", "=TIMEVALUE(\"25時0分\")");
+  t.d.Recalc();
+  CHECK(t.N("A1") == 46027);
+  CHECK(std::abs(t.N("A2") - 0.645833) < 1e-6);
+  CHECK(t.T("A3") == "#VALUE!");
+}
+
+TEST_CASE("finder f27-8: the Chinese morning or afternoon mark before h:mm is no time for TIMEVALUE either") {
+  // Excel 16 (measured 2026-12-12): #VALUE! for all four
+  yctest::Doc t;
+  t.Set("A1", "=TIMEVALUE(\"上午9:30\")");
+  t.Set("A2", "=TIMEVALUE(\"下午3:00\")");
+  t.Set("A3", "=TIMEVALUE(\"2026/1/5 下午 3:00\")");
+  t.Set("A4", "=DATEVALUE(\"2026/1/5 下午 3:00\")");
+  t.d.Recalc();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) CHECK(t.T(a) == "#VALUE!");
+}
+
 TEST_CASE("finder f27-2: DATEVALUE and TIMEVALUE read full-width digits") {
   // Excel 16 (measured 2026-12-12): 46027 and 9:30
   yctest::Doc t;

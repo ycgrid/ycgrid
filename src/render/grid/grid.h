@@ -493,7 +493,8 @@ core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel);
 void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t c);
 // Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
 // shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
-void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);
+// `unlocked` (a protected sheet): only its unlocked cells are landed on; none reached, the active cell stays
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab, const std::function<bool(uint32_t, uint32_t)>& unlocked = {});
 // the walk over the cells a protected sheet lets be selected (Protect Sheet without "Select locked cells"), wrapping: the
 // next one that way (dir as above), or the first (home)
 void WalkSelectable(const model::Sheet& sheet, GridView& view, int dir, bool home, const std::function<bool(uint32_t, uint32_t)>& selectable);

@@ -6976,6 +6976,13 @@ bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<R
 }
 
 bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, ChartType type, ChartObj* ch, bool by_rows) {
+  // a table plotted whole leaves its totals row out (Excel 16, measured 2026-12-12, finder f29-12: a Total category with
+  // the column's sum stood beside the data)
+  for (Rect& a : areas) {
+    for (const model::Table& t : *sh.tables) {
+      if (t.totals && a == t.range && t.range.Rows() > 1) a.r1 -= 1;
+    }
+  }
   std::vector<uint32_t> rows, cols;
   if (!ChartBlock(sh, &areas, &rows, &cols)) return false;
   const std::string sheet_ref = core::QuoteSheetName(sh.name) + "!";
@@ -11808,7 +11815,14 @@ void DrawMoveChartDialog(AppState& s) {
     std::string err;
     const uint32_t dest = s.engine->Call([&](Document& d) {
       d.Begin(TR("Move Chart"));
-      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, left, top, &nid);
+      // onto a worksheet the chart keeps its own place (Excel 16, measured 2026-12-12, finder f29-2)
+      double cl = left, ct = top;
+      if (const model::Sheet* from = to ? d.S(o.sheet) : nullptr) {
+        for (const auto& c : *from->charts) {
+          if (c.id == o.id) cl = c.left, ct = c.top;
+        }
+      }
+      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, cl, ct, &nid);
       d.Commit();
       if (!r) err = to ? TR("The chart couldn't be moved there.") : TR("That sheet name can't be used.");
       return r;

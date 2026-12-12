@@ -1799,6 +1799,7 @@ std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const st
     }
     j.layout = engine::LayoutPages(*sh, j.ps);
     if (j.layout.empty) continue;
+    engine::TrimTrailingBlankPages(*sh, &j.layout);
     AddNotesPages(*sh, &j);
     jobs.push_back(std::move(j));
   }
@@ -2786,7 +2787,7 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
         const double dpx = ::GetDeviceCaps(dc, LOGPIXELSX), dpy = ::GetDeviceCaps(dc, LOGPIXELSY);
         SetPageMapping(dc, dpx, dpy, ::GetDeviceCaps(dc, PHYSICALOFFSETX), ::GetDeviceCaps(dc, PHYSICALOFFSETY));
         PrintInfo info = base_info;
-        info.page_number = (job.ps.first_page_number > 0 ? job.ps.first_page_number : 1) + it.page;
+        info.page_number = model::FirstPageOf(job.ps) + it.page;
         info.page_count = static_cast<int>(job.layout.pages.size());
         PaintPage(dc, std::min(dpx, dpy), snap, job, it.page, info);
         if (::EndPage(dc) <= 0) {

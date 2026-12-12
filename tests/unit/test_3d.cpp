@@ -184,3 +184,61 @@ TEST_CASE("finder f18-14: a deleted reference where a criteria or lookup functio
   }
   CHECK(t.Eval("COUNTIF(A1:A3,1)") == "1");
 }
+
+TEST_CASE("finder f32-2: more functions refuse a 3D reference") {
+  // Excel 16 (measured 2026-12-12): #VALUE!, and #REF! from SORT, UNIQUE and TRANSPOSE
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  t.d.RenameSheet(s1, "Wk_a");
+  const uint32_t s2 = t.d.AddSheet("Wk_b");
+  const uint32_t s3 = t.d.AddSheet("Out");
+  t.Set("A1", "1", s1);
+  t.Set("A1", "10", s2);
+  const char* value_err[] = {"=SUMIFS(Wk_a:Wk_b!A1,Wk_a:Wk_b!A1,1)", "=COUNTIFS(Wk_a:Wk_b!A1,1)", "=MATCH(1,Wk_a:Wk_b!A1:A3,0)",
+                             "=XLOOKUP(1,Wk_a:Wk_b!A1:A3,Wk_a:Wk_b!A1:A3)", "=ROW(Wk_a:Wk_b!A1)", "=COLUMNS(Wk_a:Wk_b!A1:B1)",
+                             "=SUBTOTAL(9,Wk_a:Wk_b!A1)", "=COUNTBLANK(Wk_a:Wk_b!A1:A3)"};
+  for (const char* f : value_err) {
+    t.Set("C1", f, s3);
+    CHECK(t.T("C1", s3) == "#VALUE!");
+  }
+  for (const char* f : {"=SORT(Wk_a:Wk_b!A1:A3)", "=UNIQUE(Wk_a:Wk_b!A1:A3)", "=TRANSPOSE(Wk_a:Wk_b!A1:A3)"}) {
+    t.Set("C1", f, s3);
+    CHECK(t.T("C1", s3) == "#REF!");
+  }
+}
+
+TEST_CASE("finders f32-9, f32-3: a sheet named with a digit first, unquoted") {
+  // Excel 16 (measured 2026-12-12): =2330!B2 is taken and written '2330'!B2; INDIRECT finds the sheet too
+  yctest::Doc t;
+  const uint32_t tsmc = t.d.AddSheet("2330");
+  const uint32_t tw = t.d.AddSheet("2330.TW");
+  t.Set("B2", "5", tsmc);
+  t.Set("B2", "6", tw);
+  t.Set("A1", "=2330!B2");
+  CHECK(t.N("A1") == 5);
+  CHECK(t.F("A1") == "='2330'!B2");
+  t.Set("A2", "=2330.TW!B2+1");
+  CHECK(t.N("A2") == 7);
+  t.Set("A3", "=INDIRECT(\"2330!B2\")");
+  CHECK(t.N("A3") == 5);
+}
+
+TEST_CASE("finder f32-10: COUNTIF and SUMIF over INDIRECT of a missing sheet are #REF!") {
+  // Excel 16 (measured 2026-12-12): #REF!, not 0
+  yctest::Doc t;
+  for (const char* f : {"=COUNTIF(INDIRECT(\"Nope!A1:A3\"),1)", "=SUMIF(INDIRECT(\"Nope!A1:A3\"),1)",
+                        "=COUNTIFS(INDIRECT(\"Nope!A1:A3\"),1)", "=SUMIFS(A1:A3,INDIRECT(\"Nope!A1:A3\"),1)"}) {
+    t.Set("C1", f);
+    CHECK(t.T("C1") == "#REF!");
+  }
+}
+
+TEST_CASE("finder f32-8: INDIRECT of a sheet's own name") {
+  // Excel 16 (measured 2026-12-12): INDIRECT("'Day 1'!Rate") reads the name Rate of sheet Day 1
+  yctest::Doc t;
+  const uint32_t day = t.d.AddSheet("Day 1");
+  t.Set("B2", "0.25", day);
+  REQUIRE(t.d.AddName("Rate", "='Day 1'!$B$2", static_cast<int32_t>(day)));
+  t.Set("A1", "=INDIRECT(\"'Day 1'!Rate\")");
+  CHECK(t.N("A1") == 0.25);
+}

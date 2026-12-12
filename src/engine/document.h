@@ -735,7 +735,8 @@ class Document : public formula::SheetResolver {
   uint32_t MoveChart(uint32_t from, uint32_t id, uint32_t to, const std::string& new_name, double left, double top, uint32_t* new_id = nullptr);
   // ---- Pictures, shapes, text boxes and sparklines (document_shapes.cpp) ----
   uint32_t AddShape(uint32_t sheet, model::ShapeObj s);  // named "Picture 1", "Rectangle 2", "TextBox 3"...
-  bool UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn);
+  // `unguarded`: what a protected sheet lets code change on a locked shape too (shown or hidden, its macro, its order)
+  bool UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn, bool unguarded = false);
   bool DeleteShape(uint32_t sheet, uint32_t id);
   uint32_t AddSparklineGroup(uint32_t sheet, model::SparklineGroup g);  // the cells' old sparklines are replaced
   bool UpdateSparklineGroup(uint32_t sheet, uint32_t id, const std::function<void(model::SparklineGroup&)>& fn);

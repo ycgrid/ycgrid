@@ -358,9 +358,20 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
     parts.push_back(Trim(p));
     return parts;
   }
-  auto is_delim = [&](char ch) {
-    return (o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ') ||
-           (!o.other.empty() && ch == o.other[0]);
+  // the Other delimiter is one character, a full-width or Chinese one too (its UTF-8 bytes): its first byte alone cut
+  // the text inside a character (finder f27-9: a full-width comma left two broken bytes before each field)
+  std::string other;
+  if (!o.other.empty()) {
+    const unsigned char b0 = static_cast<unsigned char>(o.other[0]);
+    const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    other = o.other.substr(0, std::min(n, o.other.size()));
+  }
+  // the delimiter's length at i, 0 when none starts there
+  auto delim_at = [&](size_t i) -> size_t {
+    const char ch = text[i];
+    if ((o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ')) return 1;
+    if (!other.empty() && text.compare(i, other.size(), other) == 0) return other.size();
+    return 0;
   };
   // Excel (measured): a qualifier opens a quoted field only as the field's first character; inside, a doubled one is
   // the character itself and a single one closes it, and the rest of the field follows unquoted ("a,b"c is a,bc); a
@@ -382,7 +393,8 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
       last_delim = false;
       continue;
     }
-    if (!quoted && is_delim(ch)) {
+    if (const size_t dl = quoted ? 0 : delim_at(i); dl > 0) {
+      i += dl - 1;
       if (o.consecutive && last_delim) continue;
       parts.push_back(cur);
       cur.clear();
@@ -518,6 +530,9 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
 
 uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t dest_r, uint32_t dest_c, const TextToColumnsOptions& o) {
   if (RefuseReadOnly(sheet)) return 0;
+  // a protected sheet refuses it whole, unlocked cells or not (Excel 16, measured 2026-12-12, finder f26-7: split into
+  // the unlocked cells, the column's text was lost at the first locked one)
+  if (Refuse(sheet, nullptr, Allow::Never)) return 0;
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
   Rect src = src_in;
@@ -1571,10 +1586,47 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
               static_cast<uint32_t>(r->c1 + dcol)};
     return true;
   };
+  // whole rows cut on their sheet take their manual page breaks along, and rows pasted over a break's row take it away
+  // (Excel 16, measured 2026-12-12, finder f28-2: the break stayed at its row number)
+  if (src_sheet == dst_sheet && dcol == 0 && src.c0 == 0 && src.c1 >= core::kMaxCols - 1 && !S(src_sheet)->page_setup->row_breaks.empty()) {
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    const int64_t d0 = int64_t{src.r0} + drow, d1 = int64_t{src.r1} + drow;
+    std::vector<uint32_t> out;
+    for (const uint32_t b : ps.row_breaks) {
+      if (b >= src.r0 && b <= src.r1) out.push_back(static_cast<uint32_t>(b + drow));  // its row moved
+      else if (static_cast<int64_t>(b) < d0 || static_cast<int64_t>(b) > d1) out.push_back(b);  // (pasted over: gone)
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (out != ps.row_breaks) {
+      ps.row_breaks = std::move(out);
+      M(src_sheet)->page_setup.mut() = std::move(ps);
+    }
+  }
   if (src_sheet == dst_sheet && S(src_sheet)->page_setup->has_area) {  // the print area: Excel's Print_Area name
     model::PageSetup ps = *S(src_sheet)->page_setup;
     bool any = follows(src_sheet, &ps.area);
     for (auto& m : ps.more_areas) any = follows(src_sheet, &m) || any;
+    if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
+  } else if (src_sheet != dst_sheet) {
+    // cut to another sheet, a print area or print titles wholly in the cut cells go with their names' cells: the sheet
+    // prints its data again (Excel 16, measured 2026-12-12, finder f28-11 printed one blank page of the emptied cells)
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    bool any = false;
+    if (ps.has_area && src.Contains(ps.area) && std::all_of(ps.more_areas.begin(), ps.more_areas.end(), [&](const Rect& m) { return src.Contains(m); })) {
+      ps.has_area = false;
+      ps.more_areas.clear();
+      any = true;
+    }
+    const bool whole_rows = src.c0 == 0 && src.c1 >= core::kMaxCols - 1, whole_cols = src.r0 == 0 && src.r1 >= S(src_sheet)->row_limit - 1;
+    if (ps.has_title_rows && whole_rows && src.r0 <= ps.title_r0 && ps.title_r1 <= src.r1) {
+      ps.has_title_rows = false;
+      any = true;
+    }
+    if (ps.has_title_cols && whole_cols && src.c0 <= ps.title_c0 && ps.title_c1 <= src.c1) {
+      ps.has_title_cols = false;
+      any = true;
+    }
     if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
   }
   if (src_sheet == dst_sheet && !S(src_sheet)->protection->ranges.empty()) {
@@ -1929,6 +1981,10 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       if (cc.has_style) {
         const uint32_t sid = table.Intern(cc.style);
         if (sid) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
+      } else if (d->protection->on) {
+        // a plain cell arrives plain, locked as Normal is, on a protected sheet too: what the clearing kept of the
+        // destination doesn't stay (Excel 16, measured 2026-12-12, finder f26-17: an unlocked input cell stayed unlocked)
+        d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
       }
     }
   }

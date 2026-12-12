@@ -2525,8 +2525,17 @@ class Series:
         else:
             raise UnsupportedError("To set XValues from an array, use Series.SetData(x=..., y=...)")
 
+    def _volume_stock(self):
+        """The chart is a stock chart with volume (xlStockVHLC 90, xlStockVOHLC 91): its first series is the volume."""
+        d = self._c._get()
+        return _TYPE_TO_XL.get(d["type"], 0) in (90, 91) and self._get().get("type", -1) < 0
+
     @property
     def AxisGroup(self):  # noqa: N802
+        # a stock chart with volume: the volume on the primary axis, the prices on the secondary (Excel 16, measured
+        # 2026-12-12, finder f29-10 read every series as primary)
+        if self._volume_stock():
+            return 1 if self._i == 0 else 2
         return self._get()["axis_group"] + 1
 
     @AxisGroup.setter
@@ -2570,6 +2579,9 @@ class Series:
     def ChartType(self):  # noqa: N802
         """The series' own chart type (combo charts: lines, columns, area and scatter in one chart)."""
         t = self._get().get("type", -1)
+        if t < 0 and self._volume_stock():
+            # the volume is columns, the prices the stock chart without volume (Excel 16, measured 2026-12-12, finder f29-10)
+            return 51 if self._i == 0 else 88 if _TYPE_TO_XL.get(self._c._get()["type"]) == 90 else 89
         return _TYPE_TO_XL.get(t if t >= 0 else self._c._get()["type"], 4)
 
     @ChartType.setter
@@ -2918,6 +2930,15 @@ class Series:
     def Format(self):  # noqa: N802
         return _SeriesFormat(self)
 
+    @property
+    def Interior(self):  # noqa: N802
+        return _OldInterior(lambda: self._get().get("color", 0), lambda v: self._set(color=v))
+
+    @property
+    def Border(self):  # noqa: N802
+        key = "line_color" if _filled(self) else "color"
+        return _OldInterior(lambda: self._get().get(key, 0), lambda v: self._set(**{key: v}))
+
 
 class _SeriesColor:
     def __init__(self, series, key="color"):
@@ -2925,7 +2946,9 @@ class _SeriesColor:
 
     @property
     def RGB(self):  # noqa: N802
-        return self._s._get().get(self._k, 0)
+        d = self._s._get()
+        v = d.get(self._k, 0)
+        return d.get("shown_color", 0) if not v and self._k == "color" else v  # automatic: the color drawn (finder f29-8)
 
     @RGB.setter
     def RGB(self, v):  # noqa: N802
@@ -3808,8 +3831,64 @@ class Point:
     def Format(self):  # noqa: N802
         return _PointFormat(self)
 
+    @property
+    def Interior(self):  # noqa: N802
+        return _OldInterior(lambda: self._pf()["fill"], lambda v: self._setp(fill=v))
+
+    @property
+    def Border(self):  # noqa: N802
+        return _OldInterior(lambda: self._pf()["line"], lambda v: self._setp(line=v))
+
+    def ApplyDataLabels(self, Type=None, LegendKey=None, AutoText=None, HasLeaderLines=None, ShowSeriesName=None,  # noqa: N802,N803
+                        ShowCategoryName=None, ShowValue=None, ShowPercentage=None, ShowBubbleSize=None, Separator=None):
+        self.HasDataLabel = True
+
     def Select(self):  # noqa: N802
         _select_elem(self._s._c, _ELEM_POINT, self._s._i, point=self._i)
+
+
+class _OldInterior:
+    """Series.Interior and Border, Point.Interior and Border: Excel's older members for a fill's or a line's color, what
+    recorded macros write to color one bar (Interior.Color = RGB(...)); finder f29-5 raised AttributeError."""
+
+    def __init__(self, get, put):
+        object.__setattr__(self, "_g", get)
+        object.__setattr__(self, "_p", put)
+
+    @property
+    def Color(self):  # noqa: N802
+        return self._g()
+
+    @Color.setter
+    def Color(self, v):  # noqa: N802
+        self._p(_excel_color(v))
+
+    @property
+    def ColorIndex(self):  # noqa: N802
+        from . import excel as _x
+
+        c = self._g()
+        return -4105 if not c else _x._palette_index(c)
+
+    @ColorIndex.setter
+    def ColorIndex(self, v):  # noqa: N802
+        from .rules import _palette_bgr
+
+        self._p(0 if int(v) in (-4105, -4142, 0) else _palette_bgr(v))
+
+    @property
+    def Pattern(self):  # noqa: N802
+        return 1  # xlSolid
+
+    @Pattern.setter
+    def Pattern(self, v):  # noqa: N802
+        if int(v) == -4142:
+            self._p(0)
+
+    def __setattr__(self, name, value):
+        if not hasattr(type(self), name):
+            raise AttributeError(f"Interior / Border has no member {name!r}")
+        object.__setattr__(self, name, value)
 
 
 class _PointColor:
@@ -3982,9 +4061,13 @@ class ChartGroup:
         self._c._set(pie_gap=int(v))
 
     # stock charts: up / down bars and high-low lines
+    def _stock(self):
+        return _TYPE_TO_XL.get(self._c._get()["type"], 0) in (88, 89, 90, 91)
+
     @property
     def HasUpDownBars(self):  # noqa: N802
-        return bool(self._c._get().get("up_down_bars", True))
+        # only a stock chart draws them: changed to lines they are gone (Excel 16, measured 2026-12-12, finder f29-10)
+        return self._stock() and bool(self._c._get().get("up_down_bars", True))
 
     @HasUpDownBars.setter
     def HasUpDownBars(self, v):  # noqa: N802
@@ -3992,7 +4075,7 @@ class ChartGroup:
 
     @property
     def HasHiLoLines(self):  # noqa: N802
-        return bool(self._c._get().get("hi_lo_lines", True))
+        return self._stock() and bool(self._c._get().get("hi_lo_lines", True))
 
     @HasHiLoLines.setter
     def HasHiLoLines(self, v):  # noqa: N802
@@ -4256,6 +4339,36 @@ class SeriesCollection:
         n = self.Count
         _rq("chart.series_set", sheet=self._c._sheet, name=self._c._name, index=-1, props={"values": _addr(Source)})
         return Series(self._c, n)
+
+    def Extend(self, Source, Rowcol=None, CategoryLabels=None):  # noqa: N802,N803
+        """Adds the cells of Source to the series and categories they continue: a row of new prices under the data extends
+        each series in a column over it (finder f29-6: a daily macro's Extend raised AttributeError)."""
+        from . import excel
+
+        src = Source if hasattr(Source, "_a") else excel.Range(str(Source))
+        a = src._a
+        for i in range(self.Count):
+            s = Series(self._c, i)
+            d = s._get()
+            for key in ("values", "x_values"):
+                ref = d.get(key) or ""
+                if not ref or "!" not in ref and key == "x_values":
+                    continue
+                try:
+                    rng = excel.Range(ref)
+                except Exception:  # noqa: BLE001 - an array of numbers, not cells: nothing to extend
+                    continue
+                if rng._sheet != src._sheet or len(rng._areas) != 1:
+                    continue
+                r0, c0, r1, c1 = rng._a
+                if c0 == c1 and a[1] <= c0 <= a[3]:  # a column: the rows of Source join it
+                    grown = (min(r0, a[0]), c0, max(r1, a[2]), c1)
+                elif r0 == r1 and a[0] <= r0 <= a[2]:  # a row: the columns join it
+                    grown = (r0, min(c0, a[1]), r1, max(c1, a[3]))
+                else:
+                    continue
+                if grown != (r0, c0, r1, c1):
+                    s._set(**{key: _addr(excel.Range._from(src._sheet, [grown]))})
 
 
 class Chart:
@@ -4671,7 +4784,10 @@ class Chart:
             target = Name if hasattr(Name, "_id") else excel.Worksheets(Name)
             d = _rq("chart.move", sheet=self._sheet, name=self._name, to=target._id)
             self._sheet, self._name = d["sheet"], d["name"]
-            return Chart(d["sheet"], d["name"])
+            # its sheet active and the chart selected: ActiveChart is it (Excel 16, measured 2026-12-12, finder f29-2)
+            moved = Chart(d["sheet"], d["name"])
+            _select_elem(moved, _ELEM_CHART_AREA)
+            return moved
         d = _rq("chart.move", sheet=self._sheet, name=self._name, to=0, new_name=str(Name or ""))
         self._sheet, self._name = d["sheet"], d["name"]
         return excel.ChartSheet(d["sheet"])
@@ -5118,16 +5234,35 @@ class _FontFill:
 
 
 class _TextRange:
-    def __init__(self, shape):
+    """A shape's text, or part of it (Characters(Start, Length): 1-based, Length to the end when left out). Reading and
+    writing a part acts on that part only (Excel 16, measured 2026-12-12, finder f31-1: Characters(12, 4).Text = "1060"
+    replaced the whole order text); fonts are the whole text's."""
+
+    def __init__(self, shape, start=None, length=None):
         self._s = shape
+        self._part = None if start is None and length is None else (max(1, int(start or 1)), None if length is None else max(0, int(length)))
+
+    def _span(self, text):
+        if self._part is None:
+            return 0, len(text)
+        a = min(len(text), self._part[0] - 1)
+        b = len(text) if self._part[1] is None else min(len(text), a + self._part[1])
+        return a, b
 
     @property
     def Text(self):  # noqa: N802
-        return self._s._get()["text"]
+        text = self._s._get()["text"]
+        a, b = self._span(text)
+        return text[a:b]
 
     @Text.setter
     def Text(self, v):  # noqa: N802
-        self._s._set(text=str(v))
+        if self._part is None:
+            self._s._set(text=str(v))
+            return
+        text = self._s._get()["text"]
+        a, b = self._span(text)
+        self._s._set(text=text[:a] + str(v) + text[b:])
 
     Caption = Text
 
@@ -5140,7 +5275,13 @@ class _TextRange:
         return self
 
     def __call__(self, Start=None, Length=None):  # noqa: N802,N803
-        return self
+        if Start is None and Length is None:
+            return self
+        return _TextRange(self._s, Start, Length)
+
+    @property
+    def Length(self):  # noqa: N802
+        return len(self.Text)
 
     @property
     def ParagraphFormat(self):  # noqa: N802
@@ -5176,7 +5317,7 @@ class _TextFrame:
 
     @property
     def Characters(self):  # noqa: N802
-        """Characters.Text and Characters(Start, Length).Font: the whole text."""
+        """Characters.Text, Characters(Start, Length).Text (that part); Font is the whole text's."""
         return _TextRange(self._s)
 
     @property
@@ -6041,10 +6182,29 @@ class Shapes:
     def AddChart2(self, Style=-1, XlChartType=51, Left=None, Top=None, Width=None, Height=None, NewLayout=True):  # noqa: N802,N803
         """A chart of the selection with its title shown, as Excel's AddChart2 makes it (HasTitle True, measured 2026-12-02);
         Excel's older AddChart leaves a chart of several series without one."""
-        co = ChartObjects(self._sheet).Add(Left or 0, Top or 0, Width or 360, Height or 216, ChartType=XlChartType, Source=self._selected_data())
+        w, h = Width or 360, Height or 216
+        if Left is None or Top is None:
+            # no place given: the middle of the window, as Excel puts it (measured 2026-12-12, finder f29-1: at A1 the
+            # chart covered the data it plots; recorded macros give no place)
+            cx, cy = self._window_middle(w, h)
+            Left = cx if Left is None else Left
+            Top = cy if Top is None else Top
+        co = ChartObjects(self._sheet).Add(Left, Top, w, h, ChartType=XlChartType, Source=self._selected_data())
         if NewLayout:
             co.Chart.HasTitle = True
         return _Shape(co)
+
+    def _window_middle(self, w, h):
+        """Where a w x h object goes to sit in the middle of the active window's cells (0, 0 when the sheet isn't shown)."""
+        from . import excel
+
+        try:
+            if excel.ActiveSheet._id != self._sheet:
+                return 0, 0
+            vr = excel.ActiveWindow.VisibleRange
+            return max(0.0, vr.Left + (vr.Width - w) / 2), max(0.0, vr.Top + (vr.Height - h) / 2)
+        except Exception:  # noqa: BLE001 - no window (a chart sheet active): the corner
+            return 0, 0
 
     def _selected_data(self):
         """The cells AddChart plots, as Excel's: the selection, the data around one cell; None when they are empty."""

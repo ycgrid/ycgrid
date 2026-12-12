@@ -9,6 +9,7 @@
 #include "engine/snapshot.h"
 #include "engine/tile_iter.h"
 #include "formula/datetime.h"
+#include "formula/functions.h"
 #include "formula/numfmt.h"
 
 #include <algorithm>
@@ -1055,7 +1056,32 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   if ((text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) ||
       (!text.empty() && text[0] == '=' && (text.find("\xEF\xBC") != std::string_view::npos || text.find("\xEF\xBD") != std::string_view::npos ||
                                            text.find("\xE3\x80\x80") != std::string_view::npos))) {
-    folded = formula::FoldFullWidthFormula(text);
+    // a full-width word that names a sheet, a defined name or a table is that name (Excel 16, measured 2026-12-12,
+    // finder f27-15: ='1 month'!A1 with the 1 in full-width, and full-width defined names, were #REF! and #NAME?)
+    const auto is_name = [&](std::string_view word) {
+      const std::string wanted = formula::FoldCase(word);
+      for (const auto& ws : wb_.sheets) {
+        if (formula::FoldCase(ws->name) == wanted) return true;
+        for (const auto& tb : *ws->tables) {
+          if (formula::FoldCase(tb.name) == wanted) return true;
+        }
+      }
+      for (const auto& nd : *wb_.names) {
+        if (formula::FoldCase(nd.name) == wanted) return true;
+      }
+      return false;
+    };
+    folded = formula::FoldFullWidthFormula(text, is_name);
+    // a full-width # left outside quotes (an error value typed in full-width): Excel 16 refuses the formula (measured
+    // 2026-12-12, finder f27-16); the parser would read it as a name
+    bool quoted = false;
+    for (size_t i = 0; i < folded.size(); ++i) {
+      if (folded[i] == '"') quoted = !quoted;
+      if (!quoted && folded.compare(i, 3, "\xEF\xBC\x83") == 0) {
+        if (error) *error = TR("Unexpected full-width #");
+        return false;
+      }
+    }
     text = folded;
   }
   // typing (or code writing) next to a table grows it; a formula in an empty table column fills the column

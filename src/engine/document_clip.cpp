@@ -314,6 +314,29 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     block_python_ = python_call;
     return;
   }
+  // a protected sheet that doesn't allow formatting takes the copied contents only: its cells keep their formats (Excel
+  // 16, measured 2026-12-12, finder f26-6: the source's bold, 0.00 and red fill came along)
+  struct KeepFormats {
+    Document& d;
+    uint32_t sheet;
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> cells;  // row, column, own style
+    ~KeepFormats() {
+      Sheet* ks = cells.empty() ? nullptr : d.M(sheet);
+      if (!ks) return;
+      for (const auto& [kr, kc, own] : cells) {
+        if (ks->GetOwnStyle(kr, kc) != own) ks->SetStyle(kr, kc, own);
+      }
+    }
+  } keep_formats{*this, sheet, {}};
+  if (ProtectionApplies(sheet) && !s->protection->format_cells && mode != PasteMode::Values && mode != PasteMode::Formulas) {
+    const Rect whole{r, c, static_cast<uint32_t>(std::min<uint64_t>(uint64_t{r} + uint64_t{rows} * tile_r, s->row_limit) - 1),
+                     static_cast<uint32_t>(std::min<uint64_t>(uint64_t{c} + uint64_t{cols} * tile_c, core::kMaxCols) - 1)};
+    if (whole.Count() <= 100000) {
+      for (uint32_t kr = whole.r0; kr <= whole.r1; ++kr) {
+        for (uint32_t kc = whole.c0; kc <= whole.c1; ++kc) keep_formats.cells.emplace_back(kr, kc, s->GetOwnStyle(kr, kc));
+      }
+    }
+  }
   // one cell onto exactly one merged cell: the merged cell stays and holds it (Excel 16, measured 2026-12-12: A2 copied
   // onto B3:C4 merged; finder f17-16 unmerged it and wrote the value into its four cells)
   if (rows == 1 && cols == 1 && uint64_t{tile_r} * tile_c > 1 && clip.merges.empty()) {
@@ -627,8 +650,12 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       const uint32_t dr = r + (transpose ? j : i), dc = c + (transpose ? i : j);
       if (skip_blanks && cc.value.IsEmpty() && !cc.formula) continue;
       s = M(sheet);
-      // the copied formula as it goes into this cell
-      const bool src_formula = cc.formula && want_formulas;
+      // the copied formula as it goes into this cell; onto a table's header, the value the copied cell shows, made the
+      // header's text (Excel 16, measured 2026-12-12, finder f17-21: Fill Up of =B2*C2 into the header gave "0", not 15)
+      const bool onto_header = cc.formula && std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
+        return t.header && t.range.r0 == dr && t.range.c0 <= dc && dc <= t.range.c1;
+      });
+      const bool src_formula = cc.formula && want_formulas && !onto_header;
       const auto* f = src_formula ? static_cast<const formula::CompiledFormula*>(cc.formula.get()) : nullptr;
       formula::Node copy;
       bool own = false;  // copy differs from the copied formula (transposed, #REF!): interned on its own
@@ -1266,13 +1293,29 @@ void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up)
 ClipData Document::CopyShown(uint32_t sheet, const Rect& rect) const {
   const Sheet* s = S(sheet);
   if (!s) return {};
+  // a person's copy of a protected sheet's hidden formula takes its value (Excel 16, measured 2026-12-12, finder f26-16:
+  // a copy to another sheet gave the pricing formula away); the engine's own copies (a sort, a fill) keep formulas
+  auto copy = [&](const Rect& r) {
+    ClipData c = Copy(sheet, r);
+    if (!s->protection->on) return c;
+    for (uint32_t i = 0; i < c.rows; ++i) {
+      for (uint32_t j = 0; j < c.cols; ++j) {
+        ClipCell& cc = c.cells[static_cast<size_t>(i) * c.cols + j];
+        if (cc.formula && wb_.styles->Get(s->GetStyle(c.src.r0 + i, c.src.c0 + j)).hidden) cc.formula = nullptr;
+      }
+    }
+    std::erase_if(c.arrays, [&](const ClipData::ArrayPart& a) {
+      return wb_.styles->Get(s->GetStyle(c.src.r0 + a.rect.r0, c.src.c0 + a.rect.c0)).hidden;
+    });
+    return c;
+  };
   const std::vector<Rect> runs = FilterShownRuns(*s, {rect});
   // every row hidden by the filter (a filtered-out cell picked by the Name Box): Excel copies the cells themselves
   // (measured); an empty copy read as "the selection is too large to copy"
-  if (runs.empty() || (runs.size() == 1 && runs[0] == rect)) return Copy(sheet, rect);
+  if (runs.empty() || (runs.size() == 1 && runs[0] == rect)) return copy(rect);
   ClipData out;
   for (const Rect& run : runs) {
-    ClipData part = Copy(sheet, run);
+    ClipData part = copy(run);
     if (part.rows == 0 || part.cols == 0) continue;
     if (out.rows == 0) {
       out = std::move(part);
@@ -2033,7 +2076,26 @@ struct TextSeries {
   size_t width = 0;                 // a trailing number keeps its leading zeros to this many digits
   double base = 0, step = 0;        // the position (list index, quarter, number) at the first cell, per cell
   bool quarters = false;            // an ordinal before Q alone (1st Q): 1st to 4th, then 1st again
+  bool full_digits = false;         // the number is written in full-width digits, and goes on so
 };
+
+// the text with its full-width digits (U+FF10..U+FF19) as ASCII ones, when it has some and no ASCII digit
+bool FoldFullDigits(const std::string& s, std::string* out) {
+  bool any = false;
+  out->clear();
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] >= '0' && s[i] <= '9') return false;
+    if (static_cast<unsigned char>(s[i]) == 0xEF && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0xBC &&
+        static_cast<unsigned char>(s[i + 2]) >= 0x90 && static_cast<unsigned char>(s[i + 2]) <= 0x99) {
+      *out += static_cast<char>('0' + (static_cast<unsigned char>(s[i + 2]) - 0x90));
+      i += 2;
+      any = true;
+      continue;
+    }
+    *out += s[i];
+  }
+  return any;
+}
 
 // what kind of series one text is in and its place there (the list's index, the quarter, the number); spaces after it
 // are not part of it (Excel 16, measured 2026-12-02: "Item 9 " is followed by "Item 10")
@@ -2063,6 +2125,11 @@ bool SplitTextSeries(const std::string& text, TextSeries* ts, int64_t* num, int*
     ts->quarters = (rest == "Q" || rest == "q") && *num >= 1 && *num <= 4;
   } else if (SplitTrailingNumber(s, &ts->affix, num, &ts->width, &ts->suffix)) {
     ts->kind = 4;
+  } else if (std::string half; FoldFullDigits(s, &half) && SplitTrailingNumber(half, &ts->affix, num, &ts->width, &ts->suffix)) {
+    // a number in full-width digits counts on in full-width digits (Excel 16, measured 2026-12-12, finder f27-11:
+    // the first place, month 1, q9 in full-width repeated)
+    ts->kind = 4;
+    ts->full_digits = true;
   } else {
     return false;
   }
@@ -2089,12 +2156,43 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
   std::vector<double> pos(n);
   int list0 = -1;
   int64_t cycle = 0, prev = 0;
+  // the list that holds every seed, when one does: an item in two lists (the second month of two Chinese lists) goes on
+  // in the one the others are in (Excel 16, measured 2026-12-12, finder f27-10: the eleventh month, the twelfth lunar
+  // month go on with the first lunar month)
+  const auto lists = AllFillLists();
+  int common = -1;
+  std::vector<int> common_idx(n, 0);
+  for (size_t li = 0; li < lists.size() && common < 0; ++li) {
+    bool every = true;
+    for (size_t k = 0; k < n && every; ++k) {
+      if (!seq[k]->value.IsString()) return false;
+      std::string s(seq[k]->value.str());
+      while (!s.empty() && s.back() == ' ') s.pop_back();
+      for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      const FillList& l = lists[li];
+      const auto it = std::find_if(l.begin(), l.end(), [&](const std::string& item) {
+        if (item.size() != s.size()) return false;
+        for (size_t q = 0; q < s.size(); ++q) {
+          if (std::tolower(static_cast<unsigned char>(item[q])) != static_cast<unsigned char>(s[q])) return false;
+        }
+        return true;
+      });
+      every = it != l.end();
+      common_idx[k] = every ? static_cast<int>(it - l.begin()) : 0;
+    }
+    if (every) common = static_cast<int>(li);
+  }
   for (size_t k = 0; k < n; ++k) {
     if (seq[k]->formula || !seq[k]->value.IsString()) return false;
     TextSeries one;
     int list = -1;
     int64_t num = 0;
     if (!SplitTextSeries(std::string(seq[k]->value.str()), &one, &num, &list)) return false;
+    if (common >= 0 && one.kind == 1) {
+      list = common;
+      one.items = lists[static_cast<size_t>(common)];
+      num = common_idx[k];
+    }
     if (k == 0) {
       ts = one;
       list0 = list;
@@ -2103,7 +2201,7 @@ bool LaneTextSeries(const std::vector<const ClipCell*>& seq, TextSeries* out, st
     } else {
       // the words around the number are compared without case and the spaces beside it (Excel 16, measured: Item1,
       // item2 -> Item3; Item1, Item 3 -> Item5), the first cell's are written
-      if (one.kind != ts.kind || list != list0 || !SameWords(one.affix, ts.affix) || !SameWords(one.suffix, ts.suffix)) return false;
+      if (one.kind != ts.kind || list != list0 || one.full_digits != ts.full_digits || !SameWords(one.affix, ts.affix) || !SameWords(one.suffix, ts.suffix)) return false;
       ts.width = std::max(ts.width, one.width);  // the digits of the one with leading zeros (Item10, Item07 -> Item04)
       if (cycle > 0) {  // the shorter way round the list: Nov, Dec, Jan count on by one
         int64_t d = ((num - prev) % cycle + cycle) % cycle;
@@ -2140,6 +2238,15 @@ std::string TextSeriesAt(const TextSeries& ts, double x) {
     default: {
       std::string digits = std::to_string(p < 0 ? -p : p);
       if (digits.size() < ts.width) digits.insert(0, ts.width - digits.size(), '0');
+      if (ts.full_digits) {
+        std::string full;
+        for (char ch : digits) {
+          full += static_cast<char>(0xEF);
+          full += static_cast<char>(0xBC);
+          full += static_cast<char>(0x90 + (ch - '0'));
+        }
+        digits = std::move(full);
+      }
       return ts.affix + digits + ts.suffix;
     }
   }
@@ -4216,7 +4323,32 @@ std::string SearchedInput(const Document& d, uint32_t sheet, uint32_t r, uint32_
 
 // full-width ASCII forms and the ideographic space as their half-width characters: Find matches 2330 in ２３３０ with
 // MatchByte False, Excel's default (Excel 16, measured 2026-12-12; finder f27-6 skipped it)
-static std::string FoldWidth(std::string s) {
+static std::string FoldWidth(std::string s, std::vector<size_t>* map = nullptr) {
+  if (map) {
+    // where each byte of the folded text came from, one past the end too: Replace changes the text it read
+    map->clear();
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+      const unsigned char b0 = static_cast<unsigned char>(s[i]);
+      map->push_back(i);
+      if (b0 == 0xEF && i + 2 < s.size()) {
+        const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+        if (cp >= 0xFF01 && cp <= 0xFF5E) {
+          out += static_cast<char>(cp - 0xFEE0);
+          i += 2;
+          continue;
+        }
+      }
+      if (b0 == 0xE3 && i + 2 < s.size() && s[i + 1] == '\x80' && s[i + 2] == '\x80') {
+        out += ' ';
+        i += 2;
+        continue;
+      }
+      out += s[i];
+    }
+    map->push_back(s.size());
+    return out;
+  }
   if (s.find("\xEF\xBC") == std::string::npos && s.find("\xEF\xBD") == std::string::npos && s.find("\xE3\x80\x80") == std::string::npos) return s;
   std::string out;
   out.reserve(s.size());
@@ -4369,7 +4501,9 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
   if (by_rows) std::sort(cells.begin(), cells.end());
   else std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.second != b.second ? a.second < b.second : a.first < b.first; });
   uint32_t count = 0;
-  const std::string needle = match_case ? std::string(what) : Lower(what);
+  // full-width letters and digits match their half-width forms, as Find's (Excel 16, MatchByte False, measured
+  // 2026-12-12, finder f27-6: AAPL replaced in a full-width AAPL)
+  const std::string needle = FoldWidth(match_case ? std::string(what) : Lower(what));
   uint32_t font_id = 0, numfmt_id = 0;
   if (repl_fmt) {
     auto& tbl = wb_.styles.mut();
@@ -4416,7 +4550,9 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
     }
     bool apostrophe = false;
     std::string text = SearchedInput(*this, sheet, r, c, &apostrophe);
-    std::string cmp = match_case ? text : Lower(text);
+    std::vector<size_t> from_folded;
+    std::string cmp = FoldWidth(text, &from_folded);
+    if (!match_case) cmp = Lower(cmp);
     std::string out = apostrophe ? "'" : "";
     size_t at = 0, len = 0;
     if (whole_cell) {
@@ -4427,9 +4563,11 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
       bool any = false;
       while (from <= cmp.size() && WildFind(needle, cmp, from, false, &at, &len) && len > 0) {  // (a lone * at the end matches nothing more)
         any = true;
-        out.append(text, pos, at - pos);
+        const size_t a0 = from_folded[at], a1 = from_folded[at + len];
+        out.append(text, pos, a0 - pos);
         out += with;
-        from = pos = at + len;
+        pos = a1;
+        from = at + len;
       }
       if (!any) continue;
       out.append(text, pos, std::string::npos);

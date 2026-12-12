@@ -1720,6 +1720,12 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   col.src = Rect{d.r0, c, d.r1, c};
   col.cells.assign(col.rows, one.cells[0]);
   Paste(sheet, d.r0, c, col, PasteMode::Formulas);
+  // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
+  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General)
+  if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
+    const uint32_t nf = wb_.styles->Get(fs->GetStyle(r, c)).numfmt;
+    if (nf != 0) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+  }
 }
 
 }  // namespace yc::engine

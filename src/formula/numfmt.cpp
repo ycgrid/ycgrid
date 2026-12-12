@@ -906,6 +906,26 @@ std::string ZhDateNumber(int64_t v, int width, int style) {
 // \u5343\u4e8c\u767e...), digit placeholders write every digit ("[DBNum1]0" shows 1234 as \u4e00\u4e8c\u4e09
 // \u56db); decimals are always digit by digit; [DBNum3] writes full-width digits
 std::string DbNumText(const std::string& text, int style, bool read) {
+  if (style == 3 && read) {
+    // [DBNum3]General reads the number out as [DBNum1] does, each Chinese digit written as a full-width one: 1234 is
+    // 1 thousand 2 hundred 3 ten 4 in full-width digits (Excel 16, measured 2026-12-12, finder f27-3)
+    std::string zh = DbNumText(text, 1, true), out;
+    for (size_t i = 0; i < zh.size();) {
+      bool digit = false;
+      for (int k = 0; k < 10 && !digit; ++k) {
+        const size_t n = std::char_traits<char>::length(kZhDigit1[k]);
+        if (zh.compare(i, n, kZhDigit1[k]) == 0) {
+          out += static_cast<char>(0xEF);
+          out += static_cast<char>(0xBC);
+          out += static_cast<char>(0x90 + k);
+          i += n;
+          digit = true;
+        }
+      }
+      if (!digit) out += zh[i++];
+    }
+    return out;
+  }
   if (style == 3 || !read) return ZhDigits(text, style);
   std::string out;
   size_t i = 0;
@@ -2179,7 +2199,9 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
   DateForm form = DateForm::Numbers;
   bool overflow = false;
   const bool zh_ampm = t.find("\344\270\212\345\215\210") != std::string_view::npos || t.find("\344\270\213\345\215\210") != std::string_view::npos;
-  if (s[0] != ' ' && !zh_ampm && ParseDateTime(t, &serial, &form, &overflow)) {
+  // the marker before h \u6642 m \u5206 is a time (Excel 16, measured 2026-12-12, finder f27-7), before h:mm text
+  const bool zh_half_time = zh_ampm && t.find("\346\231\202") != std::string_view::npos;
+  if (s[0] != ' ' && (!zh_ampm || zh_half_time) && ParseDateTime(t, &serial, &form, &overflow)) {
     r.value = Value::Number(serial);
     r.typed_only = form == DateForm::NumberMonthYear;
     const bool zh_date = t.find("\345\271\264") != std::string_view::npos;  // 2024\u5e741\u67087\u65e5
@@ -2216,7 +2238,10 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     subsec = subsec && has_time;
     // a month's name keeps its look, as in Excel: 15-Jan-26, 15-Jan, Jan-26
     if (zh_date) r.format = "yyyy\"\345\271\264\"m\"\346\234\210\"d\"\346\227\245\"";
-    else if (zh_time) r.format = t.find("\347\247\222") != std::string_view::npos ? "h\"\346\231\202\"mm\"\345\210\206\"ss\"\347\247\222\"" : "h\"\346\231\202\"mm\"\345\210\206\"";
+    else if (zh_time) {
+      r.format = t.find("\347\247\222") != std::string_view::npos ? "h\"\346\231\202\"mm\"\345\210\206\"ss\"\347\247\222\"" : "h\"\346\231\202\"mm\"\345\210\206\"";
+      if (zh_half_time) r.format = "\344\270\212\345\215\210/\344\270\213\345\215\210" + r.format;
+    }
     else if (overflow && !subsec) r.format.clear();  // 9:60, 23:120, 2024/1/5 9:60: the number, in General (Excel)
     else if (form == DateForm::NameDayYear && !has_time) r.format = "d-mmm-yy";
     else if (form == DateForm::NameDay && !has_time) r.format = "d-mmm";

@@ -164,10 +164,13 @@ bool ParseTimePart(std::string_view s, double* frac, bool* overflow = nullptr) {
   // and the hour alone with a marker ("3 PM"; without one it is a number)
   bool pm = false, am = false;
   std::string t = TidyTimeText(s);
+  // the Chinese marker after the time only: before it (as Taiwan's Excel shows times) the text is no time, for
+  // TIMEVALUE too (Excel 16, measured 2026-12-12, finder f27-8)
   auto strip = [&t](const char* tag) {
-    const size_t p = t.find(tag);
-    if (p == std::string::npos) return false;
-    t.erase(p, std::string(tag).size());
+    const std::string g(tag);
+    const size_t e = t.find_last_not_of(' ');
+    if (e == std::string::npos || e + 1 < g.size() || t.compare(e + 1 - g.size(), g.size(), g) != 0) return false;
+    t.erase(e + 1 - g.size());
     return true;
   };
   if (strip("\344\270\213\345\215\210")) pm = true;
@@ -424,14 +427,31 @@ bool ParseDateTime(std::string_view s, double* serial, DateForm* form, bool* tim
     size_t at = 0;
     int y, m, d;
     if (number(&at, kYear, &y) && number(&at, kMonth, &m) && number(&at, kDay, &d) && at == s.size()) {
+      // a year of one or two digits is 2000-2029 or 1930-1999, as a typed m/d/yy (Excel 16, measured 2026-12-12,
+      // finder f27-7: 26\u5e74 is 2026, 30\u5e74 1930, 0\u5e74 2000)
+      const size_t year_digits = s.find(kYear);
+      if (year_digits <= 2) y += y < 30 ? 2000 : 1900;
       if (m < 1 || m > 12 || d < 1 || d > DaysInMonth(y, m) || y < 1900 || y > 9999) return false;
       *serial = DateSerial(y, m, d);
       return true;
     }
+    // \u4e0a\u5348 / \u4e0b\u5348 before h \u6642 m \u5206 make it a 12-hour time, and an hour past 23 is text (Excel 16,
+    // measured 2026-12-12, finder f27-7: 25\u66420\u5206 stays text)
+    static const std::string kAm = "\344\270\212\345\215\210", kPm = "\344\270\213\345\215\210";
     at = 0;
+    int half = 0;  // 1 morning, 2 afternoon
+    if (s.substr(0, kAm.size()) == kAm) {
+      half = 1;
+      at = kAm.size();
+    } else if (s.substr(0, kPm.size()) == kPm) {
+      half = 2;
+      at = kPm.size();
+    }
     int h, mi, sec = 0;
     if (number(&at, kHour, &h) && number(&at, kMin, &mi) && (at == s.size() || (number(&at, kSec, &sec) && at == s.size()))) {
-      if (mi > 59 || sec > 59 || h > 9999) return false;
+      if (mi > 59 || sec > 59 || h > 23 || (half && h > 12)) return false;
+      if (half == 1 && h == 12) h = 0;
+      if (half == 2 && h < 12) h += 12;
       *serial = (h * 3600.0 + mi * 60.0 + sec) / 86400.0;
       return true;
     }

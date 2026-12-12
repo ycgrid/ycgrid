@@ -92,7 +92,8 @@ MV CfToMV(const model::CfRule& c) {
   x.Set("formula1", MV::Str(c.formula1));
   x.Set("formula2", MV::Str(c.formula2));
   x.Set("text", MV::Str(c.text));
-  x.Set("fill", c.fmt.has_fill ? MV::Int(ToExcelColor(c.fmt.fill_color)) : MV());
+  x.Set("fill", c.fmt.has_fill && (c.fmt.fill_color >> 24) ? MV::Int(ToExcelColor(c.fmt.fill_color)) : MV());
+  x.Set("fill_none", MV::Bool(c.fmt.has_fill && !(c.fmt.fill_color >> 24)));
   x.Set("font_color", c.fmt.has_font_color ? MV::Int(ToExcelColor(c.fmt.font_color)) : MV());
   x.Set("bold", c.fmt.bold < 0 ? MV() : MV::Bool(c.fmt.bold != 0));
   x.Set("italic", c.fmt.italic < 0 ? MV() : MV::Bool(c.fmt.italic != 0));
@@ -181,6 +182,13 @@ void ApplyCf(model::CfRule& c, const MV& p) {
   if (const MV* v = p.Get("fill")) {
     c.fmt.has_fill = !v->IsNil();
     if (c.fmt.has_fill) c.fmt.fill_color = FromExcelColor(v->i);
+  }
+  // No Color set by the rule: a fill of its own, none, over the cell's (Excel 16, measured 2026-12-12, finder f24-5:
+  // Interior.Pattern or ColorIndex = xlNone clears a yellow input cell's fill where the rule is true)
+  if (const MV* v = p.Get("fill_none"); v && v->b) {
+    c.fmt.has_fill = true;
+    c.fmt.fill_color = 0;
+    c.fmt.pattern = -1;
   }
   if (const MV* v = p.Get("font_color")) {
     c.fmt.has_font_color = !v->IsNil();
@@ -440,6 +448,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     const MV* rr = p.Get("rect");
     eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
+      // FormatConditions.Delete on a protected sheet is refused, unlocked cells too (Excel 16, measured 2026-12-12,
+      // finder f26-14); a Clear of the cells, which also takes their rules, keeps its own rules
+      if (d.RefuseProtectedSheet(sheet)) return;
       d.ClearCondFormats(sheet, rr ? RectFromMV(*rr) : Rect{0, 0, s ? s->row_limit - 1 : 0, core::kMaxCols - 1});
       d.ForeignWrite();
     });
@@ -828,7 +839,11 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         // written; let in, its text and look are part of it, as an entry's format is (Excel 16, measured 2026-12-10,
         // feature walk f9-5: the link on an unlocked A3 under AllowInsertingHyperlinks comes without an error)
         if (d.SetHyperlink(sheet, r, c, l)) {
-          if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
+          // the text goes only into a cell holding text or nothing: a number or a formula stays, linked (Excel 16,
+          // measured 2026-12-12, finder f26-12: a P&L cell linked to its source page lost its formula)
+          const model::Sheet* ls = d.S(sheet);
+          const bool takes_text = ls && !ls->GetFormula(r, c) && (ls->GetValue(r, c).IsEmpty() || ls->GetValue(r, c).IsString());
+          if (p.Has("text") && takes_text) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
           // Hyperlinks.Add gives the cell the Hyperlink style: its font (a red or bold one too), its number format kept
           // (Excel 16, measured 2026-11-28)
           if (p.GetBool("style", true)) {

@@ -291,12 +291,26 @@ void FilterBySelected(AppState& s, int kind) {
 
 // the words of the column around the active cell (up to the first empty cell each way), A to Z: Pick From Drop-down List
 std::vector<std::string> ColumnWords(AppState& s, const model::Sheet& sh, uint32_t r, uint32_t c) {
+  // the list's header row isn't offered: a table's, or the first row of a list whose first row reads as headers (Excel
+  // 16, measured 2026-12-12 by keys, finder f17-29: Name was picked into the data, Price under a column of numbers)
+  uint32_t top = r;
+  while (top > 0 && !sh.GetValue(top - 1, c).IsEmpty()) --top;
+  if (top == r) top = r + 1;  // (the run starts below the cell)
+  int64_t header = -1;
+  for (const model::Table& t : *sh.tables) {
+    if (t.header && t.range.c0 <= c && c <= t.range.c1 && t.range.r0 <= r + 1 && r <= t.range.r1 + 1) header = t.range.r0;
+  }
+  if (header < 0 && s.snap && top < sh.row_limit && !sh.GetValue(top, c).IsEmpty()) {
+    const model::StyleTable& styles = *s.snap->wb.styles;
+    const Rect region = engine::ListRegion(styles, sh, top, c);
+    if (region.r0 == top && region.Rows() >= 2 && engine::GuessHeaderRow(styles, sh, region)) header = top;
+  }
   std::set<std::string> seen;
   std::vector<std::string> out;
   auto take = [&](uint32_t rr) {
     const core::Value& v = sh.GetValue(rr, c);
     if (v.IsEmpty()) return false;
-    if (v.IsString() && !sh.GetFormula(rr, c)) {
+    if (v.IsString() && !sh.GetFormula(rr, c) && static_cast<int64_t>(rr) != header) {
       const std::string t(v.str());
       if (seen.insert(t).second) out.push_back(t);
     }
