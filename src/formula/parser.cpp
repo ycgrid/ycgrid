@@ -667,6 +667,12 @@ class Parser {
 
   // the reference after Sheet! (or Sheet1:Sheet3! when three_d)
   Node SheetPrefixed(int32_t sid, bool three_d, int32_t sid2) {
+    // a 3D reference is kept in tab order, first sheet first (Excel 16, measured 2026-12-10, feature walk f9-15:
+    // =SUM(Td_b:Td_a!A1) is =SUM(Td_a:Td_b!A1))
+    if (three_d && sid >= 0 && sid2 >= 0 && sheets_) {
+      const int32_t a = sheets_->SheetOrder(sid), b = sheets_->SheetOrder(sid2);
+      if (a >= 0 && b >= 0 && b < a) std::swap(sid, sid2);
+    }
     const Tok& r = Peek();
     Node ref;
     if (r.t == TT::Err && r.err == Err::Ref) {

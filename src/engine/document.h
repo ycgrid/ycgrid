@@ -377,6 +377,9 @@ class FilterTester {
   std::vector<std::unordered_set<std::string>> values_;
   // Filter by Cell Icon (kind 7): each data row's icon in that column (icon set << 8 | icon, -1 none), by column
   std::vector<std::vector<int>> icons_;
+  // Filter by Color (kinds 4, 5): each data row's color as shown, a conditional format's over the cell's own (empty: no
+  // rule gives one in that column)
+  std::vector<std::vector<uint32_t>> shown_colors_;
   double today_ = 0;
   int ty_ = 0, tm_ = 0, td_ = 0;
 };
@@ -430,6 +433,7 @@ class Document : public formula::SheetResolver {
   // ---- SheetResolver ----
   int32_t FindSheet(std::string_view name) const override;
   std::string SheetName(int32_t id) const override;
+  int32_t SheetOrder(int32_t id) const override { return id >= 0 ? wb_.IndexOfId(static_cast<uint32_t>(id)) : -1; }
 
   // ---- Options ----
   bool excel_15_digit_input = false;
@@ -801,7 +805,8 @@ class Document : public formula::SheetResolver {
   // Review > Notes > Show/Hide Note and Show All Notes: the notes in area stay on the sheet (or go back to showing on
   // hover); threaded comments are left alone. Returns how many changed.
   int SetNotesVisible(uint32_t sheet, const Rect& area, bool visible);
-  void SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link);
+  // false when refused: a protected sheet takes a link only with AllowInsertingHyperlinks, in an unlocked cell
+  bool SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link);
   void ClearHyperlinks(uint32_t sheet, const Rect& area);
 
   // ---- Conditional formatting, data validation, AutoFilter ----

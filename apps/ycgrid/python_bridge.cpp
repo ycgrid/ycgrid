@@ -1844,6 +1844,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const auto& wb = d.wb();
       MV r = MV::Map();
       r.Set("path", MV::Str(wb.path));
+      // the name of a workbook never saved, in the UI's language as Excel's (zh-TW: 活頁簿1; feature walk f12-2)
+      r.Set("untitled", MV::Str(TR("Book1")));
       r.Set("dirty", MV::Bool(wb.dirty));
       r.Set("read_only", MV::Bool(wb.read_only));
       MV sheets = MV::Array();

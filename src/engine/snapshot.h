@@ -79,6 +79,7 @@ class WorkbookResolver final : public formula::SheetResolver {
     const model::Sheet* s = id >= 0 ? wb_.SheetById(static_cast<uint32_t>(id)) : nullptr;
     return s ? s->name : std::string();
   }
+  int32_t SheetOrder(int32_t id) const override { return id >= 0 ? wb_.IndexOfId(static_cast<uint32_t>(id)) : -1; }
 
  private:
   bool LegacyDecimal() const override { return wb_.legacy_decimal; }

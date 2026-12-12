@@ -1308,7 +1308,7 @@ class Filter:
             return 0, c["crit1"], None
         if k == 3:
             op = {(True, False): 3, (False, False): 4, (True, True): 5, (False, True): 6}[(bool(c["top"]), bool(c["percent"]))]
-            return op, int(c["count"]), None
+            return op, self._top_threshold(c), None
         if k in (4, 5):
             argb = int(c.get("color", 0))
             if not argb:
@@ -1319,6 +1319,28 @@ class Filter:
         if k == 7:
             return (10 if int(c.get("icon_set", 0)) else 14), None, None  # xlFilterIcon / xlFilterNoIcon
         return 0, None, None
+
+    def _top_threshold(self, c):
+        """A Top 10 filter's Criteria1 reads the threshold it found, ">=1000.4" (Excel 16, measured 2026-12-10, feature
+        walk f8-26); the count while the column holds no number."""
+        from . import excel
+
+        r = self._af._get()["range"]
+        col = int(r[1]) + self._field - 1
+        if int(r[2]) <= int(r[0]):
+            return int(c["count"])
+        vals = excel.Range._from(self._af._sheet, [(int(r[0]) + 1, col, int(r[2]), col)]).Value2
+        rows = vals if isinstance(vals, (list, tuple)) else [[vals]]
+        nums = sorted((x[0] if isinstance(x, (list, tuple)) else x) for x in rows
+                      if isinstance(x[0] if isinstance(x, (list, tuple)) else x, (int, float))
+                      and not isinstance(x[0] if isinstance(x, (list, tuple)) else x, bool))
+        if not nums:
+            return int(c["count"])
+        n = int(c["count"])
+        k = max(1, int(len(nums) * n / 100)) if c["percent"] else max(1, n)
+        k = min(k, len(nums))
+        v = nums[-k] if c["top"] else nums[k - 1]
+        return (">=" if c["top"] else "<=") + f"{v:.15g}"
 
     @property
     def Operator(self):  # noqa: N802

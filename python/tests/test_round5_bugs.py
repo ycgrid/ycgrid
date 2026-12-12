@@ -74,7 +74,8 @@ class FormatAndFilterRound5Test(unittest.TestCase):
         ws.Range("A1:C5").AutoFilter(Field=2, Criteria1=">0", Operator=xlAnd, Criteria2="<11")
         self.assertEqual((f.Item(2).Operator, f.Item(2).Criteria1, f.Item(2).Criteria2), (xlAnd, ">0", "<11"))
         ws.Range("A1:C5").AutoFilter(Field=2, Criteria1="2", Operator=xlTop10Items)  # (a column of text raises, as Excel's)
-        self.assertEqual((f(2).Operator, f(2).Criteria1), (xlTop10Items, 2))
+        # Criteria1 reads the threshold the filter found (Excel 16, measured 2026-12-10, feature walk f8-26)
+        self.assertEqual((f(2).Operator, f(2).Criteria1), (xlTop10Items, ">=10"))
         self.assertEqual(len(f), 2)  # the filtered columns' settings, as before
         with self.assertRaises(IndexError):
             f(4)

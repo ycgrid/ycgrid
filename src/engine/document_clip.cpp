@@ -3894,23 +3894,36 @@ bool Document::FillTrend(uint32_t sheet, const Rect& rect, bool by_cols, bool gr
   bool any = false;
   for (uint32_t li = 0; li < lines && li < 16384; ++li) {
     const uint32_t r0 = by_cols ? rect.r0 : rect.r0 + li, c0 = by_cols ? rect.c0 + li : rect.c0;
-    // the values at the start of the line are the known points (x = 1, 2, ...), as Excel's Series > Trend reads them
-    std::vector<double> ys;
+    // the numbers in the line are the known points at their places (x = 1, 2, ...), a blank among them left out of the
+    // fit, as Excel's Series > Trend reads them (Excel 16, measured 2026-12-10, feature walk f3-12: 1, blank, 3 fills
+    // 1, 2, 3 ... 8); a text ends them. A growth trend over a number at or below 0 has no fit: the seeds stay and the
+    // rest of the line is emptied
+    std::vector<double> xs, ys;
+    bool no_fit = false;
+    uint32_t last = 0;
     for (uint32_t k = 0; k < len && k < 1000000; ++k) {
       const Value& v = S(sheet)->GetValue(by_cols ? r0 + k : r0, by_cols ? c0 : c0 + k);
+      if (v.IsEmpty()) continue;
       if (!v.IsNumeric()) break;
       const double y = v.AsDouble();
-      if (growth && y <= 0) break;
-      ys.push_back(growth ? std::log(y) : y);
+      last = k;
+      if (growth && y <= 0) no_fit = true;
+      xs.push_back(static_cast<double>(k + 1));
+      ys.push_back(growth && y > 0 ? std::log(y) : y);
     }
     if (ys.size() < 2) continue;  // one point has no trend
+    if (no_fit) {
+      if (last + 1 < len) ClearContents(sheet, by_cols ? Rect{r0 + last + 1, c0, r0 + len - 1, c0} : Rect{r0, c0 + last + 1, r0, c0 + len - 1});
+      any = true;
+      continue;
+    }
     double mx = 0, my = 0;
-    for (size_t i = 0; i < ys.size(); ++i) mx += static_cast<double>(i + 1), my += ys[i];
+    for (size_t i = 0; i < ys.size(); ++i) mx += xs[i], my += ys[i];
     mx /= static_cast<double>(ys.size());
     my /= static_cast<double>(ys.size());
     double sxy = 0, sxx = 0;
     for (size_t i = 0; i < ys.size(); ++i) {
-      const double dx = static_cast<double>(i + 1) - mx;
+      const double dx = xs[i] - mx;
       sxy += dx * (ys[i] - my);
       sxx += dx * dx;
     }

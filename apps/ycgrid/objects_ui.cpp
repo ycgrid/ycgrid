@@ -410,6 +410,21 @@ void ApplyControlValue(Document& d, uint32_t sheet, uint32_t id, const std::stri
 
 // ---- Range parsing ("Sheet!A1:B2", defined names) ----
 
+bool ResolveAreaText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect) {
+  if (!ResolveRangeText(wb, default_sheet, text, sheet, rect)) return false;
+  while (!text.empty() && (text.front() == ' ' || text.front() == '=')) text.remove_prefix(1);
+  while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  if (const size_t bang = text.rfind('!'); bang != std::string_view::npos) text = text.substr(bang + 1);
+  Rect p;
+  if (core::ParseRectA1(text, &p)) {
+    if (p.c1 >= core::kMaxCols - 1) rect->c0 = p.c0, rect->c1 = core::kMaxCols - 1;
+    const model::Sheet* s = wb.SheetById(*sheet);
+    const uint32_t last_row = s ? s->row_limit - 1 : core::kDefaultRows - 1;
+    if (p.r1 >= last_row) rect->r0 = p.r0, rect->r1 = last_row;
+  }
+  return true;
+}
+
 bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect, int depth) {
   while (!text.empty() && (text.front() == ' ' || text.front() == '=')) text.remove_prefix(1);
   while (!text.empty() && text.back() == ' ') text.remove_suffix(1);

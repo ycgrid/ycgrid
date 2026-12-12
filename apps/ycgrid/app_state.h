@@ -1046,6 +1046,9 @@ void ChangeChartType(const model::Workbook& wb, model::ChartObj& c, model::Chart
 Rect ExpandToRegion(const model::StyleTable& styles, const model::Sheet& sh, Rect r);
 void DrawChartBody(AppState& s, uint32_t sheet, const model::ChartObj& ch, const ImVec2& pos, const ImVec2& size, bool allow_input, float font_scale = 1.0f);
 bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect, int depth = 0);
+// a print area's text: as ResolveRangeText, but whole rows and columns stay whole ($1:$2 is A1:XFD2), so the area takes
+// in data added to them later and reads back as Excel's $1:$2 (Excel 16, measured 2026-12-10, feature walk f10-18)
+bool ResolveAreaText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect);
 // the selected chart and its selected element (a model::ChartElem; series: its index); false when none is selected
 bool SelectedChartElem(uint32_t* sheet, uint32_t* id, int* elem, int* series);
 int SelectedChartPoint();  // the selected chart element's point (a data point or one data label), -1: none

@@ -119,6 +119,14 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   if (RefuseTableOutsideList(sheet, rect)) return 0;
   const uint32_t first = rect.r0 + (header ? 1 : 0);
   if (first > rect.r1 || rect.c0 > rect.c1) return 0;
+  {  // rows that hold nothing are no duplicates to remove: their formats stay (Excel 16, measured 2026-12-10, feature
+     // walk f1-7: A1:E6 filled red and empty kept its red; every row was taken as a duplicate of the first)
+    bool any = false;
+    const Rect body{first, rect.c0, rect.r1, rect.c1};
+    ForEachCellInTiles(s->values, body, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+    ForEachCellInTiles(s->meta, body, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t idx) { any = any || t.formula[idx] != 0; });
+    if (!any) return 0;
+  }
   // merged cells in the rows compared: refused as a sort is, unless all are of one size and inside them (measured: B2:C3
   // through B3:C4 merged, and A1's region holding it, raise). A merged header is no part of it, a header row that cuts
   // a merged cell is (Excel 16, measured 2026-12-07, macro_diff seed 503: A1:B1 merged over 1:6 with xlYes removes
@@ -389,8 +397,17 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
   return parts;
 }
 
-std::string TextToColumnsDate(const std::string& field, int type) {
+std::string TextToColumnsDate(const std::string& field_in, int type) {
   if (type < 3 || type > 8) return "";
+  // a date with a time after it (2026/01/05 09:30): the date in the column's order, the time as typed (Excel 16,
+  // measured 2026-12-10, feature walk f8-14: 46027.3958333333 in yyyy/m/d hh:mm; YCGrid left it text)
+  std::string field = field_in, time;
+  if (const size_t sp = field_in.find(' '); sp != std::string::npos && field_in.find(':', sp) != std::string::npos) {
+    field = field_in.substr(0, sp);
+    time = Trim(field_in.substr(sp + 1));
+    const formula::InputParse tp = formula::ParseInput(time);
+    if (!tp.value.IsNumeric() || tp.value.AsDouble() < 0 || tp.value.AsDouble() >= 1) return "";
+  }
   // three numbers separated by anything else (1/2/2026, 2026-01-02, 2.1.26), or one run of 6 or 8 digits
   std::vector<std::string> nums;
   std::string cur;
@@ -440,7 +457,7 @@ std::string TextToColumnsDate(const std::string& field, int type) {
   if (m == 2 && d == 29 && !((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return "";
   char buf[16];
   std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lld", static_cast<long long>(y), static_cast<long long>(m), static_cast<long long>(d));
-  return buf;
+  return time.empty() ? std::string(buf) : std::string(buf) + " " + time;
 }
 
 namespace {
@@ -456,15 +473,20 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
   }
   if (!minus && dec == '.' && th == ',') return field;  // the usual reading
   std::string out;
-  bool digit = false;
+  bool digit = false, decimals = false;
   for (size_t i = 0; i < t.size(); ++i) {
     const char ch = t[i];
     if (ch >= '0' && ch <= '9') {
       out += ch;
       digit = true;
     } else if (ch == th && th != dec) {
+      // a thousands separator after the decimal one isn't a number: the text as it is (Excel 16, measured 2026-12-10,
+      // feature walk f8-15: 1,234.5 with "," for decimals and "." for thousands stays text; it read 1.2345)
+      if (decimals) return "'" + field;
       continue;
     } else if (ch == dec) {
+      if (decimals) return "'" + field;
+      decimals = true;
       out += '.';
     } else if ((ch == '-' || ch == '+') && i == 0 && !minus) {
       out += ch;
@@ -1219,8 +1241,10 @@ EdgeMove MoveEdges(Box& r, const bool dim_ok[2], bool on_src, bool on_dst, const
 // into the moved cells follow them, those wholly in the cells written over are #REF!, ranges whose edge moves or is
 // written over change as MoveEdges says; all others keep pointing at the same cells. only_absolute: references with
 // a relative part are left as they are (a rule or a name read from cells that didn't move points from each of them)
+// keep_implicit: a reference without a sheet to cells that don't move keeps it, and reads the sheet it is on now (a
+// rule cut to another sheet: Excel 16 keeps its =$C$1:$C$2, measured 2026-12-10, feature walk f9-42)
 bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, core::CellPos old_o, core::CellPos new_o, const MoveSpec& mv,
-                bool only_absolute = false) {
+                bool only_absolute = false, bool keep_implicit = false) {
   bool changed = false;
   formula::ForEachRef(root, [&](formula::RefSpec& ref) {
     if (!ref.HasCells()) return;
@@ -1284,7 +1308,7 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
       enc(*lo_m[k], swapped[k] ? b.hi[k] : b.lo[k], origin_new[k]);
       enc(*hi_m[k], swapped[k] ? b.lo[k] : b.hi[k], origin_new[k]);
     }
-    const int32_t want = (ref.sheet < 0 && new_target == static_cast<int32_t>(new_sheet)) ? -1 : new_target;
+    const int32_t want = (ref.sheet < 0 && (new_target == static_cast<int32_t>(new_sheet) || (keep_implicit && !inside))) ? -1 : new_target;
     if (want != ref.sheet) {
       ref.sheet = want;
       changed = true;
@@ -1434,6 +1458,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   // rules behind, and dropped the validation.
   constexpr uint32_t kNoSheet = 0xFFFFFFFFu;  // a global name's references without a sheet: never the moved cells
   // text read at parse_at; references resolved at old_o (sheet ctx) and written for new_o (sheet new_ctx), at `at`
+  bool keep_implicit = false;  // set while a rule's formulas cut to another sheet are rebased (RebaseRefs)
   auto rebase_text = [&](std::string& text, core::CellPos parse_at, uint32_t ctx, core::CellPos old_o, uint32_t new_ctx, core::CellPos new_o,
                          core::CellPos at, bool only_absolute, bool constants_ok) {
     if (text.empty()) return;
@@ -1443,7 +1468,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     if (eq) t.remove_prefix(1);
     formula::ParseResult pr = formula::Parse(t, parse_at, this);
     if (!pr.ok) return;
-    const bool changed = RebaseRefs(pr.root, ctx, new_ctx, old_o, new_o, mv, only_absolute);
+    const bool changed = RebaseRefs(pr.root, ctx, new_ctx, old_o, new_o, mv, only_absolute, keep_implicit);
     if (changed || at.row != parse_at.row || at.col != parse_at.col) text = (eq ? "=" : "") + formula::ToA1(pr.root, at, this);
   };
   {
@@ -1569,7 +1594,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   auto moved_text = [&](std::string& f, core::CellPos o, uint32_t sid, const Rect& first_moved, bool constants_ok) {
     const core::CellPos at{first_moved.r0, first_moved.c0};
     const core::CellPos from{static_cast<uint32_t>(first_moved.r0 - drow), static_cast<uint32_t>(first_moved.c0 - dcol)};
+    keep_implicit = sid != dst_sheet;
     rebase_text(f, o, sid, from, dst_sheet, at, at, false, constants_ok);
+    keep_implicit = false;
   };
   auto cf_texts = [](model::CfRule& r, const std::function<void(std::string&)>& fn) { model::ForEachCfRefText(r, fn); };
   std::vector<std::pair<uint32_t, std::vector<model::CfRule>>> new_cf;

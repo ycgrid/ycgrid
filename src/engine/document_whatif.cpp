@@ -813,16 +813,26 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
       }
     }
   }
-  // the columns to copy: the labels in the first row of the destination, or every column
+  // the columns to copy: the labels in the first row of the destination, each one of the list's field names, or every
+  // column for one blank cell. A blank or unknown label among them is refused before anything is written (Excel 16,
+  // measured 2026-12-10, feature walk f8-32: "x" in H1, a blank E1:F1 and Px / Bad each raise; YCGrid wrote over them)
   std::vector<uint32_t> cols;
   if (copy) {
     const Sheet* ds = S(dest_sheet);
     if (!ds) return false;
-    for (uint32_t c = dest.c0; c <= dest.c1 && dest.Cols() > 1; ++c) {
+    const bool blank_cell = dest.IsCell() && ds->GetValue(dest.r0, dest.c0).IsEmpty();
+    for (uint32_t c = dest.c0; c <= dest.c1 && !blank_cell; ++c) {
       const std::string label = LowerAscii(formula::FormatValue(ds->GetValue(dest.r0, c), "General").text);
-      if (label.empty()) continue;
-      for (uint32_t k = 0; k < data->cols; ++k) {
-        if (LowerAscii(formula::FormatValue(data->At(0, k), "General").text) == label) cols.push_back(k);
+      bool found = false;
+      for (uint32_t k = 0; k < data->cols && !label.empty() && !found; ++k) {
+        if (LowerAscii(formula::FormatValue(data->At(0, k), "General").text) == label) {
+          cols.push_back(k);
+          found = true;
+        }
+      }
+      if (!found) {
+        if (error) *error = TR("The extract range has a missing or invalid field name.");
+        return false;
       }
     }
   }

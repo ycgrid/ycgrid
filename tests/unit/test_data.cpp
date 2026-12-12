@@ -525,6 +525,12 @@ TEST_CASE("feature walks f3-17, f8-14: Text to Columns reads a year-first date u
   CHECK(TextToColumnsDate("12/31/2025", 3) == "2025-12-31");  // as before
   CHECK(TextToColumnsDate("13/1/2026", 4) == "2026-01-13");
   CHECK(TextToColumnsDate("1/2/2026", 3) == "2026-01-02");
+  // with a time after the date (YMD; Excel 16, measured 2026-12-10: 46027.3958333333, 46027.3960069444)
+  CHECK(TextToColumnsDate("2026/01/05 09:30", 5) == "2026-01-05 09:30");
+  CHECK(TextToColumnsDate("2026/1/5 9:30:15", 5) == "2026-01-05 9:30:15");
+  const yc::formula::InputParse a = yc::formula::ParseInput("2026-01-05 09:30");
+  CHECK(std::fabs(a.value.AsDouble() - 46027.3958333333) < 1e-6);
+  CHECK(TextToColumnsDate("2026/01/05 ab:c", 5).empty());
 }
 
 TEST_CASE("feature walk f1-24: Remove Duplicates leaves the conditional formats on their cells, without the rows left at the bottom (Excel 16, measured 2026-12-10)") {
@@ -713,4 +719,183 @@ TEST_CASE("feature walk f1-27: Subtotal over a list whose filter hides every row
   CHECK(t.T("A8") == "Grand Total");
   CHECK(t.F("B8") == "=SUBTOTAL(9,B2:B7)");
   CHECK(t.V("A9").IsEmpty());
+}
+
+TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column groups, Remove All its row groups too") {
+  // Excel 16 (measured 2026-12-10)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "5"}, {"a", "2", "4"}, {"b", "3", "3"}, {"b", "4", "2"}, {"c", "5", "1"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.d.GroupOutline(sh, false, 1, 2, true);  // B:C
+  REQUIRE(t.d.S(sh)->cols->Level(1) == 1);
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
+  CHECK(t.d.S(sh)->cols->Level(1) == 0);
+  t.d.GroupOutline(sh, false, 4, 5, true);  // E:F
+  t.d.GroupOutline(sh, true, 20, 21, true);  // rows 21:22, made by hand
+  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) > 0);
+  CHECK(t.d.S(sh)->cols->Level(4) == 0);
+  CHECK(t.d.S(sh)->rows->Level(20) == 0);
+}
+
+TEST_CASE("feature walk f8-19: a nested subtotal by another column keeps one grand total, another function adds its own") {
+  // Excel 16 (measured 2026-12-10)
+  auto fill = [](yctest::Doc& t) {
+    const char* rows[5][3] = {{"Sym", "Side", "Qty"}, {"a", "B", "1"}, {"a", "S", "2"}, {"b", "S", "4"}, {"b", "B", "6"}};
+    for (uint32_t r = 0; r < 5; ++r) {
+      for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(t.sheet(), r, c, rows[r][c]);
+    }
+  };
+  auto count = [](yctest::Doc& t, const char* label, uint32_t* at) {
+    int n = 0;
+    for (uint32_t r = 0; r < 20; ++r) {
+      for (uint32_t c = 0; c < 3; ++c) {
+        const yc::core::Value& v = t.d.S(t.sheet())->GetValue(r, c);
+        if (v.IsString() && v.str() == label) ++n, *at = r;
+      }
+    }
+    return n;
+  };
+  yctest::Doc t;
+  fill(t);
+  const uint32_t sh = t.sheet();
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 4, 2}, 0, 9, {2}, true, false, true, &err));
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 7, 2}, 1, 9, {2}, false, false, true, &err));
+  t.d.Recalc();
+  uint32_t at = 0;
+  CHECK(count(t, "Grand Total", &at) == 1);
+  CHECK(at == 11);
+  CHECK(t.d.S(sh)->GetValue(11, 2).AsDouble() == 13);
+  CHECK(t.d.S(sh)->rows->Level(11) == 0);
+  yctest::Doc u;
+  fill(u);
+  REQUIRE(u.d.Subtotal(u.sheet(), Rect{0, 0, 4, 2}, 0, 9, {2}, true, false, true, &err));
+  REQUIRE(u.d.Subtotal(u.sheet(), Rect{0, 0, 7, 2}, 0, 4, {2}, false, false, true, &err));
+  uint32_t gm = 0, gt = 0;
+  CHECK(count(u, "Grand Max", &gm) == 1);
+  CHECK(count(u, "Grand Total", &gt) == 1);
+  CHECK(gm + 1 == gt);
+  CHECK(u.d.S(u.sheet())->rows->Level(gm) == 0);
+}
+
+TEST_CASE("feature walk f1-7: Remove Duplicates over an empty formatted range keeps its formats") {
+  // Excel 16 (measured 2026-12-10): A1:E6 filled red stays red
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("H1", "x");  // something used beside it
+  t.d.ModifyStyle(sh, Rect{0, 0, 5, 4}, [](yc::model::Style& st) { st.fill_color = 0xFFFF0000; });
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 4}, {0}, false) == 0);
+  for (uint32_t r = 0; r <= 5; ++r) CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, 1)).fill_color == 0xFFFF0000u);
+}
+
+TEST_CASE("feature walk f3-21: Filter by Color takes the color a conditional format shows") {
+  // Excel 16 (measured 2026-12-10): a rule's red fill over 8 and 9, filtered by red, shows 8 and 9; with 6 filled red by
+  // hand too, 8, 9 and 6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[7] = {"V", "3", "8", "1", "9", "6", "2"};
+  for (uint32_t r = 0; r < 7; ++r) t.d.SetInput(sh, r, 0, vals[r]);
+  yc::model::CfRule cf;
+  cf.type = yc::model::CfType::CellValue;
+  cf.op = yc::model::CmpOp::Greater;
+  cf.formula1 = "7";
+  cf.ranges = {Rect{1, 0, 6, 0}};
+  cf.fmt.fill_color = 0xFFFF0000;
+  cf.fmt.has_fill = true;
+  t.d.AddCondFormat(sh, cf);
+  t.d.ModifyStyle(sh, Rect::Cell(5, 0), [](yc::model::Style& st) { st.fill_color = 0xFFFF0000; });
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, 0}));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 4;
+  fc.color = 0xFFFF0000;
+  t.d.SetFilterColumn(sh, fc);
+  const auto* s = t.d.S(sh);
+  CHECK(s->rows->IsHidden(1));
+  CHECK_FALSE(s->rows->IsHidden(2));
+  CHECK(s->rows->IsHidden(3));
+  CHECK_FALSE(s->rows->IsHidden(4));
+  CHECK_FALSE(s->rows->IsHidden(5));
+  CHECK(s->rows->IsHidden(6));
+}
+
+TEST_CASE("feature walk f3-12: a trend fill leaves a blank seed out of the fit and fills the whole line") {
+  // Excel 16 (measured 2026-12-10): 1, blank, 3 over A1:A8 is 1 ... 8 (linear), 1, 1.732, 3 ... (growth); -1, 2 by
+  // growth keeps them and empties the rest
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("A3", "3");
+  for (const char* b : {"B1", "B2", "B3"}) t.Set(b, "4");
+  REQUIRE(t.d.FillTrend(sh, Rect{0, 0, 7, 1}, true, false));
+  for (uint32_t r = 0; r < 8; ++r) CHECK(std::fabs(t.d.S(sh)->GetValue(r, 0).AsDouble() - (r + 1)) < 1e-9);
+  t.Set("C1", "1");
+  t.Set("C3", "3");
+  REQUIRE(t.d.FillTrend(sh, Rect{0, 2, 7, 2}, true, true));
+  CHECK(std::fabs(t.d.S(sh)->GetValue(1, 2).AsDouble() - std::sqrt(3.0)) < 1e-9);
+  CHECK(std::fabs(t.d.S(sh)->GetValue(7, 2).AsDouble() - std::pow(3.0, 3.5)) < 1e-6);
+  t.Set("D1", "-1");
+  t.Set("D2", "2");
+  REQUIRE(t.d.FillTrend(sh, Rect{0, 3, 7, 3}, true, true));
+  CHECK(t.N("D1") == -1);
+  CHECK(t.N("D2") == 2);
+  for (const char* e : {"D3", "D5", "D8"}) CHECK(t.V(e).IsEmpty());
+}
+
+TEST_CASE("feature walk f8-15: Text to Columns leaves a number with a thousands separator after its decimal one as text") {
+  // Excel 16 (measured 2026-12-10): with "," for decimals and "." for thousands 1,234.5 stays text; 1.234,5 is 1234.5,
+  // 1.234 is 1234, 12,5 is 12.5
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* in[4] = {"1,234.5;y", "1.234,5;y", "1.234;y", "12,5;y"};
+  for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r, 0, std::string("'") + in[r]);
+  yc::engine::TextToColumnsOptions o;
+  o.tab = false;
+  o.semicolon = true;
+  o.decimal = ',';
+  o.thousands = '.';
+  REQUIRE(t.d.TextToColumns(sh, Rect{0, 0, 3, 0}, 0, 0, o) > 0);
+  CHECK(t.V("A1").IsString());
+  CHECK(t.T("A1") == "1,234.5");
+  CHECK(t.N("A2") == 1234.5);
+  CHECK(t.N("A3") == 1234);
+  CHECK(t.N("A4") == 12.5);
+}
+
+TEST_CASE("feature walk f9-42: a rule cut to another sheet keeps its references to cells that stay, read on the new sheet") {
+  // Excel 16 (measured 2026-12-10): =$C$1:$C$2 and =$C$1>0 stay so on Cy_b; the list cut along is =$A$5:$A$6
+  yctest::Doc t;
+  const uint32_t a = t.sheet();
+  const uint32_t b = t.d.AddSheet("Cy_b");
+  yc::model::DvRule dv;
+  dv.type = yc::model::DvType::List;
+  dv.formula1 = "=$C$1:$C$2";
+  dv.ranges = {Rect{0, 0, 2, 0}};
+  t.d.SetValidation(a, dv.ranges[0], dv);
+  yc::model::CfRule cf;
+  cf.type = yc::model::CfType::Expression;
+  cf.formula1 = "$C$1>0";
+  cf.ranges = {Rect{0, 0, 2, 0}};
+  t.d.AddCondFormat(a, cf);
+  REQUIRE(t.d.MoveCells(a, Rect{0, 0, 2, 0}, b, 0, 0));
+  REQUIRE(!t.d.S(b)->validations->empty());
+  CHECK(t.d.S(b)->validations->front().formula1 == "=$C$1:$C$2");
+  REQUIRE(!t.d.S(b)->cond_formats->empty());
+  CHECK(t.d.S(b)->cond_formats->front().formula1 == "$C$1>0");
+  // the list's cells cut with the rule: it follows them
+  const uint32_t c = t.d.AddSheet("Cz");
+  yc::model::DvRule dv2;
+  dv2.type = yc::model::DvType::List;
+  dv2.formula1 = "=$A$5:$A$6";
+  dv2.ranges = {Rect{0, 0, 2, 0}};
+  t.d.SetValidation(a, dv2.ranges[0], dv2);
+  t.d.SetInput(a, 4, 0, "x");
+  t.d.SetInput(a, 5, 0, "y");
+  REQUIRE(t.d.MoveCells(a, Rect{0, 0, 5, 0}, c, 0, 0));
+  REQUIRE(!t.d.S(c)->validations->empty());
+  CHECK(t.d.S(c)->validations->front().formula1 == "=$A$5:$A$6");
 }

@@ -1448,8 +1448,22 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
     Table* m = MutTable(sheet, id);
     m->range = nr;
     m->columns.resize(nr.Cols());
+    const bool has_totals = m->totals;
     FollowTableFilter(sheet, id, old);
     SyncTableHeaders(sheet);
+    // a value written beside its totals row is the totals row's now: the text it shows, as one typed there (Excel 16,
+    // measured by keys 2026-12-10, feature walk f5-15: 7 typed in E7 beside the totals row is "7"); a formula stays one
+    if (!below && has_totals) {
+      for (uint32_t c = old.c1 + 1; c <= nr.c1; ++c) {
+        const Sheet* rs = S(sheet);
+        const Value v = rs->GetValue(nr.r1, c);
+        if (v.IsEmpty() || v.IsString() || rs->GetFormula(nr.r1, c)) continue;
+        const std::string text = DisplayTextOf(v, wb_.styles->NumberFormat(wb_.styles->Get(rs->GetStyle(nr.r1, c))));
+        M(sheet)->SetValue(nr.r1, c, Value::String(text));
+        changes_.push_back(CellChange{sheet, Rect::Cell(nr.r1, c), kSrcCalc});
+        MarkDependentsOf(sheet, Rect::Cell(nr.r1, c));
+      }
+    }
     // a row it grows under takes the formats of the row above, over a format of their own; cells it grows over to the
     // right keep theirs (Excel 16, measured: 7 under it in a 0% cell shows 0.00; 12.5 typed beside a 0.00 header in a
     // 0% cell is the header "1250%" in 0%, measured again 2026-12-08 by keys and through Range.Value; Fill Right of one

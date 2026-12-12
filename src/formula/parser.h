@@ -18,6 +18,11 @@ class SheetResolver {
   virtual ~SheetResolver() = default;
   virtual int32_t FindSheet(std::string_view name) const = 0;  // -1 when not found
   virtual std::string SheetName(int32_t id) const = 0;          // "" when deleted
+  // the sheet's place in tab order (-1 unknown): a 3D reference is kept first sheet first
+  virtual int32_t SheetOrder(int32_t id) const {
+    (void)id;
+    return -1;
+  }
   // a file saved before DECIMAL(text, radix) became Excel's: DECIMAL with two arguments then reads as DECIMAL.SCALE
   virtual bool LegacyDecimal() const { return false; }
 };

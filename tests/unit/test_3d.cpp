@@ -156,3 +156,17 @@ TEST_CASE("feature walk f6-5: XLOOKUP / XMATCH's binary search compares across t
   CHECK(t.Eval("XLOOKUP(\"7\",C1:C5,D1:D5,,-1,2)") == "200");
   CHECK(t.Eval("XMATCH(2,A1:A3,0,2)") == "2");
 }
+
+TEST_CASE("feature walk f9-15: a 3D reference is written in tab order, first sheet first") {
+  // Excel 16 (measured 2026-12-10): =SUM(Td_b:Td_a!A1) is =SUM(Td_a:Td_b!A1)
+  yctest::Doc t;
+  const uint32_t a = t.sheet();
+  t.d.RenameSheet(a, "Td_a");
+  const uint32_t b = t.d.AddSheet("Td_b");
+  const uint32_t u = t.d.AddSheet("Td_u");
+  t.Set("A1", "1", a);
+  t.Set("A1", "2", b);
+  t.Set("A1", "=SUM(Td_b:Td_a!A1)", u);
+  CHECK(t.F("A1", u) == "=SUM(Td_a:Td_b!A1)");
+  CHECK(t.N("A1", u) == 3);
+}

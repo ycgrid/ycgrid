@@ -1837,6 +1837,13 @@ bool Document::DeleteSheet(uint32_t id) {
     auto& names = wb_.names.mut();
     names.erase(std::remove_if(names.begin(), names.end(), [&](const model::NameDef& n) { return n.sheet_scope == static_cast<int32_t>(id); }), names.end());
   }
+  // the tables on it go with it: what names them is #REF!, as when a table is deleted (Excel 16, measured 2026-12-10,
+  // feature walk f9-9: kept by name, =SUM(tblW[p]) came back to life when another table took the name)
+  {
+    std::vector<std::string> gone;
+    for (const model::Table& t : *wb_.sheets[static_cast<size_t>(i)]->tables) gone.push_back(t.name);
+    for (const std::string& nm : gone) RewriteTableRefs(nm, std::string(), std::string(), std::string());
+  }
   BreakReferenceTexts(id);
   RewriteThreeDCells(id, [&](formula::RefSpec& ref) { return ShrinkThreeD(ref, id, wb_); }, id);
   // what has to be calculated again: the cells already waiting, and the formulas that read the deleted sheet (they

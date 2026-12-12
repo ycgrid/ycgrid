@@ -1580,7 +1580,8 @@ bool ApplyPageSetup(const model::Workbook& wb, uint32_t sheet, model::PageSetup&
       return true;
     }
     uint32_t sid = 0;
-    if (!ResolveRangeText(wb, sheet, text, &sid, out) || sid != sheet) {
+    const bool area = std::strcmp(key, "print_area") == 0;
+    if (!(area ? ResolveAreaText(wb, sheet, text, &sid, out) : ResolveRangeText(wb, sheet, text, &sid, out)) || sid != sheet) {
       *err = std::string("Invalid reference for ") + key + ": " + text;
       return false;
     }
@@ -1599,7 +1600,7 @@ bool ApplyPageSetup(const model::Workbook& wb, uint32_t sheet, model::PageSetup&
       const std::string part = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
       uint32_t sid = 0;
       Rect a;
-      if (!ResolveRangeText(wb, sheet, part, &sid, &a) || sid != sheet) {
+      if (!ResolveAreaText(wb, sheet, part, &sid, &a) || sid != sheet) {
         *err = "Invalid reference for print_area: " + part;
         return false;
       }
