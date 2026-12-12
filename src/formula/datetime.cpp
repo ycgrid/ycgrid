@@ -380,7 +380,9 @@ bool ParseDateTime(std::string_view s, double* serial, DateForm* form, bool* tim
   if (form) *form = DateForm::Numbers;
   for (char ch : s) {
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-      if (ParseNamedDate(s, serial, form, time_overflow)) return true;
+      // a month's name with a - or , after it is text: 5-Jan-, Jan-5-, Mar 2024-, 5-Jan, (Excel 16, measured 2026-12-10;
+      // feature walk f7-18 read them as dates)
+      if (s.back() != '-' && s.back() != ',' && ParseNamedDate(s, serial, form, time_overflow)) return true;
       break;
     }
   }

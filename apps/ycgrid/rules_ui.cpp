@@ -2689,6 +2689,7 @@ void DrawRuleDialogs(AppState& s) {
         ImGui::TextUnformatted(TR("Allow"));
         ImGui::SetNextItemWidth(S(200));
         if (ui::Combo("##type", &t, kTypes, 8)) d.type = static_cast<model::DvType>(t);
+        if (ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();  // Excel opens the dialog in Allow (f10-5)
         ImGui::SameLine();
         ImGui::BeginDisabled(d.type == model::DvType::Any);
         ImGui::Checkbox(TR("Ignore blank"), &d.ignore_blank);

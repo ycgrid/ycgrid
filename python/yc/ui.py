@@ -244,6 +244,25 @@ def _addr(v) -> str:
     raise ApplicationDefinedError(f"A range or an address string is required: {v!r}")
 
 
+def _series_ref(v) -> str:
+    """A series' Values / XValues / Name as a reference text: "=S5!$C$2:$C$4" (Excel's RefersTo form) without its = and
+    with the sheet quoted as Excel writes it ('S5'!$C$2:$C$4), a constant array as it is ({5,6,7}); Excel 16 measured
+    2026-12-10, feature walk f11-3 kept the = inside the SERIES formula."""
+    if not isinstance(v, str):
+        return _addr(v)
+    t = v.strip()
+    if t.startswith("="):
+        t = t[1:].strip()
+    if t.startswith("{") or "!" not in t:
+        return t
+    from .excel import _quote_sheet
+
+    sheet, ref = t.rsplit("!", 1)
+    if sheet.startswith("'") and sheet.endswith("'") and len(sheet) >= 2:
+        sheet = sheet[1:-1].replace("''", "'")
+    return _quote_sheet(sheet) + "!" + ref
+
+
 def _excel_color(v) -> int:
     return int(v) & 0xFFFFFF
 
@@ -2478,7 +2497,9 @@ class Series:
 
     @Name.setter
     def Name(self, v):  # noqa: N802
-        self._set(name=str(v))
+        # "=Sheet!$C$1" links the name to a cell: kept with its =, the sheet quoted as Excel writes it (f11-3)
+        t = str(v)
+        self._set(name="=" + _series_ref(t) if t.lstrip().startswith("=") and "!" in t else t)
 
     @property
     def Values(self):  # noqa: N802
@@ -2488,7 +2509,7 @@ class Series:
     @Values.setter
     def Values(self, v):  # noqa: N802
         if isinstance(v, str) or hasattr(v, "Address"):
-            self._set(values=_addr(v))
+            self._set(values=_series_ref(v))
         else:
             self.SetData(y=v)
 
@@ -2500,7 +2521,7 @@ class Series:
     @XValues.setter
     def XValues(self, v):  # noqa: N802
         if isinstance(v, str) or hasattr(v, "Address"):
-            self._set(x_values=_addr(v))
+            self._set(x_values=_series_ref(v))
         else:
             raise UnsupportedError("To set XValues from an array, use Series.SetData(x=..., y=...)")
 

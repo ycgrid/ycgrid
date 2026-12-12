@@ -49,7 +49,7 @@ def run(seconds: float = 0):
     def trade(side):
         def h(ctx):
             px = price_of(ctx)
-            if px is None:
+            if px is None or ctx.get("double"):  # a double-click is one order: its second click sends none
                 return
             try:
                 om.submit("TXF", side, 1, px)

@@ -488,6 +488,24 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   2026-12-12, feature walk f9-2): YCGrid leaves the sheet unprotected there, so the cells take writes as in Excel 16, and its
   shapes and scenarios stay editable. A sheet protected for its objects alone is a form layout nobody among traders and
   researchers asked for, and it would need a second protection state in the file and every check.
+- `Range.PrefixCharacter` of a text that reads as text without its apostrophe (`'abc`; decided 2026-12-12, feature walk
+  f7-15): Excel 16 keeps a record that the cell was typed with an apostrophe; YCGrid keeps none and gives ' where the
+  apostrophe changes what the cell holds ('123, '=1, which it also shows with it in the formula bar). A record for a mark
+  that changes nothing would be a new field in every cell's style and the file, for a member macros rarely read.
+- `PivotTable.TableRange1` after `ClearTable` (decided 2026-12-12, feature walk f11-14): Excel 16 gives the range of the
+  empty report's placeholder (its drop zones, H3:J20); YCGrid draws no placeholder and gives Nothing. Show Details from
+  a value activates the new sheet as in Excel.
+- An allowed edit range whose cells were all deleted (decided 2026-12-12, feature walk f9-26): Excel 16 keeps its entry,
+  whose Range raises; YCGrid drops it. A second range with a title already given raises in both.
+- Fractions of a second exactly on a half of the shown unit (decided 2026-12-12, feature walk f7-4): Excel 16 shows
+  12:00:00.5 in h:mm:ss as 12:00:00 and 8:30:15.25 in h:mm:ss.0 as 15.2, but 0:00:37.5 as 00:00:38 and 0:00:00.15 as 00.2;
+  no rule fits the 255 cases measured (the exact binary value decides for some, plain rounding for others), YCGrid rounds
+  every half up, and only time stamps landing exactly on a half show the difference, by one unit of the last digit.
+- FORECAST.ETS and its family to Excel's digits (decided 2026-12-12, feature walks f6-12, f12-4): Excel 16 fits the AAA
+  model's alpha, beta and gamma with an optimizer of its own, undocumented, and detects the season from it; YCGrid's fit
+  agrees on a clean line and on the seasons of clean cycles and differs on noisy data, by up to 10% in a forecast and a
+  confidence interval up to five times as wide. Matching it means rebuilding that optimizer from its outputs, and a
+  researcher who needs a stated model fits it in Python (statsmodels' ExponentialSmoothing). FORECAST.LINEAR agrees.
 - Access keys (Alt + a letter, or the letter alone off a text box) for the remaining options of dialogs (decided
   2026-12-01): Paste Special, Insert and Delete, Go To and Go To Special, Find and Replace, Sort, Remove Duplicates, Text to
   Columns, Subtotal, Zoom, Move or Copy, Create Table, the filter menu and the row and column menus have Excel's. The rest is

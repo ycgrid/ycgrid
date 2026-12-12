@@ -2156,9 +2156,26 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
   for (auto& t : copy.tables.mut()) {
     const std::string was = Lower(t.name);
     t.id = wb_.next_object_id++;
-    t.name = NextTableName();  // table names are unique in the workbook
-    for (int k = 2; std::any_of(copy.tables->begin(), copy.tables->end(), [&](const model::Table& o) { return &o != &t && o.name == t.name; }); ++k) {
-      t.name = TR("Table") + std::to_string(k);
+    // the copy keeps the table's name with a number after it (Excel 16, measured 2026-12-10, feature walks f9-8,
+    // f1-34: Prices is Prices3, Sales2 Sales26), and a _ before the number where the two would read as a cell (Px_3)
+    // or as another default name (Table4_6). Excel's number is a count of its own: here the workbook's table count
+    const std::string old_name = t.name;
+    const std::string deflt = TR("Table");
+    const bool is_default = old_name.size() > deflt.size() && Lower(old_name.substr(0, deflt.size())) == Lower(deflt) &&
+                            std::all_of(old_name.begin() + static_cast<std::ptrdiff_t>(deflt.size()), old_name.end(),
+                                        [](char ch) { return ch >= '0' && ch <= '9'; });
+    auto taken = [&](const std::string& nm) {
+      return std::any_of(copy.tables->begin(), copy.tables->end(), [&](const model::Table& o) { return &o != &t && Lower(o.name) == Lower(nm); });
+    };
+    for (int n = table_number_ + 1;; ++n) {
+      std::string nm = old_name + std::to_string(n);
+      std::string why;
+      if (is_default || !ValidateName(nm, &why)) nm = old_name + "_" + std::to_string(n);
+      if (ValidTableName(nm, 0, nullptr) && !taken(nm)) {
+        table_number_ = n;
+        t.name = nm;
+        break;
+      }
     }
     table_names[was] = t.name;
   }

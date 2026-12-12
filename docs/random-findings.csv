@@ -1060,7 +1060,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f1-31,real,refusal,fixed,Cells.ClearOutline on a sheet with a table clears the outline where Excel raises and keeps it,python:test_round12_bugs.test_clear_outline_over_a_table_raises_and_keeps_the_outline
 2026-12-10,feature_walk,f1-32,real,cosmetic,open,Remove Duplicates moves the list's bottom border up with the last row; Excel drops it,
 2026-12-10,feature_walk,f1-33,real,cosmetic,open,"Interior.Color and Font.Bold of a PivotTable's cells read the report's style; Excel reads the cells' own formats (white, not bold)",
-2026-12-10,feature_walk,f1-34,real,cosmetic,open,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),
+2026-12-10,feature_walk,f1-34,real,cosmetic,fixed,A copied sheet's table is named TableN; Excel names it after the source table (Px -> Px_3),tests/unit/test_engine_objects.cpp
 2026-12-10,feature_walk,f1-35,real,wrong-result,fixed,"Text to Columns over cells that hold numbers splits their shown text: 1,234.50 becomes 1 | 234.5, a date becomes text",unit:feature walks f3-8, f1-35
 2026-12-10,feature_walk,f1-36,real,wrong-result,fixed,A table's Total Row gives a last column of mixed text and numbers a Sum; Excel gives it a Count,unit:feature walks f8-9, f1-36
 2026-12-10,feature_walk,f1-37,real,wrong-result,open,"Fill Series (DataSeries) over a whole column stops at the data; Excel continues the series to row 1,048,576",
@@ -1144,36 +1144,36 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,key_diff,f5-16,real,wrong-result,open,A circular formula typed into a table's calculated column shows the cell's old value in the whole column,
 2026-12-10,feature_walk,f6-2,real,wrong-result,fixed,"An error cell in the data is skipped silently by PERCENTILE, QUARTILE, CORREL, SLOPE, T.TEST... (Excel returns the error)",unit:feature walk f6-2
 2026-12-10,feature_walk,f6-3,real,wrong-result,fixed,LINEST / TREND / GROWTH / LOGEST / IRR over a range holding an error give #N/A where Excel gives #VALUE!; PROB gives #NUM! where Excel gives #N/A,unit:feature walk f6-3
-2026-12-10,feature_walk,f6-5,real,wrong-result,open,XLOOKUP / XMATCH binary search (search_mode 2 / -2) never compares across types: a text or logical key over numbers is #N/A,
+2026-12-10,feature_walk,f6-5,real,wrong-result,fixed,XLOOKUP / XMATCH binary search (search_mode 2 / -2) never compares across types: a text or logical key over numbers is #N/A,tests/unit/test_3d.cpp
 2026-12-10,feature_walk,f6-6,real,wrong-result,fixed,"The Analysis ToolPak functions take a multi-cell range and spill (`=EDATE(A1:A2,1)`), where Excel 16 gives #VALUE!",unit:feature walk f6-6
 2026-12-10,feature_walk,f6-7,real,wrong-result,fixed,"A spill reference inside a range (`E1#:G5`, `E1#:F1#`, `A1:F1#`) is rewritten: the `#` moves to the other end or is dropped",unit:feature walk f6-7
 2026-12-10,feature_walk,f6-8,real,wrong-result,fixed,HYPGEOM.DIST / HYPGEOMDIST with a sample count outside what the draw allows is #NUM! instead of 0 (or 1 cumulative),unit:feature walk f6-8
 2026-12-10,feature_walk,f6-9,real,wrong-result,fixed,XLOOKUP with a one-cell lookup array returns only the first value of a longer return array,unit:feature walk f6-9
 2026-12-10,feature_walk,f6-10,real,refusal,kept,"COUNTIF / SUMIF / SUMIFS take an array-returning function where Excel requires a range: `=COUNTIF(SORT(A1:A5),"">2"")`",backlog: Kept on purpose
 2026-12-10,feature_walk,f6-11,real,wrong-result,fixed,"SWITCH skips a case value that is an error, and doesn't spill over an array of case values",unit:feature walk f6-11
-2026-12-10,feature_walk,f6-12,real,wrong-result,open,FORECAST.ETS family: the detected seasonality and the forecasts differ from Excel's (12 vs 10 on a 12-month cycle),
+2026-12-10,feature_walk,f6-12,real,wrong-result,kept,FORECAST.ETS family: the detected seasonality and the forecasts differ from Excel's (12 vs 10 on a 12-month cycle),docs/excel-parity-backlog.md
 2026-12-10,feature_walk,f6-13,real,wrong-result,fixed,"AVERAGEIF with an average_range of another size (one cell, as SUMIF takes it) is #VALUE!",unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-14,real,wrong-result,fixed,MAXIFS / MINIFS / AVERAGEIFS take a criteria range of another size than the value range (Excel: #VALUE!),unit:feature walks f6-13, f6-14
 2026-12-10,feature_walk,f6-15,real,wrong-result,fixed,"LAMBDA helpers' shape rules: MAP broadcasts arrays of different shapes, SCAN spills #CALC!, MAKEARRAY takes 2.7 rows",unit:feature walk f6-15 (LET(A1,...) kept: backlog)
 2026-12-10,feature_walk,f6-16,real,wrong-result,fixed,"Statistics over values near the double limit: CORREL / SKEW / KURT overflow to a number (0, -8) instead of #NUM! / #DIV/0!",unit:feature walk f6-16 (NPV / TRIMMEAN / FIXED past 1E+250 kept: backlog)
 2026-12-10,feature_walk,f6-17,real,wrong-result,fixed,"CELL(""filename"") in a workbook never saved gives ""[Book]Sheet1"" (Excel: empty text); CELL(""width"") gives one value (Excel spills width and TRUE)",unit:test_round8_formula_tail
 2026-12-10,feature_walk,f6-18,real,wrong-result,fixed,VSTACK / HSTACK / EXPAND with an argument that is a single error value return a block; Excel returns just that error,unit:feature walk f6-18
-2026-12-10,feature_walk,f7-3,real,wrong-result,open,"1/2 typed into a cell formatted `[Red]General`, `General"" pcs""`, `[Blue]`, `""abc""` or `;;;` becomes the fraction 0.5 where Excel makes it the date 2-Jan",
-2026-12-10,feature_walk,f7-4,real,cosmetic,open,"A time with fractional seconds on a half (8:30:15.25, 12:00:00.5) is shown rounded the other way: 8:30:15.3 / 12:00:01 where Excel shows 8:30:15.2 / 12:00:00",
+2026-12-10,feature_walk,f7-3,real,wrong-result,fixed,"1/2 typed into a cell formatted `[Red]General`, `General"" pcs""`, `[Blue]`, `""abc""` or `;;;` becomes the fraction 0.5 where Excel makes it the date 2-Jan",tests/unit/test_round8_fixes.cpp
+2026-12-10,feature_walk,f7-4,real,cosmetic,kept,"A time with fractional seconds on a half (8:30:15.25, 12:00:00.5) is shown rounded the other way: 8:30:15.3 / 12:00:01 where Excel shows 8:30:15.2 / 12:00:00",docs/excel-parity-backlog.md
 2026-12-10,feature_walk,f7-5,real,cosmetic,open,"Range.NumberFormat reads back a code exactly as written, where Excel reads back its own canonical form (`""$""#,##0` -> `$#,##0`, `[Red]` -> `[Red]General`, `MMM D, YYYY` -> `mmm d, yyyy`)",
 2026-12-10,feature_walk,f7-6,real,wrong-result,fixed,An indent above 15 is cut to 15 (Excel takes up to 250),python:test_round12_bugs.test_an_indent_goes_up_to_250
 2026-12-10,feature_walk,f7-7,real,cosmetic,fixed,Range.AddIndent over cells that differ reads True instead of Null,python:test_round12_bugs.test_add_indent_and_style_over_cells_that_differ_read_null
 2026-12-10,feature_walk,f7-8,real,cosmetic,open,"Colors read back through the object model: Font.ColorIndex = xlColorIndexAutomatic reads 1, and the theme members of a plain color read None",
 2026-12-10,feature_walk,f7-9,real,cosmetic,fixed,Range.Style over cells of different styles reads the first cell's style instead of Null,python:test_round12_bugs.test_add_indent_and_style_over_cells_that_differ_read_null
 2026-12-10,feature_walk,f7-10,real,cosmetic,open,"Border members read differently from Excel: inside lines of one cell, the Borders collection, edges over several cells, the two diagonals",
-2026-12-10,feature_walk,f7-11,real,wrong-result,open,"A format of one conditional section (`[>5]0`, `[=7]""seven""`, `[>=0]0.00`) applies to every value; Excel shows the values that fail the condition in General (-1234.5 under `[>5]0` shows ""1235"" without its minus)",
+2026-12-10,feature_walk,f7-11,real,wrong-result,fixed,"A format of one conditional section (`[>5]0`, `[=7]""seven""`, `[>=0]0.00`) applies to every value; Excel shows the values that fail the condition in General (-1234.5 under `[>5]0` shows ""1235"" without its minus)",tests/unit/test_round8_fixes.cpp
 2026-12-10,feature_walk,f7-12,real,wrong-result,fixed,"Fraction formats overflow on large numbers: 1E+19 in `# ?/?` shows ""-9223372036854775808"", and `?/16` shows ""0/16""",unit:test_round8_fixes
 2026-12-10,feature_walk,f7-13,real,wrong-result,fixed,"Number format codes Excel refuses are taken: `0.00%%`, `0E0`",unit:feature walk f7-13
 2026-12-10,feature_walk,f7-14,real,wrong-result,fixed,"Range.Value of a time-only cell is a datetime (Excel: a Double), of a currency cell a full double (Excel: Currency rounded to 4 decimals)",python:test_round12_bugs.test_a_time_only_cell_reads_as_a_number
-2026-12-10,feature_walk,f7-15,real,cosmetic,open,Range.PrefixCharacter is empty for 'abc and '=1 (Excel: the apostrophe),
+2026-12-10,feature_walk,f7-15,real,cosmetic,fixed,Range.PrefixCharacter is empty for 'abc and '=1 (Excel: the apostrophe),tests/unit/test_round8_fixes.cpp
 2026-12-10,feature_walk,f7-16,real,wrong-result,open,"Changing the Normal style through Styles(""Normal"") changes no cell (a custom style changed the same way does)",
 2026-12-10,feature_walk,f7-17,real,wrong-result,fixed,"In a number-formatted cell, a fraction typed with a plus sign or a currency mark (`+1/2`, `$-3/4`, `-$25/12`) stays text",unit:test_round8_fixes
-2026-12-10,feature_walk,f7-18,real,wrong-result,open,"A time typed with a trailing minus (`8:30-`) stays text where Excel takes the time, and a date typed with a trailing `-` or `,` (`5-Jan-`, `Jan-5-`, `Mar 2024-`, `5-Jan,`) becomes a date where Excel keeps the text",
+2026-12-10,feature_walk,f7-18,real,wrong-result,fixed,"A time typed with a trailing minus (`8:30-`) stays text where Excel takes the time, and a date typed with a trailing `-` or `,` (`5-Jan-`, `Jan-5-`, `Mar 2024-`, `5-Jan,`) becomes a date where Excel keeps the text",tests/unit/test_round8_fixes.cpp
 2026-12-10,feature_walk,f7-19,real,wrong-result,fixed,"A date typed with an hour and AM/PM but no minutes (`2024/1/5 9 AM`) gets a date-only format, so its time is hidden",unit:test_round8_fixes
 2026-12-10,feature_walk,f7-20,real,cosmetic,open,"Buddhist-era year codes (`bb`, `bbbb`) show the Gregorian year, and calendar prefixes `B1` / `B2` print as digits",
 2026-12-10,feature_walk,f7-21,real,wrong-result,open,"Out-of-range formatting values are taken or clamped silently where Excel raises (Font.Size 410 or 0.5, Borders Weight 5, LineStyle 99, alignment 99, a 40-letter font name), and Font.Size reads back float noise (1.3 -> 1.",
@@ -1221,7 +1221,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-5,real,wrong-result,open,"With AllowInsertingHyperlinks, Hyperlinks.Add raises on an unlocked cell yet leaves the link, and adds a link to a locked cell",
 2026-12-10,feature_walk,f9-6,real,wrong-result,fixed,Range.Formula of a hidden formula (FormulaHidden) on a protected sheet is readable from Python,python:test_round12_bugs.test_a_hidden_formula_on_a_protected_sheet_cannot_be_read
 2026-12-10,feature_walk,f9-7,real,wrong-result,fixed,"Activate of a hidden sheet leaves the active sheet where it was; Excel moves to the hidden sheet's nearest visible neighbour (right, else left)",python:test_live_gaps.HiddenSheetActivateTest
-2026-12-10,feature_walk,f9-8,real,cosmetic,open,"A copied sheet's table is renamed ""TableN"" instead of keeping its name with a number (Prices -> Prices3)",
+2026-12-10,feature_walk,f9-8,real,cosmetic,fixed,"A copied sheet's table is renamed ""TableN"" instead of keeping its name with a number (Prices -> Prices3)",tests/unit/test_engine_objects.cpp
 2026-12-10,feature_walk,f9-9,real,wrong-result,open,"A formula naming a table on a deleted sheet keeps the table's name, and comes back to life when another table takes that name",
 2026-12-10,feature_walk,f9-10,real,cosmetic,fixed,Convert to Range (Unlist) leaves `tbl[#Totals]` as structured text when the table has no totals row,python:test_round12_bugs.test_unlist_turns_a_totals_reference_without_totals_into_the_table_range
 2026-12-10,feature_walk,f9-11,real,wrong-result,fixed,"Names.Add with a number without ""="" (RefersTo:=""5"", ""0.05"") makes a text constant instead of a number",python:test_excel_macros (measured Names.Add RefersTo without =)
@@ -1237,7 +1237,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-22,real,wrong-result,fixed,Range.AutoFilter / ShowAllData from code on a sheet protected with AllowFiltering filter it; Excel's object model refuses,python:test_round12_bugs.test_code_cannot_filter_a_protected_sheet_that_only_allows_filtering
 2026-12-10,feature_walk,f9-23,real,wrong-result,fixed,Cells inserted (shift down) through a table's data rows and past its sides go in; Excel refuses (deleting the same cells is refused in both),unit:feature walk f9-23
 2026-12-10,feature_walk,f9-24,real,refusal,open,An AllowEditRange over several areas keeps only its first area: writes to the other areas are refused on the protected sheet,
-2026-12-10,feature_walk,f9-26,real,cosmetic,open,"AllowEditRanges: a second range with the same title is added, and a range whose cells were all deleted disappears",
+2026-12-10,feature_walk,f9-26,real,cosmetic,fixed,"AllowEditRanges: a second range with the same title is added, and a range whose cells were all deleted disappears",python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f9-27,real,refusal,open,"Range.Sort from one cell of a table with data right beside the table is refused (""would shift cells in a table""); Excel sorts the table",
 2026-12-10,feature_walk,f9-28,real,wrong-result,open,Subtotal from a blank header cell stops its list above the rows a merged cell adds under the data; Excel takes them,
 2026-12-10,feature_walk,f9-29,real,wrong-result,fixed,Range.AutoFilter on an empty whole row under (or apart from) a list sets a filter on that row; Excel refuses,python:test_round12_bugs.test_autofilter_over_empty_cells_raises
@@ -1262,9 +1262,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f9-52,real,wrong-result,fixed,Application.Goto to a cell or name on a hidden sheet switches to another sheet; Excel raises and stays,python:test_round12_bugs.test_goto_a_hidden_sheet_raises_and_stays
 2026-12-10,feature_walk,f10-1,real,wrong-result,open,Format Cells > Number: Tab from the Category list never reaches Decimal places (keyboard can't set decimals),
 2026-12-10,feature_walk,f10-2,real,wrong-result,open,Right-click 8-9 px inside a selected chart's edge opens the cell menu of the cell behind it (chart deselected),
-2026-12-10,feature_walk,f10-4,real,wrong-result,open,Enter in an open drop-down list inside a dialog presses the dialog's OK instead of picking the item,
-2026-12-10,feature_walk,f10-5,real,wrong-result,open,"The Data Validation ""Allow"" combo (and other dialog combos) can't be changed from the keyboard",
-2026-12-10,feature_walk,f10-6,real,wrong-result,open,"Goal Seek on a linear model lands a few ulps off (24.999999999999982, not 25)",
+2026-12-10,feature_walk,f10-4,real,wrong-result,fixed,Enter in an open drop-down list inside a dialog presses the dialog's OK instead of picking the item,python/tests/test_round12_bugs.py
+2026-12-10,feature_walk,f10-5,real,wrong-result,fixed,"The Data Validation ""Allow"" combo (and other dialog combos) can't be changed from the keyboard",python/tests/test_round12_bugs.py
+2026-12-10,feature_walk,f10-6,real,wrong-result,fixed,"Goal Seek on a linear model lands a few ulps off (24.999999999999982, not 25)",tests/unit/test_whatif.cpp
 2026-12-10,feature_walk,f10-8,real,wrong-result,fixed,Gridlines / Headings / Formula Bar added to the Quick Access Toolbar do nothing (also `ui.command`),python:test_round12_bugs.test_the_view_toggles_work_from_a_command_and_the_ribbon_alike
 2026-12-10,feature_walk,f10-9,real,wrong-result,open,Page Setup > Rows / Columns to repeat: a click on a row or column header doesn't fill the box,
 2026-12-10,feature_walk,f10-10,real,wrong-result,fixed,Protected workbook structure: double-click on a sheet tab still opens the rename box; Enter shows a message box and leaves the box open,python:test_round12_bugs.test_a_protected_structure_opens_no_name_box_on_a_tab
@@ -1277,37 +1277,37 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f10-19,real,refusal,open,Insert cells (shift down) inside an AutoFilter list with no criteria is refused; Excel inserts,
 2026-12-10,feature_walk,f11-1,real,wrong-result,open,Charts and shapes don't move or size with the cells: rows inserted above a chart leave it where it was (over other cells),
 2026-12-10,feature_walk,f11-2,real,wrong-result,open,"SeriesCollection.Add(Source:=range, Rowcol, SeriesLabels) makes one series of the whole block and no categories",
-2026-12-10,feature_walk,f11-3,real,wrong-result,open,"A series' Values or Name set as a reference text (`s.Values = ""=Sheet!$C$2:$C$4""`, `""={5,6,7}""`) keeps the `=` inside the SERIES formula",
+2026-12-10,feature_walk,f11-3,real,wrong-result,fixed,"A series' Values or Name set as a reference text (`s.Values = ""=Sheet!$C$2:$C$4""`, `""={5,6,7}""`) keeps the `=` inside the SERIES formula",python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f11-4,real,wrong-result,open,Series.Values / XValues / Points.Count include the rows a chart doesn't plot (hidden or filtered rows),
 2026-12-10,feature_walk,f11-5,real,refusal,open,"Setting a series' ChartType to Bar or Pie in a column / bar chart raises ""Only line, column, area and XY scatter series combine in one chart""",
 2026-12-10,feature_walk,f11-6,real,cosmetic,open,"Chart title and legend after a change of the data: PlotBy loses the title, SetSourceData adds a legend, a pie of two series titled ""Chart Title""",
 2026-12-10,feature_walk,f11-7,real,refusal,fixed,PivotField.PivotItems / VisibleItems / HiddenItems and PivotTable.PivotFields are no collections: `.PivotItems.Count` raises,python:test_live_gaps.PivotTest.test_pivot_fields_and_items_are_collections_macros_loop_over
 2026-12-10,feature_walk,f11-8,real,wrong-result,open,"Range.Group(Start:=True, End:=True) on a PivotTable's date labels groups the dates as numbers by 10; Range.Ungroup there raises",
 2026-12-10,feature_walk,f11-9,real,cosmetic,open,Days grouping in a PivotTable: the last group's label runs past the field's end,
-2026-12-10,feature_walk,f11-10,real,wrong-result,open,PivotTable.RefreshTable right after a formula is written into the source uses the cell's old value,
+2026-12-10,feature_walk,f11-10,real,wrong-result,fixed,PivotTable.RefreshTable right after a formula is written into the source uses the cell's old value,tests/unit/test_parity_pivots.cpp
 2026-12-10,feature_walk,f11-11,real,wrong-result,open,A date filter on a PivotTable row field (PivotFilters.Add2 xlAfter / xlBefore) filters nothing,
 2026-12-10,feature_walk,f11-12,real,cosmetic,open,New items a refresh brings into a PivotTable are sorted in among the old ones; Excel adds them at the end,
 2026-12-10,feature_walk,f11-13,real,cosmetic,open,"PivotTable report layout: two page fields stack in the wrong order, one item left in a multi-item page filter shows ""(Multiple Items)""",
-2026-12-10,feature_walk,f11-14,real,wrong-result,open,Range.ShowDetail on a PivotTable value doesn't activate the new sheet; PivotTable.TableRange1 is Nothing after ClearTable,
+2026-12-10,feature_walk,f11-14,real,wrong-result,fixed,Range.ShowDetail on a PivotTable value doesn't activate the new sheet; PivotTable.TableRange1 is Nothing after ClearTable,python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f11-16,real,wrong-result,fixed,Range.HasFormula is False for the cells of an array formula (Ctrl+Shift+Enter) other than its first,python:test_round12_bugs.test_every_cell_of_an_array_formula_has_the_formula
 2026-12-10,feature_walk,f11-17,real,cosmetic,open,"Chart details that differ: category name in data labels, the automatic title after a series is renamed, a date axis' scale and format, Trendline.DataLabel",
 2026-12-10,feature_walk,f11-18,real,wrong-result,fixed,A relative defined name (`=RC[-1]`) belongs to no sheet: used on another sheet it reads that sheet's cell,python:test_round12_bugs.test_a_relative_name_keeps_the_sheet_it_was_made_on
 2026-12-10,feature_walk,f11-19,real,wrong-result,fixed,Functions that take a reference give #VALUE! (or #N/A) for a #REF! argument where Excel passes #REF! on,unit:test_round8_fixes
-2026-12-10,feature_walk,f11-20,real,wrong-result,open,A 3D reference in a function that doesn't take one gives a number from the first sheet instead of #VALUE! / #REF!,
+2026-12-10,feature_walk,f11-20,real,wrong-result,fixed,A 3D reference in a function that doesn't take one gives a number from the first sheet instead of #VALUE! / #REF!,tests/unit/test_3d.cpp
 2026-12-10,feature_walk,f11-21,real,refusal,open,"A PivotTable over a defined name: a dynamic name (OFFSET) is refused, and a plain name is turned into its address, so a refresh never follows the name",
 2026-12-10,feature_walk,f11-22,real,cosmetic,open,Square blocks for stock and bar-of-pie charts: series by columns / one series where Excel takes rows,
 2026-12-10,feature_walk,f12-1,real,wrong-result,fixed,Data Analysis numbers typed in its dialogs are kept as single-precision floats (0.05 becomes 0.0500000007450581),python:test_live.UserFlowTest.test_exponential_smoothing_writes_the_damping_factor_as_typed
 2026-12-10,feature_walk,f12-2,real,cosmetic,open,"In the Chinese UI the new workbook has its Chinese name in the title bar but ""Book1"" in Workbook.Name, New Window, Switch Windows and Unhide",
 2026-12-10,feature_walk,f12-3,real,wrong-result,fixed,"Scenario Summary report is laid out one row up and one column left of Excel's (title in B1, values in column C)",unit:Scenario summaries
-2026-12-10,feature_walk,f12-4,real,wrong-result,open,"Forecast Sheet's numbers differ from Excel's: FORECAST.ETS fits other smoothing parameters, and its confidence interval is up to 5x wider",
+2026-12-10,feature_walk,f12-4,real,wrong-result,kept,"Forecast Sheet's numbers differ from Excel's: FORECAST.ETS fits other smoothing parameters, and its confidence interval is up to 5x wider",docs/excel-parity-backlog.md
 2026-12-10,feature_walk,f12-5,real,cosmetic,fixed,Chinese UI: the Data tab's Outline group is labeled with the word for a border (one translation key shared by two meanings),unit:test_i18n
 2026-12-10,feature_walk,f12-6,real,cosmetic,open,"Chinese UI: a set of gallery names are left in English (shape styles, shadow / bevel / 3-D presets, theme names, theme colors and effects)",
 2026-12-10,feature_walk,f12-7,real,wrong-result,fixed,A spin button or scroll bar linked to a cell leaves the cell empty until it is clicked (Excel writes its current value at once),python:test_round12_bugs.test_a_spin_button_writes_its_value_when_linked
-2026-12-10,basics,f13-1,real,wrong-result,open,"With calculation set to Manual, Application.Evaluate (and the Function Arguments dialog of a function with two or more arguments) calculates the whole workbook",
+2026-12-10,basics,f13-1,real,wrong-result,fixed,"With calculation set to Manual, Application.Evaluate (and the Function Arguments dialog of a function with two or more arguments) calculates the whole workbook",tests/unit/test_round3_formulas.cpp
 2026-12-10,basics,f13-2,real,wrong-result,open,"With calculation set to Manual, a copied or filled formula is calculated at its destination; Excel shows the value it was copied with until F9",
 2026-12-10,feature_walk,f14-4,real,hang,fixed,a filled polygon of a few thousand points freezes YCGrid (every frame re-triangulates it),python:test_round12_bugs.PlotInputsTest.test_dense_shapes_and_lines_keep_the_frames_fast
 2026-12-10,feature_walk,f14-5,real,hang,fixed,"step lines are never downsampled, and a line whose x goes back once is not either: 10 M points take 0.3-1 s a frame",python:test_round12_bugs.PlotInputsTest.test_dense_shapes_and_lines_keep_the_frames_fast
-2026-12-10,feature_walk,f14-6,real,wrong-result,open,dom_ladder example: a double-click on a size sends two orders (txo_market_maker's ladder has no duplicate window either),
+2026-12-10,feature_walk,f14-6,real,wrong-result,fixed,dom_ladder example: a double-click on a size sends two orders (txo_market_maker's ladder has no duplicate window either),python/tests/test_live_screens.py
 2026-12-10,feature_walk,f14-7,real,crash,fixed,"a scatter of more than 100,000 points whose values span more than 1.8e308 crashes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-8,real,hang,fixed,"Figure.Dock(Ratio=NaN) makes the figure vanish with an ImGui assert every frame; Figure.Float(.., width 1e9) freezes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-9,real,wrong-result,open,yc.interact.on_click ranges don't follow inserted rows or columns: the clicks land on the old addresses,
@@ -1317,8 +1317,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-10,feature_walk,f14-13,real,refusal,fixed,"Range.Font.Size takes any number (500, 1e9; also yc_format_range): the row grows to 1.2e9 points and fills the screen",python:test_round12_bugs.test_a_font_size_is_from_1_to_409_in_steps_of_a_twentieth
 2026-12-10,feature_walk,f14-14,real,cosmetic,open,"heatmap values are written into every cell even when they don't fit, so they run into each other (strategy_lab opens that way)",
 2026-12-10,feature_walk,f14-15,real,wrong-result,fixed,"a panel added with Width=NaN vanishes (assert every frame); a ycSlider with Max beyond 1.7e38 (inf, 1e308) asserts every frame",python:test_round12_bugs.test_a_panel_refuses_a_size_or_range_that_is_not_a_finite_number
-2026-12-10,feature_walk,f14-16,real,wrong-result,open,"after another script takes a figure over by key, the old script's appends land in the new owner's line",
+2026-12-10,feature_walk,f14-16,real,wrong-result,fixed,"after another script takes a figure over by key, the old script's appends land in the new owner's line",python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f14-17,real,hang,fixed,"Container.Dock(itself), or two containers docked into each other, freezes YCGrid",python:test_round12_bugs.PlotInputsTest.test_a_histogram_over_a_missing_value_draws
 2026-12-10,feature_walk,f14-18,real,wrong-result,fixed,Range.Value = numpy datetime64[ns] writes 1.70407E+18 (raw nanoseconds) when a time has sub-microsecond digits,python:test_round12_bugs.test_a_nanosecond_numpy_time_is_written_as_a_date
-2026-12-10,feature_walk,f14-19,real,wrong-result,open,"set_data on a 3-D surface does nothing: the surface keeps its first data, with no error",
+2026-12-10,feature_walk,f14-19,real,wrong-result,fixed,"set_data on a 3-D surface does nothing: the surface keeps its first data, with no error",python/tests/test_round12_bugs.py
 2026-12-10,feature_walk,f15-1,real,wrong-result,fixed,"Go To Special > Row / Column differences takes ""A"" and ""a"" (and a text '1 and the number 1) for different cells; Excel takes them for the same",unit:feature walk f15-1

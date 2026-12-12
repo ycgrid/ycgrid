@@ -1597,6 +1597,15 @@ FormatResult FormatValue(const Value& v, const NumberFormat& f, double max_chars
   const Section* s = &f.sec[0];
   bool use_sign = true;
   const bool has_cond = f.sec[0].has_cond || (nsec > 1 && f.sec[1].has_cond);
+  if (has_cond && f.sec.size() == 1 && !CondMatch(f.sec[0], d)) {
+    // one conditional section: a value its condition leaves out is shown in General, with its minus unless the
+    // condition takes every number from zero up ([>5]0 of -1234.5 is -1234.5, [=7]"seven" of 0 is 0, [<5]0.0 of 7 is
+    // 7, [>=0]0.00 of -1 is 1: Excel 16, measured 2026-12-10, feature walk f7-11; the section's own format showed them)
+    const std::string& o = f.sec[0].cond_op;
+    const bool drop = d < 0 && (o == ">" || o == ">=") && f.sec[0].cond_val <= 0;
+    r.text = FormatGeneral(drop ? -d : d);
+    return r;
+  }
   if (has_cond) {
     if (f.sec[0].has_cond && CondMatch(f.sec[0], d)) {
       s = &f.sec[0];
@@ -1860,6 +1869,16 @@ bool TypedFormatReplaces(std::string_view cell_code, std::string_view typed_code
 
 bool FractionForNumberFormat(std::string_view text, std::string_view cell_code, double* out) {
   if (cell_code.empty() || cell_code == "General" || IsTextFormatCode(cell_code) || IsDateFormat(cell_code)) return false;
+  // only a code with a digit placeholder (0 # ?) in some section reads a/b as a fraction: [Red]General, General" pcs",
+  // "abc" and ;;; take 1/2 as the date, as General does (Excel 16, measured 2026-12-10, feature walk f7-3)
+  {
+    const auto f = CompileFormat(cell_code);
+    bool digits = false;
+    for (const Section& s : f->sec) {
+      for (const FTok& tk : s.t) digits = digits || tk.k == TK::D0 || tk.k == TK::DHash || tk.k == TK::DQ;
+    }
+    if (!digits) return false;
+  }
   size_t i = 0;
   while (i < text.size() && text[i] == ' ') ++i;
   // one sign and one $ before it, either first: +1/2, $-3/4, -$25/12 are fractions (Excel 16, measured 2026-12-10;
@@ -2119,6 +2138,13 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
       // an error value is taken only as typed: full-width #N/A stays text (Excel 16, measured 2026-12-10; f7-23)
       if (!h.value.IsString() && !h.value.IsError()) return h;
     }
+  }
+  // a time typed with a minus after it is the time: 8:30- is 8:30 in h:mm, 9:15 pm- 21:15 (Excel 16, measured
+  // 2026-12-10; feature walk f7-18 left it text)
+  if (t.size() > 1 && t.back() == '-' && t.find(':') != std::string_view::npos && t.find('/') == std::string_view::npos &&
+      t.find('-') == t.size() - 1) {
+    InputParse h = ParseInput(t.substr(0, t.size() - 1), excel_15_digit_input);
+    if (h.value.IsNumeric() && h.format.find_first_of("hs") != std::string::npos) return h;
   }
   // the error values Excel takes typed, without spaces: #CALC!, #SPILL!, #BLOCKED! and #CONNECT! stay text, as
   // " #N/A" and "#N/A " do (Excel 16, measured)

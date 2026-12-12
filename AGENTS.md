@@ -541,7 +541,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formula instead of filling the box.
 - An Escape that closes a drop-down (a combo, a menu) over a dialog closes nothing else: main.cpp locks the key for
   the rest of that frame (`SetKeyOwner(..., LockThisFrame)`), since ImGui closes the drop-down inside NewFrame and
-  every dialog's own Escape check then closed the dialog too.
+  every dialog's own Escape check then closed the dialog too. So does an Enter that picks a drop-down's entry: it
+  pressed the dialog's OK under it (feature walk f10-4). A closed drop-down takes Excel's keys itself (`ComboKeys`
+  in `ui::Combo`: Up / Down step, Alt+Down opens, a letter jumps), since ImGui's combo takes none of them: Data
+  Validation's Allow couldn't be changed from the keyboard (f10-5).
 - A box armed to take cell selections must let go when it isn't drawn and after one pick outside a dialog, or later
   clicks on the sheet silently change it.
 - Live updates (a range box filled while the mouse drags) run on every frame of the drag: derive titles, legends and

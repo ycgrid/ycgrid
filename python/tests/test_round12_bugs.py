@@ -1233,6 +1233,114 @@ class Round12Test(unittest.TestCase):
             ws.Unprotect()
         self.assertEqual(ws.Range("B1").Formula, "=A1*2")
 
+    def test_set_data_on_a_surface_replaces_its_grid(self):
+        # feature walk f14-19: set_data on a 3-D surface sent nothing and the surface kept its first fit
+        import numpy as np
+        from yc import plot
+        from yc.errors import YcError
+
+        f = plot.figure("f14-19")
+        try:
+            s = f[0].surface([1, 2], [1, 2], [[1, 2], [3, 4]])
+            s.set_data([1, 2], [1, 2], [[10, 20], [30, 40]])
+            self.assertEqual(list(s.data()["z"]), [10, 20, 30, 40])
+            s.set_data([1, 2, 3], [1, 2, 3], np.ones((3, 3)))
+            self.assertEqual(len(s.data()["z"]), 9)
+            with self.assertRaises(YcError):
+                s.set_data([1, 2], [1, 2], np.ones((3, 3)))
+            with self.assertRaises(YcError):
+                s.append([1], [1], [[1]])
+        finally:
+            f.close()
+
+    def test_a_figure_taken_over_by_its_key_refuses_its_old_owner(self):
+        # feature walk f14-16: after another connection took a figure over by its key, the first one's appends went
+        # into the new owner's line; they are refused now
+        from yc import _conn, plot
+        from yc.errors import YcError
+
+        a = _conn.current()
+        f = plot.figure("A", key="f14-16")
+        ln = f[0].line([0], [0], label="A line")
+        b = yc.connect(target=self.proc.pid)
+        try:
+            _conn.set_current(b)
+            fb = plot.figure("B", key="f14-16")
+            lb = fb[0].line([0, 1, 2], [0, -1, -2], label="B line")
+            _conn.set_current(a)
+            with self.assertRaises(YcError):
+                ln.append([5], [105])
+            _conn.set_current(b)
+            self.assertEqual(list(lb.data()["y"]), [0, -1, -2])
+            fb.close()
+        finally:
+            _conn.set_current(a)
+            b.close()
+
+    def test_a_series_reference_set_as_text_drops_its_equals_sign(self):
+        # feature walk f11-3: Excel 16 writes =SERIES('S5'!$C$1,,'S5'!$C$2:$C$4,2) and {5,6,7} as given; YCGrid kept the
+        # = inside the formula
+        ws = self.ws
+        ws.Name = "Q9"
+        ws.Range("A1:C4").Value = [["k", "v", "w"], ["a", 1, 4], ["b", 2, 5], ["c", 3, 6]]
+        ch = ws.ChartObjects().Add(100, 100, 300, 200).Chart
+        ch.SetSourceData(ws.Range("A1:B4"))
+        s = ch.SeriesCollection().NewSeries()
+        s.Values = "=Q9!$C$2:$C$4"
+        s.Name = "=Q9!$C$1"
+        self.assertEqual(s.Formula, "=SERIES('Q9'!$C$1,,'Q9'!$C$2:$C$4,2)")
+        ch.SeriesCollection(1).Values = "={5,6,7}"
+        self.assertEqual(ch.SeriesCollection(1).Formula, "=SERIES('Q9'!$B$1,'Q9'!$A$2:$A$4,{5,6,7},1)")
+        self.assertEqual(tuple(ch.SeriesCollection(1).Values), (5, 6, 7))
+
+    def test_a_dialogs_drop_down_takes_the_keys(self):
+        # feature walks f10-4, f10-5: Data Validation's Allow couldn't be changed from the keyboard, and Enter in an open
+        # list pressed the dialog's OK instead of picking the entry
+        from yc import ui
+
+        def shows_list():  # the In-cell dropdown box is there for a List rule only
+            return any(i["label"] == "In-cell dropdown" for i in ui.items("Data Validation"))
+
+        ui.items()
+        self.keys("m:2,2|g:B2:B8|w:3|x:DataValidation|w:8")
+        self.assertFalse(shows_list())
+        self.keys("k:DownArrow|w:3|k:DownArrow|w:3|k:DownArrow|w:4")  # Whole number, Decimal, List
+        self.assertTrue(shows_list(), "Down didn't step Allow")
+        self.keys("k:UpArrow|w:4")
+        self.assertFalse(shows_list())
+        self.keys("k:a-DownArrow|w:4|k:DownArrow|w:3|k:Enter|w:4")  # the list opened, an entry picked
+        self.assertNotEqual(ui.state()["dialog"], 0, "Enter in the list closed the dialog")
+        self.keys("k:Escape|w:4")
+        self.assertEqual(ui.state()["dialog"], 0)
+
+    def test_show_detail_of_a_report_value_activates_its_sheet(self):
+        # feature walk f11-14: the detail sheet was made but the report's sheet stayed active, so the next line of a
+        # macro wrote into the report (Excel 16 activates the new sheet)
+        from yc import excel
+
+        self.ws.Range("A1:B5").Value = [["Sym", "Qty"], ["AAPL", 10], ["MSFT", 50], ["AAPL", 5], ["MSFT", 1]]
+        pc = excel.ActiveWorkbook.PivotCaches().Create(excel.xlDatabase, self.ws.Name + "!A1:B5")
+        pt = pc.CreatePivotTable(self.ws.Name + "!D3")
+        pt.PivotFields("Sym").Orientation = excel.xlRowField
+        pt.AddDataField(pt.PivotFields("Qty"))
+        self.keys("w:6")
+        cell = next(c for c in ("E4", "E5") if self.ws.Range(c).Value == 15)
+        mine = self.ws.Name
+        self.ws.Range(cell).ShowDetail = True
+        self.assertNotEqual(excel.ActiveSheet.Name, mine)
+        self.assertEqual(excel.ActiveSheet.Range("B2").Value + excel.ActiveSheet.Range("B3").Value, 15)
+
+    def test_a_second_allow_edit_range_with_a_title_raises(self):
+        # feature walk f9-26: a second range with the same title was added (Excel 16 raises and keeps one)
+        from yc import excel
+
+        aer = self.ws.Protection.AllowEditRanges
+        n = aer.Count
+        aer.Add(Title="rA", Range=self.ws.Range("A1"))
+        with self.assertRaises(excel.ApplicationDefinedError):
+            aer.Add(Title="rA", Range=self.ws.Range("A2"))
+        self.assertEqual(aer.Count, n + 1)
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

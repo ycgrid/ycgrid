@@ -1653,7 +1653,9 @@ Value Document::EvaluateFormula(uint32_t sheet, std::string_view text, std::stri
     if (error) *error = pr.error;
     return Value::Error(core::Err::Name);
   }
-  Recalc();
+  // in Manual, what waits for F9 keeps waiting: Application.Evaluate and Insert Function's preview read the cells as
+  // they show (Excel 16, measured 2026-12-10; feature walk f13-1 calculated the whole workbook)
+  SettleForRead();
   const uint64_t saved = current_cell_;
   current_cell_ = Key(sheet, 0, 0);
   Value v;
@@ -1766,7 +1768,9 @@ std::string InputTextOf(const Value& v, std::string_view numfmt) {
     case core::VType::StrInline:
     case core::VType::StrHeap: {
       std::string s(v.str());
-      // text that looks like a number: needs a leading ' to round-trip as text
+      // text that looks like a number or a formula: needs a leading ' to round-trip as text (Excel 16 shows '=1 for a
+      // text =1, and its PrefixCharacter is ': F2, Enter turned it into a formula, feature walk f7-15)
+      if (formula::LooksLikeFormula(s)) return "'" + s;
       const formula::InputParse p = formula::ParseInput(s);
       if (!p.value.IsString() && !s.empty()) return "'" + s;
       return s;

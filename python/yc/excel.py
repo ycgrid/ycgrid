@@ -3642,6 +3642,9 @@ class _AllowEditRanges:
         rng = Range if not isinstance(Range, str) else _make_range(self._sheet, Range, None)
         a = rng._a
         rs = self._all()
+        # a title is one range's: a second Add of it raises (Excel 16, measured 2026-12-10, feature walk f9-26)
+        if any(str(r[0]).casefold() == str(Title).casefold() for r in rs):
+            raise ApplicationDefinedError(f"A range titled {Title!r} already exists")
         rs.append([str(Title), a[0], a[1], a[2], a[3], str(Password) if Password else 0])
         _rq("protect.ranges", sheet=self._sheet, ranges=rs)
         return _AllowEditRange(self._sheet, len(rs) - 1)
@@ -8322,8 +8325,12 @@ class Range:
         belongs to; a row in no group raises, and so does a group that is collapsed (expanded) already, as in Excel."""
         a = self._a
         if v and a[0] == a[2] and a[1] == a[3]:
-            # a value of a PivotTable report: its records on a new sheet (Show Details)
-            if _rq("pivot.details", sheet=self._sheet, row=a[0], col=a[1]) != -1:
+            # a value of a PivotTable report: its records on a new sheet (Show Details), which becomes the active sheet
+            # (Excel 16, measured 2026-12-10, feature walk f11-14: the next line of a macro wrote into the report's sheet)
+            ns = _rq("pivot.details", sheet=self._sheet, row=a[0], col=a[1])
+            if ns != -1:
+                if ns:
+                    Worksheet(ns).Activate()
                 return
         rows, lo, hi = self._outline_dim()
         # one row (column) only: several raise, a group's detail rows too (Excel 16, measured 2026-12-10:

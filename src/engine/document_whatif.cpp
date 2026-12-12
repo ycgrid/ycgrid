@@ -142,7 +142,21 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
       x1 = x2;
       f1 = f(x1);
     }
-    if (res.found) best_x = x1, best_f = f1;
+    if (res.found) {
+      // within the tolerance, the secant goes on while each step brings the result closer: a linear model lands on its
+      // exact root, as Excel 16's does (measured 2026-12-10: C2 25, not 24.999999999999982; feature walk f10-6)
+      double last = x1;
+      for (int k = 0; k < 6 && f1 != 0 && f1 != f0 && std::isfinite(f0); ++k) {
+        const double x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
+        if (!std::isfinite(x2) || x2 == x1) break;
+        const double f2 = f(x2);
+        last = x2;
+        if (!std::isfinite(f2) || std::fabs(f2) >= std::fabs(f1)) break;
+        x0 = x1, f0 = f1, x1 = x2, f1 = f2;
+      }
+      if (last != x1) f(x1);  // (the cell holds the best value again)
+      best_x = x1, best_f = f1;
+    }
     // The secant's steps left the solution (=EXP(A1) for 50 from 0 ran off to 1E+300, where Excel 16 finds 3.912): look for
     // a change of sign on both sides of the start, farther and farther out, and halve the stretch that has one
     if (!res.found) {

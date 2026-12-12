@@ -40,6 +40,24 @@ TEST_CASE("Calculate Sheet calculates only that sheet (manual calculation)") {
   CHECK(t.N("C1", s2) == 20);
 }
 
+TEST_CASE("Evaluate in manual calculation leaves what waits for F9 (f13-1)") {
+  // Excel 16 (measured 2026-12-10): B1 stays 10 after Application.Evaluate("1+1"); YCGrid calculated it to 50
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "=A1*10");
+  t.d.auto_calc = false;
+  t.d.SetInput(s1, 0, 0, "5");
+  t.d.CalcEntered();
+  REQUIRE(t.N("B1") == 10);
+  std::string err;
+  CHECK(t.d.EvaluateFormula(s1, "1+1", &err).AsDouble() == 2);
+  CHECK(t.d.EvaluateFormula(s1, "A1*2", &err).AsDouble() == 10);  // the cell as it is
+  CHECK(t.N("B1") == 10);
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 50);
+}
+
 TEST_CASE("Automatic except for data tables leaves the data tables to F9") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

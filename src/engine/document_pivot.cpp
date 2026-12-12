@@ -193,6 +193,9 @@ bool Document::UpdatePivot(uint32_t sheet, uint32_t id, const std::function<void
 bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
   // read-only mode: the report stays as it is (its cells would be refused half-way, the PivotTable already changed)
   if (RefuseReadOnly(sheet)) return false;
+  // the source's formulas written just before have their values (Excel 16, measured 2026-12-10, feature walk f11-10:
+  // RefreshTable right after D3's =500+1 read the 50 it replaced)
+  SettleForRead();
   pivot_blocked_ = false;
   pivot_overwrite_hit = false;
   Sheet* s = M(sheet);

@@ -2639,6 +2639,11 @@ void RenderFrame() {
   if (over_dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ImGui::SetKeyOwner(ImGuiKey_Escape, ImHashStr("yc.esc.dropdown"), ImGuiInputFlags_LockThisFrame);
   }
+  // Enter there picks the entry the list highlights (ImGui's navigation took it in NewFrame) and presses nothing of the
+  // dialog under it (feature walk f10-4: Sort closed by the column shown before, Data Validation made no rule)
+  for (const ImGuiKey enter : {ImGuiKey_Enter, ImGuiKey_KeypadEnter}) {
+    if (over_dialog && ImGui::IsKeyPressed(enter, false)) ImGui::SetKeyOwner(enter, ImHashStr("yc.enter.dropdown"), ImGuiInputFlags_LockThisFrame);
+  }
   {
     // Escape closes an open menu, drop-down or list (ribbon galleries, font boxes, context menus) even when a text box in
     // it has the keyboard, as in Excel; dialogs close themselves
