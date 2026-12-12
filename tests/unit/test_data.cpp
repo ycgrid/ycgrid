@@ -1066,3 +1066,18 @@ TEST_CASE("finder f19-1: a filter by values takes * and ? in its values as wildc
   CHECK_FALSE(s->rows->IsHidden(3));
   CHECK_FALSE(s->rows->IsHidden(4));
 }
+
+TEST_CASE("finder f19-15: Text to Columns reads Taiwan's era dates") {
+  // Excel 16 (measured 2026-12-12): FieldInfo Array(1, xlEMDFormat)
+  yctest::Doc t;
+  t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::String("115/01/05"));
+  t.d.SetValue(t.sheet(), 1, 0, yc::core::Value::String("99/12/31"));
+  t.d.SetValue(t.sheet(), 2, 0, yc::core::Value::String("112/2/29"));
+  yc::engine::TextToColumnsOptions o;
+  o.tab = true;
+  o.types = {10};
+  t.d.TextToColumns(t.sheet(), yctest::Doc::Range("A1:A3"), 0, 0, o);
+  CHECK(t.V("A1").AsDouble() == 46027);
+  CHECK(t.V("A2").AsDouble() == 40543);
+  CHECK(t.V("A3").IsString());
+}

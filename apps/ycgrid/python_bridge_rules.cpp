@@ -853,15 +853,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       } else {
         // Hyperlink(s).Delete is Remove Hyperlinks: the cells that had a link lose their formats too, where
         // Range.ClearHyperlinks keeps them (Excel 16, measured 2026-11-28)
-        std::vector<Rect> cells;
-        if (const model::Sheet* sh = p.GetBool("formats") ? d.S(sheet) : nullptr) {
-          for (const auto& [k, l] : *sh->links) {
-            const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-            if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
-          }
-        }
-        d.ClearHyperlinks(sheet, area);
-        for (const Rect& cell : cells) d.ClearFormats(sheet, cell, false);
+        d.RemoveHyperlinks(sheet, area, p.GetBool("formats"));
       }
       d.ForeignWrite();
     });

@@ -314,6 +314,16 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     block_python_ = python_call;
     return;
   }
+  // one cell onto exactly one merged cell: the merged cell stays and holds it (Excel 16, measured 2026-12-12: A2 copied
+  // onto B3:C4 merged; finder f17-16 unmerged it and wrote the value into its four cells)
+  if (rows == 1 && cols == 1 && uint64_t{tile_r} * tile_c > 1 && clip.merges.empty()) {
+    if (const Rect* mg = s->MergeAt(r, c); mg && mg->r0 == r && mg->c0 == c && mg->Rows() == tile_r && mg->Cols() == tile_c) {
+      const Rect merged = *mg;
+      Paste(sheet, r, c, clip, mode, transpose, skip_blanks, op);
+      if (const Sheet* after = S(sheet); after && !after->MergeAt(r, c)) AddMergedArea(sheet, merged);  // (the paste unmerged it)
+      return;
+    }
+  }
   // one copied row (a cell, or a row of cells) repeated down rows a filter hides goes into the rows it shows; a block of
   // several rows fills every row (Excel 16, measured: one cell all three ways, a row of cells by Copy Destination 2026-12-02)
   if (rows == 1 && tile_r > 1 && !clip.cut_down) {
@@ -425,6 +435,36 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
     if ((op != PasteOp::None || skip_blanks) && mode != PasteMode::Formats && RefuseArrayOperation(sheet, want)) return Rect::Cell(r, c);
   }
   if (clip.rows == 0 || clip.cols == 0) return Rect::Cell(r, c);
+  // a protected sheet keeps what protects each cell: what a paste writes is the cells' contents and look, never their
+  // Locked or Hidden (Excel 16, measured 2026-12-12: A1 copied onto the unlocked B2 leaves B2 unlocked; finder f26-6
+  // locked it, and the input cell refused every entry after). Put back after the paste, whatever path it ends by
+  struct KeepProtection {
+    Document& d;
+    uint32_t sheet;
+    std::vector<std::tuple<uint32_t, uint32_t, bool, bool>> cells;
+    ~KeepProtection() {
+      Sheet* ks = cells.empty() ? nullptr : d.M(sheet);
+      if (!ks) return;
+      for (const auto& [kr, kc, locked, hidden] : cells) {
+        model::Style st = d.wb_.styles->Get(ks->GetStyle(kr, kc));
+        if (st.locked == locked && st.hidden == hidden) continue;
+        st.locked = locked;
+        st.hidden = hidden;
+        const uint32_t id = d.wb_.styles.mut().Intern(st);
+        ks = d.M(sheet);
+        ks->ShowStyle(kr, kc, id);
+      }
+    }
+  } keep_protection{*this, sheet, {}};
+  if (const Sheet* ps = S(sheet); ps && ps->protection->on && whole.Count() <= 100000 && mode != PasteMode::Values && mode != PasteMode::Formulas) {
+    const auto& tbl = *wb_.styles;
+    for (uint32_t kr = whole.r0; kr <= std::min(whole.r1, ps->row_limit - 1); ++kr) {
+      for (uint32_t kc = whole.c0; kc <= whole.c1; ++kc) {
+        const model::Style& st = tbl.Get(ps->GetStyle(kr, kc));
+        keep_protection.cells.emplace_back(kr, kc, st.locked, st.hidden);
+      }
+    }
+  }
   const uint32_t rows = transpose ? clip.cols : clip.rows, cols = transpose ? clip.rows : clip.cols;
   if (uint64_t{c} + cols > core::kMaxCols) return Rect::Cell(r, c);
   EnsureRowLimit(sheet, r + rows - 1);
@@ -787,7 +827,10 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
       }
       return (box.r0 == box.r1 || box.c0 == box.c1) && cells == uint64_t{box.Rows()} * box.Cols();
     };
-    for (const ClipData::Rule& cr : clip.rules) {
+    // each new rule goes on top: taken from the last up, the copies keep the order the source had them (Excel 16,
+    // measured 2026-12-12; finder f18-9 swapped two rules' priority at the destination)
+    for (auto cit = clip.rules.rbegin(); cit != clip.rules.rend(); ++cit) {
+      const ClipData::Rule& cr = *cit;
       model::CfRule nr = cr.rule;
       for (Rect& x : nr.ranges) x = Rect{x.r0 + r, x.c0 + c, x.r1 + r, x.c1 + c};
       const core::CellPos nb{nr.ranges.front().r0, nr.ranges.front().c0};
@@ -3865,6 +3908,7 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   // merged cells take no series (Excel 16 raises over a range that cuts one, measured 2026-12-01): it wrote values into
   // the cells a merged cell hides
   if (RefuseSeries(sheet, rect)) return;
+  if (MeetsSpill(sheet, rect)) return;  // over a spill: nothing, and no message (Excel 16, measured 2026-12-12; finder f25-5)
   // a step of 0 with a Stop value fills nothing, of any type (Excel 16's DataSeries raises, measured 2026-12-06; without a
   // Stop value it repeats the start, a growth gives 0)
   if (has_stop && step == 0) return;
@@ -4170,13 +4214,39 @@ std::string SearchedInput(const Document& d, uint32_t sheet, uint32_t r, uint32_
   return text;
 }
 
+// full-width ASCII forms and the ideographic space as their half-width characters: Find matches 2330 in ２３３０ with
+// MatchByte False, Excel's default (Excel 16, measured 2026-12-12; finder f27-6 skipped it)
+static std::string FoldWidth(std::string s) {
+  if (s.find("\xEF\xBC") == std::string::npos && s.find("\xEF\xBD") == std::string::npos && s.find("\xE3\x80\x80") == std::string::npos) return s;
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const unsigned char b0 = static_cast<unsigned char>(s[i]);
+    if (b0 == 0xEF && i + 2 < s.size()) {
+      const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+      if (cp >= 0xFF01 && cp <= 0xFF5E) {
+        out += static_cast<char>(cp - 0xFEE0);
+        i += 2;
+        continue;
+      }
+    }
+    if (b0 == 0xE3 && i + 2 < s.size() && s[i + 1] == '\x80' && s[i + 2] == '\x80') {
+      out += ' ';
+      i += 2;
+      continue;
+    }
+    out += s[i];
+  }
+  return out;
+}
+
 bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
                     bool look_in_formulas, uint32_t* out_r, uint32_t* out_c, const FormatSpec* fmt) const {
   const Sheet* s = S(sheet);
   if (fmt && !fmt->Any()) fmt = nullptr;
   if (!s || !s->has_used || (what.empty() && !fmt)) return false;
   const Rect within = ClampToUsed(*s, within_in);
-  const std::string needle = match_case ? std::string(what) : Lower(what);
+  const std::string needle = FoldWidth(match_case ? std::string(what) : Lower(what));
   const bool wild = what.find_first_of("*?~") != std::string_view::npos;
   if (wild && UnpairedTilde(what)) return false;
   // rows a filter hides are passed over, values and formulas alike (Excel 16, measured 2026-11-20: Find("AAPL") in a
@@ -4221,6 +4291,7 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     }
     if (text.empty()) return false;
     if (!match_case) text = Lower(text);
+    text = FoldWidth(std::move(text));
     if (wild) {
       size_t at = 0, len = 0;
       return WildFind(needle, text, 0, whole_cell, &at, &len);

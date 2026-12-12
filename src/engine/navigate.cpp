@@ -76,8 +76,10 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   };
   const bool tables = !s.tables->empty();
   const uint32_t cur = vertical ? r : c;
+  // (an empty totals cell joins the block only walking up into it: down from the data the walk ends on the last data
+  // row, Excel 16, measured by keys 2026-12-12; finder f17-25 stopped on the empty totals cell)
   auto totals_cell = [&](int64_t i) {
-    if (!tables || !vertical || i == int64_t{cur}) return false;
+    if (!tables || !vertical || i == int64_t{cur} || dir > 0) return false;
     for (const model::Table& t : *s.tables) {
       if (t.totals && int64_t{t.range.r1} == i && t.range.c0 <= c && c <= t.range.c1) return true;
     }

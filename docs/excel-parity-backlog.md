@@ -129,6 +129,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- A sheet protected with `UserInterfaceOnly:=True` lets a macro do everything it lets a macro write: ClearContents of
+  locked cells, Merge, notes, hyperlinks, shapes, charts and a PivotTable refresh, where Excel 16 raises for each of
+  these (and takes `Value = ""` and Clear; measured 2026-12-12, finder f26-4). The leniency never breaks a macro written
+  for Excel, and a screen's code that protects its sheet against a person keeps working.
 - A range argument (COUNTIF's, SUMIF's, the *IFS' ranges) given a function whose result is an array or a value
   (`COUNTIF(SORT(A1:A5),">2")`, SEQUENCE, FILTER, UNIQUE, VSTACK, IFERROR, SUM, ROUND...) is calculated over that
   result, where Excel 16 refuses the formula as it is typed and takes only the functions that may hand back a

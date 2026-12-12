@@ -1052,7 +1052,9 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   }
   // a formula typed with a full-width = (an IME in full-width mode) is the formula in half-width (Excel 16, measured)
   std::string folded;
-  if (text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) {
+  if ((text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) ||
+      (!text.empty() && text[0] == '=' && (text.find("\xEF\xBC") != std::string_view::npos || text.find("\xEF\xBD") != std::string_view::npos ||
+                                           text.find("\xE3\x80\x80") != std::string_view::npos))) {
     folded = formula::FoldFullWidthFormula(text);
     text = folded;
   }
@@ -3273,8 +3275,16 @@ void Document::UnspillTouched(uint32_t sheet, const Rect& rect) {
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(KeyRow(a), KeyCol(a)) : nullptr;
     if (sp && sp->cse) continue;  // array formulas are edited as a whole (the UI refuses partial edits)
+    const Rect want = sp ? sp->rect : Rect::Cell(KeyRow(a), KeyCol(a));
     ClearSpill(a, &rect);  // what was written stays; the anchor spills again over it -> #SPILL! unless it was cleared
     if (s && s->GetFormula(KeyRow(a), KeyCol(a))) AddPending(a);
+    // in manual calculation the anchor shows #SPILL! at once and keeps it until the workbook is calculated, the cell in
+    // its way cleared or not (Excel 16, measured 2026-12-12; finder f25-1 showed its first value as a one-cell result)
+    if (!auto_calc && sp) {
+      if (Sheet* ms = M(sheet)) ms->SetValue(KeyRow(a), KeyCol(a), Value::Error(core::Err::Spill));
+      spill_blocked_[a] = want;
+      changes_.push_back(CellChange{sheet, Rect::Cell(KeyRow(a), KeyCol(a)), kSrcCalc});
+    }
   }
 }
 
@@ -3547,6 +3557,37 @@ void Document::UpdateTopic(const std::string& topic, Value v) {
   }
 }
 
+void Document::RebuildTopicCells() {
+  bool any = false;
+  for (const auto& [name, t] : topics_) any = any || !t.cells.empty();
+  if (!any) return;
+  for (auto& [name, t] : topics_) t.cells.clear();
+  auto uses = [&](uint32_t fid) {
+    if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
+    bool found = false;
+    if (const auto* f = Formula(fid)) {
+      std::vector<const formula::Node*> todo{&f->root};
+      while (!todo.empty() && !found) {
+        const formula::Node* n = todo.back();
+        todo.pop_back();
+        found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
+        for (const auto& k : n->kids) todo.push_back(&k);
+      }
+    }
+    if (topic_formula_.size() > 100000) topic_formula_.clear();
+    return topic_formula_.emplace(fid, found).first->second;
+  };
+  for (const auto& sc : wb_.sheets) {
+    const uint32_t sid = sc->id;
+    sc->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        if (t.formula[idx] && uses(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+      }
+    });
+  }
+}
+
 void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<std::string>& topics) {
   if (Refuse(sheet, &rect)) return;
   ClearContents(sheet, rect, kSrcPython);
@@ -3778,13 +3819,27 @@ void Document::Commit() {
     return;
   }
   MarkWholeIfOtherStateChanged(pending_undo_);
+  for (const CellChange& ch : pending_undo_.regions) {
+    const Sheet* cs = S(ch.sheet);
+    if (!cs || !cs->has_used) continue;
+    Rect r = ch.rect;
+    r.r1 = std::min(r.r1, cs->used.r1);
+    r.c1 = std::min(r.c1, cs->used.c1);
+    if (r.r0 <= r.r1 && r.c0 <= r.c1) pending_undo_.cells += static_cast<uint64_t>(r.Rows()) * static_cast<uint64_t>(r.Cols());
+  }
   undo_.push_back(std::move(pending_undo_));
   ++steps_made_;
   pending_undo_ = UndoEntry{};
-  if (undo_.size() > undo_limit) {
-    std::vector<UndoEntry> oldest;
-    oldest.push_back(std::move(undo_.front()));
-    undo_.erase(undo_.begin());
+  uint64_t held = 0;
+  for (const UndoEntry& e : undo_) held += e.cells;
+  size_t drop = 0;
+  while (undo_.size() - drop > 1 && (undo_.size() - drop > undo_limit || held > undo_cell_budget)) {
+    held -= undo_[drop].cells;
+    ++drop;
+  }
+  if (drop) {
+    std::vector<UndoEntry> oldest(std::make_move_iterator(undo_.begin()), std::make_move_iterator(undo_.begin() + static_cast<ptrdiff_t>(drop)));
+    undo_.erase(undo_.begin(), undo_.begin() + static_cast<ptrdiff_t>(drop));
     DropUndo(std::move(oldest));
   }
   DropUndo(std::move(redo_));
@@ -4241,6 +4296,7 @@ bool Document::Undo() {
   redo.blocked = SharedBlocked();
   redo.circular = SharedCircular();
   redo.ops = e.ops;
+  for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) LogShiftOf(InverseOf(*it));
   const uint8_t bits = extra_src_bits;
   if (struct_log && !e.ops.empty()) {
     for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) {
@@ -4257,6 +4313,7 @@ bool Document::Undo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
+  RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -4278,6 +4335,7 @@ bool Document::Redo() {
   undo.blocked = SharedBlocked();
   undo.circular = SharedCircular();
   undo.ops = e.ops;
+  for (const auto& op : e.ops) LogShiftOf(op);
   const uint8_t bits = extra_src_bits;
   if (struct_log && !e.ops.empty()) {
     for (const auto& op : e.ops) {
@@ -4294,6 +4352,7 @@ bool Document::Redo() {
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
   ReapplyLiveValues();
+  RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   undo_.push_back(std::move(undo));
   return true;
 }

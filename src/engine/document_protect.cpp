@@ -472,6 +472,26 @@ bool Document::RefusePartOfArray(uint32_t sheet, const Rect& cells) {
   return true;
 }
 
+bool Document::MeetsSpill(uint32_t sheet, const Rect& cells) const {
+  const Sheet* s = S(sheet);
+  if (!s || s->spills->empty()) return false;
+  for (const auto& [k, sp] : *s->spills) {
+    if (!sp.cse && !sp.rect.IsCell() && sp.rect.Intersects(cells)) return true;
+  }
+  return false;
+}
+
+bool Document::RefuseIntoSpill(uint32_t sheet, const Rect& cells) {
+  if (!MeetsSpill(sheet, cells)) return false;
+  CountBlock(BlockReason::Array);
+  block_sheet_ = sheet;
+  block_cells_ = cells;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = block_table_shift_ = false;
+  return true;
+}
+
 bool Document::RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool multi_cell_only) {
   // Paste Special with an operation combines each cell with the copied one: an array's anchor would take a formula
   // of its own (refused) while its other cells took constants, and the array stayed over them (doc_fuzz --more seed

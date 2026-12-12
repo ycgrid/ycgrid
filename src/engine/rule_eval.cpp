@@ -421,9 +421,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       return true;
     }
     case CfType::TimePeriod: {
-      if (!v.IsNumeric()) return false;
+      // a date held as text counts as the date it reads as (="2026-12-12"+0), as Excel's rule reads it (Excel 16,
+      // measured 2026-12-12: 2026-12-12, 2026/12/12 and Dec 12, 2026 as text are Today; finder f24-2 left them plain)
+      double num = 0;
+      if (v.IsNumeric()) {
+        num = v.AsDouble();
+      } else {
+        core::Err err{};
+        if (!v.IsString() || !formula::Evaluator::ToNumber(v, &num, &err)) return false;
+      }
       const double today = std::floor(formula::NowSerial());
-      const double d = std::floor(v.AsDouble());
+      const double d = std::floor(num);
       const double week = today - (formula::Weekday(today) - 1);  // Sunday of this week, as Excel's weeks
       int ty = 0, tm = 0, td = 0, y = 0, m = 0, dd = 0;
       if (!formula::SerialToYmd(today, &ty, &tm, &td) || !formula::SerialToYmd(d, &y, &m, &dd)) return false;
@@ -487,7 +495,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a standard deviation's bound takes the values on it: 2, 2 are both one deviation above (Excel 16, measured
       // 2026-12-03: 3 of 3, 1 and a range's only number too, data_diff seed 905)
       const bool eq = rule.equal_average || rule.std_dev > 0;
-      if (rule.below ? !(eq ? x <= at : x < at) : !(eq ? x >= at : x > at)) return false;
+      // compared at 15 digits, as Excel compares numbers: 0.2 among 0.1, 0.2, 0.3 is the average (0.20000000000000004),
+      // not below it (Excel 16, measured 2026-12-12; finder f24-9)
+      const int cmp = formula::Compare15(x, at);
+      if (rule.below ? !(eq ? cmp <= 0 : cmp < 0) : !(eq ? cmp >= 0 : cmp > 0)) return false;
       Apply(rule.fmt, out);
       return true;
     }
@@ -519,7 +530,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       if (st.nums.empty()) return false;
       const double x = v.AsDouble();
       // the value of each point by its type (Excel's ColorScaleCriteria): lowest, highest, number, percent,
-      // percentile or formula; by default lowest - 50th percentile - highest
+      // percentile or formula; by default lowest - 50th percentile - highest. A formula that gives an error or text
+      // takes the whole scale away (Excel 16, measured 2026-12-12: a midpoint =NA() or ="x" colors no cell; finder f24-1
+      // put the 50th percentile in its place)
+      bool bad_point = false;
       auto point = [&](int i) {
         const int def = i == 0 ? 1 : i == 2 ? 2 : 5;
         const int type = rule.point_type[i] < 0 ? def : rule.point_type[i];
@@ -536,6 +550,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
             formula::ParseResult pr = formula::Parse(t, core::CellPos{rule.ranges.front().r0, rule.ranges.front().c0}, &host_);
             if (!pr.ok) return i == 0 ? st.lo : i == 2 ? st.hi : st.mid;
             const Value fv = host_.Evaluate(sheet_, pr.root, r, c);
+            if (!fv.IsNumeric()) bad_point = true;
             return fv.IsNumeric() ? fv.AsDouble() : (i == 0 ? st.lo : i == 2 ? st.hi : st.mid);
           }
           default: {  // percentile (PERCENTILE.INC)
@@ -547,6 +562,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
         }
       };
       double lo = point(0), hi = point(2), mid = rule.points >= 3 ? point(1) : 0;
+      if (bad_point) return false;
       if (lo > hi) std::swap(lo, hi);  // a minimum above the maximum (Number 8 to 2): the same gradient over 2..8 (Excel)
       // a midpoint outside them takes its place in order, the colors staying with the places: Percent 20 / 50 with the 50th
       // percentile at 15 grades 15..200000..500000 (Excel 16, measured by data_diff seed 909)

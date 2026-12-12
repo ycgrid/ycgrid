@@ -63,10 +63,17 @@ bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void
   return false;
 }
 
+bool Document::RefuseObjects(uint32_t sheet) { return Refuse(sheet, nullptr, Allow::Objects); }
+
 bool Document::DeleteShape(uint32_t sheet, uint32_t id) {
-  if (Refuse(sheet, nullptr, Allow::Objects)) return false;
+  // an unlocked shape is deleted on a protected sheet too (Excel 16, measured 2026-12-12; finder f26-3 refused it), as
+  // it is moved and formatted there
+  if (RefuseReadOnly(sheet)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
+  for (const auto& x : *s->shapes) {
+    if (x.id == id && x.locked && Refuse(sheet, nullptr, Allow::Objects)) return false;
+  }
   auto& v = s->shapes.mut();
   const auto it = std::find_if(v.begin(), v.end(), [&](const model::ShapeObj& x) { return x.id == id; });
   if (it == v.end()) return false;

@@ -1223,6 +1223,13 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     bool ready = true;
     formula::Node probe = f->root;
     formula::ForEachRef(probe, [&](formula::RefSpec& ref) {
+      // a relative reference to another row (a running total =E6+B7, a previous price =C6) isn't extended (Excel 16,
+      // measured by keys 2026-12-12; finder f17-17 wrote =E6+B7 under the list)
+      if (ready && ref.HasCells() && ref.sheet < 0 && !ref.whole_cols &&
+          ((!ref.r0.abs && ref.r0.v != 0) || (ref.is_range && !ref.r1.abs && ref.r1.v != 0))) {
+        ready = false;
+        return;
+      }
       if (!ready || !ref.HasCells() || ref.sheet >= 0 || ref.whole_cols || ref.whole_rows || ref.r0.abs || ref.r0.v != 0) return;
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;

@@ -621,6 +621,9 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   // trailing spaces are ignored (Excel: INDIRECT("A1 ") is A1)
   std::string_view text = text_in;
   while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  // A1# (Sheet!A1#, R1C1#): the spill range of the cell (Excel 16, measured 2026-12-12; finder f25-6 gave #REF!)
+  const bool spill = !text.empty() && text.back() == '#';
+  if (spill) text.remove_suffix(1);
   std::string sheet_name;
   std::string_view addr;
   if (!core::SplitSheetRef(text, &sheet_name, &addr)) addr = text;
@@ -665,6 +668,11 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   }
   if (r.r1 == core::kRowEnd) r.r1 = ev.host().RowLimit(sheet) - 1;
   if (r.c1 == core::kColEnd) r.c1 = core::kMaxCols - 1;
+  if (spill) {
+    core::Rect sp;
+    if (!r.IsCell() || !ev.host().SpillRange(sheet, r.r0, r.c0, &sp)) return Er(Err::Ref);
+    return EV::R(RangeRef{sheet, sp});
+  }
   return EV::R(RangeRef{sheet, r});
 }
 

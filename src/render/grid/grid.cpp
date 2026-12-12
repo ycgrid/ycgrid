@@ -621,6 +621,17 @@ ImU32 Blend(ImU32 a, ImU32 b, float f) {
 
 }  // namespace
 
+// a view keeps its zoom while another shows, and Page Break Preview opens at 60%, Page Layout at 100% (Excel 16, measured
+// 2026-12-12; finder f19-4 shared Normal view's zoom)
+void SetPageView(GridView& v, int mode) {
+  mode = std::clamp(mode, 0, 2);
+  if (mode == v.page_view) return;
+  v.zoom_by_view[std::clamp(v.page_view, 0, 2)] = v.zoom;
+  static const float kFirst[3] = {1.0f, 0.6f, 1.0f};
+  v.zoom = v.zoom_by_view[mode] > 0 ? v.zoom_by_view[mode] : kFirst[mode];
+  v.page_view = mode;
+}
+
 const char* CursorName(int cursor) {
   switch (cursor) {
     case kCursorCell: return "cell";
@@ -4498,9 +4509,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       uint32_t tr = r, tc = c;
       int64_t add_row = -1;
       if (single && TabTarget(sheet, r, c, io.KeyShift, opt.unlocked, opt.selectable, &tr, &tc, &add_row)) {
-        if (!opt.unlocked) selst.NoteTab(!io.KeyShift);
+        // (a protected sheet's jump to the next unlocked cell too: Enter after it goes under it in the column the Tab
+        // started from, Excel 16, measured by keys 2026-12-12; finder f17-18 went down the landing cell's column)
+        selst.NoteTab(!io.KeyShift);
         move_to(tr, tc);
-        if (!opt.unlocked) selst.NoteTabDone();
+        selst.NoteTabDone();
         act.table_add_row = add_row;
       } else if (!single || !opt.unlocked) {
         move_in_selection(io.KeyShift ? 4 : 3, true);
@@ -4642,7 +4655,17 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       int top_word = -1;      // its word, if it gave one
       bool seen_text = false;  // the nearest value above was met
       std::string nearest;
+      // in a table its data rows only: its header and totals row are no entries of the column (Excel 16, measured by keys
+      // 2026-12-12: t completes to TSMC beside a totals row's Total, and to stays to; finder f17-27)
+      const model::Table* in_table = nullptr;
+      for (const model::Table& tb : *sheet.tables) {
+        if (tb.range.Contains(edit.r, edit.c)) in_table = &tb;
+      }
       auto take = [&](uint32_t r) {
+        if (in_table) {
+          if (r < in_table->range.r0 || r > in_table->range.r1) return false;
+          if ((in_table->header && r == in_table->range.r0) || (in_table->totals && r == in_table->range.r1)) return true;
+        }
         const core::Value v = sheet.GetValue(r, edit.c);
         // a blank in the column ends it unless the row holds something beside it (Excel 16, measured by keys 2026-12-01:
         // t under a blank A7 with B7 filled completes TSMC of A4)

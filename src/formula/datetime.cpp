@@ -374,6 +374,30 @@ bool ParseDateText(std::string_view s, double* serial) {
 }
 
 bool ParseDateTime(std::string_view s, double* serial, DateForm* form, bool* time_overflow) {
+  // full-width digits, separators and letters (an IME's) are the half-width ones, as Excel reads them: DATEVALUE of
+  // "２０２６/1/5" is 2026/1/5, TIMEVALUE("９：３０") 9:30 (Excel 16, measured 2026-12-12; finder f27-2 gave #VALUE!)
+  if (s.find("\xEF\xBC") != std::string_view::npos || s.find("\xEF\xBD") != std::string_view::npos || s.find("\xE3\x80\x80") != std::string_view::npos) {
+    std::string half;
+    half.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+      const unsigned char b0 = static_cast<unsigned char>(s[i]);
+      if (b0 == 0xEF && i + 2 < s.size()) {
+        const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+        if (cp >= 0xFF01 && cp <= 0xFF5E) {
+          half += static_cast<char>(cp - 0xFEE0);
+          i += 2;
+          continue;
+        }
+      }
+      if (b0 == 0xE3 && i + 2 < s.size() && s[i + 1] == '\x80' && s[i + 2] == '\x80') {
+        half += ' ';
+        i += 2;
+        continue;
+      }
+      half += s[i];
+    }
+    return ParseDateTime(half, serial, form, time_overflow);
+  }
   while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
   while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
   if (s.empty()) return false;

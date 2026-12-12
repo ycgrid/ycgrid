@@ -2321,6 +2321,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       const int64_t index = p.GetInt("index", -1);
       bool ok = true;
       if (m == "chart.set") {
+        // a chart is a locked drawing object: a protected sheet (without Edit objects) refuses its place, size and look
+        // (Excel 16, measured 2026-12-12: Left, Width, HasTitle, ChartType raise; SetSourceData goes through; finder
+        // f26-2 let them all through)
+        if (p.Get("props") && d.RefuseObjects(sheet)) return MV::Bool(false);
         if (const MV* props = p.Get("props")) {
           d.UpdateChart(sheet, id, [&](ChartObj& x) {
             const ChartType old = x.type;

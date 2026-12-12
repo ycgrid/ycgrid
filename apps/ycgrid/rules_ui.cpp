@@ -897,9 +897,13 @@ void DrawRuleOverlays(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
     }
     ImGui::PopID();
   };
-  if (sh->autofilter->on) buttons(*sh->autofilter, sh->autofilter->range, 0);
+  // (a table whose Filter Button is off keeps its filter without buttons: finder f18-28)
+  const bool sheet_buttons = std::none_of(sh->tables->begin(), sh->tables->end(), [&](const model::Table& tb) {
+    return !tb.filter_button && engine::TableOwnsSheetFilter(*sh, tb);
+  });
+  if (sh->autofilter->on && sheet_buttons) buttons(*sh->autofilter, sh->autofilter->range, 0);
   for (const auto& tb : *sh->tables) {
-    if (engine::TableHasOwnFilter(*sh, tb)) buttons(tb.filter, engine::TableFilterRange(tb), tb.id);
+    if (tb.filter_button && engine::TableHasOwnFilter(*sh, tb)) buttons(tb.filter, engine::TableFilterRange(tb), tb.id);
   }
   // menu opened on this sheet (opened and drawn in the same window), in the UI's font as Excel's menus: the sheet's
   // window draws in the cells' font, zoomed, and the filter menu grew with the zoom

@@ -954,6 +954,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
   }
+  RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places
   MarkAllVolatileDirty();
   // what the shift did to a filter (ShiftSheet): its rows shown when it went, filtered again without a deleted criterion
   if (const uint8_t change = filter_shift_) {
@@ -965,6 +966,38 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     }
     if (change & 1) ApplyAutoFilter(sheet);
   }
+}
+
+void Document::LogShiftOf(const StructOp& op) {
+  StructShift ss;
+  uint32_t sid = op.sheet_id;
+  if (!sid) {
+    for (const auto& sc : wb_.sheets) {
+      if (sc->name == op.sheet) sid = sc->id;
+    }
+  }
+  if (!sid) return;
+  ss.sheet = sid;
+  switch (op.kind) {
+    case StructOp::InsertRows: ss.rows = true, ss.at = op.at, ss.delta = op.count; break;
+    case StructOp::DeleteRows: ss.rows = true, ss.at = op.at, ss.delta = -static_cast<int64_t>(op.count); break;
+    case StructOp::InsertCols: ss.rows = false, ss.at = op.at, ss.delta = op.count; break;
+    case StructOp::DeleteCols: ss.rows = false, ss.at = op.at, ss.delta = -static_cast<int64_t>(op.count); break;
+    case StructOp::InsertCells:
+    case StructOp::DeleteCells: {
+      const int64_t n = op.shift ? op.rect.Rows() : op.rect.Cols();
+      ss.rows = op.shift;
+      ss.at = op.shift ? op.rect.r0 : op.rect.c0;
+      ss.delta = op.kind == StructOp::InsertCells ? n : -n;
+      ss.has_band = true;
+      ss.band = op.rect;
+      break;
+    }
+    default: return;
+  }
+  ss.seq = ++shift_seq;
+  shift_log.push_back(ss);
+  if (shift_log.size() > 256) shift_log.erase(shift_log.begin(), shift_log.begin() + 64);
 }
 
 void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {

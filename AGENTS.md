@@ -1126,6 +1126,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   isn't the workbook's content. A part of the workbook changed directly (`merges.mut()`) is noted
   (`NoteTouched`, `NoteFormat`) even when nothing else in the step changed: the merged cells AutoFill repeats over
   empty cells changed the workbook without an Undo step (doc_fuzz seed 17480302).
+- The undo list is bounded by what it holds, not only by its count: each step keeps the cells it replaced, and 40
+  fills of a million formulas held 21 GB until memory ran out (finder f21-5). `Document::undo_cell_budget` drops the
+  oldest steps past it, the newest always kept; a new kind of step counts its cells (`UndoEntry::cells`).
+- A rule's formula is written for its first cell: when an edit takes that cell, the formula is read as the rule reads
+  it at the cell that becomes first (`read_at` in AdjustFormulas), and when part of the range moves differently from
+  the cells its formula reads, the part becomes a rule of its own with its formula written for its own first cell
+  (Excel 16, measured: finders f23-2, f23-3). Reading the text at another cell than the one it is written for turned
+  every reference into another cell's.
 - Undo keeps the grow-only tables (styles, formulas) and the store, so what in them is the workbook's look goes
   back by hand in `RestoreFrom` (the default font a theme's fonts set, the theme's effects): Undo of a theme left
   its font. A new such value is restored there, and its command notes the step (`NoteTouched`, through a

@@ -726,6 +726,8 @@ class Document : public formula::SheetResolver {
   uint32_t AddChart(uint32_t sheet, model::ChartObj c);   // named "Chart N"
   bool UpdateChart(uint32_t sheet, uint32_t id, const std::function<void(model::ChartObj&)>& fn);
   bool DeleteChart(uint32_t sheet, uint32_t id);
+  // a protected sheet without Edit objects refuses a drawing object's place, size and look (counted as Refuse's)
+  bool RefuseObjects(uint32_t sheet);
   // a chart sheet holding chart c (name "" = Chart1, Chart2...); returns the sheet id
   uint32_t AddChartSheet(std::string name, int32_t index, model::ChartObj c);
   // Move Chart: to a new chart sheet (to == 0, named new_name) or onto worksheet `to` at left / top (points).
@@ -818,6 +820,9 @@ class Document : public formula::SheetResolver {
   // false when refused: a protected sheet takes a link only with AllowInsertingHyperlinks, in an unlocked cell
   bool SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link);
   void ClearHyperlinks(uint32_t sheet, const Rect& area);
+  // Hyperlink(s).Delete: the links go with their cells' formats; a protected sheet refuses it over a locked linked cell
+  // and keeps an unlocked one unlocked (Excel 16, measured 2026-12-12; finders f26-10, f26-11)
+  void RemoveHyperlinks(uint32_t sheet, const Rect& area, bool formats);
 
   // ---- Conditional formatting, data validation, AutoFilter ----
   // a new rule gets the highest priority (the UI), or the lowest when rule.priority < 0 (FormatConditions.Add, as Excel)
@@ -1068,6 +1073,10 @@ class Document : public formula::SheetResolver {
   // undone by putting a whole version back (they would undo Python's writes too)
   void ForeignWrite();
   size_t undo_limit = 100;
+  // the cells the undo list may hold the old versions of, summed over its steps: past it the oldest steps go, the
+  // newest always stays (finder f21-5: 40 fills of a million formulas kept 21 GB and memory ran out; a step keeps what
+  // it replaced, about 250 bytes a formula cell)
+  uint64_t undo_cell_budget = 12'000'000;
 
   // ---- Recalculation ----
   void Recalc();     // only pending + volatile
@@ -1407,6 +1416,7 @@ class Document : public formula::SheetResolver {
     std::vector<StructOp> ops;  // its structural changes (co-authoring sends their inverses on undo)
     std::shared_ptr<const StepSelection> sel;  // what was selected when it was made (nothing: the cells it changed)
     bool settled = false;  // nothing waited for calculation when wb was taken: its values are complete
+    uint64_t cells = 0;    // the cells it changed, inside the used range then (the undo list's budget)
     // the #SPILL! anchors of wb and the ranges they want (spill_blocked_ when wb was taken): the version's values come
     // back without a calculation, so its anchors must still wake when the cells in their way change. Shared by the
     // entries that took the same set (SharedBlocked): a copy an entry of a million #SPILL! anchors (a whole sheet of
@@ -1495,6 +1505,10 @@ class Document : public formula::SheetResolver {
   // formula offsets for structural changes: f maps old coordinates to new ones (-1 = deleted)
   using MapFn = std::function<int64_t(int64_t)>;
   void ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
+  // a structural step taken back or made again is a shift for what the UI keeps by cell (click actions, watches, frozen
+  // panes: they follow shift_log; finder f21-9's buttons stayed shifted after Undo)
+  void LogShiftOf(const StructOp& op);
+  std::unordered_map<uint32_t, bool> topic_formula_;  // formula id -> it calls QUOTE / STREAM (RebuildTopicCells)
   // a chart range that is a table's columns (their data, or their header and data) is tied to the table, as Excel ties
   // it: rows put in at the table's top and a Resize smaller take the chart with them (finder f23-5)
   struct ChartTableTie {
@@ -1608,6 +1622,10 @@ class Document : public formula::SheetResolver {
   // Excel refuses changing part of an array formula (Ctrl+Shift+Enter): writing or clearing cells that cut it (a
   // single cell that is its anchor excepted: a range written cell by cell starts there and replaces the whole array)
   bool RefusePartOfArray(uint32_t sheet, const Rect& cells);
+  // a dynamic array spilled over more than one cell meets the cells: the data tools that would write into it refuse
+  // ("You can't change part of an array", Excel 16, measured 2026-12-12: Subtotal, Text to Columns; finders f25-4, f25-5)
+  bool MeetsSpill(uint32_t sheet, const Rect& cells) const;
+  bool RefuseIntoSpill(uint32_t sheet, const Rect& cells);
   // ... and Paste Special with an operation over any of one (it can't combine an array cell by cell)
   bool RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool multi_cell_only = false);
   bool RefuseSpillRearrange(uint32_t sheet, const Rect& cells);  // Sort / Remove Duplicates over a dynamic array's spill
@@ -1798,6 +1816,10 @@ class Document : public formula::SheetResolver {
     bool subscribed = false;
   };
   std::unordered_map<std::string, Topic> topics_;
+  // the topics' formula cells are keyed by their place: after rows or columns move, cells are cut and pasted or a version
+  // comes back (Undo), the places are found again by calculating every =QUOTE / =STREAM formula, which registers its
+  // cell (finder f21-7: the moved cells stopped ticking and a tick recalculated whatever had moved into the old place)
+  void RebuildTopicCells();
   // the sheets' live bindings (Sheet::live) as they were when topics_'s bound cells were worked out: a sheet's map
   // shared or another sheet list means the index is worked out again (RefreshLiveIndex)
   std::vector<std::pair<uint32_t, std::shared_ptr<const std::map<uint64_t, std::string>>>> live_seen_;

@@ -874,3 +874,35 @@ TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of de
   CHECK(t.N("A3") == 30);  // the rows are back
   CHECK(t.N("F1") == 601);  // with the latest price
 }
+
+TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its oldest steps") {
+  yctest::Doc t;
+  t.d.undo_cell_budget = 2500;
+  for (int i = 0; i < 5; ++i) {
+    t.d.Begin("Fill");
+    std::vector<yc::core::Value> v(1000, yc::core::Value::Number(i));
+    t.d.SetValues(t.sheet(), yc::core::Rect{0, 0, 999, 0}, v, yc::engine::kSrcUser);
+    t.d.Commit();
+  }
+  CHECK(t.d.UndoDepth() == 2);  // two steps of 1,000 cells fit in 2,500
+  t.d.Undo();
+  CHECK(t.V("A1").AsDouble() == 3);
+}
+
+TEST_CASE("finder f21-7: =QUOTE cells keep ticking after rows move them") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "=QUOTE(\"TW.A\")");
+  t.Set("B3", "=QUOTE(\"TW.B\")");
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|TW.A", yc::core::Value::Number(1));
+  t.d.UpdateTopic("QUOTE|TW.B", yc::core::Value::Number(2));
+  t.d.Recalc();
+  t.d.InsertRows(sh, 0, 1);  // both move down a row
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|TW.B", yc::core::Value::Number(5));
+  t.d.UpdateTopic("QUOTE|TW.A", yc::core::Value::Number(4));
+  t.d.Recalc();
+  CHECK(t.N("B3") == 4);
+  CHECK(t.N("B4") == 5);
+}

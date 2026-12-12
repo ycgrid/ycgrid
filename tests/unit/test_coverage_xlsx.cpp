@@ -258,3 +258,12 @@ TEST_CASE("finder f19-19: a sheet grown past row 1,048,576 isn't written as an .
   CHECK_FALSE(io::ExportXlsx(t.d.wb(), path.wstring(), &err));
   CHECK_FALSE(err.empty());
 }
+
+TEST_CASE("finder f25-8: an .xlsx keeps its calculation mode") {
+  yctest::Doc t;
+  t.Set("A1", "1");
+  yc::model::Workbook wb = t.d.wb();
+  wb.calc_mode = 1;
+  const auto back = Reopen(wb);
+  CHECK(back->wb().calc_mode == 1);
+}

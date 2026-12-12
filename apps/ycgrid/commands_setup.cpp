@@ -994,7 +994,13 @@ void RegisterCommands(AppState& s) {
           int count = 0;
           for (uint32_t r = a.r0; r <= a.r1 && !lose; ++r) {
             if (across) count = 0;
-            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) count += sh->IsEmptyCell(r, c) ? 0 : 1;
+            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) {
+              // (a value a dynamic array spilled isn't one: finder f25-3)
+              uint32_t ar = 0, ac = 0;
+              const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(r, c, &ar, &ac);
+              const bool spilled = sp && !sp->cse && !(ar == r && ac == c);
+              count += sh->IsEmptyCell(r, c) || spilled ? 0 : 1;
+            }
             lose = count > 1;
           }
           if (lose) break;

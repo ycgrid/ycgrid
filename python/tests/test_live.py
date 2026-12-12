@@ -1703,6 +1703,26 @@ class UserFlowTest(unittest.TestCase):
         self.assertNotIn("edit", ui.state())
         self.assertEqual(self.ws.Range("B3").Value, 99)
 
+    def test_a_click_action_follows_its_cell_when_a_column_goes_in(self):
+        # finder f21-9: after a column went in left of the order buttons, a click on BUY MKT ran SELL MKT's action
+        from yc.mcp import tools
+
+        name = self.ws.Name
+        self.ws.Range("C4:D4").Value = [["BUY", "SELL"]]
+        tools._host_ready()
+        r = tools.yc_exec_python(
+            "from yc import excel, interact\n"
+            f"ws = excel.Worksheets({name!r})\n"
+            "interact.on_click(ws.Range('C4'), lambda ctx: setattr(ws.Range('A10'), 'Value', 'BUY'))\n"
+            "interact.on_click(ws.Range('D4'), lambda ctx: setattr(ws.Range('A10'), 'Value', 'SELL'))\n", target="host", timeout_ms=60000)
+        self.assertTrue(r.get("ok"), r)
+        self.ws.Columns("C").Insert()
+        self.keys("w:4|A:D4|w:6")
+        end = time.time() + 10
+        while time.time() < end and self.ws.Range("A10").Value is None:
+            time.sleep(0.2)
+        self.assertEqual(self.ws.Range("A10").Value, "BUY")
+
     def test_the_wheel_scrolls_while_a_drag_selects_cells(self):
         """A drag selecting cells made the grid's item active, and the wheel did nothing until the button went up: a
         range longer than the screen couldn't be selected by a drag and the wheel, as Excel's can."""

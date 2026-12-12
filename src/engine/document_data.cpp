@@ -6,6 +6,7 @@
 
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/datetime.h"
 #include "formula/numfmt.h"
 #include "model/ref_texts.h"
 
@@ -576,6 +577,7 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
     width = std::max(width, filled);
   }
   width = std::min<uint32_t>(width, core::kMaxCols - std::min<uint32_t>(dest_c, core::kMaxCols));
+  if (!rows.empty() && !(dest_r == src.r0 && dest_c == src.c0) && RefuseIntoSpill(sheet, Rect{dest_r, dest_c, dest_r + static_cast<uint32_t>(rows.size()) - 1, dest_c + width - 1})) return 0;
   for (uint32_t i = 0; i < rows.size(); ++i) {
     const uint32_t r = dest_r + i;
     if (!rows[i].text) {
@@ -599,6 +601,29 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
         // (=SUM(1 cut at a comma) stays text
         std::string why;
         if (p.size() < 2 || !SetFormula(sheet, r, col, std::string_view(p).substr(1), &why)) SetValue(sheet, r, col, Value::String(p));
+      } else if (type == 10) {
+        // xlEMDFormat: a date in Taiwan's era years, year / month / day (115/01/05 is 2026/1/5, 99/12/31 2010/12/31; any
+        // separator, no such day stays text), shown in the era's form (Excel 16, measured 2026-12-12; finder f19-15 left
+        // them text)
+        std::vector<int64_t> n;
+        std::string digits;
+        bool ok = true;
+        for (const char ch : p + "/") {
+          if (ch >= '0' && ch <= '9') {
+            digits += ch;
+          } else if (!digits.empty()) {
+            if (digits.size() > 4) ok = false;
+            n.push_back(ok ? std::stoll(digits) : 0);
+            digits.clear();
+          }
+        }
+        const int64_t y = n.size() == 3 ? n[0] + 1911 : 0;
+        if (ok && n.size() == 3 && n[1] >= 1 && n[1] <= 12 && n[2] >= 1 && y <= 9999 && n[2] <= formula::DaysInMonth(static_cast<int>(y), static_cast<int>(n[1]))) {
+          SetValue(sheet, r, col, Value::Number(formula::DateSerial(y, n[1], n[2])));
+          ModifyStyle(sheet, Rect::Cell(r, col), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString("[$-404]e/m/d"); });
+        } else {
+          SetValue(sheet, r, col, Value::String(p));
+        }
       } else if (type >= 3 && type <= 8) {
         // Date (MDY, DMY...): the field's numbers in that order; a field that isn't such a date stays text, as in Excel
         const std::string iso = TextToColumnsDate(p, type);
@@ -2012,6 +2037,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   changes_.push_back(CellChange{src_sheet, src, kSrcUser});
   changes_.push_back(CellChange{dst_sheet, dst, kSrcUser});
   wb_.dirty = true;
+  RebuildTopicCells();
   return true;
 }
 

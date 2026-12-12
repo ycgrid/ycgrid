@@ -1858,7 +1858,10 @@ std::vector<RefSpan> FindRefSpans(std::string_view text, CellPos origin, const S
 }
 
 std::string FoldFullWidthFormula(std::string_view text) {
-  if (text.size() < 3 || text.substr(0, 3) != "\xEF\xBC\x9D") return std::string(text);  // U+FF1D
+  // a formula begun with = or the full-width = (U+FF1D): every full-width ASCII form and the ideographic space outside
+  // its texts is the half-width one (Excel 16, measured 2026-12-12: =IF(A1>3，"y"，"n") is =IF(A1>3,"y","n"), =SUM（A1）
+  // =SUM(A1), =A1　+1 =A1 +1, ="ＡＢ" stays; finder f27-1 refused them or showed #NAME?, as a Chinese IME types them)
+  if (text.empty() || !(text[0] == '=' || (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBC\x9D"))) return std::string(text);
   std::string out;
   out.reserve(text.size());
   bool quoted = false;

@@ -2456,6 +2456,9 @@ void FeedScript() {
   }
   if (app::UiWaitsForEngine(g_app)) return;  // a command put off until the engine caught up runs before the next key
   if (g_script_pos >= g_script.size()) return;
+  // typing after Ctrl+Z waits for the Undo's selection (finder f22-6: 7 typed went into the cell below); other keys don't,
+  // so a quick Ctrl+Y after it still finds the Undo running and redoes it
+  if (g_app.undo_move && g_script[g_script_pos].kind == ScriptStep::Text) return;
   ScriptStep& st = g_script[g_script_pos++];
   const ImVec2 origin = ImGui::GetMainViewport()->Pos;
   switch (st.kind) {

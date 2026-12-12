@@ -1334,8 +1334,18 @@ bool ValidFormatCode(std::string_view code) {
   // Excel 16 also refuses a code past 255 characters, two percent signs together and an E not followed by + or -
   // (measured 2026-12-10: 0.00%% and 0E0 raise, 0.00E+00, 0.00E-0, 0.00\%, 0 "%" and %0 are taken; feature walk f7-13)
   if (code.size() > 255) return false;
+  // [DBNum1] / [DBNum2] / [DBNum3] read a number out in Chinese: a percent, an exponent or a fraction in the same code is
+  // refused (Excel 16, measured 2026-12-12: [DBNum1]0%, [DBNum1]0.00E+00, [DBNum1]# ?/? raise, [DBNum1]0"%" and
+  // [DBNum1]0\\% are taken; finder f27-4 took them)
+  std::string lower(code);
+  for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const bool dbnum = lower.find("[dbnum") != std::string::npos;
   for (size_t i = 0; i < code.size(); ++i) {
     const char ch = code[i];
+    if (dbnum && (ch == '%' || ((ch == 'E' || ch == 'e') && i + 1 < code.size() && (code[i + 1] == '+' || code[i + 1] == '-')) ||
+                  (ch == '/' && i > 0 && (code[i - 1] == '?' || code[i - 1] == '#' || code[i - 1] == '0')))) {
+      return false;
+    }
     if (ch == '"') {
       const size_t close = code.find('"', i + 1);
       if (close == std::string_view::npos) break;

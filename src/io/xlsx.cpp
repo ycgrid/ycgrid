@@ -962,6 +962,12 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   doc.wb_mut().date1904 = wbx.child("workbook").child("workbookPr").attribute("date1904").as_bool(false);
   doc.wb_mut().precision_as_displayed = !wbx.child("workbook").child("calcPr").attribute("fullPrecision").as_bool(true);
   doc.wb_mut().force_full_calc = wbx.child("workbook").child("calcPr").attribute("forceFullCalc").as_bool(false);
+  // the calculation mode (calcMode: manual, autoNoTable, auto): a workbook saved in Manual opens in Manual, as Excel
+  // opens it (Excel 16, measured 2026-12-12; finder f25-8 opened it in Automatic and recalculated)
+  if (const auto cm = wbx.child("workbook").child("calcPr").attribute("calcMode"); cm) {
+    const std::string mode = cm.as_string();
+    doc.wb_mut().calc_mode = static_cast<int8_t>(mode == "manual" ? 1 : mode == "autoNoTable" ? 2 : 0);
+  }
   for (const auto& s : wbx.child("workbook").child("sheets").children("sheet")) {
     const std::string rid = s.attribute("r:id").value();
     auto it = rel_target.find(rid);
@@ -1554,6 +1560,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
                    std::to_string(std::clamp<int32_t>(wb.active_sheet, 0, std::max(0, n - 1))) + "\"/></bookViews><sheets>" + sheets_xml + "</sheets>";
   if (!names_xml.empty()) wx += "<definedNames>" + names_xml + "</definedNames>";
   wx += std::string("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"") + (wb.precision_as_displayed ? " fullPrecision=\"0\"" : "") +
+        (wb.calc_mode == 1 ? " calcMode=\"manual\"" : wb.calc_mode == 2 ? " calcMode=\"autoNoTable\"" : "") +
         (wb.force_full_calc ? " forceFullCalc=\"1\"" : "") + "/></workbook>";
   files.push_back({"xl/workbook.xml", std::move(wx)});
   rels_xml += "<Relationship Id=\"rId" + std::to_string(n + 1) + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";

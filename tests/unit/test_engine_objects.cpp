@@ -853,3 +853,37 @@ TEST_CASE("finder f18-20: =[@Px]*[@Q] copied out of its table takes the table's 
   CHECK(t.d.GetFormulaA1(sh, 1, 5) == "=T[@Px]*T[@Q]");
   CHECK(t.N("F2") == 6);
 }
+
+TEST_CASE("finder f25-6: INDIRECT of a spill reference text is the spill range") {
+  // Excel 16 (measured 2026-12-12): =SUM(INDIRECT("A1#")) over =SEQUENCE(3) is 6
+  yctest::Doc t;
+  t.Set("A1", "=SEQUENCE(3)");
+  t.Set("C1", "=SUM(INDIRECT(\"A1#\"))");
+  t.Set("C2", "=ROWS(INDIRECT(\"R1C1#\",FALSE))");
+  t.d.Recalc();
+  CHECK(t.V("C1").AsDouble() == 6);
+  CHECK(t.V("C2").AsDouble() == 3);
+}
+
+TEST_CASE("finder f27-1: full-width commas, parentheses and operators in a formula are half-width") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  t.Set("A1", "5");
+  t.Set("B1", "=IF(A1>3\xEF\xBC\x8C\"y\"\xEF\xBC\x8C\"n\")");
+  t.Set("B2", "=SUM\xEF\xBC\x88" "A1\xEF\xBC\x89");
+  t.Set("B3", "=A1\xEF\xBC\x8A" "2");
+  t.d.Recalc();
+  CHECK(t.V("B1").IsString());
+  CHECK(t.N("B2") == 5);
+  CHECK(t.N("B3") == 10);
+}
+
+TEST_CASE("finder f27-2: DATEVALUE and TIMEVALUE read full-width digits") {
+  // Excel 16 (measured 2026-12-12): 46027 and 9:30
+  yctest::Doc t;
+  t.Set("A1", "=DATEVALUE(\"\xEF\xBC\x92\xEF\xBC\x90\xEF\xBC\x92\xEF\xBC\x96" "/1/5\")");
+  t.Set("A2", "=TIMEVALUE(\"\xEF\xBC\x99" ":30\")");
+  t.d.Recalc();
+  CHECK(t.N("A1") == 46027);
+  CHECK(std::abs(t.N("A2") - 9.5 / 24) < 1e-9);
+}

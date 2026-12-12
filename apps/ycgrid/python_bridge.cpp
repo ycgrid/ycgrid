@@ -2184,7 +2184,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             if (!s->cond_formats->empty()) {
               if (!text_cf) text_cf = std::make_unique<engine::CondFormatEval>(d.wb(), sheet);
               engine::CfVisual cv;
-              if (text_cf->Eval(rr, cc, &cv) && !cv.numfmt.empty()) code = cv.numfmt;
+              if (text_cf->Eval(rr, cc, &cv)) {
+                if (!cv.numfmt.empty()) code = cv.numfmt;
+                // a data bar's Show Bar Only and an icon set's Show Icon Only show no value: "" (Excel 16, measured
+                // 2026-12-12; finder f24-8 gave the number)
+                if ((cv.bar >= 0 && cv.bar_only) || (cv.icon >= 0 && cv.icon_only)) {
+                  row.Push(MV::Str(std::string()));
+                  continue;
+                }
+              }
             }
             row.Push(MV::Str(engine::DisplayTextOf(v, code)));
           } else if (what == "numfmt") {
@@ -2598,8 +2606,19 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string refused;
     const MV n = MV::Int(eng.Call([&](Document& d) -> uint32_t {
       Settle(d);
-      if (d.HasSubtotalRows(sheet, areas[0])) {  // (Excel 16 raises, measured 2026-12-10; feature walk f8-29)
-        refused = "Remove Duplicates can't be used on a list with subtotals. Remove the subtotals first.";
+      // rows grouped in an outline inside the list: refused, folded or not, subtotals or none (Excel 16 raises, measured
+      // 2026-12-10 and 2026-12-12; feature walk f8-29, finder f18-18 removed the rows a person had grouped)
+      bool outlined = false;
+      if (const model::Sheet* os = d.S(sheet)) {
+        // lesson-ok: list-region Range.RemoveDuplicates from one cell works on its region
+        Rect lr = areas[0].IsCell() ? engine::CurrentRegion(*os, areas[0].r0, areas[0].c0) : areas[0];
+        lr.r1 = std::min(lr.r1, os->row_limit - 1);
+        const auto& lv = os->rows->Levels();
+        const auto it = lv.lower_bound(lr.r0);
+        outlined = it != lv.end() && it->first <= int64_t{lr.r1};
+      }
+      if (outlined || d.HasSubtotalRows(sheet, areas[0])) {
+        refused = "Remove Duplicates can't be used on a list with subtotals or grouped rows. Remove them first.";
         return 0;
       }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
@@ -5535,8 +5554,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // protecting again without a password keeps the old one (like Excel's Protect UserInterfaceOnly:=True)
         const bool has_pw = p.Get("password") && p.Get("password")->t == MV::T::Str;
         const uint16_t keep = s->protection->hash;
+        const bool was_on = s->protection->on;
+        // already protected: the password stays what it was; other options need it, and a wrong one changes nothing
+        // (Excel 16, measured 2026-12-12: Protect "pw2" over "pw" leaves "pw"; Protect "pw2", UserInterfaceOnly over "pw"
+        // raises; finder f26-5 took the new password both times)
+        if (was_on) {
+          model::SheetProtection same = o;
+          same.on = s->protection->on;
+          same.hash = keep;
+          const bool options_change = !(same == *s->protection);
+          if (options_change && keep != 0 && model::ProtectionHash(has_pw ? p.GetStr("password") : std::string()) != keep) {
+            error = "The password you supplied is not correct";
+            return MV::Bool(false);
+          }
+        }
         d.ProtectSheet(sheet, o, has_pw ? p.GetStr("password") : std::string());
-        if (!has_pw && s->protection->on) d.wb_mut().sheets[static_cast<size_t>(d.wb().IndexOfId(sheet))].mut().protection.mut().hash = keep;
+        if ((!has_pw || was_on) && s->protection->on) d.wb_mut().sheets[static_cast<size_t>(d.wb().IndexOfId(sheet))].mut().protection.mut().hash = keep;
         return MV::Bool(true);
       }
       if (m == "protect.unsheet") {
@@ -5614,6 +5647,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string error;
     MV out = eng.Call([&](Document& d) {
       if (m == "protect.workbook") {
+        // already protected: the password it has is asked, and a wrong one changes nothing (Excel 16, measured 2026-12-12:
+        // Protect("zz", Structure:=False) over Protect("wb") raises "The password you supplied is not correct"; finder
+        // f26-1 unprotected it or changed its password)
+        if ((d.wb().protect_structure || d.wb().protect_windows) && !d.UnprotectWorkbook(p.GetStr("password"))) {
+          error = "The password you supplied is not correct";
+          return MV::Bool(false);
+        }
         d.ProtectWorkbook(p.GetStr("password"), p.GetBool("structure", true), p.GetBool("windows", false));
         return MV::Bool(true);
       }
@@ -6117,7 +6157,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (params.Has("lower_row")) v.v.first = std::clamp<int64_t>(params.GetInt("lower_row"), 0, sh->row_limit - 1);
       if (params.Has("right_col")) v.h.first = std::clamp<int64_t>(params.GetInt("right_col"), 0, sh->col_limit - 1);
       if (params.Has("zoom")) v.zoom = static_cast<float>(std::clamp(params.GetDouble("zoom"), 0.1, 4.0));
-      if (params.Has("page_view")) v.page_view = static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2));
+      if (params.Has("page_view")) render::SetPageView(v, static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2)));
       if (params.Has("split")) {
         // Window.Split: on at the active cell (like View -> Split), off removes it
         const bool want = params.GetBool("split");

@@ -98,6 +98,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   Rect list = Clamp(*s, list_in);
+  if (RefuseIntoSpill(sheet, list)) return fail(TR("You can't change part of an array."));
   if (list.r1 <= list.r0) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   if (group_col < list.c0 || group_col > list.c1) return fail(TR("The column to group by isn't in the list."));
   std::vector<uint32_t> cols;

@@ -3161,7 +3161,7 @@ void RegisterPrintCommands(AppState& s) {
   auto view_mode = [&s](int mode) {
     return [&s, mode](ui::Command&) {
       if (s.edit.active) CommitEdit(s, false, 0);
-      s.FocusView().page_view = mode;
+      render::SetPageView(s.FocusView(), mode);
     };
   };
   R.Add(make("ViewNormal", TR("Normal"), ui::icon::ViewNormal, "", TR("The normal view of the sheet."))).execute = view_mode(0);

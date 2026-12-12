@@ -401,3 +401,15 @@ TEST_CASE("finder f19-13: a locale tag's AM / PM marker and day names") {
   CHECK(FormatValue(v, "[$-409]h:mm AM/PM").text == "1:30 PM");
   CHECK(FormatValue(v, "[$-804]dddd").text == "\346\230\237\346\234\237\344\270\200");
 }
+
+TEST_CASE("finder f27-4: a [DBNum] code with a percent, an exponent or a fraction is refused") {
+  // Excel 16 (measured 2026-12-12)
+  using yc::formula::ValidFormatCode;
+  CHECK_FALSE(ValidFormatCode("[DBNum1]0%"));
+  CHECK_FALSE(ValidFormatCode("[DBNum1]0.00E+00"));
+  CHECK_FALSE(ValidFormatCode("[DBNum1]# ?/?"));
+  CHECK(ValidFormatCode("[DBNum1]0\"%\""));
+  CHECK(ValidFormatCode("[DBNum1]0\\%"));
+  CHECK(ValidFormatCode("[$-404]0%"));
+  CHECK(ValidFormatCode("[DBNum1]General"));
+}

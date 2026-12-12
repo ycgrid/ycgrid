@@ -189,6 +189,9 @@ struct EditState {
   float click_x = -1.0f;          // opened by a double-click: the caret goes to the character under this screen x
 };
 
+struct GridView;
+void SetPageView(GridView& v, int mode);  // Normal / Page Break Preview / Page Layout, each with its own zoom
+
 struct GridView {  // = Excel's Window (one per sheet)
   uint32_t sheet = 0;
   // the text the active cell showed when last drawn, fitted to its width as General fits it (Increase / Decrease
@@ -203,6 +206,8 @@ struct GridView {  // = Excel's Window (one per sheet)
   Selection sel;
   float zoom = 1.0f;
   int page_view = 0;  // Window.View: 0 Normal, 1 Page Break Preview, 2 Page Layout (drawn by the app's overlay)
+  // each view's own zoom, kept while another shows (0: not shown yet): Excel keeps a zoom a view (SetPageView)
+  float zoom_by_view[3] = {0, 0, 0};
   uint32_t freeze_rows = 0, freeze_cols = 0;  // frozen rows / columns (0 = not frozen)
   uint32_t frozen_top = 0, frozen_left = 0;   // first row / column of the frozen area
   // where the scrolling part starts: no floor without frozen rows (columns), whatever frozen_top (frozen_left) says. A

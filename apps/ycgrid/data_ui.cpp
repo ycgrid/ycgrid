@@ -550,6 +550,14 @@ DataRange FindDataRange(AppState& s) {
       out.rect = sel;
       return out;
     }
+    // a title merged across the list's top row isn't part of it: the list starts under it (Excel 16, measured 2026-12-12
+    // through ExecuteMso: A1:D1 merged over the list in A2:D7, Sort from C3 sorts rows 3:7 under the header in row 2;
+    // finder f17-14 refused with the merged-cells message)
+    while (out.rect.r0 < ar && out.rect.r0 < out.rect.r1) {
+      const Rect* mg = sh->MergeAt(out.rect.r0, out.rect.c0);
+      if (!mg || mg->r0 != mg->r1 || mg->c0 > out.rect.c0 || mg->c1 < out.rect.c1) break;
+      ++out.rect.r0;
+    }
     out.header = GuessHeader(s, *sh, out.rect);
     return out;
   }
@@ -2079,6 +2087,30 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
     s.struct_seq_seen = x.seq;
     for (auto& [id, w] : s.wins) follow_freeze(w.view, id, x);
     for (auto& w : s.extra_wins) follow_freeze(w.view, w.view.sheet, x);
+    // a click action's cells (yc.interact.on_click) move with them, and go with them (finder f21-9: an order button
+    // kept its old cells, and a click on BUY MKT ran SELL MKT's action)
+    for (size_t i = s.click_ranges.size(); i-- > 0;) {
+      auto& cr = s.click_ranges[i];
+      if (cr.sheet != x.sheet) continue;
+      Rect& r = cr.rect;
+      const uint32_t o0 = x.rows ? r.c0 : r.r0, o1 = x.rows ? r.c1 : r.r1;
+      if (x.has_band && (o0 < (x.rows ? x.band.c0 : x.band.r0) || o1 > (x.rows ? x.band.c1 : x.band.r1))) continue;
+      uint32_t& lo = x.rows ? r.r0 : r.c0;
+      uint32_t& hi = x.rows ? r.r1 : r.c1;
+      if (x.delta > 0) {
+        if (lo >= x.at) lo = static_cast<uint32_t>(lo + x.delta);
+        if (hi >= x.at) hi = static_cast<uint32_t>(hi + x.delta);
+        continue;
+      }
+      const int64_t d0 = x.at, d1 = int64_t{x.at} - x.delta;
+      const int64_t nlo = lo >= d1 ? lo + x.delta : lo >= d0 ? d0 : lo;
+      const int64_t nhi = hi >= d1 ? hi + x.delta : hi >= d0 ? d0 - 1 : hi;
+      if (nhi < nlo) {
+        s.click_ranges.erase(s.click_ranges.begin() + static_cast<std::ptrdiff_t>(i));
+        continue;
+      }
+      lo = static_cast<uint32_t>(nlo), hi = static_cast<uint32_t>(nhi);
+    }
     for (size_t i = s.watches.size(); i-- > 0;) {
       auto& w = s.watches[i];
       if (w.sheet != x.sheet) continue;

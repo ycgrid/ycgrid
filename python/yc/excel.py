@@ -4016,7 +4016,12 @@ class ListObject:
 
     @property
     def ShowAutoFilter(self):  # noqa: N802
-        return bool(self._get()["filter_button"])
+        # the table's filter is on, its buttons shown or not (Excel 16, measured 2026-12-12: True after
+        # ShowAutoFilterDropDown = False; finder f18-28)
+        if self._get()["filter_button"]:
+            return True
+        af = _rq("af.get", sheet=self._sheet, table=self._id)
+        return bool(af and af.get("on"))
 
     @ShowAutoFilter.setter
     def ShowAutoFilter(self, v):  # noqa: N802
@@ -8252,6 +8257,21 @@ class Range:
         a = self._a
         return _rq("range.spill", sheet=self._sheet, row=a[0], col=a[1])
 
+    def _spilling(self):
+        """The dynamic array this cell is part of, when it spills: a formula of one value (=1+1, =SEQUENCE(1)) has no spill,
+        and nor has an anchor showing #SPILL! (Excel 16, measured 2026-12-12; finder f25-2 read every formula as one)."""
+        s = self._spill()
+        if not s or s["cse"]:
+            return None
+        r = s["rect"]
+        if r[0] == r[2] and r[1] == r[3]:
+            return None
+        ar, ac = s["anchor"]
+        v = Range._from(self._sheet, [(ar, ac, ar, ac)]).Value
+        if isinstance(v, XlError) and v.Number == 2045:  # #SPILL!
+            return None
+        return s
+
     # ---- Data tools ----
     def to_frame(self, header: bool = True, pandas: bool = True):
         """[YC] The range as a pandas DataFrame read through shared memory (first row = column names when header);
@@ -8595,22 +8615,21 @@ class Range:
     @property
     def HasSpill(self):  # noqa: N802
         """True when the (first) cell is part of a dynamic array's spill range."""
-        s = self._spill()
-        return bool(s) and not s["cse"]
+        return self._spilling() is not None
 
     @property
     def SpillingToRange(self):  # noqa: N802
         """The whole spill range when this is the anchor cell of a dynamic array, otherwise None."""
-        s = self._spill()
-        if not s or s["cse"] or tuple(s["anchor"]) != (self._a[0], self._a[1]):
+        s = self._spilling()
+        if not s or tuple(s["anchor"]) != (self._a[0], self._a[1]):
             return None
         return Range._from(self._sheet, [tuple(s["rect"])])
 
     @property
     def SpillParent(self):  # noqa: N802
         """The anchor cell of the dynamic array this cell belongs to, otherwise None."""
-        s = self._spill()
-        if not s or s["cse"]:
+        s = self._spilling()
+        if not s:
             return None
         r, c = s["anchor"]
         return Range._from(self._sheet, [(r, c, r, c)])

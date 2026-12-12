@@ -1275,7 +1275,7 @@ void RunDeferred(AppState& s) {
 }
 
 bool UiWaitsForEngine(const AppState& s) {
-  return !s.deferred.empty() || s.after_copy != nullptr || s.undo_move != nullptr || !s.pending_commits.empty() ||
+  return !s.deferred.empty() || s.after_copy != nullptr || !s.pending_commits.empty() ||
          (s.engine && s.snap && s.engine->UserActionsPending(*s.snap)) || (s.snap && s.snap->version <= s.entry_after_version);
 }
 
@@ -3274,6 +3274,19 @@ void FillSelection(AppState& s, int dir) {
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
     // A5:C5,4:4 changes nothing); each took the line before it and wrote over what it held
     if (each.size() > 1 && (dir == 0 || dir == 2 ? a.r0 == a.r1 : a.c0 == a.c1)) continue;
+    // Fill Right / Left whose source column holds a dynamic array's spilled values: nothing (Excel 16, measured
+    // 2026-12-12: G3:H3 over =SEQUENCE(5) in G1; finder f25-9 typed the spilled 3 into G3 and the array showed #SPILL!)
+    if (dir == 1 || dir == 3) {
+      const model::Sheet* fs1 = d.S(sheet);
+      const uint32_t src_c = dir == 1 ? a.c0 : a.c1;
+      bool from_spill = false;
+      for (uint32_t rr = a.r0; fs1 && !fs1->spills->empty() && rr <= std::min(a.r1, fs1->row_limit - 1) && !from_spill; ++rr) {
+        uint32_t ar = 0, ac = 0;
+        const model::SpillRange* sp = fs1->SpillAt(rr, src_c, &ar, &ac);
+        from_spill = sp && !sp->cse && !(ar == rr && ac == src_c);
+      }
+      if (from_spill) continue;
+    }
     // an area that cuts a merged cell (a row among others, a Shift+click's): nothing (Excel 16, measured by clicks 2026-12-01:
     // Ctrl+R over F4 and row 4 beside B3:C4 merged wrote A4 over the whole row)
     if ((each.size() > 1 || dir >= 2) && d.CutsMerge(sheet, a)) continue;

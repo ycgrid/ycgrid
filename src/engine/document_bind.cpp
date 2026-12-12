@@ -265,6 +265,14 @@ void Document::BindFlush(int64_t now) {
 // writes the held values whose turn has come (all of them with force, before rows are deleted)
 void Document::BindFlushTable(const std::string& name, BindRt& rt, int64_t now, bool force) {
   if (rt.pending.empty() || !rt.times) return;
+  // a live value isn't a person's edit or a macro's: it drops no undo step (finder f21-1: while a live table ticked,
+  // deleted rows couldn't be brought back)
+  struct LiveScope {
+    bool& flag;
+    bool was;
+    explicit LiveScope(bool& f) : flag(f), was(f) { flag = true; }
+    ~LiveScope() { flag = was; }
+  } live_scope(live_topic_write_);
   const BoundTable* def = FindBoundTable(name);
   uint32_t sid = 0;
   const Table* t = def ? model::FindTable(wb_, def->name, &sid) : nullptr;
@@ -386,6 +394,14 @@ bool Document::TableFrame(std::string_view name, bool skip_formulas, ColumnFrame
 }
 
 bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindResult* result) {
+  // a live table's update by key (Upsert) is live data, not a macro's write: it drops no undo step (finder f21-1: while
+  // a live table ticked, deleted rows couldn't be brought back)
+  struct LiveScope {
+    bool& flag;
+    bool was;
+    LiveScope(bool& fl, bool on) : flag(fl), was(fl) { if (on) flag = true; }
+    ~LiveScope() { flag = was; }
+  } live_scope(live_topic_write_, f.op == FrameOp::Upsert);
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     return false;

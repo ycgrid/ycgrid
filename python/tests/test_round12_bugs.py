@@ -2018,6 +2018,361 @@ class Round12Test(unittest.TestCase):
             shutil.rmtree(src, ignore_errors=True)
             shutil.rmtree(dst, ignore_errors=True)
 
+    def test_color_scale_average_and_rank_rules_as_excel(self):
+        # finders f24-1, f24-9, f24-10 (Excel 16, measured 2026-12-12): a color scale whose formula point is #N/A colors
+        # nothing, 0.2 among 0.1, 0.2, 0.3 is the average, and a rank of 0 or 1001 raises
+        from yc import excel
+        from yc.errors import ApplicationDefinedError
+
+        ws = self.ws
+        ws.Range("A1:A5").Value = [[1], [2], [3], [4], [5]]
+        cs = ws.Range("A1:A5").FormatConditions.AddColorScale(ColorScaleType=3)
+        cs.ColorScaleCriteria(2).Type = excel.xlConditionValueFormula
+        cs.ColorScaleCriteria(2).Value = "=NA()"
+        self.assertEqual({ws.Range(f"A{r}").DisplayFormat.Interior.Color for r in range(1, 6)}, {16777215})
+        ws.Range("C1:C3").Value = [[0.1], [0.2], [0.3]]
+        av = ws.Range("C1:C3").FormatConditions.AddAboveAverage()
+        av.AboveBelow = excel.xlBelowAverage
+        av.Interior.Color = 255
+        self.assertEqual([ws.Range(f"C{r}").DisplayFormat.Interior.Color for r in range(1, 4)], [255, 16777215, 16777215])
+        top = ws.Range("E1:E5").FormatConditions.AddTop10()
+        for bad in (0, 1001):
+            with self.assertRaises(ApplicationDefinedError):
+                top.Rank = bad
+        self.assertEqual(top.Rank, 10)
+        ws.Range("G1:G3").Value = [["abc"], [45296], ["A3"]]
+        for f1, cell in (("abc", "G1"), ("2024/1/5", "G2"), ("A3", "G3")):
+            ws.Range("G1:G3").FormatConditions.Delete()
+            r = ws.Range("G1:G3").FormatConditions.Add(Type=1, Operator=3, Formula1=f1)  # (f24-6: the value typed)
+            r.Interior.Color = 255
+            self.assertEqual(ws.Range(cell).DisplayFormat.Interior.Color, 255, f1)
+        ws.Range("I1:I2").Value = [[1], [2]]
+        r = ws.Range("I1:I2").FormatConditions.Add(Type=1, Operator=5, Formula1="=0")  # (f24-4: colors a macro records)
+        r.Interior.ColorIndex = 6
+        r.Font.ThemeColor = 6
+        r.Font.TintAndShade = -0.25
+        self.assertEqual(ws.Range("I1").DisplayFormat.Interior.Color, 65535)
+        self.assertNotEqual(ws.Range("I1").DisplayFormat.Font.Color, 0)
+        self.assertEqual(r.Font.ThemeColor, 6)
+        bar = ws.Range("K1:K3").FormatConditions.AddDatabar()  # (f24-7: as the macro recorder writes it)
+        bar.NegativeBarFormat.ColorType = 0
+        bar.NegativeBarFormat.Color.Color = 255
+        bar.AxisColor.Color = 0
+        bar.BarColor.TintAndShade = 0
+        self.assertEqual((bar.AxisPosition, bar.PercentMin, bar.PercentMax, bar.NegativeBarFormat.ColorType), (2, 0, 100, 0))
+        ws.Range("M1:M2").Value = [[3], [8]]
+        bar2 = ws.Range("M1:M2").FormatConditions.AddDatabar()
+        bar2.ShowValue = False
+        self.assertEqual(ws.Range("M1").Text, "")  # (f24-8: Show Bar Only shows no value)
+        self.assertEqual(ws.Range("M1").Value, 3)
+        for bad in ("=A1:A2", "={1,0}"):  # (f24-11: refused, as in Excel)
+            with self.assertRaises(ApplicationDefinedError):
+                ws.Range("O1:O2").FormatConditions.Add(Type=2, Formula1=bad)
+        ws.Range("Q1").Formula = '=TEXT(TODAY(),"yyyy-mm-dd")'
+        ws.Range("Q2").Value = "x"
+        ws.Range("Q1:Q2").FormatConditions.Add(Type=11, DateOperator=0).Interior.Color = 255  # (f24-2: xlTimePeriod, Today)
+        self.assertEqual(ws.Range("Q1").DisplayFormat.Interior.Color, 255)
+        self.assertEqual(ws.Range("Q2").DisplayFormat.Interior.Color, 16777215)
+        ws.Range("S1:S4").Value = [[3], [-7], [8], [1]]
+        ic = ws.Range("S1:S4").FormatConditions.AddIconSetCondition()
+        self.assertEqual((ic.IconCriteria(1).Type, ic.IconCriteria(1).Value), (3, 0))  # (f24-12)
+        sc = ws.Range("S1:S4").FormatConditions.AddColorScale(ColorScaleType=3)
+        self.assertEqual((sc.ColorScaleCriteria(1).Value, sc.ColorScaleCriteria(3).Value), (-7, 8))
+        self.assertEqual(ws.Range("S1:S4").FormatConditions.AddAboveAverage().NumStdDev, 1)
+
+    def test_hiding_a_tables_filter_buttons_keeps_its_filter(self):
+        # finder f18-28: Excel 16 (measured 2026-12-12) keeps rows 3 and 5 hidden and ShowAutoFilter True
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:C5").Value = [["Sym", "Px", "Q"], ["AAPL", 185.5, 10], ["MSFT", 370, 20], ["AAPL", 185.5, 10], ["TSMC", 112, 30]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:C5"), None, excel.xlYes)
+        lo.Range.AutoFilter(Field=1, Criteria1="AAPL")
+        lo.ShowAutoFilterDropDown = False
+        self.assertEqual("".join("x" if ws.Rows(i).Hidden else "." for i in range(1, 6)), "..x.x")
+        self.assertTrue(lo.ShowAutoFilter)
+        self.assertFalse(lo.ShowAutoFilterDropDown)
+        lo.ShowAutoFilterDropDown = True
+        self.assertEqual("".join("x" if ws.Rows(i).Hidden else "." for i in range(1, 6)), "..x.x")
+
+    def test_remove_duplicates_over_grouped_rows_is_refused(self):
+        # finder f18-18: Excel 16 (measured 2026-12-12) raises and leaves the list
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Rows("3:4").Group()
+        with self.assertRaises(Exception):
+            ws.Range("A1:D6").RemoveDuplicates(Columns=1, Header=excel.xlYes)
+        self.assertEqual([r[0] for r in ws.Range("A1:A6").Value], ["h1", "b", "a", "c", "a", "d"])
+        ws.Rows("3:4").Ungroup()
+
+    def test_copied_cells_keep_their_rules_order(self):
+        # finder f18-9: Excel 16 (measured 2026-12-12) puts the copies on top in the source's order
+        ws = self.ws
+        ws.Range("C2:C6").Value = [[1], [2], [3], [4], [5]]
+        ws.Range("C2:C6").FormatConditions.Add(Type=2, Formula1="=$C2>2")
+        ws.Range("A2:E6").FormatConditions.Add(Type=2, Formula1="=$E2=1")
+        ws.Range("C3:C4").Copy(Destination=ws.Range("H3"))
+        self.assertEqual(ws.Range("H3").FormatConditions(1).Formula1, "=$C3>2")
+
+    def test_one_cell_pasted_onto_a_merged_cell_keeps_it_merged(self):
+        # finder f17-16: Excel 16 (measured 2026-12-12) keeps B3:C4 merged and puts AAPL in it
+        ws = self.ws
+        ws.Range("A2").Value = "AAPL"
+        ws.Range("B3:C4").Merge()
+        ws.Range("B3").Value = 20
+        ws.Range("A2").Copy(Destination=ws.Range("B3:C4"))
+        self.assertTrue(ws.Range("B3").MergeCells)
+        self.assertEqual(ws.Range("B3").MergeArea.Address, "$B$3:$C$4")
+        self.assertEqual(ws.Range("B3").Value, "AAPL")
+        self.assertIsNone(ws.Range("C4").Value)
+
+    def test_sort_from_a_list_under_a_merged_title_sorts_the_list(self):
+        # finder f17-14: Excel 16 (measured 2026-12-12 through ExecuteMso) sorts rows 3:7 by Price, rows 1:2 stay
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("A1").Value = "Report"
+        ws.Range("A1:D1").Merge()
+        ws.Range("A2:D7").Value = [["Name", "Qty", "Price", "Total"], ["AAPL", 1, 1.5, 1], ["MSFT", 2, 2.25, 2], ["TSMC", 3, 3, 3], ["NVDA", 4, 4.75, 4], ["AMZN", 5, 5, 5]]
+        ws.Range("C3").Select()
+        self.assertTrue(ui.command("SortDescending"))
+        time.sleep(0.4)
+        self.assertEqual([r[0] for r in ws.Range("A1:A7").Value], ["Report", "Name", "AMZN", "NVDA", "TSMC", "MSFT", "AAPL"])
+
+    def test_autocomplete_in_a_table_leaves_its_totals_row_out(self):
+        # finder f17-27: Excel 16 (measured by keys 2026-12-12) completes t to TSMC beside a totals row's Total
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:B6").Value = [["Name", "Qty"], ["AAPL", 1], ["TSMC", 2], ["MSFT", 3], ["NVDA", 4], ["AMZN", 5]]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:B6"), None, excel.xlYes)
+        lo.ShowTotals = True
+        self.keys("g:A4|t:t|k:Enter|w:6")
+        self.assertEqual(ws.Range("A4").Value, "TSMC")
+        self.keys("g:A5|t:to|k:Enter|w:6")
+        self.assertEqual(ws.Range("A5").Value, "to")
+
+    def test_ctrl_down_in_a_table_stops_on_the_last_data_row_above_an_empty_total(self):
+        # finder f17-25: Excel 16 (measured by keys 2026-12-12) goes to B6, and Ctrl+Shift+Down selects B3:B6
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[f"n{r}", r, r * 2, r * 3] for r in range(2, 7)]
+        lo = ws.ListObjects.Add(excel.xlSrcRange, ws.Range("A1:D6"), None, excel.xlYes)
+        lo.ShowTotals = True
+        self.keys("g:B3|k:c-DownArrow|w:4")
+        self.assertEqual(excel.ActiveCell.Address(False, False), "B6")
+        self.keys("g:B3|k:c-s-DownArrow|w:4")
+        self.assertEqual(excel.Selection.Address(False, False), "B3:B6")
+
+    def test_enter_after_a_tab_on_a_protected_sheet_goes_back_to_the_tabs_column(self):
+        # finder f17-18: Excel 16 (measured by keys 2026-12-12): B2, Tab (to E2), Enter is B3
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[f"n{r}", r, r * 2, r * 3] for r in range(2, 7)]
+        ws.Range("B2:B6").Locked = False
+        ws.Range("E2:E4").Locked = False
+        ws.Protect()
+        try:
+            self.keys("g:B2|k:Tab|w:2|k:Enter|w:4")
+            self.assertEqual(excel.ActiveCell.Address(False, False), "B3")
+        finally:
+            ws.Unprotect()
+
+    def test_has_spill_only_for_a_dynamic_array_that_spills(self):
+        # finder f25-2: Excel 16 (measured 2026-12-12): False for =1+1 and for a #SPILL! anchor
+        ws = self.ws
+        ws.Range("G9").Formula2 = "=1+1"
+        self.assertFalse(ws.Range("G9").HasSpill)
+        self.assertIsNone(ws.Range("G9").SpillingToRange)
+        ws.Range("G1").Formula2 = "=SEQUENCE(5)"
+        self.assertTrue(ws.Range("G1").HasSpill)
+        self.assertEqual(ws.Range("G1").SpillingToRange.Address, "$G$1:$G$5")
+        ws.Range("G3").Value = 7
+        self.assertFalse(ws.Range("G1").HasSpill)
+
+    def test_a_value_typed_into_a_spill_in_manual_calculation_shows_spill(self):
+        # finder f25-1: Excel 16 (measured 2026-12-12) shows #SPILL! at once, and keeps it after the value is cleared
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("G1").Formula2 = "=SEQUENCE(3)"
+        excel.Application.Calculation = excel.xlCalculationManual
+        try:
+            ws.Range("G2").Value = 5
+            self.assertEqual(ws.Range("G1").Text, "#SPILL!")
+            ws.Range("G2").ClearContents()
+            self.assertEqual(ws.Range("G1").Text, "#SPILL!")
+        finally:
+            excel.Application.Calculation = excel.xlCalculationAutomatic
+        self.assertEqual(ws.Range("G3").Value, 3)
+
+    def test_typing_under_a_list_leaves_a_running_total_alone(self):
+        # finder f17-17: Excel 16 (measured by keys 2026-12-12) adds nothing under =E6+B7
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[f"n{r}", r, r * 2, r * 3] for r in range(2, 7)]
+        ws.Range("E1").Value = "Cum"
+        ws.Range("E2").Formula = "=B2"
+        ws.Range("E3:E6").Formula = "=E2+B3"
+        self.keys("g:B7|t:7|k:Enter|w:6")
+        self.assertEqual(ws.Range("E7").Formula, "")
+
+    def test_each_view_keeps_its_own_zoom(self):
+        # finder f19-4: Excel 16 (measured 2026-12-12): Page Break Preview opens at 60% and Normal keeps its zoom
+        from yc import excel
+
+        win = excel.ActiveWindow
+        win.Zoom = 120
+        win.View = excel.xlPageBreakPreview
+        self.assertEqual(win.Zoom, 60)
+        win.View = excel.xlNormalView
+        self.assertEqual(win.Zoom, 120)
+        win.Zoom = 100
+
+    def test_merge_over_a_spill_keeps_none_of_its_values(self):
+        # finder f25-3: Excel 16 (measured 2026-12-12) merges H2:I2 empty and G1 shows #SPILL!
+        from yc import ui
+
+        ws = self.ws
+        ws.Range("G1").Formula2 = "=SEQUENCE(3,2)"
+        ws.Range("H2:I2").Select()
+        self.assertTrue(ui.command("MergeCenter"))
+        time.sleep(0.4)
+        self.assertEqual(ws.Range("H2").Formula, "")
+        self.assertEqual(ws.Range("G1").Text, "#SPILL!")
+
+    def test_fill_right_from_a_spill_changes_nothing(self):
+        # finder f25-9: Excel 16 (measured 2026-12-12) leaves the spill and H3 as they are
+        ws = self.ws
+        ws.Range("G1").Formula2 = "=SEQUENCE(5)"
+        self.keys("g:G3:H3|k:c-R|w:6")
+        self.assertEqual(ws.Range("G1").Text, "1")
+        self.assertEqual(ws.Range("G3").Formula, "")
+        self.assertIsNone(ws.Range("H3").Value)
+
+    def test_a_validation_list_from_a_spill_takes_its_values(self):
+        # finder f25-7: Excel 16 (measured 2026-12-12) takes TSMC against =$G$1# over =UNIQUE(B2:B4)
+        ws = self.ws
+        ws.Range("B2:B4").Value = [["AAPL"], ["MSFT"], ["TSMC"]]
+        ws.Range("G1").Formula2 = "=UNIQUE(B2:B4)"
+        ws.Range("K1:K3").Validation.Add(3, 1, 1, "=$G$1#")
+        ws.Range("K1").Value = "TSMC"
+        self.assertTrue(ws.Range("K1").Validation.Value)
+        self.keys("g:K2|t:MSFT|k:Enter|w:6")
+        self.assertEqual(ws.Range("K2").Value, "MSFT")
+
+    def test_data_tools_leave_a_spill_alone(self):
+        # finders f25-4, f25-5: Excel 16 (measured 2026-12-12): Text to Columns into a spill and Subtotal over one raise,
+        # a series over one changes nothing
+        ws = self.ws
+        ws.Range("G1").Formula2 = "=SEQUENCE(6,2)"
+        ws.Range("K1:K2").Value = [["a,b"], ["c,d"]]
+        with self.assertRaises(Exception):
+            ws.Range("K1:K2").TextToColumns(Destination=ws.Range("H2"), DataType=1, Comma=True)
+        ws.Range("H2:H4").DataSeries(2, -4132, 1, 5)
+        self.assertEqual(ws.Range("G1").Text, "1")
+        self.assertEqual(ws.Range("H3").Value, 6)
+
+    def test_a_live_table_ticking_keeps_the_undo_list(self):
+        # finder f21-1: while a live table ticked, Delete Sheet Rows couldn't be undone
+        from yc import data, excel, ui
+
+        ws = self.ws
+        ws.Range("A1:A6").Value = [[10], [20], [30], [40], [50], [60]]
+        t = data.bind(ws, {"Sym": ["A", "B"], "Px": [1.0, 2.0]}, key="Sym", name="UndoLive" + ws.Name, at="D10", record=False)
+        ws.Range("A3").Select()
+        self.assertTrue(ui.command("DeleteRows"))
+        time.sleep(0.3)
+        for i in range(5):
+            t.update({"Sym": ["A", "B"], "Px": [3.0 + i, 4.0 + i]}, wait=True)
+        self.keys("k:c-Z|w:6")
+        self.assertEqual(ws.Range("A3").Value, 30)
+
+    def test_protecting_a_protected_workbook_asks_its_password(self):
+        # finder f26-1: Excel 16 (measured 2026-12-12) raises and keeps the protection and its password
+        from yc import excel
+
+        wb = excel.ActiveWorkbook
+        wb.Protect("wb")
+        try:
+            with self.assertRaises(Exception):
+                wb.Protect("zz", Structure=False)
+            self.assertTrue(wb.ProtectStructure)
+        finally:
+            wb.Unprotect("wb")
+        self.assertFalse(wb.ProtectStructure)
+
+    def test_a_protected_sheet_locks_its_charts_and_lets_unlocked_shapes_go(self):
+        # finders f26-2, f26-3 (Excel 16, measured 2026-12-12): moving a chart raises, deleting an unlocked shape works
+        ws = self.ws
+        ws.Range("A1:B3").Value = [["a", 1], ["b", 2], ["c", 3]]
+        ws.ChartObjects.Add(100, 10, 200, 100).Chart.SetSourceData(ws.Range("A1:B3"))
+        ws.Shapes.AddShape(1, 10, 120, 40, 40).Name = "box"
+        ws.Shapes("box").Locked = False
+        ws.Protect(Password="pw")
+        try:
+            with self.assertRaises(Exception):
+                ws.ChartObjects(1).Left = 300
+            self.assertEqual(ws.ChartObjects(1).Left, 100)
+            ws.Shapes("box").Delete()
+            self.assertEqual(ws.Shapes.Count, 1)  # (the chart)
+        finally:
+            ws.Unprotect("pw")
+
+    def test_protecting_a_protected_sheet_keeps_its_password(self):
+        # finder f26-5 (Excel 16, measured 2026-12-12): Protect "pw2" over "pw" keeps "pw"; other options need "pw"
+        ws = self.ws
+        ws.Protect(Password="pw")
+        ws.Protect(Password="pw2")
+        with self.assertRaises(Exception):
+            ws.Unprotect("pw2")
+        with self.assertRaises(Exception):
+            ws.Protect(Password="pw2", UserInterfaceOnly=True)
+        ws.Unprotect("pw")
+        self.assertFalse(ws.ProtectContents)
+
+    def test_a_paste_onto_an_input_cell_of_a_protected_sheet_keeps_it_unlocked(self):
+        # finder f26-6: Excel 16 (measured 2026-12-12): B2 stays unlocked and takes the next entry
+        ws = self.ws
+        ws.Range("A1").Value = 7
+        ws.Range("A1").Font.Bold = True
+        ws.Range("B2").Locked = False
+        ws.Protect(Password="pw")
+        try:
+            ws.Range("A1").Copy(Destination=ws.Range("B2"))
+            self.assertEqual(ws.Range("B2").Value, 7)
+            self.assertFalse(ws.Range("B2").Locked)
+            ws.Range("B2").Value = 5
+            self.assertEqual(ws.Range("B2").Value, 5)
+        finally:
+            ws.Unprotect("pw")
+
+    def test_find_matches_full_width_text(self):
+        # finder f27-6: Excel 16 (measured 2026-12-12, MatchByte False) finds 2330 in a full-width ２３３０
+        ws = self.ws
+        ws.Range("A1:A2").Value = [["x"], ["\uff12\uff13\uff13\uff10"]]
+        self.assertEqual(ws.Range("A1:A2").Find("2330").Address(False, False), "A2")
+
+    def test_deleting_a_link_on_a_protected_sheet_keeps_an_input_cell_unlocked(self):
+        # finders f26-10, f26-11 (Excel 16, measured 2026-12-12)
+        ws = self.ws
+        ws.Hyperlinks.Add(Anchor=ws.Range("B2"), Address="https://example.com")
+        ws.Hyperlinks.Add(Anchor=ws.Range("B3"), Address="https://example.com")
+        ws.Range("B2").Locked = False
+        ws.Protect(Password="pw")
+        try:
+            ws.Range("B2").Hyperlinks.Delete()
+            self.assertFalse(ws.Range("B2").Locked)
+            ws.Range("B2").Value = 5
+            with self.assertRaises(Exception):
+                ws.Range("B3").Hyperlinks.Delete()
+            self.assertEqual(ws.Range("B3").Hyperlinks.Count, 1)
+        finally:
+            ws.Unprotect("pw")
+
     def test_a_format_on_a_filtered_list_leaves_a_hidden_column(self):
         # feature walk f4-1: Excel 16 (measured 2026-12-10 through ExecuteMso) formats and clears only the visible cells while
         # a filter hides rows: column C hidden is left, and with B:C both hidden every cell is formatted

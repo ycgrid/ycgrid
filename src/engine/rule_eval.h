@@ -36,6 +36,17 @@ class SnapshotEvalHost final : public formula::EvalHost, public formula::SheetRe
   formula::EV Stream(const std::string&, const std::vector<formula::EV>&, int32_t, core::CellPos) override { return formula::EV::Err(core::Err::NA); }
   bool RowHidden(int32_t sheet, uint32_t r) override;
   int TableRef(int32_t sheet, const formula::Node& n, core::CellPos origin, formula::RangeRef* out) override;
+  // A1#: the spill of a dynamic array as the snapshot has it (a validation list =$G$1#, a rule's formula; finder f25-7
+  // refused every entry against a list from =UNIQUE(...))
+  bool SpillRange(int32_t sheet, uint32_t r, uint32_t c, core::Rect* out) override {
+    const model::Sheet* s = wb_.SheetById(static_cast<uint32_t>(sheet));
+    if (!s || s->spills->empty()) return false;
+    uint32_t ar = 0, ac = 0;
+    const model::SpillRange* sp = s->SpillAt(r, c, &ar, &ac);
+    if (!sp || sp->cse || ar != r || ac != c) return false;
+    *out = sp->rect;
+    return true;
+  }
 
   // formula text (without '=') parsed relative to base and evaluated at (r,c)
   core::Value Evaluate(uint32_t sheet, const formula::Node& root, uint32_t r, uint32_t c);

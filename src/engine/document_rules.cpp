@@ -354,6 +354,35 @@ bool Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model:
   return true;
 }
 
+void Document::RemoveHyperlinks(uint32_t sheet, const Rect& area, bool formats) {
+  const Sheet* s = S(sheet);
+  if (!s || s->links->empty()) return;
+  std::vector<Rect> cells;
+  for (const auto& [k, l] : *s->links) {
+    const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+    if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
+  }
+  for (const Rect& cell : cells) {
+    if (Refuse(sheet, &cell)) return;  // a locked linked cell: nothing changes (it was raised and deleted anyway)
+  }
+  ClearHyperlinks(sheet, area);
+  if (!formats) return;
+  for (const Rect& cell : cells) {
+    s = S(sheet);
+    const model::Style was = wb_.styles->Get(s->GetStyle(cell.r0, cell.c0));
+    ClearFormats(sheet, cell, false);
+    if (Sheet* ms = M(sheet); ms && ms->protection->on) {
+      model::Style st = wb_.styles->Get(ms->GetStyle(cell.r0, cell.c0));
+      if (st.locked != was.locked || st.hidden != was.hidden) {
+        st.locked = was.locked;
+        st.hidden = was.hidden;
+        const uint32_t id = wb_.styles.mut().Intern(st);
+        M(sheet)->ShowStyle(cell.r0, cell.c0, id);
+      }
+    }
+  }
+}
+
 void Document::ClearHyperlinks(uint32_t sheet, const Rect& area) {
   if (RefuseReadOnly(sheet)) return;
   Sheet* s = M(sheet);
@@ -1269,10 +1298,10 @@ void Document::SetTableFilterButton(uint32_t sheet, uint32_t id, bool on) {
   if (on) {
     // the sheet's AutoFilter when it is free (as Excel's first table); otherwise the table's own buttons
     if (!s->autofilter->on) SetAutoFilter(sheet, range);
-  } else {
-    if (owns) ClearAutoFilter(sheet);
-    ClearTableFilter(sheet, id);
   }
+  // off, the buttons hide and the filter stays: the rows it hid stay hidden and ShowAutoFilter reads True (Excel 16,
+  // measured 2026-12-12: ShowAutoFilterDropDown = False over a filtered table; finder f18-28 cleared the filter)
+  (void)owns;
 }
 
 }  // namespace yc::engine

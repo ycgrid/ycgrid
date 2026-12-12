@@ -639,6 +639,18 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     }
     for (const Rect& a : whole) ClearContents(sheet, a, kSrcUser);
   }
+  // a dynamic array spilled over the cells: its spill goes (its values aren't the cells' own) and its anchor is calculated
+  // again, to #SPILL! once the merged cell is in its way (Excel 16, measured 2026-12-12; finder f25-3)
+  if (const Sheet* ss = S(sheet); ss && !ss->spills->empty()) {
+    std::vector<uint64_t> hit;
+    for (const auto& [k, sp] : *ss->spills) {
+      if (!sp.cse && !sp.rect.IsCell() && sp.rect.Intersects(rect)) hit.push_back(Key(sheet, static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+    }
+    for (const uint64_t k : hit) {
+      ClearSpill(k, nullptr);
+      AddPending(k);
+    }
+  }
   Sheet* s = M(sheet);
   if (!s) return false;
   auto& m = s->merges.mut();
@@ -650,8 +662,17 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> filled;
   {
     auto note = [&](uint32_t r, uint32_t c) { filled[across ? r - rect.r0 : 0].emplace_back(r, c); };
+    // a value a dynamic array spilled isn't the cell's own: the merged cell keeps none of them, and the array shows
+    // #SPILL! (Excel 16, measured 2026-12-12: H2:I2 inside =SEQUENCE(3,2)'s spill is merged and empty; finder f25-3 typed
+    // the spilled 4 into it)
+    auto spilled = [&](uint32_t r, uint32_t c) {
+      if (s->spills->empty()) return false;
+      uint32_t ar = 0, ac = 0;
+      const model::SpillRange* sp = s->SpillAt(r, c, &ar, &ac);
+      return sp && !sp->cse && !(ar == r && ac == c);
+    };
     ForEachCellInTiles(s->values, rect, [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t idx) {
-      if (t.Occupied(idx)) note(r, c);
+      if (t.Occupied(idx) && !spilled(r, c)) note(r, c);
     });
     ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
       if (t.formula[idx]) note(r, c);
