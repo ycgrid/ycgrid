@@ -505,6 +505,9 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   Excel 16 keeps one link whose range is the block, and a second link added on one of its cells is another; YCGrid keeps a
   link per cell and gives the anchor's first cell the link. A link is clicked on the cell that shows its text, and the
   Insert Hyperlink dialog already links every cell of a selection; a range-wide link object would be a second model.
+- `Worksheet.Sort.Apply` on a protected sheet that doesn't allow sorting (decided 2026-12-12, feature walk f2-15): Excel 16's
+  Sort object sorts there (locked cells too) while `Range.Sort` and the ribbon raise; YCGrid refuses all three. A sheet
+  protected against sorting stays so for every path; a macro that sorts it unprotects it first, as it does for Range.Sort.
 - Fractions of a second exactly on a half of the shown unit (decided 2026-12-12, feature walk f7-4): Excel 16 shows
   12:00:00.5 in h:mm:ss as 12:00:00 and 8:30:15.25 in h:mm:ss.0 as 15.2, but 0:00:37.5 as 00:00:38 and 0:00:00.15 as 00.2;
   no rule fits the 255 cases measured (the exact binary value decides for some, plain rounding for others), YCGrid rounds
