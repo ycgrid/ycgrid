@@ -173,6 +173,11 @@ RULES = [
          "ToCol): the draw list reads ABGR, and the Sort dialog's Cell Color box showed a red fill as blue.",
          r"\b(Add(Rect|RectFilled|RectFilledMultiColor|Line|Text|Circle|CircleFilled|Triangle|TriangleFilled|Polyline|"
          r"ConvexPolyFilled|ConcavePolyFilled|Quad|QuadFilled|Ngon|NgonFilled)|PushStyleColor)\([^;]*\bmodel::ResolveColor\("),
+    Rule("sound",
+         "A hidden instance makes no sound on the user's desktop: a sound is played only where the line says !s.headless "
+         "(an alert rule beeped from every chaos round and test that fired one; the hidden instance counts it, "
+         "ui.state's alert_sounds).",
+         r"\b(MessageBeep|PlaySound\w*|Beep)\s*\(", unless=r"!\s*s\.headless"),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "

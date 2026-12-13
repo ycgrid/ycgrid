@@ -592,7 +592,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   opened on the desktop goes through `OpenOnDesktop` (settings.h; Python's `excel._open_on_desktop`), which opens
   nothing from a hidden instance: a click on the screenshot toast's picture opened the picture viewer from chaos
   rounds over and over and filled the user's screen. `check_lessons.py` fails on a `ShellExecute` or `startfile`
-  anywhere else (`shell-open`, `py-startfile`).
+  anywhere else (`shell-open`, `py-startfile`). Nor does it make a sound: an alert rule's beep sounded on the
+  person's machine whenever a test or a chaos round fired one; it counts it (`ui.state()["alert_sounds"]`, and
+  `check_lessons.py`'s `sound`).
 - A file written for as long as something runs (a recording) reaches the disk as it goes: its header at once and
   its data at least every second (`TapeWriter::flush_every_ns`), and it opens shared for reading. A 1 MB stdio
   buffer kept even the header of a recording whose YCGrid was ended, and the replay said it wasn't a recording.

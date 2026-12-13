@@ -4043,6 +4043,27 @@ class Round12Test(unittest.TestCase):
         click("TSMC", shift=True)  # MSFT, NVDA, TSMC as listed
         self.assertEqual([r for r in range(2, 8) if not ws.Rows(r).Hidden], [3, 5, 6, 7])
 
+    def test_an_alert_in_a_hidden_instance_makes_no_sound(self):
+        # an alert rule's sound beeped on the machine a person was working at whenever a test or a chaos round fired
+        # one in a hidden instance; it counts the sound instead (ui.state's alert_sounds), and the toast still shows
+        import yc
+        import yc.alerts as alerts
+
+        ws = self.ws
+        ws.Range("A1").Value = 5
+        before = yc.ui.state().get("alert_sounds")
+        self.assertIsNotNone(before, "ui.state reports alert_sounds")
+        alerts.add("HiddenBeep", ws.Range("A1"), ">", 10, cooldown=0)
+        try:
+            self.keys("g:A1|w:2|t:11|k:Enter|w:10")
+            for _ in range(20):
+                if yc.ui.state()["alert_sounds"] > before:
+                    break
+                self.keys("w:5")
+            self.assertEqual(yc.ui.state()["alert_sounds"], before + 1)
+        finally:
+            alerts.remove("HiddenBeep")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
