@@ -4120,6 +4120,44 @@ class Round12Test(unittest.TestCase):
         self.keys(f"m:{x},{y}|w:6|D:{x},{y}|w:8")  # the border's double-click
         self.assertGreater(ws.Rows(3).RowHeight, grown + 4)
 
+    def test_a_protected_sheet_and_a_table_gray_what_excel_grays(self):
+        # measured through GetEnabledMso 2026-12-14 under each permission, the selection locked and unlocked: a protected
+        # sheet grays AutoSum, Data Validation, Define Name, Spelling, the Insert tab's objects (unless Edit Objects), the
+        # formats' galleries (unless Format Cells), Clear All on a locked cell and Link without Insert Hyperlinks; Format
+        # Painter stays. A table's cell grays Table, Subtotal, Data Table and the outline's settings
+        import yc
+
+        ws = self.ws
+        ws.Range("A1:B3").Value = [["k", "v"], ["x", 1], ["y", 2]]
+        ws.Range("B5").Locked = False
+
+        def state(at):
+            self.keys(f"g:{at}|w:4")
+            return {c["id"]: c["enabled"] for c in yc.ui.commands()}
+
+        ws.Protect()
+        try:
+            st = state("A1")
+            for cid in ("AutoSum", "DataValidation", "DefineName", "Spelling", "InsertPicture", "InsertChartColumn", "ConditionalFormatting",
+                        "CellStyles", "ClearAll", "InsertHyperlink", "TracePrecedents", "InsertCells", "RemoveDuplicates"):
+                self.assertIs(st[cid], False, cid)
+            self.assertIs(st["FormatPainter"], True)
+            st = state("B5")
+            self.assertIs(st["ClearAll"], True, "an unlocked cell")
+            self.assertIs(st["InsertHyperlink"], False, "Insert Hyperlinks not allowed")
+            ws.Unprotect()
+            ws.Protect(DrawingObjects=False, AllowInsertingHyperlinks=True, AllowFormattingCells=True)
+            st = state("B5")
+            for cid in ("InsertHyperlink", "InsertPicture", "ConditionalFormatting", "CellStyles"):
+                self.assertIs(st[cid], True, cid)
+        finally:
+            ws.Unprotect()
+        ws.ListObjects.Add(1, ws.Range("A1:B3"), XlListObjectHasHeaders=1)
+        st = state("A2")
+        for cid in ("InsertTable", "Subtotal", "DataTableDialog", "OutlineSettings", "ClearOutline"):
+            self.assertIs(st[cid], False, cid)
+        self.assertIs(state("D5")["InsertTable"], True)
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
