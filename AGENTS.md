@@ -522,6 +522,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   laid closer than the spacing (`SameLine(0, 0)`) pushes `ItemSpacing.x` to the gap, or each cell's click reaches into
   the next (Insert Symbol's double-click on L's left part inserted K). `ui.items` reports the reach, so a test checks
   that neighbours' rectangles don't overlap.
+- Every window is drawn inside the UI's font (`ui::F().ui` at `ui_size`): BuildFrame pushes it, and a window drawn
+  after it returns (main.cpp's Draw* calls after `BuildFrame`) pushes it again, or it comes out in ImGui's default
+  size. Parameter Cell, Change Log, Heartbeats, Alert Rules and Latency Monitor had text and buttons half again as
+  large as the panes beside them (a 38 px button beside 26 px ones).
 - ImGui's InputText pastes the clipboard through its character filter: tabs go (without `AllowTabInput`) and the line
   break that ends copied cells stays, so two copied cells 1, x pasted into the cell editor came in as `1x` and a
   copied value after `=1+` ended the formula on an empty line. The cell editor takes Ctrl+V and Shift+Insert itself

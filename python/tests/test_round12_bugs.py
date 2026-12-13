@@ -4064,6 +4064,29 @@ class Round12Test(unittest.TestCase):
         finally:
             alerts.remove("HiddenBeep")
 
+    def test_the_trading_windows_use_the_same_font_as_every_other_window(self):
+        # Change Log, Alert Rules, Parameter Cell, Heartbeats and Latency Monitor were drawn after the frame's UI font was
+        # popped, in ImGui's default size: their text and buttons a size larger than the panes and dialogs beside them
+        import yc
+
+        try:
+            for cid in ("WatchWindow", "ChangeLog", "AlertRules"):
+                yc.ui.command(cid)
+                self.keys("w:6")
+
+            def height(window, label):
+                hit = [i for i in yc.ui.items(window) if i.get("window") == window and i.get("label") == label]
+                self.assertTrue(hit, (window, label))
+                return hit[0]["rect"][3] - hit[0]["rect"][1]
+
+            watch = height("Watch Window", "Add Watch...")
+            self.assertEqual(height("Change Log", "Export CSV"), watch)
+            self.assertEqual(height("Alert Rules", "Add Rule"), watch)
+        finally:
+            for cid in ("WatchWindow", "ChangeLog", "AlertRules"):
+                yc.ui.command(cid)
+            self.keys("w:4")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
