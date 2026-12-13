@@ -1162,6 +1162,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A run's step of 0 is a step, not "repeat": `run_step != 0` stood for both, so 20, 10, 20, ab copied its seeds
   where Excel fills the flat fit (16.67) three times (data_diff seed 915). A value that can be 0 never doubles as
   the flag that says whether it was worked out (`run_fit` is NaN until it is).
+- A number AutoFill works out is kept at 15 significant digits, as Excel's (`series15` in `Document::AutoFill`,
+  measured through Range.AutoFill of every type): 0.1, 0.2 fill exactly 0.3, 0.4, where the sums left
+  0.29999999999999993, shown as 0.3 and compared equal, while =INT(A4*10) gave 2 and Excel 3. The measured replays
+  compared values within a tolerance and never saw it: compare a number a series makes by its exact value.
 - AutoFill of dates by a unit (Fill Months, Years, Weekdays) moves seeds that aren't a series in it one unit a round
   (the first by the unit, the others by as many days); blanks repeat and don't split a series. Test fills with two
   or more seeds, with blanks, and with each fill type, against Excel's measured results (`test_basics_fill.cpp`).

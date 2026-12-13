@@ -203,6 +203,34 @@ TEST_CASE("Basics fill: times step by hours, dates repeat when they aren't a ser
   });
 }
 
+TEST_CASE("Basics fill: a series is kept at 15 significant digits (measured)") {
+  // Excel 16, measured 2026-12-14 through Range.AutoFill: 0.1, 0.2 fill exactly 0.3 ... 0.7 (the sums gave
+  // 0.29999999999999993, and =INT(A4*10) was 2), and a growth trend from 2, 6 exactly 18, 54, 162
+  struct Case {
+    const char* src;
+    std::vector<const char*> seeds;
+    int type;
+    std::vector<double> want;
+  };
+  const Case cases[] = {{"A1:A2", {"0.1", "0.2"}, 0, {0.3, 0.4, 0.5, 0.6, 0.7}},
+                        {"B1:B2", {"1.1", "1.2"}, 0, {1.3, 1.4, 1.5, 1.6, 1.7}},
+                        {"C1:C2", {"0.7", "0.8"}, 2, {0.9, 1.0, 1.1, 1.2, 1.3}},
+                        {"D1:D2", {"1", "1.1"}, 9, {1.2, 1.3, 1.4, 1.5, 1.6}},
+                        {"E1:E2", {"2", "6"}, 10, {18, 54, 162, 486, 1458}}};
+  for (const auto& c : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char col = c.src[0];
+    for (size_t i = 0; i < c.seeds.size(); ++i) t.Set((std::string(1, col) + std::to_string(i + 1)).c_str(), c.seeds[i]);
+    t.d.AutoFill(sh, yctest::Doc::Range(c.src), yctest::Doc::Range((std::string(c.src) .substr(0, 2) + ":" + col + "7").c_str()), c.type);
+    for (size_t i = 0; i < c.want.size(); ++i) {
+      const std::string at = std::string(1, col) + std::to_string(i + 3);
+      INFO(c.src << " " << at);
+      CHECK(t.V(at.c_str()).number() == c.want[i]);
+    }
+  }
+}
+
 TEST_CASE("Basics fill: Fill Days, Weekdays, Months and Years of dates (measured)") {
   Check({
       // the time of day is dropped
