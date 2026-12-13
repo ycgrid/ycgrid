@@ -178,6 +178,10 @@ RULES = [
          "(an alert rule beeped from every chaos round and test that fired one; the hidden instance counts it, "
          "ui.state's alert_sounds).",
          r"\b(MessageBeep|PlaySound\w*|Beep)\s*\(", unless=r"!\s*s\.headless"),
+    Rule("input-number-format",
+         "A number box gives its format (\"%.15g\", \"%g\" for a short one): ImGui's default \"%.6f\" shows 0 as "
+         "0.000000 and 1E-7 as 0.000000 (Parameter Cell's Minimum, Maximum and Largest change).",
+         r"\bInput(Double|Float)\(\s*[^,;]+,\s*&[\w.\[\]>-]+\s*\)"),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "
