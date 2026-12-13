@@ -4193,6 +4193,18 @@ class Round12Test(unittest.TestCase):
         self.keys("g:6:6|w:2")
         self.assertIs(state()["InsertCells"], True)
         ws.AutoFilterMode = False
+        # a PivotTable report's cell: Filter, Table, Remove Duplicates, Subtotal and Link are grayed (measured)
+        from yc import excel
+
+        pc = excel.ActiveWorkbook.PivotCaches().Create(1, ws.Range("A1:B4"))
+        pc.CreatePivotTable(ws.Range("H3"), "PGray")
+        pt = ws.PivotTables("PGray")
+        pt.PivotFields("k").Orientation = 1
+        pt.AddDataField(pt.PivotFields("v"))
+        self.keys("g:H4|w:2")
+        st = state()
+        for cid in ("ToggleFilter", "InsertTable", "RemoveDuplicates", "Subtotal", "InsertHyperlink"):
+            self.assertIs(st[cid], False, cid)
 
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a

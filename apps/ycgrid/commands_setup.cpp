@@ -370,6 +370,12 @@ void SyncCommandState(AppState& s) {
         const auto& af = *fs->autofilter;
         const bool filtering = af.on && (!af.hidden.empty() || std::any_of(af.columns.begin(), af.columns.end(), [](const model::FilterColumn& c) { return c.kind != 0; }));
         if (filtering && mode == render::SelectMode::Cells) gray("InsertCells");
+        // the active cell in a PivotTable report: Filter, Advanced Filter, Table, Remove Duplicates, Subtotal and Link are
+        // grayed (Excel 16, measured through GetEnabledMso 2026-12-14, scripts/enabled_diff.py)
+        const render::Selection& psel = s.FocusView().sel;
+        if (std::any_of(fs->pivots->begin(), fs->pivots->end(), [&](const model::PivotTable& p) { return p.has_output && p.output.Contains(psel.act_r, psel.act_c); })) {
+          for (const char* id : {"ToggleFilter", "AdvancedFilter", "InsertTable", "RemoveDuplicates", "Subtotal", "InsertHyperlink"}) gray(id);
+        }
       }
       // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
       // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
