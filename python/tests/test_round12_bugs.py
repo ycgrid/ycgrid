@@ -4087,6 +4087,39 @@ class Round12Test(unittest.TestCase):
                 yc.ui.command(cid)
             self.keys("w:4")
 
+    def test_ctrl_shift_semicolon_enters_the_time_on_the_12_hour_clock(self):
+        # Ctrl+Shift+; typed the time as 0:19 and the cell took h:mm; Excel 16 types 12:19 AM, h:mm AM/PM (measured by keys
+        # 2026-12-14, in en-US and in Taiwan's Excel alike)
+        import datetime
+
+        ws = self.ws
+        self.keys("g:B3|w:2|k:c-s-Semicolon|k:Enter|w:5")
+        self.assertEqual(ws.Range("B3").NumberFormat, "h:mm AM/PM")
+        now = datetime.datetime.now()
+        minutes = round(ws.Range("B3").Value2 * 24 * 60)
+        self.assertLessEqual(abs(minutes - (now.hour * 60 + now.minute)) % (24 * 60), 2)
+        self.assertRegex(ws.Range("B3").Text, r"^\d{1,2}:\d\d (AM|PM)$")
+
+    def test_autofit_row_height_counts_an_empty_cells_font(self):
+        # AutoFit Row Height (the border's double-click, the ribbon, Rows.AutoFit) measured the values only: an empty cell
+        # in 24 pt left its row at the standard height, and one in 30 pt beside a value in 24 pt at the 24 pt height (Excel
+        # 16, measured 2026-12-14: 33.5 and 41.5 points with this machine's fonts, the font's own line either way)
+        ws = self.ws
+        ws.Range("B3").Font.Size = 24
+        grown = ws.Rows(3).RowHeight  # the height the font gave the row
+        self.assertGreater(grown, 25)
+        ws.Rows("2:4").RowHeight = 10
+        ws.Rows("2:4").AutoFit()
+        self.assertEqual([ws.Rows(r).RowHeight for r in (2, 3, 4)], [15, grown, 15])
+        ws.Range("B3").Value = "Big"
+        ws.Range("C3").Font.Size = 30
+        ws.Rows("2:4").RowHeight = 10
+        self.keys("g:2:4|w:3")
+        r = yc.ui.cell_rect("A3")
+        x, y = 20, int(r[3])
+        self.keys(f"m:{x},{y}|w:6|D:{x},{y}|w:8")  # the border's double-click
+        self.assertGreater(ws.Rows(3).RowHeight, grown + 4)
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

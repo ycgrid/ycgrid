@@ -1490,11 +1490,13 @@ std::string TodayText() {
   return buf;
 }
 
+// Ctrl+Shift+;: the time as Excel types it, on the 12-hour clock with AM / PM, so the cell takes h:mm AM/PM (Excel 16,
+// measured by keys 2026-12-14: 12:19 AM in h:mm AM/PM; typed 0:19 it was h:mm)
 std::string NowTimeText() {
   int h = 0, mi = 0, se = 0, ms = 0;
   formula::SerialToHms(formula::NowSerial(), &h, &mi, &se, &ms);
   char buf[32];
-  std::snprintf(buf, sizeof(buf), "%d:%02d", h, mi);
+  std::snprintf(buf, sizeof(buf), "%d:%02d %s", h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
   return buf;
 }
 
@@ -4077,6 +4079,32 @@ int32_t MeasureRow(AppState& s, const model::Sheet& sh, uint32_t row) {
     small = small || s.snap->wb.styles->FontSize(st) < std::max(1.0f, s.snap->wb.styles->FontSize(model::Style{}));
     return true;
   });
+  // an empty cell fits its row to one line of its font too, as RowsToFit's measure does: its own style, else the row's,
+  // else its column's (Excel 16, measured 2026-12-14: Rows.AutoFit over an empty B3 in 24 pt gives row 3 33.5 points,
+  // an empty C3 in 30 pt beside "Big" in 24 pt 41.5; AutoFit gave the standard height and 24 pt's)
+  {
+    const model::StyleTable& styles = *s.snap->wb.styles;
+    std::vector<uint32_t> seen;
+    auto line = [&](uint32_t sid) {
+      if (!sid || std::find(seen.begin(), seen.end(), sid) != seen.end() || seen.size() >= 64) return;  // lesson-ok: find-push at most 64 styles
+      seen.push_back(sid);
+      const model::Style& st = styles.Get(sid);
+      if (st.rotation) return;
+      const float px = styles.FontSize(st) * (96.0f / 72.0f);
+      best = std::max(best, TextBlockHeight(ui::CellFont(styles.FontName(st), st.bold, st.italic), px, 0.0f, "x", styles.FontName(st), st.bold, st.italic));
+      small = small || styles.FontSize(st) < std::max(1.0f, styles.FontSize(model::Style{}));
+    };
+    engine::ForEachCellInTiles(sh.meta, r, [&](uint32_t, uint32_t col, const model::MetaTile& t, uint32_t i) {
+      if (!t.style[i] || !sh.IsEmptyCell(row, col)) return;
+      for (const Rect& m : *sh.merges) {
+        if (m.Contains(row, col) && !m.IsCell()) return;
+      }
+      line(t.style[i]);
+    });
+    if (const auto it = sh.row_styles->find(row); it != sh.row_styles->end()) line(it->second);
+    else
+      for (const auto& [col, sid] : *sh.col_styles) line(sid);
+  }
   // a row of small text fits below the standard height (8 pt: 11.25 pt); otherwise the standard height is the least
   if (best <= 0) return -1;
   const int32_t fit = static_cast<int32_t>(std::ceil(best)) + 2;

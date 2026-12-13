@@ -494,6 +494,13 @@ class ProtectionTest(InsertParityBase):
 
 
 class NotesLinksTest(InsertParityBase):
+    def on_text(self, addr):
+        """A point on a left-aligned cell's text: a link follows a click on its text only, as in Excel."""
+        from yc import ui
+
+        r = ui.cell_rect(addr)
+        return int(r[0]) + 6, int((r[1] + r[3]) / 2)
+
     def test_one_click_follows_a_link_and_a_hold_selects(self):
         # M7: links followed only with Ctrl+click
         from yc import excel
@@ -503,13 +510,16 @@ class NotesLinksTest(InsertParityBase):
         self.ws.Activate()
         self.ws.Hyperlinks.Add(self.ws.Range("B2"), "", f"{target_name}!C3", "", "go")
         self.keys("w:3")
-        x, y = self.cell("B2")
+        x, y = self.cell("B2")  # the blank part right of "go": selects the cell (Excel 16, measured by clicks 2026-12-14)
+        self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:6")
+        self.assertEqual((excel.ActiveSheet.Name, self.active()), (self.ws.Name, "B2"))
+        x, y = self.on_text("B2")
         self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:6")
         self.assertEqual(excel.ActiveSheet.Name, target_name)
         self.assertEqual(self.active(), "C3")
         self.ws.Activate()
         self.keys("w:3")
-        x, y = self.cell("B2")
+        x, y = self.on_text("B2")
         self.keys(f"m:{x},{y}|w:2|p:{x},{y}|w:3")
         time.sleep(0.9)  # click and hold: past Excel's half second
         self.keys(f"u:{x},{y}|w:4")
@@ -521,7 +531,7 @@ class NotesLinksTest(InsertParityBase):
         self.ws.Hyperlinks.Add(self.ws.Range("D4"), "https://example.com/2330", TextToDisplay="TSMC")
         self.keys("w:3")
         before = ui.state()["desktop_opens"]
-        x, y = self.cell("D4")
+        x, y = self.on_text("D4")
         self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:6")
         self.assertEqual((ui.state()["desktop_opens"], ui.state()["desktop_open"]), (before + 1, "https://example.com/2330"))
         self.keys(f"m:{x},{y}|w:2|p:{x},{y}|w:3")

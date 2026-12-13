@@ -759,6 +759,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   =1+1 as typed (`formula::IsTextFormatCode`, f7-2), not only the code `@`.
   Ctrl+Enter types the entry into every cell, so every cell asks that question for itself (`FillEntryFormat`): taken
   from whether the active cell's format changed, 50% Ctrl+Entered from a cell already 0% left the others General.
+- A link follows a click on its text, not on the cell: a click on the blank part beside the text selects the cell
+  (Excel 16, measured by clicks posted to its sheet window), and the hand cursor shows over the text only. YCGrid
+  followed a click anywhere in the cell, so a person selecting a wide link cell jumped away; tests that clicked a
+  cell's middle to follow its link clicked its blank part. Click a cell's text where the text matters.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
@@ -1879,6 +1883,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   shows). A row sizes itself only while its height is what its cells measure (`RowsToFit`, empty cells with a font of
   their own included), so what grows a row sets that measured height (`OneLineRowHeight`): a formula of the font size
   gave another one, the row read as sized by hand, and Clear, ClearFormats or the font set back never shrank it.
+  AutoFit Row Height asks the same question (`MeasureRow`) and answers it the same way: it measured the values only,
+  so an empty cell in 24 pt went back to the standard height (Excel 16 keeps the font's line, measured).
 - A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
   keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - The object model sets a border three ways, each measured apart: one edge (`Borders(xlEdgeTop)`) takes the facing
@@ -2031,6 +2037,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `python -c "..."` in Bash expands `$*` (the Currency style lost its `$*`). After patching, grep the diff for
   non-ASCII (`grep -nP '[^\x00-\x7F]'`) and for the strings that hold `$`.
 - Chain patch steps with `&&`: a failed step followed by `;` reran an old patch script and broke a file.
+- A probe's screenshot goes to an absolute path in a scratch folder: `ui.screenshot("x.png")` is written relative to
+  the folder the probe ran in, and two run from the repository root were committed with the next `git add -A`
+  (`.gitignore` now keeps root PNGs out). Read `git status` before staging everything.
 - Git Bash turns an argument that starts with `//` into a path (`/`): a patch script given `// ---- marker` as an
   argument matched one character late and cut a slash off the file. Put markers inside the script, or start
   them with something else.

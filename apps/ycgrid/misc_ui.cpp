@@ -954,19 +954,48 @@ void DrawCellTips(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) 
   auto li = sh->links->find(Key(ar, ac));
   // a note shown all the time needs no hover box
   const bool has_note = ni != sh->notes->end() && !(ni->second.visible && !ni->second.threaded), has_link = li != sh->links->end();
-  // a link: one click follows it (released within half a second, the mouse not moved); click and hold selects the cell
-  // (Excel). Ctrl+click always follows; the setting follow_links_on_click = false keeps Ctrl+click only.
+  // a link: one click on its text follows it (released within half a second, the mouse not moved); click and hold, or
+  // a click on the cell's blank part beside the text, selects the cell (Excel 16, measured by clicks posted to its sheet
+  // window 2026-12-14: a click right of "To C5" in a wide column selects B2). Ctrl+click always follows; the setting
+  // follow_links_on_click = false keeps Ctrl+click only.
   const bool one_click = Config().follow_links_on_click;
+  auto over_text = [&]() {
+    if (!has_link) return false;
+    const Rect* mg = sh->MergeAt(ar, ac);
+    const uint32_t c_end = mg ? mg->c1 : ac;
+    const float x0 = g.to_screen(static_cast<double>(sh->cols->Offset(ac)), 0).x;
+    const float x1 = g.to_screen(static_cast<double>(sh->cols->Offset(static_cast<int64_t>(c_end) + 1)), 0).x;
+    const model::Style& st = s.snap->wb.styles->Get(sh->GetStyle(ar, ac));
+    using HA = model::HAlign;
+    if (st.wrap || st.rotation || st.halign == HA::Fill || st.halign == HA::Justify || st.halign == HA::CenterAcross || st.halign == HA::Distributed)
+      return true;  // (the text is laid out over the cell: all of it is the link's)
+    const core::Value& v = sh->GetValue(ar, ac);
+    bool numeric = false;
+    const std::string text = render::FormatCellText(*s.snap, st, v, -1, &numeric, nullptr, nullptr);
+    if (text.empty()) return true;
+    const float sc = static_cast<float>(g.sc);
+    const float px = s.snap->wb.styles->FontSize(st) * (96.0f / 72.0f) * sc;
+    const float w = ui::CellFont(s.snap->wb.styles->FontName(st), st.bold, st.italic)->CalcTextSizeA(px, FLT_MAX, 0.0f, text.c_str()).x;
+    HA ha = st.halign;
+    if (ha == HA::General) ha = v.IsBool() || v.IsError() ? HA::Center : (numeric != (st.reading_order == 2)) ? HA::Right : HA::Left;
+    const float pad = 3.0f * sc, indent = st.indent * s.snap->wb.styles->FontSize(st) * (96.0f / 72.0f) * sc * 0.75f;
+    float t0 = x0 + pad + indent;
+    if (ha == HA::Right) t0 = x1 - pad - indent - w;
+    else if (ha == HA::Center) t0 = (x0 + x1 - w) * 0.5f;
+    // a text wider than its cell runs over the cells beside it: the cell itself is all text
+    return io.MousePos.x >= std::max(x0, t0 - pad) && io.MousePos.x <= std::min(x1, t0 + w + pad);
+  };
+  const bool on_text = on_sheet && over_text();
   if (m.link_press && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
     const ImVec2 d = io.MousePos - m.link_press_pos;
     const bool quick = ImGui::GetTime() - m.link_press_time < 0.5 && std::fabs(d.x) + std::fabs(d.y) < S(4);
-    if (quick && on_sheet && has_link && key == m.link_press_key) FollowLink(s, li->second, sheet_id, ar, ac);
+    if (quick && on_sheet && has_link && on_text && key == m.link_press_key) FollowLink(s, li->second, sheet_id, ar, ac);
     m.link_press = false;
   }
   if (on_sheet && has_link && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
     if (io.KeyCtrl) {
       FollowLink(s, li->second, sheet_id, ar, ac);
-    } else if (one_click && !io.KeyShift && !s.edit.active) {
+    } else if (one_click && !io.KeyShift && !s.edit.active && on_text) {
       m.link_press = true;
       m.link_press_key = key;
       m.link_press_time = ImGui::GetTime();
@@ -981,7 +1010,7 @@ void DrawCellTips(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) 
     m.hover_key = ~0ull;
     return;
   }
-  if (has_link) ImGui::SetMouseCursor(io.KeyCtrl || one_click ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_Arrow);
+  if (has_link && (io.KeyCtrl || on_text)) ImGui::SetMouseCursor(io.KeyCtrl || one_click ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_Arrow);
   if (m.hover_key != key) {
     m.hover_key = key;
     m.hover_since = ImGui::GetTime();
