@@ -1490,11 +1490,13 @@ std::string TodayText() {
   return buf;
 }
 
+// Ctrl+Shift+;: the time as Excel types it, on the 12-hour clock with AM / PM, so the cell takes h:mm AM/PM (Excel 16,
+// measured by keys 2026-12-14: 12:19 AM in h:mm AM/PM; typed 0:19 it was h:mm)
 std::string NowTimeText() {
   int h = 0, mi = 0, se = 0, ms = 0;
   formula::SerialToHms(formula::NowSerial(), &h, &mi, &se, &ms);
   char buf[32];
-  std::snprintf(buf, sizeof(buf), "%d:%02d", h, mi);
+  std::snprintf(buf, sizeof(buf), "%d:%02d %s", h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
   return buf;
 }
 

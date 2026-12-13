@@ -4087,6 +4087,19 @@ class Round12Test(unittest.TestCase):
                 yc.ui.command(cid)
             self.keys("w:4")
 
+    def test_ctrl_shift_semicolon_enters_the_time_on_the_12_hour_clock(self):
+        # Ctrl+Shift+; typed the time as 0:19 and the cell took h:mm; Excel 16 types 12:19 AM, h:mm AM/PM (measured by keys
+        # 2026-12-14, in en-US and in Taiwan's Excel alike)
+        import datetime
+
+        ws = self.ws
+        self.keys("g:B3|w:2|k:c-s-Semicolon|k:Enter|w:5")
+        self.assertEqual(ws.Range("B3").NumberFormat, "h:mm AM/PM")
+        now = datetime.datetime.now()
+        minutes = round(ws.Range("B3").Value2 * 24 * 60)
+        self.assertLessEqual(abs(minutes - (now.hour * 60 + now.minute)) % (24 * 60), 2)
+        self.assertRegex(ws.Range("B3").Text, r"^\d{1,2}:\d\d (AM|PM)$")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
