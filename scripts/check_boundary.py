@@ -46,6 +46,11 @@ LICENSED_EXT = {".cpp", ".h", ".hpp", ".c", ".inc", ".py", ".cmd", ".bat", ".cma
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]")  # not tab, line ends or ESC
 
 
+ROOT_FILES = {".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "CMakeLists.txt",
+              "CMakePresets.json", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "README.zh-TW.md",
+              "SECURITY.md", "THIRD-PARTY-NOTICES.md", "VERSION", "build_release.cmd", "setup.cmd", "vcpkg.json"}
+
+
 def lacks_license_line(rel: str, lines: list[str]) -> bool:
     """True for a source file of YCGrid's own whose first lines don't carry LICENSE_LINE (generated files are left out)."""
     name = rel.rsplit("/", 1)[-1]
@@ -119,6 +124,10 @@ def main(argv=None) -> int:
                     rules.append((f"extra pattern {i}", re.compile(line)))
     findings = []
     for rel in tracked_files():
+        # the repository's root holds these files only: a probe's output written by a relative path (a screenshot, a
+        # JSON of results) was committed with the next `git add -A` twice; a new root file joins ROOT_FILES on purpose
+        if "/" not in rel and rel not in ROOT_FILES:
+            findings.append((rel, 0, "a file in the repository's root that isn't one of its files (a probe's output?)", ""))
         if rel.startswith(SKIP_DIRS):
             continue
         path = os.path.join(ROOT, rel)

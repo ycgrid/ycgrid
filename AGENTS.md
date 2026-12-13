@@ -2045,7 +2045,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Chain patch steps with `&&`: a failed step followed by `;` reran an old patch script and broke a file.
 - A probe's screenshot goes to an absolute path in a scratch folder: `ui.screenshot("x.png")` is written relative to
   the folder the probe ran in, and two run from the repository root were committed with the next `git add -A`
-  (`.gitignore` now keeps root PNGs out). Read `git status` before staging everything.
+  (`.gitignore` now keeps root PNGs out), then a probe's JSON the same way: `check_boundary.py` fails on any file in
+  the root that isn't one of its files (`ROOT_FILES`). Read `git status` before staging everything.
 - Git Bash turns an argument that starts with `//` into a path (`/`): a patch script given `// ---- marker` as an
   argument matched one character late and cut a slash off the file. Put markers inside the script, or start
   them with something else.
