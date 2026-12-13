@@ -677,7 +677,7 @@ TEST_CASE("manual calculation: an entered formula is computed, its dependents wa
   CHECK_FALSE(t.d.has_pending());
 }
 
-TEST_CASE("manual calculation: pasted, filled and array formulas are computed as they are entered") {
+TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {
   yctest::Doc t;
   t.d.auto_calc = false;
   auto input = [&](uint32_t r, uint32_t c, const char* text) { t.d.SetInput(t.sheet(), r, c, text); };
@@ -687,11 +687,14 @@ TEST_CASE("manual calculation: pasted, filled and array formulas are computed as
   input(0, 1, "=A1*2");   // B1
   t.d.CalcEntered();
   CHECK(t.N("B1") == 10);
-  // Ctrl+Enter / paste / fill down all go through Paste: the copied value must not stay as the shown value
+  // a paste and Fill Down show the value copied until F9 (Excel 16, measured 2026-12-10, finder f13-2)
   const auto clip = t.d.Copy(t.sheet(), Rect::Cell(0, 1));
   t.d.Paste(t.sheet(), 1, 1, clip);
   t.d.FillDown(t.sheet(), Rect{1, 1, 2, 1});
   t.d.CalcEntered();
+  CHECK(t.N("B2") == 10);
+  CHECK(t.N("B3") == 10);
+  t.d.Recalc();
   CHECK(t.N("B2") == 14);
   CHECK(t.N("B3") == 18);
   // Ctrl+Shift+Enter

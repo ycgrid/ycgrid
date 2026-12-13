@@ -83,5 +83,7 @@ struct ImageOptions {
 bool RenderImage(const engine::Snapshot& snap, const std::vector<ImagePart>& parts, const ImageOptions& o, std::vector<uint8_t>* rgba, int* w, int* h,
                  bool* scaled_down = nullptr);
 bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& info, std::string* err);
+// one blank page to rq's printer and output (a PDF of a sheet with nothing to print, as Excel writes one)
+bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* err);
 
 }  // namespace yc::app

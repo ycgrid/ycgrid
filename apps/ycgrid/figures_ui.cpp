@@ -66,6 +66,7 @@ struct ScatterResult {
 
 struct PlotItem {
   std::string id, kind, label;
+  bool values_written = false;  // heatmap: its values were written in its cells on the last frame (they fit)
   uint32_t color = 0;  // ARGB; 0 = automatic
   float width = 1.5f, size = 3.0f;
   int marker = 0;  // 0 none, 1 circle, 2 square, 3 diamond, 4 up, 5 down, 6 cross, 7 plus
@@ -1048,7 +1049,7 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
       lo *= scale, hi *= scale;
       ImPlot::PushColormap(static_cast<ImPlotColormap>(it.cmap));
       const size_t ncell = static_cast<size_t>(it.rows) * static_cast<size_t>(it.cols_n);
-      const bool labels = ncell <= 400;
+      bool labels = ncell <= 400;
       const char* fmt = NumberFormatOr(it.text, "%.2f");
       const bool has_nan = scale != 1.0 || std::any_of(z.begin(), z.begin() + static_cast<std::ptrdiff_t>(ncell), [](double v) { return !std::isfinite(v); });
       // cell c, r covers [x0 + c * cw, x0 + (c + 1) * cw] x [y0 + (rows - r - 1) * ch, ...] (row 0 at the top)
@@ -1056,6 +1057,20 @@ void DrawItem(PlotItem& it, const std::string& uid, float px_width) {
       const double cw = it.has_extent ? (it.extent[1] - it.extent[0]) / it.cols_n : 1.0;
       const double ch = it.has_extent ? (it.extent[3] - it.extent[2]) / it.rows : 1.0;
       const ImPlotPoint bmin(x0, y0b), bmax(x0 + cw * it.cols_n, y0b + ch * it.rows);
+      // a value is written only when its text fits its cell, as `rects` writes its labels: the widest one is measured
+      // against a cell's size on the screen (finder f14-14: strategy_lab's 10 x 10 Sharpe grid ran its numbers together)
+      if (labels) {
+        const ImVec2 p0 = ImPlot::PlotToPixels(x0, y0b), p1 = ImPlot::PlotToPixels(x0 + cw, y0b + ch);
+        float widest = 0;
+        for (size_t i = 0; i < ncell; ++i) {
+          if (!std::isfinite(z[i])) continue;
+          char buf[64];
+          std::snprintf(buf, sizeof(buf), fmt, z[i]);
+          widest = std::max(widest, ImGui::CalcTextSize(buf).x);
+        }
+        labels = widest + 4 <= std::fabs(p1.x - p0.x) && ImGui::GetTextLineHeight() <= std::fabs(p1.y - p0.y);
+      }
+      it.values_written = labels;
       if (!has_nan) {
         ImPlot::PlotHeatmap(label.c_str(), z.data(), it.rows, it.cols_n, lo, hi, labels ? fmt : nullptr, bmin, bmax, sp);
       } else {
@@ -1855,6 +1870,7 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
           MV im = MV::Map();
           im.Set("kind", MV::Str(it.kind));
           im.Set("label", MV::Str(it.label));
+          if (it.kind == "heatmap") im.Set("values_written", MV::Bool(it.values_written));
           its.Push(std::move(im));
         }
         am.Set("items", std::move(its));

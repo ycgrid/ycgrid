@@ -1098,8 +1098,10 @@ class Validation:
         self._check_formulas(rule)
         if self._has_any():
             raise ApplicationDefinedError("The range already has data validation (use Validation.Delete or Modify)")
+        # the formulas are written for the first area's first cell; each area gets them for its own (finder f34-12)
+        first = self._rng._areas[0]
         for a in self._rng._areas:
-            _rq("dv.set", sheet=self._sheet, rect=list(a), rule=rule)
+            _rq("dv.set", sheet=self._sheet, rect=list(a), rule=rule, base=[first[0], first[1]])
 
     def Modify(self, Type=None, AlertStyle=None, Operator=None, Formula1=None, Formula2=None):  # noqa: N802,N803
         rule = {}
@@ -1226,6 +1228,15 @@ def _is_number_text(s: str) -> bool:
         return any(ch.isdigit() for ch in s)  # a date or time (2026-01-01, 9:30); "abc" is refused, as in Excel
 
 
+def _limit_number(f: str):
+    """A limit typed as a number (1.5, 10%, -1, =0.5): its value; None for a date, a time or a formula of references."""
+    s = str(f).strip().lstrip("=").replace(",", "")
+    try:
+        return float(s[:-1]) / 100 if s.endswith("%") else float(s)
+    except ValueError:
+        return None
+
+
 def _check_dv(rule: dict):
     """Refuses with 1004 what Excel's Validation.Add / Modify refuse."""
     t, op = int(rule.get("type", 0)), int(rule.get("op", 1))
@@ -1240,6 +1251,18 @@ def _check_dv(rule: dict):
             raise ApplicationDefinedError("Between and Not Between need Formula2")
         if not _is_number_text(f1) or (two and not _is_number_text(f2)):
             raise ApplicationDefinedError("Formula1 and Formula2 must be numbers or formulas")
+        # a whole number or text length limit with a fraction, a negative length or date, a time of a day or more (Excel 16,
+        # measured 2026-12-12, finder f34-6)
+        for f in (f1, f2) if two else (f1,):
+            x = _limit_number(f)
+            if x is None:
+                continue
+            if t in (1, 6) and x != int(x):
+                raise ApplicationDefinedError("The limit must be a whole number")
+            if t in (4, 5, 6) and x < 0:
+                raise ApplicationDefinedError("The limit can't be negative")
+            if t == 5 and x >= 1:
+                raise ApplicationDefinedError("A time limit must be less than a day")
         if two:
             try:
                 lo, hi = float(f1.replace(",", "")), float(f2.replace(",", ""))
@@ -1288,7 +1311,15 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     on = bool(af and af.get("on")) and (bool(table) or not af.get("table_owned"))
     if Field is None and Criteria1 is None:
         if table:
+            # turned off this way the filter goes and its rows show (Excel 16, measured by the macro replay: only
+            # ShowAutoFilterDropDown = False keeps the filter, finder f18-28)
+            if on:
+                _rq("af.show_all", sheet=sheet, table=table)
             _rq("table.update", sheet=sheet, id=table, props={"filter_button": not on})
+            # ... and the sheet's AutoFilter the table's buttons were goes with them: Worksheet.AutoFilter reads Nothing
+            # (Excel 16, measured by the macro replay, cases of ListObjects.Add() then Selection.AutoFilter())
+            if on and (_rq("af.get", sheet=sheet) or {}).get("table_owned"):
+                _rq("af.set", sheet=sheet, rect=None)
         else:
             _rq("af.set", sheet=sheet, rect=None if on else _filter_rect(rng))
         return True
@@ -1328,6 +1359,14 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
         top, pct = _TOP[op]
         # a column that holds an error value takes no Top 10: Excel 16 refuses it (measured 2026-11-28: #DIV/0! among
         # the numbers raises for the top and bottom items and percents; without it, the same rows as YCGrid's)
+        # the count as a whole number ("2.5" is 2), 1 to 500 items or 1 to 100 percent, else refused before anything is
+        # set (Excel 16, measured 2026-12-12, finder f33-10: "2.5" raised a ValueError, 0 and 501 filtered)
+        try:
+            count = int(float(Criteria1))
+        except (TypeError, ValueError):
+            raise ApplicationDefinedError("AutoFilter method of Range class failed") from None
+        if not 1 <= count <= (100 if pct else 500):
+            raise ApplicationDefinedError("AutoFilter method of Range class failed")
         cur = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
         if cur and cur.get("range"):
             r0, c0, r1, _ = cur["range"]
@@ -1335,7 +1374,7 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
             body = [r0 + 1, col, r1, col]
             if r1 > r0 and any(_rq("range.special", sheet=sheet, rect=body, kind=k, values=16, part=True) for k in (-4123, 2)):
                 raise ApplicationDefinedError("AutoFilter method of Range class failed: a Top 10 filter over a column that holds an error value")
-        p.update(kind=3, top=top, percent=pct, count=int(Criteria1))
+        p.update(kind=3, top=top, percent=pct, count=count)
     elif op in (8, 9):  # xlFilterCellColor, xlFilterFontColor: Criteria1 is an RGB color
         v = int(Criteria1)
         argb = 0xFF000000 | ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)

@@ -309,6 +309,14 @@ class CalcHost final : public formula::EvalHost {
       if (n.sheet_scope < 0 && !found) found = &n;
     }
     if (!found) {
+      // the print area is the sheet's name Print_Area, as in Excel (=ROWS(Print_Area); finder f28-1 gave #NAME?)
+      if (IEq(name, "Print_Area") && current_sheet >= 0) {
+        const model::Sheet* ps = d_.S(static_cast<uint32_t>(current_sheet));
+        if (ps && ps->page_setup->has_area && ps->page_setup->more_areas.empty()) {
+          *out = formula::EV::R(formula::RangeRef{current_sheet, ps->page_setup->area});
+          return true;
+        }
+      }
       // a table name alone is its data body (=SUM(Table1))
       uint32_t ts = 0;
       if (const model::Table* t = model::FindTable(d_.wb_, name, &ts)) {
@@ -989,6 +997,16 @@ void Document::MarkRowsColsChanged(uint32_t sheet, const Rect& band) {
 }
 
 void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
+  if (deferred_marks_.on) {
+    for (auto& [ds, dr] : deferred_marks_.rects) {
+      if (ds == sheet) {
+        dr = dr.Union(rect);
+        return;
+      }
+    }
+    deferred_marks_.rects.emplace_back(sheet, rect);
+    return;
+  }
   if (rect.IsCell()) {
     deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k); });
   } else {
@@ -1086,6 +1104,39 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   }
   // typing (or code writing) next to a table grows it; a formula in an empty table column fills the column
   const bool table_rules = PolicyFor(src).table_rules;
+  // a formula with the table's own columns ([Qty]) right under a table, its totals row to be: written with the table's
+  // name, it reads the table without growing it first, so the totals row is a step of its own after the entry's (Excel
+  // 16, measured by keys 2026-12-12, finder f17-33: after Alt+= under Table1 the first Ctrl+Z leaves
+  // =SUBTOTAL(109,Table1[Total]) in the cell)
+  std::string qualified;
+  if (table_rules && defer_table_growth && text.size() > 2 && text[0] == '=' && text.find('[') != std::string_view::npos &&
+      text.find('@') == std::string_view::npos && text.find("#This Row") == std::string_view::npos) {
+    if (const Sheet* qs = S(sheet)) {
+      for (const model::Table& tb : *qs->tables) {
+        if (tb.totals || !tb.header || r != tb.range.r1 + 1 || c < tb.range.c0 || c > tb.range.c1) continue;
+        bool quoted = false;
+        for (size_t i = 0; i < text.size(); ++i) {
+          const char ch = text[i];
+          if (ch == '"') quoted = !quoted;
+          const char before = i ? text[i - 1] : '=';
+          const bool word = std::isalnum(static_cast<unsigned char>(before)) || before == '_' || before == ']' || before == '.' || before == '[' ||
+                            static_cast<unsigned char>(before) >= 0x80;
+          if (!quoted && ch == '[' && !word) qualified += tb.name;
+          qualified += ch;
+          // (a bracket's contents are one name: [Qty] or [[#This Row],[Qty]])
+          if (!quoted && ch == '[') {
+            int depth = 1;
+            while (depth > 0 && ++i < text.size()) {
+              qualified += text[i];
+              depth += text[i] == '[' ? 1 : text[i] == ']' ? -1 : 0;
+            }
+          }
+        }
+        text = qualified;
+        break;
+      }
+    }
+  }
   // ...but a formula that is refused changes nothing, as in Excel: F2, 9, Enter on =SUM(B2:B6) under a table grew
   // the table over it, its range followed to =SUM(B2:B7), a circular reference, and left an Undo step (basics
   // seq470822). One with a structured reference ([@Qty]) may need the table grown first to read
@@ -1100,7 +1151,7 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     // a formula with a structured reference grows the table at once ([@Qty] beside it reads the grown table); the
     // rest may wait (defer_table_growth)
     const bool keep = defer_table_growth;
-    if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
+    if (text[0] == '=' && text.find('[') != std::string_view::npos && qualified.empty()) defer_table_growth = false;
     // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
     // (a formula typed with + or - first grows nothing, as a data row or a totals row: Excel 16, measured by keys 2026-12-02,
     // +A7 under a table)
@@ -3845,13 +3896,28 @@ void Document::Commit() {
     return;
   }
   MarkWholeIfOtherStateChanged(pending_undo_);
+  // the cells the step holds are the version's it keeps, replaced by the step: a fill over empty cells keeps none of
+  // them (counted in the current sheet, Ctrl+D down the whole sheet weighed 16 million cells and dropped the steps
+  // before it: basics seq103, used_to_end_all)
   for (const CellChange& ch : pending_undo_.regions) {
-    const Sheet* cs = S(ch.sheet);
+    const Sheet* cs = nullptr;
+    for (const auto& sp : pending_undo_.wb.sheets) {
+      if (sp->id == ch.sheet) cs = &*sp;
+    }
     if (!cs || !cs->has_used) continue;
     Rect r = ch.rect;
     r.r1 = std::min(r.r1, cs->used.r1);
     r.c1 = std::min(r.c1, cs->used.c1);
-    if (r.r0 <= r.r1 && r.c0 <= r.c1) pending_undo_.cells += static_cast<uint64_t>(r.Rows()) * static_cast<uint64_t>(r.Cols());
+    // the cells the step can hold: those of the tiles that exist in the region, not its area (a format over the used
+    // range of a sheet with a value in its last cell counted 17 billion cells, and every step dropped the one before it:
+    // basics' used_to_end_all, Ctrl+I then Ctrl+U undid only the underline)
+    if (r.r0 > r.r1 || r.c0 > r.c1) continue;
+    ForEachTileInRect(cs->values, r, [&](uint32_t rt, uint32_t ct, const auto&) {
+      const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
+      const uint64_t rows = std::min(r.r1, br + model::kTileRows - 1) - std::max(r.r0, br) + 1;
+      const uint64_t cols = std::min(r.c1, bc + model::kTileCols - 1) - std::max(r.c0, bc) + 1;
+      pending_undo_.cells += rows * cols;
+    });
   }
   undo_.push_back(std::move(pending_undo_));
   ++steps_made_;
@@ -4332,6 +4398,7 @@ bool Document::Undo() {
     extra_src_bits |= kSrcRestore;
   }
   pivot_caches_.clear();  // a report taken back may have been refreshed from other data
+  pivot_bands_.clear();
   if (e.Selective()) RestoreSelective(e);
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
@@ -4371,6 +4438,7 @@ bool Document::Redo() {
     extra_src_bits |= kSrcRestore;
   }
   pivot_caches_.clear();  // a report taken back may have been refreshed from other data
+  pivot_bands_.clear();
   if (e.Selective()) RestoreSelective(e);
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});

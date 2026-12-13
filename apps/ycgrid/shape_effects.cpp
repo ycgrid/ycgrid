@@ -661,7 +661,7 @@ void RegisterShapeEffectCommands(AppState& s) {
   const auto& schemes = model::BuiltinThemeEffects();
   for (size_t i = 0; i < schemes.size(); ++i) {
     const std::string name = schemes[i].name;
-    R.Add(make("ThemeEffects" + std::to_string(i), name)).execute = [&s, name](ui::Command&) { SetThemeEffects(s, name); };
+    R.Add(make("ThemeEffects" + std::to_string(i), TR(name.c_str()))).execute = [&s, name](ui::Command&) { SetThemeEffects(s, name); };
   }
 }
 

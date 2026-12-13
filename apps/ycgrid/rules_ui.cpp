@@ -322,8 +322,10 @@ void OpenFilterMenu(AppState& s, uint32_t sheet, uint32_t field, ImVec2 pos, uin
 
 // sort_on: 0 values, 1 cell color, 2 font color (Sort by Color: that color's rows on top)
 void SortRange(AppState& s, uint32_t sheet, const Rect& data, uint32_t col, bool desc, int sort_on = 0, uint32_t color = 0, uint32_t table = 0) {
+  // the rows the filter shows are sorted as they are: the criteria aren't applied again before or after, so a row just
+  // changed to fail them, a row hidden by hand and rows typed under the list stay as they were (Excel 16, measured
+  // 2026-12-12, finder f33-9)
   s.engine->PostUser(sort_on ? TR("Sort by Color") : desc ? TR("Sort Descending") : TR("Sort Ascending"), [sheet, data, col, desc, sort_on, color, table](Document& d) {
-    d.ApplyAutoFilter(sheet);  // takes in rows typed below the list first
     const model::Sheet* sh = d.S(sheet);
     if (!sh) return;
     Rect frange{};
@@ -337,7 +339,6 @@ void SortRange(AppState& s, uint32_t sheet, const Rect& data, uint32_t col, bool
     const std::vector<model::SortLevel> levels = sort_on ? std::vector<model::SortLevel>{} : std::vector<model::SortLevel>{model::SortLevel{col - frange.c0, desc}};
     if (table) d.SetTableFilterSort(sheet, table, levels);
     else d.SetFilterSort(sheet, levels);
-    d.ApplyAutoFilter(sheet);
   });
 }
 
@@ -1191,7 +1192,9 @@ bool g_quick_preview_on = false;
 void AddRule(AppState& s, model::CfRule rule, const char* label) {
   const uint32_t sheet = s.focus_sheet;
   // a structured reference in the rule: Excel refuses it (measured through FormatConditions.Add)
-  if (engine::HasStructuredRef(rule.formula1) || engine::HasStructuredRef(rule.formula2)) {
+  const engine::WorkbookResolver res3d(s.snap->wb);
+  if (engine::HasStructuredRef(rule.formula1) || engine::HasStructuredRef(rule.formula2) ||
+      engine::Has3DRef(rule.formula1, &res3d) || engine::Has3DRef(rule.formula2, &res3d)) {
     s.ShowError("YCGrid", TR("This type of reference can't be used in a conditional formatting formula. Use a cell reference, or a function such as INDIRECT."));
     return;
   }
@@ -1258,9 +1261,18 @@ void RegisterRuleCommands(AppState& s) {
     // inside a table: its own filter buttons (Excel's Ctrl+Shift+L in a table)
     const auto& fsel = s.FocusView().sel;
     if (const model::Table* t = model::TableAt(s.snap->wb, sheet, fsel.act_r, fsel.act_c); t && t->header) {
-      const bool on = engine::TableOwnsSheetFilter(*sh, *t) || engine::TableHasOwnFilter(*sh, *t);
+      // (buttons turned off keep the sheet's AutoFilter the table owns: on is the buttons, or the second press turned
+      // them off again, finder f33-5)
+      const bool on = t->filter_button && (engine::TableOwnsSheetFilter(*sh, *t) || engine::TableHasOwnFilter(*sh, *t));
       const uint32_t id = t->id;
-      s.engine->PostUser(on ? TR("Turn Off Filter") : TR("Filter"), [sheet, id, on](Document& d) { d.SetTableFilterButton(sheet, id, !on); });
+      // turned off from the ribbon or the keys, the filter goes with its buttons and every row shows (Excel 16, measured
+      // 2026-12-12, finder f33-5: the rows stayed hidden with no button left to show them); ShowAutoFilterDropDown keeps it
+      const bool owns = engine::TableOwnsSheetFilter(*sh, *t);
+      s.engine->PostUser(on ? TR("Turn Off Filter") : TR("Filter"), [sheet, id, on, owns](Document& d) {
+        if (on && owns) d.ShowAllData(sheet);
+        else if (on) d.ClearTableFilter(sheet, id);
+        d.SetTableFilterButton(sheet, id, !on);
+      });
       return;
     }
     // outside every table: the sheet's AutoFilter goes off, unless a table's buttons are what use it (SetAutoFilter
@@ -1306,7 +1318,14 @@ void RegisterRuleCommands(AppState& s) {
     bool cut = false;
     if (!one && !lines) {
       Rect used;
-      if (!engine::UsedArea(*sh, &used) || !used.Intersects(r)) {
+      // (a used range made of row records alone, a hidden row's: nothing to filter, Excel 16, measured by keys 2026-12-12,
+      // finder f30-5 filtered the hidden row; cells with records of their own, formats, are filtered, key case 4106)
+      const bool has_used = engine::UsedArea(*sh, &used);
+      bool cell_records = has_used && filled(used).r0 != UINT32_MAX;
+      if (has_used && !cell_records) {
+        engine::ForEachTileInRect(sh->meta, used, [&](uint32_t, uint32_t, const model::MetaTile& mt) { cell_records = cell_records || mt.style_count > 0; });
+      }
+      if (!has_used || !used.Intersects(r) || !cell_records) {
         s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
         return;
       }
@@ -1349,6 +1368,16 @@ void RegisterRuleCommands(AppState& s) {
   };
   Rg.Add(make("ClearFilter", TR("Clear"), ui::icon::FilterClear, "", TR("Clear all filters and show all data."))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;
+    // in a table with a filter of its own, that filter (Excel 16, measured 2026-12-12, finder f33-6 cleared the list's
+    // beside it)
+    if (const model::Sheet* sh = s.FocusSheet()) {
+      const auto& fsel = s.FocusView().sel;
+      if (const model::Table* t = model::TableAt(s.snap->wb, sheet, fsel.act_r, fsel.act_c); t && engine::TableHasOwnFilter(*sh, *t)) {
+        const uint32_t id = t->id;
+        s.engine->PostUser(TR("Clear Filter"), [sheet, id](Document& d) { d.ClearTableFilter(sheet, id); });
+        return;
+      }
+    }
     s.engine->PostUser(TR("Clear Filter"), [sheet](Document& d) {
       d.ShowAllData(sheet);
       d.SetFilterSort(sheet, {});  // Excel's Clear: "the filter and sort state"
@@ -1365,6 +1394,19 @@ void RegisterRuleCommands(AppState& s) {
     auto open = [&s](const model::DvRule& rule) {
       RulesUi& u = R();
       u.dv = rule;
+      // the formulas shown are written for the selection's first cell, as OK writes them (Excel 16, measured 2026-12-12,
+      // finder f34-1: opened on D4:D6 of =E1>0 over D1:D6 it showed =E1>0, and OK had D6 read E3)
+      if (const auto sel_areas = SelectionAreasClipped(s); !rule.ranges.empty() && !sel_areas.empty()) {
+        const core::CellPos from{rule.ranges.front().r0, rule.ranges.front().c0}, to{sel_areas.front().r0, sel_areas.front().c0};
+        if (!(from == to)) {
+          model::DvRule shown = rule;
+          s.engine->Call([&](Document& d) {
+            d.RebaseValidation(shown, from, to);
+            return 0;
+          });
+          u.dv = shown;
+        }
+      }
       u.dv_same_cells = rule.ranges;  // empty for a new rule: the box is greyed, as in Excel
       u.dv_same = false;
       u.dv.ranges.clear();
@@ -2338,7 +2380,7 @@ void DrawRuleDialogs(AppState& s) {
     static const char* kTop[] = {TR("Top"), TR("Bottom")};
     static const char* kKind[] = {TR("Items"), TR("Percent")};
     ImGui::SetNextItemWidth(S(90));
-    ui::Combo("##top", &f.t_top, kTop, 2);
+    ui::Combo("##top10_side", &f.t_top, kTop, 2);  // (not "##top": the ribbon's hit region of that id took the clicks, finders f33-1, f35-12)
     ImGui::SameLine();
     ImGui::SetNextItemWidth(S(90));
     ImGui::InputInt("##n", &f.t_count);
@@ -2797,9 +2839,14 @@ void DrawRuleDialogs(AppState& s) {
     }
     ImGui::SameLine(S(270));
     const bool dv_ok = DlgOkButton(TR("OK"), ImVec2(S(80), 0));
-    if (dv_ok && (engine::HasStructuredRef(u.dv_f1) || engine::HasStructuredRef(u.dv_f2))) {
+    const engine::WorkbookResolver dv_res(s.snap->wb);
+    if (dv_ok && (engine::HasStructuredRef(u.dv_f1) || engine::HasStructuredRef(u.dv_f2) || engine::Has3DRef(u.dv_f1, &dv_res) ||
+                  engine::Has3DRef(u.dv_f2, &dv_res))) {
       // a structured reference: Excel refuses it (measured through Validation.Add)
       s.ShowError("YCGrid", TR("This type of reference can't be used in a data validation formula. Use a cell reference, or a function such as INDIRECT."));
+    } else if (model::DvRule probe = d; dv_ok && (probe.formula1 = u.dv_f1, probe.formula2 = u.dv_f2, !engine::DvRuleProblem(probe).empty())) {
+      // a rule Excel can't hold: refused with a message, the dialog stays open (finder f34-5)
+      s.ShowError("YCGrid", engine::DvRuleProblem(probe));
     } else if (dv_ok) {
       model::DvRule rule = d;
       rule.formula1 = u.dv_f1;
@@ -2811,9 +2858,16 @@ void DrawRuleDialogs(AppState& s) {
       auto areas = SelectionAreasClipped(s);
       if (u.dv_same) areas.insert(areas.end(), u.dv_same_cells.begin(), u.dv_same_cells.end());
       s.engine->PostUser(TR("Data validation"), [sheet, areas, rule](Document& doc) {
+        const core::CellPos base = areas.empty() ? core::CellPos{0, 0} : core::CellPos{areas.front().r0, areas.front().c0};
         for (const Rect& a : areas) {
-          if (rule.type == model::DvType::Any && rule.input_message.empty()) doc.ClearValidation(sheet, a);
-          else doc.SetValidation(sheet, a, rule);
+          if (rule.type == model::DvType::Any && rule.input_message.empty()) {
+            doc.ClearValidation(sheet, a);
+            continue;
+          }
+          // each area the formulas written for its own first cell (finder f34-12: over A1:A2,C1:C2, C1 read B1)
+          model::DvRule own = rule;
+          if (base.row != a.r0 || base.col != a.c0) doc.RebaseValidation(own, base, core::CellPos{a.r0, a.c0});
+          doc.SetValidation(sheet, a, own);
         }
       });
       close = true;

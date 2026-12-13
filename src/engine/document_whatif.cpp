@@ -1252,6 +1252,16 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
       x.src.push_back(text(row, k));
       any = any || !x.src.back().empty();
     }
+    // a date or time is read in its own full form too (2026-01-05 09:30:00), as Excel matches an example against the
+    // value's text and not only the format it shows (Excel 16, measured 2026-12-10, feature walk f3-19: 09:30 from
+    // 2026/1/5 9:30 gave 010:15, 013:45)
+    for (uint32_t k : src_cols) {
+      const core::Value& v = s->GetValue(row, k);
+      const auto& st = wb_.styles->Get(s->GetStyle(row, k));
+      x.src.push_back(v.IsNumber() && formula::IsDateFormat(wb_.styles->NumberFormat(st))
+                          ? formula::FormatValue(v, "yyyy-mm-dd hh:mm:ss").text
+                          : std::string());
+    }
     if (!any) continue;
     if (!x.out.empty()) examples.push_back(std::move(x));
     else todo.push_back(std::move(x));

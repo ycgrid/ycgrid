@@ -244,6 +244,24 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.T("C3") == "B. LEE");
 }
 
+TEST_CASE("feature walk f3-19: Flash Fill takes a time out of date-times as the value's own text") {
+  // Excel 16 (measured 2026-12-10): 09:30 beside 2026/1/5 9:30 fills 10:15, 13:45, 08:00 (texts)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "2026-01-05 09:30");
+  t.Set("A2", "2026-01-05 10:15");
+  t.Set("A3", "2026-01-06 13:45");
+  t.Set("A4", "2026-01-07 08:00");
+  t.d.ModifyStyle(sh, Rect{0, 0, 3, 0}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("yyyy/m/d h:mm"); });
+  t.d.ModifyStyle(sh, Rect{0, 1, 3, 1}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("@"); });
+  t.Set("B1", "09:30");
+  std::string err;
+  CHECK(t.d.FlashFill(sh, 0, 1, &err) == 3);
+  CHECK(t.T("B2") == "10:15");
+  CHECK(t.T("B3") == "13:45");
+  CHECK(t.T("B4") == "08:00");
+}
+
 TEST_CASE("A condition under a label the list doesn't have is a computed criterion (Excel 16, measured)") {
   // AdvancedFilter in place, DCOUNTA(A1:B6,1,E1:F2) and DSUM(A1:B6,2,E1:F2), measured 2026-12-03 (data_diff seed 903)
   struct Case {

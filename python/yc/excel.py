@@ -1789,6 +1789,12 @@ class _Application:
                 return Worksheet(_sheet).Range(bare) if _sheet is not None else Range(bare)
             except (YcError, ValueError, KeyError, IndexError, TypeError):
                 pass
+        # a formula whose result is a reference (OFFSET, INDEX, INDIRECT): the Range (finder f18-4)
+        if "(" in bare and _re.match(r"(?i)(OFFSET|INDEX|INDIRECT|CHOOSE|IF)\(", bare):
+            sid = _sheet if _sheet is not None else _active_sheet_id()
+            n = _rq("names.resolve", name=bare, sheet=sid, formula=True, at_a1=True)
+            if n:
+                return Range._from(n["sheet"], [tuple(n["rect"])])
         text = Name if Name.startswith("=") else "=" + Name
         return _array_result(_rq("eval", formula=text, sheet=_sheet))
 
@@ -4988,7 +4994,18 @@ class PivotField:
         found = self._find(d)
         if found is None or found[0] != "pages":
             raise ApplicationDefinedError("CurrentPage is only for fields on the Filters area")
-        v = "" if v is None else str(getattr(v, "Name", v))
+        v = "" if v is None else str(getattr(v, "SourceName", None) or getattr(v, "Name", v))
+        if v not in ("", "(All)"):
+            # the item as PivotItems names it (a date as it shows, "2026-01-05") is that item (Excel 16, measured
+            # 2026-12-12, finder f35-2 emptied the report)
+            try:
+                items = list(self.PivotItems())
+            except (YcError, ValueError, TypeError, KeyError):  # (items that can't be listed: the name as given)
+                items = []
+            for it in items:
+                if v.lower() in (str(it.Name).lower(), str(it.SourceName).lower()):
+                    v = it.SourceName
+                    break
         found[1]["page_item"] = "" if v in ("", "(All)") else v
         self._pt._put(d)
 
@@ -5134,7 +5151,13 @@ class PivotField:
         d = self._pt._get()
         if int(v) not in _PIVOT_SHOW:
             raise UnsupportedError(f"Unsupported Calculation: {v}")
-        self._data_entry(d)["show_as"] = _PIVOT_SHOW[int(v)]
+        e = self._data_entry(d)
+        k = _PIVOT_SHOW[int(v)]
+        if k != e.get("show_as", 0):
+            # a percentage shows as 0.00%, the others in General: Excel sets the field's format with the calculation
+            # (Excel 16, measured 2026-12-12, finder f35-8: % of Grand Total showed 0.35, back to Normal 12050.0%)
+            e["number_format"] = "0.00%" if k in (1, 2, 3, 5, 6, 7, 8, 10, 11) else ""
+        e["show_as"] = k
         self._pt._put(d)
 
     @property
@@ -5871,6 +5894,20 @@ def _page_value(v, allowed, what):
     if n not in allowed:
         raise ApplicationDefinedError(f"Unable to set the {what} property of the PageSetup class")
     return n
+
+
+def _wild_re(pattern):
+    """Excel's wildcards (* any text, ? one character, ~ the next one as it is) as a regular expression."""
+    out, i = [], 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "~" and i + 1 < len(pattern):
+            out.append(_re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        out.append(".*" if ch == "*" else "." if ch == "?" else _re.escape(ch))
+        i += 1
+    return "".join(out)
 
 
 def _source_a1(text) -> str:
@@ -8736,7 +8773,46 @@ class Range:
         opts = dict(what=_find_text(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
                     whole=look_at == xlWhole, formulas=look_in == xlFormulas)
         _last_find = dict(what=_find_text(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
+        if look_in == -4144:  # xlNotes (xlComments): the notes' text, as Find and Replace's Look in: Notes (finder f31-8)
+            return self._find_note(opts, After, SearchDirection == xlPrevious)
         return self._find(opts, After, SearchDirection == xlPrevious)
+
+    def _find_note(self, opts, After, previous):
+        """The next cell of the range whose note holds the text, in the search order from After, wrapping round."""
+        want = str(opts["what"])
+        fold = (lambda s: s) if opts["match_case"] else (lambda s: s.lower())
+
+        def hit(text):
+            a, b = fold(str(text or "")), fold(want)
+            if opts["whole"]:
+                return a == b
+            if not any(ch in b for ch in "*?~"):
+                return b in a
+            return bool(_re.search(_wild_re(b), a, _re.S))
+
+        whole_sheet = self._one_cell()
+        cells = []
+        for x in _rq("note.list", sheet=self._sheet):
+            if x.get("threaded"):
+                continue
+            r, c = x["row"], x["col"]
+            if not whole_sheet and not any(a[0] <= r <= a[2] and a[1] <= c <= a[3] for a in self._areas):
+                continue
+            if hit(x.get("text", "")):
+                cells.append((r, c))
+        if not cells:
+            return None
+        key = (lambda rc: rc) if opts["by_rows"] else (lambda rc: (rc[1], rc[0]))
+        cells.sort(key=key)
+        start = After._a[:2] if After is not None else self._areas[0][:2]
+        sk = key(tuple(start))
+        if previous:
+            before = [rc for rc in cells if key(rc) < sk]
+            r, c = (before or cells)[-1]
+        else:
+            after = [rc for rc in cells if key(rc) > sk]
+            r, c = (after or cells)[0]
+        return Range._from(self._sheet, [(r, c, r, c)])
 
     def _one_cell(self):
         """One cell, or one merged cell whole (Excel 16 takes B3:C4 merged as one cell: its Find, Replace and
@@ -9719,6 +9795,13 @@ class Range:
             rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m in ("up", "up_auto"))
             if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
+        # many areas of whole rows (the rows a filter shows, from SpecialCells): asked and deleted in one request each way
+        # (finder f21-2: a request an area took 85 s over 2,000 areas)
+        if len(areas) > 1 and not meets and all(self._shift_mode(a, Shift, False, first) == "rows" for a in areas):
+            rects = [list(a) for a in areas]
+            _rq("range.delete", sheet=self._sheet, rects=rects, mode="rows", check=True)
+            _rq("range.delete", sheet=self._sheet, rects=rects, mode="rows")
+            return
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
@@ -12447,7 +12530,11 @@ class Window:
         return float(_rq("app.window")["cells_height"])
 
     def Close(self, SaveChanges=None, Filename=None, RouteWorkbook=None):  # noqa: N802,N803
-        """Closing the workbook's window closes the workbook (SaveChanges and Filename as Workbook.Close)."""
+        """Closing the active one of the workbook's windows closes that window while another is open (New Window);
+        closing the last closes the workbook (SaveChanges and Filename as Workbook.Close)."""
+        v = _rq("view.get")
+        if v.get("windows", 1) > 1 and v.get("focus_win", 0) and _rq("view.set", close_win=True):
+            return True
         return ActiveWorkbook.Close(SaveChanges, Filename)
 
     @property
@@ -12841,10 +12928,11 @@ class _Windows:
 
     @property
     def Count(self):  # noqa: N802
-        return len(_sheets_info())
+        """The workbook's windows: one, and one more for each New Window (finder f10-12 counted the sheets)."""
+        return int(_rq("view.get").get("windows", 1))
 
     def __iter__(self):
-        return (Window(s["id"]) for s in _sheets_info())
+        return (Window(_active_sheet_id()) for _ in range(self.Count))
 
 
 Windows = _Windows()
@@ -12983,6 +13071,15 @@ class Name:
         return xlNone
 
     def Delete(self):  # noqa: N802
+        # a sheet's Print_Area / Print_Titles: deleting the name clears its print area / titles (Excel; finder f28-1)
+        if self._scope >= 0 and self._n.lower() in ("print_area", "print_titles"):
+            ps = Worksheet(self._scope).PageSetup
+            if self._n.lower() == "print_area":
+                ps.PrintArea = ""
+            else:
+                ps.PrintTitleRows = ""
+                ps.PrintTitleColumns = ""
+            return
         _rq("names.delete", name=self._n, scope=self._scope)
 
 
@@ -13094,6 +13191,12 @@ class _Names:
             r1c1 = True
         if RefersTo is None:
             raise ApplicationDefinedError("Names.Add needs RefersTo")
+        # Print_Area of a sheet is its print area (Excel; finder f28-1: Names.Add("Print_Area", ...) set none)
+        if str(name).lower() == "print_area":
+            ws = Worksheet(scope if scope >= 0 else _active_sheet_id())
+            text = RefersTo.Address() if isinstance(RefersTo, Range) else str(RefersTo).lstrip("=")
+            ws.PageSetup.PrintArea = text.split("!")[-1] if "," not in text else ",".join(x.split("!")[-1] for x in text.split(","))
+            return self(f"{_quote_sheet(ws.Name)}!Print_Area")
         # relative references are relative to the active cell, as in Excel (=Sheet1!A1 with B1 active: the cell left)
         # text without "=" is read as typed into a cell (the engine's ParseInput: "5" is =5, "5%" =0.05), the rest a text
         # constant (feature walk f9-11)
@@ -14066,8 +14169,31 @@ class _ActiveProxy:
 
 
 ActiveSheet = _ActiveProxy(lambda: Application.ActiveSheet)
-ActiveCell = _ActiveProxy(lambda: Application.ActiveCell)
-Selection = _ActiveProxy(lambda: Application.Selection)
+class _GroupedProxy(_ActiveProxy):
+    """ActiveCell and Selection: what a macro writes through them goes to every grouped sheet, as typing does (Excel 16,
+    measured 2026-12-12, finder f19-5: Selection.Value = 5 with three sheets grouped wrote the active sheet only)."""
+
+    _WRITES = ("Value", "Value2", "Formula", "FormulaR1C1", "Formula2", "NumberFormat")
+
+    def __setattr__(self, name, value):
+        target = self._getter()
+        setattr(target, name, value)
+        if name not in self._WRITES or not hasattr(target, "CurrentRegion"):
+            return
+        try:
+            ids = _rq("cells.group_get") or []
+        except Exception:  # noqa: BLE001 - no group to ask about
+            return
+        if len(ids) < 2:
+            return
+        addr, own = target.Address, target.Worksheet._id
+        for sid in ids:
+            if sid != own:
+                setattr(Worksheet(sid).Range(addr), name, value)
+
+
+ActiveCell = _GroupedProxy(lambda: Application.ActiveCell)
+Selection = _GroupedProxy(lambda: Application.Selection)
 ActiveChart = _ActiveProxy(lambda: Application.ActiveChart)
 ActiveWindow = _ActiveProxy(lambda: Window(_rq("view.get")["focus_sheet"]))
 
@@ -14317,6 +14443,10 @@ class _NoteShape:
 
     @property
     def Visible(self):  # noqa: N802
+        # a shown note whose row or column is hidden isn't on the screen: 0 (Excel 16, measured 2026-12-12, finder f31-2)
+        cell = Range._from(self._n._sheet, [(self._n._r, self._n._c, self._n._r, self._n._c)])
+        if cell.EntireRow.Hidden or cell.EntireColumn.Hidden:
+            return 0
         return -1 if self._n.Visible else 0
 
     @Visible.setter
@@ -14634,13 +14764,18 @@ class _Hyperlinks:
             # a web address without a path gets its "/" (Excel 16, measured 2026-12-10: https://example.com is
             # https://example.com/, www.example.com and https://example.com/x?a=1 stay; feature walk f9-17)
             address = str(Address or "")
+            sub = str(SubAddress or "")
+            # an anchor in the address is its SubAddress (Excel 16, measured 2026-12-12, finder f31-7: page.html#q3 is
+            # page.html and q3, shown as "page.html - q3"), as a SubAddress given beside an address shows
+            if "#" in address and not sub:
+                address, sub = address.split("#", 1)
             if _re.match(r"^(https?|ftp)://[^/?#\s]+$", address, _re.I):
                 address += "/"
-            p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=address, sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
+            p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=address, sub_address=sub, tip=str(ScreenTip or ""))
             if TextToDisplay is not None:
                 p["text"] = str(TextToDisplay)
             elif Range._from(Anchor._sheet, [(a[0], a[1], a[0], a[1])]).Value in (None, ""):  # (of several cells the first's)
-                p["text"] = address or str(SubAddress or "")
+                p["text"] = f"{address} - {sub}" if address and sub else address or sub
             _rq("link.set", **p)
         a = Anchor._areas[0]
         return Hyperlink(Anchor._sheet, a[0], a[1])

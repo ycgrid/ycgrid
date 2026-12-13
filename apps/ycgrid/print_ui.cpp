@@ -979,6 +979,11 @@ bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t
   rq.to = to;
   // a sheet laid out into pages shows its page breaks afterwards (Excel 16, measured 2026-12-12, finder f28-8)
   for (const PrintSheetJob& j : jobs) ShowBreaks(s, j.sheet);
+  // nothing to print (an empty sheet, From past the last page): a PDF of one blank page, as Excel writes without an error
+  // (Excel 16, measured 2026-12-12, finder f28-13 raised "There's nothing to print")
+  size_t pages = 0;
+  for (const PrintSheetJob& j : jobs) pages += j.layout.pages.size();
+  if (pages == 0 || static_cast<size_t>(std::max(1, from)) > pages) return PrintBlankPage(rq, MakePrintInfo(s.file_path), err);
   return PrintJobs(*s.snap, jobs, rq, MakePrintInfo(s.file_path), err);
 }
 

@@ -3,10 +3,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/i18n.h"
+#include "model/shape_effects.h"
+#include "model/theme.h"
 
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 struct ZhPair {
@@ -72,4 +75,19 @@ TEST_CASE("The Data tab's Outline group and a border's Outline are two words in 
   CHECK(group == "\xe5\xa4\xa7\xe7\xb6\xb1");
   CHECK(border != group);
   CHECK(std::string_view(TR("Outline##ctx_group")) == "Outline");
+}
+
+TEST_CASE("finder f12-6: the theme colors, theme effects and 3-D rotations read in Chinese in the Chinese UI") {
+  yc::i18n::SetCurrent(yc::i18n::Lang::ZhTW);
+  std::vector<std::string> left;
+  auto check = [&](const std::string& name) {
+    if (name.rfind("Office", 0) == 0) return;  // (Office's own names stay as Excel shows them)
+    if (name == TR(name.c_str())) left.push_back(name);
+  };
+  for (const auto& c : yc::model::BuiltinThemeColors()) check(c.name);
+  for (const auto& e : yc::model::BuiltinThemeEffects()) check(e.name);
+  for (const auto& r : yc::model::Rotations3D()) check(r.name);
+  for (const char* s : {"Offset: Bottom Right", "Perspective: Below", "Relaxed Inset", "Art Deco", "Colored Outline", "Black, Dark 1"}) check(s);
+  yc::i18n::SetCurrent(yc::i18n::Lang::En);
+  CHECK(left.empty());
 }

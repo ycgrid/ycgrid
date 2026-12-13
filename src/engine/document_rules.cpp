@@ -4,12 +4,14 @@
 #include "engine/navigate.h"
 #include "engine/tile_iter.h"
 #include "engine/rule_eval.h"
+#include "model/ref_texts.h"
 
 #include "formula/collate.h"
 #include "formula/datetime.h"
 #include "formula/fn_util.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/parser.h"
 
 #include <algorithm>
 #include <tuple>
@@ -727,10 +729,27 @@ void Document::ClearValidation(uint32_t sheet, const Rect& area) {
     for (const Rect& x : r.ranges) {
       for (const Rect& y : SubtractRect(x, area)) next.push_back(y);
     }
+    // the rule's formulas are written for its first cell: a new first cell gets them rewritten for it, so the cells left
+    // read what they read (Excel 16, measured 2026-12-12, finder f34-11: =E1>0 over D1:D6 with D1:D3 pasted over had D6
+    // read E3)
+    if (!r.ranges.empty() && !next.empty() && (next.front().r0 != r.ranges.front().r0 || next.front().c0 != r.ranges.front().c0)) {
+      RebaseValidation(r, core::CellPos{r.ranges.front().r0, r.ranges.front().c0}, core::CellPos{next.front().r0, next.front().c0});
+    }
     r.ranges = std::move(next);
   }
   v.erase(std::remove_if(v.begin(), v.end(), [](const model::DvRule& r) { return r.ranges.empty(); }), v.end());
   wb_.dirty = true;
+}
+
+void Document::RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to) {
+  model::ForEachDvRefText(r, [&](std::string& text, bool constants_ok) {
+    std::string_view tv = text;
+    const bool eq = !tv.empty() && tv[0] == '=';
+    if (!eq && constants_ok) return;  // (a typed list: Buy,Sell)
+    if (eq) tv.remove_prefix(1);
+    formula::ParseResult pr = formula::Parse(tv, from, this);
+    if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, to, this);
+  });
 }
 
 // ---- AutoFilter ----

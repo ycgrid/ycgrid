@@ -762,7 +762,8 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
           // a copied formula a circular reference keeps uncalculated shows the value it was copied with, not a typed
           // formula's 0 (Excel 16, measured: =$A$1*2 copied beside a cycle shows 10)
           fresh_formulas_.erase(Key(sheet, dr, dc));
-          if (!auto_calc) entered_.push_back(Key(sheet, dr, dc));  // manual calculation: a pasted formula is computed too
+          // manual calculation: a pasted or filled formula shows the value it was copied with until F9, unlike one typed
+          // (Excel 16, measured 2026-12-10, finder f13-2: Fill Down of =A1*2 shows 10 in every cell)
         } else {
           s->SetValue(dr, dc, cc.value);
         }
@@ -1543,10 +1544,20 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     FillFormatsPastLine(sheet, edge, dest, vertical);  // first: a pasted cell is written where it shows another style
     const bool was = syncing_tables_;
     syncing_tables_ = true;
-    if (vertical) {
-      for (uint32_t r = dest.r0; r <= dest.r1; ++r) Paste(sheet, r, rect.c0, line);
-    } else {
-      for (uint32_t c = dest.c0; c <= dest.c1; ++c) Paste(sheet, rect.r0, c, line);
+    {
+      // the readers of the filled lines are marked once, over the fill (finder f21-6: Ctrl+D of 10,000 prices beside
+      // 40,000 formulas reading the column asked the index for all of them at every line, 13.6 s)
+      const bool marks_were = deferred_marks_.on;
+      deferred_marks_.on = true;
+      if (vertical) {
+        for (uint32_t r = dest.r0; r <= dest.r1; ++r) Paste(sheet, r, rect.c0, line);
+      } else {
+        for (uint32_t c = dest.c0; c <= dest.c1; ++c) Paste(sheet, rect.r0, c, line);
+      }
+      deferred_marks_.on = marks_were;
+      if (!marks_were) {
+        for (const auto& [ds, dr] : std::exchange(deferred_marks_.rects, {})) MarkDependentsOf(ds, dr);
+      }
     }
     // whole rows filled down or up take the source row's own style across the row, or lose theirs when it has none (Excel
     // 16, measured 2026-12-10: Rows(1) yellow, Rows(2).FillDown makes G2 and Z2 yellow; a centered Rows(1) filled up from
@@ -3619,6 +3630,22 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
       icons[{ki, line}] = got;
     }
   }
+  // Sort by Color: the color each line shows in the key's cell, a conditional format's over the cell's own (Excel 16,
+  // measured 2026-12-10, feature walk f3-21: a rule's red over 8 and 9 sorted by red put them on top)
+  std::map<std::pair<size_t, uint32_t>, uint32_t> shown_color;  // (key index, line) -> ARGB
+  for (size_t ki = 0; ki < keys.size(); ++ki) {
+    const SortKey& k = keys[ki];
+    if ((k.sort_on != 1 && k.sort_on != 2) || k.col < k0 || k.col > k1) continue;
+    CondFormatEval cf(wb_, sheet);
+    if (cf.Empty()) continue;
+    for (uint32_t line : slots) {
+      const uint32_t r = left_to_right ? k.col : rect.r0 + line, c = left_to_right ? rect.c0 + line : k.col;
+      CfVisual vis;
+      if (!cf.Eval(r, c, &vis)) continue;
+      if (k.sort_on == 1 && vis.has_fill) shown_color[{ki, line}] = vis.fill;
+      if (k.sort_on == 2 && vis.has_font) shown_color[{ki, line}] = vis.font;
+    }
+  }
   // each value key's texts lowered once: the comparison lowered (and copied) both sides every time, and a million
   // rows took four seconds to sort
   std::vector<std::vector<std::string>> lowered(keys.size());
@@ -3647,7 +3674,8 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
         // Sort by Color: the rows with the color on top (on bottom when descending)
         auto has = [&](uint32_t line) {
           const ClipCell& cc = cell(line, j);
-          const uint32_t have = k.sort_on == 1 ? cc.style.fill_color : cc.style.font_color;
+          const auto sc = shown_color.find({ki, line});
+          const uint32_t have = sc != shown_color.end() ? sc->second : k.sort_on == 1 ? cc.style.fill_color : cc.style.font_color;
           const bool none = (have >> 24) == 0, want_none = (k.color >> 24) == 0;
           return none ? want_none : (!want_none && (have & 0xFFFFFF) == (k.color & 0xFFFFFF));
         };
@@ -3838,6 +3866,17 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     for (int e = 0; e < model::kEdgeCount; ++e) cc.style.border[e] = at.border[e];
     cc.has_style = true;
   };
+  struct MarkOnce {  // (the readers of what the lines changed, marked once when the lines are written)
+    Document& d;
+    bool was;
+    ~MarkOnce() {
+      d.deferred_marks_.on = was;
+      if (!was) {
+        for (const auto& [ds, dr] : std::exchange(d.deferred_marks_.rects, {})) d.MarkDependentsOf(ds, dr);
+      }
+    }
+  } mark_once{*this, deferred_marks_.on};
+  deferred_marks_.on = true;
   for (size_t k = 0; k < slots.size(); ++k) {
     if (order[k] == slots[k]) continue;
     ClipData line;

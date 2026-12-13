@@ -7,6 +7,7 @@
 #include "test_helpers.h"
 
 #include "engine/engine.h"
+#include "engine/rule_eval.h"
 #include "formula/numfmt.h"
 
 #include <atomic>
@@ -958,4 +959,112 @@ TEST_CASE("finder f27-2: DATEVALUE and TIMEVALUE read full-width digits") {
   t.d.Recalc();
   CHECK(t.N("A1") == 46027);
   CHECK(std::abs(t.N("A2") - 9.5 / 24) < 1e-9);
+}
+
+TEST_CASE("finder f30-3: Extend data range formats extends a format only to a value of the column's kind") {
+  // Excel 16 (measured by keys 2026-12-12): a number under bold names stays plain, a name under them is bold
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) t.Set(a, "AAPL");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A1:A4"), [](yc::model::Style& x) { x.bold = true; });
+  t.Set("A5", "7");
+  t.d.ExtendList(sh, 4, 0);
+  CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(4, 0)).bold);
+  yctest::Doc u;
+  const uint32_t sh2 = u.sheet();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) u.Set(a, "AAPL");
+  u.d.ModifyStyle(sh2, yctest::Doc::Range("A1:A4"), [](yc::model::Style& x) { x.bold = true; });
+  u.Set("A5", "MSFT");
+  u.d.ExtendList(sh2, 4, 0);
+  CHECK(u.d.wb().styles->Get(u.d.S(sh2)->GetStyle(4, 0)).bold);
+}
+
+TEST_CASE("finder f34-2: a rule over whole columns stays whole when rows go in or out") {
+  // Excel 16 (measured 2026-12-12): Columns("B")'s rule is still $B:$B after Rows(1).Insert
+  for (const uint32_t end : {0xFFFFFFFFu}) {  // (Columns("B") sends the end marker)
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    yc::model::DvRule rule;
+    rule.type = yc::model::DvType::WholeNumber;
+    rule.formula1 = "1";
+    rule.formula2 = "9";
+    t.d.SetValidation(sh, yc::core::Rect{0, 1, end, 1}, rule);
+    t.d.InsertRows(sh, 0, 1);
+    REQUIRE(t.d.S(sh)->validations->size() == 1);
+    const yc::core::Rect r = t.d.S(sh)->validations->front().ranges.front();
+    CHECK(r.r0 == 1);
+    CHECK(r.r1 >= yc::core::kMaxRows - 1);
+    t.d.DeleteRows(sh, 4, 2);
+    CHECK(t.d.S(sh)->validations->front().ranges.front().r1 >= yc::core::kMaxRows - 1);
+  }
+}
+
+TEST_CASE("finder f34-9: a list from more than 10,000 cells takes its later items") {
+  // Excel 16 (measured 2026-12-12): S10001 is in the list
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::vector<yc::core::Value> col;
+  for (int i = 1; i <= 10005; ++i) col.push_back(yc::core::Value::String("S" + std::to_string(i)));
+  t.d.SetValues(sh, yc::core::Rect{0, 7, 10004, 7}, col);
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::List;
+  rule.formula1 = "=$H$1:$H$10005";
+  rule.ranges = {yc::core::Rect::Cell(0, 0)};
+  std::string msg;
+  CHECK(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "S10001", rule, &msg));
+  CHECK_FALSE(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "S20000", rule, &msg));
+}
+
+TEST_CASE("finder f34-4: a dependent list whose parent cell is empty takes any entry") {
+  // Excel 16 (measured 2026-12-12): =INDIRECT(B1) with B1 empty lets x in
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::List;
+  rule.formula1 = "=INDIRECT($B$1)";
+  rule.ranges = {yc::core::Rect::Cell(0, 0)};
+  std::string msg;
+  CHECK(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "x", rule, &msg));
+}
+
+TEST_CASE("finder f34-3: a row inserted at a table's first data row takes the column's rule") {
+  // Excel 16 (measured 2026-12-12): Rows(2).Insert in a table over A1:B4 with a rule on B2:B4 gives B2 the rule
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "k");
+  t.Set("B1", "v");
+  for (const char* a : {"A2", "A3", "A4", "B2", "B3", "B4"}) t.Set(a, "1");
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:B4"), true, "TableStyleMedium2"));
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::WholeNumber;
+  rule.formula1 = "1";
+  rule.formula2 = "9";
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B4"), rule);
+  t.d.InsertRows(sh, 1, 1);
+  CHECK(yc::engine::FindValidation(*t.d.S(sh), 1, 1) != nullptr);
+}
+
+TEST_CASE("finders f34-5, f34-6: a validation rule Excel can't hold is refused before it is made") {
+  using yc::model::DvRule;
+  using yc::model::DvType;
+  using yc::model::CmpOp;
+  auto problem = [](DvType type, CmpOp op, const char* f1, const char* f2) {
+    DvRule r;
+    r.type = type;
+    r.op = op;
+    r.formula1 = f1;
+    r.formula2 = f2;
+    return !yc::engine::DvRuleProblem(r).empty();
+  };
+  CHECK(problem(DvType::List, CmpOp::Between, "", ""));
+  CHECK_FALSE(problem(DvType::List, CmpOp::Between, "BUY,SELL", ""));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Between, "", ""));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Between, "abc", "1"));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::WholeNumber, CmpOp::Greater, "1", ""));
+  CHECK_FALSE(problem(DvType::WholeNumber, CmpOp::Between, "=$H$1", "=$H$2"));
+  CHECK(problem(DvType::TextLength, CmpOp::Greater, "-1", ""));
+  CHECK(problem(DvType::Time, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::Decimal, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::Any, CmpOp::Between, "", ""));
 }

@@ -2714,6 +2714,15 @@ void RenderFrame() {
         tr = !w->Appearing && w->ScrollbarY && !held_y ? tr + 1 : 0;
         if (tr >= 3) g_app.clipped_windows.insert(w->Name);
       }
+      // so does a dialog's page (a tab's contents in a child of its own, "##page") that scrolls: Format Cells' Number page
+      // hid its description under a scroll bar (finder f10-15); the lists on a page scroll, the page doesn't
+      if (w->Active && (w->Flags & ImGuiWindowFlags_ChildWindow) && w->RootWindow && (w->RootWindow->Flags & ImGuiWindowFlags_Modal) &&
+          std::strstr(w->Name, "##page") && !std::strstr(std::strstr(w->Name, "##page") + 6, "/")) {
+        static std::unordered_map<ImGuiID, int> page_run;
+        int& pr = page_run[w->ID];
+        pr = !w->Appearing && w->ScrollbarY ? pr + 1 : 0;
+        if (pr >= 3) g_app.clipped_windows.insert(w->RootWindow->Name);
+      }
       if (!w->Active || !(w->Flags & ImGuiWindowFlags_AlwaysAutoResize) || (w->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip))) continue;
       auto& [last, run] = widths[w->ID];
       run = w->SizeFull.x < last - 0.25f ? run + 1 : 0;

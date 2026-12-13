@@ -307,7 +307,7 @@ void Detail(AppState& s, bool show) {
         (rows ? sv.anc_r : sv.anc_c) = to;
       }
     }
-    return;
+    // (and on to the columns: a cell in a row group and a column group gets both, Excel 16, measured 2026-12-12, finder f36-2)
   }
 }
 
@@ -537,7 +537,11 @@ DataRange FindDataRange(AppState& s) {
   if (af.on && sel.IsCell()) {
     const Rect fr = engine::AutoFilterExtent(*sh, af.range);
     if (fr.Contains(ar, ac) && fr.r1 > fr.r0) {
-      out.rect = fr;
+      // the cell's region when it reaches the filter's header row, that row the header: columns added beside the list
+      // after the filter go with their rows, and a blank row ends it; under a blank row, the filter's range (Excel 16,
+      // measured 2026-12-12 through ExecuteMso, finder f33-3: Px and PnL stayed while the trades moved)
+      const Rect reg = engine::ListRegion(*s.snap->wb.styles, *sh, ar, ac);
+      out.rect = reg.r0 == fr.r0 && reg.c0 <= fr.c0 && reg.c1 >= fr.c1 && reg.r1 > reg.r0 ? reg : fr;
       out.header = true;
       return out;
     }
@@ -1434,6 +1438,8 @@ void DrawDataDialogs(AppState& s) {
 namespace {
 struct ValidationCircle {
   uint32_t sheet, r, c;
+  core::Value v;                       // the value circled
+  const void* rules = nullptr;         // the sheet's validation rules then (a Cow's object: a new one when they change)
 };
 std::vector<ValidationCircle> g_circles;
 uint64_t g_circles_checked = 0;  // the snapshot version the circles were last checked against
@@ -1459,7 +1465,7 @@ int CircleInvalidData(AppState& s, uint32_t sheet_id) {
       for (uint32_t r = w.r0; r <= w.r1 && n < 255; ++r) {
         for (uint32_t c = w.c0; c <= w.c1 && n < 255; ++c) {
           if (!BreaksItsRule(s, *sh, r, c)) continue;
-          g_circles.push_back({sheet_id, r, c});
+          g_circles.push_back({sheet_id, r, c, sh->GetValue(r, c), &*sh->validations});
           ++n;
         }
       }
@@ -1479,12 +1485,23 @@ int ValidationCircleCount(uint32_t sheet_id) {
 
 void DrawValidationCircles(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   if (g_circles.empty() || !s.snap) return;
-  // a value corrected (or its rule removed) loses its circle, as in Excel
-  if (g_circles_checked != s.snap->version) {
+  // a value corrected (or its rule removed) loses its circle, as in Excel: checked again at most twice a second, since
+  // each check reads every circled cell's list (a frame took 353 ms over a 200,000-item list while circles showed,
+  // finder f34-10)
+  static double last_check = -1;
+  if (g_circles_checked != s.snap->version && ImGui::GetTime() - last_check >= 0.5) {
+    last_check = ImGui::GetTime();
     g_circles_checked = s.snap->version;
-    std::erase_if(g_circles, [&](const ValidationCircle& x) {
+    // only a circle whose value or rules changed is checked: each check of a list rule reads its whole list (255
+    // circles over a 20,000-item list took half a second a check, finder f34-10)
+    std::erase_if(g_circles, [&](ValidationCircle& x) {
       const model::Sheet* sh = s.snap->Sheet(x.sheet);
-      return !sh || !BreaksItsRule(s, *sh, x.r, x.c);
+      if (!sh) return true;
+      const core::Value& now = sh->GetValue(x.r, x.c);
+      if (x.rules == &*sh->validations && now == x.v) return false;
+      x.v = now;
+      x.rules = &*sh->validations;
+      return !BreaksItsRule(s, *sh, x.r, x.c);
     });
   }
   const model::Sheet* sh = s.snap->Sheet(sheet_id);

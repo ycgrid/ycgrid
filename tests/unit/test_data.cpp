@@ -823,6 +823,30 @@ TEST_CASE("feature walk f3-21: Filter by Color takes the color a conditional for
   CHECK(s->rows->IsHidden(6));
 }
 
+TEST_CASE("feature walk f3-21: Sort by Color takes the color a conditional format shows") {
+  // Excel 16 (measured 2026-12-10): a rule's red fill over 8 and 9, sorted by red on top, puts 8 and 9 first
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[6] = {"3", "8", "1", "9", "6", "2"};
+  for (uint32_t r = 0; r < 6; ++r) t.d.SetInput(sh, r, 0, vals[r]);
+  yc::model::CfRule cf;
+  cf.type = yc::model::CfType::CellValue;
+  cf.op = yc::model::CmpOp::Greater;
+  cf.formula1 = "7";
+  cf.ranges = {Rect{0, 0, 5, 0}};
+  cf.fmt.fill_color = 0xFFFF0000;
+  cf.fmt.has_fill = true;
+  t.d.AddCondFormat(sh, cf);
+  yc::engine::SortKey k;
+  k.col = 0;
+  k.sort_on = 1;
+  k.color = 0xFFFF0000;
+  t.d.Sort(sh, Rect{0, 0, 5, 0}, {k}, false);
+  CHECK(t.N("A1") == 8);
+  CHECK(t.N("A2") == 9);
+  CHECK(t.N("A3") == 3);
+}
+
 TEST_CASE("feature walk f3-12: a trend fill leaves a blank seed out of the fit and fills the whole line") {
   // Excel 16 (measured 2026-12-10): 1, blank, 3 over A1:A8 is 1 ... 8 (linear), 1, 1.732, 3 ... (growth); -1, 2 by
   // growth keeps them and empties the rest

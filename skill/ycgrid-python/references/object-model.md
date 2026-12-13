@@ -102,7 +102,7 @@ proc.terminate()
 | `Rows`, `Rows(Index)`, `Columns`, `Columns(Index)` | entire rows and columns: `Rows(5)`, `Columns("A:C")`, `Rows.Count` |
 | `Intersect(*Ranges)` | intersection; `None` when there is none (Excel's Nothing) |
 | `Union(*Ranges)` | union (a multi-area Range), tidied as Excel's: an area inside another adds nothing (`Union(A1:A3, A2)` is `$A$1:$A$3`), areas that make one rectangle together join, also when they overlap (`Union(A1, A2)` is `$A$1:$A$2`, `Union(A1:B2, B1:C2)` `$A$1:$C$2`), others stay as they are (`Union(A1:B2, B2:C3)` counts B2 twice); a repeated area, or the area holding the new one, moves to the end (`Union(A1, C3, A1)` is `$C$3,$A$1`, `Union(C4:J7, A3:F9, D4:G4)` `$A$3:$F$9,$C$4:$J$7`) |
-| `Evaluate(Name)` | evaluate a formula or resolve a name, like `Application.Evaluate`; an array result is a `VArray` |
+| `Evaluate(Name)` | evaluate a formula or resolve a name, like `Application.Evaluate`; an array result is a `VArray`; an address, a name of cells or a formula that gives a reference (`OFFSET(...)`, `INDEX(...)`, `INDIRECT(...)`) is the `Range` |
 | `WorksheetFunction` | worksheet functions (§13) |
 | `MsgBox(Prompt, Buttons=vbOKOnly, Title=None)` | message box, returns `vbOK`, `vbYes`, etc. |
 | `InputBox(Prompt, Title=None, Default="")` | input box, returns a string; `""` when cancelled |
@@ -670,7 +670,7 @@ View state (scrolling, selection, zoom) belongs to the UI thread: writes go thro
 | `NewWindow()` | View > New Window: a second window on this workbook |
 | `ActivateNext()` / `ActivatePrevious()` | the next / previous window of View > Switch Windows (Ctrl+F6 / Ctrl+Shift+F6, Ctrl+Tab) |
 | [YC] `Floating` | whether it is a floating sheet window (read/write: setting True is the same as pulling the sheet out) |
-| `Windows(Index)`, `Windows.Count`, `for w in Windows` | collection: one entry each for the sheet window in the main window, floating sheet windows and sheet windows docked in containers. View -> New Window opens more windows on the workbook (Book1:2...), each with its own sheet, selection and scrolling; View -> Split divides a window into panes that scroll on their own (`Window.Split`) |
+| `Windows(Index)`, `Windows.Count`, `for w in Windows` | collection: `Count` is the workbook's windows (one, and one more for each New Window); `ActiveWindow.Close()` on a second window closes that window and keeps the workbook. View -> New Window opens more windows on the workbook (Book1:2...), each with its own sheet, selection and scrolling; View -> Split divides a window into panes that scroll on their own (`Window.Split`) |
 
 Planned, not available yet (P2): `WindowState`, `Caption`, `Left`, `Top`, `Width`, `Height`;
 `ScrollIntoView(Left, Top, Width, Height, Start=True)` raises `UnsupportedError` (use `Range.Show()`).

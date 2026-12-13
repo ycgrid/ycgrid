@@ -1234,8 +1234,10 @@ MV ShapeToMV(uint32_t sheet, const model::ShapeObj& x) {
 void ApplyShape(model::ShapeObj& x, const MV& p) {
   if (const MV* v = p.Get("name"); v && v->t == MV::T::Str) x.name = v->s;
   if (p.Has("kind")) x.kind = static_cast<model::ShapeKind>(std::clamp<int64_t>(p.GetInt("kind"), 0, 8));
-  if (p.Has("left")) x.left = p.GetDouble("left");
-  if (p.Has("top")) x.top = p.GetDouble("top");
+  // a place before the sheet's corner stops at it: Left = -50, IncrementLeft past it, AddTextbox at -20 (Excel 16,
+  // measured 2026-12-12, finder f31-9: the shape went where nobody could click or scroll to it)
+  if (p.Has("left")) x.left = std::max(0.0, p.GetDouble("left"));
+  if (p.Has("top")) x.top = std::max(0.0, p.GetDouble("top"));
   if (p.Has("width")) x.width = std::max(0.0, p.GetDouble("width"));
   if (p.Has("height")) x.height = std::max(0.0, p.GetDouble("height"));
   if (p.Has("placement")) x.placement = PlacementOf(p.GetInt("placement"));
@@ -1884,7 +1886,11 @@ MV PivotToMV(const Document& d, uint32_t sheet, const model::PivotTable& p) {
     std::string err;
     MV caps = MV::Array();
     int64_t page_rows = 0, header_rows = 0, label_cols = 0, body_cols = 0;
-    if (engine::ReadPivotSource(d.wb(), p, &cache, &err)) {
+    if (const Document::PivotBands* b = d.CachedPivotBands(sheet, p.id); b && b->captions.size() == p.data.size()) {
+      for (const auto& c : b->captions) caps.Push(MV::Str(c));
+      o.Set("cube_fields", StrList(b->cube_names));
+      page_rows = b->page_rows, header_rows = b->header_rows, label_cols = b->label_cols, body_cols = b->body_cols;
+    } else if (engine::ReadPivotSource(d.wb(), p, &cache, &err)) {
       for (size_t i = 0; i < p.data.size(); ++i) caps.Push(MV::Str(engine::PivotDataCaption(p, cache, i)));
       o.Set("cube_fields", StrList(cache.cube_names));
       const engine::PivotReport rep = engine::ComputePivot(p, cache);
@@ -2903,7 +2909,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       PrintSheetJob j;  // the pages printing makes (with Comments: At end of sheet, the pages of notes)
       j.ps = *sh->page_setup;
       j.layout = engine::LayoutPages(*sh, j.ps);
-      engine::TrimTrailingBlankPages(*sh, &j.layout);
+      if (!j.ps.has_area) engine::TrimTrailingBlankPages(*sh, &j.layout);  // (a print area set prints whole)
       AddNotesPages(*sh, &j);
       return MV::Int(j.layout.empty ? 0 : static_cast<int64_t>(j.layout.pages.size()));
     });

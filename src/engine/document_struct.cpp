@@ -1321,14 +1321,20 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       *res = m;
       return true;
     }
+    // a range to the sheet's end (whole columns, B:B as a rule's range) runs to it after the shift too: its end marker
+    // moved with the rows wrapped round, and a rule over a whole column shrank to $B$1 when a row went in (Excel 16,
+    // measured 2026-12-12, finder f34-2)
+    // (the end marker only: a range to the sheet's real last row moves with the rows, the sheet growing past them)
+    const int64_t limit = rows ? int64_t{s->row_limit} - 1 : int64_t{core::kMaxCols} - 1;
+    const bool to_end = hi >= int64_t{0xFFFF0000u};
     int64_t a, b;
-    if (!MapSpan(sp, lo, hi, &a, &b)) return false;
+    if (!MapSpan(sp, lo, to_end ? std::max(lo, limit) : hi, &a, &b)) return false;
     if (rows) {
       m.r0 = static_cast<uint32_t>(a);
-      m.r1 = static_cast<uint32_t>(b);
+      if (!to_end) m.r1 = static_cast<uint32_t>(b);
     } else {
       m.c0 = static_cast<uint32_t>(a);
-      m.c1 = static_cast<uint32_t>(b);
+      if (!to_end) m.c1 = static_cast<uint32_t>(b);
     }
     *res = m;
     return true;
@@ -1607,6 +1613,18 @@ namespace {
 // each rule that covers the neighbor there (Excel 16, measured 2026-11-29: a rule on C2:C6 is C2:D6 after column D is
 // inserted, C2:C7 after row 7, C2:D6 after D2:D6 inserted shifted right; column D inserted taking the formats from the
 // right gets none). from, first, count, lo, hi as CopyNeighborFormats below.
+void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi);
+
+// rows inserted at a table's first data row (under its header) take the rules of the data row under them, in the table's
+// columns: above them is the header (Excel 16, measured 2026-12-12, finder f34-3: ListRows.Add(1) and Rows(2).Insert
+// gave the new row no validation)
+void TableTopRowsTakeRules(model::Sheet& s, uint32_t first, uint32_t count) {
+  for (const model::Table& t : *s.tables) {
+    if (!t.header || t.range.r0 + 1 != first || t.range.r1 < first + count) continue;
+    CopyNeighborRules(s, true, first + count, first, count, t.range.c0, t.range.c1);
+  }
+}
+
 void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
   if (count == 0) return;
   const uint32_t last = first + count - 1;
@@ -1786,6 +1804,73 @@ bool Document::RefuseRowsCols(uint32_t sheet, bool rows, bool insert, uint32_t a
   return rows && RefuseTableHeaderDelete(sheet, at, at + count - 1, 0, core::kMaxCols - 1);
 }
 
+void Document::ObjectsFollowLines(uint32_t sheet, bool rows, double p0, double p1, bool insert) {
+  // Move and size with cells: an object at or past the lines moves, one across them grows or shrinks; Move: it moves with
+  // its top-left cell; Don't move or size: it stays (Excel 16, measured 2026-12-12: a chart under rows inserted above it
+  // moved down; finder f11-1 left it over other cells)
+  const double h = p1 - p0;
+  Sheet* s = M(sheet);
+  if (!s || h <= 0 || s->chart_sheet) return;
+  auto follow = [&](double& pos, double& size, model::Placement pl) {
+    if (pl != model::Placement::MoveAndSize && pl != model::Placement::Move) return false;
+    const double a = pos, b = pos + size;
+    if (insert) {
+      if (a >= p0 - 1e-6) {
+        pos += h;
+        return true;
+      }
+      if (b > p0 + 1e-6 && pl == model::Placement::MoveAndSize) {
+        size += h;
+        return true;
+      }
+      return false;
+    }
+    if (a >= p1 - 1e-6) {
+      pos -= h;
+      return true;
+    }
+    if (b <= p0 + 1e-6) return false;
+    const double cut = std::min(b, p1) - std::max(a, p0);  // its part in the deleted lines
+    if (a >= p0) pos = p0;
+    if (pl == model::Placement::MoveAndSize) size = std::max(0.0, size - cut);
+    return true;
+  };
+  std::vector<std::pair<uint32_t, double>> chart_moves;  // the shapes drawn on a chart move with it
+  if (!s->charts->empty()) {
+    auto v = *s->charts;
+    bool any = false;
+    for (auto& o : v) {
+      const double before = rows ? o.top : o.left;
+      if (!follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement)) continue;
+      any = true;
+      if ((rows ? o.top : o.left) != before) chart_moves.emplace_back(o.id, (rows ? o.top : o.left) - before);
+    }
+    if (any) s->charts.mut() = std::move(v);
+  }
+  if (!s->controls->empty()) {
+    auto v = *s->controls;
+    bool any = false;
+    for (auto& o : v) any = follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement) || any;
+    if (any) s->controls.mut() = std::move(v);
+  }
+  if (!s->shapes->empty()) {
+    auto v = *s->shapes;
+    bool any = false;
+    for (auto& o : v) {
+      if (o.on_chart) {
+        for (const auto& m : chart_moves) {
+          if (m.first != o.on_chart) continue;
+          (rows ? o.top : o.left) += m.second;
+          any = true;
+        }
+        continue;
+      }
+      any = follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement) || any;
+    }
+    if (any) s->shapes.mut() = std::move(v);
+  }
+}
+
 void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin) {
   if (RefuseRowsCols(sheet, true, true, at, count) || count == 0) return;
   RecordStruct(StructOp{StructOp::InsertRows, S(sheet)->name, at, count});
@@ -1800,8 +1885,10 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
     }
     CopyNeighborFormats(*s, wb_.styles.mut(), true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
+    TableTopRowsTakeRules(*s, at, count);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
   }
+  if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, true, os->rows->Offset(at) * 0.75, os->rows->Offset(int64_t{at} + count) * 0.75, true);
   FillCalculatedColumns(sheet, at, count);
   changes_.push_back(CellChange{sheet, Rect{at, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
@@ -1906,7 +1993,9 @@ void Document::DeleteRows(uint32_t sheet, uint32_t at, uint32_t count) {
     }
   }
   NoteStructural();
+  const double del0 = S(sheet)->rows->Offset(at) * 0.75, del1 = S(sheet)->rows->Offset(int64_t{at} + count) * 0.75;
   AdjustFormulas(sheet, true, at, -static_cast<int64_t>(count), nullptr);
+  ObjectsFollowLines(sheet, true, del0, del1, false);
   changes_.push_back(CellChange{sheet, Rect{at, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1925,6 +2014,7 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
   }
+  if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, false, os->cols->Offset(at) * 0.75, os->cols->Offset(int64_t{at} + count) * 0.75, true);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1933,7 +2023,9 @@ void Document::DeleteCols(uint32_t sheet, uint32_t at, uint32_t count) {
   if (RefuseRowsCols(sheet, false, false, at, count) || count == 0) return;
   RecordStruct(StructOp{StructOp::DeleteCols, S(sheet)->name, at, count});
   NoteStructural();
+  const double del0 = S(sheet)->cols->Offset(at) * 0.75, del1 = S(sheet)->cols->Offset(int64_t{at} + count) * 0.75;
   AdjustFormulas(sheet, false, at, -static_cast<int64_t>(count), nullptr);
+  ObjectsFollowLines(sheet, false, del0, del1, false);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1996,6 +2088,7 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
       CopyNeighborRules(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
                         shift_down ? rect.c1 : rect.r1);
     }
+    if (shift_down) TableTopRowsTakeRules(*s, rect.r0, n);
   }
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;

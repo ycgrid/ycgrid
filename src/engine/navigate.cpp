@@ -265,6 +265,20 @@ bool HasStructuredRef(std::string_view v) {
   return found;
 }
 
+bool Has3DRef(std::string_view v, const formula::SheetResolver* sheets) {
+  if (v.find(':') == std::string_view::npos || v.find('!') == std::string_view::npos) return false;
+  if (!v.empty() && v.front() == '=') v.remove_prefix(1);
+  const formula::ParseResult pr = formula::Parse(v, core::CellPos{0, 0}, sheets);
+  if (!pr.ok) return false;
+  bool found = false;
+  std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
+    if (n.kind == formula::NK::Ref && n.ref.sheet2 != -1) found = true;
+    for (const auto& k : n.kids) walk(k);
+  };
+  walk(pr.root);
+  return found;
+}
+
 std::string AutoLinkAddress(std::string_view t) {
   if (t.empty() || t.size() > 2000 || t.find_first_of(" \t\r\n") != std::string_view::npos) return {};
   // a formula is no address: =[@Qty], pointed at in a table, became a mail link (key_diff seed 7910)

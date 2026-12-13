@@ -467,7 +467,7 @@ void RegisterStyleCommands(AppState& s) {
   const auto& colors = model::BuiltinThemeColors();
   for (size_t i = 0; i < colors.size(); ++i) {
     const std::string id = "ThemeColors" + std::to_string(i);
-    R.Add(make(id.c_str(), colors[i].name.c_str())).execute = [set_theme, i](ui::Command&) {
+    R.Add(make(id.c_str(), TR(colors[i].name.c_str()))).execute = [set_theme, i](ui::Command&) {
       set_theme([i](model::Theme& t) {
         t.colors = model::BuiltinThemeColors()[i].colors;
         t.colors_name = model::BuiltinThemeColors()[i].name;

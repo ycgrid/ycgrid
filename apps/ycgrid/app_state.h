@@ -258,6 +258,7 @@ struct AppState {
   std::vector<Deferred> deferred;
   bool running_deferred = false;
   bool in_request = false;  // a Python request runs (PythonBridge::OnUi): it waits for its answer, nothing is put off
+  bool command_request = false;  // ... and it is ui.command, a person's command: its step keeps the selection
   // Excel's circular reference warning: after an entry (or opening a file) the next settled snapshot is checked; the
   // message shows once per workbook (CheckCircularWarning, each frame)
   bool circ_check = false, circ_warned = false;

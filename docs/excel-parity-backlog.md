@@ -129,6 +129,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- Shape.Duplicate names the copy as a new shape (Oval 2) where Excel 16 gives it the original's name, two shapes then
+  sharing it (measured 2026-12-12, finder f31-5): Shapes("Oval 1") and every other lookup by name would find one of two.
+- Delete Sheet is an Undo step, and Undo of Insert Sheet can be redone: Excel 16 can't undo a deleted sheet and
+  empties its undo list (measured 2026-12-12, finder f30-10). YCGrid's Undo brings the sheet back with the formulas and
+  names that pointed at it, and a sheet deleted by mistake is worse than an undo list that remembers more.
 - A sheet protected with `UserInterfaceOnly:=True` lets a macro do everything it lets a macro write: ClearContents of
   locked cells, Merge, notes, hyperlinks, shapes, charts and a PivotTable refresh, where Excel 16 raises for each of
   these (and takes `Value = ""` and Clear; measured 2026-12-12, finder f26-4). The leniency never breaks a macro written
@@ -487,6 +492,170 @@ find 12345678901 in a column too narrow to show more than `1.23E+10`).
 Each with its reason. Don't list these as missing again. Members of Excel's object model (and so the File > Options
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
+
+- A table over all of an AutoFilter list's header row but fewer of its rows, or starting a row above it (decided 2026-12-13,
+  feature walk f1-26): Excel refused both in the walk, while a measurement over a filter set on whole rows took such a
+  table over (`test_fuzz_found.cpp`). YCGrid keeps the measured rule (a table over part of the list's columns is
+  refused, one over all of them takes the filter over) until one fresh Excel settles the rows.
+- VSTACK, HSTACK and TOCOL over a 3-D reference, and TRIMMEAN, PERCENTRANK and FREQUENCY given one (decided 2026-12-13,
+  finder f32-1): the stacking functions read the first sheet and the others refuse with #REF!. A day sheet's block is
+  stacked by naming each sheet (VSTACK(Jan!A2:C9,Feb!A2:C9)); SUM, COUNT and the other aggregates over 3-D references
+  match Excel.
+- A PivotTable calculated field that uses another calculated field (decided 2026-12-13, finder f18-33) is refused; its
+  formula written with the source fields (=Notional/Vol as =Qty*Px/Vol) gives the same values.
+- Changing the Normal style through `Styles("Normal")` (decided 2026-12-13, feature walk f7-16): cells without formats of
+  their own keep the workbook's defaults; File > Options' standard font and size are YCGrid's Normal font. A number
+  format or italic for every plain cell would be a second default style in every read of a cell.
+- A sheet AutoFilter set beside a filtered table (decided 2026-12-13, feature walk f8-18) keeps the rows the table's filter
+  hides hidden; Excel shows the rows the new filter passes. Two filters over the same rows is a layout people avoid.
+- A PivotTable over a defined name (decided 2026-12-13, feature walk f11-21): a plain name is read as its address and a
+  dynamic one (OFFSET) refused. A table as the source grows with its rows on every refresh, as in Excel, and is the way
+  a growing source is made.
+- Cells inserted (shifted down) inside an AutoFilter list without criteria (decided 2026-12-13, feature walk f10-19): a
+  measurement of 2026-11-21 (`RefuseFilterShift`) had Excel 16 refuse them and the walk had it insert; until a fresh
+  Excel settles it YCGrid keeps the first measurement. Whole rows go in, as in both.
+- A right-click a few pixels inside a selected chart's edge (decided 2026-12-13, feature walk f10-2) reaches the cell
+  behind the chart's resize border; the chart's menu opens a little further inside.
+- Validation rules over cells that move (decided 2026-12-13, finders f34-7, f34-8): a cut of the cells a rule reads with
+  relative references, and a deletion that moves the rule's own cell into the cell it reads. The rule's fixed
+  references follow both, as every rule's; the relative ones are read from the rule's cells, as they are written.
+- PivotTable calculated items in a row field and a column field at once (decided 2026-12-13, finder f35-4): the cell
+  where they meet and the totals through it differ from Excel. A calculated item on one axis, as people make them,
+  matches.
+- GETPIVOTDATA's #REF! for a page field left at (All) and for a field named by its source name after its caption was
+  changed (decided 2026-12-13, finder f35-3): YCGrid answers with the value Excel would show for the field's caption.
+- The PivotTable Fields pane floats over the sheet (decided 2026-12-13, finder f35-11): a person docks it where it
+  suits the layout, as every pane of YCGrid; Excel docks it at the right.
+- A chart's date category axis read through the object model (MinimumScale, MaximumScale, MajorUnit, BaseUnit; decided
+  2026-12-13, feature walk f3-22) reads the defaults; the axis is drawn by Excel's rules and set through them.
+- The built-in theme names (Facet, Ion, Retrospect, Slice, Wisp, Integral, Gray; decided 2026-12-13, feature walk f12-6)
+  stay in English in the Chinese UI; their colors, effects and the shape galleries are translated.
+- `WorksheetFunction.Index(rng, n)` gives the value (decided 2026-12-13, finder f18-4); `Evaluate` of a reference, a name
+  or OFFSET / INDEX / INDIRECT gives the Range, as in Excel.
+- Sort A to Z's header guess beyond the measured rules (decided 2026-12-13, feature walks f1-29, f4-7, f4-19, f33-4): a
+  title line right above the headers, a first row told apart only by its alignment, borders, size or rotation, a first row
+  with a blank, and a second row in capitals. Excel's guess there has no rule that fits its answers; the Sort dialog's
+  "My data has headers", or the list selected with its headers, sorts as asked in both.
+- Sort's "numbers stored as text sorted as numbers" (`DataOption:=xlSortTextAsNumbers`, decided 2026-12-13, finder f33-2):
+  YCGrid's imports and typing store numbers as numbers; text that looks like a number sorts as text.
+- Rows that fit their contents after a sort (decided 2026-12-13, finder f33-7): a sort moves cells, not row heights;
+  AutoFit Row Height after it fits them, as Excel does by itself.
+- Reapply in a table with a filter of its own beside a filtered list (decided 2026-12-13, finder f33-6) reapplies both
+  filters; Clear acts on the table's alone, as in Excel.
+- Rows inserted into a table after a cell of a calculated column was cleared (decided 2026-12-13, feature walk f17-24) get
+  no formula where Excel still fills them; Ctrl+D or the column's AutoCorrect fills them.
+- A chart's SeriesCollection with a hidden column's series (decided 2026-12-13, finder f29-13): the series leaves the
+  legend and plots nothing, as in Excel, and stays in SeriesCollection (Excel lists it in FullSeriesCollection only).
+- Validation lists Excel refuses as a source (decided 2026-12-13, finder f34-6): a two-dimensional range, an array
+  constant, a text or number formula and `UNIQUE(...)` are taken as sources; the limits Excel refuses (fractions of a
+  whole number, negative lengths and dates, a day or more of time, empty boxes) are refused as in Excel.
+- Lists that hold merged cells, as guessed by the commands that find a list (decided 2026-12-13, feature walks f1-4,
+  f8-39, f8-40, f8-43, f9-28, f9-34): SpecialCells' areas over a list with a merged cell, AutoFilter from the cell above a
+  list ending in a merged cell or beside a merged whole column, ListObjects.Add()'s header guess with a merged first
+  data row or one sticking out, and Subtotal past rows a merged cell adds. A list people filter, sort and total holds no
+  merged cells; the commands work on such a list when it is selected.
+- A selection that code merges stays grown to the merged cell (decided 2026-12-13, feature walks f2-23, f9-40): YCGrid
+  keeps a selection over a merged cell as the whole merged cell, the shape every key and command reads (the lessons
+  under "The sheet"); a macro that merges and then deletes `Selection.EntireRow` selects what it deletes first.
+- Subtotal lists edited by later commands (decided 2026-12-13, feature walks f1-1, f1-2): a second Subtotal kept beside
+  the first over a range that stops above its Grand Total, and Range.Sort over part of a Subtotal list. Remove All and
+  Subtotal again over the list, as people do, give Excel's result.
+- Fill and sort edge cases (decided 2026-12-13, feature walks f1-10, f4-10, f4-14, f4-22, f4-24): Fill Right over the
+  whole sheet with merged whole columns (refused past 20,000,000 cells, as every such fill), the selection Fill >
+  Justify leaves, Insert Sheet Rows over two cells of a table, a sort of a filtered list with grouped rows and a sort
+  from one cell of a list merged across.
+- A border drawn by a neighbor shown on both sides of a row or column inserted between them (decided 2026-12-13,
+  feature walk f4-21): YCGrid keeps a line on one cell; the lines the inserted lines copy are their neighbors' own.
+- Keys in rare places (decided 2026-12-13, feature walks f5-4, f5-9, f5-10, f17-28, f17-35): Enter after End, Down into
+  a merged cell or after pointing Up into a merged title row, Ctrl+Enter from a totals row or over a whole column
+  through a table with one, and Ctrl+Shift+Home from a selection that reaches the frozen column.
+- A circular formula typed into a table's calculated column (decided 2026-12-13, feature walk f5-16) shows the cell's
+  old value in the column, where Excel shows 0: the circular reference warning names the cell either way.
+- Partly formatted numbers (`Characters(...).Font` on a number, decided 2026-12-13, feature walk f7-22): a number has one
+  font in Excel; YCGrid keeps runs a script set. Typing and Format Cells give the whole cell the font in both.
+- Filters re-applied to rows edited since (decided 2026-12-13, feature walk f8-6): setting a criterion on another column
+  filters every column again in YCGrid; Excel leaves rows edited out of an earlier criterion shown until Reapply. Showing
+  what the criteria say is the safer reading for a trader.
+- Consolidate into a destination of several cells (decided 2026-12-13, feature walk f8-16) writes the whole result from
+  its first cell; Excel cuts it to the destination's rows. Consolidate is given one cell in practice.
+- Sort Options' phonetic order for Chinese (`xlPinYin`, decided 2026-12-13, feature walk f8-38): it needs Windows'
+  Zhuyin collation keys in the sort; YCGrid sorts Chinese by the stroke order every other comparison uses.
+- An allowed edit range over several areas (decided 2026-12-13, feature walk f9-24) keeps its first area; a range is one
+  block, and a second block is a second range with its own title.
+- Chart and series changes Excel allows and YCGrid refuses or reads otherwise (decided 2026-12-13, feature walks f11-5,
+  f29-9, f29-11): a Bar or Pie series inside a column chart, DataLabel.Text with the label's format and series name, and
+  a title or legend turned off and on again starting afresh. The chart draws its labels and titles as Excel's.
+- PivotTable members few use (decided 2026-12-13, feature walks f11-8, f18-7, f18-8, f18-22, f18-23, f19-11, f35-5,
+  f35-6, f35-9): Range.Group of a report's date labels (PivotField.Group groups them), NumberFormat of a row field,
+  ShowPages' placement, moving the Values field, a single custom subtotal's place, refusing Average with a calculated
+  item, a value filter beside a label filter on one field, and DataRange with two data fields and a column field.
+- Grouped small reads (decided 2026-12-13, feature walks f18-21, f18-26, f19-10): reads a macro rarely makes that differ
+  in a detail and change nothing on screen.
+- A whole table copied pastes plain cells (decided 2026-12-13, feature walk f18-11); Format as Table on the pasted
+  cells makes the table, where Excel makes `Px_4` by itself.
+- ODDFPRICE / ODDFYIELD with a long first coupon period and ODDLPRICE / ODDLYIELD with basis 1-3 (decided 2026-12-13,
+  feature walk f18-13): odd-period bond pricing follows Excel's undocumented day counts there; the regular coupon
+  functions (PRICE, YIELD, ACCRINT) match.
+- AutoFilter on an empty selection over data in its columns (decided 2026-12-13, feature walk f18-32) is refused; a
+  cell of the list, as people select, filters it.
+- What follows a cut, a sort or a deletion among the what-if tools and sparklines (decided 2026-12-13, feature walks
+  f23-8, f23-10, f23-11): a sparkline whose data is deleted, a data table's input cell and a scenario's changing cells
+  after a cut. A model is set up again after it is moved.
+- Worksheet.Shapes without the notes (decided 2026-12-13, feature walk f31-3): notes are `Comments`, and a macro deletes
+  them with `Cells.ClearComments`; listing them among shapes would make every shape loop meet them.
+- Manual calculation with Shift+F9 on one sheet before F9 (decided 2026-12-13, feature walk f32-4): the summary's chain
+  catches up at the next F9 or edit; F9 alone, as people use it, calculates everything.
+- A name qualified by a sheet without its own name (`=Dx!RateW` reading the workbook's, decided 2026-12-13, feature walk
+  f32-7) follows a sheet-level name added later; Excel rewrites the text as `=Book1!RateW`.
+- Pointing at a table cell, then Ctrl+clicking another (decided 2026-12-13, feature walk f17-26) keeps the first as a
+  structured reference; both read the same cells.
+- Formats and row commands beside a filtered table (decided 2026-12-13, feature walk f17-34) skip the rows its filter
+  hides, as for the sheet's AutoFilter: a person's command acts on the rows they see.
+- Rare edge cases of AutoSum (decided 2026-12-13, feature walks f4-18, f4-20, f5-1, f5-2, f5-5, f5-6): AutoSum pressed
+  again over a block that already has Average / Max / Count totals under it, a second press that rewrites row totals as
+  Excel's shorter ranges, a row total beside one that sums its own empty neighbor, a SUM in a header row's totals column
+  over whole rows, a merged cell's second column in the selection and a self-referencing SUM above a whole column. Each
+  is a second press or a sheet laid out against AutoSum's guess; the totals people make with one press over a list or
+  a block match Excel's (measured), and these would each need another branch of the proposal rules.
+- Reads of formats that never change what a cell shows (decided 2026-12-13, feature walks f2-3, f2-24, f7-8, f7-10):
+  `xlCenterAcrossSelection` read on a merged cell, `Font.ColorIndex` of an automatic color (1), the theme members of a
+  plain color (None), the Borders collection's and the diagonals' reads over several cells. A macro sets these and reads
+  back what it set in both; the cells look the same.
+- Formats of whole lines through operations on the whole sheet (decided 2026-12-13, feature walks f1-6, f1-8): Merge of
+  whole columns or the whole sheet gives the first value cell's formats only to the merged cell's first cell, and
+  `Cells.Delete` keeps the rows' own formats. Nobody merges whole columns or deletes the whole sheet's cells in a working
+  sheet; each would need the line styles rewritten in a path of its own.
+- A table made without headers copies no conditional format into its new header row, and an emptied header is
+  Column1 rather than the number after its neighbour's (decided 2026-12-13, feature walks f1-17, f8-13): the header is
+  text a person renames at once; the rules and formulas keep reading the data.
+- Remove Duplicates moving a list's bottom border up with its last row (decided 2026-12-13, feature walk f1-32): Excel
+  drops the border; a border drawn under a list is redrawn by a person after the list shrinks either way.
+- A PivotTable's cells read through `Interior.Color` / `Font.Bold` give the report's style (decided 2026-12-13, feature walk
+  f1-33): Excel gives the cells' own formats (white, not bold) under the style it draws; YCGrid reads what is drawn,
+  which is what a person sees.
+- PivotTable details of order and labels (decided 2026-12-13, feature walks f3-10, f11-9, f11-12, f11-13, f35-7): dates
+  mixed with TRUE or errors in one row field, the last Days group's label running past the field's end, new items a
+  refresh brings sorted in among the old ones (Excel appends them until a sort), two page fields' stacking order and
+  "(Multiple Items)" for one item left, and the per-field LayoutForm / LayoutCompactRow mix. The values are right in
+  every case; the report's form set for the whole report (Compact, Outline, Tabular) is Excel's.
+- Buddhist-era year codes (`bb`, `bbbb`) and the calendar prefixes `B1` / `B2` (decided 2026-12-13, feature walk f7-20):
+  a Thai calendar format; YCGrid's dates are Gregorian and the Republic of China year (`e`, `[$-zh-TW]`) is supported.
+- `ActiveWindow.ScrollRow` after rows are inserted in frozen rows or hidden around it (decided 2026-12-13, feature walk
+  f9-43): Excel moves the scroll position by the lines; YCGrid keeps the row shown at the top. What a person sees stays
+  put, which is what they were looking at.
+- Chart details after a change of the data and small chart reads (decided 2026-12-13, feature walks f11-6, f11-17, f11-22):
+  the title and legend after PlotBy or SetSourceData, a pie of two series titled "Chart Title", the category name in
+  data labels, the automatic title after a series is renamed, a date axis' automatic scale and format,
+  Trendline.DataLabel, and the series Excel guesses for a square block in a stock or bar-of-pie chart. A person sets the
+  title, legend and series in the chart's panes in both, and the series of the charts people insert over a price table
+  match Excel's (measured).
+- Ctrl+Z of a fill-handle double-click selects the filled cells (decided 2026-12-13, feature walk f30-8): Excel selects the
+  source again; the cells and the undo itself are the same.
+- Hide Detail / Show Detail over a selection of several rows (decided 2026-12-13, finder f36-1) acts on the active cell's
+  group, as from one cell; a person collapses the outline with its level buttons, which match Excel.
+- Auto Outline beyond plain totals (decided 2026-12-13, finders f36-4, f36-5): a total that leaves out a row next to it,
+  total rows whose formulas differ, and Automatic styles (RowLevel_1 bold, RowLevel_2 italic). Group and Subtotal, which
+  people use to outline a list, match Excel; Auto Outline's guesses over hand-made totals would be a second rule set.
 
 - Protecting a sheet's drawing objects or scenarios without its cells (`Worksheet.Protect(Contents:=False)`, decided
   2026-12-12, feature walk f9-2): YCGrid leaves the sheet unprotected there, so the cells take writes as in Excel 16, and its

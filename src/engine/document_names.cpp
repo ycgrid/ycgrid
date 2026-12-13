@@ -336,6 +336,12 @@ bool Document::ResolveNameRef(std::string_view name, uint32_t current_sheet, uin
   }
   const NameDef* n = FindName(nm, cur);
   if (!n) {
+    // the sheet's print area is its name Print_Area (Excel; finder f28-1: Range("Print_Area") raised)
+    if (const Sheet* ps = S(cur); ps && Lower(std::string(nm)) == "print_area" && ps->page_setup->has_area) {
+      *sheet = cur;
+      *rect = ps->page_setup->area;
+      return true;
+    }
     if (error) *error = TR("Name not found: \"") + std::string(nm) + TR("\".");
     return false;
   }

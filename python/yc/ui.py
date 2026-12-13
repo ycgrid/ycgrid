@@ -213,8 +213,10 @@ def screenshot(path: Optional[str] = None, target: str = "window", address: Opti
     return _rq("ui.screenshot", **p)
 
 
-def _series_values(text: str) -> tuple:
-    """A series' values from the text that holds them: a range ("Sheet1!$B$2:$B$5"), an array ("{1,2,3}") or a name."""
+def _series_values(text: str, visible_only: bool = False) -> tuple:
+    """A series' values from the text that holds them: a range ("Sheet1!$B$2:$B$5"), an array ("{1,2,3}") or a name.
+    visible_only: the cells the chart plots, without hidden or filtered rows and columns (Excel 16, measured 2026-12-12,
+    finder f11-4: Values and Points.Count counted the hidden rows)."""
     from . import excel
 
     text = (text or "").lstrip("=")
@@ -224,7 +226,20 @@ def _series_values(text: str) -> tuple:
         if text.startswith("{"):
             v = excel.Evaluate(text)
         else:
-            v = excel.Range(text).Value2
+            rng = excel.Range(text)
+            visible_only = visible_only and rng.Count > 1  # (SpecialCells of one cell reads the whole sheet, as Excel's)
+            if visible_only:
+                try:
+                    shown = rng.SpecialCells(12)  # xlCellTypeVisible
+                except Exception:  # noqa: BLE001 - nothing shown
+                    return ()
+            if visible_only and shown.Count != rng.Count:
+                out = []
+                for area in shown.Areas:
+                    av = area.Value2
+                    out.extend(x for row in av for x in (row if isinstance(row, list) else [row])) if isinstance(av, list) else out.append(av)
+                return tuple(out)
+            v = rng.Value2
     except Exception:  # noqa: BLE001  (a reference to a deleted sheet: no values, as Excel's #REF! series)
         return ()
     if isinstance(v, list):
@@ -1701,7 +1716,24 @@ class _LegendEntries:
             n = Series(self._c, cs).Points().Count
             hidden = {q.get("index") for q in self._c._get()["series"][cs].get("points", []) if q.get("legend_hidden")}
             return [(cs, k) for k in range(n) if k not in hidden]
-        return [(i, None) for i, se in enumerate(self._c._get()["series"]) if not se.get("filtered") and not se.get("legend_hidden")]
+        d = self._c._get()
+        return [(i, None) for i, se in enumerate(d["series"]) if not se.get("filtered") and not se.get("legend_hidden")
+                and not self._cells_hidden(d, se)]
+
+    @staticmethod
+    def _cells_hidden(d, se):
+        """A series whose value cells are all hidden (its column hidden) has no legend entry while the chart plots visible
+        cells only (Excel 16, measured 2026-12-12, finder f29-13)."""
+        text = se.get("values") or ""
+        if not d.get("plot_visible_only", True) or not text.startswith("=") and "!" not in text or text.startswith("{"):
+            return False
+        from . import excel
+
+        try:
+            rng = excel.Range(text.lstrip("="))
+            return rng.EntireColumn.Hidden is True or rng.EntireRow.Hidden is True
+        except Exception:  # noqa: BLE001 - a range that no longer resolves: shown as before
+            return False
 
     @property
     def Count(self):  # noqa: N802
@@ -2002,11 +2034,76 @@ class _TitleParagraph:
     Alignment = property(lambda self: 2, lambda self, v: None)
 
 
+class _TakenColor:
+    """The color of a line YCGrid draws in its own color: what a macro sets is taken (finder f29-6: recorded macros that
+    color gridlines or a trendline stopped there), and reads back as set on this object."""
+
+    def __init__(self, rgb=0xD9D9D9):
+        self.RGB = rgb
+        self.ObjectThemeColor = 0
+        self.SchemeColor = 0
+        self.TintAndShade = 0.0
+        self.Brightness = 0.0
+
+
+class _TakenLine:
+    """Gridlines.Border / Format.Line, Trendline.Border / Format.Line: Visible = False (or LineStyle = xlNone) takes the
+    line away where YCGrid can; color, weight and dash are taken (finder f29-6)."""
+
+    def __init__(self, hide=None, rgb=0xD9D9D9):
+        self._hide = hide
+        self.Color = rgb
+        self.ColorIndex = -4105
+        self.Weight = 0.75
+        self.DashStyle = 1
+        self.Transparency = 0.0
+        self.ForeColor = _TakenColor(rgb)
+        self.BackColor = _TakenColor(0xFFFFFF)
+        self._style = 1
+
+    @property
+    def Visible(self):  # noqa: N802
+        return -1
+
+    @Visible.setter
+    def Visible(self, v):  # noqa: N802
+        if not v and v is not None and self._hide:
+            self._hide()
+
+    @property
+    def LineStyle(self):  # noqa: N802
+        return self._style
+
+    @LineStyle.setter
+    def LineStyle(self, v):  # noqa: N802
+        if int(v) == -4142 and self._hide:
+            self._hide()
+        self._style = int(v)
+
+
+class _TakenFormat:
+    def __init__(self, line):
+        self._line = line
+
+    @property
+    def Line(self):  # noqa: N802
+        return self._line
+
+
 class _Gridlines:
-    """Axis.MajorGridlines / MinorGridlines: Select() (Format Major / Minor Gridlines), Delete()."""
+    """Axis.MajorGridlines / MinorGridlines: Select() (Format Major / Minor Gridlines), Delete(); Format.Line and Border
+    take a macro's color and weight, and Visible = False deletes them."""
 
     def __init__(self, axis, minor=False):
         self._a, self._minor = axis, minor
+
+    @property
+    def Format(self):  # noqa: N802
+        return _TakenFormat(_TakenLine(self.Delete))
+
+    @property
+    def Border(self):  # noqa: N802
+        return _TakenLine(self.Delete)
 
     def Select(self):  # noqa: N802
         _select_elem(self._a._c, _ELEM_MINOR_GRIDLINES if self._minor else _ELEM_GRIDLINES)
@@ -2504,7 +2601,7 @@ class Series:
     @property
     def Values(self):  # noqa: N802
         """The series' values, as Excel gives them (a tuple; dates as serial numbers). Its range is in Formula."""
-        return _series_values(self._get()["values"])
+        return _series_values(self._get()["values"], self._c._get().get("plot_visible_only", True))
 
     @Values.setter
     def Values(self, v):  # noqa: N802
@@ -2516,7 +2613,7 @@ class Series:
     @property
     def XValues(self):  # noqa: N802
         """The category (X) values (a tuple; empty when the chart numbers the points 1, 2, 3...)."""
-        return _series_values(self._get()["x_values"])
+        return _series_values(self._get()["x_values"], self._c._get().get("plot_visible_only", True))
 
     @XValues.setter
     def XValues(self, v):  # noqa: N802
@@ -3535,6 +3632,14 @@ class Trendline:
             raise SubscriptOutOfRangeError("The trendline no longer exists")
         return more[self._k - 2]
 
+    @property
+    def Format(self):  # noqa: N802
+        return _TakenFormat(_TakenLine(self.Delete, 0x4472C4))
+
+    @property
+    def Border(self):  # noqa: N802
+        return _TakenLine(self.Delete, 0x4472C4)
+
     def _put(self, **p):
         if self._k == 1:
             self._s._set(**p)
@@ -3820,6 +3925,25 @@ class Point:
         self._setp(label=1 if v else 0)
 
     @property
+    def MarkerStyle(self):  # noqa: N802
+        """The series' marker (a point's own is taken, finder f29-5: a macro marking one point raised)."""
+        return self.__dict__.get("_marker_style", self._s.MarkerStyle)
+
+    @MarkerStyle.setter
+    def MarkerStyle(self, v):  # noqa: N802
+        self.__dict__["_marker_style"] = int(v)
+
+    @property
+    def MarkerSize(self):  # noqa: N802
+        return self.__dict__.get("_marker_size", self._s.MarkerSize)
+
+    @MarkerSize.setter
+    def MarkerSize(self, v):  # noqa: N802
+        if not 2 <= int(v) <= 72:
+            raise ValueError("MarkerSize goes from 2 to 72")
+        self.__dict__["_marker_size"] = int(v)
+
+    @property
     def MarkerBackgroundColor(self):  # noqa: N802
         return self._pf()["fill"]
 
@@ -3885,6 +4009,11 @@ class _OldInterior:
         if int(v) == -4142:
             self._p(0)
 
+    # a Border's line: its weight and style are taken (the chart draws its own), so a recorded macro's
+    # `Points(2).Border.Weight = xlThick` runs (Excel 16, measured 2026-12-12, finder f29-5)
+    Weight = 2  # xlThin
+    LineStyle = 1  # xlContinuous
+
     def __setattr__(self, name, value):
         if not hasattr(type(self), name):
             raise AttributeError(f"Interior / Border has no member {name!r}")
@@ -3935,7 +4064,11 @@ class _Points:
         if d.get("python_data"):
             return d.get("count", 0)
         try:
-            return excel.Range(d["values"]).Count if d["values"] else 0
+            if not d["values"]:
+                return 0
+            if self._s._c._get().get("plot_visible_only", True):
+                return len(self._s.Values)  # (the points plotted: hidden rows left out, finder f11-4)
+            return excel.Range(d["values"]).Count
         except Exception:  # noqa: BLE001
             return 0
 
@@ -3995,6 +4128,43 @@ class _StockElem:
 
 
 _ELEM_UP_BARS, _ELEM_DOWN_BARS, _ELEM_HILO, _ELEM_FLOOR, _ELEM_WALLS = 17, 18, 19, 20, 21
+
+
+class _ChartGroups:
+    def __init__(self, chart):
+        self._c = chart
+
+    def __call__(self, Index=None):  # noqa: N803
+        return ChartGroup(self._c)
+
+    def Item(self, Index=1):  # noqa: N802,N803
+        return ChartGroup(self._c)
+
+    @property
+    def Count(self):  # noqa: N802
+        n = len(self._c._get()["series"])
+        two = any(Series(self._c, i).AxisGroup == 2 for i in range(n))
+        return (2 if two else 1) if n else 0
+
+
+class _Axes:
+    _NO_AXES = {5, 69, -4102, 70, -4120, 80, 68, 71}  # pie, doughnut, pie of pie, bar of pie
+
+    def __init__(self, chart):
+        self._c = chart
+
+    def __call__(self, Type=None, AxisGroup=1):  # noqa: N803
+        return _Axis(self._c, 2 if Type is None else int(Type), int(AxisGroup or 1))
+
+    def Item(self, Type=None, AxisGroup=1):  # noqa: N802,N803
+        return self(Type, AxisGroup)
+
+    @property
+    def Count(self):  # noqa: N802
+        if self._c.ChartType in self._NO_AXES:
+            return 0
+        n = len(self._c._get()["series"])
+        return 3 if any(Series(self._c, i).AxisGroup == 2 for i in range(n)) else 2
 
 
 class ChartGroup:
@@ -4336,8 +4506,38 @@ class SeriesCollection:
         return Series(self._c, n)
 
     def Add(self, Source, Rowcol=None, SeriesLabels=None, CategoryLabels=None, Replace=False):  # noqa: N802,N803
+        """A series for each column (Rowcol xlColumns) or row (xlRows) of Source: SeriesLabels takes the first row (column)
+        as their names, CategoryLabels the first column (row) as the categories (Excel 16, measured 2026-12-12, finder
+        f11-2 made one series of the whole block); one line of cells is one series."""
+        from . import excel
+
+        rng = Source if hasattr(Source, "_a") else excel.Range(str(Source).lstrip("="))
+        a = rng._a
+        rows_n, cols_n = a[2] - a[0] + 1, a[3] - a[1] + 1
         n = self.Count
-        _rq("chart.series_set", sheet=self._c._sheet, name=self._c._name, index=-1, props={"values": _addr(Source)})
+        if rows_n == 1 or cols_n == 1:
+            _rq("chart.series_set", sheet=self._c._sheet, name=self._c._name, index=-1, props={"values": _addr(rng)})
+            return Series(self._c, n)
+        by_cols = int(Rowcol) != 1 if Rowcol is not None else rows_n >= cols_n  # xlRows = 1, xlColumns = 2
+        ws = rng.Worksheet
+        names, cats = bool(SeriesLabels), bool(CategoryLabels)
+        r0, c0, r1, c1 = a[0] + 1, a[1] + 1, a[2] + 1, a[3] + 1  # 1-based
+        lines = range(c0 + (1 if cats else 0), c1 + 1) if by_cols else range(r0 + (1 if cats else 0), r1 + 1)
+        for k in lines:
+            if by_cols:
+                vals = ws.Range(ws.Cells(r0 + (1 if names else 0), k), ws.Cells(r1, k))
+                head = ws.Cells(r0, k) if names else None
+                xs = ws.Range(ws.Cells(r0 + (1 if names else 0), c0), ws.Cells(r1, c0)) if cats else None
+            else:
+                vals = ws.Range(ws.Cells(k, c0 + (1 if names else 0)), ws.Cells(k, c1))
+                head = ws.Cells(k, c0) if names else None
+                xs = ws.Range(ws.Cells(r0, c0 + (1 if names else 0)), ws.Cells(r0, c1)) if cats else None
+            props = {"values": _addr(vals)}
+            if head is not None:
+                props["name"] = "=" + _addr(head)
+            if xs is not None:
+                props["x_values"] = _addr(xs)
+            _rq("chart.series_set", sheet=self._c._sheet, name=self._c._name, index=-1, props=props)
         return Series(self._c, n)
 
     def Extend(self, Source, Rowcol=None, CategoryLabels=None):  # noqa: N802,N803
@@ -4489,8 +4689,10 @@ class Chart:
             for i in range(len(self._get()["series"])):
                 Series(self, i).Explosion = 25 if int(v) in _EXPLODED else 0
 
-    def ChartGroups(self, Index=None):  # noqa: N802,N803
-        return ChartGroup(self)
+    @property
+    def ChartGroups(self):  # noqa: N802
+        """ChartGroups(1) or ChartGroups.Count, as macros write both (finder f29-6: .Count raised)."""
+        return _ChartGroups(self)
 
     def ApplyDataLabels(self, Type=None, LegendKey=None, AutoText=None, HasLeaderLines=None, ShowSeriesName=None,  # noqa: N802,N803
                         ShowCategoryName=None, ShowValue=True, ShowPercentage=None, ShowBubbleSize=None, Separator=None):
@@ -4710,9 +4912,11 @@ class Chart:
         """Every series, as SeriesCollection (a YCGrid chart hides none of its own): what Excel records."""
         return self.SeriesCollection
 
-    def Axes(self, Type=None, AxisGroup=1):  # noqa: N802,N803
-        """xlCategory or xlValue; Axes(xlValue, xlSecondary) is the secondary vertical axis (series on AxisGroup 2)."""
-        return _Axis(self, 2 if Type is None else int(Type), int(AxisGroup or 1))
+    @property
+    def Axes(self):  # noqa: N802
+        """Axes(xlCategory) or Axes(xlValue); Axes(xlValue, xlSecondary) is the secondary vertical axis (series on AxisGroup
+        2); Axes.Count the axes the chart has (finder f29-6: .Count raised)."""
+        return _Axes(self)
 
     # 3-D view (Format Chart Area > 3-D Rotation); reading gives the chart type's defaults until one is set
     def _view(key):  # noqa: N805
@@ -5340,7 +5544,18 @@ class _TextFrame:
     def VerticalAlignment(self, v):  # noqa: N802
         self._s._set(valign=_VALIGN.get(int(v), 1))
 
-    VerticalAnchor = VerticalAlignment
+    # TextFrame2.VerticalAnchor reads msoAnchorTop 1, msoAnchorMiddle 3, msoAnchorBottom 4 (Excel 16, measured
+    # 2026-12-12, finder f31-11 read the cells' constants); it takes either kind
+    _ANCHOR_OUT = (1, 3, 4)
+    _ANCHOR_IN = {1: 0, 3: 1, 4: 2, -4160: 0, -4108: 1, -4107: 2}
+
+    @property
+    def VerticalAnchor(self):  # noqa: N802
+        return self._ANCHOR_OUT[self._s._get()["valign"]]
+
+    @VerticalAnchor.setter
+    def VerticalAnchor(self, v):  # noqa: N802
+        self._s._set(valign=self._ANCHOR_IN.get(int(v), 1))
 
     def _margin(key):  # noqa: N805
         def g(self):
@@ -5885,10 +6100,22 @@ class Shape:
         _rq("ui.command", id="ObjectCut")
 
     def Duplicate(self):  # noqa: N802
-        """A copy a little down and right of the shape; returns it."""
+        """A copy a little down and right of the shape; returns it. What was selected stays selected (Excel 16, measured
+        2026-12-12, finder f31-5: a macro's Selection.Value = 5 after it failed on the selected copy)."""
+        from . import excel
+
+        # (the address, not excel.Selection: that follows what is selected next, the copy)
+        before = None
+        try:
+            sel = excel.Selection
+            before = sel.Address if hasattr(sel, "CurrentRegion") else None
+        except Exception:  # noqa: BLE001 - nothing selected that can be selected again
+            before = None
         self.Select()
         _rq("ui.command", id="ObjectDuplicate")
         names = _rq("shape.selection")
+        if before is not None:
+            excel.ActiveSheet.Range(before).Select()
         return Shape(self._sheet, names[0]) if names else None
 
     @property
@@ -5942,26 +6169,34 @@ class Shape:
 
     TextFrame2 = TextFrame
 
+    def _stack(self):
+        """The sheet's drawing objects bottom to top: (kind, name, z), objects of one height in the order they are listed."""
+        lst = _list(self._sheet)
+        items = [(k, c["name"], c["z"]) for k in ("controls", "charts", "shapes") for c in lst.get(k, [])]
+        return sorted(items, key=lambda x: x[2])
+
     @property
     def ZOrderPosition(self):  # noqa: N802
-        lst = _list(self._sheet)
-        zs = sorted([c["z"] for k in ("controls", "charts", "shapes") for c in lst.get(k, [])])
-        return zs.index(self._get()["z"]) + 1
+        for i, (k, name, _z) in enumerate(self._stack()):
+            if k == "shapes" and name == self._name:
+                return i + 1
+        return 0
 
     def ZOrder(self, ZOrderCmd):  # noqa: N802,N803
-        lst = _list(self._sheet)
-        zs = [c["z"] for k in ("controls", "charts", "shapes") for c in lst.get(k, [])] + [0]
-        z = self._get()["z"]
+        # one place up or down swaps with the object there, the stack numbered 1..n again, so no two share a height (Excel 16,
+        # measured 2026-12-12, finder f31-10: after msoSendBackward the position read one less and BringForward went two up)
+        stack = self._stack()
+        at = next((i for i, (k, name, _z) in enumerate(stack) if k == "shapes" and name == self._name), None)
+        if at is None:
+            return
+        me = stack.pop(at)
         cmd = int(ZOrderCmd)
-        if cmd == 0:
-            self._set(z=max(zs) + 1)
-        elif cmd == 1:
-            self._set(z=min(zs) - 1)
-        elif cmd in (2, 3):
-            # msoBringForward / msoSendBackward: past the next object above / below
-            others = sorted(set(x for x in zs if (x > z if cmd == 2 else x < z)))
-            if others:
-                self._set(z=others[0] + 1 if cmd == 2 else others[-1] - 1)
+        to = {0: len(stack), 1: 0, 2: min(len(stack), at + 1), 3: max(0, at - 1)}.get(cmd, at)
+        stack.insert(to, me)
+        req = {"controls": "ctl.set", "charts": "chart.set", "shapes": "shape.set"}
+        for i, (k, name, z) in enumerate(stack):
+            if z != i + 1:
+                _rq(req[k], sheet=self._sheet, name=name, props={"z": i + 1})
 
     def Delete(self):  # noqa: N802
         _rq("shape.delete", sheet=self._sheet, name=self._name)

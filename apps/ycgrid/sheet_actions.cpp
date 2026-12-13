@@ -1091,7 +1091,16 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     if (array) ClearWholeArrays(d, sheet, areas);
     const bool r_ok = d.SetInput(sheet, r, c, entry, error, engine::kSrcUser, r1c1);
     d.param_commit = false;
-    if (r_ok && extend) d.ExtendList(sheet, r, c);
+    if (r_ok && extend) {
+      d.ExtendList(sheet, r, c);
+      // a percent format the list gave the cell reads the typed number as a percentage, as one already there would (Excel
+      // 16, measured by keys 2026-12-12, finder f30-4: 7 under a column of 0% cells is 7%, it was 700%)
+      if (const model::Sheet* es2 = d.S(sheet)) {
+        const std::string& now_code = d.wb().styles->NumberFormat(d.wb().styles->Get(es2->GetStyle(r, c)));
+        const std::string as_percent = formula::PercentEntry(corrected, now_code);
+        if (as_percent != entry) d.SetInput(sheet, r, c, as_percent, error, engine::kSrcUser, r1c1);
+      }
+    }
     for (const uint32_t g : group) {
       if (!r_ok) break;
       std::string ignored;
@@ -1119,6 +1128,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         if (!code.empty() && code != "General") {
           const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
           if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);  // (a hidden one stays hidden)
+        } else if (const double x = v.AsDouble(); x == std::floor(x) && std::fabs(x) < 1e11) {
+          // a whole number in General that can't be shortened without the E+ form widens the column too, up to 11 digits
+          // (Excel 16, measured by keys 2026-12-12, finder f30-6: 1234567890 showed 1.23E+09); decimals shrink to fit
+          const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, "General").size() * 7 + 5);  // (8 digits fit 8.43)
+          if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);
         }
       }
     }
@@ -2201,6 +2215,14 @@ void ClearSelection(AppState& s, int what) {
   const std::vector<Rect> selected = areas;
   if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterVisibleCells(*sh, areas);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets are cleared too (Excel)
+  // Delete on one empty cell beside the data (in a column the used range doesn't reach, or on an empty sheet) changes
+  // nothing and leaves no Undo step: Ctrl+Z after it takes back the edit before (Excel 16, measured by keys 2026-12-12,
+  // finder f30-1)
+  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
+      what == 0 && group.size() == 1 && selected.size() == 1 && selected[0].IsCell() && sh && sh->IsEmptyCell(selected[0].r0, selected[0].c0)) {
+    Rect used;
+    if (!engine::UsedArea(*sh, &used) || selected[0].c0 < used.c0 || selected[0].c0 > used.c1) return;
+  }
   // (Clear Formats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
   const auto fit = FitRowsAfterClear(s, sheet, areas, what != 0);
   s.engine->PostUser(what == 0 ? TR("Clear Contents") : (what == 1 ? TR("Clear Formats") : TR("Clear All")), [=](Document& d) {
@@ -3193,6 +3215,7 @@ static bool FillFromThinMerge(Document& d, uint32_t sheet, const Rect& a, int di
   const Rect line = dir == 0 ? Rect{a.r0 - 1, a.c0, a.r0 - 1, a.c1} : Rect{a.r0, a.c0 - 1, a.r1, a.c0 - 1};
   bool any = false;
   for (const Rect& m : *s->merges) {
+    if (m.Intersects(a)) return false;  // (merged cells filled into merged cells: the block rule, FillKeysOverMerges)
     if (!m.Intersects(line)) continue;
     if (dir == 0 ? m.r0 != m.r1 : m.c0 != m.c1) return false;
     any = true;
@@ -3312,7 +3335,8 @@ void FillSelection(AppState& s, int dir) {
     // 2026-12-12: G3:H3 over =SEQUENCE(5) in G1; finder f25-9 typed the spilled 3 into G3 and the array showed #SPILL!)
     if (dir == 1 || dir == 3) {
       const model::Sheet* fs1 = d.S(sheet);
-      const uint32_t src_c = dir == 1 ? a.c0 : a.c1;
+      // (one column takes the column left of it: Ctrl+R in C4 of a spill copies B4, measured)
+      const uint32_t src_c = dir == 1 ? (a.c0 == a.c1 && a.c0 > 0 ? a.c0 - 1 : a.c0) : a.c1;
       bool from_spill = false;
       for (uint32_t rr = a.r0; fs1 && !fs1->spills->empty() && rr <= std::min(a.r1, fs1->row_limit - 1) && !from_spill; ++rr) {
         uint32_t ar = 0, ac = 0;

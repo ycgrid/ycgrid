@@ -3,6 +3,7 @@
 
 #include "core/i18n.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "engine/snapshot.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
@@ -1416,7 +1417,10 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     ++idx;
     std::string x = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
                     "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">";
-    const core::Rect used = sh.has_used ? sh.used : core::Rect{0, 0, 0, 0};
+    // the used range as Excel's (the cells that hold something), not the grow-only estimate: a fill over whole columns
+    // left the estimate at a million rows, and the writer walked them all (finder f19-18: 95 s for five rows of data)
+    core::Rect used{0, 0, 0, 0};
+    if (sh.has_used && !engine::UsedArea(sh, &used)) used = core::Rect{0, 0, 0, 0};
     x += "<dimension ref=\"" + CellRef(used.r0, used.c0) + (used.IsCell() ? "" : ":" + CellRef(used.r1, used.c1)) + "\"/>";
     // a sheetView, even an empty one: without <sheetViews> Excel 16 opens every custom row height at two thirds of
     // what ht says (30 pt reads 20; measured 2026-12-10, feature walk f11-15)

@@ -142,14 +142,22 @@ const model::DvRule* FindValidation(const model::Sheet& sh, uint32_t r, uint32_t
 // items of a list validation (displayed text)
 // values (optional): each item's value beside its text (a source cell's value, a constant as typed), so an entry
 // matches by value as in Excel (1 is in a list showing 1.00)
+// max_items bounds a range's items: the drop-down shows the first 10,000, an entry is checked against them all (Excel 16
+// takes an item past the 10,000th, measured 2026-12-12, finder f34-9)
 std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t sheet, const model::DvRule& rule, uint32_t r, uint32_t c,
-                                        std::vector<core::Value>* values = nullptr);
+                                        std::vector<core::Value>* values = nullptr, size_t max_items = 10000);
 // whether the text typed by the user passes validation; on failure message explains why (a default when the rule has no error message)
 // whether a typed list ("AAPL, MSFT") holds the entry: with case, the spaces around the entry and before an item left out,
 // those after an item part of it (Excel 16, measured); what a person types and Validation.Value both ask it
 bool InTypedList(std::string_view list, std::string_view entry);
 // held: the value a cell already holds, checked as it is (a time's 8:30 written out in 15 digits and read back is
 // another number: 8:30 in a list of 8:30 was invalid, and Circle Invalid Data circled it)
+// what Excel refuses in a validation rule before it is made (its dialog's OK, Validation.Add): an empty list source or
+// limit, a limit that isn't a number, a date, a time or a formula, a whole number or text length limit that isn't a whole
+// number, a negative length or date, a time of a day or more (Excel 16, measured 2026-12-12, finders f34-5, f34-6); ""
+// when the rule can be made
+std::string DvRuleProblem(const model::DvRule& rule);
+
 bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message,
                    const core::Value* held = nullptr);
 

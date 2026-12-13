@@ -990,7 +990,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   full checks.
 - What a report shows and what reads it are one computation: GETPIVOTDATA under a Top 10 summed every item while the
   report showed the filtered ones (`PivotReport::kept_records`). A new filter of the report is applied in the lookup
-  too, and measured for drill-down apart (Show Details ignores value filters in Excel 16).
+  too, and measured for drill-down apart (Show Details ignores value filters in Excel 16). Show Values As is read from
+  the report's own cell (`PivotLookup`): worked out again from the sums, Difference From gave the month's sum.
 
 - A choice the UI makes on what the engine will have done (F4 and Ctrl+Y: Redo or Repeat) reads
   `Engine::UserActionsPending` and the engine's latest snapshot, not the frame's: a format posted the frame before is
@@ -1134,6 +1135,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - The undo list is bounded by what it holds, not only by its count: each step keeps the cells it replaced, and 40
   fills of a million formulas held 21 GB until memory ran out (finder f21-5). `Document::undo_cell_budget` drops the
   oldest steps past it, the newest always kept; a new kind of step counts its cells (`UndoEntry::cells`).
+  What a step holds is the version it keeps, in the tiles that version has where the step wrote: counted by the
+  rectangle, a format over a sheet with a value in its last cell weighed 17 billion cells, and counted in the current
+  sheet, Ctrl+D down the whole sheet weighed 16 million and dropped the steps before it (basics seq103). A budget is
+  measured on the case it guards and on the largest operation a person makes over empty cells.
 - A rule's formula is written for its first cell: when an edit takes that cell, the formula is read as the rule reads
   it at the cell that becomes first (`read_at` in AdjustFormulas), and when part of the range moves differently from
   the cells its formula reads, the part becomes a rule of its own with its formula written for its own first cell
@@ -1217,6 +1222,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the
   typed value too (`Document::defer_table_growth`, `GrowDeferredTables`). Measure Undo after a new automatic action.
+  What is put off is noted before the cells around it are asked about, and asked when it is done: AutoSum over C7:D7
+  under a table wrote C7, then D7, and D7's check saw C7's formula as "something else in the row", so neither made the
+  totals row.
 - A table grows by itself (typing or code writing beside it) only over a line that holds nothing besides what is
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
@@ -1224,6 +1232,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A rule measured on one side of a table is measured on the other: a formula typed with + grows nothing under a table
   and grows it by a calculated column beside it (Excel 16, measured by keys 2026-12-02 and 2026-12-06); taken for
   both sides from the first measurement, F2, +, a click, Enter beside a table left it as it was (key_diff seed 7923).
+- A drag is the mouse moving, not the cell under it changing: a click that ended an entry shrank the entry's row under
+  the still mouse, and the next frame took the cell now under it as a drag (B3:B4 selected; finder f5-7). The grid's
+  selection drag waits for the mouse to move (`MouseDragMaxDistanceSqr`); what reacts to the cell under a held button
+  asks the same.
 - A click that ends an entry the entry refuses (part of an array, a validation's Retry) leaves the cell edited and
   selected (`GridActions::sel_before_click`): the grid moves the selection at the press, before the commit is asked,
   and YCGrid selected the clicked cell under the refusal's message (key_diff seed 7923). Every place a click ends an
@@ -1535,6 +1547,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   typing and became formulas. It reads each field once (`ParseInput`) and writes a block at a time (`SetValues`, the
   formats as runs down a column): a field at a time through `SetInput`, after a `ParseInput` of its own, took four
   seconds for a million rows, all of them on the UI thread. A test compares its cells with typing's.
+- A file writer walks the used range Excel would write (`engine::UsedArea`), never `Sheet::used`: after a Fill Right over
+  whole columns the estimate reached the sheet's last row, and a copy as .xlsx or .csv walked a million rows of every
+  column out to a format in XFD (95 s; finder f19-18). Time a save after a fill over whole columns.
 - `Sheet::used` is a grow-only estimate, a bound for a walk and never an answer a person sees: Go To Special's blanks
   clipped to it, and after Fill Right down column D it reached the last row and the blanks of D:D were a million empty
   cells (macro_diff seed 516). What the used range is comes from `UsedArea`. It does stand for Excel's last cell, which
@@ -1675,6 +1690,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`std::find` before `push_back`): over whole columns with a value in the last row that is a million squared steps,
   and a chart took 25 s to insert (`BuildSeriesFromAreas`). Collect, then sort and `unique` once. What a selection
   can make has a bound too (a chart over the whole sheet: 255 series of a million points; 8 million points at most).
+- An operation made of many writes (a sort's line pastes, a fill's paste a line) marks the formulas reading them once,
+  over the whole range (`Document::deferred_marks_`): each line's paste asked the dependency index for every formula
+  reading the column, and a sort of 40,000 rows with =SUM(INDEX(B:B,...)) beside it took 45 s (finder f21-6). Time a
+  sort and a fill beside a column of formulas that read the whole column.
+- What the object model reads many times a step (a PivotTable's definition, read around every field ticked) never
+  reads the source again: it comes from the last refresh (`CachedPivotBands`). And a cache built over many records
+  makes each distinct value's text once: formatting every record's value twice was most of a report over 500,000
+  rows (finder f21-3).
 - A comparison a sort calls millions of times works on keys made once a line (`Document::Sort` lowers the texts
   first), never converting both sides at each call (two lowered copies a comparison: a million rows took 4 s); the
   keys keep `Evaluator::Compare`'s order, and a test compares the two on random lists.
@@ -1772,6 +1795,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### Python and the skill
 
+- What a live table keeps per row (the time of its last update, its flashes) is kept by the row's key: kept by position,
+  a person's sort left a quiet symbol's age on the row a live one moved to, and the stale rows read as fresh (finder
+  f21-8). `BindRebuildMap` carries them from the old map to the new one; anything new kept per row is carried there too.
 - A click action (`yc.interact.on_click`) runs on the host's thread beside a screen's live loop: what both change (a
   figure's items, a shared position) is changed under one lock. market_watch drew its chart from the click and from
   the loop at once, each saw the symbol change and added its lines, and a dozen fast clicks left seven copies of every

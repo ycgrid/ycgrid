@@ -6,6 +6,7 @@
 
 #include "core/decimal.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "engine/tile_iter.h"
 #include "formula/numfmt.h"
 #include "formula/parser.h"
@@ -235,10 +236,12 @@ bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet_id, const std::wstri
     return false;
   }
   std::string out = "\xEF\xBB\xBF";
-  if (s->has_used) {
-    for (uint32_t r = 0; r <= s->used.r1; ++r) {
+  // the used range as Excel's, not the grow-only estimate (finder f19-18: a fill over whole columns walked a million rows)
+  core::Rect used{0, 0, 0, 0};
+  if (s->has_used && engine::UsedArea(*s, &used)) {
+    for (uint32_t r = 0; r <= used.r1; ++r) {
       std::string line;
-      for (uint32_t c = 0; c <= s->used.c1; ++c) {
+      for (uint32_t c = 0; c <= used.c1; ++c) {
         if (c) line += delim;
         const core::Value& v = s->GetValue(r, c);
         if (v.IsEmpty()) continue;

@@ -317,7 +317,8 @@ TEST_CASE("Pivot coverage: number groups with an end, text among the numbers, an
   g.end = 30;
   g.interval = 10;
   p.groups = {g};
-  CHECK(Labels(Report(t, p)) == std::vector<std::string>{"<10", "10-19", "20-29", "30-39", ">30", "n/a"});
+  // (30, the end, is in the last group, shown as 20-30: Excel 16, measured 2026-12-12, finder f35-1)
+  CHECK(Labels(Report(t, p)) == std::vector<std::string>{"<10", "10-19", "20-30", ">30", "n/a"});
   // TRUE and FALSE: after numbers and text, FALSE first
   yctest::Doc u;
   u.Set("A1", "Flag");

@@ -681,6 +681,9 @@ class Document : public formula::SheetResolver {
   // xlFormatFromLeftOrAbove), of the row below / column to the right (1), or stay plain (2); row heights / column
   // widths set by hand come along
   void InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
+  // drawing objects (shapes, charts, controls) follow whole lines inserted or deleted, as their placement says: [p0, p1)
+  // in points is the span inserted (after the insertion) or deleted (before it)
+  void ObjectsFollowLines(uint32_t sheet, bool rows, double p0, double p1, bool insert);
   // whether cells as wide as `r` take in the width of a table whose data its first row is in (inserted, they are its rows)
   bool CoversTableWidth(uint32_t sheet, const Rect& r) const;
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
@@ -783,6 +786,17 @@ class Document : public formula::SheetResolver {
   // Show Details (double-click a value): the records behind it on a new sheet as a table; returns the sheet's id (0 = not a value)
   uint32_t PivotShowDetails(uint32_t sheet, uint32_t r, uint32_t c, std::string* err = nullptr);
   // GETPIVOTDATA: the PivotTable covering (r,c), its data field, and field / item pairs
+  // what the object model reads of a PivotTable as of its last refresh (its data fields' captions, the report's bands):
+  // read from its source and worked out again at every read, a field ticked over 200,000 rows waited 3 s on the reads
+  // around it (finder f21-3). Null when it wasn't refreshed since the last Undo / Redo
+  struct PivotBands {
+    int64_t page_rows = 0, header_rows = 0, label_cols = 0, body_cols = 0;
+    std::vector<std::string> captions, cube_names;
+  };
+  const PivotBands* CachedPivotBands(uint32_t sheet, uint32_t id) const {
+    const auto it = pivot_bands_.find({sheet, id});
+    return it == pivot_bands_.end() ? nullptr : &it->second;
+  }
   bool PivotLookupAt(uint32_t sheet, uint32_t r, uint32_t c, const std::string& data_field, const std::vector<std::pair<std::string, std::string>>& pairs,
                      Value* out) const;
 
@@ -837,6 +851,8 @@ class Document : public formula::SheetResolver {
   // every rule of the sheet at once, in priority order (the Rules Manager's OK / Apply); id 0 gets a new id
   void SetCondFormats(uint32_t sheet, std::vector<model::CfRule> rules);
   void SetValidation(uint32_t sheet, const Rect& area, const model::DvRule& rule);  // replaces the old rules inside area
+  // a rule's formulas written for the cell `from` written again for `to` (a part of the rule that becomes a rule of its own)
+  void RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to);
   void ClearValidation(uint32_t sheet, const Rect& area);
   bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false);  // range includes the header row; exact: as
   // given, its extent already worked out (the filter key over whole rows or columns)
@@ -1566,6 +1582,12 @@ class Document : public formula::SheetResolver {
  private:
   bool syncing_tables_ = false;
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
+  // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste
+  // asked the dependency index for every formula reading the column, a million times over 40,000 rows (finder f21-6)
+  struct DeferredMarks {
+    bool on = false;
+    std::vector<std::pair<uint32_t, Rect>> rects;
+  } deferred_marks_;
   bool no_column_fill_ = false;  // Replace: a formula it changes isn't a calculated column's new one
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row
@@ -1663,6 +1685,7 @@ class Document : public formula::SheetResolver {
   // each PivotTable's cache as of its last refresh, by (sheet, id): GETPIVOTDATA reads the report as it was refreshed,
   // not the source edited since (Excel 16, measured). Undo and Redo drop them (the source is read again)
   std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<const PivotCache>> pivot_caches_;
+  std::map<std::pair<uint32_t, uint32_t>, PivotBands> pivot_bands_;  // kept beside pivot_caches_ (CachedPivotBands)
   bool block_python_ = false;
   std::set<std::pair<uint32_t, size_t>> unlocked_ranges_;
 

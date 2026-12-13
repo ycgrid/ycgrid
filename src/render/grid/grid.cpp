@@ -3621,6 +3621,12 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       insert_ref(edit.ref_r0, edit.ref_c0, r, c);
     } else if (view.pen_dragging) {
       view.pen_rect = Rect{std::min(view.pen_r0, r), std::min(view.pen_c0, c), std::max(view.pen_r0, r), std::max(view.pen_c0, c)};
+    } else if (view.dragging && io.MouseDragMaxDistanceSqr[drag_btn] < 4.0f) {
+      // the mouse hasn't moved since the press: no drag, though the cell under it changed (an entry the click ended
+      // shrank its row under the mouse, and B3 clicked selected B3:B4; finder f5-7, Excel 16 selects B3 alone); the
+      // active cell stays at the anchor, as while dragging (a Shift+click's area keeps it where it was)
+      selst.act_r = selst.anc_r;
+      selst.act_c = selst.anc_c;
     } else if (view.dragging) {
       selst.act_r = r;
       selst.act_c = c;

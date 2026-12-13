@@ -528,7 +528,9 @@ void ApplyUndoMove(AppState& s) {
 // carry none: their steps select the cells they changed
 std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s) {
   static std::shared_ptr<const engine::Document::StepSelection> last;
-  if (s.in_request || !s.FocusSheet()) return nullptr;
+  // (ui.command runs a person's command: its step keeps the selection, as Excel's ExecuteMso does (measured by keys
+  // 2026-12-12, finder f30-2: Undo after a sort run that way moved the active cell)
+  if ((s.in_request && !s.command_request) || !s.FocusSheet()) return nullptr;
   const auto& sel = s.FocusView().sel;
   if (sel.areas.size() > 1000) return nullptr;
   engine::Document::StepSelection now;
@@ -601,7 +603,9 @@ void RegisterCommands(AppState& s) {
       "CommaStyle", "GeneralFormat", "NumberStyle", "TimeFormat", "DateFormat", "ScientificFormat", "DecimalIncrease",
       "DecimalDecrease", "InsertRows", "InsertColumns", "DeleteRows", "DeleteColumns", "DeleteCells", "HideRows", "HideColumns",
       "UnhideRows", "UnhideColumns", "AutoFitRows", "AutoFitColumns", "ClearAll", "ClearFormats", "ClearContents", "FillDown", "InsertCells",
-      "FillRight", "FillUp", "FillLeft"};
+      "FillRight", "FillUp", "FillLeft",
+      // a sheet inserted (Shift+F11) and a sheet hidden repeat too (Excel 16, measured by keys 2026-12-12, finder f30-9)
+      "InsertSheet", "HideSheet"};
   R.on_run = [&s](const std::string& id) {
     if (id == "Repeat" || id == "Undo" || id == "Redo") return;
     // an object inserted opens its contextual tab once it is there (the engine answers a few frames later)
@@ -1199,7 +1203,23 @@ void RegisterCommands(AppState& s) {
         for (const model::Table& t : *sh->tables) {
           for (auto it = t.filter.hidden.lower_bound(r.r0); it != t.filter.hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
         }
+        // while a filter hides rows, its list's rows hidden by hand stay hidden too (Excel 16, measured 2026-12-12, finder
+        // f33-8: nothing in the list changes until the filter is cleared)
+        std::vector<Rect> lists;
+        if (sh->autofilter->on && !sh->autofilter->hidden.empty()) lists.push_back(sh->autofilter->range);
+        for (const model::Table& t : *sh->tables) {
+          if (!t.filter.hidden.empty()) lists.push_back(t.range);
+        }
+        if (!lists.empty()) {
+          for (const auto& e : sh->rows->Entries()) {
+            if (e.size != 0 || e.index < static_cast<int64_t>(r.r0) || e.index > static_cast<int64_t>(last)) continue;
+            const uint32_t row = static_cast<uint32_t>(e.index);
+            // (its data rows: the header row comes back, Excel 16 measured by keys, case 660 of the key fixture)
+            if (std::any_of(lists.begin(), lists.end(), [&](const Rect& l) { return l.r0 < row && row <= l.r1; })) keep.push_back(row);
+          }
+        }
         std::sort(keep.begin(), keep.end());
+        keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
         uint32_t from = r.r0;
         for (const uint32_t k : keep) {
           if (k > from) d.HideRows(sheet, from, k - 1, false);

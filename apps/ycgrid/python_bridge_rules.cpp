@@ -382,7 +382,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   // a structured reference ([@Qty], Trades[Qty]) in a rule's formula: Excel 16 refuses it in conditional formatting
   // and in a validation's list or formula (measured through FormatConditions.Add and Validation.Add: error 1004;
   // INDIRECT("Trades[Qty]") and a name defined on it are taken)
-  auto names_table = [](Document&, const std::string& text, core::CellPos) { return engine::HasStructuredRef(text); };
+  auto names_table = [](Document& d, const std::string& text, core::CellPos) { return engine::HasStructuredRef(text) || engine::Has3DRef(text, &d); };
   if (m == "cf.add") {
     const MV* rule = p.Get("rule");
     if (!rule) return err("E_ARG", "rule is required");
@@ -491,10 +491,21 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         model::DvRule rule;
         if (m == "dv.modify") {
           if (const model::Sheet* s = d.S(sheet)) {
-            if (const model::DvRule* old = engine::FindValidation(*s, rect.r0, rect.c0)) rule = *old;
+            if (const model::DvRule* old = engine::FindValidation(*s, rect.r0, rect.c0)) {
+              rule = *old;
+              // part of a rule made a rule of its own reads what it read: its formulas written for its first cell (Excel 16,
+              // measured 2026-12-12, finder f34-1: ErrorMessage set on D4:D6 of =E1>0 over D1:D6 had D6 read E3)
+              if (!old->ranges.empty()) d.RebaseValidation(rule, core::CellPos{old->ranges.front().r0, old->ranges.front().c0}, core::CellPos{rect.r0, rect.c0});
+            }
           }
         }
         if (const MV* props = p.Get("rule")) ApplyDv(rule, *props);
+        // one rule over several areas: each area's formulas written for its own first cell, from the cell they were given
+        // for (Excel 16, measured 2026-12-12, finder f34-12: C1 of =B1 over A1:A2,C1:C2 read B1, not D1)
+        if (const MV* b = p.Get("base"); b && b->a.size() >= 2) {
+          const core::CellPos base{static_cast<uint32_t>(b->a[0].i), static_cast<uint32_t>(b->a[1].i)};
+          if (base.row != rect.r0 || base.col != rect.c0) d.RebaseValidation(rule, base, core::CellPos{rect.r0, rect.c0});
+        }
         const core::CellPos at{rect.r0, rect.c0};
         if (names_table(d, rule.formula1, at) || names_table(d, rule.formula2, at)) {
           refused_table_ref = true;

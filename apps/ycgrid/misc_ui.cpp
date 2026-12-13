@@ -701,6 +701,9 @@ void DrawShownNotes(AppState& s, const model::Sheet& sh, const render::OverlayGe
     if (n.threaded || !n.visible) continue;
     const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
     if (m.note_inplace && m.note_sheet == sh.id && m.note_r == r && m.note_c == c) continue;  // being typed: the editor shows it
+    // a note whose row or column is hidden (a filter, by hand) isn't shown: drawn, it covered the rows left in view (Excel
+    // 16, measured 2026-12-12, finder f31-2; its Shape.Visible reads 0 then)
+    if (sh.rows->IsHidden(r) || sh.cols->IsHidden(c)) continue;
     ImVec2 corner;
     ImRect box = NoteRect(sh, r, c, n.look, g, &corner);
     if (n.look.h <= 0) {
