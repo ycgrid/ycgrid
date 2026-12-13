@@ -4206,6 +4206,33 @@ class Round12Test(unittest.TestCase):
         for cid in ("ToggleFilter", "InsertTable", "RemoveDuplicates", "Subtotal", "InsertHyperlink"):
             self.assertIs(st[cid], False, cid)
 
+    def test_every_ribbon_check_box_tells_its_command_whether_it_is_ticked(self):
+        # Headings and Formula Bar were ticked on the ribbon and read unticked as commands (ui.commands, the Quick Access
+        # Toolbar): only Gridlines was told; a table's Header Row and Banded Rows read unticked too
+        import yc
+        from yc import excel
+
+        def pressed():
+            self.keys("w:4")
+            return {c["id"]: c.get("pressed") for c in yc.ui.commands()}
+
+        st = pressed()
+        for cid in ("ToggleGridlines", "ToggleHeadings", "ToggleFormulaBar"):
+            self.assertIs(st[cid], True, cid)
+        yc.ui.command("ToggleHeadings")
+        self.assertIs(pressed()["ToggleHeadings"], False)
+        self.assertFalse(excel.ActiveWindow.DisplayHeadings)
+        yc.ui.command("ToggleHeadings")
+        self.assertIs(pressed()["ToggleHeadings"], True)
+        ws = self.ws
+        ws.Range("A1:B3").Value = [["k", "v"], ["x", 1], ["y", 2]]
+        ws.ListObjects.Add(1, ws.Range("A1:B3"), XlListObjectHasHeaders=1)
+        self.keys("g:A2|w:4")
+        st = pressed()
+        self.assertIs(st["TblHeaderRow"], True)
+        self.assertIs(st["TblBandedRows"], True)
+        self.assertIs(st["TblTotalRow"], False)
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

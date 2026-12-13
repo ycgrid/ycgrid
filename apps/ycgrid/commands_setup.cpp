@@ -548,6 +548,22 @@ void SyncCommandState(AppState& s) {
   set("ViewPageBreakPreview", v.page_view == 1);
   set("ViewPageLayout", v.page_view == 2);
   SyncProtectCommands(s);
+  // every check box of the ribbon tells its command whether it is ticked: Headings and Formula Bar read unticked in
+  // ui.commands() (and on the Quick Access Toolbar, which draws the command) while the ribbon showed them ticked
+  for (const auto& tab : ui::ribbon::Tabs()) {
+    for (const auto& g : tab.groups) {
+      for (const auto& b : g.blocks) {
+        auto tick = [](const ui::ribbon::Item& it) {
+          if (it.kind != ui::ribbon::ItemKind::Check || !it.check) return;
+          if (auto* c = Commands().Find(it.cmd)) c->pressed = *it.check;
+        };
+        for (const auto& it : b.items) tick(it);
+        for (const auto& row : b.rows) {
+          for (const auto& it : row) tick(it);
+        }
+      }
+    }
+  }
 }
 
 // Ctrl+Y and F4: Redo when an Undo left something to redo, otherwise Repeat (Excel 16, measured: Ctrl+Shift+4, Ctrl+Z,
