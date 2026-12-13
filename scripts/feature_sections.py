@@ -583,7 +583,8 @@ def s_editing(app):
     app.inp("k:c-s-Semicolon|k:Enter|w:3")
     v = R(app, "T3").Value2
     check("Ctrl+Shift+; enters the time", isinstance(v, float) and 0 <= v < 1, (v, R(app, "T3").Text))
-    check("a time alone reads as 1899-12-30, as in Excel", R(app, "T3").Value.date() == _dt.date(1899, 12, 30), R(app, "T3").Value)
+    # (Excel 16 reads a time alone in h:mm as its number, measured 2026-12-10, feature walk f7-14)
+    check("a time alone reads as its number, as in Excel", R(app, "T3").Value == v, R(app, "T3").Value)
     sel(app, "T5")
     app.run("InsertTime")
     app.inp("k:Enter|w:2")

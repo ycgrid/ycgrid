@@ -593,6 +593,9 @@ void DrawBorderTab(AppState& s, FormatDlg& f) {
   static const L kStyles[] = {L::None, L::Hair, L::Dotted, L::DashDotDot, L::DashDot, L::Dashed, L::Thin, L::MediumDashDotDot, L::SlantDashDot, L::MediumDashDot, L::MediumDashed, L::Medium, L::Thick, L::Double};
   static const char* kStyleNames[] = {"None", "Hair", "Dotted", "Dash Dot Dot", "Dash Dot", "Dashed", "Thin", "Medium Dash Dot Dot", "Slanted Dash Dot", "Medium Dash Dot", "Medium Dashed", "Medium", "Thick", "Double"};
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  // the samples sit close together, as Excel's: at the dialog's item spacing the list and the color under it ran past
+  // the page's 400 points, and the page scrolled (chaos seeds 5117, 7828)
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, S(2)));
   for (size_t k = 0; k < std::size(kStyles); ++k) {
     ImGui::PushID(static_cast<int>(k));
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -603,6 +606,7 @@ void DrawBorderTab(AppState& s, FormatDlg& f) {
     else DrawLineSample(dl, ImVec2(p.x + S(6), p.y + S(8)), ImVec2(p.x + S(104), p.y + S(8)), kStyles[k], IM_COL32_BLACK);
     ImGui::PopID();
   }
+  ImGui::PopStyleVar();
   ImGui::Spacing();
   ImGui::TextDisabled("%s", TR("Color:"));
   uint32_t lc = VecToArgb(f.line_color);

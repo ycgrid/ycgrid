@@ -7,6 +7,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.15.0 (2026-12-13)
+
 Feature by feature against Excel 16 again: every area people use (tables, filters, sorts, fills, PivotTables, charts,
 validation, conditional formats, protection, printing, the Chinese UI) was walked by hand and by script, about 400
 differences were measured and fixed, and the rare ones are recorded under "Not planned" in
@@ -40,7 +42,8 @@ differences were measured and fixed, and the rare ones are recorded under "Not p
 - Sort by Color and Filter by Color see the colors conditional formats show; Flash Fill takes the time out of
   date-times; Unhide Rows leaves a filtered list's hidden rows; Hide and Show Detail work on rows and columns together.
 - A click that ends an entry selects the cell clicked, also when the entry shrinks its row; Tab in Format Cells goes
-  from the Category list to Decimal places, and the Number page shows its description without scrolling.
+  from the Category list to Decimal places, the Number page shows its description without scrolling, and the
+  Border page shows every line style and the color without a scroll bar.
 - Live tables: a row's age and flashes follow its key when a person sorts or inserts rows.
 - The Chinese UI translates the shape style, shadow, bevel, 3-D rotation, theme color and theme effect galleries.
 
