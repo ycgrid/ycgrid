@@ -225,7 +225,8 @@ class FormattingParityTest(unittest.TestCase):
         r.NumberFormat = '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)'
         self.keys("g:A1|w:2")
         self.run_cmd("DecimalIncrease")
-        self.assertEqual(r.NumberFormat, '_($* #,##0.000_);_($* (#,##0.000);_($* "-"???_);_(@_)')
+        # only the number sections change (Excel 16, measured 2026-12-10, feature walk f4-4)
+        self.assertEqual(r.NumberFormat, '_($* #,##0.000_);_($* (#,##0.000);_($* "-"??_);_(@_)')
         self.assertNotIn(".0", r.Text)
 
     # ---- 9. rows fit the new look ----

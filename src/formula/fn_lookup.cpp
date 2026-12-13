@@ -235,9 +235,10 @@ int64_t XBinary(const Value& key, const std::function<Value(uint32_t)>& at, uint
   }
   if (eq >= 0) return pos(eq);
   if (mode == 0) return -1;
-  // next smaller (-1) / next larger (1), of the key's own type
+  // next smaller (-1) / next larger (1) across types, in the order numbers < text < logicals (Excel 16, measured
+  // 2026-12-10, feature walk f6-5: XLOOKUP("b",{1;2;3},..,-1,2) is the 3's row, XMATCH("7",{1;2;3},-1,2) is 3)
   const int64_t pick = mode == -1 ? below : above;
-  return pick >= 0 && TypeEq(val(pick), key) ? pos(pick) : -1;
+  return pick >= 0 ? pos(pick) : -1;
 }
 
 // order of values for XMATCH's next smaller / larger in a linear search: numbers, text, logical values, then empty
@@ -326,18 +327,28 @@ EV FXLookup(Evaluator& ev, const Node& call) {
   const bool vertical = g.cols == 1;
   const uint32_t n = vertical ? g.rows : g.cols;
   {
-    // the return array runs the same length as the lookup array (Excel: #VALUE! otherwise)
+    // the return array runs the same length as the lookup array (Excel: #VALUE! otherwise), the lookup array's whole
+    // length, not the part the used range leaves of a whole column: XLOOKUP(x,A:A,B:B) is a lookup (Excel 16, measured)
     uint32_t rr = 1, rc = 1;
     if (ret.k == EV::K::Range) {
       const core::Rect rect = ev.ClampRect(ret.r.sheet, ret.r.rect);
-      rr = static_cast<uint32_t>(ret.r.rect.Rows());
+      rr = static_cast<uint32_t>(rect.Rows());
       rc = static_cast<uint32_t>(rect.Cols());
     } else if (ret.k == EV::K::Array && ret.a) {
       rr = ret.a->rows;
       rc = ret.a->cols;
     }
     const bool one = g.rows == 1 && g.cols == 1;
-    if (!one && (vertical ? rr : rc) != n) return Er(Err::Value);
+    if (!one && (vertical ? rr : rc) != (vertical ? g.full_rows : g.full_cols)) return Er(Err::Value);
+    // one cell to look in: the return array is the found "column" (or row) and comes back whole when it has one
+    // dimension, a block is #VALUE! (Excel 16, measured 2026-12-10: XLOOKUP(1,A1,B1:B3) spills B1:B3; feature walk f6-9
+    // gave its first value)
+    if (one && (rr > 1 || rc > 1)) {
+      if (rr > 1 && rc > 1) return Er(Err::Value);
+      const int64_t found = XFind(ev, key, [&](uint32_t) { return g.At(0, 0); }, 1, static_cast<int>(mode), static_cast<int>(search), 1);
+      if (found < 0) return Has(call, 3) ? ev.Eval(call.kids[3]) : Er(Err::NA);
+      return ret;
+    }
   }
   const int64_t p = XFind(ev, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
                           vertical ? g.full_rows : g.full_cols);
@@ -525,7 +536,7 @@ EV OffsetOne(Evaluator& ev, const RangeRef& base, double dr, double dc, double h
 
 EV FOffset(Evaluator& ev, const Node& call) {
   const EV base = ev.Eval(call.kids[0]);
-  if (base.k != EV::K::Range) return Er(Err::Value);
+  if (base.k != EV::K::Range) return Er(base.k == EV::K::Scalar && base.s.IsError() && base.s.error() == Err::Ref ? Err::Ref : Err::Value);  // (f11-19)
   // rows, cols, [height], [width]; any of them may hold several values: OFFSET(A1,{0,1},0) is an array of references
   double v[5] = {0, 0, 0, static_cast<double>(base.r.rect.Rows()), static_cast<double>(base.r.rect.Cols())};
   std::shared_ptr<Array> many[5];
@@ -610,13 +621,22 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   // trailing spaces are ignored (Excel: INDIRECT("A1 ") is A1)
   std::string_view text = text_in;
   while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  // A1# (Sheet!A1#, R1C1#): the spill range of the cell (Excel 16, measured 2026-12-12; finder f25-6 gave #REF!)
+  const bool spill = !text.empty() && text.back() == '#';
+  if (spill) text.remove_suffix(1);
   std::string sheet_name;
   std::string_view addr;
   if (!core::SplitSheetRef(text, &sheet_name, &addr)) addr = text;
   int32_t sheet = ev.sheet();
   if (!sheet_name.empty()) {
-    // a sheet name that needs quotes (My Sheet, TRUE) must have them: Excel's INDIRECT("My Sheet!A1") is #REF!
-    if (text.front() != '\'' && core::QuoteSheetName(sheet_name).front() == '\'') return Er(Err::Ref);
+    // a sheet name with a space or another mark must have its quotes: Excel's INDIRECT("My Sheet!A1") is #REF!; one
+    // that starts with a digit or reads as a cell needn't (INDIRECT("2330!B2"), "Q1!B2": Excel 16, measured 2026-12-12,
+    // finder f32-3)
+    if (text.front() != '\'') {
+      for (const unsigned char ch : sheet_name) {
+        if (ch < 0x80 && !std::isalnum(ch) && ch != '_' && ch != '.') return Er(Err::Ref);
+      }
+    }
     sheet = ev.host().FindSheet(sheet_name);
     if (sheet < 0) return Er(Err::Ref);
   }
@@ -625,6 +645,8 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
     if (!core::ParseRectA1(addr, &r)) {
       EV out;
       if (sheet_name.empty() && ev.host().ResolveName(text, ev.sheet(), ev.origin(), &out)) return out;
+      // a name of that sheet (INDIRECT("'Day 1'!Rate"): Excel 16, measured 2026-12-12, finder f32-8)
+      if (!sheet_name.empty() && ev.host().ResolveName(addr, sheet, ev.origin(), &out)) return out;
       // a structured reference (Table1[Qty], Table1[#All], [@Qty]) read at the formula's cell, as Excel's INDIRECT does
       if (addr.find('[') != std::string_view::npos) {
         const ParseResult pr = Parse(addr, ev.origin(), nullptr);
@@ -654,6 +676,11 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   }
   if (r.r1 == core::kRowEnd) r.r1 = ev.host().RowLimit(sheet) - 1;
   if (r.c1 == core::kColEnd) r.c1 = core::kMaxCols - 1;
+  if (spill) {
+    core::Rect sp;
+    if (!r.IsCell() || !ev.host().SpillRange(sheet, r.r0, r.c0, &sp)) return Er(Err::Ref);
+    return EV::R(RangeRef{sheet, sp});
+  }
   return EV::R(RangeRef{sheet, r});
 }
 
@@ -679,7 +706,8 @@ EV FIndirect(Evaluator& ev, const Node& call) {
 EV RowCol(Evaluator& ev, const Node& call, bool row) {
   if (!Has(call, 0)) return Num((row ? ev.origin().row : ev.origin().col) + 1.0);
   RangeRef r;
-  if (!ev.ArgRange(call.kids[0], &r)) return Er(Err::Value);
+  Err fail = Err::Value;
+  if (!ev.ArgRange(call.kids[0], &r, &fail)) return Er(fail);
   const uint32_t first = row ? r.rect.r0 : r.rect.c0;
   const uint64_t n = row ? r.rect.Rows() : r.rect.Cols();
   if (n == 1) return Num(first + 1.0);

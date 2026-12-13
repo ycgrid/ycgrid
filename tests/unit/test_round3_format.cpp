@@ -197,6 +197,52 @@ TEST_CASE("Round 3 format: Convert to Range keeps the style's whole look") {
   CHECK(StyleOf(t, "A1").border[model::kTop].style == model::LineStyle::Thin);  // its outline
 }
 
+TEST_CASE("Convert to Range gives every cell the look ApplyTableStyle gives it, whatever the options") {
+  // the look is set a rectangle of alike rows and columns at a time (a table over the whole sheet took 17 billion cells
+  // one by one): it must equal the cell-by-cell look for stripes, first and last columns and a totals row
+  for (int opt = 0; opt < 32; ++opt) {
+    for (const char* style : {"TableStyleMedium2", "TableStyleLight9", "TableStyleDark1", "TableStyleMedium15"}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      for (int c = 0; c < 6; ++c) t.Set(yc::core::CellA1(0, static_cast<uint32_t>(c)).c_str(), "h" + std::to_string(c));
+      t.Set("B3", "5");
+      std::string err;
+      const uint32_t id = t.d.AddTable(sh, R("A1:F9"), true, style, &err);
+      REQUIRE(id);
+      REQUIRE(t.d.UpdateTable(sh, id, [&](model::Table& tb) {
+        tb.banded_rows = opt & 1;
+        tb.banded_cols = (opt >> 1) & 1;
+        tb.first_col = (opt >> 2) & 1;
+        tb.last_col = (opt >> 3) & 1;
+        tb.totals = (opt >> 4) & 1;
+      }));
+      const model::Table tb = *t.d.TableById(sh, id);
+      const model::TableStyleDef* def = model::FindTableStyle(*t.d.wb().store, tb.style);
+      REQUIRE(def);
+      std::vector<model::Style> want;
+      for (uint32_t r = 0; r <= 8; ++r) {
+        for (uint32_t c = 0; c <= 5; ++c) {
+          model::Style x = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c));
+          model::ApplyTableStyle(tb, *def, r, c, &x);
+          want.push_back(x);
+        }
+      }
+      REQUIRE(t.d.DeleteTable(sh, id, true));
+      size_t k = 0;
+      for (uint32_t r = 0; r <= 8; ++r) {
+        for (uint32_t c = 0; c <= 5; ++c, ++k) {
+          INFO(style << " options " << opt << " cell " << yc::core::CellA1(r, c));
+          const model::Style& got = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c));
+          CHECK(got.fill_color == want[k].fill_color);
+          CHECK(got.font_color == want[k].font_color);
+          CHECK(got.bold == want[k].bold);
+          for (int e = 0; e < 4; ++e) CHECK(got.border[e].style == want[k].border[e].style);
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("Round 3 format: a rule's number format, underline, pattern, lines and data bar options (rule keys 35-38)") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();

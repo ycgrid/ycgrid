@@ -9,6 +9,7 @@
 #include "engine/snapshot.h"
 #include "engine/tile_iter.h"
 #include "formula/datetime.h"
+#include "formula/functions.h"
 #include "formula/numfmt.h"
 
 #include <algorithm>
@@ -176,6 +177,54 @@ class CalcHost final : public formula::EvalHost {
       });
       return;
     }
+    // a range over the formula's own cell or a cycle is read in reading order up to the first cell that waits: a
+    // function that stops before it (SUM at an error) reads no cycle, as Excel's (measured 2026-12-06, key_diff seed
+    // 7923: F2 =SUM(F:F) under F1's #SPILL! shows #SPILL!, B3 =SUM(2:4) under D2's #VALUE! shows #VALUE!; YCGrid
+    // showed 0 for a circular reference)
+    const uint32_t sid = static_cast<uint32_t>(sheet);
+    if ((waits || cycle) && !parallel_ &&
+        (cycle || (KeySheet(d_.current_cell_) == sid && live.Contains(KeyRow(d_.current_cell_), KeyCol(d_.current_cell_))))) {
+      uint64_t at = 0;
+      bool stopped = false;
+      uint32_t stop_r = 0, stop_c = 0;
+      ForEachValueRowMajor(*s, rect, [&](uint32_t rr, uint32_t cc, const Value& v) {
+        if (live.Contains(rr, cc)) {
+          const uint64_t k = Key(sid, rr, cc);
+          uint64_t a = k;
+          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) ||
+              (!d_.pending_spills_.empty() && d_.PendingSpillAt(sid, rr, cc, &a)) || d_.CycleSpillAt(sid, rr, cc, &a)) {
+            at = a;  // (a spilled cell waits for its anchor)
+            stop_r = rr, stop_c = cc;
+            return false;
+          }
+        }
+        if (fn(rr, cc, v)) return true;
+        stopped = true;
+        stop_r = rr, stop_c = cc;
+        return false;
+      });
+      // a cell that waits without a value yet (a formula just typed) is one the walk never meets: it comes first when
+      // it lies before where the walk stopped. Skipped, A2:B2 {=A1:B3*2} read A1 =IFERROR(1/A2,"x") typed after it as
+      // empty, settled, and A1 then read the array: no circular reference, where Excel 16 finds one (doc_fuzz --xlsx
+      // seed 24019343067)
+      if (waits) {
+        uint32_t pr = 0, pc = 0;
+        if (d_.FirstPendingInReadingOrder(sid, live, &pr, &pc) && (!(stopped || at) || pr < stop_r || (pr == stop_r && pc < stop_c))) {
+          stopped = false;
+          at = Key(sid, pr, pc);
+          stop_r = pr, stop_c = pc;
+        }
+      }
+      // its own cell comes first when it lies before the stop (a formula just entered has no value the walk meets)
+      const uint64_t me = d_.current_cell_;
+      if (stopped && KeySheet(me) == sid && live.Contains(KeyRow(me), KeyCol(me)) &&
+          (KeyRow(me) < stop_r || (KeyRow(me) == stop_r && KeyCol(me) < stop_c))) {
+        stopped = false;
+        at = me;
+      }
+      if (stopped) return;
+      if (at) first = at;
+    }
     if (waits || cycle) {
       if (soft_self && !parallel_ && first == d_.current_cell_) {
         self_hit_ = true;  // the cell it waits for is its own
@@ -241,6 +290,7 @@ class CalcHost final : public formula::EvalHost {
   }
   int32_t FindSheet(std::string_view name) override { return d_.FindSheet(name); }
   std::string SheetName(int32_t sheet) override { return d_.SheetName(sheet); }
+  std::string BookPath() override { return d_.wb_.path; }
   int32_t SheetIndex(int32_t sheet) override { return d_.wb_.IndexOfId(static_cast<uint32_t>(sheet)) + 1; }
   int32_t SheetCount() override { return static_cast<int32_t>(d_.wb_.sheets.size()); }
   int32_t SheetIdAt(int32_t index) override {
@@ -259,6 +309,14 @@ class CalcHost final : public formula::EvalHost {
       if (n.sheet_scope < 0 && !found) found = &n;
     }
     if (!found) {
+      // the print area is the sheet's name Print_Area, as in Excel (=ROWS(Print_Area); finder f28-1 gave #NAME?)
+      if (IEq(name, "Print_Area") && current_sheet >= 0) {
+        const model::Sheet* ps = d_.S(static_cast<uint32_t>(current_sheet));
+        if (ps && ps->page_setup->has_area && ps->page_setup->more_areas.empty()) {
+          *out = formula::EV::R(formula::RangeRef{current_sheet, ps->page_setup->area});
+          return true;
+        }
+      }
       // a table name alone is its data body (=SUM(Table1))
       uint32_t ts = 0;
       if (const model::Table* t = model::FindTable(d_.wb_, name, &ts)) {
@@ -429,6 +487,7 @@ class CalcHost final : public formula::EvalHost {
     look.locked = st.locked;
     const int32_t px = s->cols->Size(c);
     look.width = px <= 5 ? 0.0 : (px - 5) / 7.0;  // pixels to characters, as the column header's tip
+    look.standard_width = !s->cols->IsCustom(c);
     return look;
   }
   bool HasFormula(int32_t sheet, uint32_t r, uint32_t c) override {
@@ -844,6 +903,47 @@ bool Document::PendingInRect(uint32_t sheet, const Rect& rect, uint64_t* first) 
   return false;
 }
 
+bool Document::FirstPendingInReadingOrder(uint32_t sheet, const Rect& rect, uint32_t* row, uint32_t* col) const {
+  if (pending_.empty()) return false;
+  bool found = false;
+  uint32_t br = 0, bc = 0;
+  auto better = [&](uint32_t r, uint32_t c) { return !found || r < br || (r == br && c < bc); };
+  auto scan_tile = [&](uint32_t rt, uint32_t ct) {
+    const uint32_t r0 = std::max(rect.r0, rt * model::kTileRows), r1 = std::min(rect.r1, rt * model::kTileRows + model::kTileRows - 1);
+    const uint32_t c0 = std::max(rect.c0, ct * model::kTileCols), c1 = std::min(rect.c1, ct * model::kTileCols + model::kTileCols - 1);
+    if (!better(r0, c0)) return;  // a cell found before this tile's first one
+    for (uint32_t c = c0; c <= c1; ++c) {
+      if (!pending_cols_.count((uint64_t{sheet} << 32) | c)) continue;
+      for (uint32_t r = r0; r <= r1 && better(r, c); ++r) {
+        const uint64_t k = Key(sheet, r, c);
+        if (pending_.count(k) && !cycle_break_.count(k)) {
+          found = true, br = r, bc = c;
+          break;
+        }
+      }
+    }
+  };
+  const uint32_t rt0 = rect.r0 / model::kTileRows, rt1 = rect.r1 / model::kTileRows;
+  const uint32_t ct0 = rect.c0 / model::kTileCols, ct1 = rect.c1 / model::kTileCols;
+  const uint64_t ntiles = (uint64_t{rt1} - rt0 + 1) * (uint64_t{ct1} - ct0 + 1);
+  if (ntiles > pending_tiles_.size()) {
+    for (const auto& [tk, n] : pending_tiles_) {
+      if ((tk >> 48) != sheet) continue;
+      const uint32_t rt = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu), ct = static_cast<uint32_t>(tk & 0xFFFF);
+      if (rt < rt0 || rt > rt1 || ct < ct0 || ct > ct1) continue;
+      scan_tile(rt, ct);
+    }
+  } else {
+    for (uint32_t rt = rt0; rt <= rt1 && !found; ++rt) {  // tile rows in order: a find in one row is before the next
+      for (uint32_t ct = ct0; ct <= ct1; ++ct) {
+        if (pending_tiles_.count((uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct)) scan_tile(rt, ct);
+      }
+    }
+  }
+  if (found) *row = br, *col = bc;
+  return found;
+}
+
 // ---- Changes ----
 
 void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
@@ -853,7 +953,7 @@ void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
   if (policy.input && !in_tables_) tables_dirty_ = true;
   // Python, live tables, topics and co-authors aren't undone; the user's changes undone with the whole version are
   // dropped so undo can't put old live values back (ADR 0013)
-  if (txn_depth_ == 0 && policy.foreign && !(undo_.empty() && redo_.empty())) ForeignWrite();
+  if (txn_depth_ == 0 && policy.foreign && !live_topic_write_ && !(undo_.empty() && redo_.empty())) ForeignWrite();
   // the same cells changed twice before a publish are noted once, but every write still does what a write does: a
   // fill through a spill, a calculation that spilled it again, then a formula typed into the same cell left the
   // array spilled over it (doc_fuzz seed 10592817)
@@ -873,6 +973,14 @@ void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
       }
     }
   }
+  // a list whose end was set where data goes on under it takes those rows again once something is written into it or
+  // beside it (Excel 16, measured by keys 2026-12-07, key_diff seed 7941: F2, Ctrl+Enter over 1:7 made A1:F7 A:F)
+  if (policy.input) {
+    if (const Sheet* fs = S(sheet); fs && fs->autofilter->on && fs->autofilter->fixed_end) {
+      const Rect& g = fs->autofilter->range;
+      if (rect.Intersects(Rect{g.r0, g.c0 ? g.c0 - 1 : 0, g.r1 + 1, g.c1 + 1})) M(sheet)->autofilter.mut().fixed_end = false;
+    }
+  }
   if (!spill_blocked_.empty()) WakeBlockedSpills(sheet, rect);
   wb_.dirty = true;
 }
@@ -889,6 +997,16 @@ void Document::MarkRowsColsChanged(uint32_t sheet, const Rect& band) {
 }
 
 void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
+  if (deferred_marks_.on) {
+    for (auto& [ds, dr] : deferred_marks_.rects) {
+      if (ds == sheet) {
+        dr = dr.Union(rect);
+        return;
+      }
+    }
+    deferred_marks_.rects.emplace_back(sheet, rect);
+    return;
+  }
   if (rect.IsCell()) {
     deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k); });
   } else {
@@ -953,12 +1071,72 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   }
   // a formula typed with a full-width = (an IME in full-width mode) is the formula in half-width (Excel 16, measured)
   std::string folded;
-  if (text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) {
-    folded = formula::FoldFullWidthFormula(text);
+  if ((text.size() > 3 && static_cast<unsigned char>(text[0]) == 0xEF) ||
+      (!text.empty() && text[0] == '=' && (text.find("\xEF\xBC") != std::string_view::npos || text.find("\xEF\xBD") != std::string_view::npos ||
+                                           text.find("\xE3\x80\x80") != std::string_view::npos))) {
+    // a full-width word that names a sheet, a defined name or a table is that name (Excel 16, measured 2026-12-12,
+    // finder f27-15: ='1 month'!A1 with the 1 in full-width, and full-width defined names, were #REF! and #NAME?)
+    const auto is_name = [&](std::string_view word) {
+      const std::string wanted = formula::FoldCase(word);
+      for (const auto& ws : wb_.sheets) {
+        if (formula::FoldCase(ws->name) == wanted) return true;
+        for (const auto& tb : *ws->tables) {
+          if (formula::FoldCase(tb.name) == wanted) return true;
+        }
+      }
+      for (const auto& nd : *wb_.names) {
+        if (formula::FoldCase(nd.name) == wanted) return true;
+      }
+      return false;
+    };
+    folded = formula::FoldFullWidthFormula(text, is_name);
+    // a full-width # left outside quotes (an error value typed in full-width): Excel 16 refuses the formula (measured
+    // 2026-12-12, finder f27-16); the parser would read it as a name
+    bool quoted = false;
+    for (size_t i = 0; i < folded.size(); ++i) {
+      if (folded[i] == '"') quoted = !quoted;
+      if (!quoted && folded.compare(i, 3, "\xEF\xBC\x83") == 0) {
+        if (error) *error = TR("Unexpected full-width #");
+        return false;
+      }
+    }
     text = folded;
   }
   // typing (or code writing) next to a table grows it; a formula in an empty table column fills the column
   const bool table_rules = PolicyFor(src).table_rules;
+  // a formula with the table's own columns ([Qty]) right under a table, its totals row to be: written with the table's
+  // name, it reads the table without growing it first, so the totals row is a step of its own after the entry's (Excel
+  // 16, measured by keys 2026-12-12, finder f17-33: after Alt+= under Table1 the first Ctrl+Z leaves
+  // =SUBTOTAL(109,Table1[Total]) in the cell)
+  std::string qualified;
+  if (table_rules && defer_table_growth && text.size() > 2 && text[0] == '=' && text.find('[') != std::string_view::npos &&
+      text.find('@') == std::string_view::npos && text.find("#This Row") == std::string_view::npos) {
+    if (const Sheet* qs = S(sheet)) {
+      for (const model::Table& tb : *qs->tables) {
+        if (tb.totals || !tb.header || r != tb.range.r1 + 1 || c < tb.range.c0 || c > tb.range.c1) continue;
+        bool quoted = false;
+        for (size_t i = 0; i < text.size(); ++i) {
+          const char ch = text[i];
+          if (ch == '"') quoted = !quoted;
+          const char before = i ? text[i - 1] : '=';
+          const bool word = std::isalnum(static_cast<unsigned char>(before)) || before == '_' || before == ']' || before == '.' || before == '[' ||
+                            static_cast<unsigned char>(before) >= 0x80;
+          if (!quoted && ch == '[' && !word) qualified += tb.name;
+          qualified += ch;
+          // (a bracket's contents are one name: [Qty] or [[#This Row],[Qty]])
+          if (!quoted && ch == '[') {
+            int depth = 1;
+            while (depth > 0 && ++i < text.size()) {
+              qualified += text[i];
+              depth += text[i] == '[' ? 1 : text[i] == ']' ? -1 : 0;
+            }
+          }
+        }
+        text = qualified;
+        break;
+      }
+    }
+  }
   // ...but a formula that is refused changes nothing, as in Excel: F2, 9, Enter on =SUM(B2:B6) under a table grew
   // the table over it, its range followed to =SUM(B2:B7), a circular reference, and left an Undo step (basics
   // seq470822). One with a structured reference ([@Qty]) may need the table grown first to read
@@ -973,20 +1151,26 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     // a formula with a structured reference grows the table at once ([@Qty] beside it reads the grown table); the
     // rest may wait (defer_table_growth)
     const bool keep = defer_table_growth;
-    if (text[0] == '=' && text.find('[') != std::string_view::npos) defer_table_growth = false;
+    if (text[0] == '=' && text.find('[') != std::string_view::npos && qualified.empty()) defer_table_growth = false;
     // (nothing typed grows nothing: F2, Ctrl+Enter in a blank cell beside a table made it a column)
     // (a formula typed with + or - first grows nothing, as a data row or a totals row: Excel 16, measured by keys 2026-12-02,
     // +A7 under a table)
+    // Beside it one grows it by a column, as any formula (Excel 16, measured by keys 2026-12-06, key_diff seed 7923: F2, +,
+    // a click on C3, Enter in E4 beside A1:D6 makes E a calculated column of =+C1 to =+C5)
     const bool signed_formula = (text[0] == '+' || text[0] == '-') && PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text);
-    if (!text.empty() && !signed_formula) AutoExpandTable(sheet, r, c, text[0] == '=' && text.size() > 1);
+    bool beside = false;
+    if (signed_formula && S(sheet)) {
+      for (const model::Table& t : *S(sheet)->tables) beside = beside || (c == t.range.c1 + 1 && r >= t.range.r0 && r <= t.range.r1);
+    }
+    if (!text.empty() && (!signed_formula || beside)) AutoExpandTable(sheet, r, c, (text[0] == '=' && text.size() > 1) || signed_formula);
     defer_table_growth = keep;
   }
   if (text[0] == '=' && text.size() > 1) {
     if (!SetFormula(sheet, r, c, text.substr(1), error, src, r1c1)) return false;
     if (table_rules) {
       // the formula's own table loses its name at once; the column's fill may wait as a step of its own
-      FillCalculatedColumn(sheet, r, c, !defer_table_growth);
-      if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+      FillCalculatedColumn(sheet, r, c, !defer_table_growth && !no_calc_fill);
+      if (defer_table_growth && !no_calc_fill && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
     }
     return true;
   }
@@ -998,8 +1182,8 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
     if (SetFormula(sheet, r, c, body, &err, src, r1c1)) {
       // a formula typed with + or - first is one typed with = (+Table1[@Total] beside the table fills the new column)
       if (table_rules) {
-        FillCalculatedColumn(sheet, r, c, !defer_table_growth);
-        if (defer_table_growth && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
+        FillCalculatedColumn(sheet, r, c, !defer_table_growth && !no_calc_fill);
+        if (defer_table_growth && !no_calc_fill && deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{r, c});
       }
       return true;
     }
@@ -1026,6 +1210,14 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   if (p.value.IsNumber() && !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format)) {
     if (const model::Table* ht = TableAt(sheet, r, c); ht && ht->header && r == ht->range.r0) p.value = Value::String(DisplayTextOf(p.value, p.format));
   }
+  // and any value typed into its totals row: 7 is the text "7", 1,000 "1,000" in #,##0, TRUE and #N/A texts (Excel 16,
+  // measured by keys and through Range.Value 2026-12-08, key_diff seed 7946); a formula stays one
+  if (!p.value.IsString() && !p.value.IsEmpty()) {
+    if (const model::Table* tt = TableAt(sheet, r, c); tt && tt->totals && r == tt->range.r1) {
+      const bool own = !p.format.empty() && formula::TypedFormatReplaces(cell_code, p.format);
+      p.value = Value::String(DisplayTextOf(p.value, own ? std::string_view(p.format) : std::string_view(cell_code)));
+    }
+  }
   SetValue(sheet, r, c, p.value, src);
   // the entry's own format: on a General cell, and over a built-in format of another kind (Excel: 5% typed into a
   // m/d/yyyy cell shows 5%, not 1/0/1900; a custom format stays)
@@ -1046,14 +1238,17 @@ void Document::EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::st
 
 bool Document::IsTextFormatted(uint32_t sheet, uint32_t r, uint32_t c) const {
   const Sheet* s = S(sheet);
-  return s && wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))) == "@";
+  return s && formula::IsTextFormatCode(wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(r, c))));
 }
 
 void Document::SetValue(uint32_t sheet, uint32_t r, uint32_t c, Value v, uint8_t src) {
   if (PolicyFor(src).table_rules && !v.IsEmpty()) AutoExpandTable(sheet, r, c);
   {
+    // a live value pushed into a bound cell isn't a person's edit: sheet protection and read-only mode don't stop it, as
+    // Excel's live (RTD) cells and =QUOTE() go on updating there (finder f19-7: a protected quote screen froze its
+    // prices); part of an array still refuses it
     const Rect cell = Rect::Cell(r, c);
-    if (Refuse(sheet, &cell)) return;
+    if (PolicyFor(src).live ? RefusePartOfArray(sheet, cell) : Refuse(sheet, &cell)) return;
   }
   if (c >= core::kMaxCols) return;
   EnsureRowLimit(sheet, r);
@@ -1188,7 +1383,9 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       if (n.str == "DATE" || n.str == "TODAY") return {ResultFormat::Code, DateFormatCode(false)};
       if (n.str == "NOW") return {ResultFormat::Code, DateFormatCode(true)};
       if (n.str == "TIME") return {ResultFormat::Code, "h:mm AM/PM"};
-      return {ResultFormat::General, {}};
+      // any other function gives no format of its own and takes none away: =A2+NETWORKDAYS(A2,A13) shows A2's date,
+      // =LEN(B2)+C2 C2's currency (Excel 16, measured 2026-12-12, finder f18-1; General wiped the reference's format out)
+      return {};
     }
     default:
       return {ResultFormat::General, {}};
@@ -1412,7 +1609,9 @@ bool Document::RefuseClearFormatsSize(uint32_t sheet, const Rect& rect) {
 }
 
 void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats, bool to_lines) {
-  if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
+  // Clear Formats on a protected sheet takes unlocked cells only, whether or not it allows formatting cells (Excel 16,
+  // measured 2026-12-10; feature walk f9-3): it would lock them, and take a locked cell's protection away
+  if (Refuse(sheet, to_lines ? nullptr : &rect, to_lines ? Allow::FormatCells : Allow::ClearFormats)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   if (to_lines) {
@@ -1538,7 +1737,9 @@ Value Document::EvaluateFormula(uint32_t sheet, std::string_view text, std::stri
     if (error) *error = pr.error;
     return Value::Error(core::Err::Name);
   }
-  Recalc();
+  // in Manual, what waits for F9 keeps waiting: Application.Evaluate and Insert Function's preview read the cells as
+  // they show (Excel 16, measured 2026-12-10; feature walk f13-1 calculated the whole workbook)
+  SettleForRead();
   const uint64_t saved = current_cell_;
   current_cell_ = Key(sheet, 0, 0);
   Value v;
@@ -1651,7 +1852,9 @@ std::string InputTextOf(const Value& v, std::string_view numfmt) {
     case core::VType::StrInline:
     case core::VType::StrHeap: {
       std::string s(v.str());
-      // text that looks like a number: needs a leading ' to round-trip as text
+      // text that looks like a number or a formula: needs a leading ' to round-trip as text (Excel 16 shows '=1 for a
+      // text =1, and its PrefixCharacter is ': F2, Enter turned it into a formula, feature walk f7-15)
+      if (formula::LooksLikeFormula(s)) return "'" + s;
       const formula::InputParse p = formula::ParseInput(s);
       if (!p.value.IsString() && !s.empty()) return "'" + s;
       return s;
@@ -1928,8 +2131,50 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
   // circular cells cost a million inserts at every recalculation, edits elsewhere and Python's requests alike
   // (basics seq444742: Ctrl+D of =G1+1 down the column took 10 s where Excel 16 takes 2)
   if (pending_.empty()) return;
-  cycle_block_.reserve(circular_cells.size());
+  cycle_block_.reserve(circular_cells.size() + cycle_readers_.size());
   for (uint64_t k : circular_cells) cycle_block_.insert(k);
+  // what read a cycle before and isn't calculated now keeps its value, and so does what reads it; one calculated
+  // again meets the cycle itself (or no longer reads it)
+  if (iterate || circular_cells.empty()) {
+    cycle_readers_.clear();
+  } else {
+    std::erase_if(cycle_readers_, [&](uint64_t k) { return IsPending(k) || !has_formula(k); });
+    for (uint64_t k : cycle_readers_) cycle_block_.insert(k);
+  }
+}
+
+// what the cells of arrays being settled read as on a second calculation, beside #BLOCKED! on the first: a number no
+// sheet holds, so a value that reads one gives something else. Not for a volatile formula, whose RAND gives another
+// value at each calculation (it is settled from the first, as before)
+static const Value& UnsetProbe() {
+  static const Value v = Value::Number(-7.0000000000123e-297);
+  return v;
+}
+
+bool Document::ArrayShapeOf(uint64_t key, const std::vector<uint64_t>& cycle, uint32_t* rows, uint32_t* cols) {
+  // the shape of a formula's result, calculated with the cycle's cells read as they show (their values don't change
+  // the shape of =A1:A3*2)
+  const bool soft = host_->soft_self;
+  host_->soft_self = false;
+  host_->ResetSelf();
+  host_->cycle_as_unset = true;
+  std::vector<uint64_t> opened;
+  for (const uint64_t c : cycle) {
+    if (cycle_break_.insert(c).second) opened.push_back(c);
+  }
+  bool ok = false;
+  try {
+    std::shared_ptr<formula::Array> arr;
+    EvaluateFormulaCell(key, &arr);
+    if (arr && (arr->rows > 1 || arr->cols > 1)) *rows = arr->rows, *cols = arr->cols, ok = true;
+  } catch (const formula::NeedCell&) {  // it reads a cell still waiting: no shape to give
+  } catch (const std::exception&) {
+  }
+  for (const uint64_t c : opened) cycle_break_.erase(c);
+  host_->cycle_as_unset = false;
+  host_->soft_self = soft;
+  host_->ResetSelf();
+  return ok;
 }
 
 void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
@@ -1955,7 +2200,13 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     // step that entered it set it, or the cycle left its spill empty (doc_fuzz seed 23 after Redo)
     const model::SpillRange* sp = restored_formulas_.count(k) ? S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
     if (i < from && fresh_formulas_.count(k)) fresh_aborted_.push_back(k);  // a reader of the cycle just entered
-    if (fresh_formulas_.count(k) || (sp && !sp->cse)) StoreResult(k, Value::Number(0), nullptr);
+    if (fresh_formulas_.count(k) || (sp && !sp->cse)) {
+      StoreResult(k, Value::Number(0), nullptr);
+      // set once, as a formula just entered is: met again in the same calculation (its spill woke a reader of the cycle,
+      // the cycle set it aside again) it keeps what it shows. Put back to 0 at every meeting, the array put back by Redo
+      // went between 0 and its spill for 64 passes and stopped on either (doc_fuzz --xlsx --more seed 24021513935)
+      restored_formulas_.erase(k);
+    }
     else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
   }
@@ -1983,16 +2234,35 @@ void Document::ResolveCycles() {
       if (!ksp || !ksp->cse || !tried.insert(k).second) continue;
       if (SettleArrayReadingItself(k)) settled_keys.insert(k);
     }
-    // arrays that read each other's cells, every member of the cycle one: settled together
+    // arrays that read each other's cells, every member of the cycle one, or arrays and formulas of one cell: settled
+    // together, value by value (Excel 16, measured by keys 2026-12-06, key_diff seed 7923: {=A1:A4*2} in D1:D4 and
+    // =SUM(4:4) typed in A1 make A1 29 and D1 58, since D4 reads A4 alone)
+    bool any_array = false;
     if (settled_keys.empty() && members.size() >= 2 && std::all_of(members.begin(), members.end(), [&](uint64_t k) {
           const Sheet* ks = S(KeySheet(k));
           const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
-          return ksp && ksp->cse && ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);
-        })) {
+          if (!ksp) return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) != 0;
+          any_array = true;
+          return ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);  // (a dynamic array's anchor too)
+        }) && any_array) {
       std::vector<uint64_t> anchors(members.begin(), members.end());
       std::sort(anchors.begin(), anchors.end());
       anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
-      if (SettleArraysTogether(anchors)) settled_keys.insert(anchors.begin(), anchors.end());
+      // they wait for a formula not calculated yet that reads them (C3 =A1:A3*2 under B1's VLOOKUP over A1:C9, beside
+      // A2 {=A1:B3*2}): it is settled with them, as one array waits for the cell it needs
+      for (int more = 0; more < 8; ++more) {
+        uint64_t need = ~0ull;
+        if (SettleArraysTogether(anchors, &need)) {
+          settled_keys.insert(anchors.begin(), anchors.end());
+          break;
+        }
+        const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
+        if (!ns || !IsPending(need) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
+            std::find(anchors.begin(), anchors.end(), need) != anchors.end()) {
+          break;
+        }
+        anchors.push_back(need);
+      }
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
     // an array just entered with Ctrl+Shift+Enter that reads a cycle: each of its values that reads the cycle shows 0,
@@ -2053,15 +2323,32 @@ void Document::ResolveCycles() {
     const bool settled = !settled_keys.empty();
     if (settled) {
       // what was set aside with it waits again; what reads a cycle still reported is set aside again
+      // (without marking what reads it again: that was set aside with it, or doesn't read it. Marked, it took the
+      // anchors just settled that read it, they met each other again, and each pass set it aside once more: B4
+      // =TRANSPOSE(A1:B2) under B2's VLOOKUP over A1:C9 with {=A1:B3*2} in B7:C8 was never calculated, 64 passes
+      // after Undo; doc_fuzz --more seed 24012051213)
       const std::unordered_set<uint64_t> still(members.begin(), members.end());
+      std::unordered_set<uint64_t> again;
       for (const uint64_t k : cells) {
         if (still.count(k) || settled_keys.count(k)) continue;
         cycle_block_.erase(k);
         const Sheet* cs = S(KeySheet(k));
-        if (cs && cs->GetFormula(KeyRow(k), KeyCol(k))) AddPending(k);
+        if (cs && cs->GetFormula(KeyRow(k), KeyCol(k))) {
+          AddPending(k);
+          again.insert(k);
+        }
       }
+      if (!again.empty()) std::erase_if(new_pending_, [&](uint64_t k) { return again.count(k) > 0; });
     }
-    // reported, in the order found (the status bar names the first one)
+    // reported, in the order found (the status bar names the first one); what read them stays uncalculated
+    {
+      const std::unordered_set<uint64_t> in_cycle(members.begin(), members.end());
+      std::vector<uint64_t> readers;
+      for (const uint64_t k : cells) {
+        if (!in_cycle.count(k) && !settled_keys.count(k) && !IsPending(k)) readers.push_back(k);
+      }
+      AppendNew(cycle_readers_, readers);
+    }
     AppendNew(circular_cells, members);
     return;  // the cells stay blocked for the rest of this calculation
   }
@@ -2097,8 +2384,14 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
   if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
   const Rect t = sp->rect;
-  constexpr uint64_t kMaxCells = 4096;  // each round calculates all of it: a round a value at most
+  const formula::CompiledFormula* tf = Formula(s->GetFormula(r, c));
+  const bool probe = !(tf && (tf->flags & model::FormulaDef::kVolatile));  // (UnsetProbe)
+  // each round calculates all of it and settles a value at least: the rounds are bounded by the work they take, not the
+  // array's size, as most settle in one round ({=A1:A2*2} over row 2, 16,384 cells, showed 0 as a cycle past a cap of
+  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932)
+  constexpr uint64_t kMaxCells = 1'000'000, kMaxWork = 64'000'000;
   if (t.Count() > kMaxCells) return false;
+  uint64_t work = 0;
   const uint32_t rows = static_cast<uint32_t>(t.Rows()), cols = static_cast<uint32_t>(t.Cols());
   // its cells read as a value nothing calculates to until each is settled: a value of it that reads one of them
   // waits, and one that reads itself (or another that waits for it) never settles
@@ -2149,12 +2442,35 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   Value v;
   std::shared_ptr<formula::Array> arr;
   bool ok = true;
+  // the cells not settled yet, given a value
+  auto set_unsettled = [&](const Value& to) {
+    Sheet* ms = M(sheet);
+    for (uint32_t i = 0; i < rows; ++i) {
+      for (uint32_t j = 0; j < cols; ++j) {
+        if (!done[size_t{i} * cols + j]) ms->SetValue(t.r0 + i, t.c0 + j, to);
+      }
+    }
+  };
+  Value v2;
+  std::shared_ptr<formula::Array> arr2;
   while (ok && left > 0) {
-    if (!evaluate(&v, &arr)) {
+    work += 2 * t.Count();
+    if (work > kMaxWork || !evaluate(&v, &arr)) {
       ok = false;
       break;
     }
-    ++stats_.evaluated;
+    // a value that caught the error it read (IFERROR, ISNUMBER) still waits: calculated again with the cells not
+    // settled as a number, a value that reads one of them changes (UnsetProbe)
+    if (probe) {
+      set_unsettled(UnsetProbe());
+      const bool probed = evaluate(&v2, &arr2);
+      set_unsettled(unset);
+      if (!probed) {
+        ok = false;
+        break;
+      }
+    }
+    stats_.evaluated += probe ? 2 : 1;
     size_t now = 0;
     Sheet* ms = M(sheet);
     for (uint32_t i = 0; i < rows; ++i) {
@@ -2162,7 +2478,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
         const size_t at = size_t{i} * cols + j;
         if (done[at]) continue;
         Value x = value_at(v, arr.get(), i, j);
-        if (x.IsError() && x.error() == core::Err::Blocked) continue;
+        if ((x.IsError() && x.error() == core::Err::Blocked) || (probe && !x.SameAs(value_at(v2, arr2.get(), i, j)))) continue;
         ms->SetValue(t.r0 + i, t.c0 + j, std::move(x));
         done[at] = 1;
         ++now;
@@ -2193,7 +2509,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   return true;
 }
 
-bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
+bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for) {
   struct Arr {
     uint64_t key;
     uint32_t sheet;
@@ -2203,6 +2519,8 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     Value v;
     std::shared_ptr<formula::Array> arr;
     bool blocked, pending;
+    bool probe = true;  // (UnsetProbe: not for a volatile formula)
+    bool dyn = false;   // a dynamic array: its result is as large as its rectangle
   };
   std::vector<Arr> list;
   uint64_t cells = 0;
@@ -2210,12 +2528,34 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     const uint32_t sheet = KeySheet(key), r = KeyRow(key), c = KeyCol(key);
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(r, c) : nullptr;
-    if (!sp || !sp->cse || sp->rect.r0 != r || sp->rect.c0 != c) return false;
-    cells += sp->rect.Count();
+    if (sp && (sp->rect.r0 != r || sp->rect.c0 != c)) return false;
+    if (!sp && !(s && s->GetFormula(r, c))) return false;  // (a formula of one cell takes part as an array of one)
+    Rect at = sp ? sp->rect : Rect::Cell(r, c);
+    // a dynamic array takes part too, as wide as it spills (a formula just entered: its shape): =A1:A3*2 in C3 reading
+    // A2 {=A1:B3*2} under B1's VLOOKUP over A1:C9 is no cycle, as A2's value doesn't read B1, and spills 0, 0, 0
+    // (Excel 16, measured 2026-12-10; doc_fuzz --xlsx --more seed 24021513935 showed one 0 after Redo)
+    bool dyn = sp && !sp->cse;
+    if (!sp) {
+      uint32_t rows = 0, cols = 0;
+      if (ArrayShapeOf(key, anchors, &rows, &cols)) {
+        if (uint64_t{r} + rows > s->row_limit || uint64_t{c} + cols > s->col_limit) return false;
+        at = Rect{r, c, r + rows - 1, c + cols - 1};
+        dyn = true;
+        for (uint32_t i = at.r0; i <= at.r1; ++i) {  // (a spill that would be blocked: not here)
+          for (uint32_t j = at.c0; j <= at.c1; ++j) {
+            if ((i != r || j != c) && (!s->IsEmptyCell(i, j) || s->MergeAt(i, j))) return false;
+          }
+        }
+      }
+    }
+    cells += at.Count();
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
-    Arr a{key, sheet, sp->rect, {}, std::vector<char>(static_cast<size_t>(sp->rect.Count()), 0), {}, nullptr, false, false};
-    for (uint32_t i = sp->rect.r0; i <= sp->rect.r1; ++i) {
-      for (uint32_t j = sp->rect.c0; j <= sp->rect.c1; ++j) a.before.push_back(s->GetValue(i, j));
+    Arr a{key, sheet, at, {}, std::vector<char>(static_cast<size_t>(at.Count()), 0), {}, nullptr, false, false};
+    a.dyn = dyn;
+    const formula::CompiledFormula* af = Formula(s->GetFormula(r, c));
+    a.probe = !(af && (af->flags & model::FormulaDef::kVolatile));
+    for (uint32_t i = at.r0; i <= at.r1; ++i) {
+      for (uint32_t j = at.c0; j <= at.c1; ++j) a.before.push_back(s->GetValue(i, j));
     }
     list.push_back(std::move(a));
   }
@@ -2232,8 +2572,10 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
   auto evaluate = [&](Arr& a) {
     try {
       a.v = EvaluateFormulaCell(a.key, &a.arr);
-      return true;
-    } catch (const formula::NeedCell&) {  // it reads a cell still waiting (of a cycle outside these arrays)
+      if (a.dyn) return a.arr && a.arr->rows == a.rect.Rows() && a.arr->cols == a.rect.Cols();
+      return !(a.arr && a.rect.IsCell() && (a.arr->rows > 1 || a.arr->cols > 1) && !S(a.sheet)->SpillOf(a.rect.r0, a.rect.c0));
+    } catch (const formula::NeedCell& n) {  // it reads a cell still waiting (of a cycle outside these arrays)
+      if (waits_for) *waits_for = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
       return false;
     } catch (const std::exception&) {
       return false;
@@ -2250,6 +2592,16 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
       for (uint32_t j = a.rect.c0; j <= a.rect.c1; ++j) ms->SetValue(i, j, unset);
     }
   }
+  // the cells of them not settled yet, given a value
+  auto set_unsettled = [&](const Value& to) {
+    for (const Arr& b : list) {
+      Sheet* ms = M(b.sheet);
+      const uint32_t bc = static_cast<uint32_t>(b.rect.Cols());
+      for (size_t n = 0; n < b.done.size(); ++n) {
+        if (!b.done[n]) ms->SetValue(b.rect.r0 + static_cast<uint32_t>(n / bc), b.rect.c0 + static_cast<uint32_t>(n % bc), to);
+      }
+    }
+  };
   bool ok = true;
   for (size_t left = cells; ok && left > 0;) {
     size_t now = 0;
@@ -2259,7 +2611,26 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
         ok = false;
         break;
       }
-      ++stats_.evaluated;
+      // a value that caught the error it read (IFERROR, ISNUMBER) still waits: calculated again with the cells not
+      // settled as a number, a value that reads one of them changes (UnsetProbe). A1 =IFERROR(1/A2,"x") beside
+      // A2:B2 {=A1:B3*2} settled to "x" before A2 had a value, a fixed point where Excel 16 finds a circular
+      // reference and shows 0 (doc_fuzz --xlsx seed 24019343067)
+      Value v2 = a.v;
+      std::shared_ptr<formula::Array> arr2 = a.arr;
+      if (a.probe) {
+        const Value v1 = a.v;
+        const std::shared_ptr<formula::Array> arr1 = a.arr;
+        set_unsettled(UnsetProbe());
+        const bool probed = evaluate(a);
+        set_unsettled(unset);
+        if (!probed) {
+          ok = false;
+          break;
+        }
+        v2 = std::exchange(a.v, v1);
+        arr2 = std::exchange(a.arr, arr1);
+      }
+      stats_.evaluated += a.probe ? 2 : 1;
       Sheet* ms = M(a.sheet);
       const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
       for (uint32_t i = 0; i < rows; ++i) {
@@ -2267,7 +2638,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
           const size_t at = size_t{i} * cols + j;
           if (a.done[at]) continue;
           Value x = value_at(a.v, a.arr.get(), i, j);
-          if (x.IsError() && x.error() == core::Err::Blocked) continue;
+          if ((x.IsError() && x.error() == core::Err::Blocked) || !x.SameAs(value_at(v2, arr2.get(), i, j))) continue;
           ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
           a.done[at] = 1;
           ++now;
@@ -2277,14 +2648,28 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors) {
     if (now == 0) ok = false;  // the rest wait for each other: a circular reference
     left -= std::min(left, now);
   }
-  // calculated once more from the values settled, each gives them again
-  for (size_t n = 0; ok && n < list.size(); ++n) {
-    Arr& a = list[n];
-    ok = evaluate(a);
-    const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
-    for (uint32_t i = 0; ok && i < rows; ++i) {
-      for (uint32_t j = 0; ok && j < cols; ++j) ok = value_at(a.v, a.arr.get(), i, j).SameAs(S(a.sheet)->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+  // calculated once more from the values settled, each gives them again. A value settled from a cell not settled yet
+  // that its result didn't show (VLOOKUP of 0 found no row while A2 waited, and none with the probe either) is set
+  // again from the others, a few times, until all of them give themselves: B1's VLOOKUP over A1:C9 beside A2
+  // {=A1:B3*2} is 0 once A2 is (no cycle in Excel 16, measured 2026-12-10, doc_fuzz --xlsx --more seed 24021513935)
+  for (int again = 0; ok; ++again) {
+    bool same = true;
+    for (size_t n = 0; ok && n < list.size(); ++n) {
+      Arr& a = list[n];
+      ok = evaluate(a);
+      const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+      Sheet* ms = M(a.sheet);
+      for (uint32_t i = 0; ok && i < rows; ++i) {
+        for (uint32_t j = 0; ok && j < cols; ++j) {
+          Value x = value_at(a.v, a.arr.get(), i, j);
+          if (x.SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j))) continue;
+          same = false;
+          ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
+        }
+      }
     }
+    if (same) break;
+    if (again >= 3) ok = false;  // still changing: a circular reference
   }
   for (const Arr& a : list) {  // the values from before: StoreResult compares with them and marks what reads them
     Sheet* ms = M(a.sheet);
@@ -2402,6 +2787,20 @@ bool Document::LivePart(int32_t sheet, Rect* rect) const {
   rect->r1 = std::min(rect->r1, only_rect_.r1);
   rect->c1 = std::min(rect->c1, only_rect_.c1);
   return true;
+}
+
+bool Document::ArrayMemberAt(uint32_t sheet, uint32_t r, uint32_t c, uint32_t* anchor_r, uint32_t* anchor_c) const {
+  auto it = spill_tiles_.find(TileKeyOf(Key(sheet, r, c)));
+  if (it == spill_tiles_.end()) return false;
+  for (uint64_t a : it->second) {
+    auto sp = spill_anchor_.find(a);
+    if (sp == spill_anchor_.end() || !sp->second.Contains(r, c)) continue;
+    if (sp->second.r0 == r && sp->second.c0 == c) return false;  // the anchor itself
+    *anchor_r = sp->second.r0;
+    *anchor_c = sp->second.c0;
+    return true;
+  }
+  return false;
 }
 
 bool Document::CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* anchor) const {
@@ -2524,6 +2923,7 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
           // goes on. Left to ResolveCycles, the readers set aside with it were marked again, marked the array again
           // through what they feed, and met it pending pass after pass: {=A1:B3*2} in C2:D2 kept D2 at 0 after
           // B1 =VLOOKUP(A1,A1:C9,...) beside {=A1:B3*2} in B3:B5 (doc_fuzz --xlsx seed 24000181430)
+          uint64_t cycle_from = top;
           if (!iterate) {
             host_->record = nullptr;
             host_->soft_self = false;
@@ -2544,8 +2944,13 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
               in_progress_.insert(need);
               continue;
             }
+            // it waits for a cell below it on the stack, which waits for it: the cycle runs from that cell. Taken from
+            // the array alone, Data!B1 {=A1:B3*2} under B2 {=A1:B3*2} (each reads the other's cell) was the cycle and B2
+            // a reader of it, so the two never settled together and =Data!B2+1 showed 0 once the file was opened
+            // (doc_fuzz --xlsx --more seed 24020010050)
+            if (need != ~0ull && need != top && in_progress_.count(need)) cycle_from = need;
           }
-          AbortStack(stack, top);
+          AbortStack(stack, cycle_from);
           continue;
         }
       } catch (const formula::NeedCell& n) {
@@ -2947,8 +3352,16 @@ void Document::UnspillTouched(uint32_t sheet, const Rect& rect) {
     const Sheet* s = S(sheet);
     const model::SpillRange* sp = s ? s->SpillOf(KeyRow(a), KeyCol(a)) : nullptr;
     if (sp && sp->cse) continue;  // array formulas are edited as a whole (the UI refuses partial edits)
+    const Rect want = sp ? sp->rect : Rect::Cell(KeyRow(a), KeyCol(a));
     ClearSpill(a, &rect);  // what was written stays; the anchor spills again over it -> #SPILL! unless it was cleared
     if (s && s->GetFormula(KeyRow(a), KeyCol(a))) AddPending(a);
+    // in manual calculation the anchor shows #SPILL! at once and keeps it until the workbook is calculated, the cell in
+    // its way cleared or not (Excel 16, measured 2026-12-12; finder f25-1 showed its first value as a one-cell result)
+    if (!auto_calc && sp) {
+      if (Sheet* ms = M(sheet)) ms->SetValue(KeyRow(a), KeyCol(a), Value::Error(core::Err::Spill));
+      spill_blocked_[a] = want;
+      changes_.push_back(CellChange{sheet, Rect::Cell(KeyRow(a), KeyCol(a)), kSrcCalc});
+    }
   }
 }
 
@@ -3166,13 +3579,50 @@ void Document::SetUdfResult(const std::string& key, Value v) {
   }
 }
 
+void Document::ReapplyLiveValues() {
+  RefreshLiveIndex();
+  const bool was = live_topic_write_;
+  live_topic_write_ = true;
+  for (const auto& [name, t] : topics_) {
+    if (!t.has_value) continue;
+    for (const uint64_t k : t.bound) {
+      const Sheet* s = S(KeySheet(k));
+      if (s && !(s->GetValue(KeyRow(k), KeyCol(k)) == t.value)) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), t.value, kSrcLive);
+    }
+  }
+  live_topic_write_ = was;
+}
+
+void Document::RefreshLiveIndex() {
+  bool same = live_seen_.size() == wb_.sheets.size();
+  for (size_t i = 0; same && i < wb_.sheets.size(); ++i) {
+    same = live_seen_[i].first == wb_.sheets[i]->id && live_seen_[i].second.get() == &*wb_.sheets[i]->live;
+  }
+  if (same) return;
+  for (auto& [name, t] : topics_) t.bound.clear();
+  live_seen_.clear();
+  for (const auto& sc : wb_.sheets) {
+    live_seen_.emplace_back(sc->id, sc->live.share());  // (held: a map freed and made again at its address isn't taken for it)
+    for (const auto& [k, name] : *sc->live) {
+      topics_[name].bound.insert(Key(sc->id, static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+    }
+  }
+}
+
 void Document::UpdateTopic(const std::string& topic, Value v) {
   ++topic_updates_;
-  auto it = topics_.find(topic);
-  if (it == topics_.end()) return;
+  RefreshLiveIndex();
+  // a topic no cell uses yet keeps its latest value too: a =QUOTE() typed or a cell bound after the push shows it at
+  // once (finder f19-8: #CONNECT! or an empty cell until the instrument traded again, a quiet option for an hour)
+  auto it = topics_.try_emplace(topic).first;
   it->second.value = std::move(v);
   it->second.has_value = true;
-  for (uint64_t k : it->second.bound) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), it->second.value, kSrcLive);
+  {
+    const bool was = live_topic_write_;
+    live_topic_write_ = true;
+    for (uint64_t k : it->second.bound) SetValue(KeySheet(k), KeyRow(k), KeyCol(k), it->second.value, kSrcLive);
+    live_topic_write_ = was;
+  }
   for (auto c = it->second.cells.begin(); c != it->second.cells.end();) {
     const Sheet* s = S(KeySheet(*c));
     if (s && s->GetFormula(KeyRow(*c), KeyCol(*c))) {
@@ -3184,21 +3634,50 @@ void Document::UpdateTopic(const std::string& topic, Value v) {
   }
 }
 
+void Document::RebuildTopicCells() {
+  bool any = false;
+  for (const auto& [name, t] : topics_) any = any || !t.cells.empty();
+  if (!any) return;
+  for (auto& [name, t] : topics_) t.cells.clear();
+  auto uses = [&](uint32_t fid) {
+    if (auto it = topic_formula_.find(fid); it != topic_formula_.end()) return it->second;
+    bool found = false;
+    if (const auto* f = Formula(fid)) {
+      std::vector<const formula::Node*> todo{&f->root};
+      while (!todo.empty() && !found) {
+        const formula::Node* n = todo.back();
+        todo.pop_back();
+        found = n->kind == formula::NK::Func && (n->str == "QUOTE" || n->str == "STREAM");
+        for (const auto& k : n->kids) todo.push_back(&k);
+      }
+    }
+    if (topic_formula_.size() > 100000) topic_formula_.clear();
+    return topic_formula_.emplace(fid, found).first->second;
+  };
+  for (const auto& sc : wb_.sheets) {
+    const uint32_t sid = sc->id;
+    sc->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        if (t.formula[idx] && uses(t.formula[idx])) AddPending(Key(sid, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows));
+      }
+    });
+  }
+}
+
 void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<std::string>& topics) {
   if (Refuse(sheet, &rect)) return;
   ClearContents(sheet, rect, kSrcPython);
   size_t i = 0;
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c, ++i) {
-      const uint64_t k = Key(sheet, r, c);
-      if (auto old = bound_topic_.find(k); old != bound_topic_.end()) {
-        if (auto t = topics_.find(old->second); t != topics_.end()) t->second.bound.erase(k);
-        bound_topic_.erase(old);
+      const uint64_t k = (uint64_t{r} << 16) | c;
+      if (i >= topics.size() || topics[i].empty()) {
+        if (S(sheet)->live->count(k)) M(sheet)->live.mut().erase(k);
+        continue;
       }
-      if (i >= topics.size() || topics[i].empty()) continue;
+      M(sheet)->live.mut()[k] = topics[i];
       Topic& t = topics_[topics[i]];
-      t.bound.insert(k);
-      bound_topic_[k] = topics[i];
       if (t.has_value) SetValue(sheet, r, c, t.value, kSrcLive);
     }
   }
@@ -3207,11 +3686,8 @@ void Document::BindTopics(uint32_t sheet, const Rect& rect, const std::vector<st
 void Document::UnbindTopics(uint32_t sheet, const Rect& rect) {
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
-      const uint64_t k = Key(sheet, r, c);
-      auto old = bound_topic_.find(k);
-      if (old == bound_topic_.end()) continue;
-      if (auto t = topics_.find(old->second); t != topics_.end()) t->second.bound.erase(k);
-      bound_topic_.erase(old);
+      const uint64_t k = (uint64_t{r} << 16) | c;
+      if (const Sheet* s = S(sheet); s && s->live->count(k)) M(sheet)->live.mut().erase(k);
     }
   }
 }
@@ -3220,8 +3696,9 @@ std::vector<std::string> Document::BoundTopics(uint32_t sheet, const Rect& rect)
   std::vector<std::string> out;
   for (uint32_t r = rect.r0; r <= rect.r1; ++r) {
     for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
-      auto it = bound_topic_.find(Key(sheet, r, c));
-      out.push_back(it == bound_topic_.end() ? std::string() : it->second);
+      const Sheet* s = S(sheet);
+      const auto it = s ? s->live->find((uint64_t{r} << 16) | c) : std::map<uint64_t, std::string>::const_iterator{};
+      out.push_back(s && it != s->live->end() ? it->second : std::string());
     }
   }
   return out;
@@ -3409,10 +3886,8 @@ void Document::Commit() {
       CalculateUnderNewFormats(pending_undo_.regions);
       RoundShownIn(pending_undo_.regions);
     }
-    // a grown header that no sync reached takes its format now: none waits into another step
-    for (const auto& g : grown_header_styles_) {
-      if (Sheet* ms = M(g[0])) ms->ShowStyle(g[1], g[2], g[3]);
-    }
+    // a grown header that no sync reached takes its row's style now: none waits into another step
+    for (const auto& g : grown_header_styles_) ApplyGrownHeaderStyle(g);
     grown_header_styles_.clear();
   }
   if (--txn_depth_ > 0) return;
@@ -3421,13 +3896,42 @@ void Document::Commit() {
     return;
   }
   MarkWholeIfOtherStateChanged(pending_undo_);
+  // the cells the step holds are the version's it keeps, replaced by the step: a fill over empty cells keeps none of
+  // them (counted in the current sheet, Ctrl+D down the whole sheet weighed 16 million cells and dropped the steps
+  // before it: basics seq103, used_to_end_all)
+  for (const CellChange& ch : pending_undo_.regions) {
+    const Sheet* cs = nullptr;
+    for (const auto& sp : pending_undo_.wb.sheets) {
+      if (sp->id == ch.sheet) cs = &*sp;
+    }
+    if (!cs || !cs->has_used) continue;
+    Rect r = ch.rect;
+    r.r1 = std::min(r.r1, cs->used.r1);
+    r.c1 = std::min(r.c1, cs->used.c1);
+    // the cells the step can hold: those of the tiles that exist in the region, not its area (a format over the used
+    // range of a sheet with a value in its last cell counted 17 billion cells, and every step dropped the one before it:
+    // basics' used_to_end_all, Ctrl+I then Ctrl+U undid only the underline)
+    if (r.r0 > r.r1 || r.c0 > r.c1) continue;
+    ForEachTileInRect(cs->values, r, [&](uint32_t rt, uint32_t ct, const auto&) {
+      const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
+      const uint64_t rows = std::min(r.r1, br + model::kTileRows - 1) - std::max(r.r0, br) + 1;
+      const uint64_t cols = std::min(r.c1, bc + model::kTileCols - 1) - std::max(r.c0, bc) + 1;
+      pending_undo_.cells += rows * cols;
+    });
+  }
   undo_.push_back(std::move(pending_undo_));
   ++steps_made_;
   pending_undo_ = UndoEntry{};
-  if (undo_.size() > undo_limit) {
-    std::vector<UndoEntry> oldest;
-    oldest.push_back(std::move(undo_.front()));
-    undo_.erase(undo_.begin());
+  uint64_t held = 0;
+  for (const UndoEntry& e : undo_) held += e.cells;
+  size_t drop = 0;
+  while (undo_.size() - drop > 1 && (undo_.size() - drop > undo_limit || held > undo_cell_budget)) {
+    held -= undo_[drop].cells;
+    ++drop;
+  }
+  if (drop) {
+    std::vector<UndoEntry> oldest(std::make_move_iterator(undo_.begin()), std::make_move_iterator(undo_.begin() + static_cast<ptrdiff_t>(drop)));
+    undo_.erase(undo_.begin(), undo_.begin() + static_cast<ptrdiff_t>(drop));
     DropUndo(std::move(oldest));
   }
   DropUndo(std::move(redo_));
@@ -3884,6 +4388,7 @@ bool Document::Undo() {
   redo.blocked = SharedBlocked();
   redo.circular = SharedCircular();
   redo.ops = e.ops;
+  for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) LogShiftOf(InverseOf(*it));
   const uint8_t bits = extra_src_bits;
   if (struct_log && !e.ops.empty()) {
     for (auto it = e.ops.rbegin(); it != e.ops.rend(); ++it) {
@@ -3893,12 +4398,15 @@ bool Document::Undo() {
     extra_src_bits |= kSrcRestore;
   }
   pivot_caches_.clear();  // a report taken back may have been refreshed from other data
+  pivot_bands_.clear();
   if (e.Selective()) RestoreSelective(e);
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(redo.regions);
   extra_src_bits = bits;
+  ReapplyLiveValues();  // the version taken back holds older prices: the latest go in again (finder f21-1)
+  RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   redo_.push_back(std::move(redo));
   return true;
 }
@@ -3920,6 +4428,7 @@ bool Document::Redo() {
   undo.blocked = SharedBlocked();
   undo.circular = SharedCircular();
   undo.ops = e.ops;
+  for (const auto& op : e.ops) LogShiftOf(op);
   const uint8_t bits = extra_src_bits;
   if (struct_log && !e.ops.empty()) {
     for (const auto& op : e.ops) {
@@ -3929,12 +4438,15 @@ bool Document::Redo() {
     extra_src_bits |= kSrcRestore;
   }
   pivot_caches_.clear();  // a report taken back may have been refreshed from other data
+  pivot_bands_.clear();
   if (e.Selective()) RestoreSelective(e);
   else RestoreFrom(std::move(e.wb), e.regions, e.structural, e.settled);
   RestoreBlockedSpills(e.blocked ? *e.blocked : std::unordered_map<uint64_t, Rect>{});
   RestoreCircular(e.circular ? *e.circular : std::vector<uint64_t>{});
   if (wb_.precision_as_displayed) CalculateUnderNewFormats(undo.regions);
   extra_src_bits = bits;
+  ReapplyLiveValues();
+  RebuildTopicCells();  // (and the =QUOTE cells where the version has them: finder f21-7)
   undo_.push_back(std::move(undo));
   return true;
 }

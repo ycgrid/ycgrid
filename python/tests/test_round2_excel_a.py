@@ -441,7 +441,7 @@ class PythonMembersTest(_Base):
         self.ws.Range("A1").TextToColumns(Semicolon=True, FieldInfo=[[1, excel.xlYMDFormat]], DecimalSeparator=",", ThousandsSeparator=".")
         self.assertEqual(self.ws.Range("A1").Value2, (_dt.date(2026, 12, 31) - _dt.date(1899, 12, 30)).days)
         self.assertEqual(self.ws.Range("B1").Value, 1234.5)
-        self.assertEqual(self.ws.Range("C1").Value, -9)
+        self.assertEqual(self.ws.Range("C1").Value, "9-")  # a trailing minus is read only when asked (Excel 16, measured: finder f19-14)
 
     def test_data_series_trend_and_condition_borders(self):
         from yc import excel

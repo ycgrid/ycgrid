@@ -625,6 +625,31 @@ bool WriteYcgSave(const YcgSave& plan, std::string* err) {
   return plan.snap && io::SaveYcg(plan.snap->wb, plan.path, opt, err);
 }
 
+namespace {
+// the workbook's Python project copied into the folder it is saved as into, unless that folder has a project of its own:
+// its code (*.py, sheets\, modules\, lib\), ycgrid.toml, requirements and .vscode; not runtime\, data or other
+// workbooks (PLAN: "Copy the Python code too"; Excel's Save As keeps a workbook's macros). Finder f19-21: only the .ycg
+// was written, the live screen stopped and the copy opened without code
+bool CopyPythonProject(const std::filesystem::path& from, const std::filesystem::path& to) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (from.empty() || to.empty() || fs::equivalent(from, to, ec)) return false;
+  if (!fs::exists(from / L"main.py", ec) || fs::exists(to / L"main.py", ec) || fs::exists(to / L"ycgrid.toml", ec)) return false;
+  bool any = false;
+  for (const fs::directory_entry& e : fs::directory_iterator(from, ec)) {
+    const fs::path name = e.path().filename();
+    const std::wstring lower = Lower(name.wstring());
+    const bool file = e.is_regular_file(ec) && (Lower(e.path().extension().wstring()) == L".py" || lower == L"ycgrid.toml" || lower.rfind(L"requirements", 0) == 0);
+    const bool dir = e.is_directory(ec) && (lower == L"sheets" || lower == L"modules" || lower == L"lib" || lower == L".vscode");
+    if (!file && !dir) continue;
+    std::error_code cec;
+    fs::copy(e.path(), to / name, fs::copy_options::recursive | fs::copy_options::skip_existing, cec);
+    any = any || !cec;
+  }
+  return any;
+}
+}  // namespace
+
 bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string& err) {
   const std::wstring& path = plan.path;
   if (!ok) {
@@ -641,10 +666,12 @@ bool FinishYcgSave(AppState& s, const YcgSave& plan, bool ok, const std::string&
     d.wb_mut().file_format_minor = io::kFormatMinor;
   });
   const bool moved = s.file_path != path;
+  const bool code_copied = moved && !s.file_path.empty() &&
+                           CopyPythonProject(std::filesystem::path(s.file_path).parent_path(), std::filesystem::path(path).parent_path());
   s.file_path = path;
   UpdateWindowTitle(s);
   AddRecent(path);
-  s.SetStatus(TR("Saved ") + ToUtf8(std::filesystem::path(path).filename().wstring()));
+  s.SetStatus(TR("Saved ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + (code_copied ? TR(" with its Python code") : ""));
   FireAfterSave(s, true);  // before a move to another folder stops this project's host
   if (moved) StartPythonForWorkbook(s);  // saved to another folder: switch to the Python project there
   return true;

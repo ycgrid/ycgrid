@@ -308,7 +308,8 @@ EV FNpv(Evaluator& ev, const Node& call) {
 EV FIrr(Evaluator& ev, const Node& call) {
   std::vector<double> vals;
   Value err;
-  if (!Numbers(ev, call.kids[0], &vals, &err)) return EV::S(err);
+  // an error among the values is #VALUE!, where NPV and MIRR pass it on (Excel 16, measured 2026-12-10; feature walk f6-3)
+  if (!Numbers(ev, call.kids[0], &vals, &err)) return Er(Err::Value);
   YC_NUM_OPT(guess, 1, 0.1);
   const bool pos = std::any_of(vals.begin(), vals.end(), [](double v) { return v > 0; });
   const bool neg = std::any_of(vals.begin(), vals.end(), [](double v) { return v < 0; });

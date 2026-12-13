@@ -2298,5 +2298,22 @@ class DialogInASmallWindowTest(unittest.TestCase):
             p.kill()
 
 
+
+@unittest.skipUnless(LIVE, "no built ycgrid.exe")
+class ChineseBookNameTest(unittest.TestCase):
+    def test_a_new_workbook_has_one_name_in_the_chinese_ui(self):
+        # feature walk f12-2: the title bar said \u6d3b\u9801\u7c3f1 and Workbook.Name, New Window and Switch Windows Book1
+        # (Excel 16 zh-TW names a new workbook \u6d3b\u9801\u7c3fN everywhere)
+        from yc import excel
+
+        p = yc.launch(hidden=True, exe=EXE, lang="zh-TW")
+        try:
+            yc.connect(target=p.pid)
+            name = excel.ActiveWorkbook.Name
+            self.assertEqual(name, "\u6d3b\u9801\u7c3f1")
+            self.assertEqual(excel.ActiveWindow.Caption, name)
+        finally:
+            p.kill()
+
 if __name__ == "__main__":
     unittest.main()

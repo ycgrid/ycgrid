@@ -213,17 +213,43 @@ def color_scale(rng, low=None, mid=None, high=None):
 
 def thread(target, name: str):
     """Start an example's loop on a daemon thread, as the examples do for their live data. The loop ends quietly when
-    YCGrid closes or the connection is lost (YcConnectionError): there is nothing left to draw to. Any other error
-    is the example's own and is printed as usual."""
+    YCGrid closes or the connection is lost (YcConnectionError): there is nothing left to draw to. A sheet a person
+    protects refuses the loop's writes (ProtectedError): the status bar says the screen waits, and the loop starts
+    again once the sheet is unprotected (a protected quote screen stopped for good, finder f21-4). Any other error is
+    the example's own and is printed as usual."""
     import threading
+    import time
 
-    from yc import YcConnectionError
+    from yc import YcConnectionError, excel
+    from yc.errors import ProtectedError
+
+    state = {"paused": False, "last": 0.0}
+
+    def say(text):
+        try:
+            excel.Application.StatusBar = text
+        except Exception:  # noqa: BLE001 - the status bar is a courtesy
+            pass
+
+    def clear_when_running():
+        if state["paused"] and time.time() - state["last"] >= 2.5:
+            state["paused"] = False
+            say(False)
 
     def run():
-        try:
-            target()
-        except YcConnectionError:
-            return
+        while True:
+            try:
+                target()
+                return
+            except YcConnectionError:
+                return
+            except ProtectedError:
+                state["last"] = time.time()
+                if not state["paused"]:
+                    state["paused"] = True
+                    say(f"{name}: the sheet is protected, live updates wait until it is unprotected")
+                time.sleep(1.0)
+                threading.Timer(3.0, clear_when_running).start()
 
     t = threading.Thread(target=run, daemon=True, name=name)
     t.start()

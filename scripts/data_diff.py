@@ -814,6 +814,11 @@ def run_cmd(ws, q, M):
         ws.Range("A1:D1").Borders(9).LineStyle = 1
         ws.Range("C4").IndentLevel = 1
     for sel, c in q["steps"]:
+        # a border command over exactly the table's range does nothing through ExecuteMso in a hidden Excel, where a
+        # person's click draws the lines (A1:D5 or A1:E6 work there too): a probe limit, skipped on both sides
+        # (data_diff seed 930)
+        if st == "table" and sel == "A1:D6" and c.startswith("Border"):
+            continue
         ws.Range(sel).Select()
         mso(ws, c, CMDS[c], M)
     out = []
@@ -857,6 +862,7 @@ def run(side, out, args):
     if side == "excel":
         sys.path.insert(0, args.comtypes)
         import comtypes.client
+        en_us_dispatch()
         from comtypes.automation import VARIANT
 
         missing = VARIANT.missing
@@ -924,15 +930,37 @@ def run(side, out, args):
             proc.terminate()
 
 
+PART_BYTES = 15_000_000  # a fixture past this goes on in another file (check_boundary reports a tracked file past 20 MB)
+
+
+def fixture_parts(out):
+    """The files of a fixture, in order: OUT, then OUT_2, OUT_3... (each kept under PART_BYTES)."""
+    stem, ext = os.path.splitext(out)
+    parts, n = [out], 2
+    while os.path.exists(f"{stem}_{n}{ext}"):
+        parts.append(f"{stem}_{n}{ext}")
+        n += 1
+    return parts
+
+
+def load_fixture(out):
+    """[(path, cases)] of every file of the fixture."""
+    got = []
+    for path in fixture_parts(out):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                got.append((path, json.load(fh)))
+    return got
+
+
 def fixture(out, files):
     """Measured cases for tests.test_excel_data: section, case, Excel's result. `known` marks those YCGrid doesn't match
-    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in `out` stay, with
-    their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away)."""
-    cases, seen = [], set()
-    if os.path.exists(out):
-        with open(out, encoding="utf-8") as fh:
-            cases = json.load(fh)
-        seen = {c["section"] + json.dumps(c["q"]) for c in cases}
+    (or a regional setting decides); written by the test run with YC_DATA_MARK=1. The cases already in the fixture stay,
+    with their marks: the new ones are added after them (key_diff's fixture once threw 4,009 measured cases away), in
+    its last file, or a new one once that holds PART_BYTES."""
+    parts = load_fixture(out) or [(out, [])]
+    seen = {c["section"] + json.dumps(c["q"]) for _, cases in parts for c in cases}
+    new = []
     for f in files:
         with open(f, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -942,9 +970,20 @@ def fixture(out, files):
                 if key in seen or (isinstance(x["r"], dict) and x["r"].get("hung")):
                     continue
                 seen.add(key)
-                cases.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
-    save_cases(out, cases)
-    print(len(cases), "cases")
+                new.append({"section": section, "q": x["q"], "r": {"error": ""} if isinstance(x["r"], dict) else x["r"]})
+    path, cases = parts[-1]
+    size = sum(len(json.dumps(c, ensure_ascii=True, separators=(",", ":"))) + 2 for c in cases)
+    stem, ext = os.path.splitext(out)
+    for c in new:
+        n = len(json.dumps(c, ensure_ascii=True, separators=(",", ":"))) + 2
+        if cases and size + n > PART_BYTES:
+            save_cases(path, cases)
+            path, cases, size = f"{stem}_{len(parts) + 1}{ext}", [], 0
+            parts.append((path, cases))
+        cases.append(c)
+        size += n
+    save_cases(path, cases)
+    print(sum(len(c) for _, c in parts), "cases")
 
 
 def save_cases(out, cases):
@@ -963,9 +1002,21 @@ def reset(ws):
     # and the columns: a command case (Hide Columns over E5:F6) left E:F hidden, and the region cases replayed after it
     # in a shard of tests.test_excel_data went from E3 past them to XFD3 (measured in another order, Excel never met it)
     ws.Cells.EntireColumn.Hidden = False
+    # and the widths a case's format widened: Increase Decimal on General reads what the column shows, and a case after
+    # one that widened column A gave 8 decimals instead of 6 (seed 926's case 36805 gave 6, 8 or 9 replayed three times)
+    ws.Columns("A:J").Delete()
+    # and the rows' heights: a bigger font merged over A1:D6 leaves rows 1:6 taller and used after Cells.Clear (Excel 16
+    # as YCGrid, measured 2026-12-08), each Subtotal after it inserts rows that take that height, and a block grown to
+    # 159 rows reached the blank rows the filter cases test (data_diff seed 930 in tests.test_excel_data's shard 2)
+    ws.Rows("1:1000").Delete()
+    # and Excel works its used range out again only when it is read: a case after one that wrote column F or row 8 found
+    # blanks in F1:F8 or A8:F8 through SpecialCells (seed 929's region cases differed in a run and matched alone)
+    ws.UsedRange
     # a YCGrid sheet a case grew past 1,048,576 rows (a spill, an insertion over the last row) keeps its rows when cleared:
     # End(xlDown) in the cases after it went to row 2,097,152 (seed 904's fixture replay)
+    # Rows of a height of their own out there are used, as Excel's on a sheet without cells: they go with their rows first
     if type(ws).__module__.startswith("yc") and ws.RowLimit > 1048576:
+        ws.Rows(f"1048577:{ws.RowLimit}").Delete()
         ws.RowLimit = 1048576
 
 
@@ -1007,6 +1058,30 @@ def compare(a, b, limit, width):
                         print("      ", i, "excel", json.dumps(u, ensure_ascii=False)[:width], "yc", json.dumps(v, ensure_ascii=False)[:width])
             else:
                 print("       excel", json.dumps(x, ensure_ascii=False)[:width], "\n       yc   ", json.dumps(y, ensure_ascii=False)[:width])
+
+
+
+def en_us_dispatch():
+    """comtypes' dynamic dispatch in en-US (LCID 0x409), as macros are written: with its default LCID 0 a Taiwan Excel
+    reads and writes NumberFormat in its own codes, and m/d/yyyy or h:mm set that way is a custom code there, not US
+    Excel's built-in (feature walk f7-1, measured 2026-12-10)."""
+    import comtypes.automation as ca
+
+    if getattr(ca.IDispatch.Invoke, "_en_us", False):
+        return
+    plain_invoke = ca.IDispatch.Invoke
+
+    def invoke(self, dispid, *args, **kw):
+        kw.setdefault("_lcid", 0x409)
+        return plain_invoke(self, dispid, *args, **kw)
+
+    def invoke_lazy(self, memid, invkind, lcid, *args):  # (lazybind's properties and methods: their LCID is 0)
+        return plain_lazy(self, memid, invkind, lcid or 0x409, *args)
+
+    plain_lazy = ca.IDispatch._invoke
+    invoke._en_us = True
+    ca.IDispatch.Invoke = invoke
+    ca.IDispatch._invoke = invoke_lazy
 
 
 def main():

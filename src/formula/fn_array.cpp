@@ -30,8 +30,16 @@ ArrP Make(uint32_t rows, uint32_t cols, const Value& fill = Value()) {
 }
 
 // argument as an array; nullptr (with *err) when it can't be one
+// an argument that is one error value (NA(), a lookup that found nothing, a FILTER over an error) makes the result that
+// error, where a reference to an error cell or an array holding errors is taken as it is: VSTACK(A1:A3,NA()) is #N/A,
+// HSTACK(A1:A3,B2) stacks B2's error (Excel 16, measured 2026-12-10; feature walk f6-18 stacked a block padded with #N/A)
 ArrP Arg(Evaluator& ev, const Node& call, int i, EV* err) {
-  ArrP a = ev.ToArray(ev.Eval(call.kids[static_cast<size_t>(i)]));
+  const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
+  if (e.k == EV::K::Scalar && e.s.IsError()) {
+    *err = e;
+    return nullptr;
+  }
+  ArrP a = ev.ToArray(e);
   if (!a) *err = Er(Err::Num);
   return a;
 }

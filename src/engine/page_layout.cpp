@@ -131,11 +131,14 @@ PrintLayout LayoutPages(const model::Sheet& sh, const model::PageSetup& ps) {
   const double head_h = ps.headings ? 15.0 : 0.0;
   const double head_w = ps.headings ? std::max(3.0, std::floor(std::log10(static_cast<double>(a.r1) + 1)) + 1) * 6.0 + 8.0 : 0.0;
 
+  // (fit to pages: the manual breaks of a direction left automatic still start pages, Excel 16, measured 2026-12-12,
+  // finder f28-6: FitToPagesWide 1, FitToPagesTall False printed rows 1:48 on one page over a break at row 20)
   auto layout = [&](double s, bool use_breaks) {
+    const bool row_breaks = use_breaks || (ps.zoom <= 0 && ps.fit_tall <= 0), col_breaks = use_breaks || (ps.zoom <= 0 && ps.fit_wide <= 0);
     auto avail_w = [&](uint32_t start) { return L.box_w - head_w * s - (tcols && start > ps.title_c1 ? title_w * s : 0.0); };
     auto avail_h = [&](uint32_t start) { return L.box_h - head_h * s - (trows && start > ps.title_r1 ? title_h * s : 0.0); };
-    L.col_segs = Cut(a.c0, a.c1, [&](uint32_t c) { return ColPt(sh, c) * s; }, avail_w, use_breaks ? &ps.col_breaks : nullptr);
-    L.row_segs = Cut(a.r0, a.r1, [&](uint32_t r) { return RowPt(sh, r) * s; }, avail_h, use_breaks ? &ps.row_breaks : nullptr);
+    L.col_segs = Cut(a.c0, a.c1, [&](uint32_t c) { return ColPt(sh, c) * s; }, avail_w, col_breaks ? &ps.col_breaks : nullptr);
+    L.row_segs = Cut(a.r0, a.r1, [&](uint32_t r) { return RowPt(sh, r) * s; }, avail_h, row_breaks ? &ps.row_breaks : nullptr);
   };
   if (ps.zoom > 0) {
     L.scale = std::clamp(ps.zoom, 10, 400) / 100.0;
@@ -188,6 +191,24 @@ PrintLayout LayoutPages(const model::Sheet& sh, const model::PageSetup& ps) {
   }
   L.truncated = total > kMaxLayoutPages;
   return L;
+}
+
+void TrimTrailingBlankPages(const model::Sheet& sh, PrintLayout* L) {
+  // the pages after the last one that prints something are left out of what is printed and counted (Excel 16, measured
+  // 2026-12-12, finder f28-3: a sheet of 2 x 2 pages with nothing on its last prints 3; a value, a border or a fill counts,
+  // gridlines don't). A cell with a format of its own counts here too, and a sheet with drawing objects keeps every page
+  // (an object may lie on it). Page Layout view shows them all
+  if (L->truncated || !sh.charts->empty() || !sh.shapes->empty() || !sh.controls->empty()) return;
+  auto blank = [&](const PrintLayout::Page& p) {
+    if (p.notes_from >= 0) return false;
+    for (uint32_t r = p.r0; r <= p.r1; ++r) {
+      for (uint32_t c = p.c0; c <= p.c1; ++c) {
+        if (!sh.IsEmptyCell(r, c) || sh.GetStyle(r, c) != 0) return false;
+      }
+    }
+    return true;
+  };
+  for (int k = 0; k < 1000 && L->pages.size() > 1 && blank(L->pages.back()); ++k) L->pages.pop_back();
 }
 
 std::string ExpandHeaderFooter(const std::string& code, int page, int pages, const std::string& file, const std::string& path,

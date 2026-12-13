@@ -177,6 +177,8 @@ void SetFontName(AppState& s, const std::string& name) {
   });
 }
 
+const model::Style* ActiveStyle(AppState& s);  // (below)
+
 void SetFontSize(AppState& s, float pt) {
   if (pt < 1 || pt > 409) return;
   if (!s.engine) return;
@@ -186,7 +188,12 @@ void SetFontSize(AppState& s, float pt) {
   const std::function<void(model::Style&)> fn = [pt](model::Style& x) { x.font_size = pt; };
   const auto fit = FitRowsForStyle(s, sheet, areas, fn, nullptr);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets get the format too (Excel)
-  const int32_t h = static_cast<int32_t>(std::ceil(pt * 96.0f / 72.0f * 1.36f));
+  // what one line of the new size needs, measured as the row fitting measures an empty cell (a formula of the size
+  // gave another height, and the row then read as sized by hand and never fit again; data_diff seed 930)
+  model::Style probe;
+  if (const model::Style* st = ActiveStyle(s)) probe = *st;
+  fn(probe);
+  const int32_t h = OneLineRowHeight(s, probe);
   // one Undo step: the font, the rows its text needs, and the rows a bigger font grows (empty cells too, Excel
   // auto-adjusts rows without a custom height). The rows were a step of their own that Undo never took back.
   s.engine->PostUser(TR("Font Size"), [=](Document& d) {
@@ -199,6 +206,9 @@ void SetFontSize(AppState& s, float pt) {
     for (const Rect& a : areas) {
       if (a.Rows() > 100000) continue;
       for (uint32_t r = a.r0; r <= a.r1; ++r) {
+        if (!RowHasUnmergedCell(*sh, a, r)) continue;  // a merged cell grows no row (Excel)
+        // (a row the fitting measured has its height: set again from one line, a pixel apart, it read as sized by hand)
+        if (std::any_of(fit.begin(), fit.end(), [&](const auto& f) { return f.first == r; })) continue;
         if (!sh->rows->IsCustom(r) && h > sh->rows->default_size()) d.FitRowHeight(sheet, r, h);  // (a hidden row stays hidden)
         else if (sh->rows->IsCustom(r) && h <= sh->rows->default_size() && pt <= 11.5f) d.FitRowHeight(sheet, r, sh->rows->default_size());
       }
@@ -252,6 +262,11 @@ void SyncCommandState(AppState& s) {
     off_this_frame.push_back(c);
   };
   if (s.snap) {
+    // a protected workbook structure grays what the sheet tab's menu offers to change the sheets (Excel 16; feature walk
+    // f10-10: every entry was offered, and only refused afterwards)
+    if (s.snap->wb.protect_structure) {
+      for (const char* id : {"InsertSheet", "DeleteSheet", "RenameSheet", "CopySheet", "TabColor", "HideSheet", "UnhideSheet"}) gray(id);
+    }
     // the frame's version can be behind the engine (an undo still running, edits queued): Ctrl+Z / Ctrl+Y pressed
     // quickly stay enabled and the engine decides (an empty list does nothing), or the keys were lost
     const bool behind = s.undo_move || (s.engine && (s.engine->BusySeconds() > 0 || s.engine->Current() != s.snap));
@@ -274,12 +289,13 @@ void SyncCommandState(AppState& s) {
         "DecimalDecrease", "ClearFormats", "ClearAll", "FormatCellsDialog", "FormatPainter"};
     for (const char* id : kCellFormat) enable(id, !pr || pr->format_cells);
     for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "ToggleFilter"}) enable(id, !pr);
-    // a table holds no merged cells: Excel grays the merge buttons when the selection is in one
+    // a table holds no merged cells: Excel grays the merge buttons when the selection is in one, Unmerge Cells too
+    // (measured 2026-12-07 through ExecuteMso, data_diff seed 921)
     if (psh && !psh->tables->empty()) {
       const Rect sel = SelRect(s);
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
-        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells"}) gray(id);
+        for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);
@@ -303,6 +319,32 @@ void SyncCommandState(AppState& s) {
       if (mode == render::SelectMode::Cols || mode == render::SelectMode::All) {
         gray("InsertRows");
         gray("DeleteRows");
+      }
+      // nothing for them to act on: Clear and Reapply without a filter on the sheet, Show / Hide Detail without an
+      // outline, Add to Print Area without a print area (Excel 16, measured 2026-12-10: GetEnabledMso reads False and
+      // ExecuteMso raises; feature walk f4-11 ran them, and Add to Print Area set one)
+      if (const model::Sheet* fs = s.FocusSheet()) {
+        const bool filter = fs->autofilter->on ||
+                            std::any_of(fs->tables->begin(), fs->tables->end(), [](const model::Table& t) { return t.filter_button; });
+        if (!filter) {
+          gray("ClearFilter");
+          gray("ReapplyFilter");
+        }
+        if (fs->rows->MaxLevel() == 0 && fs->cols->MaxLevel() == 0) {
+          gray("ShowDetail");
+          gray("HideDetail");
+        }
+        if (!fs->page_setup->has_area) gray("AddToPrintArea");
+      }
+      // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
+      // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
+      // columns into the table)
+      if (const model::Sheet* fs = s.FocusSheet(); fs && !fs->tables->empty() && s.FocusView().sel.areas.size() > 1) {
+        const auto& areas = s.FocusView().sel.areas;
+        const bool in_table = std::any_of(areas.begin(), areas.end(), [&](const Rect& a) {
+          return std::any_of(fs->tables->begin(), fs->tables->end(), [&](const model::Table& t) { return t.range.Intersects(a); });
+        });
+        if (in_table) gray("InsertColumns");
       }
       // a fill with no line to fill from: the active cell's area one column wide in column A grays Fill Right, one row
       // in row 1 Fill Down, and the same at the sheet's far edges for Fill Left and Fill Up (Excel 16, measured through
@@ -486,7 +528,9 @@ void ApplyUndoMove(AppState& s) {
 // carry none: their steps select the cells they changed
 std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s) {
   static std::shared_ptr<const engine::Document::StepSelection> last;
-  if (s.in_request || !s.FocusSheet()) return nullptr;
+  // (ui.command runs a person's command: its step keeps the selection, as Excel's ExecuteMso does (measured by keys
+  // 2026-12-12, finder f30-2: Undo after a sort run that way moved the active cell)
+  if ((s.in_request && !s.command_request) || !s.FocusSheet()) return nullptr;
   const auto& sel = s.FocusView().sel;
   if (sel.areas.size() > 1000) return nullptr;
   engine::Document::StepSelection now;
@@ -559,7 +603,9 @@ void RegisterCommands(AppState& s) {
       "CommaStyle", "GeneralFormat", "NumberStyle", "TimeFormat", "DateFormat", "ScientificFormat", "DecimalIncrease",
       "DecimalDecrease", "InsertRows", "InsertColumns", "DeleteRows", "DeleteColumns", "DeleteCells", "HideRows", "HideColumns",
       "UnhideRows", "UnhideColumns", "AutoFitRows", "AutoFitColumns", "ClearAll", "ClearFormats", "ClearContents", "FillDown", "InsertCells",
-      "FillRight", "FillUp", "FillLeft"};
+      "FillRight", "FillUp", "FillLeft",
+      // a sheet inserted (Shift+F11) and a sheet hidden repeat too (Excel 16, measured by keys 2026-12-12, finder f30-9)
+      "InsertSheet", "HideSheet"};
   R.on_run = [&s](const std::string& id) {
     if (id == "Repeat" || id == "Undo" || id == "Redo") return;
     // an object inserted opens its contextual tab once it is there (the engine answers a few frames later)
@@ -650,6 +696,22 @@ void RegisterCommands(AppState& s) {
     else EditSelectionFormat(s, [](model::RichRun& r, const model::RunFont&) { r.font = ui::ribbon::St().font_name; });
   };
   add(Make("FontSize", TR("Font Size"), nullptr, "Ctrl+Shift+P", TR("Change the size of your text."))).execute = [&s](Command&) {
+    {
+      // Excel 16: text that isn't a number says so and changes nothing (feature walk f10-11)
+      const std::string& t = ui::ribbon::St().font_size;
+      char* end = nullptr;
+      std::strtod(t.c_str(), &end);
+      while (end && *end == ' ') ++end;
+      if (t.find_first_not_of(' ') == std::string::npos || !end || *end) {
+        s.ShowMessage("YCGrid", TR("This is not a valid number."));
+        if (const model::Style* st = ActiveStyle(s)) {  // the box shows the cells' size again
+          char b[32];
+          std::snprintf(b, sizeof(b), "%g", s.snap->wb.styles->FontSize(*st));
+          ui::ribbon::St().font_size = b;
+        }
+        return;
+      }
+    }
     if (!Editing(s)) SetFontSize(s, std::strtof(ui::ribbon::St().font_size.c_str(), nullptr));
     else if (const float pt = std::strtof(ui::ribbon::St().font_size.c_str(), nullptr); pt >= 1 && pt <= 409)
       EditSelectionFormat(s, [pt](model::RichRun& r, const model::RunFont&) { r.size = pt; });
@@ -877,7 +939,7 @@ void RegisterCommands(AppState& s) {
     if (Editing(s)) return;
     const bool many = many_cells();
     ApplyStyle(s, TR("Increase Indent"), [many](model::Style& x) {
-      if (x.indent < 15) ++x.indent;
+      if (x.indent < 250) ++x.indent;  // Excel's 0..250 (f7-6)
       // centered (filled, justified) text becomes left-aligned with the indent; one cell aligned Right or Distributed
       // keeps it, several cells don't
       // (rotated text becomes horizontal and keeps its alignment; Excel 16, measured 2026-12-01)
@@ -914,8 +976,12 @@ void RegisterCommands(AppState& s) {
                 if (m.Intersects(a)) d.ModifyStyle(sheet, m, [](model::Style& x) { x.halign = model::HAlign::General, x.indent = 0; });
               }
             }
+            // a merged cell whose own cell a filter hides isn't centered: the ribbon formats what a filter shows (Excel
+            // 16, measured through ExecuteMso 2026-12-10, feature walk f4-9: B2:B5 with row 2 filtered out is General)
+            const model::Sheet* fs = d.S(sheet);
+            const bool first_hidden = fs && fs->autofilter->on && fs->rows->IsHidden(a.r0);
             if (unmerge || merged) d.Unmerge(sheet, a);
-            else d.Merge(sheet, a, across, center);
+            else d.Merge(sheet, a, across, center && !first_hidden);
           }
         });
       };
@@ -932,7 +998,13 @@ void RegisterCommands(AppState& s) {
           int count = 0;
           for (uint32_t r = a.r0; r <= a.r1 && !lose; ++r) {
             if (across) count = 0;
-            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) count += sh->IsEmptyCell(r, c) ? 0 : 1;
+            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) {
+              // (a value a dynamic array spilled isn't one: finder f25-3)
+              uint32_t ar = 0, ac = 0;
+              const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(r, c, &ar, &ac);
+              const bool spilled = sp && !sp->cse && !(ar == r && ac == c);
+              count += sh->IsEmptyCell(r, c) || spilled ? 0 : 1;
+            }
             lose = count > 1;
           }
           if (lose) break;
@@ -1107,9 +1179,11 @@ void RegisterCommands(AppState& s) {
   };
   add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
-    const uint32_t sheet = s.focus_sheet;
+    const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);  // grouped sheets too (Excel 16, measured: finder f17-32)
     s.engine->PostUser(TR("Hide Rows"), [=](Document& d) {
-      for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      for (const uint32_t sheet : group) {
+        for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      }
     });
     collapse_if_all(areas, true);
   };
@@ -1129,7 +1203,23 @@ void RegisterCommands(AppState& s) {
         for (const model::Table& t : *sh->tables) {
           for (auto it = t.filter.hidden.lower_bound(r.r0); it != t.filter.hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
         }
+        // while a filter hides rows, its list's rows hidden by hand stay hidden too (Excel 16, measured 2026-12-12, finder
+        // f33-8: nothing in the list changes until the filter is cleared)
+        std::vector<Rect> lists;
+        if (sh->autofilter->on && !sh->autofilter->hidden.empty()) lists.push_back(sh->autofilter->range);
+        for (const model::Table& t : *sh->tables) {
+          if (!t.filter.hidden.empty()) lists.push_back(t.range);
+        }
+        if (!lists.empty()) {
+          for (const auto& e : sh->rows->Entries()) {
+            if (e.size != 0 || e.index < static_cast<int64_t>(r.r0) || e.index > static_cast<int64_t>(last)) continue;
+            const uint32_t row = static_cast<uint32_t>(e.index);
+            // (its data rows: the header row comes back, Excel 16 measured by keys, case 660 of the key fixture)
+            if (std::any_of(lists.begin(), lists.end(), [&](const Rect& l) { return l.r0 < row && row <= l.r1; })) keep.push_back(row);
+          }
+        }
         std::sort(keep.begin(), keep.end());
+        keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
         uint32_t from = r.r0;
         for (const uint32_t k : keep) {
           if (k > from) d.HideRows(sheet, from, k - 1, false);
@@ -1354,9 +1444,11 @@ void RegisterCommands(AppState& s) {
   add(Make("InsertChartScatter", TR("Scatter"), icon::ChartScatter)).execute = chart(3, TR("Scatter"));
 
   // ---- View ----
-  add(Make("ToggleGridlines", TR("Gridlines"))).execute = [](Command&) {};
-  add(Make("ToggleHeadings", TR("Headings"))).execute = [](Command&) {};
-  add(Make("ToggleFormulaBar", TR("Formula Bar"))).execute = [](Command&) {};
+  // the View tab's check boxes leave the flip to these, so the same buttons on the Quick Access Toolbar, their KeyTips and
+  // Python's ui.command toggle the setting (feature walk f10-8: they did nothing)
+  add(Make("ToggleGridlines", TR("Gridlines"))).execute = [&s](Command&) { s.show_gridlines = !s.show_gridlines; };
+  add(Make("ToggleHeadings", TR("Headings"))).execute = [&s](Command&) { s.show_headings = !s.show_headings; };
+  add(Make("ToggleFormulaBar", TR("Formula Bar"))).execute = [&s](Command&) { s.show_formula_bar = !s.show_formula_bar; };
   add(Make("ZoomDialog", TR("Zoom"), icon::Zoom, "", TR("Set the zoom level."))).execute = [&s](Command&) { s.OpenDialog(Dialog::ZoomDialog); };
   add(Make("Zoom100", "100%", icon::Zoom100)).execute = [&s](Command&) { s.FocusView().zoom = 1.0f; };
   add(Make("ZoomToSelection", TR("Zoom to\nSelection"), icon::ZoomSelection, "", TR("Zoom the sheet so the selected cells fill the window."))).execute = [&s](Command&) {

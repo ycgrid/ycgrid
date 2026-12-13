@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """One operation over random data (fill, sort, filter, charts, tables, copies...) measured in Excel 16
-(tests/data/excel_data_measured.json, scripts/data_diff.py) and replayed in a hidden YCGrid.
+(tests/data/excel_data_measured.json and its further files, scripts/data_diff.py) and replayed in a hidden YCGrid.
 
 A case marked "known" is one YCGrid doesn't match, or a regional setting decides; a known case that matches is reported
 too. YC_DATA_MARK=1 writes the marks again after a fixture was made."""
@@ -30,10 +30,12 @@ class ExcelDataBase:  # (a mixin: each test class names unittest.TestCase, so ch
     @classmethod
     def tearDownClass(cls):
         cls.proc.kill()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
 
-SHARDS = 4  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each
+SHARDS = 8  # the cases a shard takes: every SHARDS-th one (each section spread over all), one hidden YCGrid each
+# (four took 55 minutes each once the fixture passed 40,000 cases, six 53 minutes alone at 49,000, and check_parallel
+# stops a job at 60)
 
 
 class _ExcelData(ExcelDataBase):
@@ -43,8 +45,8 @@ class _ExcelData(ExcelDataBase):
         import data_diff
         from yc import excel
 
-        with open(FIXTURE, encoding="utf-8") as fh:
-            cases = json.load(fh)
+        parts = data_diff.load_fixture(FIXTURE)  # (its files: excel_data_measured.json, _2...)
+        cases = [c for _, part in parts for c in part]
         ws = excel.ActiveSheet
         bad, good = [], []
         for n, c in enumerate(cases):
@@ -66,13 +68,18 @@ class _ExcelData(ExcelDataBase):
                 except FileExistsError:
                     time.sleep(0.2)
             try:
-                with open(FIXTURE, encoding="utf-8") as fh:
-                    cases = json.load(fh)
+                parts = data_diff.load_fixture(FIXTURE)
+                where, base = {}, 0  # a case's number over all the files: its file and its place there
+                for k, (_, part) in enumerate(parts):
+                    for i in range(len(part)):
+                        where[base + i] = (k, i)
+                    base += len(part)
                 for n, *_ in bad:
-                    cases[n]["known"] = 1
+                    parts[where[n][0]][1][where[n][1]]["known"] = 1
                 for n in good:
-                    cases[n].pop("known", None)
-                data_diff.save_cases(FIXTURE, cases)
+                    parts[where[n][0]][1][where[n][1]].pop("known", None)
+                for path, part in parts:
+                    data_diff.save_cases(path, part)
             finally:
                 os.close(fd)
                 os.remove(lock)
@@ -97,6 +104,22 @@ class ExcelDataTest2(_ExcelData, unittest.TestCase):
 
 class ExcelDataTest3(_ExcelData, unittest.TestCase):
     shard = 3
+
+
+class ExcelDataTest4(_ExcelData, unittest.TestCase):
+    shard = 4
+
+
+class ExcelDataTest5(_ExcelData, unittest.TestCase):
+    shard = 5
+
+
+class ExcelDataTest6(_ExcelData, unittest.TestCase):
+    shard = 6
+
+
+class ExcelDataTest7(_ExcelData, unittest.TestCase):
+    shard = 7
 
 
 class ExcelRulesTest(ExcelDataBase, unittest.TestCase):
@@ -244,8 +267,12 @@ class ExcelRulesTest(ExcelDataBase, unittest.TestCase):
         ws.Range("B2:C4").Value = [[1, 2], [3, 4], [5, 6]]
         ws.Range("G2:G4").FormulaArray = "=B2:B4*2"
         ws.Range("H2").FormulaArray = "=SUM(B2:B4)"
-        ws.Range("G2:G3").Replace("B", "C", 2)  # part of the array: it stays
+        # part of the array with its first cell: it changes, as a whole (measured again in a fresh Excel 2026-12-10: the
+        # first measurement had said it stays, with Replace's settings left by earlier calls); G3:G4 alone leaves it
+        ws.Range("G3:G4").Replace("B", "C", 2)
         self.assertEqual(ws.Range("G2").FormulaArray, "=B2:B4*2")
+        ws.Range("G2:G3").Replace("B", "C", 2)
+        self.assertEqual(ws.Range("G4").FormulaArray, "=C2:C4*2")
         ws.Range("F1:H6").Replace("B", "C", 2)
         self.assertEqual([ws.Range("G4").FormulaArray, ws.Range("H2").FormulaArray, ws.Range("G4").Value, ws.Range("H2").Value], ["=C2:C4*2", "=SUM(C2:C4)", 12, 12])
         self.assertTrue(ws.Range("H2").HasArray)

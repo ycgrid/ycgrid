@@ -166,7 +166,9 @@ def invoke(d, name, flags, args, kw):
         na = (ctypes.c_long * len(named))(*named)
         dp.rgdispidNamedArgs, dp.cNamedArgs = ctypes.cast(na, type(dp.rgdispidNamedArgs)), len(named)
     res, ex, err = VARIANT(), EXCEPINFO(), ctypes.c_uint()
-    d._IDispatch__com_Invoke(ids[0], ctypes.byref(GUID()), 0, flags, ctypes.byref(dp), ctypes.byref(res), ctypes.byref(ex), ctypes.byref(err))
+    # en-US (0x409): with LCID 0 a Taiwan Excel reads and writes NumberFormat in its own codes (G/..., its built-ins), and
+    # m/d/yyyy or h:mm set that way is a custom code there (feature walk f7-1, measured 2026-12-10)
+    d._IDispatch__com_Invoke(ids[0], ctypes.byref(GUID()), 0x409, flags, ctypes.byref(dp), ctypes.byref(res), ctypes.byref(ex), ctypes.byref(err))
     v = res.value
     v = getattr(v, "_comobj", v)
     return XlObject(v) if hasattr(v, "GetIDsOfNames") else v

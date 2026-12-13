@@ -4,12 +4,14 @@
 #include "engine/navigate.h"
 #include "engine/tile_iter.h"
 #include "engine/rule_eval.h"
+#include "model/ref_texts.h"
 
 #include "formula/collate.h"
 #include "formula/datetime.h"
 #include "formula/fn_util.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/parser.h"
 
 #include <algorithm>
 #include <tuple>
@@ -33,11 +35,42 @@ std::vector<Rect> SubtractRect(const Rect& a, const Rect& b) {
   return out;
 }
 
+std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas) {
+  auto cuts = [&](const Rect& m) { return std::any_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m) && !a.Contains(m); }); };
+  if (sh.merges->empty()) return areas;
+  // the merged cells cut, at most 10,000 (C:D merged across a million rows and column C formatted: subtracting each
+  // from pieces that grow with them is quadratic, so past that the format goes over them)
+  std::vector<Rect> cut;
+  for (const Rect& m : *sh.merges) {
+    if (!cuts(m)) continue;
+    if (cut.size() == 10000) return areas;
+    cut.push_back(m);
+  }
+  for (const Rect& m : cut) {
+    std::vector<Rect> next;
+    for (const Rect& a : areas) {
+      if (!a.Intersects(m) || a.Contains(m)) next.push_back(a);
+      else for (const Rect& p : SubtractRect(a, m)) next.push_back(p);
+    }
+    areas = std::move(next);
+    if (areas.size() > 100'000) break;
+  }
+  return areas;
+}
+
 namespace {
 
 // Excel wildcards: * any text, ? one character, ~ escape: the formulas' matcher (a pattern's * meets a * in the text as
 // a wildcard; ? is one UTF-8 character)
 bool Glob(std::string_view p, std::string_view s) { return formula::fn::WildcardMatch(p, s); }
+
+// a text without the spaces before and after it: AutoFilter compares texts so, the cell's and the criterion's (Excel 16,
+// measured 2026-12-10: =AAPL and Array("AAPL") show `AAPL `, >a hides `a `, =a? doesn't show `a `; feature walk f3-2)
+std::string_view TrimSpaces(std::string_view s) {
+  while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+  while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+  return s;
+}
 
 }  // namespace
 
@@ -60,23 +93,25 @@ bool MatchCriterion(const std::string& crit, const core::Value& v, const std::st
       break;
     }
   }
-  const std::string operand(c);
   const bool blank = v.IsEmpty() || (v.IsString() && v.str().empty());
-  if (operand.empty()) return op == "=" ? blank : (op == "<>" ? !blank : false);
+  if (c.empty()) return op == "=" ? blank : (op == "<>" ? !blank : false);
+  const std::string operand(TrimSpaces(c));
   const bool pattern = operand.find_first_of("*?") != std::string::npos;
-  const std::string a = formula::FoldCase(text), b = formula::FoldCase(operand);
+  const std::string a = formula::FoldCase(TrimSpaces(text)), b = formula::FoldCase(operand);
   if (op == "=" || op == "<>") {
     bool same;
     if (pattern) {
       same = v.IsString() && Glob(b, a);
     } else if (op == "=") {
+      // (a number's shown text without the spaces its format pads it with: "=$5", "$5" and "=$5 " keep the $5 that
+      // $#,##0_);[Red]($#,##0) shows as "$5 ", "=5" and "=$5.00" don't: Excel 16, measured 2026-12-08, data_diff seed 929)
       same = a == b;
     } else {
       const core::Value k = formula::ParseInput(operand).value;
       if (k.IsNumeric()) same = v.IsNumeric() && v.AsDouble() == k.AsDouble();
       else if (k.IsBool()) same = v.IsBool() && v.boolean() == k.boolean();
       else if (k.IsError()) same = v.IsError() && v.error() == k.error();
-      else same = v.IsString() && formula::FoldCase(v.str()) == b;
+      else same = v.IsString() && formula::FoldCase(TrimSpaces(v.str())) == b;
     }
     return op == "=" ? same : !same;
   }
@@ -306,15 +341,48 @@ int Document::ConvertNotesToComments(uint32_t sheet, const Rect& area, double da
   return n;
 }
 
-void Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link) {
-  if (Refuse(sheet, nullptr, Allow::InsertHyperlinks)) return;
+bool Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model::Hyperlink& link) {
+  // the cell is asked too: AllowInsertingHyperlinks lets a link into an unlocked cell only (Excel 16, measured
+  // 2026-12-10, feature walk f9-5: one on a locked A1 raised and was added all the same)
+  const Rect cell = Rect::Cell(r, c);
+  if (Refuse(sheet, &cell, Allow::InsertHyperlinks)) return false;
   Sheet* s = M(sheet);
-  if (!s) return;
+  if (!s) return false;
   NoteTouched();
   const uint64_t key = (uint64_t{r} << 16) | c;
   if (link.address.empty() && link.sub_address.empty()) s->links.mut().erase(key);
   else s->links.mut()[key] = link;
   wb_.dirty = true;
+  return true;
+}
+
+void Document::RemoveHyperlinks(uint32_t sheet, const Rect& area, bool formats) {
+  const Sheet* s = S(sheet);
+  if (!s || s->links->empty()) return;
+  std::vector<Rect> cells;
+  for (const auto& [k, l] : *s->links) {
+    const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+    if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
+  }
+  for (const Rect& cell : cells) {
+    if (Refuse(sheet, &cell)) return;  // a locked linked cell: nothing changes (it was raised and deleted anyway)
+  }
+  ClearHyperlinks(sheet, area);
+  if (!formats) return;
+  for (const Rect& cell : cells) {
+    s = S(sheet);
+    const model::Style was = wb_.styles->Get(s->GetStyle(cell.r0, cell.c0));
+    ClearFormats(sheet, cell, false);
+    if (Sheet* ms = M(sheet); ms && ms->protection->on) {
+      model::Style st = wb_.styles->Get(ms->GetStyle(cell.r0, cell.c0));
+      if (st.locked != was.locked || st.hidden != was.hidden) {
+        st.locked = was.locked;
+        st.hidden = was.hidden;
+        const uint32_t id = wb_.styles.mut().Intern(st);
+        M(sheet)->ShowStyle(cell.r0, cell.c0, id);
+      }
+    }
+  }
 }
 
 void Document::ClearHyperlinks(uint32_t sheet, const Rect& area) {
@@ -479,7 +547,9 @@ uint32_t Document::AddCondFormat(uint32_t sheet, model::CfRule rule) {
 }
 
 bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function<void(model::CfRule&)>& fn) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   for (auto& r : s->cond_formats.mut()) {
@@ -494,7 +564,9 @@ bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function
 }
 
 bool Document::DeleteCondFormat(uint32_t sheet, uint32_t id) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   auto& v = s->cond_formats.mut();
@@ -657,15 +729,32 @@ void Document::ClearValidation(uint32_t sheet, const Rect& area) {
     for (const Rect& x : r.ranges) {
       for (const Rect& y : SubtractRect(x, area)) next.push_back(y);
     }
+    // the rule's formulas are written for its first cell: a new first cell gets them rewritten for it, so the cells left
+    // read what they read (Excel 16, measured 2026-12-12, finder f34-11: =E1>0 over D1:D6 with D1:D3 pasted over had D6
+    // read E3)
+    if (!r.ranges.empty() && !next.empty() && (next.front().r0 != r.ranges.front().r0 || next.front().c0 != r.ranges.front().c0)) {
+      RebaseValidation(r, core::CellPos{r.ranges.front().r0, r.ranges.front().c0}, core::CellPos{next.front().r0, next.front().c0});
+    }
     r.ranges = std::move(next);
   }
   v.erase(std::remove_if(v.begin(), v.end(), [](const model::DvRule& r) { return r.ranges.empty(); }), v.end());
   wb_.dirty = true;
 }
 
+void Document::RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to) {
+  model::ForEachDvRefText(r, [&](std::string& text, bool constants_ok) {
+    std::string_view tv = text;
+    const bool eq = !tv.empty() && tv[0] == '=';
+    if (!eq && constants_ok) return;  // (a typed list: Buy,Sell)
+    if (eq) tv.remove_prefix(1);
+    formula::ParseResult pr = formula::Parse(tv, from, this);
+    if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, to, this);
+  });
+}
+
 // ---- AutoFilter ----
 
-bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
+bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact) {
   if (Refuse(sheet, nullptr, Allow::AutoFilter)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
@@ -690,6 +779,10 @@ bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
     s->autofilter.mut() = model::AutoFilter{};
   } else if (s->autofilter->on) {
     ClearAutoFilter(sheet);
+  } else if (!s->autofilter->hidden.empty()) {
+    // an Advanced Filter in place: the AutoFilter replaces it, from every row (Excel 16, measured 2026-12-10, feature
+    // walk f8-33); dropped with its record, the rows it hid stayed hidden for good
+    ShowAllData(sheet);
   }
   NoteTouched();
   auto& af = s->autofilter.mut();
@@ -701,7 +794,11 @@ bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in) {
   const bool for_table = std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
     return range.r0 == t.range.r0 && range.c0 == t.range.c0 && range.c1 == t.range.c1;
   });
+  // (exact: the rows as given, the columns still cut to the last one holding a value: a row outlined by Ctrl+Shift+7 has
+  // a border in XFD, and kept so the filter took G in when a value was typed there later, key_diff case 2957)
   af.range = for_table ? range : AutoFilterExtent(*s, range);
+  if (exact && !for_table) af.range = Rect{range.r0, range.c0, range.r1, af.range.c1};
+  af.fixed_end = exact && !for_table && AutoFilterExtent(*s, af.range).r1 != af.range.r1;
   wb_.dirty = true;
   return true;
 }
@@ -740,6 +837,21 @@ void Document::ShowAllData(uint32_t sheet) {
     lo = std::min(lo, r);
     hi = std::max(hi, r);
   }
+  // a filter with a criterion owns every row of its list: showing all shows the rows hidden by hand or by an outline
+  // too (Excel 16, measured 2026-12-10: Rows(4) hidden, a criterion, ShowAllData shows row 4; feature walks f1-30,
+  // f2-29); a filter without one leaves them
+  if (!af.columns.empty() && af.range.r1 > af.range.r0) {
+    const uint32_t r0 = af.range.r0 + 1, r1 = FilterLastRow(*s, af.range);
+    std::vector<uint32_t> shown;
+    for (const auto& e : s->rows->Entries()) {
+      if (e.size == 0 && e.index >= int64_t{r0} && e.index <= int64_t{r1}) shown.push_back(static_cast<uint32_t>(e.index));
+    }
+    for (const uint32_t r : shown) {
+      d.Hide(r, false);
+      lo = std::min(lo, r);
+      hi = std::max(hi, r);
+    }
+  }
   af.hidden.clear();
   af.columns.clear();
   if (lo <= hi) MarkChanged(sheet, Rect{lo, 0, hi, core::kMaxCols - 1}, kSrcCalc | kSrcNoEvents);
@@ -758,8 +870,10 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
     if (r.r0 == t.range.r0 && r.c0 == t.range.c0 && r.c1 == t.range.c1) return TableFilterRange(t);
   }
   if (!s.has_used) return r;
-  // a range given as whole columns: up to the data (one given by its cells stays as it is: B3:C6 with row 6 empty, measured)
-  if (r.r1 > s.used.r1 && (r.r1 + 1 >= s.row_limit || r.r1 + 1 >= core::kDefaultRows)) r.r1 = std::max(r.r0, s.used.r1);
+  if (s.autofilter->fixed_end && r == s.autofilter->range) return r;
+  // up to the sheet's last cell, a range given as whole columns or by its cells (Range("A1:A11").AutoFilter over A1:A8
+  // reads A1:A8, with C10 filled A1:A10: Excel 16, measured 2026-12-08 on fresh sheets, data_diff seed 930)
+  if (r.r1 > s.used.r1) r.r1 = std::max(r.r0, s.used.r1);
   // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
   // Ctrl+Shift+7, whose last cell has a border of its own, and filtered is A2:F6)
   if (r.c1 > s.used.c1 || r.c1 >= core::kMaxCols - 1) {
@@ -774,7 +888,25 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
         if (any) break;
       }
     });
+    const bool whole_rows = r.c0 == 0 && r.c1 >= core::kMaxCols - 1;
     r.c1 = std::min(r.c1, std::max(r.c0, last));
+    // whole rows go down to the later of their last row holding data and the end of the region around the used range's
+    // first column in their last row (none when that cell is blank with nothing around it; B2 for a row inserted above
+    // a list in B3:E7 is B2:E7, key_diff case 3987), and no further whatever stands under them
+    // (Excel 16, measured by keys 2026-12-07, key_diff seed 7941: 1:7 over A1:D6 is A1:D6, 2:4 is A2:D6; with =A1 down
+    // the whole of F, 1:7 is A1:F7 and 2:4 A2:F6, and with E4 joining the list to F A:F and A2:F1048576, but A1:F7 again
+    // once the list ends at row 5; Range("3:4") over A1:H7 is A3:H7). Grown by what stood under them, the filter took
+    // F's million rows
+    if (whole_rows) {
+      // (the region's last row holding something: a blank A7 adds its own row to the region around it)
+      const uint32_t end = std::max(r.r0, std::min(r.r1, s.used.r1));
+      const Rect reg = CurrentRegion(s, r.r1, s.used.c0);
+      uint32_t low = end;
+      ForEachCellInTiles(s.values, reg, [&](uint32_t rr, uint32_t, const model::ValueTile& t, uint32_t i) { if (rr > low && t.Occupied(i)) low = rr; });
+      ForEachCellInTiles(s.meta, reg, [&](uint32_t rr, uint32_t, const model::MetaTile& t, uint32_t i) { if (rr > low && t.formula[i]) low = rr; });
+      r.r1 = low;
+      return r;
+    }
   }
   // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
   // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)
@@ -802,7 +934,7 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
 
 FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, const model::AutoFilter& af, const Rect& range)
     : wb_(wb), s_(s), af_(af), rg_(range) {
-  if (s.has_used) rg_.r1 = std::min(rg_.r1, std::max(s.used.r1, rg_.r0));
+  rg_.r1 = FilterLastRow(s, rg_);
   today_ = std::floor(formula::NowSerial());
   formula::SerialToYmd(today_, &ty_, &tm_, &td_);
   // top N: compute the threshold first (and the average for above / below average)
@@ -810,7 +942,13 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
   values_.resize(af.columns.size());
   for (size_t i = 0; i < af.columns.size(); ++i) {
     if (af.columns[i].kind != 1) continue;
-    for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(v));
+    for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(std::string(TrimSpaces(v))));
+    // a value with * or ? among them is a pattern (Excel 16, measured 2026-12-12, finder f19-1: Criteria1:=Array("A*")
+    // with xlFilterValues shows AAPL and AMZN; it looked for the text "A*")
+    if (wild_values_.size() < values_.size()) wild_values_.resize(values_.size());
+    for (const std::string& v : values_[i]) {
+      if (v.find_first_of("*?") != std::string::npos) wild_values_[i].push_back(v);
+    }
   }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
@@ -839,6 +977,31 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
       }
     }
   }
+  // Filter by Color: the color a conditional format shows counts, as Excel's (Excel 16, measured 2026-12-10, feature
+  // walk f3-21: a rule's red fill over 8 and 9, filtered by red, shows them; the cell's own fill alone hid every row)
+  shown_colors_.assign(af.columns.size(), {});
+  bool any_color = false;
+  for (const auto& fc : af.columns) any_color = any_color || fc.kind == 4 || fc.kind == 5;
+  if (any_color && rg_.r1 > rg_.r0) {
+    CondFormatEval ev(wb, s.id);
+    for (size_t i = 0; i < af.columns.size() && !ev.Empty(); ++i) {
+      const int kind = af.columns[i].kind;
+      if (kind != 4 && kind != 5) continue;
+      const uint32_t c = rg_.c0 + af.columns[i].field;
+      auto& col = shown_colors_[i];
+      col.assign(rg_.r1 - rg_.r0, 0);
+      for (uint32_t r = rg_.r0 + 1; r <= rg_.r1; ++r) {
+        const model::Style& st = wb.styles->Get(s.GetStyle(r, c));
+        uint32_t have = kind == 4 ? st.fill_color : st.font_color;
+        CfVisual v;
+        if (ev.Eval(r, c, &v)) {
+          if (kind == 4 && v.has_fill) have = v.fill;
+          if (kind == 5 && v.has_font) have = v.font;
+        }
+        col[r - rg_.r0 - 1] = have;
+      }
+    }
+  }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
     if (fc.kind != 3) continue;
@@ -860,6 +1023,9 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
 bool FilterTester::Passes(uint32_t r, int except_field) const {
   const auto& tbl = *wb_.styles;
   auto text_of = [&](uint32_t c) { return DisplayTextOf(s_.GetValue(r, c), tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
+  // a date filter (Today, This Month, a quarter...) takes dates: a plain number whose value falls in the period is
+  // hidden (46366 in General on 2026-12-10, Excel 16, measured; feature walk f3-13)
+  auto is_date = [&](uint32_t c) { return formula::IsDateFormat(tbl.NumberFormat(tbl.Get(s_.GetStyle(r, c)))); };
   // dynamic date ranges [lo, hi)
   const double today = today_;
   const int ty = ty_, tm = tm_;
@@ -896,7 +1062,19 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
     if (fc.kind == 1) {
       const std::string t = text_of(c);
       if (t.empty()) show = fc.blanks;
-      else show = values_[i].count(Lower(t)) != 0;
+      else {
+        const std::string low = Lower(std::string(TrimSpaces(t)));
+        show = values_[i].count(low) != 0;
+        if (!show && i < wild_values_.size()) {
+          size_t at = 0, len = 0;
+          for (const std::string& w : wild_values_[i]) {
+            if (WildFind(w, low, 0, true, &at, &len)) {
+              show = true;
+              break;
+            }
+          }
+        }
+      }
     } else if (fc.kind == 2) {
       const std::string t = text_of(c);
       const bool a = fc.crit1.empty() || MatchCriterion(fc.crit1, v, t);
@@ -909,7 +1087,8 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
       show = v.IsNumeric() && (fc.top ? v.AsDouble() >= thresholds_[i] : v.AsDouble() <= thresholds_[i]);
     } else if (fc.kind == 4 || fc.kind == 5) {
       const model::Style& st = tbl.Get(s_.GetStyle(r, c));
-      const uint32_t have = fc.kind == 4 ? st.fill_color : st.font_color;
+      const auto& shown = shown_colors_[i];
+      const uint32_t have = r > rg_.r0 && r - rg_.r0 - 1 < shown.size() ? shown[r - rg_.r0 - 1] : fc.kind == 4 ? st.fill_color : st.font_color;
       const bool none = (have >> 24) == 0, want_none = (fc.color >> 24) == 0;
       show = none ? want_none : (!want_none && (have & 0xFFFFFF) == (fc.color & 0xFFFFFF));
     } else if (fc.kind == 6) {
@@ -917,11 +1096,31 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
         show = v.IsNumeric() && (fc.dynamic == 33 ? v.AsDouble() > thresholds_[i] : v.AsDouble() < thresholds_[i]);
       } else if (fc.dynamic >= 17 && fc.dynamic <= 32) {
         int y = 0, m = 0, dd = 0;
-        show = v.IsNumeric() && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
+        show = v.IsNumeric() && is_date(c) && formula::SerialToYmd(v.AsDouble(), &y, &m, &dd) &&
                (fc.dynamic <= 20 ? (m - 1) / 3 == fc.dynamic - 17 : m == fc.dynamic - 20);
       } else {
         double lo2 = 0, hi2 = 0;
-        show = v.IsNumeric() && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
+        show = v.IsNumeric() && is_date(c) && dyn_range(fc.dynamic, &lo2, &hi2) && v.AsDouble() >= lo2 && v.AsDouble() < hi2;
+      }
+    } else if (fc.kind == 8) {
+      // date groups, as the filter menu's date tree records them (Criteria2:=Array(1, "2026/2/3")): "d<level>:<serial>"
+      // shows the cells in that year (0), month (1), day (2), hour (3), minute (4) or second (5); "t:<text>" a value as
+      // kind 1 (Excel 16, measured 2026-12-10; feature walks f8-1, f3-20: the call filtered nothing)
+      show = false;
+      const std::string t = Lower(std::string(TrimSpaces(text_of(c))));
+      for (const std::string& item : fc.values) {
+        if (item.size() > 2 && item[0] == 't' && item[1] == ':') {
+          show = !t.empty() && t == Lower(std::string(TrimSpaces(std::string_view(item).substr(2))));
+        } else if (item.size() > 3 && item[0] == 'd' && item[2] == ':' && v.IsNumeric() && v.AsDouble() >= 0) {
+          const int level = item[1] - '0';
+          const double g = std::strtod(item.c_str() + 3, nullptr), x = v.AsDouble();
+          int y1 = 0, m1 = 0, d1 = 0, y2 = 0, m2 = 0, d2 = 0;
+          if (!formula::SerialToYmd(std::floor(x), &y1, &m1, &d1) || !formula::SerialToYmd(std::floor(g), &y2, &m2, &d2)) continue;
+          const double per = level >= 3 ? (level == 3 ? 24.0 : level == 4 ? 1440.0 : 86400.0) : 1.0;
+          show = y1 == y2 && (level < 1 || m1 == m2) && (level < 2 || d1 == d2) &&
+                 (level < 3 || std::floor((x - std::floor(x)) * per + 1e-7) == std::floor((g - std::floor(g)) * per + 1e-7));
+        }
+        if (show) break;
       }
     } else if (fc.kind == 7) {
       // Filter by Cell Icon: the icon conditional formatting shows in the cell (none: No Cell Icon)
@@ -1006,7 +1205,10 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
   if (sheet_on) {
     auto& af = s->autofilter.mut();
     Rect rg = af.range;
-    if (s->has_used) rg.r1 = std::min(rg.r1, std::max(s->used.r1, rg.r0));
+    // the blank rows a range given by its cells holds past the data are filtered too (Range("A1:A11").AutoFilter over
+    // data in A1:A9 hides A10:A11 when blanks don't pass; Excel 16, measured 2026-12-08, data_diff seed 928); only a
+    // range far past the data is cut to it (a tail of a hundred thousand blank rows would be as many hidden rows)
+    rg.r1 = FilterLastRow(*s, rg);
     if (rg.r1 > rg.r0) {
       const FilterTester test(wb_, *s, af, rg);
       // a last row with a SUBTOTAL formula is the list's total: the filter never hides it (Excel 16, measured
@@ -1021,11 +1223,18 @@ void Document::ApplyAutoFilter(uint32_t sheet) {
         };
         total_row = f && calls(f->root);
       });
+      // a criterion decides every row of the list: one that passes is shown though a person or an outline hid it, one
+      // that fails is the filter's to show again (Excel 16, measured 2026-12-10: rows 3:4 hidden, a criterion row 3
+      // passes shows row 3; ShowAllData then shows row 4 too; feature walk f2-29 left both hidden)
+      const bool owns = !af.columns.empty();
       for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
         if (total_row && r == rg.r1) continue;
-        if (!test.Passes(r) && !s->rows->IsHidden(r)) {
-          d.Hide(r, true);
+        const bool passes = test.Passes(r), hidden = s->rows->IsHidden(r);
+        if (!passes && (!hidden || owns)) {
+          if (!hidden) d.Hide(r, true), note(r);
           af.hidden[r] = 0;
+        } else if (passes && hidden && owns && !FilterHidRow(*s, r)) {
+          d.Hide(r, false);
           note(r);
         }
       }
@@ -1112,10 +1321,10 @@ void Document::SetTableFilterButton(uint32_t sheet, uint32_t id, bool on) {
   if (on) {
     // the sheet's AutoFilter when it is free (as Excel's first table); otherwise the table's own buttons
     if (!s->autofilter->on) SetAutoFilter(sheet, range);
-  } else {
-    if (owns) ClearAutoFilter(sheet);
-    ClearTableFilter(sheet, id);
   }
+  // off, the buttons hide and the filter stays: the rows it hid stay hidden and ShowAutoFilter reads True (Excel 16,
+  // measured 2026-12-12: ShowAutoFilterDropDown = False over a filtered table; finder f18-28 cleared the filter)
+  (void)owns;
 }
 
 }  // namespace yc::engine

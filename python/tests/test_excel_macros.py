@@ -18,7 +18,8 @@ import macro_diff  # noqa: E402
 import yc  # noqa: E402
 
 EXE = os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe")
-SHARDS = 6
+SHARDS = 12  # (6 shards ran past check_parallel's hour: block 4 took 3,600 s with 6,066 cases; with 8, block 5 took 57
+# minutes alone at 6,871 cases: every case after 4324's two million formulas in its YCGrid takes 8 s a line)
 
 
 @unittest.skipUnless(os.path.exists(EXE), "ycgrid.exe is not built")
@@ -29,6 +30,7 @@ class _Macros:
         with open(os.path.join(ROOT, "tests", "data", "excel_macros.json"), encoding="utf-8") as fh:
             cases = json.load(fh)
         block = -(-len(cases) // SHARDS)
+        before = cases[:self.shard * block]
         cases = cases[self.shard * block:(self.shard + 1) * block]
         only = os.environ.get("YC_MACROS_ONLY")  # a pattern of lines
         proc = yc.launch(hidden=True, exe=EXE, lang="en")
@@ -39,6 +41,18 @@ class _Macros:
             exec("from yc.excel import *\nfrom yc.constants import *", names)
             app, sheets = names["Application"], names["Sheets"]
             names.update(vbRed=255, vbYellow=65535, vbBlue=0xFF0000, vbGreen=65280)
+            # Find and Replace keep the last call's LookAt, SearchOrder and MatchCase for the arguments left out, and the
+            # cases were measured one after another: the calls of the cases before this shard set them first, on a sheet
+            # of their own (a case's Find("5") was measured after another's LookAt:=xlWhole)
+            if before:
+                sheets.Add()
+                for case in before:
+                    for line in case["lines"]:
+                        if ".Find(" in line or ".Replace(" in line:
+                            try:
+                                exec(line, names)
+                            except Exception:  # noqa: BLE001, S110 (its result doesn't matter, only the settings it leaves)
+                                pass
             for case in cases:
                 if only and not any(only in x for x in case["lines"]):
                     continue
@@ -65,7 +79,7 @@ class _Macros:
                     bad.append(" ; ".join(case["lines"])[-220:] + "\n    " + "\n    ".join(diffs[:5]))
         finally:
             proc.kill()
-            proc.wait(10)
+            proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
         self.assertEqual(bad, [], "\n" + "\n".join(bad))
 
 
@@ -91,6 +105,30 @@ class Macros4(_Macros, unittest.TestCase):
 
 class Macros5(_Macros, unittest.TestCase):
     shard = 5
+
+
+class Macros6(_Macros, unittest.TestCase):
+    shard = 6
+
+
+class Macros7(_Macros, unittest.TestCase):
+    shard = 7
+
+
+class Macros8(_Macros, unittest.TestCase):
+    shard = 8
+
+
+class Macros9(_Macros, unittest.TestCase):
+    shard = 9
+
+
+class Macros10(_Macros, unittest.TestCase):
+    shard = 10
+
+
+class Macros11(_Macros, unittest.TestCase):
+    shard = 11
 
 
 if __name__ == "__main__":

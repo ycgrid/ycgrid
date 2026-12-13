@@ -66,11 +66,26 @@ std::function<void(Style&)> KeepsRotationRules(const std::function<void(Style&)>
   };
 }
 
+// rows r0:r1 just took a size of their own (hidden too): they are used, Ctrl+End reaches them (Excel 16, measured by keys
+// 2026-12-05: Ctrl+9 on row 1048576 under data to row 7, then End, Home goes to D1048575; key_diff seed 7907), on a sheet
+// without cells column A of them (Rows("3:4").RowHeight = 30 makes UsedRange A3:A4, measured 2026-12-06), except a run
+// to the sheet's edge longer than the rows before it (rows 1:1048576 hidden leave A1, `Sheet::SizedLines`)
+void TouchSizedRows(model::Sheet* s, uint32_t r0, uint32_t r1) {
+  int64_t a = r0, b = r1;
+  if (static_cast<int64_t>(r1) + 1 >= static_cast<int64_t>(s->row_limit) && !model::Sheet::SizedLines(*s->rows, s->row_limit, false, &a, &b)) return;
+  if (s->has_used) {
+    if (b > static_cast<int64_t>(s->used.r1)) s->Touch(static_cast<uint32_t>(b), s->used.c0);
+  } else {
+    s->Touch(static_cast<uint32_t>(a), 0);
+    s->Touch(static_cast<uint32_t>(b), 0);
+  }
+}
+
 }  // namespace
 
 void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatCells)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatCells)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   Rect rect = rect_in;
@@ -272,9 +287,24 @@ void Document::ModifyAllButCols(uint32_t sheet, const Rect& rect, const std::fun
   NoteFormat(sheet, Rect{rect.r0, 0, rect.r1, cols - 1});
 }
 
+// a format that sets what protects a cell (Locked, Hidden): a protected sheet refuses it whatever it allows, on
+// unlocked cells too (Excel 16, measured 2026-12-10: Range.Locked = False and FormulaHidden = True raise with
+// AllowFormattingCells; feature walk f9-3: a script unlocked a locked formula and wrote over it)
+bool Document::ChangesProtection(const std::function<void(Style&)>& fn) {
+  for (const bool locked : {false, true}) {
+    Style a;
+    a.locked = locked;
+    a.hidden = !locked;
+    Style b = a;
+    fn(b);
+    if (b.locked != a.locked || b.hidden != a.hidden) return true;
+  }
+  return false;
+}
+
 void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatRows)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatRows)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{r0, 0, r1, core::kMaxCols - 1});
@@ -351,7 +381,7 @@ void Document::ModifyRowStyle(uint32_t sheet, uint32_t r0, uint32_t r1, const st
 
 void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const std::function<void(Style&)>& set, bool marks_used) {
   const std::function<void(Style&)> fn = KeepsRotationRules(set);
-  if (Refuse(sheet, nullptr, Allow::FormatColumns)) return;
+  if (Refuse(sheet, nullptr, ProtectionApplies(sheet) && ChangesProtection(fn) ? Allow::Never : Allow::FormatColumns)) return;
   Sheet* s = M(sheet);
   if (!s) return;
   const auto rich_before = RichStyleIds(sheet, Rect{0, c0, s->row_limit - 1, c1});
@@ -408,7 +438,8 @@ void Document::ModifyColStyle(uint32_t sheet, uint32_t c0, uint32_t c1, const st
 
 // the line between two cells is one (Excel): an edge just set takes the place of what the cell across it had there, inside
 // the rectangle too when only one of its two sides was set. B1's thin bottom line stayed under B2's new medium top
-void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides) {
+void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vector<std::pair<int, model::BorderSide>>& sides,
+                                  const Rect* within) {
   const Sheet* s = S(sheet);
   if (!s) return;
   const int64_t row_lim = s->row_limit, col_lim = s->col_limit;
@@ -420,6 +451,10 @@ void Document::ClearFacingBorders(uint32_t sheet, const Rect& a, const std::vect
     }
     r0 = std::max<int64_t>(r0, 0), c0 = std::max<int64_t>(c0, 0);
     r1 = std::min(r1, row_lim - 1), c1 = std::min(c1, col_lim - 1);
+    if (within) {
+      r0 = std::max<int64_t>(r0, within->r0), c0 = std::max<int64_t>(c0, within->c0);
+      r1 = std::min<int64_t>(r1, within->r1), c1 = std::min<int64_t>(c1, within->c1);
+    }
     if (r0 > r1 || c0 > c1) return;
     ModifyStyle(sheet, Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)},
                 [edge, now](Style& st) {
@@ -456,8 +491,11 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
   // there, cells across to the last column no right one: Excel 16 leaves D1048576's bottom empty
   // under BorderAround over D5:D1048576, and its used range ends at row 4 (measured 2026-12-05, key_diff seed 7908:
   // Ctrl+Shift+7 there sent End, Home to D1048576). One cell or a few rows down there are cells of their own
-  const bool lines_down = rc.r1 == s->row_limit - 1 && rc.r0 > 0 && rc.Rows() > rc.r0 && rc.c1 < s->col_limit - 1;
-  const bool lines_across = rc.c1 == s->col_limit - 1 && rc.c0 > 0 && rc.Cols() > rc.c0 && rc.r1 < s->row_limit - 1;
+  // Whole columns and rows too: B:C or 3:4 given Outside get no line in row 1,048,576 or column XFD, and the used range
+  // stays (measured 2026-12-08 through ExecuteMso, key_diff seed 7942: Ctrl+Shift+7 over column A took Ctrl+End to
+  // D1048576)
+  const bool lines_down = rc.r1 == s->row_limit - 1 && rc.Rows() > rc.r0 && rc.c1 < s->col_limit - 1;
+  const bool lines_across = rc.c1 == s->col_limit - 1 && rc.Cols() > rc.c0 && rc.r1 < s->row_limit - 1;
   auto apply = [&](const Rect& a, Sides sides) {
     if (a.r0 > a.r1 || a.c0 > a.c1) return;
     const bool strip_h = a.r0 == a.r1 && (a.r0 == rc.r0 || a.r0 == rc.r1) && rc.r0 != rc.r1;
@@ -540,7 +578,7 @@ void Document::SetBorders(uint32_t sheet, const Rect& rect, BorderPreset p, mode
   wb_.dirty = true;
 }
 
-bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool center, bool property) {
+bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool center, bool property, const Rect* within) {
   // a range that cuts a merged cell grows to take all of it, as Excel 16 does (measured: B3:D4 merged over B2:C3
   // merges B2:D4, keeping B2's value)
   Rect rect = rect_in;
@@ -548,7 +586,7 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     for (bool grew = true; grew;) {
       grew = false;
       for (const Rect& x : *s0->merges) {
-        if (x.Intersects(rect) && !rect.Contains(x)) {
+        if (x.Intersects(rect) && !rect.Contains(x) && !(within && within->Contains(x))) {
           rect = rect.Union(x);
           grew = true;
         }
@@ -601,6 +639,18 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     }
     for (const Rect& a : whole) ClearContents(sheet, a, kSrcUser);
   }
+  // a dynamic array spilled over the cells: its spill goes (its values aren't the cells' own) and its anchor is calculated
+  // again, to #SPILL! once the merged cell is in its way (Excel 16, measured 2026-12-12; finder f25-3)
+  if (const Sheet* ss = S(sheet); ss && !ss->spills->empty()) {
+    std::vector<uint64_t> hit;
+    for (const auto& [k, sp] : *ss->spills) {
+      if (!sp.cse && !sp.rect.IsCell() && sp.rect.Intersects(rect)) hit.push_back(Key(sheet, static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF)));
+    }
+    for (const uint64_t k : hit) {
+      ClearSpill(k, nullptr);
+      AddPending(k);
+    }
+  }
   Sheet* s = M(sheet);
   if (!s) return false;
   auto& m = s->merges.mut();
@@ -612,8 +662,17 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
   std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> filled;
   {
     auto note = [&](uint32_t r, uint32_t c) { filled[across ? r - rect.r0 : 0].emplace_back(r, c); };
+    // a value a dynamic array spilled isn't the cell's own: the merged cell keeps none of them, and the array shows
+    // #SPILL! (Excel 16, measured 2026-12-12: H2:I2 inside =SEQUENCE(3,2)'s spill is merged and empty; finder f25-3 typed
+    // the spilled 4 into it)
+    auto spilled = [&](uint32_t r, uint32_t c) {
+      if (s->spills->empty()) return false;
+      uint32_t ar = 0, ac = 0;
+      const model::SpillRange* sp = s->SpillAt(r, c, &ar, &ac);
+      return sp && !sp->cse && !(ar == r && ac == c);
+    };
     ForEachCellInTiles(s->values, rect, [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t idx) {
-      if (t.Occupied(idx)) note(r, c);
+      if (t.Occupied(idx) && !spilled(r, c)) note(r, c);
     });
     ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
       if (t.formula[idx]) note(r, c);
@@ -685,6 +744,15 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
       keep[model::kRight] = uniform(model::kRight, p.r0, p.c1, p.r1, p.c1);
       keep[model::kBottom] = uniform(model::kBottom, p.r1, p.c0, p.r1, p.c1);
       const bool keep_diag = uniform(model::kDiagDown, p.r0, p.c0, p.r1, p.c1) && uniform(model::kDiagUp, p.r0, p.c0, p.r1, p.c1);
+      // the value cell's right and bottom lines go to every cell when it has none on its left or top and the area's
+      // outline shows no line at all, its cells' own or the facing ones outside (below)
+      auto clear = [&](int e, uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
+        return uniform(e, r0, c0, r1, c1) && shown(r0, c0, e).style == model::LineStyle::None;
+      };
+      const bool spread = !property && norm(from.border[model::kLeft]).style == model::LineStyle::None &&
+                          norm(from.border[model::kTop]).style == model::LineStyle::None &&
+                          clear(model::kLeft, p.r0, p.c0, p.r1, p.c0) && clear(model::kTop, p.r0, p.c0, p.r0, p.c1) &&
+                          clear(model::kRight, p.r0, p.c1, p.r1, p.c1) && clear(model::kBottom, p.r1, p.c0, p.r1, p.c1);
       // a cell's style and its place on the outline -> the style it takes
       std::unordered_map<uint64_t, uint32_t> made;
       for (uint32_t r = p.r0; r <= p.r1; ++r) {
@@ -701,6 +769,17 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
             Style st = property ? table.Get(corner ? own : 0) : from;
             const Style was = table.Get(own);
             for (int e = 0; e < 4; ++e) st.border[e] = on[e] && keep[e] ? was.border[e] : BorderSide{};
+            // a value cell without a line on its left or top: every cell takes its right and bottom lines too, between
+            // the merged cells and on the outline (Excel 16, measured 2026-12-06 by the ribbon's Merge Cells and
+            // Range.Merge alike over 35 layouts, data_diff seed 913: A1's bottom line merged over A1:D6 is under every
+            // row, its right line beside every column; with a line on its left or top, its right and bottom go too).
+            // Only a line inside the area, and only while no line shows on the outline: A1's bottom merged over A1:D1
+            // goes, A1's right over A1:D6 beside D1's own right line too, and A1's bottom over A1:A2 beside B2's left
+            // line or over A3's top line (measured 2026-12-06, 13 layouts; data_diff case 1312)
+            if (spread) {
+              if (vc < p.c1 && keep[model::kRight] && norm(from.border[model::kRight]).style != model::LineStyle::None) st.border[model::kRight] = from.border[model::kRight];
+              if (vr < p.r1 && keep[model::kBottom] && norm(from.border[model::kBottom]).style != model::LineStyle::None) st.border[model::kBottom] = from.border[model::kBottom];
+            }
             st.border[model::kDiagDown] = keep_diag ? was.border[model::kDiagDown] : BorderSide{};
             st.border[model::kDiagUp] = keep_diag ? was.border[model::kDiagUp] : BorderSide{};
             const uint32_t id = st == table.Get(0) ? 0 : table.Intern(st);
@@ -740,6 +819,18 @@ bool Document::Merge(uint32_t sheet, const Rect& rect_in, bool across, bool cent
     if (std::any_of(ns->notes->begin(), ns->notes->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
       NoteTouched();
       std::erase_if(ns->notes.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
+    }
+  }
+  // and their hyperlinks, which go with the contents the merge empties (Excel 16, measured 2026-12-10: a link on B2
+  // under A1:B2 merged is gone; left there it rode along on later inserts; feature walk f9-47)
+  if (Sheet* ns = M(sheet); ns && !ns->links->empty()) {
+    auto in_blocks = [&](uint64_t k) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      return std::any_of(blocks.begin(), blocks.end(), [&](const Rect& b) { return b.Contains(r, c); });
+    };
+    if (std::any_of(ns->links->begin(), ns->links->end(), [&](const auto& kv) { return in_blocks(kv.first); })) {
+      NoteTouched();
+      std::erase_if(ns->links.mut(), [&](const auto& kv) { return in_blocks(kv.first); });
     }
   }
   s = M(sheet);
@@ -795,9 +886,7 @@ void Document::SetRowHeight(uint32_t sheet, uint32_t r0, uint32_t r1, int32_t px
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Set(r, std::max(0, px));
   NoteDims(sheet, true, r0, r1);
-  // a row of its own height (hidden too) is used: Ctrl+End reaches it (Excel 16, measured by keys 2026-12-05: Ctrl+9 on
-  // row 1048576 under data to row 7, then End, Home goes to D1048575; key_diff seed 7907)
-  if (s->has_used && px != s->rows->default_size()) s->Touch(r1, s->used.c0);
+  if (px != s->rows->default_size()) TouchSizedRows(s, r0, r1);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // a height of 0 hides the row as Hide does: SUBTOTAL 101-111 and AGGREGATE read it (Excel 16, measured: =SUBTOTAL(
   // 103,B3) is 0 once row 3's RowHeight is 0); a row that stays shown changes nothing a formula reads
@@ -846,7 +935,7 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   auto& d = s->rows.mut();
   for (uint32_t r = r0; r <= r1; ++r) d.Hide(r, hidden);
   NoteDims(sheet, true, r0, r1);
-  if (hidden && s->has_used) s->Touch(r1, s->used.c0);  // (a hidden row is used, as one of its own height above)
+  if (hidden) TouchSizedRows(s, r0, r1);  // (a hidden row is used, as one of its own height)
   NoteOutlineHidden(sheet, true, r0, r1, hidden);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
   // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay)
@@ -951,7 +1040,18 @@ bool Document::ApplyCellStyle(uint32_t sheet, const Rect& rect, std::string_view
   if (!def) return false;
   uint32_t id = 0;
   const model::NamedStyle ns = Prepared(*def, wb_.styles.mut(), &id);
-  ModifyStyle(sheet, rect, [&](Style& x) { model::ApplyNamedStyle(x, ns, id); }, id != 0);
+  // a protected sheet that allows formatting takes the style without its protection part: the cells keep their Locked
+  // and Hidden (Excel 16, measured 2026-12-12, finder f26-9: Normal was refused whole, and over an unlocked input
+  // cell it would have locked it)
+  const bool keep_protection = ProtectionApplies(sheet);
+  ModifyStyle(sheet, rect, [&](Style& x) {
+    const bool locked = x.locked, hidden = x.hidden;
+    model::ApplyNamedStyle(x, ns, id);
+    if (keep_protection) {
+      x.locked = locked;
+      x.hidden = hidden;
+    }
+  }, id != 0);
   return true;
 }
 

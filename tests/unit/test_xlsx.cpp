@@ -410,3 +410,19 @@ TEST_CASE("xlsx: what a workbook holds that a saved copy leaves out is counted, 
   CHECK(wb.sheets[0]->GetValue(0, 0).number() == 1);
   yc::i18n::SetCurrent(lang);
 }
+
+TEST_CASE("feature walk f11-15: a worksheet YCGrid writes has its sheetViews, or Excel reads row heights at 2/3") {
+  // Excel 16, measured 2026-12-10: the same file without <sheetViews> opened 30 pt rows at 20, with an empty one at 30
+  yctest::Doc t;
+  t.Set("A1", "x");
+  t.d.SetRowHeight(t.sheet(), 0, 0, 40);  // 30 pt
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  REQUIRE(io::ReadZip(io::ExportXlsxBytes(t.d.wb()), &parts, &err));
+  const auto it = std::find_if(parts.begin(), parts.end(), [](const io::ZipEntry& e) { return e.name == "xl/worksheets/sheet1.xml"; });
+  REQUIRE(it != parts.end());
+  const size_t views = it->data.find("<sheetViews>"), fmt = it->data.find("<sheetFormatPr");
+  CHECK(views != std::string::npos);
+  CHECK(views < fmt);
+  CHECK(it->data.find("ht=\"30\"") != std::string::npos);
+}

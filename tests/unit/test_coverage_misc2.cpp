@@ -2,18 +2,23 @@
 // Coverage of smaller corners: Go To Special's notes, last cell, conditional formats and validation, and row
 // differences of text and logicals (engine/navigate.cpp); the workbook's default table style as the store keeps it
 // (model/table_style.cpp); decimals converted from doubles and compared past the mantissa (core/decimal.cpp).
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/decimal.h"
+#include "engine/chart_layout.h"
 #include "engine/navigate.h"
+#include "io/ycg.h"
 #include "model/table_style.h"
 
 using yc::core::Rect;
@@ -44,7 +49,8 @@ TEST_CASE("Go To Special coverage: notes, the last cell, rules and validation, d
   const auto& s = *t.d.S(sh);
   const Rect within{0, 0, 4, 3};
   CHECK(yc::engine::SpecialCells(s, within, Special::Comments) == std::vector<Rect>{Rect::Cell(1, 1)});
-  CHECK(yc::engine::SpecialCells(s, within, Special::LastCell) == std::vector<Rect>{Rect::Cell(8, 4)});
+  // (the used range's corner, the note in H8 too: UsedRange counts notes, measured)
+  CHECK(yc::engine::SpecialCells(s, within, Special::LastCell) == std::vector<Rect>{Rect::Cell(8, 7)});
   CHECK(yc::engine::SpecialCells(s, within, Special::AllFormatConditions) == std::vector<Rect>{Rect{0, 0, 4, 1}});  // clipped
   CHECK(yc::engine::SpecialCells(s, within, Special::AllValidation) == std::vector<Rect>{Rect{2, 2, 3, 3}});
   // each row against column A: text and logicals compare by their values, a text against a logical differs
@@ -59,7 +65,7 @@ TEST_CASE("Go To Special coverage: notes, the last cell, rules and validation, d
   CHECK(got.size() == 4);
   for (const auto& w : want) CHECK(std::find(got.begin(), got.end(), yc::core::CellPos{w.r0, w.c0}) != got.end());
   yctest::Doc empty;
-  CHECK(yc::engine::SpecialCells(*empty.d.S(empty.sheet()), within, Special::LastCell).empty());
+  CHECK(yc::engine::SpecialCells(*empty.d.S(empty.sheet()), within, Special::LastCell) == std::vector<Rect>{Rect::Cell(0, 0)});  // A1, as Excel's
 }
 
 TEST_CASE("Table styles coverage: the default style as the store keeps it, in every msgpack string form") {
@@ -113,6 +119,22 @@ TEST_CASE("Go To Special: a cell found inside a merged cell brings all of it, as
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("B2:C3"), Special::Constants, 23) == std::vector<Rect>{yctest::Doc::Range("B2:C4")});
 }
 
+TEST_CASE("Go To Special's blanks stop at the cells the sheet uses now, not at where cells once were") {
+  // macro_diff seed 516: after Fill Right over column D the sheet's grow-only estimate of its used range reached the
+  // last row, and the blanks of D:D were D6:D1000004 (cut at a million cells) where Excel 16 gives the list's own
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "2");
+  t.Set("A3", "3");
+  t.Set("B3", "4");
+  t.Set("B900000", "x");
+  t.d.ClearContents(sh, yctest::Doc::Range("B900000"));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::SpecialCells(s, Rect{0, 1, s.row_limit - 1, 1}, Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("B2")});
+  CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:B3"), Special::Blanks) == std::vector<Rect>{yctest::Doc::Range("A2:B2")});
+}
+
 TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (Excel 16, macro_diff seed 402)") {
   // the list A1:D6, =B2*2 in E2:E6, D1:E5 merged: the constants are $A$1:$C$3,$D$1:$E$5,$A$4:$B$4,$A$5:$C$5,$A$6:$D$6;
   // joined into the rows, they overlapped once selected and Selection.Insert refused them
@@ -130,6 +152,59 @@ TEST_CASE("Go To Special: a merged cell beside the runs is an area of its own (E
   const std::vector<Rect> want{yctest::Doc::Range("A1:C3"), yctest::Doc::Range("D1:E5"), yctest::Doc::Range("A4:B4"), yctest::Doc::Range("A5:C5"),
                                yctest::Doc::Range("A6:D6")};
   CHECK(yc::engine::SpecialCells(s, yctest::Doc::Range("A1:E6"), Special::Constants, 23) == want);
+}
+
+TEST_CASE("Merged whole columns aren't used, and Go To Special's blanks list a merged cell found inside it last") {
+  // macro_diff seed 536, Excel 16 measured 2026-12-08 over the list A1:D6 with =B2*2 in E2:E6: A:B merged leaves UsedRange
+  // A1:E6 and the blanks are E1,D3,C4,A:B; A1:B20 merged makes it A1:E20 and the blanks E1,D3,C4,C7:E20,A1:B20. The
+  // merged columns took the used range to the last row, and the blanks were cut at a million cells
+  for (const char* merged : {"A:B", "A1:B20"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 4; ++c) {
+        if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+      }
+      if (r) t.Set(("E" + std::to_string(r + 1)).c_str(), "=B" + std::to_string(r + 1) + "*2");
+    }
+    const bool whole = std::string(merged) == "A:B";
+    const Rect m = whole ? Rect{0, 0, t.d.S(sh)->row_limit - 1, 1} : yctest::Doc::Range(merged);
+    REQUIRE(t.d.Merge(sh, m));
+    const yc::model::Sheet& s = *t.d.S(sh);
+    Rect u;
+    REQUIRE(yc::engine::UsedArea(s, &u));
+    CHECK(u == yctest::Doc::Range(whole ? "A1:E6" : "A1:E20"));
+    const std::vector<Rect> want = whole ? std::vector<Rect>{yctest::Doc::Range("E1"), yctest::Doc::Range("D3"), yctest::Doc::Range("C4"), m}
+                                         : std::vector<Rect>{yctest::Doc::Range("E1"), yctest::Doc::Range("D3"), yctest::Doc::Range("C4"),
+                                                             yctest::Doc::Range("C7:E20"), m};
+    CHECK(yc::engine::SpecialCells(s, Rect{0, 0, s.row_limit - 1, s.col_limit - 1}, Special::Blanks) == want);
+  }
+}
+
+TEST_CASE("Merged whole lines are used in their first line, and whole lines leave the merged cells they cut alone") {
+  // macro_diff seed 539, Excel 16 measured 2026-12-08 over A1:D6 with =B2*2 in E2:E6: F:G merged makes UsedRange A1:G6,
+  // 8:9 merged A1:E9; Columns("F").Interior over F:G merged leaves all of it, Columns("G") over F1:G5 merged G1:G5
+  for (const char* merged : {"F:G", "8:9"}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "h1");
+    t.Set("D6", "x");
+    for (int r = 2; r <= 6; ++r) t.Set(("E" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*2");
+    const yc::model::Sheet& s0 = *t.d.S(sh);
+    const bool cols = std::string(merged) == "F:G";
+    REQUIRE(t.d.Merge(sh, cols ? Rect{0, 5, s0.row_limit - 1, 6} : Rect{7, 0, 8, s0.col_limit - 1}));
+    Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    CHECK(u == yctest::Doc::Range(cols ? "A1:G6" : "A1:E9"));
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("F1:G5")));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 6, s.row_limit - 1, 6}}) == std::vector<Rect>{Rect{5, 6, s.row_limit - 1, 6}});
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 5, s.row_limit - 1, 6}}) == std::vector<Rect>{Rect{0, 5, s.row_limit - 1, 6}});
+  CHECK(yc::engine::WithoutCutMerges(s, {Rect{0, 0, 1, s.col_limit - 1}}) == std::vector<Rect>{Rect{0, 0, 1, 4}, Rect{0, 7, 1, s.col_limit - 1}});
 }
 
 TEST_CASE("A cell formatted is used though the format is what it had (Excel 16, macro_diff seed 431)") {
@@ -315,6 +390,115 @@ TEST_CASE("A hidden row is part of the used range Ctrl+End walks (Excel 16, key_
   CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 1048575);
 }
 
+TEST_CASE("Ctrl+End goes as far as a formatted column or row, as the used range (Excel 16, key_diff seed 7956)") {
+  // 7 in A1, then column B underlined: Ctrl+End goes to B1 (measured by keys 2026-12-08)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "7");
+  constexpr uint32_t kLastRow = 1048575;
+  t.d.Begin("underline");
+  t.d.ModifyStyle(sh, Rect{0, 1, kLastRow, 1}, [](yc::model::Style& x) { x.underline = yc::model::Underline::Single; });
+  t.d.Commit();
+  Rect used;
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+  const auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.col == used.c1);
+  CHECK(last.col == 1);
+  CHECK(last.row == 0);
+  // and a formatted row under it: row 4 bold
+  t.d.Begin("bold");
+  t.d.ModifyStyle(sh, Rect{3, 0, 3, yc::core::kMaxCols - 1}, [](yc::model::Style& x) { x.bold = true; });
+  t.d.Commit();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &used));
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).row == used.r1);
+}
+
+TEST_CASE("Ctrl+End goes as far as the last hidden column, the used range and xlLastCell don't (Excel 16, key_diff seed 7924)") {
+  using yc::engine::Special;
+  {
+    // B2:E6 with G:H hidden: Ctrl+Shift+End reaches H6, Ctrl+End shows F6; UsedRange stays B2:E6 and xlLastCell E6
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 6, 7, true);
+    const auto last = yc::engine::LastCell(*t.d.S(sh)), shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == 7));
+    CHECK((shown.row == 5 && shown.col == 5));
+    CHECK(t.d.S(sh)->used.c1 == 4);
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    REQUIRE(lc.size() == 1);
+    CHECK((lc[0].r0 == 5 && lc[0].c0 == 4));
+  }
+  {
+    // an empty sheet with C:D and rows 3:4 hidden: the rows make A3:A4 used, Ctrl+End's corner is D4 (shown as B2) and
+    // xlLastCell is A2, the row shown above them
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideCols(sh, 2, 3, true);
+    t.d.HideRows(sh, 2, 3, true);
+    REQUIRE(t.d.S(sh)->has_used);
+    CHECK((t.d.S(sh)->used.r0 == 2 && t.d.S(sh)->used.r1 == 3 && t.d.S(sh)->used.c1 == 0));
+    const auto last = yc::engine::LastCell(*t.d.S(sh)), shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 3 && last.col == 3));
+    CHECK((shown.row == 1 && shown.col == 1));
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    REQUIRE(lc.size() == 1);
+    CHECK((lc[0].r0 == 1 && lc[0].c0 == 0));
+  }
+  {
+    // hidden lines that run to the sheet's edge past more lines than lie before them don't count (key_diff case 3048,
+    // measured 2026-12-06): G:XFD hidden leave Ctrl+End at E6, XFC:XFD hidden take it to XFD6 (shown as XFB6), every row
+    // hidden leaves the corner at row 6
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 6, yc::core::kMaxCols - 1, true);
+    auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == 4));
+    t.d.HideCols(sh, 6, yc::core::kMaxCols - 3, false);
+    last = yc::engine::LastCell(*t.d.S(sh));
+    const auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((last.row == 5 && last.col == yc::core::kMaxCols - 1));
+    CHECK((shown.row == 5 && shown.col == yc::core::kMaxCols - 3));
+    t.d.HideRows(sh, 0, t.d.S(sh)->row_limit - 1, true);
+    CHECK(yc::engine::LastCell(*t.d.S(sh)).row == 5);
+    yc::core::Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    CHECK((u.r1 == 5 && u.c1 == 4));
+  }
+  {
+    // an empty sheet with every row or every column hidden has nothing used: Ctrl+Shift+End stays on A1
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 0, t.d.S(sh)->row_limit - 1, true);
+    t.d.HideCols(sh, 0, yc::core::kMaxCols - 1, true);
+    CHECK(!t.d.S(sh)->has_used);
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK((last.row == 0 && last.col == 0));
+    yc::core::Rect u;
+    CHECK(!yc::engine::UsedArea(*t.d.S(sh), &u));
+    // and Ctrl+End, with no line shown either way, goes to the sheet's last row and column (A1048576, XFD1 measured)
+    const auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == t.d.S(sh)->row_limit - 1 && shown.col == yc::core::kMaxCols - 1));
+  }
+  {
+    // A:E hidden over B2:E6: no column shown left of E, Ctrl+End goes right to F6; rows 1:6 hidden, down to row 7
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B2", "1");
+    t.Set("E6", "2");
+    t.d.HideCols(sh, 0, 4, true);
+    auto shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == 5 && shown.col == 5));
+    t.d.HideCols(sh, 0, 4, false);
+    t.d.HideRows(sh, 0, 5, true);
+    shown = yc::engine::LastShownCell(*t.d.S(sh));
+    CHECK((shown.row == 6 && shown.col == 4));
+  }
+}
+
 TEST_CASE("doc_fuzz --wide --more seed 24016880010: Undo of a paste past the used range gives the rows above back") {
   // a whole sheet formatted, copied whole onto itself at E9: the columns' formats go from E9 down, the rows above keep
   // them cell by cell, and Undo takes those cells back with the columns'
@@ -377,4 +561,441 @@ TEST_CASE("Go To Special groups the cells into Excel's areas, in Excel's order (
     INFO(m.cells);
     CHECK(text_of(yc::engine::CellsToRects(parse(m.cells))) == m.areas);
   }
+}
+
+TEST_CASE("A blank cell beside a list is part of it only with a fill or a border (Excel 16, macro_diff seed 483)") {
+  // B1:D6 filled, A1 blank with one format each: Sort from A1 by A1 raises in Excel unless A1 has a fill or a border
+  // (measured 2026-12-06), so the list around A1 is B1:D6 for bold, a number format, an alignment or Borders = xlNone
+  using yc::core::Rect;
+  struct Case {
+    const char* what;
+    std::function<void(yc::model::Style&)> fmt;
+    bool part;
+  };
+  const std::vector<Case> cases = {
+      {"bold", [](yc::model::Style& x) { x.bold = true; }, false},
+      {"alignment", [](yc::model::Style& x) { x.halign = yc::model::HAlign::Center; }, false},
+      {"no borders", [](yc::model::Style& x) { for (auto& b : x.border) b = yc::model::BorderSide{}; }, false},
+      {"fill", [](yc::model::Style& x) { x.fill_color = 0xFF0000FFu; }, true},
+      {"border", [](yc::model::Style& x) { x.border[yc::model::kTop].style = yc::model::LineStyle::Thin; }, true},
+  };
+  for (const Case& k : cases) {
+    INFO(k.what);
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const char* col : {"B", "C", "D"}) {
+      for (int row = 1; row <= 6; ++row) t.Set((std::string(col) + std::to_string(row)).c_str(), "x");
+    }
+    t.d.ModifyStyle(sh, Rect::Cell(0, 0), k.fmt);
+    const Rect got = yc::engine::ListRegion(*t.d.wb().styles, *t.d.S(sh), 0, 0);
+    CHECK(got == (k.part ? Rect{0, 0, 5, 3} : Rect{0, 1, 5, 3}));
+  }
+}
+
+TEST_CASE("Whole columns or rows cut take their formats along (Excel 16, macro_diff seed 484)") {
+  // Columns("A:B") bold cut to F1: A:B have no format of their own left, F:G take it; Undo puts both back
+  using yc::core::Rect;
+  for (const bool rows : {false, true}) {
+    INFO((rows ? "rows" : "columns"));
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "x");
+    const uint32_t last_row = t.d.S(sh)->row_limit - 1;
+    const Rect lines = rows ? Rect{0, 0, 1, yc::core::kMaxCols - 1} : Rect{0, 0, last_row, 1};
+    t.d.Begin("bold");
+    t.d.ModifyStyle(sh, lines, [](yc::model::Style& x) { x.bold = true; });
+    t.d.Commit();
+    auto styles = [&]() -> const std::map<uint32_t, uint32_t>& { return rows ? *t.d.S(sh)->row_styles : *t.d.S(sh)->col_styles; };
+    REQUIRE(styles().count(0) == 1);
+    t.d.Begin("cut");
+    REQUIRE(t.d.MoveCells(sh, lines, sh, rows ? 4 : 0, rows ? 0 : 5));
+    t.d.Commit();
+    CHECK(styles().count(0) == 0);
+    CHECK(styles().count(1) == 0);
+    CHECK(styles().count(rows ? 4 : 5) == 1);
+    CHECK(styles().count(rows ? 5 : 6) == 1);
+    CHECK(!t.d.wb().styles->Get(t.d.S(sh)->GetStyle(rows ? 0 : 99, rows ? 99 : 0)).bold);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(rows ? 4 : 99, rows ? 99 : 5)).bold);
+    t.d.Undo();
+    CHECK(styles().count(0) == 1);
+    CHECK(styles().count(rows ? 4 : 5) == 0);
+  }
+}
+
+TEST_CASE("Precedents are listed a column at a time (Excel 16, key_diff seed 7925)") {
+  // Ctrl+[ over A1:C5 with B3 =B2+A3 and C1 reading A1:A4: B3's precedents come first, so the selection starts at B2
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B3", "=B2+A3");
+  t.Set("C1", "=SUM(A1:A4)");
+  const std::vector<Rect> got = t.d.Precedents(sh, Rect{0, 0, 4, 2}, true);
+  REQUIRE(got.size() == 3);
+  CHECK(got[0] == Rect::Cell(1, 1));
+  CHECK(got[1] == Rect::Cell(2, 0));
+  CHECK(got[2] == (Rect{0, 0, 3, 0}));
+}
+
+TEST_CASE("An axis over values that are all 0 runs 0 to 1 in the steps its length gives (Excel 16, data_diff seeds 917, 918)") {
+  // up a column chart 0.1, across a bar chart's (fewer divisions) 0.2, as Excel 16 shows them (measured)
+  double a = -1, b = -1, step = -1;
+  yc::engine::NiceAxis(0, 0, &a, &b, &step, 0.5, 10);
+  CHECK((a == 0 && b == 1));
+  CHECK(step == Catch::Approx(0.1));
+  yc::engine::NiceAxis(0, 0, &a, &b, &step, 0.5, 5);
+  CHECK(step == Catch::Approx(0.2));
+}
+
+TEST_CASE("Remove Duplicates keeps the merged cells along the rows it keeps (Excel 16, macro_diff seed 492)") {
+  // A1:A6 h, a, b, a, c, b with A1:C6 merged across: by column A without headers rows 1, 2, 3, 5 stay, merged A1:C1 to
+  // A4:C4, and rows 5 and 6 have no merged cells (measured 2026-12-07)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* v[] = {"h", "a", "b", "a", "c", "b"};
+  for (int i = 0; i < 6; ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+  REQUIRE(t.d.Merge(sh, Rect{0, 0, 5, 2}, true));
+  REQUIRE(t.d.S(sh)->merges->size() == 6);
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 2}, {0}, false) == 2);
+  std::vector<Rect> m(t.d.S(sh)->merges->begin(), t.d.S(sh)->merges->end());
+  std::sort(m.begin(), m.end(), [](const Rect& a, const Rect& b) { return a.r0 < b.r0; });
+  REQUIRE(m.size() == 4);
+  for (uint32_t r = 0; r < 4; ++r) CHECK(m[r] == (Rect{r, 0, r, 2}));
+  CHECK(t.T("A4") == "c");
+}
+
+TEST_CASE("Merged blocks taller than a row: Sort moves them as records, Remove Duplicates leaves them in place (Excel 16, macro_diff seed 503)") {
+  // measured 2026-12-07 over A1:B2, A3:B4, A5:B6 merged (and A1:B3, A4:B6)
+  using yc::core::Rect;
+  auto merges = [](const yctest::Doc& t, uint32_t sh) {
+    std::vector<Rect> m(t.d.S(sh)->merges->begin(), t.d.S(sh)->merges->end());
+    std::sort(m.begin(), m.end(), [](const Rect& a, const Rect& b) { return a.r0 < b.r0; });
+    return m;
+  };
+  auto blocks = [](yctest::Doc& t, uint32_t sh, uint32_t h, std::vector<const char*> v) {
+    for (uint32_t r = 0; r < 6; r += h) {
+      REQUIRE(t.d.Merge(sh, Rect{r, 0, r + h - 1, 1}, false));
+      t.Set(yc::core::CellA1(r, 0).c_str(), v[r / h]);
+    }
+  };
+  SECTION("Sort: c, a, b sort to a, b, c with the blocks merged, a header ignored") {
+    for (const bool header : {false, true}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      blocks(t, sh, 2, {"c", "a", "b"});
+      t.d.Sort(sh, Rect{0, 0, 5, 1}, {yc::engine::SortKey{0}}, header);
+      CHECK(t.T("A1") == "a");
+      CHECK(t.T("A3") == "b");
+      CHECK(t.T("A5") == "c");
+      CHECK(t.T("A2").empty());
+      CHECK(merges(t, sh) == std::vector<Rect>{Rect{0, 0, 1, 1}, Rect{2, 0, 3, 1}, Rect{4, 0, 5, 1}});
+    }
+  }
+  SECTION("Sort over whole rows asks every column: A1:Z2, A3:Z4, A5:Z6 merged is refused") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 6; r += 2) REQUIRE(t.d.Merge(sh, Rect{r, 0, r + 1, 25}, false));
+    t.Set("A1", "c");
+    t.Set("A3", "a");
+    t.d.Sort(sh, Rect{0, 0, 5, yc::core::kMaxCols - 1}, {yc::engine::SortKey{0}}, false);
+    CHECK(t.T("A1") == "c");
+  }
+  SECTION("Sort over whole columns asks down to the last value: merged cells reaching past it are refused") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    REQUIRE(t.d.Merge(sh, Rect{0, 4, 9, 4}, false));
+    REQUIRE(t.d.Merge(sh, Rect{10, 4, 19, 4}, false));
+    t.Set("E1", "1");
+    t.Set("E11", "2");
+    const Rect col{0, 4, yc::core::kMaxRows - 1, 4};
+    t.d.Sort(sh, col, {yc::engine::SortKey{4, true}}, false);
+    CHECK(t.T("E1") == "1");  // E1:E11 asked, E11:E20 reaches past it (measured)
+    t.d.Sort(sh, Rect{0, 4, 19, 4}, {yc::engine::SortKey{4, true}}, false);
+    CHECK(t.T("E1") == "2");  // E1:E20 named sorts
+    // E:E merged whole: refused under a value in A3, nothing to sort under E1 alone (measured)
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    u.Set("E1", "1");
+    REQUIRE(u.d.Merge(s2, col, false));
+    u.d.Sort(s2, col, {yc::engine::SortKey{4, true}}, true);
+    CHECK_FALSE(u.d.block_merge_size());
+    u.Set("A3", "2");
+    u.d.Sort(s2, col, {yc::engine::SortKey{4, true}}, false);
+    CHECK(u.d.S(s2)->merges->size() == 1);
+    CHECK(u.d.block_merge_size());
+  }
+  SECTION("Remove Duplicates: the values move up row by row, the merges reaching the cleared rows come apart") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    blocks(t, sh, 2, {"a", "a", "b"});
+    CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 1}, {0}, false) == 3);  // rows 1, 2 and 5 stay
+    CHECK(t.T("A1") == "a");
+    CHECK(t.T("A3") == "b");
+    CHECK(merges(t, sh) == std::vector<Rect>{Rect{0, 0, 1, 1}});
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    blocks(u, s2, 3, {"a", "b"});
+    CHECK(u.d.RemoveDuplicates(s2, Rect{0, 0, 5, 1}, {0}, false) == 3);  // rows 1, 2 and 4 stay
+    CHECK(u.T("A3") == "b");  // inside A1:B3, which stays merged
+    CHECK(merges(u, s2) == std::vector<Rect>{Rect{0, 0, 2, 1}});
+  }
+  SECTION("Remove Duplicates: a header row that cuts a block is refused, a merged header is not") {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    blocks(t, sh, 2, {"a", "b", "c"});
+    CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 5, 1}, {0}, true) == 0);
+    CHECK(merges(t, sh).size() == 3);
+    yctest::Doc u;
+    const uint32_t s2 = u.sheet();
+    const char* v[] = {"h", "b", "a", "c", "a", "d"};
+    for (int i = 0; i < 6; ++i) u.Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+    REQUIRE(u.d.Merge(s2, Rect{0, 0, 0, 1}, false));
+    CHECK(u.d.RemoveDuplicates(s2, Rect{0, 0, 5, yc::core::kMaxCols - 1}, {0}, true) == 1);  // 1:6, as measured
+    CHECK(u.T("A5") == "d");
+  }
+}
+
+TEST_CASE("A fill whose last repeat isn't whole goes ahead over a source of merged cells of one size (Excel 16, macro_diff seed 504)") {
+  // measured 2026-12-07
+  using yc::core::Rect;
+  auto cuts = [](std::vector<Rect> merges, Rect src, Rect dest, bool* sizes) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const Rect& m : merges) REQUIRE(t.d.Merge(sh, m, false));
+    return yc::engine::FillCutsMerge(*t.d.S(sh), src, dest, sizes);
+  };
+  bool sizes = false;
+  // B3:E7 merged row by row, filled to B3:E10: three rows of the five repeat
+  std::vector<Rect> rows;
+  for (uint32_t r = 2; r <= 6; ++r) rows.push_back(Rect{r, 1, r, 4});
+  CHECK_FALSE(cuts(rows, Rect{2, 1, 6, 4}, Rect{2, 1, 9, 4}, &sizes));
+  // B2:B3 and B4:B5 merged, filled to B2:B11: the last repeat is B2:B3's
+  CHECK_FALSE(cuts({Rect{1, 1, 2, 1}, Rect{3, 1, 4, 1}}, Rect{1, 1, 4, 1}, Rect{1, 1, 10, 1}, &sizes));
+  // ... to B2:B10 ends inside one
+  CHECK(cuts({Rect{1, 1, 2, 1}, Rect{3, 1, 4, 1}}, Rect{1, 1, 4, 1}, Rect{1, 1, 9, 1}, &sizes));
+  // B2:D2 merged over B2:D4 filled to B2:D8: refused, the merged cells not all of one size
+  CHECK(cuts({Rect{1, 1, 1, 3}}, Rect{1, 1, 3, 3}, Rect{1, 1, 7, 3}, &sizes));
+  CHECK(sizes);
+  // whole repeats go ahead
+  CHECK_FALSE(cuts({Rect{1, 1, 1, 3}}, Rect{1, 1, 3, 3}, Rect{1, 1, 6, 3}, &sizes));
+}
+
+TEST_CASE("Deleting every column takes the rows' own formats, deleting every row keeps the columns' (Excel 16, macro_diff seed 495)") {
+  // row 2 filled, then Columns("A:XFD").Delete: A2 has no fill; column C filled, then Rows("1:1048576").Delete: C3 keeps
+  // it; Columns("B:XFD").Delete keeps row 2's fill in B2 (measured 2026-12-07)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto fill = [&](const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(p.row, p.col)).fill_color;
+  };
+  auto red = [](yc::model::Style& s) { s.fill_color = 0xFFFF0000; };
+  t.d.ModifyStyle(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}, red);
+  t.d.DeleteCols(sh, 1, yc::core::kMaxCols - 1);
+  CHECK(fill("B2") == 0xFFFF0000);
+  t.d.ModifyStyle(sh, Rect{0, 2, yc::core::kMaxRows - 1, 2}, red);
+  t.d.DeleteRows(sh, 0, t.d.S(sh)->row_limit);
+  CHECK(fill("C3") == 0xFFFF0000);
+  t.d.ModifyStyle(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}, red);
+  REQUIRE(fill("E2") == 0xFFFF0000);
+  t.d.DeleteCols(sh, 0, yc::core::kMaxCols);
+  CHECK(fill("A2") != 0xFFFF0000);
+  CHECK(fill("E2") != 0xFFFF0000);
+}
+
+TEST_CASE("Ctrl+End goes as far as the lines a group made records of, the used range doesn't (Excel 16, key_diff seed 7938)") {
+  using yc::engine::Special;
+  auto last_cell = [](const yctest::Doc& t, uint32_t sh) {
+    const auto lc = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1"), Special::LastCell);
+    return lc.empty() ? std::string("none") : yc::core::CellA1(lc[0].r0, lc[0].c0);
+  };
+  auto ctrl_end = [](const yctest::Doc& t, uint32_t sh) {
+    const auto p = yc::engine::LastCell(*t.d.S(sh));
+    return yc::core::CellA1(p.row, p.col);
+  };
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("E6", "2");
+  // rows 5:6 grouped: rows 5:7 get records, the row under the group too; the used range stays A1:E6
+  t.d.GroupOutline(sh, true, 4, 5, true);
+  CHECK(ctrl_end(t, sh) == "E7");
+  CHECK(last_cell(t, sh) == "E7");
+  CHECK(t.d.S(sh)->used.r1 == 5);
+  // the records stay after Ungroup and Clear Outline
+  t.d.GroupOutline(sh, true, 4, 5, false);
+  CHECK(ctrl_end(t, sh) == "E7");
+  t.d.GroupOutline(sh, true, 7, 8, true);
+  t.d.ClearOutline(sh, true);
+  CHECK(ctrl_end(t, sh) == "E10");
+  // columns G:H grouped: the columns themselves, not the one beside
+  t.d.GroupOutline(sh, false, 6, 7, true);
+  CHECK(ctrl_end(t, sh) == "H10");
+  // they move with inserted rows, and go with deleted ones
+  t.d.InsertRows(sh, 0, 2);
+  CHECK(ctrl_end(t, sh) == "H12");
+  t.d.DeleteRows(sh, 10, 2);
+  CHECK(ctrl_end(t, sh) == "H10");
+  // a hidden group's rows: the last cell is the row under them, shown
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  u.Set("E6", "2");
+  u.d.GroupOutline(s2, true, 4, 5, true);
+  u.d.HideRows(s2, 4, 5, true);
+  CHECK(last_cell(u, s2) == "E7");
+  // and a save keeps them
+  auto back = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(u.d.wb(), {}));
+  REQUIRE(back.ok);
+  CHECK(back.wb.sheets[0]->outline_last_row == 6);
+}
+
+TEST_CASE("Go To Special from one cell searches as far as a group's records, as the last cell (Excel 16, macro_diff seed 575)") {
+  // A1:B2 filled, rows 5:6 grouped: the blanks from A1 are A3:B7 (measured 2026-12-10); the search stopped at B2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+  t.d.GroupOutline(sh, true, 4, 5, true);
+  yc::core::CellPos corner;
+  REQUIRE(yc::engine::SearchCorner(*t.d.S(sh), &corner));
+  CHECK(corner.row == 6);
+  CHECK(corner.col == 1);
+  const auto blanks = yc::engine::SpecialCells(*t.d.S(sh), yc::core::Rect{0, 0, corner.row, corner.col}, yc::engine::Special::Blanks, 0);
+  REQUIRE(blanks.size() == 1);
+  CHECK(blanks[0] == (yc::core::Rect{2, 0, 6, 1}));
+  // a group alone on an empty sheet still gives a corner, columns grouped too
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  CHECK_FALSE(yc::engine::SearchCorner(*u.d.S(s2), &corner));
+  u.d.GroupOutline(s2, false, 2, 3, true);
+  REQUIRE(yc::engine::SearchCorner(*u.d.S(s2), &corner));
+  CHECK(corner.row == 0);
+  CHECK(corner.col == 3);
+}
+
+
+TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not at what stands under them (Excel 16, key_diff seed 7941)") {
+  using yc::core::Rect;
+  auto af = [](uint32_t r0, uint32_t r1, bool full_f) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* head[] = {"Name", "Qty", "Price", "Total"};
+    for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(0, c).c_str(), head[c]);
+    for (int r = 1; r < 6; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+    if (full_f) {
+      t.Set("F1", "=A1");
+      t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});  // the whole of F, as Ctrl+Enter gives it
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{r0, 0, r1, yc::core::kMaxCols - 1}));
+    const Rect g = t.d.S(sh)->autofilter->range;
+    return yc::core::CellA1(g.r0, g.c0) + ":" + yc::core::CellA1(g.r1, g.c1);
+  };
+  CHECK(af(0, 6, false) == "A1:D6");
+  CHECK(af(1, 3, false) == "A2:D6");
+  CHECK(af(3, 6, false) == "A4:D6");
+  CHECK(af(0, 6, true) == "A1:F7");
+  CHECK(af(1, 3, true) == "A2:F6");
+  // E4 joins the list to F: the region around A7 reaches F's last row while the list ends at row 6, and A7 stands alone
+  // once it ends at row 5
+  auto joined = [](int list_rows) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 0; r < list_rows; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+    t.Set("E4", "7");
+    t.Set("F1", "7");
+    t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, yc::core::kMaxCols - 1}));
+    const Rect g = t.d.S(sh)->autofilter->range;
+    return yc::core::CellA1(g.r0, g.c0) + ":" + yc::core::CellA1(g.r1, g.c1);
+  };
+  CHECK(joined(6) == "A1:F1048576");
+  CHECK(joined(5) == "A1:F7");
+  {  // a list from column B with B3 blank: row 2 above it reads the region around B2 (key_diff case 3987: B2:E7)
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 2; r < 7; ++r)
+      for (int c = 1; c < 5; ++c)
+        if (r != 2 || c != 1) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{1, 0, 1, yc::core::kMaxCols - 1}));
+    CHECK(t.d.S(sh)->autofilter->range == Rect{1, 0, 6, 4});
+  }
+  // the filter key gives the extent it worked out as it is: the list stays A1:F7 when read and filtered again, F's rows
+  // under it left out (it took them all), while a list set from its cell still takes rows typed under it later
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 0; r < 6; ++r)
+    for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+  t.Set("F1", "7");
+  t.d.FillFrom(sh, 0, 5, {Rect{0, 5, t.d.S(sh)->row_limit - 1, 5}});
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 6, 8}, true));  // (a border in I: the columns end at the last value's)
+  CHECK(t.d.S(sh)->autofilter->range == Rect{0, 0, 6, 5});
+  CHECK(t.d.S(sh)->autofilter->fixed_end);
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 5});
+  t.d.ApplyAutoFilter(sh);
+  CHECK(t.d.S(sh)->autofilter->range == Rect{0, 0, 6, 5});
+  t.Set("B3", "8");  // an entry in the list: it takes F's rows again (F2, Ctrl+Enter over 1:7 in Excel)
+  CHECK_FALSE(t.d.S(sh)->autofilter->fixed_end);
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range).r1 == t.d.S(sh)->row_limit - 1);
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 3}, true));  // nothing under A1:D6 (E is blank): grows by typing as before
+  CHECK_FALSE(t.d.S(sh)->autofilter->fixed_end);
+  t.Set("A7", "x");
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
+}
+
+TEST_CASE("feature walks f9-33, f5-8: Ctrl+arrow and End stop at a table's edge and on an empty totals cell (Excel 16, measured 2026-12-10)") {
+  using yc::engine::CtrlJump;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "k");
+  t.Set("B1", "v");
+  t.Set("C1", "w");
+  for (const char* a : {"A2", "B2", "C2", "A3", "B3", "C3"}) t.Set(a, "1");
+  for (const char* a : {"A4", "B4", "C4"}) t.Set(a, "2");
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, yc::core::Rect{0, 0, 2, 1}, true, "TableStyleMedium2", &err);  // A1:B3
+  const auto& s = *t.d.S(sh);
+  CHECK(CtrlJump(s, 0, 0, false, 1) == 1);   // A1 right: B1
+  CHECK(CtrlJump(s, 0, 0, true, 1) == 2);    // A1 down: A3
+  CHECK(CtrlJump(s, 0, 2, false, -1) == 1);  // C1 left: B1
+  CHECK(CtrlJump(s, 3, 0, true, -1) == 2);   // A4 up: A3
+  CHECK(CtrlJump(s, 1, 0, false, 1) == 1);   // A2 right: B2
+  CHECK(CtrlJump(s, 1, 1, true, 1) == 2);    // B2 down: B3
+  // an empty totals cell stops a walk up from under it, and from it the walk goes on into the data
+  yctest::Doc u;
+  const uint32_t s2 = u.sheet();
+  u.Set("A1", "Name");
+  u.Set("B1", "Qty");
+  for (int r = 2; r <= 4; ++r) {
+    u.Set(("A" + std::to_string(r)).c_str(), "x");
+    u.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id2 = u.d.AddTable(s2, yc::core::Rect{0, 0, 3, 1}, true, "TableStyleMedium2", &err);
+  REQUIRE(u.d.UpdateTable(s2, id2, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(u.d.SetTableTotal(s2, id2, 1, 0, ""));  // B5 empty
+  REQUIRE(u.F("B5").empty());
+  const auto& s2s = *u.d.S(s2);
+  CHECK(CtrlJump(s2s, 6, 1, true, -1) == 4);  // B7 up: B5, the empty totals cell
+  CHECK(CtrlJump(s2s, 4, 1, true, -1) == 3);  // B5 up: B4
+  // a filled totals cell is part of the table's block: A2 down goes on into A5's label (key case 8312)
+  REQUIRE(!s2s.IsEmptyCell(4, 0));
+  CHECK(CtrlJump(s2s, 1, 0, true, 1) == 4);  // A2 down: A5
+  CHECK(CtrlJump(s2s, 1, 1, true, 1) == 3);  // B2 down: B4, the last data row above the empty totals cell (Excel 16, measured by keys: finder f17-25)
+  (void)id;
+}
+
+TEST_CASE("finder f18-10: Go To Special joins neighbouring rules' cells into one area") {
+  // Excel 16 (measured 2026-12-12): validations on G2:G5 and H2:H5 are $G$2:$H$5
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  yc::model::DvRule dv;
+  dv.type = yc::model::DvType::Decimal;
+  dv.formula1 = "0";
+  t.d.SetValidation(sh, yctest::Doc::Range("G2:G5"), dv);
+  dv.formula1 = "5";
+  t.d.SetValidation(sh, yctest::Doc::Range("H2:H5"), dv);
+  const auto got = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1:J9"), yc::engine::Special::AllValidation);
+  CHECK(got == std::vector<Rect>{yctest::Doc::Range("G2:H5")});
 }

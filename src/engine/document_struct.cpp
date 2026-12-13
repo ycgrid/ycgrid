@@ -250,7 +250,74 @@ bool AdjustAst(formula::Node& root, uint32_t fsheet, core::CellPos old_o, core::
 }  // namespace
 
 // formula offsets and moving the data
+std::vector<Document::ChartTableTie> Document::ChartTableTies(uint32_t sheet) {
+  std::vector<ChartTableTie> ties;
+  const Sheet* ts = S(sheet);
+  if (!ts || ts->tables->empty()) return ties;
+  for (const auto& sc : wb_.sheets) {
+    for (const model::ChartObj& ch : *sc->charts) {
+      model::ChartObj copy = ch;
+      size_t k = 0;
+      model::ForEachChartRefText(copy, [&](std::string& text) {  // lesson-ok: ref-kinds a chart's texts by their place, to find them again after the move
+        const size_t at = k++;
+        std::string_view tv = text;
+        if (!tv.empty() && tv[0] == '=') tv.remove_prefix(1);
+        formula::ParseResult pr = formula::Parse(tv, core::CellPos{0, 0}, this);
+        if (!pr.ok || pr.root.kind != formula::NK::Ref) return;
+        const formula::RefSpec& r = pr.root.ref;
+        if (static_cast<uint32_t>(r.TargetSheet(static_cast<int32_t>(sc->id))) != sheet || r.whole_rows || r.whole_cols) return;
+        const int64_t r0 = r.r0.Resolve(0), r1 = r.is_range ? r.r1.Resolve(0) : r0;
+        const int64_t c0 = r.c0.Resolve(0), c1 = r.is_range ? r.c1.Resolve(0) : c0;
+        for (const model::Table& t : *ts->tables) {
+          if (c0 < t.range.c0 || c1 > t.range.c1) continue;
+          const int64_t d0 = t.range.r0 + (t.header ? 1 : 0), d1 = int64_t{t.range.r1} - (t.totals ? 1 : 0);
+          if (d1 < d0 || r1 != d1) continue;
+          if (r0 == d0 || (t.header && r0 == t.range.r0)) {
+            ties.push_back(ChartTableTie{sc->id, ch.id, at, sheet, t.id, t.header && r0 == t.range.r0});
+            break;
+          }
+        }
+      });
+    }
+  }
+  return ties;
+}
+
+void Document::FollowChartTableTies(const std::vector<ChartTableTie>& ties) {
+  for (const ChartTableTie& tie : ties) {
+    const model::Table* t = TableById(tie.table_sheet, tie.table_id);
+    if (!t) continue;
+    const int64_t d0 = t->range.r0 + (t->header ? 1 : 0), d1 = int64_t{t->range.r1} - (t->totals ? 1 : 0);
+    if (d1 < d0) continue;
+    for (auto& sc : wb_.sheets) {
+      if (sc->id != tie.chart_sheet) continue;
+      for (auto& ch : sc.mut().charts.mut()) {
+        if (ch.id != tie.chart_id) continue;
+        size_t k = 0;
+        model::ForEachChartRefText(ch, [&](std::string& text) {  // lesson-ok: ref-kinds the same walk as ChartTableTies, by place
+          if (k++ != tie.text) return;
+          std::string_view tv = text;
+          const bool eq = !tv.empty() && tv[0] == '=';
+          if (eq) tv.remove_prefix(1);
+          formula::ParseResult pr = formula::Parse(tv, core::CellPos{0, 0}, this);
+          if (!pr.ok || pr.root.kind != formula::NK::Ref || pr.root.ref.bad) return;
+          formula::RefSpec& r = pr.root.ref;
+          r.r0.v = tie.with_header ? t->range.r0 : d0;
+          if (!r.is_range) {
+            r.is_range = true;
+            r.c1 = r.c0;
+          }
+          r.r1.v = d1;
+          r.r1.abs = r.r0.abs;
+          text = (eq ? "=" : "") + formula::ToA1(pr.root, core::CellPos{0, 0}, this);
+        });
+      }
+    }
+  }
+}
+
 void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
+  const std::vector<ChartTableTie> chart_ties = rows ? ChartTableTies(sheet) : std::vector<ChartTableTie>{};
   // What has to be calculated again afterwards: formulas keep their values when they move with what they read.
   // `again` holds new positions, `again_old` positions before the shift (mapped at the end). Recalculating every
   // formula of the workbook took seconds with millions of them.
@@ -268,9 +335,14 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   // circular references are found again at their new places, except on a sheet whose calculation is off: nothing
   // there is calculated again, so its cycles are kept at their new places (dropped, what read them was calculated as
   // if no cycle were there, and Undo of a later step changed a formula's value: doc_fuzz --gaps seed 24006993036)
-  std::vector<uint64_t> kept_cycles;
-  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : again_old).push_back(k);
+  // (a cycle the shift doesn't reach is kept too: decided at the end, once what the shift changes is known)
+  std::vector<uint64_t> kept_cycles, maybe_cycles;
+  for (uint64_t k : circular_cells) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_cycles : maybe_cycles).push_back(k);
   circular_cells.clear();
+  // so is what read them (calculated again, it meets the cycle again and keeps its value)
+  std::vector<uint64_t> kept_readers, maybe_readers;
+  for (uint64_t k : cycle_readers_) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_readers : maybe_readers).push_back(k);
+  cycle_readers_.clear();
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
   again_old.insert(again_old.end(), pending_.begin(), pending_.end());
@@ -387,7 +459,20 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       const uint32_t target = static_cast<uint32_t>(rs.TargetSheet(static_cast<int32_t>(fx.fsheet)));
       across = across || (target == sheet && (rows ? rs.whole_cols : rs.whole_rows));
     }
-    if (id != fx.id || table || across || (moved && uses_position(id))) {
+    // a reference the inserted rows push past the sheet's last row reads #REF! (as a full calculation and a reopen
+    // find): calculated again, or it showed 0 until then (finder f19-17)
+    bool past = false;
+    if (rows && delta > 0) {
+      if (const auto* nf = Formula(id)) {
+        for (const formula::RefSpec& rs : RefInfoOf(id, nf).refs) {
+          const Sheet* ts = S(static_cast<uint32_t>(rs.TargetSheet(static_cast<int32_t>(fx.fsheet))));
+          if (!ts || rs.whole_cols) continue;
+          const int64_t hi = std::max(rs.r0.Resolve(no.row), rs.is_range ? rs.r1.Resolve(no.row) : int64_t{0});
+          past = past || hi >= int64_t{ts->row_limit};
+        }
+      }
+    }
+    if (id != fx.id || table || across || past || (moved && uses_position(id))) {
       again.push_back(Key(fx.fsheet, no.row, no.col));  // its references changed, a table's, or its own position
     }
   }
@@ -408,13 +493,28 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       (rows ? out->row : out->col) = static_cast<uint32_t>(lo);
       return true;
     };
-    auto adjust_rule_text = [&](std::string& text, core::CellPos oo, core::CellPos no, bool constants_ok) {
+    // the cell the rule's formulas are read at: its first cell, or, when the deletion takes that cell, the first one of
+    // its first range that stays, the formula read there as the rule reads it for that cell (Excel 16, measured
+    // 2026-12-12: =$B2>$C2 over B2:B5 is =$B2>$C2 over B2:B4 after row 2 is deleted, =$B2>$C3 after B2 is deleted up;
+    // finder f23-2 read it at the deleted cell and every reference to that row became #REF!)
+    auto read_at = [&](const Rect& first) {
+      core::CellPos oo{first.r0, first.c0};
+      if (sid != sheet || delta >= 0) return oo;
+      const int64_t idx = rows ? oo.row : oo.col, end = int64_t{at} - delta;
+      if (idx < int64_t{at} || idx >= end || end > int64_t{rows ? first.r1 : first.c1}) return oo;
+      if (band && !(rows ? (oo.col >= band->c0 && oo.col <= band->c1) : (oo.row >= band->r0 && oo.row <= band->r1))) return oo;
+      (rows ? oo.row : oo.col) = static_cast<uint32_t>(end);
+      return oo;
+    };
+    // (read at the rule's first cell `base`, its references moved as the cell `oo`'s own: they differ when the first cell
+    // is deleted)
+    auto adjust_rule_text = [&](std::string& text, core::CellPos base, core::CellPos oo, core::CellPos no, bool constants_ok) {
       if (text.empty()) return;
       std::string_view t = text;
       const bool eq = t[0] == '=';
       if (!eq && constants_ok) return;  // a list of values (Buy,Sell) is no formula
       if (eq) t.remove_prefix(1);
-      formula::ParseResult pr = formula::Parse(t, oo, this);
+      formula::ParseResult pr = formula::Parse(t, base, this);
       if (!pr.ok) return;
       bool refs = false;
       formula::ForEachRef(pr.root, [&](formula::RefSpec&) { refs = true; });
@@ -424,12 +524,200 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (!sc->cond_formats->empty()) {
       bool any = false;
       std::vector<model::CfRule> v = *sc->cond_formats;
+      // cells inserted or deleted with a shift through a rule's whole width split it when its formula reads lines the
+      // shift leaves (relative, outside the band): the cells that move keep comparing with the cells they compared with
+      // (Excel 16, measured 2026-12-12: =$B2>$C2 over B2:B5, B3 inserted shifted down, is =$B2>$C2 over B2:B3 and
+      // =$B4>$C3 over B4:B6; B3 deleted up =$B2>$C2 over B2 and =$B3>$C4 over B3:B4; finder f23-3 kept one rule and
+      // compared the moved cells with the C of their new rows). Each part is read at its own first cell below.
+      if (band && sid == sheet) {
+        std::vector<model::CfRule> out;
+        for (const model::CfRule& r : v) {
+          out.push_back(r);
+          if (r.ranges.size() != 1) continue;
+          const Rect g = r.ranges[0];
+          const int64_t lo = rows ? g.r0 : g.c0, hi = rows ? g.r1 : g.c1;
+          const uint32_t olo = rows ? g.c0 : g.r0, ohi = rows ? g.c1 : g.r1;
+          const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
+          const int64_t from = delta > 0 ? int64_t{at} : int64_t{at} - delta;  // the first cell that moves, before
+          if (olo < b0 || ohi > b1 || !(lo < int64_t{at} && from <= hi)) continue;
+          bool reads_outside = false;
+          model::CfRule probe = r;
+          model::ForEachCfRefText(probe, [&](std::string& text) {
+            std::string_view tv = text;
+            if (!tv.empty() && tv[0] == '=') tv.remove_prefix(1);
+            formula::ParseResult pr = formula::Parse(tv, core::CellPos{g.r0, g.c0}, this);
+            if (!pr.ok) return;
+            formula::ForEachRef(pr.root, [&](formula::RefSpec& x) {
+              if (static_cast<uint32_t>(x.TargetSheet(static_cast<int32_t>(sid))) != sheet) return;
+              if (rows ? (x.r0.abs || x.whole_cols) : (x.c0.abs || x.whole_rows)) return;
+              const int64_t a = rows ? x.c0.Resolve(g.c0) : x.r0.Resolve(g.r0);
+              const int64_t b = x.is_range ? (rows ? x.c1.Resolve(g.c0) : x.r1.Resolve(g.r0)) : a;
+              reads_outside = reads_outside || std::min(a, b) < int64_t{b0} || std::max(a, b) > int64_t{b1};
+            });
+          });
+          if (!reads_outside) continue;
+          model::CfRule lower = r;
+          (rows ? out.back().ranges[0].r1 : out.back().ranges[0].c1) = at - 1;
+          (rows ? lower.ranges[0].r0 : lower.ranges[0].c0) = static_cast<uint32_t>(from);
+          // its formulas written for its own first cell (=$B3>$C3 for B3), as the rule read them there
+          const core::CellPos was{g.r0, g.c0}, now{lower.ranges[0].r0, lower.ranges[0].c0};
+          model::ForEachCfRefText(lower, [&](std::string& text) {
+            std::string_view tv = text;
+            const bool eq = !tv.empty() && tv[0] == '=';
+            if (eq) tv.remove_prefix(1);
+            formula::ParseResult pr = formula::Parse(tv, was, this);
+            if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, now, this);
+          });
+          out.push_back(std::move(lower));
+          any = true;
+        }
+        v = std::move(out);
+      }
+      // whole rows or columns inserted or deleted inside a rule whose formula reads other lines relative to each cell
+      // (=A1>A2, the row below) split it the same way: the lines whose moved formula reads other cells than the rule's
+      // own (the row above the insertion, a moved row reading above it) become rules of their own (Excel 16, measured
+      // 2026-12-12: =A1>A2 over A1:A6, Rows(4).Insert, is =A1>A2 over A1:A2,A5:A7 and =A3>A5 over A3:A4;
+      // Rows(4).Delete =A1>A2 over A1:A2,A4:A5 and =A3>#REF! over A3; finder f24-3 kept one rule)
+      if (!band && sid == sheet) {
+        const int64_t end = delta > 0 ? int64_t{at} : int64_t{at} - delta;  // the first line that moves, before
+        std::vector<model::CfRule> out;
+        for (const model::CfRule& r : v) {
+          out.push_back(r);
+          if (r.ranges.size() != 1) continue;
+          const Rect g = r.ranges[0];
+          const int64_t lo = rows ? g.r0 : g.c0, hi = rows ? g.r1 : g.c1;
+          const core::CellPos base{g.r0, g.c0};
+          const int64_t b = rows ? g.r0 : g.c0;
+          // how far along the shift the formulas read from each cell, before and after it
+          int64_t ahead = 0, behind = 0;
+          std::vector<std::pair<bool, formula::Node>> parsed;  // (starts with =, the formula)
+          bool readable = true;
+          model::CfRule probe = r;
+          model::ForEachCfRefText(probe, [&](std::string& text) {
+            std::string_view tv = text;
+            const bool eq = !tv.empty() && tv[0] == '=';
+            if (eq) tv.remove_prefix(1);
+            formula::ParseResult pr = formula::Parse(tv, base, this);
+            if (!pr.ok) {
+              readable = readable && text.empty();
+              return;
+            }
+            formula::ForEachRef(pr.root, [&](formula::RefSpec& x) {
+              if (static_cast<uint32_t>(x.TargetSheet(static_cast<int32_t>(sid))) != sheet) return;
+              if (rows ? x.whole_cols : x.whole_rows) return;
+              const auto see = [&](const auto& e) {
+                if (e.abs) return;
+                const int64_t d = e.Resolve(static_cast<uint32_t>(b)) - b;
+                ahead = std::max(ahead, d);
+                behind = std::min(behind, d);
+              };
+              see(rows ? x.r0 : x.c0);
+              if (x.is_range) see(rows ? x.r1 : x.c1);
+            });
+            parsed.emplace_back(eq, std::move(pr.root));
+          });
+          if (!readable || parsed.empty() || (ahead == 0 && behind == 0)) continue;
+          ahead = std::min<int64_t>(ahead, 256);
+          behind = std::max<int64_t>(behind, -256);
+          // the lines whose formulas may read across the change: before it reading at or past it, moved ones reading
+          // before it
+          std::vector<int64_t> lines;
+          for (int64_t l = std::max(lo, int64_t{at} - ahead); l <= std::min(hi, int64_t{at} - 1); ++l) lines.push_back(l);
+          for (int64_t l = std::max(lo, end); l <= std::min(hi, end - behind - 1); ++l) lines.push_back(l);
+          if (lines.empty()) continue;
+          // a line's formulas after the move, in R1C1 at its new place: lines alike are one rule
+          auto key_of = [&](int64_t l) {
+            const core::CellPos oo = rows ? core::CellPos{static_cast<uint32_t>(l), g.c0} : core::CellPos{g.r0, static_cast<uint32_t>(l)};
+            core::CellPos no = oo;
+            if (l >= end) (rows ? no.row : no.col) = static_cast<uint32_t>(l + delta);
+            std::string k;
+            for (const auto& one : parsed) {
+              formula::Node copy = one.second;
+              AdjustAst(copy, sid, oo, no, sp);
+              k += formula::ToR1C1(copy, no, this);
+              k += '\n';
+            }
+            return k;
+          };
+          // the rule's own formulas: those of a line the change doesn't reach
+          int64_t plain = -1;
+          for (int64_t l = lo; l <= hi && plain < 0; ++l) {
+            if ((l >= int64_t{at} && l < end) || std::find(lines.begin(), lines.end(), l) != lines.end()) continue;
+            plain = l;
+          }
+          const std::string own = plain >= 0 ? key_of(plain) : std::string();
+          std::vector<std::pair<std::string, std::vector<int64_t>>> groups;  // a part: its key and its lines
+          std::vector<int64_t> away;  // the lines that leave the rule
+          for (const int64_t l : lines) {
+            const std::string k = key_of(l);
+            if (k == own) continue;
+            away.push_back(l);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& gp) { return gp.first == k; });
+            if (it == groups.end()) groups.push_back({k, {l}});
+            else it->second.push_back(l);
+          }
+          if (away.empty() || (plain < 0 && groups.size() < 2)) continue;
+          auto line_rect = [&](int64_t l0, int64_t l1) {
+            Rect x = g;
+            (rows ? x.r0 : x.c0) = static_cast<uint32_t>(l0);
+            (rows ? x.r1 : x.c1) = static_cast<uint32_t>(l1);
+            return x;
+          };
+          // the runs of lines, as ranges
+          auto runs = [&](std::vector<int64_t> ls) {
+            std::sort(ls.begin(), ls.end());
+            std::vector<Rect> rs;
+            for (size_t i = 0; i < ls.size();) {
+              size_t j = i;
+              while (j + 1 < ls.size() && ls[j + 1] == ls[j] + 1) ++j;
+              rs.push_back(line_rect(ls[i], ls[j]));
+              i = j + 1;
+            }
+            return rs;
+          };
+          // a part's formulas written for its own first cell, as the rule reads them there
+          auto rebase = [&](model::CfRule& part) {
+            const core::CellPos now{part.ranges[0].r0, part.ranges[0].c0};
+            if (now == base) return;
+            model::ForEachCfRefText(part, [&](std::string& text) {
+              std::string_view tv = text;
+              const bool eq = !tv.empty() && tv[0] == '=';
+              if (eq) tv.remove_prefix(1);
+              formula::ParseResult pr = formula::Parse(tv, base, this);
+              if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, now, this);
+            });
+          };
+          std::sort(away.begin(), away.end());
+          model::CfRule kept = r;
+          kept.ranges.clear();
+          int64_t from = lo;
+          for (const int64_t l : away) {
+            if (l > from) kept.ranges.push_back(line_rect(from, l - 1));
+            from = l + 1;
+          }
+          if (from <= hi) kept.ranges.push_back(line_rect(from, hi));
+          out.pop_back();
+          if (!kept.ranges.empty()) {
+            rebase(kept);
+            out.push_back(std::move(kept));
+          }
+          for (auto& gp : groups) {
+            model::CfRule part = r;
+            part.ranges = runs(gp.second);
+            rebase(part);
+            out.push_back(std::move(part));
+          }
+          any = true;
+        }
+        v = std::move(out);
+      }
       for (auto& r : v) {
         core::CellPos no;
         if (r.ranges.empty() || !new_base(r.ranges.front(), &no)) continue;
-        const core::CellPos oo{r.ranges.front().r0, r.ranges.front().c0};
+        const core::CellPos oo = read_at(r.ranges.front());
         const model::CfRule before = r;
-        model::ForEachCfRefText(r, [&](std::string& f) { adjust_rule_text(f, oo, no, false); });
+        const core::CellPos base{r.ranges.front().r0, r.ranges.front().c0};
+        model::ForEachCfRefText(r, [&](std::string& f) { adjust_rule_text(f, base, oo, no, false); });
         any = any || !(r == before);
       }
       if (any) sc.mut().cond_formats.mut() = std::move(v);
@@ -440,9 +728,10 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       for (auto& r : v) {
         core::CellPos no;
         if (r.ranges.empty() || !new_base(r.ranges.front(), &no)) continue;
-        const core::CellPos oo{r.ranges.front().r0, r.ranges.front().c0};
+        const core::CellPos oo = read_at(r.ranges.front());
         const std::string f1 = r.formula1, f2 = r.formula2;
-        model::ForEachDvRefText(r, [&](std::string& f, bool constants_ok) { adjust_rule_text(f, oo, no, constants_ok); });
+        const core::CellPos base{r.ranges.front().r0, r.ranges.front().c0};
+        model::ForEachDvRefText(r, [&](std::string& f, bool constants_ok) { adjust_rule_text(f, base, oo, no, constants_ok); });
         any = any || f1 != r.formula1 || f2 != r.formula2;
       }
       if (any) sc.mut().validations.mut() = std::move(v);
@@ -624,8 +913,13 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
       ps.more_areas.clear();
     }
     if (!band) {
+      // the title rows and columns are one name in Excel (Print_Titles): when the deleted lines take all of one, both
+      // go (Excel 16, measured 2026-12-12: Rows("1:2").Delete under $1:$2 and $A:$A leaves no titles; Rows(1) leaves $1:$1
+      // and $A:$A; finder f23-7 kept the columns)
+      const bool had = rows ? ps.has_title_rows : ps.has_title_cols;
       if (rows) span(ps.title_r0, ps.title_r1, ps.has_title_rows);
       else span(ps.title_c0, ps.title_c1, ps.has_title_cols);
+      if (had && !(rows ? ps.has_title_rows : ps.has_title_cols)) ps.has_title_rows = ps.has_title_cols = false;
       std::vector<uint32_t>& br = rows ? ps.row_breaks : ps.col_breaks;
       std::vector<uint32_t> nb;
       for (const uint32_t b : br) {
@@ -670,6 +964,18 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
         const bool rows_abs = !r.whole_cols && (r.r0.abs || (r.is_range && r.r1.abs));
         const bool cols_abs = !r.whole_rows && (r.c0.abs || (r.is_range && r.c1.abs));
         if (!rows_abs && !cols_abs) return;
+        // a range whose two ends differ in $ (in the rows or in the columns) is #REF! once a deleted line takes one of
+        // its absolute ends (Excel 16, measured 2026-12-12: =$B2:B$5 with row 5 deleted, =$B$2:B5 with row 2,
+        // =$B$2:$D2 with column D; =B$2:B$5 and =$B2:$D2 shrink; finder f23-1 shrank them all)
+        if (delta < 0 && r.is_range && (r.r0.abs != r.r1.abs || r.c0.abs != r.c1.abs) &&
+            static_cast<uint32_t>(r.TargetSheet(static_cast<int32_t>(ctx_sheet))) == sheet) {
+          auto hit = [&](const formula::RefCoord& x) { return x.abs && int64_t{x.v} >= int64_t{at} && int64_t{x.v} < int64_t{at} - delta; };
+          if (rows ? (!r.whole_cols && (hit(r.r0) || hit(r.r1))) : (!r.whole_rows && (hit(r.c0) || hit(r.c1)))) {
+            r.bad = true;
+            moved = true;
+            return;
+          }
+        }
         formula::Node one;
         one.kind = formula::NK::Ref;
         one.ref = r;
@@ -699,6 +1005,24 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const uint32_t sid = sc->id;
     model::EditObjectRefTexts(sc, [&](std::string& t) { adjust_text(t, sid); });
   }
+  FollowChartTableTies(chart_ties);
+  // a series whose category cells are deleted has none (the points numbered 1, 2, ...), where its name and values are
+  // #REF! (Excel 16, measured 2026-12-12: =SERIES('S'!$A$1,,'S'!$A$2:$A$6,1) after column A of A1:C6 is deleted; finder
+  // f23-6 kept 'S'!#REF! for the categories)
+  if (delta < 0) {
+    for (auto& sc : wb_.sheets) {
+      bool any = false;
+      for (const auto& ch : *sc->charts) {
+        for (const auto& se : ch.series) any = any || se.x_values.find("#REF!") != std::string::npos;
+      }
+      if (!any) continue;
+      for (auto& ch : sc.mut().charts.mut()) {
+        for (auto& se : ch.series) {
+          if (se.x_values.find("#REF!") != std::string::npos) se.x_values.clear();
+        }
+      }
+    }
+  }
   model::EditWorkbookRefTexts(wb_, [&](std::string& t) { adjust_text(t, 0xFFFFFFFFu); });  // texts that name their sheet
   if (any_moved) {
     RebuildAll(false);  // the dependency index at the new positions; what to calculate is marked below
@@ -721,6 +1045,26 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     if (fsh && fsh->GetFormula(r, c)) AddPending(Key(fs, r, c));
   };
   for (uint64_t k : again) add(KeySheet(k), KeyRow(k), KeyCol(k));
+  // circular references wholly on other sheets, none of whose cells the shift changes, reads through or calculates
+  // again, stay as they were with what reads them (outside the shifted sheet): found again, the two million formulas
+  // reading =$A$1 in A1 were calculated again at every row inserted on another sheet, 9 s each (macro case 4324)
+  bool cycles_kept = !maybe_cycles.empty();
+  if (cycles_kept) {
+    std::vector<uint64_t> touched(again.begin(), again.end());
+    touched.insert(touched.end(), again_old.begin(), again_old.end());
+    for (const Fix& fx : fixes) touched.push_back(Key(fx.fsheet, fx.r, fx.c));
+    std::sort(touched.begin(), touched.end());
+    auto is_touched = [&](uint64_t k) { return KeySheet(k) == sheet || std::binary_search(touched.begin(), touched.end(), k); };
+    cycles_kept = std::none_of(maybe_cycles.begin(), maybe_cycles.end(), is_touched);
+    if (cycles_kept) {
+      kept_cycles.insert(kept_cycles.end(), maybe_cycles.begin(), maybe_cycles.end());
+      for (uint64_t k : maybe_readers) (is_touched(k) ? again_old : kept_readers).push_back(k);
+    }
+  }
+  if (!cycles_kept) {
+    again_old.insert(again_old.end(), maybe_cycles.begin(), maybe_cycles.end());
+    again_old.insert(again_old.end(), maybe_readers.begin(), maybe_readers.end());
+  }
   auto moved_to = [&](uint64_t k, uint32_t* r, uint32_t* c) {
     *r = KeyRow(k), *c = KeyCol(k);
     if (KeySheet(k) == sheet) {
@@ -743,6 +1087,12 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Sheet* fsh = S(KeySheet(k));
     if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) circular_cells.push_back(Key(KeySheet(k), r, c));
   }
+  for (uint64_t k : kept_readers) {
+    uint32_t r, c;
+    const Sheet* fsh = S(KeySheet(k));
+    if (moved_to(k, &r, &c) && fsh && fsh->GetFormula(r, c)) cycle_readers_.push_back(Key(KeySheet(k), r, c));
+  }
+  RebuildTopicCells();  // after the rebuild emptied the pending set: the =QUOTE cells are calculated at their new places
   MarkAllVolatileDirty();
   // what the shift did to a filter (ShiftSheet): its rows shown when it went, filtered again without a deleted criterion
   if (const uint8_t change = filter_shift_) {
@@ -754,6 +1104,38 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     }
     if (change & 1) ApplyAutoFilter(sheet);
   }
+}
+
+void Document::LogShiftOf(const StructOp& op) {
+  StructShift ss;
+  uint32_t sid = op.sheet_id;
+  if (!sid) {
+    for (const auto& sc : wb_.sheets) {
+      if (sc->name == op.sheet) sid = sc->id;
+    }
+  }
+  if (!sid) return;
+  ss.sheet = sid;
+  switch (op.kind) {
+    case StructOp::InsertRows: ss.rows = true, ss.at = op.at, ss.delta = op.count; break;
+    case StructOp::DeleteRows: ss.rows = true, ss.at = op.at, ss.delta = -static_cast<int64_t>(op.count); break;
+    case StructOp::InsertCols: ss.rows = false, ss.at = op.at, ss.delta = op.count; break;
+    case StructOp::DeleteCols: ss.rows = false, ss.at = op.at, ss.delta = -static_cast<int64_t>(op.count); break;
+    case StructOp::InsertCells:
+    case StructOp::DeleteCells: {
+      const int64_t n = op.shift ? op.rect.Rows() : op.rect.Cols();
+      ss.rows = op.shift;
+      ss.at = op.shift ? op.rect.r0 : op.rect.c0;
+      ss.delta = op.kind == StructOp::InsertCells ? n : -n;
+      ss.has_band = true;
+      ss.band = op.rect;
+      break;
+    }
+    default: return;
+  }
+  ss.seq = ++shift_seq;
+  shift_log.push_back(ss);
+  if (shift_log.size() > 256) shift_log.erase(shift_log.begin(), shift_log.begin() + 64);
 }
 
 void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
@@ -782,6 +1164,8 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     }
   }
   // collect (two flat lists: a hash map of millions of cells was most of the time)
+  ShiftSpec sp{sheet, rows, at, delta};
+  if (!skip_cell_moves_) {
   struct MovedValue {
     uint32_t r, c;
     Value v;
@@ -843,7 +1227,6 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   // One pass: every cell goes to its new place, and its old place is cleared unless another moved cell lands there.
   // Inserting, the cells go from the bottom up (the reverse of the tile order), deleting from the top down, so the
   // cell that would land on a place is still unmoved when that place is looked at.
-  ShiftSpec sp{sheet, rows, at, delta};
   uint64_t max_row = 0;
   bool wrote = false;
   uint32_t lo_r = 0, lo_c = 0, hi_r = 0, hi_c = 0;
@@ -902,6 +1285,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     uint64_t want = (max_row / core::kDefaultRows + 1) * core::kDefaultRows;
     s->row_limit = static_cast<uint32_t>(std::min<uint64_t>(want, core::kMaxRows));
   }
+  }  // (skip_cell_moves_)
 
   // merged areas
   {
@@ -939,14 +1323,20 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       *res = m;
       return true;
     }
+    // a range to the sheet's end (whole columns, B:B as a rule's range) runs to it after the shift too: its end marker
+    // moved with the rows wrapped round, and a rule over a whole column shrank to $B$1 when a row went in (Excel 16,
+    // measured 2026-12-12, finder f34-2)
+    // (the end marker only: a range to the sheet's real last row moves with the rows, the sheet growing past them)
+    const int64_t limit = rows ? int64_t{s->row_limit} - 1 : int64_t{core::kMaxCols} - 1;
+    const bool to_end = hi >= int64_t{0xFFFF0000u};
     int64_t a, b;
-    if (!MapSpan(sp, lo, hi, &a, &b)) return false;
+    if (!MapSpan(sp, lo, to_end ? std::max(lo, limit) : hi, &a, &b)) return false;
     if (rows) {
       m.r0 = static_cast<uint32_t>(a);
-      m.r1 = static_cast<uint32_t>(b);
+      if (!to_end) m.r1 = static_cast<uint32_t>(b);
     } else {
       m.c0 = static_cast<uint32_t>(a);
-      m.c1 = static_cast<uint32_t>(b);
+      if (!to_end) m.c1 = static_cast<uint32_t>(b);
     }
     *res = m;
     return true;
@@ -963,6 +1353,18 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
         const uint32_t b0 = rows ? band->c0 : band->r0, b1 = rows ? band->c1 : band->r1;
         const uint32_t hi = rows ? m.r1 : m.c1;
         if (ohi >= b0 && olo <= b1 && (olo < b0 || ohi > b1) && hi >= at) {
+          // cells deleted that reach its far edge along the shift (its last column deleting left, its last row deleting
+          // up) leave it whole, the cells that shift in taking its rule, unless they take all of it along the shift
+          // from its first column (row) at its first or last row (column), where it shrinks by them (Excel 16, measured
+          // 2026-12-10 over 22 layouts: B4 of B2:B6 deleted left leaves B2:B6, B2 makes it B3:B6; B2:E2 under A1:C3 and
+          // D4:D5 of C3:D5 deleted up leave them; B2 of A1:C3 is split as before; feature walks f9-48, f2-25)
+          const uint32_t lo = rows ? m.r0 : m.c0;
+          const bool reaches = delta < 0 && int64_t{at} - delta - 1 >= int64_t{hi};
+          const bool shrinks = at <= lo && (b0 <= olo || b1 >= ohi);
+          if (reaches && !shrinks) {
+            out.push_back(m);
+            continue;
+          }
           auto part = [&](uint32_t from, uint32_t to) {
             Rect x = m;
             (rows ? x.c0 : x.r0) = from;
@@ -1038,7 +1440,8 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   // the rows a filter hid follow their rows (whole rows inserted or deleted): left at their old numbers, a row hidden
   // by hand read as filtered and a filtered one as hidden by hand (SUBTOTAL(9) counted it after a row went in above)
   auto shift_hidden = [&](std::map<uint32_t, int32_t>& hidden) {
-    if (hidden.empty() || !rows || band) return;
+    // (DeleteRowRuns maps the sheet's once, after all its runs)
+    if (hidden.empty() || !rows || band || skip_cell_moves_) return;
     std::map<uint32_t, int32_t> o;
     for (const auto& [r, h] : hidden) {
       int64_t x;
@@ -1096,6 +1499,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       }
       model::Table nt = t;
       nt.range = r2;
+      // its totals row deleted (the row, or its cells shifted up across its width): the table has no totals row, so
+      // ShowTotals reads False and setting it again brings the row back (Excel 16, measured 2026-12-10; feature walk
+      // f9-49 kept the flag on without the row)
+      if (rows && delta < 0 && t.totals && t.range.r1 >= at && int64_t{t.range.r1} < int64_t{at} - delta &&
+          (!band || (band->c0 <= t.range.c0 && band->c1 >= t.range.c1))) {
+        nt.totals = false;
+      }
       shift_hidden(nt.filter.hidden);
       shift_fields(nt.filter, t.range, r2);
       // its columns deleted (whole columns, or cells shifted left across all its rows): their entries go, so the
@@ -1147,8 +1557,19 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       else s->rows.mut().Remove(at, -delta);
     } else {
       if (!s->col_styles->empty()) shift_map(s->col_styles.mut());
+      // every column deleted takes the rows' own formats with it, where every row deleted leaves the columns' (Excel
+      // 16, measured 2026-12-07: Columns("A:XFD").Delete clears a row's fill, Rows("1:1048576").Delete keeps a
+      // column's; macro_diff seed 495)
+      if (delta < 0 && at == 0 && -delta >= int64_t{core::kMaxCols} && !s->row_styles->empty()) s->row_styles.mut().clear();
       if (delta > 0) s->cols.mut().Insert(at, delta);
       else s->cols.mut().Remove(at, -delta);
+    }
+    // the lines a group made records of move with them, and deleted with them the last record left is the line
+    // before (the records lie together: a group's lines and the row under it)
+    int64_t& last = rows ? s->outline_last_row : s->outline_last_col;
+    if (last >= static_cast<int64_t>(at)) {
+      int64_t x;
+      last = MapIdx(sp, last, &x) ? x : static_cast<int64_t>(at) - 1;
     }
   }
   // what is kept per cell beside the tiles (notes, hyperlinks, fonts inside a text) moves with its cell: with a band
@@ -1174,6 +1595,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   shift_cells(s->notes);
   shift_cells(s->links);
   shift_cells(s->rich);
+  shift_cells(s->live);  // a live binding with its cell (finder f19-6)
   // rows grow on demand (PLAN 5.1): what the inserted rows push past the sheet's last row grows the sheet, merged
   // areas and tables as the cells do (a table or a merged area on whole columns ran past the sheet: doc_fuzz --wide)
   if (rows && delta > 0) {
@@ -1185,7 +1607,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       s->row_limit = static_cast<uint32_t>(std::min<uint64_t>(want, core::kMaxRows));
     }
   }
-  s->ComputeUsedRange();
+  if (!skip_cell_moves_) s->ComputeUsedRange();  // DeleteRowRuns works it out once
 }
 
 namespace {
@@ -1194,6 +1616,18 @@ namespace {
 // each rule that covers the neighbor there (Excel 16, measured 2026-11-29: a rule on C2:C6 is C2:D6 after column D is
 // inserted, C2:C7 after row 7, C2:D6 after D2:D6 inserted shifted right; column D inserted taking the formats from the
 // right gets none). from, first, count, lo, hi as CopyNeighborFormats below.
+void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi);
+
+// rows inserted at a table's first data row (under its header) take the rules of the data row under them, in the table's
+// columns: above them is the header (Excel 16, measured 2026-12-12, finder f34-3: ListRows.Add(1) and Rows(2).Insert
+// gave the new row no validation)
+void TableTopRowsTakeRules(model::Sheet& s, uint32_t first, uint32_t count) {
+  for (const model::Table& t : *s.tables) {
+    if (!t.header || t.range.r0 + 1 != first || t.range.r1 < first + count) continue;
+    CopyNeighborRules(s, true, first + count, first, count, t.range.c0, t.range.c1);
+  }
+}
+
 void CopyNeighborRules(model::Sheet& s, bool rows, uint32_t from, uint32_t first, uint32_t count, uint32_t lo, uint32_t hi) {
   if (count == 0) return;
   const uint32_t last = first + count - 1;
@@ -1357,7 +1791,12 @@ bool Document::RefuseRowsCols(uint32_t sheet, bool rows, bool insert, uint32_t a
   if (rows && !insert) {
     const Rect band{at, 0, at + std::max<uint32_t>(count, 1) - 1, core::kMaxCols - 1};
     if (Refuse(sheet, S(sheet) && S(sheet)->has_used ? &band : nullptr, Allow::DeleteRows)) return true;
-  } else if (Refuse(sheet, nullptr, rows ? Allow::InsertRows : insert ? Allow::InsertColumns : Allow::DeleteColumns)) {
+  } else if (!rows && !insert) {
+    // columns are deleted only when all their cells are unlocked, as rows are (Excel 16, measured; feature walk f9-4)
+    const uint32_t c1 = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{at} + std::max<uint32_t>(count, 1) - 1, core::kMaxCols - 1));
+    const Rect band{0, at, (S(sheet) ? S(sheet)->row_limit : core::kMaxRows) - 1, c1};
+    if (Refuse(sheet, S(sheet) && S(sheet)->has_used ? &band : nullptr, Allow::DeleteColumns)) return true;
+  } else if (Refuse(sheet, nullptr, rows ? Allow::InsertRows : Allow::InsertColumns)) {
     return true;
   }
   if (!S(sheet)) return true;
@@ -1366,6 +1805,164 @@ bool Document::RefuseRowsCols(uint32_t sheet, bool rows, bool insert, uint32_t a
   if (RefusePivotShift(sheet, rows, at, count, insert, nullptr)) return true;
   if (insert) return RefuseOffSheet(sheet, rows, count, nullptr);
   return rows && RefuseTableHeaderDelete(sheet, at, at + count - 1, 0, core::kMaxCols - 1);
+}
+
+void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
+  std::sort(runs.begin(), runs.end(), [](const Rect& a, const Rect& b) { return a.r0 > b.r0; });
+  const Sheet* s = S(sheet);
+  if (!s || runs.empty()) return;
+  for (const Rect& r : runs) {
+    if (RefuseRowsCols(sheet, true, false, r.r0, static_cast<uint32_t>(r.Rows()))) return;
+  }
+  // the cells move once when nothing between the runs reads them as they move: no formula on the moving rows, none
+  // elsewhere reading them, no array or table there (each run's ShiftSheet moved every cell under it, and 2,000 runs
+  // of a filtered list of 40,000 rows took 12.6 s, finder f21-2)
+  const uint32_t first = runs.back().r0;
+  const Rect moving{first, 0, s->row_limit - 1, core::kMaxCols - 1};
+  bool once = runs.size() > 1 && s->spills->empty();
+  for (const auto& t : *s->tables) once = once && !t.range.Intersects(moving);
+  ForEachTileInRect(s->meta, moving, [&](uint32_t, uint32_t, const model::MetaTile& t) { once = once && t.formula_count == 0; });
+  if (once) deps_.QueryRect(sheet, moving, [&](uint64_t) { once = false; });
+  if (!once) {
+    for (const Rect& r : runs) DeleteRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
+    return;
+  }
+  skip_cell_moves_ = true;
+  for (const Rect& r : runs) DeleteRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
+  skip_cell_moves_ = false;
+  // every cell of the moving rows to its row less the rows deleted above it; those of the deleted rows go
+  std::vector<uint32_t> g0, g1, before;  // the runs ascending, and the rows deleted before each
+  uint32_t total = 0;
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
+    g0.push_back(it->r0);
+    g1.push_back(it->r1);
+    before.push_back(total);
+    total += it->r1 - it->r0 + 1;
+  }
+  auto new_row = [&](uint32_t r, bool* deleted) {
+    *deleted = false;
+    const size_t k = static_cast<size_t>(std::upper_bound(g0.begin(), g0.end(), r) - g0.begin());  // runs starting at or before r
+    if (k == 0) return r;
+    if (r <= g1[k - 1]) {
+      *deleted = true;
+      return 0u;
+    }
+    return r - (before[k - 1] + (g1[k - 1] - g0[k - 1] + 1));
+  };
+  Sheet* ms = M(sheet);
+  struct Cell {
+    uint32_t r, c;
+    Value v;
+  };
+  struct Meta {
+    uint32_t r, c, st;
+  };
+  std::vector<Cell> vals;
+  std::vector<Meta> metas;
+  ForEachTileInRect(ms->values, moving, [&](uint32_t rt, uint32_t ct, const model::ValueTile& t) {
+    if (!t.count) return;
+    for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+      if (!t.Occupied(idx)) continue;
+      vals.push_back(Cell{rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.v[idx]});
+    }
+  });
+  ForEachTileInRect(ms->meta, moving, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+    if (!t.style_count) return;
+    for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+      if (t.style[idx]) metas.push_back(Meta{rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.style[idx]});
+    }
+  });
+  for (const Cell& x : vals) ms->SetValue(x.r, x.c, Value());
+  for (const Meta& x : metas) ms->SetStyle(x.r, x.c, 0);
+  for (Cell& x : vals) {
+    bool del = false;
+    const uint32_t nr = new_row(x.r, &del);
+    if (!del) ms->SetValue(nr, x.c, std::move(x.v));
+  }
+  for (const Meta& x : metas) {
+    bool del = false;
+    const uint32_t nr = new_row(x.r, &del);
+    if (!del) ms->SetStyle(nr, x.c, x.st);
+  }
+  // the rows the sheet's filter hid, once (no table crosses the moving rows)
+  if (!ms->autofilter->hidden.empty()) {
+    std::map<uint32_t, int32_t> o;
+    for (const auto& [r, h] : ms->autofilter->hidden) {
+      bool del = false;
+      const uint32_t nr = r < first ? r : new_row(r, &del);
+      if (!del) o.emplace_hint(o.end(), nr, h);
+    }
+    ms->autofilter.mut().hidden = std::move(o);
+  }
+  ms->ComputeUsedRange();
+  changes_.push_back(CellChange{sheet, moving, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
+}
+
+void Document::ObjectsFollowLines(uint32_t sheet, bool rows, double p0, double p1, bool insert) {
+  // Move and size with cells: an object at or past the lines moves, one across them grows or shrinks; Move: it moves with
+  // its top-left cell; Don't move or size: it stays (Excel 16, measured 2026-12-12: a chart under rows inserted above it
+  // moved down; finder f11-1 left it over other cells)
+  const double h = p1 - p0;
+  Sheet* s = M(sheet);
+  if (!s || h <= 0 || s->chart_sheet) return;
+  auto follow = [&](double& pos, double& size, model::Placement pl) {
+    if (pl != model::Placement::MoveAndSize && pl != model::Placement::Move) return false;
+    const double a = pos, b = pos + size;
+    if (insert) {
+      if (a >= p0 - 1e-6) {
+        pos += h;
+        return true;
+      }
+      if (b > p0 + 1e-6 && pl == model::Placement::MoveAndSize) {
+        size += h;
+        return true;
+      }
+      return false;
+    }
+    if (a >= p1 - 1e-6) {
+      pos -= h;
+      return true;
+    }
+    if (b <= p0 + 1e-6) return false;
+    const double cut = std::min(b, p1) - std::max(a, p0);  // its part in the deleted lines
+    if (a >= p0) pos = p0;
+    if (pl == model::Placement::MoveAndSize) size = std::max(0.0, size - cut);
+    return true;
+  };
+  std::vector<std::pair<uint32_t, double>> chart_moves;  // the shapes drawn on a chart move with it
+  if (!s->charts->empty()) {
+    auto v = *s->charts;
+    bool any = false;
+    for (auto& o : v) {
+      const double before = rows ? o.top : o.left;
+      if (!follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement)) continue;
+      any = true;
+      if ((rows ? o.top : o.left) != before) chart_moves.emplace_back(o.id, (rows ? o.top : o.left) - before);
+    }
+    if (any) s->charts.mut() = std::move(v);
+  }
+  if (!s->controls->empty()) {
+    auto v = *s->controls;
+    bool any = false;
+    for (auto& o : v) any = follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement) || any;
+    if (any) s->controls.mut() = std::move(v);
+  }
+  if (!s->shapes->empty()) {
+    auto v = *s->shapes;
+    bool any = false;
+    for (auto& o : v) {
+      if (o.on_chart) {
+        for (const auto& m : chart_moves) {
+          if (m.first != o.on_chart) continue;
+          (rows ? o.top : o.left) += m.second;
+          any = true;
+        }
+        continue;
+      }
+      any = follow(rows ? o.top : o.left, rows ? o.height : o.width, o.placement) || any;
+    }
+    if (any) s->shapes.mut() = std::move(v);
+  }
 }
 
 void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin) {
@@ -1382,8 +1979,10 @@ void Document::InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origi
     }
     CopyNeighborFormats(*s, wb_.styles.mut(), true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
     CopyNeighborRules(*s, true, static_cast<uint32_t>(from), at, count, 0, core::kMaxCols - 1);
+    TableTopRowsTakeRules(*s, at, count);
     if (s->rows->IsCustom(from) && !s->rows->IsHidden(from)) SetRowHeight(sheet, at, at + count - 1, s->rows->Size(static_cast<uint32_t>(from)));
   }
+  if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, true, os->rows->Offset(at) * 0.75, os->rows->Offset(int64_t{at} + count) * 0.75, true);
   FillCalculatedColumns(sheet, at, count);
   changes_.push_back(CellChange{sheet, Rect{at, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
@@ -1414,23 +2013,49 @@ void Document::FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count
   };
   for (const auto& tb : *s->tables) {
     const Rect body = tb.Data();
+    // at its totals row: the new rows are the data's last ones, the column's formula from the row above them when the
+    // column is calculated (its two rows above alike, or one data row) (Excel 16, measured 2026-12-10: Rows(7).Insert
+    // at the totals row and Ctrl+Shift+= on it give E7 =B7*2; feature walks f2-11, f5-12 left it empty)
+    if (tb.totals && at > body.r0 && uint64_t{at} + count == uint64_t{body.r1} + 1) {
+      for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        if (GetFormulaA1(sheet, at - 1, c).empty()) continue;
+        if (at - 1 == body.r0 || same(c, at - 2, at - 1)) cols.emplace_back(c, at - 1);
+      }
+      continue;
+    }
     if (at < body.r0 || uint64_t{at} + count > body.r1) continue;  // not inside its data, with a data row under them
     const uint32_t below = at + count;
     if (at > body.r0) {  // between two of its data rows
+      // a cell of the column typed over next to them is an exception, the column stays calculated (Excel 16, measured
+      // by keys 2026-12-01: text typed over D3's =B3*C3, then a row inserted above it, =B3*C3 in the new D3): each
+      // column's formulas are counted from the tiles that hold some. Read cell by cell, a table over the whole sheet
+      // asked 17 billion cells (InsertRows over 1:1048577 took 22 s, basics seq664604)
+      const uint32_t lo = body.r0, hi = body.r1;
+      std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>> held;  // column -> formula -> cells, its last row
+      ForEachTileInRect(s->meta, body, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+        if (t.formula_count == 0) return;
+        const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
+        const uint32_t r0 = std::max(lo, br), r1 = std::min(hi, br + model::kTileRows - 1);
+        const uint32_t c0 = std::max(body.c0, bc), c1 = std::min(body.c1, bc + model::kTileCols - 1);
+        for (uint32_t c = c0; c <= c1; ++c) {
+          for (uint32_t r = r0; r <= r1; ++r) {
+            if (r >= at && r < below) continue;
+            if (const uint32_t f = t.formula[model::TileIndex(r, c)]) {
+              auto& h = held[c][f];
+              ++h.first;
+              h.second = std::max(h.second, r);
+            }
+          }
+        }
+      });
       for (uint32_t c = body.c0; c <= body.c1; ++c) {
+        const auto it = held.find(c);
+        if (it == held.end()) continue;  // (no formula in the column: nothing to copy, the moved one neither)
         if (same(c, at - 1, below)) {
           cols.emplace_back(c, at - 1);
           continue;
         }
-        // a cell of the column typed over next to them is an exception, the column stays calculated (Excel 16, measured
-        // by keys 2026-12-01: text typed over D3's =B3*C3, then a row inserted above it, =B3*C3 in the new D3)
-        uint32_t lo = body.r0, hi = body.r1;
-        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> held;  // formula -> cells, its last row
-        for (uint32_t r = lo; r <= hi; ++r) {
-          if (r >= at && r < below) continue;
-          if (const uint32_t f = s->GetFormula(r, c)) ++held[f].first, held[f].second = r;
-        }
-        for (const auto& [f, h] : held) {
+        for (const auto& [f, h] : it->second) {
           if (uint64_t{h.first} * 2 > uint64_t{hi} - lo + 1 - count) cols.emplace_back(c, h.second);
         }
       }
@@ -1462,7 +2087,9 @@ void Document::DeleteRows(uint32_t sheet, uint32_t at, uint32_t count) {
     }
   }
   NoteStructural();
+  const double del0 = S(sheet)->rows->Offset(at) * 0.75, del1 = S(sheet)->rows->Offset(int64_t{at} + count) * 0.75;
   AdjustFormulas(sheet, true, at, -static_cast<int64_t>(count), nullptr);
+  ObjectsFollowLines(sheet, true, del0, del1, false);
   changes_.push_back(CellChange{sheet, Rect{at, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1481,6 +2108,7 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
   }
+  if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, false, os->cols->Offset(at) * 0.75, os->cols->Offset(int64_t{at} + count) * 0.75, true);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1489,7 +2117,9 @@ void Document::DeleteCols(uint32_t sheet, uint32_t at, uint32_t count) {
   if (RefuseRowsCols(sheet, false, false, at, count) || count == 0) return;
   RecordStruct(StructOp{StructOp::DeleteCols, S(sheet)->name, at, count});
   NoteStructural();
+  const double del0 = S(sheet)->cols->Offset(at) * 0.75, del1 = S(sheet)->cols->Offset(int64_t{at} + count) * 0.75;
   AdjustFormulas(sheet, false, at, -static_cast<int64_t>(count), nullptr);
+  ObjectsFollowLines(sheet, false, del0, del1, false);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
@@ -1552,6 +2182,7 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
       CopyNeighborRules(*s, shift_down, static_cast<uint32_t>(from), shift_down ? rect.r0 : rect.c0, n, shift_down ? rect.c0 : rect.r0,
                         shift_down ? rect.c1 : rect.r1);
     }
+    if (shift_down) TableTopRowsTakeRules(*s, rect.r0, n);
   }
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
@@ -1574,7 +2205,10 @@ bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift
     // A1:E6: A1, B1, A1:A3 and A1:E1 deleted left raise; A1:A6 and A2 delete column A of it). The header's cell was
     // taken with the column's data cells, and the table lost a column
     const Rect& g = t.range;
-    if (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1) {
+    // so are cells of its totals row, short of its whole width, deleted up (Excel 16, measured 2026-12-10: A7 or B7 of a
+    // table A1:E7 with totals raises; feature walk f2-10 took the totals row away)
+    const bool totals_part = shift_up && t.totals && g.Contains(rect_in) && rect_in.r1 == g.r1 && (rect_in.c0 > g.c0 || rect_in.c1 < g.c1);
+    if (totals_part || (!shift_up && t.header && rect_in.Intersects(g) && rect_in.r0 <= g.r0 && g.r0 <= rect_in.r1 && rect_in.r1 < g.r1)) {
       CountBlock(BlockReason::TableShift);
       block_sheet_ = sheet;
       block_cells_ = g;
@@ -1730,6 +2364,8 @@ bool Document::DeleteSheet(uint32_t id) {
   int visible = 0;
   for (const auto& s : wb_.sheets) visible += s->visible ? 1 : 0;
   if (visible <= 1 && wb_.sheets[static_cast<size_t>(i)]->visible) return false;
+  // a very hidden sheet is made visible before it can go (Excel 16, measured 2026-12-10: Delete raises; feature walk f9-18)
+  if (wb_.sheets[static_cast<size_t>(i)]->very_hidden) return false;
   {
     StructOp op{StructOp::DeleteSheet, wb_.sheets[static_cast<size_t>(i)]->name};
     op.index = i;
@@ -1740,6 +2376,13 @@ bool Document::DeleteSheet(uint32_t id) {
   {
     auto& names = wb_.names.mut();
     names.erase(std::remove_if(names.begin(), names.end(), [&](const model::NameDef& n) { return n.sheet_scope == static_cast<int32_t>(id); }), names.end());
+  }
+  // the tables on it go with it: what names them is #REF!, as when a table is deleted (Excel 16, measured 2026-12-10,
+  // feature walk f9-9: kept by name, =SUM(tblW[p]) came back to life when another table took the name)
+  {
+    std::vector<std::string> gone;
+    for (const model::Table& t : *wb_.sheets[static_cast<size_t>(i)]->tables) gone.push_back(t.name);
+    for (const std::string& nm : gone) RewriteTableRefs(nm, std::string(), std::string(), std::string());
   }
   BreakReferenceTexts(id);
   RewriteThreeDCells(id, [&](formula::RefSpec& ref) { return ShrinkThreeD(ref, id, wb_); }, id);
@@ -2003,6 +2646,99 @@ bool Document::MoveSheet(uint32_t id, int32_t new_index) {
   return true;
 }
 
+std::vector<uint32_t> Document::CopySheets(const std::vector<uint32_t>& ids, int32_t new_index) {
+  std::vector<uint32_t> made;
+  std::unordered_map<int32_t, int32_t> to;  // a source of the set -> its copy
+  int32_t at = new_index;
+  for (const uint32_t id : ids) {
+    const uint32_t nid = CopySheet(id, at);
+    if (!nid) break;
+    made.push_back(nid);
+    to[static_cast<int32_t>(id)] = static_cast<int32_t>(nid);
+    at = wb_.IndexOfId(nid) + 1;
+  }
+  if (made.size() < 2) return made;
+  // Excel 16 (measured 2026-12-12; finder f19-12): ='b (2)'!A1*2 on 'a (2)', =SUM('a (2):b (2)'!A1), a sheet-level name
+  // of the copy refers to 'b (2)'; they read the sources, so a month's pair copied for the next month kept calculating
+  // from last month's sheets
+  auto map_ref = [&](formula::RefSpec& r) {
+    if (r.sheet < 0) return false;
+    auto a = to.find(r.sheet);
+    if (a == to.end()) return false;
+    if (r.sheet2 >= 0) {
+      auto b = to.find(r.sheet2);
+      if (b == to.end()) return false;
+      r.sheet2 = b->second;
+    }
+    r.sheet = a->second;
+    return true;
+  };
+  auto map_text = [&](std::string& text) {
+    if (text.empty()) return;
+    std::string_view t = text;
+    const bool eq = t[0] == '=';
+    if (eq) t.remove_prefix(1);
+    formula::ParseResult pr = formula::Parse(t, core::CellPos{0, 0}, this);
+    if (!pr.ok) return;
+    bool moved = false;
+    formula::ForEachRef(pr.root, [&](formula::RefSpec& r) { moved = map_ref(r) || moved; });
+    if (moved) text = (eq ? "=" : "") + formula::ToA1(pr.root, core::CellPos{0, 0}, this);
+  };
+  auto copied = [&](int32_t scope) { return scope >= 0 && std::find(made.begin(), made.end(), static_cast<uint32_t>(scope)) != made.end(); };
+  if (std::any_of(wb_.names->begin(), wb_.names->end(), [&](const model::NameDef& n) { return copied(n.sheet_scope); })) {
+    for (auto& n : wb_.names.mut()) {
+      if (copied(n.sheet_scope)) map_text(n.refers_to);
+    }
+  }
+  for (auto& sc : wb_.sheets) {
+    if (std::find(made.begin(), made.end(), sc->id) == made.end()) continue;
+    model::EditObjectRefTexts(sc, [&](std::string& text) { map_text(text); });
+    model::EditRuleRefTexts(sc, [&](std::string& text, core::CellPos, bool constants_ok) {
+      if (!(constants_ok && text[0] != '=')) map_text(text);
+    });
+  }
+  for (const uint32_t nid : made) {
+    const Sheet* ns = S(nid);
+    if (!ns) continue;
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> cells;
+    ns->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        if (t.formula[idx]) cells.emplace_back(rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.formula[idx]);
+      }
+    });
+    std::unordered_map<uint32_t, uint32_t> retarget;
+    for (auto& [r, c, fid] : cells) {
+      auto it = retarget.find(fid);
+      if (it == retarget.end()) {
+        uint32_t next = fid;
+        if (const auto* f = Formula(fid)) {
+          formula::Node root = f->root;
+          bool named = false;
+          formula::ForEachRef(root, [&](formula::RefSpec& ref) { named = map_ref(ref) || named; });
+          std::function<void(formula::Node&)> walk = [&](formula::Node& nd) {
+            if (nd.kind == formula::NK::Name && nd.ref.sheet >= 0) {
+              if (auto m = to.find(nd.ref.sheet); m != to.end()) {
+                nd.ref.sheet = m->second;
+                named = true;
+              }
+            }
+            for (auto& k : nd.kids) walk(k);
+          };
+          walk(root);
+          if (named) next = InternFormula(std::move(root));
+        }
+        it = retarget.emplace(fid, next).first;
+      }
+      if (it->second == fid) continue;
+      if (Sheet* ms = M(nid)) ms->SetFormula(r, c, it->second);
+      RegisterFormulaCell(nid, r, c, it->second);
+      AddPending(Key(nid, r, c));
+    }
+  }
+  return made;
+}
+
 uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
   if (RefuseStructure()) return 0;
   const Sheet* src = S(id);
@@ -2060,9 +2796,26 @@ uint32_t Document::CopySheet(uint32_t id, int32_t new_index) {
   for (auto& t : copy.tables.mut()) {
     const std::string was = Lower(t.name);
     t.id = wb_.next_object_id++;
-    t.name = NextTableName();  // table names are unique in the workbook
-    for (int k = 2; std::any_of(copy.tables->begin(), copy.tables->end(), [&](const model::Table& o) { return &o != &t && o.name == t.name; }); ++k) {
-      t.name = TR("Table") + std::to_string(k);
+    // the copy keeps the table's name with a number after it (Excel 16, measured 2026-12-10, feature walks f9-8,
+    // f1-34: Prices is Prices3, Sales2 Sales26), and a _ before the number where the two would read as a cell (Px_3)
+    // or as another default name (Table4_6). Excel's number is a count of its own: here the workbook's table count
+    const std::string old_name = t.name;
+    const std::string deflt = TR("Table");
+    const bool is_default = old_name.size() > deflt.size() && Lower(old_name.substr(0, deflt.size())) == Lower(deflt) &&
+                            std::all_of(old_name.begin() + static_cast<std::ptrdiff_t>(deflt.size()), old_name.end(),
+                                        [](char ch) { return ch >= '0' && ch <= '9'; });
+    auto taken = [&](const std::string& nm) {
+      return std::any_of(copy.tables->begin(), copy.tables->end(), [&](const model::Table& o) { return &o != &t && Lower(o.name) == Lower(nm); });
+    };
+    for (int n = table_number_ + 1;; ++n) {
+      std::string nm = old_name + std::to_string(n);
+      std::string why;
+      if (is_default || !ValidateName(nm, &why)) nm = old_name + "_" + std::to_string(n);
+      if (ValidTableName(nm, 0, nullptr) && !taken(nm)) {
+        table_number_ = n;
+        t.name = nm;
+        break;
+      }
     }
     table_names[was] = t.name;
   }

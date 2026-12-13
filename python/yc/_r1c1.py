@@ -129,32 +129,37 @@ def a1_to_r1c1(formula: str, row: int, col: int) -> str:
 # ---------------------------------------------------------------------------
 # R1C1 → A1
 # ---------------------------------------------------------------------------
-def _part(tok, base, size):
+def _part(tok, base, size, wrap=True):
     """'[3]' / '5' / None -> (index, absolute?). A relative offset wraps around the sheet, as Excel's: R[-1]C in row 1
-    is the last row; one of the sheet's size or more is out of range (index -1)."""
+    is the last row; one of the sheet's size or more is out of range (index -1). Without wrap an offset past the sheet
+    is out of range too (a formula moved there: #REF!)."""
     if tok is None:
         return base, False
     if tok.startswith("["):
         d = int(tok[1:-1])
+        if not wrap:
+            return base + d, False
         return ((base + d) % size if abs(d) < size else -1), False
     return int(tok) - 1, True
 
 
-def r1c1_to_a1(formula: str, row: int, col: int) -> str:
-    """Convert an R1C1-style formula to A1; row, col is the formula's cell (0-based)."""
+def r1c1_to_a1(formula: str, row: int, col: int, wrap: bool = True) -> str:
+    """Convert an R1C1-style formula to A1; row, col is the formula's cell (0-based). wrap=False makes a relative
+    reference past the sheet's edge #REF!, as a formula moved (copied) to that cell has it; with wrap it goes round the
+    sheet, as Excel's FormulaR1C1 of one cell (measured: =RC[-1] in A2 is =XFD2)."""
 
     def one(f, i):
         m = _RC_PART.match(f, i)
         if not m or m.end() == i:
             return None
         if m.group("R") and m.group("C"):
-            r, ra = _part(m.group("r"), row, MAX_ROWS)
-            c, ca = _part(m.group("c"), col, MAX_COLS)
+            r, ra = _part(m.group("r"), row, MAX_ROWS, wrap)
+            c, ca = _part(m.group("c"), col, MAX_COLS, wrap)
             return ("cell", r, ra, c, ca), m.end()
         if m.group("R"):
-            r, ra = _part(m.group("r"), row, MAX_ROWS)
+            r, ra = _part(m.group("r"), row, MAX_ROWS, wrap)
             return ("row", r, ra), m.end()
-        c, ca = _part(m.group("c"), col, MAX_COLS)
+        c, ca = _part(m.group("c"), col, MAX_COLS, wrap)
         return ("col", c, ca), m.end()
 
     def a1_row(r, ra):

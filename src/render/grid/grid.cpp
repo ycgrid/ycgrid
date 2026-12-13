@@ -131,6 +131,31 @@ void ScrollBy(ScrollAxis& ax, const model::DimIndex& dim, int64_t lo, int64_t li
 
 std::string ColName(int64_t c) { return core::ColumnName(static_cast<uint32_t>(c)); }
 
+// the line `n` shown lines on from `from` in `dir` (hidden lines not counted), stopping at the last shown one before
+// `lo` or the limit
+int64_t ShownStep(const model::DimIndex& dim, int64_t from, int64_t n, int dir, int64_t lo, int64_t limit) {
+  int64_t at = from;
+  for (int64_t k = 0; k < n; ++k) {
+    const int64_t nx = dim.NextVisible(at + dir, dir, limit);
+    if (nx < 0 || nx < lo || nx >= limit) break;
+    at = nx;
+  }
+  return at;
+}
+
+// how many shown lines lie from `first` to `x` (x's place on the screen), -1 when x is before `first`, cap + 1 past `cap`
+int64_t ShownOffset(const model::DimIndex& dim, int64_t first, int64_t x, int64_t limit, int64_t cap) {
+  if (x < first) return -1;
+  int64_t k = 0, at = first;
+  while (at < x) {
+    const int64_t nx = dim.NextVisible(at + 1, +1, limit);
+    if (nx < 0 || nx > x) break;
+    at = nx;
+    if (++k > cap) return cap + 1;
+  }
+  return k;
+}
+
 // Excel scroll bars (PLAN §8.2)
 void Scrollbar(const char* id, bool vertical, const ImRect& r, ScrollAxis& ax, const model::DimIndex& dim, int64_t lo, int64_t limit, int64_t used,
                int64_t last_visible, int64_t active, float view_len, double sc, int64_t page) {
@@ -595,6 +620,17 @@ ImU32 Blend(ImU32 a, ImU32 b, float f) {
 }
 
 }  // namespace
+
+// a view keeps its zoom while another shows, and Page Break Preview opens at 60%, Page Layout at 100% (Excel 16, measured
+// 2026-12-12; finder f19-4 shared Normal view's zoom)
+void SetPageView(GridView& v, int mode) {
+  mode = std::clamp(mode, 0, 2);
+  if (mode == v.page_view) return;
+  v.zoom_by_view[std::clamp(v.page_view, 0, 2)] = v.zoom;
+  static const float kFirst[3] = {1.0f, 0.6f, 1.0f};
+  v.zoom = v.zoom_by_view[mode] > 0 ? v.zoom_by_view[mode] : kFirst[mode];
+  v.page_view = mode;
+}
 
 const char* CursorName(int cursor) {
   switch (cursor) {
@@ -1348,7 +1384,7 @@ void DrawPane(Ctx& c, const Pane& p) {
       ImFont* font = FontFor(c, st);
       const float px = FontPxFor(c, st);
       const CellText ct = MakeText(c, st, v, x1 - x0, font, px, m.r0, m.c0);
-      if (!c.opt.show_formulas && m.Contains(c.view.sel.act_r, c.view.sel.act_c)) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
+      if (!c.opt.show_formulas && m.Contains(c.view.sel.act_r, c.view.sel.act_c)) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount(), c.view.active_shown_r = c.view.sel.act_r, c.view.active_shown_c = c.view.sel.act_c;
       const ImVec4 clip(std::max(x0, p.rect.Min.x), std::max(y0, p.rect.Min.y), std::min(x1 - 1, p.rect.Max.x), std::min(y1 - 1, p.rect.Max.y));
       const float icon_w = cfv && cfv->icon >= 0 ? std::min(y1 - y0 - 4.0f, 16.0f * c.zoom * Dpi()) + 2.0f : 0.0f;  // after the icon
       if (!ct.image || !DrawCellImage(c, ct, ImRect(x0, y0, x1, y1), clip)) DrawText(c, st, ct, font, px, ImRect(x0 + icon_w, y0, x1, y1), clip, RichFor(c, m.r0, m.c0, v));
@@ -1427,7 +1463,7 @@ void DrawPane(Ctx& c, const Pane& p) {
       const float span_w = span_end == col ? cl.size : ColX(c, p, span_end + 1) - cl.pos;
       CellText ct = MakeText(c, st, v, span_w, font, px, r, col);
       if (st.halign == model::HAlign::Fill && !st.wrap && !st.rotation && !ct.hashes && !c.opt.show_formulas) RepeatText(&ct, font, px, span_w - 2 * c.pad);
-      if (!c.opt.show_formulas && r == c.view.sel.act_r && col == c.view.sel.act_c) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount();
+      if (!c.opt.show_formulas && r == c.view.sel.act_r && col == c.view.sel.act_c) c.view.active_shown = ct.text, c.view.active_shown_frame = ImGui::GetFrameCount(), c.view.active_shown_r = c.view.sel.act_r, c.view.active_shown_c = c.view.sel.act_c;
       if (ct.image && DrawCellImage(c, ct, ImRect(cl.pos, rl.pos, cl.pos + cl.size, rl.pos + rl.size),
                                     ImVec4(cl.pos, rl.pos, cl.pos + cl.size - 1, rl.pos + rl.size - 1)))
         continue;
@@ -1717,7 +1753,7 @@ std::vector<Rect> AreasInExcelOrder(const Selection& sel) {
   return out;
 }
 
-void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab) {
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab, const std::function<bool(uint32_t, uint32_t)>& unlocked) {
   // every row or every column hidden: no cell to land on, Enter and Tab leave the active cell where it is (Excel
   // 16, measured: also right after an entry)
   if (dir < 1 || dir > 4 || sheet.rows->Offset(sheet.row_limit) == 0 || sheet.cols->Offset(sheet.col_limit) == 0) return;
@@ -1729,14 +1765,15 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     }
     return Rect::Cell(r, c);
   };
+  // the active cell in a hidden row or column (picked by the Name Box, Go To, a script or a row deleted above it):
+  // Enter, Tab and their Shift forms leave it where it is, one cell selected or many (Excel 16, measured by keys
+  // 2026-11-28 for one cell: A3, B3 and E3 in hidden row 3, C4 in hidden column C; 2026-12-09 within whole rows,
+  // whole columns and the whole sheet, key_diff seed 7961); YCGrid moved within a selection, as far as C100004
+  if (sheet.rows->IsHidden(sel.act_r) || sheet.cols->IsHidden(sel.act_c)) return;
   const bool fwd = dir == 1 || dir == 3, down = dir <= 2;
   const Rect s = sel.areas.back(), am = merge_at(sel.act_r, sel.act_c);
   if (sel.areas.size() == 1 && (s.IsCell() || s == am)) {
     // one merged cell selected is a single cell: Enter and Tab leave it from its edges
-    // the active cell in a hidden row or column (picked by the Name Box, Go To or a script): Enter, Tab and their
-    // Shift forms leave it where it is (Excel 16, measured 2026-11-28 by keys, hidden by hand and by a filter:
-    // A3, B3 and E3 in hidden row 3, C4 in hidden column C); YCGrid moved to the next cell shown
-    if (sheet.rows->IsHidden(sel.act_r) || sheet.cols->IsHidden(sel.act_c)) return;
     const core::CellPos at = CameIn(sheet, sel);  // out of a merged cell along the row or column the keys came in by
     int64_t r = at.row, c = at.col;
     const uint32_t from = sel.TabFrom();
@@ -1769,8 +1806,14 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
           if (!tb.range.Contains(sel.act_r, sel.act_c) || sel.act_r > d.r0 || d.r0 > d.r1) continue;
           const int64_t last = sheet.rows->NextVisible(int64_t{d.r1}, -1, sheet.row_limit);
           if (last < static_cast<int64_t>(d.r0)) break;
+          // the column before that is shown, from the first shown one the last shown one: with B hidden Shift+Enter
+          // from C1 goes to A6, with A hidden from B2 to D6 (Excel 16, measured by keys 2026-12-09, key_diff seed
+          // 7963); c - 1 landed in the hidden column
+          int64_t pc = c > tb.range.c0 ? sheet.cols->NextVisible(int64_t{c} - 1, -1, sheet.col_limit) : -1;
+          if (pc < static_cast<int64_t>(tb.range.c0)) pc = sheet.cols->NextVisible(tb.range.c1, -1, sheet.col_limit);
+          if (pc < static_cast<int64_t>(tb.range.c0)) break;
           r = last;
-          c = c == tb.range.c0 ? tb.range.c1 : c - 1;
+          c = pc;
           break;
         }
       }
@@ -1848,8 +1891,29 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     const Rect dm = merge_at(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
     // a merged cell the area cuts is passed over whole (measured by keys 2026-12-01: F:F over F2:G3 merged, Enter from F1 is F4)
     const bool cut = !a.Contains(dm);
-    if (dm.r0 == r && dm.c0 == c && !cut && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) break;
+    // (cells selected across part of one land on its first cell when the selection holds it: Enter, Tab and Shift+Enter
+    // over B3:B6 or A3:B6 with B3:C4 merged reach B3; Excel 16, measured by keys 2026-12-08, key_diff seed 7951). The
+    // area decides, not the selection's mode: F:F beside F2:G3 merged and selected is cells of several kinds, and
+    // Enter from F1 still goes to F4 (measured, tests.test_excel_keys case 2940)
+    const bool a_whole = (a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1);
+    // a protected sheet: its unlocked cells only (Excel 16, measured by keys 2026-12-12, finder f17-19: Tab in B5:E5 with
+    // only B5 unlocked stays at B5; within A1:D6 from B2 it goes to B3)
+    if (dm.r0 == r && dm.c0 == c && (!cut || !a_whole) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c) &&
+        (!unlocked || unlocked(static_cast<uint32_t>(r), static_cast<uint32_t>(c)))) {
+      break;
+    }
+    // whole columns (rows) land in it and leave it for the cell under it (to its right), whichever way the step goes:
+    // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
+    // keys 2026-12-07, key_diff seed 7936). Whole rows stepped back pass it over instead: Shift+Tab or Shift+Enter from
+    // D4 of 4:4 over B3:C4 merged goes to A4 (measured by keys 2026-12-07, key_diff seed 7939)
+    if (cut && (sel.mode == SelectMode::Cols || (sel.mode == SelectMode::Rows && fwd)) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) {
+      const bool cols = sel.mode == SelectMode::Cols;
+      if (cols && dm.r1 + 1 < sheet.row_limit) r = dm.r1 + 1;
+      else if (!cols && dm.c1 + 1 < sheet.col_limit) c = dm.c1 + 1;
+      break;
+    }
   }
+  if (unlocked && !unlocked(static_cast<uint32_t>(r), static_cast<uint32_t>(c))) return;  // (no unlocked cell reached)
   sel.act_r = static_cast<uint32_t>(r);
   sel.act_c = static_cast<uint32_t>(c);
   EnsureVisible(sheet, view, sel.act_r, sel.act_c);
@@ -1905,30 +1969,35 @@ bool TabTarget(const model::Sheet& sheet, uint32_t r, uint32_t c, bool back, con
   for (const model::Table& tb : *sheet.tables) {
     const Rect body(tb.header ? tb.range.r0 : tb.Data().r0, tb.range.c0, tb.Data().r1, tb.range.c1);
     if (!body.Contains(r, c) || (body.c0 == body.c1 && body.r0 == body.r1)) continue;
-    if (!back && c == body.c1 && r == body.r1) {
+    // its first and last columns shown: with A hidden, Shift+Tab from B1 or B2 goes to the last cell and from B6 to D5
+    // (Excel 16, measured by keys 2026-12-09, key_diff seed 7961); taken from A, B stayed where it was
+    const int64_t first_c = sheet.cols->NextVisible(body.c0, +1, sheet.col_limit), last_c = sheet.cols->NextVisible(body.c1, -1, sheet.col_limit);
+    if (first_c < static_cast<int64_t>(body.c0) || first_c > static_cast<int64_t>(body.c1) || last_c < first_c) return false;
+    const uint32_t c0 = static_cast<uint32_t>(first_c), c1 = static_cast<uint32_t>(last_c);
+    if (!back && c == c1 && r == body.r1) {
       // a totals row under it too: the new row goes in above it, the totals moving down (Excel 16, measured by keys)
       if (body.r1 + 1 >= sheet.row_limit) return false;
       *add_row = tb.id;
-      *nr = body.r1 + 1, *nc = body.c0;
+      *nr = body.r1 + 1, *nc = c0;
       return true;
     }
-    if (!back && c == body.c1) {
+    if (!back && c == c1) {
       const int64_t n = sheet.rows->NextVisible(int64_t{r} + 1, +1, sheet.row_limit);
       if (n < 0 || n > body.r1) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c0;
+      *nr = static_cast<uint32_t>(n), *nc = c0;
       return true;
     }
-    if (back && c == body.c0 && r <= tb.Data().r0) {
+    if (back && c == c0 && r <= tb.Data().r0) {
       // back from the first cell (the header's too) goes to the last one (Excel 16, measured by keys 2026-12-01)
       const int64_t n = sheet.rows->NextVisible(int64_t{body.r1}, -1, sheet.row_limit);
       if (n < static_cast<int64_t>(tb.Data().r0)) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c1;
+      *nr = static_cast<uint32_t>(n), *nc = c1;
       return true;
     }
-    if (back && c == body.c0 && r > body.r0) {
+    if (back && c == c0 && r > body.r0) {
       const int64_t n = sheet.rows->NextVisible(int64_t{r} - 1, -1, sheet.row_limit);
       if (n < static_cast<int64_t>(body.r0)) return false;
-      *nr = static_cast<uint32_t>(n), *nc = body.c1;
+      *nr = static_cast<uint32_t>(n), *nc = c1;
       return true;
     }
     return false;
@@ -1941,7 +2010,7 @@ void EnsureVisible(const model::Sheet& sheet, GridView& view, uint32_t r, uint32
   // be the unscaled 1.0, which made the window look wider than it is and left the cell off the screen
   const double sc = view.px_scale > 0 ? view.px_scale : static_cast<double>(Dpi()) * view.zoom;
   const ImRect& cells = view.cells_rect;
-  const uint32_t fr = view.frozen_top + view.freeze_rows, fc = view.frozen_left + view.freeze_cols;
+  const uint32_t fr = view.FrozenRowEnd(), fc = view.FrozenColEnd();
   // cells in the frozen area are always visible (split panes scroll like the main pane)
   if (view.split || view.freeze_rows == 0 || r >= fr) {
     const int64_t frozen_px = view.freeze_rows ? sheet.rows->Offset(fr) - sheet.rows->Offset(view.frozen_top) : 0;
@@ -2336,7 +2405,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
 
   // ---- Panes (up to 4 with frozen panes) ----
-  const uint32_t fr_end = view.frozen_top + view.freeze_rows, fc_end = view.frozen_left + view.freeze_cols;
+  const uint32_t fr_end = view.FrozenRowEnd(), fc_end = view.FrozenColEnd();
   // frozen panes: the main pane starts after them; split panes scroll on their own
   view.v.first = std::max<int64_t>(view.v.first, view.split ? 0 : fr_end);
   view.h.first = std::max<int64_t>(view.h.first, view.split ? 0 : fc_end);
@@ -2480,6 +2549,37 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   // lost once Enter had moved on from a changed area (Shift+Home, then Enter)
   if (!selst.excel_order.empty() && selst.areas.size() <= 256) selst.excel_order = AreasInExcelOrder(selst);
   if (!sheet.merges->empty() && !edit.active) {
+    // whole columns (rows) that cut the merged cell the active cell is in leave it for the cell under it (to its right):
+    // Shift+click on column D from F2 of F2:G3 makes F4 active, on row 2 H2, and so does deleting a column that brings
+    // a merged cell into the selected one (Excel 16, measured by keys 2026-12-07, key_diff seed 7936). This goes first,
+    // or the merged cell's first cell below takes the active cell out of the lines (AutoSum over row 4 from A4 left B4
+    // of a merged B3:C4 active, then B3, where Excel's is D4; key_diff seed 7947)
+    // Among areas of cells only the active area asks it, when it is whole columns (rows): Shift+click on column B with
+    // B3 of B3:C4 active in D4,7:7,B3:C4 makes B5 active (key_diff seed 7958), while Ctrl+click on F2 of F2:G3 after
+    // column F leaves F2 active in F:F,F2:G3, its area the merged cell (measured by keys 2026-12-09, case 6368)
+    if (selst.mode != SelectMode::All) {
+      const bool all_cols = selst.mode == SelectMode::Cols, all_rows = selst.mode == SelectMode::Rows;
+      auto is_cols = [&](const Rect& a) { return all_cols || (!all_rows && a.r0 == 0 && a.r1 + 1 >= static_cast<uint32_t>(row_limit) && !(a.c0 == 0 && a.c1 + 1 >= static_cast<uint32_t>(col_limit))); };
+      auto is_rows = [&](const Rect& a) { return all_rows || (!all_cols && a.c0 == 0 && a.c1 + 1 >= static_cast<uint32_t>(col_limit) && !(a.r0 == 0 && a.r1 + 1 >= static_cast<uint32_t>(row_limit))); };
+      for (int guard = 0; guard < 64; ++guard) {
+        const Rect* cut = nullptr;
+        bool cols = false;
+        for (const Rect& m : *sheet.merges) {
+          if (!m.Contains(selst.act_r, selst.act_c)) continue;
+          const bool lines = all_cols || all_rows;
+          for (size_t k = lines ? 0 : (selst.areas.empty() ? 0 : selst.areas.size() - 1); k < selst.areas.size(); ++k) {
+            const Rect& a = selst.areas[k];
+            if (is_cols(a) && a.c0 <= selst.act_c && selst.act_c <= a.c1 && !(a.c0 <= m.c0 && m.c1 <= a.c1)) cut = &m, cols = true;
+            else if (is_rows(a) && a.r0 <= selst.act_r && selst.act_r <= a.r1 && !(a.r0 <= m.r0 && m.r1 <= a.r1)) cut = &m, cols = false;
+          }
+          break;
+        }
+        if (!cut) break;
+        if (cols ? cut->r1 + 1 >= static_cast<uint32_t>(row_limit) : cut->c1 + 1 >= static_cast<uint32_t>(col_limit)) break;
+        if (cols) selst.act_r = cut->r1 + 1;
+        else selst.act_c = cut->c1 + 1;
+      }
+    }
     // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
     // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
     // Shift+arrows went from row 4
@@ -3036,6 +3136,14 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       ref = rr.IsCell() ? core::CellA1(rr.r0, rr.c0, ra0, ca0) : core::CellA1(rr.r0, rr.c0, ra0, ca0) + ":" + core::CellA1(rr.r1, rr.c1, ra1, ca1);
     }
+    // a dynamic array's whole spill range pointed at is its spill reference: =SUM( Up Ctrl+Shift+Up over F1:F3 of
+    // =SEQUENCE(3) is =SUM(F1#) (Excel 16, measured by keys 2026-12-08, key_diff seed 7948)
+    if (whole == 0 && !edit.box_drag && !rr.IsCell() && !sheet.spills->empty()) {
+      uint32_t ar = 0, ac = 0;
+      if (const model::SpillRange* sp = sheet.SpillAt(rr.r0, rr.c0, &ar, &ac); sp && !sp->cse && sp->rect == rr) {
+        ref = (edit.r1c1 ? formula::RangeR1C1(Rect::Cell(ar, ac), &from) : core::CellA1(ar, ac)) + "#";
+      }
+    }
     if (sheet.id != edit.sheet) ref = core::QuoteSheetName(sheet.name) + "!" + ref;
     // a PivotTable's value (GETPIVOTDATA), a table's part (Table1[Px]): the app's text for what is pointed at; a box
     // dragged keeps its kind of reference
@@ -3122,6 +3230,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       edit.ref_dragging = true;
       edit.kpoint = false;
+      edit.kp_from_set = false;  // a click points as from the active cell (not measured into merged cells)
       edit.focus_request = true;
       pointed_now = true;
       act.clicked = true;
@@ -3142,6 +3251,20 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.kp_r = r;
         edit.kp_c = c;
         insert_ref(edit.kp_ar, edit.kp_ac, r, c);
+      } else if (io.KeyCtrl && !io.KeyShift && edit.kpoint && edit.ref_begin >= 0 && !(selst.areas.size() == 1 && selst.areas[0].IsCell()) &&
+                 std::any_of(sel_areas.begin(), sel_areas.end(), [&](const Rect& a) { return a.Contains(r, c); })) {
+        // Ctrl+click on a cell of the selection after a cell was pointed at takes it out of the selection and points at
+        // nothing: =sum( B3, Ctrl+click on D5 of D:F leaves D6:F1048576,E5:F5,D1:F4 and enters =SUM(B3) (Excel 16,
+        // measured by clicks 2026-12-09, key_diff seed 7964); outside the selection it adds ,D5. The entry goes to the
+        // selection's new active cell: =sum( C3, Ctrl+click on C4 of B:D edited in B3 enters =SUM(C3) in B1, and with
+        // nothing pointed at yet (or only the edited cell clicked) the Ctrl+click points, =SUM(C4) in B3 (measured
+        // 2026-12-10, key_diff seed 7969)
+        std::vector<Rect> order = AreasInExcelOrder(selst);
+        ReplaceAreas(selst, CutAreas(order, merge_at(r, c)), row_limit, col_limit);
+        edit.r = selst.act_r;
+        edit.c = selst.act_c;
+        act.selection_changed = true;
+        edit.focus_request = true;
       } else {
         const Rect whole = merge_at(r, c);  // a merged cell is pointed at by its first cell (measured by clicks)
         r = whole.r0, c = whole.c0;
@@ -3294,6 +3417,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           if (filled) end = rr - 1;
         }
       }
+      // in a table its totals row ends it: the fill stops at the last data row (Excel 16, measured by clicks 2026-12-12;
+      // finder f17-22 wrote over the total)
+      for (const model::Table& tb : *sheet.tables) {
+        if (tb.totals && tb.range.Contains(s) && s.r1 < tb.range.r1) end = std::min<int64_t>(end, int64_t{tb.range.r1} - 1);
+      }
       view.fill_dragging = false;
       if (end > static_cast<int64_t>(s.r1)) {
         const Rect dest{s.r0, s.c0, static_cast<uint32_t>(end), s.c1};
@@ -3342,6 +3470,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     } else {
       if (edit.active) {
         act.commit_edit = true;
+        act.click_commit = true;
+        act.sel_before_click = selst;
       }
       if (opt.selectable && !opt.selectable(r, c)) {
         // a protected sheet that doesn't let this cell be selected: the click does nothing (Excel)
@@ -3491,6 +3621,12 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       insert_ref(edit.ref_r0, edit.ref_c0, r, c);
     } else if (view.pen_dragging) {
       view.pen_rect = Rect{std::min(view.pen_r0, r), std::min(view.pen_c0, c), std::max(view.pen_r0, r), std::max(view.pen_c0, c)};
+    } else if (view.dragging && io.MouseDragMaxDistanceSqr[drag_btn] < 4.0f) {
+      // the mouse hasn't moved since the press: no drag, though the cell under it changed (an entry the click ended
+      // shrank its row under the mouse, and B3 clicked selected B3:B4; finder f5-7, Excel 16 selects B3 alone); the
+      // active cell stays at the anchor, as while dragging (a Shift+click's area keeps it where it was)
+      selst.act_r = selst.anc_r;
+      selst.act_c = selst.anc_c;
     } else if (view.dragging) {
       selst.act_r = r;
       selst.act_c = c;
@@ -3607,6 +3743,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         edit.ref_whole = cols ? 1 : 2;
         edit.box_drag = 0;
         edit.kpoint = false;
+        edit.kp_from_set = false;
         edit.ref_dragging = true;
         // (Shift+click: the columns (rows) from the one clicked before on, =SUM(B:D))
         const bool grow = io.KeyShift && edit.ref_begin >= 0 && edit.ref_header == edit.ref_whole && edit.ref_header_end == edit.ref_end;
@@ -3646,7 +3783,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetMouseCursor((view.resize_kind == 1 ? view.resize_hidden : edge_col_hidden) ? kCursorColUnhide : ImGuiMouseCursor_ResizeEW);
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
-      if (edit.active && edge_col < 0) act.commit_edit = true;  // a click on a header ends an entry, as one on a cell does
+      // a click on a header ends an entry, as one on a cell does, and one the entry refuses leaves the cell edited and
+      // selected (7 typed into part of an array, then column D's header: D5:E5 stays, Excel 16, measured by keys
+      // 2026-12-08, key_diff seed 7955)
+      if (edit.active && edge_col < 0) act.commit_edit = act.click_commit = true, act.sel_before_click = selst;
       if (edge_col >= 0) {
         view.resize_kind = 1;
         view.resize_hidden = edge_col_hidden;
@@ -3671,7 +3811,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.anc_r = selst.act_r;
         } else {
           selst.anc_c = selst.act_c = c;
-          selst.anc_r = selst.act_r = static_cast<uint32_t>(view.v.first);
+          selst.anc_r = selst.act_r = static_cast<uint32_t>(view.freeze_rows && !view.split ? view.frozen_top : view.v.first);  // (frozen: its first row, finder f17-4)
         }
         selst.in_r = selst.in_c = UINT32_MAX;
         // Ctrl+click on a selected one takes it out of the selection; with nothing left its first cell stays (measured)
@@ -3756,7 +3896,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       ImGui::SetMouseCursor((view.resize_kind == 2 ? view.resize_hidden : edge_row_hidden) ? kCursorRowUnhide : ImGuiMouseCursor_ResizeNS);
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !pointing) {
       act.clicked = true;
-      if (edit.active && edge_row < 0) act.commit_edit = true;
+      if (edit.active && edge_row < 0) act.commit_edit = act.click_commit = true, act.sel_before_click = selst;
       if (edge_row >= 0) {
         view.resize_kind = 2;
         view.resize_hidden = edge_row_hidden;
@@ -3779,7 +3919,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           selst.anc_c = selst.act_c;
         } else {
           selst.anc_r = selst.act_r = r;
-          selst.anc_c = selst.act_c = static_cast<uint32_t>(view.h.first);
+          selst.anc_c = selst.act_c = static_cast<uint32_t>(view.freeze_cols && !view.split ? view.frozen_left : view.h.first);  // (frozen: its first column, finder f17-4)
         }
         selst.in_r = selst.in_c = UINT32_MAX;
         // Ctrl+click on a selected one takes it out of the selection; with nothing left its first cell stays (measured)
@@ -3843,8 +3983,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     ImGui::SetCursorScreenPos(rect.Min);
     if (ImGui::InvisibleButton("##all", ImVec2(std::max(1.0f, row_hdr_w), std::max(1.0f, header_h)))) {
       selst.areas.assign(1, Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)});
-      selst.anc_r = selst.act_r = static_cast<uint32_t>(view.v.first);
-      selst.anc_c = selst.act_c = static_cast<uint32_t>(view.h.first);
+      selst.anc_r = selst.act_r = static_cast<uint32_t>(view.freeze_rows && !view.split ? view.frozen_top : view.v.first);  // (frozen: its first row, finder f17-4)
+      selst.anc_c = selst.act_c = static_cast<uint32_t>(view.freeze_cols && !view.split ? view.frozen_left : view.h.first);  // (frozen: its first column, finder f17-4)
       selst.mode = SelectMode::All;
       act.clicked = true;
       act.selection_changed = true;
@@ -3910,6 +4050,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     GridView::NavReplay nav = view.nav_replay;
     view.nav_replay = {};
     if (ImGui::GetFrameCount() - nav.frame > 4) nav = {};
+    // an entry ended by a Shift+arrow ends Tab's way back to its first column (Excel 16, measured by keys 2026-12-12 in
+    // a fresh Excel a case, finder f17-3: D1, F2, Tab, 7, Shift+Right, Shift+Left, Enter goes to E2); a Shift+arrow
+    // alone keeps it (measured the same day: B2, Tab, Shift+Right, Shift+Left, Enter is B3)
+    if (nav.key != ImGuiKey_None && nav.shift) selst.tab_from = UINT32_MAX;
     auto key_pressed = [&](ImGuiKey k, bool repeat = true) { return ImGui::IsKeyPressed(k, repeat) || nav.key == k; };
     const bool key_shift = nav.key != ImGuiKey_None ? nav.shift : io.KeyShift;
     const bool key_ctrl = nav.key != ImGuiKey_None ? nav.ctrl : io.KeyCtrl;
@@ -3951,6 +4095,14 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     auto extend = [&](bool rows_dim, int dir, const std::function<int64_t(uint32_t)>& target) {
       view.add_mode = false;
       Rect& g = selst.areas.back();
+      // whole lines that cut a merged cell take it in before the key moves an edge: column B over B3:C4 merged is B:C,
+      // so Shift+Right gives B:D and Shift+Up from B2 B:C (Excel 16, measured by keys 2026-12-09, key_diff seed 7962;
+      // moved from B:B they gave B:C and B:B). The new area is built from the lines as they were, then grown over what
+      // it touches: Ctrl+Shift+Up from F1 of F:F over F2:G3 is F1 (measured case 6523), not F1:G1
+      const Rect orig = g;
+      if (!sheet.merges->empty() && ((g.r0 == 0 && int64_t{g.r1} + 1 >= row_limit) || (g.c0 == 0 && int64_t{g.c1} + 1 >= col_limit))) {
+        g = expand_merges(g);
+      }
       const uint32_t lo = rows_dim ? g.r0 : g.c0, hi = rows_dim ? g.r1 : g.c1;
       // the active cell's row (column), with the rows (columns) of the merged cells of the selection that cross it (Excel
       // 16, measured by keys 2026-12-01: A3:C6 over B3:C4 merged, A4 active, Ctrl+Shift+Up is A1:C4)
@@ -3983,7 +4135,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       for (int guard = 0; guard < 64; ++guard) {
         const int64_t was = t;
         t = std::clamp<int64_t>(target(static_cast<uint32_t>(t)), 0, lim - 1);
-        Rect n = g;
+        Rect n = orig;
         (rows_dim ? n.r0 : n.c0) = std::min(fix0, static_cast<uint32_t>(t));
         (rows_dim ? n.r1 : n.c1) = std::max(fix1, static_cast<uint32_t>(t));
         n = expand_merges(n);  // the merged cells it touches, whole (Excel's Selection is A1:C3, not A1:B2)
@@ -4046,8 +4198,19 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (key_pressed(ImGuiKey_RightArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, 1);
       if (key_pressed(ImGuiKey_LeftArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, -1);
     } else if (no_rows) {
-      // every row hidden: no arrow moves the active cell, with Ctrl or Shift neither (Excel 16, measured); with every
-      // column hidden Down and Up still go to the next shown row, Right and Left find none (below)
+      // every row hidden: Right and Left go to the next shown column, Up and Down find none, and with Ctrl or Shift no
+      // arrow moves (Excel 16, measured by keys 2026-12-07, key_diff seed 7937: C3, Ctrl+A, Ctrl+9, Right is D3); as
+      // with every column hidden, where Down and Up still go to the next shown row (below)
+      if (!ctrl && !shift && !io.KeyAlt) {
+        if (key_pressed(ImGuiKey_RightArrow)) {
+          arrow = true;
+          step_to(came.row, next(*sheet.cols, am.c1, +1, col_limit));
+        }
+        if (key_pressed(ImGuiKey_LeftArrow)) {
+          arrow = true;
+          step_to(came.row, next(*sheet.cols, am.c0, -1, col_limit));
+        }
+      }
     } else if (!io.KeyAlt) {
       // Ctrl+Shift+arrows from a range jump along the active cell's row (Left / Right) or column (Up / Down), starting at
       // the moving edge (Excel 16, measured: A1, Ctrl+Shift+Down to A4, then Ctrl+Shift+Right follows row 1, not row 4)
@@ -4074,16 +4237,30 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     if (arrow) view.end_mode = false;
     const int64_t page = std::max<int64_t>(1, view.vis_rows - 1);
+    // A page is a screen of shown lines, and the active cell keeps its place on the screen: in a list filtered to every
+    // third row Page Down from A1 goes 17 shown rows on (A51), Alt+Page Down from C4 to P4 (C the third column shown),
+    // and from a frozen header row to the top of the scrolling pane's next screen (Excel 16, measured 2026-12-12; finder
+    // f20-1 counted sheet rows, f20-2 took the screen's first column, f20-3 counted the frozen rows into the step)
     auto page_key = [&](int dir) {
-      if (io.KeyAlt) {
-        ScrollBy(view.h, *sheet.cols, fc_end, col_limit, dir * std::max<int64_t>(1, view.vis_cols - 1));
-        if (shift) extend(false, dir, [&](uint32_t) { return view.h.first; });
-        else move_to(r, view.h.first);
-      } else {
-        ScrollBy(view.v, *sheet.rows, fr_end, row_limit, dir * page);
-        if (shift) extend(true, dir, [&](uint32_t at) { return int64_t{at} + dir * page; });
-        else move_to(int64_t{r} + dir * page, c);
+      const bool horiz = io.KeyAlt;
+      const model::DimIndex& dim = horiz ? *sheet.cols : *sheet.rows;
+      ScrollAxis& ax = horiz ? view.h : view.v;
+      const int64_t lo = horiz ? fc_end : fr_end, lim = horiz ? col_limit : row_limit;
+      const int64_t n = horiz ? std::max<int64_t>(1, view.vis_cols - 1) : page;
+      const int64_t at = horiz ? c : r;
+      const bool frozen_part = (horiz ? view.freeze_cols : view.freeze_rows) && at < lo;
+      const int64_t place = frozen_part ? 0 : ShownOffset(dim, ax.first, at, lim, n);
+      const int64_t first = ShownStep(dim, ax.first, n, dir, lo, lim);
+      if (first >= lo) ax.first = first;
+      if (shift) {
+        if (horiz) extend(false, dir, [&](uint32_t) { return view.h.first; });
+        else extend(true, dir, [&](uint32_t from) { return ShownStep(dim, from, n, dir, 0, lim); });
+        return;
       }
+      // the cell off the screen: a page of shown lines on from it
+      const int64_t to = place >= 0 && place <= n ? ShownStep(dim, ax.first, place, +1, lo, lim) : ShownStep(dim, at, n, dir, 0, lim);
+      if (horiz) move_to(r, to);
+      else move_to(to, c);
     };
     // Ctrl+PgDn / Ctrl+PgUp switch sheets (main.cpp) and don't also page the sheet they leave: its active cell went a
     // screen down at every switch
@@ -4318,7 +4495,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     // Enter / Tab: move the active cell within the selection (a multi-cell selection is kept)
     auto move_in_selection = [&](int dir, bool tab) {
-      StepInSelection(sheet, view, dir, tab);
+      StepInSelection(sheet, view, dir, tab, tab ? opt.unlocked : std::function<bool(uint32_t, uint32_t)>{});
       act.selection_changed = true;
     };
     // Enter with Ctrl or Alt moves nothing outside an entry (Excel 16, measured: Ctrl+Enter, Alt+Enter, Ctrl+Shift+Enter)
@@ -4344,9 +4521,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       uint32_t tr = r, tc = c;
       int64_t add_row = -1;
       if (single && TabTarget(sheet, r, c, io.KeyShift, opt.unlocked, opt.selectable, &tr, &tc, &add_row)) {
-        if (!opt.unlocked) selst.NoteTab(!io.KeyShift);
+        // (a protected sheet's jump to the next unlocked cell too: Enter after it goes under it in the column the Tab
+        // started from, Excel 16, measured by keys 2026-12-12; finder f17-18 went down the landing cell's column)
+        selst.NoteTab(!io.KeyShift);
         move_to(tr, tc);
-        if (!opt.unlocked) selst.NoteTabDone();
+        selst.NoteTabDone();
         act.table_add_row = add_row;
       } else if (!single || !opt.unlocked) {
         move_in_selection(io.KeyShift ? 4 : 3, true);
@@ -4358,7 +4537,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // way Enter moves, Home the first in reading order; every other move (Ctrl or End with an arrow, Ctrl+Home,
     // Ctrl+End, Page Up / Down, Shift with an arrow, Ctrl+A, Shift+Space, Ctrl+Space) leaves the active cell. The keys
     // above went to locked cells (Home to column A, Page Down a screen down, Shift+Right over C2)
-    if (opt.selectable && !io.KeyAlt && !lock_scroll && !act.paste_enter) {
+    // (Alt+Page Down / Up only scroll there: the active cell stays, measured 2026-12-12; finder f20-9 selected N3)
+    const bool alt_page = io.KeyAlt && !io.KeyCtrl && (key_pressed(ImGuiKey_PageDown) || key_pressed(ImGuiKey_PageUp));
+    if (opt.selectable && (!io.KeyAlt || alt_page) && !lock_scroll && !act.paste_enter) {
       const bool k_right = key_pressed(ImGuiKey_RightArrow), k_left = key_pressed(ImGuiKey_LeftArrow);
       const bool k_down = key_pressed(ImGuiKey_DownArrow), k_up = key_pressed(ImGuiKey_UpArrow);
       const bool k_enter = (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) && !ctrl;
@@ -4392,7 +4573,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // (Alt+F2 is Save As, Alt+Shift+F2 Save: they don't start editing)
     if (ImGui::IsKeyPressed(ImGuiKey_F2) && !io.KeyShift && !ImGui::GetIO().KeyCtrl && !io.KeyAlt) act.start_edit_f2 = true;
     if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && ctrl) {
-      // Ctrl+Backspace: scroll the active cell into view (Excel)
+      // Ctrl+Backspace: scroll the active cell into view, in the middle of the screen when it was off it (Excel 16,
+      // measured 2026-12-12: N18 off the screen of 17 rows makes row 10 the first; finder f20-4 made it the top row)
+      const int64_t whole = std::max<int64_t>(1, view.vis_rows - 1);
+      const int64_t ar = selst.act_r;
+      const bool frozen_part = view.freeze_rows && ar < fr_end;
+      const int64_t place = frozen_part ? 0 : ShownOffset(*sheet.rows, view.v.first, ar, row_limit, whole);
+      if (place < 0 || place >= whole) {
+        const int64_t first = ShownStep(*sheet.rows, ar, whole / 2, -1, fr_end, row_limit);
+        if (first >= fr_end) view.v.first = first;
+      }
       EnsureVisible(sheet, view, selst.act_r, selst.act_c);
     } else if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && io.KeyShift) {
       // Shift+Backspace: the selection shrinks to the active cell (Excel), nothing is cleared
@@ -4477,7 +4667,17 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       int top_word = -1;      // its word, if it gave one
       bool seen_text = false;  // the nearest value above was met
       std::string nearest;
+      // in a table its data rows only: its header and totals row are no entries of the column (Excel 16, measured by keys
+      // 2026-12-12: t completes to TSMC beside a totals row's Total, and to stays to; finder f17-27)
+      const model::Table* in_table = nullptr;
+      for (const model::Table& tb : *sheet.tables) {
+        if (tb.range.Contains(edit.r, edit.c)) in_table = &tb;
+      }
       auto take = [&](uint32_t r) {
+        if (in_table) {
+          if (r < in_table->range.r0 || r > in_table->range.r1) return false;
+          if ((in_table->header && r == in_table->range.r0) || (in_table->totals && r == in_table->range.r1)) return true;
+        }
         const core::Value v = sheet.GetValue(r, edit.c);
         // a blank in the column ends it unless the row holds something beside it (Excel 16, measured by keys 2026-12-01:
         // t under a blank A7 with B7 filled completes TSMC of A4)
@@ -4607,8 +4807,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (act.point_move) {
         if (!edit.kpoint) {
           edit.kpoint = true;
-          edit.kp_r = edit.kp_ar = edit.r;
-          edit.kp_c = edit.kp_ac = edit.c;
+          edit.kp_r = edit.kp_ar = edit.kp_in_r = edit.kp_from_set ? edit.kp_from_r : edit.r;
+          edit.kp_c = edit.kp_ac = edit.kp_in_c = edit.kp_from_set ? edit.kp_from_c : edit.c;
         }
         const int dirn = act.point_move;
         // an arrow without Shift moves on from the reference's anchor, as the active cell moves on the sheet; Shift
@@ -4618,12 +4818,21 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           edit.kp_c = edit.kp_ac;
         }
         int64_t nr = edit.kp_r, nc = edit.kp_c;
+        // a merged cell pointed at is left along the row or column the arrow came in by, as the active cell is (Excel 16,
+        // measured by keys 2026-12-06: = Left Left in D4 beside B3:C4 points at A4)
+        if (!act.point_extend && !(dirn <= 4 && act.point_ctrl)) {
+          for (const Rect& mm : *sheet.merges) {
+            if (mm.Contains(edit.kp_r, edit.kp_c) && mm.Contains(edit.kp_in_r, edit.kp_in_c)) nr = edit.kp_in_r, nc = edit.kp_in_c;
+          }
+        }
         // NextVisible finds the first visible index starting at (and including) its start: step one first; stay put when none
         auto step = [](const model::DimIndex& d, int64_t i, int dir, int64_t limit) {
           const int64_t n = d.NextVisible(i + dir, dir, limit);
           return n < 0 ? i : n;
         };
         const uint32_t kr = edit.kp_r, kc = edit.kp_c;
+        int64_t landed_r = -1, landed_c = -1;
+        bool landed_merge = false;
         if (dirn <= 4 && act.point_ctrl) {
           // Ctrl+arrow: to the edge of the data, as the active cell moves (Ctrl+Shift+Down: =SUM(A1:A500)); with Shift
           // along the anchor's column / row, as on the sheet
@@ -4658,8 +4867,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
               move(Rect::Cell(static_cast<uint32_t>(nr), static_cast<uint32_t>(nc)));
             }
           }
+          landed_r = nr, landed_c = nc;
           if (dirn <= 4 && !act.point_extend) {
             const Rect to = merged(nr, nc);
+            landed_merge = !to.IsCell();
             nr = to.r0, nc = to.c0;
           }
         }
@@ -4680,6 +4891,14 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (!act.point_extend) {
           edit.kp_ar = edit.kp_r;
           edit.kp_ac = edit.kp_c;
+          const bool landed = landed_merge && landed_r >= 0 && landed_c >= 0;
+          edit.kp_in_r = landed ? static_cast<uint32_t>(landed_r) : edit.kp_r;
+          edit.kp_in_c = landed ? static_cast<uint32_t>(landed_c) : edit.kp_c;
+          edit.kp_from_set = landed;
+          edit.kp_from_r = edit.kp_in_r;
+          edit.kp_from_c = edit.kp_in_c;
+        } else {
+          edit.kp_from_set = false;  // a range pointed at (not measured): the entry ends as usual
         }
         // Ctrl+Space / Shift+Space: the columns / rows of the reference pointed at (A:A, 1:1)
         // Ctrl+Space while pointing in a table takes the column's data, Shift+Space the table's row, as on the sheet

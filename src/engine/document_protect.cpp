@@ -61,12 +61,17 @@ bool Document::UnprotectWorkbook(std::string_view password) {
   return true;
 }
 
-void Document::SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges) {
-  if (!S(sheet) || RefuseReadOnly(sheet)) return;
+bool Document::SetAllowEditRanges(uint32_t sheet, std::vector<model::AllowEditRange> ranges) {
+  if (!S(sheet) || RefuseReadOnly(sheet)) return false;
+  // the ranges a protected sheet lets people edit are changed while it is unprotected only (Excel 16, measured
+  // 2026-12-10: AllowEditRanges.Add raises on a protected sheet); taken, code opened any locked cell without the
+  // password (feature walk f9-25)
+  if (S(sheet)->protection->on && Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   s->protection.mut().ranges = std::move(ranges);
   for (auto it = unlocked_ranges_.begin(); it != unlocked_ranges_.end();) it = it->first == sheet ? unlocked_ranges_.erase(it) : std::next(it);
   wb_.dirty = true;
+  return true;
 }
 
 bool Document::UnlockEditRange(uint32_t sheet, size_t index, std::string_view password) {
@@ -333,7 +338,10 @@ bool Document::RefuseTablePartShift(uint32_t sheet, const Rect& rect, bool verti
     // as tall as it doesn't (E1:E9 right is refused)
     const bool across = g.Intersects(rect) && !g.Contains(rect) && !rect.Contains(g);
     if (across) {
-      if (insert && vertical && b0 <= t0 && b1 >= t1) continue;
+      // ... from its header row up, a wider insertion moves the whole table down; among its data rows only one exactly
+      // as wide goes in (Excel 16, measured 2026-12-10: A2:C2 down through a table on A1:B4 is refused, A1:C1 and A2:B2
+      // go in; feature walk f9-23 let the table and the cells beside it move apart)
+      if (insert && vertical && b0 <= t0 && b1 >= t1 && (rect.r0 <= g.r0 || (b0 == t0 && b1 == t1))) continue;
     } else {
       if (b1 < t0 || b0 > t1 || (b0 <= t0 && b1 >= t1)) continue;  // beside it, or all of its width
       const uint32_t from = vertical ? rect.r0 : rect.c0, tend = vertical ? g.r1 : g.c1;
@@ -464,6 +472,26 @@ bool Document::RefusePartOfArray(uint32_t sheet, const Rect& cells) {
   return true;
 }
 
+bool Document::MeetsSpill(uint32_t sheet, const Rect& cells) const {
+  const Sheet* s = S(sheet);
+  if (!s || s->spills->empty()) return false;
+  for (const auto& [k, sp] : *s->spills) {
+    if (!sp.cse && !sp.rect.IsCell() && sp.rect.Intersects(cells)) return true;
+  }
+  return false;
+}
+
+bool Document::RefuseIntoSpill(uint32_t sheet, const Rect& cells) {
+  if (!MeetsSpill(sheet, cells)) return false;
+  CountBlock(BlockReason::Array);
+  block_sheet_ = sheet;
+  block_cells_ = cells;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = block_table_shift_ = false;
+  return true;
+}
+
 bool Document::RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool multi_cell_only) {
   // Paste Special with an operation combines each cell with the copied one: an array's anchor would take a formula
   // of its own (refused) while its other cells took constants, and the array stayed over them (doc_fuzz --more seed
@@ -477,6 +505,24 @@ bool Document::RefuseArrayOperation(uint32_t sheet, const Rect& cells, bool mult
   block_range_ = -1;
   block_python_ = python_call;
   return true;
+}
+
+// Sort and Remove Duplicates over a dynamic array's spill: Excel 16 raises "You can't change part of an array." whether
+// the range holds all of it or part (measured 2026-12-10: Sort over H2:I4 beside =SEQUENCE(3) in I2); sorted, the spilled
+// values became constants and the formula was gone (feature walk f2-26)
+bool Document::RefuseSpillRearrange(uint32_t sheet, const Rect& cells) {
+  const Sheet* s = S(sheet);
+  if (!s) return false;
+  for (const auto& [k, sp] : *s->spills) {
+    if (sp.cse || sp.rect.IsCell() || !sp.rect.Intersects(cells)) continue;
+    CountBlock(BlockReason::Array);
+    block_sheet_ = sheet;
+    block_cells_ = sp.rect;
+    block_range_ = -1;
+    block_python_ = python_call;
+    return true;
+  }
+  return false;
 }
 
 bool Document::RefuseArrayShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band) {
@@ -543,8 +589,29 @@ bool Document::RefuseFilterShift(uint32_t sheet, const Rect& rect, bool shift_do
 
 bool Document::RefusePivotShift(uint32_t sheet, bool rows, uint32_t at, uint32_t count, bool insert, const Rect* band) {
   const Sheet* s = S(sheet);
-  if (count == 0 || !s || s->pivots->empty() || pivot_writing_) return false;
+  if (count == 0 || !s) return false;
   const uint64_t last = uint64_t{at} + count - 1;
+  // a What-If data table is refused as a whole: lines or cells put in inside it, or deleted through part of it ("Cannot
+  // change part of a data table", Excel 16, measured 2026-12-12: Rows(2).Insert, Rows(3).Delete, Columns(6).Insert and
+  // A3:F3 shifted down through E1:F4; rows above or below it pass; finder f23-9 stretched or cut it)
+  if (!table_writing_) {
+    for (const auto& t : *s->data_tables) {
+      const Rect& a = t.rect;
+      const uint32_t lo = rows ? a.r0 : a.c0, hi = rows ? a.r1 : a.c1;
+      const uint32_t x0 = rows ? a.c0 : a.r0, x1 = rows ? a.c1 : a.r1;
+      if (band && ((rows ? band->c1 : band->r1) < x0 || (rows ? band->c0 : band->r0) > x1)) continue;
+      const bool cut = insert ? (lo < at && at <= hi) : (uint64_t{hi} >= at && lo <= last && !(lo >= at && uint64_t{hi} <= last));
+      if (!cut) continue;
+      CountBlock(BlockReason::DataTable);
+      block_sheet_ = sheet;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = false;
+      block_table_ = true;
+      return true;
+    }
+  }
+  if (s->pivots->empty() || pivot_writing_) return false;
   for (const auto& p : *s->pivots) {
     const Rect a = PivotArea(p);
     const uint32_t lo = rows ? a.r0 : a.c0, hi = rows ? a.r1 : a.c1;
@@ -642,6 +709,7 @@ bool Document::Refuse(uint32_t sheet, const Rect* cells, Allow allow) {
     case Allow::Pivot: ok = pr.pivot || (pr.ui_only && pr.enable_pivot); break;
     case Allow::Scenarios: ok = pr.scenarios; break;
     case Allow::Never: ok = false; break;
+    case Allow::ClearFormats: break;
   }
   int need = -1;
   if (ok && cells && IsLockedRange(sheet, *cells, &need)) ok = false;

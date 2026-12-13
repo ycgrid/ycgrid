@@ -413,6 +413,39 @@ TEST_CASE("borders over the whole sheet and whole columns are set in a moment, o
   CHECK(side2("K5", yc::model::kBottom) == LS::Thin);
 }
 
+TEST_CASE("the border presets over whole columns or rows leave the sheet's far edge alone, as Excel's") {
+  // Excel 16 (measured 2026-12-08 through ExecuteMso, key_diff seed 7942): B:C or 3:4 under A1:D6 given Outside, Thick
+  // Outside, Top and Bottom or Right Border get no bottom line in row 1,048,576 and no right line in column XFD, and the
+  // used range stays A1:D6 (Ctrl+Shift+7 over column A took Ctrl+End to D1048576); All Borders draws there (the lines'
+  // own styles)
+  using yc::engine::BorderPreset;
+  using LS = yc::model::LineStyle;
+  for (const BorderPreset p : {BorderPreset::Outside, BorderPreset::ThickOutside, BorderPreset::TopBottom, BorderPreset::Bottom, BorderPreset::Right}) {
+    for (const bool cols : {true, false}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      for (const char* a : {"A1", "D6"}) t.Set(a, "1");
+      const uint32_t lr = t.d.S(sh)->row_limit - 1, lc = t.d.S(sh)->col_limit - 1;
+      const yc::core::Rect sel = cols ? yc::core::Rect{0, 1, lr, 2} : yc::core::Rect{2, 0, 3, lc};
+      t.d.SetBorders(sh, sel, p, LS::Thin, 0);
+      auto side = [&](uint32_t r, uint32_t c, int e) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).border[e].style; };
+      INFO(static_cast<int>(p) << (cols ? " B:C" : " 3:4"));
+      if (cols) CHECK(side(lr, 1, yc::model::kBottom) == LS::None);
+      else CHECK(side(2, lc, yc::model::kRight) == LS::None);
+      yc::core::Rect u;
+      REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+      CHECK(u == yctest::Doc::Range("A1:D6"));
+      if (p == BorderPreset::Outside && cols) CHECK(side(0, 1, yc::model::kTop) == LS::Thin);
+      if (p == BorderPreset::Outside && !cols) CHECK(side(2, 0, yc::model::kLeft) == LS::Thin);
+    }
+  }
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t lr = t.d.S(sh)->row_limit - 1;
+  t.d.SetBorders(sh, yc::core::Rect{0, 1, lr, 2}, BorderPreset::All, LS::Thin, 0);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(lr, 1)).border[yc::model::kBottom].style == LS::Thin);
+}
+
 TEST_CASE("a page layout over the whole sheet makes its first pages only, in a moment") {
   // basics seq277302: a value typed into XFD1048576 in Page Layout view laid the used range out over tens of millions
   // of pages at every edit (18 s each, gigabytes)
@@ -1547,4 +1580,163 @@ TEST_CASE("RowLimit set back after the sheet grew and was cleared") {
   t.d.SetInput(sh, 9, 0, "5");
   t.d.SetRowLimit(sh, 5);  // never below what the sheet holds
   CHECK(t.d.S(sh)->row_limit == 10u);
+}
+
+TEST_CASE("A circular reference with a million readers is not calculated again by rows and columns of another sheet") {
+  // macro case 4324: A1 =$A$1 read by every cell of A:B made each row or column inserted anywhere take 9 s
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=$A$1"));
+  REQUIRE(t.Set("A2", "=$A$1+1"));
+  t.d.FillDown(sh, yc::core::Rect{1, 0, 1000000, 0});
+  t.d.Recalc();
+  REQUIRE_FALSE(t.d.circular_cells.empty());
+  CHECK(t.N("A500000") == 0);
+  const uint32_t other = t.d.AddSheet("Other");
+  REQUIRE(t.Set("A1", "5", other));
+  REQUIRE(t.Set("B1", "=A1*2", other));
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 3; ++i) {
+    t.d.InsertCols(other, 0, 1);
+    t.d.Recalc();
+    t.d.DeleteRows(other, 5, 1);
+    t.d.Recalc();
+    t.d.DeleteCols(other, 0, 1);
+    t.d.Recalc();
+  }
+  CHECK(Seconds(t0) < Limit(3.0));  // was 9 s for each
+  CHECK(t.N("B1", other) == 10);
+  CHECK_FALSE(t.d.circular_cells.empty());
+  CHECK(t.N("A500000") == 0);
+  // a cycle through the other sheet is found again: deleting the column it went through ends it, and its reader is
+  // calculated
+  yctest::Doc u;
+  const uint32_t s1 = u.sheet(), s2 = u.d.AddSheet("Other");
+  REQUIRE(u.Set("A1", "=Other!B1"));
+  REQUIRE(u.Set("B1", "=Sheet1!A1", s2));
+  REQUIRE(u.Set("C1", "=A1+1"));
+  REQUIRE_FALSE(u.d.circular_cells.empty());
+  u.d.DeleteCols(s2, 1, 1);
+  u.d.Recalc();
+  CHECK(u.d.circular_cells.empty());
+  CHECK(u.V("A1", s1).IsError());
+  CHECK(u.V("C1", s1).IsError());
+}
+
+TEST_CASE("a row inserted inside a table over the whole sheet fills its calculated columns in a moment") {
+  // basics seq664604: Ctrl+T over the whole sheet (a value in its last cell), then Insert Sheet Rows at H8 counted each
+  // column's formulas cell by cell, 17 billion cells (22 s); the column with a formula still gets it in the new row
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Qty"));
+  REQUIRE(t.Set("B1", "Twice"));
+  for (int r = 2; r <= 6; ++r) {
+    const std::string a = "A" + std::to_string(r), b = "B" + std::to_string(r);
+    REQUIRE(t.Set(a.c_str(), std::to_string(r)));
+    REQUIRE(t.Set(b.c_str(), "=" + a + "*2"));
+  }
+  REQUIRE(t.d.AddTable(sh, yc::core::Rect{0, 0, yc::core::kMaxRows - 2, yc::core::kMaxCols - 1}, true, "") != 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 3, 1);  // above row 4
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.F("B4") == "=A4*2");
+  CHECK(t.F("B5") == "=A5*2");
+}
+
+TEST_CASE("Convert to Range of a table over the whole sheet keeps its look in a moment") {
+  // a cell at a time, the look of a table over A1:XFD1048575 was 17 billion cells
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "Qty"));
+  REQUIRE(t.Set("A2", "5"));
+  const uint32_t id = t.d.AddTable(sh, yc::core::Rect{0, 0, yc::core::kMaxRows - 2, yc::core::kMaxCols - 1}, true, "TableStyleMedium2");
+  REQUIRE(id != 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Convert");
+  REQUIRE(t.d.DeleteTable(sh, id, true));
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(20.0));
+  CHECK(t.d.S(sh)->tables->empty());
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0)).bold);  // the header's look stays
+}
+
+TEST_CASE("The used range takes a hidden or sized row above the cells as well as under them") {
+  // Excel 16, measured 2026-12-10 (macro_diff seed 573): row 1 hidden or 30 points high over A2:D3 makes UsedRange
+  // A1:D3, row 6 hidden A2:D6; only rows under the cells counted
+  for (int how = 0; how < 3; ++how) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (const char* a : {"A2", "D3"}) t.Set(a, "1");
+    const uint32_t row = how == 2 ? 5 : 0;
+    if (how == 1) t.d.SetRowHeight(sh, row, row, 40);
+    else t.d.HideRows(sh, row, row, true);
+    yc::core::Rect u;
+    REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+    INFO(how);
+    CHECK(u == yctest::Doc::Range(how == 2 ? "A2:D6" : "A1:D3"));
+  }
+}
+
+TEST_CASE("finder f21-2: rows of many runs deleted together are the rows deleted one run at a time") {
+  using yc::core::Rect;
+  auto build = [](yctest::Doc& t) {
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 300; ++r) {
+      t.d.SetValue(sh, r, 0, yc::core::Value::Number(r), yc::engine::kSrcPython);
+      t.d.SetValue(sh, r, 2, yc::core::Value::String("s" + std::to_string(r)), yc::engine::kSrcPython);
+      if (r % 7 == 0) t.d.ModifyStyle(sh, Rect::Cell(r, 1), [](yc::model::Style& s) { s.bold = true; });
+    }
+    t.d.SetValue(sh, 600, 5, yc::core::Value::Number(1), yc::engine::kSrcPython);
+    return sh;
+  };
+  const std::vector<Rect> runs{Rect{10, 0, 12, 16383}, Rect{50, 0, 50, 16383}, Rect{100, 0, 149, 16383}, Rect{290, 0, 299, 16383}};
+  yctest::Doc a, b;
+  const uint32_t sa = build(a), sb = build(b);
+  a.d.DeleteRowRuns(sa, runs);
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) b.d.DeleteRows(sb, it->r0, static_cast<uint32_t>(it->Rows()));
+  for (uint32_t r = 0; r < 700; ++r) {
+    for (uint32_t c = 0; c < 6; ++c) {
+      INFO(r << "," << c);
+      CHECK(a.d.S(sa)->GetValue(r, c) == b.d.S(sb)->GetValue(r, c));
+      CHECK(a.d.wb().styles->Get(a.d.S(sa)->GetStyle(r, c)).bold == b.d.wb().styles->Get(b.d.S(sb)->GetStyle(r, c)).bold);
+    }
+  }
+  CHECK(a.N("A11") == 13);
+  // with a formula on the moving rows the runs go one at a time, the same way
+  yctest::Doc f;
+  const uint32_t sf = build(f);
+  f.Set("D200", "=A200*2");
+  f.d.DeleteRowRuns(sf, runs);
+  CHECK(f.N("D146") == 398);
+  // the rows a filter hid follow, as one run at a time
+  yctest::Doc h, k;
+  const uint32_t sh = build(h), sk = build(k);
+  for (auto* p : {&h, &k}) {
+    p->d.SetAutoFilter(p->sheet(), Rect{0, 0, 299, 2});
+    yc::model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 2;
+    fc.crit1 = "<120";
+    p->d.SetFilterColumn(p->sheet(), fc);
+  }
+  REQUIRE_FALSE(h.d.S(sh)->autofilter->hidden.empty());
+  h.d.DeleteRowRuns(sh, runs);
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) k.d.DeleteRows(sk, it->r0, static_cast<uint32_t>(it->Rows()));
+  CHECK(h.d.S(sh)->autofilter->hidden == k.d.S(sk)->autofilter->hidden);
+  for (uint32_t r = 0; r < 700; ++r) CHECK(h.d.S(sh)->rows->IsHidden(r) == k.d.S(sk)->rows->IsHidden(r));
+}
+
+TEST_CASE("finder f36-3: lines hidden, then grouped, make a closed group; lines grouped while shown an open one") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  // rows 3:4 hidden by hand, then grouped: the summary row 5 is collapsed (Excel 16, measured 2026-12-12)
+  t.d.HideRows(sh, 2, 3, true);
+  t.d.GroupOutline(sh, true, 2, 3, true);
+  CHECK(t.d.S(sh)->rows->IsCollapsed(4));
+  // rows 8:9 grouped while shown: open (what hiding lines later does is replayed by tests.test_excel_lines)
+  t.d.GroupOutline(sh, true, 7, 8, true);
+  CHECK_FALSE(t.d.S(sh)->rows->IsCollapsed(9));
 }

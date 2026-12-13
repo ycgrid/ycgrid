@@ -162,6 +162,8 @@ struct FilterColumn {
   // 1: by value (values are the allowed displayed texts; blanks: whether blanks are included); 2: custom (op1 crit1 [and/or op2 crit2])
   // 3: top N / bottom N (top, count, percent); 4: cell (fill) color; 5: font color; 6: dynamic (XlDynamicFilterCriteria:
   // 1 today ... 16 year to date, 17-20 quarters, 21-32 months, 33 above average, 34 below average)
+  // 8: date groups (the filter menu's date tree; Criteria2:=Array(level, date, ...)): values "d<level>:<serial>" (level 0
+  // year ... 5 second) and "t:<text>" (a value, as kind 1)
   int kind = 0;
   std::vector<std::string> values;
   bool blanks = true;
@@ -191,6 +193,9 @@ struct AutoFilter {
   core::Rect adv_range{};              // the list an Advanced Filter (in place) hid rows of
   // the last sort of the list (AutoFilter.Sort): the buttons show it and Reapply sorts again; col within the range
   std::vector<SortLevel> sort_levels;
+  // set where data went on right under it (whole rows taken to their data's end): the list is the range as it is, never
+  // grown by those rows when it is read or filtered again (Excel 16, measured by keys 2026-12-07, key_diff seed 7941)
+  bool fixed_end = false;
   bool operator==(const AutoFilter&) const = default;
 };
 

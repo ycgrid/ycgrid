@@ -36,6 +36,9 @@ struct FuncInfo {
   // the functions that came from the Analysis ToolPak refuse TRUE / FALSE where a number goes: #VALUE!
   // (QUOTIENT(TRUE,1), EFFECT(0.1,A10) with TRUE in A10: Excel 16, measured); Evaluator::ArgNumber applies it
   bool no_logical = false;
+  // ... and a reference of several cells where a value goes: #VALUE!, where an array is lifted (EDATE(A1:A2,1) is
+  // #VALUE!, EDATE(A1:A2+0,1) spills: Excel 16, measured 2026-12-10, feature walk f6-6)
+  bool range_value = false;
 };
 
 // the value of IMAGE(source, [alt_text], [sizing], [height], [width]): text with a marker that the grid draws as the

@@ -273,3 +273,48 @@ TEST_CASE("Icon sets whose thresholds are percentiles or formulas") {
   CHECK(icon(7, 1) == 1);  // 8 is not > 8
   CHECK(icon(8, 1) == 2);  // 9
 }
+
+TEST_CASE("feature walks f3-5, f3-6: a blank is FALSE against a logical; a tilde is an ordinary character for duplicates (Excel 16, measured 2026-12-10)") {
+  // A1:A9 blank, FALSE, 5, a, TRUE, ="", blank, 0, -1
+  auto sheet = [](yctest::Doc& t) {
+    t.Set("A2", "FALSE");
+    t.Set("A3", "5");
+    t.Set("A4", "a");
+    t.Set("A5", "TRUE");
+    t.Set("A6", "=\"\"");
+    t.Set("A8", "0");
+    t.Set("A9", "-1");
+  };
+  {
+    yctest::Doc t;
+    sheet(t);
+    CfRule r = Fill(CfType::CellValue, Rect{0, 0, 8, 0});
+    r.op = CmpOp::Equal;
+    r.formula1 = "=FALSE";
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(Filled(t, 0, 9) == std::vector<bool>{true, true, false, false, false, false, true, false, false});
+  }
+  {
+    yctest::Doc t;
+    sheet(t);
+    CfRule r = Fill(CfType::CellValue, Rect{0, 0, 8, 0});
+    r.op = CmpOp::Less;
+    r.formula1 = "=FALSE";
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(Filled(t, 0, 9) == std::vector<bool>{false, false, true, true, false, true, false, true, true});
+  }
+  {
+    // ~ beside ="", ~~ beside ~: all unique; * and a* still count the texts they match
+    yctest::Doc t;
+    t.Set("B1", "~");
+    t.Set("B2", "=\"\"");
+    t.Set("B3", "~~");
+    t.Set("B4", "x");
+    t.Set("B5", "a*");
+    t.Set("B6", "abc");
+    CfRule r = Fill(CfType::Unique, Rect{0, 1, 5, 1});
+    r.duplicate = true;
+    t.d.AddCondFormat(t.sheet(), r);
+    CHECK(Filled(t, 1, 6) == std::vector<bool>{false, false, false, false, true, false});
+  }
+}

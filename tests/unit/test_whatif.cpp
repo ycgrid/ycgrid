@@ -23,6 +23,25 @@ TEST_CASE("Goal Seek finds the input value") {
   CHECK_FALSE(t.d.GoalSeek(t.sheet(), 0, 0, 1, t.sheet(), 0, 1).found);
 }
 
+TEST_CASE("Goal Seek lands a linear model on its exact root (f10-6)") {
+  // Excel 16 (measured 2026-12-10): C2 is exactly 25 and C3 the double nearest 1100/3; YCGrid stopped within its
+  // tolerance at 24.999999999999982
+  yctest::Doc t;
+  t.Set("C2", "20");
+  t.Set("D2", "600");
+  t.Set("F10", "=C2*D2");
+  auto r = t.d.GoalSeek(t.sheet(), 9, 5, 15000, t.sheet(), 1, 2);
+  REQUIRE(r.found);
+  CHECK(t.N("C2") == 25);
+  CHECK(t.N("F10") == 15000);
+  t.Set("C3", "1");
+  t.Set("D3", "3");
+  t.Set("F11", "=C3*D3-100");
+  r = t.d.GoalSeek(t.sheet(), 10, 5, 1000, t.sheet(), 2, 2);
+  REQUIRE(r.found);
+  CHECK(t.N("C3") == 1100.0 / 3);
+}
+
 TEST_CASE("Data tables: one and two variables, recalculated, locked") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
@@ -83,9 +102,16 @@ TEST_CASE("Scenarios: show and summary") {
   const uint32_t rep = t.d.ScenarioSummary(sh, {CellPos{1, 0}}, &err);
   REQUIRE(rep);
   t.d.Recalc();
-  CHECK(t.d.GetValue(rep, 4, 2).AsDouble() == 100);   // current value of $A$1
-  CHECK(t.d.GetValue(rep, 4, 3).AsDouble() == 500);   // High
-  CHECK(t.d.GetValue(rep, 6, 4).AsDouble() == 20);    // result $A$2 under Low
+  // Excel's layout (measured 2026-12-10, feature walk f12-3): $A$1 in C6, its current value in D6, High in E6, Low in
+  // F6; Result Cells: in B7, $A$2 in C8; the title in B2, Current Values: in D3
+  CHECK(t.d.GetValue(rep, 1, 1).str() == "Scenario Summary");
+  CHECK(t.d.GetValue(rep, 2, 3).str() == "Current Values:");
+  CHECK(t.d.GetValue(rep, 5, 2).str() == "$A$1");
+  CHECK(t.d.GetValue(rep, 5, 3).AsDouble() == 100);   // current value of $A$1
+  CHECK(t.d.GetValue(rep, 5, 4).AsDouble() == 500);   // High
+  CHECK(t.d.GetValue(rep, 7, 2).str() == "$A$2");
+  CHECK(t.d.GetValue(rep, 7, 5).AsDouble() == 20);    // result $A$2 under Low
+  CHECK(t.d.S(rep)->rows->IsHidden(3));               // no comments: their row is hidden
   CHECK(t.N("A1", sh) == 100);                        // left as it was
   auto res = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
   REQUIRE(res.ok);
@@ -216,6 +242,24 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.d.FlashFill(sh, 0, 2, &err) == 2);
   CHECK(t.T("C2") == "M. JONES");
   CHECK(t.T("C3") == "B. LEE");
+}
+
+TEST_CASE("feature walk f3-19: Flash Fill takes a time out of date-times as the value's own text") {
+  // Excel 16 (measured 2026-12-10): 09:30 beside 2026/1/5 9:30 fills 10:15, 13:45, 08:00 (texts)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "2026-01-05 09:30");
+  t.Set("A2", "2026-01-05 10:15");
+  t.Set("A3", "2026-01-06 13:45");
+  t.Set("A4", "2026-01-07 08:00");
+  t.d.ModifyStyle(sh, Rect{0, 0, 3, 0}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("yyyy/m/d h:mm"); });
+  t.d.ModifyStyle(sh, Rect{0, 1, 3, 1}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("@"); });
+  t.Set("B1", "09:30");
+  std::string err;
+  CHECK(t.d.FlashFill(sh, 0, 1, &err) == 3);
+  CHECK(t.T("B2") == "10:15");
+  CHECK(t.T("B3") == "13:45");
+  CHECK(t.T("B4") == "08:00");
 }
 
 TEST_CASE("A condition under a label the list doesn't have is a computed criterion (Excel 16, measured)") {
@@ -408,4 +452,202 @@ TEST_CASE("Solver: linear, nonlinear, integer, evolutionary") {
   r = t.d.Solve(sh, ev);
   CHECK(r.status == 1);
   CHECK(t.N("E2") > 0.9);
+}
+
+TEST_CASE("feature walk f8-32: Advanced Filter refuses a Copy to range without the list's field names") {
+  // Excel 16 (measured 2026-12-10): "x" in H1, a blank E1:F1 and Px / Bad raise and write nothing; one blank cell
+  // copies every column
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[4][3] = {{"Sym", "Qty", "Px"}, {"a", "3", "1"}, {"b", "1", "2"}, {"c", "2", "3"}};
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  const Rect list{0, 0, 3, 2};
+  std::string err;
+  t.Set("H1", "x");
+  t.Set("H2", "y");
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("H1"), false, &err));
+  CHECK_FALSE(err.empty());
+  CHECK(t.T("H2") == "y");
+  CHECK(t.T("I1").empty());
+  err.clear();
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2").empty());
+  t.Set("E1", "Px");
+  t.Set("F1", "Bad");
+  CHECK_FALSE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2").empty());
+  REQUIRE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("J1"), false, &err));
+  CHECK(t.T("J1") == "Sym");
+  CHECK(t.T("L4") == "3");
+  t.Set("E1", "Qty");
+  t.Set("F1", "Sym");
+  REQUIRE(t.d.AdvancedFilter(sh, list, 0, Rect{}, true, sh, yctest::Doc::Range("E1:F1"), false, &err));
+  CHECK(t.T("E2") == "3");
+  CHECK(t.T("F2") == "a");
+}
+
+TEST_CASE("feature walk f8-33: an AutoFilter set over an Advanced Filter in place starts from every row") {
+  // Excel 16 (measured 2026-12-10): rows 4 and 6 the Advanced Filter hid come back, only Qty 1 and 2 are hidden
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"Sym", "Qty"}, {"a", "3"}, {"b", "1"}, {"a", "9"}, {"b", "2"}, {"a", "3"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 5, 0}, 0, Rect{}, false, sh, Rect{}, true, &err));
+  REQUIRE(t.d.S(sh)->rows->IsHidden(3));
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 1}));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">2";
+  t.d.SetFilterColumn(sh, fc);
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK_FALSE(s->rows->IsHidden(3));
+  CHECK(s->rows->IsHidden(4));
+  CHECK_FALSE(s->rows->IsHidden(5));
+}
+
+TEST_CASE("feature walks f3-18, f3-23: Flash Fill writes texts for a text example and takes a lowercased initial") {
+  // Excel 16 (measured 2026-12-10): '906 from Smith-906 gives the text 058 for Chen-058; alee from Ann Lee gives bwang
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* codes[5] = {"Smith-906", "Smith-766", "Chen-058", "Ng-678", "Ng-114"};
+  for (uint32_t r = 0; r < 5; ++r) t.d.SetInput(sh, r, 0, codes[r]);
+  t.d.SetInput(sh, 0, 1, "'906");
+  std::string err;
+  REQUIRE(t.d.FlashFill(sh, 1, 1, &err) == 4);
+  CHECK(t.V("B3").IsString());
+  CHECK(t.T("B3") == "058");
+  yctest::Doc u;
+  const uint32_t us = u.sheet();
+  const char* names[5] = {"Ann Lee", "Bob Wang", "Carl Chen", "Dee Ng", "Eve Smith"};
+  for (uint32_t r = 0; r < 5; ++r) u.d.SetInput(us, r, 0, names[r]);
+  u.d.SetInput(us, 0, 1, "alee");
+  REQUIRE(u.d.FlashFill(us, 1, 1, &err) == 4);
+  CHECK(u.T("B2") == "bwang");
+  CHECK(u.T("B5") == "esmith");
+  u.d.SetInput(us, 0, 2, "al");
+  REQUIRE(u.d.FlashFill(us, 1, 2, &err) == 4);
+  CHECK(u.T("C2") == "bw");
+}
+
+TEST_CASE("feature walk f8-3: Advanced Filter names its list and criteria, and a later one without criteria reuses them") {
+  // Excel 16 (measured 2026-12-10): _FilterDatabase and Criteria for the sheet; Unique alone then shows only a,1
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[5][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "5"}, {"a", "1"}, {"c", "3"}};
+  for (uint32_t r = 0; r < 5; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.Set("F1", "Sym");
+  t.Set("F2", "a");
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 4, 1}, sh, yctest::Doc::Range("F1:F2"), false, sh, Rect{}, false, &err));
+  bool db = false, crit = false;
+  for (const auto& n : *t.d.wb().names) {
+    if (n.sheet_scope != static_cast<int32_t>(sh)) continue;
+    db = db || (n.name == "_FilterDatabase" && n.hidden);
+    crit = crit || (n.name == "Criteria" && n.refers_to.find("$F$1:$F$2") != std::string::npos);
+  }
+  CHECK(db);
+  CHECK(crit);
+  t.d.ShowAllData(sh);
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 4, 1}, 0, Rect{}, false, sh, Rect{}, true, &err));
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK(s->rows->IsHidden(3));
+  CHECK(s->rows->IsHidden(4));
+}
+
+TEST_CASE("finder f18-15: Advanced Filter reads a criterion written as a formula by its value") {
+  // Excel 16 (measured 2026-12-12): ="<"&190 under Close copies the rows under 190
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[4][2] = {{"Sym", "Close"}, {"AAPL", "185.5"}, {"MSFT", "370"}, {"TSMC", "112"}};
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.d.SetInput(sh, 0, 7, "Close");
+  t.d.SetInput(sh, 1, 7, "=\"<\"&190");  // not calculated yet
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 3, 1}, sh, yctest::Doc::Range("H1:H2"), true, sh, yctest::Doc::Range("J1"), false, &err));
+  CHECK(t.T("J2") == "AAPL");
+  CHECK(t.T("J3") == "TSMC");
+  CHECK(t.T("J4").empty());
+}
+
+TEST_CASE("finder f22-1: Flash Fill never fills cells under a data validation rule") {
+  // Excel 16 (measured 2026-12-12): FlashFill over a validated column raises and writes nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* a[4] = {"AAPL x", "QQQ y", "RRR z", "TSMC w"};
+  for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r + 1, 0, a[r]);
+  yc::model::DvRule dv;
+  dv.type = yc::model::DvType::List;
+  dv.formula1 = "AAPL,MSFT,TSMC";
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B7"), dv);
+  t.d.SetInput(sh, 1, 1, "AAPL");
+  std::string err;
+  std::vector<std::pair<uint32_t, std::string>> got;
+  CHECK(t.d.FlashFill(sh, 2, 1, &err, &got, true) == 0);  // no preview
+  CHECK(got.empty());
+  CHECK(t.d.FlashFill(sh, 2, 1, &err) == 0);  // nor a fill
+  CHECK_FALSE(err.empty());
+  CHECK(t.V("B3").IsEmpty());
+}
+
+TEST_CASE("finder f22-8: Flash Fill never fills parameter cells") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* a[4] = {"x5", "x50", "x7", "x9000"};
+  for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r + 1, 0, a[r]);
+  t.d.SetInput(sh, 1, 1, "5");
+  std::string err;
+  std::vector<std::pair<uint32_t, std::string>> got;
+  REQUIRE(t.d.FlashFill(sh, 2, 1, &err, &got, true) > 0);  // a pattern it fills without the parameters
+  got.clear();
+  for (uint32_t r = 1; r <= 4; ++r) {
+    yc::model::ParameterDef p;
+    p.sheet = sh;
+    p.row = r;
+    p.col = 1;
+    p.name = "p" + std::to_string(r);
+    std::string e;
+    REQUIRE(t.d.SetParameter(p, &e));
+  }
+  CHECK(t.d.FlashFill(sh, 2, 1, &err, &got, true) == 0);
+  CHECK(got.empty());
+}
+
+TEST_CASE("finder f23-9: rows, columns and cells shifted through a data table are refused") {
+  // Excel 16 (measured 2026-12-12): "Cannot change part of a data table"
+  auto made = [](yctest::Doc& t) {
+    t.Set("B2", "3");
+    t.Set("F1", "=B2*2");
+    t.Set("E2", "1");
+    t.Set("E3", "2");
+    t.Set("E4", "3");
+    std::string err;
+    const yc::core::CellPos in{1, 1};
+    REQUIRE(t.d.AddDataTable(t.sheet(), yctest::Doc::Range("E1:F4"), nullptr, &in, &err));
+  };
+  {
+    yctest::Doc t;
+    made(t);
+    t.d.InsertRows(t.sheet(), 1, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.DeleteRows(t.sheet(), 2, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.InsertCols(t.sheet(), 5, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.InsertRows(t.sheet(), 0, 1);  // above it: it moves
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E2:F5"));
+  }
 }

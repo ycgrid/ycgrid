@@ -6,6 +6,7 @@
 
 #include "core/decimal.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "engine/tile_iter.h"
 #include "formula/numfmt.h"
 #include "formula/parser.h"
@@ -228,17 +229,19 @@ bool ImportCsv(const std::wstring& path, model::Workbook* wb, std::string* error
   return true;
 }
 
-bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet_id, const std::wstring& path, std::string* error, char delim) {
+bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet_id, const std::wstring& path, std::string* error, char delim, bool utf16) {
   const model::Sheet* s = snap.Sheet(sheet_id);
   if (!s) {
     if (error) *error = TR("Sheet not found.");
     return false;
   }
   std::string out = "\xEF\xBB\xBF";
-  if (s->has_used) {
-    for (uint32_t r = 0; r <= s->used.r1; ++r) {
+  // the used range as Excel's, not the grow-only estimate (finder f19-18: a fill over whole columns walked a million rows)
+  core::Rect used{0, 0, 0, 0};
+  if (s->has_used && engine::UsedArea(*s, &used)) {
+    for (uint32_t r = 0; r <= used.r1; ++r) {
       std::string line;
-      for (uint32_t c = 0; c <= s->used.c1; ++c) {
+      for (uint32_t c = 0; c <= used.c1; ++c) {
         if (c) line += delim;
         const core::Value& v = s->GetValue(r, c);
         if (v.IsEmpty()) continue;
@@ -262,6 +265,29 @@ bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet_id, const std::wstri
       out += line;
       out += "\r\n";
     }
+  }
+  if (utf16) {
+    // Unicode Text: FF FE, then each character in UTF-16LE (a pair of surrogates past U+FFFF)
+    std::string w = "\xFF\xFE";
+    for (size_t i = 3; i < out.size();) {
+      const unsigned char b0 = static_cast<unsigned char>(out[i]);
+      const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+      uint32_t cp = n == 1 ? b0 : n == 2 ? (b0 & 0x1Fu) : n == 3 ? (b0 & 0x0Fu) : (b0 & 0x07u);
+      for (size_t k = 1; k < n && i + k < out.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(out[i + k]) & 0x3Fu);
+      i += n;
+      auto unit = [&](uint32_t u) {
+        w += static_cast<char>(u & 0xFF);
+        w += static_cast<char>((u >> 8) & 0xFF);
+      };
+      if (cp >= 0x10000) {
+        cp -= 0x10000;
+        unit(0xD800 + (cp >> 10));
+        unit(0xDC00 + (cp & 0x3FF));
+      } else {
+        unit(cp);
+      }
+    }
+    return WriteFileAtomic(path, w, error);
   }
   return WriteFileAtomic(path, out, error);
 }

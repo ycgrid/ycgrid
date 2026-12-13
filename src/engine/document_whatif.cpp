@@ -142,7 +142,21 @@ Document::GoalSeekResult Document::GoalSeek(uint32_t sheet, uint32_t set_r, uint
       x1 = x2;
       f1 = f(x1);
     }
-    if (res.found) best_x = x1, best_f = f1;
+    if (res.found) {
+      // within the tolerance, the secant goes on while each step brings the result closer: a linear model lands on its
+      // exact root, as Excel 16's does (measured 2026-12-10: C2 25, not 24.999999999999982; feature walk f10-6)
+      double last = x1;
+      for (int k = 0; k < 6 && f1 != 0 && f1 != f0 && std::isfinite(f0); ++k) {
+        const double x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
+        if (!std::isfinite(x2) || x2 == x1) break;
+        const double f2 = f(x2);
+        last = x2;
+        if (!std::isfinite(f2) || std::fabs(f2) >= std::fabs(f1)) break;
+        x0 = x1, f0 = f1, x1 = x2, f1 = f2;
+      }
+      if (last != x1) f(x1);  // (the cell holds the best value again)
+      best_x = x1, best_f = f1;
+    }
     // The secant's steps left the solution (=EXP(A1) for 50 from 0 ran off to 1E+300, where Excel 16 finds 3.912): look for
     // a change of sign on both sides of the start, farther and farther out, and halve the stretch that has one
     if (!res.found) {
@@ -407,44 +421,55 @@ uint32_t Document::ScenarioSummary(uint32_t sheet, const std::vector<core::CellP
   const uint32_t out = AddSheet("Scenario Summary", index);
   auto set = [&](uint32_t r, uint32_t c, const Value& v) { SetValue(out, r, c, v, kSrcUser); };
   auto text = [&](uint32_t r, uint32_t c, const std::string& t) { set(r, c, Value::String(t)); };
-  text(0, 1, "Scenario Summary");
-  text(2, 2, "Current Values:");
-  for (size_t k = 0; k < scs.size(); ++k) text(2, static_cast<uint32_t>(3 + k), scs[k].name);
-  text(3, 1, "Changing Cells:");
-  uint32_t row = 4;
+  // Excel's layout (Excel 16, measured 2026-12-10: the title in B2, Current Values: in D3 and the scenarios' names beside
+  // it, their comments in row 4 (hidden when none), Changing Cells: in B5, each cell's address in column C with its
+  // values from column D, then Result Cells:, and the notes under them; feature walk f12-3 was a row up and a column left)
+  text(1, 1, "Scenario Summary");
+  text(2, 3, "Current Values:");
+  bool comments = false;
+  for (size_t k = 0; k < scs.size(); ++k) {
+    text(2, static_cast<uint32_t>(4 + k), scs[k].name);
+    if (!scs[k].comment.empty()) {
+      text(3, static_cast<uint32_t>(4 + k), scs[k].comment);
+      comments = true;
+    }
+  }
+  if (!comments) HideRows(out, 3, 3, true);
+  text(4, 1, "Changing Cells:");
+  uint32_t row = 5;
   for (size_t i = 0; i < cells.size(); ++i, ++row) {
-    text(row, 1, core::CellA1(cells[i].row, cells[i].col, true, true));
-    set(row, 2, current[i]);
+    text(row, 2, core::CellA1(cells[i].row, cells[i].col, true, true));
+    set(row, 3, current[i]);
     for (size_t k = 0; k < scs.size(); ++k) {
       Value v;
       for (size_t j = 0; j < scs[k].cells.size(); ++j) {
         if (scs[k].cells[j].row == cells[i].row && scs[k].cells[j].col == cells[i].col) v = scs[k].values[j];
       }
-      set(row, static_cast<uint32_t>(3 + k), v);
+      set(row, static_cast<uint32_t>(4 + k), v);
     }
   }
   if (!results.empty()) {
     text(row++, 1, "Result Cells:");
     for (size_t i = 0; i < results.size(); ++i, ++row) {
-      text(row, 1, core::CellA1(results[i].row, results[i].col, true, true));
-      set(row, 2, current_results[i]);
-      for (size_t k = 0; k < scs.size(); ++k) set(row, static_cast<uint32_t>(3 + k), res[k][i]);
+      text(row, 2, core::CellA1(results[i].row, results[i].col, true, true));
+      set(row, 3, current_results[i]);
+      for (size_t k = 0; k < scs.size(); ++k) set(row, static_cast<uint32_t>(4 + k), res[k][i]);
     }
   }
-  text(row + 1, 1, "Notes: Current Values column represents values of changing cells at");
-  text(row + 2, 1, "time Scenario Summary Report was created. Changing cells for each");
-  text(row + 3, 1, "scenario are highlighted in gray.");
+  text(row, 1, "Notes: Current Values column represents values of changing cells at");
+  text(row + 1, 1, "time Scenario Summary Report was created. Changing cells for each");
+  text(row + 2, 1, "scenario are highlighted in gray.");
   // header style
-  ModifyStyle(out, Rect{2, 1, 2, static_cast<uint32_t>(2 + scs.size())}, [](model::Style& x) {
+  ModifyStyle(out, Rect{2, 1, 2, static_cast<uint32_t>(3 + scs.size())}, [](model::Style& x) {
     x.bold = true;
     x.fill_color = 0xFF808080;
     x.font_color = 0xFFFFFFFF;
   });
-  ModifyStyle(out, Rect{0, 1, 0, 1}, [](model::Style& x) {
+  ModifyStyle(out, Rect{1, 1, 1, 1}, [](model::Style& x) {
     x.bold = true;
     x.font_size = 14;
   });
-  ModifyStyle(out, Rect{4, 3, 3 + static_cast<uint32_t>(cells.size()), static_cast<uint32_t>(2 + scs.size())}, [](model::Style& x) { x.fill_color = 0xFFD9D9D9; });
+  ModifyStyle(out, Rect{5, 4, 4 + static_cast<uint32_t>(cells.size()), static_cast<uint32_t>(3 + scs.size())}, [](model::Style& x) { x.fill_color = 0xFFD9D9D9; });
   return out;
 }
 
@@ -548,6 +573,13 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   auto aggregate = [&](const std::vector<Src>& vs) -> Value {
     std::vector<double> n;
     size_t nonblank = 0;
+    // Sum and Average of a label with an error among its values show that error (Excel 16, measured 2026-12-10: MSFT's
+    // =1/0 made its total #DIV/0!; feature walk f3-15 left it blank); Count counts it
+    if (func == 0 || func == 2) {
+      for (const Src& x : vs) {
+        if (x.v.IsError()) return x.v;
+      }
+    }
     for (const Src& x : vs) {
       if (!x.v.IsEmpty()) ++nonblank;
       if (x.v.IsNumeric()) n.push_back(x.v.AsDouble());
@@ -605,6 +637,26 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       }
     }
     SetValues(dest_sheet, dest, out, kSrcUser);
+    // the results take their sources' number format ($, %, dates), the first one a source cell has (Excel 16, measured
+    // 2026-12-12: a Sum over $#,##0.00, 0.0% and yyyy-mm-dd columns keeps them; finder f19-16 wrote General)
+    if (func == 0 || func == 2 || func == 3 || func == 4) {
+      for (size_t i = 0; i < row_labels.size(); ++i) {
+        for (size_t j = 0; j < col_labels.size(); ++j) {
+          auto it = cells.find({i, j});
+          if (it == cells.end()) continue;
+          uint32_t fmt = 0;
+          for (const Src& x : it->second) {
+            const Sheet* xs = S(x.sheet);
+            if (!xs || !x.v.IsNumeric()) continue;
+            fmt = wb_.styles->Get(xs->GetStyle(x.r, x.c)).numfmt;
+            if (fmt) break;
+          }
+          if (!fmt) continue;
+          const uint32_t r = dr + static_cast<uint32_t>(i + (top_row ? 1 : 0)), c = dc + static_cast<uint32_t>(j + lead);
+          ModifyStyle(dest_sheet, Rect::Cell(r, c), [fmt](model::Style& st) { st.numfmt = fmt; });
+        }
+      }
+    }
     return true;
   }
   // Create links to source data, as Excel: under each label, one hidden row per source holding links to its cells
@@ -618,14 +670,23 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   if (book.empty()) book = "Book1";
   const uint32_t first_val = lead + 1;  // the book column comes after the labels
   uint32_t out_rows = top_row ? 1 : 0;
-  for (size_t i = 0; i < row_labels.size(); ++i) {
-    std::vector<char> used(sources.size(), 0);
+  // one detail row for each row of a source that holds the label: a label repeated within one source has a row for each
+  // (Excel 16, measured 2026-12-10: a, 1 and a, 3 in one source are two linked rows; feature walk f8-30 kept the last
+  // and its total was short by the first)
+  auto source_rows = [&](size_t i, size_t si) {
+    std::set<uint32_t> rows;
     for (size_t j = 0; j < col_labels.size(); ++j) {
       auto it = cells.find({i, j});
       if (it == cells.end()) continue;
-      for (const Src& x : it->second) used[x.source] = 1;
+      for (const Src& x : it->second) {
+        if (x.source == si) rows.insert(x.r);
+      }
     }
-    out_rows += static_cast<uint32_t>(std::count(used.begin(), used.end(), 1)) + 1;
+    return rows;
+  };
+  for (size_t i = 0; i < row_labels.size(); ++i) {
+    for (size_t si = 0; si < sources.size(); ++si) out_rows += static_cast<uint32_t>(source_rows(i, si).size());
+    ++out_rows;
   }
   const Rect dest{dr, dc, dr + out_rows - 1, dc + first_val + static_cast<uint32_t>(col_labels.size()) - 1};
   if (Refuse(dest_sheet, &dest)) return false;
@@ -638,20 +699,18 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
   for (size_t i = 0; i < row_labels.size(); ++i) {
     const uint32_t d0 = r;
     for (size_t si = 0; si < sources.size(); ++si) {
-      bool any = false;
-      for (size_t j = 0; j < col_labels.size(); ++j) {
-        auto it = cells.find({i, j});
-        if (it == cells.end()) continue;
-        for (const Src& x : it->second) {
-          if (x.source != si) continue;
-          const Sheet* xs = S(x.sheet);
-          std::string e;
-          SetFormula(dest_sheet, r, dc + first_val + static_cast<uint32_t>(j),
-                     (xs ? core::QuoteSheetName(xs->name) + "!" : std::string()) + core::CellA1(x.r, x.c, true, true), &e, kSrcUser);
-          any = true;
+      for (const uint32_t src_row : source_rows(i, si)) {
+        for (size_t j = 0; j < col_labels.size(); ++j) {
+          auto it = cells.find({i, j});
+          if (it == cells.end()) continue;
+          for (const Src& x : it->second) {
+            if (x.source != si || x.r != src_row) continue;
+            const Sheet* xs = S(x.sheet);
+            std::string e;
+            SetFormula(dest_sheet, r, dc + first_val + static_cast<uint32_t>(j),
+                       (xs ? core::QuoteSheetName(xs->name) + "!" : std::string()) + core::CellA1(x.r, x.c, true, true), &e, kSrcUser);
+          }
         }
-      }
-      if (any) {
         SetValue(dest_sheet, r, dc + lead, Value::String(book));
         ++r;
       }
@@ -662,7 +721,8 @@ bool Document::Consolidate(uint32_t dest_sheet, uint32_t dr, uint32_t dc, const 
       if (cells.find({i, j}) == cells.end() || d1 < d0) continue;
       const uint32_t c = dc + first_val + static_cast<uint32_t>(j);
       std::string e;
-      SetFormula(dest_sheet, r, c, fname + "(" + core::CellA1(d0, c) + ":" + core::CellA1(d1, c) + ")", &e, kSrcUser);
+      // one detail row is written as its cell, =SUM(C2), as Excel does
+      SetFormula(dest_sheet, r, c, fname + "(" + core::CellA1(d0, c) + (d1 > d0 ? ":" + core::CellA1(d1, c) : std::string()) + ")", &e, kSrcUser);
     }
     if (d1 >= d0) {
       GroupOutline(dest_sheet, true, d0, d1, true);
@@ -690,14 +750,42 @@ std::shared_ptr<formula::Array> ReadArray(const Sheet& s, const Rect& r) {
 
 }  // namespace
 
-bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_sheet, const Rect& criteria0, bool copy, uint32_t dest_sheet, const Rect& dest,
-                              bool unique, std::string* error) {
+bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_sheet_in, const Rect& criteria_in, bool copy, uint32_t dest_sheet,
+                              const Rect& dest, bool unique, std::string* error) {
+  // the list and the criteria as they show: formulas written just before have their values (Excel 16, measured
+  // 2026-12-12, finder f18-15: ="<"&190 under Close copied no row, read before it was calculated)
+  SettleForRead();
+  // the sheet's Criteria name, left by an earlier Advanced Filter, stands for a criteria range left out (Excel 16,
+  // measured 2026-12-10, feature walk f8-3: Unique alone after a filter by F1:F2 still applies F1:F2)
+  uint32_t crit_sheet = crit_sheet_in;
+  Rect criteria0 = criteria_in;
+  const bool no_criteria = criteria0.r0 == 0 && criteria0.c0 == 0 && criteria0.r1 == 0 && criteria0.c1 == 0 && crit_sheet == 0;
+  if (no_criteria) {
+    for (const model::NameDef& n : *wb_.names) {
+      if (n.sheet_scope != static_cast<int32_t>(sheet) || LowerAscii(n.name) != "criteria") continue;
+      std::vector<std::pair<uint32_t, Rect>> parts;
+      if (ParseRefList(n.refers_to, sheet, &parts) && parts.size() == 1) crit_sheet = parts[0].first, criteria0 = parts[0].second;
+    }
+  }
   const Sheet* s = S(sheet);
   const Sheet* cs = S(crit_sheet);
   if (!s) return false;
   Rect list = list0;
-  if (list.IsCell()) list = ListRegion(*s, list.r0, list.c0);
-  if (s->has_used) list.r1 = std::min(list.r1, std::max(list.r0, s->used.r1));
+  // what Excel names after it: the list (_FilterDatabase, hidden), the criteria (Criteria) and a copy's destination
+  // (Extract), each for the list's sheet (Excel 16, measured 2026-12-10, feature walk f8-3; macros read Range("Criteria"))
+  auto name_parts = [&](const Rect* extract) {
+    auto text = [&](uint32_t sid, const Rect& r) {
+      const Sheet* x = S(sid);
+      return (x ? core::QuoteSheetName(x->name) : std::string()) + "!" + core::CellA1(r.r0, r.c0, true, true) + ":" + core::CellA1(r.r1, r.c1, true, true);
+    };
+    const bool had = !(criteria0.r0 == 0 && criteria0.c0 == 0 && criteria0.r1 == 0 && criteria0.c1 == 0 && crit_sheet == 0);
+    model::NameDef db{"_FilterDatabase", text(sheet, list), static_cast<int32_t>(sheet), {}, true};
+    DefineName(db);
+    if (had) DefineName(model::NameDef{"Criteria", text(crit_sheet, criteria0), static_cast<int32_t>(sheet), {}, false});
+    if (extract) DefineName(model::NameDef{"Extract", text(dest_sheet, *extract), static_cast<int32_t>(sheet), {}, false});
+  };
+  if (list.IsCell()) list = ListRegion(*wb_.styles, *s, list.r0, list.c0);
+  list.r1 = FilterLastRow(*s, list);
   if (list.Rows() < 2) {
     if (error) *error = TR("The list range needs a header row and data.");
     return false;
@@ -773,16 +861,26 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
       }
     }
   }
-  // the columns to copy: the labels in the first row of the destination, or every column
+  // the columns to copy: the labels in the first row of the destination, each one of the list's field names, or every
+  // column for one blank cell. A blank or unknown label among them is refused before anything is written (Excel 16,
+  // measured 2026-12-10, feature walk f8-32: "x" in H1, a blank E1:F1 and Px / Bad each raise; YCGrid wrote over them)
   std::vector<uint32_t> cols;
   if (copy) {
     const Sheet* ds = S(dest_sheet);
     if (!ds) return false;
-    for (uint32_t c = dest.c0; c <= dest.c1 && dest.Cols() > 1; ++c) {
+    const bool blank_cell = dest.IsCell() && ds->GetValue(dest.r0, dest.c0).IsEmpty();
+    for (uint32_t c = dest.c0; c <= dest.c1 && !blank_cell; ++c) {
       const std::string label = LowerAscii(formula::FormatValue(ds->GetValue(dest.r0, c), "General").text);
-      if (label.empty()) continue;
-      for (uint32_t k = 0; k < data->cols; ++k) {
-        if (LowerAscii(formula::FormatValue(data->At(0, k), "General").text) == label) cols.push_back(k);
+      bool found = false;
+      for (uint32_t k = 0; k < data->cols && !label.empty() && !found; ++k) {
+        if (LowerAscii(formula::FormatValue(data->At(0, k), "General").text) == label) {
+          cols.push_back(k);
+          found = true;
+        }
+      }
+      if (!found) {
+        if (error) *error = TR("The extract range has a missing or invalid field name.");
+        return false;
       }
     }
   }
@@ -815,6 +913,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
     MarkChanged(sheet, Rect{list.r0, 0, list.r1, core::kMaxCols - 1}, kSrcCalc | kSrcNoEvents);
     NoteTouched();
     wb_.dirty = true;
+    name_parts(nullptr);
     return true;
   }
   std::vector<Value> out;
@@ -841,6 +940,7 @@ bool Document::AdvancedFilter(uint32_t sheet, const Rect& list0, uint32_t crit_s
     for (uint32_t k : cols) fmt.cells.push_back(all.cells[static_cast<size_t>(r) * all.cols + k]);
   }
   if (fmt.cells.size() == static_cast<size_t>(fmt.rows) * fmt.cols) Paste(dest_sheet, target.r0, target.c0, fmt, PasteMode::Formats);
+  name_parts(&dest);
   return true;
 }
 
@@ -855,7 +955,7 @@ struct FfPart {
   int kind = 0;
   std::string text, text2;
   int col = 0, index = 0;  // token index (negative = from the end)
-  int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character
+  int xf = 0;              // 0 as is, 1 upper, 2 lower, 3 proper, 4 first character, 5 it lowercased, 6 uppercased
 };
 using FfProgram = std::vector<FfPart>;
 
@@ -935,6 +1035,10 @@ std::string Xf(const std::string& s, int xf) {
       o = o.substr(0, n);
       break;
     }
+    // the first character in lower or upper case: alee from Ann Lee is bwang for Bob Wang (Excel 16, measured
+    // 2026-12-10, feature walk f3-23: the a was taken as a constant, awang)
+    case 5: return Xf(Xf(o, 4), 2);
+    case 6: return Xf(Xf(o, 4), 1);
     default: break;
   }
   return o;
@@ -990,9 +1094,9 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
     for (int col = 0; col < static_cast<int>(src.size()); ++col) {
       const auto toks = Tokens(src[static_cast<size_t>(col)]);
       const int n = static_cast<int>(toks.size());
-      for (int xf = 0; xf <= 4; ++xf) {
+      for (int xf = 0; xf <= 6; ++xf) {
         const std::string whole = Xf(src[static_cast<size_t>(col)], xf);
-        if (xf != 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
+        if (xf < 4 && !whole.empty() && out.compare(i, whole.size(), whole) == 0) at[i].push_back(Cand{FfPart{2, {}, {}, col, 0, xf}, whole.size()});
         if (xf == 0) {
           const std::string caps = Capitals(src[static_cast<size_t>(col)]);
           if (caps.size() > 1 && out.compare(i, caps.size(), caps) == 0) at[i].push_back(Cand{FfPart{6, {}, {}, col, 0, 0}, caps.size()});
@@ -1000,7 +1104,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
         // what follows (comes before) a separator's first or last occurrence: the domain after "@" (Excel 16, measured
         // 2026-11-28: x.com from a@x.com gives mail.tw for c.d@mail.tw, where tokens gave d.tw)
         const std::string& raw_src = src[static_cast<size_t>(col)];
-        for (size_t q = 0; xf != 4 && q < raw_src.size(); ++q) {
+        for (size_t q = 0; xf < 4 && q < raw_src.size(); ++q) {
           const auto ch = static_cast<unsigned char>(raw_src[q]);
           if (ch >= 0x80 || std::isalnum(ch) || raw_src.find(raw_src[q]) != q) continue;  // each separator once
           const std::string sep(1, raw_src[q]);
@@ -1012,7 +1116,7 @@ void Synthesize(const std::string& out, const std::vector<std::string>& src, siz
             }
           }
           // what lies between it and another separator's last occurrence
-          for (size_t q2 = 0; xf != 4 && q2 < raw_src.size(); ++q2) {
+          for (size_t q2 = 0; xf < 4 && q2 < raw_src.size(); ++q2) {
             const auto ch2 = static_cast<unsigned char>(raw_src[q2]);
             if (ch2 >= 0x80 || std::isalnum(ch2) || raw_src.find(raw_src[q2]) != q2) continue;
             const std::string sep2(1, raw_src[q2]);
@@ -1102,6 +1206,25 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
     region.c0 = std::max(region.c0, c > kBeside ? c - kBeside : 0u);
     region.c1 = std::min(region.c1, c + kBeside);
   }
+  // cells under a data validation rule are never flash filled (Excel 16, measured 2026-12-12, finder f22-1: FlashFill
+  // over a validated column raises and writes nothing, whatever the rule); its preview filled them past a Stop rule, the
+  // typed cell included, without a word
+  for (const model::DvRule& rule : *s->validations) {
+    for (const Rect& x : rule.ranges) {
+      if (x.Intersects(Rect{region.r0, c, region.r1, c})) {
+        if (error) *error = TR("Flash Fill doesn't fill cells that have data validation.");
+        return 0;
+      }
+    }
+  }
+  // [YC] nor parameter cells, which take only what is typed into each (finder f22-8: the preview filled B3 beside a
+  // pattern, the parameter refused the fill, and the 50 typed there was lost with "This is a parameter cell")
+  for (const model::ParameterDef& p : *wb_.parameters) {
+    if (p.sheet == sheet && p.col == c && p.row >= region.r0 && p.row <= region.r1) {
+      if (error) *error = TR("Flash Fill doesn't fill parameter cells.");
+      return 0;
+    }
+  }
   std::vector<uint32_t> src_cols;
   for (uint32_t k = region.c0; k <= region.c1; ++k) {
     if (k != c) src_cols.push_back(k);
@@ -1129,6 +1252,16 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
       x.src.push_back(text(row, k));
       any = any || !x.src.back().empty();
     }
+    // a date or time is read in its own full form too (2026-01-05 09:30:00), as Excel matches an example against the
+    // value's text and not only the format it shows (Excel 16, measured 2026-12-10, feature walk f3-19: 09:30 from
+    // 2026/1/5 9:30 gave 010:15, 013:45)
+    for (uint32_t k : src_cols) {
+      const core::Value& v = s->GetValue(row, k);
+      const auto& st = wb_.styles->Get(s->GetStyle(row, k));
+      x.src.push_back(v.IsNumber() && formula::IsDateFormat(wb_.styles->NumberFormat(st))
+                          ? formula::FormatValue(v, "yyyy-mm-dd hh:mm:ss").text
+                          : std::string());
+    }
     if (!any) continue;
     if (!x.out.empty()) examples.push_back(std::move(x));
     else todo.push_back(std::move(x));
@@ -1149,6 +1282,11 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
       if (!ok) continue;
       // a program made only of constants copies the example: no pattern
       if (std::all_of(p.begin(), p.end(), [](const FfPart& x) { return x.kind == 0; })) continue;
+      // what is filled takes the example's kind: a text example gives texts (058 keeps its zero, 1,000 its comma) and
+      // the example's text format; a number one numbers (Excel 16, measured 2026-12-10, feature walk f3-18)
+      const bool as_text = s->GetValue(examples[first].r, c).IsString();
+      const std::string ex_code = wb_.styles->NumberFormat(wb_.styles->Get(s->GetStyle(examples[first].r, c)));
+      const bool text_code = formula::IsTextFormatCode(ex_code);
       uint32_t filled = 0;
       for (const Row& t : todo) {
         if (t.r < examples[first].r) continue;
@@ -1158,7 +1296,17 @@ uint32_t Document::FlashFill(uint32_t sheet, uint32_t r, uint32_t c, std::string
         ++filled;
         if (dry_run) continue;  // the live preview: only what would be filled
         if (Refuse(sheet, &cell)) return filled - 1;
-        SetInput(sheet, t.r, c, o.empty() || o[0] == '=' ? "'" + o : o, nullptr, kSrcUser);
+        if (as_text) {
+          SetValue(sheet, t.r, c, Value::String(o), kSrcUser);
+          if (text_code) {
+            const bool was = entry_format;
+            entry_format = true;
+            ModifyStyle(sheet, cell, [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString(ex_code); });
+            entry_format = was;
+          }
+        } else {
+          SetInput(sheet, t.r, c, o.empty() || o[0] == '=' ? "'" + o : o, nullptr, kSrcUser);
+        }
       }
       return filled;
     }

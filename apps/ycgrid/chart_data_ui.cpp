@@ -1127,7 +1127,8 @@ void DrawChartDataHighlights(AppState& s, uint32_t sheet_id, const render::Overl
 std::string SeriesFormula(const ChartObj& c, size_t i) {
   if (i >= c.series.size()) return {};
   const model::ChartSeries& se = c.series[i];
-  auto ref = [](const std::string& r) { return r.find(',') != std::string::npos ? "(" + r + ")" : r; };
+  // several areas go in parentheses; a constant array ({5,6,7}) is one argument as it is (Excel 16, measured; f11-3)
+  auto ref = [](const std::string& r) { return r.find(',') != std::string::npos && r.front() != '{' ? "(" + r + ")" : r; };
   std::string name;
   if (!se.name.empty() && se.name[0] == '=') {
     name = se.name.substr(1);

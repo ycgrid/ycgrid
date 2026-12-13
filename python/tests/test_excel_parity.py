@@ -64,7 +64,7 @@ class ExcelParityTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.terminate()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
     def setUp(self):
         from yc import excel

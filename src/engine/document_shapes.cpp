@@ -4,6 +4,8 @@
 #include "engine/shape_geometry.h"
 
 #include <algorithm>
+#include <cctype>
+#include <string>
 
 namespace yc::engine {
 
@@ -24,7 +26,18 @@ uint32_t Document::AddShape(uint32_t sheet, model::ShapeObj sh) {
     if (!sh.path.empty()) base = sh.path_closed || sh.path_smooth ? "Freeform: Shape" : "Freeform: Scribble";
     else if (sh.connector == 2) base = "Connector: Elbow";
     else if (sh.connector == 3) base = "Connector: Curved";
-    sh.name = std::string(base ? base : kBase[k >= 0 && k < 9 ? k : 1]) + " " + std::to_string(sh.id);
+    // numbered per sheet, one past the highest number its objects carry: a second sheet's first rectangle is Rectangle 1
+    // there, as recorded macros name it (Excel 16, measured 2026-12-12, finder f31-4 numbered across the workbook)
+    uint32_t last = 0;
+    auto note = [&](const std::string& nm) {
+      size_t i = nm.size();
+      while (i > 0 && std::isdigit(static_cast<unsigned char>(nm[i - 1]))) --i;
+      if (i < nm.size() && i > 0 && nm[i - 1] == ' ' && nm.size() - i < 9) last = std::max(last, static_cast<uint32_t>(std::stoul(nm.substr(i))));
+    };
+    for (const auto& x : *s->shapes) note(x.name);
+    for (const auto& x : *s->charts) note(x.name);
+    for (const auto& x : *s->controls) note(x.name);
+    sh.name = std::string(base ? base : kBase[k >= 0 && k < 9 ? k : 1]) + " " + std::to_string(last + 1);
   }
   int z = 0;
   for (const auto& x : *s->controls) z = std::max(z, x.z + 1);
@@ -43,12 +56,13 @@ uint32_t Document::AddShape(uint32_t sheet, model::ShapeObj sh) {
   return id;
 }
 
-bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn) {
+bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void(model::ShapeObj&)>& fn, bool unguarded) {
   // read-only mode: no shape moves or changes, locked or not (a linked picture's image follows its cells: app_refresh)
   if (RefuseReadOnly(sheet)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   for (const auto& x : *s->shapes) {
+    if (unguarded) break;
     // a locked shape on a protected sheet (without "Edit objects") can't be moved, sized or formatted (Excel)
     if (x.id == id && x.locked && Refuse(sheet, nullptr, Allow::Objects)) return false;
   }
@@ -63,10 +77,17 @@ bool Document::UpdateShape(uint32_t sheet, uint32_t id, const std::function<void
   return false;
 }
 
+bool Document::RefuseObjects(uint32_t sheet) { return Refuse(sheet, nullptr, Allow::Objects); }
+
 bool Document::DeleteShape(uint32_t sheet, uint32_t id) {
-  if (Refuse(sheet, nullptr, Allow::Objects)) return false;
+  // an unlocked shape is deleted on a protected sheet too (Excel 16, measured 2026-12-12; finder f26-3 refused it), as
+  // it is moved and formatted there
+  if (RefuseReadOnly(sheet)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
+  for (const auto& x : *s->shapes) {
+    if (x.id == id && x.locked && Refuse(sheet, nullptr, Allow::Objects)) return false;
+  }
   auto& v = s->shapes.mut();
   const auto it = std::find_if(v.begin(), v.end(), [&](const model::ShapeObj& x) { return x.id == id; });
   if (it == v.end()) return false;

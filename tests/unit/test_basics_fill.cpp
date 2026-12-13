@@ -484,6 +484,21 @@ TEST_CASE("Fill Down, Fill Right and the fill handle carry data validation and n
   CHECK(t.d.S(sh)->validations->size() == 5);
 }
 
+TEST_CASE("feature walk f2-27: AutoFill without formatting carries data validation, formats only doesn't (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  model::DvRule list;
+  list.type = model::DvType::List;
+  list.formula1 = "10,20,30,40,50";
+  for (const char* a : {"B2", "B3", "B4", "D2", "D3", "D4"}) t.Set(a, "10");
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B4"), list);
+  t.d.SetValidation(sh, yctest::Doc::Range("D2:D4"), list);
+  t.d.AutoFill(sh, yctest::Doc::Range("B2:B4"), yctest::Doc::Range("B2:B6"), 4);  // xlFillValues
+  t.d.AutoFill(sh, yctest::Doc::Range("D2:D4"), yctest::Doc::Range("D2:D6"), 3);  // xlFillFormats
+  CHECK(yc::engine::FindValidation(*t.d.S(sh), 5, 1));
+  CHECK_FALSE(yc::engine::FindValidation(*t.d.S(sh), 5, 3));
+}
+
 namespace {
 
 struct BlockFill {
@@ -566,7 +581,9 @@ TEST_CASE("Basics fill: a growth that goes down, a date with no such year and a 
   t.Set("D1", "h");
   t.Set("D2", "1");
   t.d.SetAutoFilter(t.sheet(), yctest::Doc::Range("D1:D4"));
-  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D4"));
+  // up to the sheet's last cell, row 3 here (Range("A1:A11").AutoFilter over A1:A8 is A1:A8: Excel 16, measured
+  // 2026-12-08 on fresh sheets, data_diff seed 930; B3:C6 "kept" before was measured with row 6 used beside it)
+  CHECK(t.d.S(t.sheet())->autofilter->range == yctest::Doc::Range("D1:D3"));
 }
 
 TEST_CASE("Basics: a table's header that looks like a number is edited without an apostrophe (Excel 16, measured)") {
@@ -682,6 +699,14 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
       CHECK(t.d.GetValue(t.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(c.days[k] + t830));
     }
   }
+  // by months: day 0 a month on, then January's and Excel's February 29th (serial 60), March's (measured 2026-12-06)
+  {
+    yctest::Doc m;
+    m.d.SetValue(m.sheet(), 0, 0, yc::core::Value::Number(t830), yc::engine::kSrcUser);
+    m.d.FillSeries(m.sheet(), yctest::Doc::Range("A1:A5"), true, 2, 2, 1, false, 0);
+    const double want[] = {0, 31, 60, 91};
+    for (int k = 0; k < 4; ++k) CHECK(m.d.GetValue(m.sheet(), static_cast<uint32_t>(k + 1), 0).AsDouble() == Catch::Approx(want[k] + t830));
+  }
   // A1:B8 by columns: a, 5, 3 beside 4, 4, 4 (data_diff seed 909)
   yctest::Doc t;
   t.Set("A1", "a");
@@ -738,6 +763,60 @@ TEST_CASE("A series of months or years from a time alone ends each month, and a 
   CHECK(w.N("A2") == 5);
 }
 
+TEST_CASE("A series of months or years with a Stop value takes the whole months between the start and the Stop value over the step (Excel 16, measured 2026-12-06)") {
+  // each list: the start, then what Excel 16 wrote (data_diff seed 913 and its matrix, macro lines L325)
+  auto run = [](const char* range, std::vector<double> starts, int unit, double step, double stop) {
+    yctest::Doc t;
+    const yc::core::Rect r = yctest::Doc::Range(range);
+    for (size_t i = 0; i < starts.size(); ++i)
+      t.d.SetValue(t.sheet(), r.r0 + static_cast<uint32_t>(i), r.c0, yc::core::Value::Number(starts[i]), yc::engine::kSrcUser);
+    t.d.FillSeries(t.sheet(), r, false, 2, unit, step, true, stop);
+    std::vector<std::vector<double>> out;
+    for (uint32_t i = r.r0; i <= r.r1; ++i) {
+      out.emplace_back();
+      for (uint32_t c = r.c0; c <= r.c1 && !t.d.GetValue(t.sheet(), i, c).IsEmpty(); ++c) out.back().push_back(t.d.GetValue(t.sheet(), i, c).AsDouble());
+    }
+    return out;
+  };
+  using V = std::vector<double>;
+  // one line: 1/5/2026 by half a month up to 3/19/2026: two whole months, four steps, though 3/5 is before the Stop value
+  CHECK(run("A1:H1", {46027}, 2, 0.5, 46100)[0] == V{46027, 46027, 46058, 46058, 46086});
+  // 1/31/2026: four steps allowed, the fourth (3/31) past the Stop value
+  CHECK(run("A1:H1", {46053}, 2, 0.5, 46100)[0] == V{46053, 46053, 46081, 46081});
+  // a value that doesn't move goes on (2 by half a month: the series the last round's rule stopped at once)
+  CHECK(run("A1:H1", {2}, 2, 0.5, 46100)[0] == V{2, 2, 33, 33, 62, 62, 93, 93});
+  CHECK(run("A1:H1", {4}, 2, 0.25, 46100)[0] == V{4, 4, 4, 4, 35, 35, 35, 35});
+  // no whole month to the Stop value: nothing, though 4 is under 20
+  CHECK(run("A1:H1", {4}, 2, 0.5, 20)[0] == V{4});
+  // years: 1/5/2024 by half a year up to 3/19/2026 is four steps; 1/5/2026 none
+  CHECK(run("A1:H1", {45296}, 3, 0.5, 46100)[0] == V{45296, 45296, 45662, 45662, 46027});
+  CHECK(run("A1:H1", {46027}, 3, 0.5, 46100)[0] == V{46027});
+  // back by half a month from 3/25/2026 to 1/5/2026
+  CHECK(run("A1:H1", {46106}, 2, -0.5, 46027)[0] == V{46106, 46078, 46078, 46047, 46047});
+  // by one and a half months: nine whole months, six steps, the last on the Stop value
+  CHECK(run("A1:H1", {46027}, 2, 1.5, 46300)[0] == V{46027, 46058, 46117, 46147, 46208, 46239, 46300});
+  // a block: the line that may take the most steps sets the limit, each line ends past the Stop value on its own
+  const auto b = run("A1:H2", {4, 46027}, 2, 0.5, 46100);
+  CHECK(b[0] == V{4, 4, 35, 35, 64, 64, 95, 95});
+  CHECK(b[1] == V{46027, 46027, 46058, 46058, 46086, 46086});
+  // a block of 1900 dates up to 20: no line has a whole month
+  const auto c = run("A1:H2", {2, 4}, 2, 0.5, 20);
+  CHECK(c[0] == V{2});
+  CHECK(c[1] == V{4});
+  // a time alone counts from January 1900: up to 31 nothing, up to 40 one step (day 0)
+  CHECK(run("A1:H1", {8.5 / 24}, 2, 1, 31)[0].size() == 1);
+  CHECK(run("A1:H1", {8.5 / 24}, 2, 1, 40)[0].size() == 2);
+  // a step of 0 with a Stop value fills nothing (Excel's DataSeries raises), without one it repeats the start
+  CHECK(run("A1:H1", {46027}, 2, 0, 46100)[0] == V{46027});
+  CHECK(run("A1:H1", {46027}, 0, 0, 46100)[0] == V{46027});
+  yctest::Doc z;
+  z.Set("A1", "5");
+  z.d.FillSeries(z.sheet(), yctest::Doc::Range("A1:H1"), false, 0, 0, 0, true, 20);
+  CHECK(z.V("B1").IsEmpty());
+  z.d.FillSeries(z.sheet(), yctest::Doc::Range("A1:H1"), false, 0, 0, 0, false, 0);
+  CHECK(z.N("H1") == 5);
+}
+
 TEST_CASE("A run of numbers among other seeds goes on from its trend line, not from its seeds (Excel 16, measured 2026-12-03)") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
@@ -750,6 +829,24 @@ TEST_CASE("A run of numbers among other seeds goes on from its trend line, not f
   CHECK(t.N("G11") == -5);  // the fit of 20, 5, 5 at its next places
   CHECK(t.N("G12") == -12.5);
   CHECK(t.N("G13") == -20);
+}
+
+TEST_CASE("A flat run of numbers among other seeds goes on at its trend line, not as its seeds (Excel 16, data_diff seed 915)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("G7", "20");
+  t.Set("G8", "10");
+  t.Set("G9", "20");
+  t.Set("G10", "ab");
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:G10"), yctest::Doc::Range("G7:G14"), 0);
+  t.d.Recalc();
+  for (const char* a : {"G11", "G12", "G13"}) CHECK(t.N(a) == Catch::Approx(50.0 / 3));  // the fit of 20, 10, 20 has no slope
+  CHECK(t.T("G14") == "ab");
+  // Fill Days repeats the numbers among other cells, flat or not
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:G10"), yctest::Doc::Range("G7:G14"), 5);
+  t.d.Recalc();
+  CHECK(t.N("G11") == 20);
+  CHECK(t.N("G12") == 10);
 }
 
 TEST_CASE("A run of numbers with blanks inside among other seeds goes on as that run alone would (Excel 16, macro_diff seed 437)") {
@@ -834,5 +931,177 @@ TEST_CASE("A fill whose source cuts a merged cell on the side away from it repea
     CHECK(t->N("A1") == 0);
     CHECK(t->N("A2") == 10);
     CHECK(t->N("A6") == 50);
+  }
+  // a merged cell that starts before a fill down or right isn't repeated: C3:D4 merged, C4:D4 filled down to C8:D8
+  // merges nothing more (Excel 16, measured 2026-12-06, data_diff seed 913); YCGrid repeated C4:D4 on every row
+  for (const auto& [m, src, dst] : {std::tuple{"C3:D4", "C4:D4", "C4:D8"}, std::tuple{"B3:C4", "C3:C4", "C3:G4"}}) {
+    yctest::Doc t;
+    t.d.Merge(t.sheet(), yctest::Doc::Range(m));
+    t.d.AutoFill(t.sheet(), yctest::Doc::Range(src), yctest::Doc::Range(dst), 0);
+    INFO(m << " " << src << " -> " << dst);
+    CHECK(t.d.S(t.sheet())->merges->size() == 1);
+  }
+}
+
+TEST_CASE("A run of texts with numbers not evenly spaced among other seeds repeats (Excel 16, data_diff seed 916)") {
+  // Jan, Item7, Item1, Item7 across: Feb, Item7, Item1, Item7 (measured 2026-12-06), as Item7, Item1, Item7 alone
+  // repeats; an evenly spaced run still counts on (Jan, Item1, Item3: Feb, Item5, Item7)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("G7", "Jan");
+  t.Set("H7", "Item7");
+  t.Set("I7", "Item1");
+  t.Set("J7", "Item7");
+  t.d.AutoFill(sh, yctest::Doc::Range("G7:J7"), yctest::Doc::Range("G7:N7"), 0);
+  CHECK(t.T("K7") == "Feb");
+  CHECK(t.T("L7") == "Item7");
+  CHECK(t.T("M7") == "Item1");
+  CHECK(t.T("N7") == "Item7");
+  t.Set("G9", "Jan");
+  t.Set("H9", "Item1");
+  t.Set("I9", "Item3");
+  t.d.AutoFill(sh, yctest::Doc::Range("G9:I9"), yctest::Doc::Range("G9:L9"), 0);
+  CHECK(t.T("J9") == "Feb");
+  CHECK(t.T("K9") == "Item5");
+  CHECK(t.T("L9") == "Item7");
+}
+
+TEST_CASE("feature walk f9-30: Fill Series leaves a line of text after a line of numbers as it was") {
+  // Excel 16, measured 2026-12-10 in fresh Excels: 0 in A1 and h, 7, 8 in B1:B3, A1:B5 by columns: A2:A5 1..4, B kept;
+  // 4s in A1:A3 and a, 5, 3 in B1:B3 by 2 over A1:B8: B kept (a, 5, 3 in A beside 4s in B is emptied: seed 909 above)
+  yctest::Doc t;
+  t.Set("A1", "0");
+  t.Set("B1", "h");
+  t.Set("B2", "7");
+  t.Set("B3", "8");
+  t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:B5"), true, 0, 0, 1, false, 0);
+  CHECK(t.N("A5") == 4);
+  CHECK(t.T("B1") == "h");
+  CHECK(t.N("B2") == 7);
+  CHECK(t.N("B3") == 8);
+  yctest::Doc u;
+  for (const char* a : {"A1", "A2", "A3"}) u.Set(a, "4");
+  u.Set("B1", "a");
+  u.Set("B2", "5");
+  u.Set("B3", "3");
+  u.d.FillSeries(u.sheet(), yctest::Doc::Range("A1:B8"), true, 0, 0, 2, false, 0);
+  CHECK(u.N("A8") == 18);
+  CHECK(u.N("B2") == 5);
+  CHECK(u.N("B3") == 3);
+  CHECK(u.V("B4").IsEmpty());
+}
+
+TEST_CASE("feature walk f3-16: the fill handle goes on from Jan. and Mon. without the period, and 1st Q wraps after 4th Q (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* seeds[] = {"Jan.", "mon.", "Monday.", "1st Q", "4th Q", "1ST Q", "Sept.", "1st Qtr"};
+  for (int i = 0; i < 8; ++i) {
+    const std::string at = std::string(1, static_cast<char>('A' + i)) + "1";
+    REQUIRE(t.Set(at.c_str(), seeds[i]));
+    const std::string to = at + ":" + std::string(1, static_cast<char>('A' + i)) + "6";
+    t.d.AutoFill(sh, yctest::Doc::Range(at.c_str()), yctest::Doc::Range(to.c_str()));
+  }
+  auto col = [&](char c) {
+    std::vector<std::string> v;
+    for (int r = 2; r <= 6; ++r) v.push_back(t.T((std::string(1, c) + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(col('A') == std::vector<std::string>{"Feb", "Mar", "Apr", "May", "Jun"});
+  CHECK(col('B') == std::vector<std::string>{"Tue", "Wed", "Thu", "Fri", "Sat"});
+  CHECK(col('C') == std::vector<std::string>{"Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"});
+  CHECK(col('D') == std::vector<std::string>{"2nd Q", "3rd Q", "4th Q", "1st Q", "2nd Q"});
+  CHECK(col('E') == std::vector<std::string>{"1st Q", "2nd Q", "3rd Q", "4th Q", "1st Q"});
+  CHECK(col('F').front() == "2nd Q");
+  CHECK(col('G') == std::vector<std::string>{"Sept.", "Sept.", "Sept.", "Sept.", "Sept."});  // not a list item: copied
+  CHECK(col('H') == std::vector<std::string>{"2nd Qtr", "3rd Qtr", "4th Qtr", "5th Qtr", "6th Qtr"});
+}
+
+TEST_CASE("feature walk f3-4: a growth series from a negative start goes the way its first step takes it (Excel 16, measured 2026-12-10)") {
+  auto fill = [](const char* start, double step, double stop) {
+    yctest::Doc t;
+    REQUIRE(t.Set("A1", start));
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("A1:A12"), true, 1, 0, step, true, stop);
+    std::vector<double> v;
+    for (int r = 2; r <= 12 && t.V(("A" + std::to_string(r)).c_str()).IsNumeric(); ++r) v.push_back(t.N(("A" + std::to_string(r)).c_str()));
+    return v;
+  };
+  CHECK(fill("-100", 0.5, -1) == std::vector<double>{-50, -25, -12.5, -6.25, -3.125, -1.5625});
+  CHECK(fill("-100", 2, -1000) == std::vector<double>{-200, -400, -800});
+  CHECK(fill("-1", 3, -100) == std::vector<double>{-3, -9, -27, -81});
+  CHECK(fill("-1", 3, 100).empty());
+  CHECK(fill("-1", 2, 0).empty());
+  CHECK(fill("-1", -1, 0).empty());
+  CHECK(fill("1", 2, 100) == std::vector<double>{2, 4, 8, 16, 32, 64});  // positive starts as before
+  CHECK(fill("100", 0.5, 1) == std::vector<double>{50, 25, 12.5, 6.25, 3.125, 1.5625});
+}
+
+TEST_CASE("feature walk f3-15: Consolidate's Sum and Average show an error among a label's values, Count counts it (Excel 16, measured 2026-12-10)") {
+  for (const int func : {0, 2, 1}) {
+    yctest::Doc t;
+    const char* rows[6][2] = {{"Sym", "Q"}, {"AAPL", "10"}, {"MSFT", "=1/0"}, {"AAPL", "7"}, {"GOOG", "4"}, {"MSFT", "2"}};
+    for (int r = 0; r < 6; ++r) {
+      REQUIRE(t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]));
+      REQUIRE(t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]));
+    }
+    std::string err;
+    REQUIRE(t.d.Consolidate(t.sheet(), 0, 3, {{t.sheet(), yctest::Doc::Range("A1:B6")}}, func, true, true, &err));
+    CAPTURE(func);
+    // D1:E4: Sym/Q header, AAPL, MSFT, GOOG
+    CHECK(t.T("D3") == "MSFT");
+    if (func == 1) CHECK(t.N("E3") == 2);
+    else CHECK(t.T("E3") == "#DIV/0!");
+    CHECK(t.N("E2") == (func == 0 ? 17 : func == 2 ? 8.5 : 2));
+  }
+}
+
+TEST_CASE("feature walk f8-30: Consolidate with links writes a detail row for each row of a source that holds the label (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  const uint32_t s2 = t.d.AddSheet("Src2");
+  const char* a[4][2] = {{"Sym", "Qty"}, {"a", "1"}, {"b", "2"}, {"a", "3"}};
+  for (int r = 0; r < 4; ++r) {
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 0, a[r][0]);
+    t.d.SetInput(s1, static_cast<uint32_t>(r), 1, a[r][1]);
+  }
+  const char* b[3][2] = {{"Sym", "Qty"}, {"c", "10"}, {"a", "30"}};
+  for (int r = 0; r < 3; ++r) {
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 0, b[r][0]);
+    t.d.SetInput(s2, static_cast<uint32_t>(r), 1, b[r][1]);
+  }
+  const uint32_t out = t.d.AddSheet("Out");
+  std::string err;
+  REQUIRE(t.d.Consolidate(out, 0, 0, {{s1, Rect{0, 0, 3, 1}}, {s2, Rect{0, 0, 2, 1}}}, 0, true, true, &err, true));
+  t.d.Recalc();
+  // label a: three linked rows (Src1 B2, Src1 B4, Src2 B3) and their total 34; b and c: one row each, =SUM(C2)
+  double a_total = -1;
+  std::string single;
+  for (uint32_t r = 0; r < 12; ++r) {
+    if (t.d.GetInputText(out, r, 0) == "a") a_total = t.d.S(out)->GetValue(r, 2).AsDouble();
+    if (t.d.GetInputText(out, r, 0) == "b") single = t.d.GetInputText(out, r, 2);
+  }
+  CHECK(a_total == 34);
+  CHECK(single.find(':') == std::string::npos);
+}
+
+TEST_CASE("feature walk f1-3: whole rows filled down or up take the source row's style across the row (Excel 16, measured 2026-12-10)") {
+  using yc::core::kMaxCols;
+  auto italic = [](yctest::Doc& t, uint32_t r, uint32_t c) {
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(r, c)).italic;
+  };
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillDown(t.sheet(), Rect{0, 0, 1, kMaxCols - 1});  // Rows(2).FillDown
+    CHECK(italic(t, 1, 0));
+    CHECK(italic(t, 1, 6));   // G2, past the used columns
+    CHECK(italic(t, 1, 25));  // Z2
+  }
+  {
+    yctest::Doc t;
+    for (const char* a : {"A1", "B1", "A2", "B2"}) t.Set(a, "1");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, kMaxCols - 1}, [](yc::model::Style& s) { s.italic = true; });  // row 1
+    t.d.FillEdge(t.sheet(), Rect{0, 0, 1, kMaxCols - 1}, 2);  // Rows(1).FillUp from a plain row 2
+    CHECK_FALSE(italic(t, 0, 6));
   }
 }

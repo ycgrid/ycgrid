@@ -90,7 +90,7 @@ def Workbook_Open():
 
 def order(side, ctx, qty=None):
     price = (ctx.get("record") or {}).get("Price") if isinstance(ctx, dict) else ctx
-    if price is None:
+    if price is None or (isinstance(ctx, dict) and ctx.get("double")):  # a double-click is one order (its second click)
         return None
     try:
         return om.submit("TXF", side, qty or param("B3"), float(price), tag="DOM" if isinstance(ctx, dict) else "MM")

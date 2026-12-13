@@ -18,6 +18,11 @@ class SheetResolver {
   virtual ~SheetResolver() = default;
   virtual int32_t FindSheet(std::string_view name) const = 0;  // -1 when not found
   virtual std::string SheetName(int32_t id) const = 0;          // "" when deleted
+  // the sheet's place in tab order (-1 unknown): a 3D reference is kept first sheet first
+  virtual int32_t SheetOrder(int32_t id) const {
+    (void)id;
+    return -1;
+  }
   // a file saved before DECIMAL(text, radix) became Excel's: DECIMAL with two arguments then reads as DECIMAL.SCALE
   virtual bool LegacyDecimal() const { return false; }
 };
@@ -80,6 +85,9 @@ std::string MoveRelativeText(std::string_view text, core::CellPos from, core::Ce
 // the text with every relative reference made absolute where it points from A1 (names in files saved before names
 // kept relative references, which then read as absolute ones)
 std::string AbsoluteRefText(std::string_view text, const SheetResolver* sheets);
+// the text (relative to A1) with every reference that names no sheet naming `sheet` (Names.Add takes the active
+// sheet for them, as Excel does), written as the parser reads it whenever it holds a reference
+std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetResolver* sheets);
 
 // the references in a formula's text, in order, with where each one is ([begin, end) bytes): every word outside strings
 // (sheet names, brackets and ranges included) that isn't a function name and is one reference; group numbers the
@@ -102,8 +110,10 @@ bool LooksLikeFormula(std::string_view text);
 std::string ProposeFormulaFix(std::string_view text);
 // an entry typed with a full-width = (a Chinese or Japanese IME in full-width mode) is a formula: its full-width
 // letters, digits and marks outside quotes become half-width, what is quoted stays as typed (Excel 16, measured:
-// full-width =A1*2 is =A1*2, ="AB" in full-width keeps the full-width AB). Other text comes back unchanged
-std::string FoldFullWidthFormula(std::string_view text);
+// full-width =A1*2 is =A1*2, ="AB" in full-width keeps the full-width AB). Other text comes back unchanged.
+// `is_name`: whether a word with full-width letters or digits, as typed, names a sheet, a defined name or a table,
+// which it then keeps (a sheet named in full-width digits); a quoted sheet name always keeps its characters
+std::string FoldFullWidthFormula(std::string_view text, const std::function<bool(std::string_view)>& is_name = {});
 // a name A1 formulas refuse as the start of an R1C1 reference (R2D2, C3PO, R1C1, RC1x; Rx and R0x are names)
 bool IsR1C1LikeName(std::string_view s);
 

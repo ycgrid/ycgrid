@@ -197,6 +197,15 @@ class Lexer {
           t.spill = true;
           ++i_;
         }
+      } else if (size_t w = i_; std::isdigit(c) && [&] {
+                   while (w < s_.size() && IsIdentChar(static_cast<unsigned char>(s_[w]))) ++w;
+                   return w < s_.size() && s_[w] == '!';
+                 }()) {
+        // a sheet named with a digit first, unquoted (=2330!B2, =1Q!B2, =2330.TW!B2): Excel 16 takes it and writes the
+        // quotes (measured 2026-12-12, finder f32-9 refused it as an unrecognized character)
+        t.t = TT::Sheet;
+        t.text = std::string(s_.substr(i_, w - i_));
+        i_ = w + 1;
       } else if (std::isdigit(c) || (c == '.' && i_ + 1 < s_.size() && std::isdigit(static_cast<unsigned char>(s_[i_ + 1])))) {
         size_t j = i_;
         while (j < s_.size() && std::isdigit(static_cast<unsigned char>(s_[j]))) ++j;
@@ -494,13 +503,17 @@ class Parser {
         lhs = std::move(n);
         continue;
       }
-      if (op == ":" && lhs.kind == NK::Ref && rhs.kind == NK::Ref && !lhs.ref.is_range && !rhs.ref.is_range &&
+      // a spill on the left is the range operator, from the spill to the other end (E1#:G5, E1#:F1#), kept as two
+      // references; one on the right only follows the whole range (A1:F1# is #REF!, no anchor) and keeps its # there
+      // (Excel 16, measured 2026-12-10; feature walk f6-7 moved the # or dropped it)
+      if (op == ":" && lhs.kind == NK::Ref && rhs.kind == NK::Ref && !lhs.ref.is_range && !rhs.ref.is_range && !lhs.ref.spill &&
           (rhs.ref.sheet == -1 || rhs.ref.sheet == lhs.ref.sheet)) {
         // A1:B2 -> one range reference
         Node n = std::move(lhs);
         n.ref.is_range = true;
         n.ref.r1 = rhs.ref.r0;
         n.ref.c1 = rhs.ref.c0;
+        n.ref.spill = rhs.ref.spill;
         if (!r1c1_) Normalize(n.ref);
         lhs = std::move(n);
         continue;
@@ -663,6 +676,12 @@ class Parser {
 
   // the reference after Sheet! (or Sheet1:Sheet3! when three_d)
   Node SheetPrefixed(int32_t sid, bool three_d, int32_t sid2) {
+    // a 3D reference is kept in tab order, first sheet first (Excel 16, measured 2026-12-10, feature walk f9-15:
+    // =SUM(Td_b:Td_a!A1) is =SUM(Td_a:Td_b!A1))
+    if (three_d && sid >= 0 && sid2 >= 0 && sheets_) {
+      const int32_t a = sheets_->SheetOrder(sid), b = sheets_->SheetOrder(sid2);
+      if (a >= 0 && b >= 0 && b < a) std::swap(sid, sid2);
+    }
     const Tok& r = Peek();
     Node ref;
     if (r.t == TT::Err && r.err == Err::Ref) {
@@ -857,11 +876,14 @@ class Parser {
     Next();  // (
     Node n;
     n.kind = NK::Func;
-    std::string up = Upper(name.text);
-    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6);
-    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6);
-    n.str = up;
+    std::string up = Upper(name.text), typed = name.text;
+    if (up.rfind("_XLFN.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
+    if (up.rfind("_XLWS.", 0) == 0) up = up.substr(6), typed = typed.substr(6);
     n.func_id = FindFunction(up);
+    // a function YCGrid doesn't know (a Python function, a typo) keeps the case it was typed in, a known one is
+    // upper-cased (Excel 16, measured 2026-12-10: =foo(1), =SUM(1)+myFunc(2); feature walk f2-12 read =FOO(1)); what
+    // looks a name up (a LET variable, a defined name, the host's functions) compares without case
+    n.str = n.func_id >= 0 ? up : typed;
     if (Peek().t == TT::RParen) {
       Next();
     } else {
@@ -1738,6 +1760,24 @@ std::string MoveRelativeText(std::string_view text, CellPos from, CellPos to, co
   return (eq ? "=" : "") + ToA1(pr.root, to, sheets, keep_order);
 }
 
+std::string QualifyRefText(std::string_view text, int32_t sheet, const SheetResolver* sheets) {
+  std::string_view body = text;
+  const bool eq = !body.empty() && body.front() == '=';
+  if (eq) body.remove_prefix(1);
+  ParseResult pr = Parse(body, CellPos{0, 0}, sheets, false, true);
+  if (!pr.ok) return std::string(text);
+  // written back whenever it holds a reference: Excel keeps the formula it read, so a sheet named like a cell is quoted
+  // ('N1'!$A$2:$A$4: Excel 16, measured 2026-12-10; feature walk f9-16 kept =N1!$A$2:$A$4 as typed)
+  bool any = false;
+  ForEachRef(pr.root, [&](RefSpec& r) {
+    any = true;
+    if (r.sheet != -1 || r.bad) return;
+    r.sheet = sheet;
+  });
+  if (!any) return std::string(text);
+  return (eq ? "=" : "") + ToA1(pr.root, CellPos{0, 0}, sheets, true);
+}
+
 std::string AbsoluteRefText(std::string_view text, const SheetResolver* sheets) {
   std::string_view body = text;
   const bool eq = !body.empty() && body.front() == '=';
@@ -1826,30 +1866,100 @@ std::vector<RefSpan> FindRefSpans(std::string_view text, CellPos origin, const S
   return out;
 }
 
-std::string FoldFullWidthFormula(std::string_view text) {
-  if (text.size() < 3 || text.substr(0, 3) != "\xEF\xBC\x9D") return std::string(text);  // U+FF1D
+std::string FoldFullWidthFormula(std::string_view text, const std::function<bool(std::string_view)>& is_name) {
+  // a formula begun with = or the full-width = (U+FF1D): every full-width ASCII form and the ideographic space outside
+  // its texts is the half-width one (Excel 16, measured 2026-12-12: =IF(A1>3，"y"，"n") is =IF(A1>3,"y","n"), =SUM（A1）
+  // =SUM(A1), =A1　+1 =A1 +1, ="ＡＢ" stays; finder f27-1 refused them or showed #NAME?, as a Chinese IME types them)
+  if (text.empty() || !(text[0] == '=' || (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBC\x9D"))) return std::string(text);
+  // the full-width form at i (U+FF01..U+FF5E), or 0
+  auto full_at = [&](size_t i) -> uint32_t {
+    const unsigned char b0 = static_cast<unsigned char>(text[i]);
+    if (b0 != 0xEF || i + 2 >= text.size()) return 0;
+    const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+    return cp >= 0xFF01 && cp <= 0xFF5E ? cp : 0;
+  };
+  // a character of a word (a name, a sheet, a reference): ASCII letters, digits, _ and ., their full-width forms, and
+  // other characters past ASCII but the full-width marks and the ideographic space
+  auto word_len = [&](size_t i) -> size_t {
+    const unsigned char b0 = static_cast<unsigned char>(text[i]);
+    if (b0 < 0x80) return std::isalnum(b0) || b0 == '_' || b0 == '.' ? 1 : 0;
+    if (const uint32_t cp = full_at(i)) {
+      const char half = static_cast<char>(cp - 0xFEE0);
+      return std::isalnum(static_cast<unsigned char>(half)) || half == '_' ? 3 : 0;
+    }
+    if (b0 == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') return 0;
+    const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    return std::min(n, text.size() - i);
+  };
   std::string out;
   out.reserve(text.size());
-  bool quoted = false;
-  for (size_t i = 0; i < text.size(); ++i) {
-    const unsigned char b0 = static_cast<unsigned char>(text[i]);
-    if (!quoted && b0 == 0xEF && i + 2 < text.size()) {
-      const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
-      if (cp >= 0xFF01 && cp <= 0xFF5E) {
-        const char half = static_cast<char>(cp - 0xFEE0);
-        out += half;
-        if (half == '"') quoted = true;
-        i += 2;
+  char quote = 0;      // the text or sheet name being read: " or '
+  bool full_quote = false;  // the text was opened by a full-width quote, which closes it too (=A1&\uff02AB\uff02)
+  for (size_t i = 0; i < text.size();) {
+    if (quote) {
+      if (quote == '"' && full_quote && full_at(i) == 0xFF02) {
+        out += '"';
+        quote = 0;
+        i += 3;
         continue;
       }
-    }
-    if (!quoted && b0 == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') {  // ideographic space
-      out += ' ';
-      i += 2;
+      if (text[i] == quote) quote = 0;
+      out += text[i++];
       continue;
     }
-    if (text[i] == '"') quoted = !quoted;
-    out += text[i];
+    if (text[i] == '"' || text[i] == '\'') {
+      quote = text[i];
+      full_quote = false;
+      out += text[i++];
+      continue;
+    }
+    // a word: kept as typed when it names something (a sheet named in full-width digits, a defined name), else folded
+    if (size_t n = word_len(i); n > 0) {
+      size_t j = i;
+      bool has_full = false;
+      while (j < text.size() && (n = word_len(j)) > 0) {
+        has_full = has_full || full_at(j) != 0;
+        j += n;
+      }
+      const std::string_view w = text.substr(i, j - i);
+      if (has_full && is_name && is_name(w)) {
+        out.append(w);
+      } else {
+        for (size_t k = i; k < j;) {
+          if (const uint32_t cp = full_at(k)) {
+            out += static_cast<char>(cp - 0xFEE0);
+            k += 3;
+          } else {
+            out += text[k++];
+          }
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (const uint32_t cp = full_at(i)) {
+      const char half = static_cast<char>(cp - 0xFEE0);
+      // a full-width # stays: an error value typed in full-width is no error value (Excel 16 refuses the formula,
+      // measured 2026-12-12, finder f27-16)
+      if (half == '#') {
+        out.append(text.substr(i, 3));
+        i += 3;
+        continue;
+      }
+      out += half;
+      if (half == '"' || half == '\'') {
+        quote = half;
+        full_quote = half == '"';
+      }
+      i += 3;
+      continue;
+    }
+    if (static_cast<unsigned char>(text[i]) == 0xE3 && i + 2 < text.size() && text[i + 1] == '\x80' && text[i + 2] == '\x80') {  // ideographic space
+      out += ' ';
+      i += 3;
+      continue;
+    }
+    out += text[i++];
   }
   return out;
 }
@@ -1905,6 +2015,11 @@ std::string ProposeFormulaFix(std::string_view text) {
       continue;
     }
     const bool starts_number = (digit(ch) || (ch == '.' && i + 1 < n && digit(body[i + 1]))) && (out.empty() || !word(out.back()));
+    // a value written against a parenthesis multiplies: =(1+2)5 is =(1+2)*5, =(2)A1 is =(2)*A1, =(1)(2) is =(1)*(2) and
+    // =2(3) is =2*(3), while =A1(2) and =(1+2) 5 stay as typed (Excel 16, measured by keys 2026-12-07, key_diff 7934)
+    if (!out.empty() && ((out.back() == ')' && (starts_number || alpha(ch) || ch == '$' || ch == '(')) || (ch == '(' && ends_number(out)))) {
+      out += '*';
+    }
     if (starts_number) {
       bool dot = false;
       for (;;) {

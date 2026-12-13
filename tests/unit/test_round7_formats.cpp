@@ -283,6 +283,8 @@ TEST_CASE("Round7: CELL gives Excel's format codes, colors, parentheses, prefixe
   CHECK(t.Eval("CELL(\"prefix\",A1)") == "");
   CHECK(t.Eval("CELL(\"protect\",A1)") == "1");
   CHECK(t.Eval("CELL(\"width\",A1)") == "8");
+  // and whether it is the standard width, spilled beside it (Excel 16, measured 2026-12-10; f6-17)
+  CHECK(yc::engine::DisplayTextOf(t.V("AA1000"), "General") == "TRUE");
 }
 
 TEST_CASE("Round7: a formula entered in a General cell takes the format its references or function give it") {

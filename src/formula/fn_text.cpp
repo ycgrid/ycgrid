@@ -171,16 +171,83 @@ EV FMidB(Evaluator& ev, const Node& call) {
   const size_t b0 = static_cast<size_t>(start) - 1;
   return Str(DbcsSlice(s, b0, b0 + static_cast<size_t>(n)));
 }
+// a text as its DBCS bytes: a one-byte character is itself, a double-byte one a lead and a trail unit
+enum : uint32_t { kUnitSingle = 0, kUnitLead = 1, kUnitTrail = 2 };
+std::vector<uint32_t> DbcsUnits(const std::string& s) {
+  std::vector<uint32_t> out;
+  for (const auto& c : DbcsChars(s)) {
+    uint32_t cp = 0;
+    for (size_t k = 0; k < c.len; ++k) cp = (cp << 8) | static_cast<unsigned char>(s[c.pos + k]);
+    if (c.bytes == 1) {
+      out.push_back((cp << 2) | kUnitSingle);
+    } else {
+      out.push_back((cp << 2) | kUnitLead);
+      out.push_back((cp << 2) | kUnitTrail);
+    }
+  }
+  return out;
+}
+
+// FINDB / SEARCHB work in bytes: SEARCHB's ? is one byte (a Chinese character is ??), and a match starts and ends
+// between characters, from the first character at or after the start (a start in a character's second byte moves on
+// to the next one) (Excel 16, measured 2026-12-12, finder f27-5: over two Chinese characters with a and b after
+// each, SEARCHB("?") is 3, SEARCHB("?b") #VALUE!, FINDB of the second character from its second byte #VALUE!)
 EV FindBImpl(Evaluator& ev, const Node& call, bool case_insensitive) {
-  YC_TEXT(needle, 0);
-  YC_TEXT(hay, 1);
+  YC_TEXT(needle_in, 0);
+  YC_TEXT(hay_in, 1);
   YC_NUM_OPT_BLANK0(startf, 2, 1);
   if (startf < 1) return Er(Err::Value);
   const size_t startb = static_cast<size_t>(startf) - 1;
-  if (startb > DbcsLength(hay)) return Er(Err::Value);
-  const size_t p = FindAt(hay, needle, DbcsToUtf8(hay, startb), case_insensitive);
-  if (p == std::string::npos) return Er(Err::Value);
-  return Num(static_cast<double>(DbcsLength(hay.substr(0, p)) + 1));
+  if (startb > DbcsLength(hay_in)) return Er(Err::Value);
+  const std::string hay = case_insensitive ? FoldCase(hay_in) : hay_in;
+  const std::string needle = case_insensitive ? FoldCase(needle_in) : needle_in;
+  const std::vector<uint32_t> h = DbcsUnits(hay);
+  struct Elem {
+    int kind;  // 0 a unit, 1 any one byte, 2 any bytes
+    uint32_t unit;
+  };
+  std::vector<Elem> pat;
+  {
+    const auto nc = DbcsChars(needle);
+    for (size_t k = 0; k < nc.size(); ++k) {
+      const char ch = nc[k].len == 1 ? needle[nc[k].pos] : 0;
+      if (case_insensitive && ch == '?') {
+        pat.push_back({1, 0});
+        continue;
+      }
+      if (case_insensitive && ch == '*') {
+        pat.push_back({2, 0});
+        continue;
+      }
+      size_t at = k;
+      if (case_insensitive && ch == '~' && k + 1 < nc.size()) at = ++k;
+      for (const uint32_t u : DbcsUnits(needle.substr(nc[at].pos, nc[at].len))) pat.push_back({0, u});
+    }
+  }
+  const size_t n = h.size(), m = pat.size(), none = std::string::npos;
+  auto between = [&](size_t i) { return i >= n || (h[i] & 3u) != kUnitTrail; };
+  // every start at once: each pattern place keeps the leftmost start that reaches it, and the leftmost start of a
+  // match that ends between characters wins
+  std::vector<size_t> cur(m + 1, none), next(m + 1, none);
+  size_t found = none;
+  for (size_t i = 0;; ++i) {
+    if (i >= startb && between(i)) cur[0] = std::min(cur[0], i);
+    for (size_t j = 0; j < m; ++j) {
+      if (pat[j].kind == 2 && cur[j] != none) cur[j + 1] = std::min(cur[j + 1], cur[j]);
+    }
+    if (cur[m] != none && between(i)) found = std::min(found, cur[m]);
+    if (i >= n) break;
+    if (found != none && std::all_of(cur.begin(), cur.end(), [&](size_t v) { return v >= found; })) break;
+    std::fill(next.begin(), next.end(), none);
+    for (size_t j = 0; j < m; ++j) {
+      if (cur[j] == none) continue;
+      if (pat[j].kind == 2) next[j] = std::min(next[j], cur[j]);
+      else if (pat[j].kind == 1 || pat[j].unit == h[i]) next[j + 1] = std::min(next[j + 1], cur[j]);
+    }
+    std::swap(cur, next);
+  }
+  if (found == none) return Er(Err::Value);
+  return Num(static_cast<double>(found + 1));
 }
 EV FFindB(Evaluator& ev, const Node& call) { return FindBImpl(ev, call, false); }
 EV FSearchB(Evaluator& ev, const Node& call) { return FindBImpl(ev, call, true); }

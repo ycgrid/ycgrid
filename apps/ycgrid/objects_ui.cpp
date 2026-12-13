@@ -322,6 +322,21 @@ std::vector<const Control*> FormOptionGroup(const model::Sheet& sh, const Contro
   return out;
 }
 
+void WriteNewlyLinked(Document& d, uint32_t sheet, uint32_t id, const std::string& was_linked) {
+  // Excel 16 writes a spin button's or a scroll bar's current value into its cell as soon as it is linked (measured
+  // 2026-12-10: LinkedCell = "$E$1" with Value 4 makes E1 4; a check box leaves its cell empty); feature walk f12-7 left
+  // the cell empty until the first click
+  const model::Sheet* sh = d.S(sheet);
+  if (!sh) return;
+  for (const auto& x : *sh->controls) {
+    if (x.id != id) continue;
+    if ((x.kind == ControlKind::SpinButton || x.kind == ControlKind::ScrollBar) && !x.linked_cell.empty() && x.linked_cell != was_linked) {
+      ApplyControlValue(d, sheet, id, x.value.empty() ? std::string("0") : x.value, -1);
+    }
+    return;
+  }
+}
+
 void ApplyControlValue(Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index) {
   const model::Sheet* sh = d.S(sheet);
   if (!sh) return;
@@ -394,6 +409,21 @@ void ApplyControlValue(Document& d, uint32_t sheet, uint32_t id, const std::stri
 }
 
 // ---- Range parsing ("Sheet!A1:B2", defined names) ----
+
+bool ResolveAreaText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect) {
+  if (!ResolveRangeText(wb, default_sheet, text, sheet, rect)) return false;
+  while (!text.empty() && (text.front() == ' ' || text.front() == '=')) text.remove_prefix(1);
+  while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  if (const size_t bang = text.rfind('!'); bang != std::string_view::npos) text = text.substr(bang + 1);
+  Rect p;
+  if (core::ParseRectA1(text, &p)) {
+    if (p.c1 >= core::kMaxCols - 1) rect->c0 = p.c0, rect->c1 = core::kMaxCols - 1;
+    const model::Sheet* s = wb.SheetById(*sheet);
+    const uint32_t last_row = s ? s->row_limit - 1 : core::kDefaultRows - 1;
+    if (p.r1 >= last_row) rect->r0 = p.r0, rect->r1 = last_row;
+  }
+  return true;
+}
 
 bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect, int depth) {
   while (!text.empty() && (text.front() == ' ' || text.front() == '=')) text.remove_prefix(1);
@@ -706,6 +736,9 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
               if (map) b.texts.push_back(v.IsNumeric() ? std::string() : CellDisplay(snap, *sh, row, col));  // category maps
             }, vis);
           }
+          // a series whose cells are all hidden (its column hidden) leaves the legend too (Excel 16, measured 2026-12-12,
+          // finder f29-13 kept its entry)
+          b.hidden = vis && b.y.empty();
         }
       }
       b.x.resize(b.y.size());
@@ -1894,6 +1927,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
     } else if (!engine::IsStockType(ct)) {  // (no legend for the price series)
       for (size_t i = 0; i < ns; ++i) {
         if (i < ch.series.size() && (ch.series[i].filtered || ch.series[i].legend_hidden)) continue;  // Chart Filters, a deleted entry
+        if (series[i].hidden) continue;
         const auto& b = series[i];
         const ChartType t = engine::EffectiveSeriesType(ch, i);
         const bool marker = engine::HasMarkers(t) || (i < ch.series.size() && ch.series[i].marker > 0);
@@ -2219,6 +2253,21 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         for (double y : dy[i]) {
           if (std::isfinite(y)) *lo = std::min(*lo, y), *hi = std::max(*hi, y);
         }
+        // the error bars' ends are in the range too (Excel 16, measured 2026-12-12, finder f29-14: bars of +-2 over
+        // 96..106 make 90..110; the top bar was cut off)
+        if (i < ch.series.size() && ch.series[i].err != model::ErrorBarKind::None && !engine::IsStackedType(types[i])) {
+          bool at_mean = false;
+          double mean = 0;
+          std::vector<double> neg, plus;
+          const int cnt = static_cast<int>(dy[i].size());
+          engine::ErrorExtents(ch.series[i], series[i], cnt, &neg, &plus, &at_mean, &mean);
+          for (int k = 0; k < cnt; ++k) {
+            const double y = at_mean ? mean : dy[i][static_cast<size_t>(k)];
+            if (!std::isfinite(y)) continue;
+            if (static_cast<size_t>(k) < plus.size() && std::isfinite(plus[static_cast<size_t>(k)])) *hi = std::max(*hi, y + plus[static_cast<size_t>(k)]);
+            if (static_cast<size_t>(k) < neg.size() && std::isfinite(neg[static_cast<size_t>(k)])) *lo = std::min(*lo, y - neg[static_cast<size_t>(k)]);
+          }
+        }
       }
       return *hi >= *lo;
     };
@@ -2249,6 +2298,9 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         double lo = dlo1 > 0 ? dlo1 : (dhi1 > 0 ? dhi1 / 1000 : 1);
         double hi = dhi1 > lo ? dhi1 : lo * base;
         double k0 = std::floor(std::log(lo) / lb + 1e-9), k1 = std::ceil(std::log(hi) / lb - 1e-9);
+        // values of 1 and more start at 1, as Excel's automatic minimum (Excel 16, measured 2026-12-12, finder f29-4
+        // started at the data's decade, 10 or 1,000)
+        if (k0 > 0) k0 = 0;
         if (k1 <= k0) k1 = k0 + 1;
         p.lo = a.min_auto ? std::pow(base, k0) : std::max(a.min, 1e-300);
         p.hi = a.max_auto ? std::pow(base, k1) : a.max;
@@ -2257,10 +2309,14 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         p.step = base;
       } else {
         double a0 = 0, b0 = 1, step = 1;
+        // one bound fixed: the other is worked out with it, as Excel's (Excel 16, measured 2026-12-12: Maximum 120 over
+        // 94..110 starts at 0; finder f29-3 kept the all-automatic 94)
+        double nlo = a.min_auto ? dlo1 : a.min, nhi = a.max_auto ? dhi1 : a.max;
+        if (!(nhi > nlo)) nlo = dlo1, nhi = dhi1;
         if (pct) {
-          engine::PercentAxis(dlo1, dhi1, &a0, &b0, &step, divisions(across));
+          engine::PercentAxis(nlo, nhi, &a0, &b0, &step, divisions(across));
         } else {
-          engine::NiceAxis(dlo1, dhi1, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
+          engine::NiceAxis(nlo, nhi, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
         }
         p.lo = a.min_auto ? a0 : a.min;
         p.hi = a.max_auto ? b0 : a.max;
@@ -6385,10 +6441,13 @@ void DrawSheetObjects(AppState& s, uint32_t sheet_id, const render::OverlayGeom&
     if (const int hd = u.elem_drag_handle; hd >= 0) {
       // resizing by a handle: its sides follow the mouse, inside the chart, never smaller than a few pixels
       const float mn = S(16);
-      if (hd == 0 || hd == 6 || hd == 7) nr.Min.x = std::clamp(nr.Min.x + d.x, fr.Min.x, nr.Max.x - mn);
-      if (hd == 2 || hd == 3 || hd == 4) nr.Max.x = std::clamp(nr.Max.x + d.x, nr.Min.x + mn, fr.Max.x);
-      if (hd == 0 || hd == 1 || hd == 2) nr.Min.y = std::clamp(nr.Min.y + d.y, fr.Min.y, nr.Max.y - mn);
-      if (hd == 4 || hd == 5 || hd == 6) nr.Max.y = std::clamp(nr.Max.y + d.y, nr.Min.y + mn, fr.Max.y);
+      // (an element smaller than that, or past the chart's edge, makes the bounds cross: the upper one is floored to the
+      // lower, as std::clamp with lo > hi is undefined and a debug build stops on it, chaos seed 9674)
+      auto bounded = [](float v, float lo, float hi) { return std::clamp(v, lo, std::max(lo, hi)); };
+      if (hd == 0 || hd == 6 || hd == 7) nr.Min.x = bounded(nr.Min.x + d.x, fr.Min.x, nr.Max.x - mn);
+      if (hd == 2 || hd == 3 || hd == 4) nr.Max.x = bounded(nr.Max.x + d.x, nr.Min.x + mn, fr.Max.x);
+      if (hd == 0 || hd == 1 || hd == 2) nr.Min.y = bounded(nr.Min.y + d.y, fr.Min.y, nr.Max.y - mn);
+      if (hd == 4 || hd == 5 || hd == 6) nr.Max.y = bounded(nr.Max.y + d.y, nr.Min.y + mn, fr.Max.y);
     } else {
       nr.Translate(d);
     }
@@ -6886,27 +6945,20 @@ ChartGuess GuessChart(const model::Workbook& wb, const model::Sheet& sh, const s
   auto labels = [&](uint32_t n, bool alone, auto&& at) -> uint32_t {
     if (n < 2) return 0;
     const Kind last = at(n - 1);
-    if (alone && at(0) == Blank) return 1;
-    if (last == Text) {
-      if (alone) {
-        for (uint32_t i = 0; i < n; ++i) {
-          if (at(i) != Text && at(i) != Date) return 0;
-        }
-      }
-      return n - 1;
+    // one row (column) alone: its leading blanks are the series' name, and one that starts with a number is all values;
+    // otherwise a number among the labels doesn't matter (a, 10, b, 20 is named a, 10, b: Excel 16, measured 2026-12-07
+    // over every line of four numbers, texts and blanks, data_diff seed 919)
+    if (alone && at(0) == Blank) {
+      uint32_t b = 1;
+      while (b < n - 1 && at(b) == Blank) ++b;
+      return at(b) == Blank ? 1 : b;  // a line of blanks only is named by its first cell
     }
+    if (alone && at(0) != Text && at(0) != Date) return 0;
+    if (last == Text) return n - 1;
     for (uint32_t i = n - 1; i-- > 0;) {
       const Kind k = at(i);
-      if (k == Text || (k == Date && last != Date)) {
-        // one row (column) alone: only texts and dates in front of the values are labels; a number before the text
-        // makes the whole line values (10, a, 5 is one series of three points: Excel 16, measured 2026-12-03)
-        if (alone) {
-          for (uint32_t h = 0; h <= i; ++h) {
-            if (at(h) != Text && at(h) != Date) return 0;
-          }
-        }
-        return i + 1;
-      }
+      // (10, a, 5 alone is one series of three points: Excel 16, measured 2026-12-03)
+      if (k == Text || (k == Date && last != Date)) return i + 1;
     }
     return 0;
   };
@@ -6950,6 +7002,13 @@ bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<R
 }
 
 bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, ChartType type, ChartObj* ch, bool by_rows) {
+  // a table plotted whole leaves its totals row out (Excel 16, measured 2026-12-12, finder f29-12: a Total category with
+  // the column's sum stood beside the data)
+  for (Rect& a : areas) {
+    for (const model::Table& t : *sh.tables) {
+      if (t.totals && a == t.range && t.range.Rows() > 1) a.r1 -= 1;
+    }
+  }
   std::vector<uint32_t> rows, cols;
   if (!ChartBlock(sh, &areas, &rows, &cols)) return false;
   const std::string sheet_ref = core::QuoteSheetName(sh.name) + "!";
@@ -6974,11 +7033,13 @@ bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std
   const uint32_t d0 = by_rows ? guess.labels : guess.header;
   uint32_t cat_n = by_rows ? guess.header : guess.labels;
   // a scatter or bubble chart of numbers alone takes its first column (row) for X
-  // (a text in that line keeps it a series: n/a, 2021 over 2021, 12.5 is two series without X, Excel 16 measured 2026-12-03)
-  if (engine::IsScatterType(type) && type != ChartType::Bubble && cat_n == 0 && C > 1) {
-    bool text = false;
-    for (uint32_t i = d0; i < R && !text; ++i) text = sh.GetValue(row_of(i, 0), col_of(i, 0)).IsString();
-    if (!text) cat_n = 1;
+  // (a text first in that line keeps it a series: n/a, 2021 over 2021, 12.5 is two series without X, Excel 16 measured
+  // 2026-12-03; a text further down doesn't: 5, n/a, 7 beside 10, 20, 30 is X and Y, with a header row or not, measured
+  // 2026-12-10, data_diff seed 938)
+  // (series of one point have no X line: a scatter of A1:B1 is two series at X 1, its X axis 0 to 1.2; Excel 16,
+  // measured 2026-12-06, data_diff seed 913)
+  if (engine::IsScatterType(type) && type != ChartType::Bubble && cat_n == 0 && C > 1 && R > d0 + 1) {
+    if (!sh.GetValue(row_of(d0, 0), col_of(d0, 0)).IsString()) cat_n = 1;
   } else if (type == ChartType::Bubble && cat_n == 0 && C > 1) {
     cat_n = 1;
   }
@@ -7078,9 +7139,9 @@ void KeepSeriesFormat(const std::vector<model::ChartSeries>& old, std::vector<mo
 }
 
 // only one cell selected: the list around it
-Rect ExpandToRegion(const model::Sheet& sh, Rect r) {
+Rect ExpandToRegion(const model::StyleTable& styles, const model::Sheet& sh, Rect r) {
   if (!r.IsCell()) return r;
-  return engine::ListRegion(sh, r.r0, r.c0);
+  return engine::ListRegion(styles, sh, r.r0, r.c0);
 }
 
 namespace {
@@ -7123,7 +7184,7 @@ bool BuildChartFromSelection(AppState& s, ChartType type, ChartObj* ch, Rect* an
   if (!sh) return false;
   // one cell: its current region; several areas (Ctrl+selected X and Y columns): all of them, as in Excel
   std::vector<Rect> areas = SelAreas(s);
-  if (areas.size() <= 1) areas = {ExpandToRegion(*sh, SelRect(s))};
+  if (areas.size() <= 1) areas = {ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s))};
   Rect r = areas.back();
   for (const Rect& a : areas) r = Rect{std::min(r.r0, a.r0), std::min(r.c0, a.c0), std::max(r.r1, a.r1), std::max(r.c1, a.c1)};
   *ch = ChartObj{};
@@ -8358,7 +8419,14 @@ void DrawFormatControlDialog(AppState& s) {
       m.height = (turned ? ts.x : ts.y) + mt + mb;
     }
     const Control w = m;
-    s.engine->PostUser(TR("Format Control"), [o, w](Document& d) { d.UpdateControl(o.sheet, o.id, [&](Control& x) { x = w; }); });
+    s.engine->PostUser(TR("Format Control"), [o, w](Document& d) {
+      std::string was;
+      d.UpdateControl(o.sheet, o.id, [&](Control& x) {
+        was = x.linked_cell;
+        x = w;
+      });
+      WriteNewlyLinked(d, o.sheet, o.id, was);
+    });
     close = true;
   }
   ImGui::SameLine();
@@ -10279,7 +10347,9 @@ void DrawPanel(AppState& s, const model::Panel& p) {
         it = u.panel_slider.end();
       }
       float v = it != u.panel_slider.end() ? it->second.v : static_cast<float>(std::atof(value.c_str()));
-      const float lo = static_cast<float>(std::min(pc.min, pc.max)), hi = static_cast<float>(std::max(pc.min, pc.max));
+      // ImGui's float slider takes a range within FLT_MAX / 2 (a NaN or 1e308 failed its check every frame, f14-15)
+      auto bound = [](double x) { return static_cast<float>(std::isfinite(x) ? std::clamp(x, -1e37, 1e37) : 0.0); };
+      const float lo = bound(std::min(pc.min, pc.max)), hi = bound(std::max(pc.min, pc.max));
       ImGui::SetNextItemWidth(-1);
       ImGui::SliderFloat("##s", &v, lo, hi > lo ? hi : lo + 1.0f, "%.2f");
       if (ImGui::IsItemActive()) u.panel_slider[key] = UiState::SliderLive{v, "", 0};
@@ -11566,7 +11636,7 @@ void RegisterChartCommands(AppState& s) {
     if (!sh || sh->chart_sheet) return;
     ChartObj ch;
     std::vector<Rect> areas = SelAreas(s);
-    if (areas.size() <= 1) areas = {ExpandToRegion(*sh, SelRect(s))};
+    if (areas.size() <= 1) areas = {ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s))};
     if (!BuildSeriesFromAreas(s.snap->wb, *sh, areas, ChartType::ColumnClustered, &ch, PlotByRows(s.snap->wb, *sh, areas))) {
       s.SetStatus(TR("The selection has no data that can be charted"));
       return;
@@ -11771,7 +11841,14 @@ void DrawMoveChartDialog(AppState& s) {
     std::string err;
     const uint32_t dest = s.engine->Call([&](Document& d) {
       d.Begin(TR("Move Chart"));
-      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, left, top, &nid);
+      // onto a worksheet the chart keeps its own place (Excel 16, measured 2026-12-12, finder f29-2)
+      double cl = left, ct = top;
+      if (const model::Sheet* from = to ? d.S(o.sheet) : nullptr) {
+        for (const auto& c : *from->charts) {
+          if (c.id == o.id) cl = c.left, ct = c.top;
+        }
+      }
+      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, cl, ct, &nid);
       d.Commit();
       if (!r) err = to ? TR("The chart couldn't be moved there.") : TR("That sheet name can't be used.");
       return r;

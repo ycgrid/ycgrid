@@ -96,6 +96,20 @@ class MarketWatchTest(ScreenBase):
             self.assertTrue(top["title"].startswith(codes[1] + " "), top["title"])
         self.assertClean()
 
+    def test_protecting_and_unprotecting_the_screen_keeps_the_quotes_moving(self):
+        # finder f21-4: the live thread's write to a protected sheet ended it, and the prices stayed frozen after Unprotect
+        from yc import excel
+
+        ws = excel.ActiveSheet
+        ws.Protect()
+        time.sleep(2.0)
+        self.assertIn("protected", str(excel.Application.StatusBar))
+        ws.Unprotect()
+        time.sleep(3.0)
+        before = ws.Range("B2:F2").Value
+        time.sleep(2.0)
+        self.assertNotEqual(ws.Range("B2:F2").Value, before)
+
     def test_rows_clicked_fast_while_quotes_stream_chart_one_set_of_lines(self):
         """A click runs on the host's thread beside the live loop: both drew the chart without a lock, each saw the
         symbol change and added its lines, and every price tag showed twice."""
@@ -167,12 +181,27 @@ class DomLadderTest(ScreenBase):
         px = self.ladder()[k][2]
         for _ in range(4):
             row = next(i for i, r in enumerate(self.ladder()) if r[2] == px)
-            self.click(f"C{6 + row}", 0.4)
+            self.click(f"C{6 + row}", 0.7)  # (apart: a second click within a double-click's time is no order)
         time.sleep(1.0)
         mine = sum(r[4] - (r[6] or 0) for r in self.working() if r[5] == px)
         shown = next(r[0] for r in self.ladder() if r[2] == px)
         self.assertEqual(shown, mine)
         self.assertGreaterEqual(mine, 4)
+        self.assertClean()
+
+    def test_a_double_click_on_a_size_sends_one_order(self):
+        """A double-click on a size sent two orders 15 ms apart (feature walk f14-6): its second click sends none."""
+        from yc import ui
+
+        def sent():  # every order the blotter lists, filled or not: a fill within the wait is still one order
+            return sum(1 for r in self.ws.Range("H9:P60").Value if r[0] not in (None, ""))
+
+        n0 = sent()
+        k = self.bid_row()
+        x0, y0, x1, y1 = ui.cell_rect(f"C{6 + k}")
+        x, y = int((x0 + x1) / 2), int((y0 + y1) / 2)
+        self.keys(f"m:{x},{y}|w:2|D:{x},{y}|w:6", 1.5)
+        self.assertEqual(sent(), n0 + 1)
         self.assertClean()
 
     def test_a_drag_over_the_sizes_sends_nothing(self):
@@ -267,6 +296,20 @@ class DemoTest(ScreenBase):
             self.press("Pause / Resume Live Updates")
         self.assertLess(self.updates_a_second(), 1.6)
         self.assertClean()
+
+    def test_a_row_put_into_the_quotes_and_taken_out_keeps_the_quotes_moving(self):
+        """A blank row inserted into the quote list stopped the tick for good (it read the rows by position and met
+        the blank; finder f21-4)."""
+        from yc import ui
+
+        self.click("A5", 0.2)
+        self.assertTrue(ui.command("InsertRows"))
+        time.sleep(2.5)
+        self.assertGreater(self.updates_a_second(3), 0.3)
+        self.click("A5", 0.2)
+        self.assertTrue(ui.command("DeleteRows"))
+        time.sleep(1.5)
+        self.assertGreater(self.updates_a_second(3), 0.3)
 
     def test_a_sorted_table_keeps_each_change_against_its_own_open(self):
         """The prices were written back by position against the opens in their first order: after a sort every Change

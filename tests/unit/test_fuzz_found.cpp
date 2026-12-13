@@ -171,6 +171,54 @@ TEST_CASE("Excel's random cases (rand_*): a sort moves formulas as a copy, but r
   CHECK(t.F("I3") == "=SUM(A1:A2)");
 }
 
+TEST_CASE("feature walks f3-3, f8-5: Remove Duplicates compares General numbers by their exact values") {
+  // Excel 16, measured 2026-12-10: =0.1+0.2 and 0.3 are two, =1/3 and 0.333333333333333 too; =0.3 and 0.3 are one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "v");
+  t.Set("A2", "=0.1+0.2");
+  t.Set("A3", "0.3");
+  t.Set("A4", "=0.3");
+  t.Set("A5", "=1/3");
+  t.Set("A6", "0.333333333333333");
+  t.Set("A7", "=1+2^-48");
+  t.Set("A8", "1");
+  t.d.Recalc();
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 7, 0}, {0}, true) == 1);
+  CHECK(t.F("A2") == "=0.1+0.2");
+  CHECK(t.T("A3") == "0.3");
+  CHECK(t.F("A4") == "=1/3");
+  CHECK(t.N("A5") == 0.333333333333333);
+  CHECK(t.F("A6") == "=1+2^-48");
+  CHECK(t.T("A7") == "1");
+  CHECK(t.T("A8") == "");
+}
+
+TEST_CASE("feature walk f3-1: a sort cuts a range at the edge by its ends' places, not their written order") {
+  // Excel 16, measured 2026-12-10 (data_diff seed 950): =SUM($A$1:A1) moved up a row is =SUM($A$1:A1), not #REF!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "5");
+  t.Set("A2", "1");
+  t.Set("A3", "6");
+  t.Set("B2", "=SUM($A$1:A1)");
+  t.Set("C2", "=SUM(A$1:A1)");
+  t.Set("D2", "=COUNT($A$1:A1)");
+  t.Set("E2", "=SUM(A1:$A$1)");
+  t.d.Sort(sh, Rect{0, 0, 2, 4}, {yc::engine::SortKey{0}}, false);
+  CHECK(t.F("B1") == "=SUM($A$1:A1)");
+  CHECK(t.F("C1") == "=SUM(A$1:A1)");
+  CHECK(t.F("D1") == "=COUNT($A$1:A1)");
+  CHECK(t.F("E1") == "=SUM(A1:$A$1)");
+  yctest::Doc u;  // two rows up
+  u.Set("A1", "5");
+  u.Set("A2", "6");
+  u.Set("A3", "1");
+  u.Set("B3", "=SUM($A$1:A2)");
+  u.d.Sort(u.sheet(), Rect{0, 0, 2, 1}, {yc::engine::SortKey{0}}, false);
+  CHECK(u.F("B1") == "=SUM($A$1:A1)");
+}
+
 TEST_CASE("Excel's random cases (rand_103): arithmetic reads its operands left to right, each as a number") {
   yctest::Doc t;
   t.Set("A1", "=\"Qty\"*#REF!");
@@ -603,6 +651,109 @@ TEST_CASE("a circular reference without iteration: what each cell shows, as Exce
   CHECK(t.N("J6") == 6);
 }
 
+TEST_CASE("a range read up to an error before its own cell is no circular reference, as Excel 16 (measured 2026-12-06, key_diff seed 7923)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  SECTION("SUM stops at an error before its own cell") {
+    REQUIRE(t.Set("B2", "5"));
+    REQUIRE(t.Set("A2", "=1/0"));
+    REQUIRE(t.Set("A3", "=SUM(2:4)"));
+    CHECK(t.T("A3") == "#DIV/0!");
+    REQUIRE(t.Set("A4", "=SUM(A1:A5)+1"));  // (an error before it: no cycle either)
+    CHECK(t.T("A4") == "#DIV/0!");
+  }
+  SECTION("COUNT reads past the error to its own cell") {
+    REQUIRE(t.Set("A2", "=1/0"));
+    REQUIRE(t.Set("A3", "=COUNT(2:4)"));
+    CHECK(t.T("A3") == "0");
+  }
+  SECTION("an error after its own cell") {
+    REQUIRE(t.Set("B2", "=1/0"));
+    REQUIRE(t.Set("A2", "=SUM(2:2)"));
+    CHECK(t.T("A2") == "0");
+    REQUIRE(t.Set("A5", "=1/0"));
+    REQUIRE(t.Set("A1", "4"));
+    REQUIRE(t.Set("A3", "=SUM(A1:A5)"));
+    CHECK(t.T("A3") == "0");
+  }
+  SECTION("a spill blocked by the formula itself") {
+    REQUIRE(t.Set("F1", "=SEQUENCE(3)"));
+    REQUIRE(t.Set("F2", "=SUM(F:F)"));
+    CHECK(t.T("F1") == "#SPILL!");
+    CHECK(t.T("F2") == "#SPILL!");
+  }
+  SECTION("an array and a formula reading each other's other values") {
+    REQUIRE(t.Set("A1", "1"));
+    REQUIRE(t.Set("A2", "3"));
+    REQUIRE(t.Set("A3", "5"));
+    REQUIRE(t.Set("A4", "7"));
+    REQUIRE(t.Set("B4", "8"));
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A1", "=SUM(4:4)"));
+    CHECK(t.N("A1") == 29);
+    CHECK(t.N("D1") == 58);
+    CHECK(t.N("D4") == 14);
+    REQUIRE(t.Set("A1", "=SUM(D1:D4)"));  // D1 reads A1: a circular reference
+    CHECK(t.T("A1") == "0");
+    CHECK(t.N("D1") == 58);
+  }
+}
+
+TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto layout = [&] {
+    REQUIRE(t.Set("B2", "10"));
+    REQUIRE(t.Set("C2", "1.5"));
+    REQUIRE(t.Set("D2", "=B2*C2"));
+    REQUIRE(t.Set("B3", "20"));
+    REQUIRE(t.Set("C3", "2.25"));
+    REQUIRE(t.Set("D3", "=B3*C3"));
+    REQUIRE(t.Set("C4", "3"));
+    REQUIRE(t.Set("D4", "=B4*C4"));
+    REQUIRE(t.Set("B5", "40"));
+    REQUIRE(t.Set("C5", "4"));
+    REQUIRE(t.Set("D5", "=B5*C5"));
+    REQUIRE(t.Set("D6", "=SUM(D2:D5)"));
+    REQUIRE(t.Set("C5", "=MAX(C2:C5)+1"));  // closes a cycle: D5 and D6 read it and keep 160 and 220
+    CHECK(t.N("C5") == 0);
+    CHECK(t.N("D5") == 160);
+    CHECK(t.N("D6") == 220);
+  };
+  SECTION("another input of a reader's reader changes") {
+    layout();
+    REQUIRE(t.Set("D3", "12.5"));
+    CHECK(t.N("D6") == 220);
+    REQUIRE(t.Set("B3", "30"));
+    CHECK(t.N("D6") == 220);
+    REQUIRE(t.Set("D2", "=B2*C2+1"));
+    CHECK(t.N("D2") == 16);
+    CHECK(t.N("D6") == 220);
+  }
+  SECTION("after rows are inserted") {
+    layout();
+    t.d.InsertRows(sh, 2, 1);
+    t.d.Recalc();
+    CHECK(t.N("D7") == 220);
+    REQUIRE(t.Set("D4", "12.5"));
+    CHECK(t.N("D7") == 220);
+  }
+  SECTION("the cycle broken: its readers are calculated again") {
+    layout();
+    REQUIRE(t.Set("D3", "12.5"));
+    REQUIRE(t.Set("C5", "4"));
+    CHECK(t.N("D5") == 160);
+    CHECK(t.N("D6") == 187.5);
+  }
+  SECTION("a reader whose formula no longer reads the cycle") {
+    layout();
+    REQUIRE(t.Set("D5", "=B5*2"));
+    CHECK(t.N("D5") == 80);
+    CHECK(t.N("D6") == 140);
+  }
+}
+
 TEST_CASE("unit tests' formula claims checked against Excel 16: ADDRESS, the match modes, references only (measured 2026-11-15)") {
   yctest::Doc t;
   SECTION("ADDRESS quotes a sheet name as a reference would, after a [book] prefix") {
@@ -790,6 +941,66 @@ TEST_CASE("calc_fuzz seed 3022: a binary search over a whole column, as Excel 16
     CHECK(t.N("A3") == 12);
     CHECK(t.N("A4") == 20);
   }
+}
+
+TEST_CASE("feature walk f6-4: COUNTIF and COUNTIFS over whole columns count the empty cells past the data") {
+  // Excel 16, measured 2026-12-10: A1:B5 Sym/Px, AAPL/190.5, MSFT/410.25, (blank)/5, AAPL/191
+  yctest::Doc t;
+  const char* a[] = {"Sym", "AAPL", "MSFT", "", "AAPL"};
+  const char* b[] = {"Px", "190.5", "410.25", "5", "191"};
+  for (int i = 0; i < 5; ++i) {
+    if (*a[i]) REQUIRE(t.Set(("A" + std::to_string(i + 1)).c_str(), a[i]));
+    REQUIRE(t.Set(("B" + std::to_string(i + 1)).c_str(), b[i]));
+  }
+  REQUIRE(t.Set("D1", "=COUNTIF(A:A,\"<>AAPL\")"));
+  REQUIRE(t.Set("D2", "=COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D3", "=COUNTIFS(A:A,\"\",B:B,\"\")"));
+  REQUIRE(t.Set("D4", "=ROWS(A:A)-COUNTIF(A:A,\"\")"));
+  REQUIRE(t.Set("D5", "=COUNTIF(A1:A10,\"\")"));
+  REQUIRE(t.Set("D6", "=COUNTIFS(A:A,\"AAPL\",B:B,\">191\")"));
+  REQUIRE(t.Set("D7", "=COUNTIF(A2:A1048576,\"\")"));
+  t.d.Recalc();
+  CHECK(t.N("D1") == 1048574);
+  CHECK(t.N("D2") == 1048572);
+  CHECK(t.N("D3") == 1048571);
+  CHECK(t.N("D4") == 4);
+  CHECK(t.N("D5") == 6);
+  CHECK(t.N("D6") == 0);
+  CHECK(t.N("D7") == 1048572);
+}
+
+TEST_CASE("feature walk f6-1: XLOOKUP over whole columns and rows, as Excel 16 (measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "Sym"));
+  REQUIRE(t.Set("B1", "Px"));
+  REQUIRE(t.Set("A2", "AAPL"));
+  REQUIRE(t.Set("B2", "1"));
+  REQUIRE(t.Set("A3", "MSFT"));
+  REQUIRE(t.Set("B3", "2"));
+  REQUIRE(t.Set("D11", "=XLOOKUP(\"MSFT\",A:A,B:B)"));
+  REQUIRE(t.Set("D12", "=XLOOKUP(\"Px\",1:1,2:2)"));
+  REQUIRE(t.Set("D13", "=XLOOKUP(\"zz\",A:A,B:B,\"no\")"));
+  REQUIRE(t.Set("D14", "=XLOOKUP(\"MSFT\",A:A,C:C)"));
+  REQUIRE(t.Set("D15", "=XLOOKUP(\"MSFT\",A1:A3,B:B)"));  // lengths differ: #VALUE! in Excel too
+  REQUIRE(t.Set("F11", "=XLOOKUP(\"MSFT\",A:A,A:B)"));
+  REQUIRE(t.Set("D16", "=XMATCH(\"MSFT\",A:A)"));
+  t.d.Recalc();
+  CHECK(t.T("D11") == "2");
+  CHECK(t.T("D12") == "1");
+  CHECK(t.T("D13") == "no");
+  CHECK(t.T("D14") == "0");
+  CHECK(t.T("D15") == "#VALUE!");
+  CHECK(t.T("F11") == "MSFT");
+  CHECK(t.T("G11") == "2");
+  CHECK(t.N("D16") == 3);
+  REQUIRE(t.Set("B5", "9"));
+  REQUIRE(t.Set("J11", "=ROWS(FILTER(A:B,A:A=\"MSFT\"))"));
+  REQUIRE(t.Set("K11", "=INDEX(SORTBY(A:A,B:B),1)"));
+  REQUIRE(t.Set("L11", "=SUMPRODUCT(--(A:A=\"MSFT\"),B:B)"));
+  t.d.Recalc();
+  CHECK(t.T("J11") == "1");
+  CHECK(t.T("K11") == "AAPL");
+  CHECK(t.T("L11") == "2");
 }
 
 TEST_CASE("doc_fuzz seed 10420333: a formula naming a deleted sheet is the formula its text reads back as") {
@@ -1979,4 +2190,376 @@ TEST_CASE("doc_fuzz --wide seed 24015120003: inside borders over D8:XFD1048576 g
   CHECK(t.d.S(sh)->row_styles->size() <= yc::engine::Document::kFewRowsStyled);
   t.d.Undo();
   CHECK(t.d.S(sh)->row_styles->empty());
+}
+
+TEST_CASE("doc_fuzz --more seed 24012051213 (b): a formula set aside by arrays that settle is calculated after them") {
+  // B2's VLOOKUP over A1:C9 reads the array {=A1:B3*2} in B7:C8 and B4's spill, both of which read B2: the arrays
+  // settle, and B4, set aside while they did, kept the "apple" of the step Undo took back
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), data = t.d.AddSheet("Data");
+  auto step = [&](auto&& fn) {  // as the fuzzer runs each operation
+    t.d.Begin("fuzz");
+    fn();
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  auto at = [](const char* a1) { return yctest::Doc::P(a1); };
+  step([&] { t.d.SetInput(sh, at("A7").row, at("A7").col, "=IF(A1>2,C1,D2)"); });
+  step([&] { t.d.SetArrayFormula(data, yctest::Doc::Range("A6:B8"), "A1:B3*2"); });
+  step([&] { t.d.SetInput(sh, at("B4").row, at("B4").col, "=TRANSPOSE(A1:B2)"); });
+  step([&] { t.d.SetArrayFormula(data, yctest::Doc::Range("A9:B10"), "A1:B3*2"); });
+  step([&] { t.d.FillRight(data, yctest::Doc::Range("B2:C4")); });
+  step([&] { t.d.SetInput(sh, at("B2").row, at("B2").col, "=VLOOKUP(A1,A1:C9,2,FALSE)"); });
+  step([&] { t.d.SetArrayFormula(sh, yctest::Doc::Range("B7:C8"), "A1:B3*2"); });
+  const std::string before = Dump(t);
+  step([&] { t.d.SetInput(sh, 0, 0, "apple"); });
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.V("B4").IsNumber());
+  CHECK(t.N("B4") == 0);
+  CHECK(Dump(t) == before);
+}
+
+TEST_CASE("doc_fuzz --xlsx seed 24019343067: a formula that closes a cycle through an array reading its own cells shows 0") {
+  // A2:B2 {=A1:B3*2} reads its own cells and settles; A1 =IFERROR(1/A2,"x") then makes A1 and A2 read each other: a
+  // circular reference, A1 typed shows 0 and the array keeps its 0s (Excel 16, measured 2026-12-09). YCGrid settled
+  // the array from A1's "x" (#VALUE!), and Redo, where the array came back first, showed 0
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2:B2"), "A1:B3*2"));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("B3"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("A1", "=IFERROR(1/A2,\"x\")")); });
+  t.d.Recalc();
+  CHECK(t.V("A1").IsNumber());
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("B2") == 0);
+  CHECK(t.N("B3") == 0);
+}
+
+TEST_CASE("doc_fuzz --xlsx seed 24019343067 (b): the cycle through an array reading its own cells, without a reader beside it") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2:B2"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("A1", "=IFERROR(1/A2,\"x\")")); });
+  t.d.Recalc();
+  CHECK(t.V("A1").IsNumber());
+  CHECK(t.N("A1") == 0);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("B2") == 0);
+}
+
+TEST_CASE("an array of one cell that reads itself through IFERROR is a circular reference; one that reads past it is not") {
+  // Excel 16, measured 2026-12-09: A1 {=IFERROR(A1,5)} shows 0, A1:A2 {=IFERROR(A1:A2,5)} 0 and 0; with B1 3, A2:B2 {=IFERROR(A1:B3*2,9)} and A1
+  // =IFERROR(1/B2,"x") (B2 is B1*2, which doesn't read A1) A1 is 1/6 and A2 1/3
+  {
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A1"), "IFERROR(A1,5)"));
+    t.d.Recalc();
+    CHECK(t.V("A1").IsNumber());
+    CHECK(t.N("A1") == 0);
+  }
+  {
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A1:A2"), "IFERROR(A1:A2,5)"));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 0);
+    CHECK(t.N("A2") == 0);
+  }
+  {
+    yctest::Doc t;
+    REQUIRE(t.Set("B1", "3"));
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("A2:B2"), "IFERROR(A1:B3*2,9)"));
+    REQUIRE(t.Set("A1", "=IFERROR(1/B2,\"x\")"));
+    t.d.Recalc();
+    CHECK(t.N("B2") == 6);
+    CHECK(t.N("A1") > 0.1666);
+    CHECK(t.N("A1") < 0.1667);
+    CHECK(t.N("A2") > 0.3333);
+  }
+}
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24020010050: two one-cell arrays reading each other's cells settle on open") {
+  // Data!B1 and Data!B2 are each {=A1:B3*2} (A1*2, 0); Sheet1!B11 =Data!B2+1 showed 1, and 0 after the Excel copy
+  // was opened, the arrays taken for a circular reference
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  REQUIRE(t.d.SetArrayFormula(data, yctest::Doc::Range("B2"), "A1:B3*2"));
+  REQUIRE(t.d.SetArrayFormula(data, yctest::Doc::Range("B1"), "A1:B3*2"));
+  REQUIRE(t.Set("B11", "=Data!B2+1", sh));
+  t.d.Recalc();
+  CHECK(t.N("B11", sh) == 1);
+  model::Workbook wb;
+  std::string err;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(t.d.wb()), &wb, &err, nullptr));
+  yc::engine::Document back(std::move(wb));
+  const uint32_t s = back.wb().sheets[0]->id;
+  CHECK(back.GetValue(s, 10, 1).IsNumber());
+  CHECK(back.GetValue(s, 10, 1).number() == 1);
+  CHECK(back.circular_cells.empty());
+}
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24021513935: a dynamic array that closes a cycle spills zeros in its shape") {
+  // B1 =VLOOKUP over A1:C9, A2 {=A1:B3*2}, then C3 =A1:A3*2: a circular reference (C3 reads A2, A2 reads B1, B1 reads C3's
+  // spill). Excel 16 spills 0, 0, 0 (measured 2026-12-10); YCGrid stored one 0, and Redo spilled nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A4", "205"));
+  REQUIRE(t.Set("B1", "=VLOOKUP(A1,A1:C9,2,FALSE)"));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A2"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { REQUIRE(t.Set("C3", "=A1:A3*2")); });
+  t.d.Recalc();
+  CHECK(t.V("C4").IsNumber());
+  CHECK(t.V("C5").IsNumber());
+  CHECK(t.N("C3") == 0);
+}
+
+TEST_CASE("feature walk f6-2: an error in the data is the result of a statistic over it, as Excel 16 (measured 2026-12-10)") {
+  // A1:A3 1, #N/A, 4 and B1:B3 2, "x", 5: Excel 16 gives #N/A for each of these; YCGrid skipped the #N/A as a blank
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "1"));
+  REQUIRE(t.Set("A2", "=NA()"));
+  REQUIRE(t.Set("A3", "4"));
+  REQUIRE(t.Set("B1", "2"));
+  REQUIRE(t.Set("B2", "x"));
+  REQUIRE(t.Set("B3", "5"));
+  REQUIRE(t.Set("C1", "3"));
+  REQUIRE(t.Set("C2", "6"));
+  REQUIRE(t.Set("C3", "2"));
+  const char* fns[] = {"=PERCENTILE(A1:A3,0.5)",    "=PERCENTILE.INC(A1:A3,0.5)", "=PERCENTILE.EXC(A1:A3,0.5)", "=QUARTILE(A1:A3,1)",
+                       "=QUARTILE.INC(A1:A3,1)",    "=QUARTILE.EXC(A1:A3,1)",     "=CORREL(A1:A3,B1:B3)",       "=PEARSON(A1:A3,B1:B3)",
+                       "=RSQ(B1:B3,A1:A3)",         "=SLOPE(B1:B3,A1:A3)",        "=INTERCEPT(B1:B3,A1:A3)",    "=COVAR(A1:A3,B1:B3)",
+                       "=COVARIANCE.S(A1:A3,B1:B3)", "=STEYX(B1:B3,A1:A3)",       "=FORECAST(2,B1:B3,A1:A3)",   "=FORECAST.LINEAR(2,B1:B3,A1:A3)",
+                       "=T.TEST(A1:A3,C1:C3,2,2)",  "=F.TEST(A1:A3,C1:C3)",       "=CORREL(C1:C3,A1:A3)",
+                       "=PROB(A1:A3,C1:C3,1,4)"};  // (f6-3: PROB gave #NUM!)
+  int row = 11;
+  for (const char* f : fns) {
+    const std::string at = "E" + std::to_string(row++);
+    REQUIRE(t.Set(at.c_str(), f));
+  }
+  t.d.Recalc();
+  for (int r = 11; r < row; ++r) {
+    INFO(fns[r - 11]);
+    CHECK(t.T(("E" + std::to_string(r)).c_str()) == "#N/A");
+  }
+  // text, logicals and blanks in the data are still skipped
+  REQUIRE(t.Set("F1", "=PERCENTILE(B1:B3,0.5)"));
+  REQUIRE(t.Set("F2", "=CORREL(B1:B3,C1:C3)"));
+  t.d.Recalc();
+  CHECK(t.N("F1") == 3.5);
+  CHECK(std::fabs(t.N("F2") + 1) < 1e-12);
+}
+
+TEST_CASE("feature walk f6-3: an error in a regression's data or IRR's values is #VALUE!, NPV and MIRR pass it on (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* a[] = {"5", "3", "=NA()", "8", "1", "9"};
+  const char* e[] = {"-100", "30", "=NA()", "50", "1", "1"};
+  for (int i = 0; i < 6; ++i) {
+    REQUIRE(t.Set(("A" + std::to_string(i + 2)).c_str(), a[i]));
+    REQUIRE(t.Set(("B" + std::to_string(i + 2)).c_str(), std::to_string(i + 1)));
+    REQUIRE(t.Set(("C" + std::to_string(i + 2)).c_str(), std::to_string(9 - i)));
+    REQUIRE(t.Set(("D" + std::to_string(i + 2)).c_str(), i == 2 ? "=NA()" : std::to_string(i + 1)));
+    REQUIRE(t.Set(("E" + std::to_string(i + 2)).c_str(), e[i]));
+  }
+  REQUIRE(t.Set("F1", "=ERROR.TYPE(INDEX(LINEST(A2:A7,B2:B7),1))"));
+  REQUIRE(t.Set("F2", "=ERROR.TYPE(INDEX(LINEST(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F3", "=ERROR.TYPE(INDEX(TREND(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F4", "=ERROR.TYPE(INDEX(TREND(C2:C7,B2:B7,D2:D7),1))"));
+  REQUIRE(t.Set("F5", "=ERROR.TYPE(IRR(E2:E7))"));
+  REQUIRE(t.Set("F6", "=ERROR.TYPE(NPV(0.1,E2:E7))"));
+  REQUIRE(t.Set("F7", "=ERROR.TYPE(MIRR(E2:E7,0.1,0.1))"));
+  REQUIRE(t.Set("F8", "=ERROR.TYPE(INDEX(LOGEST(C2:C7,D2:D7),1))"));
+  REQUIRE(t.Set("F9", "=ERROR.TYPE(INDEX(GROWTH(A2:A7,B2:B7),1))"));
+  REQUIRE(t.Set("F10", "=ERROR.TYPE(INDEX(LINEST(A2:A7),1))"));
+  t.d.Recalc();
+  const double want[] = {3, 3, 3, 3, 3, 7, 7, 3, 3, 3};
+  for (int i = 0; i < 10; ++i) {
+    INFO("F" << (i + 1));
+    CHECK(t.N(("F" + std::to_string(i + 1)).c_str()) == want[i]);
+  }
+}
+
+TEST_CASE("feature walks f6-13, f6-14: AVERAGEIF grows its average range as SUMIF, the *IFS want ranges of one size (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* a[] = {"1", "2", "3", "", "5"};
+  for (int i = 0; i < 5; ++i) {
+    if (*a[i]) REQUIRE(t.Set(("A" + std::to_string(i + 1)).c_str(), a[i]));
+    if (*a[i]) REQUIRE(t.Set(("B" + std::to_string(i + 1)).c_str(), std::to_string((i + 1) * 10)));
+  }
+  REQUIRE(t.Set("D1", "=AVERAGEIF(A1:A5,\">1\",B1)"));
+  REQUIRE(t.Set("D2", "=AVERAGEIF(A1:A5,\">1\",B2)"));
+  REQUIRE(t.Set("D3", "=AVERAGEIF(A1:A5,\">1\",B1:B2)"));
+  REQUIRE(t.Set("D4", "=MAXIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D5", "=MINIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D6", "=AVERAGEIFS(B1:B5,A1:A4,\">0\")"));
+  REQUIRE(t.Set("D7", "=MAXIFS(B1:B5,A1:E1,\">0\")"));
+  REQUIRE(t.Set("D8", "=MAXIFS(B1:B5,A1:A5,\">0\")"));
+  t.d.Recalc();
+  CHECK(std::fabs(t.N("D1") - 100.0 / 3) < 1e-9);
+  CHECK(t.N("D2") == 30);
+  CHECK(std::fabs(t.N("D3") - 100.0 / 3) < 1e-9);
+  CHECK(t.T("D4") == "#VALUE!");
+  CHECK(t.T("D5") == "#VALUE!");
+  CHECK(t.T("D6") == "#VALUE!");
+  CHECK(t.T("D7") == "#VALUE!");
+  CHECK(t.N("D8") == 50);
+}
+
+TEST_CASE("feature walk f6-11: SWITCH stops at a case value that is an error and spills over an array of case values (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "5"));
+  REQUIRE(t.Set("A2", "=1/0"));
+  REQUIRE(t.Set("A3", "3"));
+  REQUIRE(t.Set("C1", "=SWITCH(A1,A2,\"x\",5,\"y\")"));
+  REQUIRE(t.Set("C2", "=SWITCH(1,NA(),\"a\",1,\"b\")"));
+  REQUIRE(t.Set("C3", "=SWITCH(A1,A2,\"x\")"));
+  REQUIRE(t.Set("C4", "=SWITCH(1,1,\"a\",NA(),\"b\")"));  // a match before the error: the error doesn't matter
+  REQUIRE(t.Set("E1", "=SWITCH(\"a\",{\"b\",\"a\"},1,0)"));
+  REQUIRE(t.Set("E3", "=SWITCH(A1,A2:A3,\"x\",\"d\")"));
+  t.d.Recalc();
+  CHECK(t.T("C1") == "#DIV/0!");
+  CHECK(t.T("C2") == "#N/A");
+  CHECK(t.T("C3") == "#DIV/0!");
+  CHECK(t.T("C4") == "a");
+  CHECK(t.N("E1") == 0);
+  CHECK(t.N("F1") == 1);
+  CHECK(t.T("E3") == "#DIV/0!");
+  CHECK(t.T("E4") == "d");
+}
+
+TEST_CASE("feature walk f6-18: an array function given one error value is that error, a reference to an error cell is stacked (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "a"));
+  REQUIRE(t.Set("A2", "b"));
+  REQUIRE(t.Set("A3", "c"));
+  REQUIRE(t.Set("B1", "1"));
+  REQUIRE(t.Set("B2", "=1/0"));
+  REQUIRE(t.Set("B3", "3"));
+  REQUIRE(t.Set("D1", "=VSTACK(A1:A3,NA())"));
+  REQUIRE(t.Set("F1", "=HSTACK(A1:A3,NA())"));
+  REQUIRE(t.Set("H1", "=HSTACK(A1:A3,XLOOKUP(\"q\",A1:A3,B1:B3))"));
+  REQUIRE(t.Set("J1", "=HSTACK(A1:A3,FILTER(B1:B3,B1:B3>100,\"\"))"));
+  REQUIRE(t.Set("L1", "=EXPAND(NA(),2,2)"));
+  REQUIRE(t.Set("N1", "=WRAPROWS(VSTACK(1,NA(),3),2)"));
+  REQUIRE(t.Set("P1", "=HSTACK(A1:A3,B2)"));
+  t.d.Recalc();
+  CHECK(t.T("D1") == "#N/A");
+  CHECK(t.V("D2").IsEmpty());
+  CHECK(t.T("F1") == "#N/A");
+  CHECK(t.V("G1").IsEmpty());
+  CHECK(t.T("H1") == "#N/A");
+  CHECK(t.T("J1") == "#DIV/0!");
+  CHECK(t.T("L1") == "#N/A");
+  CHECK(t.V("M1").IsEmpty());
+  CHECK(t.T("N1") == "#N/A");
+  CHECK(t.V("O1").IsEmpty());
+  CHECK(t.T("P1") == "a");
+  CHECK(t.T("Q1") == "#DIV/0!");
+}
+
+TEST_CASE("feature walk f6-8: HYPGEOM.DIST of a count the draw can't hold is 0 or 1, not #NUM! (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "=HYPGEOM.DIST(11,10,20,50,TRUE)"));
+  REQUIRE(t.Set("A2", "=HYPGEOM.DIST(11,10,20,50,FALSE)"));
+  REQUIRE(t.Set("A3", "=HYPGEOMDIST(11,10,20,50)"));
+  REQUIRE(t.Set("A4", "=HYPGEOM.DIST(5,10,3,50,TRUE)"));
+  REQUIRE(t.Set("A5", "=HYPGEOM.DIST(2,45,20,50,TRUE)"));
+  REQUIRE(t.Set("A6", "=HYPGEOM.DIST(-1,10,20,50,TRUE)"));
+  REQUIRE(t.Set("A7", "=HYPGEOM.DIST(3,10,20,50,TRUE)"));
+  t.d.Recalc();
+  CHECK(t.N("A1") == 1);
+  CHECK(t.N("A2") == 0);
+  CHECK(t.N("A3") == 0);
+  CHECK(t.N("A4") == 1);
+  CHECK(t.N("A5") == 0);
+  CHECK(t.T("A6") == "#NUM!");
+  CHECK(t.N("A7") > 0.1);
+  CHECK(t.N("A7") < 0.5);
+}
+
+TEST_CASE("feature walk f6-9: XLOOKUP over one cell returns the whole one-dimensional return array (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  const char* rows[3][3] = {{"1", "10", "x"}, {"2", "20", "y"}, {"3", "30", "z"}};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) REQUIRE(t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]));
+  }
+  REQUIRE(t.Set("E1", "=XLOOKUP(\"x\",C1,A1:A3)"));
+  REQUIRE(t.Set("F1", "=XLOOKUP(1,A1,B1:B3)"));
+  REQUIRE(t.Set("G1", "=XLOOKUP(1,A1,{5,6})"));
+  REQUIRE(t.Set("G5", "=XLOOKUP(\"x\",C1,A1:B3)"));
+  REQUIRE(t.Set("G6", "=XLOOKUP(\"q\",C1,A1:A3,\"none\")"));
+  REQUIRE(t.Set("G7", "=COUNTIF(XLOOKUP(\"x\",C1,A1:A3),\">1\")"));
+  t.d.Recalc();
+  CHECK(t.N("E1") == 1);
+  CHECK(t.N("E2") == 2);
+  CHECK(t.N("E3") == 3);
+  CHECK(t.N("F3") == 30);
+  CHECK(t.N("G1") == 5);
+  CHECK(t.N("H1") == 6);
+  CHECK(t.T("G5") == "#VALUE!");
+  CHECK(t.T("G6") == "none");
+  CHECK(t.N("G7") == 2);
+}
+
+TEST_CASE("feature walk f6-16: statistics whose spread overflows are errors, not 0; a median of two huge values is that value (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("A1", "1E+300"));
+  REQUIRE(t.Set("A2", "2"));
+  REQUIRE(t.Set("A3", "3"));
+  REQUIRE(t.Set("A4", "9E+307"));  // (typed 1E+308 is text, past Excel's numbers; two 9E+307 overflow their sum)
+  REQUIRE(t.Set("B4", "9E+307"));
+  REQUIRE(t.Set("C1", "=CORREL({1,2,1E+300},{1,2,3})"));
+  REQUIRE(t.Set("C2", "=SKEW(A1:A3)"));
+  REQUIRE(t.Set("C3", "=KURT(A1:A3,1,2)"));
+  REQUIRE(t.Set("C4", "=MEDIAN(A4:B4)"));
+  REQUIRE(t.Set("C5", "=MEDIAN(1,3)"));
+  t.d.Recalc();
+  CHECK(t.T("C1") == "#NUM!");
+  CHECK(t.T("C2") == "#DIV/0!");
+  CHECK(t.T("C3") == "#DIV/0!");
+  CHECK(t.N("C4") == 9e307);
+  CHECK(t.N("C5") == 2);
+}
+
+TEST_CASE("feature walk f6-15: MAP pairs its arrays by position, #N/A where one has no element, a constant beside them is #VALUE! (Excel 16, measured 2026-12-10)") {
+  yctest::Doc t;
+  int v = 1;
+  for (const char* r : {"1", "2", "3"}) {
+    for (const char* c : {"A", "B", "C"}) REQUIRE(t.Set((std::string(c) + r).c_str(), std::to_string(v++)));
+  }
+  REQUIRE(t.Set("E1", "=MAP(A1:A3,B1,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("G1", "=MAP(A1:A3,5,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("E5", "=MAP(A1:A3,B1:B2,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("G5", "=MAP(A1:B1,A1:A2,LAMBDA(a,b,a+b))"));
+  REQUIRE(t.Set("E9", "=MAP(A1:A3,B1:C1,LAMBDA(a,b,IFERROR(a+b,\"x\")))"));
+  REQUIRE(t.Set("I1", "=MAP(A1:C1,LAMBDA(a,a*2))"));
+  REQUIRE(t.Set("I5", "=SCAN(0,A1:C3,LAMBDA(a,v,{1,2}))"));
+  REQUIRE(t.Set("I9", "=MAKEARRAY(2.7,1,LAMBDA(r,c,r))"));
+  REQUIRE(t.Set("I12", "=MAKEARRAY(2,1,LAMBDA(r,c,r))"));
+  t.d.Recalc();
+  CHECK(t.T("I5") == "#CALC!");
+  CHECK(t.V("J5").IsEmpty());
+  CHECK(t.T("I9") == "#VALUE!");
+  CHECK(t.N("I13") == 2);
+  CHECK(t.N("E1") == 3);
+  CHECK(t.T("E2") == "#N/A");
+  CHECK(t.T("E3") == "#N/A");
+  CHECK(t.T("G1") == "#VALUE!");
+  CHECK(t.N("E5") == 3);
+  CHECK(t.N("E6") == 9);
+  CHECK(t.T("E7") == "#N/A");
+  CHECK(t.N("G5") == 2);
+  CHECK(t.T("H5") == "#N/A");
+  CHECK(t.T("G6") == "#N/A");
+  CHECK(t.T("H6") == "#N/A");
+  CHECK(t.N("E9") == 3);
+  CHECK(t.T("F9") == "#N/A");  // not called: no "x"
+  CHECK(t.N("K1") == 6);
 }

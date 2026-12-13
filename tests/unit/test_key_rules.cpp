@@ -159,6 +159,33 @@ TEST_CASE("table: a date, percent or number typed into a header is the text its 
   CHECK(t.T("C1") == "12.50%");
 }
 
+TEST_CASE("table: a number, logical or error typed into the totals row is the text it shows") {
+  // Excel 16, measured 2026-12-08 (key_diff seed 7946): 7 typed into a totals row is the text "7", 1,000 is "1,000"
+  // in #,##0, TRUE and #N/A are texts; a formula stays a formula
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  t.Set("A7", "=1");  // a formula under the table: its totals row
+  REQUIRE(t.d.TableAt(t.sheet(), 6, 0));
+  REQUIRE(t.d.TableAt(t.sheet(), 6, 0)->totals);
+  t.Set("B7", "7");
+  t.Set("C7", "1,000");
+  t.Set("D7", "TRUE");
+  t.Set("A7", "#N/A");
+  CHECK(t.V("B7").IsString());
+  CHECK(t.T("B7") == "7");
+  CHECK(t.V("C7").IsString());
+  CHECK(t.T("C7") == "1,000");
+  CHECK(t.V("D7").IsString());
+  CHECK(t.T("D7") == "TRUE");
+  CHECK(t.V("A7").IsString());
+  t.Set("B7", "=1+1");
+  CHECK(t.V("B7").IsNumber());
+  // a data row's entry stays a number
+  t.Set("B3", "7");
+  CHECK(t.V("B3").IsNumber());
+}
+
 TEST_CASE("table: a calculated column goes on past a cell typed over") {
   yctest::Doc t;
   List(t);
@@ -261,4 +288,44 @@ TEST_CASE("validation: spaces before an item of a typed list don't count") {
   CHECK(ok(" AAPL"));
   CHECK_FALSE(ok("TSM"));  // (a space after it counts)
   CHECK_FALSE(ok("msft"));
+}
+
+TEST_CASE("validation: a limit that refers to an empty cell is skipped, a text limit fails Between (Excel 16, measured 2026-12-10; feature walk f3-7)") {
+  yctest::Doc t;
+  REQUIRE(t.Set("D1", "5"));
+  REQUIRE(t.Set("C3", "=\"\""));
+  auto rule = [](yc::model::DvType type, yc::model::CmpOp op, const char* f1, const char* f2) {
+    yc::model::DvRule d;
+    d.type = type;
+    d.op = op;
+    d.formula1 = f1;
+    d.formula2 = f2;
+    d.ranges = {yctest::Doc::Range("A1:A4")};
+    return d;
+  };
+  auto ok = [&](const yc::model::DvRule& d, const char* v) {
+    std::string err;
+    return yc::engine::ValidateInput(t.d.wb(), t.sheet(), 0, 0, v, d, &err);
+  };
+  using yc::model::CmpOp;
+  using yc::model::DvType;
+  const auto less_empty = rule(DvType::WholeNumber, CmpOp::Less, "=$C$1", "");
+  CHECK(ok(less_empty, "1"));
+  CHECK(ok(less_empty, "-5"));
+  CHECK_FALSE(ok(less_empty, "0.5"));  // the type is still checked
+  CHECK_FALSE(ok(less_empty, "abc"));
+  const auto between = rule(DvType::Decimal, CmpOp::Between, "=$C$1", "=$D$1");
+  CHECK(ok(between, "-5"));
+  CHECK(ok(between, "99"));
+  CHECK(ok(rule(DvType::WholeNumber, CmpOp::Equal, "=$C$1", ""), "3"));
+  CHECK(ok(rule(DvType::TextLength, CmpOp::LessEqual, "=$C$1", ""), "abc"));
+  // a limit holding 0 is 0
+  REQUIRE(t.Set("C2", "0"));
+  CHECK_FALSE(ok(rule(DvType::WholeNumber, CmpOp::Less, "=$C$2", ""), "1"));
+  // ="" as a limit: Between fails every value, Not Between passes it
+  CHECK_FALSE(ok(rule(DvType::Date, CmpOp::Between, "=$C$3", "=$D$1"), "2026/1/5"));
+  CHECK(ok(rule(DvType::Date, CmpOp::NotBetween, "=$C$3", "=$D$1"), "2026/1/5"));
+  // limits that hold values work as before
+  CHECK(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "3"));
+  CHECK_FALSE(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "7"));
 }

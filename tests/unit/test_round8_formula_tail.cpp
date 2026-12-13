@@ -164,11 +164,17 @@ TEST_CASE("Round8 formula tail: CELL(\"address\") of another sheet names the wor
   t.d.RenameSheet(t.sheet(), "Sheet1");
   t.d.AddSheet("Other");
   t.d.AddSheet("My Sheet");
-  CHECK(t.Eval("CELL(\"address\",Other!B2)") == "[Book]Other!$B$2");
-  CHECK(t.Eval("CELL(\"address\",'My Sheet'!C3)") == "'[Book]My Sheet'!$C$3");
+  // Excel 16 (measured 2026-12-10): an unsaved workbook is named Book1 there, and CELL("filename") is empty until a
+  // save; after it the folder and the file name (feature walks f6-17, f9-20)
+  CHECK(t.Eval("CELL(\"address\",Other!B2)") == "[Book1]Other!$B$2");
+  CHECK(t.Eval("CELL(\"address\",'My Sheet'!C3)") == "'[Book1]My Sheet'!$C$3");
   CHECK(t.Eval("CELL(\"address\",B2)") == "$B$2");
   CHECK(t.Eval("CELL(\"address\",Sheet1!B2)") == "$B$2");
-  CHECK(t.Eval("CELL(\"filename\",Other!B2)") == "[Book]Other");  // the same workbook part
+  CHECK(t.Eval("CELL(\"filename\",Other!B2)") == "");
+  CHECK(t.Eval("CELL(\"filename\")") == "");
+  t.d.wb_mut().path = "D:\\Data\\prices.ycg";
+  CHECK(t.Eval("CELL(\"filename\",Other!B2)") == "D:\\Data\\[prices.ycg]Other");
+  CHECK(t.Eval("CELL(\"address\",Other!B2)") == "[prices.ycg]Other!$B$2");
 }
 
 TEST_CASE("Round8 formula tail: names that read as R1C1 references are refused outside LET and LAMBDA") {

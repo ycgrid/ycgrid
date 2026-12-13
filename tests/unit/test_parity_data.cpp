@@ -1202,4 +1202,369 @@ TEST_CASE("Replace stops at the first cell its new text makes a formula it can't
   CHECK(t.F("B1") == "=1+9");
   CHECK(t.T("C1") == "1");  // after it: as it was
   CHECK(t.T("A2") == "1");
+  // by columns, A2 comes before B1 (measured 2026-12-06, data_diff seed 914: 10 by =1 changed A4 and stopped at B1's
+  // 10a)
+  yctest::Doc u;
+  u.Set("B1", "10a");
+  u.Set("A4", "10");
+  u.Set("D4", "10");
+  CHECK(u.d.Replace(u.sheet(), R("A1:D5"), "10", "=1", false, false, nullptr, nullptr, false) == 1);
+  CHECK(u.F("A4") == "=1");
+  CHECK(u.T("B1") == "10a");
+  CHECK(u.T("D4") == "10");
+}
+
+TEST_CASE("A table keeps the sheet's filter buttons as it grows down, then across") {
+  // key_diff seed 7943: a formula typed under a table (its totals row), then one beside it: the AutoFilter its buttons
+  // are had kept the table's first columns, so it was no longer the table's and Python read AutoFilterMode True (Excel
+  // 16: False)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* h[] = {"Name", "Qty", "Price", "Total"};
+  for (int c = 0; c < 4; ++c) {
+    t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), h[c]);
+    for (int r = 2; r <= 6; ++r) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), std::to_string(r * 10 + c));
+  }
+  const uint32_t t1 = t.d.AddTable(sh, R("A1:D6"), true, "");
+  REQUIRE(t1);
+  REQUIRE(engine::TableOwnsSheetFilter(*t.d.S(sh), *t.d.TableById(sh, t1)));
+  t.Set("A7", "=B3");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.TableById(sh, t1)->range == R("A1:D7"));
+  REQUIRE(t.d.TableById(sh, t1)->totals);
+  t.Set("E2", "=SUM(7:7)");
+  t.d.GrowDeferredTables();
+  REQUIRE(t.d.TableById(sh, t1)->range == R("A1:E7"));
+  CHECK(engine::TableOwnsSheetFilter(*t.d.S(sh), *t.d.TableById(sh, t1)));
+  CHECK(t.d.S(sh)->autofilter->range.c1 == 4);
+}
+
+TEST_CASE("A filter given by its cells ends at the sheet's last cell") {
+  // Excel 16, measured 2026-12-08 on fresh sheets (data_diff seed 930): H and 20, 1, 12, 3, 7, 0, 5 in A1:A8, then
+  // Range("A1:A11").AutoFilter 1, ">4": AutoFilter.Range is A1:A8 and rows 9:11 stay shown; with C10 filled it is A1:A10
+  // and row 10 is hidden; with A12 written and cleared (the last cell kept) A1:A11, rows 10:11 hidden
+  auto run = [](const char* extra, bool clear_a12) {
+    auto t = std::make_unique<yctest::Doc>();
+    const uint32_t sh = t->sheet();
+    const char* v[] = {"H", "20", "1", "12", "3", "7", "0", "5"};
+    for (int i = 0; i < 8; ++i) t->Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+    if (*extra) t->Set(extra, "1");
+    if (clear_a12) {
+      t->Set("A12", "1");
+      t->d.ClearContents(sh, R("A12"));
+    }
+    REQUIRE(t->d.SetAutoFilter(sh, R("A1:A11")));
+    model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 1;
+    fc.values = {"20", "12", "7", "5"};
+    fc.blanks = false;
+    t->d.SetFilterColumn(sh, fc);
+    return t;
+  };
+  {
+    auto t = run("", false);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A8"));
+    CHECK(s.rows->IsHidden(2));
+    CHECK_FALSE(s.rows->IsHidden(8));
+    CHECK_FALSE(s.rows->IsHidden(9));
+    CHECK_FALSE(s.rows->IsHidden(10));
+  }
+  {
+    auto t = run("C10", false);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A10"));
+    CHECK(s.rows->IsHidden(8));
+    CHECK(s.rows->IsHidden(9));  // A10 is blank: tested, though C10 holds something
+    CHECK_FALSE(s.rows->IsHidden(10));
+  }
+  {
+    auto t = run("", true);
+    const model::Sheet& s = *t->d.S(t->sheet());
+    CHECK(s.autofilter->range == R("A1:A11"));
+    CHECK(s.rows->IsHidden(9));
+    CHECK(s.rows->IsHidden(10));
+  }
+}
+
+TEST_CASE("Fill Down of whole rows under a filter takes the hidden source row's height") {
+  // Excel 16, measured 2026-12-08 (data_diff seed 930): Name / Qty list in A1:B6, Qty filtered to > 15, Fill Down over
+  // rows 2:3 copies row 2 into row 3 and hides row 3 as row 2 is; over A2:B3 row 3 stays shown
+  for (const bool whole : {true, false}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "s" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string((r - 1) * 10));
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, R("A1:B6")));
+    model::FilterColumn fc;
+    fc.field = 1;
+    fc.kind = 1;
+    fc.values = {"20", "30", "40", "50"};
+    t.d.SetFilterColumn(sh, fc);
+    REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+    t.d.ui_fill = true;
+    REQUIRE(t.d.FillDownShown(sh, whole ? Rect{1, 0, 2, yc::core::kMaxCols - 1} : R("A2:B3")));
+    t.d.ui_fill = false;
+    INFO(whole);
+    CHECK(t.N("B3") == 10);
+    CHECK(t.d.S(sh)->rows->IsHidden(2) == whole);
+  }
+}
+
+TEST_CASE("An Advanced Filter in place ends at the sheet's last cell") {
+  // Excel 16, measured 2026-12-08 on a fresh sheet (data_diff seed 930): over data to row 8, Range("A1:A11")
+  // .AdvancedFilter in place with H > 4 left rows 9:11 shown; here Sym = AAPL over A1:B5 with data to row 3
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Sym");
+  t.Set("B1", "Qty");
+  t.Set("A2", "MSFT");
+  t.Set("B2", "20");
+  t.Set("A3", "AAPL");
+  t.Set("B3", "10");
+  t.Set("E1", "Sym");
+  t.Set("E2", "AAPL");
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, R("A1:B5"), sh, R("E1:E2"), false, sh, Rect{}, false, &err));
+  CHECK(t.d.S(sh)->rows->IsHidden(1));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(2));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(4));
+}
+
+TEST_CASE("A filter's equality criterion matches a number's shown text without its padding") {
+  // Excel 16, measured 2026-12-08 (data_diff seed 929): $5 typed shows "$5 " in $#,##0_);[Red]($#,##0); "=$5", "$5" and
+  // "=$5 " keep its row, "=5" and "=$5.00" don't; YCGrid compared the padded text and hid it every time
+  const yc::core::Value five = yc::core::Value::Number(5);
+  CHECK(yc::engine::MatchCriterion("=$5", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("$5", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("=$5 ", five, "$5 "));
+  CHECK_FALSE(yc::engine::MatchCriterion("=5", five, "$5 "));
+  CHECK_FALSE(yc::engine::MatchCriterion("=$5.00", five, "$5 "));
+  CHECK(yc::engine::MatchCriterion("=$1,000", yc::core::Value::Number(1000), "$1,000 "));
+}
+
+TEST_CASE("feature walk f3-2: a filter compares a cell's text and its criterion without the spaces around them") {
+  // Excel 16, measured 2026-12-10 (data_diff, fresh instance): =a and the value a show "a ", "a  " and " a"; =AAPL shows
+  // "AAPL "; =x y shows "x y "; =? shows "a "; >a hides "a "; <>a hides all four; =a? shows "ab" and not "a "
+  using yc::core::Value;
+  using yc::engine::MatchCriterion;
+  auto s = [](const char* x) { return Value::String(x); };
+  for (const char* cell : {"a ", "a", "a  ", " a"}) {
+    INFO(cell);
+    CHECK(MatchCriterion("=a", s(cell), cell));
+    CHECK(MatchCriterion("a", s(cell), cell));
+    CHECK(MatchCriterion("=a ", s(cell), cell));
+    CHECK(MatchCriterion("=?", s(cell), cell));
+    CHECK(MatchCriterion("*a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("<>a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion(">a", s(cell), cell));
+    CHECK_FALSE(MatchCriterion("=a?", s(cell), cell));
+  }
+  CHECK(MatchCriterion("=AAPL", s("AAPL "), "AAPL "));
+  CHECK(MatchCriterion("=x y", s("x y "), "x y "));
+  CHECK_FALSE(MatchCriterion("=xy", s("x y "), "x y "));
+  CHECK(MatchCriterion("=a?", s("ab"), "ab"));
+  // the value list too: Array("AAPL") shows "AAPL ", Array("10 ") shows the text "10 "
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "H");
+  t.Set("A2", "AAPL ");
+  t.Set("A3", "b");
+  t.Set("A4", " AAPL");
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"AAPL"};
+  t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:A4"), true);
+  t.d.SetFilterColumn(sh, fc);
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(3));
+}
+
+TEST_CASE("feature walk f10-16: Insert Cut Cells asks every part first, and a refused one changes nothing") {
+  // a Shift+drag of A2:B2 below A5 in an AutoFilter list: the insertion in the filtered range is refused, and the cut
+  // cells were moved over row 5 and their row closed up anyway, "E 45" lost under the message
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* names[] = {"Sym", "A", "B", "C", "D", "E", "F"};
+  for (int i = 0; i < 7; ++i) {
+    t.Set(("A" + std::to_string(i + 1)).c_str(), names[i]);
+    if (i) t.Set(("B" + std::to_string(i + 1)).c_str(), std::to_string(i * 10 - 5));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:B7")));
+  const auto r = yctest::Doc::Range("A2:B2");
+  const bool refused = t.d.RefuseInsertCells(sh, yctest::Doc::Range("A6:B6"), true);
+  const bool done = t.d.InsertClipAt(sh, 3, yctest::Doc::Range("A6:B6"), sh, r, true, yc::engine::ClipData{});
+  CHECK(done == !refused);
+  std::vector<std::string> got;
+  for (int i = 2; i <= 7; ++i) got.push_back(t.T(("A" + std::to_string(i)).c_str()));
+  std::sort(got.begin(), got.end());
+  CHECK(got == std::vector<std::string>{"A", "B", "C", "D", "E", "F"});
+  if (!done) CHECK(t.T("A6") == "E");
+}
+
+TEST_CASE("feature walk f9-36: a copy or a cut onto a cell with a note takes its note away when the source has none") {
+  // Excel 16, measured 2026-12-10: Range("E1").Copy / Cut Destination:=D1 leaves no note on D1; a source note replaces it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto has_note = [&](uint32_t r, uint32_t c) { return t.d.S(sh)->notes->count((uint64_t{r} << 16) | c) != 0; };
+  t.d.SetNote(sh, 0, 3, "me", "dd");
+  t.Set("D1", "4");
+  t.Set("E1", "1");
+  yc::engine::ClipData clip = t.d.Copy(sh, yctest::Doc::Range("E1"));
+  clip.carry_notes = true;  // the clipboard's copy
+  t.d.Paste(sh, 0, 3, clip);
+  CHECK(t.N("D1") == 1);
+  CHECK_FALSE(has_note(0, 3));
+  t.d.SetNote(sh, 1, 3, "me", "dd");  // D2
+  t.Set("E2", "2");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E2"), sh, 1, 3));
+  CHECK(t.N("D2") == 2);
+  CHECK_FALSE(has_note(1, 3));
+  t.d.SetNote(sh, 2, 4, "me", "ee");  // E3's own note goes with it
+  t.d.SetNote(sh, 2, 3, "me", "dd");
+  t.Set("E3", "3");
+  REQUIRE(t.d.MoveCells(sh, yctest::Doc::Range("E3"), sh, 2, 3));
+  REQUIRE(has_note(2, 3));
+  CHECK(t.d.S(sh)->notes->at((uint64_t{2} << 16) | 3).text == "ee");
+}
+
+TEST_CASE("feature walk f2-28: cells deleted to the left in a filtered table take its columns once") {
+  // Excel 16, measured 2026-12-10: B2:C6 of a table A1:E6 filtered on h2 > 2, deleted to the left, deletes columns h2
+  // and h3: the table is A1:C6 with h1, h4 and the formula column
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      if (*rows[i][j]) t.Set((std::string(1, static_cast<char>('A' + j)) + std::to_string(i + 1)).c_str(), rows[i][j]);
+    }
+    if (i) t.Set(("E" + std::to_string(i + 1)).c_str(), "=B" + std::to_string(i + 1) + "*2");
+  }
+  std::string err;
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:E6"), true, "", &err);
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">2";
+  t.d.SetFilterColumn(sh, fc);  // the first table's buttons are the sheet's
+  REQUIRE(t.d.S(sh)->rows->IsHidden(2));
+  t.d.DeleteCellsShown(sh, yctest::Doc::Range("B2:C6"), false);
+  const yc::model::Table* tb = t.d.TableById(sh, id);
+  REQUIRE(tb);
+  CHECK(tb->range == yctest::Doc::Range("A1:C6"));
+  CHECK(t.T("B1") == "h4");
+  CHECK(t.T("B2") == "x");
+}
+
+TEST_CASE("feature walk f2-22: a dynamic array copied or filled with its anchor spills again where it lands") {
+  // Excel 16, measured 2026-12-10: I2:I4 of =SEQUENCE(3) copied to K2 is =SEQUENCE(3) spilling 1, 2, 3; filled down
+  // over I2:I7 by copying, I5 spills and I6:I7 hold nothing of their own. The spilled values went as constants: K2 and
+  // I5 showed #SPILL!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("I2", "=SEQUENCE(3)"));
+  t.d.Recalc();
+  REQUIRE(t.N("I4") == 3);
+  yc::engine::ClipData clip = t.d.Copy(sh, yctest::Doc::Range("I2:I4"));
+  t.d.Paste(sh, 1, 10, clip);  // K2
+  t.d.Recalc();
+  CHECK(t.F("K2") == "=SEQUENCE(3)");
+  CHECK(t.N("K3") == 2);
+  CHECK(t.N("K4") == 3);
+  CHECK(t.d.S(sh)->GetFormula(2, 10) == 0);
+  yc::engine::ClipData part = t.d.Copy(sh, yctest::Doc::Range("I3:I4"));  // without the anchor: values
+  t.d.Paste(sh, 1, 12, part);  // M2
+  t.d.Recalc();
+  CHECK(t.N("M2") == 2);
+  CHECK(t.N("M3") == 3);
+  for (const int type : {1, 0}) {  // the fill handle: Copy Cells and the default fill
+    INFO(type);
+    yctest::Doc u;
+    REQUIRE(u.Set("I2", "=SEQUENCE(3)"));
+    u.d.Recalc();
+    u.d.AutoFill(u.sheet(), yctest::Doc::Range("I2:I4"), yctest::Doc::Range("I2:I7"), type);
+    u.d.Recalc();
+    CHECK(u.F("I5") == "=SEQUENCE(3)");
+    CHECK(u.N("I6") == 2);
+    CHECK(u.N("I7") == 3);
+  }
+}
+
+TEST_CASE("feature walk f2-26: Sort and Remove Duplicates over a dynamic array's spill change nothing") {
+  // Excel 16, measured 2026-12-10: both raise "You can't change part of an array."; YCGrid sorted the spilled values
+  // into constants and the formula was gone
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("I2", "=SEQUENCE(3)"));
+  for (const char* a : {"H2", "H3", "H4"}) t.Set(a, std::string(1, a[1]));
+  t.d.Recalc();
+  const uint32_t b0 = t.d.protect_blocks();
+  t.d.Sort(sh, yctest::Doc::Range("H2:I4"), {yc::engine::SortKey{7, true}}, false);
+  CHECK(t.F("I2") == "=SEQUENCE(3)");
+  CHECK(t.N("H2") == 2);
+  t.Set("H1", "k");
+  t.Set("I1", "v");
+  t.Set("H4", "2");
+  CHECK(t.d.RemoveDuplicates(sh, yctest::Doc::Range("H1:I4"), {7}, true) == 0);
+  CHECK(t.F("I2") == "=SEQUENCE(3)");
+  CHECK(t.N("H4") == 2);
+  CHECK(t.d.protect_blocks() > b0);
+}
+
+TEST_CASE("feature walk f4-1: what a person formats on a filtered list leaves its hidden columns alone") {
+  // Excel 16, measured 2026-12-10 through ExecuteMso: A1:D6 filtered (row 2 hidden), column C hidden, the ribbon's
+  // formats over B2:D6 reach B3:B6 and D3:D6; with every selected column hidden, the whole selection
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r)).c_str(), r == 1 ? "h" : std::to_string(r * 10 + c));
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:D6")));
+  yc::model::FilterColumn fc;
+  fc.field = 1;
+  fc.kind = 2;
+  fc.crit1 = ">25";
+  t.d.SetFilterColumn(sh, fc);
+  REQUIRE(t.d.S(sh)->rows->IsHidden(1));
+  t.d.HideCols(sh, 2, 2, true);
+  const auto runs = yc::engine::FilterVisibleCells(*t.d.S(sh), {yctest::Doc::Range("B2:D6")});
+  CHECK(runs == std::vector<yc::core::Rect>{yctest::Doc::Range("B3:B6"), yctest::Doc::Range("D3:D6")});
+  t.d.HideCols(sh, 1, 3, true);  // every selected column hidden: the selection itself
+  CHECK(yc::engine::FilterVisibleCells(*t.d.S(sh), {yctest::Doc::Range("B2:C6")}) == std::vector<yc::core::Rect>{yctest::Doc::Range("B2:C6")});
+}
+
+TEST_CASE("feature walks f8-4, f1-20: Remove Duplicates on a filtered list shrinks the filter and filters again") {
+  // Excel 16, measured 2026-12-10: Sym/Qty x 1, y 2, x 1, z 3, x 4 filtered on x; Remove Duplicates by Sym leaves x, y, z,
+  // the filter's range A1:B4, rows 3 and 4 (y, z) hidden and row 2 shown
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[][2] = {{"Sym", "Qty"}, {"x", "1"}, {"y", "2"}, {"x", "1"}, {"z", "3"}, {"x", "4"}};
+  for (int i = 0; i < 6; ++i) {
+    t.Set(("A" + std::to_string(i + 1)).c_str(), rows[i][0]);
+    t.Set(("B" + std::to_string(i + 1)).c_str(), rows[i][1]);
+  }
+  REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:B6")));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"x"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  REQUIRE(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.RemoveDuplicates(sh, yctest::Doc::Range("A1:B6"), {0}, true) == 2);
+  CHECK(t.d.S(sh)->autofilter->range == yctest::Doc::Range("A1:B4"));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1));
+  CHECK(t.d.S(sh)->rows->IsHidden(2));
+  CHECK(t.d.S(sh)->rows->IsHidden(3));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(4));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(5));
 }

@@ -232,3 +232,38 @@ TEST_CASE("xlsx coverage: a formula keeps its own format, not its references', w
   CHECK(d->wb().styles->Str(StyleAt(*d, s2, 0, 0).numfmt) == "[Red]0.0;[Blue]-0.0");
   CHECK(d->GetValue(s2, 5, 5).number() == 15);
 }
+
+TEST_CASE("finder f19-20: an encrypted workbook isn't written as an unencrypted .xlsx") {
+  yctest::Doc t;
+  t.Set("A1", "secret");
+  yc::model::Workbook wb = t.d.wb();
+  wb.open_password = "pw";
+  const auto path = std::filesystem::temp_directory_path() / "yc_f19_20.xlsx";
+  std::filesystem::remove(path);
+  std::string err;
+  CHECK_FALSE(io::ExportXlsx(wb, path.wstring(), &err));
+  CHECK_FALSE(err.empty());
+  CHECK_FALSE(std::filesystem::exists(path));
+}
+
+TEST_CASE("finder f19-19: a sheet grown past row 1,048,576 isn't written as an .xlsx Excel can't open") {
+  yctest::Doc t;
+  t.Set("A1", "x");
+  t.Set("A1048576", "last");
+  t.d.InsertRows(t.sheet(), 0, 1);
+  REQUIRE(t.d.S(t.sheet())->used.r1 >= 1048576u);
+  const auto path = std::filesystem::temp_directory_path() / "yc_f19_19.xlsx";
+  std::filesystem::remove(path);
+  std::string err;
+  CHECK_FALSE(io::ExportXlsx(t.d.wb(), path.wstring(), &err));
+  CHECK_FALSE(err.empty());
+}
+
+TEST_CASE("finder f25-8: an .xlsx keeps its calculation mode") {
+  yctest::Doc t;
+  t.Set("A1", "1");
+  yc::model::Workbook wb = t.d.wb();
+  wb.calc_mode = 1;
+  const auto back = Reopen(wb);
+  CHECK(back->wb().calc_mode == 1);
+}

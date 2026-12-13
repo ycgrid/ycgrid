@@ -125,6 +125,7 @@ EV FSheet(Evaluator& ev, const Node& call) {
   const EV e = ev.Eval(call.kids[0]);
   if (e.k == EV::K::Range) return Num(ev.host().SheetIndex(e.r.sheet));
   const Value v = ev.ToScalar(e);
+  if (v.IsError() && v.error() == Err::Ref) return Er(Err::Ref);  // a reference to no sheet (Excel 16, measured; f11-19)
   if (v.IsString()) {
     const int32_t id = ev.host().FindSheet(v.str());
     if (id < 0) return Er(Err::NA);
@@ -170,9 +171,15 @@ EV FInfo(Evaluator& ev, const Node& call) {
 EV FCell(Evaluator& ev, const Node& call) {
   YC_TEXT(kind, 0);
   RangeRef r{ev.sheet(), core::Rect{ev.origin().row, ev.origin().col, ev.origin().row, ev.origin().col}};
-  if (Has(call, 1) && !ev.ArgRange(call.kids[1], &r)) return Er(Err::Value);
+  Err fail = Err::Value;
+  if (Has(call, 1) && !ev.ArgRange(call.kids[1], &r, &fail)) return Er(fail);
   const std::string k = Lower(kind);
   const uint32_t row = r.rect.r0, col = r.rect.c0;
+  // the workbook's name (Book1 until it is saved: one workbook a YCGrid) and its folder; CELL("filename") of a
+  // workbook never saved is empty text (Excel 16, measured 2026-12-10; feature walks f6-17, f9-20 read "[Book]")
+  const std::string path = ev.host().BookPath();
+  const size_t slash = path.find_last_of("\\/");
+  const std::string book = path.empty() ? std::string("Book1") : slash == std::string::npos ? path : path.substr(slash + 1);
   if (k == "row") return Num(row + 1.0);
   if (k == "col") return Num(col + 1.0);
   if (k == "address") {
@@ -181,7 +188,7 @@ EV FCell(Evaluator& ev, const Node& call) {
     const std::string a1 = core::CellA1(row, col, true, true);
     if (r.sheet == ev.sheet()) return Str(a1);
     const std::string q = core::QuoteSheetName(ev.host().SheetName(r.sheet));
-    return Str(q.front() == '\'' ? "'[Book]" + q.substr(1) + "!" + a1 : "[Book]" + q + "!" + a1);
+    return Str(q.front() == '\'' ? "'[" + book + "]" + q.substr(1) + "!" + a1 : "[" + book + "]" + q + "!" + a1);
   }
   if (k == "contents") return EV::S(ev.host().Cell(r.sheet, row, col));
   if (k == "type") {
@@ -189,7 +196,10 @@ EV FCell(Evaluator& ev, const Node& call) {
     return Str(v.IsEmpty() ? "b" : v.IsString() ? "l" : "v");
   }
   if (k == "sheetname") return Str(ev.host().SheetName(r.sheet));
-  if (k == "filename") return Str("[" + std::string("Book") + "]" + ev.host().SheetName(r.sheet));
+  if (k == "filename") {
+    if (path.empty()) return Str("");
+    return Str(path.substr(0, slash == std::string::npos ? 0 : slash + 1) + "[" + book + "]" + ev.host().SheetName(r.sheet));
+  }
   if (k == "format" || k == "color" || k == "parentheses") {
     bool color = false, parens = false;
     const std::string code = CellFormatCode(ev.host().LookOf(r.sheet, row, col).numfmt, &color, &parens);
@@ -209,7 +219,14 @@ EV FCell(Evaluator& ev, const Node& call) {
     }
   }
   if (k == "protect") return Num(ev.host().LookOf(r.sheet, row, col).locked ? 1 : 0);
-  if (k == "width") return Num(std::floor(ev.host().LookOf(r.sheet, row, col).width + 1e-9));
+  if (k == "width") {
+    // the width and whether it is the sheet's standard one, spilled (Excel 16, measured 2026-12-10: 8, TRUE; f6-17)
+    const EvalHost::CellLook look = ev.host().LookOf(r.sheet, row, col);
+    auto a = std::make_shared<Array>();
+    a->rows = 1, a->cols = 2;
+    a->v = {Value::Number(std::floor(look.width + 1e-9)), Value::Bool(look.standard_width)};
+    return EV::A(std::move(a));
+  }
   return Er(Err::Value);
 }
 

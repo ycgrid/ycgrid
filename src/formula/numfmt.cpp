@@ -638,7 +638,14 @@ std::string FormatNumber(const Section& s, double v, const core::Dec* dec, bool 
       }
       frac_blank = !zero_in_num;
     }
-    ip = whole > 0 ? std::to_string(static_cast<long long>(whole)) : std::string(frac_blank ? "0" : "");
+    // the whole part's digits from the double, as a number's are: a cast to 64 bits overflowed from 9.3E+18 and 1E+19
+    // in "# ?/?" showed -9223372036854775808 (Excel 16 shows 10000000000000000000, measured 2026-12-10; feature walk f7-12)
+    if (whole > 0) {
+      std::string wf;
+      SplitDigits(whole, 0, &ip, &wf);
+    } else {
+      ip = frac_blank ? "0" : "";
+    }
     // numerator and denominator borrow fp / ep
     fp = std::to_string(num);
     ep = std::to_string(den);
@@ -899,6 +906,26 @@ std::string ZhDateNumber(int64_t v, int width, int style) {
 // \u5343\u4e8c\u767e...), digit placeholders write every digit ("[DBNum1]0" shows 1234 as \u4e00\u4e8c\u4e09
 // \u56db); decimals are always digit by digit; [DBNum3] writes full-width digits
 std::string DbNumText(const std::string& text, int style, bool read) {
+  if (style == 3 && read) {
+    // [DBNum3]General reads the number out as [DBNum1] does, each Chinese digit written as a full-width one: 1234 is
+    // 1 thousand 2 hundred 3 ten 4 in full-width digits (Excel 16, measured 2026-12-12, finder f27-3)
+    std::string zh = DbNumText(text, 1, true), out;
+    for (size_t i = 0; i < zh.size();) {
+      bool digit = false;
+      for (int k = 0; k < 10 && !digit; ++k) {
+        const size_t n = std::char_traits<char>::length(kZhDigit1[k]);
+        if (zh.compare(i, n, kZhDigit1[k]) == 0) {
+          out += static_cast<char>(0xEF);
+          out += static_cast<char>(0xBC);
+          out += static_cast<char>(0x90 + k);
+          i += n;
+          digit = true;
+        }
+      }
+      if (!digit) out += zh[i++];
+    }
+    return out;
+  }
   if (style == 3 || !read) return ZhDigits(text, style);
   std::string out;
   size_t i = 0;
@@ -1140,6 +1167,9 @@ std::string FormatDate(const Section& s, const Value& v, bool* bad) {
         const int wd = Weekday(std::floor(p.serial)) - 1;
         if (t.lit == "zh") out += AaaDay(wd, t.n, s.lcid);  // aaa / aaaa
         else if (t.n <= 2) out += num(p.d, t.n);
+        // dddd in a Japanese, Simplified Chinese or Korean section: the day in its language (Excel 16, measured
+        // 2026-12-12: [$-411]dddd is the Japanese name, [$-804]dddd the Chinese one; finder f19-13 showed Monday)
+        else if (t.n >= 4 && (s.lcid == 0x411 || s.lcid == 0x804 || s.lcid == 0x412)) out += AaaDay(wd, t.n, s.lcid);
         else if (s.locale_zh) out += (t.n == 3 ? std::string("\351\200\261") : std::string("\346\230\237\346\234\237")) + kDayZh[wd];
         else if (t.n == 3) out += std::string(kDayEn[wd]).substr(0, 3);
         else out += kDayEn[wd];
@@ -1166,7 +1196,11 @@ std::string FormatDate(const Section& s, const Value& v, bool* bad) {
       case TK::ElapsedM: out += Pad(static_cast<int64_t>(std::floor(p.serial * 1440)), t.n); break;
       case TK::ElapsedS: out += Pad(static_cast<int64_t>(std::floor(p.serial * 86400)), t.n); break;
       case TK::AmPm:
-        if (t.ampm == 3) out += p.h < 12 ? "\344\270\212\345\215\210" : "\344\270\213\345\215\210";
+        // a Traditional Chinese or Korean section's AM/PM, A/P and am/pm all show its own markers (Excel 16, measured
+        // 2026-12-12: [$-404]h:mm AM/PM and [$-404]A/P h:mm give the Chinese afternoon marker, [$-412] the Korean one;
+        // finder f19-13 showed PM, which Taiwan's own time formats carry)
+        if (t.ampm == 3 || s.locale_zh) out += p.h < 12 ? "\344\270\212\345\215\210" : "\344\270\213\345\215\210";
+        else if (s.lcid == 0x412) out += p.h < 12 ? "\354\230\244\354\240\204" : "\354\230\244\355\233\204";
         else if (t.ampm == 2) out += p.h < 12 ? t.lit.substr(0, 1) : t.lit.substr(2, 1);  // a/p: "a" or "p"
         else out += p.h < 12 ? t.lit.substr(0, 2) : t.lit.substr(3, 2);                    // am/pm: "am" or "pm"
         break;
@@ -1316,7 +1350,46 @@ std::shared_ptr<const NumberFormat> CompileFormat(std::string_view code) {
   return f;
 }
 
-bool ValidFormatCode(std::string_view code) { return !CompileFormat(code)->bad; }
+bool ValidFormatCode(std::string_view code) {
+  // Excel 16 also refuses a code past 255 characters, two percent signs together and an E not followed by + or -
+  // (measured 2026-12-10: 0.00%% and 0E0 raise, 0.00E+00, 0.00E-0, 0.00\%, 0 "%" and %0 are taken; feature walk f7-13)
+  if (code.size() > 255) return false;
+  // [DBNum1] / [DBNum2] / [DBNum3] read a number out in Chinese: a percent, an exponent or a fraction in the same code is
+  // refused (Excel 16, measured 2026-12-12: [DBNum1]0%, [DBNum1]0.00E+00, [DBNum1]# ?/? raise, [DBNum1]0"%" and
+  // [DBNum1]0\\% are taken; finder f27-4 took them)
+  std::string lower(code);
+  for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const bool dbnum = lower.find("[dbnum") != std::string::npos;
+  for (size_t i = 0; i < code.size(); ++i) {
+    const char ch = code[i];
+    if (dbnum && (ch == '%' || ((ch == 'E' || ch == 'e') && i + 1 < code.size() && (code[i + 1] == '+' || code[i + 1] == '-')) ||
+                  (ch == '/' && i > 0 && (code[i - 1] == '?' || code[i - 1] == '#' || code[i - 1] == '0')))) {
+      return false;
+    }
+    if (ch == '"') {
+      const size_t close = code.find('"', i + 1);
+      if (close == std::string_view::npos) break;
+      i = close;
+      continue;
+    }
+    if (ch == '[') {
+      const size_t close = code.find(']', i + 1);
+      if (close == std::string_view::npos) break;
+      i = close;
+      continue;
+    }
+    if (ch == '\\' || ch == '_' || ch == '*') {  // the next character is literal (or a width, or a fill)
+      ++i;
+      continue;
+    }
+    if (ch == '%' && i + 1 < code.size() && code[i + 1] == '%') return false;
+    if ((ch == 'E' || ch == 'e') && i > 0 && (code[i - 1] == '0' || code[i - 1] == '#' || code[i - 1] == '?') && i + 1 < code.size() &&
+        (code[i + 1] == '0' || code[i + 1] == '#' || code[i + 1] == '?')) {
+      return false;
+    }
+  }
+  return !CompileFormat(code)->bad;
+}
 
 std::string FormatGeneral(double v, int max_chars) {
   if (v == 0) return "0";
@@ -1561,6 +1634,15 @@ FormatResult FormatValue(const Value& v, const NumberFormat& f, double max_chars
   const Section* s = &f.sec[0];
   bool use_sign = true;
   const bool has_cond = f.sec[0].has_cond || (nsec > 1 && f.sec[1].has_cond);
+  if (has_cond && f.sec.size() == 1 && !CondMatch(f.sec[0], d)) {
+    // one conditional section: a value its condition leaves out is shown in General, with its minus unless the
+    // condition takes every number from zero up ([>5]0 of -1234.5 is -1234.5, [=7]"seven" of 0 is 0, [<5]0.0 of 7 is
+    // 7, [>=0]0.00 of -1 is 1: Excel 16, measured 2026-12-10, feature walk f7-11; the section's own format showed them)
+    const std::string& o = f.sec[0].cond_op;
+    const bool drop = d < 0 && (o == ">" || o == ">=") && f.sec[0].cond_val <= 0;
+    r.text = FormatGeneral(drop ? -d : d);
+    return r;
+  }
   if (has_cond) {
     if (f.sec[0].has_cond && CondMatch(f.sec[0], d)) {
       s = &f.sec[0];
@@ -1653,6 +1735,22 @@ FormatResult FormatValue(const Value& v, const NumberFormat& f, double max_chars
 bool IsDateFormat(std::string_view code) {
   auto f = CompileFormat(code);
   return !f->sec.empty() && f->sec[0].is_date;
+}
+
+// a format that makes a cell a Text cell: an @ in a section and no digit, date or time in any (Excel 16, measured
+// 2026-12-10: "ID-"@, @" pcs", [Red]@, _(@_), ;;;@ and General;@ keep 00123 as typed and =1+1 as text; 0;@ and a
+// date's m/d/yyyy;@ are number formats; feature walk f7-2)
+bool IsTextFormatCode(std::string_view code) {
+  auto f = CompileFormat(code);
+  bool text = false;
+  for (const Section& s : f->sec) {
+    if (s.is_date) return false;
+    for (const FTok& t : s.t) {
+      if (t.k == TK::D0 || t.k == TK::DHash || t.k == TK::DQ) return false;
+    }
+    text = text || s.is_text;
+  }
+  return text;
 }
 
 bool IsPercentFormat(std::string_view code) {
@@ -1779,16 +1877,19 @@ int KindOfCode(std::string_view code) {
   return kNoKind;
 }
 
-// the built-in formats (and the ones YCGrid's typed input gives) that a typed entry of another kind replaces. The
-// system date and time formats stay whatever is typed (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, h:mm:ss AM/PM, m/d/yy h:mm,
-// m/d/yyyy h:mm, yyyy/m/d h:mm: Excel 16, measured 2026-12-04 by keys and Range.Formula, data_diff seed 908, 23 formats
-// times 16 entries), the others give way (d-mmm-yy, mmm-yy, mm:ss, [h]:mm:ss, hh:mm)
+// the built-in formats (and the ones YCGrid's typed input gives in their place) that a typed entry of another kind
+// replaces: US Excel's built-ins, as YCGrid writes US Excel's codes, the date and time ones too (m/d/yyyy, h:mm,
+// h:mm:ss, h:mm AM/PM, h:mm:ss AM/PM, m/d/yyyy h:mm: 12.5% typed into h:mm is 0.00%), while a custom code stays whatever
+// is typed (hh:mm, m/d/yy h:mm). Excel 16, measured 2026-12-10 with the codes set in en-US (feature walk f7-1, 13 formats
+// times 8 entries); data_diff seed 908 had set them through LCID 0, where a Taiwan Excel reads them as its own codes
+// and m/d/yyyy or h:mm is a custom one there (its built-ins are yyyy/m/d and hh:mm: docs/excel-parity-backlog.md)
 bool BuiltinReplaceable(std::string_view code) {
   static const char* const kCodes[] = {
       "0%", "0.00%", "0.00E+00", "##0.0E+0", "# ?/?", "# ??/??", "$#,##0_);($#,##0)", "$#,##0_);[Red]($#,##0)", "$#,##0.00_);($#,##0.00)",
       "$#,##0.00_);[Red]($#,##0.00)", "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)", "_($* #,##0_);_($* (#,##0);_($* \"-\"_);_(@_)",
       "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)", "d-mmm-yy",
-      "d-mmm", "mmm-yy", "yyyy/m/d", "mm:ss", "[h]:mm:ss", "mm:ss.0", "hh:mm", "hh:mm:ss", "yyyy/m/d hh:mm"};
+      "d-mmm", "mmm-yy", "yyyy/m/d", "mm:ss", "[h]:mm:ss", "mm:ss.0", "m/d/yyyy", "h:mm AM/PM", "h:mm:ss AM/PM", "h:mm", "h:mm:ss",
+      "m/d/yyyy h:mm", "yyyy/m/d h:mm"};
   for (const char* c : kCodes) {
     if (code == c) return true;
   }
@@ -1804,11 +1905,33 @@ bool TypedFormatReplaces(std::string_view cell_code, std::string_view typed_code
 }
 
 bool FractionForNumberFormat(std::string_view text, std::string_view cell_code, double* out) {
-  if (cell_code.empty() || cell_code == "General" || cell_code == "@" || IsDateFormat(cell_code)) return false;
+  if (cell_code.empty() || cell_code == "General" || IsTextFormatCode(cell_code) || IsDateFormat(cell_code)) return false;
+  // only a code with a digit placeholder (0 # ?) in some section reads a/b as a fraction: [Red]General, General" pcs",
+  // "abc" and ;;; take 1/2 as the date, as General does (Excel 16, measured 2026-12-10, feature walk f7-3)
+  {
+    const auto f = CompileFormat(cell_code);
+    bool digits = false;
+    for (const Section& s : f->sec) {
+      for (const FTok& tk : s.t) digits = digits || tk.k == TK::D0 || tk.k == TK::DHash || tk.k == TK::DQ;
+    }
+    if (!digits) return false;
+  }
   size_t i = 0;
   while (i < text.size() && text[i] == ' ') ++i;
-  const bool neg = i < text.size() && text[i] == '-';
-  if (neg) ++i;
+  // one sign and one $ before it, either first: +1/2, $-3/4, -$25/12 are fractions (Excel 16, measured 2026-12-10;
+  // feature walk f7-17 left them text)
+  bool neg = false, sign = false, dollar = false;
+  while (i < text.size()) {
+    if ((text[i] == '-' || text[i] == '+') && !sign) {
+      sign = true;
+      neg = text[i] == '-';
+    } else if (text[i] == '$' && !dollar) {
+      dollar = true;
+    } else {
+      break;
+    }
+    ++i;
+  }
   auto digits = [&](uint64_t* v) {
     const size_t start = i;
     uint64_t n = 0;
@@ -2049,8 +2172,16 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     }
     if (half != t) {
       InputParse h = ParseInput(half, excel_15_digit_input);
-      if (!h.value.IsString()) return h;
+      // an error value is taken only as typed: full-width #N/A stays text (Excel 16, measured 2026-12-10; f7-23)
+      if (!h.value.IsString() && !h.value.IsError()) return h;
     }
+  }
+  // a time typed with a minus after it is the time: 8:30- is 8:30 in h:mm, 9:15 pm- 21:15 (Excel 16, measured
+  // 2026-12-10; feature walk f7-18 left it text)
+  if (t.size() > 1 && t.back() == '-' && t.find(':') != std::string_view::npos && t.find('/') == std::string_view::npos &&
+      t.find('-') == t.size() - 1) {
+    InputParse h = ParseInput(t.substr(0, t.size() - 1), excel_15_digit_input);
+    if (h.value.IsNumeric() && h.format.find_first_of("hs") != std::string::npos) return h;
   }
   // the error values Excel takes typed, without spaces: #CALC!, #SPILL!, #BLOCKED! and #CONNECT! stay text, as
   // " #N/A" and "#N/A " do (Excel 16, measured)
@@ -2068,12 +2199,14 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
   DateForm form = DateForm::Numbers;
   bool overflow = false;
   const bool zh_ampm = t.find("\344\270\212\345\215\210") != std::string_view::npos || t.find("\344\270\213\345\215\210") != std::string_view::npos;
-  if (s[0] != ' ' && !zh_ampm && ParseDateTime(t, &serial, &form, &overflow)) {
+  // the marker before h \u6642 m \u5206 is a time (Excel 16, measured 2026-12-12, finder f27-7), before h:mm text
+  const bool zh_half_time = zh_ampm && t.find("\346\231\202") != std::string_view::npos;
+  if (s[0] != ' ' && (!zh_ampm || zh_half_time) && ParseDateTime(t, &serial, &form, &overflow)) {
     r.value = Value::Number(serial);
     r.typed_only = form == DateForm::NumberMonthYear;
     const bool zh_date = t.find("\345\271\264") != std::string_view::npos;  // 2024\u5e741\u67087\u65e5
     const bool zh_time = t.find("\346\231\202") != std::string_view::npos;  // 9\u664230\u5206
-    const bool has_time = t.find(':') != std::string_view::npos;
+    bool has_time = t.find(':') != std::string_view::npos;
     const bool has_date = form != DateForm::Numbers || t.find('/') != std::string_view::npos || t.find('-') != std::string_view::npos;
     std::string dt;  // spaces beside a date's separators don't count (1 / 2 is 1/2)
     for (size_t k = 0; k < t.size(); ++k) {
@@ -2082,6 +2215,13 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     }
     const size_t space = dt.find(' ');
     const std::string_view date_part = space == std::string::npos ? std::string_view(dt) : std::string_view(dt).substr(0, space);
+    // an hour with AM / PM after the date is a time too (2024/1/5 9 PM shows 21:00 in Excel 16, measured 2026-12-10;
+    // feature walk f7-19 gave it the date's format and hid the time)
+    if (!has_time && has_date && space != std::string::npos) {
+      const std::string_view rest = std::string_view(dt).substr(space + 1);
+      double hour_tf = 0;
+      has_time = rest.find_first_of("aApP") != std::string_view::npos && ParseTimeOfDay(rest, &hour_tf);
+    }
     const bool month_day = form == DateForm::Numbers && std::count_if(date_part.begin(), date_part.end(), [](char ch) { return ch == '/' || ch == '-'; }) == 1;
     double tf = 0;
     const bool long_time = has_date && has_time && space != std::string_view::npos && ParseTimeOfDay(std::string_view(dt).substr(space + 1), &tf) && tf >= 1;
@@ -2098,7 +2238,10 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
     subsec = subsec && has_time;
     // a month's name keeps its look, as in Excel: 15-Jan-26, 15-Jan, Jan-26
     if (zh_date) r.format = "yyyy\"\345\271\264\"m\"\346\234\210\"d\"\346\227\245\"";
-    else if (zh_time) r.format = t.find("\347\247\222") != std::string_view::npos ? "h\"\346\231\202\"mm\"\345\210\206\"ss\"\347\247\222\"" : "h\"\346\231\202\"mm\"\345\210\206\"";
+    else if (zh_time) {
+      r.format = t.find("\347\247\222") != std::string_view::npos ? "h\"\346\231\202\"mm\"\345\210\206\"ss\"\347\247\222\"" : "h\"\346\231\202\"mm\"\345\210\206\"";
+      if (zh_half_time) r.format = "\344\270\212\345\215\210/\344\270\213\345\215\210" + r.format;
+    }
     else if (overflow && !subsec) r.format.clear();  // 9:60, 23:120, 2024/1/5 9:60: the number, in General (Excel)
     else if (form == DateForm::NameDayYear && !has_time) r.format = "d-mmm-yy";
     else if (form == DateForm::NameDay && !has_time) r.format = "d-mmm";

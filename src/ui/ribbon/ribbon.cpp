@@ -1533,10 +1533,10 @@ void DrawCheck(const Item& it, ImRect r) {
   dl->AddText(ImVec2(b0.x + box + S(6), r.GetCenter().y - ImGui::GetFontSize() * 0.5f), T().btn_text,
               OneLine(LabelOf(it.cmd)).c_str());
   if (h.clicked) {
-    if (it.check) *it.check = !*it.check;
+    if (it.check && !it.exec_toggles) *it.check = !*it.check;
     Exec(it.cmd);
   }
-  ItemExtras(it, r, nullptr, it.check);
+  ItemExtras(it, r, nullptr, it.exec_toggles ? nullptr : it.check);
   ImGui::PopID();
 }
 
@@ -1715,8 +1715,10 @@ void DrawSizeCombo(const Item& it, ImRect r) {
   ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
   ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_WHITE);
   ImGui::SetNextItemWidth(r.GetWidth() - S(kArrowW + 3));
-  // a click selects the size, so typing replaces it (Excel)
-  if (ImGui::InputText("##size", buf, sizeof(buf), ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
+  // a click selects the size, so typing replaces it (Excel). Any text is taken, and the command says when it isn't a
+  // number: filtered to digits, abc left the old size in the box, and Enter made an Undo step that changed nothing
+  // (feature walk f10-11)
+  if (ImGui::InputText("##size", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
     g_state.font_size = buf;
     Exec(it.cmd);
   }
@@ -2494,6 +2496,13 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
     it.check = v;
     return it;
   };
+  // a check box whose command flips the setting: added to the Quick Access Toolbar or run by Python, it works too
+  // (feature walk f10-8: Gridlines, Headings and Formula Bar there did nothing)
+  auto check_cmd = [&check](const char* cmd, bool* v) {
+    Item it = check(cmd, v);
+    it.exec_toggles = true;
+    return it;
+  };
 
   g_tabs.clear();
   {
@@ -2775,7 +2784,7 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
     t.groups.push_back({TR("Forecast"), icon::Forecast, {large({btn("WhatIfMenu", K::Menu), btn("ForecastSheet")})}, ""});
     t.groups.back().blocks[0].items[0].menu = {"ScenarioManager", "GoalSeek", "DataTableDialog"};
     t.groups.push_back({TR("Analysis"), icon::Solver, {large({btn("DataAnalysis"), btn("Solver")})}, ""});
-    t.groups.push_back({TR("Outline"), icon::Group,
+    t.groups.push_back({TR("Outline##ctx_group"), icon::Group,  // the Data tab's group (Chinese: not a shape's outline, f12-5)
                         {large({split("GroupOutline", {"GroupOutline", "AutoOutline"}), split("UngroupOutline", {"UngroupOutline", "ClearOutline"}), btn("Subtotal")}),
                          stack({btn("ShowDetail"), btn("HideDetail")})},
                         "OutlineSettings"});
@@ -2801,8 +2810,8 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
         {TR("Workbook Views"), icon::ViewNormal, {large({btn("ViewNormal"), btn("ViewPageBreakPreview"), btn("ViewPageLayout"), btn("CustomViews")})}, ""});
     // Excel's Show group: Ruler and Gridlines, Formula Bar and Headings
     t.groups.push_back({TR("Show"), icon::DisplayGroup,
-                        {stack({check("ToggleRuler", &Context().ruler), check("ToggleGridlines", show_gridlines)}),
-                         stack({check("ToggleFormulaBar", show_formula_bar), check("ToggleHeadings", show_headings)}), large({btn("FocusCell", K::Toggle)})},
+                        {stack({check("ToggleRuler", &Context().ruler), check_cmd("ToggleGridlines", show_gridlines)}),
+                         stack({check_cmd("ToggleFormulaBar", show_formula_bar), check_cmd("ToggleHeadings", show_headings)}), large({btn("FocusCell", K::Toggle)})},
                         ""});
     t.groups.push_back({TR("Zoom"), icon::Zoom, {large({btn("ZoomDialog"), btn("Zoom100"), btn("ZoomToSelection")})}, ""});
     // Excel's Window group: New Window, Arrange All, Freeze Panes; Split / Hide / Unhide; View Side by Side /

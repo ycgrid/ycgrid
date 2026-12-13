@@ -26,7 +26,7 @@ class ExcelLinesTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.kill()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
     # a group sharing its first row with the one around it, whose other rows alone were hidden: Excel's level button closes
     # it without calling it collapsed
@@ -149,7 +149,7 @@ class ActiveObjectsTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.proc.kill()
-        cls.proc.wait(10)
+        cls.proc.wait(60)  # a hidden YCGrid that held a large workbook takes its time to go on a loaded machine
 
     def test_macros_that_pass_the_active_objects(self):
         from yc.excel import (ActiveCell, ActiveSheet, ActiveWorkbook, Application, Cells, Columns, Intersect, Names, Range, Rows, Selection, Union,

@@ -98,6 +98,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   Rect list = Clamp(*s, list_in);
+  if (RefuseIntoSpill(sheet, list)) return fail(TR("You can't change part of an array."));
   if (list.r1 <= list.r0) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   if (group_col < list.c0 || group_col > list.c1) return fail(TR("The column to group by isn't in the list."));
   std::vector<uint32_t> cols;
@@ -140,9 +141,28 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       open = false;
       continue;
     }
-    const Value& v = s->GetValue(r, group_col);
+    // a merged cell's later rows hold its value for the grouping: one group over the merge (Excel 16, measured
+    // 2026-12-10, feature walk f9-37: "b" merged over rows 4:5 is one b Total, =SUBTOTAL(9,B5:B6))
+    Value v = s->GetValue(r, group_col);
+    if (v.IsEmpty()) {
+      for (const Rect& m : *s->merges) {
+        if (m.Contains(r, group_col)) {
+          v = s->GetValue(m.r0, m.c0);
+          break;
+        }
+      }
+    }
     // blank keys: no total under them, one over each (Excel 16, measured)
-    if (open && SameKey(groups.back().key, v) && (summary_below || !v.IsEmpty())) {
+    // a label differs from the one above by spaces before or after it only: one group (Excel 16, measured 2026-12-12,
+    // finder f18-2: "AAPL" then "AAPL " is one AAPL Total; a no-break space or one inside the text is another label)
+    auto trimmed = [](const Value& x) {
+      if (!x.IsString()) return x;
+      std::string_view t = x.str();
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+      while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+      return Value::String(std::string(t));
+    };
+    if (open && SameKey(trimmed(groups.back().key), trimmed(v)) && (summary_below || !v.IsEmpty())) {
       groups.back().b = r;
     } else {
       groups.push_back(Grp{r, r, v, s->rows->Level(r)});
@@ -156,8 +176,14 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // rows hidden by hand don't count
   const Rect body{list.r0 + 1, list.c0, list.r1, list.c1};
   const std::vector<Rect> shown = FilterShownRuns(*s, {body});
-  const bool filtered = !(shown.size() == 1 && shown[0] == body);
-  if (filtered) {
+  // a filter that hides every row of it: no group gets a total, only the grand total is written (Excel 16, measured
+  // 2026-12-10; feature walk f1-27 totaled every group: FilterShownRuns gives the whole body back then)
+  bool all_hidden = body.r0 <= body.r1;
+  for (uint32_t r = body.r0; r <= body.r1 && all_hidden; ++r) all_hidden = FilterHidRow(*s, r);
+  const bool filtered = all_hidden || !(shown.size() == 1 && shown[0] == body);
+  if (all_hidden) {
+    for (Grp& g : groups) g.total = false;
+  } else if (filtered) {
     for (Grp& g : groups) {
       const bool seen = std::any_of(shown.begin(), shown.end(), [&](const Rect& x) { return x.r0 <= g.b && g.a <= x.r1; });
       if (!seen) g.total = false;
@@ -182,6 +208,16 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // places (a formula written before a later insertion above it would wait for a recalculation at its old place)
   // (summaries above their detail: a new row takes the formats of the detail under it, not of the last group's row
   // above, as Excel 16 does, measured)
+  // a nested subtotal (Replace off) of the function whose grand total ends the list keeps that one grand row, its
+  // formulas rewritten over the new totals: by another column it added a second Grand Total (Excel 16, measured
+  // 2026-12-10, feature walk f8-19); another function adds its own grand row above it
+  bool reuse_grand = false;
+  if (nested && summary_below) {
+    for (uint32_t c = list.c0; c <= list.c1 && !reuse_grand; ++c) {
+      const Value& v = s->GetValue(list.r1, c);
+      reuse_grand = v.IsString() && v.str() == grand;
+    }
+  }
   uint32_t n = 0;  // the totals
   for (Grp& g : groups) {
     g.before = n;
@@ -194,7 +230,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // list's last row), as Excel 16 does (measured: the Max grand total above the Sum one, under the last group's totals)
   const uint32_t last_detail = groups.back().b + groups.back().before;  // the last group's last row, once the totals are in
   const uint32_t grand_row = !summary_below ? list.r0 + 1 : nested ? list.r1 + n : list.r1 + n + 1;
-  InsertRows(sheet, grand_row, 1, summary_below ? 0 : 1);
+  if (!reuse_grand) InsertRows(sheet, grand_row, 1, summary_below ? 0 : 1);
   const uint32_t shift = summary_below ? 0 : 1;  // summaries above: everything under the grand row moved down by one
   for (uint32_t gi = 0; gi < groups.size(); ++gi) {
     const Grp& g = groups[gi];
@@ -208,9 +244,18 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   // over a total in row 11, measured)
   // (above: from the first row of detail, the first group's total left out, as Excel writes it: =SUBTOTAL(9,C4:C12)
   // under a grand total in row 2 and the first total in row 3, measured)
-  if (summary_below) write_total(grand_row, grand, list.r0 + 1, last_detail);
+  if (reuse_grand) {
+    for (uint32_t c : cols) {
+      std::string e;
+      SetFormula(sheet, grand_row, c, "SUBTOTAL(" + fn + "," + core::CellA1(list.r0 + 1, c) + ":" + core::CellA1(last_detail, c) + ")", &e);
+    }
+  } else if (summary_below) {
+    write_total(grand_row, grand, list.r0 + 1, last_detail);
+  }
   else write_total(grand_row, grand, grand_row + 2, list.r1 + n + 1);
-  // the outline: each group's detail one level below its summary row (Excel's levels 1 grand, 2 groups, 3 detail)
+  // the outline: each group's detail one level below its summary row (Excel's levels 1 grand, 2 groups, 3 detail);
+  // the sheet's column groups go (Excel 16, measured 2026-12-10, feature walk f8-36: B:C grouped are level 1 after it)
+  ClearOutline(sheet, false);
   Sheet* ms = M(sheet);
   auto& dim = ms->rows.mut();
   const uint32_t shift_all = shift;
@@ -236,6 +281,14 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     first = std::min(first, std::min(total, d0));
     last = std::max(last, std::max(total, d1));
   }
+  // a grand row is at the outline's top level, nested ones too (Excel 16, measured 2026-12-10, feature walk f8-19:
+  // Grand Max over Grand Total at level 1; inserted inside the first outline it took level 2)
+  if (nested && !filtered) dim.SetLevel(grand_row, 0);
+  // under a last run of blank labels (no total of their own) the grand total takes their level (Excel 16, measured
+  // 2026-12-10, feature walk f8-21: rows 7:8 blank and the Grand Total in row 9 at level 2)
+  if (!nested && !filtered && summary_below && !groups.back().total) {
+    dim.SetLevel(grand_row, dim.Level(groups.back().b + groups.back().before));
+  }
   NoteTouched();
   changes_.push_back(CellChange{sheet, Rect{std::min(first, grand_row), 0, std::max(last, grand_row), core::kMaxCols - 1}, kSrcUser});
   SetOutlineSettings(sheet, summary_below, ms->outline_right, ms->outline_styles);
@@ -248,6 +301,11 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
         // a new page starts with the next group (its first row, or its summary row when summaries are above)
         const uint32_t at = summary_below ? g.b + i + 2 : groups[gi + 1].a + i + 1 + shift_all;
         if (std::find(ps.row_breaks.begin(), ps.row_breaks.end(), at) == ps.row_breaks.end()) ps.row_breaks.push_back(at);
+      }
+      // and one under the grand total (Excel 16, measured 2026-12-10, feature walk f8-20: breaks above rows 6, 9 and 13
+      // for three groups whose grand total is row 12)
+      if (summary_below && std::find(ps.row_breaks.begin(), ps.row_breaks.end(), grand_row + 1) == ps.row_breaks.end()) {
+        ps.row_breaks.push_back(grand_row + 1);
       }
       std::sort(ps.row_breaks.begin(), ps.row_breaks.end());
     });
@@ -267,16 +325,12 @@ uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in) {
     DeleteRows(sheet, r, 1);
     ++removed;
   }
-  // the list's outline and the page breaks inside it go too (Remove All)
+  // the sheet's whole outline, rows and columns, and the page breaks inside the list go too (Remove All; Excel 16,
+  // measured 2026-12-10, feature walk f8-36: row groups made by hand and column groups E:F go with it)
   const uint32_t end = list.r1 - removed;
-  Sheet* ms = M(sheet);
-  if (!ms) return removed;
-  auto& dim = ms->rows.mut();
-  for (uint32_t r = list.r0; r <= end + 1; ++r) {
-    if (dim.Level(r) == 0) continue;
-    dim.SetLevel(r, 0);
-    if (dim.IsHidden(r)) dim.Hide(r, false);
-  }
+  if (!M(sheet)) return removed;
+  ClearOutline(sheet, true);
+  ClearOutline(sheet, false);
   UpdatePageSetup(sheet, [&](model::PageSetup& ps) {
     ps.row_breaks.erase(std::remove_if(ps.row_breaks.begin(), ps.row_breaks.end(), [&](uint32_t b) { return b > list.r0 && b <= end + 1; }), ps.row_breaks.end());
   });

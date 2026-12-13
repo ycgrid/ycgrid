@@ -64,7 +64,7 @@ uint32_t g_tab_menu_sheet = 0;
 bool g_open_cell_menu = false, g_open_col_menu = false, g_open_row_menu = false, g_open_tab_menu = false;
 
 // centered modal window
-bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size) {
+bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size, int flags = 0) {
   if (s.dialog == d && s.dialog_open_request) {
     ImGui::OpenPopup(title);
     s.dialog_open_request = false;
@@ -72,7 +72,7 @@ bool BeginDialog(AppState& s, const char* title, Dialog d, ImVec2 size) {
   ImGui::SetNextWindowSize(size, ImGuiCond_Appearing);
   ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   bool open = true;
-  if (!BeginModal(title, &open, ImGuiWindowFlags_NoSavedSettings)) {
+  if (!BeginModal(title, &open, ImGuiWindowFlags_NoSavedSettings | flags)) {
     // the popup went away without the dialog closing it (another popup took its place): the dialog is closed,
     // or YCGrid would wait for a dialog nobody can see, and Escape couldn't reach it
     if (!RangePicking() && s.dialog == d && !s.dialog_open_request && !ImGui::IsPopupOpen(title)) s.dialog = Dialog::None;
@@ -108,6 +108,7 @@ bool OkCancel(bool* ok) {
 // ---- Format Cells ----
 struct FormatDlg {
   model::Style base, edit;
+  bool cats_focus = false;  // the Category list was the last thing clicked or keyed: Tab goes on to Decimal places
   bool chars = false;  // editing a cell with selected characters: the Font tab changes only them
   std::string numfmt, font_name;
   std::string base_numfmt, base_font;
@@ -592,6 +593,9 @@ void DrawBorderTab(AppState& s, FormatDlg& f) {
   static const L kStyles[] = {L::None, L::Hair, L::Dotted, L::DashDotDot, L::DashDot, L::Dashed, L::Thin, L::MediumDashDotDot, L::SlantDashDot, L::MediumDashDot, L::MediumDashed, L::Medium, L::Thick, L::Double};
   static const char* kStyleNames[] = {"None", "Hair", "Dotted", "Dash Dot Dot", "Dash Dot", "Dashed", "Thin", "Medium Dash Dot Dot", "Slanted Dash Dot", "Medium Dash Dot", "Medium Dashed", "Medium", "Thick", "Double"};
   ImDrawList* dl = ImGui::GetWindowDrawList();
+  // the samples sit close together, as Excel's: at the dialog's item spacing the list and the color under it ran past
+  // the page's 400 points, and the page scrolled (chaos seeds 5117, 7828)
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, S(2)));
   for (size_t k = 0; k < std::size(kStyles); ++k) {
     ImGui::PushID(static_cast<int>(k));
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -602,6 +606,7 @@ void DrawBorderTab(AppState& s, FormatDlg& f) {
     else DrawLineSample(dl, ImVec2(p.x + S(6), p.y + S(8)), ImVec2(p.x + S(104), p.y + S(8)), kStyles[k], IM_COL32_BLACK);
     ImGui::PopID();
   }
+  ImGui::PopStyleVar();
   ImGui::Spacing();
   ImGui::TextDisabled("%s", TR("Color:"));
   uint32_t lc = VecToArgb(f.line_color);
@@ -758,17 +763,22 @@ void DrawFormatCells(AppState& s) {
       ImGuiTabItemFlags fl = (s.format_tab == i && ImGui::IsWindowAppearing()) ? ImGuiTabItemFlags_SetSelected : 0;
       if (!ImGui::BeginTabItem(tabs[i], nullptr, fl)) continue;
       if (!f.chars && !ImGui::IsWindowAppearing()) s.format_tab = i;  // Excel reopens Format Cells on the last tab used
-      ImGui::BeginChild("##page", ImVec2(0, S(400)));
+      // (Tab goes on into the page's boxes, as in Excel: from the category list to Decimal places, finder f10-1)
+      ImGui::BeginChild("##page", ImVec2(0, S(400)), ImGuiChildFlags_NavFlattened);
       switch (i) {
         case 0: {
           // the arrows and a letter choose the category, as in Excel
-          if (DlgListKeys(&f.category, static_cast<int>(std::size(kCategories)), [](int k) { return kCategories[k]; }) && f.category == kTimestamp)
-            f.decimals = 9;
-          ImGui::BeginChild("##cats", ImVec2(S(170), 0), ImGuiChildFlags_Borders);
+          if (DlgListKeys(&f.category, static_cast<int>(std::size(kCategories)), [](int k) { return kCategories[k]; })) {
+            f.cats_focus = true;
+            if (f.category == kTimestamp) f.decimals = 9;
+          }
+          if (ImGui::IsMouseClicked(0)) f.cats_focus = false;  // (set again below when the click is on the list)
+          ImGui::BeginChild("##cats", ImVec2(S(170), 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
           ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
           for (int k = 0; k < static_cast<int>(std::size(kCategories)); ++k) {
             if (ImGui::Selectable(kCategories[k], f.category == k)) {
               f.category = k;
+              f.cats_focus = true;
               if (k == kTimestamp) f.decimals = 9;
             }
           }
@@ -779,7 +789,7 @@ void DrawFormatCells(AppState& s) {
           ImGui::TextUnformatted(TR("Sample"));
           const std::string code = BuildCode(f);
           const auto shown = formula::FormatValue(f.sample, code);
-          ImGui::BeginChild("##sample", ImVec2(0, S(36)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+          ImGui::BeginChild("##sample", ImVec2(0, S(36)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoNavInputs);
           if (shown.color) ImGui::TextColored(ArgbToVec(shown.color), "%s", shown.text.c_str());
           else ImGui::TextUnformatted(shown.text.c_str());
           ImGui::EndChild();
@@ -789,6 +799,12 @@ void DrawFormatCells(AppState& s) {
             ImGui::TextUnformatted(label);
             ImGui::SameLine(S(170));
             ImGui::SetNextItemWidth(S(110));
+            // Tab from the Category list goes to Decimal places, as in Excel (finder f10-1: it went to the tabs, then the
+            // sample, and the keyboard never reached the decimals)
+            if (f.cats_focus && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().KeyShift) {
+              f.cats_focus = false;
+              ImGui::SetKeyboardFocusHere();
+            }
             if (ImGui::InputInt("##decimals", &f.decimals, 1, 1)) f.decimals = std::clamp(f.decimals, 0, max);
           };
           auto symbol = [&] {
@@ -809,7 +825,8 @@ void DrawFormatCells(AppState& s) {
           auto pick_list = [&](const char* title, int count, const std::function<std::string(int)>& code_of, const std::function<std::string(int)>& label_of,
                                const std::function<bool(int)>& selected, const std::function<void(int)>& choose) {
             ImGui::TextUnformatted(title);
-            ImGui::BeginChild(title, ImVec2(0, std::max(S(120), ImGui::GetContentRegionAvail().y - S(8))), ImGuiChildFlags_Borders);
+            // (room left under it for the category's line about it: the page scrolled and hid it, finder f10-15)
+            ImGui::BeginChild(title, ImVec2(0, std::max(S(120), ImGui::GetContentRegionAvail().y - S(72))), ImGuiChildFlags_Borders);
             for (int k = 0; k < count; ++k) {
               const std::string c = code_of(k);
               const std::string label = label_of(k);
@@ -985,7 +1002,7 @@ void DrawFormatCells(AppState& s) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth(S(80));
             if (ImGui::InputInt("##indent", &ind)) {
-              f.edit.indent = static_cast<uint8_t>(std::clamp(ind, 0, 15));
+              f.edit.indent = static_cast<uint8_t>(std::clamp(ind, 0, 250));  // Excel's 0..250 (f7-6)
               if (f.edit.indent && f.edit.halign == H::General) f.edit.halign = H::Left;
             }
             ImGui::EndDisabled();
@@ -1974,13 +1991,13 @@ void DrawFindReplace(AppState& s) {
     // Excel's letters: Replace (A)ll, (R)eplace, F(i)nd All, (F)ind Next (Alt with them from a text box)
     if ((button(TR("Replace All")) || DlgKey(ImGuiKey_A)) && s.engine && can_find && !RefuseReadOnlyUi(s)) {
       const std::string what = g_find, with = g_repl;
-      const bool mc = g_match_case, wh = g_whole;
+      const bool mc = g_match_case, wh = g_whole, by_rows = g_by_rows;
       std::vector<std::pair<uint32_t, Rect>> targets;
       for (uint32_t id : order) targets.push_back({id, within(s.snap->Sheet(id))});
       const uint32_t n = s.engine->Call([&](Document& d) {
         d.Begin(TR("Replace"));
         uint32_t k = 0;
-        for (const auto& [id, w] : targets) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt());
+        for (const auto& [id, w] : targets) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt(), by_rows);
         d.Commit();
         return k;
       });
@@ -3321,7 +3338,9 @@ struct AskState {
 } g_ask;
 
 void DrawAsk(AppState& s) {
-  if (!BeginDialog(s, (g_ask.title + "###yc_ask").c_str(), Dialog::Ask, ImVec2(S(420), 0))) return;
+  // a question fits its text and buttons, never resized (Excel's can't be): opened while the mouse dragged the fill
+  // handle, it was dragged down to its title bar and nobody could read or answer it (chaos seed 9496)
+  if (!BeginDialog(s, (g_ask.title + "###yc_ask").c_str(), Dialog::Ask, ImVec2(S(420), 0), ImGuiWindowFlags_AlwaysAutoResize)) return;
   ImGui::PushTextWrapPos(S(400));
   ImGui::TextWrapped("%s", g_ask.text.c_str());
   ImGui::PopTextWrapPos();
@@ -3354,7 +3373,7 @@ void DrawAsk(AppState& s) {
 }
 
 void DrawMessage(AppState& s) {
-  if (!BeginDialog(s, (s.message_title + "###yc_msg").c_str(), Dialog::Message, ImVec2(S(460), 0))) return;
+  if (!BeginDialog(s, (s.message_title + "###yc_msg").c_str(), Dialog::Message, ImVec2(S(460), 0), ImGuiWindowFlags_AlwaysAutoResize)) return;
   // read-only text: select any part, or Copy for all of it
   const float w = S(440);
   const float h = std::min(S(320), ImGui::CalcTextSize(s.message_text.c_str(), nullptr, false, w - S(16)).y + S(16));
@@ -3559,6 +3578,9 @@ void FinishModalCopy(AppState& s) {
 void BeginRenameSheet(AppState& s, uint32_t sheet_id) {
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh || RefuseReadOnlyUi(s)) return;  // read-only mode: no name box opens on the tab (a double-click, Rename)
+  // nor on a protected structure: a double-click on a tab does nothing there (Excel 16; feature walk f10-10 got a box
+  // that could only be refused, with a message box)
+  if (s.snap->wb.protect_structure) return;
   g_rename_sheet = sheet_id;
   std::snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", sh->name.c_str());
   g_rename_inplace = true;
@@ -4098,12 +4120,13 @@ void DrawContextMenus(AppState& s) {
     s.focus_sheet = g_tab_menu_sheet;
     MenuCmd("InsertSheet", TR("Insert"));
     MenuCmd("DeleteSheet", TR("Delete"));
-    if (ImGui::MenuItem(TR("Rename"))) BeginRenameSheet(s, g_tab_menu_sheet);
+    const bool structure = s.snap && s.snap->wb.protect_structure;  // (grayed there, as Excel's)
+    if (ImGui::MenuItem(TR("Rename"), nullptr, false, !structure)) BeginRenameSheet(s, g_tab_menu_sheet);
     MenuCmd("CopySheet", TR("Move or Copy..."));
     MenuCmd("ViewCode");
     MenuCmd("ProtectSheet", TR("Protect Sheet..."));
     // Tab Color: Excel's palette in a submenu (No Color, theme and standard colors, More Colors...)
-    if (ImGui::BeginMenu(TR("Tab Color"))) {
+    if (ImGui::BeginMenu(TR("Tab Color"), !structure)) {
       uint32_t ref = 0;
       if (ui::ribbon::PaletteSwatches(&ref, TR("No Color")) && s.engine) {
         const uint32_t sheet = g_tab_menu_sheet;

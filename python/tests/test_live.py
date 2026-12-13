@@ -1703,6 +1703,26 @@ class UserFlowTest(unittest.TestCase):
         self.assertNotIn("edit", ui.state())
         self.assertEqual(self.ws.Range("B3").Value, 99)
 
+    def test_a_click_action_follows_its_cell_when_a_column_goes_in(self):
+        # finder f21-9: after a column went in left of the order buttons, a click on BUY MKT ran SELL MKT's action
+        from yc.mcp import tools
+
+        name = self.ws.Name
+        self.ws.Range("C4:D4").Value = [["BUY", "SELL"]]
+        tools._host_ready()
+        r = tools.yc_exec_python(
+            "from yc import excel, interact\n"
+            f"ws = excel.Worksheets({name!r})\n"
+            "interact.on_click(ws.Range('C4'), lambda ctx: setattr(ws.Range('A10'), 'Value', 'BUY'))\n"
+            "interact.on_click(ws.Range('D4'), lambda ctx: setattr(ws.Range('A10'), 'Value', 'SELL'))\n", target="host", timeout_ms=60000)
+        self.assertTrue(r.get("ok"), r)
+        self.ws.Columns("C").Insert()
+        self.keys("w:4|A:D4|w:6")
+        end = time.time() + 10
+        while time.time() < end and self.ws.Range("A10").Value is None:
+            time.sleep(0.2)
+        self.assertEqual(self.ws.Range("A10").Value, "BUY")
+
     def test_the_wheel_scrolls_while_a_drag_selects_cells(self):
         """A drag selecting cells made the grid's item active, and the wheel did nothing until the button went up: a
         range longer than the screen couldn't be selected by a drag and the wheel, as Excel's can."""
@@ -1798,6 +1818,25 @@ class UserFlowTest(unittest.TestCase):
         self.assertNotEqual(out.Name, self.ws.Name)
         rows = {r[0]: r for r in out.Range("A1:B20").Value if r[0]}
         self.assertAlmostEqual(rows["Index"][1], 1.5, delta=0.05)   # Labels stayed ticked: the header names the row
+
+    def test_exponential_smoothing_writes_the_damping_factor_as_typed(self):
+        # feature walk f12-1: the dialog kept its numbers as floats, and the default damping factor 0.3 was written as
+        # =0.699999988079071*A3+0.300000011920929*...; Excel 16 writes 0.7 and 0.3 (measured 2026-12-10)
+        from yc import excel, ui
+
+        self.ws.Range("A1:A11").Value = [["P"]] + [[12.5 + i] for i in range(10)]
+        self.keys("g:A1|w:2")
+        ui.command("DataAnalysis")
+        time.sleep(0.4)
+        self.keys("k:E|w:2|k:Enter|w:8")   # a letter jumps through the list: Exponential Smoothing
+        self.keys("t:$A$2:$A$11|w:2|k:Enter|w:15")   # Input Range, OK (damping factor 0.3, a new worksheet)
+        self.assertEqual(ui.state()["dialog"], 0)
+        out = excel.Application.ActiveSheet
+        self.assertNotEqual(out.Name, self.ws.Name)
+        formulas = [f for row in out.Range("A1:C20").Formula for f in row if isinstance(f, str) and "*" in f]
+        self.assertTrue(formulas, "the smoothing formulas")
+        self.assertTrue(all("0.699999" not in f and "0.300000011" not in f for f in formulas), formulas[:3])
+        self.assertTrue(any("0.7*" in f for f in formulas), formulas[:3])
 
     def test_find_next_with_enter(self):
         from yc import ui

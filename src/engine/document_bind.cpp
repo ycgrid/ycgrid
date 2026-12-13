@@ -169,6 +169,8 @@ bool Document::RemoveBoundTable(const std::string& name, bool delete_table) {
 }
 
 void Document::BindRebuildMap(BindRt& rt, uint32_t sheet, const Table& t, int key_col) {
+  const auto old_text = std::move(rt.row_of);
+  const auto old_int = std::move(rt.int_row_of);
   rt.row_of.clear();
   rt.int_row_of.clear();
   const Rect d = t.Data();
@@ -177,6 +179,36 @@ void Document::BindRebuildMap(BindRt& rt, uint32_t sheet, const Table& t, int ke
   if (key_col >= 0 && s) {
     rt.int_row_of.reserve(rt.rows);
     for (uint32_t i = 0; i < rt.rows; ++i) rt.Put(s->GetValue(d.r0 + i, d.c0 + static_cast<uint32_t>(key_col)), i);
+  }
+  // each row's time of its last update (and its columns' flashes) follows its key to the row it is on now: a person's
+  // sort or inserted row left them at the old places, and quiet symbols read as fresh (finder f21-8)
+  if (rt.times && key_col >= 0 && (!old_text.empty() || !old_int.empty())) {
+    BindTimes& bt = *rt.times;
+    const size_t n = bt.t.size();
+    std::vector<int64_t> nt(n, 0);
+    std::vector<std::vector<std::pair<int64_t, int8_t>>> ncol(bt.cols.size(), std::vector<std::pair<int64_t, int8_t>>(n, std::pair<int64_t, int8_t>{int64_t{0}, int8_t{0}}));
+    auto carry = [&](uint32_t from, uint32_t to) {
+      if (from >= n || to >= n) return;
+      nt[to] = bt.t[from].load(std::memory_order_relaxed);
+      for (size_t k = 0; k < bt.cols.size(); ++k) {
+        const BindTimes::Col& c = *bt.cols[k];
+        if (from < c.t.size() && to < ncol[k].size()) ncol[k][to] = std::pair<int64_t, int8_t>(c.t[from].load(std::memory_order_relaxed), c.dir[from].load(std::memory_order_relaxed));
+      }
+    };
+    for (const auto& [k, row] : rt.row_of) {
+      if (const auto it = old_text.find(k); it != old_text.end()) carry(it->second, row);
+    }
+    for (const auto& [k, row] : rt.int_row_of) {
+      if (const auto it = old_int.find(k); it != old_int.end()) carry(it->second, row);
+    }
+    for (size_t i = 0; i < n; ++i) bt.t[i].store(nt[i], std::memory_order_relaxed);
+    for (size_t k = 0; k < bt.cols.size(); ++k) {
+      BindTimes::Col& c = *bt.cols[k];
+      for (size_t i = 0; i < c.t.size() && i < n; ++i) {
+        c.t[i].store(ncol[k][i].first, std::memory_order_relaxed);
+        c.dir[i].store(ncol[k][i].second, std::memory_order_relaxed);
+      }
+    }
   }
   // values held by a refresh cap follow their keys to the rows they are on now; when two land on the same cell (a
   // newer value was held after the rows moved), the newer one stays
@@ -265,6 +297,14 @@ void Document::BindFlush(int64_t now) {
 // writes the held values whose turn has come (all of them with force, before rows are deleted)
 void Document::BindFlushTable(const std::string& name, BindRt& rt, int64_t now, bool force) {
   if (rt.pending.empty() || !rt.times) return;
+  // a live value isn't a person's edit or a macro's: it drops no undo step (finder f21-1: while a live table ticked,
+  // deleted rows couldn't be brought back)
+  struct LiveScope {
+    bool& flag;
+    bool was;
+    explicit LiveScope(bool& f) : flag(f), was(f) { flag = true; }
+    ~LiveScope() { flag = was; }
+  } live_scope(live_topic_write_);
   const BoundTable* def = FindBoundTable(name);
   uint32_t sid = 0;
   const Table* t = def ? model::FindTable(wb_, def->name, &sid) : nullptr;
@@ -386,6 +426,14 @@ bool Document::TableFrame(std::string_view name, bool skip_formulas, ColumnFrame
 }
 
 bool Document::ApplyColumnFrame(const ColumnFrame& f, std::string* error, BindResult* result) {
+  // a live table's update by key (Upsert) is live data, not a macro's write: it drops no undo step (finder f21-1: while
+  // a live table ticked, deleted rows couldn't be brought back)
+  struct LiveScope {
+    bool& flag;
+    bool was;
+    LiveScope(bool& fl, bool on) : flag(fl), was(fl) { if (on) flag = true; }
+    ~LiveScope() { flag = was; }
+  } live_scope(live_topic_write_, f.op == FrameOp::Upsert);
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     return false;

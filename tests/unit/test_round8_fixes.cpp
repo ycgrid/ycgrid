@@ -10,6 +10,7 @@
 #include "core/geometry.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
+#include "formula/numfmt.h"
 #include "test_helpers.h"
 
 #include <cmath>
@@ -611,17 +612,27 @@ TEST_CASE("Round8: a typed entry's format replaces a built-in format of another 
   SetFmt(t, "A1", "mmm-yy");
   t.Set("A1", "5%");
   CHECK(t.T("A1") == "5%");  // was Jan-00
-  // the system date and time formats stay (Excel 16, measured 2026-12-04 by keys and Range.Formula: 5% typed into a
-  // m/d/yyyy cell keeps m/d/yyyy, a date into an h:mm cell keeps h:mm)
+  // US Excel's built-in date and time formats give way too, a custom one stays (Excel 16, measured 2026-12-10 with the
+  // codes set in en-US, feature walk f7-1: 12.5% into h:mm is 0.00%, into hh:mm stays hh:mm; the 2026-12-04 measurement
+  // had set them through LCID 0, as a Taiwan Excel's own codes)
   SetFmt(t, "A6", "m/d/yyyy");
   t.Set("A6", "5%");
-  CHECK(t.T("A6") == "1/0/1900");
+  CHECK(t.T("A6") == "5%");
+  SetFmt(t, "A7", "h:mm");
+  t.Set("A7", "12.5%");
+  CHECK(t.T("A7") == "12.50%");
+  SetFmt(t, "A8", "hh:mm");
+  t.Set("A8", "12.5%");
+  CHECK(t.T("A8") == "03:00");
+  SetFmt(t, "A9", "m/d/yyyy h:mm");
+  t.Set("A9", "8:30");
+  CHECK(t.T("A9") == "8:30");
   SetFmt(t, "A2", "0%");
   t.Set("A2", "2024/1/7");
   CHECK(t.T("A2") == "2024/1/7");  // was 4529800%
   SetFmt(t, "A3", "h:mm");
   t.Set("A3", "2024/1/7");
-  CHECK(t.T("A3") == "0:00");
+  CHECK(t.T("A3") == "2024/1/7");
   SetFmt(t, "A4", "0.00%");
   t.Set("A4", "5%");
   CHECK(t.T("A4") == "5.00%");  // the same kind: the cell's own stays
@@ -685,4 +696,346 @@ TEST_CASE("Round8 fixes: names from a whole column's first cell (Excel 16, measu
   REQUIRE(defs.size() == 1);
   CHECK(defs[0].name == "qty");
   CHECK(defs[0].refers_to.find("$B$2:$B$1048576") != std::string::npos);
+}
+
+TEST_CASE("feature walk f7-2: a format with an @ and no digit, date or time makes a Text cell") {
+  // Excel 16, measured 2026-12-10: 00123 stays text and =1+1 stays the text =1+1 in these; 0;@ and m/d/yyyy;@ are number
+  // and date formats
+  yctest::Doc t;
+  const char* text_codes[] = {"\"ID-\"@", "@\" pcs\"", "[Red]@", "_(@_)", ";;;@", "General;@", "\"x\";\"y\";\"z\";@", "@@"};
+  int row = 1;
+  for (const char* code : text_codes) {
+    INFO(code);
+    const std::string a = "A" + std::to_string(row), b = "B" + std::to_string(row);
+    ++row;
+    SetFmt(t, a.c_str(), code);
+    SetFmt(t, b.c_str(), code);
+    t.Set(a.c_str(), "00123");
+    t.Set(b.c_str(), "=1+1");
+    CHECK(t.V(a.c_str()).IsString());
+    CHECK(t.V(a.c_str()).str() == "00123");
+    CHECK(t.V(b.c_str()).IsString());
+    CHECK(t.V(b.c_str()).str() == "=1+1");
+  }
+  for (const char* code : {"0;@", "m/d/yyyy;@", "#,##0;(#,##0);\"-\";[Blue]@"}) {
+    INFO(code);
+    SetFmt(t, "D1", code);
+    t.Set("D1", "00123");
+    CHECK(t.V("D1").IsNumber());
+  }
+}
+
+TEST_CASE("feature walk f3-11: Create from Selection drops what a name can't hold at a label's ends, as Excel 16") {
+  yctest::Doc t;
+  const char* labels[] = {"Price ($)", "Qty%",  "%chg",      " lead",  "trail ",        "a(b)",          "Qty (lots)",
+                          "Pr. ($)",   "$A$1",  "x?y",       "?x",     "$",             "_",             "RC",
+                          "C1",        "R2",    "C2R",       "R1C1C",  "a\xE3\x80\x80" "b", "\xC2\xA0" "a", "=NA()",
+                          "5%",        "10:30", "1/5/2026"};
+  const uint32_t n = sizeof(labels) / sizeof(labels[0]);
+  for (uint32_t i = 0; i < n; ++i) {
+    t.d.SetInput(t.sheet(), i, 0, labels[i]);
+    t.d.SetInput(t.sheet(), i, 1, "5");
+  }
+  const auto names = t.d.NamesFromSelection(t.sheet(), Rect{0, 0, n - 1, 1}, false, true, false, false);
+  std::vector<std::string> got;
+  for (const auto& d : names) got.push_back(d.name);
+  CHECK(got == std::vector<std::string>{"Price", "Qty", "chg", "lead", "trail", "a_b", "Qty__lots", "Pr.", "A_1", "x?y",
+                                        "_?x", "RC_", "_C1", "_R2", "_C2R", "_R1C1C", "a_b", "a", "_2026_1_5"});
+  std::string err;
+  for (const auto& d : names) {
+    if (d.name == "a_b" && d.refers_to.find("$B$19") != std::string::npos) continue;  // the same name again: kept as the last
+    CHECK(t.d.DefineName(d, &err));
+  }
+}
+
+TEST_CASE("feature walk f2-12: a function YCGrid doesn't know keeps the case it was typed in, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetInput(sh, 0, 0, "=foo(1)");
+  t.d.SetInput(sh, 1, 0, "=sum(1)+myFunc(2)");
+  t.d.SetInput(sh, 2, 0, "=SUMx(1)");
+  t.d.SetInput(sh, 3, 0, "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.d.GetFormulaA1(sh, 0, 0) == "=foo(1)");
+  CHECK(t.d.GetFormulaA1(sh, 1, 0) == "=SUM(1)+myFunc(2)");
+  CHECK(t.d.GetFormulaA1(sh, 2, 0) == "=SUMx(1)");
+  CHECK(t.d.GetFormulaA1(sh, 3, 0) == "=LET(f,LAMBDA(x,x+1),F(2))");
+  CHECK(t.Eval("LET(f,LAMBDA(x,x+1),F(2))") == "3");  // a LET variable is found whatever its case
+  CHECK(t.Eval("LET(Sq,LAMBDA(n,n*n),sq(5))") == "25");
+}
+
+TEST_CASE("feature walk f2-14: Find in formulas reads an array's formula in its cells and no spilled value, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "3");
+  t.Set("B3", "1");
+  t.Set("B4", "2");
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("G2:G4"), "B2:B4*2", &err));
+  t.Set("I2", "=SEQUENCE(3)");
+  CHECK(t.N("G3") == 2);
+  CHECK(t.N("I3") == 2);
+  uint32_t r = 0, c = 0;
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 6, 4, 6}, "2", 0, 6, true, false, true, true, &r, &c));  // G1:G5
+  CHECK_FALSE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, true, &r, &c));  // H1:I5
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "2", 0, 7, true, false, true, false, &r, &c));     // values: I3
+  CHECK((r == 2 && c == 8));
+  REQUIRE(t.d.Find(sh, Rect{0, 6, 4, 6}, "B2:B4", 0, 6, true, false, false, true, &r, &c));  // G2's formula, then G3's
+  REQUIRE(t.d.Find(sh, Rect{0, 7, 4, 8}, "SEQ", 0, 7, true, false, false, true, &r, &c));
+  CHECK((r == 1 && c == 8));
+}
+
+TEST_CASE("feature walk f3-14: a first row set apart by a border, a font size or a Text format is a guessed header, as Excel 16") {
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Tk");
+    t.Set("A2", "zed");
+    t.Set("B2", "q");
+    t.Set("A3", "amy");
+    t.Set("B3", "b");
+    t.Set("A4", "bob");
+    t.Set("B4", "c");
+  };
+  const Rect list{0, 0, 3, 1};
+  auto guess = [&](yctest::Doc& t) { return yc::engine::GuessHeaderRow(*t.d.wb().styles, *t.d.S(t.sheet()), list); };
+  {
+    yctest::Doc t;
+    make(t);
+    CHECK_FALSE(guess(t));  // nothing sets row 1 apart
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.border[yc::model::kBottom].style = yc::model::LineStyle::Thin; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.font_size = 14; });
+    CHECK(guess(t));
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), Rect{0, 0, 0, 1}, [](yc::model::Style& st) { st.halign = yc::model::HAlign::Center; });
+    CHECK(guess(t));
+  }
+  {  // every cell boxed alike: no header
+    yctest::Doc t;
+    make(t);
+    t.d.ModifyStyle(t.sheet(), list, [](yc::model::Style& st) {
+      for (int e : {yc::model::kLeft, yc::model::kTop, yc::model::kRight, yc::model::kBottom}) st.border[e].style = yc::model::LineStyle::Thin;
+    });
+    CHECK_FALSE(guess(t));
+  }
+}
+
+TEST_CASE("feature walk f15-1: row and column differences take A and a, and '1 and 1, for the same, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "a");
+  t.Set("B1", "A");
+  t.Set("C1", "b");
+  t.Set("A3", "1");
+  t.Set("B3", "'1");
+  t.Set("C3", "2");
+  t.Set("A5", "1");
+  t.Set("A6", "'1");
+  t.Set("A7", "=1");
+  auto rect = [](const char* a) { return yctest::Doc::Range(a); };
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A1:C1"), 0, 0, true) == std::vector<Rect>{rect("C1")});
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A3:C3"), 2, 0, true) == std::vector<Rect>{rect("C3")});
+  CHECK(yc::engine::DifferenceCells(*t.d.S(sh), rect("A5:A7"), 4, 0, false) == std::vector<Rect>{rect("A7")});
+}
+
+TEST_CASE("feature walk f7-13: number format codes Excel refuses are refused, as Excel 16") {
+  using yc::formula::ValidFormatCode;
+  CHECK_FALSE(ValidFormatCode("0.00%%"));
+  CHECK_FALSE(ValidFormatCode("0E0"));
+  CHECK_FALSE(ValidFormatCode("0.00" + std::string(252, 'x')));
+  for (const char* ok : {"0.00E+00", "0E+00", "0.00E-0", "0.00\\%", "0 \"%\"", "%0", "0%", "\"%%\"0", "General", "yyyy-mm-dd", "[Red]0.00"}) {
+    INFO(ok);
+    CHECK(ValidFormatCode(ok));
+  }
+}
+
+TEST_CASE("feature walk f6-6: the Analysis ToolPak functions refuse a range of several cells where a value goes, as Excel 16") {
+  yctest::Doc t;
+  t.Set("A1", "1/31/2026");
+  t.Set("A2", "2/15/2026");
+  t.Set("B1", "5");
+  t.Set("B2", "6");
+  CHECK(t.Eval("EDATE(A1:A2,1)") == "#VALUE!");
+  CHECK(t.Eval("SUM(EDATE(A1:A2,1))") == "#VALUE!");
+  CHECK(t.Eval("MROUND(B1:B2,2)") == "#VALUE!");
+  CHECK(t.Eval("ISEVEN(B1:B2)") == "#VALUE!");
+  CHECK(t.Eval("WORKDAY(A1:A2,1)") == "#VALUE!");
+  CHECK(t.Eval("SUM(EDATE(A1:A2+0,1))") == "92177");  // an array is lifted
+  CHECK(t.Eval("EDATE(A1,1)") == "46081");
+  CHECK(t.Eval("SUM(ISOWEEKNUM(A1:A2))") != "#VALUE!");  // ISOWEEKNUM takes a range (measured)
+}
+
+TEST_CASE("feature walk f6-7: a spill reference inside a range keeps its place, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("E1", "=SEQUENCE(3)");
+  t.Set("F1", "=SEQUENCE(3,2)");
+  const char* texts[] = {"=SUM(E1#:F1#)", "=SUM(E1#:G5)", "=COLUMNS(E1#:F1#)", "=SUM(A1:F1#)", "=SUM(E1:F1#)"};
+  for (uint32_t i = 0; i < 5; ++i) t.Set(("K" + std::to_string(i + 1)).c_str(), texts[i]);
+  for (uint32_t i = 0; i < 5; ++i) CHECK(t.d.GetFormulaA1(sh, i, 10) == texts[i]);
+  CHECK(t.N("K1") == 27);
+  CHECK(t.N("K2") == 27);
+  CHECK(t.N("K3") == 3);
+  CHECK(t.V("K4").IsError());
+  CHECK(t.V("K5").IsError());
+}
+
+TEST_CASE("feature walk f8-24: Resize that takes columns out of a table empties the header names it made, as Excel 16") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "a");
+  t.Set("B1", "b");
+  t.Set("C1", "c");
+  for (int r = 2; r <= 4; ++r) {
+    for (const char* c : {"A", "B", "C"}) t.Set((std::string(c) + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:C4"), true, "");
+  REQUIRE(id != 0);
+  std::string err;
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:E4"), &err));
+  CHECK(t.V("D1").str() == "Column1");
+  REQUIRE(t.d.ResizeTable(sh, id, yctest::Doc::Range("A1:C4"), &err));
+  CHECK(t.V("D1").IsEmpty());
+  CHECK(t.V("E1").IsEmpty());
+  CHECK(t.V("C1").str() == "c");
+}
+
+TEST_CASE("feature walk f7-12: a fraction format shows a whole part past 64 bits, as Excel 16") {
+  using yc::core::Value;
+  const std::string one = yc::formula::FormatValue(Value::Number(1), "# ?/?").text;  // "1" and the fraction's blanks
+  REQUIRE(one.size() > 1);
+  const std::string blanks = one.substr(1);
+  CHECK(yc::formula::FormatValue(Value::Number(1e19), "# ?/?").text == "10000000000000000000" + blanks);
+  CHECK(yc::formula::FormatValue(Value::Number(-1e20), "# ?/?").text == "-100000000000000000000" + blanks);
+  CHECK(yc::formula::FormatValue(Value::Number(2.5), "# ?/?").text == "2 1/2");
+}
+
+TEST_CASE("feature walk f7-19: a date typed with an hour and AM / PM shows its time, as Excel 16") {
+  const yc::formula::InputParse p = yc::formula::ParseInput("2024/1/5 9 PM");
+  REQUIRE(p.value.IsNumber());
+  CHECK(std::fabs(p.value.AsDouble() - (45296 + 21.0 / 24)) < 1e-9);
+  CHECK(yc::formula::FormatShowsDate(p.format));
+  CHECK(p.format.find('h') != std::string::npos);  // the hour shows
+  const yc::formula::InputParse q = yc::formula::ParseInput("1/5/2024 3 pm");
+  CHECK(q.format.find('h') != std::string::npos);
+  CHECK(yc::formula::ParseInput("2024/1/5").format.find('h') == std::string::npos);
+  CHECK(yc::formula::ParseInput("5 Apr 2024").format.find('h') == std::string::npos);  // a month's name isn't a time
+}
+
+TEST_CASE("feature walk f7-17: a fraction typed with + or a $ into a number-formatted cell is a fraction, as Excel 16") {
+  double v = 0;
+  REQUIRE(yc::formula::FractionForNumberFormat("+1/2", "0.00", &v));
+  CHECK(v == 0.5);
+  REQUIRE(yc::formula::FractionForNumberFormat("$-3/4", "0.00", &v));
+  CHECK(v == -0.75);
+  REQUIRE(yc::formula::FractionForNumberFormat("-$25/12", "$#,##0.00", &v));
+  CHECK(std::fabs(v + 25.0 / 12) < 1e-12);
+  CHECK_FALSE(yc::formula::FractionForNumberFormat("+-1/2", "0.00", &v));
+  CHECK_FALSE(yc::formula::FractionForNumberFormat("$$1/2", "0.00", &v));
+}
+
+TEST_CASE("feature walk f7-18: a time with a minus after it is the time, a named date with - or , after it is text") {
+  // Excel 16 (measured 2026-12-10)
+  const yc::formula::InputParse a = yc::formula::ParseInput("8:30-");
+  REQUIRE(a.value.IsNumeric());
+  CHECK(std::fabs(a.value.AsDouble() - 8.5 / 24) < 1e-12);
+  CHECK(a.format == "h:mm");
+  CHECK(yc::formula::ParseInput("9:15 pm-").value.IsNumeric());
+  for (const char* text : {"5-Jan-", "Jan-5-", "Mar 2024-", "5-Jan,"}) CHECK(yc::formula::ParseInput(text).value.IsString());
+  CHECK(yc::formula::ParseInput("5-Jan").value.IsNumeric());
+}
+
+TEST_CASE("feature walk f7-23: full-width #N/A typed stays text, full-width digits are still a number") {
+  // Excel 16 (measured 2026-12-10): the error value is taken only as typed in half-width characters
+  CHECK(yc::formula::ParseInput("\xef\xbc\x83\xef\xbc\xae\xef\xbc\x8f\xef\xbc\xa1").value.IsString());
+  CHECK(yc::formula::ParseInput("#N/A").value.IsError());
+  CHECK(yc::formula::ParseInput("\xef\xbc\x91\xef\xbc\x92").value.AsDouble() == 12);
+}
+
+TEST_CASE("feature walk f11-19: functions that take a reference pass a #REF! argument on") {
+  // Excel 16 (measured 2026-12-10): #REF! for all five; YCGrid gave #VALUE! and #N/A
+  yctest::Doc t;
+  CHECK(t.Eval("OFFSET(INDIRECT(\"nosheet!A1\"),1,1)") == "#REF!");
+  CHECK(t.Eval("CELL(\"address\",INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("SHEET(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("ROW(INDIRECT(\"nosheet!A1\"))") == "#REF!");
+  CHECK(t.Eval("OFFSET(#REF!,1,1)") == "#REF!");
+  CHECK(t.Eval("ROW(IF(TRUE,1))") == "#VALUE!");  // a value, not a reference: still #VALUE!
+}
+
+TEST_CASE("feature walk f7-15: text that reads as a formula is edited with its apostrophe, so F2, Enter keeps it text") {
+  // Excel 16 (measured 2026-12-10): '=1 typed shows '=1 in the formula bar, and its PrefixCharacter is '
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "'=1");
+  t.Set("A2", "'+A1");
+  t.Set("A3", "'abc");
+  CHECK(t.V("A1").IsString());
+  CHECK(t.d.GetInputText(sh, 0, 0) == "'=1");
+  CHECK(t.d.GetInputText(sh, 1, 0) == "'+A1");
+  CHECK(t.d.GetInputText(sh, 2, 0) == "abc");
+  t.Set("A1", t.d.GetInputText(sh, 0, 0).c_str());  // F2, Enter
+  CHECK(t.V("A1").IsString());
+}
+
+TEST_CASE("feature walk f7-3: only a code with a digit placeholder reads a typed a/b as a fraction") {
+  // Excel 16 (measured 2026-12-10): 1/2 in [Red]General, General" pcs", [Blue], "abc", \a or ;;; is the date 2-Jan
+  double v = 0;
+  for (const char* code : {"[Red]General", "General;General", "General\" pcs\"", "[Blue]", "\"abc\"", "\\a", ";;;"}) {
+    CHECK_FALSE(yc::formula::FractionForNumberFormat("1/2", code, &v));
+  }
+  for (const char* code : {"0.00", "0;;;", ";0", "[<100]0;General", "# ?/?", "0%", "$#,##0.00"}) {
+    CHECK(yc::formula::FractionForNumberFormat("1/2", code, &v));
+  }
+}
+
+TEST_CASE("feature walk f7-11: one conditional section shows the values it leaves out in General") {
+  // Excel 16 (measured 2026-12-10, Text with a column 40 wide)
+  using yc::core::Value;
+  auto fv = [](double d, const char* code) { return yc::formula::FormatValue(Value::Number(d), code).text; };
+  CHECK(fv(-1234.5, "[>5]0") == "-1234.5");
+  CHECK(fv(0.05, "[>5]0") == "0.05");
+  CHECK(fv(7, "[>5]0") == "7");
+  CHECK(fv(7, "[<5]0.0") == "7");
+  CHECK(fv(-1, "[=7]\"seven\"") == "-1");
+  CHECK(fv(7, "[=7]\"seven\"") == "seven");
+  CHECK(fv(0, "[>5]\"big\"") == "0");
+  CHECK(fv(-1234.5, "[>=0]0.00") == "1234.5");
+  CHECK(fv(-1, "[>=0]0.00") == "1");
+  CHECK(fv(2, "[>=0]0.00") == "2.00");
+}
+
+TEST_CASE("finder f18-1: a function without a format of its own leaves a reference's format to + and -") {
+  // Excel 16 (measured 2026-12-12, NumberFormat in en-US)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "46027");
+  t.Set("A13", "46034");
+  const uint32_t date_fmt = t.d.wb_mut().styles.mut().InternString("yyyy-mm-dd");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A2:A13"), [&](yc::model::Style& x) { x.numfmt = date_fmt; });
+  t.Set("A3", "46028");
+  t.Set("C2", "185.5");
+  t.Set("C3", "370.2");
+  const uint32_t money_fmt = t.d.wb_mut().styles.mut().InternString("$#,##0.00");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C2:C3"), [&](yc::model::Style& x) { x.numfmt = money_fmt; });
+  REQUIRE(t.d.InferredFormat(sh, 0, 6, "A2+1") == "yyyy-mm-dd");  // (the formats are there)
+  CHECK(t.d.InferredFormat(sh, 0, 6, "A2+NETWORKDAYS(A2,A13)") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "EDATE(A2,1)-A2") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "COUNT(A2:A13)+A2") == "yyyy-mm-dd");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "SUMPRODUCT(C2:C3)+C2") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "LEN(B2)+C2") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "SUM(EOMONTH(A2,0),C2)") == "$#,##0.00");
+  CHECK(t.d.InferredFormat(sh, 0, 6, "ABS(C2)+0").empty());   // nothing formatted
+  CHECK(t.d.InferredFormat(sh, 0, 6, "C2*2+A2").empty());     // * gives General, which wins
+  CHECK(t.d.InferredFormat(sh, 0, 6, "A2-A3+C2").empty());   // two dates cancel to General
 }

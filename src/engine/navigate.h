@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/geometry.h"
+#include "formula/parser.h"
 #include "model/sheet.h"
 #include "model/style.h"
 
@@ -24,10 +25,13 @@ core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
 // region without the blank row and column the cell itself adds beside the list, the cell alone when nothing is there
 // (Excel 16, measured 2026-12-02: A3, B2, E9... around B3:D8 all take B3:D8). Taken with them, Remove Duplicates compared the
 // blank column and emptied every row, and a sort took the blank row for the header
-core::Rect ListRegion(const model::Sheet& s, uint32_t r, uint32_t c);
+core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& s, uint32_t r, uint32_t c);
 // whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
 // rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);
+// Create Table's proposal (and ListObjects.Add without a Source) leaves out a last row of totals: a cell there whose
+// formula is one function of cells above it in its own column
+bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::Sheet& s, const core::Rect& r);
 // AutoFormat As You Type's link for typed text, "" when it isn't an address (Excel 16, measured by keys): http://,
 // https://, ftp:// followed by a host (a "/" added when there is no path), www. (http:// in front), mailto:, and
 // text with one @ (mailto: in front); nothing with a space or a line break in it
@@ -36,6 +40,9 @@ std::string AutoLinkAddress(std::string_view text);
 // formatting and data validation (measured through FormatConditions.Add and Validation.Add); INDIRECT's text and a
 // name defined on it are taken
 bool HasStructuredRef(std::string_view formula_text);
+// a 3-D reference (Jan:Feb!$B$2): Excel refuses it in a conditional format's or a validation rule's formula (Excel 16,
+// measured 2026-12-12, finder f32-6)
+bool Has3DRef(std::string_view formula_text, const formula::SheetResolver* sheets);
 
 // Excel's UsedRange: what holds a value, a formula or formats of its own now, a note, a merged cell, a formatted column, a
 // formatted or sized row; it shrinks as cells are cleared (Sheet::used only grows; Excel 16, 26 cases measured 2026-12-01).
@@ -46,6 +53,10 @@ core::CellPos LastCell(const model::Sheet& s);
 // what Ctrl+End goes to: the last cell, or the last row and column shown before it when it is hidden (Excel 16, measured by
 // keys 2026-12-02: column D hidden by Ctrl+0, Ctrl+End went to C6)
 core::CellPos LastShownCell(const model::Sheet& s);
+// the corner of what Go To Special and SpecialCells search from one cell, and the edge a larger selection is cut to:
+// the used estimate (Sheet::used) and the lines a group made records of, as the last cell (Rows("5:6").Group under
+// A1:B2 makes the blanks from A1 A3:B7, Excel 16 measured 2026-12-10, macro_diff seed 575). false: neither
+bool SearchCorner(const model::Sheet& s, core::CellPos* out);
 
 // selection statistics (average, count, sum in the status bar); only visits tiles with values
 struct RangeStats {

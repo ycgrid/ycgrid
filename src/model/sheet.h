@@ -18,6 +18,7 @@
 #include "model/tile_dir.h"
 #include "model/whatif.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -146,6 +147,11 @@ class Sheet {
   bool chart_sheet = false;  // a chart sheet: no cells, its one chart fills the window
   // Data > Outline settings (Outline.SummaryRow / SummaryColumn / AutomaticStyles): where a group's +/- button sits
   bool outline_below = true, outline_right = true, outline_styles = false;
+  // the last row and column a group of rows (columns) gave a record of its own, -1 for none: grouping rows 5:6 gives
+  // rows 5:7 one, the row its button sits on too, grouping columns G:H gives G:H one, and the records stay after
+  // Ungroup and Clear Outline. Ctrl+End and the last cell go as far as them, the used range doesn't (Excel 16,
+  // measured 2026-12-07, key_diff seed 7938)
+  int64_t outline_last_row = -1, outline_last_col = -1;
 
   TileDir<ValueTile> values;
   TileDir<MetaTile> meta;
@@ -160,6 +166,9 @@ class Sheet {
   core::Cow<std::vector<core::Rect>> ignored_errors;  // Ignore Error: cells error checking leaves alone (.ycg sheet key 47)
   core::Cow<std::map<uint64_t, Hyperlink>> links;  // key = row << 16 | col
   core::Cow<std::map<uint64_t, RichText>> rich;    // key = row << 16 | col: fonts inside the text (stale once the text changes)
+  // key = row << 16 | col: the live topic a cell is bound to (Range.BindTopics). The running session's: not saved (a
+  // workbook binds again in Workbook_Open), kept here so the binding moves with its cell and Undo puts it back
+  core::Cow<std::map<uint64_t, std::string>> live;
   core::Cow<std::map<std::string, std::string>> store;  // sheet KV (values are msgpack bytes)
   core::Cow<std::vector<CfRule>> cond_formats;   // conditional formats (by priority)
   core::Cow<std::vector<DvRule>> validations;    // data validation
@@ -311,6 +320,30 @@ class Sheet {
     uint32_t start = it->first;
     for (++it; it != lines.rend() && it->first + 1 == start; ++it) start = it->first;
     return static_cast<int64_t>(start) - 1;
+  }
+
+  // the first and last lines of a size of their own (hidden_only: hidden ones) that count as used, false for none: a
+  // run of them to the sheet's edge longer than the lines before it counts up to the line before it (Excel 16, measured
+  // by keys 2026-12-06: G:XFD or every column hidden leave Ctrl+End where the cells are, XFC:XFD hidden take it to XFD;
+  // rows 1:1048576 hidden leave UsedRange A1)
+  static bool SizedLines(const DimIndex& d, uint32_t limit, bool hidden_only, int64_t* first, int64_t* last) {
+    if (d.custom_count() == 0) return false;
+    std::vector<int64_t> at;
+    for (const DimIndex::Entry& e : d.Entries()) {
+      if (e.index >= 0 && e.index < static_cast<int64_t>(limit) && (hidden_only ? e.size == 0 : e.size != d.default_size())) at.push_back(e.index);
+    }
+    if (at.empty()) return false;
+    if (!std::is_sorted(at.begin(), at.end())) std::sort(at.begin(), at.end());
+    size_t end = at.size();
+    if (at.back() + 1 == static_cast<int64_t>(limit)) {
+      size_t i = end - 1;
+      while (i > 0 && at[i - 1] + 1 == at[i]) --i;
+      if (static_cast<int64_t>(limit) - at[i] > at[i]) end = i;  // the run is longer than the lines before it
+    }
+    if (end == 0) return false;
+    *first = at.front();
+    *last = at[end - 1];
+    return true;
   }
 
   // call before publishing a snapshot (finishes deferred computations)

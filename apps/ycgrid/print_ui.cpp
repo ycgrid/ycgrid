@@ -219,9 +219,13 @@ void ShowBreaks(AppState& s, uint32_t sheet) {
 }
 
 void EditSetup(AppState& s, const char* label, std::function<void(model::PageSetup&)> fn) {
-  const uint32_t sheet = s.focus_sheet;
-  s.engine->PostUser(label, [sheet, fn](Document& d) { d.UpdatePageSetup(sheet, fn); });
-  ShowBreaks(s, sheet);
+  // grouped sheets take the page setup too, breaks included (Excel 16, measured 2026-12-12, finder f28-9: Insert Page
+  // Break reached the active sheet only)
+  const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);
+  s.engine->PostUser(label, [group, fn](Document& d) {
+    for (const uint32_t sheet : group) d.UpdatePageSetup(sheet, fn);
+  });
+  for (const uint32_t sheet : group) ShowBreaks(s, sheet);
 }
 
 const model::PageSetup* ActiveSetup(AppState& s) {
@@ -639,7 +643,7 @@ void OpenPageSetup(AppState& s, int tab) {
   for (int i = 0; i < 6; ++i) std::snprintf(u.hf_even[i], sizeof(u.hf_even[i]), "%s", ps->even_hf[i].c_str());
   u.hf_page = 0;
   u.fit_error = false;
-  u.first_auto = ps->first_page_number <= 0;
+  u.first_auto = ps->first_page_number == 0;
   s.OpenDialog(Dialog::PageSetup);
 }
 
@@ -866,7 +870,7 @@ void DrawPrintBackstage(AppState& s, const ImRect& area) {
     u.tex = ImTextureID{};
     std::vector<uint8_t> rgba;
     PrintInfo info = MakePrintInfo(s.file_path);
-    info.page_number = (job.ps.first_page_number > 0 ? job.ps.first_page_number : 1) + local;
+    info.page_number = model::FirstPageOf(job.ps) + local;
     info.page_count = static_cast<int>(job.layout.pages.size());
     if (RenderPagePreview(*s.snap, job, local, info, px_w, &rgba, &u.tex_w, &u.tex_h)) u.tex = TextureFromRgba(rgba.data(), u.tex_w, u.tex_h);
     u.tex_key = key;
@@ -973,6 +977,13 @@ bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t
   rq.output = path;
   rq.from = from;
   rq.to = to;
+  // a sheet laid out into pages shows its page breaks afterwards (Excel 16, measured 2026-12-12, finder f28-8)
+  for (const PrintSheetJob& j : jobs) ShowBreaks(s, j.sheet);
+  // nothing to print (an empty sheet, From past the last page): a PDF of one blank page, as Excel writes without an error
+  // (Excel 16, measured 2026-12-12, finder f28-13 raised "There's nothing to print")
+  size_t pages = 0;
+  for (const PrintSheetJob& j : jobs) pages += j.layout.pages.size();
+  if (pages == 0 || static_cast<size_t>(std::max(1, from)) > pages) return PrintBlankPage(rq, MakePrintInfo(s.file_path), err);
   return PrintJobs(*s.snap, jobs, rq, MakePrintInfo(s.file_path), err);
 }
 
@@ -1305,7 +1316,7 @@ void CommitPageHeaderFooter(AppState& s) {
   const model::Sheet* sh = s.snap ? s.snap->Sheet(u.hf_sheet) : nullptr;
   if (!sh) return;
   const model::PageSetup& ps = *sh->page_setup;
-  const int number = (ps.first_page_number > 0 ? ps.first_page_number : 1) + page;
+  const int number = model::FirstPageOf(ps) + page;
   bool same = true;
   for (int k = 0; k < 3; ++k) same = same && t[k] == model::HeaderFooterText(ps, which * 3 + k, page, number);
   if (same) return;
@@ -1336,7 +1347,7 @@ void StartPageHeaderFooter(const model::PageSetup& ps, uint32_t sheet, int which
   u.hf_box = box;
   u.hf_caret = -1;
   u.hf_focus = true;
-  const int number = (ps.first_page_number > 0 ? ps.first_page_number : 1) + page;
+  const int number = model::FirstPageOf(ps) + page;
   for (int k = 0; k < 3; ++k) {
     std::snprintf(u.hf_buf[k], sizeof u.hf_buf[k], "%s", model::HeaderCodesToDisplay(model::HeaderFooterText(ps, which * 3 + k, page, number)).c_str());
   }
@@ -1714,7 +1725,7 @@ void DrawPageLayoutView(AppState& s, const model::Sheet& sh, render::GridView& v
           std::vector<uint8_t> rgba;
           int w = 0, h = 0;
           PrintInfo info = MakePrintInfo(s.file_path);
-          info.page_number = (ps.first_page_number > 0 ? ps.first_page_number : 1) + i;
+          info.page_number = model::FirstPageOf(ps) + i;
           info.page_count = n;
           if (RenderPagePreview(*s.snap, *job, i, info, px_w, &rgba, &w, &h)) {
             if (t.tex) ReleaseTexture(t.tex);
@@ -1825,7 +1836,7 @@ void DrawPageLayoutView(AppState& s, const model::Sheet& sh, render::GridView& v
         if (std::fmod(ImGui::GetTime(), 1.0) < 0.6) dl->AddLine(ImVec2(cx, ty), ImVec2(cx, ty + ImGui::GetTextLineHeight()), IM_COL32_BLACK);
         ui::RequestRedrawIn(0.3);
       }
-      const int number = (ps.first_page_number > 0 ? ps.first_page_number : 1) + std::max(0, i);
+      const int number = model::FirstPageOf(ps) + std::max(0, i);
       // "Add header" / "Add footer" on a page whose header / footer is empty (Excel's placeholders)
       if (!added) {
         for (int which = 0; which < 2; ++which) {
@@ -3161,7 +3172,13 @@ void RegisterPrintCommands(AppState& s) {
   auto view_mode = [&s](int mode) {
     return [&s, mode](ui::Command&) {
       if (s.edit.active) CommitEdit(s, false, 0);
-      s.FocusView().page_view = mode;
+      // grouped sheets change view together (Excel 16, measured 2026-12-12, finder f28-9)
+      for (const uint32_t sheet : GroupTargets(s, s.focus_sheet)) {
+        if (sheet != s.focus_sheet) render::SetPageView(s.ViewFor(sheet), mode);
+        // back in Normal view the page breaks show (Excel 16, measured 2026-12-12, finder f28-8)
+        if (mode != 0) ShowBreaks(s, sheet);
+      }
+      render::SetPageView(s.FocusView(), mode);
     };
   };
   R.Add(make("ViewNormal", TR("Normal"), ui::icon::ViewNormal, "", TR("The normal view of the sheet."))).execute = view_mode(0);
@@ -3494,7 +3511,7 @@ void DrawPageSetupDialog(AppState& s) {
         if (!u.first_auto) {
           ImGui::SameLine();
           ImGui::SetNextItemWidth(S(100));
-          if (ps.first_page_number <= 0) ps.first_page_number = 1;
+          if (ps.first_page_number == 0 || ps.first_page_number == model::kFirstPageZero) ps.first_page_number = 1;
           ImGui::InputInt("##first", &ps.first_page_number);
         }
       } else if (i == 1) {
@@ -3582,7 +3599,7 @@ void DrawPageSetupDialog(AppState& s) {
         const size_t comma = a.find(',', at);
         uint32_t sid = 0;
         Rect r;
-        ok = ResolveRangeText(s.snap->wb, u.edit_sheet, a.substr(at, comma == std::string::npos ? std::string::npos : comma - at), &sid, &r) && sid == u.edit_sheet;
+        ok = ResolveAreaText(s.snap->wb, u.edit_sheet, a.substr(at, comma == std::string::npos ? std::string::npos : comma - at), &sid, &r) && sid == u.edit_sheet;
         if (ok) all.push_back(r);
         if (comma == std::string::npos) break;
         at = comma + 1;

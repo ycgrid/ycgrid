@@ -28,6 +28,8 @@ saved:
   Sheet.outline_below: ycg
   Sheet.outline_right: ycg
   Sheet.outline_styles: ycg
+  Sheet.outline_last_row: ycg
+  Sheet.outline_last_col: ycg
   Sheet.values: ycg  # through ContentDump
   Sheet.meta: ycg  # formulas and styles of the cells, through ContentDump
   Sheet.rows: ycg  # through ContentDump
@@ -41,6 +43,7 @@ saved:
   Sheet.ignored_errors: ycg
   Sheet.links: ycg
   Sheet.rich: ycg
+  Sheet.live: transient a cell's live topic (BindTopics) belongs to the running session: Workbook_Open binds again
   Sheet.store: ycg
   Sheet.cond_formats: ycg
   Sheet.validations: ycg

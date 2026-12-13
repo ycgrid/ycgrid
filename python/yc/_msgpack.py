@@ -51,16 +51,18 @@ def _pack(obj: Any, out: bytearray) -> None:
             out += b"\xce" + struct.pack(">I", obj)
         elif 0 <= obj <= 0xFFFFFFFFFFFFFFFF:
             out += b"\xcf" + struct.pack(">Q", obj)
-        elif -0x80 <= obj:
+        # (the signed forms only for negative numbers: a positive one past 64 bits met `-0x80 <= obj` and raised a
+        # struct.error that said nothing of the value, feature walk f14-10)
+        elif -0x80 <= obj < 0:
             out += b"\xd0" + struct.pack(">b", obj)
-        elif -0x8000 <= obj:
+        elif -0x8000 <= obj < 0:
             out += b"\xd1" + struct.pack(">h", obj)
-        elif -0x80000000 <= obj:
+        elif -0x80000000 <= obj < 0:
             out += b"\xd2" + struct.pack(">i", obj)
-        elif -0x8000000000000000 <= obj:
+        elif -0x8000000000000000 <= obj < 0:
             out += b"\xd3" + struct.pack(">q", obj)
         else:
-            # beyond 64 bits: sent as Decimal (exact)
+            # beyond 64 bits either way: sent as Decimal (exact)
             _pack(decimal.Decimal(obj), out)
     elif isinstance(obj, float):
         out += b"\xcb" + struct.pack(">d", obj)

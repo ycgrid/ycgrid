@@ -715,25 +715,31 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
     opt.preview_table = app::TableStylePreview(g_app, ui::ribbon::St().hovered_tile);
   }
   if (!g_app.interactive) opt.keyboard = false;
-  // Worksheet.ScrollArea: the selection and the scroll position stay inside the range
-  auto clamp_to_area = [&]() {
+  // Worksheet.ScrollArea: what a person does with the selection stays inside the range, and so does the scroll position;
+  // a selection made by code doesn't (Excel 16, measured 2026-12-10: Range("E10").Select outside A1:C5 selects E10, and
+  // Selection.Value = 1 writes there; clamped every frame it wrote C5: feature walk f9-32)
+  auto clamp_to_area = [&](bool selection) {
     auto it = g_app.scroll_areas.find(id);
     if (it == g_app.scroll_areas.end()) return;
     const Rect a = it->second;
     auto& sel = view.sel;
-    sel.act_r = std::clamp(sel.act_r, a.r0, a.r1);
-    sel.act_c = std::clamp(sel.act_c, a.c0, a.c1);
-    sel.anc_r = std::clamp(sel.anc_r, a.r0, a.r1);
-    sel.anc_c = std::clamp(sel.anc_c, a.c0, a.c1);
-    for (auto& ar : sel.areas) {
-      ar = Rect{std::clamp(ar.r0, a.r0, a.r1), std::clamp(ar.c0, a.c0, a.c1), std::clamp(ar.r1, a.r0, a.r1), std::clamp(ar.c1, a.c0, a.c1)};
+    if (selection) {
+      sel.act_r = std::clamp(sel.act_r, a.r0, a.r1);
+      sel.act_c = std::clamp(sel.act_c, a.c0, a.c1);
+      sel.anc_r = std::clamp(sel.anc_r, a.r0, a.r1);
+      sel.anc_c = std::clamp(sel.anc_c, a.c0, a.c1);
+      for (auto& ar : sel.areas) {
+        ar = Rect{std::clamp(ar.r0, a.r0, a.r1), std::clamp(ar.c0, a.c0, a.c1), std::clamp(ar.r1, a.r0, a.r1), std::clamp(ar.c1, a.c0, a.c1)};
+      }
     }
-    view.v.first = std::clamp<int64_t>(view.v.first, std::max<int64_t>(a.r0, view.freeze_rows ? view.frozen_top + view.freeze_rows : 0), a.r1);
-    view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.frozen_left + view.freeze_cols : 0), a.c1);
+    view.v.first = std::clamp<int64_t>(view.v.first, std::max<int64_t>(a.r0, view.freeze_rows ? view.FrozenRowEnd() : 0), a.r1);
+    view.h.first = std::clamp<int64_t>(view.h.first, std::max<int64_t>(a.c0, view.freeze_cols ? view.FrozenColEnd() : 0), a.c1);
   };
-  clamp_to_area();
+  clamp_to_area(false);
+  const std::vector<Rect> areas_before = view.sel.areas;
+  const uint32_t act_r_before = view.sel.act_r, act_c_before = view.sel.act_c;
   render::GridResult res = render::DrawGrid(*g_app.snap, *sh, view, g_app.edit, r, opt, tabs);
-  clamp_to_area();
+  clamp_to_area(view.sel.areas != areas_before || view.sel.act_r != act_r_before || view.sel.act_c != act_c_before);
   if (wide_cols && res.act.resize_kind == 1) res.act.resize_px = std::max(0, res.act.resize_px / 2);  // the stored width
   if (res.act.clicked) {
     app::ClearObjectSelection();
@@ -1515,9 +1521,15 @@ void Shortcuts() {
       {ImGuiMod_Alt | ImGuiKey_Apostrophe, "NewCellStyle"},          // the Style dialog for the active cell's formats
       {ImGuiMod_Ctrl | ImGuiKey_Q, "QuickAnalysis"},
   };
+  // View > Hide with no other window: no sheet is shown, so no key changes one (Excel has no active sheet then and grays
+  // the cells' commands); Ctrl+D filled and Ctrl+B formatted the hidden window's cells (feature walk f10-14)
+  const bool no_sheet = g_app.main_hidden && g_app.focus_win == 0;
+  static const char* const kNoSheetSafe[] = {"FileSave", "FileSaveAs", "FileOpen", "FileNew", "FileClose", "Screenshot", "CommandSearch",
+                                             "Macros", "OpenVSCode", "NextWindow", "PrevWindow"};
   for (const Sc& s : kShortcuts) {
     if (!ImGui::IsKeyChordPressed(s.chord)) continue;
     if (on_object && std::none_of(std::begin(kObjectSafe), std::end(kObjectSafe), [&](const char* c) { return std::strcmp(c, s.cmd) == 0; })) continue;
+    if (no_sheet && std::none_of(std::begin(kNoSheetSafe), std::end(kNoSheetSafe), [&](const char* c) { return std::strcmp(c, s.cmd) == 0; })) continue;
     // Ctrl+D and Ctrl+R act where the ribbon's Fill Down / Right is grayed (an active area in row 1 or column A with
     // nothing to fill from): over several areas they fill the others (Excel 16, measured by keys, key_diff case 2827)
     ui::Command* kc = ui::Commands().Find(s.cmd);
@@ -1530,7 +1542,7 @@ void Shortcuts() {
     ui::Commands().Execute(s.cmd);
   }
   // Shift+F10 or the Menu key: the cell's context menu next to the active cell; the arrows and Enter choose in it
-  if ((ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F10) || ImGui::IsKeyChordPressed(ImGuiKey_Menu)) && g_app.FocusSheet()) {
+  if ((ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F10) || ImGui::IsKeyChordPressed(ImGuiKey_Menu)) && g_app.FocusSheet() && !no_sheet) {
     const auto& v = g_app.FocusView();
     const ImRect rc = RangeScreenRect(*g_app.FocusSheet(), v, Rect::Cell(v.sel.act_r, v.sel.act_c));
     // a cell scrolled out of view would put the menu off the grid (an OS window elsewhere with viewports on)
@@ -1538,7 +1550,7 @@ void Shortcuts() {
     app::OpenCellContextMenuAt(at, v.sel.mode == render::SelectMode::Rows ? 1 : v.sel.mode == render::SelectMode::Cols ? 2 : 0);
   }
   // Ctrl+Y and F4: Redo after an Undo, otherwise Repeat (Excel)
-  if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || (!on_object && ImGui::IsKeyChordPressed(ImGuiKey_F4))) app::RedoOrRepeat(g_app);
+  if (!no_sheet && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || (!on_object && ImGui::IsKeyChordPressed(ImGuiKey_F4)))) app::RedoOrRepeat(g_app);
   if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !g_esc_closed_popup) {
     g_app.marquee = false;
     g_app.format_painter = false;
@@ -1961,7 +1973,7 @@ void BuildFrame(double last_frame_ms) {
       xw.view.sheet = g_app.active_sheet;
       xs = g_app.snap->Sheet(xw.view.sheet);
     }
-    const std::string book = g_app.file_path.empty() ? std::string("Book1") : app::ToUtf8(std::filesystem::path(g_app.file_path).filename().wstring());
+    const std::string book = g_app.file_path.empty() ? std::string(TR("Book1")) : app::ToUtf8(std::filesystem::path(g_app.file_path).filename().wstring());
     const std::string name = book + ":" + std::to_string(xw.id) + " - " + (xs ? xs->name : std::string()) + "###yc_xwin" + std::to_string(xw.id);
     ImGui::SetNextWindowSize(ImVec2(S(760), S(480)), ImGuiCond_FirstUseEver);
     if (ImGuiWindow* host = ImGui::FindWindowByName(app::kGridHostWindow)) {
@@ -2263,7 +2275,7 @@ std::string ParseScript(const std::string& src) {
 // screen rectangle of a range (window of the active sheet; inside/outside frozen panes are converted separately)
 ImRect RangeScreenRect(const model::Sheet& sh, const render::GridView& v, const Rect& r) {
   const double sc = v.px_scale;
-  const uint32_t fr = v.frozen_top + v.freeze_rows, fc = v.frozen_left + v.freeze_cols;
+  const uint32_t fr = v.FrozenRowEnd(), fc = v.FrozenColEnd();
   const auto& rows = *sh.rows;
   const auto& cols = *sh.cols;
   const double top_h = v.freeze_rows ? static_cast<double>(rows.Offset(fr) - rows.Offset(v.frozen_top)) * sc : 0.0;
@@ -2313,15 +2325,15 @@ void ProcessShots() {
       if (q.target == "range" && sh && core::ParseRectA1(q.address, &r)) {
         auto& v = g_app.FocusView();
         // put the range's upper-left corner at the upper-left of the visible area (so the headers line up)
-        v.v.first = std::max<int64_t>(r.r0, v.frozen_top + v.freeze_rows);
-        v.h.first = std::max<int64_t>(r.c0, v.frozen_left + v.freeze_cols);
+        v.v.first = std::max<int64_t>(r.r0, v.FrozenRowEnd());
+        v.h.first = std::max<int64_t>(r.c0, v.FrozenColEnd());
       }
       uint32_t cr = 0, cc = 0;
       if (q.target == "chart" && sh && !sh->chart_sheet && app::ChartTopLeftCell(g_app, sh->id, q.address, &cr, &cc)) {
         // a chart's picture (Chart.CopyPicture / Export, Paste as Picture): the chart in view first
         auto& v = g_app.FocusView();
-        v.v.first = std::max<int64_t>(cr > 0 ? cr - 1 : 0, v.frozen_top + v.freeze_rows);
-        v.h.first = std::max<int64_t>(cc > 0 ? cc - 1 : 0, v.frozen_left + v.freeze_cols);
+        v.v.first = std::max<int64_t>(cr > 0 ? cr - 1 : 0, v.FrozenRowEnd());
+        v.h.first = std::max<int64_t>(cc > 0 ? cc - 1 : 0, v.FrozenColEnd());
       }
     }
     if (--q.wait_frames > 0) {
@@ -2444,6 +2456,9 @@ void FeedScript() {
   }
   if (app::UiWaitsForEngine(g_app)) return;  // a command put off until the engine caught up runs before the next key
   if (g_script_pos >= g_script.size()) return;
+  // typing after Ctrl+Z waits for the Undo's selection (finder f22-6: 7 typed went into the cell below); other keys don't,
+  // so a quick Ctrl+Y after it still finds the Undo running and redoes it
+  if (g_app.undo_move && g_script[g_script_pos].kind == ScriptStep::Text) return;
   ScriptStep& st = g_script[g_script_pos++];
   const ImVec2 origin = ImGui::GetMainViewport()->Pos;
   switch (st.kind) {
@@ -2627,6 +2642,11 @@ void RenderFrame() {
   if (over_dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     ImGui::SetKeyOwner(ImGuiKey_Escape, ImHashStr("yc.esc.dropdown"), ImGuiInputFlags_LockThisFrame);
   }
+  // Enter there picks the entry the list highlights (ImGui's navigation took it in NewFrame) and presses nothing of the
+  // dialog under it (feature walk f10-4: Sort closed by the column shown before, Data Validation made no rule)
+  for (const ImGuiKey enter : {ImGuiKey_Enter, ImGuiKey_KeypadEnter}) {
+    if (over_dialog && ImGui::IsKeyPressed(enter, false)) ImGui::SetKeyOwner(enter, ImHashStr("yc.enter.dropdown"), ImGuiInputFlags_LockThisFrame);
+  }
   {
     // Escape closes an open menu, drop-down or list (ribbon galleries, font boxes, context menus) even when a text box in
     // it has the keyboard, as in Excel; dialogs close themselves
@@ -2693,6 +2713,15 @@ void RenderFrame() {
         int& tr = tall_run[w->ID];
         tr = !w->Appearing && w->ScrollbarY && !held_y ? tr + 1 : 0;
         if (tr >= 3) g_app.clipped_windows.insert(w->Name);
+      }
+      // so does a dialog's page (a tab's contents in a child of its own, "##page") that scrolls: Format Cells' Number page
+      // hid its description under a scroll bar (finder f10-15); the lists on a page scroll, the page doesn't
+      if (w->Active && (w->Flags & ImGuiWindowFlags_ChildWindow) && w->RootWindow && (w->RootWindow->Flags & ImGuiWindowFlags_Modal) &&
+          std::strstr(w->Name, "##page") && !std::strstr(std::strstr(w->Name, "##page") + 6, "/")) {
+        static std::unordered_map<ImGuiID, int> page_run;
+        int& pr = page_run[w->ID];
+        pr = !w->Appearing && w->ScrollbarY ? pr + 1 : 0;
+        if (pr >= 3) g_app.clipped_windows.insert(w->RootWindow->Name);
       }
       if (!w->Active || !(w->Flags & ImGuiWindowFlags_AlwaysAutoResize) || (w->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip))) continue;
       auto& [last, run] = widths[w->ID];
@@ -3031,7 +3060,7 @@ std::string QueueUiScript(const std::string& script) {
 // (a paste waiting for a copy the engine still makes counts: the script's result is the pasted cells)
 bool UiScriptBusy() {
   return g_script_pos < g_script.size() || g_script_wait > 0 || g_key_release != nullptr || g_click_phase != 0 || g_drag != nullptr ||
-         g_app.after_copy != nullptr || !g_app.deferred.empty() || g_app.pending_commit != nullptr;
+         g_app.after_copy != nullptr || !g_app.deferred.empty() || !g_app.pending_commits.empty() || g_app.undo_move != nullptr;
 }
 
 bool RangeWindowRect(const std::string& addr, float out[4]) {

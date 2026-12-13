@@ -133,8 +133,11 @@ EV FSwitch(Evaluator& ev, const Node& call) {
   int i = 1;
   for (; i + 1 < Argc(call); i += 2) {
     const Value c = blank0(ev.Scalar(call.kids[static_cast<size_t>(i)]));
+    // a case value that is an error, met before a match, is the result (Excel 16, measured: a #N/A from a lookup in a
+    // case cell gave a confident answer; feature walk f6-11)
+    if (c.IsError()) return EV::S(c);
     bool ok;
-    if (!c.IsError() && Evaluator::Compare(x, c, &ok) == 0 && ok && TypeEq(x, c)) return result(i + 1);
+    if (Evaluator::Compare(x, c, &ok) == 0 && ok && TypeEq(x, c)) return result(i + 1);
   }
   if (i < Argc(call)) return result(i);
   return Er(Err::NA);

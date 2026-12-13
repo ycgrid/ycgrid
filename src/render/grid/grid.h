@@ -51,8 +51,12 @@ std::vector<std::string> CursorDesign(int cursor, int* hot_x, int* hot_y);
 
 // Excel's column width units: characters of the default font (7 px each) plus 5 px of padding; 8.43 = 64 px.
 // The Column Width dialog, the border-drag tip and Python's Range.ColumnWidth all convert with these.
-inline double ColPxToChars(int32_t px) { return px <= 5 ? 0.0 : (px - 5) / 7.0; }
-inline int32_t CharsToColPx(double chars) { return chars <= 0 ? 0 : static_cast<int32_t>(chars * 7.0 + 5.0 + 0.5); }
+// a column narrower than one character is 12 pixels a character, the digit's 7 and the 5 of padding (Excel's rule:
+// ColumnWidth = 0.5 reads 0.5, Excel 16 measured 2026-12-10; feature walk f2-4 read 0.5714)
+inline double ColPxToChars(int32_t px) { return px <= 0 ? 0.0 : px < 12 ? px / 12.0 : (px - 5) / 7.0; }
+inline int32_t CharsToColPx(double chars) {
+  return chars <= 0 ? 0 : chars < 1 ? static_cast<int32_t>(chars * 12.0 + 0.5) : static_cast<int32_t>(chars * 7.0 + 5.0 + 0.5);
+}
 
 struct ScrollAxis {
   int64_t first = 0;   // first visible row / column of the scrollable pane
@@ -138,6 +142,12 @@ struct EditState {
   bool kpoint = false;
   bool kp_end = false;  // End was pressed while pointing: the next arrow jumps as Ctrl+arrow (Excel's End mode)
   uint32_t kp_r = 0, kp_c = 0, kp_ar = 0, kp_ac = 0;
+  uint32_t kp_in_r = 0, kp_in_c = 0;  // the cell the last arrow landed on: inside a merged cell, which the reference names by its first
+  // an arrow that pointed into a merged cell makes the cell it came in by where later pointing starts from, and gives the
+  // move after the entry its column (Enter) or row (Tab) (Excel 16, measured by keys 2026-12-06, key_diff seeds 7926 and
+  // 7929: = Left in D3 beside B3:C4, then Enter goes to C5 and Tab to E3; = click B2, Down in H6 above it, Enter is B7)
+  bool kp_from_set = false;
+  uint32_t kp_from_r = 0, kp_from_c = 0;
   ImRect field_rect;  // position of the in-cell edit box this frame (a click inside moves the caret instead of pointing)
   // formula autocomplete
   int ac_sel = 0;
@@ -179,12 +189,16 @@ struct EditState {
   float click_x = -1.0f;          // opened by a double-click: the caret goes to the character under this screen x
 };
 
+struct GridView;
+void SetPageView(GridView& v, int mode);  // Normal / Page Break Preview / Page Layout, each with its own zoom
+
 struct GridView {  // = Excel's Window (one per sheet)
   uint32_t sheet = 0;
   // the text the active cell showed when last drawn, fitted to its width as General fits it (Increase / Decrease
   // Decimal starts from the decimals General shows there, Excel 16, measured), and the frame it was drawn in
   std::string active_shown;
   int active_shown_frame = -1;
+  uint32_t active_shown_r = 0, active_shown_c = 0;  // the cell it was drawn for
   // the table whose column names the column headings show in the last frame (0: the letters): the active cell in a
   // table whose header row is scrolled out of view, as Excel shows it
   uint32_t table_headings = 0;
@@ -192,8 +206,15 @@ struct GridView {  // = Excel's Window (one per sheet)
   Selection sel;
   float zoom = 1.0f;
   int page_view = 0;  // Window.View: 0 Normal, 1 Page Break Preview, 2 Page Layout (drawn by the app's overlay)
+  // each view's own zoom, kept while another shows (0: not shown yet): Excel keeps a zoom a view (SetPageView)
+  float zoom_by_view[3] = {0, 0, 0};
   uint32_t freeze_rows = 0, freeze_cols = 0;  // frozen rows / columns (0 = not frozen)
   uint32_t frozen_top = 0, frozen_left = 0;   // first row / column of the frozen area
+  // where the scrolling part starts: no floor without frozen rows (columns), whatever frozen_top (frozen_left) says. A
+  // freeze of columns alone made while scrolled kept frozen_top at the top row, and the rows above it were out of reach,
+  // after Unfreeze and in a copy of the sheet too (feature walk f10-7)
+  uint32_t FrozenRowEnd() const { return freeze_rows ? frozen_top + freeze_rows : 0; }
+  uint32_t FrozenColEnd() const { return freeze_cols ? frozen_left + freeze_cols : 0; }
   // View > Split: the same panes as frozen ones, but each scrolls on its own (frozen_top / frozen_left scroll the top / left panes)
   bool split = false;
   int split_drag = 0;  // dragging a split bar: 1 the horizontal one (rows), 2 the vertical one (columns)
@@ -376,6 +397,10 @@ struct GridActions {
   bool commit_cse = false;           // Ctrl+Shift+Enter: one array formula for the selection
   int commit_move = 0;               // move after committing: 0 stay, 1 Enter, 2 Shift+Enter, 3 Tab, 4 Shift+Tab, 5-8 arrow down / up / right / left
   bool cancel_edit = false;
+  // a click on a cell that ended the entry: the selection before it, put back when the entry is refused and stays open
+  // (Excel keeps the cell edited: 7 typed in part of an array, then a click on F2, leaves D3 selected)
+  bool click_commit = false;
+  Selection sel_before_click{};
   bool clear_contents = false;       // Delete
   int64_t table_add_row = -1;        // Tab in a table's last cell: the table (id) gets a row at its end (Excel)
   bool paste_enter = false;          // Enter while copied cells are outlined: paste them here and end copy mode (Excel)
@@ -468,7 +493,8 @@ core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel);
 void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t c);
 // Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
 // shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
-void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);
+// `unlocked` (a protected sheet): only its unlocked cells are landed on; none reached, the active cell stays
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab, const std::function<bool(uint32_t, uint32_t)>& unlocked = {});
 // the walk over the cells a protected sheet lets be selected (Protect Sheet without "Select locked cells"), wrapping: the
 // next one that way (dir as above), or the first (home)
 void WalkSelectable(const model::Sheet& sheet, GridView& view, int dir, bool home, const std::function<bool(uint32_t, uint32_t)>& selectable);

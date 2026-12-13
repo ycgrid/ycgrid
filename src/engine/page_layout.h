@@ -49,6 +49,8 @@ double ColPt(const model::Sheet& sh, uint32_t c);
 Rect PrintableRange(const model::Sheet& sh, bool* empty);
 
 PrintLayout LayoutPages(const model::Sheet& sh, const model::PageSetup& ps);
+// what is printed and counted (PDF, Pages.Count, &N): without the pages after the last one that prints something
+void TrimTrailingBlankPages(const model::Sheet& sh, PrintLayout* L);
 
 // header / footer text with its codes replaced: &P page, &N pages, &D date, &T time, &F file, &A sheet, &Z path, && "&";
 // font codes (&"Arial,Bold", &12, &B, &I, &U, &S...) are dropped

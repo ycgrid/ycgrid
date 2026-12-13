@@ -3,6 +3,7 @@
 
 #include "core/i18n.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "engine/snapshot.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
@@ -962,6 +963,12 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   doc.wb_mut().date1904 = wbx.child("workbook").child("workbookPr").attribute("date1904").as_bool(false);
   doc.wb_mut().precision_as_displayed = !wbx.child("workbook").child("calcPr").attribute("fullPrecision").as_bool(true);
   doc.wb_mut().force_full_calc = wbx.child("workbook").child("calcPr").attribute("forceFullCalc").as_bool(false);
+  // the calculation mode (calcMode: manual, autoNoTable, auto): a workbook saved in Manual opens in Manual, as Excel
+  // opens it (Excel 16, measured 2026-12-12; finder f25-8 opened it in Automatic and recalculated)
+  if (const auto cm = wbx.child("workbook").child("calcPr").attribute("calcMode"); cm) {
+    const std::string mode = cm.as_string();
+    doc.wb_mut().calc_mode = static_cast<int8_t>(mode == "manual" ? 1 : mode == "autoNoTable" ? 2 : 0);
+  }
   for (const auto& s : wbx.child("workbook").child("sheets").children("sheet")) {
     const std::string rid = s.attribute("r:id").value();
     auto it = rel_target.find(rid);
@@ -1410,8 +1417,14 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     ++idx;
     std::string x = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
                     "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">";
-    const core::Rect used = sh.has_used ? sh.used : core::Rect{0, 0, 0, 0};
+    // the used range as Excel's (the cells that hold something), not the grow-only estimate: a fill over whole columns
+    // left the estimate at a million rows, and the writer walked them all (finder f19-18: 95 s for five rows of data)
+    core::Rect used{0, 0, 0, 0};
+    if (sh.has_used && !engine::UsedArea(sh, &used)) used = core::Rect{0, 0, 0, 0};
     x += "<dimension ref=\"" + CellRef(used.r0, used.c0) + (used.IsCell() ? "" : ":" + CellRef(used.r1, used.c1)) + "\"/>";
+    // a sheetView, even an empty one: without <sheetViews> Excel 16 opens every custom row height at two thirds of
+    // what ht says (30 pt reads 20; measured 2026-12-10, feature walk f11-15)
+    x += "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews>";
     x += "<sheetFormatPr defaultRowHeight=\"" + Num(sh.rows->default_size() * 72.0 / 96.0) + "\"";
     if (sh.cols->default_size() != 64) x += " defaultColWidth=\"" + Num((sh.cols->default_size() - 5) / 7.0) + "\"";
     x += "/>";
@@ -1551,6 +1564,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
                    std::to_string(std::clamp<int32_t>(wb.active_sheet, 0, std::max(0, n - 1))) + "\"/></bookViews><sheets>" + sheets_xml + "</sheets>";
   if (!names_xml.empty()) wx += "<definedNames>" + names_xml + "</definedNames>";
   wx += std::string("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"") + (wb.precision_as_displayed ? " fullPrecision=\"0\"" : "") +
+        (wb.calc_mode == 1 ? " calcMode=\"manual\"" : wb.calc_mode == 2 ? " calcMode=\"autoNoTable\"" : "") +
         (wb.force_full_calc ? " forceFullCalc=\"1\"" : "") + "/></workbook>";
   files.push_back({"xl/workbook.xml", std::move(wx)});
   rels_xml += "<Relationship Id=\"rId" + std::to_string(n + 1) + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";
@@ -1589,6 +1603,21 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
 }
 
 bool ExportXlsx(const model::Workbook& wb, const std::wstring& path, std::string* error) {
+  // a workbook encrypted with a password isn't written to .xlsx, which YCGrid doesn't encrypt: refused, never a plain
+  // file of what the person asked to protect (finder f19-20: SaveAs .xlsx with Password and an .xlsx copy of an encrypted
+  // workbook were unencrypted zip files, without a word)
+  if (!wb.open_password.empty()) {
+    if (error) *error = TR("An encrypted workbook isn't saved as .xlsx (YCGrid encrypts .ycg files only): save it as .ycg, or remove the password first.");
+    return false;
+  }
+  // nor a sheet whose cells reach past row 1,048,576 (rows inserted above data at the end grow the sheet): Excel can't
+  // open such a file (finder f19-19: it failed to open, and a 13 MB copy didn't open again in YCGrid in time)
+  for (const auto& sc : wb.sheets) {
+    if (sc->has_used && sc->used.r1 >= core::kDefaultRows) {
+      if (error) *error = TR("The sheet") + std::string(" ") + sc->name + TR(" has cells past row 1,048,576, which an .xlsx file can't hold: delete those rows first, or save as .ycg.");
+      return false;
+    }
+  }
   const std::string bytes = ExportXlsxBytes(wb);
   return WriteFileAtomic(path, bytes, error);
 }

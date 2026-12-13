@@ -50,7 +50,10 @@ void ApplyLifting(std::vector<FuncInfo>& list) {
       {"NETWORKDAYS.INTL WORKDAY.INTL", bits({0, 1, 2}), false},
       // information and logical
       {"ISNUMBER ISTEXT ISNONTEXT ISBLANK ISLOGICAL ISERROR ISERR ISNA ISEVEN ISODD ERROR.TYPE NOT ADDRESS", kAll, false},
-      {"IF IFERROR IFNA SWITCH CHOOSE", bits({0}), true},
+      {"IF IFERROR IFNA CHOOSE", bits({0}), true},
+      // SWITCH compares each value of an array of case values and spills (SWITCH("a",{"b","a"},1,0) is {0,1}, Excel 16,
+      // measured; feature walk f6-11): the expression and the case values (arguments 0, 1, 3, 5...)
+      {"SWITCH", 0xAAAAAAABu, true},
       {"IFS", 0x55555555u, true},
       // financial and distributions
       {"PV FV PMT NPER RATE IPMT PPMT", kAll, false},
@@ -106,6 +109,12 @@ void ApplyLifting(std::vector<FuncInfo>& list) {
       list[it->second].lift = l.mask;
       list[it->second].lift_rest = l.rest;
     }
+  }
+  // the Analysis ToolPak functions measured to refuse a range of several cells where a value goes (feature walk f6-6;
+  // ISOWEEKNUM, GCD, DAYS, DATEDIF and EFFECT take ranges, measured too)
+  for (const char* name : {"EDATE", "EOMONTH", "WORKDAY", "WORKDAY.INTL", "NETWORKDAYS", "NETWORKDAYS.INTL", "YEARFRAC", "WEEKNUM",
+                           "MROUND", "QUOTIENT", "ISEVEN", "ISODD", "DEC2BIN", "CONVERT"}) {
+    if (auto it = idx.find(name); it != idx.end()) list[it->second].range_value = true;
   }
 }
 

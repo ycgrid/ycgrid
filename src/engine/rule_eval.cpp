@@ -306,6 +306,13 @@ void CondFormatEval::BuildStats(Prepared& p) {
   st.built_at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const model::CfRule& rule = *p.rule;
   const bool need_counts = rule.type == CfType::Unique;
+  // blank cells are never unique nor duplicates themselves, but each counts as an empty text: ="" beside a blank cell
+  // is a duplicate, alone it is unique (Excel 16, measured 2026-12-06, data_diff seed 916)
+  uint64_t area = 0, filled = 0;
+  for (const Rect& rr : rule.ranges) {
+    const uint64_t r1 = std::min<uint64_t>(rr.r1, sh_->row_limit - 1), c1 = std::min<uint64_t>(rr.c1, sh_->col_limit - 1);
+    if (r1 >= rr.r0 && c1 >= rr.c0) area += (r1 - rr.r0 + 1) * (c1 - rr.c0 + 1);
+  }
   for (const Rect& rr : rule.ranges) {
     Rect r = rr;
     if (!sh_->has_used) break;
@@ -316,9 +323,12 @@ void CondFormatEval::BuildStats(Prepared& p) {
       ++st.cells;
       if (v.IsNumeric()) st.nums.push_back(v.AsDouble());
       else if (v.IsError()) ++st.errors;
-      if (need_counts && !v.IsEmpty()) ++st.counts[KeyOf(v)];
+      if (need_counts && !v.IsEmpty()) ++st.counts[KeyOf(v)], ++filled;
       return true;
     });
+  }
+  if (need_counts && area > filled) {
+    if (auto it = st.counts.find(KeyOf(Value::String(""))); it != st.counts.end()) it->second += static_cast<int>(std::min<uint64_t>(area - filled, 1u << 30));
   }
   std::sort(st.nums.begin(), st.nums.end());
   if (!st.nums.empty()) {
@@ -357,15 +367,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // blank cells compare as 0 with numbers (Excel behavior) and as "" with text; between two bounds a blank is each
       // bound's kind against it: between "" and 5 takes it, between "AAPL" and 46027 doesn't (Excel 16, measured
       // 2026-12-03 over 56 rules, data_diff seed 906)
+      // a blank against a logical is FALSE, as =A1=FALSE is TRUE for a blank A1 (Excel 16, measured 2026-12-10: equal to
+      // FALSE colors the blanks, less than FALSE doesn't; feature walk f3-5)
+      auto as = [](const Value& x) { return x.IsString() ? Value::String("") : x.IsBool() ? Value::Bool(false) : Value::Number(0); };
       if (v.IsEmpty() && two) {
-        auto as = [](const Value& x) { return x.IsString() ? Value::String("") : Value::Number(0); };
         bool o1 = true, o2 = true, o3 = true, o4 = true;
         const bool ge_a = formula::Evaluator::Compare(as(a), a, &o1) >= 0, le_b = formula::Evaluator::Compare(as(b), b, &o2) <= 0;
         const bool ge_b = formula::Evaluator::Compare(as(b), b, &o3) >= 0, le_a = formula::Evaluator::Compare(as(a), a, &o4) <= 0;
         if (!o1 || !o2 || !o3 || !o4) return false;
         const bool in = (ge_a && le_b) || (ge_b && le_a);
         if (rule.op == CmpOp::Between ? !in : in) return false;
-      } else if (!CompareOp(rule.op, v.IsEmpty() ? (a.IsString() ? Value::String("") : Value::Number(0)) : v, a, b)) {
+      } else if (!CompareOp(rule.op, v.IsEmpty() ? as(a) : v, a, b)) {
         return false;
       }
       Apply(rule.fmt, out);
@@ -409,9 +421,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       return true;
     }
     case CfType::TimePeriod: {
-      if (!v.IsNumeric()) return false;
+      // a date held as text counts as the date it reads as (="2026-12-12"+0), as Excel's rule reads it (Excel 16,
+      // measured 2026-12-12: 2026-12-12, 2026/12/12 and Dec 12, 2026 as text are Today; finder f24-2 left them plain)
+      double num = 0;
+      if (v.IsNumeric()) {
+        num = v.AsDouble();
+      } else {
+        core::Err err{};
+        if (!v.IsString() || !formula::Evaluator::ToNumber(v, &num, &err)) return false;
+      }
       const double today = std::floor(formula::NowSerial());
-      const double d = std::floor(v.AsDouble());
+      const double d = std::floor(num);
       const double week = today - (formula::Weekday(today) - 1);  // Sunday of this week, as Excel's weeks
       int ty = 0, tm = 0, td = 0, y = 0, m = 0, dd = 0;
       if (!formula::SerialToYmd(today, &ty, &tm, &td) || !formula::SerialToYmd(d, &y, &m, &dd)) return false;
@@ -475,7 +495,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a standard deviation's bound takes the values on it: 2, 2 are both one deviation above (Excel 16, measured
       // 2026-12-03: 3 of 3, 1 and a range's only number too, data_diff seed 905)
       const bool eq = rule.equal_average || rule.std_dev > 0;
-      if (rule.below ? !(eq ? x <= at : x < at) : !(eq ? x >= at : x > at)) return false;
+      // compared at 15 digits, as Excel compares numbers: 0.2 among 0.1, 0.2, 0.3 is the average (0.20000000000000004),
+      // not below it (Excel 16, measured 2026-12-12; finder f24-9)
+      const int cmp = formula::Compare15(x, at);
+      if (rule.below ? !(eq ? cmp <= 0 : cmp < 0) : !(eq ? cmp >= 0 : cmp > 0)) return false;
       Apply(rule.fmt, out);
       return true;
     }
@@ -487,10 +510,14 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a text with wildcards counts every text it matches (a*c beside abc is a duplicate: Excel 16, measured)
       // (the cell's own text counts as itself: ~q, which as a pattern is a q, is unique among texts without a q, Excel 16,
       // data_diff seed 904)
-      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?~") != std::string_view::npos) {
+      // a tilde is an ordinary character here, not an escape: ~ beside ="" and ~~ beside ~ are unique (Excel 16,
+      // measured 2026-12-10; feature walk f3-6)
+      if (n && v.IsString() && st.counts.size() <= 10000 && v.str().find_first_of("*?") != std::string_view::npos) {
         const std::string own = KeyOf(v);
+        std::string pattern;
+        for (const char ch : v.str()) pattern += ch == '~' ? std::string("~~") : std::string(1, ch);
         for (const auto& [key, count] : st.counts) {
-          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(v.str(), std::string_view(key).substr(1))) n += count;
+          if (key != own && key[0] == 's' && formula::fn::WildcardMatch(pattern, std::string_view(key).substr(1))) n += count;
         }
       }
       if (rule.duplicate ? n < 2 : n != 1) return false;
@@ -503,7 +530,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       if (st.nums.empty()) return false;
       const double x = v.AsDouble();
       // the value of each point by its type (Excel's ColorScaleCriteria): lowest, highest, number, percent,
-      // percentile or formula; by default lowest - 50th percentile - highest
+      // percentile or formula; by default lowest - 50th percentile - highest. A formula that gives an error or text
+      // takes the whole scale away (Excel 16, measured 2026-12-12: a midpoint =NA() or ="x" colors no cell; finder f24-1
+      // put the 50th percentile in its place)
+      bool bad_point = false;
       auto point = [&](int i) {
         const int def = i == 0 ? 1 : i == 2 ? 2 : 5;
         const int type = rule.point_type[i] < 0 ? def : rule.point_type[i];
@@ -520,6 +550,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
             formula::ParseResult pr = formula::Parse(t, core::CellPos{rule.ranges.front().r0, rule.ranges.front().c0}, &host_);
             if (!pr.ok) return i == 0 ? st.lo : i == 2 ? st.hi : st.mid;
             const Value fv = host_.Evaluate(sheet_, pr.root, r, c);
+            if (!fv.IsNumeric()) bad_point = true;
             return fv.IsNumeric() ? fv.AsDouble() : (i == 0 ? st.lo : i == 2 ? st.hi : st.mid);
           }
           default: {  // percentile (PERCENTILE.INC)
@@ -531,6 +562,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
         }
       };
       double lo = point(0), hi = point(2), mid = rule.points >= 3 ? point(1) : 0;
+      if (bad_point) return false;
       if (lo > hi) std::swap(lo, hi);  // a minimum above the maximum (Number 8 to 2): the same gradient over 2..8 (Excel)
       // a midpoint outside them takes its place in order, the colors staying with the places: Percent 20 / 50 with the 50th
       // percentile at 15 grades 15..200000..500000 (Excel 16, measured by data_diff seed 909)
@@ -683,7 +715,7 @@ const model::DvRule* FindValidation(const model::Sheet& sh, uint32_t r, uint32_t
 }
 
 std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t sheet, const model::DvRule& rule, uint32_t r, uint32_t c,
-                                        std::vector<Value>* values) {
+                                        std::vector<Value>* values, size_t max_items) {
   std::vector<std::string> out;
   std::vector<Value> vals;
   std::string_view f = rule.formula1;
@@ -702,12 +734,16 @@ std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t shee
         if (!s) return out;
         Rect rr = e.r.rect;
         if (s->has_used) rr.r1 = std::min(rr.r1, std::max(rr.r0, s->used.r1));
-        for (uint32_t y = rr.r0; y <= rr.r1 && out.size() < 10000; ++y) {
+        for (uint32_t y = rr.r0; y <= rr.r1 && out.size() < max_items; ++y) {
           for (uint32_t x = rr.c0; x <= rr.c1; ++x) {
             out.push_back(DisplayTextOf(s->GetValue(y, x), tbl.NumberFormat(tbl.Get(s->GetStyle(y, x)))));
             vals.push_back(s->GetValue(y, x));
           }
         }
+      } else if (e.k == formula::EV::K::Scalar && e.s.IsError()) {
+        // the source is an error (a dependent list =INDIRECT(A2) while A2 is empty): no items, the error as the one value
+        if (values) *values = {e.s};
+        return out;
       } else {
         auto arr = ev.ToArray(e);
         if (arr) {
@@ -783,7 +819,34 @@ bool InTypedList(std::string_view list, std::string_view entry) {
   }
 }
 
-bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message) {
+std::string DvRuleProblem(const model::DvRule& rule) {
+  using T = model::DvType;
+  auto trim = [](std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+  };
+  if (rule.type == T::Any) return "";
+  const std::string_view f1 = trim(rule.formula1), f2 = trim(rule.formula2);
+  if (rule.type == T::List) return f1.empty() ? TR("The list source must be a delimited list, or a reference to single row or column.") : "";
+  if (rule.type == T::Custom) return f1.empty() ? TR("Enter a formula.") : "";
+  const bool two = rule.op == model::CmpOp::Between || rule.op == model::CmpOp::NotBetween;
+  for (int k = 0; k < (two ? 2 : 1); ++k) {
+    const std::string_view f = k == 0 ? f1 : f2;
+    if (f.empty()) return TR("Enter a value in every box.");
+    if (f.front() == '=') continue;  // a formula: read when an entry is checked
+    const formula::InputParse in = formula::ParseInput(f);
+    if (!in.value.IsNumeric()) return TR("The value you entered isn't a number, a date, a time or a formula.");
+    const double x = in.value.AsDouble();
+    if ((rule.type == T::WholeNumber || rule.type == T::TextLength) && x != std::floor(x)) return TR("Enter a whole number.");
+    if ((rule.type == T::TextLength || rule.type == T::Date || rule.type == T::Time) && x < 0) return TR("The value you entered can't be negative.");
+    if (rule.type == T::Time && x >= 1) return TR("Enter a time of less than a day.");
+  }
+  return "";
+}
+
+bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message,
+                   const core::Value* held) {
   auto fail = [&](const std::string& why) {
     if (message) *message = rule.error_message.empty() ? why : rule.error_message;
     return false;
@@ -791,12 +854,14 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
   if (rule.type == model::DvType::Any) return true;
   // a blank with Ignore blank off is checked as 0 (no text): decimal < 5 passes, > 5 fails, a length of 0, a list fails
   // (Excel 16, measured)
-  if (text.empty() && rule.ignore_blank) return true;
+  if ((held ? held->IsEmpty() : text.empty()) && rule.ignore_blank) return true;
   SnapshotEvalHost host(wb);
   const core::CellPos base{rule.ranges.front().r0, rule.ranges.front().c0};
   // the entered value: evaluate it first if it is a formula
   Value v;
-  if (text.empty()) {
+  if (held) {
+    v = *held;
+  } else if (text.empty()) {
     v = Value();
   } else if (text[0] == '=' && text.size() > 1) {
     formula::ParseResult pr = formula::Parse(std::string_view(text).substr(1), core::CellPos{r, c}, &host);
@@ -817,10 +882,42 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     if (pr.ok) return host.Evaluate(sheet, pr.root, r, c);
     return formula::ParseInput(f).value;
   };
+  // a limit that refers to an empty cell is skipped: every value of the type passes, as long as either limit is blank
+  // (an order-size rule between =$H$1 and =$H$2 with the cells not filled in yet); a text limit (="") puts no number
+  // between the limits, so Between fails and Not Between passes (Excel 16, measured 2026-12-10 over 130 cases; feature
+  // walk f3-7 read the empty cell as 0 and refused typed entries). 1: passes, 2: the comparison is decided by `in`
+  // a limit is blank when it is a reference to one cell that is empty (its value reads 0, as =C1 in a cell shows); a
+  // relative one is read for this cell
+  auto blank_limit = [&](const std::string& f) {
+    if (f.size() < 2 || f[0] != '=') return false;
+    formula::ParseResult pr = formula::Parse(std::string_view(f).substr(1), base, &host);
+    if (!pr.ok) return false;
+    const formula::Node* n = &pr.root;
+    while (n->kind == formula::NK::Paren && n->kids.size() == 1) n = &n->kids[0];
+    if (n->kind != formula::NK::Ref) return false;
+    std::vector<formula::ResolvedRef> refs;
+    formula::CollectRefs(*n, core::CellPos{r, c}, &refs);
+    if (refs.size() != 1 || refs[0].rect.r0 != refs[0].rect.r1 || refs[0].rect.c0 != refs[0].rect.c1) return false;
+    const int32_t rs = refs[0].sheet < 0 ? static_cast<int32_t>(sheet) : refs[0].sheet;
+    return host.Cell(rs, refs[0].rect.r0, refs[0].rect.c0).IsEmpty();
+  };
+  auto limits = [&](bool* in) -> int {
+    const bool two = rule.op == CmpOp::Between || rule.op == CmpOp::NotBetween;
+    if (blank_limit(rule.formula1) || (two && blank_limit(rule.formula2))) return 1;
+    const Value a = operand(rule.formula1), b = two ? operand(rule.formula2) : Value();
+    if (two && (a.IsString() || b.IsString())) {
+      *in = rule.op == CmpOp::NotBetween;
+      return 2;
+    }
+    return 0;
+  };
   switch (rule.type) {
     case model::DvType::List: {
       std::vector<Value> item_values;
-      const auto items = ValidationList(wb, sheet, rule, r, c, &item_values);
+      const auto items = ValidationList(wb, sheet, rule, r, c, &item_values, SIZE_MAX);
+      // a source that is an error takes any entry (Excel 16, measured 2026-12-12, finder f34-4: a dependent list whose
+      // parent cell is still empty refused everything)
+      if (items.empty() && item_values.size() == 1 && item_values[0].IsError()) return true;
       // the value is checked, not the text that produced it (="b" is b, '1 is the text 1)
       std::string_view f1 = rule.formula1;
       while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);
@@ -838,7 +935,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       }
       if (!v.IsNumeric()) {
         // a list of cells matches without case, each cell's text as it shows (Excel 16, measured: "aapl" is in a
-        // list of cells holding AAPL, "MSFT " isn't in one holding MSFT)
+        // list of cells holding AAPL, "MSFT " isn't in one holding MSFT), the entry read as a pattern: * and ? are
+        // wildcards and ~ takes the next character as it is (measured 2026-12-06, data_diff seed 913: a*c, a?? and ?bc
+        // are in a list holding abc, ~q isn't in one holding ~q, ~* is in one holding *)
         const std::string t = Lower(formula::Evaluator::ToText(v));
         for (size_t i = 0; i < items.size(); ++i) {
           // a list of cells: text matches text (the text 3 isn't the number 3) and TRUE matches TRUE; a typed list
@@ -847,9 +946,28 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
           // a blank cell of the list is no item: ="" isn't in it (a cell holding ="" is)
           if (from_cells && i < item_values.size() && item_values[i].IsEmpty()) continue;
           if (from_cells && i < item_values.size() && v.IsBool() != item_values[i].IsBool()) continue;
-          if (Lower(items[i]) == t) return true;
+          if (formula::fn::WildcardMatch(t, Lower(items[i]))) return true;
         }
         return fail(TR("The value isn't in the list."));
+      }
+      // a typed list with an item that isn't a number holds texts: a number is in it when it shows as an item is written
+      // (Excel 16, measured 2026-12-06: 12% and $5 are in "1,12%,$5,8:30,1e3", 0.12, 5 and 1000 aren't; in
+      // "46027,$5,1/2,50%" every item is a number, and 5 and 0.5 are in it). A typed entry shows as typed
+      if (!from_cells) {
+        bool all_numbers = !item_values.empty();
+        for (const Value& iv : item_values) all_numbers = all_numbers && iv.IsNumeric();
+        if (!all_numbers) {
+          std::string shown;
+          if (held || (!text.empty() && text[0] == '=')) {
+            const model::Sheet* sh = wb.SheetById(sheet);
+            const auto& tbl = *wb.styles;
+            shown = DisplayTextOf(v, tbl.NumberFormat(tbl.Get(sh ? sh->GetStyle(r, c) : 0)));
+          } else {
+            shown = text;
+          }
+          if (InTypedList(rule.formula1, shown)) return true;
+          return fail(TR("The value isn't in the list."));
+        }
       }
       // a number or date matches an item of the same value, whatever either looks like (Excel: 1 is in a list
       // showing 1.00, 2024-01-05 in one showing 2024/1/5)
@@ -883,6 +1001,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
     case model::DvType::TextLength: {
       if (v.IsError()) return fail(TR("The text length doesn't meet the restriction."));  // #N/A isn't 4 characters long
       const Value len = Value::Number(static_cast<double>(Utf16Units(formula::Evaluator::ToText(v))));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The text length doesn't meet the restriction."));
       if (CompareOp(rule.op, len, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The text length doesn't meet the restriction."));
     }
@@ -897,6 +1018,9 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
       }
       if (!v.IsNumeric()) return fail(TR("You must enter a number."));
       if (rule.type == model::DvType::WholeNumber && std::floor(v.AsDouble()) != v.AsDouble()) return fail(TR("You must enter a whole number."));
+      bool in = false;
+      if (const int l = limits(&in); l == 1 || (l == 2 && in)) return true;
+      else if (l == 2) return fail(TR("The value is outside the allowed range."));
       if (CompareOp(rule.op, v, operand(rule.formula1), operand(rule.formula2))) return true;
       return fail(TR("The value is outside the allowed range."));
     }

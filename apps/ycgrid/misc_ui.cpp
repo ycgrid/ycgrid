@@ -701,6 +701,9 @@ void DrawShownNotes(AppState& s, const model::Sheet& sh, const render::OverlayGe
     if (n.threaded || !n.visible) continue;
     const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
     if (m.note_inplace && m.note_sheet == sh.id && m.note_r == r && m.note_c == c) continue;  // being typed: the editor shows it
+    // a note whose row or column is hidden (a filter, by hand) isn't shown: drawn, it covered the rows left in view (Excel
+    // 16, measured 2026-12-12, finder f31-2; its Shape.Visible reads 0 then)
+    if (sh.rows->IsHidden(r) || sh.cols->IsHidden(c)) continue;
     ImVec2 corner;
     ImRect box = NoteRect(sh, r, c, n.look, g, &corner);
     if (n.look.h <= 0) {
@@ -1582,6 +1585,8 @@ void DrawMiscDialogs(AppState& s) {
     }
     if ((m.gs_kind == 9 || m.gs_kind == 10) && DlgKey(ImGuiKey_I)) m.gs_all_levels = false;  // D(i)rect only
     if ((m.gs_kind == 9 || m.gs_kind == 10) && DlgKey(ImGuiKey_L)) m.gs_all_levels = true;   // All (l)evels
+    if ((m.gs_kind == 7 || m.gs_kind == 8) && DlgKey(ImGuiKey_L)) m.gs_same = false;         // A(l)l
+    if ((m.gs_kind == 7 || m.gs_kind == 8) && DlgKey(ImGuiKey_E)) m.gs_same = true;          // Sam(e)
     if (m.gs_kind == 1 || m.gs_kind == 2) {  // N(u)mbers, Te(x)t, Lo(g)icals, (E)rrors
       if (DlgKey(ImGuiKey_U)) m.gs_num = !m.gs_num;
       if (DlgKey(ImGuiKey_X)) m.gs_text = !m.gs_text;
@@ -1644,10 +1649,10 @@ void DrawMiscDialogs(AppState& s) {
       if (within.IsCell() && (m.gs_kind == 0 || m.gs_kind == 7 || m.gs_kind == 8)) {
         within = Rect{0, 0, sh.row_limit - 1, sh.col_limit - 1};
       } else {
-        if (within.IsCell() && sh.has_used) within = Rect{0, 0, sh.used.r1, sh.used.c1};
-        if (sh.has_used) {
-          within.r1 = std::min(within.r1, sh.used.r1);
-          within.c1 = std::min(within.c1, sh.used.c1);
+        if (core::CellPos corner; engine::SearchCorner(sh, &corner)) {
+          if (within.IsCell()) within = Rect{0, 0, corner.row, corner.col};
+          within.r1 = std::min(within.r1, corner.row);
+          within.c1 = std::min(within.c1, corner.col);
         }
       }
       std::vector<Rect> areas;
@@ -1656,20 +1661,35 @@ void DrawMiscDialogs(AppState& s) {
                                              engine::Special::AllFormatConditions, engine::Special::AllValidation,
                                              engine::Special::Blanks, engine::Special::Blanks};
       const int values = (m.gs_num ? 1 : 0) | (m.gs_text ? 2 : 0) | (m.gs_logical ? 4 : 0) | (m.gs_err ? 16 : 0);
-      if (m.gs_kind == 9 || m.gs_kind == 10) {
+      // the kinds the ribbon and the keys have too go through the same code, every area of the selection searched
+      // (finder f20-5: Formulas over A2:A6,C2:D4 said "No cells were found." where Excel 16 gives D2:D4), and Visible
+      // cells only over whole lines keeps them whole (f20-7: rows 2:4 gave A2:H4, Excel 2:4)
+      const bool generic = m.gs_kind == 0 || m.gs_kind == 1 || m.gs_kind == 2 || m.gs_kind == 3 || m.gs_kind == 6 ||
+                           ((m.gs_kind == 7 || m.gs_kind == 8) && !m.gs_same);
+      bool done = false;
+      if (generic) {
+        SelectSpecial(s, static_cast<int>(kMap[m.gs_kind]), m.gs_kind == 1 || m.gs_kind == 2 ? values : 1 | 2 | 4 | 16);
+        done = true;
+      } else if (m.gs_kind == 12 || m.gs_kind == 13) {
+        SelectRowColumnDifferences(s, m.gs_kind == 12);
+        done = true;
+      } else if (m.gs_kind == 9 || m.gs_kind == 10) {
         const uint32_t sid = s.focus_sheet;
-        const Rect src = SelRect(s);
+        const std::vector<Rect> srcs = render::AreasInExcelOrder(view.sel);
         const bool prec = m.gs_kind == 9, direct = !m.gs_all_levels;
-        areas = s.engine->Call([&](engine::Document& d) { return prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct); });
+        areas = s.engine->Call([&](engine::Document& d) {
+          std::vector<Rect> out;
+          for (const Rect& src : srcs) {
+            std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
+            out.insert(out.end(), more.begin(), more.end());
+            if (out.size() > 20000) break;
+          }
+          return out;
+        });
         for (Rect& a : areas) a.r1 = std::min(a.r1, sh.row_limit - 1);
+        if (srcs.size() > 1) core::TidyAreas(&areas);
       // lesson-ok: list-region Go To Special > Current region is Excel's Ctrl+Shift+*
       } else if (m.gs_kind == 4) areas.push_back(engine::CurrentRegion(sh, view.sel.act_r, view.sel.act_c));
-      else if (m.gs_kind == 12 || m.gs_kind == 13) {
-        // Row / Column differences: each row (column) against its cell in the active cell's column (row); one cell
-        // selected finds none (Excel 16, measured by Ctrl+\)
-        const Rect sel = SelRect(s);
-        if (!sel.IsCell()) areas = engine::DifferenceCells(sh, sel, view.sel.act_r, view.sel.act_c, m.gs_kind == 12);
-      }
       else if (m.gs_kind == 11) {
         // Current array: the array formula entered with Ctrl+Shift+Enter the active cell belongs to; a dynamic array's
         // spill isn't one (Excel 16 finds no cells there, measured by Ctrl+/)
@@ -1685,7 +1705,25 @@ void DrawMiscDialogs(AppState& s) {
           if (has) areas.insert(areas.end(), ranges.begin(), ranges.end());
         };
         if (m.gs_kind == 7) {
-          for (const auto& rule : *sh.cond_formats) take(rule.ranges);
+          // the cells under every rule the active cell has, not under any of them: C3 under C2:C3's rule and C2:D6's
+          // selects C2:C3 (Excel 16, measured 2026-12-12 by SpecialCells(xlCellTypeSameFormatConditions); finder f20-6
+          // selected the union, C4:D6 with one of the rules only)
+          bool first = true;
+          for (const auto& rule : *sh.cond_formats) {
+            if (std::none_of(rule.ranges.begin(), rule.ranges.end(), [&](const Rect& q) { return q.Contains(ar, ac); })) continue;
+            if (first) {
+              areas = rule.ranges;
+              first = false;
+              continue;
+            }
+            std::vector<Rect> both;
+            for (const Rect& x : areas) {
+              for (const Rect& y : rule.ranges) {
+                if (x.Intersects(y)) both.push_back(Rect{std::max(x.r0, y.r0), std::max(x.c0, y.c0), std::min(x.r1, y.r1), std::min(x.c1, y.c1)});
+              }
+            }
+            areas = std::move(both);
+          }
         } else {
           engine::SnapshotEvalHost host(s.snap->wb);
           take(engine::SameValidationAreas(sh, ar, ac, &host));
@@ -1693,7 +1731,8 @@ void DrawMiscDialogs(AppState& s) {
         std::sort(areas.begin(), areas.end(), [](const Rect& x, const Rect& y) { return x.r0 != y.r0 ? x.r0 < y.r0 : x.c0 < y.c0; });
         areas.erase(std::unique(areas.begin(), areas.end()), areas.end());
       } else areas = engine::SpecialCells(sh, within, kMap[m.gs_kind], values);
-      if (areas.empty()) {
+      if (done) {
+      } else if (areas.empty()) {
         s.ShowMessage("YCGrid", TR("No cells were found."));
       } else {
         if (areas.size() > 10000) areas.resize(10000);
@@ -2085,7 +2124,10 @@ void DrawMiscDialogs(AppState& s) {
     ImGui::TextUnformatted(TR("Step value:"));
     ImGui::SameLine(S(90));
     ImGui::SetNextItemWidth(S(100));
-    ImGui::InputText("##step", m.fs_step, sizeof(m.fs_step));
+    // Excel opens the dialog with the keyboard in Step value, its text selected: Alt, H, F, I, S, 2.5, Enter steps by
+    // 2.5 (feature walk f10-13: no box had the keyboard and the typed step was lost)
+    if (ImGui::IsWindowAppearing() && !(m.fs_type == 3 || (m.fs_trend && m.fs_type < 2))) ImGui::SetKeyboardFocusHere();
+    ImGui::InputText("##step", m.fs_step, sizeof(m.fs_step), ImGuiInputTextFlags_AutoSelectAll);
     ImGui::SameLine(S(210));
     ImGui::TextUnformatted(TR("Stop value:"));
     ImGui::SameLine(S(300));

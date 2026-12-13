@@ -1799,6 +1799,7 @@ std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const st
     }
     j.layout = engine::LayoutPages(*sh, j.ps);
     if (j.layout.empty) continue;
+    if (!j.ps.has_area) engine::TrimTrailingBlankPages(*sh, &j.layout);  // (a print area set prints whole)
     AddNotesPages(*sh, &j);
     jobs.push_back(std::move(j));
   }
@@ -2704,6 +2705,23 @@ std::vector<std::wstring> PrinterNames(std::wstring* default_printer) {
   return out;
 }
 
+bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* err) {
+  HDC dc = ::CreateDCW(L"WINSPOOL", rq.printer.c_str(), nullptr, nullptr);
+  if (!dc) {
+    *err = "The printer can't be used: " + ToUtf8(rq.printer);
+    return false;
+  }
+  const std::wstring doc_name = FromUtf8(info.file);
+  DOCINFOW di{};
+  di.cbSize = sizeof(di);
+  di.lpszDocName = doc_name.c_str();
+  if (!rq.output.empty()) di.lpszOutput = rq.output.c_str();
+  const bool ok = ::StartDocW(dc, &di) > 0 && ::StartPage(dc) > 0 && ::EndPage(dc) > 0 && ::EndDoc(dc) > 0;
+  ::DeleteDC(dc);
+  if (!ok) *err = "Printing couldn't start.";
+  return ok;
+}
+
 bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err) {
   if (jobs.empty()) {
     *err = "There's nothing to print.";
@@ -2786,7 +2804,7 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
         const double dpx = ::GetDeviceCaps(dc, LOGPIXELSX), dpy = ::GetDeviceCaps(dc, LOGPIXELSY);
         SetPageMapping(dc, dpx, dpy, ::GetDeviceCaps(dc, PHYSICALOFFSETX), ::GetDeviceCaps(dc, PHYSICALOFFSETY));
         PrintInfo info = base_info;
-        info.page_number = (job.ps.first_page_number > 0 ? job.ps.first_page_number : 1) + it.page;
+        info.page_number = model::FirstPageOf(job.ps) + it.page;
         info.page_count = static_cast<int>(job.layout.pages.size());
         PaintPage(dc, std::min(dpx, dpy), snap, job, it.page, info);
         if (::EndPage(dc) <= 0) {

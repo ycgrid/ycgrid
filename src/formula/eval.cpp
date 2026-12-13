@@ -6,6 +6,7 @@
 #include "formula/numfmt.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -186,6 +187,7 @@ EV Evaluator::EvalRef(const RefSpec& r) {
   int64_t r0 = r.r0.Resolve(origin_.row), c0 = r.c0.Resolve(origin_.col);
   if (r.sheet2 == -2 || (r.sheet2 >= 0 && host_.SheetIndex(r.sheet2) <= 0)) return EV::Err(Err::Ref);
   if (r.spill) {
+    if (r.is_range) return EV::Err(Err::Ref);  // A1:F1#: a range is no anchor (Excel 16, measured)
     if (r0 < 0 || c0 < 0 || c0 >= core::kMaxCols || r0 >= int64_t{rl}) return EV::Err(Err::Ref);
     core::Rect sp;
     if (!host_.SpillRange(sh, static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), &sp)) return EV::Err(Err::Ref);
@@ -203,13 +205,48 @@ EV Evaluator::EvalRef(const RefSpec& r) {
   return EV::R(RangeRef{sh, core::Rect{static_cast<uint32_t>(r0), static_cast<uint32_t>(c0), static_cast<uint32_t>(r1), static_cast<uint32_t>(c1)}, r.sheet2});
 }
 
+// the rows a tall range (over 65,536 rows) of this height keeps in the formula's arrays: the most any tall range of
+// the same height in the formula needs for the cells its own columns hold (0 when the formula isn't known)
+uint32_t Evaluator::TallRows(uint32_t height) {
+  if (!root_) return 0;
+  if (!tall_done_) {
+    tall_done_ = true;
+    std::function<void(const Node&)> walk = [&](const Node& n) {
+      if (n.kind == NK::Ref && !n.ref.spill && !n.ref.bad && n.ref.sheet2 < 0) {
+        const EV e = EvalRef(n.ref);
+        if (e.k == EV::K::Range && e.r.rect.Rows() > 65536) {
+          const core::Rect& q = e.r.rect;
+          const uint32_t last = host_.LastRowIn(e.r.sheet, q.c0, std::min(q.c1, core::kMaxCols - 1));
+          const uint32_t need = last >= q.r0 ? std::min(last, q.r1) - q.r0 + 1 : 1;
+          bool found = false;
+          for (auto& [h, rows] : tall_rows_) {
+            if (h == q.Rows()) {
+              rows = std::max(rows, need);
+              found = true;
+            }
+          }
+          if (!found) tall_rows_.emplace_back(static_cast<uint32_t>(q.Rows()), need);
+        }
+      }
+      for (const Node& k : n.kids) walk(k);
+    };
+    walk(*root_);
+  }
+  for (const auto& [h, rows] : tall_rows_) {
+    if (h == height) return rows;
+  }
+  return 0;
+}
+
 Value Evaluator::ToScalar(const EV& e) {
   switch (e.k) {
     case EV::K::Scalar: return e.s;
     case EV::K::Lambda: return Value::Error(Err::Calc);  // a LAMBDA that isn't called
     case EV::K::Array: return e.a && !e.a->v.empty() ? e.a->v[0] : Value::Error(Err::Value);
     case EV::K::Range: {
-      if (e.r.sheet2 >= 0) return Value::Error(Err::Value);  // a 3D reference is only for functions such as SUM
+      // a 3D reference is only for functions such as SUM: as a value it is #REF! (Excel 16, measured 2026-12-10,
+      // feature walk f11-20: =Wk_a:Wk_b!A1, =Wk_a:Wk_b!A1+1, SUMPRODUCT(Wk_a:Wk_b!A1))
+      if (e.r.sheet2 >= 0) return Value::Error(Err::Ref);
       const core::Rect& r = e.r.rect;
       if (r.IsCell()) return host_.Cell(e.r.sheet, r.r0, r.c0);
       // implicit intersection
@@ -228,15 +265,22 @@ std::shared_ptr<Array> Evaluator::ToArray(const EV& e) {
   auto a = std::make_shared<Array>();
   if (e.k == EV::K::Scalar || e.k == EV::K::Lambda || e.r.sheet2 >= 0) {
     a->rows = a->cols = 1;
-    a->v.push_back(e.k == EV::K::Scalar ? e.s : Value::Error(e.k == EV::K::Lambda ? Err::Calc : Err::Value));
+    a->v.push_back(e.k == EV::K::Scalar ? e.s : Value::Error(e.k == EV::K::Lambda ? Err::Calc : Err::Ref));
     return a;
   }
   core::Rect r = e.r.rect;
   // entire-column and entire-row references are clamped so no 1M-row array is allocated: to the last row the
   // columns themselves hold, not the sheet's used range, which the formula's own spill widens (=B:B*2 in D5 spilled
   // to the used range's end, and calculated again it spilled further: Redo gave another size, doc_fuzz seed 26213328)
+  // Every tall range of one height in the formula keeps as many rows (`TallRows`), as Excel's whole columns are all
+  // of one length: A:A cut to its 3 rows beside B:B cut to its 5 made SUMPRODUCT((A:A="x")*B:B), FILTER(A:B,A:A="x")
+  // and SORTBY(A:A,B:B) #VALUE! (feature walk f6-1, Excel 16 measured)
   const core::Rect used = host_.UsedRect(e.r.sheet);
-  if (r.Rows() > 65536) r.r1 = std::max(r.r0, std::min(r.r1, host_.LastRowIn(e.r.sheet, r.c0, std::min(r.c1, core::kMaxCols - 1))));
+  if (r.Rows() > 65536) {
+    const uint32_t keep = TallRows(static_cast<uint32_t>(r.Rows()));
+    r.r1 = std::max(r.r0, std::min(r.r1, host_.LastRowIn(e.r.sheet, r.c0, std::min(r.c1, core::kMaxCols - 1))));
+    if (keep > 0) r.r1 = std::max(r.r1, std::min(e.r.rect.r1, r.r0 + keep - 1));
+  }
   // whole rows are only 16,384 cells a row: kept whole while they fit, as Excel's array is (measured: =A3:XFD4*2 in
   // B10 is #SPILL!, past XFD; in A20 it spills). Cut to the used columns, its size followed what the sheet held, and the
   // spill itself, widening the used range, made Redo spill another size (doc_fuzz --wide seed 20920008)
@@ -328,9 +372,12 @@ bool Evaluator::ArgBool(const Node& n, bool* out, Value* err) {
   return true;
 }
 
-bool Evaluator::ArgRange(const Node& n, RangeRef* out) {
+bool Evaluator::ArgRange(const Node& n, RangeRef* out, Err* fail) {
   const EV e = Eval(n);
-  if (e.k != EV::K::Range) return false;
+  if (e.k != EV::K::Range) {
+    if (fail) *fail = e.k == EV::K::Scalar && e.s.IsError() && e.s.error() == Err::Ref ? Err::Ref : Err::Value;
+    return false;
+  }
   *out = e.r;
   return true;
 }
@@ -491,6 +538,7 @@ EV Evaluator::Percent(const EV& a) {
 }
 
 EV Evaluator::Eval(const Node& n) {
+  if (!root_) root_ = &n;
   if (frame_.call) {
     const auto& kids = frame_.call->kids;
     const auto addr = reinterpret_cast<uintptr_t>(&n), base = reinterpret_cast<uintptr_t>(kids.data());
@@ -539,6 +587,37 @@ bool TakesAreaLists(std::string_view f) {
   return false;
 }
 
+// a range argument that is a deleted reference (#REF!) makes these functions #REF! (Excel 16, measured 2026-12-12,
+// finder f18-14: =COUNTIF(#REF!,1), =SUMIFS(A1:A3,#REF!,1), =MATCH(1,#REF!,0) after a column was deleted; YCGrid
+// counted 0 or 1, gave #N/A or #VALUE!). Whether argument i is such a range
+bool RefusesRefRange(std::string_view name, size_t i) {
+  if (name == "COUNTIF" || name == "COUNTBLANK") return i == 0;
+  if (name == "COUNTIFS") return i % 2 == 0;
+  if (name == "SUMIF" || name == "AVERAGEIF") return i == 0 || i == 2;
+  if (name == "SUMIFS" || name == "AVERAGEIFS" || name == "MAXIFS" || name == "MINIFS") return i == 0 || i % 2 == 1;
+  if (name == "MATCH" || name == "XMATCH" || name == "VLOOKUP" || name == "HLOOKUP") return i == 1;
+  if (name == "XLOOKUP") return i == 1 || i == 2;
+  if (name == "AGGREGATE") return i >= 2;
+  return false;
+}
+
+// the functions measured to refuse a 3D reference with #VALUE! (Excel 16, 2026-12-10); SUM, COUNT, AVERAGE, MAX, MIN,
+// PRODUCT and the STDEV / VAR family read every sheet
+bool Refuses3D(std::string_view name) {
+  // (the criteria and lookup functions, the ones that read a reference's place, SUBTOTAL and AGGREGATE: Excel 16,
+  // measured 2026-12-12, finder f32-2 answered from the first sheet)
+  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF",  "INDEX",   "VLOOKUP",   "ROWS",   "AREAS",   "SUMIFS",
+                                                "COUNTIFS", "MAXIFS", "AVERAGEIF", "MATCH",   "XMATCH", "HLOOKUP", "XLOOKUP",
+                                                "LOOKUP",  "OFFSET", "ROW",     "COLUMN",    "COLUMNS", "CELL",    "SUBTOTAL",
+                                                "AGGREGATE", "COUNTBLANK"};
+  return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+// the dynamic array functions that read one rectangle: #REF! for a 3D reference (Excel 16, measured 2026-12-12, finder f32-2)
+bool Refuses3DRef(std::string_view name) {
+  static constexpr std::string_view kNames[] = {"SORT", "UNIQUE", "TRANSPOSE"};
+  return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+
 }  // namespace
 
 EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
@@ -553,6 +632,18 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     Node with = n;
     with.kids[i] = std::move(u);
     return CallFunction(fi, with);
+  }
+  // a 3D reference where a function reads one rectangle is #VALUE! (Excel 16, measured 2026-12-10, feature walk
+  // f11-20): read as its first sheet's cells, COUNTIF(Wk_a:Wk_b!A1,">5") counted 0 beside Wk_b's 10
+  for (size_t i = 0; i < n.kids.size(); ++i) {
+    const Node& k = n.kids[i];
+    const bool lost = (k.kind == NK::Err && k.err == Err::Ref) || (k.kind == NK::Ref && k.ref.bad);
+    if (lost && RefusesRefRange(fi.name, i)) return EV::Err(Err::Ref);
+  }
+  if (Refuses3D(fi.name) || Refuses3DRef(fi.name)) {
+    for (const Node& k : n.kids) {
+      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Refuses3DRef(fi.name) ? Err::Ref : Err::Value);
+    }
   }
   // a union argument (rare): the functions that take lists of areas get its areas one by one
   for (const Node& k : n.kids) {
@@ -777,6 +868,7 @@ EV Evaluator::CallPlain(const FuncInfo& fi, const Node& n, bool preset) {
   };
   for (size_t i = 0; i < argc; ++i) {
     if (lifted(i) && n.kids[i].kind != NK::Missing && !take(i)) return EV::Err(Err::Num);
+    if (fi.range_value && lifted(i) && set[i] && args[i].k == EV::K::Range && !args[i].r.rect.IsCell()) return EV::Err(Err::Value);
   }
   const ArgFrame saved = frame_;
   struct Restore {
@@ -873,7 +965,9 @@ EV Evaluator::EvalNode(const Node& n) {
         omitted.push_back(k.kind == NK::Missing);
       }
       if (fn) return Invoke(*fn, args, &omitted);
-      return host_.CallUdf(n.str, args, sheet_, origin_);
+      std::string udf = n.str;  // the host knows its functions by their upper-case names
+      for (char& ch : udf) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      return host_.CallUdf(udf, args, sheet_, origin_);
     }
     case NK::Call: {
       const EV callee = Eval(n.kids[0]);
@@ -1030,6 +1124,7 @@ EV Evaluator::Invoke(const Lambda& fn, const std::vector<EV>& args, const std::v
 // residue itself. "Cancels" is CancelsToZero: the result's exponent 50 or more below the left operand's (measured;
 // "smaller than the larger operand by 2^-48" zeroed results Excel keeps, such as =(1-2^-50)-1 and =2-(2-2^-48)).
 EV Evaluator::EvalTop(const Node& root) {
+  if (!root_) root_ = &root;
   if (root.kind != NK::Binary || (root.op != '+' && root.op != '-') || root.kids.size() != 2) return Eval(root);
   const EV a = Eval(root.kids[0]);
   const EV b = Eval(root.kids[1]);

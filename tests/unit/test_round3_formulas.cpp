@@ -40,6 +40,24 @@ TEST_CASE("Calculate Sheet calculates only that sheet (manual calculation)") {
   CHECK(t.N("C1", s2) == 20);
 }
 
+TEST_CASE("Evaluate in manual calculation leaves what waits for F9 (f13-1)") {
+  // Excel 16 (measured 2026-12-10): B1 stays 10 after Application.Evaluate("1+1"); YCGrid calculated it to 50
+  yctest::Doc t;
+  const uint32_t s1 = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B1", "=A1*10");
+  t.d.auto_calc = false;
+  t.d.SetInput(s1, 0, 0, "5");
+  t.d.CalcEntered();
+  REQUIRE(t.N("B1") == 10);
+  std::string err;
+  CHECK(t.d.EvaluateFormula(s1, "1+1", &err).AsDouble() == 2);
+  CHECK(t.d.EvaluateFormula(s1, "A1*2", &err).AsDouble() == 10);  // the cell as it is
+  CHECK(t.N("B1") == 10);
+  t.d.CalculateNow();
+  CHECK(t.N("B1") == 50);
+}
+
 TEST_CASE("Automatic except for data tables leaves the data tables to F9") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
@@ -197,33 +215,49 @@ TEST_CASE("Apply Names puts the names in place of the references they stand for"
 }
 
 TEST_CASE("Misleading number formats: a formula shown unlike the cells it reads") {
+  // Excel 16, measured 2026-12-10 in en-US (feature walk f10-3): only a formula that is a reference to one date or time
+  // cell, shown as something else, is marked; arithmetic, currency and percents are not
   yctest::Doc t;
   const uint32_t sh = t.sheet();
+  auto general = [&](const char* a1) {
+    const auto p = yctest::Doc::Range(a1);
+    t.d.ModifyStyle(sh, p, [](yc::model::Style& st) { st.numfmt = 0; });
+  };
+  ErrorCheckOptions o;
   t.Set("A1", "$10");
   t.Set("A2", "$20");  // currency, as typed
   t.Set("B1", "=A1+A2");
-  // the formula takes A1's currency format as it is entered (Excel); set back to General, it misleads
-  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 1)).numfmt != 0);
-  t.d.ModifyStyle(sh, Rect::Cell(0, 1), [](yc::model::Style& st) { st.numfmt = 0; });
-  ErrorCheckOptions o;
-  // the result in General: a plain number for money is misleading (Excel's rule)
-  uint32_t fmt = 0;
-  int kind = 0;
-  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 1, o) == kErrMisleadingFormat);
-  REQUIRE(MisleadingFormat(t.d.wb(), *t.d.S(sh), 0, 1, &fmt, &kind));
-  CHECK(kind == kFmtCurrency);
-  // Update Format to Currency: no error
-  t.d.ModifyStyle(sh, Rect::Cell(0, 1), [fmt](yc::model::Style& st) { st.numfmt = fmt; });
+  t.Set("B2", "=A1");
+  general("B1");
+  general("B2");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 1, o) == kErrNone);
-  // a function that gives another kind of number (YEAR of a date) is left alone
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 1, o) == kErrNone);
   t.Set("C1", "2024-05-01");
   t.Set("D1", "=YEAR(C1)");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 0, 3, o) == kErrNone);
-  t.Set("D2", "=C1+1");  // takes C1's date format as it is entered; set back to General, a date shown as a number
-  t.d.ModifyStyle(sh, Rect::Cell(1, 3), [](yc::model::Style& st) { st.numfmt = 0; });
-  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 3, o) == kErrMisleadingFormat);
-  o.misleading_format = false;
+  t.Set("D2", "=C1+1");
+  general("D2");
   CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 3, o) == kErrNone);
+  t.Set("D3", "=C1");  // takes C1's date format as it is entered; set back to General, a date shown as a number
+  general("D3");
+  uint32_t fmt = 0;
+  int kind = 0;
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrMisleadingFormat);
+  REQUIRE(MisleadingFormat(t.d.wb(), *t.d.S(sh), 2, 3, &fmt, &kind));
+  CHECK(kind == kFmtDate);
+  t.d.ModifyStyle(sh, yctest::Doc::Range("D3"), [fmt](yc::model::Style& st) { st.numfmt = fmt; });  // Update Format to Date
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrNone);
+  t.Set("E1", "8:30");
+  t.Set("E2", "=E1");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("E2"), [&](yc::model::Style& st) { st.numfmt = t.d.wb_mut().styles.mut().InternString("0.00"); });
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 4, o) == kErrMisleadingFormat);
+  t.Set("F1", "25%");
+  t.Set("F2", "=F1");
+  general("F2");
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 1, 5, o) == kErrNone);
+  general("D3");
+  o.misleading_format = false;
+  CHECK(ErrorCheckRule(t.d.wb(), *t.d.S(sh), 2, 3, o) == kErrNone);
   CHECK(FormatKindOf("0.00%") == kFmtPercent);
   CHECK(FormatKindOf("_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)") == kFmtAccounting);
   CHECK(FormatKindOf("[$-409]h:mm AM/PM") == kFmtTime);
@@ -254,4 +288,25 @@ TEST_CASE("Apply Names with row and column names writes their intersection") {
   t.Set("E8", "=B2");
   o.use_row_column = false;
   CHECK(t.d.ApplyNames(t.sheet(), Rect::Cell(7, 4), {"Jan", "Sales"}, o) == 0);
+}
+
+TEST_CASE("a formula beside a range is no cell the range omits (f10-17)") {
+  // Excel 16 (measured 2026-12-10): =SUM(B2:B7) under a 5 in B8 omits it; under =D7*1 or a SUBTOTAL it omits nothing,
+  // so a Subtotal's grand total gets no green triangle
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  ErrorCheckOptions o;
+  for (const char* col : {"B", "D", "F"}) {
+    for (int r = 2; r <= 7; ++r) t.Set((std::string(col) + std::to_string(r)).c_str(), "3");
+  }
+  t.Set("B8", "5");
+  t.Set("B9", "=SUM(B2:B7)");
+  t.Set("D8", "=D7*1");
+  t.Set("D9", "=SUM(D2:D7)");
+  t.Set("F8", "=SUBTOTAL(9,F7:F7)");
+  t.Set("F9", "=SUBTOTAL(9,F2:F7)");
+  const auto& wb = t.d.wb();
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 1, o) == kErrOmittedCells);
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 3, o) == kErrNone);
+  CHECK(ErrorCheckRule(wb, *t.d.S(sh), 8, 5, o) == kErrNone);
 }

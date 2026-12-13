@@ -449,10 +449,19 @@ MV PythonBridge::DispatchData(Conn& c, const std::string& m, const MV& p, std::s
         MV m = DefToMV(b);
         // the newest row update: freshness checks (BoundTable.age)
         int64_t newest = 0;
+        MV ages = MV::Array();  // each body row's seconds since its last update (None: never), in the table's order
         if (auto t = d.BoundRowTimes(b.name)) {
           for (const auto& x : t->t) newest = std::max(newest, x.load(std::memory_order_relaxed));
+          if (const model::Table* tb = model::FindTable(d.wb(), b.name); tb && tb->HasData()) {
+            const size_t rows = std::min<size_t>(static_cast<size_t>(tb->Data().Rows()), t->t.size());
+            for (size_t i = 0; i < rows; ++i) {
+              const int64_t x = t->t[i].load(std::memory_order_relaxed);
+              ages.Push(x ? MV::Double(static_cast<double>(now - x) / 1e9) : MV());
+            }
+          }
         }
         m.Set("age", newest ? MV::Double(static_cast<double>(now - newest) / 1e9) : MV());
+        m.Set("row_ages", std::move(ages));
         a.Push(std::move(m));
       }
       return a;

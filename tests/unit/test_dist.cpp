@@ -117,3 +117,20 @@ TEST_CASE("DBCS byte functions and width conversion") {
   CHECK(t.Eval("DBCS(\"AB 1\")") == "ＡＢ　１");
   CHECK(t.Eval("INFO(\"system\")") == "pcdos");
 }
+
+TEST_CASE("finder f27-5: SEARCHB and FINDB match bytes between characters") {
+  // Excel 16 (measured 2026-12-12): over 中a文b, ? is one byte and a match starts and ends between characters
+  yctest::Doc t;
+  CHECK(Ev(t, "SEARCHB(\"?\",\"中a文b\",2)") == 3);
+  CHECK(Ev(t, "SEARCHB(\"?\",\"中a文b\")") == 3);
+  CHECK(Ev(t, "SEARCHB(\"*b\",\"中a文b\",2)") == 3);
+  CHECK(Ev(t, "SEARCHB(\"\",\"中a文b\",2)") == 3);
+  CHECK(Ev(t, "SEARCHB(\"??\",\"中a文b\")") == 1);
+  CHECK(Ev(t, "SEARCHB(\"文?\",\"中a文b\")") == 4);
+  CHECK(t.Eval("SEARCHB(\"?b\",\"中a文b\")") == "#VALUE!");
+  CHECK(t.Eval("FINDB(\"文\",\"中a文b\",5)") == "#VALUE!");
+  CHECK(Ev(t, "FINDB(\"文\",\"中a文b\",4)") == 4);
+  CHECK(Ev(t, "SEARCHB(\"B\",\"中a文b\")") == 6);
+  CHECK(t.Eval("FINDB(\"B\",\"中a文b\")") == "#VALUE!");
+  CHECK(Ev(t, "SEARCHB(\"~?\",\"a?b\")") == 2);
+}

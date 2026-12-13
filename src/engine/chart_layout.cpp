@@ -1995,8 +1995,13 @@ std::vector<double> ChartSeriesValues::Finite() const {
 // makes at most `divisions` steps (10, fewer on a small chart)
 void NiceAxis(double lo, double hi, double* a, double* b, double* step_out, double margin, int divisions) {
   if (lo == 0 && hi == 0) {
+    // 0 to 1, its unit made for the axis as any other's: a bar chart's value axis across has fewer steps (Excel 16,
+    // measured: 0.2 there, 0.1 up a column chart; data_diff seeds 917, 918)
     *a = 0, *b = 1;
-    if (step_out) *step_out = 0.1;
+    if (step_out) {
+      const double raw = 1.0 / std::max(1, divisions), mag = std::pow(10.0, std::floor(std::log10(raw) + 1e-12)), f = raw / mag;
+      *step_out = (f <= 1 + 1e-9 ? 1 : f <= 2 + 1e-9 ? 2 : f <= 5 + 1e-9 ? 5 : 10) * mag;
+    }
     return;
   }
   const bool neg = hi <= 0;

@@ -153,6 +153,11 @@ RULES = [
     Rule("ps-null",
          "A probe releases COM objects with if ($null -ne $o): $o -ne $null on a Range makes PowerShell walk every cell.",
          r"-ne\s+\$null", files=["scripts/**/*.py", "scripts/**/*.ps1"]),
+    Rule("table-filter",
+         "The sheet's AutoFilter that is a table's buttons follows the table through Document::FollowTableFilter, never "
+         "a compare of the filter with the table's old range: a filter above a totals row kept its columns when a "
+         "calculated column grew the table, was no longer the table's, and AutoFilterMode read True (key_diff seed 7943).",
+         r"autofilter->range\s*==\s*(old|moved|was)\b", files=["src/engine/**/*.cpp"]),
     Rule("gray-once",
          "A rule of SyncCommandState that grays a command for a state of the selection goes through gray(), which puts "
          "it back the next frame: enable(id, false) alone left Format as Table, Table and Link grayed for the rest of "

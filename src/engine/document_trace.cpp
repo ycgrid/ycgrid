@@ -38,6 +38,13 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
     cur.c1 = std::min(cur.c1, s->used.c1);
     if (cur.r0 > cur.r1 || cur.c0 > cur.c1) continue;
     std::vector<core::CellPos> cells;
+    // a cell of an array formula (Ctrl+Shift+Enter) other than its first is the array's formula, which is kept at its
+    // first cell: H3 of {=B2:B3*2} in H2:H3 has B2:B3 for precedents (Excel 16, measured 2026-12-12; finder f20-8 found
+    // none from H3)
+    for (const auto& [k, spr] : *s->spills) {
+      if (!spr.cse || !spr.rect.Intersects(cur) || cur.Contains(spr.rect.r0, spr.rect.c0)) continue;
+      if (seen.insert(core::CellKey(sheet, spr.rect.r0, spr.rect.c0)).second) cells.push_back(core::CellPos{spr.rect.r0, spr.rect.c0});
+    }
     ForEachTileInRect(s->meta, cur, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
       if (t.formula_count == 0) return;
       const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
@@ -47,6 +54,9 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
         }
       }
     });
+    // a column at a time, as Excel lists them (measured by keys 2026-12-06, key_diff seed 7925: Ctrl+[ over A1:C5 with
+    // B3 =B2+A3 and C1:C4 {=A1:A4*2} selects B2,A1:A4, B3's first)
+    std::sort(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.col != b.col ? a.col < b.col : a.row < b.row; });
     for (const core::CellPos& p : cells) {
       const formula::CompiledFormula* f = Formula(s->GetFormula(p.row, p.col));
       if (!f) continue;

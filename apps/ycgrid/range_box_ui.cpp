@@ -191,7 +191,10 @@ bool Draw(AppState& s, const char* key, char* buf, size_t size, std::string* str
     const ImVec2 m = ImGui::GetMousePos();
     const ImGuiWindow* w = ImGui::GetCurrentWindowRead();
     const bool in_dialog = w && w->RootWindow && w->RootWindow->Rect().Contains(m);
-    direct = !in_dialog && s.FocusView().cells_rect.Contains(m);
+    // the cells, or a row or column header: Rows to repeat at top takes a row clicked by its header (Excel; finder f10-9)
+    const auto& fv = s.FocusView();
+    const bool header = fv.grid_rect.Contains(m) && (m.x < fv.cells_rect.Min.x || m.y < fv.cells_rect.Min.y);
+    direct = !in_dialog && (fv.cells_rect.Contains(m) || header);
   }
   ImGui::SameLine(0, sp);
   const float fh = ImGui::GetFrameHeight();

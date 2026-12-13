@@ -74,7 +74,9 @@ def sheet_filter(ws):
 
 def sheet_table(ws):
     put(ws, LIST)
-    ws.ListObjects.Add(1, ws.Range("A1:D6"), MISSING, 1)
+    # the case's table is Table1, as in the new workbook Excel measured each case in: YCGrid's replay makes every case's
+    # table in one workbook, whose default names count on (feature walk f8-23)
+    ws.ListObjects.Add(1, ws.Range("A1:D6"), MISSING, 1).Name = "Table1"
 
 
 def sheet_arrays(ws):
@@ -174,7 +176,30 @@ CLICKS |= {
 RANDOM_CLICKS = [k for k in CLICKS if "dbl edge" not in k and not k.startswith("dbl ")]
 # typed by hand (--keys) only: a date, a time and an amount read by the region in a hidden Excel (Taiwan's takes
 # 1/5/2026 as text, shows 8:30 as hh:mm and $5 as $#,##0;[Red]-$#,##0), so random cases would measure the region
-HAND = {"type 1/5/2026": "'1/5/2026 Enter", "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus"}
+HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after a click or not (key_diff seed 7969)
+        "=sum C3 c-C4": "'=sum( M:cell:C3 M:cell:C4:c ') Enter", "=sum F3 c-C4": "'=sum( M:cell:F3 M:cell:C4:c ') Enter",
+        "=sum C3 c-F4": "'=sum( M:cell:C3 M:cell:F4:c ') Enter", "=sum c-C4": "'=sum( M:cell:C4:c ') Enter",
+        "=sum B3 c-C4": "'=sum( M:cell:B3 M:cell:C4:c ') Enter", "=sum F3 c-F4": "'=sum( M:cell:F3 M:cell:F4:c ') Enter",
+        "=sum C3 c-C3": "'=sum( M:cell:C3 M:cell:C3:c ') Enter",
+        "type 1/5/2026": "'1/5/2026 Enter","F2 Enter": "F2 Enter", "c-Quote Tab": "c-Quote Tab",
+        "type 8:30": "'8:30 Enter", "type $5": "'$5 Enter", "ins keys": "c-s-Equal", "del keys": "c-Minus",
+        # a reference pointed at with one arrow, then Enter or Tab: where the entry ends after pointing into a merged cell
+        "point Left": "'= Left Enter", "point Up": "'= Up Enter", "point Right": "'= Right Enter", "point Down": "'= Down Enter",
+        "point Left Tab": "'= Left Tab", "point Up Tab": "'= Up Tab", "point Left Left": "'= Left Left Enter",
+        "point Left Right": "'= Left Right Enter", "point Left Esc": "'= Left Escape", "point Left s-Enter": "'= Left s-Enter",
+        "point Left plus Up": "'= Left '+ Up Enter", "point Left c-Enter": "'= Left c-Enter", "point Left F2": "'= Left F2 Enter",
+        "point Left s-Tab": "'= Left s-Tab", "point Up s-Enter": "'= Up s-Enter", "point Down Enter": "'= Down Enter",
+        "point Right Tab": "'= Right Tab", "point Down Tab": "'= Down Tab", "point Right s-Enter": "'= Right s-Enter",
+        # an entry with a format of its own over several cells (Ctrl+Enter): which cells take its format
+        "type 50% c-Enter": "'50% c-Enter", "type 12.5 c-Enter": "'12.5 c-Enter", "type $5 c-Enter": "'$5 c-Enter",
+        "type 1e3 c-Enter": "'1e3 c-Enter",
+        # a click points, then an arrow goes on: where the entry ends
+        "= click B2 Enter": "'= M:cell:B2 Enter", "= click B2 Right": "'= M:cell:B2 Right Enter", "= click A2 Down": "'= M:cell:A2 Down Enter",
+        "= click B2 Down Tab": "'= M:cell:B2 Down Tab", "= click E2 Left": "'= M:cell:E2 Left Enter", "= click B5 Up": "'= M:cell:B5 Up Enter",
+        # what Formula AutoCorrect makes of a value typed after a closing parenthesis, or a parenthesis after a value
+        "typo )5": "'=(1+2)5 Enter", "typo SUM()5": "'=SUM(1,2)5 Enter", "typo 2(": "'=2(3) Enter", "typo )(": "'=(1)(2) Enter",
+        "typo )A1": "'=(2)A1 Enter", "typo A1(": "'=A1(2) Enter", "typo )2.5": "'=(2)2.5 Enter", "typo )_5": "'=(1+2)_5 Enter",
+        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
@@ -264,6 +289,9 @@ class Keys:
         old = bytes(st)
         for on, a, b in ((ctrl, 0x11, 0xA2), (shift, 0x10, 0xA0), (alt, 0x12, 0xA4)):
             st[a] = st[b] = 0x80 if on else 0
+        # Caps Lock off for the keys sent (the state is shared with the machine's keyboard: with the user's Caps Lock on,
+        # every letter typed into Excel came out upper case, key_diff seed 7968); put back with the rest after
+        st[0x14] = 0
         u.SetKeyboardState(st)
         down, up = (0x104, 0x105) if alt else (0x100, 0x101)
         bits = (0x20000000 if alt else 0) | (0x01000000 if ext else 0) | 1
@@ -334,6 +362,8 @@ class Keys:
                 right, bottom = 30 + (c.Left + c.Width) * k, 24 + (c.Top + c.Height) * k
                 x, y = {"down": ((30 + c.Left * k + right) / 2, bottom - 2), "up": ((30 + c.Left * k + right) / 2, 24 + c.Top * k + 1),
                         "left": (30 + c.Left * k + 1, (24 + c.Top * k + bottom) / 2), "right": (right - 2, (24 + c.Top * k + bottom) / 2)}.get(where, (right - 1, bottom - 1))
+            # (a header's click is placed from the line's first cell: with row 1 or column A hidden it isn't made, as a
+            # click posted to a column's header over hidden rows left this Excel stuck; click_steps skips it the same way)
             hidden = what in ("cell", "dbl", "col", "row") and (c.Width == 0 or c.Height == 0)
             # (a whole row's far edge is off the window; a hidden line has no place, a click there drags its border)
             self.places[tok] = (x, y) if 0 < x < 1500 and 0 < y < 800 and not hidden else None
@@ -530,14 +560,17 @@ def click_steps(tok, ui):
         x0, y0, x1, y1 = ui.cell_rect(where)
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
     elif what == "col":
+        # (made only where Excel's side makes it: with row 1 hidden too, seed 7937 clicked column F here and not there)
         x0, y0, x1, y1 = ui.cell_rect(where + "1")
-        y1 = y0 + 9
         x, y = (x0 + x1) / 2, y0 - 8
     elif what == "row":
         x0, y0, x1, y1 = ui.cell_rect("A" + where)
-        x1 = x0 + 9
         x, y = x0 - 8, (y0 + y1) / 2
     elif what == "corner":
+        # A1 is scrolled into view by the first call, and the row headers narrow from 7 digits a frame later: read its
+        # place again after that (taken at once from the bottom of the sheet, the click hit column A's header, seed 7929)
+        ui.cell_rect("A1")
+        ui._rq("ui.input", script="w:3")
         x0, y0, _, _ = ui.cell_rect("A1")
         x, y = x0 - 8, y0 - 8
     else:
@@ -606,7 +639,15 @@ def replay(c, last_only=False):
             note = {}
             if st.get("dialog") or st.get("dialog_text"):
                 note = {"note": "dialog " + str(st.get("dialog_text") or st.get("dialog"))[:120]}
-                conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+                # a question takes its default answer, as Excel's do with DisplayAlerts off (=B2+ Enter takes the offered
+                # =B2 there, seed 7929); a dialog is cancelled
+                if st.get("dialog_text"):
+                    conn.request("ui.input", {"script": "k:Enter|w:3", "timeout_ms": 8000}, timeout=20)
+                    st = ui.state()
+                if st.get("dialog") or st.get("dialog_text"):
+                    conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
+                elif st.get("edit"):
+                    conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)
             elif st.get("edit"):  # a refused entry stays in the editor: Escape, as on the Excel side
                 note = {"note": "escaped"}
                 conn.request("ui.input", {"script": "k:Escape|w:2|k:Escape|w:2", "timeout_ms": 8000}, timeout=20)

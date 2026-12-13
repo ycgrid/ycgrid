@@ -222,11 +222,29 @@ struct AppState {
   struct PendingCommit {
     std::atomic<bool> done{false};
     bool ok = false;
+    bool skipped = false;    // an entry made after a refused one: never made (its keys belong to the refused editor)
     std::string error;
     render::EditState edit;  // the editor as it was, given back when the entry is refused
     bool hint = true;        // the message adds "Not trying to type a formula?" (not for an array formula)
+    uint64_t published = 0;  // the snapshot out when it was made: the entry is on the screen from the next one
+    std::shared_ptr<PendingCommit> before;  // the entry handed over before it, while that one was waiting
+    // on the engine, before the entry: true when an entry before it was refused (this one is then not made)
+    bool SkipAfterRefused() {
+      const bool skip = before && !before->ok;
+      before.reset();
+      if (skip) {
+        skipped = true;
+        done = true;
+      }
+      return skip;
+    }
   };
-  std::shared_ptr<PendingCommit> pending_commit;
+  // in the order they were typed: one held alone was replaced by the next entry, and a refused formula was lost without
+  // a word (finder f22-3)
+  std::vector<std::shared_ptr<PendingCommit>> pending_commits;
+  // an entry made at once: the snapshot out before it (Engine::Call returns before the one with the entry is out), so a
+  // script's next key waits until the entry is on the screen (UiWaitsForEngine)
+  uint64_t entry_after_version = 0;
   // a command that needs the engine's answer, asked while the engine works on what came before (a million formulas
   // filled a frame earlier): it runs on the frame after the engine has caught up (RunDeferred), never in a frame
   // that waits for it; the selection it was asked on comes back first when keep_selection
@@ -240,6 +258,7 @@ struct AppState {
   std::vector<Deferred> deferred;
   bool running_deferred = false;
   bool in_request = false;  // a Python request runs (PythonBridge::OnUi): it waits for its answer, nothing is put off
+  bool command_request = false;  // ... and it is ui.command, a person's command: its step keeps the selection
   // Excel's circular reference warning: after an entry (or opening a file) the next settled snapshot is checked; the
   // message shows once per workbook (CheckCircularWarning, each frame)
   bool circ_check = false, circ_warned = false;
@@ -578,6 +597,12 @@ void ApplyStyle(AppState& s, const std::string& label, std::function<void(model:
 std::vector<std::pair<uint32_t, int32_t>> ColumnsToWidenForFormat(AppState& s, uint32_t sheet, const std::vector<Rect>& areas, const std::string& code);
 std::vector<std::pair<uint32_t, int32_t>> FitRowsForStyle(AppState& s, uint32_t sheet, const std::vector<Rect>& areas,
                                                           const std::function<void(model::Style&)>& restyle, const std::string* font = nullptr);
+// whether row r of area has a cell outside every merged area: a bigger font grows only such a row, empty cells too (B3:C4
+// merged and Font.Size 16 over B2:B5 grows rows 2 and 5, not 3:4: Excel 16, measured 2026-12-08, data_diff seed 930)
+bool RowHasUnmergedCell(const model::Sheet& sh, const Rect& area, uint32_t r);
+// the height in px one line of st's font needs, as a row that sizes itself measures an empty cell: what a bigger font
+// over empty cells grows a row to, so the row still reads as sizing itself and fits again when the font goes
+int32_t OneLineRowHeight(AppState& s, const model::Style& st);
 // the rows of areas that size themselves and fit another height once areas are cleared (formats: Clear All)
 std::vector<std::pair<uint32_t, int32_t>> FitRowsAfterClear(AppState& s, uint32_t sheet, const std::vector<Rect>& areas, bool formats);
 // the rows of rect that size themselves and fit another height with texts written (key: row << 16 | col)
@@ -670,6 +695,7 @@ inline void UnfreezeView(render::GridView& v) {
   if (v.freeze_rows) v.v.first = v.frozen_top;
   if (v.freeze_cols) v.h.first = v.frozen_left;
   v.freeze_rows = v.freeze_cols = 0;
+  v.frozen_top = v.frozen_left = 0;
 }
 void Goto(AppState& s, const std::string& ref);
 // a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)
@@ -890,6 +916,7 @@ void OpenFind(AppState& s, bool replace);  // Find and Replace (modeless, as Exc
 void FindNextKey(AppState& s);             // Shift+F4: the next match of the last search, without the dialog
 // Go To Special's kinds as commands (Alt+; visible cells, Ctrl+Shift+O notes, Find & Select > Formulas...)
 void SelectSpecial(AppState& s, int kind, int values = 1 | 2 | 4 | 16);
+void SelectRowColumnDifferences(AppState& s, bool rows);  // Ctrl+\ / Ctrl+Shift+| and Go To Special's Row / Column differences
 bool FindOpen();
 bool NoteEditing();
 bool EscClosedPopup();  // this frame's Escape closed a menu or flyout: it closes nothing else (main.cpp)
@@ -1036,9 +1063,12 @@ std::string AreasAddress(const model::Workbook& wb, uint32_t sheet, const std::v
 bool ResolveAreasText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, std::vector<Rect>* areas);
 // a new chart type; treemaps / sunbursts lay out the source range again, waterfall / funnel charts show their values
 void ChangeChartType(const model::Workbook& wb, model::ChartObj& c, model::ChartType t);
-Rect ExpandToRegion(const model::Sheet& sh, Rect r);
+Rect ExpandToRegion(const model::StyleTable& styles, const model::Sheet& sh, Rect r);
 void DrawChartBody(AppState& s, uint32_t sheet, const model::ChartObj& ch, const ImVec2& pos, const ImVec2& size, bool allow_input, float font_scale = 1.0f);
 bool ResolveRangeText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect, int depth = 0);
+// a print area's text: as ResolveRangeText, but whole rows and columns stay whole ($1:$2 is A1:XFD2), so the area takes
+// in data added to them later and reads back as Excel's $1:$2 (Excel 16, measured 2026-12-10, feature walk f10-18)
+bool ResolveAreaText(const model::Workbook& wb, uint32_t default_sheet, std::string_view text, uint32_t* sheet, Rect* rect);
 // the selected chart and its selected element (a model::ChartElem; series: its index); false when none is selected
 bool SelectedChartElem(uint32_t* sheet, uint32_t* id, int* elem, int* series);
 int SelectedChartPoint();  // the selected chart element's point (a data point or one data label), -1: none
@@ -1320,6 +1350,8 @@ void ReleaseTexture(ImTextureID t);
 // engine thread: a control's value set by the user (or a simulated click): its linked cell follows (TRUE / FALSE for check boxes,
 // option and toggle buttons), and an option button that turns on turns the others in its group off
 void ApplyControlValue(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& value, int list_index);
+// a spin button or scroll bar whose linked cell changed (was_linked: the cell before) writes its current value there
+void WriteNewlyLinked(engine::Document& d, uint32_t sheet, uint32_t id, const std::string& was_linked);
 bool DecodeImageRgba(const std::string& bytes, std::vector<uint8_t>* px, int* w, int* h);  // any thread
 ImTextureID TextureFromRgba(const uint8_t* px, int w, int h);
 

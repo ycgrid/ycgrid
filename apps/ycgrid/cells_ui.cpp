@@ -116,12 +116,21 @@ void SelectDifferences(AppState& s, bool rows) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh) return;
   auto& view = s.FocusView();
-  Rect w = SelRect(s);
-  if (sh->has_used) {
-    w.r1 = std::min(w.r1, std::max(sh->used.r1, w.r0));
-    w.c1 = std::min(w.c1, std::max(sh->used.c1, w.c0));
+  // every area of the selection, each against the active cell's column (row): Row differences over A2:A6,C2:D4 with A2
+  // active is C2:D4 (Excel 16, measured 2026-12-12; finder f20-5 looked in the active area alone)
+  std::vector<Rect> areas;
+  const std::vector<Rect> from = render::AreasInExcelOrder(view.sel);
+  if (!(from.size() == 1 && from[0].IsCell())) {
+    for (Rect w : from) {
+      if (sh->has_used) {
+        w.r1 = std::min(w.r1, std::max(sh->used.r1, w.r0));
+        w.c1 = std::min(w.c1, std::max(sh->used.c1, w.c0));
+      }
+      std::vector<Rect> part = engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
+      areas.insert(areas.end(), part.begin(), part.end());
+      if (areas.size() > 10000) break;
+    }
   }
-  std::vector<Rect> areas = w.IsCell() ? std::vector<Rect>{} : engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
@@ -141,7 +150,7 @@ void NextPane(AppState& s, bool back) {
     ui::ribbon::St().keytip_level = 1;
     return;
   }
-  const uint32_t fr = v.frozen_top + v.freeze_rows, fc = v.frozen_left + v.freeze_cols;
+  const uint32_t fr = v.FrozenRowEnd(), fc = v.FrozenColEnd();
   // the panes in Excel's order (clockwise from the top left), each by the first cell it shows
   struct P {
     uint32_t r, c;
@@ -255,7 +264,7 @@ void FilterBySelected(AppState& s, int kind) {
   } else if (sh->autofilter->on && sh->autofilter->range.c0 <= c && c <= sh->autofilter->range.c1) {
     range = sh->autofilter->range;
   } else {
-    range = engine::ListRegion(*sh, r, c);
+    range = engine::ListRegion(*s.snap->wb.styles, *sh, r, c);
     if (range.IsCell() && sh->IsEmptyCell(r, c)) return;
     make = true;
   }
@@ -282,12 +291,26 @@ void FilterBySelected(AppState& s, int kind) {
 
 // the words of the column around the active cell (up to the first empty cell each way), A to Z: Pick From Drop-down List
 std::vector<std::string> ColumnWords(AppState& s, const model::Sheet& sh, uint32_t r, uint32_t c) {
+  // the list's header row isn't offered: a table's, or the first row of a list whose first row reads as headers (Excel
+  // 16, measured 2026-12-12 by keys, finder f17-29: Name was picked into the data, Price under a column of numbers)
+  uint32_t top = r;
+  while (top > 0 && !sh.GetValue(top - 1, c).IsEmpty()) --top;
+  if (top == r) top = r + 1;  // (the run starts below the cell)
+  int64_t header = -1;
+  for (const model::Table& t : *sh.tables) {
+    if (t.header && t.range.c0 <= c && c <= t.range.c1 && t.range.r0 <= r + 1 && r <= t.range.r1 + 1) header = t.range.r0;
+  }
+  if (header < 0 && s.snap && top < sh.row_limit && !sh.GetValue(top, c).IsEmpty()) {
+    const model::StyleTable& styles = *s.snap->wb.styles;
+    const Rect region = engine::ListRegion(styles, sh, top, c);
+    if (region.r0 == top && region.Rows() >= 2 && engine::GuessHeaderRow(styles, sh, region)) header = top;
+  }
   std::set<std::string> seen;
   std::vector<std::string> out;
   auto take = [&](uint32_t rr) {
     const core::Value& v = sh.GetValue(rr, c);
     if (v.IsEmpty()) return false;
-    if (v.IsString() && !sh.GetFormula(rr, c)) {
+    if (v.IsString() && !sh.GetFormula(rr, c) && static_cast<int64_t>(rr) != header) {
       const std::string t(v.str());
       if (seen.insert(t).second) out.push_back(t);
     }
@@ -1055,5 +1078,8 @@ io::MV CellsRequest(AppState& s, const std::string& m, const io::MV& p, std::str
   *err = "unknown request " + m;
   return MV();
 }
+
+// Go To Special's Row / Column differences: the keys' own search (Ctrl+\, every area)
+void SelectRowColumnDifferences(AppState& s, bool rows) { SelectDifferences(s, rows); }
 
 }  // namespace yc::app

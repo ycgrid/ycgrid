@@ -50,6 +50,8 @@ model::Workbook RichWorkbook() {
   s.outline_below = false;
   s.outline_right = false;
   s.outline_styles = true;
+  s.outline_last_row = 7;
+  s.outline_last_col = 9;
   s.tab_selected = true;
   {
     model::Control c;
@@ -100,6 +102,7 @@ model::Workbook RichWorkbook() {
   REQUIRE(d.SetAutoFilter(sh, Rect{0, 0, 2, 1}));
   {
     model::Sheet& m = *d.wb_mut().MutSheetById(sh);
+    m.autofilter.mut().fixed_end = true;
     m.protection.mut().ranges.push_back(model::AllowEditRange{"R1", Rect{1, 1, 2, 1}, 0, {}});
     m.protection.mut().format_cells = true;
   }
@@ -315,6 +318,8 @@ TEST_CASE("Every saved member of the workbook and its sheets comes back from a .
       SAME(outline_below);
       SAME(outline_right);
       SAME(outline_styles);
+      SAME(outline_last_row);
+      SAME(outline_last_col);
       SAME_COW(controls);
       SAME_COW(charts);
       SAME_COW(notes);

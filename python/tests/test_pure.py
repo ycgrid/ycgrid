@@ -110,6 +110,31 @@ class FrameCodecTest(unittest.TestCase):
             data._np = saved
 
 
+class OpenTextDecodeTest(unittest.TestCase):
+    def test_a_utf16_byte_order_mark_decides_whatever_the_origin(self):
+        # finder f27-14: Excel 16 (measured 2026-12-12) reads a Unicode Text file as UTF-16 with Origin xlWindows, 950,
+        # 65001 or 1200, and the mark isn't text
+        from yc.excel import _decode_text, xlWindows
+
+        raw = "﻿代號\t名稱\r\n2330\t台積電\r\n".encode("utf-16-le")
+        for origin in (None, xlWindows, 950, 65001, 1200):
+            text = _decode_text(raw, origin)
+            self.assertEqual(text.splitlines()[0], "代號\t名稱", origin)
+
+
+class BigIntTest(unittest.TestCase):
+    def test_an_int_past_64_bits_goes_as_an_exact_decimal_both_ways(self):
+        # feature walk f14-10: 10**30 raised struct.error ('b' format requires -128 <= number <= 127) while -10**30 went
+        import decimal
+
+        from yc import _msgpack
+
+        for n in (10**30, -10**30, 2**64, -(2**63) - 1):
+            self.assertEqual(_msgpack.unpackb(_msgpack.packb(n)), decimal.Decimal(n), n)
+        for n in (0, 127, -32, -33, 255, -129, 2**32, -(2**31) - 1, 2**64 - 1, -(2**63)):
+            self.assertEqual(_msgpack.unpackb(_msgpack.packb(n)), n, n)
+
+
 class McpHelpersTest(unittest.TestCase):
     def test_values_patterns_colors_and_keys(self):
         self.assertEqual(tools._fmt_value(None), "")

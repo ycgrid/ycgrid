@@ -6,6 +6,7 @@
 
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/datetime.h"
 #include "formula/numfmt.h"
 #include "model/ref_texts.h"
 
@@ -40,9 +41,13 @@ void CarryKeptLinks(const ClipData& all, const std::vector<uint32_t>& keep, Clip
 // text "1" or #N/A and the text "#N/A" are not (Excel 16, measured)
 void ValueKey(const Value& v, std::string_view numfmt, std::string& k) {
   k += v.IsNumeric() ? 'n' : (v.IsString() || v.IsBool()) ? 's' : v.IsError() ? 'e' : '_';
-  // in General every digit counts, not the eleven characters shown (10 and 10.0000000001 are two, measured: the second
-  // row was deleted)
-  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) k += formula::NumberToText(v.number());
+  // in General the exact value counts, not the eleven characters shown nor 15 digits (10 and 10.0000000001 are two,
+  // =0.1+0.2 and 0.3 too, =1/3 and 0.333333333333333 too: Excel 16, measured 2026-12-10, feature walks f3-3, f8-5)
+  if (v.IsNumber() && (numfmt.empty() || numfmt == "General")) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.17g", v.number() == 0 ? 0.0 : v.number());
+    k += buf;
+  }
   else if (!v.IsEmpty()) k += Lower(DisplayTextOf(v, numfmt));
   k += '\x1f';
 }
@@ -113,11 +118,21 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     rect.r1 = last;
   }
   if (RefuseTableOutsideList(sheet, rect)) return 0;
-  // merged cells in it: refused as a sort is, unless all are of one size and inside it (measured: B2:C3 through
-  // B3:C4 merged, and A1's region holding it, raise)
-  if (RefuseMergedSort(sheet, rect)) return 0;
   const uint32_t first = rect.r0 + (header ? 1 : 0);
   if (first > rect.r1 || rect.c0 > rect.c1) return 0;
+  {  // rows that hold nothing are no duplicates to remove: their formats stay (Excel 16, measured 2026-12-10, feature
+     // walk f1-7: A1:E6 filled red and empty kept its red; every row was taken as a duplicate of the first)
+    bool any = false;
+    const Rect body{first, rect.c0, rect.r1, rect.c1};
+    ForEachCellInTiles(s->values, body, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
+    ForEachCellInTiles(s->meta, body, [&](uint32_t, uint32_t, const model::MetaTile& t, uint32_t idx) { any = any || t.formula[idx] != 0; });
+    if (!any) return 0;
+  }
+  // merged cells in the rows compared: refused as a sort is, unless all are of one size and inside them (measured: B2:C3
+  // through B3:C4 merged, and A1's region holding it, raise). A merged header is no part of it, a header row that cuts
+  // a merged cell is (Excel 16, measured 2026-12-07, macro_diff seed 503: A1:B1 merged over 1:6 with xlYes removes
+  // the duplicates, 2x2 blocks over A1:B6 with xlYes raise)
+  if (RefuseMergedSort(sheet, Rect{first, rect.c0, rect.r1, rect.c1})) return 0;
   // a last row with a total (a formula calling SUM, AVERAGE, COUNT, COUNTA, MAX, MIN, SUBTOTAL or AGGREGATE, whatever
   // it reads) is left out: it is neither compared nor moved, and the rows above close up under it. Rows above it with
   // such formulas are compared as any; PRODUCT, ROWS or =B2+B3 make no total (Excel 16, measured: dedupe_tot_ cases)
@@ -140,6 +155,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
       return 0;
     }
   }
+  if (RefuseSpillRearrange(sheet, Rect{first, rect.c0, rect.r1, rect.c1})) return 0;
   // the columns that hold something in the rows compared: an empty cell's key is the same in every row, so only those
   // with values tell rows apart, and only those with values, formulas or formats of their own have cells to move up.
   // Over the whole sheet with a value in XFD1048576 every row was compared and copied across 16,384 columns (17
@@ -186,6 +202,28 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   for (const auto& [key, n] : *s->notes) {
     if (rows_rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) notes_before.emplace_back(key, n);
   }
+  // the conditional formats stay on their cells and lose the rows left at the bottom, as cells deleted up would (Excel
+  // 16, measured 2026-12-10: a rule on B2:B6 is on B2:B5 after one row goes, a rule on the list's first row stays;
+  // feature walk f1-24 moved them with the pasted cells: B6 alone, or none)
+  const std::vector<model::CfRule> rules_before = *s->cond_formats;
+  auto keep_rules = [&] {
+    const Rect cleared{first + static_cast<uint32_t>(keep.size()), rect.c0, rect.r1, rect.c1};
+    std::vector<model::CfRule> rules;
+    for (model::CfRule rule : rules_before) {
+      std::vector<Rect> ranges;
+      for (const Rect& a : rule.ranges) {
+        if (!a.Intersects(cleared)) {
+          ranges.push_back(a);
+          continue;
+        }
+        for (const Rect& part : SubtractRect(a, cleared)) ranges.push_back(part);
+      }
+      if (ranges.empty()) continue;
+      rule.ranges = std::move(ranges);
+      rules.push_back(std::move(rule));
+    }
+    if (rules != *S(sheet)->cond_formats) SetCondFormats(sheet, std::move(rules));
+  };
   auto move_notes = [&] {
     if (notes_before.empty()) return;
     std::vector<uint32_t> to(total);  // a row's place after the removal, from `first`
@@ -226,12 +264,25 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
     ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    keep_rules();
     move_notes();
     return removed;
   }
   // the unique rows move up inside the range (contents and formats); the rows left at the bottom are cleared. Each run
   // of columns that hold something moves; the others have nothing to move
   // ... as far down as the run holds something: the kept rows below it are empty there, and land on rows it clears
+  // merged cells stay where they are while the values move up row by row, and those that reach the rows left at the
+  // bottom come apart (Excel 16, measured 2026-12-07, macro_diff seeds 492 and 503: A1:C6 merged across leaves A1:C4
+  // merged row by row; 2x2 blocks over A1:B6 keeping three rows leave A1:B2 merged and A3 holding the fifth row's value;
+  // 3x2 blocks keeping three rows leave A1:B3 merged with the fourth row's value in A3). Moved a column at a time, the
+  // runs cut them and they came apart
+  std::vector<Rect> row_merges;
+  for (const Rect& m : *s->merges) {
+    if (rows_rect.Contains(m)) row_merges.push_back(m);
+  }
+  for (const Rect& m : row_merges) {
+    for (uint32_t c = m.c0; c <= m.c1; ++c) note(m.r0, c);
+  }
   struct Run {
     uint32_t c0, c1, last;
   };
@@ -256,7 +307,32 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
     if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
   }
+  if (!row_merges.empty()) {
+    const uint32_t last_kept = first + static_cast<uint32_t>(keep.size()) - 1;
+    NoteTouched();  // a part of the workbook changed directly: in the step, for Undo
+    NoteFormat(sheet, rows_rect);
+    auto& mm = M(sheet)->merges.mut();
+    std::erase_if(mm, [&](const Rect& x) { return x.Intersects(rows_rect); });
+    for (const Rect& m : row_merges) {
+      if (m.r1 <= last_kept) mm.push_back(m);
+    }
+    wb_.dirty = true;
+  }
+  keep_rules();
   move_notes();
+  // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
+  // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
+  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20)
+  if (removed) {
+    const Sheet* fs = S(sheet);
+    if (fs && fs->autofilter->on && fs->autofilter->range.r0 < first && fs->autofilter->range.r1 >= rect.r1 &&
+        fs->autofilter->range.c0 <= rect.c1 && rect.c0 <= fs->autofilter->range.c1) {
+      NoteTouched();
+      auto& af = M(sheet)->autofilter.mut();
+      af.range.r1 = std::max(af.range.r0, af.range.r1 - std::min(removed, af.range.r1 - af.range.r0));
+      ApplyAutoFilter(sheet);
+    }
+  }
   return removed;
 }
 
@@ -282,9 +358,20 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
     parts.push_back(Trim(p));
     return parts;
   }
-  auto is_delim = [&](char ch) {
-    return (o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ') ||
-           (!o.other.empty() && ch == o.other[0]);
+  // the Other delimiter is one character, a full-width or Chinese one too (its UTF-8 bytes): its first byte alone cut
+  // the text inside a character (finder f27-9: a full-width comma left two broken bytes before each field)
+  std::string other;
+  if (!o.other.empty()) {
+    const unsigned char b0 = static_cast<unsigned char>(o.other[0]);
+    const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    other = o.other.substr(0, std::min(n, o.other.size()));
+  }
+  // the delimiter's length at i, 0 when none starts there
+  auto delim_at = [&](size_t i) -> size_t {
+    const char ch = text[i];
+    if ((o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ')) return 1;
+    if (!other.empty() && text.compare(i, other.size(), other) == 0) return other.size();
+    return 0;
   };
   // Excel (measured): a qualifier opens a quoted field only as the field's first character; inside, a doubled one is
   // the character itself and a single one closes it, and the rest of the field follows unquoted ("a,b"c is a,bc); a
@@ -306,7 +393,8 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
       last_delim = false;
       continue;
     }
-    if (!quoted && is_delim(ch)) {
+    if (const size_t dl = quoted ? 0 : delim_at(i); dl > 0) {
+      i += dl - 1;
       if (o.consecutive && last_delim) continue;
       parts.push_back(cur);
       cur.clear();
@@ -322,8 +410,17 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
   return parts;
 }
 
-std::string TextToColumnsDate(const std::string& field, int type) {
+std::string TextToColumnsDate(const std::string& field_in, int type) {
   if (type < 3 || type > 8) return "";
+  // a date with a time after it (2026/01/05 09:30): the date in the column's order, the time as typed (Excel 16,
+  // measured 2026-12-10, feature walk f8-14: 46027.3958333333 in yyyy/m/d hh:mm; YCGrid left it text)
+  std::string field = field_in, time;
+  if (const size_t sp = field_in.find(' '); sp != std::string::npos && field_in.find(':', sp) != std::string::npos) {
+    field = field_in.substr(0, sp);
+    time = Trim(field_in.substr(sp + 1));
+    const formula::InputParse tp = formula::ParseInput(time);
+    if (!tp.value.IsNumeric() || tp.value.AsDouble() < 0 || tp.value.AsDouble() >= 1) return "";
+  }
   // three numbers separated by anything else (1/2/2026, 2026-01-02, 2.1.26), or one run of 6 or 8 digits
   std::vector<std::string> nums;
   std::string cur;
@@ -360,6 +457,11 @@ std::string TextToColumnsDate(const std::string& field, int type) {
   for (const auto& n : nums) {
     if (n.size() > 4) return "";
   }
+  // a date written year first (2026-01-05, 2026/1/5) is read year, month, day under any order: a CSV's ISO dates in a
+  // column marked MDY or DMY (Excel 16, measured 2026-12-10; feature walks f3-17, f8-14 left them text)
+  if (nums[0].size() == 4 && yi != 0 && std::string_view(field).find_first_not_of("0123456789") != std::string_view::npos) {
+    yi = 0, mi = 1, di = 2;
+  }
   int64_t y = std::stoll(nums[static_cast<size_t>(yi)]);
   const int64_t m = std::stoll(nums[static_cast<size_t>(mi)]), d = std::stoll(nums[static_cast<size_t>(di)]);
   if (nums[static_cast<size_t>(yi)].size() <= 2) y += y < 30 ? 2000 : 1900;  // two-digit years, as Excel reads them
@@ -368,7 +470,7 @@ std::string TextToColumnsDate(const std::string& field, int type) {
   if (m == 2 && d == 29 && !((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return "";
   char buf[16];
   std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lld", static_cast<long long>(y), static_cast<long long>(m), static_cast<long long>(d));
-  return buf;
+  return time.empty() ? std::string(buf) : std::string(buf) + " " + time;
 }
 
 namespace {
@@ -383,24 +485,44 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
     t.pop_back();
   }
   if (!minus && dec == '.' && th == ',') return field;  // the usual reading
+  // written again with the usual separators, so the typing that reads it gives a number with a thousands separator its
+  // #,##0 format and a percent its own (Excel 16, measured 2026-12-12: 1.234,56 with "," / "." is 1,234.56 in #,##0.00,
+  // 12,5% is 0.125 in 0.00%; finder f19-14 left them General and the percent text). Thousands separators stand between
+  // groups of three digits, the first of one to three: 0,25- and 12,34- stay text (they read -25 and -1234)
   std::string out;
-  bool digit = false;
+  bool digit = false, decimals = false, grouped = false, percent = false;
+  int run = 0;  // digits since the last separator
   for (size_t i = 0; i < t.size(); ++i) {
     const char ch = t[i];
+    if (percent) return "'" + field;  // (the % ends it)
     if (ch >= '0' && ch <= '9') {
       out += ch;
       digit = true;
+      ++run;
     } else if (ch == th && th != dec) {
-      continue;
+      // a thousands separator after the decimal one isn't a number: the text as it is (Excel 16, measured 2026-12-10,
+      // feature walk f8-15: 1,234.5 with "," for decimals and "." for thousands stays text; it read 1.2345)
+      if (decimals) return "'" + field;
+      if (grouped ? run != 3 : (run < 1 || run > 3)) return "'" + field;
+      grouped = true;
+      run = 0;
+      out += ',';
     } else if (ch == dec) {
+      if (decimals) return "'" + field;
+      if (grouped && run != 3) return "'" + field;
+      decimals = true;
       out += '.';
     } else if ((ch == '-' || ch == '+') && i == 0 && !minus) {
       out += ch;
+    } else if (ch == '%' && digit) {
+      percent = true;
+      out += '%';
     } else {
       return field;  // not a number: as it is
     }
   }
   if (!digit) return field;
+  if (grouped && !decimals && run != 3) return "'" + field;
   return minus ? "-" + out : out;
 }
 
@@ -408,10 +530,17 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
 
 uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t dest_r, uint32_t dest_c, const TextToColumnsOptions& o) {
   if (RefuseReadOnly(sheet)) return 0;
+  // a protected sheet refuses it whole, unlocked cells or not (Excel 16, measured 2026-12-12, finder f26-7: split into
+  // the unlocked cells, the column's text was lost at the first locked one)
+  if (Refuse(sheet, nullptr, Allow::Never)) return 0;
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
   Rect src = src_in;
   src.c1 = src.c0;  // one column, like Excel
+  // only the rows of the used range are read, from its first row, and written from the destination: over A1:A4 with
+  // A1 blank and nothing else in row 1, A2:A4's fields go into rows 1:3 and A4 keeps its text (Excel 16, measured
+  // 2026-12-09, data_diff seed 931: with a value in H1 they stay in their rows)
+  src.r0 = std::max(src.r0, s->used.r0);
   src.r1 = std::min(src.r1, s->used.r1);
   if (src.r0 > src.r1) return 0;
   struct Row {
@@ -423,14 +552,26 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
   for (uint32_t r = src.r0; r <= src.r1; ++r) {
     Row row;
     const Value& v = s->GetValue(r, src.c0);
-    if (v.IsString()) {
+    if (s->GetFormula(r, src.c0)) {
+      // a formula is split as its text, and one whose text holds no delimiter stays as it is (Excel 16, measured
+      // 2026-12-10, feature walk f9-38: =B2&C3 split at commas kept; ="p,q" is ="p | q"; YCGrid wrote its value)
+      std::vector<std::string> parts = SplitColumns(GetFormulaA1(sheet, r, src.c0), o);
+      if (parts.size() > 1) {
+        row.text = true;
+        row.parts = std::move(parts);
+      } else {
+        row.value = v;
+      }
+    } else if (v.IsString()) {
       row.text = true;
       row.parts = SplitColumns(std::string(v.str()), o);
     } else if (v.IsNumeric() && !s->GetFormula(r, src.c0)) {
-      // a number is split as it shows (Excel: 20240115 at fixed widths 4, 2 gives 2024 | 1 | 15; 12.5 at "." 12 | 5)
+      // a number is split as the formula bar shows it, not as the cell does (Excel 16, measured: 20240115 at fixed
+      // widths 4, 2 gives 2024 | 1 | 15; 12.5 at "." 12 | 5; 1,234 in #,##0 by commas stays 1234, $5 by $ stays 5:
+      // feature walks f3-8, f1-35 cut every number over 999 in two)
       const auto& st = *wb_.styles;
       row.text = true;
-      row.parts = SplitColumns(DisplayTextOf(v, st.NumberFormat(st.Get(s->GetStyle(r, src.c0)))), o);
+      row.parts = SplitColumns(InputTextOf(v, st.NumberFormat(st.Get(s->GetStyle(r, src.c0)))), o);
     } else {
       row.value = v;  // blanks, logical values and formulas stay as they are
     }
@@ -451,6 +592,7 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
     width = std::max(width, filled);
   }
   width = std::min<uint32_t>(width, core::kMaxCols - std::min<uint32_t>(dest_c, core::kMaxCols));
+  if (!rows.empty() && !(dest_r == src.r0 && dest_c == src.c0) && RefuseIntoSpill(sheet, Rect{dest_r, dest_c, dest_r + static_cast<uint32_t>(rows.size()) - 1, dest_c + width - 1})) return 0;
   for (uint32_t i = 0; i < rows.size(); ++i) {
     const uint32_t r = dest_r + i;
     if (!rows[i].text) {
@@ -474,6 +616,29 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
         // (=SUM(1 cut at a comma) stays text
         std::string why;
         if (p.size() < 2 || !SetFormula(sheet, r, col, std::string_view(p).substr(1), &why)) SetValue(sheet, r, col, Value::String(p));
+      } else if (type == 10) {
+        // xlEMDFormat: a date in Taiwan's era years, year / month / day (115/01/05 is 2026/1/5, 99/12/31 2010/12/31; any
+        // separator, no such day stays text), shown in the era's form (Excel 16, measured 2026-12-12; finder f19-15 left
+        // them text)
+        std::vector<int64_t> n;
+        std::string digits;
+        bool ok = true;
+        for (const char ch : p + "/") {
+          if (ch >= '0' && ch <= '9') {
+            digits += ch;
+          } else if (!digits.empty()) {
+            if (digits.size() > 4) ok = false;
+            n.push_back(ok ? std::stoll(digits) : 0);
+            digits.clear();
+          }
+        }
+        const int64_t y = n.size() == 3 ? n[0] + 1911 : 0;
+        if (ok && n.size() == 3 && n[1] >= 1 && n[1] <= 12 && n[2] >= 1 && y <= 9999 && n[2] <= formula::DaysInMonth(static_cast<int>(y), static_cast<int>(n[1]))) {
+          SetValue(sheet, r, col, Value::Number(formula::DateSerial(y, n[1], n[2])));
+          ModifyStyle(sheet, Rect::Cell(r, col), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString("[$-404]e/m/d"); });
+        } else {
+          SetValue(sheet, r, col, Value::String(p));
+        }
       } else if (type >= 3 && type <= 8) {
         // Date (MDY, DMY...): the field's numbers in that order; a field that isn't such a date stays text, as in Excel
         const std::string iso = TextToColumnsDate(p, type);
@@ -508,6 +673,10 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
     if (!any) return;
   }
   NoteTouched();
+  if (group) {  // the records the group gives its lines, and a row group the row under it (Sheet::outline_last_row)
+    if (rows) s->outline_last_row = std::max<int64_t>(s->outline_last_row, std::min<int64_t>(int64_t{b} + 1, int64_t{s->row_limit} - 1));
+    else s->outline_last_col = std::max<int64_t>(s->outline_last_col, b);
+  }
   auto& d = rows ? s->rows.mut() : s->cols.mut();
   for (uint64_t i = a; i <= b; ++i) {
     const int l = d.Level(static_cast<int64_t>(i));
@@ -517,6 +686,19 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
       // a hidden row that leaves its last group stays hidden (Excel 16, measured: Alt+Shift+Left and Range.Ungroup
       // over collapsed rows); Clear Outline shows them
       d.SetLevel(static_cast<int64_t>(i), l - 1);
+    }
+  }
+  // lines hidden by hand, then grouped, make a closed group under a summary line that shows (Excel 16, measured
+  // 2026-12-12: ShowDetail reads False, finder f36-3); lines hidden after the grouping leave its state alone
+  // (tests/data/excel_lines.json's outline cases), so the flag is decided here, not read from what is hidden
+  if (group) {
+    uint32_t ga, gb;
+    const int lv = d.Level(a);
+    if (lv > 0 && OutlineBlock(sheet, rows, a, lv, &ga, &gb)) {
+      const int64_t sum = SummaryLine(sheet, rows, ga, gb);
+      bool all = sum >= 0 && d.Level(sum) == lv - 1 && !d.IsHidden(sum);
+      for (uint64_t i = ga; i <= gb && all; ++i) all = d.IsHidden(static_cast<int64_t>(i));
+      if (all) d.SetCollapsed(sum, true);
     }
   }
   changes_.push_back(CellChange{sheet, rows ? Rect{a, 0, b, core::kMaxCols - 1} : Rect{0, a, core::kRowEnd, b}, kSrcUser});
@@ -1137,8 +1319,10 @@ EdgeMove MoveEdges(Box& r, const bool dim_ok[2], bool on_src, bool on_dst, const
 // into the moved cells follow them, those wholly in the cells written over are #REF!, ranges whose edge moves or is
 // written over change as MoveEdges says; all others keep pointing at the same cells. only_absolute: references with
 // a relative part are left as they are (a rule or a name read from cells that didn't move points from each of them)
+// keep_implicit: a reference without a sheet to cells that don't move keeps it, and reads the sheet it is on now (a
+// rule cut to another sheet: Excel 16 keeps its =$C$1:$C$2, measured 2026-12-10, feature walk f9-42)
 bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, core::CellPos old_o, core::CellPos new_o, const MoveSpec& mv,
-                bool only_absolute = false) {
+                bool only_absolute = false, bool keep_implicit = false) {
   bool changed = false;
   formula::ForEachRef(root, [&](formula::RefSpec& ref) {
     if (!ref.HasCells()) return;
@@ -1202,7 +1386,7 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
       enc(*lo_m[k], swapped[k] ? b.hi[k] : b.lo[k], origin_new[k]);
       enc(*hi_m[k], swapped[k] ? b.lo[k] : b.hi[k], origin_new[k]);
     }
-    const int32_t want = (ref.sheet < 0 && new_target == static_cast<int32_t>(new_sheet)) ? -1 : new_target;
+    const int32_t want = (ref.sheet < 0 && (new_target == static_cast<int32_t>(new_sheet) || (keep_implicit && !inside))) ? -1 : new_target;
     if (want != ref.sheet) {
       ref.sheet = want;
       changed = true;
@@ -1212,6 +1396,46 @@ bool RebaseRefs(formula::Node& root, uint32_t old_sheet, uint32_t new_sheet, cor
 }
 
 }  // namespace
+
+// Insert Copied / Cut Cells is several writes: every part is asked before the first, or a refused insertion in a
+// filtered list let the cut cells be moved over the rows there and their old place closed up, a row of data lost under
+// the refusal's message (feature walk f10-16, a Shift+drag of a row in an AutoFilter list)
+bool Document::InsertClipAt(uint32_t sheet, int what, const Rect& dest, uint32_t src_sheet, const Rect& src, bool cut, const ClipData& clip) {
+  const uint32_t n_rows = static_cast<uint32_t>(src.Rows()), n_cols = static_cast<uint32_t>(src.Cols());
+  if (what == 1 ? RefuseRowsCols(sheet, true, true, dest.r0, n_rows)
+      : what == 2 ? RefuseRowsCols(sheet, false, true, dest.c0, n_cols)
+                  : RefuseInsertCells(sheet, dest, what == 3)) {
+    return false;
+  }
+  if (cut && (what == 1 ? RefuseRowsCols(src_sheet, true, false, src.r0, n_rows)
+              : what == 2 ? RefuseRowsCols(src_sheet, false, false, src.c0, n_cols)
+                          : RefuseDeleteCells(src_sheet, src, what == 3))) {
+    return false;
+  }
+  Rect from = src;  // where the source is after the insert
+  const bool same = src_sheet == sheet;
+  if (what == 1) {
+    InsertRows(sheet, dest.r0, n_rows);
+    if (same && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+  } else if (what == 2) {
+    InsertCols(sheet, dest.c0, n_cols);
+    if (same && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  } else {
+    if (!InsertCells(sheet, dest, what == 3)) return false;
+    if (same && what == 3 && from.c0 >= dest.c0 && from.c1 <= dest.c1 && from.r0 >= dest.r0) from.r0 += n_rows, from.r1 += n_rows;
+    if (same && what == 4 && from.r0 >= dest.r0 && from.r1 <= dest.r1 && from.c0 >= dest.c0) from.c0 += n_cols, from.c1 += n_cols;
+  }
+  if (!cut) {
+    Paste(sheet, dest.r0, dest.c0, clip);
+    return true;
+  }
+  MoveCells(src_sheet, from, sheet, dest.r0, dest.c0);
+  // the cut cells' old place closes up (Excel moves them: no empty row / column is left behind)
+  if (what == 1) DeleteRows(src_sheet, from.r0, n_rows);
+  else if (what == 2) DeleteCols(src_sheet, from.c0, n_cols);
+  else DeleteCells(src_sheet, from, what == 3);
+  return true;
+}
 
 bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sheet, uint32_t dr, uint32_t dc) {
   if (!S(src_sheet)) return false;
@@ -1249,6 +1473,27 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       block_range_ = -1;
       block_python_ = python_call;
       block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = block_table_shift_ = false;
+      return false;
+    }
+  }
+  // cells cut from part of a table and from around it don't go into a table (Excel 16, measured 2026-12-10, feature walk
+  // f8-37: C6:F7 from a table's last row and the cells below and beside it, cut to B6, raises; to B9 they move)
+  {
+    const bool straddles = std::any_of(S(src_sheet)->tables->begin(), S(src_sheet)->tables->end(), [&](const model::Table& t) {
+      return t.range.Intersects(src) && !t.range.Contains(src) && !src.Contains(t.range);
+    });
+    const bool into = straddles && std::any_of(S(dst_sheet)->tables->begin(), S(dst_sheet)->tables->end(), [&](const model::Table& t) {
+      return t.range.Intersects(dst) && !(src_sheet == dst_sheet && src.Contains(t.range));
+    });
+    if (into) {
+      CountBlock(BlockReason::TableShift);
+      block_sheet_ = dst_sheet;
+      block_cells_ = dst;
+      block_range_ = -1;
+      block_python_ = python_call;
+      block_pivot_ = block_table_ = block_param_ = block_read_only_ = block_off_sheet_ = block_merge_size_ = false;
+      block_table_shift_ = true;
+      block_filter_shift_ = false;
       return false;
     }
   }
@@ -1312,6 +1557,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   // rules behind, and dropped the validation.
   constexpr uint32_t kNoSheet = 0xFFFFFFFFu;  // a global name's references without a sheet: never the moved cells
   // text read at parse_at; references resolved at old_o (sheet ctx) and written for new_o (sheet new_ctx), at `at`
+  bool keep_implicit = false;  // set while a rule's formulas cut to another sheet are rebased (RebaseRefs)
   auto rebase_text = [&](std::string& text, core::CellPos parse_at, uint32_t ctx, core::CellPos old_o, uint32_t new_ctx, core::CellPos new_o,
                          core::CellPos at, bool only_absolute, bool constants_ok) {
     if (text.empty()) return;
@@ -1321,7 +1567,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     if (eq) t.remove_prefix(1);
     formula::ParseResult pr = formula::Parse(t, parse_at, this);
     if (!pr.ok) return;
-    const bool changed = RebaseRefs(pr.root, ctx, new_ctx, old_o, new_o, mv, only_absolute);
+    const bool changed = RebaseRefs(pr.root, ctx, new_ctx, old_o, new_o, mv, only_absolute, keep_implicit);
     if (changed || at.row != parse_at.row || at.col != parse_at.col) text = (eq ? "=" : "") + formula::ToA1(pr.root, at, this);
   };
   {
@@ -1353,10 +1599,47 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
               static_cast<uint32_t>(r->c1 + dcol)};
     return true;
   };
+  // whole rows cut on their sheet take their manual page breaks along, and rows pasted over a break's row take it away
+  // (Excel 16, measured 2026-12-12, finder f28-2: the break stayed at its row number)
+  if (src_sheet == dst_sheet && dcol == 0 && src.c0 == 0 && src.c1 >= core::kMaxCols - 1 && !S(src_sheet)->page_setup->row_breaks.empty()) {
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    const int64_t d0 = int64_t{src.r0} + drow, d1 = int64_t{src.r1} + drow;
+    std::vector<uint32_t> out;
+    for (const uint32_t b : ps.row_breaks) {
+      if (b >= src.r0 && b <= src.r1) out.push_back(static_cast<uint32_t>(b + drow));  // its row moved
+      else if (static_cast<int64_t>(b) < d0 || static_cast<int64_t>(b) > d1) out.push_back(b);  // (pasted over: gone)
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (out != ps.row_breaks) {
+      ps.row_breaks = std::move(out);
+      M(src_sheet)->page_setup.mut() = std::move(ps);
+    }
+  }
   if (src_sheet == dst_sheet && S(src_sheet)->page_setup->has_area) {  // the print area: Excel's Print_Area name
     model::PageSetup ps = *S(src_sheet)->page_setup;
     bool any = follows(src_sheet, &ps.area);
     for (auto& m : ps.more_areas) any = follows(src_sheet, &m) || any;
+    if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
+  } else if (src_sheet != dst_sheet) {
+    // cut to another sheet, a print area or print titles wholly in the cut cells go with their names' cells: the sheet
+    // prints its data again (Excel 16, measured 2026-12-12, finder f28-11 printed one blank page of the emptied cells)
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    bool any = false;
+    if (ps.has_area && src.Contains(ps.area) && std::all_of(ps.more_areas.begin(), ps.more_areas.end(), [&](const Rect& m) { return src.Contains(m); })) {
+      ps.has_area = false;
+      ps.more_areas.clear();
+      any = true;
+    }
+    const bool whole_rows = src.c0 == 0 && src.c1 >= core::kMaxCols - 1, whole_cols = src.r0 == 0 && src.r1 >= S(src_sheet)->row_limit - 1;
+    if (ps.has_title_rows && whole_rows && src.r0 <= ps.title_r0 && ps.title_r1 <= src.r1) {
+      ps.has_title_rows = false;
+      any = true;
+    }
+    if (ps.has_title_cols && whole_cols && src.c0 <= ps.title_c0 && ps.title_c1 <= src.c1) {
+      ps.has_title_cols = false;
+      any = true;
+    }
     if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
   }
   if (src_sheet == dst_sheet && !S(src_sheet)->protection->ranges.empty()) {
@@ -1393,7 +1676,55 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     }
     if (any) wb_.parameters.mut() = std::move(v);
   }
-  // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes
+  // a data table's input cells and a scenario's changing cells follow their cells cut on their sheet (Excel 16, measured
+  // 2026-12-12: B2 cut to K2 makes =TABLE(,K2), and B2:B3 of a scenario's B2:B3,D4 are K2:K3; finder f23-10, f23-11 kept
+  // B2, and the table and Show Scenario wrote into the emptied cells)
+  if (src_sheet == dst_sheet) {
+    auto cell_follows = [&](uint32_t* r, uint32_t* c) {
+      Rect cell = Rect::Cell(*r, *c);
+      if (!follows(src_sheet, &cell)) return false;
+      *r = cell.r0, *c = cell.c0;
+      return true;
+    };
+    if (!S(src_sheet)->data_tables->empty()) {
+      std::vector<model::DataTable> v = *S(src_sheet)->data_tables;
+      bool any = false;
+      for (auto& t : v) {
+        if (t.has_row) any = cell_follows(&t.row_r, &t.row_c) || any;
+        if (t.has_col) any = cell_follows(&t.col_r, &t.col_c) || any;
+      }
+      if (any) {
+        M(src_sheet)->data_tables.mut() = std::move(v);
+        tables_dirty_ = true;
+      }
+    }
+    if (!S(src_sheet)->scenarios->empty()) {
+      std::vector<model::Scenario> v = *S(src_sheet)->scenarios;
+      bool any = false;
+      for (auto& sc : v) {
+        for (auto& p : sc.cells) any = cell_follows(&p.row, &p.col) || any;
+      }
+      if (any) M(src_sheet)->scenarios.mut() = std::move(v);
+    }
+  }
+  // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes where a moved
+  // rule of the same kind lands on them: cells cut without a rule keep the destination's (Excel 16, measured
+  // 2026-12-10: B5:D5 cut onto A3 under a validation and a format on A1:C3 leaves both on A1:C3; a copy takes them off;
+  // feature walk f9-50 took them off on a cut)
+  auto landed = [&](const auto& rules) {
+    std::vector<Rect> out;
+    for (const auto& r : rules) {
+      for (const Rect& x : r.ranges) {
+        if (!x.Intersects(src)) continue;
+        const Rect i{std::max(x.r0, src.r0), std::max(x.c0, src.c0), std::min(x.r1, src.r1), std::min(x.c1, src.c1)};
+        out.push_back(Rect{static_cast<uint32_t>(i.r0 + drow), static_cast<uint32_t>(i.c0 + dcol), static_cast<uint32_t>(i.r1 + drow),
+                           static_cast<uint32_t>(i.c1 + dcol)});
+      }
+    }
+    return out;
+  };
+  const std::vector<Rect> cf_landed = landed(*S(src_sheet)->cond_formats), dv_landed = landed(*S(src_sheet)->validations);
+  const std::vector<Rect>* covered = nullptr;  // the kind being split: where its moved rules land
   auto split = [&](const std::vector<Rect>& ranges, uint32_t sid, std::vector<Rect>* stay, std::vector<Rect>* moved) {
     for (const Rect& x : ranges) {
       std::vector<Rect> rest{x};
@@ -1404,9 +1735,21 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
         rest = SubtractRect(x, src);
       }
       for (const Rect& y : rest) {
-        if (sid != dst_sheet) stay->push_back(y);
-        else
-          for (const Rect& z : SubtractRect(y, dst)) stay->push_back(z);
+        if (sid != dst_sheet || !covered) {
+          stay->push_back(y);
+          continue;
+        }
+        std::vector<Rect> left{y};
+        for (const Rect& cov : *covered) {
+          std::vector<Rect> next;
+          for (const Rect& z : left) {
+            if (!z.Intersects(cov)) next.push_back(z);
+            else
+              for (const Rect& w : SubtractRect(z, cov)) next.push_back(w);
+          }
+          left.swap(next);
+        }
+        stay->insert(stay->end(), left.begin(), left.end());
       }
     }
   };
@@ -1418,7 +1761,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   auto moved_text = [&](std::string& f, core::CellPos o, uint32_t sid, const Rect& first_moved, bool constants_ok) {
     const core::CellPos at{first_moved.r0, first_moved.c0};
     const core::CellPos from{static_cast<uint32_t>(first_moved.r0 - drow), static_cast<uint32_t>(first_moved.c0 - dcol)};
+    keep_implicit = sid != dst_sheet;
     rebase_text(f, o, sid, from, dst_sheet, at, at, false, constants_ok);
+    keep_implicit = false;
   };
   auto cf_texts = [](model::CfRule& r, const std::function<void(std::string&)>& fn) { model::ForEachCfRefText(r, fn); };
   std::vector<std::pair<uint32_t, std::vector<model::CfRule>>> new_cf;
@@ -1436,7 +1781,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           continue;
         }
         std::vector<Rect> stay, moved;
+        covered = &cf_landed;
         split(r.ranges, sid, &stay, &moved);
+        any = any || (sid == dst_sheet && std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(dst); }));
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
         model::CfRule kept;
         if (!stay.empty()) {
@@ -1484,7 +1831,10 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
           continue;
         }
         std::vector<Rect> stay, moved;
+        covered = &dv_landed;
         split(r.ranges, sid, &stay, &moved);
+        // (ClearAll over the destination below takes its rules off: one that stays there is set again)
+        any = any || (sid == dst_sheet && std::any_of(r.ranges.begin(), r.ranges.end(), [&](const Rect& x) { return x.Intersects(dst); }));
         const core::CellPos o{r.ranges.front().r0, r.ranges.front().c0};
         if (!stay.empty()) {
           model::DvRule k = r;
@@ -1644,6 +1994,10 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       if (cc.has_style) {
         const uint32_t sid = table.Intern(cc.style);
         if (sid) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
+      } else if (d->protection->on) {
+        // a plain cell arrives plain, locked as Normal is, on a protected sheet too: what the clearing kept of the
+        // destination doesn't stay (Excel 16, measured 2026-12-12, finder f26-17: an unlocked input cell stayed unlocked)
+        d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
       }
     }
   }
@@ -1657,6 +2011,37 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     for (const auto& [idx, rt] : clip.rich) {
       const uint64_t rr = dst.r0 + idx / clip.cols, cc = dst.c0 + idx % clip.cols;
       d->rich.mut()[(rr << 16) | cc] = rt;
+    }
+  }
+  // the cut cells' notes and links take the place of those under them, none where they have none (Excel 16, measured
+  // 2026-12-10: a cell without a note cut onto D1 takes D1's note away; feature walk f9-36)
+  auto held_in = [&](const auto& m) {
+    return std::any_of(m.begin(), m.end(), [&](const auto& kv) { return dst.Contains(static_cast<uint32_t>(kv.first >> 16), static_cast<uint32_t>(kv.first & 0xFFFF)); });
+  };
+  if (const Sheet* ds = S(dst_sheet); ds && (held_in(*ds->notes) || held_in(*ds->links))) {
+    std::vector<uint64_t> gone;
+    for (const auto& [k, n] : *ds->notes) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone.push_back(k);
+    }
+    std::vector<uint64_t> gone_links;
+    for (const auto& [k, l] : *ds->links) {
+      if (dst.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) gone_links.push_back(k);
+    }
+    Sheet* w = M(dst_sheet);
+    for (const uint64_t k : gone) w->notes.mut().erase(k);
+    for (const uint64_t k : gone_links) w->links.mut().erase(k);
+    NoteTouched();
+    d = M(dst_sheet);
+  }
+  {
+    std::vector<std::pair<uint64_t, std::string>> live;  // live bindings go with the cut cells (finder f19-6)
+    for (const auto& [k, n] : *S(src_sheet)->live) {
+      if (src.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) live.emplace_back(k, n);
+    }
+    if (!live.empty()) {
+      for (const auto& [k, n] : live) M(src_sheet)->live.mut().erase(k);
+      for (const auto& [k, n] : live) M(dst_sheet)->live.mut()[((k >> 16) + drow) << 16 | ((k & 0xFFFF) + dcol)] = n;
+      d = M(dst_sheet);
     }
   }
   if (!notes.empty() || !links.empty()) {
@@ -1703,12 +2088,25 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     const bool rows = k == 0;
     ClipLines standard;
     standard.count = line_sizes[k].count;
-    PutLines(src_sheet, rows, rows ? src.r0 : src.c0, standard, true, false);
-    PutLines(dst_sheet, rows, rows ? dr : dc, line_sizes[k], true, false);
+    const uint32_t a = rows ? src.r0 : src.c0;
+    PutLines(src_sheet, rows, a, standard, true, false);
+    // and their formats: the lines left have none of their own, those pasted onto take the cut ones' (Excel 16, measured
+    // 2026-12-06, macro_diff seed 484: Columns("A:B") bold and red cut to F1 leave A1 and A100 plain, F100 bold and
+    // F1000000 red; Rows("1:2") cut to A5 likewise)
+    if (Sheet* s = M(src_sheet); s && !(rows ? s->row_styles : s->col_styles)->empty()) {
+      const auto& now = rows ? *s->row_styles : *s->col_styles;
+      const uint32_t b = a + line_sizes[k].count - 1;
+      if (now.lower_bound(a) != now.upper_bound(b)) {
+        auto& m = rows ? s->row_styles.mut() : s->col_styles.mut();
+        m.erase(m.lower_bound(a), m.upper_bound(b));
+      }
+    }
+    PutLines(dst_sheet, rows, rows ? dr : dc, line_sizes[k], true, true);
   }
   changes_.push_back(CellChange{src_sheet, src, kSrcUser});
   changes_.push_back(CellChange{dst_sheet, dst, kSrcUser});
   wb_.dirty = true;
+  RebuildTopicCells();
   return true;
 }
 

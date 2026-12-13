@@ -182,12 +182,27 @@ class PlotTest(unittest.TestCase):
         self.assertEqual(ops, ["set", "append", "append"])
         self.assertEqual(sum(len(f[4]["x"][1]) for _, _, f in self.items()), n)
 
+    def test_formats_and_colormaps_that_would_crash_the_drawing_are_refused(self):
+        fig = plot.figure()
+        for bad in ("%s", "%n", "%ls", "%s%s", "%d", "%.2f %.2f", "%1000000f"):  # feature walk f14-1: printf read a pointer
+            with self.assertRaises(plot.YcError):
+                fig[0].heatmap([[1, 2], [3, 4]], fmt=bad)
+            with self.assertRaises(plot.YcError):
+                fig[0].line([1, 2], [1, 2], tag=True, fmt=bad)
+        fig[0].heatmap([[1, 2], [3, 4]], fmt="%.1f%%")
+        for bad in (999, -1, 2**31 - 1):  # f14-2: past ImPlot's colormaps
+            with self.assertRaises(plot.YcError):
+                fig[0].heatmap([[1, 2], [3, 4]], cmap=bad)
+
     def test_candles_hist_heatmap(self):
         fig = plot.figure()
         fig[0].candles([1, 2], [10, 11], [12, 13], [9, 10], [11, 12])
         self.assertEqual(sorted(self.items()[0][2][4]), ["close", "high", "low", "open", "x"])
         fig[0].hist([1, 2, 2, 3], bins="sqrt")
         self.assertEqual(self.items()[1][1]["bins"], -1)
+        for bad in (-5, 0, 2**31, 10**8):  # feature walk f12-8: they crashed or froze the drawing
+            with self.assertRaises(plot.YcError):
+                fig[0].hist([1, 2, 3], bins=bad)
         fig[0].heatmap([[1, 0.5], [0.5, 1]], xlabels=["a", "b"], ylabels=["a", "b"], cmap="rdbu", vmin=-1, vmax=1)
         p, f = self.items()[2][1], self.items()[2][2]
         self.assertEqual((p["rows"], p["cols"], p["cmap"], p["vmin"]), (2, 2, 11, -1.0))
