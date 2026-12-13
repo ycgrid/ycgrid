@@ -3920,6 +3920,19 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("D6").Value, "1\tx\n2\ty")
         self.assertIsNone(ws.Range("D7").Value, "the cells weren't pasted onto the sheet")
 
+    def test_a_line_break_ctrl_entered_wraps_every_cell_and_grows_their_rows(self):
+        # x, Alt+Enter, y, Ctrl+Enter over B10:B11 left both cells unwrapped on rows of one line; Enter, Tab and the
+        # arrows wrapped (Excel 16, measured by keys 2026-12-13: Ctrl+Enter wraps both cells and grows both rows)
+        ws = self.ws
+        self.keys("g:B10:B11|w:2|t:x|k:a-Enter|t:y|k:c-Enter|w:6")
+        for a in ("B10", "B11"):
+            self.assertEqual(ws.Range(a).Value, "x\ny")
+            self.assertTrue(ws.Range(a).WrapText, a)
+            self.assertGreater(ws.Range(a).RowHeight, 20, a)
+        self.keys("k:c-Z|w:6")
+        self.assertFalse(ws.Range("B10").WrapText)
+        self.assertEqual(ws.Range("B11").RowHeight, 15)
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

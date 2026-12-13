@@ -982,9 +982,27 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const model::RichText rich = model::RemapRuns(s.edit_rich, e.text);
   // a line break (Alt+Enter) turns Wrap Text on, and the row grows to fit the text, as in Excel
   const model::Sheet* esh = s.snap ? s.snap->Sheet(sheet) : nullptr;
-  const bool wrap_on = !array && text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh &&
+  // (Ctrl+Enter too: every cell it fills, Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y, Ctrl+Enter over
+  // B10:B11 wraps both and grows both rows)
+  const bool wrap_on = text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh &&
                        !(esh->protection->on && !esh->protection->format_cells);
-  const auto fit = array ? std::vector<std::pair<uint32_t, int32_t>>{} : RowsToFit(s, sheet, {Rect::Cell(r, c)}, nullptr, &text, r, c);
+  std::vector<std::pair<uint32_t, int32_t>> fit;
+  if (!array) {
+    fit = RowsToFit(s, sheet, {Rect::Cell(r, c)}, nullptr, &text, r, c);
+  } else if (wrap_on) {
+    uint64_t n = 0;
+    for (const Rect& a : areas) n += a.Count();
+    if (n <= 20000) {  // (a larger selection is wrapped, its rows left as they are)
+      std::map<uint64_t, std::string> writes;
+      for (const Rect& a : areas) {
+        for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
+          for (uint32_t cc = a.c0; cc <= a.c1; ++cc) writes[(uint64_t{rr} << 16) | cc] = text;
+        }
+      }
+      const std::function<void(model::Style&)> wrap = [](model::Style& x) { x.wrap = true; };
+      fit = RowsToFit(s, sheet, areas, &wrap, nullptr, 0, 0, nullptr, false, false, &writes);
+    }
+  }
   // Ctrl+Enter over a large selection (whole columns: millions of cells) fills it on the engine thread, like Excel
   // fills all of it, while the screen stays live. The formula is checked first, so a typo still comes back here.
   uint64_t fill_cells = 0;
@@ -1152,6 +1170,10 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
+      if (wrap_on) {
+        for (const Rect& a : fill) d.ModifyStyle(sheet, a, [](model::Style& x) { x.wrap = true; });
+        for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
+      }
       // whole rows grow no table, the header row among them (Excel 16, measured by keys 2026-12-04: Ctrl+Enter over rows
       // 1:2 beside a table in A1:D6 leaves it A1:D6 and E1 holds the entry; key_diff seed 7905). The areas were cut to
       // the used columns above, and the part beside the table grew it by a column
