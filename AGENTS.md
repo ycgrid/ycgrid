@@ -759,6 +759,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   =1+1 as typed (`formula::IsTextFormatCode`, f7-2), not only the code `@`.
   Ctrl+Enter types the entry into every cell, so every cell asks that question for itself (`FillEntryFormat`): taken
   from whether the active cell's format changed, 50% Ctrl+Entered from a cell already 0% left the others General.
+- A link follows a click on its text, not on the cell: a click on the blank part beside the text selects the cell
+  (Excel 16, measured by clicks posted to its sheet window), and the hand cursor shows over the text only. YCGrid
+  followed a click anywhere in the cell, so a person selecting a wide link cell jumped away; tests that clicked a
+  cell's middle to follow its link clicked its blank part. Click a cell's text where the text matters.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
