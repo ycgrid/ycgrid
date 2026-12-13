@@ -1629,6 +1629,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
   new per-row structure gets a test on all 1,048,576 rows with a time limit (`test_basics_dims.cpp`).
+- An operation over a selection of many areas is not the one-area operation run per area: deleting the 2,000 runs of
+  rows a filter shows ran `DeleteRows` per run, and each moved every cell under it and rebuilt the filter's map of
+  hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` moves the cells and the map once, when nothing
+  reads the moving cells meanwhile; time a command over a filtered list's shown rows, not only over one block.
 - Whether a function reads TRUE / FALSE as 1 / 0 is measured per function: the date functions that came from the
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's

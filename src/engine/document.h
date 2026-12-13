@@ -681,6 +681,9 @@ class Document : public formula::SheetResolver {
   // xlFormatFromLeftOrAbove), of the row below / column to the right (1), or stay plain (2); row heights / column
   // widths set by hand come along
   void InsertRows(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
+  // whole rows of many runs deleted at once (the rows a filter shows), the runs in any order: as DeleteRows run by run
+  // from the last, with the cells moved once when nothing on the moving rows reads or holds a formula
+  void DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs);
   // drawing objects (shapes, charts, controls) follow whole lines inserted or deleted, as their placement says: [p0, p1)
   // in points is the span inserted (after the insertion) or deleted (before it)
   void ObjectsFollowLines(uint32_t sheet, bool rows, double p0, double p1, bool insert);
@@ -1584,6 +1587,7 @@ class Document : public formula::SheetResolver {
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste
   // asked the dependency index for every formula reading the column, a million times over 40,000 rows (finder f21-6)
+  bool skip_cell_moves_ = false;  // DeleteRowRuns: ShiftSheet leaves the cells, moved once afterwards
   struct DeferredMarks {
     bool on = false;
     std::vector<std::pair<uint32_t, Rect>> rects;

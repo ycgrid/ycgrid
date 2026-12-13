@@ -688,6 +688,19 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
       d.SetLevel(static_cast<int64_t>(i), l - 1);
     }
   }
+  // lines hidden by hand, then grouped, make a closed group under a summary line that shows (Excel 16, measured
+  // 2026-12-12: ShowDetail reads False, finder f36-3); lines hidden after the grouping leave its state alone
+  // (tests/data/excel_lines.json's outline cases), so the flag is decided here, not read from what is hidden
+  if (group) {
+    uint32_t ga, gb;
+    const int lv = d.Level(a);
+    if (lv > 0 && OutlineBlock(sheet, rows, a, lv, &ga, &gb)) {
+      const int64_t sum = SummaryLine(sheet, rows, ga, gb);
+      bool all = sum >= 0 && d.Level(sum) == lv - 1 && !d.IsHidden(sum);
+      for (uint64_t i = ga; i <= gb && all; ++i) all = d.IsHidden(static_cast<int64_t>(i));
+      if (all) d.SetCollapsed(sum, true);
+    }
+  }
   changes_.push_back(CellChange{sheet, rows ? Rect{a, 0, b, core::kMaxCols - 1} : Rect{0, a, core::kRowEnd, b}, kSrcUser});
   wb_.dirty = true;
 }

@@ -1485,12 +1485,8 @@ int ValidationCircleCount(uint32_t sheet_id) {
 
 void DrawValidationCircles(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   if (g_circles.empty() || !s.snap) return;
-  // a value corrected (or its rule removed) loses its circle, as in Excel: checked again at most twice a second, since
-  // each check reads every circled cell's list (a frame took 353 ms over a 200,000-item list while circles showed,
-  // finder f34-10)
-  static double last_check = -1;
-  if (g_circles_checked != s.snap->version && ImGui::GetTime() - last_check >= 0.5) {
-    last_check = ImGui::GetTime();
+  // a value corrected (or its rule removed) loses its circle at once, as in Excel
+  if (g_circles_checked != s.snap->version) {
     g_circles_checked = s.snap->version;
     // only a circle whose value or rules changed is checked: each check of a list rule reads its whole list (255
     // circles over a 20,000-item list took half a second a check, finder f34-10)

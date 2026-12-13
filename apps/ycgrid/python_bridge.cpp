@@ -2773,20 +2773,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const uint32_t index = static_cast<uint32_t>(p.GetInt("index"));
     return MV::Bool(eng.Call([&](Document& d) {
       Document::OutlineGroup g;
-      // a group whose lines are all hidden under a summary line that shows is collapsed to the object model, though no
-      // collapse made it (rows hidden by hand, then grouped: Excel 16, measured 2026-12-12, finder f36-3 read True and
-      // refused ShowDetail = True); under a closed outer group the summary line is hidden too, and the flag decides
-      auto closed = [&](const Document::OutlineGroup& x) {
-        if (x.closed) return true;
-        const model::Sheet* s = d.S(sheet);
-        if (!s || x.summary < 0) return false;
-        const auto& dim = rows ? *s->rows : *s->cols;
-        if (dim.IsHidden(x.summary)) return false;
-        for (uint64_t i = x.a; i <= x.b; ++i) {
-          if (!dim.IsHidden(static_cast<int64_t>(i))) return false;
-        }
-        return true;
-      };
+      // closed as Excel's collapsed flag says (lines hidden by hand, then grouped, set it: Document::GroupOutline)
+      auto closed = [&](const Document::OutlineGroup& x) { return x.closed; };
       if (!set) return !(d.OutlineGroupAt(sheet, rows, index, false, &g) && g.summary == int64_t{index} && closed(g));
       // a group already as asked raises, as does a line in no group
       if (!d.OutlineGroupAt(sheet, rows, index, !show, &g) || g.summary < 0 || closed(g) != show) return false;
@@ -4008,6 +3996,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool check = p.GetBool("check", false);
     eng.Call([&](Document& d) {
       if (!check) d.ClearUndo();
+      std::vector<Rect> all;
       for (Rect r : rs) {
         const model::Sheet* s = d.S(sheet);
         if (!s) return;
@@ -4016,9 +4005,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           if (d.RefuseRowsCols(sheet, true, false, r.r0, static_cast<uint32_t>(r.Rows()))) return;
           continue;
         }
-        const std::vector<Rect> runs = engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}});
-        for (size_t i = runs.size(); i-- > 0;) d.DeleteRows(sheet, runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
+        for (const Rect& run : engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}})) all.push_back(run);
       }
+      if (!check) d.DeleteRowRuns(sheet, all);
     });
     if (!check) OnUi([](AppState& s) {
       EndCopyMode(s);

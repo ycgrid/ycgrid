@@ -2558,6 +2558,11 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
       }
     }
     for (const uint32_t g : group) {
+      // many runs of whole rows (the rows a filter shows): deleted together, the cells moved once (finder f21-2)
+      if (what == 1 && !insert && order.size() > 1 && !whole_sheet) {
+        d.DeleteRowRuns(g, order);
+        continue;
+      }
       for (const Rect& x : order) {
         switch (what) {
           case 1:
