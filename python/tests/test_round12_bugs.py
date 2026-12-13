@@ -4019,6 +4019,30 @@ class Round12Test(unittest.TestCase):
         finally:
             ws.Unprotect()
 
+    def test_shift_click_on_a_slicer_selects_the_items_from_the_last_one_clicked(self):
+        # a slicer's Shift+click selected only the item clicked, as a plain click; Excel's selects the items from the one
+        # clicked last to it, as they are listed. The buttons are found by their text (the recorder saw none of them)
+        import yc
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:B7").Value = [["Sym", "Qty"], ["AAPL", 1], ["MSFT", 2], ["AAPL", 3], ["TSMC", 4], ["MSFT", 5], ["NVDA", 6]]
+        lo = ws.ListObjects.Add(1, ws.Range("A1:B7"), XlListObjectHasHeaders=1)
+        sc = excel.ActiveWorkbook.SlicerCaches.Add2(lo, "Sym")
+        sc.Slicers.Add(ws, Top=20, Left=200, Width=150, Height=200)
+        self.keys("w:6|g:H20|w:4")
+        at = {i["label"]: i["rect"] for i in yc.ui.items("") if i["label"] in ("AAPL", "MSFT", "NVDA", "TSMC") and i["rect"][0] > 300}
+        self.assertEqual(sorted(at), ["AAPL", "MSFT", "NVDA", "TSMC"])
+
+        def click(name, shift=False):
+            r = at[name]
+            x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+            self.keys(("H:shift|" if shift else "") + f"m:{x},{y}|w:3|c:{x},{y}|w:6" + ("|h:" if shift else ""))
+
+        click("MSFT")
+        click("TSMC", shift=True)  # MSFT, NVDA, TSMC as listed
+        self.assertEqual([r for r in range(2, 8) if not ws.Rows(r).Hidden], [3, 5, 6, 7])
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
