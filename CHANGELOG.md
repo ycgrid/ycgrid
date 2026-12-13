@@ -7,6 +7,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.15.0 (2026-12-13)
+
 Feature by feature against Excel 16 again: every area people use (tables, filters, sorts, fills, PivotTables, charts,
 validation, conditional formats, protection, printing, the Chinese UI) was walked by hand and by script, about 400
 differences were measured and fixed, and the rare ones are recorded under "Not planned" in
