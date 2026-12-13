@@ -56,8 +56,12 @@ EV FSumSq(Evaluator& ev, const Node& call) {
 
 EV FSumIf(Evaluator& ev, const Node& call) {
   const EV range = ev.Eval(call.kids[0]);
+  // an error where the range goes (INDIRECT or OFFSET finding no cells) is the answer: #REF! (Excel 16, measured
+  // 2026-12-12, finder f32-10 counted 0, so a SUMIF over INDIRECT of a missing sheet left it out quietly)
+  if (range.k == EV::K::Scalar && range.s.IsError()) return range;
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   EV sum_range = Has(call, 2) ? ev.Eval(call.kids[2]) : range;
+  if (sum_range.k == EV::K::Scalar && sum_range.s.IsError()) return sum_range;
   // sum_range is aligned at its upper-left corner and has the size of range
   if (Has(call, 2) && sum_range.k == EV::K::Range && range.k == EV::K::Range) {
     core::Rect r = sum_range.r.rect;
@@ -86,7 +90,12 @@ bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok,
   *n = 0;
   std::pair<size_t, size_t> dims{0, 0};
   for (int i = first; i + 1 < Argc(call); i += 2) {
-    auto a = ev.ToArray(ev.Eval(call.kids[static_cast<size_t>(i)]));
+    const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
+    if (e.k == EV::K::Scalar && e.s.IsError()) {  // (INDIRECT finding no cells: its #REF!, finder f32-10)
+      *err = e.s;
+      return false;
+    }
+    auto a = ev.ToArray(e);
     if (!a) {
       *err = Value::Error(Err::Num);
       return false;

@@ -134,10 +134,11 @@ class ObjectModelRound4Test(unittest.TestCase):
         ws = self.ws
         ws.Range("B1:B3").Value = [[1], [2], [3]]
         r = excel.Evaluate("{1,2,3}*2")
-        self.assertEqual([list(x) for x in r], [[2, 4, 6]])
-        self.assertEqual(r(1, 3), 6)  # 1-based, like Range.Value
+        # one row is a one-dimensional array in Excel (measured, finder f18-5)
+        self.assertEqual(list(r), [2, 4, 6])
+        self.assertEqual(r(3), 6)  # 1-based, as in Excel
         t = excel.WorksheetFunction.Transpose(ws.Range("B1:B3"))
-        self.assertEqual([list(x) for x in t], [[1, 2, 3]])
+        self.assertEqual(list(t), [1, 2, 3])
         self.assertEqual(excel.Evaluate("SUM(B1:B3)"), 6)  # a single value stays a value
 
     def test_a_one_row_or_one_column_array_repeats_like_excel(self):

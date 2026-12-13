@@ -36,6 +36,30 @@ def _f(v) -> str:
     return s
 
 
+def _cf_value(v) -> str:
+    """A Cell Value rule's Formula1 / Formula2 given as text without "=": the value typed, as Excel reads it (Excel 16,
+    measured 2026-12-12: "abc" is ="abc", "2024/1/5" =45296, "A3" ="A3", "10%" =0.1; finder f24-6 read them as a name, a
+    division and a reference, and highlighted nothing)."""
+    s = _f(v)
+    if not isinstance(v, str) or not s or s.startswith("=") or s.upper() in ("TRUE", "FALSE"):
+        return s
+    try:
+        float(s)
+        return s
+    except ValueError:
+        pass
+    from . import excel as _x
+
+    esc = s.replace('"', '""')
+    try:
+        n = _x.Application.Evaluate(f'=--"{esc}"')
+    except Exception:  # noqa: BLE001 - not a number: the text
+        n = None
+    if isinstance(n, (int, float)) and not isinstance(n, bool):
+        return "=" + (str(int(n)) if float(n).is_integer() else repr(float(n)))
+    return '="' + esc + '"'
+
+
 # the formulas Excel makes for the rules that have no Formula1 of their own ({x}: the rule's first cell, relative; {t}:
 # its text as a formula string), as FormatCondition.Formula1 reads them
 _TEXT_FORMULAS = {0: "=NOT(ISERROR(SEARCH({t},{x})))", 1: "=ISERROR(SEARCH({t},{x}))", 2: "=LEFT({x},LEN({t}))={t}", 3: "=RIGHT({x},LEN({t}))={t}"}
@@ -77,6 +101,58 @@ def _generated_formula(r: dict) -> str:
 # ---------------------------------------------------------------------------
 # conditional formatting
 # ---------------------------------------------------------------------------
+
+def _theme_bgr(index, tint=0.0) -> int:
+    """The color (BGR) of xlThemeColorDark1 ... xlThemeColorFollowedHyperlink in the workbook's theme, lighter or darker
+    by a tint: what a rule's ThemeColor / TintAndShade show (finder f24-4: a recorded macro's rule showed nothing)."""
+    from . import excel as _x
+
+    argb = _x._rq("theme.get")["colors"][_x._theme_slot(int(index) - 1)]
+    rgb = int(argb) & 0xFFFFFF
+    if tint:
+        rgb = _x._apply_tint(rgb, float(tint))
+    return _x._argb_to_bgr(rgb)
+
+
+def _palette_bgr(index) -> int:
+    from . import excel as _x
+
+    i = int(index)
+    if not 1 <= i <= len(_x._PALETTE):
+        raise ApplicationDefinedError(f"Unable to set the ColorIndex property: {index} isn't a color of the palette (1 to 56)")
+    return _x._PALETTE[i - 1]
+
+
+def _themed(key):
+    """ThemeColor / TintAndShade / ColorIndex over a rule's color `key` (fill, font_color), kept on the rule object a With
+    block sets them through."""
+
+    def get_theme(self):
+        return getattr(self._fc, "_theme_" + key, (None, 0.0))[0]
+
+    def set_theme(self, v):
+        if v is None:
+            return
+        tint = getattr(self._fc, "_theme_" + key, (None, 0.0))[1]
+        object.__setattr__(self._fc, "_theme_" + key, (int(v), tint))
+        self._fc._set(**{key: _theme_bgr(v, tint)})
+
+    def get_tint(self):
+        return getattr(self._fc, "_theme_" + key, (None, 0.0))[1]
+
+    def set_tint(self, v):
+        if v is None:
+            return
+        if not -1 <= float(v) <= 1:
+            raise ApplicationDefinedError("Unable to set the TintAndShade property: it is from -1 to 1")
+        index = getattr(self._fc, "_theme_" + key, (None, 0.0))[0]
+        object.__setattr__(self._fc, "_theme_" + key, (index, float(v)))
+        if index is not None:
+            self._fc._set(**{key: _theme_bgr(index, float(v))})
+
+    return property(get_theme, set_theme), property(get_tint, set_tint)
+
+
 class _CfInterior:
     def __init__(self, fc: "FormatCondition"):
         self._fc = fc
@@ -95,8 +171,14 @@ class _CfInterior:
 
     @ColorIndex.setter
     def ColorIndex(self, v):  # noqa: N802
+        if v is None:
+            return
         if int(v) == -4142:
-            self._fc._set(fill=None)
+            self._fc._set(fill_none=True)  # No Color: the cell's own fill doesn't show where the rule is true
+        elif int(v) != -4105:  # (xlColorIndexAutomatic: no fill of the rule's own)
+            self._fc._set(fill=_palette_bgr(v))
+
+    ThemeColor, TintAndShade = _themed("fill")
 
     # Excel's XlPattern <-> model::FillPattern (Format... > Fill > Pattern Style)
     _PATTERNS = {1: 0, -4126: 1, -4125: 2, -4124: 3, 17: 4, 18: 5, -4128: 6, -4166: 7, -4121: 8, -4162: 9, 9: 10, 10: 11, 11: 12, 12: 13, 13: 14,
@@ -112,7 +194,10 @@ class _CfInterior:
     @Pattern.setter
     def Pattern(self, v):  # noqa: N802
         v = int(v)
-        self._fc._set(pattern=None if v in (-4142, 1) else _CfInterior._PATTERNS.get(v, 0))
+        if v == -4142:  # No Color (Excel 16, measured 2026-12-12, finder f24-5)
+            self._fc._set(pattern=None, fill_none=True)
+            return
+        self._fc._set(pattern=None if v == 1 else _CfInterior._PATTERNS.get(v, 0))
 
     @property
     def PatternColor(self):  # noqa: N802
@@ -214,6 +299,17 @@ class _CfFont:
         return property(g, s)
 
     Color = _prop("font_color")
+    ThemeColor, TintAndShade = _themed("font_color")
+
+    @property
+    def ColorIndex(self):  # noqa: N802
+        return -4105 if self._fc._get().get("font_color") is None else 1
+
+    @ColorIndex.setter
+    def ColorIndex(self, v):  # noqa: N802
+        if v is not None and int(v) not in (-4105, -4142):
+            self._fc._set(font_color=_palette_bgr(v))
+
     Bold = _prop("bold")
     Italic = _prop("italic")
     Strikethrough = _prop("strike")
@@ -276,6 +372,22 @@ class _ScaleCriterion:
         p = self._points()[self._i]
         if p[0] == 4:
             return "=" + p[2]
+        if self.Type in (1, 2):
+            # Lowest / Highest Value read the range's lowest and highest number (Excel 16, measured 2026-12-12; finder
+            # f24-12 read 0)
+            nums = []
+            rng = self._fc.AppliesTo
+            for k in range(1, rng.Areas.Count + 1):
+                area = rng.Areas(k)
+                vals = area.Value
+                rows = vals if isinstance(vals, (list, tuple)) else [[vals]]
+                for row in rows:
+                    for x in row if isinstance(row, (list, tuple)) else [row]:
+                        if isinstance(x, (int, float)) and not isinstance(x, bool):
+                            nums.append(x)
+            if nums:
+                return min(nums) if self.Type == 1 else max(nums)
+            return 0
         return 50.0 if p[0] < 0 and self._i == 1 else p[1]
 
     @Value.setter
@@ -362,6 +474,35 @@ class _BarColor:
         if v is None and self._key == "bar_color":  # the bar always has a color: nothing to change
             return
         self._fc._set(**{self._key: None if v is None else int(v)})  # the border: None is no border, as it reads
+
+    @property
+    def TintAndShade(self):  # noqa: N802
+        """0: the color is the color as shown (recorded with every bar color)."""
+        return 0
+
+    @TintAndShade.setter
+    def TintAndShade(self, v):  # noqa: N802
+        pass
+
+
+class _KeptColor:
+    """A color a recorded macro sets that YCGrid doesn't draw (a data bar's axis, its negative bars): kept and read back,
+    so the macro goes on (finder f24-7: NegativeBarFormat and AxisColor stopped every recorded Data Bars macro)."""
+
+    def __init__(self, color=0):
+        object.__setattr__(self, "Color", color)
+        object.__setattr__(self, "TintAndShade", 0)
+
+
+class _NegativeBarFormat:
+    """Databar.NegativeBarFormat, as Excel's fresh bar reads it (measured 2026-12-12): ColorType xlDataBarColor (1),
+    Color 13012579, BorderColorType xlDataBarColor, BorderColor 0."""
+
+    def __init__(self):
+        object.__setattr__(self, "ColorType", 1)
+        object.__setattr__(self, "BorderColorType", 1)
+        object.__setattr__(self, "Color", _KeptColor(13012579))
+        object.__setattr__(self, "BorderColor", _KeptColor(0))
 
 
 class FormatCondition:
@@ -468,7 +609,12 @@ class FormatCondition:
 
     @Rank.setter
     def Rank(self, v):  # noqa: N802
-        self._set(rank=int(v))
+        # 1 to 1000, or 1 to 100 for a percent: Excel raises outside them and keeps the rank (Excel 16, measured 2026-12-12;
+        # finder f24-10 took 0 and 101)
+        n = int(v)
+        if not 1 <= n <= (100 if self._get()["percent"] else 1000):
+            raise ApplicationDefinedError("Unable to set the Rank property: it is from 1 to 1000 (1 to 100 for a percent)")
+        self._set(rank=n)
 
     @property
     def Percent(self):  # noqa: N802
@@ -506,7 +652,8 @@ class FormatCondition:
 
     @property
     def NumStdDev(self):  # noqa: N802
-        return self._get().get("std_dev", 0)
+        # 1 for a rule that never set it (Excel 16, measured 2026-12-12; finder f24-12 read 0)
+        return self._get().get("std_dev", 0) or 1
 
     @NumStdDev.setter
     def NumStdDev(self, v):  # noqa: N802
@@ -564,6 +711,54 @@ class FormatCondition:
     @property
     def MaxPoint(self):  # noqa: N802
         return _BarPoint(self, 1)
+
+    # what YCGrid doesn't draw but a recorded macro sets (finder f24-7): kept on the rule object, read back as Excel's fresh
+    # bar reads them (Excel 16, measured 2026-12-12: AxisPosition xlDataBarAxisAutomatic, PercentMin 0, PercentMax 100,
+    # AxisColor 0, CalcFor xlAllValues)
+    def _kept(self, name, default):
+        if not hasattr(self, "_kept_" + name):
+            object.__setattr__(self, "_kept_" + name, default() if callable(default) else default)
+        return getattr(self, "_kept_" + name)
+
+    @property
+    def NegativeBarFormat(self):  # noqa: N802
+        return self._kept("neg", _NegativeBarFormat)
+
+    @property
+    def AxisColor(self):  # noqa: N802
+        return self._kept("axis_color", _KeptColor)
+
+    @property
+    def AxisPosition(self):  # noqa: N802
+        return self._kept("axis_position", 2)
+
+    @AxisPosition.setter
+    def AxisPosition(self, v):  # noqa: N802
+        object.__setattr__(self, "_kept_axis_position", int(v))
+
+    @property
+    def PercentMin(self):  # noqa: N802
+        return self._kept("percent_min", 0)
+
+    @PercentMin.setter
+    def PercentMin(self, v):  # noqa: N802
+        object.__setattr__(self, "_kept_percent_min", int(v))
+
+    @property
+    def PercentMax(self):  # noqa: N802
+        return self._kept("percent_max", 100)
+
+    @PercentMax.setter
+    def PercentMax(self, v):  # noqa: N802
+        object.__setattr__(self, "_kept_percent_max", int(v))
+
+    @property
+    def CalcFor(self):  # noqa: N802
+        return self._kept("calc_for", 0)
+
+    @CalcFor.setter
+    def CalcFor(self, v):  # noqa: N802
+        object.__setattr__(self, "_kept_calc_for", int(v))
 
     @property
     def BarFillType(self):  # noqa: N802
@@ -713,7 +908,8 @@ class _IconCriterion:
 
     @property
     def Type(self):  # noqa: N802
-        return 0 if self._i < 0 else _ICON_TYPE_TO_XL.get(self._all()[self._i][0], 3)
+        # the lowest icon reads Percent, 0 (Excel 16, measured 2026-12-12; finder f24-12 read 0 and None)
+        return 3 if self._i < 0 else _ICON_TYPE_TO_XL.get(self._all()[self._i][0], 3)
 
     @Type.setter
     def Type(self, v):  # noqa: N802
@@ -722,7 +918,7 @@ class _IconCriterion:
     @property
     def Value(self):  # noqa: N802
         if self._i < 0:
-            return None
+            return 0
         t = self._all()[self._i]
         return "=" + t[2] if t[0] == 3 else t[1]
 
@@ -762,9 +958,9 @@ class FormatConditions:
         elif t == 1:
             rule["op"] = 1  # xlBetween
         if Formula1 is not None:
-            rule["formula1"] = _f(Formula1)
+            rule["formula1"] = _cf_value(Formula1) if t == 1 else _f(Formula1)
         if Formula2 is not None:
-            rule["formula2"] = _f(Formula2)
+            rule["formula2"] = _cf_value(Formula2) if t == 1 else _f(Formula2)
         if t == 9:
             rule["text"] = str(String or "")
             if TextOperator is not None:
@@ -773,6 +969,14 @@ class FormatConditions:
             rule["time_period"] = int(DateOperator or 0)
         if t in (1, 2) and Formula1 is None:
             raise ApplicationDefinedError("FormatConditions.Add needs Formula1")
+        # a formula that is a range of several cells or an array is no condition: Excel raises (Excel 16, measured
+        # 2026-12-12: =A1:A2, ={1,0} and a Cell Value equal to =$A$1:$A$3; finder f24-11 took them)
+        import re as _re
+
+        for f in (rule.get("formula1"), rule.get("formula2")):
+            if t in (1, 2) and isinstance(f, str) and (f.startswith("={") or _re.fullmatch(
+                    r"=(?:'[^']+'!|[A-Za-z_][\w.]*!)?\$?[A-Za-z]{1,3}\$?\d+:\$?[A-Za-z]{1,3}\$?\d+", f)):
+                raise ApplicationDefinedError("A conditional format's formula can't be a range of several cells or an array")
         # StopIfTrue is True from here and from AddAboveAverage (Excel 16, measured 2026-12-02: recorded macros set it back)
         return self._add(stop_if_true=True, **rule)
 
@@ -894,8 +1098,10 @@ class Validation:
         self._check_formulas(rule)
         if self._has_any():
             raise ApplicationDefinedError("The range already has data validation (use Validation.Delete or Modify)")
+        # the formulas are written for the first area's first cell; each area gets them for its own (finder f34-12)
+        first = self._rng._areas[0]
         for a in self._rng._areas:
-            _rq("dv.set", sheet=self._sheet, rect=list(a), rule=rule)
+            _rq("dv.set", sheet=self._sheet, rect=list(a), rule=rule, base=[first[0], first[1]])
 
     def Modify(self, Type=None, AlertStyle=None, Operator=None, Formula1=None, Formula2=None):  # noqa: N802,N803
         rule = {}
@@ -1022,6 +1228,15 @@ def _is_number_text(s: str) -> bool:
         return any(ch.isdigit() for ch in s)  # a date or time (2026-01-01, 9:30); "abc" is refused, as in Excel
 
 
+def _limit_number(f: str):
+    """A limit typed as a number (1.5, 10%, -1, =0.5): its value; None for a date, a time or a formula of references."""
+    s = str(f).strip().lstrip("=").replace(",", "")
+    try:
+        return float(s[:-1]) / 100 if s.endswith("%") else float(s)
+    except ValueError:
+        return None
+
+
 def _check_dv(rule: dict):
     """Refuses with 1004 what Excel's Validation.Add / Modify refuse."""
     t, op = int(rule.get("type", 0)), int(rule.get("op", 1))
@@ -1036,6 +1251,18 @@ def _check_dv(rule: dict):
             raise ApplicationDefinedError("Between and Not Between need Formula2")
         if not _is_number_text(f1) or (two and not _is_number_text(f2)):
             raise ApplicationDefinedError("Formula1 and Formula2 must be numbers or formulas")
+        # a whole number or text length limit with a fraction, a negative length or date, a time of a day or more (Excel 16,
+        # measured 2026-12-12, finder f34-6)
+        for f in (f1, f2) if two else (f1,):
+            x = _limit_number(f)
+            if x is None:
+                continue
+            if t in (1, 6) and x != int(x):
+                raise ApplicationDefinedError("The limit must be a whole number")
+            if t in (4, 5, 6) and x < 0:
+                raise ApplicationDefinedError("The limit can't be negative")
+            if t == 5 and x >= 1:
+                raise ApplicationDefinedError("A time limit must be less than a day")
         if two:
             try:
                 lo, hi = float(f1.replace(",", "")), float(f2.replace(",", ""))
@@ -1070,11 +1297,29 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     # Filter Button on or off; elsewhere the sheet's AutoFilter, which a table's buttons never are (Excel 16, measured
     # 2026-12-02: a list beside a table gets its filter, the table keeps its own; the call turned the table's off)
     table = _rq("af.owner", sheet=sheet, row=a0[0], col=a0[1], any=True, rect=list(a0)) or 0
+    # an empty cell outside the table, beside it (A1 right above a table in A2:D7), filters nothing: Excel raises (Excel 16,
+    # measured 2026-12-12, finder f18-12; YCGrid filtered the table); a plain list there is filtered from it, as in Excel
+    if rng._one_cell() and rng.ListObject is None and rng.Value2 in (None, ""):
+        from .excel import Worksheet
+
+        f = _filter_rect(rng)
+        for lo in Worksheet(sheet).ListObjects:
+            b = lo.Range._a
+            if f and f[0] <= b[2] and b[0] <= f[2] and f[1] <= b[3] and b[1] <= f[3]:
+                raise ApplicationDefinedError("AutoFilter method of Range class failed: the cell is outside the table")
     af = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
     on = bool(af and af.get("on")) and (bool(table) or not af.get("table_owned"))
     if Field is None and Criteria1 is None:
         if table:
+            # turned off this way the filter goes and its rows show (Excel 16, measured by the macro replay: only
+            # ShowAutoFilterDropDown = False keeps the filter, finder f18-28)
+            if on:
+                _rq("af.show_all", sheet=sheet, table=table)
             _rq("table.update", sheet=sheet, id=table, props={"filter_button": not on})
+            # ... and the sheet's AutoFilter the table's buttons were goes with them: Worksheet.AutoFilter reads Nothing
+            # (Excel 16, measured by the macro replay, cases of ListObjects.Add() then Selection.AutoFilter())
+            if on and (_rq("af.get", sheet=sheet) or {}).get("table_owned"):
+                _rq("af.set", sheet=sheet, rect=None)
         else:
             _rq("af.set", sheet=sheet, rect=None if on else _filter_rect(rng))
         return True
@@ -1090,7 +1335,8 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
     if table:
         p["table"] = table
     op = int(Operator or 1)
-    if Criteria1 is None and op != 14 and not (op == 7 and Criteria2 is not None):
+    # (xlFilterNoFill, xlFilterAutomaticFontColor and xlFilterNoIcon take no Criteria1: finder f18-24 cleared the column)
+    if Criteria1 is None and op not in (12, 13, 14) and not (op == 7 and Criteria2 is not None):
         p["kind"] = 0
     elif op == 7 and Criteria2 is not None:
         # the filter menu's date tree as a recorded macro writes it: Criteria2:=Array(level, date, ...), level 0 year, 1
@@ -1113,6 +1359,14 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
         top, pct = _TOP[op]
         # a column that holds an error value takes no Top 10: Excel 16 refuses it (measured 2026-11-28: #DIV/0! among
         # the numbers raises for the top and bottom items and percents; without it, the same rows as YCGrid's)
+        # the count as a whole number ("2.5" is 2), 1 to 500 items or 1 to 100 percent, else refused before anything is
+        # set (Excel 16, measured 2026-12-12, finder f33-10: "2.5" raised a ValueError, 0 and 501 filtered)
+        try:
+            count = int(float(Criteria1))
+        except (TypeError, ValueError):
+            raise ApplicationDefinedError("AutoFilter method of Range class failed") from None
+        if not 1 <= count <= (100 if pct else 500):
+            raise ApplicationDefinedError("AutoFilter method of Range class failed")
         cur = _rq("af.get", sheet=sheet, table=table) if table else _rq("af.get", sheet=sheet)
         if cur and cur.get("range"):
             r0, c0, r1, _ = cur["range"]
@@ -1120,7 +1374,7 @@ def range_autofilter(rng, Field=None, Criteria1=None, Operator=1, Criteria2=None
             body = [r0 + 1, col, r1, col]
             if r1 > r0 and any(_rq("range.special", sheet=sheet, rect=body, kind=k, values=16, part=True) for k in (-4123, 2)):
                 raise ApplicationDefinedError("AutoFilter method of Range class failed: a Top 10 filter over a column that holds an error value")
-        p.update(kind=3, top=top, percent=pct, count=int(Criteria1))
+        p.update(kind=3, top=top, percent=pct, count=count)
     elif op in (8, 9):  # xlFilterCellColor, xlFilterFontColor: Criteria1 is an RGB color
         v = int(Criteria1)
         argb = 0xFF000000 | ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)

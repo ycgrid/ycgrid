@@ -145,7 +145,7 @@ TEST_CASE("Rules coverage: a table's filter button and sort levels; rules change
   REQUIRE(t.d.wb().sheets[0]->autofilter->on);  // the first table's buttons are the sheet's
   t.d.SetTableFilterButton(sh, id, false);
   CHECK_FALSE(t.d.TableById(sh, id)->filter_button);
-  CHECK_FALSE(t.d.wb().sheets[0]->autofilter->on);
+  CHECK(t.d.wb().sheets[0]->autofilter->on);  // the buttons hide, the filter stays (Excel 16, measured: finder f18-28)
   t.d.SetTableFilterButton(sh, id, true);
   CHECK(t.d.TableById(sh, id)->filter_button);
   CHECK(t.d.wb().sheets[0]->autofilter->on);

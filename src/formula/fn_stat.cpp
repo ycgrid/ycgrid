@@ -93,6 +93,9 @@ EV FCountBlank(Evaluator& ev, const Node& call) {
 
 EV FCountIf(Evaluator& ev, const Node& call) {
   const EV range = ev.Eval(call.kids[0]);
+  // an error where the range goes (INDIRECT or OFFSET finding no cells) is the answer: #REF! (Excel 16, measured
+  // 2026-12-12, finder f32-10 counted 0, so a SUMIF over INDIRECT of a missing sheet left it out quietly)
+  if (range.k == EV::K::Scalar && range.s.IsError()) return range;
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
@@ -130,6 +133,10 @@ bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, 
   bool blanks = true;
   for (int i = first; i + 1 < Argc(call); i += 2) {
     const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
+    if (e.k == EV::K::Scalar && e.s.IsError()) {  // (INDIRECT finding no cells: its #REF!, finder f32-10)
+      *err = e.s;
+      return false;
+    }
     auto a = ev.ToArray(e);
     if (!a) {
       *err = Value::Error(Err::Num);

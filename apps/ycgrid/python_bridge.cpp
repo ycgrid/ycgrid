@@ -1860,6 +1860,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         x.Set("very_hidden", MV::Bool(s.very_hidden));
         x.Set("row_limit", MV::Int(s.row_limit));
         x.Set("tab_color", MV::Int(model::IsThemeColor(s.tab_color) ? (0xFF000000u | model::ResolveColor(s.tab_color)) : s.tab_color));
+        x.Set("tab_theme", MV::Int(model::IsThemeColor(s.tab_color) ? s.tab_color : 0));  // (Tab.ThemeColor)
         x.Set("standard_width", MV::Double(render::ColPxToChars(s.cols->default_size())));
         x.Set("chart", MV::Bool(s.chart_sheet));
         x.Set("used", s.has_used ? rect4(s.used) : MV::Nil());
@@ -1937,6 +1938,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     };
     // a .ycg: the file is written here, off the UI thread, so live screens go on while a large workbook saves
     const std::wstring wpath = FromUtf8(path);
+    // SaveAs xlText / xlUnicodeText: the sheet as tab-separated text, Unicode Text in UTF-16LE (Excel 16, measured
+    // 2026-12-12, finder f27-12 wrote commas in UTF-8 for both); an export copy, as .csv is (ADR 0004)
+    if (const std::string tf = p.GetStr("text_format"); !tf.empty() && !wpath.empty()) {
+      std::error_code dir_ec;
+      std::filesystem::create_directories(std::filesystem::path(wpath).parent_path(), dir_ec);
+      const uint32_t shown = static_cast<uint32_t>(OnUi([](AppState& s) { return MV::Int(s.focus_sheet); }).i);
+      std::string err;
+      const auto snap = eng.Current();
+      if (!io::ExportCsv(*snap, shown, wpath, &err, '\t', tf == "unicode")) throw refused(err);
+      return MV::Bool(true);
+    }
     if (!copy) {
       auto plan = std::make_shared<YcgSave>();
       // 1: prepared here; 0: the UI thread does it all (.xlsx / .csv, read-only, Save with no file yet: the dialog)
@@ -2072,6 +2084,24 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     }
     return {};
   }
+  if (m == "sheets.copy") {  // Sheets(Array(a, b)).Copy: copied together, each naming the others' copies
+    std::vector<uint32_t> ids;
+    if (const MV* a = p.Get("ids")) {
+      for (const MV& x : a->a) ids.push_back(static_cast<uint32_t>(x.i));
+    }
+    const int32_t index = p.Has("index") ? static_cast<int32_t>(p.GetInt("index")) : -1;
+    const std::vector<uint32_t> made = eng.Call([&](Document& d) {
+      d.ClearUndo();
+      return d.CopySheets(ids, index);
+    });
+    OnUi([ids, made](AppState& s) {
+      for (size_t i = 0; i < made.size() && i < ids.size(); ++i) CopySheetWin(s, ids[i], made[i]);
+      return MV();
+    });
+    MV r = MV::Array();
+    for (const uint32_t nid : made) r.Push(MV::Int(nid));
+    return r;
+  }
   if (m == "sheet.copy") {
     const uint32_t id = static_cast<uint32_t>(p.GetInt("id"));
     const int32_t index = p.Has("index") ? static_cast<int32_t>(p.GetInt("index")) : -1;
@@ -2165,7 +2195,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
             if (!s->cond_formats->empty()) {
               if (!text_cf) text_cf = std::make_unique<engine::CondFormatEval>(d.wb(), sheet);
               engine::CfVisual cv;
-              if (text_cf->Eval(rr, cc, &cv) && !cv.numfmt.empty()) code = cv.numfmt;
+              if (text_cf->Eval(rr, cc, &cv)) {
+                if (!cv.numfmt.empty()) code = cv.numfmt;
+                // a data bar's Show Bar Only and an icon set's Show Icon Only show no value: "" (Excel 16, measured
+                // 2026-12-12; finder f24-8 gave the number)
+                if ((cv.bar >= 0 && cv.bar_only) || (cv.icon >= 0 && cv.icon_only)) {
+                  row.Push(MV::Str(std::string()));
+                  continue;
+                }
+              }
             }
             row.Push(MV::Str(engine::DisplayTextOf(v, code)));
           } else if (what == "numfmt") {
@@ -2223,6 +2261,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         if (v.underline >= 0) st.underline = static_cast<decltype(st.underline)>(v.underline);
         if (v.pattern >= 0) st.pattern = static_cast<decltype(st.pattern)>(v.pattern), st.pattern_color = v.pattern_color;
         if (!v.numfmt.empty()) numfmt = v.numfmt;
+        // the rule's lines (Format... > Border) show too (Excel 16, measured 2026-12-12, finder f18-31 read none)
+        for (int k = 0; k < 4; ++k) {
+          if (v.side_style[k]) st.border[k] = model::BorderSide{static_cast<model::LineStyle>(v.side_style[k]), v.side_color[k] ? v.side_color[k] : model::kColorAuto};
+        }
       }
       MV out = StyleToMV(t, st, *d.wb().theme);
       out.Set("numfmt", MV::Str(numfmt));
@@ -2579,8 +2621,19 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string refused;
     const MV n = MV::Int(eng.Call([&](Document& d) -> uint32_t {
       Settle(d);
-      if (d.HasSubtotalRows(sheet, areas[0])) {  // (Excel 16 raises, measured 2026-12-10; feature walk f8-29)
-        refused = "Remove Duplicates can't be used on a list with subtotals. Remove the subtotals first.";
+      // rows grouped in an outline inside the list: refused, folded or not, subtotals or none (Excel 16 raises, measured
+      // 2026-12-10 and 2026-12-12; feature walk f8-29, finder f18-18 removed the rows a person had grouped)
+      bool outlined = false;
+      if (const model::Sheet* os = d.S(sheet)) {
+        // lesson-ok: list-region Range.RemoveDuplicates from one cell works on its region
+        Rect lr = areas[0].IsCell() ? engine::CurrentRegion(*os, areas[0].r0, areas[0].c0) : areas[0];
+        lr.r1 = std::min(lr.r1, os->row_limit - 1);
+        const auto& lv = os->rows->Levels();
+        const auto it = lv.lower_bound(lr.r0);
+        outlined = it != lv.end() && it->first <= int64_t{lr.r1};
+      }
+      if (outlined || d.HasSubtotalRows(sheet, areas[0])) {
+        refused = "Remove Duplicates can't be used on a list with subtotals or grouped rows. Remove them first.";
         return 0;
       }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
@@ -2619,7 +2672,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const std::string dec = p.GetStr("decimal"), th = p.GetStr("thousands");
     o.decimal = dec.empty() ? 0 : dec[0];
     o.thousands = th.empty() ? 0 : th[0];
-    o.trailing_minus = p.GetBool("trailing_minus", true);
+    o.trailing_minus = p.GetBool("trailing_minus", false);
     if (const MV* b = p.Get("breaks"); b && b->t == MV::T::Array) {
       for (const MV& x : b->a) o.breaks.push_back(static_cast<uint32_t>(std::max<int64_t>(0, (x.t == MV::T::Double ? static_cast<int64_t>(x.d) : x.i))));
     }
@@ -2720,9 +2773,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const uint32_t index = static_cast<uint32_t>(p.GetInt("index"));
     return MV::Bool(eng.Call([&](Document& d) {
       Document::OutlineGroup g;
-      if (!set) return !(d.OutlineGroupAt(sheet, rows, index, false, &g) && g.summary == int64_t{index} && g.closed);
+      // closed as Excel's collapsed flag says (lines hidden by hand, then grouped, set it: Document::GroupOutline)
+      auto closed = [&](const Document::OutlineGroup& x) { return x.closed; };
+      if (!set) return !(d.OutlineGroupAt(sheet, rows, index, false, &g) && g.summary == int64_t{index} && closed(g));
       // a group already as asked raises, as does a line in no group
-      if (!d.OutlineGroupAt(sheet, rows, index, !show, &g) || g.summary < 0 || g.closed != show) return false;
+      if (!d.OutlineGroupAt(sheet, rows, index, !show, &g) || g.summary < 0 || closed(g) != show) return false;
       d.SetGroupCollapsed(sheet, rows, g.a, g.level, !show);
       return true;
     }));
@@ -2865,16 +2920,42 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (size_t i = 0; i < k; ++i) others.push_back(i);
       if (p.GetBool("previous")) {
         // search backwards (FindPrevious, SearchDirection:=xlPrevious): the last match before the start, wrapping round
-        auto all = [&](size_t i) { return d.FindAll(sheet, ar[i], what, by_rows, match_case, whole, formulas, 1000000, fp); };
-        const auto own = all(k);
-        for (auto it = own.rbegin(); it != own.rend(); ++it) {
-          if (key(it->row, it->col) < sk) return cell(it->row, it->col);
-        }
+        // the last match of an area before `below`, found from the area's end a band at a time: a list of the first
+        // million matches ended before the last ones (Cells.Find("*", SearchDirection:=xlPrevious) over 200,000 rows of
+        // five columns gave $E$200000 where Excel 16 gives $E$200001; finder f18-25)
+        auto last_in = [&](const Rect& area, uint64_t below, core::CellPos* out) {
+          Rect a = area;
+          if (const model::Sheet* fs = d.S(sheet)) {
+            if (!fs->has_used) return false;
+            a.r1 = std::min(a.r1, fs->used.r1);
+            a.c1 = std::min(a.c1, fs->used.c1);
+          }
+          if (a.r0 > a.r1 || a.c0 > a.c1) return false;
+          const uint64_t across = by_rows ? uint64_t{a.c1} - a.c0 + 1 : uint64_t{a.r1} - a.r0 + 1;
+          const int64_t step = static_cast<int64_t>(std::max<uint64_t>(1, 500000 / across));
+          const int64_t first = by_rows ? a.r0 : a.c0;
+          for (int64_t hi = by_rows ? a.r1 : a.c1; hi >= first; hi -= step) {
+            Rect b = a;
+            const uint32_t lo = static_cast<uint32_t>(std::max<int64_t>(first, hi - step + 1));
+            if (by_rows) b.r0 = lo, b.r1 = static_cast<uint32_t>(hi);
+            else b.c0 = lo, b.c1 = static_cast<uint32_t>(hi);
+            if (key(b.r0, b.c0) >= below) continue;  // all of the band is at or after the start
+            const auto m = d.FindAll(sheet, b, what, by_rows, match_case, whole, formulas, 1000000, fp);
+            for (auto it = m.rbegin(); it != m.rend(); ++it) {
+              if (key(it->row, it->col) < below) {
+                *out = *it;
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        core::CellPos at{};
+        if (last_in(ar[k], sk, &at)) return cell(at.row, at.col);
         for (auto it = others.rbegin(); it != others.rend(); ++it) {
-          const auto m = all(*it);
-          if (!m.empty()) return cell(m.back().row, m.back().col);
+          if (last_in(ar[*it], UINT64_MAX, &at)) return cell(at.row, at.col);
         }
-        if (!own.empty() && key(own.back().row, own.back().col) >= sk) return cell(own.back().row, own.back().col);
+        if (last_in(ar[k], UINT64_MAX, &at) && key(at.row, at.col) >= sk) return cell(at.row, at.col);
         return MV();
       }
       uint32_t r = 0, c2 = 0;
@@ -3907,6 +3988,33 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
     return {};
   }
+  if (m == "range.delete" && p.Has("rects") && p.GetStr("mode") == "rows") {
+    // many areas of whole rows at once (SpecialCells(xlCellTypeVisible).EntireRow.Delete over a filtered list): asked
+    // and deleted in one call, the last first; an area at a time, 2,000 of them took 85 s of requests (finder f21-2)
+    std::vector<Rect> rs;
+    for (const MV& x : p.Get("rects")->a) rs.push_back(RectOf(x));
+    const bool check = p.GetBool("check", false);
+    eng.Call([&](Document& d) {
+      if (!check) d.ClearUndo();
+      std::vector<Rect> all;
+      for (Rect r : rs) {
+        const model::Sheet* s = d.S(sheet);
+        if (!s) return;
+        r = Clamp(*s, r);
+        if (check) {
+          if (d.RefuseRowsCols(sheet, true, false, r.r0, static_cast<uint32_t>(r.Rows()))) return;
+          continue;
+        }
+        for (const Rect& run : engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}})) all.push_back(run);
+      }
+      if (!check) d.DeleteRowRuns(sheet, all);
+    });
+    if (!check) OnUi([](AppState& s) {
+      EndCopyMode(s);
+      return MV();
+    });
+    return {};
+  }
   if (m == "range.insert" || m == "range.delete") {
     Rect r = RectOf(*p.Get("rect"));
     std::string mode = p.GetStr("mode");
@@ -4367,12 +4475,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
   if (m == "range.fill") {
     const Rect r = RectOf(*p.Get("rect"));
+    // (a fill: the table look copies carry isn't written, Document::filling)
     const int dir = static_cast<int>(p.GetInt("dir"));
     // the range the script gave, before a line beside it was taken in (FillDown on B3 fills B2:B3): what a filter
     // shows of it decides the fill
     const Rect orig = p.Get("orig") ? RectOf(*p.Get("orig")) : r;
     eng.Call([&](Document& d) {
       d.ForeignWrite();
+      engine::Document::FillScope fill_scope(d.filling);
       // a fill over merged cells: what Ctrl+D and Ctrl+R do (up and left mirrored), over the range grown at the side it is
       // filled from over a merged cell that crosses it; one that crosses another side, or that the keys refuse, changes
       // nothing (Excel 16, 374 fills measured 2026-12-01)
@@ -4493,6 +4603,8 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         }
         return;
       }
+      // a protected sheet's hidden formulas go as their values: the values of formulas just written are calculated first
+      if (const model::Sheet* ps = d.S(sheet); ps && ps->protection->on) d.SettleForRead();
       auto clip = d.CopyShown(sheet, r);  // a filtered list: the rows it shows (Excel)
       clip.carry_notes = true;  // notes and validation come along, as with Ctrl+C / Ctrl+V
       // a merged cell the copy cuts but whose first cell it holds is pasted as the part it took, merged when that is more
@@ -4862,6 +4974,38 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         x.Set("visible", MV::Bool(!n.hidden));
         out.Push(std::move(x));
       }
+      // each sheet's print area and print titles are its names Print_Area and Print_Titles, as Excel lists them (finder
+      // f28-1: Names("Print_Area") raised)
+      for (const auto& sp : d.wb().sheets) {
+        const model::PageSetup& ps = *sp->page_setup;
+        const std::string q = core::QuoteSheetName(sp->name) + "!";
+        auto abs = [&](const Rect& r) {
+          return q + "$" + core::ColumnName(r.c0) + "$" + std::to_string(r.r0 + 1) + ":$" + core::ColumnName(r.c1) + "$" + std::to_string(r.r1 + 1);
+        };
+        auto entry = [&](const char* name, const std::string& text) {
+          MV x = MV::Map();
+          x.Set("name", MV::Str(name));
+          x.Set("refers_to", MV::Str("=" + text));
+          x.Set("refers_to_r1c1", MV::Str("=" + text));
+          x.Set("scope", MV::Int(sp->id));
+          x.Set("scope_name", MV::Str(sp->name));
+          x.Set("comment", MV::Str(""));
+          x.Set("visible", MV::Bool(true));
+          x.Set("print", MV::Bool(true));
+          out.Push(std::move(x));
+        };
+        if (ps.has_area) {
+          std::string text = abs(ps.area);
+          for (const Rect& m2 : ps.more_areas) text += "," + abs(m2);
+          entry("Print_Area", text);
+        }
+        if (ps.has_title_rows || ps.has_title_cols) {
+          std::string text;
+          if (ps.has_title_rows) text = q + "$" + std::to_string(ps.title_r0 + 1) + ":$" + std::to_string(ps.title_r1 + 1);
+          if (ps.has_title_cols) text += (text.empty() ? "" : ",") + q + "$" + core::ColumnName(ps.title_c0) + ":$" + core::ColumnName(ps.title_c1);
+          entry("Print_Titles", text);
+        }
+      }
       return out;
     });
   }
@@ -4966,7 +5110,10 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // them, the table's name alone being its data (measured: Goto "Trades" selects $B$3:$D$6)
         const std::string text = p.GetStr("name");
         const size_t br = text.find('[');
-        if (!model::FindTable(d.wb(), std::string_view(text).substr(0, br))) return MV();
+        // Evaluate("OFFSET(B2,1,0,3,1)"): a formula whose result is a reference is that Range (Excel 16, measured
+        // 2026-12-12, finder f18-4)
+        const bool formula = p.GetBool("formula") && text.find('(') != std::string::npos;
+        if (!formula && !model::FindTable(d.wb(), std::string_view(text).substr(0, br))) return MV();
         if (!d.EvaluateRef(sheet, text, &sid, &r)) return MV();
       }
       MV x = MV::Map();
@@ -5447,7 +5594,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return out;
   }
   // ---- protection: Worksheet.Protect / Unprotect / Protection, Workbook.Protect / Unprotect ----
-  if (m == "protect.sheet" || m == "protect.unsheet" || m == "protect.get" || m == "protect.ranges" || m == "protect.selection") {
+  if (m == "protect.sheet" || m == "protect.unsheet" || m == "protect.get" || m == "protect.ranges" || m == "protect.unlock_range" || m == "protect.selection") {
     std::string error;
     MV out = eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
@@ -5488,8 +5635,22 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         // protecting again without a password keeps the old one (like Excel's Protect UserInterfaceOnly:=True)
         const bool has_pw = p.Get("password") && p.Get("password")->t == MV::T::Str;
         const uint16_t keep = s->protection->hash;
+        const bool was_on = s->protection->on;
+        // already protected: the password stays what it was; other options need it, and a wrong one changes nothing
+        // (Excel 16, measured 2026-12-12: Protect "pw2" over "pw" leaves "pw"; Protect "pw2", UserInterfaceOnly over "pw"
+        // raises; finder f26-5 took the new password both times)
+        if (was_on) {
+          model::SheetProtection same = o;
+          same.on = s->protection->on;
+          same.hash = keep;
+          const bool options_change = !(same == *s->protection);
+          if (options_change && keep != 0 && model::ProtectionHash(has_pw ? p.GetStr("password") : std::string()) != keep) {
+            error = "The password you supplied is not correct";
+            return MV::Bool(false);
+          }
+        }
         d.ProtectSheet(sheet, o, has_pw ? p.GetStr("password") : std::string());
-        if (!has_pw && s->protection->on) d.wb_mut().sheets[static_cast<size_t>(d.wb().IndexOfId(sheet))].mut().protection.mut().hash = keep;
+        if ((!has_pw || was_on) && s->protection->on) d.wb_mut().sheets[static_cast<size_t>(d.wb().IndexOfId(sheet))].mut().protection.mut().hash = keep;
         return MV::Bool(true);
       }
       if (m == "protect.unsheet") {
@@ -5514,6 +5675,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           }
         }
         if (!d.SetAllowEditRanges(sheet, std::move(ranges))) error = "You can't use this command on a protected sheet. To use this command, you must first unprotect the sheet.";
+        return MV::Bool(error.empty());
+      }
+      if (m == "protect.unlock_range") {
+        // AllowEditRange.Unprotect(Password): the range opens for the session, as its password typed at a cell does
+        if (!d.UnlockEditRange(sheet, static_cast<size_t>(p.GetInt("index")), p.GetStr("password"))) error = "The password you supplied is not correct";
         return MV::Bool(error.empty());
       }
       const auto& pr = *s->protection;
@@ -5567,6 +5733,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     std::string error;
     MV out = eng.Call([&](Document& d) {
       if (m == "protect.workbook") {
+        // already protected: the password it has is asked, and a wrong one changes nothing (Excel 16, measured 2026-12-12:
+        // Protect("zz", Structure:=False) over Protect("wb") raises "The password you supplied is not correct"; finder
+        // f26-1 unprotected it or changed its password)
+        if ((d.wb().protect_structure || d.wb().protect_windows) && !d.UnprotectWorkbook(p.GetStr("password"))) {
+          error = "The password you supplied is not correct";
+          return MV::Bool(false);
+        }
         d.ProtectWorkbook(p.GetStr("password"), p.GetBool("structure", true), p.GetBool("windows", false));
         return MV::Bool(true);
       }
@@ -5924,6 +6097,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       x.Set("sheet", MV::Int(sid));
       x.Set("focus_sheet", MV::Int(s.focus_sheet));
       x.Set("active_sheet", MV::Int(s.active_sheet));
+      // the workbook's windows (New Window adds one; hidden ones count, as in Excel; finder f10-12 counted sheets)
+      x.Set("windows", MV::Int(static_cast<int64_t>(1 + s.extra_wins.size())));
+      x.Set("focus_win", MV::Int(s.focus_win));
       MV areas = MV::Array();
       // whole columns (Ctrl+Space, a column header) are full-height areas: Python's whole-column form, so Selection reads
       // "$C:$C" as in Excel (it read "$C$1:$C$1048576")
@@ -5978,6 +6154,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "view.set") {
     MV params = p;
     return OnUi([params](AppState& s) {
+      // Window.Close on a second window closes that window, not the workbook (finder f10-12)
+      if (params.GetBool("close_win")) {
+        const uint32_t xid = s.focus_win;
+        if (xid == 0) return MV::Bool(false);
+        s.focus_win = 0;
+        s.focus_sheet = s.active_sheet;
+        std::erase_if(s.extra_wins, [xid](const AppState::ExtraWin& w) { return w.id == xid; });
+        return MV::Bool(true);
+      }
       if (params.Has("activate_sheet")) ActivateSheet(s, static_cast<uint32_t>(params.GetInt("activate_sheet")));
       const uint32_t sid = params.Has("sheet") && s.snap->Sheet(static_cast<uint32_t>(params.GetInt("sheet"))) ? static_cast<uint32_t>(params.GetInt("sheet")) : s.focus_sheet;
       auto& v = s.ViewFor(sid);  // the active window's, as Excel's Select
@@ -6070,7 +6255,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (params.Has("lower_row")) v.v.first = std::clamp<int64_t>(params.GetInt("lower_row"), 0, sh->row_limit - 1);
       if (params.Has("right_col")) v.h.first = std::clamp<int64_t>(params.GetInt("right_col"), 0, sh->col_limit - 1);
       if (params.Has("zoom")) v.zoom = static_cast<float>(std::clamp(params.GetDouble("zoom"), 0.1, 4.0));
-      if (params.Has("page_view")) v.page_view = static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2));
+      if (params.Has("page_view")) {
+        const int mode = static_cast<int>(std::clamp<int64_t>(params.GetInt("page_view"), 0, 2));
+        render::SetPageView(v, mode);
+        if (mode != 0) s.Win(sid).page_breaks = true;  // back in Normal view they show (Excel 16, measured: finder f28-8)
+      }
       if (params.Has("split")) {
         // Window.Split: on at the active cell (like View -> Split), off removes it
         const bool want = params.GetBool("split");
@@ -6181,9 +6370,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // a ribbon command is the UI's: a refusal is said the UI's way (the message, the Error Log in a hidden instance),
     // never raised to the script, as Excel's ExecuteMso with DisplayAlerts off. Counted for the request, it raised only
     // when the engine refused before the request answered (data_diff case 2093: Fill Left beside a table, at random)
-    return OnUi([id](AppState&) {
+    return OnUi([id](AppState& s) {
       engine::Engine::BlockScope own(std::make_shared<std::atomic<uint32_t>>(0));
-      return MV::Bool(ui::Commands().Execute(id));
+      s.command_request = true;
+      const bool ran = ui::Commands().Execute(id);
+      s.command_request = false;
+      return MV::Bool(ran);
     });
   }
   // ---- RibbonX (custom_ribbon.cpp) ----

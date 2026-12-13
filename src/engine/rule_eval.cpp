@@ -421,9 +421,17 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       return true;
     }
     case CfType::TimePeriod: {
-      if (!v.IsNumeric()) return false;
+      // a date held as text counts as the date it reads as (="2026-12-12"+0), as Excel's rule reads it (Excel 16,
+      // measured 2026-12-12: 2026-12-12, 2026/12/12 and Dec 12, 2026 as text are Today; finder f24-2 left them plain)
+      double num = 0;
+      if (v.IsNumeric()) {
+        num = v.AsDouble();
+      } else {
+        core::Err err{};
+        if (!v.IsString() || !formula::Evaluator::ToNumber(v, &num, &err)) return false;
+      }
       const double today = std::floor(formula::NowSerial());
-      const double d = std::floor(v.AsDouble());
+      const double d = std::floor(num);
       const double week = today - (formula::Weekday(today) - 1);  // Sunday of this week, as Excel's weeks
       int ty = 0, tm = 0, td = 0, y = 0, m = 0, dd = 0;
       if (!formula::SerialToYmd(today, &ty, &tm, &td) || !formula::SerialToYmd(d, &y, &m, &dd)) return false;
@@ -487,7 +495,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       // a standard deviation's bound takes the values on it: 2, 2 are both one deviation above (Excel 16, measured
       // 2026-12-03: 3 of 3, 1 and a range's only number too, data_diff seed 905)
       const bool eq = rule.equal_average || rule.std_dev > 0;
-      if (rule.below ? !(eq ? x <= at : x < at) : !(eq ? x >= at : x > at)) return false;
+      // compared at 15 digits, as Excel compares numbers: 0.2 among 0.1, 0.2, 0.3 is the average (0.20000000000000004),
+      // not below it (Excel 16, measured 2026-12-12; finder f24-9)
+      const int cmp = formula::Compare15(x, at);
+      if (rule.below ? !(eq ? cmp <= 0 : cmp < 0) : !(eq ? cmp >= 0 : cmp > 0)) return false;
       Apply(rule.fmt, out);
       return true;
     }
@@ -519,7 +530,10 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
       if (st.nums.empty()) return false;
       const double x = v.AsDouble();
       // the value of each point by its type (Excel's ColorScaleCriteria): lowest, highest, number, percent,
-      // percentile or formula; by default lowest - 50th percentile - highest
+      // percentile or formula; by default lowest - 50th percentile - highest. A formula that gives an error or text
+      // takes the whole scale away (Excel 16, measured 2026-12-12: a midpoint =NA() or ="x" colors no cell; finder f24-1
+      // put the 50th percentile in its place)
+      bool bad_point = false;
       auto point = [&](int i) {
         const int def = i == 0 ? 1 : i == 2 ? 2 : 5;
         const int type = rule.point_type[i] < 0 ? def : rule.point_type[i];
@@ -536,6 +550,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
             formula::ParseResult pr = formula::Parse(t, core::CellPos{rule.ranges.front().r0, rule.ranges.front().c0}, &host_);
             if (!pr.ok) return i == 0 ? st.lo : i == 2 ? st.hi : st.mid;
             const Value fv = host_.Evaluate(sheet_, pr.root, r, c);
+            if (!fv.IsNumeric()) bad_point = true;
             return fv.IsNumeric() ? fv.AsDouble() : (i == 0 ? st.lo : i == 2 ? st.hi : st.mid);
           }
           default: {  // percentile (PERCENTILE.INC)
@@ -547,6 +562,7 @@ bool CondFormatEval::Match(Prepared& p, uint32_t r, uint32_t c, const Value& v, 
         }
       };
       double lo = point(0), hi = point(2), mid = rule.points >= 3 ? point(1) : 0;
+      if (bad_point) return false;
       if (lo > hi) std::swap(lo, hi);  // a minimum above the maximum (Number 8 to 2): the same gradient over 2..8 (Excel)
       // a midpoint outside them takes its place in order, the colors staying with the places: Percent 20 / 50 with the 50th
       // percentile at 15 grades 15..200000..500000 (Excel 16, measured by data_diff seed 909)
@@ -699,7 +715,7 @@ const model::DvRule* FindValidation(const model::Sheet& sh, uint32_t r, uint32_t
 }
 
 std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t sheet, const model::DvRule& rule, uint32_t r, uint32_t c,
-                                        std::vector<Value>* values) {
+                                        std::vector<Value>* values, size_t max_items) {
   std::vector<std::string> out;
   std::vector<Value> vals;
   std::string_view f = rule.formula1;
@@ -718,12 +734,16 @@ std::vector<std::string> ValidationList(const model::Workbook& wb, uint32_t shee
         if (!s) return out;
         Rect rr = e.r.rect;
         if (s->has_used) rr.r1 = std::min(rr.r1, std::max(rr.r0, s->used.r1));
-        for (uint32_t y = rr.r0; y <= rr.r1 && out.size() < 10000; ++y) {
+        for (uint32_t y = rr.r0; y <= rr.r1 && out.size() < max_items; ++y) {
           for (uint32_t x = rr.c0; x <= rr.c1; ++x) {
             out.push_back(DisplayTextOf(s->GetValue(y, x), tbl.NumberFormat(tbl.Get(s->GetStyle(y, x)))));
             vals.push_back(s->GetValue(y, x));
           }
         }
+      } else if (e.k == formula::EV::K::Scalar && e.s.IsError()) {
+        // the source is an error (a dependent list =INDIRECT(A2) while A2 is empty): no items, the error as the one value
+        if (values) *values = {e.s};
+        return out;
       } else {
         auto arr = ev.ToArray(e);
         if (arr) {
@@ -799,6 +819,32 @@ bool InTypedList(std::string_view list, std::string_view entry) {
   }
 }
 
+std::string DvRuleProblem(const model::DvRule& rule) {
+  using T = model::DvType;
+  auto trim = [](std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+  };
+  if (rule.type == T::Any) return "";
+  const std::string_view f1 = trim(rule.formula1), f2 = trim(rule.formula2);
+  if (rule.type == T::List) return f1.empty() ? TR("The list source must be a delimited list, or a reference to single row or column.") : "";
+  if (rule.type == T::Custom) return f1.empty() ? TR("Enter a formula.") : "";
+  const bool two = rule.op == model::CmpOp::Between || rule.op == model::CmpOp::NotBetween;
+  for (int k = 0; k < (two ? 2 : 1); ++k) {
+    const std::string_view f = k == 0 ? f1 : f2;
+    if (f.empty()) return TR("Enter a value in every box.");
+    if (f.front() == '=') continue;  // a formula: read when an entry is checked
+    const formula::InputParse in = formula::ParseInput(f);
+    if (!in.value.IsNumeric()) return TR("The value you entered isn't a number, a date, a time or a formula.");
+    const double x = in.value.AsDouble();
+    if ((rule.type == T::WholeNumber || rule.type == T::TextLength) && x != std::floor(x)) return TR("Enter a whole number.");
+    if ((rule.type == T::TextLength || rule.type == T::Date || rule.type == T::Time) && x < 0) return TR("The value you entered can't be negative.");
+    if (rule.type == T::Time && x >= 1) return TR("Enter a time of less than a day.");
+  }
+  return "";
+}
+
 bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32_t c, const std::string& text, const model::DvRule& rule, std::string* message,
                    const core::Value* held) {
   auto fail = [&](const std::string& why) {
@@ -868,7 +914,10 @@ bool ValidateInput(const model::Workbook& wb, uint32_t sheet, uint32_t r, uint32
   switch (rule.type) {
     case model::DvType::List: {
       std::vector<Value> item_values;
-      const auto items = ValidationList(wb, sheet, rule, r, c, &item_values);
+      const auto items = ValidationList(wb, sheet, rule, r, c, &item_values, SIZE_MAX);
+      // a source that is an error takes any entry (Excel 16, measured 2026-12-12, finder f34-4: a dependent list whose
+      // parent cell is still empty refused everything)
+      if (items.empty() && item_values.size() == 1 && item_values[0].IsError()) return true;
       // the value is checked, not the text that produced it (="b" is b, '1 is the text 1)
       std::string_view f1 = rule.formula1;
       while (!f1.empty() && f1.front() == ' ') f1.remove_prefix(1);

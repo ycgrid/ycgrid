@@ -621,13 +621,22 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   // trailing spaces are ignored (Excel: INDIRECT("A1 ") is A1)
   std::string_view text = text_in;
   while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+  // A1# (Sheet!A1#, R1C1#): the spill range of the cell (Excel 16, measured 2026-12-12; finder f25-6 gave #REF!)
+  const bool spill = !text.empty() && text.back() == '#';
+  if (spill) text.remove_suffix(1);
   std::string sheet_name;
   std::string_view addr;
   if (!core::SplitSheetRef(text, &sheet_name, &addr)) addr = text;
   int32_t sheet = ev.sheet();
   if (!sheet_name.empty()) {
-    // a sheet name that needs quotes (My Sheet, TRUE) must have them: Excel's INDIRECT("My Sheet!A1") is #REF!
-    if (text.front() != '\'' && core::QuoteSheetName(sheet_name).front() == '\'') return Er(Err::Ref);
+    // a sheet name with a space or another mark must have its quotes: Excel's INDIRECT("My Sheet!A1") is #REF!; one
+    // that starts with a digit or reads as a cell needn't (INDIRECT("2330!B2"), "Q1!B2": Excel 16, measured 2026-12-12,
+    // finder f32-3)
+    if (text.front() != '\'') {
+      for (const unsigned char ch : sheet_name) {
+        if (ch < 0x80 && !std::isalnum(ch) && ch != '_' && ch != '.') return Er(Err::Ref);
+      }
+    }
     sheet = ev.host().FindSheet(sheet_name);
     if (sheet < 0) return Er(Err::Ref);
   }
@@ -636,6 +645,8 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
     if (!core::ParseRectA1(addr, &r)) {
       EV out;
       if (sheet_name.empty() && ev.host().ResolveName(text, ev.sheet(), ev.origin(), &out)) return out;
+      // a name of that sheet (INDIRECT("'Day 1'!Rate"): Excel 16, measured 2026-12-12, finder f32-8)
+      if (!sheet_name.empty() && ev.host().ResolveName(addr, sheet, ev.origin(), &out)) return out;
       // a structured reference (Table1[Qty], Table1[#All], [@Qty]) read at the formula's cell, as Excel's INDIRECT does
       if (addr.find('[') != std::string_view::npos) {
         const ParseResult pr = Parse(addr, ev.origin(), nullptr);
@@ -665,6 +676,11 @@ EV IndirectOne(Evaluator& ev, const std::string& text_in, bool a1) {
   }
   if (r.r1 == core::kRowEnd) r.r1 = ev.host().RowLimit(sheet) - 1;
   if (r.c1 == core::kColEnd) r.c1 = core::kMaxCols - 1;
+  if (spill) {
+    core::Rect sp;
+    if (!r.IsCell() || !ev.host().SpillRange(sheet, r.r0, r.c0, &sp)) return Er(Err::Ref);
+    return EV::R(RangeRef{sheet, sp});
+  }
   return EV::R(RangeRef{sheet, r});
 }
 

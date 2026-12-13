@@ -76,8 +76,10 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   };
   const bool tables = !s.tables->empty();
   const uint32_t cur = vertical ? r : c;
+  // (an empty totals cell joins the block only walking up into it: down from the data the walk ends on the last data
+  // row, Excel 16, measured by keys 2026-12-12; finder f17-25 stopped on the empty totals cell)
   auto totals_cell = [&](int64_t i) {
-    if (!tables || !vertical || i == int64_t{cur}) return false;
+    if (!tables || !vertical || i == int64_t{cur} || dir > 0) return false;
     for (const model::Table& t : *s.tables) {
       if (t.totals && int64_t{t.range.r1} == i && t.range.c0 <= c && c <= t.range.c1) return true;
     }
@@ -257,6 +259,20 @@ bool HasStructuredRef(std::string_view v) {
   bool found = false;
   std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
     if (n.kind == formula::NK::StructRef) found = true;
+    for (const auto& k : n.kids) walk(k);
+  };
+  walk(pr.root);
+  return found;
+}
+
+bool Has3DRef(std::string_view v, const formula::SheetResolver* sheets) {
+  if (v.find(':') == std::string_view::npos || v.find('!') == std::string_view::npos) return false;
+  if (!v.empty() && v.front() == '=') v.remove_prefix(1);
+  const formula::ParseResult pr = formula::Parse(v, core::CellPos{0, 0}, sheets);
+  if (!pr.ok) return false;
+  bool found = false;
+  std::function<void(const formula::Node&)> walk = [&](const formula::Node& n) {
+    if (n.kind == formula::NK::Ref && n.ref.sheet2 != -1) found = true;
     for (const auto& k : n.kids) walk(k);
   };
   walk(pr.root);
@@ -680,6 +696,11 @@ std::vector<core::Rect> SpecialCells(const model::Sheet& s, core::Rect within, S
         std::sort(kept.begin(), kept.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
         out = std::move(kept);
       }
+      // the cells are one range, neighbours of different rules joined (Excel 16, measured 2026-12-12, finder f18-10:
+      // rules on G2:G5 and H2:H5 are $G$2:$H$5, one area)
+      core::TidyAreas(&out);
+      // in reading order, as Excel lists them (macro case: $A$1:$B$2,$C$1, where the joining put C1 first)
+      std::sort(out.begin(), out.end(), [](const core::Rect& a, const core::Rect& b) { return a.r0 != b.r0 ? a.r0 < b.r0 : a.c0 < b.c0; });
       return out;
     }
     case Special::Visible: {

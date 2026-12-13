@@ -212,10 +212,12 @@ class FormatAndFilterRound5Test(unittest.TestCase):
         ws = self.ws
         ws.Range("G1").AddComment("second")
         c = ws.Range("G1").Comment
+        # Excel 16 (measured 2026-12-12, finder f31-6): the text from Start on is replaced; Overwrite:=True raises
         self.assertEqual(c.Text(" more", Start=7, Overwrite=False), "second more")
-        self.assertEqual(c.Text("SE", Start=1, Overwrite=True), "SEcond more")
-        self.assertEqual(c.Text(">", 1), ">SEcond more")
-        self.assertEqual(ws.Range("G1").Comment.Text(), ">SEcond more")
+        self.assertEqual(c.Text("Q", 3), "seQ")
+        with self.assertRaises(Exception):
+            c.Text("SE", Start=1, Overwrite=True)
+        self.assertEqual(ws.Range("G1").Comment.Text(), "seQ")
         self.assertEqual(c.Text("all new"), "all new")
 
     def test_union_joins_touching_areas_and_keeps_overlaps(self):

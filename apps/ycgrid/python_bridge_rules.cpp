@@ -92,7 +92,8 @@ MV CfToMV(const model::CfRule& c) {
   x.Set("formula1", MV::Str(c.formula1));
   x.Set("formula2", MV::Str(c.formula2));
   x.Set("text", MV::Str(c.text));
-  x.Set("fill", c.fmt.has_fill ? MV::Int(ToExcelColor(c.fmt.fill_color)) : MV());
+  x.Set("fill", c.fmt.has_fill && (c.fmt.fill_color >> 24) ? MV::Int(ToExcelColor(c.fmt.fill_color)) : MV());
+  x.Set("fill_none", MV::Bool(c.fmt.has_fill && !(c.fmt.fill_color >> 24)));
   x.Set("font_color", c.fmt.has_font_color ? MV::Int(ToExcelColor(c.fmt.font_color)) : MV());
   x.Set("bold", c.fmt.bold < 0 ? MV() : MV::Bool(c.fmt.bold != 0));
   x.Set("italic", c.fmt.italic < 0 ? MV() : MV::Bool(c.fmt.italic != 0));
@@ -181,6 +182,13 @@ void ApplyCf(model::CfRule& c, const MV& p) {
   if (const MV* v = p.Get("fill")) {
     c.fmt.has_fill = !v->IsNil();
     if (c.fmt.has_fill) c.fmt.fill_color = FromExcelColor(v->i);
+  }
+  // No Color set by the rule: a fill of its own, none, over the cell's (Excel 16, measured 2026-12-12, finder f24-5:
+  // Interior.Pattern or ColorIndex = xlNone clears a yellow input cell's fill where the rule is true)
+  if (const MV* v = p.Get("fill_none"); v && v->b) {
+    c.fmt.has_fill = true;
+    c.fmt.fill_color = 0;
+    c.fmt.pattern = -1;
   }
   if (const MV* v = p.Get("font_color")) {
     c.fmt.has_font_color = !v->IsNil();
@@ -374,7 +382,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
   // a structured reference ([@Qty], Trades[Qty]) in a rule's formula: Excel 16 refuses it in conditional formatting
   // and in a validation's list or formula (measured through FormatConditions.Add and Validation.Add: error 1004;
   // INDIRECT("Trades[Qty]") and a name defined on it are taken)
-  auto names_table = [](Document&, const std::string& text, core::CellPos) { return engine::HasStructuredRef(text); };
+  auto names_table = [](Document& d, const std::string& text, core::CellPos) { return engine::HasStructuredRef(text) || engine::Has3DRef(text, &d); };
   if (m == "cf.add") {
     const MV* rule = p.Get("rule");
     if (!rule) return err("E_ARG", "rule is required");
@@ -440,6 +448,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
     const MV* rr = p.Get("rect");
     eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
+      // FormatConditions.Delete on a protected sheet is refused, unlocked cells too (Excel 16, measured 2026-12-12,
+      // finder f26-14); a Clear of the cells, which also takes their rules, keeps its own rules
+      if (d.RefuseProtectedSheet(sheet)) return;
       d.ClearCondFormats(sheet, rr ? RectFromMV(*rr) : Rect{0, 0, s ? s->row_limit - 1 : 0, core::kMaxCols - 1});
       d.ForeignWrite();
     });
@@ -480,10 +491,21 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         model::DvRule rule;
         if (m == "dv.modify") {
           if (const model::Sheet* s = d.S(sheet)) {
-            if (const model::DvRule* old = engine::FindValidation(*s, rect.r0, rect.c0)) rule = *old;
+            if (const model::DvRule* old = engine::FindValidation(*s, rect.r0, rect.c0)) {
+              rule = *old;
+              // part of a rule made a rule of its own reads what it read: its formulas written for its first cell (Excel 16,
+              // measured 2026-12-12, finder f34-1: ErrorMessage set on D4:D6 of =E1>0 over D1:D6 had D6 read E3)
+              if (!old->ranges.empty()) d.RebaseValidation(rule, core::CellPos{old->ranges.front().r0, old->ranges.front().c0}, core::CellPos{rect.r0, rect.c0});
+            }
           }
         }
         if (const MV* props = p.Get("rule")) ApplyDv(rule, *props);
+        // one rule over several areas: each area's formulas written for its own first cell, from the cell they were given
+        // for (Excel 16, measured 2026-12-12, finder f34-12: C1 of =B1 over A1:A2,C1:C2 read B1, not D1)
+        if (const MV* b = p.Get("base"); b && b->a.size() >= 2) {
+          const core::CellPos base{static_cast<uint32_t>(b->a[0].i), static_cast<uint32_t>(b->a[1].i)};
+          if (base.row != rect.r0 || base.col != rect.c0) d.RebaseValidation(rule, base, core::CellPos{rect.r0, rect.c0});
+        }
         const core::CellPos at{rect.r0, rect.c0};
         if (names_table(d, rule.formula1, at) || names_table(d, rule.formula2, at)) {
           refused_table_ref = true;
@@ -828,7 +850,11 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         // written; let in, its text and look are part of it, as an entry's format is (Excel 16, measured 2026-12-10,
         // feature walk f9-5: the link on an unlocked A3 under AllowInsertingHyperlinks comes without an error)
         if (d.SetHyperlink(sheet, r, c, l)) {
-          if (p.Has("text")) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
+          // the text goes only into a cell holding text or nothing: a number or a formula stays, linked (Excel 16,
+          // measured 2026-12-12, finder f26-12: a P&L cell linked to its source page lost its formula)
+          const model::Sheet* ls = d.S(sheet);
+          const bool takes_text = ls && !ls->GetFormula(r, c) && (ls->GetValue(r, c).IsEmpty() || ls->GetValue(r, c).IsString());
+          if (p.Has("text") && takes_text) d.SetValue(sheet, r, c, core::Value::String(p.GetStr("text")), engine::kSrcPython);
           // Hyperlinks.Add gives the cell the Hyperlink style: its font (a red or bold one too), its number format kept
           // (Excel 16, measured 2026-11-28)
           if (p.GetBool("style", true)) {
@@ -853,15 +879,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
       } else {
         // Hyperlink(s).Delete is Remove Hyperlinks: the cells that had a link lose their formats too, where
         // Range.ClearHyperlinks keeps them (Excel 16, measured 2026-11-28)
-        std::vector<Rect> cells;
-        if (const model::Sheet* sh = p.GetBool("formats") ? d.S(sheet) : nullptr) {
-          for (const auto& [k, l] : *sh->links) {
-            const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
-            if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
-          }
-        }
-        d.ClearHyperlinks(sheet, area);
-        for (const Rect& cell : cells) d.ClearFormats(sheet, cell, false);
+        d.RemoveHyperlinks(sheet, area, p.GetBool("formats"));
       }
       d.ForeignWrite();
     });

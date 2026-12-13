@@ -43,6 +43,7 @@ saved:
   Sheet.ignored_errors: ycg
   Sheet.links: ycg
   Sheet.rich: ycg
+  Sheet.live: transient a cell's live topic (BindTopics) belongs to the running session: Workbook_Open binds again
   Sheet.store: ycg
   Sheet.cond_formats: ycg
   Sheet.validations: ycg

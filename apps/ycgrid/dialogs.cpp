@@ -108,6 +108,7 @@ bool OkCancel(bool* ok) {
 // ---- Format Cells ----
 struct FormatDlg {
   model::Style base, edit;
+  bool cats_focus = false;  // the Category list was the last thing clicked or keyed: Tab goes on to Decimal places
   bool chars = false;  // editing a cell with selected characters: the Font tab changes only them
   std::string numfmt, font_name;
   std::string base_numfmt, base_font;
@@ -758,17 +759,22 @@ void DrawFormatCells(AppState& s) {
       ImGuiTabItemFlags fl = (s.format_tab == i && ImGui::IsWindowAppearing()) ? ImGuiTabItemFlags_SetSelected : 0;
       if (!ImGui::BeginTabItem(tabs[i], nullptr, fl)) continue;
       if (!f.chars && !ImGui::IsWindowAppearing()) s.format_tab = i;  // Excel reopens Format Cells on the last tab used
-      ImGui::BeginChild("##page", ImVec2(0, S(400)));
+      // (Tab goes on into the page's boxes, as in Excel: from the category list to Decimal places, finder f10-1)
+      ImGui::BeginChild("##page", ImVec2(0, S(400)), ImGuiChildFlags_NavFlattened);
       switch (i) {
         case 0: {
           // the arrows and a letter choose the category, as in Excel
-          if (DlgListKeys(&f.category, static_cast<int>(std::size(kCategories)), [](int k) { return kCategories[k]; }) && f.category == kTimestamp)
-            f.decimals = 9;
-          ImGui::BeginChild("##cats", ImVec2(S(170), 0), ImGuiChildFlags_Borders);
+          if (DlgListKeys(&f.category, static_cast<int>(std::size(kCategories)), [](int k) { return kCategories[k]; })) {
+            f.cats_focus = true;
+            if (f.category == kTimestamp) f.decimals = 9;
+          }
+          if (ImGui::IsMouseClicked(0)) f.cats_focus = false;  // (set again below when the click is on the list)
+          ImGui::BeginChild("##cats", ImVec2(S(170), 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
           ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
           for (int k = 0; k < static_cast<int>(std::size(kCategories)); ++k) {
             if (ImGui::Selectable(kCategories[k], f.category == k)) {
               f.category = k;
+              f.cats_focus = true;
               if (k == kTimestamp) f.decimals = 9;
             }
           }
@@ -779,7 +785,7 @@ void DrawFormatCells(AppState& s) {
           ImGui::TextUnformatted(TR("Sample"));
           const std::string code = BuildCode(f);
           const auto shown = formula::FormatValue(f.sample, code);
-          ImGui::BeginChild("##sample", ImVec2(0, S(36)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+          ImGui::BeginChild("##sample", ImVec2(0, S(36)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoNavInputs);
           if (shown.color) ImGui::TextColored(ArgbToVec(shown.color), "%s", shown.text.c_str());
           else ImGui::TextUnformatted(shown.text.c_str());
           ImGui::EndChild();
@@ -789,6 +795,12 @@ void DrawFormatCells(AppState& s) {
             ImGui::TextUnformatted(label);
             ImGui::SameLine(S(170));
             ImGui::SetNextItemWidth(S(110));
+            // Tab from the Category list goes to Decimal places, as in Excel (finder f10-1: it went to the tabs, then the
+            // sample, and the keyboard never reached the decimals)
+            if (f.cats_focus && ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().KeyShift) {
+              f.cats_focus = false;
+              ImGui::SetKeyboardFocusHere();
+            }
             if (ImGui::InputInt("##decimals", &f.decimals, 1, 1)) f.decimals = std::clamp(f.decimals, 0, max);
           };
           auto symbol = [&] {
@@ -809,7 +821,8 @@ void DrawFormatCells(AppState& s) {
           auto pick_list = [&](const char* title, int count, const std::function<std::string(int)>& code_of, const std::function<std::string(int)>& label_of,
                                const std::function<bool(int)>& selected, const std::function<void(int)>& choose) {
             ImGui::TextUnformatted(title);
-            ImGui::BeginChild(title, ImVec2(0, std::max(S(120), ImGui::GetContentRegionAvail().y - S(8))), ImGuiChildFlags_Borders);
+            // (room left under it for the category's line about it: the page scrolled and hid it, finder f10-15)
+            ImGui::BeginChild(title, ImVec2(0, std::max(S(120), ImGui::GetContentRegionAvail().y - S(72))), ImGuiChildFlags_Borders);
             for (int k = 0; k < count; ++k) {
               const std::string c = code_of(k);
               const std::string label = label_of(k);

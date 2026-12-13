@@ -1781,8 +1781,22 @@ class _Application:
     CalculateFullRebuild = CalculateFull
 
     def Evaluate(self, Name: str, _sheet: Optional[int] = None):  # noqa: N802,N803
+        # an address or a defined name is the Range itself, as Excel's (Evaluate("B3").Value, Evaluate("blk").Address;
+        # Excel 16, measured 2026-12-12, finder f18-4: YCGrid gave its values)
+        bare = Name[1:].strip() if Name.startswith("=") else Name.strip()
+        if _REF_TEXT.fullmatch(bare) and bare.upper() not in ("TRUE", "FALSE"):
+            try:
+                return Worksheet(_sheet).Range(bare) if _sheet is not None else Range(bare)
+            except (YcError, ValueError, KeyError, IndexError, TypeError):
+                pass
+        # a formula whose result is a reference (OFFSET, INDEX, INDIRECT): the Range (finder f18-4)
+        if "(" in bare and _re.match(r"(?i)(OFFSET|INDEX|INDIRECT|CHOOSE|IF)\(", bare):
+            sid = _sheet if _sheet is not None else _active_sheet_id()
+            n = _rq("names.resolve", name=bare, sheet=sid, formula=True, at_a1=True)
+            if n:
+                return Range._from(n["sheet"], [tuple(n["rect"])])
         text = Name if Name.startswith("=") else "=" + Name
-        return _from_wire(_rq("eval", formula=text, sheet=_sheet))
+        return _array_result(_rq("eval", formula=text, sheet=_sheet))
 
     def Goto(self, Reference, Scroll=False):  # noqa: N802,N803
         rng = Reference if isinstance(Reference, Range) else Range(Reference)
@@ -1970,11 +1984,38 @@ class _Application:
         raise AttributeError(f"Application has no member {name!r} that can be set")
 
 
+def _find_text(v) -> str:
+    """What Find and Replace look for: a whole number given as a float is its digits (What=7.0 finds 7, as Excel's
+    variant does; finder f18-19 found nothing for "7.0")."""
+    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
+        return str(int(v))
+    return str(v)
+
+
 def _from_wire(v):
     # an array result (rows of values) reads like Range.Value: arr(i, j) 1-based, arr[i][j] 0-based
     if isinstance(v, list) and v and isinstance(v[0], list):
         return VArray(v)
     return v
+
+
+class VArray1(list):
+    """A one-row array from Evaluate or a worksheet function: one-dimensional, as Excel gives it (arr(i) 1-based, arr[i]
+    0-based): WorksheetFunction.Transpose(Range("A2:A4"))[0] is the first value (finder f18-5)."""
+
+    def __call__(self, i: int):
+        return self[i - 1]
+
+
+def _array_result(v):
+    v = _from_wire(v)
+    if isinstance(v, VArray) and len(v) == 1 and len(v[0]) > 1:
+        return VArray1(v[0])
+    return v
+
+
+# an address (B3, $A$1:$C$4, Sheet1!B2, 'My sheet'!B2:C3) or a name: what Evaluate gives as a Range
+_REF_TEXT = _re.compile(r"(?:'(?:[^']|'')+'!|[A-Za-z_][\w.]*!)?(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|[A-Za-z_\\][\w.]*)")
 
 
 # ---------------------------------------------------------------------------
@@ -3037,6 +3078,12 @@ class Workbook:
         elif FileFormat is not None and int(FileFormat) in (6, 62) and not path.lower().endswith(".csv"):
             path += ".csv"  # xlCSV / xlCSVUTF8
         p = {"path": path}
+        # xlText (and its Windows / MS-DOS forms) is tab-separated, xlUnicodeText tab-separated UTF-16 (Excel 16,
+        # measured 2026-12-12, finder f27-12)
+        if FileFormat is not None and int(FileFormat) in (-4158, 20, 21, 42):
+            if not path.lower().endswith((".txt", ".tsv", ".csv")):
+                path += ".txt"
+            p = {"path": path, "text_format": "unicode" if int(FileFormat) == 42 else "tab"}
         if Password is not None:
             p["password"] = str(Password)
         if not self._before_save(False):
@@ -3302,6 +3349,10 @@ def _decode_text(raw: bytes, origin=None) -> str:
     xlMacintosh), or a byte order mark, UTF-8, else the system's code page."""
     codecs = {xlWindows: "mbcs", xlMSDOS: "oem", xlMacintosh: "mac-roman", 65001: "utf-8", 1200: "utf-16-le",
               1201: "utf-16-be", 65000: "utf-7"}
+    # a UTF-16 byte order mark decides whatever the Origin, and goes (Excel 16, measured 2026-12-12, finder f27-14:
+    # Origin 950 or 65001 read a Unicode Text file as broken characters and NULs, 1200 kept the mark as text)
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
     if origin is not None:
         o = int(origin)
         name = codecs.get(o, f"cp{o}")
@@ -3346,6 +3397,8 @@ class _Worksheets:
         if isinstance(Index, (list, tuple)):  # Sheets(Array("Sheet1", "Sheet2")): several sheets, to group or fill across
             return _SheetGroup([self(i) for i in Index])
         sheets = self._infos()
+        if isinstance(Index, float):
+            Index = _whole(Index)  # noqa: N806 (Sheets(1.0): the first sheet, as in Excel)
         if isinstance(Index, bool) or not isinstance(Index, (int, str)):
             raise TypeMismatchError()
         if isinstance(Index, int):
@@ -3458,14 +3511,39 @@ class _SheetGroup:
             s.Delete()
 
     def Move(self, Before=None, After=None):  # noqa: N802,N803
-        for s in self._sheets:
-            s.Move(Before=Before) if Before is not None else s.Move(After=After)
-            After = None if Before is not None else s
+        # moved one by one in the order that never takes one past another of the set: rightward from the last, leftward
+        # from the first, so a 3D reference between two of them keeps its ends (Excel 16, measured 2026-12-12, finder
+        # f32-5: =SUM(Feb:Mar!B2) became =SUM(Mar!B2) after Sheets(Array("Feb", "Mar")).Move After:=Apr)
+        sheets = list(self._sheets)
+        target = Before if Before is not None else After
+        rightward = target is not None and all(target.Index > s.Index for s in sheets)
+        if rightward and Before is not None:
+            for s in reversed(sheets):
+                s.Move(Before=Before)
+                Before = s
+        elif rightward:
+            for s in reversed(sheets):
+                s.Move(After=After)
+        else:
+            for s in sheets:
+                s.Move(Before=Before) if Before is not None else s.Move(After=After)
+                After = None if Before is not None else s
 
     def Copy(self, Before=None, After=None):  # noqa: N802,N803
-        for s in self._sheets:
-            s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
-            After = None if Before is not None else Application.ActiveSheet
+        """The sheets copied together, side by side: each copy's formulas and names that read another sheet of the set
+        read its copy, and the first copy is active (Excel 16, measured 2026-12-12; finder f19-12 kept them on the
+        sources)."""
+        sheets = list(self._sheets)
+        if len(sheets) < 2 or not all(isinstance(s, Worksheet) for s in sheets):
+            for s in sheets:
+                s.Copy(Before=Before) if Before is not None else s.Copy(After=After)
+                After = None if Before is not None else Application.ActiveSheet
+            return
+        After = _after_shown(After) if Before is None else After
+        index = Before.Index - 1 if Before is not None else (After.Index if After is not None else None)
+        made = _rq("sheets.copy", ids=[s._id for s in sheets], index=index)
+        if made:
+            Worksheet(made[0]).Activate()
 
     @property
     def Visible(self):  # noqa: N802
@@ -3514,12 +3592,38 @@ class _Tab:
 
     @property
     def Color(self):  # noqa: N802
+        """The tab's color (BGR); False when it has none (Excel 16, measured 2026-12-12; finder f19-3 read -4142)."""
         argb = self._ws._info()["tab_color"]
-        return _argb_to_bgr(argb) if argb else xlNone
+        return _argb_to_bgr(argb) if argb else False
 
     @Color.setter
     def Color(self, v):  # noqa: N802
-        _rq("sheet.tab_color", id=self._ws._id, color=0 if v in (xlNone, None, False) else _color_to_argb(v))
+        _rq("sheet.tab_color", id=self._ws._id, color=0 if v is False or v in (xlNone, None) else _color_to_argb(v))
+
+    @property
+    def ThemeColor(self):  # noqa: N802
+        """The theme color the tab follows (xlThemeColorDark1 ...), None for a fixed color or none. A recorded tab color
+        sets it (finder f19-3: the macro stopped there)."""
+        raw = int(self._ws._info().get("tab_theme", 0))
+        return _theme_slot((raw >> 16) & 0xFF) + 1 if (raw >> 24) == 0xFE else None
+
+    @ThemeColor.setter
+    def ThemeColor(self, v):  # noqa: N802
+        if v is None:
+            return
+        _rq("sheet.tab_color", id=self._ws._id, color=_theme_tag(v, 0.0))
+
+    @property
+    def ColorIndex(self):  # noqa: N802
+        """The palette's nearest color, xlColorIndexNone without one; recorded as xlColorIndexNone for No Color."""
+        c = self.Color
+        return xlNone if c is False else _palette_index(c)
+
+    @ColorIndex.setter
+    def ColorIndex(self, v):  # noqa: N802
+        if v is None:
+            return
+        _rq("sheet.tab_color", id=self._ws._id, color=_index_argb(v))
 
 
 class _AllowEditRange:
@@ -3533,10 +3637,21 @@ class _AllowEditRange:
     def Title(self):  # noqa: N802
         return self._all()[self._index][0]
 
+    @Title.setter
+    def Title(self, v):  # noqa: N802
+        # refused while the sheet is protected, as Excel's (finder f26-8)
+        rs = self._all()
+        rs[self._index][0] = str(v)
+        _rq("protect.ranges", sheet=self._sheet, ranges=rs)
+
     @property
     def Range(self):  # noqa: N802
         r = self._all()[self._index]
         return Range._from(self._sheet, [tuple(r[1:5])])
+
+    def Unprotect(self, Password=None):  # noqa: N802,N803
+        """Opens the range for the session with its password, as typing the password at one of its cells does."""
+        _rq("protect.unlock_range", sheet=self._sheet, index=self._index, password=str(Password or ""))
 
     def ChangePassword(self, Password):  # noqa: N802,N803
         rs = self._all()
@@ -3641,6 +3756,9 @@ class _AllowEditRanges:
 
     def Add(self, Title, Range, Password=None):  # noqa: N802,N803
         """A range users may edit while the sheet is protected (Password: asked for before the first change)."""
+        # a title of 1 to 255 characters and a password of at most 255 (Excel 16, measured 2026-12-12, finder f26-18)
+        if not 1 <= len(str(Title)) <= 255 or (Password is not None and len(str(Password)) > 255):
+            raise ApplicationDefinedError("The title must have 1 to 255 characters and the password at most 255")
         rng = Range if not isinstance(Range, str) else _make_range(self._sheet, Range, None)
         a = rng._a
         rs = self._all()
@@ -3942,7 +4060,12 @@ class ListObject:
 
     @property
     def ShowAutoFilter(self):  # noqa: N802
-        return bool(self._get()["filter_button"])
+        # the table's filter is on, its buttons shown or not (Excel 16, measured 2026-12-12: True after
+        # ShowAutoFilterDropDown = False; finder f18-28)
+        if self._get()["filter_button"]:
+            return True
+        af = _rq("af.get", sheet=self._sheet, table=self._id)
+        return bool(af and af.get("on"))
 
     @ShowAutoFilter.setter
     def ShowAutoFilter(self, v):  # noqa: N802
@@ -4516,9 +4639,10 @@ class PivotField:
             d[key].insert(max(0, int(v) - 1), e)
         self._pt._put(d)
 
-    def CalculatedItems(self, Index=None):  # noqa: N802,N803
-        c = _CalculatedItems(self)
-        return c if Index is None else c.Item(Index)
+    @property
+    def CalculatedItems(self):  # noqa: N802
+        """A callable collection, as recorded macros write it (CalculatedItems.Add ..., CalculatedItems(1); finder f18-3)."""
+        return _CalculatedItems(self)
 
     @property
     def PivotItems(self):  # noqa: N802
@@ -4870,7 +4994,18 @@ class PivotField:
         found = self._find(d)
         if found is None or found[0] != "pages":
             raise ApplicationDefinedError("CurrentPage is only for fields on the Filters area")
-        v = "" if v is None else str(getattr(v, "Name", v))
+        v = "" if v is None else str(getattr(v, "SourceName", None) or getattr(v, "Name", v))
+        if v not in ("", "(All)"):
+            # the item as PivotItems names it (a date as it shows, "2026-01-05") is that item (Excel 16, measured
+            # 2026-12-12, finder f35-2 emptied the report)
+            try:
+                items = list(self.PivotItems())
+            except (YcError, ValueError, TypeError, KeyError):  # (items that can't be listed: the name as given)
+                items = []
+            for it in items:
+                if v.lower() in (str(it.Name).lower(), str(it.SourceName).lower()):
+                    v = it.SourceName
+                    break
         found[1]["page_item"] = "" if v in ("", "(All)") else v
         self._pt._put(d)
 
@@ -5016,7 +5151,13 @@ class PivotField:
         d = self._pt._get()
         if int(v) not in _PIVOT_SHOW:
             raise UnsupportedError(f"Unsupported Calculation: {v}")
-        self._data_entry(d)["show_as"] = _PIVOT_SHOW[int(v)]
+        e = self._data_entry(d)
+        k = _PIVOT_SHOW[int(v)]
+        if k != e.get("show_as", 0):
+            # a percentage shows as 0.00%, the others in General: Excel sets the field's format with the calculation
+            # (Excel 16, measured 2026-12-12, finder f35-8: % of Grand Total showed 0.35, back to Normal 12050.0%)
+            e["number_format"] = "0.00%" if k in (1, 2, 3, 5, 6, 7, 8, 10, 11) else ""
+        e["show_as"] = k
         self._pt._put(d)
 
     @property
@@ -5712,8 +5853,13 @@ class _PivotCacheObj:
         co.Chart.SetSourceData(pt.TableRange1)
         return co
 
-    def CreatePivotTable(self, TableDestination, TableName=None, ReadData=True, DefaultVersion=None):  # noqa: N802,N803
-        """A new PivotTable at TableDestination (a Range or an address such as "Sheet2!R3C1" / "Sheet2!A3")."""
+    def CreatePivotTable(self, TableDestination=None, TableName=None, ReadData=True, DefaultVersion=None):  # noqa: N802,N803
+        """A new PivotTable at TableDestination (a Range or an address such as "Sheet2!R3C1" / "Sheet2!A3"); left out or
+        empty, on a new sheet added before the active one, at its A3."""
+        if TableDestination is None or (not isinstance(TableDestination, Range) and str(TableDestination).strip() == ""):
+            # Excel's "new worksheet" (measured 2026-12-12, finder f26-15: the report went over its own source at A1);
+            # refused under workbook structure protection, as adding the sheet is
+            TableDestination = Worksheets.Add().Range("A3")
         if isinstance(TableDestination, Range):
             sheet = TableDestination._sheet
             dest = TableDestination.Address(External="sheet")
@@ -5737,6 +5883,31 @@ class _PivotCacheObj:
             self._pt.RefreshTable()
         else:
             _rq("pivot.refresh_all")
+
+
+def _page_value(v, allowed, what):
+    """A PageSetup value Excel takes, as an int; else Excel's error."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise ApplicationDefinedError(f"Unable to set the {what} property of the PageSetup class") from None
+    if n not in allowed:
+        raise ApplicationDefinedError(f"Unable to set the {what} property of the PageSetup class")
+    return n
+
+
+def _wild_re(pattern):
+    """Excel's wildcards (* any text, ? one character, ~ the next one as it is) as a regular expression."""
+    out, i = [], 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "~" and i + 1 < len(pattern):
+            out.append(_re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        out.append(".*" if ch == "*" else "." if ch == "?" else _re.escape(ch))
+        i += 1
+    return "".join(out)
 
 
 def _source_a1(text) -> str:
@@ -6166,8 +6337,10 @@ class PivotTable:
         _rq("pivot.refresh", sheet=self._sheet, name=self._name, alerts=_alerts())
         return True
 
+    @property
     def CalculatedFields(self):  # noqa: N802
-        """Fields computed from other fields' sums: CalculatedFields().Add("Unit", "=Sales/Qty")."""
+        """Fields computed from other fields' sums: CalculatedFields.Add("Unit", "=Sales/Qty") as recorded macros write it,
+        or CalculatedFields().Add (a callable collection; finder f18-3 raised on the first)."""
         return _CalculatedFields(self)
 
     def PivotCache(self):  # noqa: N802
@@ -6448,8 +6621,11 @@ class _PageSetup:
 
         return property(g, s)
 
-    Orientation = _prop("landscape", lambda v: xlLandscape if v else xlPortrait, lambda v: int(v) == xlLandscape)
-    PaperSize = _prop("paper", int, int)
+    # a value Excel refuses raises, the setting left as it was (Excel 16, measured 2026-12-12, finder f28-5: Orientation 3,
+    # PaperSize 999, Order 5 and PrintErrors 9 were stored or clamped)
+    Orientation = _prop("landscape", lambda v: xlLandscape if v else xlPortrait,
+                        lambda v: _page_value(v, (xlPortrait, xlLandscape), "Orientation") == xlLandscape)
+    PaperSize = _prop("paper", int, lambda v: _page_value(v, range(1, 257), "PaperSize"))
     LeftMargin = _prop("left", float, float)
     RightMargin = _prop("right", float, float)
     TopMargin = _prop("top", float, float)
@@ -6461,8 +6637,11 @@ class _PageSetup:
     CenterHorizontally = _prop("center_h", bool, bool)
     CenterVertically = _prop("center_v", bool, bool)
     BlackAndWhite = _prop("black_and_white", bool, bool)
-    Order = _prop("over_then_down", lambda v: xlOverThenDown if v else xlDownThenOver, lambda v: int(v) == xlOverThenDown)
-    FirstPageNumber = _prop("first_page_number", lambda v: v if v > 0 else xlAutomatic, lambda v: 0 if int(v) == xlAutomatic else int(v))
+    Order = _prop("over_then_down", lambda v: xlOverThenDown if v else xlDownThenOver,
+                  lambda v: _page_value(v, (xlDownThenOver, xlOverThenDown), "Order") == xlOverThenDown)
+    # 0 itself is kept apart from Automatic (Excel prints Page 0; finder f28-4), as -2147483648 in the file
+    FirstPageNumber = _prop("first_page_number", lambda v: xlAutomatic if v == 0 else 0 if v == -2147483648 else v,
+                            lambda v: 0 if int(v) == xlAutomatic else -2147483648 if int(v) == 0 else int(v))
     LeftHeader = _prop("header_left", str, str)
     CenterHeader = _prop("header_center", str, str)
     RightHeader = _prop("header_right", str, str)
@@ -6472,7 +6651,7 @@ class _PageSetup:
     PrintArea = _prop("print_area", lambda v: _print_area_text(v), lambda v: _print_ref(v))
     PrintComments = _prop("print_comments", lambda v: {0: xlPrintNoComments, 1: xlPrintSheetEnd, 2: xlPrintInPlace}[int(v)],
                           lambda v: {xlPrintNoComments: 0, xlPrintSheetEnd: 1, xlPrintInPlace: 2}[int(v)])
-    PrintErrors = _prop("print_errors", int, int)
+    PrintErrors = _prop("print_errors", int, lambda v: _page_value(v, range(0, 4), "PrintErrors"))
     Draft = _prop("draft", bool, bool)
     PrintTitleRows = _prop("title_rows", lambda v: v or "", lambda v: _print_ref(v))
     PrintTitleColumns = _prop("title_cols", lambda v: v or "", lambda v: _print_ref(v))
@@ -6507,6 +6686,8 @@ class _PageSetup:
 
     @Zoom.setter
     def Zoom(self, v):  # noqa: N802
+        if not (v is False or v is None):
+            _page_value(v, range(10, 401), "Zoom")
         self._set(zoom=0 if v is False or v is None else int(v))
 
     @property
@@ -6516,6 +6697,9 @@ class _PageSetup:
 
     @FitToPagesWide.setter
     def FitToPagesWide(self, v):  # noqa: N802
+        # (0 is VBA's False, what recorded macros write: automatic; a negative number is refused)
+        if not (v is False or v is None or v == 0):
+            _page_value(v, range(1, 32768), "FitToPagesWide")
         self._set(fit_wide=0 if v is False or v is None else int(v))
 
     @property
@@ -6525,6 +6709,9 @@ class _PageSetup:
 
     @FitToPagesTall.setter
     def FitToPagesTall(self, v):  # noqa: N802
+        # (0 is VBA's False, what recorded macros write: automatic; a negative number is refused)
+        if not (v is False or v is None or v == 0):
+            _page_value(v, range(1, 32768), "FitToPagesTall")
         self._set(fit_tall=0 if v is False or v is None else int(v))
 
     @property
@@ -6964,7 +7151,10 @@ class SparklineGroups:
         return self._r.Address(False, False)  # the location is always on the range's own sheet
 
     def _groups(self):
-        return _rq("spark.list", sheet=self._r._sheet, range=self._addr())
+        # the whole sheet: every group (its address, 1:1048576, found none; finder f23-4)
+        a = self._r._a
+        whole = len(self._r._areas) == 1 and a[0] == 0 and a[1] == 0 and a[2] >= 1048575 and a[3] >= MAX_COLS - 1
+        return _rq("spark.list", sheet=self._r._sheet, range="" if whole else self._addr())
 
     def Add(self, Type, SourceData):  # noqa: N802,N803
         """Draw sparklines of SourceData (an address) in this range: one per row (or column) of the data."""
@@ -7485,8 +7675,16 @@ class Worksheet:
 
     def ExportAsFixedFormat(self, Type=0, Filename=None, Quality=0, IncludeDocProperties=True, IgnorePrintAreas=False, From=None, To=None,  # noqa: N802,N803
                             OpenAfterPublish=False, FixedFormatExtClassPtr=None):
-        """Save the sheet as PDF with its page setup (Type=xlTypePDF); returns the file's full path."""
-        return _export_pdf([self._id], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish)
+        """Save the sheet as PDF with its page setup (Type=xlTypePDF); returns the file's full path. A sheet grouped with
+        others exports the group into one file (Excel 16, measured 2026-12-12, finder f28-12: the active sheet alone)."""
+        ids = [self._id]
+        try:
+            group = [int(i) for i in _rq("cells.group_get")]
+            if self._id in group and len(group) > 1:
+                ids = [s["id"] for s in _sheets_info() if s["id"] in group]  # in the workbook's order
+        except Exception:  # noqa: BLE001 - no window to ask: this sheet
+            pass
+        return _export_pdf(ids, Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish)
 
     def ClearArrows(self):  # noqa: N802
         """Remove the tracer arrows of formula auditing."""
@@ -7500,6 +7698,9 @@ class Worksheet:
         """Protect the sheet: locked cells (Range.Locked) can't be changed. UserInterfaceOnly=True still lets Python change it.
         Contents=False leaves the cells unprotected, as Excel 16 (measured 2026-12-10: ProtectContents False, writes taken;
         feature walk f9-2); YCGrid doesn't protect drawing objects or scenarios without the cells (excel-parity-backlog)."""
+        # a password over 255 characters is refused, the sheet left as it was (Excel 16, measured 2026-12-12, finder f26-18)
+        if Password is not None and len(str(Password)) > 255:
+            raise ApplicationDefinedError("A password can have at most 255 characters")
         if not Contents:
             return
         flags = {"format_cells": AllowFormattingCells, "format_columns": AllowFormattingColumns, "format_rows": AllowFormattingRows,
@@ -8042,7 +8243,7 @@ class Range:
         # a cell of a merged cell, or one merged cell whole, steps over the merged cell and is one cell there (Excel 16,
         # measured 2026-12-01, B3:C4 merged: B3 and B3:C4 moved by 1, 1 are D5, by -1, 0 B2; C4 by 1, 0 C5); macros walk
         # a sheet so (ActiveCell.Offset(1, 0))
-        RowOffset, ColumnOffset = RowOffset or 0, ColumnOffset or 0  # noqa: N806 (an argument left out)
+        RowOffset, ColumnOffset = _whole(RowOffset or 0), _whole(ColumnOffset or 0)  # noqa: N806 (an argument left out)
         a = self._a
         if len(self._areas) == 1 and a[2] != ROW_END and _has_merges(self._sheet):
             m = tuple(_rq("range.merge_area", sheet=self._sheet, row=a[0], col=a[1]))
@@ -8172,6 +8373,21 @@ class Range:
         a = self._a
         return _rq("range.spill", sheet=self._sheet, row=a[0], col=a[1])
 
+    def _spilling(self):
+        """The dynamic array this cell is part of, when it spills: a formula of one value (=1+1, =SEQUENCE(1)) has no spill,
+        and nor has an anchor showing #SPILL! (Excel 16, measured 2026-12-12; finder f25-2 read every formula as one)."""
+        s = self._spill()
+        if not s or s["cse"]:
+            return None
+        r = s["rect"]
+        if r[0] == r[2] and r[1] == r[3]:
+            return None
+        ar, ac = s["anchor"]
+        v = Range._from(self._sheet, [(ar, ac, ar, ac)]).Value
+        if isinstance(v, XlError) and v.Number == 2045:  # #SPILL!
+            return None
+        return s
+
     # ---- Data tools ----
     def to_frame(self, header: bool = True, pandas: bool = True):
         """[YC] The range as a pandas DataFrame read through shared memory (first row = column names when header);
@@ -8212,7 +8428,9 @@ class Range:
         FieldInfo: delimited [[column, xlGeneralFormat / xlTextFormat / xlMDYFormat ... xlYDMFormat / xlSkipColumn], ...];
         fixed width [[start position, format], ...] (positions in characters, the first is 0).
         DecimalSeparator / ThousandsSeparator: how General columns read numbers ("." and "," by default);
-        TrailingMinusNumbers (default True): "123-" is -123."""
+        TrailingMinusNumbers: "123-" is -123 (left out, it stays text, as in Excel 16's object model).
+        FieldInfo's entries go to the 1st, 2nd, ... column in order of their numbers, whatever the numbers (Excel 16,
+        measured 2026-12-12: Array(Array(2, 9)) skips the first column)."""
         _one_area(self)
         a = self._a
         dest = Destination if isinstance(Destination, Range) else (Range(Destination) if isinstance(Destination, str) else None)
@@ -8226,15 +8444,12 @@ class Range:
                 breaks = [int(x[0]) for x in items if int(x[0]) > 0]
                 types = [int(x[1]) for x in items]
             else:
-                width = max(int(x[0]) for x in items)
-                types = [xlGeneralFormat] * width
-                for col, fmt in items:
-                    types[int(col) - 1] = int(fmt)
+                types = [int(x[1]) for x in items]  # (finder f19-2 put each by its number)
         return _rq("range.text_to_columns", sheet=self._sheet, rect=list(a), dest_row=dr, dest_col=dc, fixed=DataType == xlFixedWidth,
                    tab=bool(Tab), semicolon=bool(Semicolon), comma=bool(Comma), space=bool(Space),
                    other=(OtherChar or "")[:1] if Other else "", consecutive=bool(ConsecutiveDelimiter), qualifier=qual,
                    breaks=breaks, types=types, decimal=(DecimalSeparator or "")[:1], thousands=(ThousandsSeparator or "")[:1],
-                   trailing_minus=True if TrailingMinusNumbers is None else bool(TrailingMinusNumbers))
+                   trailing_minus=bool(TrailingMinusNumbers))
 
     @property
     def DisplayFormat(self):  # noqa: N802
@@ -8301,7 +8516,10 @@ class Range:
                 PivotTable(self._sheet, f["name"]).PivotFields(f["field"]).Group(True if Start is None else Start, True if End is None else End,
                                                                                 By, Periods)
                 return True
-        if _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
+        # whole rows or columns are an outline group even where they cross a report (Excel 16, measured 2026-12-12:
+        # Rows("3:4").Group beside a PivotTable outlines the rows; finder f19-9 grouped the report's items)
+        whole = (a[1] == 0 and a[3] == MAX_COLS - 1) or (a[0] == 0 and a[2] >= 1048575)
+        if not whole and _rq("pivot.group", sheet=self._sheet, rect=list(a)) == 1:
             return True
         rows, lo, hi = self._outline_dim(cells_by_cols=True)
         _rq("outline.group", sheet=self._sheet, rows=rows, a=lo, b=hi, group=True)
@@ -8513,22 +8731,21 @@ class Range:
     @property
     def HasSpill(self):  # noqa: N802
         """True when the (first) cell is part of a dynamic array's spill range."""
-        s = self._spill()
-        return bool(s) and not s["cse"]
+        return self._spilling() is not None
 
     @property
     def SpillingToRange(self):  # noqa: N802
         """The whole spill range when this is the anchor cell of a dynamic array, otherwise None."""
-        s = self._spill()
-        if not s or s["cse"] or tuple(s["anchor"]) != (self._a[0], self._a[1]):
+        s = self._spilling()
+        if not s or tuple(s["anchor"]) != (self._a[0], self._a[1]):
             return None
         return Range._from(self._sheet, [tuple(s["rect"])])
 
     @property
     def SpillParent(self):  # noqa: N802
         """The anchor cell of the dynamic array this cell belongs to, otherwise None."""
-        s = self._spill()
-        if not s or s["cse"]:
+        s = self._spilling()
+        if not s:
             return None
         r, c = s["anchor"]
         return Range._from(self._sheet, [(r, c, r, c)])
@@ -8553,10 +8770,49 @@ class Range:
         order = SearchOrder if SearchOrder is not None else prev.get("order", xlByRows)
         look_at = LookAt if LookAt is not None else prev.get("look_at", 2)
         look_in = LookIn if LookIn is not None else prev.get("look_in", xlFormulas)
-        opts = dict(what=str(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
+        opts = dict(what=_find_text(What), fmt=_find_format._spec() if SearchFormat else None, by_rows=order == xlByRows, match_case=bool(MatchCase),
                     whole=look_at == xlWhole, formulas=look_in == xlFormulas)
-        _last_find = dict(what=str(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
+        _last_find = dict(what=_find_text(What), order=order, match_case=opts["match_case"], look_at=look_at, look_in=look_in, range=self, fmt=opts["fmt"])
+        if look_in == -4144:  # xlNotes (xlComments): the notes' text, as Find and Replace's Look in: Notes (finder f31-8)
+            return self._find_note(opts, After, SearchDirection == xlPrevious)
         return self._find(opts, After, SearchDirection == xlPrevious)
+
+    def _find_note(self, opts, After, previous):
+        """The next cell of the range whose note holds the text, in the search order from After, wrapping round."""
+        want = str(opts["what"])
+        fold = (lambda s: s) if opts["match_case"] else (lambda s: s.lower())
+
+        def hit(text):
+            a, b = fold(str(text or "")), fold(want)
+            if opts["whole"]:
+                return a == b
+            if not any(ch in b for ch in "*?~"):
+                return b in a
+            return bool(_re.search(_wild_re(b), a, _re.S))
+
+        whole_sheet = self._one_cell()
+        cells = []
+        for x in _rq("note.list", sheet=self._sheet):
+            if x.get("threaded"):
+                continue
+            r, c = x["row"], x["col"]
+            if not whole_sheet and not any(a[0] <= r <= a[2] and a[1] <= c <= a[3] for a in self._areas):
+                continue
+            if hit(x.get("text", "")):
+                cells.append((r, c))
+        if not cells:
+            return None
+        key = (lambda rc: rc) if opts["by_rows"] else (lambda rc: (rc[1], rc[0]))
+        cells.sort(key=key)
+        start = After._a[:2] if After is not None else self._areas[0][:2]
+        sk = key(tuple(start))
+        if previous:
+            before = [rc for rc in cells if key(rc) < sk]
+            r, c = (before or cells)[-1]
+        else:
+            after = [rc for rc in cells if key(rc) > sk]
+            r, c = (after or cells)[0]
+        return Range._from(self._sheet, [(r, c, r, c)])
 
     def _one_cell(self):
         """One cell, or one merged cell whole (Excel 16 takes B3:C4 merged as one cell: its Find, Replace and
@@ -9539,6 +9795,13 @@ class Range:
             rows = sorted((a[0], a[2]) for a, m in zip(areas, modes) if m in ("up", "up_auto"))
             if any(m in ("left", "left_auto") for m in modes) or any(rows[i + 1][0] <= rows[i][1] for i in range(len(rows) - 1)):
                 raise ApplicationDefinedError("This operation is not allowed. The operation is attempting to shift cells in a table on your worksheet.")
+        # many areas of whole rows (the rows a filter shows, from SpecialCells): asked and deleted in one request each way
+        # (finder f21-2: a request an area took 85 s over 2,000 areas)
+        if len(areas) > 1 and not meets and all(self._shift_mode(a, Shift, False, first) == "rows" for a in areas):
+            rects = [list(a) for a in areas]
+            _rq("range.delete", sheet=self._sheet, rects=rects, mode="rows", check=True)
+            _rq("range.delete", sheet=self._sheet, rects=rects, mode="rows")
+            return
         if len(areas) > 1 and (meets or all(self._shift_mode(a, Shift, False, first) in ("rows", "cols") for a in areas)):
             for a in areas:
                 _rq("range.delete", sheet=self._sheet, rect=list(a), mode=self._shift_mode(a, Shift, False, first), check=True)
@@ -9756,6 +10019,21 @@ class Range:
             _rq("ui.copy", sheet=self._sheet, rect=list(self._a), cut=True)
             return
         d = Destination._a
+        # a destination smaller than the cut grows to its size only over empty cells; over cells that hold something the cut
+        # is refused and nothing moves (Excel 16, measured 2026-12-12, finder f28-10: Rows("2:3").Cut(Rows(10)) wrote over
+        # A11)
+        a = self._a
+        h, w = a[2] - a[0], a[3] - a[1]
+        if (d[2] - d[0], d[3] - d[1]) != (0, 0) and (h > d[2] - d[0] or w > d[3] - d[1]):
+            extra = []
+            if h > d[2] - d[0]:
+                extra.append((d[2] + 1, d[1], d[0] + h, d[1] + w))
+            if w > d[3] - d[1]:
+                extra.append((d[0], d[3] + 1, d[0] + h, d[1] + w))
+            for e in extra:
+                if Application.WorksheetFunction.CountA(Range._from(Destination._sheet, [e])):
+                    raise ApplicationDefinedError("You can't paste this here because the Cut area and paste area aren't the same size. "
+                                                  "Select just one cell in the paste area or an area that's the same size, and try pasting again.")
         _rq("range.copy", sheet=self._sheet, rect=list(self._a), dest_sheet=Destination._sheet, row=d[0], col=d[1], dest=list(d), mode="all", cut=True)
 
     def PasteSpecial(self, Paste=None, Operation=None, SkipBlanks=False, Transpose=False):  # noqa: N802,N803
@@ -9819,6 +10097,12 @@ class Range:
         # too, where B2:B1048576 or B1:B100 copy the 10 and a whole row filled down copies (Excel 16, measured
         # 2026-12-09, excel_diff); one column only (B:C goes on by its pairs either way), xlFillCopy copies
         a, d = self._a, Destination._a
+        # the destination begins or ends with the source, along one direction (Excel 16 raises otherwise and changes
+        # nothing, measured 2026-12-12, finder f18-29: B2:B3 to B5:B8 filled and wrote over B5:B8)
+        rows_ok = d[1] == a[1] and d[3] == a[3] and (d[0] == a[0] or d[2] == a[2]) and d[0] <= a[0] and d[2] >= a[2]
+        cols_ok = d[0] == a[0] and d[2] == a[2] and (d[1] == a[1] or d[3] == a[3]) and d[1] <= a[1] and d[3] >= a[3]
+        if not (rows_ok or cols_ok):
+            raise ApplicationDefinedError("AutoFill method of Range class failed: the destination must begin or end with the source")
         whole = lambda x: x[0] == 0 and (x[2] == ROW_END or x[2] >= 1048575)  # noqa: E731
         if not Type and whole(a) and whole(d) and a[1] == a[3] and d[3] > d[1]:
             Type = xlFillSeries
@@ -9952,7 +10236,7 @@ class Range:
         written into each replaced cell (What="" with SearchFormat: every cell with the format, its contents kept).
         Returns True, as Excel's Replace does, whether or not anything was replaced."""
         try:
-            _rq("range.replace", **self._whole_if_cell()._p(what=str(What), repl=str(Replacement), whole=LookAt == xlWhole,
+            _rq("range.replace", **self._whole_if_cell()._p(what=_find_text(What), repl=_find_text(Replacement), whole=LookAt == xlWhole,
                                                            match_case=bool(MatchCase), by_columns=SearchOrder == xlByColumns,
                                                            fmt=_find_format._spec() if SearchFormat else None,
                                                            repl_fmt=_replace_format._spec() if ReplaceFormat else None))
@@ -10429,6 +10713,17 @@ class _AsRange:
         return getattr(self._as_range(), name)
 
 
+def _whole(v):
+    """A whole number as VBA's CLng makes it from what a macro passes: a float rounded half to even (Offset(1.5) is 2,
+    Cells(2.7, 1) row 3), a one-cell Range its value (Excel 16, measured 2026-12-12; finder f18-30 raised a TypeError,
+    made the address $A$2.5 or cut 2.7 to 2)."""
+    if isinstance(v, Range):
+        v = v.Value
+    if isinstance(v, float):
+        return int(round(v))
+    return int(v)
+
+
 class _CellsAccessor(_AsRange):
     """Cells, Cells(r, c), Cells(Rows.Count, 1)."""
 
@@ -10444,14 +10739,14 @@ class _CellsAccessor(_AsRange):
             return Range._from(self._sheet, [(0, 0, ROW_END, MAX_COLS - 1)])
         if ColumnIndex is None:
             # Cells(n): the n-th cell in row-major order
-            n = int(RowIndex) - 1
+            n = _whole(RowIndex) - 1
             ncols = (self._base[3] - self._base[1] + 1) if self._base else MAX_COLS
             # divided as Excel divides, toward zero: Cells(0) of B2:C3 is A2, the cell left of the first (Excel 16,
             # measured 2026-11-29; floor division gave C1)
             q = -((-n) // ncols) if n < 0 else n // ncols
             RowIndex, ColumnIndex = q + 1, n - q * ncols + 1
-        c = _col_index(ColumnIndex) if isinstance(ColumnIndex, str) else int(ColumnIndex) - 1
-        r = int(RowIndex) - 1
+        c = _col_index(ColumnIndex) if isinstance(ColumnIndex, str) else _whole(ColumnIndex) - 1
+        r = _whole(RowIndex) - 1
         if self._base:
             r += self._base[0]
             c += self._base[1]
@@ -12235,7 +12530,11 @@ class Window:
         return float(_rq("app.window")["cells_height"])
 
     def Close(self, SaveChanges=None, Filename=None, RouteWorkbook=None):  # noqa: N802,N803
-        """Closing the workbook's window closes the workbook (SaveChanges and Filename as Workbook.Close)."""
+        """Closing the active one of the workbook's windows closes that window while another is open (New Window);
+        closing the last closes the workbook (SaveChanges and Filename as Workbook.Close)."""
+        v = _rq("view.get")
+        if v.get("windows", 1) > 1 and v.get("focus_win", 0) and _rq("view.set", close_win=True):
+            return True
         return ActiveWorkbook.Close(SaveChanges, Filename)
 
     @property
@@ -12629,10 +12928,11 @@ class _Windows:
 
     @property
     def Count(self):  # noqa: N802
-        return len(_sheets_info())
+        """The workbook's windows: one, and one more for each New Window (finder f10-12 counted the sheets)."""
+        return int(_rq("view.get").get("windows", 1))
 
     def __iter__(self):
-        return (Window(s["id"]) for s in _sheets_info())
+        return (Window(_active_sheet_id()) for _ in range(self.Count))
 
 
 Windows = _Windows()
@@ -12771,6 +13071,15 @@ class Name:
         return xlNone
 
     def Delete(self):  # noqa: N802
+        # a sheet's Print_Area / Print_Titles: deleting the name clears its print area / titles (Excel; finder f28-1)
+        if self._scope >= 0 and self._n.lower() in ("print_area", "print_titles"):
+            ps = Worksheet(self._scope).PageSetup
+            if self._n.lower() == "print_area":
+                ps.PrintArea = ""
+            else:
+                ps.PrintTitleRows = ""
+                ps.PrintTitleColumns = ""
+            return
         _rq("names.delete", name=self._n, scope=self._scope)
 
 
@@ -12882,6 +13191,12 @@ class _Names:
             r1c1 = True
         if RefersTo is None:
             raise ApplicationDefinedError("Names.Add needs RefersTo")
+        # Print_Area of a sheet is its print area (Excel; finder f28-1: Names.Add("Print_Area", ...) set none)
+        if str(name).lower() == "print_area":
+            ws = Worksheet(scope if scope >= 0 else _active_sheet_id())
+            text = RefersTo.Address() if isinstance(RefersTo, Range) else str(RefersTo).lstrip("=")
+            ws.PageSetup.PrintArea = text.split("!")[-1] if "," not in text else ",".join(x.split("!")[-1] for x in text.split(","))
+            return self(f"{_quote_sheet(ws.Name)}!Print_Area")
         # relative references are relative to the active cell, as in Excel (=Sheet1!A1 with B1 active: the cell left)
         # text without "=" is read as typed into a cell (the engine's ParseInput: "5" is =5, "5%" =0.05), the rest a text
         # constant (feature walk f9-11)
@@ -12950,7 +13265,7 @@ def _call_function(name: str, args, raise_errors: bool):
     elif "." in fn and fn.replace(".", "") in ("VLOOKUP", "HLOOKUP"):
         fn = fn.replace(".", "")
     text = "=" + fn + "(" + ",".join(_literal(a) for a in args) + ")"
-    v = _from_wire(_rq("eval", formula=text, sheet=None))
+    v = _array_result(_rq("eval", formula=text, sheet=None))
     if raise_errors and isinstance(v, XlError):
         raise ApplicationDefinedError(f"WorksheetFunction.{name} returned the error value {v.Text}")
     return v
@@ -13854,8 +14169,31 @@ class _ActiveProxy:
 
 
 ActiveSheet = _ActiveProxy(lambda: Application.ActiveSheet)
-ActiveCell = _ActiveProxy(lambda: Application.ActiveCell)
-Selection = _ActiveProxy(lambda: Application.Selection)
+class _GroupedProxy(_ActiveProxy):
+    """ActiveCell and Selection: what a macro writes through them goes to every grouped sheet, as typing does (Excel 16,
+    measured 2026-12-12, finder f19-5: Selection.Value = 5 with three sheets grouped wrote the active sheet only)."""
+
+    _WRITES = ("Value", "Value2", "Formula", "FormulaR1C1", "Formula2", "NumberFormat")
+
+    def __setattr__(self, name, value):
+        target = self._getter()
+        setattr(target, name, value)
+        if name not in self._WRITES or not hasattr(target, "CurrentRegion"):
+            return
+        try:
+            ids = _rq("cells.group_get") or []
+        except Exception:  # noqa: BLE001 - no group to ask about
+            return
+        if len(ids) < 2:
+            return
+        addr, own = target.Address, target.Worksheet._id
+        for sid in ids:
+            if sid != own:
+                setattr(Worksheet(sid).Range(addr), name, value)
+
+
+ActiveCell = _GroupedProxy(lambda: Application.ActiveCell)
+Selection = _GroupedProxy(lambda: Application.Selection)
 ActiveChart = _ActiveProxy(lambda: Application.ActiveChart)
 ActiveWindow = _ActiveProxy(lambda: Window(_rq("view.get")["focus_sheet"]))
 
@@ -13918,16 +14256,19 @@ class _Note:
         self._sheet, self._r, self._c, self._d = sheet, r, c, data
 
     def Text(self, Text=None, Start=None, Overwrite=False):  # noqa: N802,N803
-        """The note's text; Text(t) replaces it, Text(t, Start) puts t at character Start (1-based): inserted, or written
-        over the characters there with Overwrite=True, as Excel's Comment.Text."""
+        """The note's text; Text(t) replaces it, Text(t, Start) replaces the text from character Start (1-based) on, as
+        Excel 16's Comment.Text does (measured 2026-12-12, finder f31-6: Text("Q", 3) of "abcdef" is "abQ"; Overwrite:=True
+        raises there)."""
         if Text is None:
             return self._d["text"]
         new = str(Text)
         if Start is not None:
+            if Overwrite:
+                raise ApplicationDefinedError("Application-defined or object-defined error")
             n = _rq("note.get", sheet=self._sheet, row=self._r, col=self._c)
             cur = (n or {}).get("text", self._d["text"]) or ""
             i = min(max(int(Start) - 1, 0), len(cur))
-            new = cur[:i] + new + (cur[i + len(new):] if Overwrite else cur[i:])
+            new = cur[:i] + new
         _rq("note.set", sheet=self._sheet, row=self._r, col=self._c, text=new)
         self._d["text"] = new
         return new
@@ -14038,14 +14379,29 @@ class _NoteTextFrame:
         self._n = note
 
     def Characters(self, Start=None, Length=None):  # noqa: N802,N803
+        """The note's text, or a part of it (1-based Start, Length to the end when left out; finder f31-1)."""
         n = self._n
+
+        def span(text):
+            if Start is None and Length is None:
+                return 0, len(text)
+            a = min(len(text), max(1, int(Start or 1)) - 1)
+            return a, len(text) if Length is None else min(len(text), a + max(0, int(Length)))
 
         class _Chars:
             Font = _NoteFont(n)
 
             @property
             def Text(self):  # noqa: N802
-                return n.Text()
+                text = n.Text()
+                a, b = span(text)
+                return text[a:b]
+
+            @Text.setter
+            def Text(self, v):  # noqa: N802
+                text = n.Text()
+                a, b = span(text)
+                n.Text(text[:a] + str(v) + text[b:])
 
         return _Chars()
 
@@ -14087,6 +14443,10 @@ class _NoteShape:
 
     @property
     def Visible(self):  # noqa: N802
+        # a shown note whose row or column is hidden isn't on the screen: 0 (Excel 16, measured 2026-12-12, finder f31-2)
+        cell = Range._from(self._n._sheet, [(self._n._r, self._n._c, self._n._r, self._n._c)])
+        if cell.EntireRow.Hidden or cell.EntireColumn.Hidden:
+            return 0
         return -1 if self._n.Visible else 0
 
     @Visible.setter
@@ -14404,13 +14764,18 @@ class _Hyperlinks:
             # a web address without a path gets its "/" (Excel 16, measured 2026-12-10: https://example.com is
             # https://example.com/, www.example.com and https://example.com/x?a=1 stay; feature walk f9-17)
             address = str(Address or "")
+            sub = str(SubAddress or "")
+            # an anchor in the address is its SubAddress (Excel 16, measured 2026-12-12, finder f31-7: page.html#q3 is
+            # page.html and q3, shown as "page.html - q3"), as a SubAddress given beside an address shows
+            if "#" in address and not sub:
+                address, sub = address.split("#", 1)
             if _re.match(r"^(https?|ftp)://[^/?#\s]+$", address, _re.I):
                 address += "/"
-            p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=address, sub_address=str(SubAddress or ""), tip=str(ScreenTip or ""))
+            p = dict(sheet=Anchor._sheet, row=a[0], col=a[1], address=address, sub_address=sub, tip=str(ScreenTip or ""))
             if TextToDisplay is not None:
                 p["text"] = str(TextToDisplay)
             elif Range._from(Anchor._sheet, [(a[0], a[1], a[0], a[1])]).Value in (None, ""):  # (of several cells the first's)
-                p["text"] = address or str(SubAddress or "")
+                p["text"] = f"{address} - {sub}" if address and sub else address or sub
             _rq("link.set", **p)
         a = Anchor._areas[0]
         return Hyperlink(Anchor._sheet, a[0], a[1])

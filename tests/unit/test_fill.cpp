@@ -101,3 +101,33 @@ TEST_CASE("fill: custom lists continue and order sorting") {
   CHECK(t.V("B4").str() == "zzz");
   engine::SetUserFillLists({});
 }
+
+TEST_CASE("finders f27-10, f27-11: lunar months and full-width digits fill on") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto column = [&](uint32_t c, int n) {
+    std::vector<std::string> out;
+    for (int r = 0; r < n; ++r) out.push_back(std::string(t.d.GetValue(sh, static_cast<uint32_t>(r), c).str()));
+    return out;
+  };
+  t.Set("A1", "正月");
+  t.d.AutoFill(sh, Rect{0, 0, 0, 0}, Rect{0, 0, 3, 0}, 0);
+  CHECK(column(0, 4) == std::vector<std::string>{"正月", "二月", "三月", "四月"});
+  t.Set("B1", "臘月");
+  t.d.AutoFill(sh, Rect{0, 1, 0, 1}, Rect{0, 1, 2, 1}, 0);
+  CHECK(column(1, 3) == std::vector<std::string>{"臘月", "正月", "二月"});
+  t.Set("C1", "十一月");
+  t.Set("C2", "臘月");
+  t.d.AutoFill(sh, Rect{0, 2, 1, 2}, Rect{0, 2, 4, 2}, 0);
+  CHECK(column(2, 5) == std::vector<std::string>{"十一月", "臘月", "正月", "二月", "三月"});
+  t.Set("D1", "第１名");
+  t.d.AutoFill(sh, Rect{0, 3, 0, 3}, Rect{0, 3, 2, 3}, 0);
+  CHECK(column(3, 3) == std::vector<std::string>{"第１名", "第２名", "第３名"});
+  t.Set("E1", "ｑ９");
+  t.d.AutoFill(sh, Rect{0, 4, 0, 4}, Rect{0, 4, 2, 4}, 0);
+  CHECK(column(4, 3) == std::vector<std::string>{"ｑ９", "ｑ１０", "ｑ１１"});
+  // the week lists in Excel's order: the one with Zhou before the one with Xingqi
+  CHECK(engine::BuiltinFillLists()[4][0] == "週日");
+  CHECK(engine::BuiltinFillLists()[5][0] == "星期日");
+}

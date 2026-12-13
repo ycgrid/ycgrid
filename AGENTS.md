@@ -679,6 +679,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   script's next key waits for it, as typing ahead does in Excel), what is asked every frame is posted and shown
   when its answer comes. Time a key a frame after a heavy step, not only on an idle engine
   (`test_live.UserFlowTest.test_keys_that_ask_the_engine_keep_the_screen_live_while_it_works`).
+  The other side of it: an entry handed to a busy engine isn't in the frame's snapshot yet, and the keys after it read
+  the sheet from before it (F2 opened empty, Ctrl+Down went past the list just typed, Undo's selection came after the
+  next typing, a percent cell's format set a moment before was missed, a refused formula was lost; finder f22-2 to
+  f22-7). A script's next key waits until what was typed is on the screen (`UiWaitsForEngine`: entries handed over,
+  `UserActionsPending`, an Undo's selection), what an entry reads of its cell is read in the engine's work (the percent
+  format), and entries handed over queue in order, a refused one keeping those after it from being made.
 - A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
   loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
   still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame
@@ -960,6 +966,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A value derived under a cell's format (precision as displayed rounds a result to what it shows) is derived again
   when the format changes, in the step and in its Undo and Redo (`CalculateUnderNewFormats`): a spilled value kept
   the old rounding until a reopen calculated the array again (doc_fuzz --xlsx --gaps seed 24006751937).
+- What a person's action leaves out is left out on the person's path, never in the shared primitive: a protected
+  sheet's hidden formula copied off it is its value (Excel 16, measured), done in `CopyShown` (Ctrl+C, Range.Copy),
+  since `Copy` also serves a sort, the fills and the tables, which would have lost the formulas they move (finder
+  f26-16). So does printing: the blank pages after the last one that prints something are dropped by the print paths
+  (`TrimTrailingBlankPages`), not by `LayoutPages`, which the Page Layout view draws and types into (finder f28-3).
 - What only one path does goes where that path is, not where every path meets: a formula entered on a sheet whose
   calculation is off shows 0, and that 0 set in `RegisterFormulaCell` (Undo, moves, copies and inserts register
   formulas too) made Undo there show 0 (doc_fuzz --gaps 700022). Ask which paths reach the shared code first.
@@ -979,7 +990,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   full checks.
 - What a report shows and what reads it are one computation: GETPIVOTDATA under a Top 10 summed every item while the
   report showed the filtered ones (`PivotReport::kept_records`). A new filter of the report is applied in the lookup
-  too, and measured for drill-down apart (Show Details ignores value filters in Excel 16).
+  too, and measured for drill-down apart (Show Details ignores value filters in Excel 16). Show Values As is read from
+  the report's own cell (`PivotLookup`): worked out again from the sums, Difference From gave the month's sum.
 
 - A choice the UI makes on what the engine will have done (F4 and Ctrl+Y: Redo or Repeat) reads
   `Engine::UserActionsPending` and the engine's latest snapshot, not the frame's: a format posted the frame before is
@@ -1120,6 +1132,18 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   isn't the workbook's content. A part of the workbook changed directly (`merges.mut()`) is noted
   (`NoteTouched`, `NoteFormat`) even when nothing else in the step changed: the merged cells AutoFill repeats over
   empty cells changed the workbook without an Undo step (doc_fuzz seed 17480302).
+- The undo list is bounded by what it holds, not only by its count: each step keeps the cells it replaced, and 40
+  fills of a million formulas held 21 GB until memory ran out (finder f21-5). `Document::undo_cell_budget` drops the
+  oldest steps past it, the newest always kept; a new kind of step counts its cells (`UndoEntry::cells`).
+  What a step holds is the version it keeps, in the tiles that version has where the step wrote: counted by the
+  rectangle, a format over a sheet with a value in its last cell weighed 17 billion cells, and counted in the current
+  sheet, Ctrl+D down the whole sheet weighed 16 million and dropped the steps before it (basics seq103). A budget is
+  measured on the case it guards and on the largest operation a person makes over empty cells.
+- A rule's formula is written for its first cell: when an edit takes that cell, the formula is read as the rule reads
+  it at the cell that becomes first (`read_at` in AdjustFormulas), and when part of the range moves differently from
+  the cells its formula reads, the part becomes a rule of its own with its formula written for its own first cell
+  (Excel 16, measured: finders f23-2, f23-3). Reading the text at another cell than the one it is written for turned
+  every reference into another cell's.
 - Undo keeps the grow-only tables (styles, formulas) and the store, so what in them is the workbook's look goes
   back by hand in `RestoreFrom` (the default font a theme's fonts set, the theme's effects): Undo of a theme left
   its font. A new such value is restored there, and its command notes the step (`NoteTouched`, through a
@@ -1180,6 +1204,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule measured for a table's header row is measured for its totals row: a value typed there is the text it shows
   too (7 is "7", TRUE and #N/A texts; Excel 16, by keys and through `Range.Value`), and YCGrid had the header's rule
   only, so a 7 typed under a total stayed a number (key_diff seed 7946).
+  A write that comes down from the data into the totals row (the fill handle, Ctrl+D, Ctrl+Enter) is a new data row:
+  Excel inserts rows above the totals row and moves it down (finders f17-1, f17-8); YCGrid wrote over the totals. Every
+  way of writing a table's last rows is asked what it does to a totals row under them, and one rule serves all of them.
 - A write under a table is measured by its kind: a value grows the data, a formula (any, typed, Alt+= or
   `Range.Formula`) makes the row the totals row (Excel 16). Taken as data, Alt+='s `=SUM(C3:C6)` grew into the circular
   `=SUM(C3:C7)`, and a unit test written from a random case's value write had claimed the formula's growth as measured.
@@ -1195,6 +1222,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the
   typed value too (`Document::defer_table_growth`, `GrowDeferredTables`). Measure Undo after a new automatic action.
+  What is put off is noted before the cells around it are asked about, and asked when it is done: AutoSum over C7:D7
+  under a table wrote C7, then D7, and D7's check saw C7's formula as "something else in the row", so neither made the
+  totals row.
 - A table grows by itself (typing or code writing beside it) only over a line that holds nothing besides what is
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
@@ -1202,6 +1232,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A rule measured on one side of a table is measured on the other: a formula typed with + grows nothing under a table
   and grows it by a calculated column beside it (Excel 16, measured by keys 2026-12-02 and 2026-12-06); taken for
   both sides from the first measurement, F2, +, a click, Enter beside a table left it as it was (key_diff seed 7923).
+- A drag is the mouse moving, not the cell under it changing: a click that ended an entry shrank the entry's row under
+  the still mouse, and the next frame took the cell now under it as a drag (B3:B4 selected; finder f5-7). The grid's
+  selection drag waits for the mouse to move (`MouseDragMaxDistanceSqr`); what reacts to the cell under a held button
+  asks the same.
 - A click that ends an entry the entry refuses (part of an array, a validation's Retry) leaves the cell edited and
   selected (`GridActions::sel_before_click`): the grid moves the selection at the press, before the commit is asked,
   and YCGrid selected the clicked cell under the refusal's message (key_diff seed 7923). Every place a click ends an
@@ -1437,6 +1471,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formula language reads a union only inside parentheses: every place that shows a Refers To goes through
   `engine::ShownNameUnion` (the Name Manager and Paste List showed the kept pairs), and a formula that uses the name
   reads it as its areas (`SUM(U)`, `AREAS(U)`), never as one value (#VALUE!).
+- A value files already store keeps its meaning: PageSetup's first page number 0 is Automatic in every saved .ycg, so
+  the 0 a person sets (Excel prints Page 0) is a value no file holds (`model::kFirstPageZero`), read through one helper
+  (`FirstPageOf`), never a new reading of the old 0 (finder f28-4).
 - A reader of a file format never allocates what the file says (a ZIP entry's uncompressed size, a chunk's length)
   without a cap, does its offset arithmetic in 64 bits, and every importer (`ImportXlsx`, `ImportCsv`, `LoadYcg`) is
   called inside `try` in `OpenWorkbook`: a crafted file is an error message, not the end of YCGrid. Sizes multiplied
@@ -1498,6 +1535,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
 - A command that finds nothing to change is still a step when Excel makes one: a sort of lines already in order leaves an Undo step in Excel 16 (measured 2026-11-16, `Undo` enabled after sorting 1, 2, 3), and YCGrid's made none, so the next Ctrl+Z took back the edit before it (`NoteRegion` over the sorted range). Measure whether Excel's no-op leaves a step before skipping it. And measure it in more than one place, not only first on a fresh list: an empty entry on an empty cell is no step outside the used range and a step of its own inside it (F2, Enter on F1 after 7 typed in F3; Ctrl+Z took the typing back, key_diff seed 7940). Taken as "a step right after typing" from the first cases, the rule failed the next four.
+- Text folded before it is read (a formula typed in full-width, `FoldFullWidthFormula`) asks what each word names
+  first: a sheet, a defined name or a table spelled in full-width keeps its characters, as Excel 16 keeps them
+  (measured), and a quoted sheet name is never folded. Folded blind, `='1 month'!A1` with a full-width 1 was #REF! and
+  a full-width defined name #NAME? (finder f27-15, from the fix for f27-1). A rule that rewrites text a person typed
+  is measured on names in that text too, and the same fold is applied where the name is checked (`ValidateName`).
 - A copy-on-write table is read and changed in separate statements: `wb_.formulas->Share(InternFormula(x))` reads the `->` first, InternFormula copies the table a snapshot shares and appends there, and the lookup in the old table finds nothing (a sorted formula was pasted as its value, only in a running YCGrid, whose frames hold snapshots). A unit test of such code holds a copy of the workbook first (`const model::Workbook snapshot = t.d.wb();`); `check_lessons.py` (`cow-order`) fails on the pattern.
 - Arithmetic reads its operands left to right, each as a number: `="Qty"*#REF!` is #VALUE! (Excel 16, measured), the left text failing before the right side's error; `&` and comparisons give the first error.
 - An importer decides once what may become a formula (`ImportCsv`: `=` and whatever `LooksLikeFormula` takes stay
@@ -1505,6 +1547,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   typing and became formulas. It reads each field once (`ParseInput`) and writes a block at a time (`SetValues`, the
   formats as runs down a column): a field at a time through `SetInput`, after a `ParseInput` of its own, took four
   seconds for a million rows, all of them on the UI thread. A test compares its cells with typing's.
+- A file writer walks the used range Excel would write (`engine::UsedArea`), never `Sheet::used`: after a Fill Right over
+  whole columns the estimate reached the sheet's last row, and a copy as .xlsx or .csv walked a million rows of every
+  column out to a format in XFD (95 s; finder f19-18). Time a save after a fill over whole columns.
 - `Sheet::used` is a grow-only estimate, a bound for a walk and never an answer a person sees: Go To Special's blanks
   clipped to it, and after Fill Right down column D it reached the last row and the blanks of D:D were a million empty
   cells (macro_diff seed 516). What the used range is comes from `UsedArea`. It does stand for Excel's last cell, which
@@ -1584,10 +1629,19 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
   new per-row structure gets a test on all 1,048,576 rows with a time limit (`test_basics_dims.cpp`).
+- An operation over a selection of many areas is not the one-area operation run per area: deleting the 2,000 runs of
+  rows a filter shows ran `DeleteRows` per run, and each moved every cell under it and rebuilt the filter's map of
+  hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` moves the cells and the map once, when nothing
+  reads the moving cells meanwhile; time a command over a filtered list's shown rows, not only over one block.
 - Whether a function reads TRUE / FALSE as 1 / 0 is measured per function: the date functions that came from the
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's
   weekend): one shared reader for all of them gave 1,400 date formulas 67 differences from Excel.
+- So is what a 3D reference makes (`Refuses3D`, `Refuses3DRef` in eval.cpp): the first six functions measured said
+  #VALUE!, and every criteria, lookup and place function left off the list answered from the first sheet, SORT and
+  UNIQUE #REF! in Excel (finder f32-2). A rule found for some functions of a family is measured over the whole family
+  the day it is written, as is what an error where a range goes makes (COUNTIF over INDIRECT of a missing sheet is
+  #REF!, it counted 0; finder f32-10).
 - So is what an error inside a range argument makes (measured 2026-12-10, feature walks f6-2, f6-3): PERCENTILE,
   QUARTILE, CORREL, SLOPE, COVAR, F.TEST, T.TEST, PROB give that error, LINEST, TREND, LOGEST, GROWTH and IRR give
   #VALUE!, NPV and MIRR pass it on, and text, logicals and blanks there are skipped: a reader that keeps only
@@ -1640,6 +1694,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`std::find` before `push_back`): over whole columns with a value in the last row that is a million squared steps,
   and a chart took 25 s to insert (`BuildSeriesFromAreas`). Collect, then sort and `unique` once. What a selection
   can make has a bound too (a chart over the whole sheet: 255 series of a million points; 8 million points at most).
+- An operation made of many writes (a sort's line pastes, a fill's paste a line) marks the formulas reading them once,
+  over the whole range (`Document::deferred_marks_`): each line's paste asked the dependency index for every formula
+  reading the column, and a sort of 40,000 rows with =SUM(INDEX(B:B,...)) beside it took 45 s (finder f21-6). Time a
+  sort and a fill beside a column of formulas that read the whole column.
+- What the object model reads many times a step (a PivotTable's definition, read around every field ticked) never
+  reads the source again: it comes from the last refresh (`CachedPivotBands`). And a cache built over many records
+  makes each distinct value's text once: formatting every record's value twice was most of a report over 500,000
+  rows (finder f21-3).
 - A comparison a sort calls millions of times works on keys made once a line (`Document::Sort` lowers the texts
   first), never converting both sides at each call (two lowered copies a comparison: a million rows took 4 s); the
   keys keep `Evaluator::Compare`'s order, and a test compares the two on random lists.
@@ -1737,6 +1799,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 
 ### Python and the skill
 
+- What a live table keeps per row (the time of its last update, its flashes) is kept by the row's key: kept by position,
+  a person's sort left a quiet symbol's age on the row a live one moved to, and the stale rows read as fresh (finder
+  f21-8). `BindRebuildMap` carries them from the old map to the new one; anything new kept per row is carried there too.
 - A click action (`yc.interact.on_click`) runs on the host's thread beside a screen's live loop: what both change (a
   figure's items, a shared position) is changed under one lock. market_watch drew its chart from the click and from
   the loop at once, each saw the symbol change and added its lines, and a dozen fast clicks left seven copies of every

@@ -189,6 +189,9 @@ struct EditState {
   float click_x = -1.0f;          // opened by a double-click: the caret goes to the character under this screen x
 };
 
+struct GridView;
+void SetPageView(GridView& v, int mode);  // Normal / Page Break Preview / Page Layout, each with its own zoom
+
 struct GridView {  // = Excel's Window (one per sheet)
   uint32_t sheet = 0;
   // the text the active cell showed when last drawn, fitted to its width as General fits it (Increase / Decrease
@@ -203,6 +206,8 @@ struct GridView {  // = Excel's Window (one per sheet)
   Selection sel;
   float zoom = 1.0f;
   int page_view = 0;  // Window.View: 0 Normal, 1 Page Break Preview, 2 Page Layout (drawn by the app's overlay)
+  // each view's own zoom, kept while another shows (0: not shown yet): Excel keeps a zoom a view (SetPageView)
+  float zoom_by_view[3] = {0, 0, 0};
   uint32_t freeze_rows = 0, freeze_cols = 0;  // frozen rows / columns (0 = not frozen)
   uint32_t frozen_top = 0, frozen_left = 0;   // first row / column of the frozen area
   // where the scrolling part starts: no floor without frozen rows (columns), whatever frozen_top (frozen_left) says. A
@@ -488,7 +493,8 @@ core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel);
 void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t c);
 // Enter and Tab on the sheet and after an entry (dir: 1 down, 2 up, 3 right, 4 left): one active cell moves to the next
 // shown cell (the chain Tab starts), a selection is walked within itself, past hidden lines and merged cells' insides
-void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab);
+// `unlocked` (a protected sheet): only its unlocked cells are landed on; none reached, the active cell stays
+void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool tab, const std::function<bool(uint32_t, uint32_t)>& unlocked = {});
 // the walk over the cells a protected sheet lets be selected (Protect Sheet without "Select locked cells"), wrapping: the
 // next one that way (dir as above), or the first (home)
 void WalkSelectable(const model::Sheet& sheet, GridView& view, int dir, bool home, const std::function<bool(uint32_t, uint32_t)>& selectable);

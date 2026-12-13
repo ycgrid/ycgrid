@@ -6,6 +6,7 @@
 
 #include "engine/external.h"
 #include "engine/tile_iter.h"
+#include "formula/datetime.h"
 #include "formula/numfmt.h"
 #include "model/ref_texts.h"
 
@@ -357,9 +358,20 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
     parts.push_back(Trim(p));
     return parts;
   }
-  auto is_delim = [&](char ch) {
-    return (o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ') ||
-           (!o.other.empty() && ch == o.other[0]);
+  // the Other delimiter is one character, a full-width or Chinese one too (its UTF-8 bytes): its first byte alone cut
+  // the text inside a character (finder f27-9: a full-width comma left two broken bytes before each field)
+  std::string other;
+  if (!o.other.empty()) {
+    const unsigned char b0 = static_cast<unsigned char>(o.other[0]);
+    const size_t n = b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+    other = o.other.substr(0, std::min(n, o.other.size()));
+  }
+  // the delimiter's length at i, 0 when none starts there
+  auto delim_at = [&](size_t i) -> size_t {
+    const char ch = text[i];
+    if ((o.tab && ch == '\t') || (o.semicolon && ch == ';') || (o.comma && ch == ',') || (o.space && ch == ' ')) return 1;
+    if (!other.empty() && text.compare(i, other.size(), other) == 0) return other.size();
+    return 0;
   };
   // Excel (measured): a qualifier opens a quoted field only as the field's first character; inside, a doubled one is
   // the character itself and a single one closes it, and the rest of the field follows unquoted ("a,b"c is a,bc); a
@@ -381,7 +393,8 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
       last_delim = false;
       continue;
     }
-    if (!quoted && is_delim(ch)) {
+    if (const size_t dl = quoted ? 0 : delim_at(i); dl > 0) {
+      i += dl - 1;
       if (o.consecutive && last_delim) continue;
       parts.push_back(cur);
       cur.clear();
@@ -472,29 +485,44 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
     t.pop_back();
   }
   if (!minus && dec == '.' && th == ',') return field;  // the usual reading
+  // written again with the usual separators, so the typing that reads it gives a number with a thousands separator its
+  // #,##0 format and a percent its own (Excel 16, measured 2026-12-12: 1.234,56 with "," / "." is 1,234.56 in #,##0.00,
+  // 12,5% is 0.125 in 0.00%; finder f19-14 left them General and the percent text). Thousands separators stand between
+  // groups of three digits, the first of one to three: 0,25- and 12,34- stay text (they read -25 and -1234)
   std::string out;
-  bool digit = false, decimals = false;
+  bool digit = false, decimals = false, grouped = false, percent = false;
+  int run = 0;  // digits since the last separator
   for (size_t i = 0; i < t.size(); ++i) {
     const char ch = t[i];
+    if (percent) return "'" + field;  // (the % ends it)
     if (ch >= '0' && ch <= '9') {
       out += ch;
       digit = true;
+      ++run;
     } else if (ch == th && th != dec) {
       // a thousands separator after the decimal one isn't a number: the text as it is (Excel 16, measured 2026-12-10,
       // feature walk f8-15: 1,234.5 with "," for decimals and "." for thousands stays text; it read 1.2345)
       if (decimals) return "'" + field;
-      continue;
+      if (grouped ? run != 3 : (run < 1 || run > 3)) return "'" + field;
+      grouped = true;
+      run = 0;
+      out += ',';
     } else if (ch == dec) {
       if (decimals) return "'" + field;
+      if (grouped && run != 3) return "'" + field;
       decimals = true;
       out += '.';
     } else if ((ch == '-' || ch == '+') && i == 0 && !minus) {
       out += ch;
+    } else if (ch == '%' && digit) {
+      percent = true;
+      out += '%';
     } else {
       return field;  // not a number: as it is
     }
   }
   if (!digit) return field;
+  if (grouped && !decimals && run != 3) return "'" + field;
   return minus ? "-" + out : out;
 }
 
@@ -502,6 +530,9 @@ std::string TextToColumnsNumber(const std::string& field, const TextToColumnsOpt
 
 uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t dest_r, uint32_t dest_c, const TextToColumnsOptions& o) {
   if (RefuseReadOnly(sheet)) return 0;
+  // a protected sheet refuses it whole, unlocked cells or not (Excel 16, measured 2026-12-12, finder f26-7: split into
+  // the unlocked cells, the column's text was lost at the first locked one)
+  if (Refuse(sheet, nullptr, Allow::Never)) return 0;
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
   Rect src = src_in;
@@ -561,6 +592,7 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
     width = std::max(width, filled);
   }
   width = std::min<uint32_t>(width, core::kMaxCols - std::min<uint32_t>(dest_c, core::kMaxCols));
+  if (!rows.empty() && !(dest_r == src.r0 && dest_c == src.c0) && RefuseIntoSpill(sheet, Rect{dest_r, dest_c, dest_r + static_cast<uint32_t>(rows.size()) - 1, dest_c + width - 1})) return 0;
   for (uint32_t i = 0; i < rows.size(); ++i) {
     const uint32_t r = dest_r + i;
     if (!rows[i].text) {
@@ -584,6 +616,29 @@ uint32_t Document::TextToColumns(uint32_t sheet, const Rect& src_in, uint32_t de
         // (=SUM(1 cut at a comma) stays text
         std::string why;
         if (p.size() < 2 || !SetFormula(sheet, r, col, std::string_view(p).substr(1), &why)) SetValue(sheet, r, col, Value::String(p));
+      } else if (type == 10) {
+        // xlEMDFormat: a date in Taiwan's era years, year / month / day (115/01/05 is 2026/1/5, 99/12/31 2010/12/31; any
+        // separator, no such day stays text), shown in the era's form (Excel 16, measured 2026-12-12; finder f19-15 left
+        // them text)
+        std::vector<int64_t> n;
+        std::string digits;
+        bool ok = true;
+        for (const char ch : p + "/") {
+          if (ch >= '0' && ch <= '9') {
+            digits += ch;
+          } else if (!digits.empty()) {
+            if (digits.size() > 4) ok = false;
+            n.push_back(ok ? std::stoll(digits) : 0);
+            digits.clear();
+          }
+        }
+        const int64_t y = n.size() == 3 ? n[0] + 1911 : 0;
+        if (ok && n.size() == 3 && n[1] >= 1 && n[1] <= 12 && n[2] >= 1 && y <= 9999 && n[2] <= formula::DaysInMonth(static_cast<int>(y), static_cast<int>(n[1]))) {
+          SetValue(sheet, r, col, Value::Number(formula::DateSerial(y, n[1], n[2])));
+          ModifyStyle(sheet, Rect::Cell(r, col), [&](model::Style& x) { x.numfmt = wb_.styles.mut().InternString("[$-404]e/m/d"); });
+        } else {
+          SetValue(sheet, r, col, Value::String(p));
+        }
       } else if (type >= 3 && type <= 8) {
         // Date (MDY, DMY...): the field's numbers in that order; a field that isn't such a date stays text, as in Excel
         const std::string iso = TextToColumnsDate(p, type);
@@ -631,6 +686,19 @@ void Document::GroupOutline(uint32_t sheet, bool rows, uint32_t a, uint32_t b_in
       // a hidden row that leaves its last group stays hidden (Excel 16, measured: Alt+Shift+Left and Range.Ungroup
       // over collapsed rows); Clear Outline shows them
       d.SetLevel(static_cast<int64_t>(i), l - 1);
+    }
+  }
+  // lines hidden by hand, then grouped, make a closed group under a summary line that shows (Excel 16, measured
+  // 2026-12-12: ShowDetail reads False, finder f36-3); lines hidden after the grouping leave its state alone
+  // (tests/data/excel_lines.json's outline cases), so the flag is decided here, not read from what is hidden
+  if (group) {
+    uint32_t ga, gb;
+    const int lv = d.Level(a);
+    if (lv > 0 && OutlineBlock(sheet, rows, a, lv, &ga, &gb)) {
+      const int64_t sum = SummaryLine(sheet, rows, ga, gb);
+      bool all = sum >= 0 && d.Level(sum) == lv - 1 && !d.IsHidden(sum);
+      for (uint64_t i = ga; i <= gb && all; ++i) all = d.IsHidden(static_cast<int64_t>(i));
+      if (all) d.SetCollapsed(sum, true);
     }
   }
   changes_.push_back(CellChange{sheet, rows ? Rect{a, 0, b, core::kMaxCols - 1} : Rect{0, a, core::kRowEnd, b}, kSrcUser});
@@ -1531,10 +1599,47 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
               static_cast<uint32_t>(r->c1 + dcol)};
     return true;
   };
+  // whole rows cut on their sheet take their manual page breaks along, and rows pasted over a break's row take it away
+  // (Excel 16, measured 2026-12-12, finder f28-2: the break stayed at its row number)
+  if (src_sheet == dst_sheet && dcol == 0 && src.c0 == 0 && src.c1 >= core::kMaxCols - 1 && !S(src_sheet)->page_setup->row_breaks.empty()) {
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    const int64_t d0 = int64_t{src.r0} + drow, d1 = int64_t{src.r1} + drow;
+    std::vector<uint32_t> out;
+    for (const uint32_t b : ps.row_breaks) {
+      if (b >= src.r0 && b <= src.r1) out.push_back(static_cast<uint32_t>(b + drow));  // its row moved
+      else if (static_cast<int64_t>(b) < d0 || static_cast<int64_t>(b) > d1) out.push_back(b);  // (pasted over: gone)
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (out != ps.row_breaks) {
+      ps.row_breaks = std::move(out);
+      M(src_sheet)->page_setup.mut() = std::move(ps);
+    }
+  }
   if (src_sheet == dst_sheet && S(src_sheet)->page_setup->has_area) {  // the print area: Excel's Print_Area name
     model::PageSetup ps = *S(src_sheet)->page_setup;
     bool any = follows(src_sheet, &ps.area);
     for (auto& m : ps.more_areas) any = follows(src_sheet, &m) || any;
+    if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
+  } else if (src_sheet != dst_sheet) {
+    // cut to another sheet, a print area or print titles wholly in the cut cells go with their names' cells: the sheet
+    // prints its data again (Excel 16, measured 2026-12-12, finder f28-11 printed one blank page of the emptied cells)
+    model::PageSetup ps = *S(src_sheet)->page_setup;
+    bool any = false;
+    if (ps.has_area && src.Contains(ps.area) && std::all_of(ps.more_areas.begin(), ps.more_areas.end(), [&](const Rect& m) { return src.Contains(m); })) {
+      ps.has_area = false;
+      ps.more_areas.clear();
+      any = true;
+    }
+    const bool whole_rows = src.c0 == 0 && src.c1 >= core::kMaxCols - 1, whole_cols = src.r0 == 0 && src.r1 >= S(src_sheet)->row_limit - 1;
+    if (ps.has_title_rows && whole_rows && src.r0 <= ps.title_r0 && ps.title_r1 <= src.r1) {
+      ps.has_title_rows = false;
+      any = true;
+    }
+    if (ps.has_title_cols && whole_cols && src.c0 <= ps.title_c0 && ps.title_c1 <= src.c1) {
+      ps.has_title_cols = false;
+      any = true;
+    }
     if (any) M(src_sheet)->page_setup.mut() = std::move(ps);
   }
   if (src_sheet == dst_sheet && !S(src_sheet)->protection->ranges.empty()) {
@@ -1570,6 +1675,37 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       any = true;
     }
     if (any) wb_.parameters.mut() = std::move(v);
+  }
+  // a data table's input cells and a scenario's changing cells follow their cells cut on their sheet (Excel 16, measured
+  // 2026-12-12: B2 cut to K2 makes =TABLE(,K2), and B2:B3 of a scenario's B2:B3,D4 are K2:K3; finder f23-10, f23-11 kept
+  // B2, and the table and Show Scenario wrote into the emptied cells)
+  if (src_sheet == dst_sheet) {
+    auto cell_follows = [&](uint32_t* r, uint32_t* c) {
+      Rect cell = Rect::Cell(*r, *c);
+      if (!follows(src_sheet, &cell)) return false;
+      *r = cell.r0, *c = cell.c0;
+      return true;
+    };
+    if (!S(src_sheet)->data_tables->empty()) {
+      std::vector<model::DataTable> v = *S(src_sheet)->data_tables;
+      bool any = false;
+      for (auto& t : v) {
+        if (t.has_row) any = cell_follows(&t.row_r, &t.row_c) || any;
+        if (t.has_col) any = cell_follows(&t.col_r, &t.col_c) || any;
+      }
+      if (any) {
+        M(src_sheet)->data_tables.mut() = std::move(v);
+        tables_dirty_ = true;
+      }
+    }
+    if (!S(src_sheet)->scenarios->empty()) {
+      std::vector<model::Scenario> v = *S(src_sheet)->scenarios;
+      bool any = false;
+      for (auto& sc : v) {
+        for (auto& p : sc.cells) any = cell_follows(&p.row, &p.col) || any;
+      }
+      if (any) M(src_sheet)->scenarios.mut() = std::move(v);
+    }
   }
   // a rule's ranges: the part on the moved cells goes with them, the part on the cells written over goes where a moved
   // rule of the same kind lands on them: cells cut without a rule keep the destination's (Excel 16, measured
@@ -1858,6 +1994,10 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
       if (cc.has_style) {
         const uint32_t sid = table.Intern(cc.style);
         if (sid) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
+      } else if (d->protection->on) {
+        // a plain cell arrives plain, locked as Normal is, on a protected sheet too: what the clearing kept of the
+        // destination doesn't stay (Excel 16, measured 2026-12-12, finder f26-17: an unlocked input cell stayed unlocked)
+        d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
       }
     }
   }
@@ -1892,6 +2032,17 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     for (const uint64_t k : gone_links) w->links.mut().erase(k);
     NoteTouched();
     d = M(dst_sheet);
+  }
+  {
+    std::vector<std::pair<uint64_t, std::string>> live;  // live bindings go with the cut cells (finder f19-6)
+    for (const auto& [k, n] : *S(src_sheet)->live) {
+      if (src.Contains(static_cast<uint32_t>(k >> 16), static_cast<uint32_t>(k & 0xFFFF))) live.emplace_back(k, n);
+    }
+    if (!live.empty()) {
+      for (const auto& [k, n] : live) M(src_sheet)->live.mut().erase(k);
+      for (const auto& [k, n] : live) M(dst_sheet)->live.mut()[((k >> 16) + drow) << 16 | ((k & 0xFFFF) + dcol)] = n;
+      d = M(dst_sheet);
+    }
   }
   if (!notes.empty() || !links.empty()) {
     Sheet* s = M(src_sheet);
@@ -1955,6 +2106,7 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   changes_.push_back(CellChange{src_sheet, src, kSrcUser});
   changes_.push_back(CellChange{dst_sheet, dst, kSrcUser});
   wb_.dirty = true;
+  RebuildTopicCells();
   return true;
 }
 

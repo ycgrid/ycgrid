@@ -26,6 +26,7 @@ CsvTable ParseCsv(std::string_view utf8, char delimiter = 0);  // 0 = detect
 // CSV -> new workbook (one sheet, named after the file)
 bool ImportCsv(const std::wstring& path, model::Workbook* wb, std::string* error);
 // sheet -> CSV
-bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet, const std::wstring& path, std::string* error, char delimiter = ',');
+// `utf16`: UTF-16LE with its byte order mark (Excel's Unicode Text), else UTF-8 with one
+bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet, const std::wstring& path, std::string* error, char delimiter = ',', bool utf16 = false);
 
 }  // namespace yc::io

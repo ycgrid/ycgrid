@@ -2456,6 +2456,9 @@ void FeedScript() {
   }
   if (app::UiWaitsForEngine(g_app)) return;  // a command put off until the engine caught up runs before the next key
   if (g_script_pos >= g_script.size()) return;
+  // typing after Ctrl+Z waits for the Undo's selection (finder f22-6: 7 typed went into the cell below); other keys don't,
+  // so a quick Ctrl+Y after it still finds the Undo running and redoes it
+  if (g_app.undo_move && g_script[g_script_pos].kind == ScriptStep::Text) return;
   ScriptStep& st = g_script[g_script_pos++];
   const ImVec2 origin = ImGui::GetMainViewport()->Pos;
   switch (st.kind) {
@@ -2710,6 +2713,15 @@ void RenderFrame() {
         int& tr = tall_run[w->ID];
         tr = !w->Appearing && w->ScrollbarY && !held_y ? tr + 1 : 0;
         if (tr >= 3) g_app.clipped_windows.insert(w->Name);
+      }
+      // so does a dialog's page (a tab's contents in a child of its own, "##page") that scrolls: Format Cells' Number page
+      // hid its description under a scroll bar (finder f10-15); the lists on a page scroll, the page doesn't
+      if (w->Active && (w->Flags & ImGuiWindowFlags_ChildWindow) && w->RootWindow && (w->RootWindow->Flags & ImGuiWindowFlags_Modal) &&
+          std::strstr(w->Name, "##page") && !std::strstr(std::strstr(w->Name, "##page") + 6, "/")) {
+        static std::unordered_map<ImGuiID, int> page_run;
+        int& pr = page_run[w->ID];
+        pr = !w->Appearing && w->ScrollbarY ? pr + 1 : 0;
+        if (pr >= 3) g_app.clipped_windows.insert(w->RootWindow->Name);
       }
       if (!w->Active || !(w->Flags & ImGuiWindowFlags_AlwaysAutoResize) || (w->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip))) continue;
       auto& [last, run] = widths[w->ID];
@@ -3048,7 +3060,7 @@ std::string QueueUiScript(const std::string& script) {
 // (a paste waiting for a copy the engine still makes counts: the script's result is the pasted cells)
 bool UiScriptBusy() {
   return g_script_pos < g_script.size() || g_script_wait > 0 || g_key_release != nullptr || g_click_phase != 0 || g_drag != nullptr ||
-         g_app.after_copy != nullptr || !g_app.deferred.empty() || g_app.pending_commit != nullptr;
+         g_app.after_copy != nullptr || !g_app.deferred.empty() || !g_app.pending_commits.empty() || g_app.undo_move != nullptr;
 }
 
 bool RangeWindowRect(const std::string& addr, float out[4]) {

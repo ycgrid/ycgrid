@@ -587,10 +587,34 @@ bool TakesAreaLists(std::string_view f) {
   return false;
 }
 
+// a range argument that is a deleted reference (#REF!) makes these functions #REF! (Excel 16, measured 2026-12-12,
+// finder f18-14: =COUNTIF(#REF!,1), =SUMIFS(A1:A3,#REF!,1), =MATCH(1,#REF!,0) after a column was deleted; YCGrid
+// counted 0 or 1, gave #N/A or #VALUE!). Whether argument i is such a range
+bool RefusesRefRange(std::string_view name, size_t i) {
+  if (name == "COUNTIF" || name == "COUNTBLANK") return i == 0;
+  if (name == "COUNTIFS") return i % 2 == 0;
+  if (name == "SUMIF" || name == "AVERAGEIF") return i == 0 || i == 2;
+  if (name == "SUMIFS" || name == "AVERAGEIFS" || name == "MAXIFS" || name == "MINIFS") return i == 0 || i % 2 == 1;
+  if (name == "MATCH" || name == "XMATCH" || name == "VLOOKUP" || name == "HLOOKUP") return i == 1;
+  if (name == "XLOOKUP") return i == 1 || i == 2;
+  if (name == "AGGREGATE") return i >= 2;
+  return false;
+}
+
 // the functions measured to refuse a 3D reference with #VALUE! (Excel 16, 2026-12-10); SUM, COUNT, AVERAGE, MAX, MIN,
 // PRODUCT and the STDEV / VAR family read every sheet
 bool Refuses3D(std::string_view name) {
-  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF", "INDEX", "VLOOKUP", "ROWS", "AREAS"};
+  // (the criteria and lookup functions, the ones that read a reference's place, SUBTOTAL and AGGREGATE: Excel 16,
+  // measured 2026-12-12, finder f32-2 answered from the first sheet)
+  static constexpr std::string_view kNames[] = {"COUNTIF", "SUMIF",  "INDEX",   "VLOOKUP",   "ROWS",   "AREAS",   "SUMIFS",
+                                                "COUNTIFS", "MAXIFS", "AVERAGEIF", "MATCH",   "XMATCH", "HLOOKUP", "XLOOKUP",
+                                                "LOOKUP",  "OFFSET", "ROW",     "COLUMN",    "COLUMNS", "CELL",    "SUBTOTAL",
+                                                "AGGREGATE", "COUNTBLANK"};
+  return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
+}
+// the dynamic array functions that read one rectangle: #REF! for a 3D reference (Excel 16, measured 2026-12-12, finder f32-2)
+bool Refuses3DRef(std::string_view name) {
+  static constexpr std::string_view kNames[] = {"SORT", "UNIQUE", "TRANSPOSE"};
   return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames);
 }
 
@@ -611,9 +635,14 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
   }
   // a 3D reference where a function reads one rectangle is #VALUE! (Excel 16, measured 2026-12-10, feature walk
   // f11-20): read as its first sheet's cells, COUNTIF(Wk_a:Wk_b!A1,">5") counted 0 beside Wk_b's 10
-  if (Refuses3D(fi.name)) {
+  for (size_t i = 0; i < n.kids.size(); ++i) {
+    const Node& k = n.kids[i];
+    const bool lost = (k.kind == NK::Err && k.err == Err::Ref) || (k.kind == NK::Ref && k.ref.bad);
+    if (lost && RefusesRefRange(fi.name, i)) return EV::Err(Err::Ref);
+  }
+  if (Refuses3D(fi.name) || Refuses3DRef(fi.name)) {
     for (const Node& k : n.kids) {
-      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Err::Value);
+      if (k.kind == NK::Ref && k.ref.sheet2 >= 0) return EV::Err(Refuses3DRef(fi.name) ? Err::Ref : Err::Value);
     }
   }
   // a union argument (rare): the functions that take lists of areas get its areas one by one

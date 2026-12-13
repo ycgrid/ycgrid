@@ -528,7 +528,9 @@ void ApplyUndoMove(AppState& s) {
 // carry none: their steps select the cells they changed
 std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState& s) {
   static std::shared_ptr<const engine::Document::StepSelection> last;
-  if (s.in_request || !s.FocusSheet()) return nullptr;
+  // (ui.command runs a person's command: its step keeps the selection, as Excel's ExecuteMso does (measured by keys
+  // 2026-12-12, finder f30-2: Undo after a sort run that way moved the active cell)
+  if ((s.in_request && !s.command_request) || !s.FocusSheet()) return nullptr;
   const auto& sel = s.FocusView().sel;
   if (sel.areas.size() > 1000) return nullptr;
   engine::Document::StepSelection now;
@@ -601,7 +603,9 @@ void RegisterCommands(AppState& s) {
       "CommaStyle", "GeneralFormat", "NumberStyle", "TimeFormat", "DateFormat", "ScientificFormat", "DecimalIncrease",
       "DecimalDecrease", "InsertRows", "InsertColumns", "DeleteRows", "DeleteColumns", "DeleteCells", "HideRows", "HideColumns",
       "UnhideRows", "UnhideColumns", "AutoFitRows", "AutoFitColumns", "ClearAll", "ClearFormats", "ClearContents", "FillDown", "InsertCells",
-      "FillRight", "FillUp", "FillLeft"};
+      "FillRight", "FillUp", "FillLeft",
+      // a sheet inserted (Shift+F11) and a sheet hidden repeat too (Excel 16, measured by keys 2026-12-12, finder f30-9)
+      "InsertSheet", "HideSheet"};
   R.on_run = [&s](const std::string& id) {
     if (id == "Repeat" || id == "Undo" || id == "Redo") return;
     // an object inserted opens its contextual tab once it is there (the engine answers a few frames later)
@@ -994,7 +998,13 @@ void RegisterCommands(AppState& s) {
           int count = 0;
           for (uint32_t r = a.r0; r <= a.r1 && !lose; ++r) {
             if (across) count = 0;
-            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) count += sh->IsEmptyCell(r, c) ? 0 : 1;
+            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) {
+              // (a value a dynamic array spilled isn't one: finder f25-3)
+              uint32_t ar = 0, ac = 0;
+              const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(r, c, &ar, &ac);
+              const bool spilled = sp && !sp->cse && !(ar == r && ac == c);
+              count += sh->IsEmptyCell(r, c) || spilled ? 0 : 1;
+            }
             lose = count > 1;
           }
           if (lose) break;
@@ -1169,9 +1179,11 @@ void RegisterCommands(AppState& s) {
   };
   add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
-    const uint32_t sheet = s.focus_sheet;
+    const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);  // grouped sheets too (Excel 16, measured: finder f17-32)
     s.engine->PostUser(TR("Hide Rows"), [=](Document& d) {
-      for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      for (const uint32_t sheet : group) {
+        for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, true);
+      }
     });
     collapse_if_all(areas, true);
   };
@@ -1191,7 +1203,23 @@ void RegisterCommands(AppState& s) {
         for (const model::Table& t : *sh->tables) {
           for (auto it = t.filter.hidden.lower_bound(r.r0); it != t.filter.hidden.end() && it->first <= last; ++it) keep.push_back(it->first);
         }
+        // while a filter hides rows, its list's rows hidden by hand stay hidden too (Excel 16, measured 2026-12-12, finder
+        // f33-8: nothing in the list changes until the filter is cleared)
+        std::vector<Rect> lists;
+        if (sh->autofilter->on && !sh->autofilter->hidden.empty()) lists.push_back(sh->autofilter->range);
+        for (const model::Table& t : *sh->tables) {
+          if (!t.filter.hidden.empty()) lists.push_back(t.range);
+        }
+        if (!lists.empty()) {
+          for (const auto& e : sh->rows->Entries()) {
+            if (e.size != 0 || e.index < static_cast<int64_t>(r.r0) || e.index > static_cast<int64_t>(last)) continue;
+            const uint32_t row = static_cast<uint32_t>(e.index);
+            // (its data rows: the header row comes back, Excel 16 measured by keys, case 660 of the key fixture)
+            if (std::any_of(lists.begin(), lists.end(), [&](const Rect& l) { return l.r0 < row && row <= l.r1; })) keep.push_back(row);
+          }
+        }
         std::sort(keep.begin(), keep.end());
+        keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
         uint32_t from = r.r0;
         for (const uint32_t k : keep) {
           if (k > from) d.HideRows(sheet, from, k - 1, false);

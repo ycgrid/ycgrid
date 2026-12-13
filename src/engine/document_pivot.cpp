@@ -383,6 +383,18 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
   for (auto& p : s->pivots.mut()) {
     if (p.id == id) p = next;
   }
+  {
+    PivotBands b;
+    b.page_rows = rep.page_rows;
+    b.header_rows = rep.header_rows;
+    b.label_cols = rep.label_cols;
+    for (uint32_t c = 0; c < rep.cols; ++c) {
+      if (c < rep.label_cols || (c < rep.col_kind.size() && rep.col_kind[c] >= 0)) b.body_cols = c + 1;
+    }
+    for (size_t i = 0; i < next.data.size(); ++i) b.captions.push_back(PivotDataCaption(next, cache, i));
+    b.cube_names = cache.cube_names;
+    pivot_bands_[{sheet, id}] = std::move(b);
+  }
   pivot_caches_[{sheet, id}] = std::make_shared<const PivotCache>(std::move(cache));
   const uint32_t r0 = next.r0, c0 = next.c0;
   const model::PivotTable& opt = next;
@@ -1109,6 +1121,7 @@ bool Document::DeletePivot(uint32_t sheet, uint32_t id, bool clear, bool detach_
   const std::vector<uint32_t> breaks = it->breaks;
   v.erase(it);
   pivot_caches_.erase({sheet, id});
+  pivot_bands_.erase({sheet, id});
   if (!breaks.empty()) {
     auto& rb = s->page_setup.mut().row_breaks;
     rb.erase(std::remove_if(rb.begin(), rb.end(), [&](uint32_t b) { return std::find(breaks.begin(), breaks.end(), b) != breaks.end(); }), rb.end());

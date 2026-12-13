@@ -17,13 +17,30 @@ namespace yc::engine {
 using model::NameDef;
 using model::Sheet;
 
-bool ValidateName(std::string_view name, std::string* error) {
+bool ValidateName(std::string_view typed, std::string* error) {
   auto fail = [&](const char* m) {
     if (error) *error = m;
     return false;
   };
-  if (name.empty()) return fail(TR("The name can't be blank."));
-  if (name.size() > 255) return fail(TR("Names can be up to 255 characters."));
+  if (typed.empty()) return fail(TR("The name can't be blank."));
+  if (typed.size() > 255) return fail(TR("Names can be up to 255 characters."));
+  // full-width letters, digits and marks are read as their half-width forms for the rules (Excel 16, measured
+  // 2026-12-12, finder f27-17: full-width 1A, A1, rc, R1C1 and a name with full-width parentheses or ! were taken)
+  std::string folded;
+  folded.reserve(typed.size());
+  for (size_t i = 0; i < typed.size(); ++i) {
+    const unsigned char b0 = static_cast<unsigned char>(typed[i]);
+    if (b0 == 0xEF && i + 2 < typed.size()) {
+      const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(typed[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(typed[i + 2]) & 0x3Fu);
+      if (cp >= 0xFF01 && cp <= 0xFF5E) {
+        folded += static_cast<char>(cp - 0xFEE0);
+        i += 2;
+        continue;
+      }
+    }
+    folded += typed[i];
+  }
+  const std::string_view name = folded;
   const unsigned char c0 = static_cast<unsigned char>(name[0]);
   if (!(std::isalpha(c0) || c0 == '_' || c0 == '\\' || c0 >= 0x80)) return fail(TR("A name must start with a letter, a CJK character, an underscore or a backslash."));
   core::CellPos p;
@@ -319,6 +336,12 @@ bool Document::ResolveNameRef(std::string_view name, uint32_t current_sheet, uin
   }
   const NameDef* n = FindName(nm, cur);
   if (!n) {
+    // the sheet's print area is its name Print_Area (Excel; finder f28-1: Range("Print_Area") raised)
+    if (const Sheet* ps = S(cur); ps && Lower(std::string(nm)) == "print_area" && ps->page_setup->has_area) {
+      *sheet = cur;
+      *rect = ps->page_setup->area;
+      return true;
+    }
     if (error) *error = TR("Name not found: \"") + std::string(nm) + TR("\".");
     return false;
   }

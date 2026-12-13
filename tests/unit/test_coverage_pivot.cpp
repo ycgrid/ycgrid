@@ -317,7 +317,8 @@ TEST_CASE("Pivot coverage: number groups with an end, text among the numbers, an
   g.end = 30;
   g.interval = 10;
   p.groups = {g};
-  CHECK(Labels(Report(t, p)) == std::vector<std::string>{"<10", "10-19", "20-29", "30-39", ">30", "n/a"});
+  // (30, the end, is in the last group, shown as 20-30: Excel 16, measured 2026-12-12, finder f35-1)
+  CHECK(Labels(Report(t, p)) == std::vector<std::string>{"<10", "10-19", "20-30", ">30", "n/a"});
   // TRUE and FALSE: after numbers and text, FALSE first
   yctest::Doc u;
   u.Set("A1", "Flag");
@@ -552,4 +553,49 @@ TEST_CASE("feature walk f11-11: a date filter on a row field keeps the dates it 
   CHECK(count(29, "2026/3/9") == 1);  // that day
   CHECK(count(35, "2026/2/1", "2026/12/31") == 2);  // between
   CHECK(count(36, "2026/2/1", "2026/12/31") == 2);
+}
+
+TEST_CASE("finder f18-6: GETPIVOTDATA reads a value shown as a percent of the total or a running total as shown") {
+  // Excel 16 (measured 2026-12-12): MSFT 0.3333 of the grand total, 650 running in Sym, the grand total 1
+  English en;
+  yctest::Doc t;
+  const char* rows[7][3] = {{"Date", "Sym", "Vol"}, {"46027", "AAPL", "100"}, {"46027", "MSFT", "300"}, {"46028", "AAPL", "200"},
+                            {"46029", "TSMC", "400"}, {"46029", "AAPL", ""},  {"46030", "MSFT", "50"}};
+  for (int r = 0; r < 7; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      if (*rows[r][c]) t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), rows[r][c]);
+    }
+  }
+  auto p = Base(t, Rect{0, 0, 6, 2});
+  p.rows = {Axis(1)};
+  p.data = {Data(2, PivotFunc::Sum, PivotShowAs::PercentOfGrandTotal), Data(2, PivotFunc::Sum, PivotShowAs::RunningTotal, 1)};
+  yc::engine::PivotCache cache;
+  std::string err;
+  REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &cache, &err));
+  const std::string pv = yc::engine::PivotDataCaption(p, cache, 0), rv = yc::engine::PivotDataCaption(p, cache, 1);
+  Value v;
+  REQUIRE(yc::engine::PivotLookup(p, cache, pv, {{"Sym", "MSFT"}}, &v));
+  CHECK(std::fabs(v.AsDouble() - 350.0 / 1050.0) < 1e-12);
+  REQUIRE(yc::engine::PivotLookup(p, cache, rv, {{"Sym", "MSFT"}}, &v));
+  CHECK(v.AsDouble() == 650);
+  REQUIRE(yc::engine::PivotLookup(p, cache, pv, {}, &v));
+  CHECK(v.AsDouble() == 1);
+}
+
+TEST_CASE("finder f18-27: a PivotTable's begins / ends with / contains filters take * and ? as wildcards") {
+  English en;
+  yctest::Doc t;
+  Fill(t);
+  auto p = Base(t);
+  p.rows = {Axis(0)};
+  p.data = {Data(2)};
+  auto labels = [&](int type, const char* v1) {
+    p.rows[0].label_filter = PivotFilter{type, 0, v1, ""};
+    return Labels(Report(t, p));
+  };
+  using L = std::vector<std::string>;
+  CHECK(labels(17, "?a") == L{"East"});         // begins with any letter, then a
+  CHECK(labels(21, "o*h") == L{"North"});       // contains o ... h
+  CHECK(labels(19, "?t") == L{"East", "West"});  // ends with a letter and t
+  CHECK(labels(22, "r?h") == L{"East", "West"});
 }

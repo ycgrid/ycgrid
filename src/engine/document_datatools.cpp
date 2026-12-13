@@ -98,6 +98,7 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   Rect list = Clamp(*s, list_in);
+  if (RefuseIntoSpill(sheet, list)) return fail(TR("You can't change part of an array."));
   if (list.r1 <= list.r0) return fail(TR("Select a cell in the list first: the list needs a header row and rows of data."));
   if (group_col < list.c0 || group_col > list.c1) return fail(TR("The column to group by isn't in the list."));
   std::vector<uint32_t> cols;
@@ -152,7 +153,16 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       }
     }
     // blank keys: no total under them, one over each (Excel 16, measured)
-    if (open && SameKey(groups.back().key, v) && (summary_below || !v.IsEmpty())) {
+    // a label differs from the one above by spaces before or after it only: one group (Excel 16, measured 2026-12-12,
+    // finder f18-2: "AAPL" then "AAPL " is one AAPL Total; a no-break space or one inside the text is another label)
+    auto trimmed = [](const Value& x) {
+      if (!x.IsString()) return x;
+      std::string_view t = x.str();
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+      while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+      return Value::String(std::string(t));
+    };
+    if (open && SameKey(trimmed(groups.back().key), trimmed(v)) && (summary_below || !v.IsEmpty())) {
       groups.back().b = r;
     } else {
       groups.push_back(Grp{r, r, v, s->rows->Level(r)});

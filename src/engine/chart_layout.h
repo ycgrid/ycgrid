@@ -31,6 +31,7 @@ struct ChartSeriesValues {
   std::vector<double> sizes;                // bubble charts: each point's size
   std::vector<std::string> label_texts;     // data labels' Value From Cells
   std::vector<int> joined;                  // #N/A points a line joins over (Show #N/A as an empty cell off)
+  bool hidden = false;                      // every value cell hidden (a hidden column): no points and no legend entry
   const double* X() const { return ext && !ext->x.empty() ? ext->x.data() : x.data(); }
   const double* Y() const { return ext ? ext->y.data() : y.data(); }
   int N() const {

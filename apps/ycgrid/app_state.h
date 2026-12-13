@@ -222,11 +222,29 @@ struct AppState {
   struct PendingCommit {
     std::atomic<bool> done{false};
     bool ok = false;
+    bool skipped = false;    // an entry made after a refused one: never made (its keys belong to the refused editor)
     std::string error;
     render::EditState edit;  // the editor as it was, given back when the entry is refused
     bool hint = true;        // the message adds "Not trying to type a formula?" (not for an array formula)
+    uint64_t published = 0;  // the snapshot out when it was made: the entry is on the screen from the next one
+    std::shared_ptr<PendingCommit> before;  // the entry handed over before it, while that one was waiting
+    // on the engine, before the entry: true when an entry before it was refused (this one is then not made)
+    bool SkipAfterRefused() {
+      const bool skip = before && !before->ok;
+      before.reset();
+      if (skip) {
+        skipped = true;
+        done = true;
+      }
+      return skip;
+    }
   };
-  std::shared_ptr<PendingCommit> pending_commit;
+  // in the order they were typed: one held alone was replaced by the next entry, and a refused formula was lost without
+  // a word (finder f22-3)
+  std::vector<std::shared_ptr<PendingCommit>> pending_commits;
+  // an entry made at once: the snapshot out before it (Engine::Call returns before the one with the entry is out), so a
+  // script's next key waits until the entry is on the screen (UiWaitsForEngine)
+  uint64_t entry_after_version = 0;
   // a command that needs the engine's answer, asked while the engine works on what came before (a million formulas
   // filled a frame earlier): it runs on the frame after the engine has caught up (RunDeferred), never in a frame
   // that waits for it; the selection it was asked on comes back first when keep_selection
@@ -240,6 +258,7 @@ struct AppState {
   std::vector<Deferred> deferred;
   bool running_deferred = false;
   bool in_request = false;  // a Python request runs (PythonBridge::OnUi): it waits for its answer, nothing is put off
+  bool command_request = false;  // ... and it is ui.command, a person's command: its step keeps the selection
   // Excel's circular reference warning: after an entry (or opening a file) the next settled snapshot is checked; the
   // message shows once per workbook (CheckCircularWarning, each frame)
   bool circ_check = false, circ_warned = false;
@@ -897,6 +916,7 @@ void OpenFind(AppState& s, bool replace);  // Find and Replace (modeless, as Exc
 void FindNextKey(AppState& s);             // Shift+F4: the next match of the last search, without the dialog
 // Go To Special's kinds as commands (Alt+; visible cells, Ctrl+Shift+O notes, Find & Select > Formulas...)
 void SelectSpecial(AppState& s, int kind, int values = 1 | 2 | 4 | 16);
+void SelectRowColumnDifferences(AppState& s, bool rows);  // Ctrl+\ / Ctrl+Shift+| and Go To Special's Row / Column differences
 bool FindOpen();
 bool NoteEditing();
 bool EscClosedPopup();  // this frame's Escape closed a menu or flyout: it closes nothing else (main.cpp)

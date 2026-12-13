@@ -656,6 +656,8 @@ MV ChartToMV(uint32_t sheet, const ChartObj& c) {
   x.Set("perspective", MV::Double(pie3d ? 0 : c.perspective));
   x.Set("depth_percent", MV::Double(c.depth_percent));
   MV ss = MV::Array();
+  // an automatic color reads as the one drawn, the palette's (Excel 16, measured 2026-12-12, finder f29-8 read 0, black)
+  const engine::PaletteScope palette(c.color_scheme);
   for (const auto& se : c.series) {
     MV m = MV::Map();
     m.Set("name", MV::Str(se.name));
@@ -663,6 +665,7 @@ MV ChartToMV(uint32_t sheet, const ChartObj& c) {
     m.Set("x_values", MV::Str(se.x_values));
     m.Set("axis_group", MV::Int(se.axis_group));
     m.Set("color", MV::Int(se.color));
+    m.Set("shown_color", MV::Int(se.color ? se.color : static_cast<int64_t>(engine::ChartPalette(static_cast<size_t>(&se - c.series.data())) & 0xFFFFFFu)));
     m.Set("python_data", MV::Bool(se.python_data));
     m.Set("count", MV::Int(se.data ? static_cast<int64_t>(se.data->y.size()) : 0));
     m.Set("capacity", MV::Int(se.capacity));
@@ -1231,8 +1234,10 @@ MV ShapeToMV(uint32_t sheet, const model::ShapeObj& x) {
 void ApplyShape(model::ShapeObj& x, const MV& p) {
   if (const MV* v = p.Get("name"); v && v->t == MV::T::Str) x.name = v->s;
   if (p.Has("kind")) x.kind = static_cast<model::ShapeKind>(std::clamp<int64_t>(p.GetInt("kind"), 0, 8));
-  if (p.Has("left")) x.left = p.GetDouble("left");
-  if (p.Has("top")) x.top = p.GetDouble("top");
+  // a place before the sheet's corner stops at it: Left = -50, IncrementLeft past it, AddTextbox at -20 (Excel 16,
+  // measured 2026-12-12, finder f31-9: the shape went where nobody could click or scroll to it)
+  if (p.Has("left")) x.left = std::max(0.0, p.GetDouble("left"));
+  if (p.Has("top")) x.top = std::max(0.0, p.GetDouble("top"));
   if (p.Has("width")) x.width = std::max(0.0, p.GetDouble("width"));
   if (p.Has("height")) x.height = std::max(0.0, p.GetDouble("height"));
   if (p.Has("placement")) x.placement = PlacementOf(p.GetInt("placement"));
@@ -1881,7 +1886,11 @@ MV PivotToMV(const Document& d, uint32_t sheet, const model::PivotTable& p) {
     std::string err;
     MV caps = MV::Array();
     int64_t page_rows = 0, header_rows = 0, label_cols = 0, body_cols = 0;
-    if (engine::ReadPivotSource(d.wb(), p, &cache, &err)) {
+    if (const Document::PivotBands* b = d.CachedPivotBands(sheet, p.id); b && b->captions.size() == p.data.size()) {
+      for (const auto& c : b->captions) caps.Push(MV::Str(c));
+      o.Set("cube_fields", StrList(b->cube_names));
+      page_rows = b->page_rows, header_rows = b->header_rows, label_cols = b->label_cols, body_cols = b->body_cols;
+    } else if (engine::ReadPivotSource(d.wb(), p, &cache, &err)) {
       for (size_t i = 0; i < p.data.size(); ++i) caps.Push(MV::Str(engine::PivotDataCaption(p, cache, i)));
       o.Set("cube_fields", StrList(cache.cube_names));
       const engine::PivotReport rep = engine::ComputePivot(p, cache);
@@ -2101,16 +2110,40 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       const MV* props = p.Get("props");
       std::string linked, value, was_linked;
       bool write_linked = false;
+      // a control linked to a locked cell of a protected sheet keeps its value, without an error: the control and its
+      // cell never disagree (Excel 16, measured 2026-12-12, finder f26-13: the check box ticked over a cell that stayed
+      // empty); a new LinkedCell goes through, its cell not written
+      auto locked_link = [&](const std::string& cell) {
+        uint32_t lsid = 0;
+        Rect lr;
+        if (cell.empty() || !ResolveRangeText(d.wb(), sheet, cell, &lsid, &lr)) return false;
+        const model::Sheet* ls = d.S(lsid);
+        return ls && ls->protection->on && !ls->protection->ui_only && d.wb().styles->Get(ls->GetStyle(lr.r0, lr.c0)).locked;
+      };
+      const bool value_kept = props && (props->Has("value") || props->Has("list_index")) && locked_link(c->linked_cell);
       d.UpdateControl(sheet, id, [&](Control& x) {
         was_linked = x.linked_cell;
+        const std::string old_value = x.value;
+        const int old_index = x.list_index;
         if (props) ApplyControl(x, *props);
+        if (value_kept) {
+          x.value = old_value;
+          x.list_index = old_index;
+          return;
+        }
         if (props && (props->Has("value") || props->Has("list_index")) && (!x.linked_cell.empty() || x.form)) {
           write_linked = true;
           linked = x.linked_cell;
           value = x.value;
         }
       });
-      if (write_linked) {
+      bool new_link_locked = false;
+      for (const auto& x : *d.S(sheet)->controls) {
+        if (x.id == id && x.linked_cell != was_linked) new_link_locked = locked_link(x.linked_cell);
+      }
+      if (value_kept || new_link_locked) {
+        // (nothing written)
+      } else if (write_linked) {
         int index = -1;
         for (const auto& x : *d.S(sheet)->controls) {
           if (x.id == id) index = x.list_index;
@@ -2173,6 +2206,8 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
   if (m == "chart.move") {
     const std::string name = p.GetStr("name"), new_name = p.GetStr("new_name");
     const uint32_t to = static_cast<uint32_t>(p.GetInt("to", 0));
+    // no place given: the chart keeps its own (Excel 16, measured 2026-12-12, finder f29-2 put it at 36, 18)
+    const bool has_place = p.Has("left");
     const double left = p.GetDouble("left", 36), top = p.GetDouble("top", 18);
     std::string err;
     MV r = eng.Call([&](Document& d) {
@@ -2183,7 +2218,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         return MV();
       }
       uint32_t nid = 0;
-      const uint32_t dest = d.MoveChart(sheet, c->id, to, new_name, left, top, &nid);
+      const uint32_t dest = d.MoveChart(sheet, c->id, to, new_name, has_place ? left : c->left, has_place ? top : c->top, &nid);
       d.ForeignWrite();
       if (!dest) {
         err = to ? "The chart can't be moved to that sheet" : "That sheet name can't be used: " + new_name;
@@ -2196,7 +2231,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     });
     if (!err.empty()) {
       SetErr(ec, em, "E_APP", err);
-    } else if (to == 0) {  // like Excel: the new chart sheet becomes the active sheet
+    } else {  // like Excel: the chart's new sheet becomes the active sheet, a worksheet too (finder f29-2)
       const uint32_t dest = static_cast<uint32_t>(r.GetInt("sheet"));
       eng.Sync();
       OnUi([dest](AppState& s) {
@@ -2253,8 +2288,15 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       if (!source.empty()) {
         if (ResolveRangeText(s.snap->wb, s.focus_sheet, source, &sid, &rr) && s.snap->Sheet(sid)) BuildSeriesFromRange(s.snap->wb, *s.snap->Sheet(sid), rr, ch.type, &ch, PlotByRows(s.snap->wb, *s.snap->Sheet(sid), {rr}));
       } else if (const model::Sheet* sh = s.FocusSheet(); sh && !sh->chart_sheet) {
-        const Rect region = ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s));
-        BuildSeriesFromRange(s.snap->wb, *sh, region, ch.type, &ch, PlotByRows(s.snap->wb, *sh, {region}));
+        // several areas are the chart's data together, as F11 takes them (Excel 16, measured 2026-12-12, finder f29-7:
+        // A1:A7,E1:E7 plotted the dates alone)
+        const std::vector<Rect> areas = SelAreas(s);
+        if (areas.size() > 1) {
+          BuildSeriesFromAreas(s.snap->wb, *sh, areas, ch.type, &ch, PlotByRows(s.snap->wb, *sh, areas));
+        } else {
+          const Rect region = ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s));
+          BuildSeriesFromRange(s.snap->wb, *sh, region, ch.type, &ch, PlotByRows(s.snap->wb, *sh, {region}));
+        }
       }
       const int32_t idx = index >= 0 ? static_cast<int32_t>(index) : s.snap->wb.IndexOfId(s.focus_sheet);
       const uint32_t id = s.engine->Call([&](Document& d) {
@@ -2321,6 +2363,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       const int64_t index = p.GetInt("index", -1);
       bool ok = true;
       if (m == "chart.set") {
+        // a chart is a locked drawing object: a protected sheet (without Edit objects) refuses its place, size and look
+        // (Excel 16, measured 2026-12-12: Left, Width, HasTitle, ChartType raise; SetSourceData goes through; finder
+        // f26-2 let them all through)
+        if (p.Get("props") && d.RefuseObjects(sheet)) return MV::Bool(false);
         if (const MV* props = p.Get("props")) {
           d.UpdateChart(sheet, id, [&](ChartObj& x) {
             const ChartType old = x.type;
@@ -2605,7 +2651,17 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         d.ForeignWrite();
         return MV::Bool(true);
       }
-      if (const MV* props = p.Get("props")) d.UpdateShape(sheet, id, [&](model::ShapeObj& o) { ApplyShape(o, *props); });
+      if (const MV* props = p.Get("props")) {
+        // a protected sheet lets code show or hide a locked shape, set its macro and its order (a desk's LIVE / HALTED
+        // indicator), and keeps the text of every shape, unlocked ones too: Lock text stays on (Excel 16, measured
+        // 2026-12-12, finders f26-19, f26-20)
+        bool free = props->t == MV::T::Map && !props->m.empty();
+        if (free) {
+          for (const auto& kv : props->m) free = free && (kv.first == "visible" || kv.first == "on_action" || kv.first == "z");
+        }
+        if (props->Has("text") && !x->locked && d.RefuseObjects(sheet)) return MV::Bool(false);
+        d.UpdateShape(sheet, id, [&](model::ShapeObj& o) { ApplyShape(o, *props); }, free);
+      }
       d.ForeignWrite();
       for (const auto& o : *d.S(sheet)->shapes) {
         if (o.id == id) return ShapeToMV(sheet, o);
@@ -2817,22 +2873,20 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       const model::Sheet& sh = *d.S(sheet);
       const engine::PrintLayout L = engine::LayoutPages(sh, *sh.page_setup);
       const auto& manual = rows ? sh.page_setup->row_breaks : sh.page_setup->col_breaks;
-      MV a = MV::Array();
       const auto& segs = rows ? L.row_segs : L.col_segs;
-      for (size_t i = 1; i < segs.size(); ++i) {
-        MV b = MV::Array();
-        b.Push(MV::Int(segs[i].first));
-        b.Push(MV::Bool(std::find(manual.begin(), manual.end(), segs[i].first) != manual.end()));
-        a.Push(std::move(b));
-      }
-      // manual breaks outside the printed range still count (Excel lists them too)
+      // the layout's breaks and the manual ones outside the printed range (Excel lists them too), in the sheet's order
+      // (Excel 16, measured 2026-12-12, finder f28-7 listed the manual ones last)
+      std::vector<std::pair<uint32_t, bool>> all;
+      for (size_t i = 1; i < segs.size(); ++i) all.emplace_back(segs[i].first, std::find(manual.begin(), manual.end(), segs[i].first) != manual.end());
       for (uint32_t mb : manual) {
-        bool listed = false;
-        for (size_t i = 1; i < segs.size(); ++i) listed = listed || segs[i].first == mb;
-        if (listed) continue;
+        if (std::none_of(all.begin(), all.end(), [&](const auto& x) { return x.first == mb; })) all.emplace_back(mb, true);
+      }
+      std::sort(all.begin(), all.end());
+      MV a = MV::Array();
+      for (const auto& [at, is_manual] : all) {
         MV b = MV::Array();
-        b.Push(MV::Int(mb));
-        b.Push(MV::Bool(true));
+        b.Push(MV::Int(at));
+        b.Push(MV::Bool(is_manual));
         a.Push(std::move(b));
       }
       return a;
@@ -2844,12 +2898,18 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     return r;
   }
   if (m == "page.count") {
+    // reading the pages lays the sheet out: its page breaks show afterwards (Excel 16, measured 2026-12-12, finder f28-8)
+    OnUi([sheet](AppState& s) {
+      if (s.snap && s.snap->Sheet(sheet)) s.Win(sheet).page_breaks = true;
+      return MV::Bool(true);
+    });
     return eng.Call([&](Document& d) {
       const model::Sheet* sh = d.S(sheet);
       if (!sh) return MV::Int(0);
       PrintSheetJob j;  // the pages printing makes (with Comments: At end of sheet, the pages of notes)
       j.ps = *sh->page_setup;
       j.layout = engine::LayoutPages(*sh, j.ps);
+      if (!j.ps.has_area) engine::TrimTrailingBlankPages(*sh, &j.layout);  // (a print area set prints whole)
       AddNotesPages(*sh, &j);
       return MV::Int(j.layout.empty ? 0 : static_cast<int64_t>(j.layout.pages.size()));
     });

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/geometry.h"
+#include "formula/parser.h"
 #include "model/sheet.h"
 #include "model/style.h"
 
@@ -39,6 +40,9 @@ std::string AutoLinkAddress(std::string_view text);
 // formatting and data validation (measured through FormatConditions.Add and Validation.Add); INDIRECT's text and a
 // name defined on it are taken
 bool HasStructuredRef(std::string_view formula_text);
+// a 3-D reference (Jan:Feb!$B$2): Excel refuses it in a conditional format's or a validation rule's formula (Excel 16,
+// measured 2026-12-12, finder f32-6)
+bool Has3DRef(std::string_view formula_text, const formula::SheetResolver* sheets);
 
 // Excel's UsedRange: what holds a value, a formula or formats of its own now, a note, a merged cell, a formatted column, a
 // formatted or sized row; it shrinks as cells are cleared (Sheet::used only grows; Excel 16, 26 cases measured 2026-12-01).

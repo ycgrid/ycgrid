@@ -736,6 +736,9 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
               if (map) b.texts.push_back(v.IsNumeric() ? std::string() : CellDisplay(snap, *sh, row, col));  // category maps
             }, vis);
           }
+          // a series whose cells are all hidden (its column hidden) leaves the legend too (Excel 16, measured 2026-12-12,
+          // finder f29-13 kept its entry)
+          b.hidden = vis && b.y.empty();
         }
       }
       b.x.resize(b.y.size());
@@ -1924,6 +1927,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
     } else if (!engine::IsStockType(ct)) {  // (no legend for the price series)
       for (size_t i = 0; i < ns; ++i) {
         if (i < ch.series.size() && (ch.series[i].filtered || ch.series[i].legend_hidden)) continue;  // Chart Filters, a deleted entry
+        if (series[i].hidden) continue;
         const auto& b = series[i];
         const ChartType t = engine::EffectiveSeriesType(ch, i);
         const bool marker = engine::HasMarkers(t) || (i < ch.series.size() && ch.series[i].marker > 0);
@@ -2249,6 +2253,21 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         for (double y : dy[i]) {
           if (std::isfinite(y)) *lo = std::min(*lo, y), *hi = std::max(*hi, y);
         }
+        // the error bars' ends are in the range too (Excel 16, measured 2026-12-12, finder f29-14: bars of +-2 over
+        // 96..106 make 90..110; the top bar was cut off)
+        if (i < ch.series.size() && ch.series[i].err != model::ErrorBarKind::None && !engine::IsStackedType(types[i])) {
+          bool at_mean = false;
+          double mean = 0;
+          std::vector<double> neg, plus;
+          const int cnt = static_cast<int>(dy[i].size());
+          engine::ErrorExtents(ch.series[i], series[i], cnt, &neg, &plus, &at_mean, &mean);
+          for (int k = 0; k < cnt; ++k) {
+            const double y = at_mean ? mean : dy[i][static_cast<size_t>(k)];
+            if (!std::isfinite(y)) continue;
+            if (static_cast<size_t>(k) < plus.size() && std::isfinite(plus[static_cast<size_t>(k)])) *hi = std::max(*hi, y + plus[static_cast<size_t>(k)]);
+            if (static_cast<size_t>(k) < neg.size() && std::isfinite(neg[static_cast<size_t>(k)])) *lo = std::min(*lo, y - neg[static_cast<size_t>(k)]);
+          }
+        }
       }
       return *hi >= *lo;
     };
@@ -2279,6 +2298,9 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         double lo = dlo1 > 0 ? dlo1 : (dhi1 > 0 ? dhi1 / 1000 : 1);
         double hi = dhi1 > lo ? dhi1 : lo * base;
         double k0 = std::floor(std::log(lo) / lb + 1e-9), k1 = std::ceil(std::log(hi) / lb - 1e-9);
+        // values of 1 and more start at 1, as Excel's automatic minimum (Excel 16, measured 2026-12-12, finder f29-4
+        // started at the data's decade, 10 or 1,000)
+        if (k0 > 0) k0 = 0;
         if (k1 <= k0) k1 = k0 + 1;
         p.lo = a.min_auto ? std::pow(base, k0) : std::max(a.min, 1e-300);
         p.hi = a.max_auto ? std::pow(base, k1) : a.max;
@@ -2287,10 +2309,14 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         p.step = base;
       } else {
         double a0 = 0, b0 = 1, step = 1;
+        // one bound fixed: the other is worked out with it, as Excel's (Excel 16, measured 2026-12-12: Maximum 120 over
+        // 94..110 starts at 0; finder f29-3 kept the all-automatic 94)
+        double nlo = a.min_auto ? dlo1 : a.min, nhi = a.max_auto ? dhi1 : a.max;
+        if (!(nhi > nlo)) nlo = dlo1, nhi = dhi1;
         if (pct) {
-          engine::PercentAxis(dlo1, dhi1, &a0, &b0, &step, divisions(across));
+          engine::PercentAxis(nlo, nhi, &a0, &b0, &step, divisions(across));
         } else {
-          engine::NiceAxis(dlo1, dhi1, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
+          engine::NiceAxis(nlo, nhi, &a0, &b0, &step, scatter ? 0.05 : 0.5, divisions(across));
         }
         p.lo = a.min_auto ? a0 : a.min;
         p.hi = a.max_auto ? b0 : a.max;
@@ -6976,6 +7002,13 @@ bool PlotByRows(const model::Workbook& wb, const model::Sheet& sh, std::vector<R
 }
 
 bool BuildSeriesFromAreas(const model::Workbook& wb, const model::Sheet& sh, std::vector<Rect> areas, ChartType type, ChartObj* ch, bool by_rows) {
+  // a table plotted whole leaves its totals row out (Excel 16, measured 2026-12-12, finder f29-12: a Total category with
+  // the column's sum stood beside the data)
+  for (Rect& a : areas) {
+    for (const model::Table& t : *sh.tables) {
+      if (t.totals && a == t.range && t.range.Rows() > 1) a.r1 -= 1;
+    }
+  }
   std::vector<uint32_t> rows, cols;
   if (!ChartBlock(sh, &areas, &rows, &cols)) return false;
   const std::string sheet_ref = core::QuoteSheetName(sh.name) + "!";
@@ -11808,7 +11841,14 @@ void DrawMoveChartDialog(AppState& s) {
     std::string err;
     const uint32_t dest = s.engine->Call([&](Document& d) {
       d.Begin(TR("Move Chart"));
-      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, left, top, &nid);
+      // onto a worksheet the chart keeps its own place (Excel 16, measured 2026-12-12, finder f29-2)
+      double cl = left, ct = top;
+      if (const model::Sheet* from = to ? d.S(o.sheet) : nullptr) {
+        for (const auto& c : *from->charts) {
+          if (c.id == o.id) cl = c.left, ct = c.top;
+        }
+      }
+      const uint32_t r = d.MoveChart(o.sheet, o.id, to, name, cl, ct, &nid);
       d.Commit();
       if (!r) err = to ? TR("The chart couldn't be moved there.") : TR("That sheet name can't be used.");
       return r;

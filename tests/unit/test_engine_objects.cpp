@@ -7,6 +7,7 @@
 #include "test_helpers.h"
 
 #include "engine/engine.h"
+#include "engine/rule_eval.h"
 #include "formula/numfmt.h"
 
 #include <atomic>
@@ -744,4 +745,326 @@ TEST_CASE("feature walk f8-37: cells cut from a table's last row and around it d
   CHECK(t.N("C6") == 5.5);
   CHECK(t.d.MoveCells(sh, yctest::Doc::Range("C6:F7"), sh, 8, 1));
   CHECK(t.N("B9") == 5.5);
+}
+
+TEST_CASE("feature walk f1-23: a column whose formulas stop before the table's last row isn't continued by a new row") {
+  // Excel 16 (measured 2026-12-10): D7 stays empty after ListRows.Add over a table A1:D6 with =A2*2 in D2:D4 only
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[4] = {"a", "b", "c", "d"};
+  for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 3; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, std::to_string(r * 3 + c).c_str());
+    t.d.SetInput(sh, r, 3, ("=A" + std::to_string(r + 1) + "*2").c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, "");
+  REQUIRE(id);
+  CHECK(t.d.GetFormulaA1(sh, 4, 3).empty());  // (no formula made in the empty rows)
+  CHECK(t.d.GetFormulaA1(sh, 5, 3).empty());
+  REQUIRE(t.d.TableInsertRow(sh, id, -1));
+  CHECK(t.d.S(sh)->tables->front().range.r1 == 6);
+  CHECK(t.d.GetFormulaA1(sh, 6, 3).empty());
+}
+
+TEST_CASE("finder f17-1: a fill down into a table's totals row adds data rows and moves the totals row down") {
+  // Excel 16 (measured 2026-12-12): B5:B6 filled to B9 over a totals row in row 7 gives B7:B9 60, 70, 80 as data,
+  // D7:D9 the calculated column, and the totals row in row 10
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[4] = {"Name", "Qty", "Price", "Total"};
+  for (uint32_t c = 0; c < 4; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 5; ++r) {
+    t.d.SetInput(sh, r, 0, ("n" + std::to_string(r)).c_str());
+    t.d.SetInput(sh, r, 1, std::to_string(r * 10).c_str());
+    t.d.SetInput(sh, r, 2, "2");
+    t.d.SetInput(sh, r, 3, ("=B" + std::to_string(r + 1) + "*C" + std::to_string(r + 1)).c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 3}, true, "");
+  REQUIRE(id);
+  REQUIRE(t.d.UpdateTable(sh, id, [](yc::model::Table& x) { x.totals = true; }));
+  REQUIRE(t.d.S(sh)->tables->front().range.r1 == 6);
+  t.d.AutoFill(sh, yctest::Doc::Range("B5:B6"), yctest::Doc::Range("B5:B9"));
+  t.d.Recalc();
+  const auto& tb = t.d.S(sh)->tables->front();
+  CHECK(tb.range.r1 == 9);
+  CHECK(tb.totals);
+  CHECK(t.N("B7") == 60);
+  CHECK(t.N("B9") == 80);
+  CHECK(!t.d.GetFormulaA1(sh, 6, 3).empty());
+}
+
+TEST_CASE("finder f17-2: cells copied out of a table take its look as their own formats") {
+  // Excel 16 (measured 2026-12-12): A1:B3 of a TableStyleMedium2 table copied to F1: F1 bold white on a fill, F2 filled
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[3][2] = {{"Name", "Qty"}, {"a", "1"}, {"b", "2"}};
+  for (uint32_t r = 0; r < 3; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, 2, 1}, true, "TableStyleMedium2"));
+  t.d.Paste(sh, 0, 5, t.d.Copy(sh, Rect{0, 0, 2, 1}));
+  const auto& f1 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 5));
+  CHECK(f1.bold);
+  CHECK(f1.fill_color != 0);
+  const auto& f2 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 5));
+  CHECK(f2.fill_color != 0);
+  // the table keeps its own cells' formats: nothing was written into it
+  CHECK(t.d.S(sh)->GetStyle(0, 0) == 0);
+}
+
+TEST_CASE("finder f17-10: a structured reference without its table's name copied out of the table takes the name") {
+  // Excel 16 (measured by keys 2026-12-12): D7's =SUBTOTAL(109,[Total]) filled to D8 under the table is
+  // =SUBTOTAL(109,Table1[Total])
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[2] = {"Qty", "Total"};
+  for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  for (uint32_t r = 1; r <= 3; ++r) {
+    t.d.SetInput(sh, r, 0, std::to_string(r).c_str());
+    t.d.SetInput(sh, r, 1, std::to_string(r * 10).c_str());
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 3, 1}, true, "");
+  REQUIRE(id);
+  const std::string name = t.d.S(sh)->tables->front().name;
+  REQUIRE(t.d.UpdateTable(sh, id, [](yc::model::Table& x) { x.totals = true; }));
+  t.d.SetInput(sh, 4, 1, "=SUBTOTAL(109,[Total])");
+  REQUIRE(t.d.GetFormulaA1(sh, 4, 1).find("[Total]") != std::string::npos);
+  t.d.Paste(sh, 6, 1, t.d.Copy(sh, Rect::Cell(4, 1)));
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(sh, 6, 1) == "=SUBTOTAL(109," + name + "[Total])");
+  CHECK(t.N("B7") == 60);
+}
+
+TEST_CASE("finder f18-20: =[@Px]*[@Q] copied out of its table takes the table's name and calculates") {
+  // Excel 16 (measured 2026-12-12): the copy reads =T[@Px]*T[@Q]
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* hdr[3] = {"Px", "Q", "V"};
+  for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, 0, c, hdr[c]);
+  t.d.SetInput(sh, 1, 0, "2");
+  t.d.SetInput(sh, 1, 1, "3");
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 1, 2}, true, "");
+  REQUIRE(id);
+  REQUIRE(t.d.RenameTable(sh, id, "T"));
+  t.d.SetInput(sh, 1, 2, "=[@Px]*[@Q]");
+  t.d.Recalc();
+  REQUIRE(t.N("C2") == 6);
+  t.d.Paste(sh, 1, 5, t.d.Copy(sh, Rect::Cell(1, 2)));  // F2, same row, outside the table
+  t.d.Recalc();
+  CHECK(t.d.GetFormulaA1(sh, 1, 5) == "=T[@Px]*T[@Q]");
+  CHECK(t.N("F2") == 6);
+}
+
+TEST_CASE("finder f25-6: INDIRECT of a spill reference text is the spill range") {
+  // Excel 16 (measured 2026-12-12): =SUM(INDIRECT("A1#")) over =SEQUENCE(3) is 6
+  yctest::Doc t;
+  t.Set("A1", "=SEQUENCE(3)");
+  t.Set("C1", "=SUM(INDIRECT(\"A1#\"))");
+  t.Set("C2", "=ROWS(INDIRECT(\"R1C1#\",FALSE))");
+  t.d.Recalc();
+  CHECK(t.V("C1").AsDouble() == 6);
+  CHECK(t.V("C2").AsDouble() == 3);
+}
+
+TEST_CASE("finder f27-1: full-width commas, parentheses and operators in a formula are half-width") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  t.Set("A1", "5");
+  t.Set("B1", "=IF(A1>3\xEF\xBC\x8C\"y\"\xEF\xBC\x8C\"n\")");
+  t.Set("B2", "=SUM\xEF\xBC\x88" "A1\xEF\xBC\x89");
+  t.Set("B3", "=A1\xEF\xBC\x8A" "2");
+  t.d.Recalc();
+  CHECK(t.V("B1").IsString());
+  CHECK(t.N("B2") == 5);
+  CHECK(t.N("B3") == 10);
+}
+
+TEST_CASE("finder f27-15, f27-16: full-width sheet and defined names stay, full-width quotes close their text") {
+  // Excel 16 (measured 2026-12-12)
+  yctest::Doc t;
+  const uint32_t month = t.d.AddSheet("１月");
+  const uint32_t abc = t.d.AddSheet("ＡＢＣ");
+  t.d.SetInput(month, 0, 0, "7");
+  t.d.SetInput(abc, 0, 0, "8");
+  REQUIRE(t.d.AddName("ＰＥ", "=15"));
+  t.Set("A1", "3");
+  t.Set("B1", "='１月'!A1");
+  t.Set("B2", "=ＡＢＣ!A1");
+  t.Set("B3", "=ＰＥ+1");
+  t.Set("B4", "=A1&＂ＡＢ＂");
+  t.Set("B5", "=SUM（Ａ１，ＡＢＣ！Ａ１）");
+  t.d.Recalc();
+  CHECK(t.N("B1") == 7);
+  CHECK(t.N("B2") == 8);
+  CHECK(t.N("B3") == 16);
+  CHECK(t.T("B4") == "3ＡＢ");
+  CHECK(t.F("B4") == "=A1&\"ＡＢ\"");
+  CHECK(t.N("B5") == 11);
+  // a full-width error value is no error value: the formula is refused
+  CHECK_FALSE(t.d.SetInput(t.sheet(), 5, 1, "=＃Ｎ／Ａ"));
+}
+
+TEST_CASE("finder f27-17: a full-width name follows the name rules of its half-width form") {
+  // Excel 16 (measured 2026-12-12): refused as 1A, A1, rc, R1C1, a name with ( ) or ! or %
+  yctest::Doc t;
+  for (const char* bad : {"１Ａ", "Ａ１", "ｒｃ", "Ｒ１Ｃ１", "價格（元）", "股價！", "價％"}) CHECK_FALSE(t.d.AddName(bad, "=1"));
+  CHECK(t.d.AddName("ＰＥ", "=1"));
+  CHECK(t.d.AddName("價格", "=1"));
+}
+
+TEST_CASE("finder f27-7: Chinese dates with a two-digit year and times with the morning or afternoon mark first") {
+  // Excel 16 (measured 2026-12-12)
+  using yc::formula::ParseInput;
+  CHECK(ParseInput("26年1月5日").value.AsDouble() == 46027);
+  CHECK(ParseInput("29年1月5日").value.AsDouble() == 47123);
+  CHECK(ParseInput("30年1月5日").value.AsDouble() == 10963);
+  CHECK(ParseInput("99年1月5日").value.AsDouble() == 36165);
+  CHECK(ParseInput("0年1月5日").value.AsDouble() == 36530);
+  CHECK(ParseInput("2026年1月5日").value.AsDouble() == 46027);
+  CHECK(ParseInput("民國115年1月5日").value.IsString());
+  const auto am = ParseInput("上午9時30分");
+  REQUIRE(am.value.IsNumber());
+  CHECK(std::abs(am.value.AsDouble() - 0.395833) < 1e-6);
+  CHECK(am.format == "上午/下午h\"時\"mm\"分\"");
+  CHECK(std::abs(ParseInput("下午3時30分").value.AsDouble() - 0.645833) < 1e-6);
+  CHECK(ParseInput("25時0分").value.IsString());
+  CHECK(ParseInput("9時60分").value.IsString());
+  CHECK(ParseInput("9時5分").value.IsNumber());
+  yctest::Doc t;
+  t.Set("A1", "=DATEVALUE(\"26年1月5日\")");
+  t.Set("A2", "=TIMEVALUE(\"下午3時30分\")");
+  t.Set("A3", "=TIMEVALUE(\"25時0分\")");
+  t.d.Recalc();
+  CHECK(t.N("A1") == 46027);
+  CHECK(std::abs(t.N("A2") - 0.645833) < 1e-6);
+  CHECK(t.T("A3") == "#VALUE!");
+}
+
+TEST_CASE("finder f27-8: the Chinese morning or afternoon mark before h:mm is no time for TIMEVALUE either") {
+  // Excel 16 (measured 2026-12-12): #VALUE! for all four
+  yctest::Doc t;
+  t.Set("A1", "=TIMEVALUE(\"上午9:30\")");
+  t.Set("A2", "=TIMEVALUE(\"下午3:00\")");
+  t.Set("A3", "=TIMEVALUE(\"2026/1/5 下午 3:00\")");
+  t.Set("A4", "=DATEVALUE(\"2026/1/5 下午 3:00\")");
+  t.d.Recalc();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) CHECK(t.T(a) == "#VALUE!");
+}
+
+TEST_CASE("finder f27-2: DATEVALUE and TIMEVALUE read full-width digits") {
+  // Excel 16 (measured 2026-12-12): 46027 and 9:30
+  yctest::Doc t;
+  t.Set("A1", "=DATEVALUE(\"\xEF\xBC\x92\xEF\xBC\x90\xEF\xBC\x92\xEF\xBC\x96" "/1/5\")");
+  t.Set("A2", "=TIMEVALUE(\"\xEF\xBC\x99" ":30\")");
+  t.d.Recalc();
+  CHECK(t.N("A1") == 46027);
+  CHECK(std::abs(t.N("A2") - 9.5 / 24) < 1e-9);
+}
+
+TEST_CASE("finder f30-3: Extend data range formats extends a format only to a value of the column's kind") {
+  // Excel 16 (measured by keys 2026-12-12): a number under bold names stays plain, a name under them is bold
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) t.Set(a, "AAPL");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A1:A4"), [](yc::model::Style& x) { x.bold = true; });
+  t.Set("A5", "7");
+  t.d.ExtendList(sh, 4, 0);
+  CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(4, 0)).bold);
+  yctest::Doc u;
+  const uint32_t sh2 = u.sheet();
+  for (const char* a : {"A1", "A2", "A3", "A4"}) u.Set(a, "AAPL");
+  u.d.ModifyStyle(sh2, yctest::Doc::Range("A1:A4"), [](yc::model::Style& x) { x.bold = true; });
+  u.Set("A5", "MSFT");
+  u.d.ExtendList(sh2, 4, 0);
+  CHECK(u.d.wb().styles->Get(u.d.S(sh2)->GetStyle(4, 0)).bold);
+}
+
+TEST_CASE("finder f34-2: a rule over whole columns stays whole when rows go in or out") {
+  // Excel 16 (measured 2026-12-12): Columns("B")'s rule is still $B:$B after Rows(1).Insert
+  for (const uint32_t end : {0xFFFFFFFFu}) {  // (Columns("B") sends the end marker)
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    yc::model::DvRule rule;
+    rule.type = yc::model::DvType::WholeNumber;
+    rule.formula1 = "1";
+    rule.formula2 = "9";
+    t.d.SetValidation(sh, yc::core::Rect{0, 1, end, 1}, rule);
+    t.d.InsertRows(sh, 0, 1);
+    REQUIRE(t.d.S(sh)->validations->size() == 1);
+    const yc::core::Rect r = t.d.S(sh)->validations->front().ranges.front();
+    CHECK(r.r0 == 1);
+    CHECK(r.r1 >= yc::core::kMaxRows - 1);
+    t.d.DeleteRows(sh, 4, 2);
+    CHECK(t.d.S(sh)->validations->front().ranges.front().r1 >= yc::core::kMaxRows - 1);
+  }
+}
+
+TEST_CASE("finder f34-9: a list from more than 10,000 cells takes its later items") {
+  // Excel 16 (measured 2026-12-12): S10001 is in the list
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  std::vector<yc::core::Value> col;
+  for (int i = 1; i <= 10005; ++i) col.push_back(yc::core::Value::String("S" + std::to_string(i)));
+  t.d.SetValues(sh, yc::core::Rect{0, 7, 10004, 7}, col);
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::List;
+  rule.formula1 = "=$H$1:$H$10005";
+  rule.ranges = {yc::core::Rect::Cell(0, 0)};
+  std::string msg;
+  CHECK(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "S10001", rule, &msg));
+  CHECK_FALSE(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "S20000", rule, &msg));
+}
+
+TEST_CASE("finder f34-4: a dependent list whose parent cell is empty takes any entry") {
+  // Excel 16 (measured 2026-12-12): =INDIRECT(B1) with B1 empty lets x in
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::List;
+  rule.formula1 = "=INDIRECT($B$1)";
+  rule.ranges = {yc::core::Rect::Cell(0, 0)};
+  std::string msg;
+  CHECK(yc::engine::ValidateInput(t.d.wb(), sh, 0, 0, "x", rule, &msg));
+}
+
+TEST_CASE("finder f34-3: a row inserted at a table's first data row takes the column's rule") {
+  // Excel 16 (measured 2026-12-12): Rows(2).Insert in a table over A1:B4 with a rule on B2:B4 gives B2 the rule
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "k");
+  t.Set("B1", "v");
+  for (const char* a : {"A2", "A3", "A4", "B2", "B3", "B4"}) t.Set(a, "1");
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:B4"), true, "TableStyleMedium2"));
+  yc::model::DvRule rule;
+  rule.type = yc::model::DvType::WholeNumber;
+  rule.formula1 = "1";
+  rule.formula2 = "9";
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B4"), rule);
+  t.d.InsertRows(sh, 1, 1);
+  CHECK(yc::engine::FindValidation(*t.d.S(sh), 1, 1) != nullptr);
+}
+
+TEST_CASE("finders f34-5, f34-6: a validation rule Excel can't hold is refused before it is made") {
+  using yc::model::DvRule;
+  using yc::model::DvType;
+  using yc::model::CmpOp;
+  auto problem = [](DvType type, CmpOp op, const char* f1, const char* f2) {
+    DvRule r;
+    r.type = type;
+    r.op = op;
+    r.formula1 = f1;
+    r.formula2 = f2;
+    return !yc::engine::DvRuleProblem(r).empty();
+  };
+  CHECK(problem(DvType::List, CmpOp::Between, "", ""));
+  CHECK_FALSE(problem(DvType::List, CmpOp::Between, "BUY,SELL", ""));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Between, "", ""));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Between, "abc", "1"));
+  CHECK(problem(DvType::WholeNumber, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::WholeNumber, CmpOp::Greater, "1", ""));
+  CHECK_FALSE(problem(DvType::WholeNumber, CmpOp::Between, "=$H$1", "=$H$2"));
+  CHECK(problem(DvType::TextLength, CmpOp::Greater, "-1", ""));
+  CHECK(problem(DvType::Time, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::Decimal, CmpOp::Greater, "1.5", ""));
+  CHECK_FALSE(problem(DvType::Any, CmpOp::Between, "", ""));
 }

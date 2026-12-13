@@ -244,6 +244,24 @@ TEST_CASE("Flash Fill learns from examples") {
   CHECK(t.T("C3") == "B. LEE");
 }
 
+TEST_CASE("feature walk f3-19: Flash Fill takes a time out of date-times as the value's own text") {
+  // Excel 16 (measured 2026-12-10): 09:30 beside 2026/1/5 9:30 fills 10:15, 13:45, 08:00 (texts)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "2026-01-05 09:30");
+  t.Set("A2", "2026-01-05 10:15");
+  t.Set("A3", "2026-01-06 13:45");
+  t.Set("A4", "2026-01-07 08:00");
+  t.d.ModifyStyle(sh, Rect{0, 0, 3, 0}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("yyyy/m/d h:mm"); });
+  t.d.ModifyStyle(sh, Rect{0, 1, 3, 1}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("@"); });
+  t.Set("B1", "09:30");
+  std::string err;
+  CHECK(t.d.FlashFill(sh, 0, 1, &err) == 3);
+  CHECK(t.T("B2") == "10:15");
+  CHECK(t.T("B3") == "13:45");
+  CHECK(t.T("B4") == "08:00");
+}
+
 TEST_CASE("A condition under a label the list doesn't have is a computed criterion (Excel 16, measured)") {
   // AdvancedFilter in place, DCOUNTA(A1:B6,1,E1:F2) and DSUM(A1:B6,2,E1:F2), measured 2026-12-03 (data_diff seed 903)
   struct Case {
@@ -546,4 +564,90 @@ TEST_CASE("feature walk f8-3: Advanced Filter names its list and criteria, and a
   CHECK(s->rows->IsHidden(2));
   CHECK(s->rows->IsHidden(3));
   CHECK(s->rows->IsHidden(4));
+}
+
+TEST_CASE("finder f18-15: Advanced Filter reads a criterion written as a formula by its value") {
+  // Excel 16 (measured 2026-12-12): ="<"&190 under Close copies the rows under 190
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[4][2] = {{"Sym", "Close"}, {"AAPL", "185.5"}, {"MSFT", "370"}, {"TSMC", "112"}};
+  for (uint32_t r = 0; r < 4; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  t.d.SetInput(sh, 0, 7, "Close");
+  t.d.SetInput(sh, 1, 7, "=\"<\"&190");  // not calculated yet
+  std::string err;
+  REQUIRE(t.d.AdvancedFilter(sh, Rect{0, 0, 3, 1}, sh, yctest::Doc::Range("H1:H2"), true, sh, yctest::Doc::Range("J1"), false, &err));
+  CHECK(t.T("J2") == "AAPL");
+  CHECK(t.T("J3") == "TSMC");
+  CHECK(t.T("J4").empty());
+}
+
+TEST_CASE("finder f22-1: Flash Fill never fills cells under a data validation rule") {
+  // Excel 16 (measured 2026-12-12): FlashFill over a validated column raises and writes nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* a[4] = {"AAPL x", "QQQ y", "RRR z", "TSMC w"};
+  for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r + 1, 0, a[r]);
+  yc::model::DvRule dv;
+  dv.type = yc::model::DvType::List;
+  dv.formula1 = "AAPL,MSFT,TSMC";
+  t.d.SetValidation(sh, yctest::Doc::Range("B2:B7"), dv);
+  t.d.SetInput(sh, 1, 1, "AAPL");
+  std::string err;
+  std::vector<std::pair<uint32_t, std::string>> got;
+  CHECK(t.d.FlashFill(sh, 2, 1, &err, &got, true) == 0);  // no preview
+  CHECK(got.empty());
+  CHECK(t.d.FlashFill(sh, 2, 1, &err) == 0);  // nor a fill
+  CHECK_FALSE(err.empty());
+  CHECK(t.V("B3").IsEmpty());
+}
+
+TEST_CASE("finder f22-8: Flash Fill never fills parameter cells") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* a[4] = {"x5", "x50", "x7", "x9000"};
+  for (uint32_t r = 0; r < 4; ++r) t.d.SetInput(sh, r + 1, 0, a[r]);
+  t.d.SetInput(sh, 1, 1, "5");
+  std::string err;
+  std::vector<std::pair<uint32_t, std::string>> got;
+  REQUIRE(t.d.FlashFill(sh, 2, 1, &err, &got, true) > 0);  // a pattern it fills without the parameters
+  got.clear();
+  for (uint32_t r = 1; r <= 4; ++r) {
+    yc::model::ParameterDef p;
+    p.sheet = sh;
+    p.row = r;
+    p.col = 1;
+    p.name = "p" + std::to_string(r);
+    std::string e;
+    REQUIRE(t.d.SetParameter(p, &e));
+  }
+  CHECK(t.d.FlashFill(sh, 2, 1, &err, &got, true) == 0);
+  CHECK(got.empty());
+}
+
+TEST_CASE("finder f23-9: rows, columns and cells shifted through a data table are refused") {
+  // Excel 16 (measured 2026-12-12): "Cannot change part of a data table"
+  auto made = [](yctest::Doc& t) {
+    t.Set("B2", "3");
+    t.Set("F1", "=B2*2");
+    t.Set("E2", "1");
+    t.Set("E3", "2");
+    t.Set("E4", "3");
+    std::string err;
+    const yc::core::CellPos in{1, 1};
+    REQUIRE(t.d.AddDataTable(t.sheet(), yctest::Doc::Range("E1:F4"), nullptr, &in, &err));
+  };
+  {
+    yctest::Doc t;
+    made(t);
+    t.d.InsertRows(t.sheet(), 1, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.DeleteRows(t.sheet(), 2, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.InsertCols(t.sheet(), 5, 1);
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E1:F4"));
+    t.d.InsertRows(t.sheet(), 0, 1);  // above it: it moves
+    CHECK(t.d.S(t.sheet())->data_tables->front().rect == yctest::Doc::Range("E2:F5"));
+  }
 }

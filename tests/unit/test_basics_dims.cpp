@@ -1679,3 +1679,64 @@ TEST_CASE("The used range takes a hidden or sized row above the cells as well as
     CHECK(u == yctest::Doc::Range(how == 2 ? "A2:D6" : "A1:D3"));
   }
 }
+
+TEST_CASE("finder f21-2: rows of many runs deleted together are the rows deleted one run at a time") {
+  using yc::core::Rect;
+  auto build = [](yctest::Doc& t) {
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 300; ++r) {
+      t.d.SetValue(sh, r, 0, yc::core::Value::Number(r), yc::engine::kSrcPython);
+      t.d.SetValue(sh, r, 2, yc::core::Value::String("s" + std::to_string(r)), yc::engine::kSrcPython);
+      if (r % 7 == 0) t.d.ModifyStyle(sh, Rect::Cell(r, 1), [](yc::model::Style& s) { s.bold = true; });
+    }
+    t.d.SetValue(sh, 600, 5, yc::core::Value::Number(1), yc::engine::kSrcPython);
+    return sh;
+  };
+  const std::vector<Rect> runs{Rect{10, 0, 12, 16383}, Rect{50, 0, 50, 16383}, Rect{100, 0, 149, 16383}, Rect{290, 0, 299, 16383}};
+  yctest::Doc a, b;
+  const uint32_t sa = build(a), sb = build(b);
+  a.d.DeleteRowRuns(sa, runs);
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) b.d.DeleteRows(sb, it->r0, static_cast<uint32_t>(it->Rows()));
+  for (uint32_t r = 0; r < 700; ++r) {
+    for (uint32_t c = 0; c < 6; ++c) {
+      INFO(r << "," << c);
+      CHECK(a.d.S(sa)->GetValue(r, c) == b.d.S(sb)->GetValue(r, c));
+      CHECK(a.d.wb().styles->Get(a.d.S(sa)->GetStyle(r, c)).bold == b.d.wb().styles->Get(b.d.S(sb)->GetStyle(r, c)).bold);
+    }
+  }
+  CHECK(a.N("A11") == 13);
+  // with a formula on the moving rows the runs go one at a time, the same way
+  yctest::Doc f;
+  const uint32_t sf = build(f);
+  f.Set("D200", "=A200*2");
+  f.d.DeleteRowRuns(sf, runs);
+  CHECK(f.N("D146") == 398);
+  // the rows a filter hid follow, as one run at a time
+  yctest::Doc h, k;
+  const uint32_t sh = build(h), sk = build(k);
+  for (auto* p : {&h, &k}) {
+    p->d.SetAutoFilter(p->sheet(), Rect{0, 0, 299, 2});
+    yc::model::FilterColumn fc;
+    fc.field = 0;
+    fc.kind = 2;
+    fc.crit1 = "<120";
+    p->d.SetFilterColumn(p->sheet(), fc);
+  }
+  REQUIRE_FALSE(h.d.S(sh)->autofilter->hidden.empty());
+  h.d.DeleteRowRuns(sh, runs);
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) k.d.DeleteRows(sk, it->r0, static_cast<uint32_t>(it->Rows()));
+  CHECK(h.d.S(sh)->autofilter->hidden == k.d.S(sk)->autofilter->hidden);
+  for (uint32_t r = 0; r < 700; ++r) CHECK(h.d.S(sh)->rows->IsHidden(r) == k.d.S(sk)->rows->IsHidden(r));
+}
+
+TEST_CASE("finder f36-3: lines hidden, then grouped, make a closed group; lines grouped while shown an open one") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  // rows 3:4 hidden by hand, then grouped: the summary row 5 is collapsed (Excel 16, measured 2026-12-12)
+  t.d.HideRows(sh, 2, 3, true);
+  t.d.GroupOutline(sh, true, 2, 3, true);
+  CHECK(t.d.S(sh)->rows->IsCollapsed(4));
+  // rows 8:9 grouped while shown: open (what hiding lines later does is replayed by tests.test_excel_lines)
+  t.d.GroupOutline(sh, true, 7, 8, true);
+  CHECK_FALSE(t.d.S(sh)->rows->IsCollapsed(9));
+}

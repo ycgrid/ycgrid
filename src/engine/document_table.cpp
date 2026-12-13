@@ -623,6 +623,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     if (error) *error = why;
     return false;
   }
+  const std::vector<ChartTableTie> chart_ties = ChartTableTies(sheet);  // (finder f23-5: a smaller table kept the chart's rows)
   const Rect old = t->range;
   const Table before = *t;
   NoteStructural();
@@ -702,7 +703,10 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
         }
       }
       for (uint32_t c = std::max(nd.c0, od.c0); c <= std::min(nd.c1, od.c1); ++c) {
-        const int64_t from = CalculatedRow(*S(sheet), c, od.r0, od.r1);
+        // (a column with empty data cells isn't a calculated column: finder / feature walk f1-23, as TableInsertRow)
+        bool gaps = false;
+        for (uint32_t r = od.r0; r <= od.r1 && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+        const int64_t from = gaps ? -1 : CalculatedRow(*S(sheet), c, od.r0, od.r1);
         if (from < 0) continue;
         const ClipData one = Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c));
         for (uint32_t r = od.r1 + 1; r <= nd.r1; ++r) {
@@ -719,6 +723,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
       GrowRangesWithTable(sheet, old.r0, old_last, new_last, std::max(old.c0, rect.c0), std::min(old.c1, rect.c1), old.r0 + (before.header ? 1 : 0));
     }
   }
+  FollowChartTableTies(chart_ties);
   RebuildAll();
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
@@ -1189,7 +1194,15 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
         run = 1, style = st, run_end = rr;
       }
     }
-    if (run >= 3 && style != 0) Paste(sheet, r, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(run_end), c)), PasteMode::Formats);
+    // and only to a value of the kind the run holds: a number or TRUE under bold names, a text under percents stays plain
+    // (Excel 16, measured by keys 2026-12-12, finder f30-3: 8 of 20 such entries took the format)
+    auto value_kind = [&](uint32_t rr) {
+      const core::Value& v = s->GetValue(rr, c);
+      return v.IsNumeric() ? 1 : v.IsString() ? 2 : v.IsBool() ? 3 : v.IsError() ? 4 : 0;
+    };
+    if (run >= 3 && style != 0 && value_kind(r) == value_kind(static_cast<uint32_t>(run_end))) {
+      Paste(sheet, r, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(run_end), c)), PasteMode::Formats);
+    }
   }
   // the formulas of the row above, into the row's empty cells, also in columns past empty ones (D2:D6, E2:E6 or
   // H2:H6 =B2*2 beside B2:B6 take B7's formula: measured as above); `used` bounds the walk
@@ -1218,6 +1231,13 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     bool ready = true;
     formula::Node probe = f->root;
     formula::ForEachRef(probe, [&](formula::RefSpec& ref) {
+      // a relative reference to another row (a running total =E6+B7, a previous price =C6) isn't extended (Excel 16,
+      // measured by keys 2026-12-12; finder f17-17 wrote =E6+B7 under the list)
+      if (ready && ref.HasCells() && ref.sheet < 0 && !ref.whole_cols &&
+          ((!ref.r0.abs && ref.r0.v != 0) || (ref.is_range && !ref.r1.abs && ref.r1.v != 0))) {
+        ready = false;
+        return;
+      }
       if (!ready || !ref.HasCells() || ref.sheet >= 0 || ref.whole_cols || ref.whole_rows || ref.r0.abs || ref.r0.v != 0) return;
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;
@@ -1272,12 +1292,26 @@ void Document::GrowDeferredTables() {
   deferred_calc_.clear();
   std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
-  const std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
+  std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
   deferred_totals_.clear();
+  // the formulas one action wrote along a row under a table (AutoSum over C7:D7) make the totals row together: taken one
+  // by one, each saw the other in its row and none made it
+  for (size_t i = 0; i < totals.size(); ++i) {
+    for (size_t j = i + 1; j < totals.size();) {
+      if (totals[j].first == totals[i].first && totals[j].second.r0 == totals[i].second.r0 && totals[j].second.r1 == totals[i].second.r1) {
+        totals[i].second = totals[i].second.Union(totals[j].second);
+        totals.erase(totals.begin() + static_cast<std::ptrdiff_t>(j));
+      } else {
+        ++j;
+      }
+    }
+  }
   // a formula Ctrl+Entered into the one cell under a table makes its totals row, as Enter does: the fill over that
   // cell noted the same write as data, which grew the table by a data row first and filled its calculated columns
   // there (Excel 16, measured by keys: =A1*2 Ctrl+Entered in A7 under A1:D6 leaves D7 empty, key case 5608)
-  std::erase_if(list, [&](const auto& g) { return std::find(totals.begin(), totals.end(), g) != totals.end(); });
+  std::erase_if(list, [&](const auto& g) {
+    return std::any_of(totals.begin(), totals.end(), [&](const auto& tt) { return tt.first == g.first && tt.second.Contains(g.second); });
+  });
   if (!list.empty()) GrowTables(list);
   if (!totals.empty()) {
     Begin(TR("Table AutoExpansion"));
@@ -1360,16 +1394,18 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
       // never over what a table can't hold: another table's header in that row made two tables overlap
       // (doc_fuzz --xlsx seed 24004181633), as the growth as data asks too
       if (!TableCantHold(sheet, Rect{t.range.r0, t.range.c0, w.r0, t.range.c1}, t.id).empty()) return;
-      // nor over a row that holds something besides the formula, as a growth as data doesn't (measured for data)
-      bool other = false;
-      for (uint32_t cc = t.range.c0; cc <= t.range.c1 && !other; ++cc) other = !w.Contains(w.r0, cc) && !s->IsEmptyCell(w.r0, cc);
-      if (other) break;
       // a step of its own after the entry's, as a growth: the first Ctrl+Z takes the totals row back and keeps the formula
-      // as a plain cell (Excel 16, measured by keys 2026-12-10; feature walk f5-14: one Ctrl+Z took the typing too)
+      // as a plain cell (Excel 16, measured by keys 2026-12-10; feature walk f5-14: one Ctrl+Z took the typing too).
+      // Noted before the row is asked about: the action's other writes along it (AutoSum over C7:D7) are its own, and
+      // they join this one when the growth is made
       if (defer_table_growth) {
         if (deferred_totals_.size() < 4096) deferred_totals_.emplace_back(sheet, w);
         return;
       }
+      // nor over a row that holds something besides the formula, as a growth as data doesn't (measured for data)
+      bool other = false;
+      for (uint32_t cc = t.range.c0; cc <= t.range.c1 && !other; ++cc) other = !w.Contains(w.r0, cc) && !s->IsEmptyCell(w.r0, cc);
+      if (other) break;
       const Rect old = t.range;
       NoteStructural();
       Table* mt = MutTable(sheet, t.id);
@@ -1384,6 +1420,29 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           const uint32_t own = ms->GetStyle(w.r0, c);
           const uint32_t with = SharedColumnStyle(*ms, wb_.styles.mut(), c, d0, old.r1, own);
           if (with != own) ms->ShowStyle(w.r0, c, with);
+        }
+      }
+      // in its own totals row a formula names the table's columns without the table (=SUBTOTAL(109,[Qty])), as Excel
+      // writes it; written while the row waited outside the table it named the table (finder f17-33)
+      const std::string own_name = mt->name;
+      for (uint32_t c = w.c0; c <= w.c1; ++c) {
+        const uint32_t fid = S(sheet)->GetFormula(w.r0, c);
+        const formula::CompiledFormula* f = fid ? Formula(fid) : nullptr;
+        if (!f || f->key.find("T'") == std::string::npos) continue;
+        formula::Node root = f->root;
+        bool changed = false;
+        ForEachStructRef(root, [&](formula::Node& n) {
+          const uint8_t items = static_cast<uint8_t>(n.op);
+          const bool one_column = n.kids.size() >= 2 && !n.kids[0].str.empty() && n.kids[1].str.empty() && (items == 0 || items == 16);
+          if (one_column && !n.str.empty() && IEq(n.str, own_name)) {
+            n.str.clear();
+            changed = true;
+          }
+        });
+        if (changed) {
+          const uint32_t nid = InternFormula(std::move(root));
+          M(sheet)->SetFormula(w.r0, c, nid);
+          RegisterFormulaCell(sheet, w.r0, c, nid);
         }
       }
       RebuildAll();
@@ -1680,12 +1739,22 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   }
   if (!fill || no_calculated_fill) return;
   const Sheet* s = S(sheet);
+  // a cell that holds no formula (any more) makes no calculated column: Ctrl+Enter from a hidden active cell puts its
+  // old value back after the fill, and the column was filled with that value (finder f17-30: Excel 16 writes the formula
+  // into the shown rows and leaves the hidden one)
+  if (!s->GetFormula(r, c)) return;
   Rect d = t->Data();
   d.r1 = std::min(d.r1, s->row_limit - 1);  // a table kept to the end marker: the sheet's rows
   if (r < d.r0 || r > d.r1 || d.Rows() < 2) return;
   bool empty = true;
   for (uint32_t rr = d.r0; rr <= d.r1 && empty; ++rr) empty = rr == r || s->IsEmptyCell(rr, c);
   if (!empty && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
+  // a column whose formula lost a reference (#REF! after its column was deleted) is no calculated column any more: a
+  // formula typed into one of its cells stays there (Excel 16, measured by keys 2026-12-12, finder f30-11 filled it down)
+  if (!empty) {
+    const uint32_t other = r == d.r0 ? d.r0 + 1 : d.r0;
+    if (const formula::CompiledFormula* of = Formula(s->GetFormula(other, c)); of && formula::ToA1(of->root, core::CellPos{other, c}, this).find("#REF!") != std::string::npos) return;
+  }
   // a formula whose references fall off the sheet in some row of the column doesn't fill it (Excel 16, measured
   // 2026-11-28: =C1 written in D6 or D3, =SUM(C2:C4) in D4 leave the column; =C3+C2 in D3 fills it): filled, the first
   // rows showed #REF!
@@ -1699,6 +1768,13 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   // one paste of the column, the cell's formula in every row (a formula is kept relative to its cell, so the copies are
   // the same formula moved): a paste a row over a table on whole columns made a change record each, and the fuzzer's
   // table of a million rows reached 49 GB (doc_fuzz --wide)
+  // every row holds the formula already (Ctrl+Enter wrote it over the whole column): nothing to fill, and no empty
+  // Calculated Column step after the entry's (Excel 16, measured by keys 2026-12-12, finder f30-7)
+  if (const uint32_t fid0 = s->GetFormula(r, c)) {
+    bool all = true;
+    for (uint32_t rr = d.r0; rr <= d.r1 && all; ++rr) all = s->GetFormula(rr, c) == fid0;
+    if (all) return;
+  }
   const ClipData one = Copy(sheet, Rect::Cell(r, c));
   if (one.cells.size() != 1) return;
   ClipData col;
@@ -1708,6 +1784,12 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   col.src = Rect{d.r0, c, d.r1, c};
   col.cells.assign(col.rows, one.cells[0]);
   Paste(sheet, d.r0, c, col, PasteMode::Formulas);
+  // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
+  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General)
+  if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
+    const uint32_t nf = wb_.styles->Get(fs->GetStyle(r, c)).numfmt;
+    if (nf != 0) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+  }
 }
 
 }  // namespace yc::engine
@@ -1743,7 +1825,11 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   if (t3 && at > t3->Data().r0) {
     for (uint32_t c = t3->range.c0; c <= t3->range.c1; ++c) {
       const Rect body = t3->Data();  // (the new row, empty, counted among them)
-      const int64_t from = S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
+      // a column with empty data cells isn't a calculated column (Excel 16, measured 2026-12-10, feature walk f1-23: a
+      // formula in D2:D4 of a table A1:D6 leaves the new row's D empty; with every row holding it the row gets it)
+      bool gaps = false;
+      for (uint32_t r = body.r0; r < at && !gaps; ++r) gaps = S(sheet)->IsEmptyCell(r, c);
+      const int64_t from = gaps ? -1 : S(sheet)->GetFormula(at - 1, c) && body.Rows() <= 2 ? at - 1 : CalculatedRow(*S(sheet), c, body.r0, at - 1);
       if (from >= 0) Paste(sheet, at, c, Copy(sheet, Rect::Cell(static_cast<uint32_t>(from), c)), PasteMode::Formulas);
     }
   } else if (t3 && at == t3->Data().r0) {

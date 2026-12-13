@@ -677,7 +677,7 @@ TEST_CASE("manual calculation: an entered formula is computed, its dependents wa
   CHECK_FALSE(t.d.has_pending());
 }
 
-TEST_CASE("manual calculation: pasted, filled and array formulas are computed as they are entered") {
+TEST_CASE("manual calculation: typed and array formulas are computed as they are entered, pasted and filled ones at F9") {
   yctest::Doc t;
   t.d.auto_calc = false;
   auto input = [&](uint32_t r, uint32_t c, const char* text) { t.d.SetInput(t.sheet(), r, c, text); };
@@ -687,11 +687,14 @@ TEST_CASE("manual calculation: pasted, filled and array formulas are computed as
   input(0, 1, "=A1*2");   // B1
   t.d.CalcEntered();
   CHECK(t.N("B1") == 10);
-  // Ctrl+Enter / paste / fill down all go through Paste: the copied value must not stay as the shown value
+  // a paste and Fill Down show the value copied until F9 (Excel 16, measured 2026-12-10, finder f13-2)
   const auto clip = t.d.Copy(t.sheet(), Rect::Cell(0, 1));
   t.d.Paste(t.sheet(), 1, 1, clip);
   t.d.FillDown(t.sheet(), Rect{1, 1, 2, 1});
   t.d.CalcEntered();
+  CHECK(t.N("B2") == 10);
+  CHECK(t.N("B3") == 10);
+  t.d.Recalc();
   CHECK(t.N("B2") == 14);
   CHECK(t.N("B3") == 18);
   // Ctrl+Shift+Enter
@@ -809,4 +812,100 @@ TEST_CASE("CurrentRegion takes a merged cell that holds something whole (Excel 1
       CHECK(yc::engine::CurrentRegion(*t.d.S(sh), p.row, p.col) == yctest::Doc::Range(want));
     }
   }
+}
+
+TEST_CASE("finders f19-7, f19-8: a topic keeps a value pushed before any cell used it, and a protected sheet updates") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.UpdateTopic("QUOTE|QB1", yc::core::Value::Number(600));  // nothing uses it yet
+  t.d.BindTopics(sh, yc::core::Rect::Cell(0, 2), {"QUOTE|QB1"});
+  CHECK(t.N("C1") == 600);
+  // a protected sheet: the bound locked cell still takes the pushed values
+  yc::model::SheetProtection pr;
+  pr.on = true;
+  REQUIRE(t.d.ProtectSheet(sh, pr, ""));
+  t.d.UpdateTopic("QUOTE|QB1", yc::core::Value::Number(610));
+  CHECK(t.N("C1") == 610);
+}
+
+TEST_CASE("finder f19-6: bound cells move with inserted and deleted rows, sorts and cuts, and Undo puts them back") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "AAPL");
+  t.Set("A3", "MSFT");
+  t.Set("A4", "TSMC");
+  t.d.BindTopics(sh, yc::core::Rect{1, 1, 3, 1}, {"AAPL.bid", "MSFT.bid", "TSMC.bid"});
+  t.d.UpdateTopic("AAPL.bid", yc::core::Value::Number(185));
+  t.d.UpdateTopic("MSFT.bid", yc::core::Value::Number(370));
+  t.d.UpdateTopic("TSMC.bid", yc::core::Value::Number(112));
+  const size_t depth = t.d.UndoDepth();
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 2, 1);  // a row above MSFT
+  t.d.Commit();
+  t.Set("A3", "NVDA");
+  t.d.UpdateTopic("MSFT.bid", yc::core::Value::Number(371));
+  t.d.UpdateTopic("TSMC.bid", yc::core::Value::Number(113));
+  CHECK(t.N("B4") == 371);  // beside MSFT, now in row 4
+  CHECK(t.N("B5") == 113);
+  CHECK(t.V("B3").IsEmpty());
+  // Undo of the inserted row and the typing: the bindings are back beside their symbols
+  while (t.d.UndoDepth() > depth) t.d.Undo();
+  t.d.UpdateTopic("MSFT.bid", yc::core::Value::Number(372));
+  CHECK(t.T("A3") == "MSFT");
+  CHECK(t.N("B3") == 372);
+  // a sort of the rows takes the bindings with them
+  t.d.Sort(sh, yc::core::Rect{1, 0, 3, 1}, {yc::engine::SortKey{0, true}}, false);  // Z to A: TSMC, MSFT, AAPL
+  t.d.UpdateTopic("AAPL.bid", yc::core::Value::Number(190));
+  CHECK(t.T("A4") == "AAPL");
+  CHECK(t.N("B4") == 190);
+}
+
+TEST_CASE("finder f21-1: a ticking topic doesn't empty the undo list; Undo of deleted rows keeps the latest price") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 5; ++r) t.Set(("A" + std::to_string(r)).c_str(), std::to_string(r * 10).c_str());
+  t.d.BindTopics(sh, yc::core::Rect::Cell(0, 5), {"TW.2330"});  // F1
+  t.d.UpdateTopic("TW.2330", yc::core::Value::Number(600));
+  t.d.Begin("Delete Rows");
+  t.d.DeleteRows(sh, 2, 2);  // rows 3:4
+  t.d.Commit();
+  const size_t depth = t.d.UndoDepth();
+  REQUIRE(depth > 0);
+  t.d.UpdateTopic("TW.2330", yc::core::Value::Number(601));  // a tick after the step
+  CHECK(t.d.UndoDepth() == depth);
+  REQUIRE(t.d.Undo());
+  CHECK(t.N("A3") == 30);  // the rows are back
+  CHECK(t.N("F1") == 601);  // with the latest price
+}
+
+TEST_CASE("finder f21-5: the undo list keeps a budget of cells, dropping its oldest steps") {
+  yctest::Doc t;
+  t.d.undo_cell_budget = 2500;
+  for (int i = 0; i < 5; ++i) {
+    t.d.Begin("Fill");
+    std::vector<yc::core::Value> v(1000, yc::core::Value::Number(i));
+    t.d.SetValues(t.sheet(), yc::core::Rect{0, 0, 999, 0}, v, yc::engine::kSrcUser);
+    t.d.Commit();
+  }
+  CHECK(t.d.UndoDepth() == 2);  // two steps of 1,000 cells fit in 2,500
+  t.d.Undo();
+  CHECK(t.V("A1").AsDouble() == 3);
+}
+
+TEST_CASE("finder f21-7: =QUOTE cells keep ticking after rows move them") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "=QUOTE(\"TW.A\")");
+  t.Set("B3", "=QUOTE(\"TW.B\")");
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|TW.A", yc::core::Value::Number(1));
+  t.d.UpdateTopic("QUOTE|TW.B", yc::core::Value::Number(2));
+  t.d.Recalc();
+  t.d.InsertRows(sh, 0, 1);  // both move down a row
+  t.d.Recalc();
+  t.d.UpdateTopic("QUOTE|TW.B", yc::core::Value::Number(5));
+  t.d.UpdateTopic("QUOTE|TW.A", yc::core::Value::Number(4));
+  t.d.Recalc();
+  CHECK(t.N("B3") == 4);
+  CHECK(t.N("B4") == 5);
 }

@@ -823,6 +823,30 @@ TEST_CASE("feature walk f3-21: Filter by Color takes the color a conditional for
   CHECK(s->rows->IsHidden(6));
 }
 
+TEST_CASE("feature walk f3-21: Sort by Color takes the color a conditional format shows") {
+  // Excel 16 (measured 2026-12-10): a rule's red fill over 8 and 9, sorted by red on top, puts 8 and 9 first
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[6] = {"3", "8", "1", "9", "6", "2"};
+  for (uint32_t r = 0; r < 6; ++r) t.d.SetInput(sh, r, 0, vals[r]);
+  yc::model::CfRule cf;
+  cf.type = yc::model::CfType::CellValue;
+  cf.op = yc::model::CmpOp::Greater;
+  cf.formula1 = "7";
+  cf.ranges = {Rect{0, 0, 5, 0}};
+  cf.fmt.fill_color = 0xFFFF0000;
+  cf.fmt.has_fill = true;
+  t.d.AddCondFormat(sh, cf);
+  yc::engine::SortKey k;
+  k.col = 0;
+  k.sort_on = 1;
+  k.color = 0xFFFF0000;
+  t.d.Sort(sh, Rect{0, 0, 5, 0}, {k}, false);
+  CHECK(t.N("A1") == 8);
+  CHECK(t.N("A2") == 9);
+  CHECK(t.N("A3") == 3);
+}
+
 TEST_CASE("feature walk f3-12: a trend fill leaves a blank seed out of the fit and fills the whole line") {
   // Excel 16 (measured 2026-12-10): 1, blank, 3 over A1:A8 is 1 ... 8 (linear), 1, 1.732, 3 ... (growth); -1, 2 by
   // growth keeps them and empties the rest
@@ -1016,4 +1040,68 @@ TEST_CASE("feature walk f4-3: a border a paste brings takes the place of the lin
   CHECK(b2.border[yc::model::kTop].style == yc::model::LineStyle::Double);
   const auto& a1 = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, 0));
   CHECK(a1.border[yc::model::kBottom].style == yc::model::LineStyle::Thin);
+}
+
+TEST_CASE("finder f18-2: Subtotal takes labels that differ by spaces before or after them as one group") {
+  // Excel 16 (measured 2026-12-12): AAPL, "AAPL " are one group; MSFT, " MSFT", msft another
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* rows[6][2] = {{"Sym", "Vol"}, {"AAPL", "1"}, {"AAPL ", "2"}, {"MSFT", "3"}, {" MSFT", "4"}, {"msft", "5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 2; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 1}, 0, 9, {1}, true, false, true, &err));
+  CHECK(t.d.GetFormulaA1(sh, 3, 1) == "=SUBTOTAL(9,B2:B3)");
+  CHECK(t.d.GetFormulaA1(sh, 7, 1) == "=SUBTOTAL(9,B5:B7)");
+  CHECK(t.d.GetFormulaA1(sh, 8, 1) == "=SUBTOTAL(9,B2:B7)");
+}
+
+TEST_CASE("finder f18-16: Replace with nothing to find fills the range's empty cells inside the used range") {
+  // Excel 16 (measured 2026-12-12): A3 and A5 become 0; A7, past the used range, stays empty
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[6] = {"Vol", "100", "", "200", "", "300"};
+  for (uint32_t r = 0; r < 6; ++r) {
+    if (*vals[r]) t.d.SetInput(sh, r, 0, vals[r]);
+  }
+  CHECK(t.d.Replace(sh, yctest::Doc::Range("A1:A8"), "", "0", false, true) == 2);
+  CHECK(t.N("A3") == 0);
+  CHECK(t.V("A3").IsNumeric());
+  CHECK(t.N("A5") == 0);
+  CHECK(t.V("A7").IsEmpty());
+}
+
+TEST_CASE("finder f19-1: a filter by values takes * and ? in its values as wildcards") {
+  // Excel 16 (measured 2026-12-12): A* among the values shows AAPL and AMZN
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* vals[5] = {"Sym", "AAPL", "MSFT", "AMZN", "TSMC"};
+  for (uint32_t r = 0; r < 5; ++r) t.d.SetInput(sh, r, 0, vals[r]);
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 4, 0}));
+  yc::model::FilterColumn fc;
+  fc.field = 0;
+  fc.kind = 1;
+  fc.values = {"A*", "TSMC"};
+  t.d.SetFilterColumn(sh, fc);
+  const auto* s = t.d.S(sh);
+  CHECK_FALSE(s->rows->IsHidden(1));
+  CHECK(s->rows->IsHidden(2));
+  CHECK_FALSE(s->rows->IsHidden(3));
+  CHECK_FALSE(s->rows->IsHidden(4));
+}
+
+TEST_CASE("finder f19-15: Text to Columns reads Taiwan's era dates") {
+  // Excel 16 (measured 2026-12-12): FieldInfo Array(1, xlEMDFormat)
+  yctest::Doc t;
+  t.d.SetValue(t.sheet(), 0, 0, yc::core::Value::String("115/01/05"));
+  t.d.SetValue(t.sheet(), 1, 0, yc::core::Value::String("99/12/31"));
+  t.d.SetValue(t.sheet(), 2, 0, yc::core::Value::String("112/2/29"));
+  yc::engine::TextToColumnsOptions o;
+  o.tab = true;
+  o.types = {10};
+  t.d.TextToColumns(t.sheet(), yctest::Doc::Range("A1:A3"), 0, 0, o);
+  CHECK(t.V("A1").AsDouble() == 46027);
+  CHECK(t.V("A2").AsDouble() == 40543);
+  CHECK(t.V("A3").IsString());
 }

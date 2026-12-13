@@ -7,6 +7,52 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+Feature by feature against Excel 16 again: every area people use (tables, filters, sorts, fills, PivotTables, charts,
+validation, conditional formats, protection, printing, the Chinese UI) was walked by hand and by script, about 400
+differences were measured and fixed, and the rare ones are recorded under "Not planned" in
+[docs/excel-parity-backlog.md](docs/excel-parity-backlog.md) with their reasons.
+
+### Changed
+- Manual calculation shows a pasted or filled formula's copied value until F9, as Excel does; a typed formula is
+  still calculated as it is entered.
+- `Application.Windows.Count` is the workbook's windows (New Window adds one), and `ActiveWindow.Close` on a second
+  window closes that window only.
+- `Evaluate` of an address, a name or a formula that gives a reference (`OFFSET`, `INDEX`, `INDIRECT`) is the Range.
+- `ChartGroups` and `Axes` are collections with `Count`, as macros use them; `SeriesCollection.Add` takes `Rowcol`,
+  `SeriesLabels` and `CategoryLabels` and makes a series for each column or row.
+- `Validation.Add` and the Data Validation dialog refuse the rules Excel refuses (an empty list source, a limit that
+  isn't a number, a whole-number limit with a fraction, a negative length, a time of a day or more), and conditional
+  formats and validation refuse 3-D references.
+
+### Fixed
+- Charts and shapes move and size with whole rows and columns inserted or deleted; a hidden column's series leaves
+  the legend; `Series.Values` and `Points.Count` leave hidden rows out; an axis with one bound fixed works out the other;
+  the members recorded macros use to color series, points, gridlines and trendlines run.
+- `Print_Area` is the sheet's name for its print area (`Range("Print_Area")`, `=ROWS(Print_Area)`, `Names`); an empty
+  sheet exports to PDF; Rows to repeat at top takes a click on a row header.
+- PivotTables: GETPIVOTDATA reads Show Values As from the report; Difference From over an empty base, % of parent
+  totals, number groups and a date page field picked by its name follow Excel; Show Values As sets the field's format.
+- Tables: AutoSum under a table makes its totals row an undo step of its own; Ctrl+Enter from a hidden active cell of
+  a filtered table writes the formula; Filter (Ctrl+Shift+L) on a filtered table shows every row and brings the
+  buttons back; Clear in a table clears its own filter.
+- Validation keeps its relative formulas over part of a rule and over several areas, rows inserted at a table's top
+  take its rules, a dependent list with an empty parent takes any entry, and lists longer than 10,000 items work.
+- Sort by Color and Filter by Color see the colors conditional formats show; Flash Fill takes the time out of
+  date-times; Unhide Rows leaves a filtered list's hidden rows; Hide and Show Detail work on rows and columns together.
+- A click that ends an entry selects the cell clicked, also when the entry shrinks its row; Tab in Format Cells goes
+  from the Category list to Decimal places, and the Number page shows its description without scrolling.
+- Live tables: a row's age and flashes follow its key when a person sorts or inserts rows.
+- The Chinese UI translates the shape style, shadow, bevel, 3-D rotation, theme color and theme effect galleries.
+
+### Faster
+- A sort or a fill beside formulas that read the whole column (=SUM(INDEX(B:B,...))) marks them once: 40,000 rows sort
+  in 0.3 s instead of 45 s.
+- A PivotTable over 500,000 rows answers each step in about 0.6 s instead of 10 to 25 s.
+- A copy saved as .xlsx or .csv after a fill over whole columns is written at once instead of in minutes.
+- Circle Invalid Data over long lists keeps the window at full speed.
+- Deleting the rows a filter shows (2,000 runs of a 40,000-row list) takes 0.6 s instead of 13 s from the ribbon, and
+  3 s instead of 85 s from a script.
+
 ## 0.14.0 (2026-12-05)
 
 The basics again, one feature at a time: every change below was measured in Excel 16 first (random key sequences,

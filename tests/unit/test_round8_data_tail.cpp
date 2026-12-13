@@ -453,3 +453,14 @@ TEST_CASE("round8 data tail: filters go above a PivotTable's body, which stays w
     CHECK(t.T("F10") == "Row Labels");
   }
 }
+
+TEST_CASE("finder f27-9: Text to Columns splits at a full-width or Chinese delimiter whole") {
+  // Excel 16 (measured 2026-12-12)
+  for (const char* d : {"，", "、", "　"}) {
+    engine::TextToColumnsOptions o;
+    o.tab = false;
+    o.other = d;
+    const std::string text = std::string("2330") + d + "1200" + d + "台積電";
+    CHECK(engine::SplitColumns(text, o) == std::vector<std::string>{"2330", "1200", "台積電"});
+  }
+}

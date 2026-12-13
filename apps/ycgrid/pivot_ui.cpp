@@ -3720,7 +3720,7 @@ void DrawPivotDialogs(AppState& s) {
         static const char* kTop[] = {TR("Top"), TR("Bottom")};
         static const char* kUnit[] = {TR("Items"), TR("Percent"), TR("Sum")};
         ImGui::SetNextItemWidth(S(90));
-        ui::Combo("##top", &u.pf_top, kTop, 2);
+        ui::Combo("##top10_side", &u.pf_top, kTop, 2);  // (not "##top": the ribbon's hit region of that id took the clicks, finders f33-1, f35-12)
         ImGui::SameLine();
         ImGui::SetNextItemWidth(S(70));
         ImGui::InputText("##n", u.pf_v1, sizeof(u.pf_v1), ImGuiInputTextFlags_CharsDecimal);

@@ -4,12 +4,14 @@
 #include "engine/navigate.h"
 #include "engine/tile_iter.h"
 #include "engine/rule_eval.h"
+#include "model/ref_texts.h"
 
 #include "formula/collate.h"
 #include "formula/datetime.h"
 #include "formula/fn_util.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/parser.h"
 
 #include <algorithm>
 #include <tuple>
@@ -354,6 +356,35 @@ bool Document::SetHyperlink(uint32_t sheet, uint32_t r, uint32_t c, const model:
   return true;
 }
 
+void Document::RemoveHyperlinks(uint32_t sheet, const Rect& area, bool formats) {
+  const Sheet* s = S(sheet);
+  if (!s || s->links->empty()) return;
+  std::vector<Rect> cells;
+  for (const auto& [k, l] : *s->links) {
+    const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+    if (area.Contains(r, c)) cells.push_back(Rect::Cell(r, c));
+  }
+  for (const Rect& cell : cells) {
+    if (Refuse(sheet, &cell)) return;  // a locked linked cell: nothing changes (it was raised and deleted anyway)
+  }
+  ClearHyperlinks(sheet, area);
+  if (!formats) return;
+  for (const Rect& cell : cells) {
+    s = S(sheet);
+    const model::Style was = wb_.styles->Get(s->GetStyle(cell.r0, cell.c0));
+    ClearFormats(sheet, cell, false);
+    if (Sheet* ms = M(sheet); ms && ms->protection->on) {
+      model::Style st = wb_.styles->Get(ms->GetStyle(cell.r0, cell.c0));
+      if (st.locked != was.locked || st.hidden != was.hidden) {
+        st.locked = was.locked;
+        st.hidden = was.hidden;
+        const uint32_t id = wb_.styles.mut().Intern(st);
+        M(sheet)->ShowStyle(cell.r0, cell.c0, id);
+      }
+    }
+  }
+}
+
 void Document::ClearHyperlinks(uint32_t sheet, const Rect& area) {
   if (RefuseReadOnly(sheet)) return;
   Sheet* s = M(sheet);
@@ -516,7 +547,9 @@ uint32_t Document::AddCondFormat(uint32_t sheet, model::CfRule rule) {
 }
 
 bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function<void(model::CfRule&)>& fn) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   for (auto& r : s->cond_formats.mut()) {
@@ -531,7 +564,9 @@ bool Document::UpdateCondFormat(uint32_t sheet, uint32_t id, const std::function
 }
 
 bool Document::DeleteCondFormat(uint32_t sheet, uint32_t id) {
-  if (RefuseReadOnly(sheet)) return false;
+  // a protected sheet keeps its rules as they are, as it takes no new one (Excel 16, measured 2026-12-12, finder
+  // f26-14: FormatConditions.Delete and a rule's Interior.Color raise, on unlocked cells too)
+  if (RefuseReadOnly(sheet) || Refuse(sheet, nullptr, Allow::Never)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
   auto& v = s->cond_formats.mut();
@@ -694,10 +729,27 @@ void Document::ClearValidation(uint32_t sheet, const Rect& area) {
     for (const Rect& x : r.ranges) {
       for (const Rect& y : SubtractRect(x, area)) next.push_back(y);
     }
+    // the rule's formulas are written for its first cell: a new first cell gets them rewritten for it, so the cells left
+    // read what they read (Excel 16, measured 2026-12-12, finder f34-11: =E1>0 over D1:D6 with D1:D3 pasted over had D6
+    // read E3)
+    if (!r.ranges.empty() && !next.empty() && (next.front().r0 != r.ranges.front().r0 || next.front().c0 != r.ranges.front().c0)) {
+      RebaseValidation(r, core::CellPos{r.ranges.front().r0, r.ranges.front().c0}, core::CellPos{next.front().r0, next.front().c0});
+    }
     r.ranges = std::move(next);
   }
   v.erase(std::remove_if(v.begin(), v.end(), [](const model::DvRule& r) { return r.ranges.empty(); }), v.end());
   wb_.dirty = true;
+}
+
+void Document::RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to) {
+  model::ForEachDvRefText(r, [&](std::string& text, bool constants_ok) {
+    std::string_view tv = text;
+    const bool eq = !tv.empty() && tv[0] == '=';
+    if (!eq && constants_ok) return;  // (a typed list: Buy,Sell)
+    if (eq) tv.remove_prefix(1);
+    formula::ParseResult pr = formula::Parse(tv, from, this);
+    if (pr.ok) text = (eq ? "=" : "") + formula::ToA1(pr.root, to, this);
+  });
 }
 
 // ---- AutoFilter ----
@@ -891,6 +943,12 @@ FilterTester::FilterTester(const model::Workbook& wb, const model::Sheet& s, con
   for (size_t i = 0; i < af.columns.size(); ++i) {
     if (af.columns[i].kind != 1) continue;
     for (const std::string& v : af.columns[i].values) values_[i].insert(Lower(std::string(TrimSpaces(v))));
+    // a value with * or ? among them is a pattern (Excel 16, measured 2026-12-12, finder f19-1: Criteria1:=Array("A*")
+    // with xlFilterValues shows AAPL and AMZN; it looked for the text "A*")
+    if (wild_values_.size() < values_.size()) wild_values_.resize(values_.size());
+    for (const std::string& v : values_[i]) {
+      if (v.find_first_of("*?") != std::string::npos) wild_values_[i].push_back(v);
+    }
   }
   for (size_t i = 0; i < af.columns.size(); ++i) {
     const auto& fc = af.columns[i];
@@ -1004,7 +1062,19 @@ bool FilterTester::Passes(uint32_t r, int except_field) const {
     if (fc.kind == 1) {
       const std::string t = text_of(c);
       if (t.empty()) show = fc.blanks;
-      else show = values_[i].count(Lower(std::string(TrimSpaces(t)))) != 0;
+      else {
+        const std::string low = Lower(std::string(TrimSpaces(t)));
+        show = values_[i].count(low) != 0;
+        if (!show && i < wild_values_.size()) {
+          size_t at = 0, len = 0;
+          for (const std::string& w : wild_values_[i]) {
+            if (WildFind(w, low, 0, true, &at, &len)) {
+              show = true;
+              break;
+            }
+          }
+        }
+      }
     } else if (fc.kind == 2) {
       const std::string t = text_of(c);
       const bool a = fc.crit1.empty() || MatchCriterion(fc.crit1, v, t);
@@ -1251,10 +1321,10 @@ void Document::SetTableFilterButton(uint32_t sheet, uint32_t id, bool on) {
   if (on) {
     // the sheet's AutoFilter when it is free (as Excel's first table); otherwise the table's own buttons
     if (!s->autofilter->on) SetAutoFilter(sheet, range);
-  } else {
-    if (owns) ClearAutoFilter(sheet);
-    ClearTableFilter(sheet, id);
   }
+  // off, the buttons hide and the filter stays: the rows it hid stay hidden and ShowAutoFilter reads True (Excel 16,
+  // measured 2026-12-12: ShowAutoFilterDropDown = False over a filtered table; finder f18-28 cleared the filter)
+  (void)owns;
 }
 
 }  // namespace yc::engine

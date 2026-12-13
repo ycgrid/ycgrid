@@ -9,6 +9,7 @@
 #include "model/sheet.h"
 #include "model/table.h"
 #include "model/workbook.h"
+#include "formula/collate.h"
 #include "formula/datetime.h"
 #include "formula/eval.h"
 #include "formula/functions.h"
@@ -16,6 +17,7 @@
 #include "formula/parser.h"
 
 #include <algorithm>
+#include <cstring>
 #include <cctype>
 #include <cmath>
 #include <limits>
@@ -132,7 +134,9 @@ bool ItemLess(const Value& a, const Value& b, bool custom) {
         if (ka != kb) return ka < kb;
       }
     }
-    return la < lb;
+    // in the order Sort and < give text, Chinese by strokes (Excel 16, measured 2026-12-12, finder f27-13 ordered
+    // labels by code point)
+    return formula::CollateLowered(la, lb) < 0;
   }
   if (ra == 2) return !a.boolean() && b.boolean();
   return false;
@@ -457,12 +461,13 @@ bool LabelPass(const model::PivotFilter& f, const std::string& text, const Value
   switch (f.type) {
     case 15: return WildMatch(t, 0, a, 0);
     case 16: return !WildMatch(t, 0, a, 0);
-    case 17: return t.rfind(a, 0) == 0;
-    case 18: return t.rfind(a, 0) != 0;
-    case 19: return t.size() >= a.size() && t.compare(t.size() - a.size(), a.size(), a) == 0;
-    case 20: return !(t.size() >= a.size() && t.compare(t.size() - a.size(), a.size(), a) == 0);
-    case 21: return t.find(a) != std::string::npos;
-    case 22: return t.find(a) == std::string::npos;
+    // begins / ends with, contains: * and ? are wildcards there too (Excel 16, measured 2026-12-12, finder f18-27)
+    case 17: return WildMatch(t, 0, a + "*", 0);
+    case 18: return !WildMatch(t, 0, a + "*", 0);
+    case 19: return WildMatch(t, 0, "*" + a, 0);
+    case 20: return !WildMatch(t, 0, "*" + a, 0);
+    case 21: return WildMatch(t, 0, "*" + a + "*", 0);
+    case 22: return !WildMatch(t, 0, "*" + a + "*", 0);
     case 23: return cmp(a, f.v1) > 0;
     case 24: return cmp(a, f.v1) >= 0;
     case 25: return cmp(a, f.v1) < 0;
@@ -570,15 +575,21 @@ struct GroupLabeler {
     if (numbers) {
       const double step = g->interval > 0 ? g->interval : 1;
       if (x < start) return below();
-      if (end > start && x > end) {
+      // Ending at is rounded up to a whole number of steps; a value at that end is in the last group, which shows it as
+      // its upper bound, and the values past it are ">end" with the end rounded (Excel 16, measured 2026-12-12, finder
+      // f35-1: Group(0, 200, 100) put 200 in 200-299; 250 as the end showed ">250" where Excel shows ">300")
+      const double rend = end > start ? start + std::ceil((end - start) / step - 1e-9) * step : 0;
+      if (end > start && x > rend) {
         *order = 1e299;
-        return ">" + DisplayTextOf(Value::Number(end), "General");
+        return ">" + DisplayTextOf(Value::Number(rend), "General");
       }
-      const double lo = start + std::floor((x - start) / step) * step;
+      double lo = start + std::floor((x - start) / step) * step;
+      if (end > start && x >= rend && rend > start) lo = rend - step;
       *order = lo;
       // whole numbers (the step, the start and the field's values): "0-9"; otherwise "0-10" (lower bound inclusive)
       const bool whole = whole_data && std::floor(step) == step && std::floor(start) == start;
-      return DisplayTextOf(Value::Number(lo), "General") + "-" + DisplayTextOf(Value::Number(whole ? lo + step - 1 : lo + step), "General");
+      const bool last = end > start && std::fabs(end - rend) < 1e-9 && lo + step >= rend;  // (End on a step: measured)
+      return DisplayTextOf(Value::Number(lo), "General") + "-" + DisplayTextOf(Value::Number(last ? rend : whole ? lo + step - 1 : lo + step), "General");
     }
     // dates: Starting at / Ending at (when set) put the dates outside in "<date" / ">date"
     const std::string fmt = datefmt.empty() ? std::string("yyyy-mm-dd") : datefmt;
@@ -1234,11 +1245,35 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
     }
     // one item per kind and text without case (ItemKey): its name is the first record's spelling
     std::map<std::string, std::pair<std::string, Value>> uniq;  // key -> (the item's text, a value of it for the order)
-    std::vector<std::string> rec_keys;
-    rec_keys.reserve(out->records.size());
+    // each distinct value's key is made once: formatting every record's value to its text twice was most of a report
+    // over 500,000 rows (finder f21-3: 3 s a step)
+    std::vector<std::string> distinct_keys;
+    std::unordered_map<uint64_t, uint32_t> num_ids;
+    std::unordered_map<std::string, uint32_t> text_ids, other_ids;
+    std::vector<uint32_t> rec_ids;
+    rec_ids.reserve(out->records.size());
     for (const auto& rec : out->records) {
-      rec_keys.push_back(ItemKey(rec[f]));
-      uniq.emplace(rec_keys.back(), std::make_pair(PivotItemText(rec[f]), rec[f]));
+      const Value& x = rec[f];
+      uint32_t id = 0;
+      bool fresh = false;
+      if (x.IsNumber()) {
+        uint64_t bits = 0;
+        const double dv = x.AsDouble();
+        std::memcpy(&bits, &dv, sizeof bits);
+        const auto [it, ins] = num_ids.try_emplace(bits, static_cast<uint32_t>(distinct_keys.size()));
+        id = it->second, fresh = ins;
+      } else if (x.IsString()) {
+        const auto [it, ins] = text_ids.try_emplace(std::string(x.str()), static_cast<uint32_t>(distinct_keys.size()));
+        id = it->second, fresh = ins;
+      } else {
+        const auto [it, ins] = other_ids.try_emplace(ItemKey(x), static_cast<uint32_t>(distinct_keys.size()));
+        id = it->second, fresh = ins;
+      }
+      if (fresh) {
+        distinct_keys.push_back(ItemKey(x));
+        uniq.emplace(distinct_keys.back(), std::make_pair(PivotItemText(x), x));
+      }
+      rec_ids.push_back(id);
     }
     struct Entry {
       std::string key, text;
@@ -1274,7 +1309,9 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       }
     }
     out->item_of[f].reserve(out->records.size());
-    for (const auto& k : rec_keys) out->item_of[f].push_back(index[k]);
+    std::vector<int> item_of_distinct(distinct_keys.size());
+    for (size_t k = 0; k < distinct_keys.size(); ++k) item_of_distinct[k] = index[distinct_keys[k]];
+    for (const uint32_t k : rec_ids) out->item_of[f].push_back(item_of_distinct[k]);
     // formula items: items of their own (after the others), with no records
     for (const model::PivotCalcItem* ci : formula_calc) {
       const std::string ck = ItemKey(Value::String(ci->name));
@@ -1887,6 +1924,8 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
     // a cell of the report without a value (no records there, or only blanks) counts as 0 (Excel: 0% of the total,
     // a running total carries on, a difference from the base item); errors show as they are
     const bool none = v.IsEmpty();
+    // % of a parent total leaves an empty cell blank (Excel 16, measured 2026-12-12, finder f18-17 showed #N/A)
+    if (none && (k == PivotShowAs::PercentOfParentRow || k == PivotShowAs::PercentOfParentColumn || k == PivotShowAs::PercentOfParent)) return Value();
     if (!none && !v.IsNumber()) return v;
     const double x = none ? 0.0 : v.AsDouble();
     auto ratio = [](double a, const Value& base) -> Value {
@@ -2010,7 +2049,10 @@ PivotReport ComputePivot(const model::PivotTable& pt0, const PivotCache& cache) 
         const Value base = at(bi);
         if (k == PivotShowAs::PercentOf) return ratio(x, base);
         if (base.IsError()) return base;
-        if (base.IsEmpty()) return Value();  // the base item has no value here: blank (Excel)
+        // the base item without a value here is 0 to Difference From: a new position's first month shows its value (Excel
+        // 16, measured 2026-12-12, finder f35-10 left it blank); % Difference From stays blank there
+        if (base.IsEmpty() && k == PivotShowAs::DifferenceFrom) return Value::Number(none ? 0.0 : x);
+        if (base.IsEmpty()) return Value();
         if (!base.IsNumber()) return Value::Error(core::Err::NA);
         if (k == PivotShowAs::DifferenceFrom) return Value::Number(x - base.AsDouble());
         if (none) return Value::Error(core::Err::Null);  // % Difference From of a cell without a value: #NULL! (Excel)
@@ -2349,6 +2391,81 @@ bool PivotLookup(const model::PivotTable& pt0, const PivotCache& cache, const st
       d = static_cast<int>(i);
   }
   if (d < 0) return false;
+  // a value shown as % of the grand / row / column total or as a running total is read as the report shows it (Excel 16,
+  // measured 2026-12-12, finder f18-6: GETPIVOTDATA("PV",$F$1,"Sym","MSFT") is 0.3333 under % of Grand Total, 650 as a
+  // running total in Sym; YCGrid gave the sums behind them)
+  {
+    using SA = model::PivotShowAs;
+    const model::PivotDataField& df = pt.data[static_cast<size_t>(d)];
+    if (df.show_as == SA::PercentOfGrandTotal || df.show_as == SA::PercentOfRowTotal || df.show_as == SA::PercentOfColumnTotal ||
+        df.show_as == SA::RunningTotal) {
+      model::PivotTable plain = pt0;
+      if (static_cast<size_t>(d) < plain.data.size()) plain.data[static_cast<size_t>(d)].show_as = SA::Normal;
+      auto look = [&](const std::vector<std::pair<std::string, std::string>>& ps, double* x) {
+        Value v;
+        if (!PivotLookup(plain, cache, data_field, ps, &v) || !v.IsNumeric()) return false;
+        *x = v.AsDouble();
+        return true;
+      };
+      auto field_of = [&](const std::string& name) {
+        for (size_t i = 0; i < cache.names.size(); ++i) {
+          if (LowerStr(cache.names[i]) == LowerStr(name) || LowerStr(PivotFieldCaption(pt, cache, static_cast<int>(i))) == LowerStr(name)) return static_cast<int>(i);
+        }
+        return -1;
+      };
+      auto on = [](const std::vector<model::PivotAxisField>& v, int f) {
+        return std::any_of(v.begin(), v.end(), [&](const model::PivotAxisField& a) { return a.field == f; });
+      };
+      double x = 0;
+      if (!look(pairs, &x)) return false;
+      if (df.show_as == SA::RunningTotal) {
+        const int base = df.base_field >= 0 ? df.base_field : pt.rows.empty() ? -1 : pt.rows.back().field;
+        size_t at = pairs.size();
+        for (size_t i = 0; i < pairs.size(); ++i) {
+          if (field_of(pairs[i].first) == base) at = i;
+        }
+        if (at == pairs.size() || !ValidAxis(cache, base)) {
+          *out = Value::Number(x);
+          return true;
+        }
+        // the base field's items in the report's order (ascending, or descending when the field is sorted so)
+        const auto& vals = cache.item_values[static_cast<size_t>(base)];
+        std::vector<size_t> order(vals.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        bool desc = false;
+        for (const auto* v : {&pt.rows, &pt.cols}) {
+          for (const auto& af : *v) desc = desc || (af.field == base && af.descending);
+        }
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+          bool ok = true;
+          const int c = formula::Evaluator::Compare(vals[a], vals[b], &ok);
+          return desc ? c > 0 : c < 0;
+        });
+        const std::string want = LowerStr(pairs[at].second);
+        double run = 0;
+        for (const size_t i : order) {
+          const auto& disp = cache.display[static_cast<size_t>(base)][i];
+          std::vector<std::pair<std::string, std::string>> ps = pairs;
+          ps[at].second = disp;
+          double y = 0;
+          if (look(ps, &y)) run += y;
+          if (LowerStr(disp) == want || LowerStr(cache.items[static_cast<size_t>(base)][i]) == want) break;
+        }
+        *out = Value::Number(run);
+        return true;
+      }
+      std::vector<std::pair<std::string, std::string>> denom;
+      for (const auto& p : pairs) {
+        const int f = field_of(p.first);
+        if (df.show_as == SA::PercentOfRowTotal && on(pt.rows, f)) denom.push_back(p);
+        if (df.show_as == SA::PercentOfColumnTotal && on(pt.cols, f)) denom.push_back(p);
+      }
+      double total = 0;
+      if (!look(denom, &total)) return false;
+      *out = total == 0 ? Value::Error(core::Err::Div0) : Value::Number(x / total);
+      return true;
+    }
+  }
   // the fields named in the pairs must be on the report (rows, columns or filters); items match as shown or as General
   std::vector<std::pair<int, std::vector<char>>> want;
   for (const auto& [field, item] : pairs) {
@@ -2367,6 +2484,49 @@ bool PivotLookup(const model::PivotTable& pt0, const PivotCache& cache, const st
       match[j] = LowerStr(cache.items[static_cast<size_t>(f)][j]) == li || LowerStr(cache.display[static_cast<size_t>(f)][j]) == li ? 1 : 0;
     }
     want.emplace_back(f, std::move(match));
+  }
+  // any other Show Values As (Difference From, % Of, Rank, Index...) is read from the report's own cell: the value it
+  // shows (Excel 16, measured 2026-12-12: GETPIVOTDATA under Difference From is the difference; finder f35-10's check
+  // read the sum behind it)
+  if (pt.data[static_cast<size_t>(d)].show_as != model::PivotShowAs::Normal) {
+    const PivotReport rep = ComputePivot(pt0, cache);
+    auto on_axis = [](const std::vector<model::PivotAxisField>& v, int f) {
+      return std::any_of(v.begin(), v.end(), [&](const model::PivotAxisField& a) { return a.field == f; });
+    };
+    // a report line stands for the items named on its axis, and for no other item of that axis
+    auto line_is = [&](const std::vector<std::pair<int, int>>& filt, const std::vector<model::PivotAxisField>& axis) {
+      size_t named = 0;
+      for (const auto& wm : want) {
+        if (!on_axis(axis, wm.first)) continue;
+        ++named;
+        bool hit = false;
+        for (const auto& fk : filt) {
+          hit = hit || (fk.first == wm.first && fk.second >= 0 && static_cast<size_t>(fk.second) < wm.second.size() && wm.second[static_cast<size_t>(fk.second)]);
+        }
+        if (!hit) return false;
+      }
+      size_t fixed = 0;
+      for (const auto& fk : filt) fixed += on_axis(axis, fk.first) ? 1 : 0;
+      return fixed == named;
+    };
+    auto value_line = [](const std::vector<int>& kinds, uint32_t i) {
+      if (i >= kinds.size()) return false;
+      const int k = kinds[i];
+      return k == 0 || k == 1 || k == 2 || k == 6;
+    };
+    for (uint32_t r = 0; r < rep.rows; ++r) {
+      if (!value_line(rep.row_kind, r) || r >= rep.row_filter.size() || !line_is(rep.row_filter[r], pt.rows)) continue;
+      if (r < rep.row_data.size() && rep.row_data[r] >= 0 && rep.row_data[r] != d) continue;
+      for (uint32_t c = 0; c < rep.cols; ++c) {
+        const PivotCell& cell = rep.at(r, c);
+        if (cell.kind != PivotCell::Data && cell.kind != PivotCell::Subtotal && cell.kind != PivotCell::Grand) continue;
+        if (c < rep.col_data.size() && rep.col_data[c] >= 0 && rep.col_data[c] != d) continue;
+        if (c < rep.col_kind.size() && rep.col_kind[c] >= 0 && !value_line(rep.col_kind, c)) continue;
+        if (c < rep.col_filter.size() && !line_is(rep.col_filter[c], pt.cols)) continue;
+        *out = cell.v;
+        return true;
+      }
+    }
   }
   size_t naccs = 1;
   const std::vector<DataPlan> plans = PlanData(pt, cache, &naccs);
