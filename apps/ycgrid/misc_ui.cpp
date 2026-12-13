@@ -1860,18 +1860,23 @@ void DrawMiscDialogs(AppState& s) {
       }
       return out;
     };
-    auto swatch = [&](uint32_t col, int sort_on, float w) {  // a color's box, as Excel's Order list shows it
-      const ImVec2 p = ImGui::GetCursorScreenPos();
+    // a color's box, as Excel's Order list shows it, drawn at p: the model's colors are ARGB and the draw list's ABGR
+    // (passed as they were, a red fill showed blue in the closed box)
+    auto paint_swatch = [&](ImVec2 p, uint32_t col, int sort_on, float w) {
       const float h = ImGui::GetTextLineHeight();
       ImDrawList* dl = ImGui::GetWindowDrawList();
       if (col) {
-        dl->AddRectFilled(p + ImVec2(0, 1), p + ImVec2(w, h - 1), model::ResolveColor(col) | 0xFF000000u);
+        const uint32_t c = model::ResolveColor(col);
+        dl->AddRectFilled(p + ImVec2(0, 1), p + ImVec2(w, h - 1), IM_COL32((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, 255));
       } else {
         dl->AddRect(p + ImVec2(0, 1), p + ImVec2(w, h - 1), IM_COL32(0x80, 0x80, 0x80, 255));
         const char* t = sort_on == 1 ? TR("No Cell Color") : TR("Automatic");
         dl->AddText(p + ImVec2(S(4), 0), IM_COL32(0x40, 0x40, 0x40, 255), t);
       }
-      ImGui::Dummy(ImVec2(w, h));
+    };
+    auto swatch = [&](uint32_t col, int sort_on, float w) {  // a list entry: the box and its place in the layout
+      paint_swatch(ImGui::GetCursorScreenPos(), col, sort_on, w);
+      ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
     };
     const auto lists = engine::AllFillLists();
     auto list_text = [&](int i) {
@@ -2011,12 +2016,9 @@ void DrawMiscDialogs(AppState& s) {
             }
             ImGui::EndCombo();
           }
-          {  // the chosen color drawn in the closed box
-            const ImVec2 save = ImGui::GetCursorScreenPos();
-            ImGui::SetCursorScreenPos(at + ImVec2(ImGui::GetStyle().FramePadding.x, ImGui::GetStyle().FramePadding.y));
-            swatch(l.color, l.sort_on, cw - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x * 2);
-            ImGui::SetCursorScreenPos(save);
-          }
+          // the chosen color drawn in the closed box, drawn only: an item there (the list's Dummy) became the line's
+          // last item, and On Top beside it sat over the box and lower than the row
+          paint_swatch(at + ImGui::GetStyle().FramePadding, l.color, l.sort_on, cw - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x * 2);
           ImGui::SameLine();
           int pos = l.desc ? 1 : 0;
           static const char* kPos[] = {TR("On Top"), TR("On Bottom")};

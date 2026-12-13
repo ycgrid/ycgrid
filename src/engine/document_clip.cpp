@@ -574,7 +574,9 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   }
   const bool want_values = mode != PasteMode::Formats;
   const bool want_formulas = all_like || mode == PasteMode::Formulas || mode == PasteMode::FormulasAndFormats;
-  const bool numfmt_only = mode == PasteMode::FormulasAndFormats;  // only the number format of the copied style
+  // only the number format of the copied style: Formulas / Values and number formats (Microsoft's Paste Special
+  // documentation: "only values and number format options"; the values' kind took the font, fill and borders too)
+  const bool numfmt_only = mode == PasteMode::FormulasAndFormats || mode == PasteMode::ValuesAndFormats;
   const bool want_styles = all_like || mode == PasteMode::Formats || mode == PasteMode::ValuesAndFormats || numfmt_only;
 
   if (want_styles && mode != PasteMode::NoBorders && !merges_cleared_) {

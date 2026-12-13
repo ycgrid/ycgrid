@@ -514,6 +514,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   apart, at most 1,000, and its outline every point.
 - `ImDrawList::AddRect` and `AddPolyline` take thickness before flags in this ImGui version (`rounding, thickness,
   flags`; `col, thickness, flags`): the other order is a deleted overload.
+- The model's colors are ARGB and the draw list's ABGR: a model color reaches `Add*` / `PushStyleColor` through
+  IM_COL32 of its channels (`Col32`, `ToCol`), never as it is (`check_lessons.py`'s `argb-draw`): the Sort dialog's
+  Cell Color box showed a red fill as blue. And what draws into a box only paints: an item drawn there (a list's
+  `Dummy`) became the line's last item, and the box beside it (`SameLine`) moved over it and down.
+- A `Selectable` takes the mouse half the item spacing past each side, whatever gap `SameLine` leaves: a grid of them
+  laid closer than the spacing (`SameLine(0, 0)`) pushes `ItemSpacing.x` to the gap, or each cell's click reaches into
+  the next (Insert Symbol's double-click on L's left part inserted K). `ui.items` reports the reach, so a test checks
+  that neighbours' rectangles don't overlap.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
   `ConfigNavWindowingKeyNext` / `Prev` are 0: YCGrid sets them to 0 so the keys switch workbook windows as in Excel.
 - `IsWindowHovered` is false while any item is active, the window's own too: the grid's wheel waited for the end of
@@ -1628,6 +1636,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
   while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
   one of the two would have been wrong.
+- And what is written for whole columns is written for whole rows: the reference a name typed in the Name Box (or
+  Define Name's default) takes wrote whole columns as `$C:$C` and whole rows as `$A$1:$XFD$3`, where Excel writes
+  `$1:$3` (the whole sheet `$1:$1048576`). A twin mode gets its twin's rule the day one of them gets it: Paste Special's
+  Formulas and number formats kept only the number format, and Values and number formats took the font, fill and
+  borders too.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a

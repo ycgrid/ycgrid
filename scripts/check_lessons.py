@@ -168,6 +168,11 @@ RULES = [
          "row and column a cell beside the list adds, and Remove Duplicates compared the blank column and emptied the list, a "
          "sort and Subtotal took the blank row for the header.",
          r"\bengine::CurrentRegion\(", files=["apps/ycgrid/**/*.cpp"]),
+    Rule("argb-draw",
+         "A model color (ARGB, model::ResolveColor) goes to ImGui's draw calls through IM_COL32 of its channels (Col32, "
+         "ToCol): the draw list reads ABGR, and the Sort dialog's Cell Color box showed a red fill as blue.",
+         r"\b(Add(Rect|RectFilled|RectFilledMultiColor|Line|Text|Circle|CircleFilled|Triangle|TriangleFilled|Polyline|"
+         r"ConvexPolyFilled|ConcavePolyFilled|Quad|QuadFilled|Ngon|NgonFilled)|PushStyleColor)\([^;]*\bmodel::ResolveColor\("),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "

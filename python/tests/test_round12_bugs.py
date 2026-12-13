@@ -3828,6 +3828,80 @@ class Round12Test(unittest.TestCase):
         finally:
             self.keys("k:Escape|w:4")
 
+    def test_the_sort_dialogs_cell_color_shows_the_color_beside_its_order(self):
+        # the Sort dialog's Cell Color level showed a red fill as blue (ARGB passed to the draw list as ABGR), and its On
+        # Top box sat over the color box and lower than the row
+        import tempfile
+        import yc
+        from tests.test_excel_parity import read_png
+
+        ws = self.ws
+        ws.Range("A1:B4").Value = [["Sym", "Qty"], ["A", 3], ["B", 1], ["C", 2]]
+        ws.Range("B3").Interior.Color = 255  # red
+        self.keys("g:A2|w:2|x:CustomSort|w:8")
+        try:
+            def at(i):
+                hit = [x for x in yc.ui.items("") if x.get("id") == i and x.get("window", "").startswith("Sort")]
+                self.assertTrue(hit, i)
+                return hit[0]["rect"]
+
+            def click(r):
+                x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+                self.keys(f"m:{x},{y}|w:2|c:{x},{y}|w:6")
+
+            def pick(label):
+                hit = [x for x in yc.ui.items("") if x.get("label") == label]
+                self.assertTrue(hit, label)
+                click(hit[-1]["rect"])
+
+            click(at("##col0"))
+            pick("Qty")
+            click(at("##on0"))
+            pick("Cell Color")
+            box, pos = at("##color0"), at("##pos0")
+            self.assertLessEqual(box[2], pos[0], "On Top beside the color box, not over it")
+            self.assertEqual(box[1], pos[1], "On Top on the row's line")
+            png = os.path.join(tempfile.gettempdir(), "yc_sort_color.png")
+            yc.ui.screenshot(png, max_width=4000)
+            _, _, px = read_png(png)
+            r, g, b = px(int(box[0]) + 12, int((box[1] + box[3]) / 2))
+            self.assertTrue(r > 150 and b < 100, f"the closed box shows the red fill: {(r, g, b)}")
+        finally:
+            self.keys("k:Escape|w:4")
+
+    def test_a_name_typed_in_the_name_box_over_whole_rows_refers_to_the_rows(self):
+        # a name typed in the Name Box over rows 1:3 referred to $A$1:$XFD$3, where Excel writes $1:$3 (as it writes
+        # whole columns $C:$C); the whole sheet is $1:$1048576, as Excel's address of every cell
+        from yc import excel
+
+        ws = self.ws
+        box = [i for i in yc.ui.items("") if i.get("id") == "##namebox"][0]["rect"]
+        x, y = int((box[0] + box[2]) / 2), int((box[1] + box[3]) / 2)
+        names = excel.ActiveWorkbook.Names
+        for sel, name, want in (("2:4", "RowsTwoToFour", "$2:$4"), ("C:D", "ColsCD", "$C:$D"), ("A1:XFD1048576", "EveryCell", "$1:$1048576"),
+                                ("B2:C3", "Block", "$B$2:$C$3")):
+            self.keys(f"g:{sel}|w:2|m:{x},{y}|w:2|c:{x},{y}|w:3|k:c-A|t:{name}|k:Enter|w:6")
+            self.assertEqual(names(name).RefersTo, f"={ws.Name}!{want}", sel)
+            names(name).Delete()
+
+    def test_a_click_on_a_symbols_cell_picks_that_symbol(self):
+        # Insert > Symbol: each character's click reached into the next cell (a Selectable reaches half the item spacing
+        # past its sides, and the cells touch), so a double-click on L's left part inserted K
+        import yc
+
+        ws = self.ws
+        self.keys("g:B2|w:2|x:InsertSymbol|w:8")
+        try:
+            cells = {i["label"]: i["rect"] for i in yc.ui.items("Symbol") if i.get("window") == "Symbol" and len(i.get("label", "")) == 1}
+            self.assertIn("L", cells)
+            k, l = cells["K"], cells["L"]
+            self.assertLessEqual(k[2], l[0], "K's cell ends where L's begins")
+            x, y = int(l[0]) + 3, int((l[1] + l[3]) / 2)
+            self.keys(f"m:{x},{y}|w:3|D:{x},{y}|w:6")
+            self.assertEqual(ws.Range("B2").Value, "L")
+        finally:
+            self.keys("k:Escape|w:4")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

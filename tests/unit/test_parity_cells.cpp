@@ -187,6 +187,31 @@ TEST_CASE("parity cells: Paste Special > Formulas and number formats (L11)") {
   CHECK(st.fill_color == 0);
 }
 
+TEST_CASE("parity cells: Paste Special > Values and number formats brings no font, fill or border") {
+  // the values' kind took every format of the copied cells (bold, fill, borders): Excel pastes "only values and number
+  // format options" (Paste Special's documentation), as Formulas and number formats does
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "3");
+  t.Set("B1", "=A1*2");
+  const uint32_t pct = t.d.wb_mut().styles.mut().InternString("0.00%");
+  t.d.ModifyStyle(sh, Rect{0, 1, 0, 1}, [pct](yc::model::Style& s) {
+    s.fill_color = 0xFFFFFF00;
+    s.bold = true;
+    s.border[yc::model::kTop].style = yc::model::LineStyle::Thin;
+    s.numfmt = pct;
+  });
+  const auto clip = t.d.Copy(sh, Rect{0, 1, 0, 1});
+  t.d.Paste(sh, 1, 1, clip, engine::PasteMode::ValuesAndFormats);  // into B2
+  t.d.Recalc();
+  CHECK(t.V("B2").AsDouble() == 6.0);
+  const auto& st = t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 1));
+  CHECK(t.d.wb().styles->NumberFormat(st) == "0.00%");
+  CHECK(st.fill_color == 0);
+  CHECK_FALSE(st.bold);
+  CHECK(st.border[yc::model::kTop].style == yc::model::LineStyle::None);
+}
+
 TEST_CASE("parity cells: Find and Replace skip a text's apostrophe and find nothing for a lone ~ (measured)") {
   yctest::Doc t;
   const uint32_t sh = t.sheet();
