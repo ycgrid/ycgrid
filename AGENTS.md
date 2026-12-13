@@ -1894,7 +1894,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the row at 15 points while the ribbon grew it, as Excel's object model does. Columns too: a number format that
   shows a number wider than a column nobody sized widens it (`ColumnsToWidenForFormat`, Excel 16 measured through
   ExecuteMso and `Range.NumberFormat`); YCGrid showed ######## after two Increase Decimals. A column a format widened
-  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width.
+  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width. So does a column a
+  typed entry widened (`Document::typed_widths`): read as "not the standard width, so sized by hand", the first typed
+  date's widening kept a longer datetime below it at ####, and the other grouped sheets never widened (Excel 16 widens
+  both, measured by keys). A width an action set by itself is never taken for one a person set.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).

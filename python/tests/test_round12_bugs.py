@@ -3948,6 +3948,33 @@ class Round12Test(unittest.TestCase):
             other.Delete()
             ws.Activate()
 
+    def test_a_column_an_entry_widened_widens_again_and_on_every_grouped_sheet(self):
+        # 2026/12/25 typed widened D, and the column then counted as sized by hand: 2026/12/25 13:45 below it showed
+        # #### (Excel 16, measured by keys 2026-12-13: 9.73, then 15.27); grouped sheets kept their width (Excel widens
+        # the column on each)
+        from yc import excel
+
+        ws = self.ws
+        self.keys("g:D3|w:2|t:2026-12-25|k:Enter|w:6")
+        first = ws.Columns("D").ColumnWidth
+        self.assertGreater(first, 8.43)
+        self.keys("g:D4|w:2|t:2026-12-25 13:45|k:Enter|w:6")
+        self.assertGreater(ws.Columns("D").ColumnWidth, first)
+        ws.Columns("E").ColumnWidth = 9  # sized by hand: keeps its width
+        self.keys("g:E3|w:2|t:2026-12-25 13:45|k:Enter|w:6")
+        self.assertEqual(ws.Columns("E").ColumnWidth, 9)
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:G3|w:2|t:1234567890|k:Enter|w:6")
+            self.assertGreater(other.Columns("G").ColumnWidth, 8.43)
+            self.assertEqual(other.Columns("G").ColumnWidth, ws.Columns("G").ColumnWidth)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

@@ -820,6 +820,27 @@ void ClearWholeArrays(Document& d, uint32_t sheet, const std::vector<Rect>& area
   }
   for (const Rect& w : whole) d.ClearContents(sheet, w);
 }
+// a typed date, time or formatted number wider than a column of the standard width, or one an entry widened before,
+// widens it, as in Excel (General numbers shrink to fit instead; formulas and columns the user sized are left alone)
+void WidenForTyped(Document& d, uint32_t sheet, uint32_t r, uint32_t c, const std::string& entry) {
+  const model::Sheet* ds = d.S(sheet);
+  if (!ds || entry.empty() || formula::LooksLikeFormula(entry) || ds->cols->IsHidden(c)) return;  // (a hidden one stays hidden)
+  if (ds->cols->IsCustom(c) && !d.WidenedByTyping(sheet, c)) return;
+  const core::Value& v = d.GetValue(sheet, r, c);
+  if (!v.IsNumber()) return;
+  int32_t want = 0;
+  const std::string& code = d.wb().styles->NumberFormat(d.wb().styles->Get(ds->GetStyle(r, c)));
+  if (!code.empty() && code != "General") {
+    want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
+  } else if (const double x = v.AsDouble(); x == std::floor(x) && std::fabs(x) < 1e11) {
+    // a whole number in General that can't be shortened without the E+ form widens the column too, up to 11 digits
+    // (Excel 16, measured by keys 2026-12-12, finder f30-6: 1234567890 showed 1.23E+09); decimals shrink to fit
+    want = static_cast<int32_t>(engine::DisplayTextOf(v, "General").size() * 7 + 5);  // (8 digits fit 8.43)
+  }
+  if (want <= ds->cols->Size(c)) return;
+  d.SetColWidth(sheet, c, c, want);
+  if (const model::Sheet* now = d.S(sheet); now && now->cols->Size(c) == want) d.typed_widths[{sheet, c}].insert(want);
+}
 }  // namespace
 
 void CommitEdit(AppState& s, bool array, int move, bool cse) {
@@ -1128,6 +1149,14 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       if (!r_ok) break;
       std::string ignored;
       if (!d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1)) continue;
+      // the column widens on every grouped sheet (Excel 16, measured by keys 2026-12-13: 1234567890 typed over two
+      // grouped sheets widens column C on both)
+      if (!array) {
+        const bool was = d.entry_format;
+        d.entry_format = true;
+        WidenForTyped(d, g, r, c, entry);
+        d.entry_format = was;
+      }
       if (array) {
         uint32_t fr = r, fc = c;
         if (FillSourceCell(d, g, areas, entry, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
@@ -1151,20 +1180,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       const core::Value& v = d.GetValue(sheet, r, c);
       if (!rich.runs.empty() && v.IsString()) d.SetRichText(sheet, r, c, model::RemapRuns(rich, std::string(v.str())));
       else if (had) d.SetRichText(sheet, r, c, model::RichText{});
-      // a typed date, time or formatted number wider than a column of the standard width widens it, as in Excel
-      // (General numbers shrink to fit instead; formulas and columns the user sized are left alone)
-      if (ds && v.IsNumber() && !entry.empty() && !formula::LooksLikeFormula(entry) && !ds->cols->IsCustom(c)) {
-        const std::string& code = d.wb().styles->NumberFormat(d.wb().styles->Get(ds->GetStyle(r, c)));
-        if (!code.empty() && code != "General") {
-          const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
-          if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);  // (a hidden one stays hidden)
-        } else if (const double x = v.AsDouble(); x == std::floor(x) && std::fabs(x) < 1e11) {
-          // a whole number in General that can't be shortened without the E+ form widens the column too, up to 11 digits
-          // (Excel 16, measured by keys 2026-12-12, finder f30-6: 1234567890 showed 1.23E+09); decimals shrink to fit
-          const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, "General").size() * 7 + 5);  // (8 digits fit 8.43)
-          if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);
-        }
-      }
+      WidenForTyped(d, sheet, r, c, entry);
     }
     if (r_ok && !array) {
       if (wrap_on) d.ModifyStyle(sheet, Rect::Cell(r, c), [](model::Style& x) { x.wrap = true; });
