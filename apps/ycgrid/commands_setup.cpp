@@ -380,7 +380,9 @@ void SyncCommandState(AppState& s) {
         "InsertWordArtMenu", "DataValidation", "RemoveDuplicates", "WhatIfMenu", "GoalSeek", "ScenarioManager", "DataTableDialog",
         "GroupOutline", "UngroupOutline", "Subtotal", "TracePrecedents", "TraceDependents", "ErrorChecking", "TraceError",
         "NewComment", "InsertComment", "ProtectSheet", "PrintAreaMenu", "SetPrintArea", "ClearPrintArea", "AddToPrintArea",
-        "SheetBackground", "SelectionPane", "PasteLink"};
+        "SheetBackground", "SelectionPane", "PasteLink",
+        // (and, measured again 2026-12-14: Circle Invalid Data, Clear Validation Circles, Outline Settings, Clear Outline)
+        "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline"};
     static const char* const kFamilies[] = {"Cf", "Sort", "FilterBySelected", "InsertChart", "InsertSpark", "InsertShape"};
     for (const auto& c : Commands().all()) {
       if (!c->enabled) continue;
