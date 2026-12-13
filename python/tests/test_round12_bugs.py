@@ -3932,6 +3932,21 @@ class Round12Test(unittest.TestCase):
         self.keys("k:c-Z|w:6")
         self.assertFalse(ws.Range("B10").WrapText)
         self.assertEqual(ws.Range("B11").RowHeight, 15)
+        # grouped sheets: the other sheet's cells wrap and grow too (Excel 16, measured by keys, Enter and Ctrl+Enter)
+        from yc import excel
+
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:B2|w:2|t:x|k:a-Enter|t:y|k:Enter|w:6|g:B5:B6|w:2|t:x|k:a-Enter|t:y|k:c-Enter|w:6")
+            for a in ("B2", "B5", "B6"):
+                self.assertTrue(other.Range(a).WrapText, a)
+                self.assertGreater(other.Range(a).RowHeight, 20, a)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
 
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a

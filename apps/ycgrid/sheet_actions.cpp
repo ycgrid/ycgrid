@@ -986,23 +986,24 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   // B10:B11 wraps both and grows both rows)
   const bool wrap_on = text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh &&
                        !(esh->protection->on && !esh->protection->format_cells);
-  std::vector<std::pair<uint32_t, int32_t>> fit;
-  if (!array) {
-    fit = RowsToFit(s, sheet, {Rect::Cell(r, c)}, nullptr, &text, r, c);
-  } else if (wrap_on) {
+  // the rows the entry fits on a sheet (a grouped sheet's rows by its own cells)
+  auto rows_to_fit = [&](uint32_t on) -> std::vector<std::pair<uint32_t, int32_t>> {
+    if (on == sheet && !array) return RowsToFit(s, on, {Rect::Cell(r, c)}, nullptr, &text, r, c);
+    if (!wrap_on) return {};
+    const std::vector<Rect> at = array ? areas : std::vector<Rect>{Rect::Cell(r, c)};
     uint64_t n = 0;
-    for (const Rect& a : areas) n += a.Count();
-    if (n <= 20000) {  // (a larger selection is wrapped, its rows left as they are)
-      std::map<uint64_t, std::string> writes;
-      for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1; ++cc) writes[(uint64_t{rr} << 16) | cc] = text;
-        }
+    for (const Rect& a : at) n += a.Count();
+    if (n > 20000) return {};  // (a larger selection is wrapped, its rows left as they are)
+    std::map<uint64_t, std::string> writes;
+    for (const Rect& a : at) {
+      for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
+        for (uint32_t cc = a.c0; cc <= a.c1; ++cc) writes[(uint64_t{rr} << 16) | cc] = text;
       }
-      const std::function<void(model::Style&)> wrap = [](model::Style& x) { x.wrap = true; };
-      fit = RowsToFit(s, sheet, areas, &wrap, nullptr, 0, 0, nullptr, false, false, &writes);
     }
-  }
+    const std::function<void(model::Style&)> wrap = [](model::Style& x) { x.wrap = true; };
+    return RowsToFit(s, on, at, &wrap, nullptr, 0, 0, nullptr, false, false, &writes);
+  };
+  const std::vector<std::pair<uint32_t, int32_t>> fit = rows_to_fit(sheet);
   // Ctrl+Enter over a large selection (whole columns: millions of cells) fills it on the engine thread, like Excel
   // fills all of it, while the screen stays live. The formula is checked first, so a typo still comes back here.
   uint64_t fill_cells = 0;
@@ -1084,6 +1085,10 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const std::string label = TR("Typing \"") + shown + TR("\" in ") + core::CellA1(r, c);
   std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets: the same entry in the same cells (Excel)
   group.erase(group.begin());
+  // and its line break's wrap and rows (Excel 16, measured by keys 2026-12-13 over two grouped sheets, Enter and
+  // Ctrl+Enter alike: the other sheet's cell stayed unwrapped on one line)
+  std::map<uint32_t, std::vector<std::pair<uint32_t, int32_t>>> group_fit;
+  for (const uint32_t g : group) group_fit[g] = rows_to_fit(g);
   // what a table does by itself after the typing (growing, filling a calculated column) is a step of its own: the
   // first Ctrl+Z takes back only that (Excel 16, measured by keys)
   const bool defer_growth = true;
@@ -1122,9 +1127,16 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     for (const uint32_t g : group) {
       if (!r_ok) break;
       std::string ignored;
-      if (d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1) && array) {
+      if (!d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1)) continue;
+      if (array) {
         uint32_t fr = r, fc = c;
         if (FillSourceCell(d, g, areas, entry, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
+      }
+      if (const model::Sheet* gs = d.S(g); wrap_on && gs && !(gs->protection->on && !gs->protection->format_cells)) {
+        for (const Rect& a : array ? areas : std::vector<Rect>{Rect::Cell(r, c)}) d.ModifyStyle(g, a, [](model::Style& x) { x.wrap = true; });
+        if (const auto it = group_fit.find(g); it != group_fit.end()) {
+          for (const auto& [row, h] : it->second) d.FitRowHeight(g, row, h);
+        }
       }
     }
     // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
