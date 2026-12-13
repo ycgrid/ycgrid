@@ -4005,6 +4005,20 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Hyperlinks.Count, 1)
         self.assertTrue(ws.Range("A6").Font.Bold)
 
+    def test_a_line_break_typed_into_a_protected_sheets_unlocked_cell_wraps_it(self):
+        # an unlocked cell of a protected sheet took x, Alt+Enter, y and stayed unwrapped on one line: the wrap and the
+        # row's height were refused as formats; Excel 16 makes them part of the entry (measured by keys 2026-12-13)
+        ws = self.ws
+        ws.Range("B2:B5").Locked = False
+        ws.Protect()
+        try:
+            self.keys("g:B2|w:2|t:x|k:a-Enter|t:y|k:Enter|w:6|g:B4:B5|w:2|t:p|k:a-Enter|t:q|k:c-Enter|w:6")
+            for a in ("B2", "B4", "B5"):
+                self.assertTrue(ws.Range(a).WrapText, a)
+                self.assertGreater(ws.Range(a).RowHeight, 20, a)
+        finally:
+            ws.Unprotect()
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

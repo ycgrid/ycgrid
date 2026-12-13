@@ -119,11 +119,12 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
                                                     const std::function<void(model::Style&)>* restyle, const std::string* typed = nullptr,
                                                     uint32_t typed_r = 0, uint32_t typed_c = 0, const std::string* new_font = nullptr,
                                                     bool cleared = false, bool cleared_formats = false,
-                                                    const std::map<uint64_t, std::string>* writes = nullptr) {
+                                                    const std::map<uint64_t, std::string>* writes = nullptr, bool entry = false) {
   std::vector<std::pair<uint32_t, int32_t>> out;
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
-  // a protected sheet keeps its row heights unless it lets the user format rows
-  if (!sh || (sh->protection->on && !sh->protection->format_rows)) return out;
+  // a protected sheet keeps its row heights unless it lets the user format rows, or an entry into its unlocked cells
+  // grows them (Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y typed into an unlocked cell)
+  if (!sh || (sh->protection->on && !sh->protection->format_rows && !entry)) return out;
   const model::StyleTable& styles = *s.snap->wb.styles;
   auto in_areas = [&](uint32_t r, uint32_t c) {
     for (const Rect& a : areas) {
@@ -1005,11 +1006,11 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const model::Sheet* esh = s.snap ? s.snap->Sheet(sheet) : nullptr;
   // (Ctrl+Enter too: every cell it fills, Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y, Ctrl+Enter over
   // B10:B11 wraps both and grows both rows)
-  const bool wrap_on = text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh &&
-                       !(esh->protection->on && !esh->protection->format_cells);
+  // (a protected sheet's unlocked cell too: the wrap is part of the entry, Excel 16, measured by keys 2026-12-13)
+  const bool wrap_on = text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh;
   // the rows the entry fits on a sheet (a grouped sheet's rows by its own cells)
   auto rows_to_fit = [&](uint32_t on) -> std::vector<std::pair<uint32_t, int32_t>> {
-    if (on == sheet && !array) return RowsToFit(s, on, {Rect::Cell(r, c)}, nullptr, &text, r, c);
+    if (on == sheet && !array) return RowsToFit(s, on, {Rect::Cell(r, c)}, nullptr, &text, r, c, nullptr, false, false, nullptr, true);
     if (!wrap_on) return {};
     const std::vector<Rect> at = array ? areas : std::vector<Rect>{Rect::Cell(r, c)};
     uint64_t n = 0;
@@ -1022,7 +1023,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       }
     }
     const std::function<void(model::Style&)> wrap = [](model::Style& x) { x.wrap = true; };
-    return RowsToFit(s, on, at, &wrap, nullptr, 0, 0, nullptr, false, false, &writes);
+    return RowsToFit(s, on, at, &wrap, nullptr, 0, 0, nullptr, false, false, &writes, true);
   };
   const std::vector<std::pair<uint32_t, int32_t>> fit = rows_to_fit(sheet);
   // Ctrl+Enter over a large selection (whole columns: millions of cells) fills it on the engine thread, like Excel
@@ -1163,11 +1164,14 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         uint32_t fr = r, fc = c;
         if (FillSourceCell(d, g, areas, entry, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
       }
-      if (const model::Sheet* gs = d.S(g); wrap_on && gs && !(gs->protection->on && !gs->protection->format_cells)) {
-        for (const Rect& a : array ? areas : std::vector<Rect>{Rect::Cell(r, c)}) d.ModifyStyle(g, a, [](model::Style& x) { x.wrap = true; });
+      if (wrap_on) {
+        const bool was = d.entry_format;
+        d.entry_format = true;
+        for (const Rect& a : array ? d.UnlockedParts(g, areas) : std::vector<Rect>{Rect::Cell(r, c)}) d.ModifyStyle(g, a, [](model::Style& x) { x.wrap = true; });
         if (const auto it = group_fit.find(g); it != group_fit.end()) {
           for (const auto& [row, h] : it->second) d.FitRowHeight(g, row, h);
         }
+        d.entry_format = was;
       }
     }
     // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
@@ -1200,9 +1204,12 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
-      if (wrap_on) {
+      if (wrap_on) {  // (part of the entry: a protected sheet's unlocked cells take it too)
+        const bool was = d.entry_format;
+        d.entry_format = true;
         for (const Rect& a : fill) d.ModifyStyle(sheet, a, [](model::Style& x) { x.wrap = true; });
         for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
+        d.entry_format = was;
       }
       // whole rows grow no table, the header row among them (Excel 16, measured by keys 2026-12-04: Ctrl+Enter over rows
       // 1:2 beside a table in A1:D6 leaves it A1:D6 and E1 holds the entry; key_diff seed 7905). The areas were cut to

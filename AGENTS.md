@@ -742,7 +742,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What an entry does besides its value is part of the entry, not a command of its own: the number format a typed
   date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
-  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
+  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in (Alt+Enter's wrap and
+  the row it grows too: an unlocked cell kept one line); ask what else an
   entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
   cell's own is measured per format, not per kind: US Excel's built-in formats give way, the date and time ones too
   (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, mmm-yy, mm:ss), and a custom code stays whatever is typed (hh:mm)
