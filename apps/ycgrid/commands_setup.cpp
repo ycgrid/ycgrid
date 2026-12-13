@@ -286,8 +286,35 @@ void SyncCommandState(AppState& s) {
         "FillColor", "FontColor", "FontSizeIncrease", "FontSizeDecrease", "WrapText", "IndentDecrease", "IndentIncrease", "AlignLeft",
         "AlignCenter", "AlignRight", "AlignTop", "AlignMiddle", "AlignBottom", "NumberFormat", "AccountingFormat", "CurrencyFormat",
         "PercentStyle", "CommaStyle", "GeneralFormat", "NumberStyle", "TimeFormat", "DateFormat", "ScientificFormat", "DecimalIncrease",
-        "DecimalDecrease", "ClearFormats", "ClearAll", "FormatCellsDialog", "FormatPainter"};
+        "DecimalDecrease", "ClearFormats", "FormatCellsDialog", "ConditionalFormatting", "InsertSymbol", "CellStyles",
+        "FormatCellsNumberDialog"};
     for (const char* id : kCellFormat) enable(id, !pr || pr->format_cells);
+    if (pr) {
+      // what else a protected sheet grays, measured through GetEnabledMso 2026-12-14 under each permission and with the
+      // selection locked and unlocked: Format Painter stays (it was grayed with the formats), Clear All follows the active
+      // cell's lock (it followed Format Cells), Link follows Insert Hyperlinks and the lock, the Insert tab's objects and
+      // comments follow Edit Objects, and these are grayed whatever is allowed
+      static const char* const kNever[] = {
+          "InsertTable", "FormatAsTable", "DataValidation", "RemoveDuplicates", "Subtotal", "DefineName", "AutoSum", "InsertSlicer",
+          "GroupOutline", "UngroupOutline", "TracePrecedents", "TraceDependents", "TraceError", "ErrorChecking", "SheetBackground",
+          "DataTableDialog", "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline", "InsertCells",
+          "DeleteCells", "Spelling"};
+      for (const char* id : kNever) gray(id);
+      const model::Style& act = s.snap->wb.styles->Get(psh->GetStyle(s.FocusView().sel.act_r, s.FocusView().sel.act_c));
+      if (act.locked) gray("ClearAll");
+      if (act.locked || !pr->insert_hyperlinks) gray("InsertHyperlink");
+      if (!pr->objects) {
+        for (const char* id : {"InsertPicture", "InsertShapesMenu", "RecommendedCharts", "InsertChartDialog", "InsertWordArtMenu"}) gray(id);
+        for (const auto& c : Commands().all()) {
+          if (c->enabled && (c->id.rfind("InsertChart", 0) == 0 || c->id.rfind("InsertShape", 0) == 0)) gray(c->id.c_str());
+        }
+      }
+      if (!pr->format_cells) {
+        for (const auto& c : Commands().all()) {
+          if (c->enabled && c->id.rfind("Cf", 0) == 0) gray(c->id.c_str());
+        }
+      }
+    }
     for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "ToggleFilter"}) enable(id, !pr);
     // a table holds no merged cells: Excel grays the merge buttons when the selection is in one, Unmerge Cells too
     // (measured 2026-12-07 through ExecuteMso, data_diff seed 921)
@@ -296,6 +323,9 @@ void SyncCommandState(AppState& s) {
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
         for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells"}) gray(id);
+        // and a table in a table, Subtotal, Data Table and the outline's settings (GetEnabledMso with a table's cell
+        // selected, measured 2026-12-14)
+        for (const char* id : {"InsertTable", "Subtotal", "DataTableDialog", "OutlineSettings", "ClearOutline"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);
@@ -303,10 +333,10 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"RowHeight", "AutoFitRows", "HideRows", "UnhideRows"}) enable(id, !pr || pr->format_rows);
     enable("InsertRows", !pr || pr->insert_rows);
     enable("InsertColumns", !pr || pr->insert_columns);
-    enable("InsertCells", !pr || pr->insert_rows || pr->insert_columns);
+    enable("InsertCells", !pr);
     enable("DeleteRows", !pr || pr->delete_rows);
     enable("DeleteColumns", !pr || pr->delete_columns);
-    enable("DeleteCells", !pr || pr->delete_rows || pr->delete_columns);
+    enable("DeleteCells", !pr);
     // whole rows selected gray Insert / Delete Sheet Columns, whole columns Insert / Delete Sheet Rows, the whole sheet
     // all four (Excel 16, measured through ExecuteMso 2026-12-05 over 2:3, 2:2,4:4, 2:1048576, B:C, B:B,D:D, A:XFD and
     // the whole sheet, data_diff seed 910): Delete Sheet Columns over rows 2:3 emptied the whole sheet
@@ -380,7 +410,9 @@ void SyncCommandState(AppState& s) {
         "InsertWordArtMenu", "DataValidation", "RemoveDuplicates", "WhatIfMenu", "GoalSeek", "ScenarioManager", "DataTableDialog",
         "GroupOutline", "UngroupOutline", "Subtotal", "TracePrecedents", "TraceDependents", "ErrorChecking", "TraceError",
         "NewComment", "InsertComment", "ProtectSheet", "PrintAreaMenu", "SetPrintArea", "ClearPrintArea", "AddToPrintArea",
-        "SheetBackground", "SelectionPane", "PasteLink"};
+        "SheetBackground", "SelectionPane", "PasteLink",
+        // (and, measured again 2026-12-14: Circle Invalid Data, Clear Validation Circles, Outline Settings, Clear Outline)
+        "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline"};
     static const char* const kFamilies[] = {"Cf", "Sort", "FilterBySelected", "InsertChart", "InsertSpark", "InsertShape"};
     for (const auto& c : Commands().all()) {
       if (!c->enabled) continue;

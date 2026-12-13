@@ -719,6 +719,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   ends: `SyncCommandState` grays it through `gray()`, which puts it back the next frame. Format as Table, Table and
   Link grayed by `enable(id, false)` over A1:B2,D4:E5 stayed grayed for the session, and Ctrl+T did nothing on every
   sheet after (`check_lessons.py`'s `gray-once`). Test a grayed command in the state and again after it.
+- What Excel grays is measured over every state at once, not command by command: `scripts\enabled_diff.py` reads
+  `CommandBars.GetEnabledMso` in a hidden Excel and `ui.commands()` in a hidden YCGrid over plain cells, several
+  areas, a table's cell, grouped sheets and a protected sheet under each permission with the selection locked and
+  unlocked. Its first run found 30 commands a protected sheet grays whatever is allowed (AutoSum, Data Validation,
+  Define Name, Spelling), the Insert tab's objects that follow Edit Objects, Format Painter grayed where Excel offers
+  it, and four more a group grays. Run it after adding a command or a state.
 
 ### The sheet: selection, editing, objects
 
