@@ -67,7 +67,9 @@ def states():
            ("table", lambda x: (x.table("E1:F2"), x.select("E2"))), ("grouped", lambda x: (x.group(), x.select("A1:B3"))),
            ("rows", lambda x: x.select("2:3")), ("columns", lambda x: x.select("B:C")), ("sheet", lambda x: x.select("A1:XFD1048576")),
            ("filtered", lambda x: (x.filter("A1:B3"), x.select("A2"))), ("chart", lambda x: x.chart()),
-           ("shape", lambda x: x.shape())]
+           ("shape", lambda x: x.shape()), ("merged", lambda x: (x.merge("D5:E6"), x.select("D5"))),
+           ("note", lambda x: (x.note("D5"), x.select("D5"))), ("page_layout", lambda x: (x.view(2), x.select("A1:B3"))),
+           ("pivot", lambda x: (x.pivot(), x.select("H4")))]
     for locked in (True, False):
         for name, kw in PERMISSIONS.items():
             out.append((f"protected_{name}_{'locked' if locked else 'unlocked'}",
@@ -91,6 +93,16 @@ def run_excel(out, comtypes_dir):
                 wb.Worksheets.Add()
             ws = wb.Worksheets(1)
             ws.Activate()
+
+            def VIEW(v):
+                xl.ActiveWindow.View = v
+
+            def PIVOT():
+                pc = wb.PivotCaches().Create(1, ws.Range("A1:B3"))
+                pc.CreatePivotTable(ws.Range("H3"), "P1")
+                pt = ws.PivotTables("P1")
+                pt.PivotFields("k").Orientation = 1
+                pt.AddDataField(pt.PivotFields("v"))
             for i, row in enumerate(DATA):
                 for j, v in enumerate(row):
                     ws.Cells(i + 1, j + 1).Formula = str(v)
@@ -126,6 +138,18 @@ def run_excel(out, comtypes_dir):
                 def shape(self):
                     ws.Shapes.AddShape(1, 200, 20, 100, 50).Select()
 
+                def merge(self, a):
+                    ws.Range(a).Merge()
+
+                def note(self, a):
+                    ws.Range(a).AddComment("x")
+
+                def view(self, v):
+                    VIEW(v)
+
+                def pivot(self):
+                    PIVOT()
+
             setup(Side())
             got = {}
             for m in MAP:
@@ -159,6 +183,16 @@ def run_ycgrid(out, exe):
             excel.Worksheets.Add(After=excel.ActiveSheet)
             ws = excel.Worksheets(1)  # (not ActiveSheet: that proxy follows the sheet Add activates)
             ws.Activate()
+
+            def VIEW(v):
+                excel.ActiveWindow.View = v
+
+            def PIVOT():
+                pc = excel.ActiveWorkbook.PivotCaches().Create(1, ws.Range("A1:B3"))
+                pc.CreatePivotTable(ws.Range("H3"), "P1")
+                pt = ws.PivotTables("P1")
+                pt.PivotFields("k").Orientation = 1
+                pt.AddDataField(pt.PivotFields("v"))
             ws.Range("A1:B3").Value = DATA
 
             class Side:
@@ -188,6 +222,18 @@ def run_ycgrid(out, exe):
 
                 def shape(self):
                     ws.Shapes.AddShape(1, 200, 20, 100, 50).Select()
+
+                def merge(self, a):
+                    ws.Range(a).Merge()
+
+                def note(self, a):
+                    ws.Range(a).AddComment("x")
+
+                def view(self, v):
+                    VIEW(v)
+
+                def pivot(self):
+                    PIVOT()
 
             setup(Side())
             ui._rq("ui.input", script="w:6")

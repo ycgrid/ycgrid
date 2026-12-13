@@ -609,7 +609,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   button opens its menu from its lower part; its middle runs the command.
 - A check box on the ribbon is a command too: the command flips the setting (`Item::exec_toggles`), or the same button
   added to the Quick Access Toolbar and Python's `ui.command` do nothing (Gridlines, Headings and Formula Bar had an empty
-  `execute`, feature walk f10-8). Test a command by its id as well as by its ribbon control.
+  `execute`, feature walk f10-8). Test a command by its id as well as by its ribbon control. Its tick reaches the
+  command too (`pressed`, from every check box of the ribbon at once in `SyncCommandState`): Headings and Formula Bar
+  read unticked on the Quick Access Toolbar and in `ui.commands()` while the ribbon showed them ticked.
 - The ribbon's app hooks (`menu_picture`, `menu_entry_height`, `tile_menu`, `submenu_body`) are shared by several
   files: always chain the one already set (`[prev = St().tile_menu]`, call `prev` for ids that aren't yours), never
   assign over it (Cell Styles' tile menu silently replaced Format as Table's).

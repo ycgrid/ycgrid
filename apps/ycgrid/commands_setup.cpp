@@ -370,6 +370,12 @@ void SyncCommandState(AppState& s) {
         const auto& af = *fs->autofilter;
         const bool filtering = af.on && (!af.hidden.empty() || std::any_of(af.columns.begin(), af.columns.end(), [](const model::FilterColumn& c) { return c.kind != 0; }));
         if (filtering && mode == render::SelectMode::Cells) gray("InsertCells");
+        // the active cell in a PivotTable report: Filter, Advanced Filter, Table, Remove Duplicates, Subtotal and Link are
+        // grayed (Excel 16, measured through GetEnabledMso 2026-12-14, scripts/enabled_diff.py)
+        const render::Selection& psel = s.FocusView().sel;
+        if (std::any_of(fs->pivots->begin(), fs->pivots->end(), [&](const model::PivotTable& p) { return p.has_output && p.output.Contains(psel.act_r, psel.act_c); })) {
+          for (const char* id : {"ToggleFilter", "AdvancedFilter", "InsertTable", "RemoveDuplicates", "Subtotal", "InsertHyperlink"}) gray(id);
+        }
       }
       // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
       // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
@@ -542,6 +548,22 @@ void SyncCommandState(AppState& s) {
   set("ViewPageBreakPreview", v.page_view == 1);
   set("ViewPageLayout", v.page_view == 2);
   SyncProtectCommands(s);
+  // every check box of the ribbon tells its command whether it is ticked: Headings and Formula Bar read unticked in
+  // ui.commands() (and on the Quick Access Toolbar, which draws the command) while the ribbon showed them ticked
+  for (const auto& tab : ui::ribbon::Tabs()) {
+    for (const auto& g : tab.groups) {
+      for (const auto& b : g.blocks) {
+        auto tick = [](const ui::ribbon::Item& it) {
+          if (it.kind != ui::ribbon::ItemKind::Check || !it.check) return;
+          if (auto* c = Commands().Find(it.cmd)) c->pressed = *it.check;
+        };
+        for (const auto& it : b.items) tick(it);
+        for (const auto& row : b.rows) {
+          for (const auto& it : row) tick(it);
+        }
+      }
+    }
+  }
 }
 
 // Ctrl+Y and F4: Redo when an Undo left something to redo, otherwise Repeat (Excel 16, measured: Ctrl+Shift+4, Ctrl+Z,
