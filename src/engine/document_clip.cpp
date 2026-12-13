@@ -3219,8 +3219,15 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       }
       // the destination's position counted from the first source cell
       const double xpos = (dir == 0 || dir == 1) ? static_cast<double>(t) : -static_cast<double>(t - n + 1);
+      // a number the series works out is kept at 15 significant digits, as Excel's: 0.1, 0.2 fill 0.3, 0.4 exactly
+      // (Excel 16, measured 2026-12-14 through Range.AutoFill of every type), where the sums left 0.29999999999999993
+      // and =INT(A4*10) was 2; a seed repeated keeps every digit it has
+      auto series15 = [&](Value v) {
+        if (v.IsNumber() && !(base.value.IsNumber() && v.number() == base.value.number())) v = Value::Number(formula::Round15(v.number()));
+        return v;
+      };
       if (plan) {
-        one.cells[0].value = planned[t - n];
+        one.cells[0].value = series15(planned[t - n]);
         Paste(sheet, dr, dc, one, type == 4 ? PasteMode::Values : PasteMode::All);
         continue;
       }
@@ -3233,12 +3240,12 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
       }
       if (!any_formula && all_num && (type == 2 || type == 9) && n == 1) {
         // Fill Series / linear trend from one number: steps of 1
-        one.cells[0].value = Value::Number(first + xpos);
+        one.cells[0].value = series15(Value::Number(first + xpos));
         Paste(sheet, dr, dc, one, type == 4 ? PasteMode::Values : PasteMode::All);
         continue;
       }
       if (!any_formula && type == 10 && all_num && ratio > 0) {
-        one.cells[0].value = Value::Number(growth_a * std::pow(ratio, xpos));
+        one.cells[0].value = series15(Value::Number(growth_a * std::pow(ratio, xpos)));
         Paste(sheet, dr, dc, one);
         continue;
       }
@@ -3253,7 +3260,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
         if (idx >= 0 && idx < static_cast<int64_t>(pl.size())) from_run = &pl[static_cast<size_t>(idx)];
       }
       if (from_run) {
-        one.cells[0].value = *from_run;
+        one.cells[0].value = series15(*from_run);
       } else if (!base.formula) {
         Value v = base.value;
         const int64_t rounds = sign * static_cast<int64_t>(t / n);
@@ -3296,7 +3303,7 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
           TextSeries ts;
           if (SplitTextSeries(str, &ts, &num)) v = Value::String(TextSeriesAt(ts, static_cast<double>(sign * static_cast<int64_t>(t / n))));
         }
-        one.cells[0].value = v;
+        one.cells[0].value = series15(v);
       }
       // Fill Without Formatting: values (or formulas) only
       Paste(sheet, dr, dc, one, type == 4 ? (any_formula ? PasteMode::Formulas : PasteMode::Values) : PasteMode::All);
