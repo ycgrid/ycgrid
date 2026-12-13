@@ -3812,6 +3812,22 @@ class Round12Test(unittest.TestCase):
         finally:
             self.keys("k:Escape|w:4")
 
+    def test_every_format_cells_page_fits_without_scrolling(self):
+        # chaos seeds 5117 and 7828: the Border page's line styles and color ran past the page, which scrolled
+        import yc
+
+        self.keys("g:B2|w:2|k:c-1|w:8")
+        try:
+            for name in ("Number", "Alignment", "Font", "Border", "Fill", "Protection"):
+                tab = [i for i in yc.ui.items("") if i.get("label") == name and i.get("window") == "Format Cells"]
+                self.assertTrue(tab, name)
+                r = tab[0]["rect"]
+                x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+                self.keys(f"m:{x},{y}|w:2|c:{x},{y}|w:8")
+                self.assertEqual(yc.ui.state().get("clipped_windows", []), [], name)
+        finally:
+            self.keys("k:Escape|w:4")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

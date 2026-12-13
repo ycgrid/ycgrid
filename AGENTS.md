@@ -487,7 +487,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   gets its height from its contents when it opens (`ImVec2(w, 0)`), with lists of a fixed height inside: a height
   guessed in pixels left empty space under the buttons. A part of it that appears later (Name Manager's Refers to
   and its question, Insert Function's description) keeps one height too, or the dialog scrolls and hides its
-  buttons; `clipped_windows` names a resizable dialog that shows a scroll bar. Review dialogs by their pictures:
+  buttons; `clipped_windows` names a resizable dialog that shows a scroll bar, and a dialog's page (`##page`)
+  that does. A new check is run over every case it covers the day it is added: the page check came with a fix to
+  Format Cells' Number page, its test opened that page only, and the Border page, which had always scrolled, failed
+  two chaos seeds of the release check (`test_every_format_cells_page_fits_without_scrolling`). Review dialogs by their pictures:
   `YCGRID_DIALOG_SHOTS=<folder>` makes feature_check save one of every dialog it opens.
 - A question or message box fits its contents and can't be resized (`BeginDialog(..., ImGuiWindowFlags_AlwaysAutoResize)`):
   one that opens while the mouse is down (a formula typo found when a fill-handle drag ended the entry) took the drag
