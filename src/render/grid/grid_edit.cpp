@@ -806,6 +806,24 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
       if (take(ImGuiKey_LeftArrow)) move_caret(WordLeft(e.text, caret), io.KeyShift);
       if (take(ImGuiKey_RightArrow)) move_caret(WordRight(e.text, caret), io.KeyShift);
     }
+    // Ctrl+V and Shift+Insert: the clipboard's text at the caret, its tabs kept and the line break that ends copied
+    // cells left out (ImGui's paste dropped the tabs, so two copied cells 1, x came in as "1x", and kept the final
+    // line break, so a copied cell's value pasted after =1+ ended the formula on an empty line)
+    auto paste = [&](int lo, int hi) {
+      std::string clip = ImGui::GetClipboardText() ? ImGui::GetClipboardText() : "";
+      clip.erase(std::remove(clip.begin(), clip.end(), '\r'), clip.end());
+      if (!clip.empty() && clip.back() == '\n') clip.pop_back();
+      if (clip.empty() && hi <= lo) return;
+      e.undo.push_back(EditState::UndoStep{e.text, caret});
+      e.redo.clear();
+      e.undo_run = false;
+      SetEditText(e, std::string(e.text).replace(static_cast<size_t>(lo), static_cast<size_t>(hi - lo), clip), lo + static_cast<int>(clip.size()));
+      e.ref_begin = e.ref_end = -1;
+      e.kpoint = false;
+    };
+    if (io.KeyShift && !io.KeyCtrl && !io.KeyAlt && take(ImGuiKey_Insert)) {
+      paste(sel ? std::clamp(std::min(e.sel_start, e.sel_end), 0, n_text) : caret, sel ? std::clamp(std::max(e.sel_start, e.sel_end), 0, n_text) : caret);
+    }
     if (io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
       const int lo = sel ? std::clamp(std::min(e.sel_start, e.sel_end), 0, n_text) : caret;
       const int hi = sel ? std::clamp(std::max(e.sel_start, e.sel_end), 0, n_text) : caret;
@@ -818,6 +836,7 @@ bool EditField(EditState& e, const char* id, const ImVec2& size, GridActions& ac
         const int from = sel ? lo : WordLeft(e.text, caret);
         if (hi > from) SetEditText(e, std::string(e.text).erase(static_cast<size_t>(from), static_cast<size_t>(hi - from)), from);
       }
+      if (take(ImGuiKey_V)) paste(lo, hi);
       // Ctrl+Z / Ctrl+Y: the last run of typing back, and again (ImGui's own undo, a character at a time, is off)
       const bool undo = take(ImGuiKey_Z), redo = take(ImGuiKey_Y);
       std::vector<EditState::UndoStep>& from_list = undo ? e.undo : e.redo;

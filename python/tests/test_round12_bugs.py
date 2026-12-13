@@ -3902,6 +3902,24 @@ class Round12Test(unittest.TestCase):
         finally:
             self.keys("k:Escape|w:4")
 
+    def test_copied_cells_pasted_into_the_cell_editor_keep_their_tabs_and_no_final_line_break(self):
+        # Ctrl+V while a cell is edited: ImGui's paste dropped the tabs (1, x came in as "1x") and kept the line break that
+        # ends copied cells, so =A1+ followed by a copied value ended the formula on an empty line
+        import yc
+
+        ws = self.ws
+        ws.Range("A1:B2").Value = [[1, "x"], [2, "y"]]
+        ws.Range("A4").Value = 8
+        self.keys("g:A4|w:2|k:c-C|w:3|g:D5|w:2|t:=1+|w:2|k:c-V|w:4")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "=1+8")
+        self.keys("k:c-Z|w:3")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "=1+", "Ctrl+Z takes the paste back")
+        self.keys("k:Escape|w:3|k:Escape|w:3|g:A1:B2|w:2|k:c-C|w:3|g:D6|w:2|k:F2|w:2|k:c-V|w:4")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "1\tx\n2\ty")
+        self.keys("k:Enter|w:4|k:Escape|w:3")
+        self.assertEqual(ws.Range("D6").Value, "1\tx\n2\ty")
+        self.assertIsNone(ws.Range("D7").Value, "the cells weren't pasted onto the sheet")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

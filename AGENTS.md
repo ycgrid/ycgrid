@@ -522,6 +522,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   laid closer than the spacing (`SameLine(0, 0)`) pushes `ItemSpacing.x` to the gap, or each cell's click reaches into
   the next (Insert Symbol's double-click on L's left part inserted K). `ui.items` reports the reach, so a test checks
   that neighbours' rectangles don't overlap.
+- ImGui's InputText pastes the clipboard through its character filter: tabs go (without `AllowTabInput`) and the line
+  break that ends copied cells stays, so two copied cells 1, x pasted into the cell editor came in as `1x` and a
+  copied value after `=1+` ended the formula on an empty line. The cell editor takes Ctrl+V and Shift+Insert itself
+  (`paste` in grid_edit.cpp); a text box where pasted cells matter does the same.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
   `ConfigNavWindowingKeyNext` / `Prev` are 0: YCGrid sets them to 0 so the keys switch workbook windows as in Excel.
 - `IsWindowHovered` is false while any item is active, the window's own too: the grid's wheel waited for the end of
