@@ -1883,6 +1883,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   shows). A row sizes itself only while its height is what its cells measure (`RowsToFit`, empty cells with a font of
   their own included), so what grows a row sets that measured height (`OneLineRowHeight`): a formula of the font size
   gave another one, the row read as sized by hand, and Clear, ClearFormats or the font set back never shrank it.
+  AutoFit Row Height asks the same question (`MeasureRow`) and answers it the same way: it measured the values only,
+  so an empty cell in 24 pt went back to the standard height (Excel 16 keeps the font's line, measured).
 - A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
   keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - The object model sets a border three ways, each measured apart: one edge (`Borders(xlEdgeTop)`) takes the facing
