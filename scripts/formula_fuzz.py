@@ -778,6 +778,10 @@ def main():
         if a.eval:
             for f, e in cases[:100]:
                 gv = X.Application.Evaluate(f)
+                # a formula whose result is a reference (=D16, =INDEX(A:A,13)) evaluates to the Range, as Excel's
+                # Evaluate does (finder f18-4): its value is what the cell shows
+                if hasattr(gv, "Value2"):
+                    gv = gv.Value2
                 if not same(e, gv):
                     bad += 1
                     print(f"EVAL MISMATCH {f}  expected {e!r}  got {gv!r}")

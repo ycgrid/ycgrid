@@ -23711,3 +23711,13 @@ date,tool,seed,seconds,result,note
 2026-12-14,basics,6772,160,ok,
 2026-12-14,chaos,9750,362,ok,
 2026-12-14,chaos,9751,363,ok,
+2026-12-14,formula_fuzz,7454,1,fail,formula_fuzz_7454.txt
+2026-12-14,calc_fuzz,6483,18,ok,
+2026-12-14,calc_fuzz,6484,31,ok,
+2026-12-14,formula_fuzz,7455,1,fail,formula_fuzz_7455.txt
+2026-12-14,doc_fuzz,2402172,98,ok,
+2026-12-14,gaps_fuzz,702132,98,ok,
+2026-12-14,doc_fuzz,2402173,111,ok,
+2026-12-14,gaps_fuzz,702133,88,ok,
+2026-12-14,basics,6773,166,ok,
+2026-12-14,basics,6774,167,ok,
