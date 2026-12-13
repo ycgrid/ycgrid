@@ -3975,10 +3975,10 @@ class Round12Test(unittest.TestCase):
             other.Delete()
             ws.Activate()
 
-    def test_typing_into_grouped_sheets_makes_no_link_and_extends_no_list(self):
-        # with sheets grouped, a web address typed became a link and a value under a bold list took its bold, on the
-        # active sheet only; Excel 16 does neither on any grouped sheet (measured by keys 2026-12-13), and does both on
-        # a sheet alone
+    def test_typing_into_grouped_sheets_makes_no_link_extends_no_list_and_grows_no_table(self):
+        # with sheets grouped, a web address typed became a link and a value under a bold list took its bold (on the
+        # active sheet), and a value under a table grew it (on every sheet); Excel 16 does none of them on any grouped
+        # sheet (measured by keys 2026-12-13), and the first two on a sheet alone
         from yc import excel
 
         ws = self.ws
@@ -3987,13 +3987,16 @@ class Round12Test(unittest.TestCase):
             for sh in (ws, other):
                 sh.Range("A1:A4").Value = 1
                 sh.Range("A1:A4").Font.Bold = True
+                sh.Range("D1:E3").Value = [["k", "v"], ["x", 1], ["y", 2]]
+                sh.ListObjects.Add(1, sh.Range("D1:E3"), XlListObjectHasHeaders=1)
             ws.Activate()
             excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
-            self.keys("w:4|g:B3|w:2|t:www.example.com|k:Enter|w:6|g:A5|w:2|t:5|k:Enter|w:6")
+            self.keys("w:4|g:B3|w:2|t:www.example.com|k:Enter|w:6|g:A5|w:2|t:5|k:Enter|w:6|g:D4|w:2|t:z|k:Enter|w:6")
             for sh in (ws, other):
                 self.assertEqual(sh.Range("B3").Value, "www.example.com")
                 self.assertEqual(sh.Hyperlinks.Count, 0, sh.Name)
                 self.assertFalse(sh.Range("A5").Font.Bold, sh.Name)
+                self.assertEqual((sh.Range("D4").Value, sh.ListObjects(1).Range.Address), ("z", "$D$1:$E$3"), sh.Name)
         finally:
             ws.Select()
             other.Delete()

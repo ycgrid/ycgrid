@@ -1209,6 +1209,9 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       // the used columns above, and the part beside the table grew it by a column
       if (whole_rows) d.DropDeferredGrowth();
     }
+    // grouped sheets: no table grows by the typing, on any of them (Excel 16, measured by keys 2026-12-13: z typed under
+    // A1:B3 on two grouped sheets leaves both tables A1:B3)
+    if (!group.empty()) d.DropDeferredGrowth();
     d.Commit();
     d.GrowDeferredTables();
     if (r_ok && !link_to.empty()) {
