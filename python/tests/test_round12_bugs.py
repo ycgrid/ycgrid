@@ -4158,6 +4158,42 @@ class Round12Test(unittest.TestCase):
             self.assertIs(st[cid], False, cid)
         self.assertIs(state("D5")["InsertTable"], True)
 
+    def test_a_selected_chart_or_shape_and_a_filter_gray_what_excel_grays(self):
+        # measured through GetEnabledMso 2026-12-14 (scripts/enabled_diff.py): a selected chart or shape grays what acts
+        # on cells (Sort, Merge, AutoSum, Find, Row Height...), a chart also Define Name and Freeze Panes; a filtering
+        # AutoFilter grays Insert Cells for cells, not for whole rows
+        import yc
+
+        ws = self.ws
+        ws.Range("A1:B4").Value = [["k", "v"], ["x", 1], ["y", 2], ["x", 3]]
+
+        def state():
+            self.keys("w:4")
+            return {c["id"]: c["enabled"] for c in yc.ui.commands()}
+
+        sp = ws.Shapes.AddShape(1, 200, 20, 100, 50)
+        sp.Select()
+        st = state()
+        for cid in ("SortAscending", "MergeCenter", "AutoSum", "Find", "RowHeight", "FormatCellsDialog", "InsertCells"):
+            self.assertIs(st[cid], False, cid)
+        self.assertIs(st["AlignCenter"], True, "a shape keeps its text's alignment")
+        sp.Delete()
+        co = ws.ChartObjects().Add(200, 20, 200, 120)
+        co.Chart.SetSourceData(ws.Range("A1:B4"))
+        co.Select()
+        st = state()
+        for cid in ("SortAscending", "DefineName", "FreezePanes", "AlignCenter", "Replace"):
+            self.assertIs(st[cid], False, cid)
+        co.Delete()
+        self.keys("g:D6|w:2")
+        self.assertIs(state()["SortAscending"], True, "back with the cells")
+        ws.Range("A1:B4").AutoFilter(1, "x")
+        self.keys("g:D6|w:2")
+        self.assertIs(state()["InsertCells"], False)
+        self.keys("g:6:6|w:2")
+        self.assertIs(state()["InsertCells"], True)
+        ws.AutoFilterMode = False
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
