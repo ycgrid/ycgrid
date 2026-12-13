@@ -724,7 +724,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   areas, a table's cell, grouped sheets and a protected sheet under each permission with the selection locked and
   unlocked. Its first run found 30 commands a protected sheet grays whatever is allowed (AutoSum, Data Validation,
   Define Name, Spelling), the Insert tab's objects that follow Edit Objects, Format Painter grayed where Excel offers
-  it, and four more a group grays. Run it after adding a command or a state.
+  it, and four more a group grays; with more states, 40 cell commands a selected chart or shape grays and Insert
+  Cells a filtering AutoFilter grays. Run it after adding a command or a state.
 
 ### The sheet: selection, editing, objects
 

@@ -64,7 +64,10 @@ DEFAULTS = {"Password": "", "DrawingObjects": True, "Contents": True, "Scenarios
 def states():
     """(name, setup) pairs: setup(side) builds the state; side has put, select, protect, unprotect, table, group, locked."""
     out = [("plain", lambda x: x.select("A1:B3")), ("multi", lambda x: x.select("A1:A2,C4:C5")),
-           ("table", lambda x: (x.table("E1:F2"), x.select("E2"))), ("grouped", lambda x: (x.group(), x.select("A1:B3")))]
+           ("table", lambda x: (x.table("E1:F2"), x.select("E2"))), ("grouped", lambda x: (x.group(), x.select("A1:B3"))),
+           ("rows", lambda x: x.select("2:3")), ("columns", lambda x: x.select("B:C")), ("sheet", lambda x: x.select("A1:XFD1048576")),
+           ("filtered", lambda x: (x.filter("A1:B3"), x.select("A2"))), ("chart", lambda x: x.chart()),
+           ("shape", lambda x: x.shape())]
     for locked in (True, False):
         for name, kw in PERMISSIONS.items():
             out.append((f"protected_{name}_{'locked' if locked else 'unlocked'}",
@@ -111,6 +114,17 @@ def run_excel(out, comtypes_dir):
 
                 def protect(self, kw):
                     ws.Protect(*[kw.get(k, DEFAULTS.get(k, False)) for k in ORDER])
+
+                def filter(self, a):
+                    ws.Range(a).AutoFilter(1, "x")
+
+                def chart(self):
+                    co = ws.ChartObjects().Add(200, 20, 200, 120)
+                    co.Chart.SetSourceData(ws.Range("A1:B3"))
+                    co.Select()
+
+                def shape(self):
+                    ws.Shapes.AddShape(1, 200, 20, 100, 50).Select()
 
             setup(Side())
             got = {}
@@ -163,6 +177,17 @@ def run_ycgrid(out, exe):
 
                 def protect(self, kw):
                     ws.Protect(**kw)
+
+                def filter(self, a):
+                    ws.Range(a).AutoFilter(1, "x")
+
+                def chart(self):
+                    co = ws.ChartObjects().Add(200, 20, 200, 120)
+                    co.Chart.SetSourceData(ws.Range("A1:B3"))
+                    co.Select()
+
+                def shape(self):
+                    ws.Shapes.AddShape(1, 200, 20, 100, 50).Select()
 
             setup(Side())
             ui._rq("ui.input", script="w:6")

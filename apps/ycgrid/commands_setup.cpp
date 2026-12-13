@@ -365,6 +365,11 @@ void SyncCommandState(AppState& s) {
           gray("HideDetail");
         }
         if (!fs->page_setup->has_area) gray("AddToPrintArea");
+        // the sheet's AutoFilter filtering (a criterion set): Insert Cells is grayed for cells anywhere on the sheet, not
+        // for whole rows or columns (Excel 16, measured through GetEnabledMso 2026-12-14, scripts/enabled_diff.py)
+        const auto& af = *fs->autofilter;
+        const bool filtering = af.on && (!af.hidden.empty() || std::any_of(af.columns.begin(), af.columns.end(), [](const model::FilterColumn& c) { return c.kind != 0; }));
+        if (filtering && mode == render::SelectMode::Cells) gray("InsertCells");
       }
       // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
       // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
@@ -393,6 +398,29 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
     for (const char* id : {"SortAscending", "SortDescending", "CustomSort", "SortCellColorTop", "SortFontColorTop", "SortIconTop"}) enable(id, !pr || pr->sort);
     for (const char* id : {"NewComment", "InsertComment"}) enable(id, !pr || pr->objects);
+    // a chart or a shape selected: what acts on cells is grayed (Excel 16, measured through GetEnabledMso 2026-12-14 with
+    // ChartObjects(1).Select and Shapes(1).Select, scripts/enabled_diff.py); a chart grays a few more (names, What-If,
+    // the print area and titles, Freeze Panes, Show Formulas, Go To Special, Center), a shape keeps its text's alignment
+    if (ObjectSelected(s)) {
+      static const char* const kCellsOnly[] = {
+          "SortAscending", "SortDescending", "CustomSort", "ToggleFilter", "AdvancedFilter", "InsertTable", "FormatAsTable",
+          "ConditionalFormatting", "DataValidation", "MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "RemoveDuplicates",
+          "Subtotal", "GroupOutline", "UngroupOutline", "OutlineSettings", "ClearOutline", "NewComment", "InsertFunction", "AutoSum",
+          "FillUp", "FillLeft", "ClearFormats", "ScenarioManager", "DataTableDialog", "TracePrecedents", "TraceDependents", "TraceError",
+          "ErrorChecking", "WrapText", "PercentStyle", "CellStyles", "FormatCellsNumberDialog", "FormatCellsDialog", "InsertCells",
+          "DeleteCells", "RowHeight", "ColumnWidth", "Find", "Replace"};
+      static const char* const kChartAlso[] = {"DefineName", "NameManager", "WhatIfMenu", "GoalSeek", "PrintAreaMenu", "ShowFormulas",
+                                               "FreezePanes", "GoToSpecial", "PrintTitles", "AlignCenter", "CircleInvalidData",
+                                               "ClearValidationCircles"};
+      for (const char* id : kCellsOnly) gray(id);
+      for (const auto& c : Commands().all()) {
+        if (c->enabled && (c->id.rfind("Cf", 0) == 0 || c->id.rfind("Sort", 0) == 0)) gray(c->id.c_str());
+      }
+      const auto ids = SelectedObjectIds();
+      if (std::any_of(ids.begin(), ids.end(), [](const auto& o) { return o.first == 2; })) {
+        for (const char* id : kChartAlso) gray(id);
+      }
+    }
     // several areas: Excel 16 grays Format as Table, Table and Link (measured through GetEnabledMso 2026-11-29 over
     // A1:B2,D4:E5 and A1:B2,A4:B5), so Ctrl+T and Ctrl+K do nothing; they opened their dialogs for the active area
     if (s.FocusView().sel.areas.size() > 1) {
