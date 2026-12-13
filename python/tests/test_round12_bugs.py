@@ -3975,6 +3975,33 @@ class Round12Test(unittest.TestCase):
             other.Delete()
             ws.Activate()
 
+    def test_typing_into_grouped_sheets_makes_no_link_and_extends_no_list(self):
+        # with sheets grouped, a web address typed became a link and a value under a bold list took its bold, on the
+        # active sheet only; Excel 16 does neither on any grouped sheet (measured by keys 2026-12-13), and does both on
+        # a sheet alone
+        from yc import excel
+
+        ws = self.ws
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            for sh in (ws, other):
+                sh.Range("A1:A4").Value = 1
+                sh.Range("A1:A4").Font.Bold = True
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:B3|w:2|t:www.example.com|k:Enter|w:6|g:A5|w:2|t:5|k:Enter|w:6")
+            for sh in (ws, other):
+                self.assertEqual(sh.Range("B3").Value, "www.example.com")
+                self.assertEqual(sh.Hyperlinks.Count, 0, sh.Name)
+                self.assertFalse(sh.Range("A5").Font.Bold, sh.Name)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
+        self.keys("w:4|g:B7|w:2|t:www.example.com|k:Enter|w:8|g:A6|w:2|t:5|k:Enter|w:6")  # alone: both
+        self.assertEqual(ws.Hyperlinks.Count, 1)
+        self.assertTrue(ws.Range("A6").Font.Bold)
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill

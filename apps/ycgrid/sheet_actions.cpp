@@ -1115,10 +1115,12 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const bool defer_growth = true;
   // AutoFormat As You Type: a web or e-mail address typed into one cell becomes a link with the Hyperlink style, in
   // a step of its own after the typing (Excel 16: the first Ctrl+Z takes back the link and keeps the text, measured)
-  const std::string link_to = !array && Config().autoformat_hyperlinks ? engine::AutoLinkAddress(text) : std::string();
+  // (not over grouped sheets: Excel 16 makes no link on any of them, measured by keys 2026-12-13)
+  const std::string link_to = !array && group.empty() && Config().autoformat_hyperlinks ? engine::AutoLinkAddress(text) : std::string();
   // Extend data range formats and formulas: a value typed in the row under a list (Excel's, in the typing's step)
   // (not over something: 7 typed over =SUM(C2:C6) extends nothing, measured by keys 2026-12-01)
-  const bool extend = !array && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
+  // (nor over grouped sheets, on any of them: Excel 16, measured by keys 2026-12-13)
+  const bool extend = !array && group.empty() && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
   const bool whole_rows = array && s.FocusView().sel.mode == render::SelectMode::Rows;
   auto work = [=](Document& d, std::string* error) {
     d.defer_table_growth = defer_growth;

@@ -859,7 +859,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - State kept for the button after a paste, a fill or an insert (`last_paste`, `last_fill`, `last_insert`) belongs to
   one sheet: code on another sheet checks `.sheet` too, or one paste blocks that corner on every sheet.
 - Grouped sheets (`[Group]`) get every edit made on the active sheet: a command that changes cells, formats, rows or
-  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it.
+  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it. Each thing an entry does
+  besides its value is measured grouped, one by one: Alt+Enter's wrap and the column a typed date widens reach every
+  grouped sheet, while the link a typed address becomes and Extend data range formats happen on none of them (Excel
+  16, measured by keys 2026-12-13); YCGrid did all four on the active sheet only.
 - A drag the right button started ends on the right button's release: code that ends drags on `!IsMouseDown(Left)`
   checks the button the drag began with (`view.right_drag`), or a right-drag ends on its first frame.
 - Page Layout view draws the printed pages, not the grid: what the grid does on cells (fill handle, drag and drop,
