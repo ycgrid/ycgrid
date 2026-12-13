@@ -417,6 +417,9 @@ void DrawSymbolWindow(AppState& s) {
   ImFont* font = u.symbol_font.empty() ? ImGui::GetFont() : ui::CellFont(u.symbol_font, false, false);
   const float cell = S(26);
   ImGui::BeginChild("##symbols", ImVec2(-1, S(230)), ImGuiChildFlags_Borders);
+  // the cells touch (SameLine(0, 0)): a Selectable reaches half the item spacing past its sides, and at the dialog's
+  // spacing each cell's click reached into the next one's, so a click on a character's right edge picked its neighbor
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
   const int per_row = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().x / cell));
   int col = 0;
   // ASCII (decimal / hex) lists the first 256 characters only, as Excel
@@ -436,9 +439,11 @@ void DrawSymbolWindow(AppState& s) {
     ImGui::PopID();
     col = (col + 1) % per_row;
   }
+  ImGui::PopStyleVar();
   ImGui::EndChild();
   if (!u.symbol_recent.empty()) {
     ImGui::TextUnformatted(TR("Recently used symbols:"));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));  // (as the grid's cells)
     for (size_t k = 0; k < u.symbol_recent.size(); ++k) {
       if (k) ImGui::SameLine(0, 0);
       ImGui::PushID(static_cast<int>(10000 + k));
@@ -448,6 +453,7 @@ void DrawSymbolWindow(AppState& s) {
       }
       ImGui::PopID();
     }
+    ImGui::PopStyleVar();
   }
   // Unicode name, Character code and from:, as Excel's Symbol dialog
   ImGui::TextUnformatted(TR("Unicode name:"));

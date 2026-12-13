@@ -1312,6 +1312,12 @@ class Document : public formula::SheetResolver {
   // cell took the value and showed General, and Python's write raised). Set around the format's write only
   bool entry_format = false;
   void EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt);
+  // the widths a typed entry gave columns (sheet, column -> pixels): a column an entry widened widens again for a
+  // longer one, while one sized by hand since keeps its width (Excel 16, measured by keys 2026-12-13: 2026/12/25
+  // widened D to 9.73, then 1234567890 to 10.73 and 2026/12/25 13:45 to 15.27; YCGrid took the first widening for a
+  // width set by hand and showed ####)
+  std::map<std::pair<uint32_t, uint32_t>, std::set<int32_t>> typed_widths;  // (each width given: Undo goes back to one)
+  bool WidenedByTyping(uint32_t sheet, uint32_t c) const;
   void GrowDeferredTables();
   // The sheet's AutoFilter that is table `id`'s buttons follows the table, whose range was `was` (call it once the table
   // has its new range). Each place that resized a table had compared the filter with the old range only, and a filter

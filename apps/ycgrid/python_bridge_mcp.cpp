@@ -434,6 +434,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       for (const auto& n : s.clipped_windows) clipped.Push(MV::Str(n));
       o.Set("clipped_windows", std::move(clipped));  // dialogs whose contents are cut off on the right (should stay empty)
       o.Set("vscode_request", MV::Str(LastVsCodeRequest()));
+      o.Set("alert_sounds", MV::Int(s.alert_sounds));  // a hidden instance's alerts make no sound: how many it would have
       {
         MV kt = MV::Array();
         for (const std::string& line : KeyTrace()) kt.Push(MV::Str(line));

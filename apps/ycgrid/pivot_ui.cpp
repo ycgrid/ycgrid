@@ -109,6 +109,8 @@ struct PivotUi {
   // slicer drag (move / resize)
   uint32_t sl_drag = 0;
   int sl_mode = 0;  // 1 move, 2 resize
+  uint32_t sl_anchor_id = 0;  // the slicer whose item was clicked last, and that item: where Shift+click's range starts
+  std::string sl_anchor;
   ImVec2 sl_mouse0;
   double sl_l0 = 0, sl_t0 = 0, sl_w0 = 0, sl_h0 = 0;
   std::set<uint32_t> sl_multi;  // slicers with Multi-Select on (a click adds or removes an item)
@@ -4565,10 +4567,23 @@ void DrawSlicers(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
         dl->AddRect(br.Min, br.Max, selected && data ? IM_COL32(0x5B, 0x9B, 0xD5, 255) : IM_COL32(0xD0, 0xD0, 0xD0, 255), S(2));
         const ImU32 ink = !data ? IM_COL32(0xB8, 0xB8, 0xB8, 255) : selected ? IM_COL32(0x1F, 0x1F, 0x1F, 255) : IM_COL32(0x90, 0x90, 0x90, 255);
         dl->AddText(ImVec2(br.Min.x + S(6), br.Min.y + S(4)), ink, (i < shown.size() ? shown[i] : items[i]).c_str());
+        // found by tests as a person finds it, by the text on it (the recorder saw no item: the buttons are id-only)
+        ui::NoteUiItem((i < shown.size() ? shown[i] : items[i]).c_str(), br);
         if (hit && (pt || !sl.table.empty())) {
-          // a click selects only that item; Ctrl+click (or Multi-Select) adds or removes it
+          // a click selects only that item; Ctrl+click (or Multi-Select) adds or removes it; Shift+click selects the
+          // items from the one clicked last to this one, as they are listed (Excel's slicers: the click only selected
+          // the item, as a plain click)
           std::vector<std::string> nh;
-          if (io.KeyCtrl || multi) {
+          const auto from = u.sl_anchor_id == sl.id ? std::find_if(idx.begin(), idx.end(), [&](size_t x) { return items[x] == u.sl_anchor; }) : idx.end();
+          if (io.KeyShift && !io.KeyCtrl && from != idx.end()) {
+            const size_t at = static_cast<size_t>(from - idx.begin());
+            const size_t lo = std::min(at, k), hi = std::max(at, k);
+            std::vector<bool> keep(items.size(), false);
+            for (size_t q = lo; q <= hi; ++q) keep[idx[q]] = true;
+            for (size_t q = 0; q < items.size(); ++q) {
+              if (!keep[q]) nh.push_back(items[q]);
+            }
+          } else if (io.KeyCtrl || multi) {
             nh = hidden;
             const auto it = std::find(nh.begin(), nh.end(), items[i]);
             if (it == nh.end()) {
@@ -4581,6 +4596,7 @@ void DrawSlicers(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
               if (other != items[i]) nh.push_back(other);
             }
           }
+          if (!io.KeyShift || from == idx.end()) u.sl_anchor_id = sl.id, u.sl_anchor = items[i];
           const uint32_t id = sl.id;
           PivotDocOp(s, TR("Slicer"), [sheet_id, id, nh](Document& d, std::string* err) { return d.SetSlicerSelection(sheet_id, id, nh, err); });
         }

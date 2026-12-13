@@ -514,6 +514,22 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   apart, at most 1,000, and its outline every point.
 - `ImDrawList::AddRect` and `AddPolyline` take thickness before flags in this ImGui version (`rounding, thickness,
   flags`; `col, thickness, flags`): the other order is a deleted overload.
+- The model's colors are ARGB and the draw list's ABGR: a model color reaches `Add*` / `PushStyleColor` through
+  IM_COL32 of its channels (`Col32`, `ToCol`), never as it is (`check_lessons.py`'s `argb-draw`): the Sort dialog's
+  Cell Color box showed a red fill as blue. And what draws into a box only paints: an item drawn there (a list's
+  `Dummy`) became the line's last item, and the box beside it (`SameLine`) moved over it and down.
+- A `Selectable` takes the mouse half the item spacing past each side, whatever gap `SameLine` leaves: a grid of them
+  laid closer than the spacing (`SameLine(0, 0)`) pushes `ItemSpacing.x` to the gap, or each cell's click reaches into
+  the next (Insert Symbol's double-click on L's left part inserted K). `ui.items` reports the reach, so a test checks
+  that neighbours' rectangles don't overlap.
+- Every window is drawn inside the UI's font (`ui::F().ui` at `ui_size`): BuildFrame pushes it, and a window drawn
+  after it returns (main.cpp's Draw* calls after `BuildFrame`) pushes it again, or it comes out in ImGui's default
+  size. Parameter Cell, Change Log, Heartbeats, Alert Rules and Latency Monitor had text and buttons half again as
+  large as the panes beside them (a 38 px button beside 26 px ones).
+- ImGui's InputText pastes the clipboard through its character filter: tabs go (without `AllowTabInput`) and the line
+  break that ends copied cells stays, so two copied cells 1, x pasted into the cell editor came in as `1x` and a
+  copied value after `=1+` ended the formula on an empty line. The cell editor takes Ctrl+V and Shift+Insert itself
+  (`paste` in grid_edit.cpp); a text box where pasted cells matter does the same.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
   `ConfigNavWindowingKeyNext` / `Prev` are 0: YCGrid sets them to 0 so the keys switch workbook windows as in Excel.
 - `IsWindowHovered` is false while any item is active, the window's own too: the grid's wheel waited for the end of
@@ -580,7 +596,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   opened on the desktop goes through `OpenOnDesktop` (settings.h; Python's `excel._open_on_desktop`), which opens
   nothing from a hidden instance: a click on the screenshot toast's picture opened the picture viewer from chaos
   rounds over and over and filled the user's screen. `check_lessons.py` fails on a `ShellExecute` or `startfile`
-  anywhere else (`shell-open`, `py-startfile`).
+  anywhere else (`shell-open`, `py-startfile`). Nor does it make a sound: an alert rule's beep sounded on the
+  person's machine whenever a test or a chaos round fired one; it counts it (`ui.state()["alert_sounds"]`, and
+  `check_lessons.py`'s `sound`).
 - A file written for as long as something runs (a recording) reaches the disk as it goes: its header at once and
   its data at least every second (`TapeWriter::flush_every_ns`), and it opens shared for reading. A 1 MB stdio
   buffer kept even the header of a recording whose YCGrid was ended, and the replay said it wasn't a recording.
@@ -730,7 +748,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What an entry does besides its value is part of the entry, not a command of its own: the number format a typed
   date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
-  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
+  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in (Alt+Enter's wrap and
+  the row it grows too: an unlocked cell kept one line); ask what else an
   entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
   cell's own is measured per format, not per kind: US Excel's built-in formats give way, the date and time ones too
   (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, mmm-yy, mm:ss), and a custom code stays whatever is typed (hh:mm)
@@ -847,7 +866,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - State kept for the button after a paste, a fill or an insert (`last_paste`, `last_fill`, `last_insert`) belongs to
   one sheet: code on another sheet checks `.sheet` too, or one paste blocks that corner on every sheet.
 - Grouped sheets (`[Group]`) get every edit made on the active sheet: a command that changes cells, formats, rows or
-  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it.
+  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it. Each thing an entry does
+  besides its value is measured grouped, one by one: Alt+Enter's wrap and the column a typed date widens reach every
+  grouped sheet, while the link a typed address becomes, Extend data range formats and a table's growth happen on none of them (Excel
+  16, measured by keys 2026-12-13); YCGrid did the first four on the active sheet only and grew every sheet's table.
 - A drag the right button started ends on the right button's release: code that ends drags on `!IsMouseDown(Left)`
   checks the button the drag began with (`view.right_drag`), or a right-drag ends on its first frame.
 - Page Layout view draws the printed pages, not the grid: what the grid does on cells (fill handle, drag and drop,
@@ -1628,6 +1650,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
   while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
   one of the two would have been wrong.
+- And what is written for whole columns is written for whole rows: the reference a name typed in the Name Box (or
+  Define Name's default) takes wrote whole columns as `$C:$C` and whole rows as `$A$1:$XFD$3`, where Excel writes
+  `$1:$3` (the whole sheet `$1:$1048576`). A twin mode gets its twin's rule the day one of them gets it: Paste Special's
+  Formulas and number formats kept only the number format, and Values and number formats took the font, fill and
+  borders too.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
@@ -1718,7 +1745,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   fills on the engine thread through a path of its own, which wrote the cells and grew no table (F2, Ctrl+Enter over
   column B of a table; key_diff seed 7960). A rule added to one path is looked for in its large twin, and a fix that
   copies a step across copies only what the step measured needs: the calculated-column note came with it and
-  overwrote a table's =B*C with =ROW() (case 5798).
+  overwrote a table's =B*C with =ROW() (case 5798). So does each key that ends an entry: Alt+Enter's line break
+  turned Wrap Text on and grew the row after Enter, Tab and the arrows, and Ctrl+Enter's path (`array` in CommitEdit)
+  left every cell unwrapped on one line (Excel 16 wraps them all, measured by keys).
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
@@ -1875,7 +1904,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the row at 15 points while the ribbon grew it, as Excel's object model does. Columns too: a number format that
   shows a number wider than a column nobody sized widens it (`ColumnsToWidenForFormat`, Excel 16 measured through
   ExecuteMso and `Range.NumberFormat`); YCGrid showed ######## after two Increase Decimals. A column a format widened
-  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width.
+  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width. So does a column a
+  typed entry widened (`Document::typed_widths`): read as "not the standard width, so sized by hand", the first typed
+  date's widening kept a longer datetime below it at ####, and the other grouped sheets never widened (Excel 16 widens
+  both, measured by keys). A width an action set by itself is never taken for one a person set.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).

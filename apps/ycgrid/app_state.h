@@ -169,6 +169,7 @@ struct AppState {
   std::wstring file_path;
   std::wstring opened_from;  // the file the workbook was opened from (also an Excel or CSV file, which opens untitled)
   bool headless = false;      // --hidden: no window on screen, no AutoRecover copies or recovery pane (CI, agents)
+  int alert_sounds = 0;       // the alert sounds a hidden instance would have made (ui.state's "alert_sounds"): it makes none
   // Application.Interactive: false blocks keyboard and mouse input (Python's dialogs still work); back to true when the
   // Python host restarts
   bool interactive = true;

@@ -1229,6 +1229,12 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
 
 // the number format an entry carries, written as part of the entry (entry_format): on a protected sheet the entry
 // was let into an unlocked cell already
+bool Document::WidenedByTyping(uint32_t sheet, uint32_t c) const {
+  const model::Sheet* sh = S(sheet);
+  const auto it = typed_widths.find({sheet, c});
+  return sh && it != typed_widths.end() && it->second.count(sh->cols->Size(c));
+}
+
 void Document::EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt) {
   const bool was = entry_format;
   entry_format = true;

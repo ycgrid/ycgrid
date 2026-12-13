@@ -2665,13 +2665,20 @@ void RenderFrame() {
   }
   BuildFrame(last_ms);
   g_esc_closed_popup = false;
+  // YCGrid's own windows drawn after the frame (Parameter Cell, Change Log, Heartbeats, Alert Rules, the alerts' toasts,
+  // the replay bar, Latency Monitor) in the UI's font, as every other window: outside BuildFrame's they came out in
+  // ImGui's default size, a size larger than the dialogs and panes beside them. A script's figures keep their own
+  ImGui::PushFont(ui::F().ui, ui::F().ui_size);
   app::DrawSafetyFrame(g_app);
   app::DrawTradingFrame(g_app);
   app::DrawAlertRules(g_app);
+  ImGui::PopFont();
   app::DrawFigures(g_app);
+  ImGui::PushFont(ui::F().ui, ui::F().ui_size);
   app::DrawReplayFrame(g_app);
   app::DrawLatencyMonitor(g_app);
   app::DrawScreenshot(g_app);
+  ImGui::PopFont();
   app::DrawDataViews(g_app);
   if (!g_app.interactive && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
     // Application.Interactive = False: an invisible window over everything takes the mouse (dialogs still work)

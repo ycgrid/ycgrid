@@ -119,11 +119,12 @@ std::vector<std::pair<uint32_t, int32_t>> RowsToFit(AppState& s, uint32_t sheet,
                                                     const std::function<void(model::Style&)>* restyle, const std::string* typed = nullptr,
                                                     uint32_t typed_r = 0, uint32_t typed_c = 0, const std::string* new_font = nullptr,
                                                     bool cleared = false, bool cleared_formats = false,
-                                                    const std::map<uint64_t, std::string>* writes = nullptr) {
+                                                    const std::map<uint64_t, std::string>* writes = nullptr, bool entry = false) {
   std::vector<std::pair<uint32_t, int32_t>> out;
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
-  // a protected sheet keeps its row heights unless it lets the user format rows
-  if (!sh || (sh->protection->on && !sh->protection->format_rows)) return out;
+  // a protected sheet keeps its row heights unless it lets the user format rows, or an entry into its unlocked cells
+  // grows them (Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y typed into an unlocked cell)
+  if (!sh || (sh->protection->on && !sh->protection->format_rows && !entry)) return out;
   const model::StyleTable& styles = *s.snap->wb.styles;
   auto in_areas = [&](uint32_t r, uint32_t c) {
     for (const Rect& a : areas) {
@@ -820,6 +821,27 @@ void ClearWholeArrays(Document& d, uint32_t sheet, const std::vector<Rect>& area
   }
   for (const Rect& w : whole) d.ClearContents(sheet, w);
 }
+// a typed date, time or formatted number wider than a column of the standard width, or one an entry widened before,
+// widens it, as in Excel (General numbers shrink to fit instead; formulas and columns the user sized are left alone)
+void WidenForTyped(Document& d, uint32_t sheet, uint32_t r, uint32_t c, const std::string& entry) {
+  const model::Sheet* ds = d.S(sheet);
+  if (!ds || entry.empty() || formula::LooksLikeFormula(entry) || ds->cols->IsHidden(c)) return;  // (a hidden one stays hidden)
+  if (ds->cols->IsCustom(c) && !d.WidenedByTyping(sheet, c)) return;
+  const core::Value& v = d.GetValue(sheet, r, c);
+  if (!v.IsNumber()) return;
+  int32_t want = 0;
+  const std::string& code = d.wb().styles->NumberFormat(d.wb().styles->Get(ds->GetStyle(r, c)));
+  if (!code.empty() && code != "General") {
+    want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
+  } else if (const double x = v.AsDouble(); x == std::floor(x) && std::fabs(x) < 1e11) {
+    // a whole number in General that can't be shortened without the E+ form widens the column too, up to 11 digits
+    // (Excel 16, measured by keys 2026-12-12, finder f30-6: 1234567890 showed 1.23E+09); decimals shrink to fit
+    want = static_cast<int32_t>(engine::DisplayTextOf(v, "General").size() * 7 + 5);  // (8 digits fit 8.43)
+  }
+  if (want <= ds->cols->Size(c)) return;
+  d.SetColWidth(sheet, c, c, want);
+  if (const model::Sheet* now = d.S(sheet); now && now->cols->Size(c) == want) d.typed_widths[{sheet, c}].insert(want);
+}
 }  // namespace
 
 void CommitEdit(AppState& s, bool array, int move, bool cse) {
@@ -982,9 +1004,28 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const model::RichText rich = model::RemapRuns(s.edit_rich, e.text);
   // a line break (Alt+Enter) turns Wrap Text on, and the row grows to fit the text, as in Excel
   const model::Sheet* esh = s.snap ? s.snap->Sheet(sheet) : nullptr;
-  const bool wrap_on = !array && text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh &&
-                       !(esh->protection->on && !esh->protection->format_cells);
-  const auto fit = array ? std::vector<std::pair<uint32_t, int32_t>>{} : RowsToFit(s, sheet, {Rect::Cell(r, c)}, nullptr, &text, r, c);
+  // (Ctrl+Enter too: every cell it fills, Excel 16, measured by keys 2026-12-13: x, Alt+Enter, y, Ctrl+Enter over
+  // B10:B11 wraps both and grows both rows)
+  // (a protected sheet's unlocked cell too: the wrap is part of the entry, Excel 16, measured by keys 2026-12-13)
+  const bool wrap_on = text.find('\n') != std::string::npos && !formula::LooksLikeFormula(text) && esh;
+  // the rows the entry fits on a sheet (a grouped sheet's rows by its own cells)
+  auto rows_to_fit = [&](uint32_t on) -> std::vector<std::pair<uint32_t, int32_t>> {
+    if (on == sheet && !array) return RowsToFit(s, on, {Rect::Cell(r, c)}, nullptr, &text, r, c, nullptr, false, false, nullptr, true);
+    if (!wrap_on) return {};
+    const std::vector<Rect> at = array ? areas : std::vector<Rect>{Rect::Cell(r, c)};
+    uint64_t n = 0;
+    for (const Rect& a : at) n += a.Count();
+    if (n > 20000) return {};  // (a larger selection is wrapped, its rows left as they are)
+    std::map<uint64_t, std::string> writes;
+    for (const Rect& a : at) {
+      for (uint32_t rr = a.r0; rr <= a.r1; ++rr) {
+        for (uint32_t cc = a.c0; cc <= a.c1; ++cc) writes[(uint64_t{rr} << 16) | cc] = text;
+      }
+    }
+    const std::function<void(model::Style&)> wrap = [](model::Style& x) { x.wrap = true; };
+    return RowsToFit(s, on, at, &wrap, nullptr, 0, 0, nullptr, false, false, &writes, true);
+  };
+  const std::vector<std::pair<uint32_t, int32_t>> fit = rows_to_fit(sheet);
   // Ctrl+Enter over a large selection (whole columns: millions of cells) fills it on the engine thread, like Excel
   // fills all of it, while the screen stays live. The formula is checked first, so a typo still comes back here.
   uint64_t fill_cells = 0;
@@ -1066,15 +1107,21 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   const std::string label = TR("Typing \"") + shown + TR("\" in ") + core::CellA1(r, c);
   std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets: the same entry in the same cells (Excel)
   group.erase(group.begin());
+  // and its line break's wrap and rows (Excel 16, measured by keys 2026-12-13 over two grouped sheets, Enter and
+  // Ctrl+Enter alike: the other sheet's cell stayed unwrapped on one line)
+  std::map<uint32_t, std::vector<std::pair<uint32_t, int32_t>>> group_fit;
+  for (const uint32_t g : group) group_fit[g] = rows_to_fit(g);
   // what a table does by itself after the typing (growing, filling a calculated column) is a step of its own: the
   // first Ctrl+Z takes back only that (Excel 16, measured by keys)
   const bool defer_growth = true;
   // AutoFormat As You Type: a web or e-mail address typed into one cell becomes a link with the Hyperlink style, in
   // a step of its own after the typing (Excel 16: the first Ctrl+Z takes back the link and keeps the text, measured)
-  const std::string link_to = !array && Config().autoformat_hyperlinks ? engine::AutoLinkAddress(text) : std::string();
+  // (not over grouped sheets: Excel 16 makes no link on any of them, measured by keys 2026-12-13)
+  const std::string link_to = !array && group.empty() && Config().autoformat_hyperlinks ? engine::AutoLinkAddress(text) : std::string();
   // Extend data range formats and formulas: a value typed in the row under a list (Excel's, in the typing's step)
   // (not over something: 7 typed over =SUM(C2:C6) extends nothing, measured by keys 2026-12-01)
-  const bool extend = !array && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
+  // (nor over grouped sheets, on any of them: Excel 16, measured by keys 2026-12-13)
+  const bool extend = !array && group.empty() && Config().extend_list && !formula::LooksLikeFormula(text) && esh && esh->IsEmptyCell(r, c);
   const bool whole_rows = array && s.FocusView().sel.mode == render::SelectMode::Rows;
   auto work = [=](Document& d, std::string* error) {
     d.defer_table_growth = defer_growth;
@@ -1104,9 +1151,27 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     for (const uint32_t g : group) {
       if (!r_ok) break;
       std::string ignored;
-      if (d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1) && array) {
+      if (!d.SetInput(g, r, c, entry, &ignored, engine::kSrcUser, r1c1)) continue;
+      // the column widens on every grouped sheet (Excel 16, measured by keys 2026-12-13: 1234567890 typed over two
+      // grouped sheets widens column C on both)
+      if (!array) {
+        const bool was = d.entry_format;
+        d.entry_format = true;
+        WidenForTyped(d, g, r, c, entry);
+        d.entry_format = was;
+      }
+      if (array) {
         uint32_t fr = r, fc = c;
         if (FillSourceCell(d, g, areas, entry, r1c1, &fr, &fc)) d.FillFrom(g, fr, fc, areas);
+      }
+      if (wrap_on) {
+        const bool was = d.entry_format;
+        d.entry_format = true;
+        for (const Rect& a : array ? d.UnlockedParts(g, areas) : std::vector<Rect>{Rect::Cell(r, c)}) d.ModifyStyle(g, a, [](model::Style& x) { x.wrap = true; });
+        if (const auto it = group_fit.find(g); it != group_fit.end()) {
+          for (const auto& [row, h] : it->second) d.FitRowHeight(g, row, h);
+        }
+        d.entry_format = was;
       }
     }
     // what the entry does besides its value (the widened column, Alt+Enter's wrap, a row fitted to it) is part of the
@@ -1121,20 +1186,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       const core::Value& v = d.GetValue(sheet, r, c);
       if (!rich.runs.empty() && v.IsString()) d.SetRichText(sheet, r, c, model::RemapRuns(rich, std::string(v.str())));
       else if (had) d.SetRichText(sheet, r, c, model::RichText{});
-      // a typed date, time or formatted number wider than a column of the standard width widens it, as in Excel
-      // (General numbers shrink to fit instead; formulas and columns the user sized are left alone)
-      if (ds && v.IsNumber() && !entry.empty() && !formula::LooksLikeFormula(entry) && !ds->cols->IsCustom(c)) {
-        const std::string& code = d.wb().styles->NumberFormat(d.wb().styles->Get(ds->GetStyle(r, c)));
-        if (!code.empty() && code != "General") {
-          const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, code).size() * 7 + 12);
-          if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);  // (a hidden one stays hidden)
-        } else if (const double x = v.AsDouble(); x == std::floor(x) && std::fabs(x) < 1e11) {
-          // a whole number in General that can't be shortened without the E+ form widens the column too, up to 11 digits
-          // (Excel 16, measured by keys 2026-12-12, finder f30-6: 1234567890 showed 1.23E+09); decimals shrink to fit
-          const int32_t want = static_cast<int32_t>(engine::DisplayTextOf(v, "General").size() * 7 + 5);  // (8 digits fit 8.43)
-          if (want > ds->cols->Size(c) && !ds->cols->IsHidden(c)) d.SetColWidth(sheet, c, c, want);
-        }
-      }
+      WidenForTyped(d, sheet, r, c, entry);
     }
     if (r_ok && !array) {
       if (wrap_on) d.ModifyStyle(sheet, Rect::Cell(r, c), [](model::Style& x) { x.wrap = true; });
@@ -1152,11 +1204,21 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         d.NoteCalculatedColumns(sheet, fill, fr, fc);
       }
       if (keep_active) d.Paste(sheet, r, c, kept);
+      if (wrap_on) {  // (part of the entry: a protected sheet's unlocked cells take it too)
+        const bool was = d.entry_format;
+        d.entry_format = true;
+        for (const Rect& a : fill) d.ModifyStyle(sheet, a, [](model::Style& x) { x.wrap = true; });
+        for (const auto& [row, h] : fit) d.FitRowHeight(sheet, row, h);
+        d.entry_format = was;
+      }
       // whole rows grow no table, the header row among them (Excel 16, measured by keys 2026-12-04: Ctrl+Enter over rows
       // 1:2 beside a table in A1:D6 leaves it A1:D6 and E1 holds the entry; key_diff seed 7905). The areas were cut to
       // the used columns above, and the part beside the table grew it by a column
       if (whole_rows) d.DropDeferredGrowth();
     }
+    // grouped sheets: no table grows by the typing, on any of them (Excel 16, measured by keys 2026-12-13: z typed under
+    // A1:B3 on two grouped sheets leaves both tables A1:B3)
+    if (!group.empty()) d.DropDeferredGrowth();
     d.Commit();
     d.GrowDeferredTables();
     if (r_ok && !link_to.empty()) {

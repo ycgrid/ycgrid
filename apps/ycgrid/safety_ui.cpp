@@ -455,16 +455,16 @@ void DrawSafetyFrame(AppState& s) {
         ImGui::SameLine(S(120));
         ImGui::BeginDisabled(!u.p_has_min);
         ImGui::SetNextItemWidth(S(120));
-        ImGui::InputDouble("##min", &u.p_min);
+        ImGui::InputDouble("##min", &u.p_min, 0, 0, "%.15g");  // (ImGui's default "%.6f" showed 0 as 0.000000)
         ImGui::EndDisabled();
         ImGui::Checkbox(TR("Maximum"), &u.p_has_max);
         ImGui::SameLine(S(120));
         ImGui::BeginDisabled(!u.p_has_max);
         ImGui::SetNextItemWidth(S(120));
-        ImGui::InputDouble("##max", &u.p_max);
+        ImGui::InputDouble("##max", &u.p_max, 0, 0, "%.15g");
         ImGui::EndDisabled();
         ImGui::SetNextItemWidth(S(120));
-        ImGui::InputDouble(TR("Largest change without a warning (0 = any)"), &u.p_step);
+        ImGui::InputDouble(TR("Largest change without a warning (0 = any)"), &u.p_step, 0, 0, "%.15g");
       }
       if (u.p_type == 5) {
         ImGui::SetNextItemWidth(S(260));

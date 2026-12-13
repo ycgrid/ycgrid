@@ -3828,6 +3828,265 @@ class Round12Test(unittest.TestCase):
         finally:
             self.keys("k:Escape|w:4")
 
+    def test_the_sort_dialogs_cell_color_shows_the_color_beside_its_order(self):
+        # the Sort dialog's Cell Color level showed a red fill as blue (ARGB passed to the draw list as ABGR), and its On
+        # Top box sat over the color box and lower than the row
+        import tempfile
+        import yc
+        from tests.test_excel_parity import read_png
+
+        ws = self.ws
+        ws.Range("A1:B4").Value = [["Sym", "Qty"], ["A", 3], ["B", 1], ["C", 2]]
+        ws.Range("B3").Interior.Color = 255  # red
+        self.keys("g:A2|w:2|x:CustomSort|w:8")
+        try:
+            def at(i):
+                hit = [x for x in yc.ui.items("") if x.get("id") == i and x.get("window", "").startswith("Sort")]
+                self.assertTrue(hit, i)
+                return hit[0]["rect"]
+
+            def click(r):
+                x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+                self.keys(f"m:{x},{y}|w:2|c:{x},{y}|w:6")
+
+            def pick(label):
+                hit = [x for x in yc.ui.items("") if x.get("label") == label]
+                self.assertTrue(hit, label)
+                click(hit[-1]["rect"])
+
+            click(at("##col0"))
+            pick("Qty")
+            click(at("##on0"))
+            pick("Cell Color")
+            box, pos = at("##color0"), at("##pos0")
+            self.assertLessEqual(box[2], pos[0], "On Top beside the color box, not over it")
+            self.assertEqual(box[1], pos[1], "On Top on the row's line")
+            png = os.path.join(tempfile.gettempdir(), "yc_sort_color.png")
+            yc.ui.screenshot(png, max_width=4000)
+            _, _, px = read_png(png)
+            r, g, b = px(int(box[0]) + 12, int((box[1] + box[3]) / 2))
+            self.assertTrue(r > 150 and b < 100, f"the closed box shows the red fill: {(r, g, b)}")
+        finally:
+            self.keys("k:Escape|w:4")
+
+    def test_a_name_typed_in_the_name_box_over_whole_rows_refers_to_the_rows(self):
+        # a name typed in the Name Box over rows 1:3 referred to $A$1:$XFD$3, where Excel writes $1:$3 (as it writes
+        # whole columns $C:$C); the whole sheet is $1:$1048576, as Excel's address of every cell
+        from yc import excel
+
+        ws = self.ws
+        box = [i for i in yc.ui.items("") if i.get("id") == "##namebox"][0]["rect"]
+        x, y = int((box[0] + box[2]) / 2), int((box[1] + box[3]) / 2)
+        names = excel.ActiveWorkbook.Names
+        for sel, name, want in (("2:4", "RowsTwoToFour", "$2:$4"), ("C:D", "ColsCD", "$C:$D"), ("A1:XFD1048576", "EveryCell", "$1:$1048576"),
+                                ("B2:C3", "Block", "$B$2:$C$3")):
+            self.keys(f"g:{sel}|w:2|m:{x},{y}|w:2|c:{x},{y}|w:3|k:c-A|t:{name}|k:Enter|w:6")
+            self.assertEqual(names(name).RefersTo, f"={ws.Name}!{want}", sel)
+            names(name).Delete()
+
+    def test_a_click_on_a_symbols_cell_picks_that_symbol(self):
+        # Insert > Symbol: each character's click reached into the next cell (a Selectable reaches half the item spacing
+        # past its sides, and the cells touch), so a double-click on L's left part inserted K
+        import yc
+
+        ws = self.ws
+        self.keys("g:B2|w:2|x:InsertSymbol|w:8")
+        try:
+            cells = {i["label"]: i["rect"] for i in yc.ui.items("Symbol") if i.get("window") == "Symbol" and len(i.get("label", "")) == 1}
+            self.assertIn("L", cells)
+            k, l = cells["K"], cells["L"]
+            self.assertLessEqual(k[2], l[0], "K's cell ends where L's begins")
+            x, y = int(l[0]) + 3, int((l[1] + l[3]) / 2)
+            self.keys(f"m:{x},{y}|w:3|D:{x},{y}|w:6")
+            self.assertEqual(ws.Range("B2").Value, "L")
+        finally:
+            self.keys("k:Escape|w:4")
+
+    def test_copied_cells_pasted_into_the_cell_editor_keep_their_tabs_and_no_final_line_break(self):
+        # Ctrl+V while a cell is edited: ImGui's paste dropped the tabs (1, x came in as "1x") and kept the line break that
+        # ends copied cells, so =A1+ followed by a copied value ended the formula on an empty line
+        import yc
+
+        ws = self.ws
+        ws.Range("A1:B2").Value = [[1, "x"], [2, "y"]]
+        ws.Range("A4").Value = 8
+        self.keys("g:A4|w:2|k:c-C|w:3|g:D5|w:2|t:=1+|w:2|k:c-V|w:4")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "=1+8")
+        self.keys("k:c-Z|w:3")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "=1+", "Ctrl+Z takes the paste back")
+        self.keys("k:Escape|w:3|k:Escape|w:3|g:A1:B2|w:2|k:c-C|w:3|g:D6|w:2|k:F2|w:2|k:c-V|w:4")
+        self.assertEqual(yc.ui.state()["edit"]["text"], "1\tx\n2\ty")
+        self.keys("k:Enter|w:4|k:Escape|w:3")
+        self.assertEqual(ws.Range("D6").Value, "1\tx\n2\ty")
+        self.assertIsNone(ws.Range("D7").Value, "the cells weren't pasted onto the sheet")
+
+    def test_a_line_break_ctrl_entered_wraps_every_cell_and_grows_their_rows(self):
+        # x, Alt+Enter, y, Ctrl+Enter over B10:B11 left both cells unwrapped on rows of one line; Enter, Tab and the
+        # arrows wrapped (Excel 16, measured by keys 2026-12-13: Ctrl+Enter wraps both cells and grows both rows)
+        ws = self.ws
+        self.keys("g:B10:B11|w:2|t:x|k:a-Enter|t:y|k:c-Enter|w:6")
+        for a in ("B10", "B11"):
+            self.assertEqual(ws.Range(a).Value, "x\ny")
+            self.assertTrue(ws.Range(a).WrapText, a)
+            self.assertGreater(ws.Range(a).RowHeight, 20, a)
+        self.keys("k:c-Z|w:6")
+        self.assertFalse(ws.Range("B10").WrapText)
+        self.assertEqual(ws.Range("B11").RowHeight, 15)
+        # grouped sheets: the other sheet's cells wrap and grow too (Excel 16, measured by keys, Enter and Ctrl+Enter)
+        from yc import excel
+
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:B2|w:2|t:x|k:a-Enter|t:y|k:Enter|w:6|g:B5:B6|w:2|t:x|k:a-Enter|t:y|k:c-Enter|w:6")
+            for a in ("B2", "B5", "B6"):
+                self.assertTrue(other.Range(a).WrapText, a)
+                self.assertGreater(other.Range(a).RowHeight, 20, a)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
+
+    def test_a_column_an_entry_widened_widens_again_and_on_every_grouped_sheet(self):
+        # 2026/12/25 typed widened D, and the column then counted as sized by hand: 2026/12/25 13:45 below it showed
+        # #### (Excel 16, measured by keys 2026-12-13: 9.73, then 15.27); grouped sheets kept their width (Excel widens
+        # the column on each)
+        from yc import excel
+
+        ws = self.ws
+        self.keys("g:D3|w:2|t:2026-12-25|k:Enter|w:6")
+        first = ws.Columns("D").ColumnWidth
+        self.assertGreater(first, 8.43)
+        self.keys("g:D4|w:2|t:2026-12-25 13:45|k:Enter|w:6")
+        self.assertGreater(ws.Columns("D").ColumnWidth, first)
+        ws.Columns("E").ColumnWidth = 9  # sized by hand: keeps its width
+        self.keys("g:E3|w:2|t:2026-12-25 13:45|k:Enter|w:6")
+        self.assertEqual(ws.Columns("E").ColumnWidth, 9)
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:G3|w:2|t:1234567890|k:Enter|w:6")
+            self.assertGreater(other.Columns("G").ColumnWidth, 8.43)
+            self.assertEqual(other.Columns("G").ColumnWidth, ws.Columns("G").ColumnWidth)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
+
+    def test_typing_into_grouped_sheets_makes_no_link_extends_no_list_and_grows_no_table(self):
+        # with sheets grouped, a web address typed became a link and a value under a bold list took its bold (on the
+        # active sheet), and a value under a table grew it (on every sheet); Excel 16 does none of them on any grouped
+        # sheet (measured by keys 2026-12-13), and the first two on a sheet alone
+        from yc import excel
+
+        ws = self.ws
+        other = excel.Worksheets.Add(After=ws)
+        try:
+            for sh in (ws, other):
+                sh.Range("A1:A4").Value = 1
+                sh.Range("A1:A4").Font.Bold = True
+                sh.Range("D1:E3").Value = [["k", "v"], ["x", 1], ["y", 2]]
+                sh.ListObjects.Add(1, sh.Range("D1:E3"), XlListObjectHasHeaders=1)
+            ws.Activate()
+            excel.ActiveWorkbook.Worksheets([ws.Name, other.Name]).Select()
+            self.keys("w:4|g:B3|w:2|t:www.example.com|k:Enter|w:6|g:A5|w:2|t:5|k:Enter|w:6|g:D4|w:2|t:z|k:Enter|w:6")
+            for sh in (ws, other):
+                self.assertEqual(sh.Range("B3").Value, "www.example.com")
+                self.assertEqual(sh.Hyperlinks.Count, 0, sh.Name)
+                self.assertFalse(sh.Range("A5").Font.Bold, sh.Name)
+                self.assertEqual((sh.Range("D4").Value, sh.ListObjects(1).Range.Address), ("z", "$D$1:$E$3"), sh.Name)
+        finally:
+            ws.Select()
+            other.Delete()
+            ws.Activate()
+        self.keys("w:4|g:B7|w:2|t:www.example.com|k:Enter|w:8|g:A6|w:2|t:5|k:Enter|w:6")  # alone: both
+        self.assertEqual(ws.Hyperlinks.Count, 1)
+        self.assertTrue(ws.Range("A6").Font.Bold)
+
+    def test_a_line_break_typed_into_a_protected_sheets_unlocked_cell_wraps_it(self):
+        # an unlocked cell of a protected sheet took x, Alt+Enter, y and stayed unwrapped on one line: the wrap and the
+        # row's height were refused as formats; Excel 16 makes them part of the entry (measured by keys 2026-12-13)
+        ws = self.ws
+        ws.Range("B2:B5").Locked = False
+        ws.Protect()
+        try:
+            self.keys("g:B2|w:2|t:x|k:a-Enter|t:y|k:Enter|w:6|g:B4:B5|w:2|t:p|k:a-Enter|t:q|k:c-Enter|w:6")
+            for a in ("B2", "B4", "B5"):
+                self.assertTrue(ws.Range(a).WrapText, a)
+                self.assertGreater(ws.Range(a).RowHeight, 20, a)
+        finally:
+            ws.Unprotect()
+
+    def test_shift_click_on_a_slicer_selects_the_items_from_the_last_one_clicked(self):
+        # a slicer's Shift+click selected only the item clicked, as a plain click; Excel's selects the items from the one
+        # clicked last to it, as they are listed. The buttons are found by their text (the recorder saw none of them)
+        import yc
+        from yc import excel
+
+        ws = self.ws
+        ws.Range("A1:B7").Value = [["Sym", "Qty"], ["AAPL", 1], ["MSFT", 2], ["AAPL", 3], ["TSMC", 4], ["MSFT", 5], ["NVDA", 6]]
+        lo = ws.ListObjects.Add(1, ws.Range("A1:B7"), XlListObjectHasHeaders=1)
+        sc = excel.ActiveWorkbook.SlicerCaches.Add2(lo, "Sym")
+        sc.Slicers.Add(ws, Top=20, Left=200, Width=150, Height=200)
+        self.keys("w:6|g:H20|w:4")
+        at = {i["label"]: i["rect"] for i in yc.ui.items("") if i["label"] in ("AAPL", "MSFT", "NVDA", "TSMC") and i["rect"][0] > 300}
+        self.assertEqual(sorted(at), ["AAPL", "MSFT", "NVDA", "TSMC"])
+
+        def click(name, shift=False):
+            r = at[name]
+            x, y = int((r[0] + r[2]) / 2), int((r[1] + r[3]) / 2)
+            self.keys(("H:shift|" if shift else "") + f"m:{x},{y}|w:3|c:{x},{y}|w:6" + ("|h:" if shift else ""))
+
+        click("MSFT")
+        click("TSMC", shift=True)  # MSFT, NVDA, TSMC as listed
+        self.assertEqual([r for r in range(2, 8) if not ws.Rows(r).Hidden], [3, 5, 6, 7])
+
+    def test_an_alert_in_a_hidden_instance_makes_no_sound(self):
+        # an alert rule's sound beeped on the machine a person was working at whenever a test or a chaos round fired
+        # one in a hidden instance; it counts the sound instead (ui.state's alert_sounds), and the toast still shows
+        import yc
+        import yc.alerts as alerts
+
+        ws = self.ws
+        ws.Range("A1").Value = 5
+        before = yc.ui.state().get("alert_sounds")
+        self.assertIsNotNone(before, "ui.state reports alert_sounds")
+        alerts.add("HiddenBeep", ws.Range("A1"), ">", 10, cooldown=0)
+        try:
+            self.keys("g:A1|w:2|t:11|k:Enter|w:10")
+            for _ in range(20):
+                if yc.ui.state()["alert_sounds"] > before:
+                    break
+                self.keys("w:5")
+            self.assertEqual(yc.ui.state()["alert_sounds"], before + 1)
+        finally:
+            alerts.remove("HiddenBeep")
+
+    def test_the_trading_windows_use_the_same_font_as_every_other_window(self):
+        # Change Log, Alert Rules, Parameter Cell, Heartbeats and Latency Monitor were drawn after the frame's UI font was
+        # popped, in ImGui's default size: their text and buttons a size larger than the panes and dialogs beside them
+        import yc
+
+        try:
+            for cid in ("WatchWindow", "ChangeLog", "AlertRules"):
+                yc.ui.command(cid)
+                self.keys("w:6")
+
+            def height(window, label):
+                hit = [i for i in yc.ui.items(window) if i.get("window") == window and i.get("label") == label]
+                self.assertTrue(hit, (window, label))
+                return hit[0]["rect"][3] - hit[0]["rect"][1]
+
+            watch = height("Watch Window", "Add Watch...")
+            self.assertEqual(height("Change Log", "Export CSV"), watch)
+            self.assertEqual(height("Alert Rules", "Add Rule"), watch)
+        finally:
+            for cid in ("WatchWindow", "ChangeLog", "AlertRules"):
+                yc.ui.command(cid)
+            self.keys("w:4")
+
     def test_saving_a_copy_after_a_fill_over_whole_columns_is_quick(self):
         # finder f19-18: after Range("E:F").FillRight a copy as .xlsx took 95 s with a format in XFD3 (the writers walked a
         # million rows of every column); it takes as long as without the fill
