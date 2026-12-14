@@ -1265,6 +1265,7 @@ void Document::DropDeferredGrowth() { deferred_growth_.clear(); }  // (a totals 
 void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || !defer_table_growth) return;
+  std::vector<core::CellPos> whole;
   for (const Table& t : *s->tables) {
     const Rect d = t.Data();
     if (d.r0 > d.r1) continue;
@@ -1280,9 +1281,20 @@ void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& ar
         n += r1 - r0 + 1;
         at = r0;
       }
+      if (n >= 2 && n == uint64_t{d.r1} - d.r0 + 1 && c <= t.range.c1 && s->GetFormula(d.r0, c)) {
+        if (whole.size() < 4096) whole.push_back(core::CellPos{d.r0, c});
+        continue;
+      }
       if (n != 1 || (at == skip_r && c == skip_c) || !s->GetFormula(at, c)) continue;
       if (deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{at, c});
     }
+  }
+  // one column is a Calculated Column step of its own, several are filled in the entry's step (Excel 16, measured by
+  // keys 2026-12-14: =A1*2 Ctrl+Entered over C2:D6 from D4 is =#REF!*2 in both columns, and one Ctrl+Z gives back all)
+  if (whole.size() == 1) {
+    deferred_calc_whole_.emplace_back(sheet, whole[0]);
+  } else {
+    for (const core::CellPos& p : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
   }
 }
 
@@ -1290,6 +1302,8 @@ void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);
   deferred_calc_.clear();
+  const std::vector<std::pair<uint32_t, core::CellPos>> whole = std::move(deferred_calc_whole_);
+  deferred_calc_whole_.clear();
   std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
   std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
@@ -1318,9 +1332,10 @@ void Document::GrowDeferredTables() {
     for (const auto& [sheet, w] : totals) AutoExpandTable(sheet, w, /*formula=*/true);
     Commit();
   }
-  if (calc.empty()) return;
+  if (calc.empty() && whole.empty()) return;
   Begin(TR("Calculated Column"));
   for (const auto& [sheet, p] : calc) FillCalculatedColumn(sheet, p.row, p.col);
+  for (const auto& [sheet, p] : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
   Commit();
 }
 
@@ -1712,7 +1727,7 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
 // (=Table1[@Qty] there is =[@Qty], Table1[Qty] is [Qty]); the other forms keep it: Table1[@[Sym]:[Qty]],
 // Table1[[Qty]:[Px]], Table1[[#Headers],[Qty]] (Excel 16, measured by keys); typed into an empty table column it fills the whole column (a calculated column), and typed over a
 // calculated column it replaces the column's formula in every row (Excel's default)
-void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill) {
+void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill, bool whole) {
   if (no_column_fill_) fill = false;
   const Table* t = TableAt(sheet, r, c);
   if (!t) return;
@@ -1748,17 +1763,17 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   if (r < d.r0 || r > d.r1 || d.Rows() < 2) return;
   bool empty = true;
   for (uint32_t rr = d.r0; rr <= d.r1 && empty; ++rr) empty = rr == r || s->IsEmptyCell(rr, c);
-  if (!empty && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
+  if (!empty && !whole && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
   // a column whose formula lost a reference (#REF! after its column was deleted) is no calculated column any more: a
   // formula typed into one of its cells stays there (Excel 16, measured by keys 2026-12-12, finder f30-11 filled it down)
-  if (!empty) {
+  if (!empty && !whole) {
     const uint32_t other = r == d.r0 ? d.r0 + 1 : d.r0;
     if (const formula::CompiledFormula* of = Formula(s->GetFormula(other, c)); of && formula::ToA1(of->root, core::CellPos{other, c}, this).find("#REF!") != std::string::npos) return;
   }
   // a formula whose references fall off the sheet in some row of the column doesn't fill it (Excel 16, measured
   // 2026-11-28: =C1 written in D6 or D3, =SUM(C2:C4) in D4 leave the column; =C3+C2 in D3 fills it): filled, the first
   // rows showed #REF!
-  if (const formula::CompiledFormula* f = Formula(s->GetFormula(r, c))) {
+  if (const formula::CompiledFormula* f = whole ? nullptr : Formula(s->GetFormula(r, c))) {
     if (formula::ToA1(f->root, core::CellPos{r, c}, this).find("#REF!") == std::string::npos) {
       for (const uint32_t rr : {d.r0, d.r1}) {
         if (formula::ToA1(f->root, core::CellPos{rr, c}, this).find("#REF!") != std::string::npos) return;

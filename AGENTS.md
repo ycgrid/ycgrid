@@ -1280,7 +1280,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   typed value too (`Document::defer_table_growth`, `GrowDeferredTables`). Measure Undo after a new automatic action.
   What is put off is noted before the cells around it are asked about, and asked when it is done: AutoSum over C7:D7
   under a table wrote C7, then D7, and D7's check saw C7's formula as "something else in the row", so neither made the
-  totals row.
+  totals row. And it is measured for an entry of many cells too: a formula Ctrl+Entered over a column's every data row
+  makes the column its first row's formula, a step of its own for one column and none for several (=A1*2 over D2:D6
+  from D4 is =#REF!*2 throughout; key_diff seed 8701): the rule written for one cell typed had no case for it.
 - A table grows by itself (typing or code writing beside it) only over a line that holds nothing besides what is
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
