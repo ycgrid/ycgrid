@@ -1507,7 +1507,12 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
       }
     }
     std::vector<Rect> grow;
+    // a fill right of a blank column grows nothing beside the table, where a fill down of a blank row grows it (Excel 16,
+    // measured by keys 2026-12-14, key_diff seed 8401: Ctrl+R in F2 beside A1:E6 with E2 empty leaves the table, Ctrl+D
+    // in E7 under it with E6 empty grows it a row)
+    const bool blank_line = std::all_of(line.cells.begin(), line.cells.end(), [](const ClipCell& c) { return !c.formula && c.value.IsEmpty(); });
     for (const auto& tb : *s0->tables) {
+      if (dir == 1 && blank_line) break;
       if (dir == 0 && tb.range.r1 + 1 >= dest.r0 && tb.range.r1 + 1 <= dest.r1 && tb.range.c0 <= dest.c1 && dest.c0 <= tb.range.c1)
         grow.push_back(Rect{tb.range.r1 + 1, std::max(dest.c0, tb.range.c0), dest.r1, std::min(dest.c1, tb.range.c1)});  // (its columns)
       if (dir == 1 && tb.range.c1 + 1 >= dest.c0 && tb.range.c1 + 1 <= dest.c1 && tb.range.r0 <= dest.r1 && dest.r0 <= tb.range.r1)

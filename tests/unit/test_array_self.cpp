@@ -214,6 +214,27 @@ TEST_CASE("An array entered before a cycle it reads keeps the values that read i
   CHECK(t.N("D4") == 14);
 }
 
+TEST_CASE("An array in a cycle through a SUM over its column calculates the values outside the cycle (key_diff seed 8401)") {
+  // {=A1:A4*2} in D1:D4, then =SUM(D:D) typed in A1 (0, circular): 7 typed in A2 makes D2 14, D1 keeps its 2 (Excel 16,
+  // measured by keys 2026-12-14); the whole array kept its old values
+  for (const char* sum : {"=SUM(D:D)"}) {
+    yctest::Doc t;
+    t.Set("A1", "1");
+    t.Set("A2", "3");
+    t.Set("A3", "5");
+    t.Set("A4", "7");
+    REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+    t.Set("A1", sum);
+    t.d.Recalc();
+    CHECK(t.N("A1") == 0);
+    t.Set("A2", "7");
+    t.d.Recalc();
+    CHECK(t.N("D2") == 14);
+    CHECK(t.N("D1") == 2);
+    CHECK(t.N("D3") == 10);
+  }
+}
+
 TEST_CASE("Arrays reading their own cells: a whole row of them settles as a few cells do (Excel 16, key_diff seed 7932)") {
   // {=A1:A2*2} over row 2 under a text in A1: every value is A1*2, #VALUE!, as over A2:D2 (measured by keys
   // 2026-12-07); past 4,096 cells it was given up as a cycle and showed 0
