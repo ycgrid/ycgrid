@@ -140,10 +140,10 @@ uint32_t Jump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int 
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
     if (totals_stop >= 0 && (dir > 0 ? int64_t{out} > totals_stop : int64_t{out} < totals_stop)) return static_cast<uint32_t>(totals_stop);
-    if (see_hidden && lines.IsHidden(out)) {  // a value found in a hidden line: the next shown line
-      int64_t k = out;
-      while (k > 0 && k < limit - 1 && lines.IsHidden(static_cast<uint32_t>(k))) k += dir;
-      return static_cast<uint32_t>(k);
+    if (see_hidden && lines.IsHidden(out)) {  // a value found in a hidden line: the line after it, hidden or not
+      // (Excel 16, measured by keys 2026-12-15, key_diff seed 12101: every column hidden, End Left from F2 past 4 in E2
+      // is D2; with D shown it was D as "the next shown line" too: 105 measured steps fit)
+      return static_cast<uint32_t>(std::clamp<int64_t>(int64_t{out} + dir, 0, limit - 1));
     }
     if (!dims.IsHidden(out)) return out;
     (vertical ? rr : cc) = out;  // a value in a hidden row: look on past it
