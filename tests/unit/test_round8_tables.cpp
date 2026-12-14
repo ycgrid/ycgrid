@@ -1624,3 +1624,32 @@ TEST_CASE("A formula Ctrl+Entered over a table column's every data row makes the
   CHECK(t.V("C3").AsDouble() == 20);
   CHECK(t.V("B3").AsDouble() == 2);
 }
+
+TEST_CASE("A circular formula typed into a table's empty column shows 0 in every row it fills", "[table][round8]") {
+  // Excel 16, measured by keys 2026-12-14 (key_diff seed 8801): =SUM(2:2) typed over a 7 in E2 of a table's empty
+  // column fills =SUM(3:3) and on down the column, each reading its own row, and every one shows 0
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  t.Set("D1", "X");
+  std::string err;
+  REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 3, 3}, &err));
+  t.Set("D2", "7");
+  t.d.Recalc();
+  t.d.defer_table_growth = true;
+  t.d.Begin("typing");
+  REQUIRE(t.d.SetInput(t.sheet(), 1, 3, "=SUM(2:2)"));
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  t.d.Recalc();
+  CHECK(t.F("D3") == "=SUM(3:3)");
+  CHECK(t.F("D4") == "=SUM(4:4)");
+  CHECK(t.V("D2").AsDouble() == 0);
+  CHECK(t.V("D3").AsDouble() == 0);
+  CHECK(t.V("D4").AsDouble() == 0);
+  // Undo of the Calculated Column step leaves the typed formula as it showed, 0 (measured)
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.F("D2") == "=SUM(2:2)");
+  CHECK(t.V("D2").AsDouble() == 0);
+  CHECK(t.F("D3").empty());
+}

@@ -1283,6 +1283,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   totals row. And it is measured for an entry of many cells too: a formula Ctrl+Entered over a column's every data row
   makes the column its first row's formula, a step of its own for one column and none for several (=A1*2 over D2:D6
   from D4 is =#REF!*2 throughout; key_diff seed 8701): the rule written for one cell typed had no case for it.
+  Such a step comes after the entry is calculated (`SettleForRead` before it): the column was filled from a typed
+  =SUM(2:2) not yet calculated, every row took the 7 it had replaced where Excel's circular reference shows 0, and Undo
+  of the fill gave back the 7 (key_diff seed 8801). A step that copies what an entry wrote copies it calculated.
 - A table grows by itself (typing or code writing beside it) only over a line that holds nothing besides what is
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
