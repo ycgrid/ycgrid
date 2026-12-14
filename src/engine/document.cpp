@@ -2258,8 +2258,13 @@ void Document::ResolveCycles() {
       // A2 {=A1:B3*2}): it is settled with them, as one array waits for the cell it needs
       for (int more = 0; more < 8; ++more) {
         uint64_t need = ~0ull;
-        if (SettleArraysTogether(anchors, &need)) {
+        std::vector<uint64_t> part;
+        if (SettleArraysTogether(anchors, &need, &part)) {
           settled_keys.insert(anchors.begin(), anchors.end());
+          break;
+        }
+        if (!part.empty()) {  // some of them are no part of the cycle: the others stay in it
+          settled_keys.insert(part.begin(), part.end());
           break;
         }
         const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
@@ -2521,7 +2526,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   return true;
 }
 
-bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for) {
+bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for, std::vector<uint64_t>* settled_part) {
   struct Arr {
     uint64_t key;
     uint32_t sheet;
@@ -2614,7 +2619,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
       }
     }
   };
-  bool ok = true;
+  bool ok = true, stuck = false;
   for (size_t left = cells; ok && left > 0;) {
     size_t now = 0;
     for (Arr& a : list) {
@@ -2657,8 +2662,39 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
         }
       }
     }
-    if (now == 0) ok = false;  // the rest wait for each other: a circular reference
+    if (now == 0) {  // the rest wait for each other: a circular reference
+      ok = false;
+      stuck = true;
+    }
     left -= std::min(left, now);
+  }
+  // the rest wait for each other, and some of them gave every value: those are no part of the cycle, which runs through
+  // the values still waiting. {=A1:A4*2} in D1:D4 under A1 =A1&B1 and B1 =SUM(4:4): B1 reads D4, which doesn't read A1,
+  // and is 29 while A1 stays circular (Excel 16, measured by keys 2026-12-14, key_diff seed 9001; all of them were taken
+  // for the cycle and B1 showed 0). Each is calculated once more from what settled and must give itself again
+  auto all_done = [](const Arr& a) { return std::all_of(a.done.begin(), a.done.end(), [](char x) { return x != 0; }); };
+  std::vector<char> part(list.size(), 0);
+  bool partial = false;
+  if (stuck && settled_part) {
+    size_t full = 0;
+    for (size_t n = 0; n < list.size(); ++n) full += all_done(list[n]) ? 1 : 0;
+    if (full > 0 && full < list.size()) {
+      partial = true;
+      for (size_t n = 0; partial && n < list.size(); ++n) {
+        Arr& a = list[n];
+        if (!all_done(a)) continue;
+        if (!evaluate(a)) {
+          partial = false;
+          break;
+        }
+        const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+        const Sheet* ms = S(a.sheet);
+        for (uint32_t i = 0; partial && i < rows; ++i) {
+          for (uint32_t j = 0; partial && j < cols; ++j) partial = value_at(a.v, a.arr.get(), i, j).SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+        }
+        part[n] = 1;
+      }
+    }
   }
   // calculated once more from the values settled, each gives them again. A value settled from a cell not settled yet
   // that its result didn't show (VLOOKUP of 0 found no row while A2 waited, and none with the probe either) is set
@@ -2691,7 +2727,15 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     }
   }
   if (!ok) {
-    for (const Arr& a : list) {
+    for (size_t n = 0; n < list.size(); ++n) {
+      Arr& a = list[n];
+      if (partial && part[n]) {
+        StoreResult(a.key, std::move(a.v), std::move(a.arr));
+        ErasePending(a.key);
+        std::erase(new_pending_, a.key);
+        settled_part->push_back(a.key);
+        continue;
+      }
       if (a.blocked) cycle_block_.insert(a.key);
       if (a.pending) AddPending(a.key);
     }

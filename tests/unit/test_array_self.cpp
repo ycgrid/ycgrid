@@ -247,3 +247,27 @@ TEST_CASE("Arrays reading their own cells: a whole row of them settles as a few 
   t.Set("A1", "3");
   CHECK(t.N("B2") == 6);
 }
+
+TEST_CASE("A formula reading an array's value outside a cycle the array reads is calculated (key_diff seed 9001)") {
+  // {=A1:A4*2} in D1:D4, =A1&B1 typed in A1 (circular: D1 reads it), 7 in A2, then =SUM(4:4) typed in B1, which A1 reads:
+  // B1 is A4 + B4 + D4, 29 (Excel 16, measured by keys 2026-12-14); it read D4 as part of the cycle and showed 0
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B1", "2");
+  t.Set("A2", "3");
+  t.Set("B2", "7");
+  t.Set("A3", "5");
+  t.Set("B3", "6");
+  t.Set("A4", "7");
+  t.Set("B4", "8");
+  REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+  t.Set("A1", "=A1&B1");
+  t.d.Recalc();
+  t.Set("A2", "7");
+  t.d.Recalc();
+  CHECK(t.N("D2") == 14);
+  t.Set("B1", "=SUM(4:4)");
+  t.d.Recalc();
+  CHECK(t.N("B1") == 29);
+  CHECK(t.N("D4") == 14);
+}

@@ -798,7 +798,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What the grid draws is what it keeps: a selection over a merged cell is stored grown to the whole merge (`expand_merges`
   at the frame's start), not only drawn so, or `Selection.Address` and the keys that extend it see a smaller area.
 - Keys that walk the sheet (Ctrl+arrows, `CtrlJump`, Enter / Tab in a selection) treat hidden rows and columns as if
-  they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it.
+  they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it. End, then Left or
+  Right, is the exception: it walks hidden columns as shown ones and stops on the sheet's edge column hidden or not (A:C
+  hidden, End Left from an empty D4 is A4 where Ctrl+Left stays; from 13, x in B6:C6 before a hidden D6 End Right
+  stops on C6 where Ctrl+Right goes on), and a block that ends in a hidden column goes two columns on (10, 11 in C5:D5
+  with D hidden: End Right is F5, empty or not; `CtrlJump`'s `see_hidden`), while End with Up or Down passes hidden
+  rows over as Ctrl does (key_diff seed 9001). "End is Ctrl+arrow" held for every case measured without hidden lines: a
+  rule about one key's twin is measured with each state that could tell them apart. The first two rules fitted passed
+  the matrix they came from and failed cases the replay held: a candidate rule is fitted to every step measured
+  (95 End steps with hidden columns, from all the probes' records) before it is written down.
 - Excel's "last cell" is three answers, each measured: `UsedRange` (cells, merges, rows of their own height or
   hidden, also on an empty sheet; no hidden columns), Ctrl+End's corner (that, out to the last hidden column:
   Ctrl+Shift+End reaches it, Ctrl+End shows the cell up and left of it) and `xlCellTypeLastCell` (the used corner
@@ -831,7 +839,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
   (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
-  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
+  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01). A block of
+  cells that cuts one (B1:B6 Shift+clicked from column B over B3:C4) is no whole line: Ctrl+Enter writes the merged
+  cell's first cell when the block holds it (key_diff seed 9001); "leaves it alone" had been taken for every cut.
   Python's formats of whole lines leave the cut merged cells alone too (`engine::WithoutCutMerges`, shared with the
   ribbon's `FormatAreas`; borders in `range.border`): `Columns("F").Interior` over F:G merged colored all of F.
   What a rule says about whole lines asks the area it acts in, not the selection's mode: Enter in F2:G3,F:F (mixed,
@@ -1594,6 +1604,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   0 in Excel 16 (measured), where YCGrid stored one 0 a pass, and a restored one, set to 0 at every meeting, went
   between 0 and its spill for 64 passes and stopped on either after Redo (doc_fuzz --xlsx --more seed 24021513935). The
   check calculation after settling runs until nothing changes: a lookup settled to #N/A while the probe was missing.
+  What settles together is not all of it a cycle: when the rest still wait for each other, a formula that gave every
+  value is no part of it and keeps them (`SettleArraysTogether`'s `settled_part`): A1 =A1&B1, B1 =SUM(4:4) and
+  {=A1:A4*2} in D1:D4 were one cycle by their formulas, and B1, which reads D4 alone, showed 0 where Excel 16 shows 29
+  (key_diff seed 9001).
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

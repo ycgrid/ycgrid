@@ -329,3 +329,41 @@ TEST_CASE("validation: a limit that refers to an empty cell is skipped, a text l
   CHECK(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "3"));
   CHECK_FALSE(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "7"));
 }
+
+TEST_CASE("End, then Left or Right walks hidden columns as shown ones (key_diff seed 9001)") {
+  // Excel 16, measured by keys 2026-12-14: End Left from an empty D4 with A:C hidden is A4 (Ctrl+Left stays); with E:XFD
+  // hidden End Right is XFD4; with D hidden End Left from E5 beside 9, 10, 11 in B5:D5 stops on C5, past the hidden D5,
+  // and End Right from B6 beside 13, x in B6:C6, D6 empty and E6 filled stops on C6 (Ctrl+Right goes on to E6); from C5
+  // past the hidden 11 in D5 it is F5, empty or holding 7 (measured cases kqc #4, 7106): a block that ends in a hidden
+  // column goes two columns on; and with C hidden End Right from B2 of 1, 2 in B2:C2 is E2 (case 7060)
+  using yc::engine::CtrlJump;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.HideCols(sh, 0, 2, true);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, -1, true) == 0);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, -1) == 3);
+  t.d.HideCols(sh, 0, 2, false);
+  t.d.HideCols(sh, 4, t.d.S(sh)->col_limit - 1, true);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, +1, true) == t.d.S(sh)->col_limit - 1);
+  t.d.HideCols(sh, 4, t.d.S(sh)->col_limit - 1, false);
+  t.Set("B5", "9");
+  t.Set("C5", "10");
+  t.Set("D5", "11");
+  t.Set("B6", "13");
+  t.Set("C6", "x");
+  t.Set("E6", "1");
+  t.d.HideCols(sh, 3, 3, true);
+  CHECK(CtrlJump(*t.d.S(sh), 4, 4, false, -1, true) == 2);
+  CHECK(CtrlJump(*t.d.S(sh), 5, 1, false, +1, true) == 2);
+  CHECK(CtrlJump(*t.d.S(sh), 5, 1, false, +1) == 4);
+  CHECK(CtrlJump(*t.d.S(sh), 4, 2, false, +1, true) == 5);
+  t.Set("F5", "7");
+  CHECK(CtrlJump(*t.d.S(sh), 4, 2, false, +1, true) == 5);
+  t.d.HideCols(sh, 3, 3, false);
+  t.Set("B2", "1");
+  t.Set("C2", "2");
+  t.Set("E2", "4");
+  t.d.HideCols(sh, 2, 2, true);
+  CHECK(CtrlJump(*t.d.S(sh), 1, 1, false, +1, true) == 4);
+  // up and down pass hidden rows over as Ctrl does: the grid asks for it only for Left and Right
+}

@@ -49,11 +49,18 @@ bool NextNonEmpty(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
 
 }  // namespace
 
-uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir) {
+namespace {
+
+uint32_t Jump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir, bool see_hidden) {
+  const int64_t limit = vertical ? s.row_limit : s.col_limit;
   // hidden rows (columns) are passed over as if they weren't there, as in Excel: Ctrl+Down in a filtered list stops
   // at its last shown row, never on a hidden cell
-  const model::DimIndex& dims = vertical ? *s.rows : *s.cols;
-  const int64_t limit = vertical ? s.row_limit : s.col_limit;
+  const model::DimIndex& lines = vertical ? *s.rows : *s.cols;
+  struct Hidden {
+    const model::DimIndex& lines;
+    bool see;
+    bool IsHidden(int64_t i) const { return !see && lines.IsHidden(static_cast<uint32_t>(i)); }
+  } dims{lines, see_hidden};
   auto shown_from = [&](int64_t i) {  // i, or the next shown line past it in dir (out of range when none)
     while (i >= 0 && i < limit && dims.IsHidden(i)) i += dir;
     return i;
@@ -103,6 +110,11 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
       if (n < 0 || n >= limit || !at(n) || (tables && part(n) != part(i))) break;
       i = n;
     }
+    if (see_hidden && lines.IsHidden(static_cast<uint32_t>(i))) {
+      // a block that ends in a hidden line: two lines on, then past hidden ones (Excel 16, measured by keys)
+      i = std::clamp<int64_t>(i + 2 * dir, 0, limit - 1);
+      while (i > 0 && i < limit - 1 && lines.IsHidden(static_cast<uint32_t>(i))) i += dir;
+    }
     return static_cast<uint32_t>(i);
   }
   // down from a table's blank cells: not past the table's last row (Excel 16, measured by keys 2026-12-01: E4 of A1:E6
@@ -128,11 +140,22 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
     if (totals_stop >= 0 && (dir > 0 ? int64_t{out} > totals_stop : int64_t{out} < totals_stop)) return static_cast<uint32_t>(totals_stop);
+    if (see_hidden && lines.IsHidden(out)) {  // a value found in a hidden line: the next shown line
+      int64_t k = out;
+      while (k > 0 && k < limit - 1 && lines.IsHidden(static_cast<uint32_t>(k))) k += dir;
+      return static_cast<uint32_t>(k);
+    }
     if (!dims.IsHidden(out)) return out;
     (vertical ? rr : cc) = out;  // a value in a hidden row: look on past it
   }
   if (totals_stop >= 0) return static_cast<uint32_t>(totals_stop);
   return static_cast<uint32_t>(edge);
+}
+
+}  // namespace
+
+uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir, bool see_hidden) {
+  return Jump(s, r, c, vertical, dir, see_hidden);
 }
 
 namespace {

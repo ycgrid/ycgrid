@@ -1005,7 +1005,22 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   bool keep_active = false;
   if (const model::Sheet* fsh = s.snap ? s.snap->Sheet(sheet) : nullptr; array && fsh) {
     areas = engine::FilterShownRuns(*fsh, areas);
-    if (!fsh->merges->empty()) areas = WithoutMergedTails(*fsh, WithoutCutMerges(*fsh, std::move(areas)));
+    if (!fsh->merges->empty()) {
+      // a block of cells that cuts a merged cell (B1:B6 Shift+clicked from column B over B3:C4) still writes it when it
+      // holds its first cell; whole lines leave it alone (Excel 16, measured by keys 2026-12-14, key_diff seed 9001)
+      std::vector<Rect> firsts;
+      if (fsh->merges->size() <= 100'000) {
+        for (const Rect& a : areas) {
+          if ((a.r0 == 0 && a.r1 + 1 >= fsh->row_limit) || (a.c0 == 0 && a.c1 + 1 >= fsh->col_limit)) continue;
+          for (const Rect& m : *fsh->merges) {
+            if (!a.Intersects(m) || a.Contains(m) || !a.Contains(m.r0, m.c0)) continue;
+            if (std::none_of(firsts.begin(), firsts.end(), [&](const Rect& f) { return f.r0 == m.r0 && f.c0 == m.c0; })) firsts.push_back(Rect::Cell(m.r0, m.c0));
+          }
+        }
+      }
+      areas = WithoutMergedTails(*fsh, WithoutCutMerges(*fsh, std::move(areas)));
+      areas.insert(areas.end(), firsts.begin(), firsts.end());
+    }
     keep_active = std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Contains(r, c); });
   }
   std::string error;
