@@ -1686,3 +1686,6 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,11001,tool,none,kept,"A click after End Down scrolled to the last row (the class of seed 8901): left out",
 2026-12-15,key_diff,11001,real,wrong-result,open,"Ctrl+. with one merged B3:C4 selected: Excel 16 reports the active cell C3 (it walks the merged area's corners), YCGrid keeps B3 (a merged cell is one cell to its keys). Low; case kept as known",
 2026-12-15,key_diff,11001,real,wrong-result,fixed,"A1:G3 Shift+clicked from A1 to F2 (over F2:G3, cutting B3:C4), Shift+Down gave A1:G4; Excel 16 A1:G5: a block that cuts a merged cell takes it in before the edge moves, as whole lines do (753 measured Shift+arrow cases on merged cells still match)",tests/data/excel_keys_measured.json
+2026-12-15,key_diff,11101,none,none,kept,"80 of 80 matched",
+2026-12-15,key_diff,11201,real,wrong-result,fixed,"Every row hidden (Ctrl+9 over B:B), 7 typed in B1 and Left left B1; Excel 16 goes to A1 (Right to C1), as Left on the sheet does: the rule after an entry had been written as no arrow moving from Up and Down alone",tests/data/excel_keys_measured.json
+2026-12-15,key_diff,11201,tool,none,kept,"Two clicks after a key scrolled to the sheet's far edge (the class of seed 8901): left out",

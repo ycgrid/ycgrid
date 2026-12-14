@@ -843,6 +843,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   The arrows still walk the lines that are shown: with every row hidden Right and Left go to the next shown column,
   as Down and Up do to the next row with every column hidden (key_diff seed 7937). A comment said "no arrow moves,
   measured", from a measurement of Ctrl and Shift with the arrows only; measure a rule with each modifier apart.
+  The same "no arrow moves" stood a second time, in the arrows that end an entry (`MoveActive`), where 7, Left in B1
+  goes to A1 (seed 11201): a rule fixed on one path is looked for on the other paths that make the same move.
 - A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
   (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
