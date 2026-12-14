@@ -4252,6 +4252,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         } else {
           step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir, view.end_mode && !key_ctrl) : next(dim, dir > 0 ? am_h.c1 : am_h.c0, dir, lim));
         }
+        // End, then an arrow, into a merged cell comes in at its top-right corner: Down leaves it by its last column,
+        // Right by its first row (Excel 16, measured by keys 2026-12-15, key_diff seed 11501: End Down from B2 or End
+        // Right from A3 into B3:C4, then Down, is C5; Ctrl+Down and Down are B5)
+        if (jump && view.end_mode && !key_ctrl && !shift && dir > 0) {  // (End Left and End Up keep the top-left: key case 7511)
+          const Rect lm = merge_at(selst.act_r, selst.act_c);
+          if (!lm.IsCell()) selst.in_r = lm.r0, selst.in_c = lm.c1;
+        }
       };
       if (key_pressed(ImGuiKey_DownArrow)) go(true, +1);
       if (key_pressed(ImGuiKey_UpArrow)) go(true, -1);
