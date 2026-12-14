@@ -1353,12 +1353,15 @@ ResultFormat CombineFormats(ResultFormat a, ResultFormat b) {
   return a;
 }
 
+// (struct_at: the first cell a table reference names, false when it names none)
+using StructCellFn = std::function<bool(const formula::Node&, int32_t*, uint32_t*, uint32_t*)>;
+
 ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
-                               const std::function<std::string(int32_t, uint32_t, uint32_t)>& format_at) {
+                               const std::function<std::string(int32_t, uint32_t, uint32_t)>& format_at, const StructCellFn& struct_at) {
   using formula::NK;
   switch (n.kind) {
     case NK::Paren:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at);
+      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at);
     case NK::Num:
     case NK::Str:
     case NK::Bool:
@@ -1373,11 +1376,21 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       if (code.empty() || code == "General") return {};
       return {ResultFormat::Code, std::move(code)};
     }
+    case NK::StructRef: {
+      // a table reference passes its first cell's format on, as a cell reference does (Excel 16, measured by keys
+      // 2026-12-15, key_diff seed 11701: =Table1[[#Headers],[12.50%]] pointed at in A2 shows 0.00% as the header)
+      int32_t sh = -1;
+      uint32_t rr = 0, cc = 0;
+      if (!struct_at || !struct_at(n, &sh, &rr, &cc)) return {};
+      std::string code = format_at(sh, rr, cc);
+      if (code.empty() || code == "General") return {};
+      return {ResultFormat::Code, std::move(code)};
+    }
     case NK::Unary:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at);
+      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at);
     case NK::Binary:
       if ((n.op == '+' || n.op == '-') && n.kids.size() == 2)
-        return CombineFormats(InferResultFormat(n.kids[0], at, format_at), InferResultFormat(n.kids[1], at, format_at));
+        return CombineFormats(InferResultFormat(n.kids[0], at, format_at, struct_at), InferResultFormat(n.kids[1], at, format_at, struct_at));
       return {ResultFormat::General, {}};
     case NK::Func: {
       static const std::set<std::string> kPass = {"SUM",   "AVERAGE",   "MIN", "MAX",   "MEDIAN", "ROUND",
@@ -1385,7 +1398,7 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       static const std::set<std::string> kMoney = {"PMT", "PV", "FV", "NPV", "IPMT", "PPMT", "SLN", "DDB", "SYD", "DB"};
       if (kPass.count(n.str)) {
         ResultFormat r;
-        for (const formula::Node& k : n.kids) r = CombineFormats(r, InferResultFormat(k, at, format_at));
+        for (const formula::Node& k : n.kids) r = CombineFormats(r, InferResultFormat(k, at, format_at, struct_at));
         return r;
       }
       if (kMoney.count(n.str)) return {ResultFormat::Code, "$#,##0.00_);[Red]($#,##0.00)"};
@@ -1431,6 +1444,12 @@ bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_vi
       if (!rs) return std::string();
       const uint32_t id = wb_.styles->Get(rs->GetStyle(rr, cc)).numfmt;
       return id ? std::string(wb_.styles->Str(id)) : std::string();
+    }, [&](const formula::Node& sn, int32_t* out_sheet, uint32_t* out_r, uint32_t* out_c) {
+      uint32_t ts = sheet;
+      Rect tr;
+      if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
+      *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
+      return true;
     });
     if (rf.kind == ResultFormat::Code) auto_format = rf.code;
   }
@@ -1458,6 +1477,12 @@ std::string Document::InferredFormat(uint32_t sheet, uint32_t r, uint32_t c, std
     if (!rs) return std::string();
     const uint32_t id = wb_.styles->Get(rs->GetStyle(rr, cc)).numfmt;
     return id ? std::string(wb_.styles->Str(id)) : std::string();
+  }, [&](const formula::Node& sn, int32_t* out_sheet, uint32_t* out_r, uint32_t* out_c) {
+    uint32_t ts = sheet;
+    Rect tr;
+    if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
+    *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
+    return true;
   });
   return rf.kind == ResultFormat::Code ? rf.code : std::string();
 }
