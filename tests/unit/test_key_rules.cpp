@@ -396,5 +396,8 @@ TEST_CASE("End, then Left or Right walks hidden columns as shown ones (key_diff 
   t.Set("E2", "4");
   t.d.HideCols(sh, 2, 2, true);
   CHECK(CtrlJump(*t.d.S(sh), 1, 1, false, +1, true) == 4);
+  // every column hidden: End Left from F2 past 4 in E2 is D2, the column after the value, hidden too (key_diff seed 12101)
+  t.d.HideCols(sh, 0, t.d.S(sh)->col_limit - 1, true);
+  CHECK(CtrlJump(*t.d.S(sh), 1, 5, false, -1, true) == 3);
   // up and down pass hidden rows over as Ctrl does: the grid asks for it only for Left and Right
 }
