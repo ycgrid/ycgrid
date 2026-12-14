@@ -1228,7 +1228,7 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       const core::Value& v = s->GetValue(rr, cc);
       return v.IsNumeric() ? 1 : v.IsString() ? 2 : v.IsBool() ? 3 : v.IsError() ? 4 : 0;
     };
-    bool ready = true;
+    bool ready = true, reads_row = false;
     formula::Node probe = f->root;
     formula::ForEachRef(probe, [&](formula::RefSpec& ref) {
       // a relative reference to another row (a running total =E6+B7, a previous price =C6) isn't extended (Excel 16,
@@ -1241,6 +1241,7 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       if (!ready || !ref.HasCells() || ref.sheet >= 0 || ref.whole_cols || ref.whole_rows || ref.r0.abs || ref.r0.v != 0) return;
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;
+      reads_row = true;
       for (int64_t cc = std::min(a, b); cc <= std::max(a, b) && ready; ++cc) {
         // (and a formula there under a value stops it too: =+C3 in B7 under B6's 20 leaves D7 empty, Excel 16, measured by
         // keys 2026-12-15, key_diff seed 10101, filtered or not)
@@ -1251,7 +1252,9 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
         }
       }
     });
-    if (ready) Paste(sheet, r, k, Copy(sheet, Rect::Cell(r - 1, k)), PasteMode::Formulas);
+    // (and a formula that reads none of the new row isn't extended: =ROW() down D2:D6 leaves D7 empty when 5 is typed in
+    // C7, Excel 16, measured by keys 2026-12-15, key_diff seed 11801)
+    if (ready && reads_row) Paste(sheet, r, k, Copy(sheet, Rect::Cell(r - 1, k)), PasteMode::Formulas);
   }
 }
 

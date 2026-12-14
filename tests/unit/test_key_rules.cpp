@@ -235,6 +235,20 @@ TEST_CASE("Ctrl+Down from a table's blank cells stops at its last row") {
   CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 5, 4, true, +1) == t.d.S(t.sheet())->row_limit - 1);
 }
 
+TEST_CASE("a list's formula that reads none of the new row isn't extended (key_diff seed 11801)") {
+  // Excel 16, measured by keys 2026-12-15: =ROW() down D2:D6 beside A1:C6, then 5 typed in C7, leaves D7 empty
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  for (int r = 2; r <= 6; ++r) t.Set(("D" + std::to_string(r)).c_str(), "=ROW()");
+  t.d.Recalc();
+  t.Set("A7", "x");
+  t.Set("B7", "7");
+  t.Set("C7", "5");
+  t.d.ExtendList(sh, 6, 2);
+  CHECK(t.d.S(sh)->IsEmptyCell(6, 3));
+}
+
 TEST_CASE("a formula in the row under a list where the list holds values stops its formulas extending (key_diff seed 10101)") {
   // Excel 16, measured by keys 2026-12-15: under A1:D6 (D =B*C), 7 in A7, =+C3 in B7 and 1000 in C7 leave D7 empty; with
   // 7 typed in B7 D7 is =B7*C7
