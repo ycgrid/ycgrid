@@ -467,10 +467,12 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   const std::shared_ptr<const engine::Snapshot> now = s.engine ? s.engine->Current() : s.snap;
   const model::Sheet* sh = before && before->id == s.focus_sheet ? before.get() : now ? now->Sheet(s.focus_sheet) : nullptr;
   if (!sh) return;
-  // every row or every column hidden: Enter and Tab after an entry leave the active cell where it is, and with every
-  // row hidden no arrow moves it either (Excel 16, measured); with every column hidden Down and Up still go on
+  // every row or every column hidden: Enter and Tab after an entry leave the active cell where it is; with every row
+  // hidden Up and Down don't move it and Left and Right go to the next shown column, as on the sheet (Excel 16, measured
+  // by keys 2026-12-15, key_diff seed 11201: 7, Left in B1 is A1, 7, Right C1; "no arrow moves it" had been written from
+  // Up and Down alone); with every column hidden Down and Up still go on
   const bool no_rows = sh->rows->Offset(sh->row_limit) == 0, no_cols = sh->cols->Offset(sh->col_limit) == 0;
-  if (no_rows || (no_cols && move < 5)) return;
+  if ((no_rows && (move < 5 || move - 4 <= 2)) || (no_cols && move < 5)) return;
   auto& v = s.FocusView();
   auto& sel = v.sel;
   // an arrow that pointed into a merged cell during the entry: Enter and Shift+Enter go on from the edited cell's row in
