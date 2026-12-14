@@ -999,6 +999,9 @@ class Document : public formula::SheetResolver {
   // whole_target: the first row / column counts as changed too, as Excel's Change event Target is the range filled
   // (Ctrl+D on one row copies the row above, which isn't selected: false)
   void FillDown(uint32_t sheet, const Rect& rect, bool whole_target = true);
+  // a fill of whole rows (columns): the filled lines take the sizes, hidden states and outline levels of the source's,
+  // repeated (Excel 16, measured 2026-12-02: FillDown, FillUp, AutoFill with every type but Fill Without Formatting)
+  void FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b);
   void FillRight(uint32_t sheet, const Rect& rect, bool whole_target = true);
   // Fill Down (dir 0), Right (1), Up (2), Left (3): the first row (column; the last going up / left) over the others.
   // A rect past the sheet's end stops at it; a large one (whole columns, the whole sheet) is filled a column (row) at
@@ -1515,9 +1518,6 @@ class Document : public formula::SheetResolver {
   ClipLines LinesOf(uint32_t sheet, bool rows, uint32_t a, uint32_t b) const;
   // gives `lines` to the rows (columns) from `at` on: sizes, hidden and outline levels, and / or their formats
   void PutLines(uint32_t sheet, bool rows, uint32_t at, const ClipLines& lines, bool sizes, bool styles);
-  // a fill of whole rows (columns): the filled lines take the sizes, hidden states and outline levels of the source's,
-  // repeated (Excel 16, measured 2026-12-02: FillDown, FillUp, AutoFill with every type but Fill Without Formatting)
-  void FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b);
   static constexpr size_t kMaxSheetLinks = 65530;
   // the style ids of the cells in rect whose text has fonts of its own (before a format change, for RunsFollowFont)
   std::vector<std::pair<uint64_t, uint32_t>> RichStyleIds(uint32_t sheet, const Rect& rect) const;
@@ -1594,6 +1594,7 @@ class Document : public formula::SheetResolver {
 
  private:
   bool syncing_tables_ = false;
+  bool fill_as_typed_ = false;  // a calculated column filled after an entry: its copies are entries (GrowDeferredTables)
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste
   // asked the dependency index for every formula reading the column, a million times over 40,000 rows (finder f21-6)

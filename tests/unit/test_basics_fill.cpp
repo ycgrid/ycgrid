@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
+#include "engine/navigate.h"
 #include "engine/rule_eval.h"
 #include "test_helpers.h"
 
@@ -1132,4 +1133,43 @@ TEST_CASE("feature walk f1-3: whole rows filled down or up take the source row's
     t.d.FillEdge(t.sheet(), Rect{0, 0, 1, kMaxCols - 1}, 2);  // Rows(1).FillUp from a plain row 2
     CHECK_FALSE(italic(t, 0, 6));
   }
+}
+
+TEST_CASE("Ctrl+D of a blank cell leaves a record in the cells it fills (key_diff seed 9801)") {
+  // Excel 16, measured by keys 2026-12-15: Ctrl+D over A5:C6 with A5:A6 empty beside B2:E6, then Ctrl+Shift+L, filters
+  // A5:C6 (column A is in the used range); without the fill, or after Ctrl+R from column A, it filters B5:C6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B5", "9");
+  t.Set("C5", "10");
+  t.Set("B6", "13");
+  t.Set("E2", "4");
+  Rect u;
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 1);
+  t.d.Begin("Fill Down");
+  t.d.FillDown(sh, yctest::Doc::Range("A5:C6"));
+  t.d.Commit();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 0);
+  CHECK(t.d.S(sh)->IsEmptyCell(5, 0));
+  t.d.Undo();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 1);
+}
+
+TEST_CASE("Ctrl+R over a whole column leaves Ctrl+End where the cells end (key_diff seed 10201)") {
+  // Excel 16, measured by keys 2026-12-15: B:B selected beside A1:D6, Ctrl+R, then Ctrl+End goes to D6; YCGrid went to
+  // D1048576, the blank lanes the fill cleared counted as written
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (const char* col : {"A", "B", "C", "D"}) t.Set((std::string(col) + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  t.d.Begin("Fill Right");
+  t.d.FillEdge(sh, Rect{0, 0, t.d.S(sh)->row_limit - 1, 1}, 1);
+  t.d.Commit();
+  const auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 5);
+  CHECK(last.col == 3);
 }

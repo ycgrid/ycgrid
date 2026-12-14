@@ -235,6 +235,23 @@ TEST_CASE("Ctrl+Down from a table's blank cells stops at its last row") {
   CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 5, 4, true, +1) == t.d.S(t.sheet())->row_limit - 1);
 }
 
+TEST_CASE("a formula in the row under a list where the list holds values stops its formulas extending (key_diff seed 10101)") {
+  // Excel 16, measured by keys 2026-12-15: under A1:D6 (D =B*C), 7 in A7, =+C3 in B7 and 1000 in C7 leave D7 empty; with
+  // 7 typed in B7 D7 is =B7*C7
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  t.Set("A7", "7");
+  t.Set("B7", "=+C3");
+  t.Set("C7", "1000");
+  t.d.Recalc();
+  t.d.ExtendList(sh, 6, 2);
+  CHECK(t.d.S(sh)->IsEmptyCell(6, 3));
+  t.Set("B7", "7");
+  t.d.ExtendList(sh, 6, 1);
+  CHECK(t.d.S(sh)->GetFormula(6, 3) != 0);
+}
+
 TEST_CASE("a plain list's format isn't carried over a typed cell's bold column") {
   yctest::Doc t;
   List(t);

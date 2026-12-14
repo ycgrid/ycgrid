@@ -1598,7 +1598,9 @@ std::string FormatCellText(const engine::Snapshot& snap, const model::Style& st,
 }
 
 // the areas without the cells of cut, in Excel's order: below, right, left, above (measured by clicks 2026-12-01)
-static std::vector<Rect> CutAreas(const std::vector<Rect>& areas, const Rect& cut) {
+// (nothing left: `keep`, the first cell of the cut, a merged cell whole; key_diff seed 9601: Ctrl+click on a merged
+// F2:G3 selected alone leaves it selected in Excel 16, where its first cell alone was kept)
+static std::vector<Rect> CutAreas(const std::vector<Rect>& areas, const Rect& cut, const Rect* keep = nullptr) {
   std::vector<Rect> kept;
   for (const Rect& a : areas) {
     if (!a.Intersects(cut)) {
@@ -1611,7 +1613,7 @@ static std::vector<Rect> CutAreas(const std::vector<Rect>& areas, const Rect& cu
     if (cut.c0 > a.c0) kept.push_back(Rect{ir0, a.c0, ir1, cut.c0 - 1});
     if (cut.r0 > a.r0) kept.push_back(Rect{a.r0, a.c0, cut.r0 - 1, a.c1});
   }
-  if (kept.empty()) kept.push_back(Rect::Cell(cut.r0, cut.c0));  // nothing left: the first cell stays selected
+  if (kept.empty()) kept.push_back(keep ? *keep : Rect::Cell(cut.r0, cut.c0));  // nothing left: the first cell stays selected
   return kept;
 }
 
@@ -3273,7 +3275,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         // nothing pointed at yet (or only the edited cell clicked) the Ctrl+click points, =SUM(C4) in B3 (measured
         // 2026-12-10, key_diff seed 7969)
         std::vector<Rect> order = AreasInExcelOrder(selst);
-        ReplaceAreas(selst, CutAreas(order, merge_at(r, c)), row_limit, col_limit);
+        const Rect whole = merge_at(r, c);
+        ReplaceAreas(selst, CutAreas(order, whole, &whole), row_limit, col_limit);
         edit.r = selst.act_r;
         edit.c = selst.act_c;
         act.selection_changed = true;
@@ -3733,7 +3736,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       std::vector<Rect> order = AreasInExcelOrder(selst);
       const auto at = std::find(order.rbegin(), order.rend(), cut);  // (the rectangle dragged is the last one picked)
       if (at != order.rend()) order.erase(at.base() - 1);
-      ReplaceAreas(selst, CutAreas(order, cut), row_limit, col_limit);
+      const Rect first = merge_at(cut.r0, cut.c0);
+      ReplaceAreas(selst, CutAreas(order, cut, &first), row_limit, col_limit);
       act.selection_changed = true;
     }
     view.deselecting = false;

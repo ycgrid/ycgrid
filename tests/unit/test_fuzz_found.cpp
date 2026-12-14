@@ -722,6 +722,25 @@ TEST_CASE("a range read up to an error before its own cell is no circular refere
     CHECK(t.T("B5") == "#VALUE!");
     CHECK(t.T("D5") == "#VALUE!");
   }
+  SECTION("a range that reaches the cycle's cell with no error before it is still a cycle") {
+    // key fixture case 6996 (Excel 16, measured by keys): {=A1:A4*2} in D1:D4, A1 =SUM(A:A), then =SUM(B:D) typed in A2,
+    // which D2 reads, shows 0; the reading in order (ordered_waits) calculated it to 57
+    REQUIRE(t.Set("A3", "5"));
+    REQUIRE(t.Set("A4", "7"));
+    REQUIRE(t.Set("B1", "7"));
+    REQUIRE(t.Set("B2", "4"));
+    REQUIRE(t.Set("B3", "6"));
+    REQUIRE(t.Set("B4", "8"));
+    REQUIRE(t.Set("A1", "1"));
+    REQUIRE(t.Set("A2", "3"));
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A1", "=SUM(A:A)"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A2", "=SUM(B:D)"));
+    t.d.Recalc();
+    CHECK(t.T("A2") == "0");
+  }
 }
 
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {

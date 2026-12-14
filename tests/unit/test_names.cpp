@@ -394,3 +394,22 @@ TEST_CASE("Defining, changing or deleting a name calculates what uses it, throug
   CHECK(t.N("B4") == 6);
   (void)sh;
 }
+
+TEST_CASE("Direct dependents list an array among the cells' areas in Excel's order (key_diff seed 10001)") {
+  // Excel 16, measured by keys 2026-12-15: Ctrl+] over A2:F6 with {=A1:A2*2} in A5:B6 and =B2*C2 down D2:D6 selects
+  // A5:B6,D2:D6 (the array first, by its first row; a column of cells by its last); the array came last
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 2; r <= 6; ++r) {
+    t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+    t.Set(("C" + std::to_string(r)).c_str(), "2");
+    t.Set(("D" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*C" + std::to_string(r));
+  }
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("A5:B6"), "A1:A2*2", &err));
+  t.d.Recalc();
+  const auto direct = t.d.Dependents(sh, yctest::Doc::Range("A2:F6"), true);
+  REQUIRE(direct.size() == 2);
+  CHECK(direct[0] == yctest::Doc::Range("A5:B6"));
+  CHECK(direct[1] == yctest::Doc::Range("D2:D6"));
+}

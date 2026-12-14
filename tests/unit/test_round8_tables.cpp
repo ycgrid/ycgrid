@@ -1653,3 +1653,25 @@ TEST_CASE("A circular formula typed into a table's empty column shows 0 in every
   CHECK(t.V("D2").AsDouble() == 0);
   CHECK(t.F("D3").empty());
 }
+
+TEST_CASE("A calculated column filled after an entry shows 0 where a row reads a circular reference", "[table][round8]") {
+  // Excel 16, measured by keys 2026-12-15 (key_diff seed 10401): with B2 =SUM(B2:B4) reading itself, =A1&B1 typed in D2
+  // of a table fills =A2&B2 into D3, which shows 0 as a formula typed there would, not D2's value
+  yctest::Doc t;
+  const uint32_t id = SalesTable(t);
+  t.Set("D1", "X");
+  std::string err;
+  REQUIRE(t.d.ResizeTable(t.sheet(), id, Rect{0, 0, 3, 3}, &err));
+  t.Set("B2", "=SUM(B2:B4)");
+  t.d.Recalc();
+  t.d.defer_table_growth = true;
+  t.d.Begin("typing");
+  REQUIRE(t.d.SetInput(t.sheet(), 1, 3, "=A1&B1"));
+  t.d.Commit();
+  t.d.GrowDeferredTables();
+  t.d.Recalc();
+  CHECK(t.F("D3") == "=A2&B2");
+  CHECK(t.T("D2") == "NameQty");
+  CHECK(t.T("D3") == "0");
+  CHECK(t.T("D4") == "b2");
+}
