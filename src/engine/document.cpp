@@ -60,6 +60,10 @@ class CalcHost final : public formula::EvalHost {
   // an array entered with Ctrl+Shift+Enter that reads a circular reference: the cells the cycle blocks read as a
   // value nothing calculates to (#BLOCKED!), so each of its values that reads one shows 0 and the others are calculated
   bool cycle_as_unset = false;
+  // a range read in reading order up to the first cell that waits, whatever waits there: set for a formula a cycle
+  // was met through, calculated once more to see whether it stops before the cell that closed the cycle (key_diff
+  // seed 9301: B5 =SUM(D:D) under D3's #VALUE!, with D5 =B5*C5, shows #VALUE! in Excel 16, not a circular reference)
+  bool ordered_waits = false;
   static const Value& Unset() {
     static const Value v = Value::Error(core::Err::Blocked);
     return v;
@@ -183,7 +187,7 @@ class CalcHost final : public formula::EvalHost {
     // showed 0 for a circular reference)
     const uint32_t sid = static_cast<uint32_t>(sheet);
     if ((waits || cycle) && !parallel_ &&
-        (cycle || (KeySheet(d_.current_cell_) == sid && live.Contains(KeyRow(d_.current_cell_), KeyCol(d_.current_cell_))))) {
+        (cycle || ordered_waits || (KeySheet(d_.current_cell_) == sid && live.Contains(KeyRow(d_.current_cell_), KeyCol(d_.current_cell_))))) {
       uint64_t at = 0;
       bool stopped = false;
       uint32_t stop_r = 0, stop_c = 0;
@@ -2945,6 +2949,8 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
   }
   std::sort(order.begin(), order.end());
   std::vector<uint64_t> stack;
+  // the formulas a cycle was met through, calculated again reading their ranges in reading order (ordered_waits)
+  std::unordered_set<uint64_t> ordered;
   for (uint64_t start : order) {
     if (StopRequested()) break;  // between cells: nothing is half calculated
     if (!IsPending(start)) continue;
@@ -2964,9 +2970,10 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
       } off{host_.get()};
       host_->ResetSelf();
       host_->soft_self = true;
+      host_->ordered_waits = !ordered.empty() && ordered.count(top);
       struct SoftOff {
         CalcHost* h;
-        ~SoftOff() { h->soft_self = false, h->ResetSelf(); }
+        ~SoftOff() { h->soft_self = false, h->ordered_waits = false, h->ResetSelf(); }
       } soft_off{host_.get()};
       try {
         v = EvaluateFormulaCell(top, &arr);
@@ -3012,7 +3019,17 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
       } catch (const formula::NeedCell& n) {
         const uint64_t nk = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
         ++stats_.retries;
-        if (in_progress_.count(nk) || !IsPending(nk)) {
+        if (in_progress_.count(nk) && !iterate && !ordered.count(nk)) {
+          // the cycle closes at a formula on the stack: calculated once more reading its ranges in reading order, it
+          // may stop before the cell it waited for (SUM at an error), and then it was no cycle (Excel 16, measured by
+          // keys: B5 =SUM(D:D) under D3's #VALUE! with D5 =B5*C5 shows #VALUE!, key_diff seed 9301). The cells above it
+          // go back to waiting, as nothing of them was calculated
+          ordered.insert(nk);
+          while (!stack.empty() && stack.back() != nk) {
+            in_progress_.erase(stack.back());
+            stack.pop_back();
+          }
+        } else if (in_progress_.count(nk) || !IsPending(nk)) {
           // a circular reference, or a cell that is part of one: nothing on the stack is calculated (ResolveCycles)
           AbortStack(stack, nk);
         } else {

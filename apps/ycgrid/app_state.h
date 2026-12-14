@@ -320,6 +320,9 @@ struct AppState {
   // the last paste of copied cells (the Paste Options button beside it)
   struct LastPaste {
     bool active = false;
+    // the engine's refusals counted before the paste was posted: one more since, and the paste wasn't made (no button,
+    // as Excel shows none for a refused paste; key_diff seed 9301's class: a button over the cells takes their clicks)
+    uint32_t blocks = 0;
     uint32_t sheet = 0;
     Rect dest{};             // the cells pasted
     std::shared_ptr<const engine::ClipData> clip = std::make_shared<const engine::ClipData>();  // what was pasted (pasted again another way)
@@ -334,6 +337,9 @@ struct AppState {
     Rect rect{};      // the inserted cells
     Rect sel{};       // the selection then (the button stays while it is unchanged)
     int origin = 0;   // the formats they took: 0 above / left, 1 below / right, 2 none
+    // set by the engine when it refuses the insert: no button then (Excel shows none; key_diff seed 9301, where the
+    // button over B3 took a Ctrl+click and opened its menu, which took every key after it)
+    std::shared_ptr<std::atomic<bool>> refused = std::make_shared<std::atomic<bool>>(false);
   } last_insert;
   bool new_workbook_later = false;    // Workbook.Close() of changed work: the next frame asks and starts a new workbook
   bool close_without_asking = false;  // Workbook.Close(SaveChanges=False): the window closes without the save prompt
