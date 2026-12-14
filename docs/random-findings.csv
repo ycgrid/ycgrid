@@ -1689,3 +1689,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,11101,none,none,kept,"80 of 80 matched",
 2026-12-15,key_diff,11201,real,wrong-result,fixed,"Every row hidden (Ctrl+9 over B:B), 7 typed in B1 and Left left B1; Excel 16 goes to A1 (Right to C1), as Left on the sheet does: the rule after an entry had been written as no arrow moving from Up and Down alone",tests/data/excel_keys_measured.json
 2026-12-15,key_diff,11201,tool,none,kept,"Two clicks after a key scrolled to the sheet's far edge (the class of seed 8901): left out",
+2026-12-15,key_diff,11301,tool,none,kept,"2 of 80 differed, both clicks after a key scrolled to XFD (the class of seed 8901); no real difference",
+2026-12-15,key_diff,11401,real,wrong-result,fixed,"=SUM(2:2) typed over =SEQUENCE(3) in F1 showed 0: the old spill stayed until the anchor was calculated, so F2 read as its own spill and the sum was a circular reference; Excel 16 shows 13: an anchor whose formula is entered again drops its spill at once",tests/unit/test_array_self.cpp
+2026-12-15,key_diff,11401,real,wrong-result,open,"table sheet after =$B$2 filled down D and =B3 in D6, 1 1/2 typed in D7 under the table (D:D selected): Excel 16 leaves D7 General, YCGrid gives it # ?/?; the same entry from fresh states matches (24 cases). Low; case kept as known",
+2026-12-15,key_diff,11401,tool,none,kept,"Two clicks after a key scrolled to the last row (the class of seed 8901): left out",
