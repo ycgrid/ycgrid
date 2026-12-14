@@ -2606,3 +2606,22 @@ TEST_CASE("feature walk f6-15: MAP pairs its arrays by position, #N/A where one 
   CHECK(t.T("F9") == "#N/A");  // not called: no "x"
   CHECK(t.N("K1") == 6);
 }
+
+TEST_CASE("a cell reference called as a function is #REF!, a name past the sheet #NAME? (key_diff seed 10801)") {
+  // Excel 16, measured through Range.Formula 2026-12-15: =ROW3() and =A1() are #REF! (a cell called as a LAMBDA is),
+  // =B2(1) too, =XFE1() past the last column and =FOO() #NAME?, =LOG10(100) 2; the text stays as typed
+  yctest::Doc t;
+  REQUIRE(t.Set("C3", "=ROW3()"));
+  CHECK(t.T("C3") == "#REF!");
+  CHECK(t.F("C3") == "=ROW3()");
+  REQUIRE(t.Set("C4", "=A1()"));
+  CHECK(t.T("C4") == "#REF!");
+  REQUIRE(t.Set("C5", "=B2(1)"));
+  CHECK(t.T("C5") == "#REF!");
+  REQUIRE(t.Set("C6", "=XFE1()"));
+  CHECK(t.T("C6") == "#NAME?");
+  REQUIRE(t.Set("C7", "=LOG10(100)"));
+  CHECK(t.T("C7") == "2");
+  REQUIRE(t.Set("C8", "=FOO()"));
+  CHECK(t.T("C8") == "#NAME?");
+}

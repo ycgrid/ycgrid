@@ -953,6 +953,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (=SUM(D:D) is, =SUM(7:7) under a 7 isn't; 102 layouts fitted, key_diff seed 9701), the next total is looked for above
   the cells one adds up (two =SUM(D:D) one over the other are one), and while a filter hides rows the totals are the
   SUBTOTAL(9, ...) ones AutoSum writes there and a SUM is a number (seed 10501). `total_text` says what a total is.
+  And what a number is differs by the path: whole columns cut at the active cell count TRUE as one, where one cell's
+  AutoSum stops at it (seed 10601): a rule about values is measured on each path that reads them.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).

@@ -646,6 +646,15 @@ class Parser {
           return SheetPrefixed(sheets_ ? sheets_->FindSheet(t.text) : -1, true, sheets_ ? sheets_->FindSheet(last.text) : -1);
         }
         if (Peek().t == TT::LParen) {
+          // a cell called (=ROW3(), =A1()) calls the cell's value, as a LAMBDA is called: Excel 16 shows #REF!, as no cell
+          // holds a LAMBDA (measured through Range.Formula 2026-12-15, key_diff seed 10801: =ROW3() and =B2(1) are #REF!,
+          // =XFE1() past the last column #NAME?, =LOG10(100) 2); YCGrid called an unknown function ROW3
+          Node called;
+          if (!t.spill && FindFunction(Upper(t.text)) < 0 && IdentRef(t.text, -1, &called)) {
+            Node f = CallOn(std::move(called));
+            while (Peek().t == TT::LParen) f = CallOn(std::move(f));
+            return f;
+          }
           Node f = Call(t);
           while (Peek().t == TT::LParen) f = CallOn(std::move(f));  // LAMBDA(x,x+1)(5)
           return f;

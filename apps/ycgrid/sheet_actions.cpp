@@ -2883,7 +2883,11 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   };
   auto is_total = [&](uint32_t r, uint32_t c) { return total_of(r, c) != 0; };
   int not_numbers = 3;  // the totals that aren't numbers of the range: both kinds, changed below for one row or column
-  auto numeric = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsNumeric() && !(total_of(r, c) & not_numbers); };
+  bool bools_numbers = false;  // whole lines cut at the active cell: TRUE and FALSE are numbers there (below)
+  auto numeric = [&](uint32_t r, uint32_t c) {
+    const core::Value& v = sh->GetValue(r, c);
+    return (v.IsNumeric() || (bools_numbers && v.IsBool())) && !(total_of(r, c) & not_numbers);
+  };
   // a sheet whose AutoFilter hides rows: every AutoSum on it is a SUBTOTAL, a row's total and one away from the list too
   // (Excel 16, measured by keys 2026-12-01: E3 beside A1:D6 is =SUBTOTAL(9,B3:D3), G10 under typed G8:G9 =SUBTOTAL(9,G8:G9))
   // (Sum only: Average, Count Numbers, Max and Min there write the plain function, =AVERAGE(B2:B6) over a filtered B2:B6;
@@ -3146,6 +3150,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   const bool full_cols = sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit, full_rows = sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit;
   bool cut_at_active = false;
   if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
+    // (a TRUE counts as a number there, for its row's total and the column's: TRUE in A1, 7 in A2, A:D with A3 active
+    // gives =SUM(A1:C1) in D1 and =SUM(A1:A2) in A3, where one cell's AutoSum stops at the TRUE; Excel 16, measured by
+    // keys 2026-12-15, key_diff seed 10601; a text counts for neither)
+    bools_numbers = true;
     Rect cut = sel;
     if (full_cols) cut.r1 = v.act_r;
     else cut.c1 = v.act_c;
@@ -3167,6 +3175,8 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     if (first < (full_cols ? cut.r1 : cut.c1)) {
       sel = cut;
       cut_at_active = true;
+    } else {
+      bools_numbers = false;
     }
   }
   // (earlier totals count as empty: they are redone; with a blank in the one row or column selected they are numbers unless
