@@ -1333,6 +1333,10 @@ void Document::GrowDeferredTables() {
     Commit();
   }
   if (calc.empty() && whole.empty()) return;
+  // the entry is calculated before the column is filled, as Excel's own step comes after it: Undo of the fill gives
+  // back the typed cell as it showed, a circular reference's 0, not the value it held before the entry (Excel 16,
+  // measured by keys 2026-12-14, key_diff seed 8801)
+  SettleForRead();
   Begin(TR("Calculated Column"));
   for (const auto& [sheet, p] : calc) FillCalculatedColumn(sheet, p.row, p.col);
   for (const auto& [sheet, p] : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
@@ -1798,7 +1802,17 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   col.src_sheet = sheet;
   col.src = Rect{d.r0, c, d.r1, c};
   col.cells.assign(col.rows, one.cells[0]);
+  // the column is filled from a formula just typed, before it was calculated: its copies are entries too, and a
+  // circular reference shows 0 in each, not the value the typed cell held before (Excel 16, measured by keys
+  // 2026-12-14, key_diff seed 8801: =SUM(2:2) typed over a 7 showed 7 in every row)
+  const bool typed = fresh_formulas_.count(Key(sheet, r, c)) != 0;
   Paste(sheet, d.r0, c, col, PasteMode::Formulas);
+  if (typed) {
+    const Sheet* ps = S(sheet);
+    for (uint32_t rr = d.r0; rr <= d.r1; ++rr) {
+      if (ps->GetFormula(rr, c) && IsPending(Key(sheet, rr, c))) fresh_formulas_.insert(Key(sheet, rr, c));
+    }
+  }
   // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
   // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General)
   if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
