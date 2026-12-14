@@ -1632,7 +1632,7 @@ static void ReplaceAreas(Selection& sel, std::vector<Rect> areas, int64_t row_li
   sel.excel_order = sel.areas.size() > 1 ? sel.areas : std::vector<Rect>{};
   sel.act_r = sel.anc_r = sel.areas.back().r0;
   sel.act_c = sel.anc_c = sel.areas.back().c0;
-  sel.in_r = sel.in_c = UINT32_MAX;
+  sel.in_r = sel.in_c = sel.pt_r = sel.pt_c = UINT32_MAX;
   sel.mode = ModeOfAreas(sel.areas, row_limit, col_limit);
   sel.as_is = sel.areas;
 }
@@ -1643,6 +1643,7 @@ core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel) {
       if (m.Contains(sel.act_r, sel.act_c) && m.Contains(sel.in_r, sel.in_c)) return core::CellPos{sel.in_r, sel.in_c};
     }
   }
+  if (sel.pt_r != UINT32_MAX) return core::CellPos{sel.pt_r, sel.pt_c};
   return core::CellPos{sel.act_r, sel.act_c};
 }
 
@@ -1659,7 +1660,7 @@ void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t
 
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
   Selection& s = view.sel;
-  s.in_r = s.in_c = UINT32_MAX;
+  s.in_r = s.in_c = s.pt_r = s.pt_c = UINT32_MAX;
   // a move that isn't a Tab ends the Tab chain, though it comes back to the cell the last Tab left (a Tab from a
   // table's last column to A5, Right, Home: Enter goes down from A5, Excel 16 measured by keys 2026-12-03); a Tab notes
   // its cell again after this (NoteTabDone)
@@ -1677,7 +1678,7 @@ void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
 }
 
 void SelectRange(GridView& view, const Rect& r) {
-  view.sel.in_r = view.sel.in_c = UINT32_MAX;
+  view.sel.in_r = view.sel.in_c = view.sel.pt_r = view.sel.pt_c = UINT32_MAX;
   view.sel.tab_r = view.sel.tab_c = UINT32_MAX;  // the Tab chain ends (SelectCell)
   view.sel.as_is.clear();
   view.sel.areas.assign(1, r);
@@ -2592,6 +2593,18 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
     }
   }
+  // the place an entry pointed into a merged cell (Selection::pt_r) lasts while the keys move the active cell within the
+  // selection (Enter, Tab) or extend it (Shift+arrows): any other change of the selection this frame ends it, checked
+  // when the frame's input is done
+  struct PointKeep {
+    Selection& sel;
+    std::vector<Rect> areas;
+    uint32_t r = 0, c = 0;
+    bool keep = false;
+    ~PointKeep() {
+      if (sel.pt_r != UINT32_MAX && !keep && (!(sel.areas == areas) || sel.act_r != r || sel.act_c != c)) sel.pt_r = sel.pt_c = UINT32_MAX;
+    }
+  } point_keep{selst, selst.pt_r != UINT32_MAX ? selst.areas : std::vector<Rect>{}, selst.act_r, selst.act_c};
   for (Rect a : selst.areas) {
     if (selst.mode == SelectMode::Rows || selst.mode == SelectMode::All) {
       a.c0 = 0;
@@ -4094,6 +4107,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // target: where the moving edge (the argument) goes; the area's columns (rows) stay
     auto extend = [&](bool rows_dim, int dir, const std::function<int64_t(uint32_t)>& target) {
       view.add_mode = false;
+      point_keep.keep = true;
       Rect& g = selst.areas.back();
       // whole lines that cut a merged cell take it in before the key moves an edge: column B over B3:C4 merged is B:C,
       // so Shift+Right gives B:D and Shift+Up from B2 B:C (Excel 16, measured by keys 2026-12-09, key_diff seed 7962;
@@ -4175,6 +4189,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // a merged cell is one cell for the keys: a step starts from its far edge, and lands on a merge's top-left cell
     const Rect am = merge_at(r, c);
     const core::CellPos came = CameIn(sheet, selst);  // out of a merged cell along the row or column the keys came in by
+    // the merged cell a step leaves is the one at the place it starts from: the active cell's row in the column the keys
+    // came in by (Up, Down), its column in that row (Left, Right). The same as `am` but after an entry that pointed into a
+    // merged cell (Selection::pt_r): D4:D5 with D4 active and B3:C4 merged, Up from B4 leaves B3:C4 for B2 (Excel 16,
+    // measured by keys 2026-12-14, key_diff seed 8601)
+    const Rect am_v = merge_at(r, came.col), am_h = merge_at(came.row, c);
     auto step_to = [&](int64_t nr, int64_t nc) {
       if (opt.selectable) {
         // a protected sheet: the step goes on past the cells that can't be selected (none: it doesn't move)
@@ -4204,11 +4223,11 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (!ctrl && !shift && !io.KeyAlt) {
         if (key_pressed(ImGuiKey_RightArrow)) {
           arrow = true;
-          step_to(came.row, next(*sheet.cols, am.c1, +1, col_limit));
+          step_to(came.row, next(*sheet.cols, am_h.c1, +1, col_limit));
         }
         if (key_pressed(ImGuiKey_LeftArrow)) {
           arrow = true;
-          step_to(came.row, next(*sheet.cols, am.c0, -1, col_limit));
+          step_to(came.row, next(*sheet.cols, am_h.c0, -1, col_limit));
         }
       }
     } else if (!io.KeyAlt) {
@@ -4225,9 +4244,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         } else if (rows_dim) {
           // (Ctrl and End jump from the merged cell's first row and column whatever the keys came in by: D4, Left into B3:C4,
           // Ctrl+Left is A3, End Right D3, Ctrl+Down B5; measured by keys 2026-12-01)
-          step_to(jump ? engine::CtrlJump(sheet, r, c, true, dir) : next(dim, dir > 0 ? am.r1 : am.r0, dir, lim), jump ? c : came.col);
+          step_to(jump ? engine::CtrlJump(sheet, r, c, true, dir) : next(dim, dir > 0 ? am_v.r1 : am_v.r0, dir, lim), jump ? c : came.col);
         } else {
-          step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir) : next(dim, dir > 0 ? am.c1 : am.c0, dir, lim));
+          step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir) : next(dim, dir > 0 ? am_h.c1 : am_h.c0, dir, lim));
         }
       };
       if (key_pressed(ImGuiKey_DownArrow)) go(true, +1);
@@ -4501,6 +4520,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // Enter / Tab: move the active cell within the selection (a multi-cell selection is kept)
     auto move_in_selection = [&](int dir, bool tab) {
       StepInSelection(sheet, view, dir, tab, tab ? opt.unlocked : std::function<bool(uint32_t, uint32_t)>{});
+      point_keep.keep = true;
       act.selection_changed = true;
     };
     // Enter with Ctrl or Alt moves nothing outside an entry (Excel 16, measured: Ctrl+Enter, Alt+Enter, Ctrl+Shift+Enter)

@@ -987,6 +987,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the entry its column (Enter) or row (Tab) (`kp_from_*`; key_diff seeds 7926 and 7929, 161 sequences measured): a rule
   about the active cell is measured for the pointed cell too, with each arrow, a click before it, and each key that ends
   the entry. A rule fitted to arrows alone ("across the arrow's way") held for 140 and failed the first clicks.
+  All 161 started from one cell selected: within several cells (areas or a range) Enter and Tab move as usual, and the
+  place stays with the selection, through Enter, Tab, Shift+arrows, typing and formats, for every arrow after it
+  (`Selection::pt_r`; E6,D4, = click B2 Down into B3:C4 in D4, Enter, Up is B5; key_diff seed 8601, 168 sequences).
+  A rule measured from one cell is measured within a selection too, and over the keys after the one that ends it.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
