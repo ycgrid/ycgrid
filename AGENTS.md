@@ -845,6 +845,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   F:F also cuts it (case 6368, which a first fix asking every area broke). Two rules that move the
   active cell run in the order that keeps it in the selection: the merged cell's first cell (B3 of B3:C4) taken first
   left an AutoSum over row 4 with B3 active, outside the row (key_diff seed 7947).
+- What Excel decides by "the selection" it may decide by its first area alone: Delete turns an AutoFilter off when the
+  first area (Excel's order) holds its whole header row, and keeps it when the header row is in another area, the active
+  one too (B6,A1:D1; Ctrl+A over the list with B6 deselected, which leaves A1:D5 last), measured by keys (key_diff seed
+  8201). YCGrid asked every area. A rule about a selection is measured with its deciding area first and not first.
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
   the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
   plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).

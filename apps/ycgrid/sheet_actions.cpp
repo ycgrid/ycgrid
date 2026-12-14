@@ -2289,15 +2289,20 @@ void ClearSelection(AppState& s, int what) {
   }
   // (Clear Formats too: a row grown by a font fits again once the formats go; Excel 16, measured 2026-12-08)
   const auto fit = FitRowsAfterClear(s, sheet, areas, what != 0);
+  // an AutoFilter whose whole header row the selection's first area holds goes (Clear Formats too: Excel 16, measured
+  // 2026-12-10 through ExecuteMso: A1:D1 of a filtered A1:D6 turns the filter off and shows its rows, A1:B6 keeps it;
+  // feature walk f4-8). Only the first area, in Excel's order, is asked: Delete over B6,A1:D1, or over Ctrl+A's list
+  // with B6 deselected (A5:D6,A4:C4,A1:D3), keeps the filter (measured by keys 2026-12-14, key_diff seed 8201)
+  const std::vector<Rect> in_order = render::AreasInExcelOrder(s.FocusView().sel);
+  const Rect first_area = in_order.empty() ? (selected.empty() ? Rect{} : selected.front()) : in_order.front();
+  const bool has_first = !in_order.empty() || !selected.empty();
   s.engine->PostUser(what == 0 ? TR("Clear Contents") : (what == 1 ? TR("Clear Formats") : TR("Clear All")), [=](Document& d) {
     for (const uint32_t g : group) {
       if (what != 1) {
         for (const Rect& a : selected) d.ClearTablesIn(g, a);  // a whole table cleared goes away (Excel)
       }
+      if (has_first) d.ClearFilterIn(g, first_area);
       for (const Rect& a : areas) {
-        // and an AutoFilter whose whole header row is, Clear Formats too (Excel 16, measured 2026-12-10 through ExecuteMso:
-        // A1:D1 of a filtered A1:D6 turns the filter off and shows its rows, A1:B6 keeps it; feature walk f4-8)
-        d.ClearFilterIn(g, a);
         if (what == 0) d.ClearContents(g, a);
         else if (what == 1) d.ClearFormats(g, a);
         else d.ClearAll(g, a, engine::kSrcUser, /*everything=*/true);
