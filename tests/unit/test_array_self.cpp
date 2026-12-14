@@ -271,3 +271,28 @@ TEST_CASE("A formula reading an array's value outside a cycle the array reads is
   CHECK(t.N("B1") == 29);
   CHECK(t.N("D4") == 14);
 }
+
+TEST_CASE("A formula reading an array's value that reads no cycle is calculated, though the array is in one (key_diff seed 11001)", "[!mayfail]") {
+  // {=A1:A4*2} in D1:D4, B6 =SUM(D:D), A1 =SUM(B:B) (A1 -> B6 -> D1 -> A1 is a cycle), then =D4 typed in B1, which A1
+  // reads: D4 reads A4 alone, and B1 shows 14 (Excel 16, measured by keys 2026-12-15); it shows 0. Open: the engine blocks
+  // every value of an array whose anchor is in a cycle (CycleSpillAt), where Excel blocks the values that read it
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B1", "2");
+  t.Set("A2", "3");
+  t.Set("B2", "4");
+  t.Set("A3", "5");
+  t.Set("B3", "6");
+  t.Set("A4", "7");
+  t.Set("B4", "8");
+  REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+  t.d.Recalc();
+  t.Set("B6", "=SUM(D:D)");
+  t.d.Recalc();
+  t.Set("A1", "=SUM(B:B)");
+  t.d.Recalc();
+  t.Set("B1", "=D4");
+  t.d.Recalc();
+  CHECK(t.N("D4") == 14);
+  CHECK(t.N("B1") == 14);
+}
