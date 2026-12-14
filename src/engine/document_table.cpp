@@ -1242,8 +1242,11 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;
       for (int64_t cc = std::min(a, b); cc <= std::max(a, b) && ready; ++cc) {
+        // (and a formula there under a value stops it too: =+C3 in B7 under B6's 20 leaves D7 empty, Excel 16, measured by
+        // keys 2026-12-15, key_diff seed 10101, filtered or not)
         if (cc < 0 || cc >= static_cast<int64_t>(core::kMaxCols) || s->IsEmptyCell(r, static_cast<uint32_t>(cc)) ||
-            kind(r, static_cast<uint32_t>(cc)) != kind(r - 1, static_cast<uint32_t>(cc))) {
+            kind(r, static_cast<uint32_t>(cc)) != kind(r - 1, static_cast<uint32_t>(cc)) ||
+            (s->GetFormula(r, static_cast<uint32_t>(cc)) != 0 && s->GetFormula(r - 1, static_cast<uint32_t>(cc)) == 0)) {
           ready = false;
         }
       }
@@ -1338,8 +1341,13 @@ void Document::GrowDeferredTables() {
   // measured by keys 2026-12-14, key_diff seed 8801)
   SettleForRead();
   Begin(TR("Calculated Column"));
+  // (each copy an entry of its own: one that reads a circular reference shows 0, as typed. Excel 16, measured by keys
+  // 2026-12-15, key_diff seed 10401: =A1&B1 typed in D2 of a table whose B2 =SUM(B2:B4) reads itself shows 0 in D3, not
+  // D2's NameQty; the typed cell, calculated before the fill, was no longer one just entered)
+  fill_as_typed_ = true;
   for (const auto& [sheet, p] : calc) FillCalculatedColumn(sheet, p.row, p.col);
   for (const auto& [sheet, p] : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
+  fill_as_typed_ = false;
   Commit();
 }
 
@@ -1805,7 +1813,7 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   // the column is filled from a formula just typed, before it was calculated: its copies are entries too, and a
   // circular reference shows 0 in each, not the value the typed cell held before (Excel 16, measured by keys
   // 2026-12-14, key_diff seed 8801: =SUM(2:2) typed over a 7 showed 7 in every row)
-  const bool typed = fresh_formulas_.count(Key(sheet, r, c)) != 0;
+  const bool typed = fill_as_typed_ || fresh_formulas_.count(Key(sheet, r, c)) != 0;
   Paste(sheet, d.r0, c, col, PasteMode::Formulas);
   if (typed) {
     const Sheet* ps = S(sheet);

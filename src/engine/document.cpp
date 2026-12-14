@@ -3019,11 +3019,33 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
       } catch (const formula::NeedCell& n) {
         const uint64_t nk = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
         ++stats_.retries;
-        if (in_progress_.count(nk) && !iterate && !ordered.count(nk)) {
-          // the cycle closes at a formula on the stack: calculated once more reading its ranges in reading order, it
-          // may stop before the cell it waited for (SUM at an error), and then it was no cycle (Excel 16, measured by
-          // keys: B5 =SUM(D:D) under D3's #VALUE! with D5 =B5*C5 shows #VALUE!, key_diff seed 9301). The cells above it
-          // go back to waiting, as nothing of them was calculated
+        // the cycle closes at a formula on the stack: tried once more reading its ranges in reading order, it may stop
+        // before the cell it waited for (SUM at an error), and then it was no cycle (Excel 16, measured by keys: B5
+        // =SUM(D:D) under D3's #VALUE! with D5 =B5*C5 shows #VALUE!, key_diff seed 9301). Only a try that gives a value
+        // says so: one that waits for another cell is the cycle as found (key case 6996: {=A1:A4*2} tried again waited
+        // for A1's own cycle, was set aside as its reader, and =SUM(B:D) in A2, which D2 reads, showed 57, not 0)
+        auto stops_before = [&](uint64_t k) {
+          host_->record = nullptr;
+          host_->ResetSelf();
+          host_->soft_self = true;
+          host_->ordered_waits = true;
+          bool gives = true;
+          try {
+            std::shared_ptr<formula::Array> tried;
+            (void)EvaluateFormulaCell(k, &tried);
+            gives = !host_->self_hit();
+          } catch (const formula::NeedCell&) {
+            gives = false;
+          } catch (const std::exception&) {
+            gives = false;
+          }
+          host_->ordered_waits = false;
+          host_->soft_self = false;
+          host_->ResetSelf();
+          return gives;
+        };
+        if (in_progress_.count(nk) && !iterate && !ordered.count(nk) && stops_before(nk)) {
+          // the cells above it go back to waiting, as nothing of them was calculated
           ordered.insert(nk);
           while (!stack.empty() && stack.back() != nk) {
             in_progress_.erase(stack.back());

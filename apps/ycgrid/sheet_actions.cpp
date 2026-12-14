@@ -928,6 +928,18 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     };
     std::string error;
     ArmCircularWarning(s);
+    // a one-cell array in a table's column makes it a calculated column, a step of its own after the entry, as a formula
+    // typed there does (Excel 16, measured by keys 2026-12-15, key_diff seed 10001: =a1:a2*2 Ctrl+Shift+Entered in F2
+    // beside A1:E6 fills F3:F6 with =A2:A3*2 to =A5:A6*2; YCGrid left them empty)
+    auto calc_column = [&s, sheet, target] {
+      if (!target.IsCell()) return;
+      s.engine->PostUser(TR("Calculated Column"), [sheet, target](Document& d) {
+        const model::Sheet* cs = d.S(sheet);
+        if (!cs || !cs->GetFormula(target.r0, target.c0)) return;
+        d.SettleForRead();
+        d.FillCalculatedColumn(sheet, target.r0, target.c0, true);
+      });
+    };
     if (EngineBehind(s) && !s.in_request) {  // handed over, as an entry below (ApplyPendingCommit)
       auto pc = std::make_shared<AppState::PendingCommit>();
       pc->edit = e;
@@ -943,6 +955,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
         d.Commit();
         pc->done = true;
       });
+      calc_column();
       e.active = false;
       select_from_array();
       return;
@@ -960,6 +973,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
       e.focus_request = true;
       return;
     }
+    calc_column();
     e.active = false;
     select_from_array();
     return;
@@ -2791,6 +2805,33 @@ void AutoSum(AppState& s, const char* fn) {
 
 namespace {
 
+// the first row of each area a total's arguments name (=SUM(D:D) row 0, =SUM(2:2) row 1, =SUM(B3,D5) rows 2 and 4);
+// false when an argument isn't a plain reference
+bool TotalAreaFirstRows(const std::string& text, size_t open, std::vector<uint32_t>* rows) {
+  const size_t close = text.rfind(')');
+  if (close == std::string::npos || close <= open) return false;
+  const std::string args = text.substr(open + 1, close - open - 1);
+  if (args.find('(') != std::string::npos) return false;
+  size_t at = 0;
+  while (at <= args.size()) {
+    size_t end = args.find(',', at);
+    if (end == std::string::npos) end = args.size();
+    std::string part = args.substr(at, end - at);
+    const size_t bang = part.rfind('!');
+    if (bang != std::string::npos) part = part.substr(bang + 1);
+    std::erase(part, '$');
+    const std::string first = part.substr(0, part.find(':'));
+    if (first.empty()) return false;
+    core::CellPos p;
+    if (core::ParseCellA1(first, &p)) rows->push_back(p.row);
+    else if (std::all_of(first.begin(), first.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) rows->push_back(static_cast<uint32_t>(std::stoul(first.substr(0, 7))) - 1);
+    else if (std::all_of(first.begin(), first.end(), [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); })) rows->push_back(0);
+    else return false;
+    at = end + 1;
+  }
+  return !rows->empty();
+}
+
 void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* collect, const AutoSumWritten& written) {
   Rect sel = selected;
   const model::Sheet* sh = s.FocusSheet();
@@ -2802,19 +2843,40 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // A total is one of its own column (1), as =SUM(B2:B6) in B7, or of its own row (2): a row's total is a plain number for
   // the column it stands in (Excel 16, measured by keys 2026-12-01: E2:E6 totals of their rows, Alt+= in E7 is
   // =SUM(E2:E6), and beside B7:D7, totals of their columns, E7 is =SUM(B7:D7)); 3 when its text doesn't say
-  auto total_of = [&](uint32_t r, uint32_t c) -> int {
+  // the text of a total as =FN(...) ("" when the cell holds none): while a filter hides rows the totals are the
+  // SUBTOTAL(9, ...) ones AutoSum writes there, and a SUM is a plain number (Excel 16, measured by keys 2026-12-15,
+  // key_diff seed 10501: Alt+= in A3 under =SUM(B3,D5) in A1 and a filtered-out text in A2 is =SUBTOTAL(9,A1:A2))
+  bool filtering_totals = false;  // (set with `filtering` below)
+  auto total_text = [&](uint32_t r, uint32_t c) -> std::string {
     const auto w = written.find({r, c});
-    if (w == written.end() && !sh->GetFormula(r, c)) return 0;
-    const std::string t = w != written.end() ? "=" + w->second : engine::FormulaTextOf(s.snap->wb, sheet, r, c);
+    if (w == written.end() && !sh->GetFormula(r, c)) return {};
+    std::string t = w != written.end() ? "=" + w->second : engine::FormulaTextOf(s.snap->wb, sheet, r, c);
+    if (filtering_totals) {
+      for (const char* p : {"=SUBTOTAL(9,", "=SUBTOTAL(109,"}) {
+        const size_t n = std::strlen(p);
+        if (t.size() > n && t.compare(0, n, p) == 0) return "=" + f + "(" + t.substr(n);
+      }
+      return {};
+    }
+    return t;
+  };
+  auto total_of = [&](uint32_t r, uint32_t c) -> int {
+    const std::string t = total_text(r, c);
+    if (t.empty()) return 0;
     if (!(t.size() > f.size() + 1 && t.compare(1, f.size(), f) == 0 && t[f.size() + 1] == '(')) return 0;
     const size_t end = t.find_first_of(",:)", f.size() + 2);
     core::CellPos p0;
     if (end == std::string::npos || !core::ParseCellA1(t.substr(f.size() + 2, end - f.size() - 2), &p0)) return 3;
     core::CellPos p1 = p0;
+    size_t after = end;
     if (t[end] == ':') {
       const size_t e2 = t.find_first_of(",)", end + 1);
       if (e2 == std::string::npos || !core::ParseCellA1(t.substr(end + 1, e2 - end - 1), &p1)) return 3;
+      after = e2;
     }
+    // several arguments: not its row's or column's by the first one alone (=SUM(B3,D5) in A3 is a total above 7 in A4:
+    // Alt+= in A5 is =SUM(A4), Excel 16, measured by keys 2026-12-15)
+    if (t[after] == ',') return 3;
     if (p0.col == c && p1.col == c) return 1;
     if (p0.row == r && p1.row == r) return 2;
     return 3;
@@ -2833,6 +2895,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     return selected.r0 > t.range.r0 && selected.r1 <= t.range.r1 && selected.c0 >= t.range.c0 && selected.c0 <= t.range.c1 + 1;
   });
   const bool filtering = sub && sh->autofilter->on && !sh->autofilter->hidden.empty() && !by_table;
+  filtering_totals = filtering;
   auto call = [f, sub, filtering](const std::string& range) {
     return filtering ? "SUBTOTAL(" + std::to_string(sub) + "," + range + ")" : f + "(" + range + ")";
   };
@@ -2877,8 +2940,28 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   };
   auto is_empty = [&](uint32_t rr, uint32_t cc) { return sh->IsEmptyCell(rr, cc) && !written.count({rr, cc}); };
   auto any_number = [&](uint32_t rr, uint32_t cc) { return sh->GetValue(rr, cc).IsNumeric() || written.count({rr, cc}); };
+  // the first row of a total's areas, for the total of another column found going up (empty: not known)
+  auto total_rows = [&](uint32_t rr, uint32_t cc) {
+    std::vector<uint32_t> rows;
+    const std::string t = total_text(rr, cc);
+    if (t.empty() || !TotalAreaFirstRows(t, f.size() + 1, &rows)) rows.clear();
+    return rows;
+  };
   auto propose = [&](uint32_t r, uint32_t c, bool up) {
-    auto num_total = [&](uint32_t rr, uint32_t cc) { return any_number(rr, cc) && (total_of(rr, cc) & (up ? 1 : 2)); };
+    // a total going up: of its own column always; of another range only when that range starts at or above the top of
+    // the numbers it stands among, and one of several areas only at their top (Excel 16, measured by keys 2026-12-15,
+    // key_diff seed 9701, 102 layouts: 7 over =SUM(2:2) in A2 is =SUM(A1:A2), =SUM(2:2) in A2 under nothing is a total)
+    auto num_total = [&](uint32_t rr, uint32_t cc) {
+      if (!any_number(rr, cc)) return false;
+      const int kind = total_of(rr, cc);
+      if (!(kind & (up ? 1 : 2))) return false;
+      if (!up || kind != 3) return true;
+      const std::vector<uint32_t> rows = total_rows(rr, cc);
+      if (rows.empty()) return true;
+      uint32_t top = rr;
+      while (top > 0 && any_number(top - 1, cc)) --top;
+      return rows.size() > 1 ? rr == top : rows[0] <= top;
+    };
     Proposal p;
     p.up = up;
     const int64_t from = (up ? static_cast<int64_t>(r) : static_cast<int64_t>(c)) - 1;
@@ -2890,7 +2973,19 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     if (k < 0 || !any_number(at(k).row, at(k).col)) return p;
     if (num_total(at(k).row, at(k).col)) {
       while (k >= 0 && any_number(at(k).row, at(k).col)) {
-        if (num_total(at(k).row, at(k).col)) p.totals.push_back(at(k));
+        if (num_total(at(k).row, at(k).col)) {
+          p.totals.push_back(at(k));
+          // the next total is looked for above the cells this one adds up: two =SUM(D:D) one over the other are one total
+          // (=SUM(A2) under them, Excel 16, measured by keys 2026-12-15); a column's subtotals one under the other's
+          // numbers are each added (=SUM(B7,B4))
+          if (up) {
+            const std::vector<uint32_t> rows = total_rows(at(k).row, at(k).col);
+            if (rows.size() == 1 && int64_t{rows[0]} <= k) {
+              k = int64_t{rows[0]} - 1;
+              continue;
+            }
+          }
+        }
         --k;
       }
     } else {
@@ -3357,6 +3452,7 @@ void FillSelection(AppState& s, int dir) {
   // selection keeps its order (Excel 16, measured by keys 2026-12-14, key_diff seed 8401: Ctrl+D over B3:B4,A1:A3 fills
   // B4 only, B3:B4,D4:D5,A1 fills B4 and D5)
   const model::Sheet* fsel = s.FocusSheet();
+  const std::vector<Rect> picked = areas;  // as selected, before a filter splits them
   const bool filtered_many = areas.size() > 1 && fsel && engine::FilterHidesRows(*fsel);
   if (filtered_many) {
     std::vector<Rect> shown;
@@ -3366,6 +3462,19 @@ void FillSelection(AppState& s, int dir) {
     }
     if (shown.empty()) return;
     areas = std::move(shown);
+  }
+  // among several areas, the first (Excel's order) a single row in row 1 (Fill Down) or a single column in column A (Fill
+  // Right) has no line to take, and the command fills none of them, the areas left in their order; such an area after
+  // the first is passed over and the others are filled (Excel 16, measured by keys 2026-12-01 and 2026-12-15, key_diff
+  // seed 9901: A2,C4:D5 and A5,4:4 with Ctrl+R and C1,C4:D5 with Ctrl+D change nothing; 2:2,A1 and 2:2,A1,4:4 with
+  // Ctrl+R fill the rows, D:D,A1 with Ctrl+D column D). Every area was asked, and 2:2,A1 filled nothing
+  // (a filtered sheet too, asked of the areas as selected: A1,D:E with Ctrl+D fills nothing there, key_diff seed 10501,
+  // where B3:B4,D4:D5,A1 fills B4 and D5, seed 8401)
+  if (picked.size() > 1) {
+    bool same_lines = true;
+    for (const Rect& x : picked) same_lines = same_lines && (down_up ? x.c0 == picked[0].c0 && x.c1 == picked[0].c1 : x.r0 == picked[0].r0 && x.r1 == picked[0].r1);
+    const Rect& first = picked[0];
+    if (!same_lines && ((dir == 0 && first.r0 == 0 && first.r1 == 0) || (dir == 1 && first.c0 == 0 && first.c1 == 0))) return;
   }
   if (areas.size() > 1) {
     // afterwards Excel lists the areas by place, top to bottom, then left to right (A4:B5,A1:B2 reads A1:B2,A4:B5),
@@ -3406,6 +3515,11 @@ void FillSelection(AppState& s, int dir) {
             const std::vector<Rect> runs = fs && x.Rows() < core::kMaxRows ? engine::FilterShownRuns(*fs, {x}, true) : std::vector<Rect>{x};
             if (runs.size() == 1 && runs[0] == x) {
               d.PasteRepeated(sheet, x.r0, x.c0, down_up ? x.r1 - x.r0 + 1 : 1u, down_up ? 1u : x.c1 - x.c0 + 1, clip);
+              // whole rows (columns) take the line's height (width) too, as one area's fill does: a row hidden among them
+              // shows again (Excel 16, measured by keys 2026-12-15, key_diff seed 10501: Ctrl+D over 8:1048576,1:6,7:7
+              // with row 4 hidden shows it)
+              if (down_up && x.c0 == 0 && x.c1 >= core::kMaxCols - 1) d.FillLineSizes(sheet, true, at, at, x.r0, x.r1);
+              if (!down_up && x.r0 == 0 && fs && x.r1 >= fs->row_limit - 1) d.FillLineSizes(sheet, false, at, at, x.c0, x.c1);
               continue;
             }
             for (const Rect& r : runs) {
@@ -3421,14 +3535,6 @@ void FillSelection(AppState& s, int dir) {
       });
       return;
     }
-  }
-  // among several areas, one that is a single row in row 1 (Fill Down) or a single column in column A (Fill Right) has
-  // no line to take, and the command fills none of them (Excel 16, measured by keys 2026-12-12: A2,C4:D5 and A3:A4,3:3
-  // with Ctrl+R, C1,C4:D5 with Ctrl+D change nothing; finder f17-20 filled the others, row 3 over its data)
-  if (areas.size() > 1 && !filtered_many && std::any_of(areas.begin(), areas.end(), [&](const Rect& x) {
-        return (dir == 0 && x.r0 == 0 && x.r1 == 0) || (dir == 1 && x.c0 == 0 && x.c1 == 0);
-      })) {
-    return;
   }
   const std::vector<Rect> each = areas.size() > 1 ? areas : std::vector<Rect>{SelRect(s)};
   s.engine->PostUser(TR("Fill"), [=](Document& d) {

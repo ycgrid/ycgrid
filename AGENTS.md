@@ -778,6 +778,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   part of an array left Insert Options over B3, whose menu then took every click, arrow and key (key_diff seed 9301;
   a refused paste left Paste Options the same way). A button that follows an action asks the engine whether it was
   refused (`LastInsert::refused`, `LastPaste::blocks`); try each such button after a refusal.
+  Nor does it lie over a cell's middle, where people click: Insert Options at E5's corner plus 3 px covered E5's middle,
+  and a click there opened its menu where Excel 16 selects E5 (key_diff seed 10101); it is centered on its corner now.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
   Escape always closes it: one left open by a test that stopped half-way made every later typing test fail.
 - The character that starts an entry is put into the editor, not typed into it: no edit event comes for it, so what
@@ -833,6 +835,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
   above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
   block with the typed column filled, and the rule fitted to them took the block's edge for the list's.
+  A cell the formula reads must hold what the cell above holds, a value under a value: =+C3 in B7 under B6's 20 stops
+  =B7*C7 though both are numbers (key_diff seed 10101); a rule about what a cell holds asks whether it is a formula too.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
@@ -889,6 +893,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
   nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
   rule measured over several areas is measured on a filtered sheet too.
+  "A line in row 1 stops the fill" and "stops nothing" were both measured, and both hold: only the first area (Excel's
+  order, as selected) without a line to take stops it, on a filtered sheet too, and a later one is passed over (A1,D:E
+  fills nothing, 2:2,A1,4:4 fills both rows; key_diff seeds 9901, 10501). Two rules that disagree are one rule not yet
+  measured in the case that tells them apart (the area's place in the order).
 - A paste that repeats the copied cells over a selection goes through `Document::PasteRepeated` (Ctrl+V,
   `Worksheet.Paste`, `Range.Copy Destination`): one copied cell over a filtered list fills the rows the filter shows,
   a block of cells fills every row, hidden or not (Excel 16, measured all three ways). Each path tiled with a loop of
@@ -941,6 +949,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A total belongs to a row or to a column: AutoSum asks which (`total_of`), since a row's total is a plain number to the
   column it stands in (E7 under E2:E6 of =SUM(B2:D2) is =SUM(E2:E6)). A command people use from many places (one cell,
   cells picked one by one, under totals, beside numbers) is measured from each of them, not from its first case.
+  A total of another range is one only when that range starts at or above the top of the numbers it stands among
+  (=SUM(D:D) is, =SUM(7:7) under a 7 isn't; 102 layouts fitted, key_diff seed 9701), the next total is looked for above
+  the cells one adds up (two =SUM(D:D) one over the other are one), and while a filter hides rows the totals are the
+  SUBTOTAL(9, ...) ones AutoSum writes there and a SUM is a number (seed 10501). `total_text` says what a total is.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -1119,7 +1131,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   So does a range through which the cycle would close at another cell: B5 =SUM(D:D) with D5 =B5*C5 under D3's #VALUE!
   shows #VALUE! (Excel 16, key_diff seed 9301), where YCGrid calculated the waiting D5 first and met B5. The formula a
   cycle closes at is calculated once more reading its ranges in reading order (`ordered_waits`) before the cycle is
-  believed; done for every read, it would walk a range again at each cell that waits in it.
+  believed; done for every read, it would walk a range again at each cell that waits in it. Only a try that gives a value
+  says "no cycle": one that waits for another cell is the cycle as found (key case 6996: {=A1:A4*2} tried again waited
+  for A1's own cycle, was set aside as its reader, and =SUM(B:D) in A2 showed 57 where Excel shows 0; found by the
+  daily check, a day after the fix). A fix to the cycle rules runs the whole key replay before its commit.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed
@@ -1296,6 +1311,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the
   typed value too (`Document::defer_table_growth`, `GrowDeferredTables`). Measure Undo after a new automatic action.
+  Every way of entering a formula makes it: a one-cell array (Ctrl+Shift+Enter) fills the column too (key_diff seed
+  10001), and each copy the fill makes is an entry, so one that reads a circular reference shows 0, though the typed
+  cell was calculated before the fill (`fill_as_typed_`, seed 10401).
   What is put off is noted before the cells around it are asked about, and asked when it is done: AutoSum over C7:D7
   under a table wrote C7, then D7, and D7's check saw C7's formula as "something else in the row", so neither made the
   totals row. And it is measured for an entry of many cells too: a formula Ctrl+Entered over a column's every data row
@@ -1689,6 +1707,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - The used range grows by the cells an operation wrote, never by the rectangle it was given: the bulk fill touched
   its whole target's corners, so Ctrl+A, Ctrl+D over four cells in row 1 made the whole sheet used and Ctrl+C
   refused 17 billion cells (basics seed 2390; Excel's used range is A1:D1048576).
+  Both ways, measured: a fill keeps a record in each cell it writes, blank ones too (Ctrl+D over A5:C6 with A5:A6
+  empty makes column A used, key_diff seed 9801), and across the fill only as far as the line it copies holds something
+  (Ctrl+R over B:B beside A1:D6 leaves Ctrl+End on D6, seed 10201; Ctrl+D down a whole column marks it to the last row).
 - A cell shows its own style, else its row's, else its column's: a cell set back to the default under a row's or
   column's formats gets its own Normal (`model::kStyleOwnNormal`, through `Sheet::ShowStyle`), never style 0, which
   means "none of its own" and shows the line's again (Clear Formats on C5 under a bold column C, Bold off on C6 and a

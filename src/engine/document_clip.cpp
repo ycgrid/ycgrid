@@ -1566,6 +1566,29 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
         for (const auto& [ds, dr] : std::exchange(deferred_marks_.rects, {})) MarkDependentsOf(ds, dr);
       }
     }
+    // a blank cell of the line without a format of its own still writes its format: Excel keeps a record of every cell it
+    // filled, which its used range and Ctrl+Shift+L's list count (Excel 16, measured by keys 2026-12-15, key_diff seed
+    // 9801: Ctrl+D over A5:C6 with A5:A6 empty, then Ctrl+Shift+L, filters A5:C6; Delete after it keeps the record)
+    if (Sheet* ms = M(sheet)) {
+      bool any = false;
+      for (size_t i = 0; i < line.cells.size(); ++i) {
+        const ClipCell& lc = line.cells[i];
+        if (lc.has_style || lc.formula || !lc.value.IsEmpty()) continue;
+        const uint32_t k = static_cast<uint32_t>(i);
+        if (vertical) {
+          const uint32_t c = rect.c0 + k;
+          for (uint32_t r = dest.r0; r <= dest.r1; ++r) {
+            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) ms->SetStyle(r, c, model::kStyleOwnNormal), any = true;
+          }
+        } else {
+          const uint32_t r = rect.r0 + k;
+          for (uint32_t c = dest.c0; c <= dest.c1; ++c) {
+            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) ms->SetStyle(r, c, model::kStyleOwnNormal), any = true;
+          }
+        }
+      }
+      if (any) NoteFormat(sheet, dest);
+    }
     // whole rows filled down or up take the source row's own style across the row, or lose theirs when it has none (Excel
     // 16, measured 2026-12-10: Rows(1) yellow, Rows(2).FillDown makes G2 and Z2 yellow; a centered Rows(1) filled up from
     // a plain row 2 is General; feature walk f1-3 changed only the used columns), as the bulk way does
@@ -1623,8 +1646,13 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
   const bool whole_sheet = rect.r0 == 0 && rect.c0 == 0 && rect.r1 >= s0->row_limit - 1 && rect.c1 >= s0->col_limit - 1;
   if (!whole_sheet) {  // (a refused fill returned above)
     Sheet* ms = M(sheet);
-    ms->Touch(dest.r0, dest.c0);
-    ms->Touch(std::min(dest.r1, ms->row_limit - 1), std::min(dest.c1, ms->col_limit - 1));
+    // across the fill only as far as the line it copies holds something: Ctrl+R over B:B beside A1:D6 leaves Ctrl+End on
+    // D6 (Excel 16, measured by keys 2026-12-15, key_diff seed 10201), the line cut to the used range as it was copied
+    Rect used_part = dest;
+    if (!vertical && dest.r1 >= ms->row_limit - 1) used_part.r1 = std::max(dest.r0, std::min(dest.r1, edge.r0 + line.rows - 1));
+    if (vertical && dest.c1 >= ms->col_limit - 1) used_part.c1 = std::max(dest.c0, std::min(dest.c1, edge.c0 + line.cols - 1));
+    ms->Touch(used_part.r0, used_part.c0);
+    ms->Touch(std::min(used_part.r1, ms->row_limit - 1), std::min(used_part.c1, ms->col_limit - 1));
   }
   if (whole_target) MarkChanged(sheet, edge, kSrcUser);
 }
