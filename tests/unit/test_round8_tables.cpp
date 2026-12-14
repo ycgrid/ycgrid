@@ -1675,3 +1675,17 @@ TEST_CASE("A calculated column filled after an entry shows 0 where a row reads a
   CHECK(t.T("D3") == "0");
   CHECK(t.T("D4") == "b2");
 }
+
+TEST_CASE("A formula of a table reference takes the format of the cell it names, as a cell reference does", "[table][round8]") {
+  // Excel 16, measured by keys 2026-12-15 (key_diff seed 11701): =Table1[[#Headers],[12.50%]] pointed at under a header
+  // typed 12.5% shows 0.00% as the header does; a General cell took no format from a table reference
+  yctest::Doc t;
+  SalesTable(t);
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("F2", "=B2"));
+  const std::string plain = t.d.InferredFormat(sh, 1, 5, "Table1[@Qty]");
+  CHECK(plain.empty());
+  t.d.ModifyStyle(sh, Rect::Cell(1, 1), [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("0.00%"); });
+  CHECK(t.d.InferredFormat(sh, 1, 5, "Table1[@Qty]") == "0.00%");
+  CHECK(t.d.InferredFormat(sh, 1, 5, "B2") == "0.00%");
+}

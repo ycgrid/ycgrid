@@ -1695,3 +1695,5 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,11401,tool,none,kept,"Two clicks after a key scrolled to the last row (the class of seed 8901): left out",
 2026-12-15,key_diff,11501,real,wrong-result,fixed,"End Down from B2 (or End Right from A3) into a merged B3:C4, then Down or Enter, went to B5; Excel 16 C5: End into a merged cell comes in at its top-right corner (Ctrl+Down and Down at its top-left; 80 cases measured)",tests/data/excel_keys_measured.json
 2026-12-15,key_diff,11501,real,wrong-result,open,"The class of seed 11001 #39, the other way: A2 =A1+A2 (circular) read by {=A1:A4*2} in D1:D4, then =SUM(D:D) typed in B2: Excel 16 shows 0 (D2 reads the cycle), YCGrid 32 (no value of the array blocked). Which values of an array read a cycle needs the array's values tracked one by one; case kept as known",
+2026-12-15,key_diff,11601,none,none,kept,"80 of 80 matched",
+2026-12-15,key_diff,11701,real,wrong-result,fixed,"=Table1[[#Headers],[12.50%]] pointed at in A2 under a header typed 12.5% stayed General; Excel 16 shows 0.00%: a table reference passes the first cell it names' format on, as a cell reference does",tests/unit/test_round8_tables.cpp
