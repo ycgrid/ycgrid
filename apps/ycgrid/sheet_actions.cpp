@@ -478,22 +478,29 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   // in (Excel 16, measured by keys 2026-12-06, key_diff seeds 7926 and 7929, 161 sequences: = Left in D3 beside B3:C4,
   // Enter is C5, Shift+Enter C2, Tab E3; = Up in B5 under it, Tab is D4; = click B2, Down in H6, Enter is B7, Tab I3)
   const bool from_set = s.edit.kp_from_set && sel.areas.size() == 1 && SelRect(s) == AnchorOf(*sh, s.edit.r, s.edit.c);
+  // within a selection of more than one cell Enter and Tab move as usual, and the arrows after them leave from that place
+  // (Selection::pt_r; Excel 16, measured by keys 2026-12-14, key_diff seed 8601)
+  const bool from_kept = s.edit.kp_from_set && !from_set && move <= 4;
+  const uint32_t from_r = s.edit.kp_from_r, from_c = s.edit.kp_from_c;
   s.edit.kp_from_set = false;
   const Rect anchor = AnchorOf(*sh, sel.act_r, sel.act_c);
   // one visible row / column on from the edge of the (merged) active cell
-  auto step = [&](int dir, int64_t* r, int64_t* c) {
-    if (dir == 1) *r = sh->rows->NextVisible(int64_t{anchor.r1} + 1, +1, sh->row_limit);
-    if (dir == 2) *r = anchor.r0 == 0 ? -1 : sh->rows->NextVisible(int64_t{anchor.r0} - 1, -1, sh->row_limit);
-    if (dir == 3) *c = sh->cols->NextVisible(int64_t{anchor.c1} + 1, +1, sh->col_limit);
-    if (dir == 4) *c = anchor.c0 == 0 ? -1 : sh->cols->NextVisible(int64_t{anchor.c0} - 1, -1, sh->col_limit);
+  auto step = [&](int dir, const Rect& from, int64_t* r, int64_t* c) {
+    if (dir == 1) *r = sh->rows->NextVisible(int64_t{from.r1} + 1, +1, sh->row_limit);
+    if (dir == 2) *r = from.r0 == 0 ? -1 : sh->rows->NextVisible(int64_t{from.r0} - 1, -1, sh->row_limit);
+    if (dir == 3) *c = sh->cols->NextVisible(int64_t{from.c1} + 1, +1, sh->col_limit);
+    if (dir == 4) *c = from.c0 == 0 ? -1 : sh->cols->NextVisible(int64_t{from.c0} - 1, -1, sh->col_limit);
   };
   if (move >= 5) {
-    // an arrow key ends the entry like a move (Excel): one cell that way, the selection collapses to it, no Tab chain
+    // an arrow key ends the entry like a move (Excel): one cell that way, the selection collapses to it, no Tab chain.
+    // The merged cell it leaves is the one at the place it starts from, as the grid's arrows (Selection::pt_r)
     const core::CellPos came = render::CameIn(*sh, sel);
+    const bool vert = move - 4 <= 2;
+    const Rect from = AnchorOf(*sh, vert ? sel.act_r : came.row, vert ? came.col : sel.act_c);
     int64_t r = came.row, c = came.col;
-    step(move - 4, &r, &c);
-    if (r < 0) r = came.row;
-    if (c < 0) c = came.col;
+    step(move - 4, from, &r, &c);
+    if (r < 0) r = from.Contains(came.row, came.col) ? came.row : sel.act_r;
+    if (c < 0) c = from.Contains(came.row, came.col) ? came.col : sel.act_c;
     render::SelectLanding(*sh, v, r, c);
     sel.tab_from = UINT32_MAX;
     render::EnsureVisible(*sh, v, sel.act_r, sel.act_c);
@@ -536,6 +543,7 @@ void MoveActive(AppState& s, int move, std::shared_ptr<const model::Sheet> befor
   // filtered list and walked whole rows and columns within the used range
   if (selectable) render::WalkSelectable(*sh, v, move, false, selectable);
   else render::StepInSelection(*sh, v, move, tab, tab ? unlocked : std::function<bool(uint32_t, uint32_t)>{});
+  if (from_kept && !sel.IsSingleCell()) sel.pt_r = from_r, sel.pt_c = from_c;
 }
 
 }  // namespace
