@@ -180,6 +180,39 @@ TEST_CASE("Fill Down past a table's last row makes room where the rows below hol
   }
 }
 
+TEST_CASE("Fill Right of a blank column beside a table grows nothing; Fill Down of a blank row grows it (measured)") {
+  // Excel 16, measured by keys 2026-12-14 (key_diff seed 8401): with a table in A1:B4 and B2 empty, Ctrl+R in C2 leaves
+  // it A1:B4; with 7 in B3, Ctrl+R over C2:C3 grows it to C; Ctrl+D in A5 under an empty A4 grows it a row
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "h1");
+    t.Set("B1", "h2");
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "") != 0);
+  };
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.FillRight(t.sheet(), Rect{1, 1, 1, 2});  // B2:C2, B2 empty
+    CHECK(t.d.S(t.sheet())->tables->front().range.c1 == 1);
+    CHECK(t.V("C1").IsEmpty());
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.Set("B3", "7");
+    t.d.FillRight(t.sheet(), Rect{1, 1, 2, 2});  // B2:C3, B3 holds 7
+    CHECK(t.d.S(t.sheet())->tables->front().range.c1 == 2);
+    CHECK(t.N("C3") == 7);
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.FillDown(t.sheet(), Rect{3, 0, 4, 0});  // A4:A5, A4 empty
+    CHECK(t.d.S(t.sheet())->tables->front().range.r1 == 4);
+  }
+}
+
 TEST_CASE("Text to Columns reads the rows of the used range, from its first one") {
   // Excel 16, measured 2026-12-09 (data_diff seed 931): a,b / 1,2 / c,d in A2:A4 split at commas over A1:A4 into A1 go
   // into rows 1:3 and A4 keeps c,d; with a value in H1 (row 1 used) they stay in their rows

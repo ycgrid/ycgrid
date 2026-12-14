@@ -3321,14 +3321,31 @@ void FillSelection(AppState& s, int dir) {
   // columns (Fill Down / Up; the same rows for Right / Left) they are one block, filled from the first row (column)
   // of the topmost (leftmost) area, going up from the last row of the bottom one, the rows between them left
   // (A1:B2,A4:B5: A4:B5 takes row 1); otherwise each area is filled on its own. Only the active area was filled.
-  const std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
+  std::vector<Rect> areas = render::AreasInExcelOrder(s.FocusView().sel);
   const bool down_up = dir == 0 || dir == 2;
+  // several areas on a sheet a filter hides rows of: each area is the runs of rows it shows, as Alt+; would make them
+  // (A1:A3 with row 2 filtered out is A1 and A3, two lines with nothing to take), a line in row 1 stops nothing, and the
+  // selection keeps its order (Excel 16, measured by keys 2026-12-14, key_diff seed 8401: Ctrl+D over B3:B4,A1:A3 fills
+  // B4 only, B3:B4,D4:D5,A1 fills B4 and D5)
+  const model::Sheet* fsel = s.FocusSheet();
+  const bool filtered_many = areas.size() > 1 && fsel && engine::FilterHidesRows(*fsel);
+  if (filtered_many) {
+    std::vector<Rect> shown;
+    for (const Rect& x : areas) {
+      const std::vector<Rect> runs = x.Rows() < core::kMaxRows ? engine::FilterShownRuns(*fsel, {x}, true) : std::vector<Rect>{x};
+      shown.insert(shown.end(), runs.begin(), runs.end());
+    }
+    if (shown.empty()) return;
+    areas = std::move(shown);
+  }
   if (areas.size() > 1) {
     // afterwards Excel lists the areas by place, top to bottom, then left to right (A4:B5,A1:B2 reads A1:B2,A4:B5),
     // the active cell where it was (measured for Fill Down and Right)
-    std::vector<Rect> by_place = areas;
-    std::stable_sort(by_place.begin(), by_place.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0) < std::tie(y.r0, y.c0); });
-    s.FocusView().sel.excel_order = by_place;
+    if (!filtered_many) {
+      std::vector<Rect> by_place = areas;
+      std::stable_sort(by_place.begin(), by_place.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0) < std::tie(y.r0, y.c0); });
+      s.FocusView().sel.excel_order = by_place;
+    }
     bool same = true;
     for (const Rect& x : areas) same = same && (down_up ? x.c0 == areas[0].c0 && x.c1 == areas[0].c1 : x.r0 == areas[0].r0 && x.r1 == areas[0].r1);
     if (same) {
@@ -3379,7 +3396,7 @@ void FillSelection(AppState& s, int dir) {
   // among several areas, one that is a single row in row 1 (Fill Down) or a single column in column A (Fill Right) has
   // no line to take, and the command fills none of them (Excel 16, measured by keys 2026-12-12: A2,C4:D5 and A3:A4,3:3
   // with Ctrl+R, C1,C4:D5 with Ctrl+D change nothing; finder f17-20 filled the others, row 3 over its data)
-  if (areas.size() > 1 && std::any_of(areas.begin(), areas.end(), [&](const Rect& x) {
+  if (areas.size() > 1 && !filtered_many && std::any_of(areas.begin(), areas.end(), [&](const Rect& x) {
         return (dir == 0 && x.r0 == 0 && x.r1 == 0) || (dir == 1 && x.c0 == 0 && x.c1 == 0);
       })) {
     return;

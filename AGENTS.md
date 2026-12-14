@@ -871,6 +871,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it
   hid. The rows a filter hid (`AutoFilter::hidden`) follow inserted and deleted rows (`ShiftSheet`).
+  Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
+  filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
+  nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
+  rule measured over several areas is measured on a filtered sheet too.
 - A paste that repeats the copied cells over a selection goes through `Document::PasteRepeated` (Ctrl+V,
   `Worksheet.Paste`, `Range.Copy Destination`): one copied cell over a filtered list fills the rows the filter shows,
   a block of cells fills every row, hidden or not (Excel 16, measured all three ways). Each path tiled with a loop of
@@ -1555,7 +1559,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reads itself or waits for one that does (Excel 16, measured), so its values are settled one by one, its own cells
   read as #BLOCKED! until each is set and the result calculated once more to check it
   (`SettleArrayReadingItself`), and one entered after a cycle shows 0 only in the values that read it. A rule about
-  cycles written for single cells gets its array case measured. Two such arrays that read each other's cells
+  cycles written for single cells gets its array case measured. An array that is itself a member of a cycle through
+  other cells is one formula too: {=A1:A4*2} under =SUM(D:D) in A1 calculates D2 when A2 changes and keeps D1, the
+  value that reads A1 (key_diff seed 8401); the rule for an array reading a cycle had skipped the cycle's members. Two such arrays that read each other's cells
   (B3 {=A1:B3*2} beside A2:A4 {=A1:B3*2}) are settled together (`SettleArraysTogether`): one at a time, each waited for
   the other, the pair was taken for a cycle in one order of calculation and not in another, and C4 reading A4 kept a
   value from before (doc_fuzz --xlsx seed 24002581569; a full calculation gave the right one). The read of its own cell

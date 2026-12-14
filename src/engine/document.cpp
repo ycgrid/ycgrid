@@ -2275,11 +2275,17 @@ void Document::ResolveCycles() {
     // the others are calculated (Excel 16, measured: {=A1:A2+5} with A1 =A1+1 shows 0 and 5), and what reads it after.
     // One entered before keeps each value that reads the cycle and calculates the others: {=A1:A4*2} in D1:D4 with A2
     // made =$A$2 keeps D2's 6, and 7 typed in A3 makes D3 14 (Excel 16, measured by keys, key_diff seed 7905); all its
-    // values kept their old ones
+    // values kept their old ones. So does one that is part of the cycle with other cells and was entered before: in
+    // {=A1:A4*2} in D1:D4 with =SUM(D:D) typed in A1, 7 typed in A2 makes D2 14 and D1 keeps its 2 (Excel 16, measured by
+    // keys 2026-12-14, key_diff seed 8401); it stays in the cycle, blocked to what reads it
     {
       const std::unordered_set<uint64_t> in_cycle(members.begin(), members.end());
       for (const uint64_t k : cells) {
-        if (in_cycle.count(k) || settled_keys.count(k)) continue;
+        const bool member = in_cycle.count(k) > 0;
+        if (settled_keys.count(k) ||
+            (member && (fresh.count(k) || fresh_formulas_.count(k) || std::none_of(members.begin(), members.end(), [&](uint64_t m) { return m != k; })))) {
+          continue;
+        }
         const bool is_fresh = fresh.count(k) > 0;
         const Sheet* ks = S(KeySheet(k));
         const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
@@ -2320,10 +2326,10 @@ void Document::ResolveCycles() {
           }
           arr = std::move(copy);
         }
-        cycle_block_.erase(k);
+        if (!member) cycle_block_.erase(k);
         StoreResult(k, std::move(v), std::move(arr));
         ErasePending(k);
-        settled_keys.insert(k);
+        if (!member) settled_keys.insert(k);
       }
     }
     const bool settled = !settled_keys.empty();

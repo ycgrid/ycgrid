@@ -557,7 +557,14 @@ def click_steps(tok, ui):
     """A click token as ui.input steps (pixels of the window, its sheet scrolled to A1)."""
     what, where, mods = (tok.split(":") + ["", ""])[1:4]
     if what in ("cell", "dbl"):
+        # (read again a few frames later when the first read scrolled: from the bottom of the sheet the row headers narrow
+        # from 7 digits after it, and a click on A1 hit nothing there, seed 8401 case 75)
+        first = ui.cell_rect(where)
+        ui._rq("ui.input", script="w:3")
         x0, y0, x1, y1 = ui.cell_rect(where)
+        if (x0, y0, x1, y1) != tuple(first):
+            ui._rq("ui.input", script="w:3")
+            x0, y0, x1, y1 = ui.cell_rect(where)
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
     elif what == "col":
         # (made only where Excel's side makes it: with row 1 hidden too, seed 7937 clicked column F here and not there)
