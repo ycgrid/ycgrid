@@ -4246,7 +4246,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           // Ctrl+Left is A3, End Right D3, Ctrl+Down B5; measured by keys 2026-12-01)
           step_to(jump ? engine::CtrlJump(sheet, r, c, true, dir) : next(dim, dir > 0 ? am_v.r1 : am_v.r0, dir, lim), jump ? c : came.col);
         } else {
-          step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir) : next(dim, dir > 0 ? am_h.c1 : am_h.c0, dir, lim));
+          step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir, view.end_mode && !key_ctrl) : next(dim, dir > 0 ? am_h.c1 : am_h.c0, dir, lim));
         }
       };
       if (key_pressed(ImGuiKey_DownArrow)) go(true, +1);

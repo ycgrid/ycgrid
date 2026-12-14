@@ -17,7 +17,13 @@ namespace yc::engine {
 // Excel's Ctrl+arrow (End mode):
 //   current and next cell both have values -> jump to the last cell of the block; otherwise -> the next cell with a value; none -> the sheet edge
 // vertical: along rows; dir: +1 / -1
-uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir);
+// see_hidden: End, then Left or Right, walks hidden columns as shown ones and stops on the sheet's edge column hidden or
+// not; a block that ends in a hidden column goes two columns on, a value found in a hidden column goes on to the next
+// shown one (Excel 16, measured by keys 2026-12-14, key_diff seed 9001, 95 steps fitted: A:C hidden, End Left from an
+// empty D4 is A4, where Ctrl+Left stays; with D hidden, End Right from B6 of 13, x in B6:C6 stops on C6 before an empty
+// D6 where Ctrl+Right goes on to E6, and from C5 of 10, 11 in C5:D5 is F5, empty or not; End Up and End Down pass
+// hidden rows over as Ctrl does)
+uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir, bool see_hidden = false);
 
 // current region (Ctrl+Shift+*): grow from (r,c) until surrounded by blank rows and columns
 core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
