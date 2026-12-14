@@ -962,7 +962,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (Ctrl+Space its column's data, then the column with its header and totals; Ctrl+A its data, then the table;
   Ctrl+- and Ctrl+Shift+= its rows or columns without a dialog, `SelectionTable` / `TableRowsCols`), all measured by
   keys. YCGrid had taken whole columns and opened the Delete dialog there since tables came in. Measure a new key in
-  a table, and on its header and totals rows, before calling it done.
+  a table, and on its header and totals rows, before calling it done. "The selection is in a table" means its active
+  area among several: F2,B3 with B3 in a table makes Shift+Space F2,A3:D3 and Ctrl+A F2,A2:D6 (key_diff seed 8301),
+  where YCGrid asked the table question of one area only and took whole lines; measure a table key after a Ctrl+click.
 - A rule measured on one cell is measured within a selection too, and a rule about a table's edge on its edge as shown:
   Enter left a hidden active cell alone only when one cell was selected, and within column D it went down (as far as
   C100004 from a hidden C3), and Shift+Tab wrapped from a table's column A but not from B with A hidden (key_diff seed
