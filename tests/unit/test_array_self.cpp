@@ -296,3 +296,25 @@ TEST_CASE("A formula reading an array's value that reads no cycle is calculated,
   CHECK(t.N("D4") == 14);
   CHECK(t.N("B1") == 14);
 }
+
+TEST_CASE("A formula typed over a dynamic array's anchor reads the cells its spill held as empty (key_diff seed 11401)") {
+  // =SEQUENCE(3) in F1 spilled over F1:F3, then =SUM(2:2) typed in F1 (Ctrl+Enter over F:F with A3:F4): row 2 holds 3,
+  // 4 and {=A1:A4*2}'s 6, and F2 no longer holds the spill: 13 (Excel 16, measured by keys 2026-12-15); it showed 0
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B1", "2");
+  t.Set("A2", "3");
+  t.Set("B2", "4");
+  t.Set("A3", "5");
+  t.Set("B3", "6");
+  t.Set("A4", "7");
+  t.Set("B4", "8");
+  REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+  t.Set("F1", "=SEQUENCE(3)");
+  t.d.Recalc();
+  CHECK(t.N("F2") == 2);
+  t.Set("F1", "=SUM(2:2)");
+  t.d.Recalc();
+  CHECK(t.T("F2") == "");
+  CHECK(t.N("F1") == 13);
+}

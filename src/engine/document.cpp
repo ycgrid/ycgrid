@@ -3438,10 +3438,26 @@ void Document::ClearSpill(uint64_t anchor, const Rect* keep) {
 void Document::UnspillTouched(uint32_t sheet, const Rect& rect) {
   if (!spill_hook_) return;
   std::vector<uint64_t> hit;
+  std::vector<uint64_t> anchors_only;
   for (const auto& [a, rr] : spill_anchor_) {
     if (KeySheet(a) != sheet || !rr.Intersects(rect)) continue;
-    if (rr.IsCell() || rect == Rect::Cell(KeyRow(a), KeyCol(a))) continue;  // only the anchor changed: its formula was re-entered
+    if (rr.IsCell()) continue;
+    // only the anchor changed (its formula entered again, or another one): the spill goes now, before the formula is
+    // calculated, so it reads the cells it spilled over as empty (Excel 16, measured by keys 2026-12-15, key_diff seed
+    // 11401: =SUM(2:2) typed over =SEQUENCE(3) in F1 is 13 beside 3, 4 and 6 in row 2; kept, F2 was its own spill and
+    // the sum a circular reference, 0). A dynamic array spills again once calculated
+    if (rect == Rect::Cell(KeyRow(a), KeyCol(a))) {
+      anchors_only.push_back(a);
+      continue;
+    }
     hit.push_back(a);
+  }
+  for (uint64_t a : anchors_only) {
+    const Sheet* s = S(sheet);
+    const model::SpillRange* sp = s ? s->SpillOf(KeyRow(a), KeyCol(a)) : nullptr;
+    if (!sp || sp->cse) continue;
+    ClearSpill(a, &rect);
+    if (S(sheet) && S(sheet)->GetFormula(KeyRow(a), KeyCol(a))) AddPending(a);
   }
   for (uint64_t a : hit) {
     const Sheet* s = S(sheet);
