@@ -4318,11 +4318,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     const bool sel_all = ctrl && ((!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_A)) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Space)));
     // In a table, Ctrl+A, Ctrl+Shift+Space, Ctrl+Space and Shift+Space take the table's part first: Ctrl+A its data,
     // then all of it; Ctrl+Space its column's data, then the column with its header and totals; Shift+Space its row;
-    // pressed again they go on as outside (Excel 16, measured by keys posted to its sheet window)
+    // pressed again they go on as outside (Excel 16, measured by keys posted to its sheet window). Among several areas
+    // the active one takes its table's part and the others stay (F2,B3 with B3 active: Shift+Space is F2,A3:D3, Ctrl+Space
+    // F2,B2:B6, Ctrl+A F2,A2:D6; measured by keys 2026-12-14, key_diff seed 8301)
     const model::Table* in_table = nullptr;
-    if (selst.areas.size() == 1 && selst.mode == SelectMode::Cells && !sheet.tables->empty()) {
+    const Rect act_area = selst.areas.empty() ? Rect{} : selst.areas.back();
+    const bool act_lines = (act_area.r0 == 0 && act_area.r1 >= static_cast<uint32_t>(row_limit - 1)) ||
+                           (act_area.c0 == 0 && act_area.c1 >= static_cast<uint32_t>(col_limit - 1));
+    if (!selst.areas.empty() && (selst.areas.size() == 1 ? selst.mode == SelectMode::Cells : !act_lines) && !sheet.tables->empty()) {
       for (const model::Table& tb : *sheet.tables) {
-        if (tb.range.Contains(selst.areas[0].r0, selst.areas[0].c0) && tb.range.Contains(selst.areas[0].r1, selst.areas[0].c1) &&
+        if (tb.range.Contains(act_area.r0, act_area.c0) && tb.range.Contains(act_area.r1, act_area.c1) &&
             tb.range.Contains(selst.act_r, selst.act_c)) {
           in_table = &tb;
           break;
@@ -4331,23 +4336,23 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     }
     // the table part the keys take next from the area (nothing when the area is already all of it)
     auto table_step = [&](const Rect& tpart, const Rect& twhole) -> std::optional<Rect> {
-      const Rect sa = selst.areas[0];
+      const Rect sa = selst.areas.back();
       const bool within_part = tpart.Contains(sa.r0, sa.c0) && tpart.Contains(sa.r1, sa.c1);
       if (within_part && !(sa == tpart)) return tpart;
       if (!(sa == twhole)) return twhole;
       return std::nullopt;
     };
     auto take_table_part = [&](const Rect& tp) {
-      selst.areas.assign(1, tp);
+      selst.areas.back() = tp;
       selst.anc_r = tp.r0, selst.anc_c = tp.c0;
-      selst.mode = SelectMode::Cells;
+      selst.mode = selst.areas.size() == 1 ? SelectMode::Cells : mode_of_areas();
       act.selection_changed = true;
     };
     bool table_took = false;
     if ((sel_all || (ctrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Space)) ||
          (io.KeyShift && !ctrl && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Space))) &&
         in_table) {
-      const Rect ta = selst.areas[0], tall = in_table->range, tdata = in_table->Data();
+      const Rect ta = selst.areas.back(), tall = in_table->range, tdata = in_table->Data();
       std::optional<Rect> tnext;
       if (sel_all) tnext = table_step(tdata, tall);
       else if (ctrl) tnext = table_step(Rect{tdata.r0, ta.c0, tdata.r1, ta.c1}, Rect{tall.r0, ta.c0, tall.r1, ta.c1});
@@ -4355,8 +4360,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (tnext && tdata.r0 <= tdata.r1) {
         take_table_part(*tnext);
         table_took = true;
-      } else if (sel_all) {
-        // all of the table already: the whole sheet
+      } else if (sel_all && selst.areas.size() == 1) {
+        // all of the table already: the whole sheet (among several areas the active one, below)
         selst.areas.assign(1, Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)});
         selst.mode = SelectMode::All;
         act.selection_changed = true;
