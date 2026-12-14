@@ -774,6 +774,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   cell's middle to follow its link clicked its blank part. Click a cell's text where the text matters.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
+  And it is offered only for what was made: the UI sets it before the engine decides, and an insert refused through
+  part of an array left Insert Options over B3, whose menu then took every click, arrow and key (key_diff seed 9301;
+  a refused paste left Paste Options the same way). A button that follows an action asks the engine whether it was
+  refused (`LastInsert::refused`, `LastPaste::blocks`); try each such button after a refusal.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
   Escape always closes it: one left open by a test that stopped half-way made every later typing test fail.
 - The character that starts an entry is put into the editor, not typed into it: no edit event comes for it, so what
@@ -1112,6 +1116,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   error before its own cell (SUM, not COUNT), so `=SUM(2:4)` under an error in row 2 shows that error, and an array
   with a formula that read each other's other values settles value by value (`SettleArraysTogether` takes formulas of
   one cell). A test that a cell shows 0 for a cycle reads its text: `N()` of an error value is 0 too.
+  So does a range through which the cycle would close at another cell: B5 =SUM(D:D) with D5 =B5*C5 under D3's #VALUE!
+  shows #VALUE! (Excel 16, key_diff seed 9301), where YCGrid calculated the waiting D5 first and met B5. The formula a
+  cycle closes at is calculated once more reading its ranges in reading order (`ordered_waits`) before the cycle is
+  believed; done for every read, it would walk a range again at each cell that waits in it.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed

@@ -698,6 +698,30 @@ TEST_CASE("a range read up to an error before its own cell is no circular refere
     CHECK(t.T("A1") == "0");
     CHECK(t.N("D1") == 58);
   }
+  SECTION("an error before the cell through which the range would close a cycle") {
+    // key_diff seed 9301, measured by keys in Excel 16: B5 =SUM(D:D) with D5 =B5*C5 and D3 #VALUE! shows #VALUE! and so
+    // does D5; YCGrid met D5 waiting, calculated it, found B5 and showed a circular reference (0, D5 kept 190)
+    REQUIRE(t.Set("B2", "10"));
+    REQUIRE(t.Set("C2", "1.5"));
+    REQUIRE(t.Set("C3", "x"));
+    REQUIRE(t.Set("B5", "40"));
+    REQUIRE(t.Set("C5", "4.75"));
+    REQUIRE(t.Set("D2", "=B2*C2"));
+    REQUIRE(t.Set("D3", "=B3*C3"));
+    REQUIRE(t.Set("D5", "=B5*C5"));
+    t.d.Recalc();
+    CHECK(t.N("D5") == 190);
+    REQUIRE(t.Set("B5", "=SUM(D:D)"));
+    t.d.Recalc();
+    CHECK(t.T("B5") == "#VALUE!");
+    CHECK(t.T("D5") == "#VALUE!");
+    // the error gone, B5 reads D5: a circular reference, whose cells keep what they show (Excel 16)
+    REQUIRE(t.Set("C3", "2"));
+    t.d.Recalc();
+    CHECK(t.T("D3") == "0");
+    CHECK(t.T("B5") == "#VALUE!");
+    CHECK(t.T("D5") == "#VALUE!");
+  }
 }
 
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {

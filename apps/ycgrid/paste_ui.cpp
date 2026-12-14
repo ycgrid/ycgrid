@@ -155,6 +155,7 @@ void ApplyPasteWay(Document& d, uint32_t sheet, const Rect& dest, const engine::
 void PasteWayNow(AppState& s, int id) {
   if (!s.engine || !s.snap) return;
   if (PasteAfterCopy(s, [id](AppState& st) { PasteWayNow(st, id); })) return;
+  const uint32_t blocks0 = s.engine->protect_blocks();  // (the Paste Options button goes when the paste is refused)
   const bool copied = CopyModeOn(s) && !s.clip->cut;
   const auto areas = SelAreas(s);
   if (areas.empty()) return;
@@ -194,6 +195,7 @@ void PasteWayNow(AppState& s, int id) {
     s.last_paste.dest = Rect{dst.r0, dst.c0, dst.r0 + clip->rows - 1, dst.c0 + clip->cols - 1};  // as copied (Transpose turns it)
     s.last_paste.clip = clip;
     s.last_paste.option = id;
+    s.last_paste.blocks = blocks0;
   }
 }
 

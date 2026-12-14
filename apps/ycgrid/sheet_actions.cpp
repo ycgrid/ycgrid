@@ -2136,6 +2136,7 @@ uint64_t SelectionCells(AppState& s) {
 void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool skip_blanks, engine::PasteOp op) {
   if (!s.engine || !s.snap) return;
   if (PasteAfterCopy(s, [mode, transpose, skip_blanks, op](AppState& st) { PasteClipboard(st, mode, transpose, skip_blanks, op); })) return;
+  const uint32_t blocks0 = s.engine->protect_blocks();  // (the Paste Options button goes when the paste is refused)
   {
     // the cells the paste reaches: the selection, or the copied block at one cell
     uint64_t cells = SelectionCells(s);
@@ -2251,6 +2252,7 @@ void PasteClipboard(AppState& s, engine::PasteMode mode, bool transpose, bool sk
       s.last_paste.sheet = sheet;
       s.last_paste.dest = pasted;
       s.last_paste.clip = held;
+      s.last_paste.blocks = blocks0;
     }
     if (clip.cut) s.marquee = false;  // used up (see above)
     return;
@@ -2637,6 +2639,7 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
   // 2026-12-05: column C hidden comes back after Ctrl+- over the whole sheet; key_diff seed 7907)
   // (a filter hiding rows: only the rows it shows go, the columns stay, measured: key_diff fixture case 4210)
   const bool whole_sheet = !insert && what == 1 && sh && areas.size() == 1 && all_rows && all_cols && !engine::FilterHidesRows(*sh);
+  const std::shared_ptr<std::atomic<bool>> refused_flag = s.last_insert.refused;
   s.engine->PostUser(label, [=](Document& d) {
     // every area of every grouped sheet is asked first: one refused refuses the command, as in Excel (the first areas
     // were deleted, then a later one refused with a message: a change half made)
@@ -2646,7 +2649,10 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
                              : what == 2 ? d.RefuseRowsCols(g, false, insert, x.c0, static_cast<uint32_t>(x.Cols()))
                              : insert    ? d.RefuseInsertCells(g, x, what == 3)
                                          : d.RefuseDeleteCells(g, x, what == 3);
-        if (refused) return;
+        if (refused) {
+          refused_flag->store(true);  // no Insert Options button for an insert that wasn't made
+          return;
+        }
       }
     }
     for (const uint32_t g : group) {
