@@ -1576,3 +1576,51 @@ TEST_CASE("feature walk f8-23: default table names count on and never give a num
   const uint32_t c = t.d.AddTable(sh, Rect{0, 3, 1, 4}, true, "TableStyleMedium2", &err);
   CHECK(TableOf(t, c).name == "Table3");
 }
+
+TEST_CASE("A formula Ctrl+Entered over a table column's every data row makes the column its first row's formula", "[table][round8]") {
+  // Excel 16, measured by keys 2026-12-14 (key_diff seed 8701): =A1*2 Ctrl+Entered over D2:D6 of a table from D4 is
+  // =#REF!*2 in every row, the first row's, in a Calculated Column step of its own (Ctrl+Z gives back =A1*2 in D4); over
+  // part of the column (D3:D5) each cell keeps its own
+  yctest::Doc t;
+  SalesTable(t);  // A1:C4, data in rows 2:4
+  const uint32_t sh = t.sheet();
+  auto ctrl_enter = [&](uint32_t r, uint32_t c, const char* text, const Rect& area) {
+    t.d.defer_table_growth = true;
+    t.d.Begin("typing");
+    REQUIRE(t.d.SetInput(sh, r, c, text));
+    t.d.FillFrom(sh, r, c, {area});
+    t.d.NoteCalculatedColumns(sh, {area}, r, c);
+    t.d.Commit();
+    t.d.GrowDeferredTables();
+  };
+  t.d.ClearUndo();
+  ctrl_enter(2, 2, "=A1*2", Rect{1, 2, 3, 2});  // C2:C4 from C3
+  CHECK(t.F("C2") == "=#REF!*2");
+  CHECK(t.F("C3") == "=#REF!*2");
+  CHECK(t.F("C4") == "=#REF!*2");
+  CHECK(t.d.UndoDepth() == 2);
+  REQUIRE(t.d.Undo());
+  CHECK(t.F("C2") == "=#REF!*2");
+  CHECK(t.F("C3") == "=A1*2");
+  CHECK(t.F("C4") == "=A2*2");
+  REQUIRE(t.d.Undo());
+  CHECK(t.V("C3").AsDouble() == 20);
+  // part of the column: no Calculated Column step
+  t.d.ClearUndo();
+  ctrl_enter(3, 2, "=A1*2", Rect{2, 2, 3, 2});  // C3:C4 from C4
+  CHECK(t.F("C3") == "=#REF!*2");
+  CHECK(t.F("C4") == "=A1*2");
+  CHECK(t.V("C2").AsDouble() == 10);
+  CHECK(t.d.UndoDepth() == 1);
+  // several columns: each takes its first row's formula, in the entry's step (Excel 16, measured: C2:D6 from D4)
+  REQUIRE(t.d.Undo());
+  t.d.ClearUndo();
+  ctrl_enter(2, 2, "=A1*2", Rect{1, 1, 3, 2});  // B2:C4 from C3
+  CHECK(t.F("B3") == "=#REF!*2");
+  CHECK(t.F("C3") == "=#REF!*2");
+  CHECK(t.F("C4") == "=#REF!*2");
+  CHECK(t.d.UndoDepth() == 1);
+  REQUIRE(t.d.Undo());
+  CHECK(t.V("C3").AsDouble() == 20);
+  CHECK(t.V("B3").AsDouble() == 2);
+}

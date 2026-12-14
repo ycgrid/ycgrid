@@ -691,8 +691,9 @@ class Document : public formula::SheetResolver {
   bool CoversTableWidth(uint32_t sheet, const Rect& r) const;
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
   // a formula written in (r, c) of a table: the column takes it as a typed one (a calculated column; fill: also fill
-  // the column, without it only the formula's own table loses its name)
-  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true);
+  // the column, without it only the formula's own table loses its name). whole: Ctrl+Enter wrote every data row of the
+  // column, and the column takes its first row's formula whatever the other rows hold
+  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true, bool whole = false);
   void DeleteRows(uint32_t sheet, uint32_t at, uint32_t count);
   void InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void DeleteCols(uint32_t sheet, uint32_t at, uint32_t count);
@@ -1332,7 +1333,10 @@ class Document : public formula::SheetResolver {
   void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
   // Ctrl+Enter over cells that hold a table column's one data cell of the fill (D2 of A1:E2 over a table in A1:D6):
   // that cell is an entry of the column, whose formula may fill it as a calculated column, as one typed there does
-  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none)
+  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none).
+  // A fill over every data row of a column makes the column its first row's formula, in a step of its own (Excel 16,
+  // measured by keys 2026-12-14, key_diff seed 8701: =A1*2 Ctrl+Entered over D2:D6 from D4 is =#REF!*2 in every row,
+  // and Ctrl+Z gives back =A1*2 in D4); several such columns are filled in the entry's own step (over C2:D6)
   void NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c);
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
@@ -1602,6 +1606,7 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
+  std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_whole_;  // the first rows of table columns it wrote whole
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
   // header cells a table grew over to the right and the style its header row shares, which each takes once
   // SyncTableHeaders made it text: {sheet, r, c, style}
