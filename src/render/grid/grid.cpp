@@ -4118,9 +4118,9 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       // moved from B:B they gave B:C and B:B). The new area is built from the lines as they were, then grown over what
       // it touches: Ctrl+Shift+Up from F1 of F:F over F2:G3 is F1 (measured case 6523), not F1:G1
       const Rect orig = g;
-      if (!sheet.merges->empty() && ((g.r0 == 0 && int64_t{g.r1} + 1 >= row_limit) || (g.c0 == 0 && int64_t{g.c1} + 1 >= col_limit))) {
-        g = expand_merges(g);
-      }
+      // (a block of cells too, left cutting a merged cell by a Shift+click: A1:G3 from A1 Shift+clicked to F2 over F2:G3
+      // and B3:C4 is A1:G4 before Shift+Down makes it A1:G5, Excel 16, measured by keys 2026-12-15, key_diff seed 11001)
+      if (!sheet.merges->empty()) g = expand_merges(g);
       const uint32_t lo = rows_dim ? g.r0 : g.c0, hi = rows_dim ? g.r1 : g.c1;
       // the active cell's row (column), with the rows (columns) of the merged cells of the selection that cross it (Excel
       // 16, measured by keys 2026-12-01: A3:C6 over B3:C4 merged, A4 active, Ctrl+Shift+Up is A1:C4)

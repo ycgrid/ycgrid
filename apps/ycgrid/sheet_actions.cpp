@@ -1021,11 +1021,13 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     areas = engine::FilterShownRuns(*fsh, areas);
     if (!fsh->merges->empty()) {
       // a block of cells that cuts a merged cell (B1:B6 Shift+clicked from column B over B3:C4) still writes it when it
-      // holds its first cell; whole lines leave it alone (Excel 16, measured by keys 2026-12-14, key_diff seed 9001)
+      // holds its first cell; whole lines leave it alone (Excel 16, measured by keys 2026-12-14, key_diff seed 9001), unless
+      // the entry is blank, which empties it as it empties the rest (A:A over A3:B4 holding 20, F2 on an empty A7,
+      // Ctrl+Enter: A3 is empty; 7 leaves 20. Measured by keys 2026-12-15, key_diff seed 10901)
       std::vector<Rect> firsts;
       if (fsh->merges->size() <= 100'000) {
         for (const Rect& a : areas) {
-          if ((a.r0 == 0 && a.r1 + 1 >= fsh->row_limit) || (a.c0 == 0 && a.c1 + 1 >= fsh->col_limit)) continue;
+          if (!text.empty() && ((a.r0 == 0 && a.r1 + 1 >= fsh->row_limit) || (a.c0 == 0 && a.c1 + 1 >= fsh->col_limit))) continue;
           for (const Rect& m : *fsh->merges) {
             if (!a.Intersects(m) || a.Contains(m) || !a.Contains(m.r0, m.c0)) continue;
             if (std::none_of(firsts.begin(), firsts.end(), [&](const Rect& f) { return f.r0 == m.r0 && f.c0 == m.c0; })) firsts.push_back(Rect::Cell(m.r0, m.c0));

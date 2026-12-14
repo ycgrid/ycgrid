@@ -1007,7 +1007,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Enter and Tab move by one function (`render::StepInSelection`) on the sheet and after an entry, and Shift's keys by one
   (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
   Whole lines that cut a merged cell take it in before the edge moves (B:B over B3:C4 is B:C, Shift+Right B:D; key_diff
-  seed 7962): they are left uncut only while nothing extends them.
+  seed 7962): they are left uncut only while nothing extends them. So does a block a Shift+click left cutting one (A1:G3
+  over B3:C4, Shift+Down is A1:G5, seed 11001): measured on whole lines first, the rule was written for them alone.
   Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
   outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
   through `CameIn`, cleared by `SelectCell`). So is a merged cell pointed at with the arrows while a formula is typed
