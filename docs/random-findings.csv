@@ -1712,3 +1712,8 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,12301,tool,none,kept,"Ctrl+D over the whole sheet under =SUM(2:2) in A1 showed a box in the probe's Excel it couldn't read; left out",
 2026-12-15,key_diff,12401,real,wrong-result,fixed,"7 typed in D4 of a selected sheet, ended by a click on row 4's header, then Ctrl+Z, left 4:4 selected; Excel 16 selects what was selected when the entry started (14 cases): the header click wasn't taken for a click away, as the row holds the edited cell",tests/data/excel_keys_measured.json
 2026-12-15,key_diff,12401,tool,none,kept,"A click after End Down scrolled to the last row (the class of seed 8901): left out",
+2026-12-15,key_diff,12501,tool,none,kept,"3 of 80 differed: two clicks after a key scrolled to the sheet's far edge (the class of seed 8901) and a box the probe's Excel showed for =a1*2 Ctrl+Entered over A:D; no real difference",
+2026-12-15,key_diff,12601,real,wrong-result,open,"Alt+= then Enter over A3:C4 (a text, an empty cell, merged B3:C4 holding 20): Excel 16 selects B5 and writes nothing, YCGrid leaves the selection; low (what Excel does is odd itself); case kept as known",
+2026-12-15,key_diff,12701,none,none,kept,"80 of 80 matched",
+2026-12-15,key_diff,12801,tool,none,kept,"4 of 80 differed: three clicks after a key scrolled to the sheet's far edge (the class of seed 8901) and a box the probe's Excel showed for Ctrl+R over most of the sheet; no real difference",
+2026-12-15,key_diff,12901,real,wrong-result,open,"Alt+= over B2:C4 whose =A1*2 Ctrl+Entered formulas are circular (errors): Excel 16 writes =SUM(B2:B4) and =SUM(C2:C4) in B7:C7 under the list, YCGrid edits the active cell (no number in the selection). Low; case kept as known",
