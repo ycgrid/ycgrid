@@ -3159,15 +3159,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // =B3*C3 column took D3's new formula throughout; B2:C2 in its first data row gets row totals beside it, as a plain
   // list's cells do). YCGrid wrote row totals in a new column E and grew the table over it
   if (sub_total && !collect && sh->has_used) {
+    // (the block may reach past the table, and hold empty cells: its first cell decides, as B4:B7 over a table on A1:D6
+    // writes B7 =SUBTOTAL(109,B5:B6) and D6:E7 the column E beside it too; measured by keys, fixture cases 3469-3495)
     for (const model::Table& tb : *sh->tables) {
       const Rect dt = tb.Data();
-      if (!tb.HasData() || !dt.Contains(sel) || sel.r0 <= dt.r0) continue;
-      uint64_t filled = 0;
-      engine::ForEachCellInTiles(sh->values, sel, [&](uint32_t, uint32_t, const model::ValueTile& tile, uint32_t idx) { filled += tile.Occupied(idx) ? 1 : 0; });
-      engine::ForEachCellInTiles(sh->meta, sel, [&](uint32_t rr, uint32_t cc, const model::MetaTile& mt, uint32_t idx) {
-        filled += mt.formula[idx] != 0 && sh->GetValue(rr, cc).IsEmpty() ? 1 : 0;
-      });
-      if (filled < sel.Count()) break;
+      if (!tb.HasData() || !dt.Contains(sel.r0, sel.c0) || sel.r0 <= dt.r0 || sh->IsEmptyCell(sel.r0, sel.c0)) continue;
+      if (sel.Count() > 100000) break;
       std::vector<std::pair<core::CellPos, std::string>> out;
       for (uint32_t r = sel.r0; r <= sel.r1; ++r) {
         for (uint32_t c = sel.c0; c <= sel.c1; ++c) {
