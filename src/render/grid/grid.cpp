@@ -1909,10 +1909,14 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
     // Shift+Enter from F4 of B:F over F2:G3 merged stays at F4, from B5 of B:B over B3:C4 at B5 (Excel 16, measured by
     // keys 2026-12-07, key_diff seed 7936). Whole rows stepped back pass it over instead: Shift+Tab or Shift+Enter from
     // D4 of 4:4 over B3:C4 merged goes to A4 (measured by keys 2026-12-07, key_diff seed 7939)
+    // Whole rows stepped down by Enter leave it for the cell under it too, in the column the step reached: Enter from B8
+    // of 4:8 over B3:C4 merged goes to C5, from A8 to B5, where Tab goes on to its right (Excel 16, measured by keys
+    // 2026-12-15, key_diff seed 13301)
     if (cut && (sel.mode == SelectMode::Cols || (sel.mode == SelectMode::Rows && fwd)) && !sheet.rows->IsHidden(r) && !sheet.cols->IsHidden(c)) {
       const bool cols = sel.mode == SelectMode::Cols;
-      if (cols && dm.r1 + 1 < sheet.row_limit) r = dm.r1 + 1;
-      else if (!cols && dm.c1 + 1 < sheet.col_limit) c = dm.c1 + 1;
+      const bool under = cols || (!tab && int64_t{dm.r1} + 1 <= int64_t{a.r1});
+      if (under && dm.r1 + 1 < sheet.row_limit) r = dm.r1 + 1;
+      else if (!under && dm.c1 + 1 < sheet.col_limit) c = dm.c1 + 1;
       break;
     }
   }

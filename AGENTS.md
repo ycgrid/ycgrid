@@ -868,6 +868,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   F:F also cuts it (case 6368, which a first fix asking every area broke). Two rules that move the
   active cell run in the order that keeps it in the selection: the merged cell's first cell (B3 of B3:C4) taken first
   left an AutoSum over row 4 with B3 active, outside the row (key_diff seed 7947).
+  "Beside it for whole rows" holds for Tab and for making the selection; Enter, which walks down the columns, goes
+  under it in the column it reached (B8 of 4:8 over B3:C4 merged, Enter is C5; key_diff seed 13301): a rule about
+  where a step lands is measured for each key that steps.
 - What Excel decides by "the selection" it may decide by its first area alone: Delete turns an AutoFilter off when the
   first area (Excel's order) holds its whole header row, and keeps it when the header row is in another area, the active
   one too (B6,A1:D1; Ctrl+A over the list with B6 deselected, which leaves A1:D5 last), measured by keys (key_diff seed
