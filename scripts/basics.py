@@ -906,6 +906,7 @@ class Basics:
         st0 = self.state()
         asserts0 = st0.get("imgui_asserts", 0)
         depth0 = st0["undo"]["depth"]
+        made0 = st0["undo"].get("made", 0)
         start = self.dump()
         for op in chosen:
             st = self.state()
@@ -927,9 +928,13 @@ class Basics:
             self.problem(case, "ImGui checks failed")
         end = self.dump()
         steps = st["undo"]["depth"] - depth0
-        if steps <= 0:
+        if steps <= 0 and st["undo"].get("made", 0) == made0:
             if end != start:
                 self.problem(case, "the content changed without Undo steps", self.diff(start, end))
+            return
+        # steps made beyond those the list holds: the oldest went (the list's 100 steps, or its cells' budget: a fill
+        # down the whole sheet holds millions), and Undo can't reach the start (seq685123)
+        if st["undo"].get("made", 0) - made0 > steps:
             return
         # a circular reference without iteration isn't calculated: its cells and what reads them keep the values they
         # show, which depend on the order things happened (the lesson in AGENTS.md), so values aren't compared while a
