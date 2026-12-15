@@ -1770,3 +1770,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,macro_diff,622,real,wrong-result,open,"CreateNames with some of Top, Left, Bottom, Right left out: Excel 16 guesses each one left out from the text in that edge (Top=True over a list with text in column A also makes the row names, and with text only in the last column the Right ones), YCGrid guesses only when all four are left out. Low (recorded macros pass all four)",
 2026-12-15,macro_diff,622,real,wrong-result,open,"D:E merged whole, a table and rows added, then AutoFilter: Excel 16 filters $A$1:$D$6, YCGrid $A:$D. Low (a merge across whole columns); a merged cell across the list before AutoFilter as in seed 608",
 2026-12-15,key_diff,13701,tool,none,kept,"80 cases: no difference",
+2026-12-15,data_diff,1801,tool,none,kept,"27 sections x 60 cases: 21 match; chart the bubble series guesses (9, open since seed 1401), fillm Excel's overlapping merges (kept), cmd the Normal style of an inserted row, entry and find regional, flash a probe limit",
+2026-12-15,macro_diff,623,tool,none,kept,"30 cases (cells): one differs, a reference pushed past row 1048576 by inserted rows (YCGrid grows the sheet, kept on purpose)",
+2026-12-15,macro_diff,624,tool,none,kept,"30 cases (lists): no difference",
+2026-12-15,key_diff,13801,tool,none,kept,"80 cases: rows inserted past the sheet's end (kept on purpose) and two clicks after a scroll to the sheet's edge (the tool's), all kept known",
