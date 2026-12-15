@@ -476,6 +476,24 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   const Rect header_row{rect.r0, rect.c0, rect.r0, rect.c1};
   // the header row's insertion is asked before anything changes: refused after the rest, it left half a table
   if (!has_headers && RefuseInsertCells(sheet, header_row, true, drop_filter)) return 0;
+  // when the row under the list holds something, everything under it moves down, and a merged cell the shift crosses
+  // part of refuses the table (Excel 16, measured 2026-12-15, macro_diff seed 614: A6:D8 or B7:E7 merged under a list in
+  // A1:C4 with A5:C5 filled; A6:C8 moves whole, and an empty row 5 leaves them where they are, f1-38)
+  if (!has_headers && rect.r1 + 1 < S(sheet)->row_limit) {
+    const Rect below{rect.r1 + 1, rect.c0, rect.r1 + 1, rect.c1};
+    bool holds = false;
+    ForEachCellInTiles(S(sheet)->values, below, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { holds = holds || vt.Occupied(i); });
+    ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { holds = holds || mt.formula[i] != 0; });
+    for (const Rect& m : *S(sheet)->merges) holds = holds || m.Intersects(below);
+    if (holds) {
+      for (const Rect& m : *S(sheet)->merges) {
+        if (m.r0 > rect.r1 && m.c0 <= rect.c1 && m.c1 >= rect.c0 && (m.c0 < rect.c0 || m.c1 > rect.c1)) {
+          if (error) *error = TR("We can't do that to a merged cell.");
+          return 0;
+        }
+      }
+    }
+  }
   if (drop_filter) ClearAutoFilter(sheet);
   if (merged) Unmerge(sheet, rect);
   if (!has_headers) {

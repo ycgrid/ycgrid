@@ -640,6 +640,44 @@ TEST_CASE("macro_diff seed 606: a sort over a subtotaled list whose header row i
   CHECK(t.T("A12").empty());
 }
 
+TEST_CASE("macro_diff seeds 612 and 614: Remove Duplicates without a header shrinks the filter; a table whose header row's insertion cuts a merged cell is refused") {
+  // Excel 16, measured 2026-12-15
+  auto fill = [](yctest::Doc& t) {
+    const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+    for (uint32_t r = 0; r < 6; ++r) {
+      for (uint32_t c = 0; c < 4; ++c) {
+        if (*rows[r][c]) t.d.SetInput(t.sheet(), r, c, rows[r][c]);
+      }
+    }
+  };
+  {
+    // Range("A1").AutoFilter, then RemoveDuplicates(Columns:=1, Header:=xlNo) over A1:D6: the filter is A1:D5
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 5, 3}));
+    REQUIRE(t.d.RemoveDuplicates(t.sheet(), Rect{0, 0, 5, 3}, {0}, false) == 1);
+    CHECK(t.d.S(t.sheet())->autofilter->range == Rect{0, 0, 4, 3});
+  }
+  for (const Rect m : {Rect{5, 0, 7, 3}, Rect{6, 1, 6, 4}}) {
+    // A6:D8 (or B7:E7) merged, a table without headers over A1:C4 with row 5 filled: refused, nothing changes
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.Merge(t.sheet(), m));
+    std::string err;
+    CHECK(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2", &err) == 0);
+    CHECK_FALSE(err.empty());
+    CHECK(t.d.S(t.sheet())->tables->empty());
+    CHECK(t.T("A1") == "h1");
+  }
+  {
+    // A6:C8 merged moves down whole: the table is made
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.Merge(t.sheet(), Rect{5, 0, 7, 2}));
+    CHECK(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2") != 0);
+  }
+}
+
 TEST_CASE("feature walk f9-50: cells cut without a rule onto cells with one leave the destination's rules (Excel 16, measured 2026-12-10)") {
   auto setup = [](yctest::Doc& t) {
     yc::model::DvRule v;

@@ -322,10 +322,12 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   move_notes();
   // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
   // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
-  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20)
+  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20). The filter's header row may be
+  // the list's first row, read without a header (Header=xlNo over A1:D6 filtered from A1 leaves A1:D5; measured
+  // 2026-12-15, macro_diff seed 612)
   if (removed) {
     const Sheet* fs = S(sheet);
-    if (fs && fs->autofilter->on && fs->autofilter->range.r0 < first && fs->autofilter->range.r1 >= rect.r1 &&
+    if (fs && fs->autofilter->on && fs->autofilter->range.r0 <= first && fs->autofilter->range.r1 >= rect.r1 &&
         fs->autofilter->range.c0 <= rect.c1 && rect.c0 <= fs->autofilter->range.c1) {
       NoteTouched();
       auto& af = M(sheet)->autofilter.mut();

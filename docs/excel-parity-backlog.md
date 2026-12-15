@@ -401,6 +401,10 @@ These are not differences to fix; they stay:
   a reference that leaves the sheet in one cell of the line is #REF! in every cell: `=B2*2` in E2 of E2:E6 filled left
   over C2:E2 gives D2 `=#REF!*2`, where alone it gives `=A2*2` (measured 2026-12-15, macro_diff seed 607). Excel's
   result depends on how the source was written, which nothing on the screen shows.
+- `Range.RemoveDuplicates` on one cell takes the list around that cell. Excel 16 takes the list around the active cell
+  instead, whatever cell the call names: `Range("A3").RemoveDuplicates` with G11 active removed G10:G14's duplicates
+  and left A1:D6 alone, and on an empty cell it does the same, raising only when the active cell has no list either
+  (measured 2026-12-15, macro_diff seed 611). Following it would let a script delete rows of a list it never named.
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
 
