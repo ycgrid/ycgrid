@@ -3144,6 +3144,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
       d.no_calc_fill = p.GetBool("one_of_areas");
       const bool scalar = !vals || vals->t != MV::T::Array;
+      // one value or formula written over a whole table, its header row too, deletes the table first, as Ctrl+Enter does
+      // (`ClearWholeArrays`): Range("A1:D6").Value = -3 over the table A1:D6 leaves 24 cells of -3 and no table, a
+      // one-column table and an empty value alike, where an array of values keeps the table (Excel 16, measured
+      // 2026-12-15, macro_diff seed 612: the headers became -3, -32, -33, -34)
+      if (scalar) d.ClearTablesIn(sheet, r);
       auto cell = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar) return vals;
         if (i >= vals->a.size()) return nullptr;
