@@ -960,6 +960,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   SUBTOTAL(9, ...) ones AutoSum writes there and a SUM is a number (seed 10501). `total_text` says what a total is.
   And what a number is differs by the path: whole columns cut at the active cell count TRUE as one, where one cell's
   AutoSum stops at it (seed 10601): a rule about values is measured on each path that reads them.
+  And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
+  its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
+  of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
+  days. A known difference is a rule not measured yet: measure its neighbours before marking it.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
