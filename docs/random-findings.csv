@@ -1760,3 +1760,7 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,13501,real,wrong-result,open,"Every row hidden (Ctrl+9 over column F), then a click on the corner: Excel 16 leaves A1048576 active, YCGrid A1. Low, kept known",
 2026-12-15,key_diff,13501,tool,none,kept,"80 cases: besides the above, two Excel boxes (escaped)",
 2026-12-15,data_diff,1601,tool,none,kept,"27 sections x 60 cases: 19 match; names matched (0 of 60) once measured in a fresh Excel; flash a probe limit; find, entry, numcmd, table (08:30) and cmd (Column1 in Chinese, the Normal style of an inserted row) regional; chart the series guesses (open)",
+2026-12-15,macro_diff,619,tool,none,kept,"30 cases (cells): FillLeft from Excel's shared formulas and a reference pushed past row 1048576 by inserted rows (YCGrid grows the sheet), both kept on purpose",
+2026-12-15,macro_diff,620,real,wrong-result,fixed,"ListColumns(1).Delete() on a table of one column raised in YCGrid (The table column can't be changed); Excel 16 deletes its cells, the cells beside it move left and the table goes",unit:macro_diff seed 620
+2026-12-15,macro_diff,620,tool,none,kept,"30 cases (lists): besides the table column, rows inserted past the sheet's end (kept on purpose) and a merged cell across a list before AutoFilter (open, seed 608)",
+2026-12-15,key_diff,13601,tool,none,kept,"80 cases: one differs, an Excel box (escaped)",
