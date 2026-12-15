@@ -3507,6 +3507,14 @@ bool Document::HasSubtotalRows(uint32_t sheet, const Rect& rect_in) const {
   return false;
 }
 
+void Document::DropFillRecord(uint32_t sheet) {
+  const Sheet* s = S(sheet);
+  if (!s || !s->has_fill_record) return;
+  Sheet* ms = M(sheet);
+  ms->has_fill_record = false;
+  ms->fill_record = Rect{};
+}
+
 bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
   const Sheet* s = S(sheet);
   if (!s) return false;
