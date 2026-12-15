@@ -1710,3 +1710,5 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,key_diff,12301,real,wrong-result,fixed,"Alt+= in B4 of a table under #SPILL! in B2 and a text in B3 proposed nothing; Excel 16 =SUBTOTAL(109,B2:B3): in a table's data the column above is proposed whatever it holds (32 cases; a plain list stops at a text)",tests/data/excel_keys_measured.json
 2026-12-15,key_diff,12301,real,wrong-result,open,"Ctrl+' then Enter on D1 of {=A1:A4*2} with D:D selected: Excel 16 stays on D1, YCGrid moves to D2; low, the probe's Excel escaped the step before",
 2026-12-15,key_diff,12301,tool,none,kept,"Ctrl+D over the whole sheet under =SUM(2:2) in A1 showed a box in the probe's Excel it couldn't read; left out",
+2026-12-15,key_diff,12401,real,wrong-result,fixed,"7 typed in D4 of a selected sheet, ended by a click on row 4's header, then Ctrl+Z, left 4:4 selected; Excel 16 selects what was selected when the entry started (14 cases): the header click wasn't taken for a click away, as the row holds the edited cell",tests/data/excel_keys_measured.json
+2026-12-15,key_diff,12401,tool,none,kept,"A click after End Down scrolled to the last row (the class of seed 8901): left out",
