@@ -622,9 +622,16 @@ std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState
   now.act_r = sel.act_r;
   now.act_c = sel.act_c;
   now.mode = static_cast<uint8_t>(sel.mode);
-  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured)
+  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured);
+  // a click on a row's or column's header too, though the line holds the edited cell (7 in D4, a click on row 4's
+  // header, Ctrl+Z selects D4 again, measured by keys 2026-12-15, key_diff seed 12401)
   const auto& e = s.edit;
-  if (e.active && s.edit_selection && (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }))) {
+  const auto changed = [&] {
+    const auto& was = *s.edit_selection;
+    return was.sheet != s.focus_sheet || was.areas != sel.areas || was.act_r != sel.act_r || was.act_c != sel.act_c;
+  };
+  if (e.active && s.edit_selection &&
+      (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }) || changed())) {
     return s.edit_selection;
   }
   if (!last || !(*last == now)) last = std::make_shared<const engine::Document::StepSelection>(std::move(now));
