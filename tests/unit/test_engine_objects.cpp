@@ -142,6 +142,21 @@ TEST_CASE("Table rows and columns inserted and deleted keep the table whole") {
   CHECK_FALSE(t.d.TableDeleteColumn(t.sheet(), id, 99));
 }
 
+TEST_CASE("macro_diff seed 620: deleting a table's only column deletes its cells and the table (Excel 16, measured 2026-12-15)") {
+  yctest::Doc t;
+  for (const char* a : {"A1", "A2", "A3"}) t.Set(a, a);
+  t.Set("B1", "beside");
+  t.Set("B2", "7");
+  std::string err;
+  const uint32_t id = t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:A3"), true, "TableStyleMedium2", &err);
+  REQUIRE(id != 0);
+  REQUIRE(t.d.TableDeleteColumn(t.sheet(), id, 0));
+  CHECK(t.d.S(t.sheet())->tables->empty());
+  CHECK(t.T("A1") == "beside");  // the cells beside it moved left
+  CHECK(t.T("A2") == "7");
+  CHECK(t.T("A3").empty());
+}
+
 TEST_CASE("The engine's user commands, publish interval and Call") {
   engine::Engine eng(model::Workbook::NewDefault("Sheet"));
   eng.Start();

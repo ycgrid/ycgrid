@@ -1971,8 +1971,17 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
 
 bool Document::TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index) {
   const Table* t = TableById(sheet, id);
-  if (!t || index >= t->range.Cols() || t->range.Cols() <= 1) return false;
+  if (!t || index >= t->range.Cols()) return false;
   if (Refuse(sheet, nullptr, Allow::Never)) return false;
+  if (t->range.Cols() == 1) {
+    // the table's only column: its cells go, the cells beside it move left, and the table goes with them (Excel 16,
+    // measured 2026-12-15, macro_diff seed 620: ListColumns(1).Delete() on a one-column table); YCGrid refused it
+    const Rect r = t->range;
+    NoteStructural();
+    DeleteTable(sheet, id, false);
+    DeleteCells(sheet, r, false);
+    return true;
+  }
   const Table before = *t;
   const uint32_t c = before.range.c0 + index;
   // the shift takes its entry out, so the other columns keep their names and totals, and makes what points at it
