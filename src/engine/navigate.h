@@ -52,8 +52,9 @@ bool Has3DRef(std::string_view formula_text, const formula::SheetResolver* sheet
 
 // Excel's UsedRange: what holds a value, a formula or formats of its own now, a note, a merged cell, a formatted column, a
 // formatted or sized row; it shrinks as cells are cleared (Sheet::used only grows; Excel 16, 26 cases measured 2026-12-01).
-// false: nothing
-bool UsedArea(const model::Sheet& s, core::Rect* out);
+// false: nothing. records: with the blank cells a fill wrote (`Sheet::fill_record`), which every command's used range
+// counts and the object model's UsedRange doesn't
+bool UsedArea(const model::Sheet& s, core::Rect* out, bool records = true);
 // Ctrl+End: bottom-right corner of the used range (the keys' doesn't shrink until the workbook is saved, as Excel's)
 core::CellPos LastCell(const model::Sheet& s);
 // what Ctrl+End goes to: the last cell, or the last row and column shown before it when it is hidden (Excel 16, measured by

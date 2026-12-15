@@ -2454,7 +2454,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
       Rect r;
-      return s && engine::UsedArea(*s, &r) ? rect4(r) : MV::Nil();
+      // the object model's UsedRange leaves out the blank cells a fill wrote (Excel 16, measured 2026-12-15, macro_diff
+      // seed 607), which the commands' used range counts
+      return s && engine::UsedArea(*s, &r, /*records=*/false) ? rect4(r) : MV::Nil();
     });
   }
   if (m == "sheet.has_merges") {

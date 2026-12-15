@@ -152,6 +152,12 @@ class Sheet {
   // Ungroup and Clear Outline. Ctrl+End and the last cell go as far as them, the used range doesn't (Excel 16,
   // measured 2026-12-07, key_diff seed 7938)
   int64_t outline_last_row = -1, outline_last_col = -1;
+  // the blank cells a fill wrote (Ctrl+D, FillDown from an empty cell): Excel keeps a record of them that its last
+  // cell, Ctrl+Shift+L's list and the used range its commands work in count, while UsedRange read through the object
+  // model doesn't, and drops it (Excel 16, measured by keys 2026-12-15, key_diff seed 9801, and through
+  // xlCellTypeLastCell and UsedRange, macro_diff seed 607). Not saved: Excel drops it on a save too
+  core::Rect fill_record{};
+  bool has_fill_record = false;
 
   TileDir<ValueTile> values;
   TileDir<MetaTile> meta;

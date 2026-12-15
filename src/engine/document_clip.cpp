@@ -1566,11 +1566,18 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
         for (const auto& [ds, dr] : std::exchange(deferred_marks_.rects, {})) MarkDependentsOf(ds, dr);
       }
     }
-    // a blank cell of the line without a format of its own still writes its format: Excel keeps a record of every cell it
-    // filled, which its used range and Ctrl+Shift+L's list count (Excel 16, measured by keys 2026-12-15, key_diff seed
-    // 9801: Ctrl+D over A5:C6 with A5:A6 empty, then Ctrl+Shift+L, filters A5:C6; Delete after it keeps the record)
+    // a blank cell of the line without a format of its own leaves a record of the cells it filled, which the commands'
+    // used range and Ctrl+Shift+L's list count (Excel 16, measured by keys 2026-12-15, key_diff seed 9801: Ctrl+D over
+    // A5:C6 with A5:A6 empty, then Ctrl+Shift+L, filters A5:C6; Delete after it keeps the record), and the object
+    // model's UsedRange doesn't (macro_diff seed 607: Range("F2").FillDown() leaves UsedRange A1:E6 and the last cell
+    // F6): `Sheet::fill_record`, not a format of the cells
     if (Sheet* ms = M(sheet)) {
       bool any = false;
+      Rect rec{};
+      auto note = [&](uint32_t r, uint32_t c) {
+        rec = any ? rec.Union(Rect::Cell(r, c)) : Rect::Cell(r, c);
+        any = true;
+      };
       for (size_t i = 0; i < line.cells.size(); ++i) {
         const ClipCell& lc = line.cells[i];
         if (lc.has_style || lc.formula || !lc.value.IsEmpty()) continue;
@@ -1578,16 +1585,22 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
         if (vertical) {
           const uint32_t c = rect.c0 + k;
           for (uint32_t r = dest.r0; r <= dest.r1; ++r) {
-            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) ms->SetStyle(r, c, model::kStyleOwnNormal), any = true;
+            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) note(r, c);
           }
         } else {
           const uint32_t r = rect.r0 + k;
           for (uint32_t c = dest.c0; c <= dest.c1; ++c) {
-            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) ms->SetStyle(r, c, model::kStyleOwnNormal), any = true;
+            if (ms->GetStyle(r, c) == 0 && ms->IsEmptyCell(r, c)) note(r, c);
           }
         }
       }
-      if (any) NoteFormat(sheet, dest);
+      if (any) {
+        NoteTouched();  // a part of the sheet beside its cells: Undo takes it back with the workbook's version
+        ms->fill_record = ms->has_fill_record ? ms->fill_record.Union(rec) : rec;
+        ms->has_fill_record = true;
+        ms->Touch(rec.r0, rec.c0);
+        ms->Touch(rec.r1, rec.c1);
+      }
     }
     // whole rows filled down or up take the source row's own style across the row, or lose theirs when it has none (Excel
     // 16, measured 2026-12-10: Rows(1) yellow, Rows(2).FillDown makes G2 and Z2 yellow; a centered Rows(1) filled up from
@@ -3504,8 +3517,11 @@ bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {
     if (s->rows->Level(r) != 0) continue;
     const Rect reg = CurrentRegion(*s, rect.r0, rect.c0);
     if (!IsSubtotalRow(sheet, r, std::min(reg.c0, rect.c0), std::max(reg.c1, rect.c1))) continue;
-    for (uint32_t k = rect.r0; k <= rect.r1; ++k) {  // groups closed: they are sorted, not taken apart
-      if (s->rows->IsHidden(k)) return false;
+    // groups closed: they are sorted, not taken apart. A row hidden by hand outside the outline (the list's header,
+    // level 0) closes no group: the totals still go and the shown rows are sorted (Excel 16, measured 2026-12-15,
+    // macro_diff seed 606: Header=xlNo over a list whose row 1 was hidden sorted nothing)
+    for (uint32_t k = rect.r0; k <= rect.r1; ++k) {
+      if (s->rows->IsHidden(k) && s->rows->Level(k) != 0) return false;
     }
     return true;
   }
