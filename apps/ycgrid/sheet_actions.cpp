@@ -3050,7 +3050,20 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // one cell, as Excel: the proposal in the cell's editor for the user to confirm, the range selected (typing replaces
   // it) and pointed at (the arrows move it from its first cell, Shift its other end; a drag replaces it)
   auto edit_cell = [&](uint32_t r, uint32_t c) {
-    const Proposal p = propose_cell(r, c);
+    Proposal p = propose_cell(r, c);
+    // in a table's data below its first row, the column's data above, whatever it holds: texts and errors don't stop it
+    // there (Excel 16, measured by keys 2026-12-15, key_diff seed 12301, 32 cases: ab in B3, then Alt+= in B5 is
+    // =SUBTOTAL(109,B2:B4), ab in B2 then B3 =SUBTOTAL(109,B2); in a plain list the text stops it, =SUM(B4))
+    if (sub_total && (!p.ok || (p.up && p.totals.empty()))) {
+      for (const model::Table& tb : *sh->tables) {
+        const Rect dt = tb.Data();
+        if (!tb.HasData() || !dt.Contains(r, c) || r <= dt.r0) continue;
+        p.ok = p.up = true;
+        p.totals.clear();
+        p.range = Rect{dt.r0, c, r - 1, c};
+        break;
+      }
+    }
     if (collect && (!p.ok || !is_empty(r, c) || !sel.IsCell())) {
       // one area of several: an empty cell gets its proposal, any other (or one with nothing to add up) is edited alone
       collect->edit = true;
