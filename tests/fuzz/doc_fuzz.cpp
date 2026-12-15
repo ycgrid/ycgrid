@@ -906,8 +906,10 @@ struct Fuzz {
           if (had != got) {
             if (g_verbose) {
               std::printf("--- before the Excel copy:\n%s--- the copy opened:\n%s---\n", had.c_str(), got.c_str());
-              std::ofstream("doc_fuzz_copy.xlsx", std::ios::binary).write(xbytes.data(), static_cast<std::streamsize>(xbytes.size()));
-              std::printf("(the copy: doc_fuzz_copy.xlsx)\n");
+              // (in the temporary folder: written where the replay ran, the repository's root, it was committed once)
+              const std::string copy = (std::filesystem::temp_directory_path() / "doc_fuzz_copy.xlsx").string();
+              std::ofstream(copy, std::ios::binary).write(xbytes.data(), static_cast<std::streamsize>(xbytes.size()));
+              std::printf("(the copy: %s)\n", copy.c_str());
               PrintFormulaKeys();
             }
             return Fail("saved as an Excel copy and opened, the cells differ:\n    " + Diff(had, got));

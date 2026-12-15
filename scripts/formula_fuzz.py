@@ -782,6 +782,10 @@ def main():
                 # Evaluate does (finder f18-4): its value is what the cell shows
                 if hasattr(gv, "Value2"):
                     gv = gv.Value2
+                    # (an empty cell is 0 in a formula: =INDEX(A1:H20,5,8) over an empty H5 shows 0, its Range reads
+                    # None; random round formula_fuzz 7529)
+                    if gv is None:
+                        gv = 0.0
                 if not same(e, gv):
                     bad += 1
                     print(f"EVAL MISMATCH {f}  expected {e!r}  got {gv!r}")

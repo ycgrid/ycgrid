@@ -985,6 +985,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
   whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
   something (`ForEachCellInTiles`), never each cell of a rectangle.
+  A rule widened from blocks to "any selection whose first cell..." is run over whole rows the day it widens: the
+  table AutoSum rule took a row header's 16,384 cells and YCGrid froze (basics seq685234, the day after it merged).
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
@@ -2133,7 +2135,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe's screenshot goes to an absolute path in a scratch folder: `ui.screenshot("x.png")` is written relative to
   the folder the probe ran in, and two run from the repository root were committed with the next `git add -A`
   (`.gitignore` now keeps root PNGs out), then a probe's JSON the same way: `check_boundary.py` fails on any file in
-  the root that isn't one of its files (`ROOT_FILES`). Read `git status` before staging everything.
+  the root that isn't one of its files (`ROOT_FILES`). Read `git status` before staging everything. A tool's own
+  output goes to the temporary folder too: `yc_doc_fuzz --verbose` wrote its Excel copy where it ran, and it reached a
+  pull request (doc_fuzz writes it to %TEMP% now).
 - Git Bash turns an argument that starts with `//` into a path (`/`): a patch script given `// ---- marker` as an
   argument matched one character late and cut a slash off the file. Put markers inside the script, or start
   them with something else.

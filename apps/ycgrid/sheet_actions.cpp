@@ -3158,7 +3158,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // keys 2026-12-15, key_diff seed 13101: A3:C3, B3:B4, B3:C4, B6:C6, A6:D6 of a table on A1:D6, and A3:D3, whose
   // =B3*C3 column took D3's new formula throughout; B2:C2 in its first data row gets row totals beside it, as a plain
   // list's cells do). YCGrid wrote row totals in a new column E and grew the table over it
-  if (sub_total && !collect && sh->has_used) {
+  // (not whole rows or columns: a row header clicked in a table took the rule to 16,384 cells, each written as typed,
+  // and YCGrid stood still for half a minute; basics seq685234, from the rule widened the same day)
+  const bool block_lines = (sel.r0 == 0 && int64_t{sel.r1} + 1 >= row_limit) || (sel.c0 == 0 && int64_t{sel.c1} + 1 >= col_limit);
+  if (sub_total && !collect && sh->has_used && !block_lines) {
     // (the block may reach past the table, and hold empty cells: its first cell decides, as B4:B7 over a table on A1:D6
     // writes B7 =SUBTOTAL(109,B5:B6) and D6:E7 the column E beside it too; measured by keys, fixture cases 3469-3495)
     for (const model::Table& tb : *sh->tables) {
