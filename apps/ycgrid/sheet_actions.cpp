@@ -3144,6 +3144,35 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     return edit_cell(av.act_r, av.act_c);
   }
 
+  // a block of filled cells in a table's data under its first row: each cell takes the first cell's proposal, its
+  // column's data above it (=SUBTOTAL(109,B2:B5)), moved to it as a copied formula (B3:C4 gives B4 =SUBTOTAL(109,B3)),
+  // written over what it held, the selection kept (Excel 16, measured by
+  // keys 2026-12-15, key_diff seed 13101: A3:C3, B3:B4, B3:C4, B6:C6, A6:D6 of a table on A1:D6, and A3:D3, whose
+  // =B3*C3 column took D3's new formula throughout; B2:C2 in its first data row gets row totals beside it, as a plain
+  // list's cells do). YCGrid wrote row totals in a new column E and grew the table over it
+  if (sub_total && !collect && sh->has_used) {
+    for (const model::Table& tb : *sh->tables) {
+      const Rect dt = tb.Data();
+      if (!tb.HasData() || !dt.Contains(sel) || sel.r0 <= dt.r0) continue;
+      uint64_t filled = 0;
+      engine::ForEachCellInTiles(sh->values, sel, [&](uint32_t, uint32_t, const model::ValueTile& tile, uint32_t idx) { filled += tile.Occupied(idx) ? 1 : 0; });
+      engine::ForEachCellInTiles(sh->meta, sel, [&](uint32_t rr, uint32_t cc, const model::MetaTile& mt, uint32_t idx) {
+        filled += mt.formula[idx] != 0 && sh->GetValue(rr, cc).IsEmpty() ? 1 : 0;
+      });
+      if (filled < sel.Count()) break;
+      std::vector<std::pair<core::CellPos, std::string>> out;
+      for (uint32_t r = sel.r0; r <= sel.r1; ++r) {
+        for (uint32_t c = sel.c0; c <= sel.c1; ++c) {
+          out.push_back({core::CellPos{r, c}, "=SUBTOTAL(" + std::to_string(sub_total) + "," + ref(dt.r0 + (r - sel.r0), c, r - 1, c) + ")"});
+        }
+      }
+      s.engine->PostUser(TR("AutoSum"), [sheet, out](Document& d) {
+        for (const auto& [at, text] : out) d.SetInput(sheet, at.row, at.col, text);
+      });
+      return;
+    }
+  }
+
   // ---- a range (Excel 16, measured) ----
   const auto& v = s.FocusView().sel;
   // whether a cell of the rectangle answers pred, asked only of the tiles that hold values or formulas: a walk of
