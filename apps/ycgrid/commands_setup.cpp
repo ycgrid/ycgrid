@@ -1248,16 +1248,25 @@ void RegisterCommands(AppState& s) {
   // every area of the selection (Ctrl+selected rows too); Unhide shows the hidden ones inside the selection
   // every row (column) hidden, by whole columns (rows) selected: the selection is the active cell, as Excel leaves it
   // (measured by keys 2026-12-05: Ctrl+9 over A:C with C2 active selects C2; key_diff seeds 7905, 7908)
+  // hiding the lines leaves none shown: the selection becomes the active cell (Excel 16, measured by keys). Every area
+  // together counts, with the lines already hidden between them: 4:1048576,H2:XFD3,A2:E3,1:1 with Ctrl+9 is A1
+  // (key_diff seed 12301), where one area of every line was asked
   auto collapse_if_all = [&s](const std::vector<Rect>& areas, bool rows) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    for (const Rect& r : areas) {
-      if (rows ? (r.r0 == 0 && r.r1 >= sh->row_limit - 1) : (r.c0 == 0 && r.c1 >= sh->col_limit - 1)) {
-        auto& v = s.FocusView();
-        render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
-        return;
-      }
+    const int64_t limit = rows ? sh->row_limit : sh->col_limit;
+    const model::DimIndex& dims = rows ? *sh->rows : *sh->cols;
+    std::vector<std::pair<int64_t, int64_t>> spans;
+    for (const Rect& r : areas) spans.emplace_back(rows ? r.r0 : r.c0, std::min<int64_t>(rows ? r.r1 : r.c1, limit - 1));
+    std::sort(spans.begin(), spans.end());
+    int64_t next = 0;  // the first line not known to end hidden
+    for (const auto& [a, b] : spans) {
+      if (a > next && dims.NextVisible(next, +1, limit) >= 0 && dims.NextVisible(next, +1, limit) < a) return;  // a shown line between
+      next = std::max(next, b + 1);
     }
+    if (next < limit && dims.NextVisible(next, +1, limit) >= 0) return;
+    auto& v = s.FocusView();
+    render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
   };
   add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);
