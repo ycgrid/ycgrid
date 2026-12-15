@@ -2454,9 +2454,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
       Rect r;
-      // the object model's UsedRange leaves out the blank cells a fill wrote (Excel 16, measured 2026-12-15, macro_diff
-      // seed 607), which the commands' used range counts
-      return s && engine::UsedArea(*s, &r, /*records=*/false) ? rect4(r) : MV::Nil();
+      // the object model's UsedRange leaves out the blank cells a fill wrote, and drops their record: the last cell
+      // after it is the data's (Excel 16, measured 2026-12-15, macro_diff seed 607: xlCellTypeLastCell G6 before
+      // UsedRange is read, D6 after). Kept, a record outlived the rows data_diff deleted between its cases and the
+      // regions of later cases reached it (the daily check of 2026-12-16, shards 6 and 7)
+      if (!s) return MV::Nil();
+      const bool any = engine::UsedArea(*s, &r, /*records=*/false);
+      if (s->has_fill_record) d.DropFillRecord(sheet);
+      return any ? rect4(r) : MV::Nil();
     });
   }
   if (m == "sheet.has_merges") {

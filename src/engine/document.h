@@ -570,6 +570,8 @@ class Document : public formula::SheetResolver {
   // ---- Tables (document_table.cpp) ----
   // creates a table (ListObject) over rect; without headers a header row is inserted above. Returns its id (0 = failed)
   uint32_t AddTable(uint32_t sheet, const Rect& rect, bool has_headers, const std::string& style, std::string* error = nullptr);
+  // the record of the blank cells a fill wrote (Sheet::fill_record) goes, as when Excel's UsedRange is read
+  void DropFillRecord(uint32_t sheet);
   // above_totals (ListObject.Resize): a range that ends above the totals row is the headers and the data, the totals go
   // under it; otherwise the range is the whole table, its totals row the last
   bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr, bool above_totals = false);

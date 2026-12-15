@@ -649,15 +649,7 @@ class Parser {
           // a cell called (=ROW3(), =A1()) calls the cell's value, as a LAMBDA is called: Excel 16 shows #REF!, as no cell
           // holds a LAMBDA (measured through Range.Formula 2026-12-15, key_diff seed 10801: =ROW3() and =B2(1) are #REF!,
           // =XFE1() past the last column #NAME?, =LOG10(100) 2); YCGrid called an unknown function ROW3
-          Node called;
-          if (!t.spill && FindFunction(Upper(t.text)) < 0 && IdentRef(t.text, -1, &called)) {
-            Node f = CallOn(std::move(called));
-            while (Peek().t == TT::LParen) f = CallOn(std::move(f));
-            return f;
-          }
-          Node f = Call(t);
-          while (Peek().t == TT::LParen) f = CallOn(std::move(f));  // LAMBDA(x,x+1)(5)
-          return f;
+          return CallAfterName(t);
         }
         const std::string up = Upper(t.text);
         if (up == "TRUE" || up == "FALSE") {
@@ -953,6 +945,24 @@ class Parser {
       }
     }
     return n;
+  }
+
+  // a name called: a function, or a cell called as one (=ROW3(), =B2(1): the call on its reference). Kept out of the
+  // recursive frame: its Nodes and the upper-cased name, written inline, ran a debug build's 100 parentheses past the
+  // stack budget (the daily check of 2026-12-16)
+#ifdef _MSC_VER
+  __declspec(noinline)
+#endif
+  Node CallAfterName(const Tok& t) {
+    Node called;
+    if (!t.spill && FindFunction(Upper(t.text)) < 0 && IdentRef(t.text, -1, &called)) {
+      Node f = CallOn(std::move(called));
+      while (Peek().t == TT::LParen) f = CallOn(std::move(f));
+      return f;
+    }
+    Node f = Call(t);
+    while (Peek().t == TT::LParen) f = CallOn(std::move(f));  // LAMBDA(x,x+1)(5)
+    return f;
   }
 
   // a union's operands are references; kept out of the recursive frame, whose size bounds the nesting a parse takes
