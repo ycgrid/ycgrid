@@ -3339,6 +3339,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     return -1;
   };
   auto col_total = [&](uint32_t c, uint32_t r0, uint32_t r1) { return call(ref(r0, c, r1, c)); };
+  // a column of totals alone (row totals beside the list, a =SUM(D:D)) gets its total under it like a column of numbers
+  // (Excel 16, measured by keys 2026-12-15, key_diff seed 13201: E2:E6 of =SUM(B2:D2) under rows 1:7 selected is
+  // =SUM(E2:E6) in E7, one =SUM(B5:D5) in E5 too); YCGrid left the column without a total
+  auto counts = [&](uint32_t r, uint32_t c) { return numeric(r, c) || is_total(r, c); };
   auto row_total = [&](uint32_t r, uint32_t c0, uint32_t c1) { return call(ref(r, c0, r, c1)); };
   std::vector<std::pair<core::CellPos, std::string>> out;
   Rect grown = a;
@@ -3356,7 +3360,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   uint32_t data_last_r = a.r0, data_last_c = a.c0;
   if (whole_cols || whole_rows) {
     engine::ForEachValueRowMajor(*sh, Rect{a.r0, a.c0, std::min(a.r1, used_r1), std::min(a.c1, used_c1)}, [&](uint32_t r, uint32_t c, const core::Value&) {
-      if (!is_total(r, c)) data_last_r = std::max(data_last_r, r), data_last_c = std::max(data_last_c, c);
+      // (the totals in the sheet's last row or column are a former AutoSum's; other totals are the data's, a column of
+      // row totals beside the list among them: Excel 16 totals it, measured by keys 2026-12-15, key_diff seed 13201)
+      const bool edge = int64_t{r} + 1 >= row_limit || int64_t{c} + 1 >= col_limit;
+      if (!is_total(r, c) || !edge) data_last_r = std::max(data_last_r, r), data_last_c = std::max(data_last_c, c);
       return true;
     });
   }
@@ -3369,7 +3376,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     if (tr >= 0) {
       const uint32_t sr1 = last_row_in ? a.r1 - 1 : a.r1;
       for (uint32_t c = a.c0; c <= data_c1; ++c) {
-        if (c != a.c0 && !col_any(c, a.r0, sr1, numeric)) continue;  // a column without a number: no total (measured)
+        if (c != a.c0 && !col_any(c, a.r0, sr1, counts)) continue;  // a column without a number: no total (measured)
         out.push_back({core::CellPos{static_cast<uint32_t>(tr), c}, col_total(c, a.r0, sr1)});
       }
       if (!last_row_in) grown.r1 = a.r1 + 1;
@@ -3391,7 +3398,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     if (const int64_t tr = free_row(int64_t{a.r1} + 1); tr >= 0) {
       for (uint32_t c = a.c0; c <= cols_to(a.c1); ++c) {
         // no total under a column without a number (Excel 16, measured by keys: A1:F6 with E empty and 7 in F3 gets none in E7)
-        if (c != a.c0 && !col_any(c, a.r0, a.r1, numeric)) continue;
+        if (c != a.c0 && !col_any(c, a.r0, a.r1, counts)) continue;
         out.push_back({core::CellPos{static_cast<uint32_t>(tr), c}, col_total(c, a.r0, a.r1)});
       }
       grown.r1 = a.r1 + 1;
