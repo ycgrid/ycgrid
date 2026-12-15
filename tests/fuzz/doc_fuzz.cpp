@@ -193,10 +193,13 @@ std::string CellsDump(const model::Workbook& wb) {
       }
       // what the copy keeps of the format a cell shows (its own, its row's or its column's)
       const model::Style& st = engine::StyleOf(wb, s, r, c);
+      // a theme color as the color it is: an .xlsx copy writes it as that RGB (it carries no theme part), so a table's
+      // look pasted outside it compared fe040000 with ff4472c4 once the table had gone (random round 2402190)
+      auto shown = [&](uint32_t col) { return model::IsThemeColor(col) ? model::ResolveColor(col, *wb.theme) : col; };
       char fmt[160];
       std::snprintf(fmt, sizeof(fmt), "%s%s%s%s h%d v%d fill %08x color %08x border %d%d%d%d",
                     st.bold ? "b" : "", st.italic ? "i" : "", st.strike ? "s" : "", st.wrap ? "w" : "",
-                    static_cast<int>(st.halign), static_cast<int>(st.valign), st.fill_color, st.font_color,
+                    static_cast<int>(st.halign), static_cast<int>(st.valign), shown(st.fill_color), shown(st.font_color),
                     static_cast<int>(st.border[model::kLeft].style), static_cast<int>(st.border[model::kTop].style),
                     static_cast<int>(st.border[model::kRight].style), static_cast<int>(st.border[model::kBottom].style));
       out += "  " + yc::core::CellA1(r, c) + "\t" + input + "\t" + val + "\t[" + wb.styles->NumberFormat(st) + "] " + fmt + "\n";

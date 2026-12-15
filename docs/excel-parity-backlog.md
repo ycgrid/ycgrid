@@ -506,6 +506,19 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Guessing a bubble chart's series from a selection the way Excel 16 does (decided 2026-12-15, data_diff seeds 1401 to
+  1801): its guess changes with the block's shape and labels without a rule that fits them (4x4 blocks went by columns
+  with their labels as values in one case and by rows in another; one row of four values became two series of a
+  value and a size). YCGrid takes X from the first column, then each series' values and sizes from the next two, the
+  layout Excel documents for bubble data; Select Data sets any other.
+- DataSeries by weekdays with a Stop value stopping where Excel 16 does (decided 2026-12-15, data_diff seed 1501): Excel's
+  count isn't monotonic in the Stop value (from 8:30 by 7, Stop 20 writes two values and Stop 21 one). YCGrid writes
+  every value up to the Stop.
+- Range.Sort over a subtotaled list from a key cell on a total row (decided 2026-12-15, macro_diff seed 606): Excel 16
+  takes the totals away, the key's row with them, and sorts nothing. YCGrid sorts the list by the key's column.
+- CreateNames with some of Top, Left, Bottom, Right left out (decided 2026-12-15, macro_diff seed 622): Excel 16 guesses
+  each one left out from its edge's text. YCGrid guesses when all four are left out and takes the others as False;
+  recorded macros pass all four.
 - A table over all of an AutoFilter list's header row but fewer of its rows, or starting a row above it (decided 2026-12-13,
   feature walk f1-26): Excel refused both in the walk, while a measurement over a filter set on whole rows took such a
   table over (`test_fuzz_found.cpp`). YCGrid keeps the measured rule (a table over part of the list's columns is
