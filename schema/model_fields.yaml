@@ -66,6 +66,8 @@ saved:
   Sheet.view: ycg  # its zoom, gridlines and headings are the window's (layout_json)
   Sheet.has_used: transient worked out again from the cells (ComputeUsedRange)
   Sheet.used: transient worked out again from the cells (ComputeUsedRange)
+  Sheet.fill_record: transient Excel drops the record of the blank cells a fill wrote when the file is saved
+  Sheet.has_fill_record: transient with fill_record
   Workbook.sheets: ycg
   Workbook.next_sheet_id: ycg
   Workbook.next_object_id: ycg
@@ -280,6 +282,7 @@ references:
   Sheet.name: none the sheet's name
   Sheet.code_name: none the sheet's code name
   Sheet.used: none worked out from the cells
+  Sheet.fill_record: none a record of cells a fill wrote, for the used range; nothing names it
   Slicer.name: none the slicer's name
   Slicer.caption: none text
   Slicer.pivot: none a PivotTable's name

@@ -443,7 +443,7 @@ bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::She
   return false;
 }
 
-bool UsedArea(const model::Sheet& s, core::Rect* out) {
+bool UsedArea(const model::Sheet& s, core::Rect* out, bool records) {
   bool any = false;
   core::Rect r;
   auto add = [&](const core::Rect& x) {
@@ -475,6 +475,7 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
     if (m.c0 == 0 && int64_t{m.c1} + 1 >= s.col_limit) u.c1 = u.c0;
     add(u);
   }
+  if (records && s.has_fill_record) add(s.fill_record);
   // rows of a height of their own (hidden ones too) are used, on a sheet without cells column A of them (Excel 16,
   // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
   int64_t sized0 = -1, sized1 = -1;

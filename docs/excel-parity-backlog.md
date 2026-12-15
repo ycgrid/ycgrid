@@ -392,6 +392,15 @@ These are not differences to fix; they stay:
   names the cells for six seconds (a click opens the log). A box over the sheet at every touch of a locked cell
   stopped the work of people at a screen built to be used, not edited. A cell in a range that asks for a password
   still opens Unlock Range, since that is a question to answer, and Python still gets its error.
+- A new workbook takes the Office theme of Excel 2013 to 2021 (accent 1 #4472C4, Calibri), so a table's or a style's
+  theme colors are those; Excel 16 builds since 2023 start from the Office 2023 theme (#156082, Aptos), and a table
+  converted to a range there keeps #156082 where YCGrid keeps #4472C4 (measured 2026-12-15, macro_diff seeds 604,
+  606). The Office 2023 theme is in Page Layout > Themes for a workbook that wants it.
+- A fill left or up (`FillLeft`, `FillUp`, AutoFill) moves each cell's references by that cell's own offset. Excel 16
+  does so from a formula written alone, but from one it keeps as a shared formula (a block written at once, or filled)
+  a reference that leaves the sheet in one cell of the line is #REF! in every cell: `=B2*2` in E2 of E2:E6 filled left
+  over C2:E2 gives D2 `=#REF!*2`, where alone it gives `=A2*2` (measured 2026-12-15, macro_diff seed 607). Excel's
+  result depends on how the source was written, which nothing on the screen shows.
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
 

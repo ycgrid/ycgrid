@@ -429,7 +429,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe reads the cells it set: a layout written past the rows it reads (B10:C11 read through a grid of seven rows)
   comes back empty, which looks like Excel clearing it. A test written from such a reading said Merge clears the
   lines between merged cells, where Excel 16 gives every cell the first cell's right and bottom lines (measured
-  2026-12-06): measure a rule in the cells the probe reads, and print what it wrote beside what it read.
+  2026-12-06): measure a rule in the cells the probe reads, and print what it wrote beside what it read. And it reads
+  them where the operation left them: Remove All deleted four total rows above a group made by hand, f8-36 read row 21
+  where nothing was left and wrote that Remove All clears every row group, where Excel 16 keeps those outside the list
+  (macro_diff seed 610).
 - A value a cell holds is checked as the value, never written out and read back: the validation of a held 8:30
   went through its 15-digit General text, read back as another number, and Circle Invalid Data circled a time that
   is in its list (`ValidateInput`'s `held`).
@@ -1595,7 +1598,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   be worked out from what is hidden: a group hidden under a closed outer group looks the same whether it was open or
   closed. Expanding the grand total's group left every subtotal closed, since YCGrid read "hidden" as "closed";
   `DimIndex::IsCollapsed` keeps it on the summary line. Measure the sequence (close, close the outer, open the outer),
-  not only one click.
+  not only one click. Nor is every hidden row a closed group: a row hidden by hand outside the outline (level 0) closes none,
+  and a sort over a subtotaled list whose header row was hidden sorted nothing (macro_diff seed 606).
 - A paste replaces what the cells under it hold beside their contents (fonts inside the text, hyperlinks): a clip
   built by hand from a `Copy` (a sort's lines, Remove Duplicates' kept rows, AutoFill's one cell) carries the copied
   cells' `rich` and `links` too, or the paste erases them. A sort lost every rich text that way, and a cell's link

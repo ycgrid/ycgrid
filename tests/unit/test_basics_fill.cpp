@@ -1153,6 +1153,12 @@ TEST_CASE("Ctrl+D of a blank cell leaves a record in the cells it fills (key_dif
   REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
   CHECK(u.c0 == 0);
   CHECK(t.d.S(sh)->IsEmptyCell(5, 0));
+  // the object model's UsedRange leaves the record out, and the cells keep no format of their own (Excel 16, measured
+  // 2026-12-15, macro_diff seed 607: Range("F2").FillDown() under A1:E6 leaves UsedRange A1:E6, the last cell F6)
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u, /*records=*/false));
+  CHECK(u.c0 == 1);
+  CHECK(t.d.S(sh)->GetStyle(5, 0) == 0);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).col == 4);
   t.d.Undo();
   REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
   CHECK(u.c0 == 1);

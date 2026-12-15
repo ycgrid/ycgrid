@@ -617,6 +617,29 @@ TEST_CASE("feature walk f8-29: a list with subtotals has subtotal rows, one with
   CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 3, 1}));  // the first group and its total
 }
 
+TEST_CASE("macro_diff seed 606: a sort over a subtotaled list whose header row is hidden by hand takes the totals away and sorts (Excel 16, measured 2026-12-15)") {
+  yctest::Doc t;
+  const char* rows[6][2] = {{"h1", "h2"}, {"b", "3"}, {"a", "1"}, {"c", "2"}, {"a", "5"}, {"d", "4"}};
+  for (int r = 0; r < 6; ++r) {
+    t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]);
+    t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(t.sheet(), Rect{0, 0, 5, 1}, 1, 3, {1}, true, false, true, &err));
+  REQUIRE(t.T("A12") == "Grand Count");
+  t.d.HideRows(t.sheet(), 0, 0, true);  // row 1, the header, hidden by hand (outline level 0)
+  t.d.Sort(t.sheet(), Rect{0, 0, 11, 1}, {yc::engine::SortKey{0, true}}, false, true, false, false);
+  // the totals go; the hidden header stays where it is, the shown rows are sorted descending
+  CHECK(t.T("A1") == "h1");
+  CHECK(t.T("A2") == "d");
+  CHECK(t.T("A3") == "c");
+  CHECK(t.T("A4") == "b");
+  CHECK(t.T("A5") == "a");
+  CHECK(t.T("A6") == "a");
+  CHECK(t.T("A7").empty());
+  CHECK(t.T("A12").empty());
+}
+
 TEST_CASE("feature walk f9-50: cells cut without a rule onto cells with one leave the destination's rules (Excel 16, measured 2026-12-10)") {
   auto setup = [](yctest::Doc& t) {
     yc::model::DvRule v;
@@ -754,8 +777,8 @@ TEST_CASE("feature walk f1-27: Subtotal over a list whose filter hides every row
   CHECK(t.V("A9").IsEmpty());
 }
 
-TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column groups, Remove All its row groups too") {
-  // Excel 16 (measured 2026-12-10)
+TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column groups, Remove All the list's row groups") {
+  // Excel 16 (measured 2026-12-10; the rows outside the list measured again 2026-12-15, macro_diff seed 610)
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   const char* rows[6][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "5"}, {"a", "2", "4"}, {"b", "3", "3"}, {"b", "4", "2"}, {"c", "5", "1"}};
@@ -768,10 +791,50 @@ TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column 
   REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
   CHECK(t.d.S(sh)->cols->Level(1) == 0);
   t.d.GroupOutline(sh, false, 4, 5, true);  // E:F
-  t.d.GroupOutline(sh, true, 20, 21, true);  // rows 21:22, made by hand
-  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) > 0);
+  t.d.GroupOutline(sh, true, 20, 21, true);  // rows 21:22, made by hand, outside the list A1:C10
+  t.d.GroupOutline(sh, true, 1, 2, true);  // rows 2:3, inside it
+  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) == 4);
   CHECK(t.d.S(sh)->cols->Level(4) == 0);
-  CHECK(t.d.S(sh)->rows->Level(20) == 0);
+  CHECK(t.d.S(sh)->rows->Level(1) == 0);  // the list's own rows lose their groups
+  CHECK(t.d.S(sh)->rows->Level(2) == 0);
+  CHECK(t.d.S(sh)->rows->Level(16) == 1);  // rows 21:22, up four rows to 17:18, keep theirs
+  CHECK(t.d.S(sh)->rows->Level(17) == 1);
+  CHECK(t.d.S(sh)->rows->Level(18) == 0);
+}
+
+TEST_CASE("macro_diff seed 610: Remove All keeps a group across the list's end outside it, and another list's subtotals") {
+  // Excel 16, measured 2026-12-15: rows 9:12 grouped under a subtotaled A1:C10 keep 11:12 (now 7:8); a second list's
+  // subtotals under the first keep their outline
+  const char* rows[6][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "5"}, {"a", "2", "4"}, {"b", "3", "3"}, {"b", "4", "2"}, {"c", "5", "1"}};
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
+  t.d.GroupOutline(sh, true, 8, 11, true);  // rows 9:12
+  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) == 4);
+  CHECK(t.d.S(sh)->rows->Level(5) == 0);
+  CHECK(t.d.S(sh)->rows->Level(6) == 1);
+  CHECK(t.d.S(sh)->rows->Level(7) == 1);
+  CHECK(t.d.S(sh)->rows->Level(8) == 0);
+  // a second list under the first, subtotaled too
+  yctest::Doc u;
+  const uint32_t sh2 = u.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) u.d.SetInput(sh2, r, c, rows[r][c]);
+  }
+  u.d.SetInput(sh2, 7, 0, "k");
+  u.d.SetInput(sh2, 7, 1, "v");
+  u.d.SetInput(sh2, 8, 0, "q");
+  u.d.SetInput(sh2, 8, 1, "1");
+  REQUIRE(u.d.Subtotal(sh2, Rect{7, 0, 8, 1}, 0, 9, {1}, true, false, true, &err));
+  const int second = u.d.S(sh2)->rows->Level(8);
+  REQUIRE(second > 0);
+  REQUIRE(u.d.Subtotal(sh2, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
+  REQUIRE(u.d.RemoveSubtotal(sh2, Rect{0, 0, 9, 2}) == 4);
+  CHECK(u.d.S(sh2)->rows->Level(8) == second);
 }
 
 TEST_CASE("feature walk f8-19: a nested subtotal by another column keeps one grand total, another function adds its own") {
