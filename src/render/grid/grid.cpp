@@ -3168,15 +3168,36 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // dragged keeps its kind of reference
     // (one added by Ctrl+click is plain A1, in a table too: Excel 16, measured by clicks 2026-12-01)
     if (whole == 0 && !edit.box_drag && edit.comma_at < 0 && opt.point_text) {
-      if (std::string t = opt.point_text(sheet.id, rr); !t.empty()) ref = std::move(t);
+      if (std::string t = opt.point_text(sheet.id, rr); !t.empty()) {
+        if (t.find('[') != std::string::npos) edit.point_plain = ref, edit.point_struct = t;
+        ref = std::move(t);
+      }
     }
     // Ctrl+click's comma: the edit box writes back its own text the frame the click takes its focus, dropping the
     // comma (and the reference) put in that frame; the drag goes on from the text with the comma again
     if (edit.comma_at >= 0 && edit.comma_at <= static_cast<int>(edit.text.size())) {
-      if (edit.comma_at == static_cast<int>(edit.text.size()) || edit.text[static_cast<size_t>(edit.comma_at)] != ',') {
-        edit.text.insert(static_cast<size_t>(edit.comma_at), ",");
+      // the table's cell pointed at before the Ctrl+click is plain A1 too: =SUM( B3, Ctrl+click D5 from F3 beside a
+      // table is =SUM(B3,D5), where B3 alone is =SUM(Table1[@Qty]) (Excel 16, measured by keys and clicks 2026-12-15,
+      // key_diff seed 13501, 25 cases)
+      // (comma_at stays where the comma was put in the box's own text, which the box may write back in the click's frame:
+      // the plain text is put in again whenever the table's text is found there, and the comma goes after either)
+      int pos = edit.comma_at;
+      if (!edit.point_struct.empty()) {
+        const int ps = edit.comma_at - static_cast<int>(edit.point_struct.size());
+        const int moved = static_cast<int>(edit.point_plain.size()) - static_cast<int>(edit.point_struct.size());
+        if (ps >= 0 && edit.text.compare(static_cast<size_t>(ps), edit.point_struct.size(), edit.point_struct) == 0) {
+          edit.text.replace(static_cast<size_t>(ps), edit.point_struct.size(), edit.point_plain);
+          pos += moved;
+        } else if (ps >= 0 && pos + moved <= static_cast<int>(edit.text.size()) &&
+                   edit.text.compare(static_cast<size_t>(ps), edit.point_plain.size(), edit.point_plain) == 0) {
+          pos += moved;
+        }
+        pos = std::clamp(pos, 0, static_cast<int>(edit.text.size()));
       }
-      edit.ref_begin = std::max(edit.ref_begin, edit.comma_at + 1);
+      if (pos == static_cast<int>(edit.text.size()) || edit.text[static_cast<size_t>(pos)] != ',') {
+        edit.text.insert(static_cast<size_t>(pos), ",");
+      }
+      edit.ref_begin = std::max(edit.ref_begin, pos + 1);
       edit.ref_end = std::max(edit.ref_end, edit.ref_begin);
     }
     if (edit.ref_begin < 0) {
@@ -3303,7 +3324,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   }
   if (edit.ref_dragging && !edit.active) edit.ref_dragging = false;
   if (!edit.active || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-    if (!pointed_now) edit.comma_at = -1;  // the Ctrl+click is over
+    if (!pointed_now && edit.comma_at >= 0) edit.comma_at = -1, edit.point_struct.clear();  // the Ctrl+click is over
   }
   if (edit.ref_dragging && !pointed_now && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     uint32_t r, c;
