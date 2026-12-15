@@ -135,6 +135,9 @@ struct EditState {
   bool r1c1 = false;                 // the text uses R1C1 references (File -> Options)
   bool ref_dragging = false;
   int comma_at = -1;  // Ctrl+click while pointing: where its comma is, kept until the mouse is released
+  // the last table reference pointing wrote (Table1[@Qty]) and its plain A1 text: a Ctrl+click after it makes it A1
+  std::string point_struct, point_plain;
+  int point_struct_at = -1;
   uint32_t ref_r0 = 0, ref_c0 = 0;
   int ref_header = 0, ref_header_end = -1;  // the last header reference pointed (1 columns, 2 rows) and where its text ends
   int ref_whole = 0;  // the reference being pointed is whole columns (1) or whole rows (2): a header click or drag
