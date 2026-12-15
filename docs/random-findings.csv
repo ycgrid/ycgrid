@@ -1764,3 +1764,9 @@ b stayed a)",tests/test_excel_keys.py
 2026-12-15,macro_diff,620,real,wrong-result,fixed,"ListColumns(1).Delete() on a table of one column raised in YCGrid (The table column can't be changed); Excel 16 deletes its cells, the cells beside it move left and the table goes",unit:macro_diff seed 620
 2026-12-15,macro_diff,620,tool,none,kept,"30 cases (lists): besides the table column, rows inserted past the sheet's end (kept on purpose) and a merged cell across a list before AutoFilter (open, seed 608)",
 2026-12-15,key_diff,13601,tool,none,kept,"80 cases: one differs, an Excel box (escaped)",
+2026-12-15,data_diff,1701,real,wrong-result,fixed,"Delete Sheet Columns over B2,D4 on a list whose filter hides row 2: Excel 16 deletes column D alone (an area wholly in filtered-out rows is no column a person sees; A2,D2, nothing shown, deletes both), YCGrid deleted B and D (20 cases measured through ExecuteMso)",data:excel_data_measured_2.json cmd SheetColumnsDelete
+2026-12-15,data_diff,1701,tool,none,kept,"27 sections x 60 cases: 21 match; entry, find, table (08:30) and one cmd (the Normal style of inserted columns) regional, flash a probe limit, chart the series guesses (open)",
+2026-12-15,macro_diff,621,tool,none,kept,"30 cases (cells): no difference",
+2026-12-15,macro_diff,622,real,wrong-result,open,"CreateNames with some of Top, Left, Bottom, Right left out: Excel 16 guesses each one left out from the text in that edge (Top=True over a list with text in column A also makes the row names, and with text only in the last column the Right ones), YCGrid guesses only when all four are left out. Low (recorded macros pass all four)",
+2026-12-15,macro_diff,622,real,wrong-result,open,"D:E merged whole, a table and rows added, then AutoFilter: Excel 16 filters $A$1:$D$6, YCGrid $A:$D. Low (a merge across whole columns); a merged cell across the list before AutoFilter as in seed 608",
+2026-12-15,key_diff,13701,tool,none,kept,"80 cases: no difference",

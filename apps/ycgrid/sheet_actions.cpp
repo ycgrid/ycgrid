@@ -2635,6 +2635,14 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
     if (!shown.empty()) order = std::move(shown);
   }
   if (!insert && what == 2 && sh && engine::FilterHidesRows(*sh)) {
+    // an area whose rows the filter hides all is no column a person sees: B2,D4 with row 2 filtered out deletes column D
+    // alone, A2,D2 (nothing shown) both (Excel 16, measured through ExecuteMso 2026-12-15, data_diff seed 1701)
+    std::vector<Rect> seen;
+    for (const Rect& x : order) {
+      const int64_t last = std::min<int64_t>(x.r1, int64_t{sh->row_limit} - 1);
+      if (sh->rows->NextVisible(x.r0, 1, last + 1) >= 0) seen.push_back(x);
+    }
+    if (!seen.empty()) order = std::move(seen);
     std::vector<Rect> shown;
     for (const Rect& x : order) {
       uint32_t from = x.c0;
