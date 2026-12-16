@@ -274,6 +274,9 @@ const formula::NumberFormat& FormatFor(const model::StyleTable& table, uint32_t 
     g_fmt.owner = owner;
     g_fmt.by_id.clear();
   }
+  // an id the table doesn't hold shows General, never grows the cache to it: a style a paste had read from past its
+  // copy's end held one of a billion, and each frame grew the cache to it and cleared it again (basics seq698902)
+  if (numfmt >= table.StrCount()) numfmt = 0;
   if (numfmt >= g_fmt.by_id.size()) g_fmt.by_id.resize(numfmt + 1);
   auto& p = g_fmt.by_id[numfmt];
   if (!p) p = formula::CompileFormat(numfmt ? table.Str(numfmt) : std::string("General"));

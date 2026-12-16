@@ -501,7 +501,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `SameLine(x)` inside `BeginGroup` counts from the group's start, not the window's: label / box rows that must line
   up are laid out without groups.
 - A failed ImGui check (`IM_ASSERT`) only prints in a release build and stops a debug build: tests read
-  `ui.state()["imgui_asserts"]` (ui_sweep fails a command or dialog that raises it); never move the cursor
+  `ui.state()["imgui_asserts"]` (ui_sweep fails a command or dialog that raises it), and `imgui_assert_last` /
+  `imgui_assert_stack` say which check and from where (`scripts\dump_stack.py --offsets`): a hidden instance's stderr
+  reaches no test. A check that fails one run in ten is a value read from freed or foreign memory until shown
+  otherwise: find where the bad value was stored, not where it was drawn. Never move the cursor
   (`SetCursorScreenPos`) without submitting an item after it, also after the last entry of a menu or list.
 - A text box given the keyboard with `SetKeyboardFocusHere` takes it a frame later and starts with its caret at 0, so
   keys sent right after it opens are lost or land at the start. The cell editor activates its box on the frame it
@@ -1613,6 +1616,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   built by hand from a `Copy` (a sort's lines, Remove Duplicates' kept rows, AutoFill's one cell) carries the copied
   cells' `rich` and `links` too, or the paste erases them. A sort lost every rich text that way, and a cell's link
   stayed when it was emptied, copied over or sorted away (Excel 16 takes it with the cell, measured 2026-11-28).
+  A clip laid out again (`PasteRepeated`'s blocks of tiles) lays out every list kept in the cells' order with them:
+  the table's `look` stayed one cell long under 600 cells, the paste read past its end and stored what it found as
+  styles (a font of 1E-43 points, a number format id of a billion), and the frames that drew them took half a minute
+  (basics seq698902). A reader of such a list checks its size against the cells' (`with_look`).
 - How an operation rewrites the references it touches is measured over a grid of cases and a random set, not over
   the cases a round showed: the cut and paste rule for a range's edges (`MoveEdges`) was written from a few and was
   wrong in 236 of 5,029 cuts over B2:D5. `scripts\measure_excel_moves.py` measures 13,617 cuts and

@@ -846,7 +846,7 @@ class Basics:
         self.last_err = self._last_error_id()
         # 2. ImGui checks
         if st.get("imgui_asserts", 0) != asserts0:
-            self.problem(case, f"ImGui checks failed ({st.get('imgui_asserts', 0) - asserts0})")
+            self.problem(case, f"ImGui checks failed ({st.get('imgui_asserts', 0) - asserts0}): {st.get('imgui_assert_last', '')} stack {st.get('imgui_assert_stack', '')}")
         if st.get("shrinking_windows") or st.get("clipped_windows"):
             self.problem(case, f"windows shrinking / clipped: {st.get('shrinking_windows')} {st.get('clipped_windows')}")
         after = self.dump()
@@ -930,7 +930,8 @@ class Basics:
             self.last_err = self._last_error_id()
         st = self.state()
         if st.get("imgui_asserts", 0) != asserts0:
-            self.problem(case, "ImGui checks failed")
+            self.problem(case, "ImGui checks failed: " + str(st.get("imgui_assert_last", ""))[:300]
+                         + " stack " + str(st.get("imgui_assert_stack", "")))
         end = self.dump()
         steps = st["undo"]["depth"] - depth0
         if steps <= 0 and st["undo"].get("made", 0) == made0:
