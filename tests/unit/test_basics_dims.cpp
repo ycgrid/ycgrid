@@ -1152,10 +1152,19 @@ TEST_CASE("Clear Formats from a cell to the sheet's last cell under formatted co
   u.d.ModifyStyle(s2, yc::core::Rect{0, 2, 1048575, yc::core::kMaxCols - 1}, [](yc::model::Style& x) { x.bold = true; });
   u.Set("E20", "x");
   const uint32_t refused = u.d.protect_blocks();
-  u.d.ClearAll(s2, yc::core::Rect{500000, 2, 1048574, yc::core::kMaxCols - 1});  // not to the end, half a million rows above
+  // (not to the last row nor the last column, half a million rows above)
+  u.d.ClearAll(s2, yc::core::Rect{500000, 2, 1048574, yc::core::kMaxCols - 2});
   CHECK(u.d.protect_blocks() == refused + 1);
   CHECK(u.d.block_too_large());
   CHECK(u.T("E20") == "x");
+  // out to the last column, two columns before it: through the rows' styles (basics seq709815)
+  u.d.ClearAll(s2, yc::core::Rect{500000, 2, 1048574, yc::core::kMaxCols - 1});
+  CHECK(u.d.protect_blocks() == refused + 1);
+  auto ust = [&](uint32_t r, uint32_t c) { return u.d.wb().styles->Get(u.d.S(s2)->GetStyle(r, c)); };
+  CHECK_FALSE(ust(600000, 9000).bold);
+  CHECK(ust(499999, 9000).bold);
+  CHECK(ust(1048575, 9000).bold);
+  CHECK_FALSE(ust(600000, 1).bold);
 }
 
 TEST_CASE("Fill: Ctrl+R across the whole width under conditional formatting keeps the rule's ranges few") {
@@ -1739,4 +1748,73 @@ TEST_CASE("finder f36-3: lines hidden, then grouped, make a closed group; lines 
   // rows 8:9 grouped while shown: open (what hiding lines later does is replayed by tests.test_excel_lines)
   t.d.GroupOutline(sh, true, 7, 8, true);
   CHECK_FALSE(t.d.S(sh)->rows->IsCollapsed(9));
+}
+
+TEST_CASE("doc_fuzz seed 24025040173: Fill Down from row 4 to the last row under inside borders takes the columns' styles") {
+  // inside vertical borders over C5:XFD1048576 give columns C:XFD styles of their own and C4:XFD4 none; Fill Down of
+  // C4:XFD1048576 wrote row 4's style into each cell below it, 17 billion, and ran out of memory
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("D2", "above"));
+  REQUIRE(t.Set("D4", "7"));
+  t.d.Begin("b");
+  t.d.SetBorders(sh, Rect{4, 2, yc::core::kDefaultRows - 1, yc::core::kMaxCols - 1}, yc::engine::BorderPreset::InsideV);
+  t.d.Commit();
+  const auto& styles0 = *t.d.wb().styles;
+  const yc::model::Style d2_before = styles0.Get(t.d.S(sh)->GetStyle(1, 3));
+  const yc::model::Style d4 = styles0.Get(t.d.S(sh)->GetStyle(3, 3));
+  const yc::model::Style d9_before = styles0.Get(t.d.S(sh)->GetStyle(8, 3));
+  REQUIRE_FALSE(d4 == d9_before);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("f");
+  t.d.FillDown(sh, Rect{3, 2, yc::core::kDefaultRows - 1, yc::core::kMaxCols - 1});
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));
+  const auto& styles = *t.d.wb().styles;
+  const auto* s = t.d.S(sh);
+  CHECK(styles.Get(s->GetStyle(8, 3)) == d4);
+  CHECK(styles.Get(s->GetStyle(yc::core::kDefaultRows - 1, yc::core::kMaxCols - 1)) == styles.Get(s->GetStyle(3, yc::core::kMaxCols - 1)));
+  CHECK(styles.Get(s->GetStyle(1, 3)) == d2_before);  // above the fill: as it was
+  CHECK(t.V("D9").AsDouble() == 7);
+  REQUIRE(t.d.Undo());
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(8, 3)) == d9_before);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 3)) == d2_before);
+  CHECK(t.V("D9").IsEmpty());
+}
+
+TEST_CASE("basics seq709815: Clear All out to the last column of a sheet grown past a million rows clears through the rows") {
+  // D5:XFD1048576 struck through (columns D:XFD take the format), rows inserted over it with a value in the last row
+  // (the sheet grows to 2,097,152 rows), then Clear All of D5:XFD1048576: refused as 17 billion cells
+  using yc::core::Rect;
+  constexpr uint32_t kLast = yc::core::kDefaultRows - 1;
+  constexpr uint32_t kXfd = yc::core::kMaxCols - 1;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("XFD1048576", "far"));
+  t.d.Begin("s");
+  t.d.ModifyStyle(sh, Rect{4, 3, kLast, kXfd}, [](yc::model::Style& x) { x.strike = true; });
+  t.d.Commit();
+  t.d.Begin("i");
+  t.d.InsertRows(sh, 4, kLast - 3);
+  t.d.Commit();
+  REQUIRE(t.d.S(sh)->row_limit > yc::core::kDefaultRows);
+  REQUIRE(t.Set("B10", "left"));
+  auto strike = [&](uint32_t r, uint32_t c) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).strike; };
+  const bool far_before = strike(kLast + 100, 5);
+  const bool d10_before = strike(9, 3);
+  const auto t0 = std::chrono::steady_clock::now();
+  const uint32_t refused = t.d.protect_blocks();
+  t.d.Begin("c");
+  t.d.ClearAll(sh, Rect{4, 3, kLast, kXfd}, yc::engine::kSrcUser, true, false);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.d.protect_blocks() == refused);
+  CHECK_FALSE(strike(9, 3));
+  CHECK_FALSE(strike(kLast, kXfd));
+  CHECK(strike(kLast + 100, 5) == far_before);  // past the cleared rows: as it was
+  CHECK(t.T("B10") == "left");
+  CHECK(strike(9, 1) == false);
+  REQUIRE(t.d.Undo());
+  CHECK(strike(9, 3) == d10_before);
 }

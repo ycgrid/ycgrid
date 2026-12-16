@@ -1212,6 +1212,25 @@ TEST_CASE("Replace stops at the first cell its new text makes a formula it can't
   CHECK(u.F("A4") == "=1");
   CHECK(u.T("B1") == "10a");
   CHECK(u.T("D4") == "10");
+  // by columns the range's first cell comes last, by rows first (measured 2026-12-16, data_diff seed 1901: 1000 in A1
+  // and B2, 10a in A3: by columns nothing changes, the Replace stopping at A3 before A1; 10a in C1 instead: by rows A1
+  // changes and B2 doesn't, by columns B2 changes and A1 doesn't)
+  for (const bool by_rows : {false, true}) {
+    INFO(by_rows);
+    yctest::Doc w;
+    w.Set("A1", "1000");
+    w.Set("B2", "1000");
+    w.Set("C1", "10a");
+    w.d.Replace(w.sheet(), R("A1:D5"), "10", "=1", false, false, nullptr, nullptr, by_rows);
+    CHECK(w.F("A1") == (by_rows ? "=100" : "1000"));
+    CHECK(w.F("B2") == (by_rows ? "1000" : "=100"));
+  }
+  yctest::Doc x;
+  x.Set("A1", "1000");
+  x.Set("A3", "10a");
+  x.Set("B2", "1000");
+  CHECK(x.d.Replace(x.sheet(), R("A1:D5"), "10", "=1", false, false, nullptr, nullptr, false) == 0);
+  CHECK(x.F("A1") == "1000");
 }
 
 TEST_CASE("A table keeps the sheet's filter buttons as it grows down, then across") {

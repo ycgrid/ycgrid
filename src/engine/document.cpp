@@ -1619,6 +1619,8 @@ bool Document::RefuseClearFormatsSize(uint32_t sheet, const Rect& rect) {
   if (rc.r0 > rc.r1 || rc.c0 > rc.c1) return false;
   const bool whole_cols = rc.r0 == 0 && rc.r1 == s->row_limit - 1;
   const bool whole_rows = rc.c0 == 0 && rc.c1 == s->col_limit - 1;
+  // a block out to the last column with few columns before it goes through its rows' styles (ClearFormats)
+  if (!whole_cols && !whole_rows && rc.c1 == s->col_limit - 1 && uint64_t{rc.c0} * (uint64_t{rc.r1} - rc.r0 + 1) <= 20'000'000) return false;
   {
     uint64_t cost = 0;
     if (!whole_rows) {
@@ -1699,6 +1701,33 @@ void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats,
     if (t.style[idx]) cells.emplace_back(r, c);
   });
   for (auto [r, c] : cells) s->ShowStyle(r, c, 0);
+  // out to the last column with few columns before it: the rows take the Normal style as theirs, which wins over the
+  // columns' formats, and the cells before the block keep what they show. Cell by cell, Clear All of D5:XFD1048576
+  // under columns D:XFD struck through, on a sheet grown past a million rows, was 17 billion cells and refused (basics
+  // seq709815)
+  const uint64_t rows_cleared_n = uint64_t{rc.r1} - rc.r0 + 1;
+  if (!whole_cols && !whole_rows && rc.c1 == s->col_limit - 1 && uint64_t{rc.c0} * rows_cleared_n <= 20'000'000 &&
+      (any_in(*s->col_styles, rc.c0, rc.c1) || any_in(*s->row_styles, rc.r0, rc.r1))) {
+    if (rc.c0 > 0) NoteFormat(sheet, Rect{rc.r0, 0, rc.r1, rc.c0 - 1});
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> keep;  // row, column, the style it shows now
+    for (uint32_t r = rc.r0; r <= rc.r1; ++r) {
+      const auto ri = s->row_styles->find(r);
+      for (uint32_t c = 0; c < rc.c0; ++c) {
+        if (s->GetOwnStyle(r, c)) continue;
+        uint32_t shown = 0;
+        if (ri != s->row_styles->end()) shown = ri->second;
+        else if (const auto ci = s->col_styles->find(c); ci != s->col_styles->end()) shown = ci->second;
+        if (shown && shown != model::kStyleOwnNormal) keep.emplace_back(r, c, shown);
+      }
+    }
+    auto& m = s->row_styles.mut();
+    m.erase(m.lower_bound(rc.r0), m.upper_bound(rc.r1));
+    if (any_in(*s->col_styles, rc.c0, rc.c1)) {
+      for (uint32_t r = rc.r0; r <= rc.r1; ++r) m.emplace_hint(m.end(), r, model::kStyleOwnNormal);
+    }
+    NoteDims(sheet, true, rc.r0, rc.r1);
+    for (const auto& [r, c, id] : keep) s->SetStyle(r, c, id);
+  } else {
   // a row's formats crossing the columns cleared: those cells take the Normal style as their own
   if (!whole_rows) {
     const uint32_t r_last = whole_cols ? s->row_limit - 1 : rc.r1;
@@ -1733,6 +1762,7 @@ void Document::ClearFormats(uint32_t sheet, const Rect& rect, bool cond_formats,
         for (uint32_t r = rc.r0; r <= rc.r1; ++r) s->ShowStyle(r, it->first, 0);
       }
     }
+  }
   }
   EraseRich(sheet, rc);
   s = M(sheet);

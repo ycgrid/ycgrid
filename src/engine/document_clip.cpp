@@ -1892,6 +1892,32 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
       else lines.erase(at);
     }
   }
+  // a fill down to the last row from a row below the first: the columns take the source cells' styles as theirs and
+  // the cells above keep what they show, as a format of all but a few rows does (ModifyAllButRows). Cell by cell, Fill
+  // Down of C4:XFD1048576 under inside borders over C5:XFD1048576 wrote 17 billion styles and ran out of memory
+  // (doc_fuzz seed 24025040173)
+  const bool to_last_row = vertical && !by_lines && !whole_cols && n > 0 && dest.r1 >= s->row_limit - 1 &&
+                           uint64_t{dest.r1} - dest.r0 + 1 > dest.r0 && uint64_t{dest.r0} * n <= 20'000'000;
+  if (to_last_row) {
+    NoteDims(sheet, false, edge.c0, edge.c0 + n - 1);
+    if (dest.r0 > 0) NoteFormat(sheet, Rect{0, edge.c0, dest.r0 - 1, edge.c0 + n - 1});
+    auto& cols = s->col_styles.mut();
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> keep;  // row, column, the style it shows now
+    for (uint32_t k = 0; k < n; ++k) {
+      const ClipCell& cc = line.cells[k];
+      const uint32_t id = table.Intern(cc.has_style ? cc.style : Style{});
+      const uint32_t c = edge.c0 + k;
+      const auto ci = cols.find(c);
+      const uint32_t old = ci != cols.end() ? ci->second : 0;
+      if (old == id) continue;
+      for (uint32_t r = 0; r < dest.r0; ++r) {
+        if (!s->GetOwnStyle(r, c) && !s->row_styles->count(r)) keep.emplace_back(r, c, old);
+      }
+      if (id) cols[c] = id;
+      else cols.erase(c);
+    }
+    for (const auto& [r, c, st] : keep) s->ShowStyle(r, c, st);
+  }
   if (!by_lines) FillFormatsPastLine(sheet, edge, dest, vertical);
   // each cell is written only where it doesn't show the style already: a cell shows its own style, else its row's,
   // else its column's (a whole sheet in italics with a formula in XFD1048576 wrote 17 billion cells)
@@ -4617,6 +4643,13 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
   // 10 replaced by =1 by columns changed A4 and stopped at B1's 10a; the formulas without a value came last)
   if (by_rows) std::sort(cells.begin(), cells.end());
   else std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.second != b.second ? a.second < b.second : a.first < b.first; });
+  // by columns the range's first cell comes last: Excel 16 starts after it there, and by rows at it (measured
+  // 2026-12-16, data_diff seed 1901: =1 for 10 over A1:D5 by columns with 1000 in A1 and B2 and 10a in A3 changes
+  // nothing, by rows A1 and stops at the 10a after it)
+  if (!by_rows) {
+    const auto first = std::find(cells.begin(), cells.end(), std::pair<uint32_t, uint32_t>{within_in.r0, within_in.c0});
+    if (first != cells.end()) std::rotate(first, first + 1, cells.end());
+  }
   uint32_t count = 0;
   // full-width letters and digits match their half-width forms, as Find's (Excel 16, MatchByte False, measured
   // 2026-12-12, finder f27-6: AAPL replaced in a full-width AAPL)

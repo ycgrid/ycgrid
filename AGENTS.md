@@ -1724,6 +1724,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   fills whole rows from column A (whole columns from row 1) is the line's own style (`row_styles`, `col_styles`),
   not one per cell: Ctrl+R over whole rows whose column A had borders of their own wrote 17 billion cells (basics
   seq283522), as `FillLinesInBulk` now does for those lines.
+  A block out to the sheet's last row (last column) with few lines before it is such lines too, the lines before
+  it keeping what they show cell by cell: Fill Down from row 4 to the last row, and Clear All out to XFD on a sheet
+  grown past a million rows, each wrote or refused 17 billion cells (doc_fuzz seed 24025040173, basics seq709815).
+  Each of the four edges is asked for every operation that writes formats; one done for rows is looked for in
+  columns, and a line's own style pushed past the edge by inserted lines goes as the cells' formats do.
 - What a line copies from its neighbor is copied line-wise when the lines are many: inserted rows take the formats
   of the row above, and under a row whose 16,384 cells each had a border (Outside Borders over the whole sheet)
   the million rows Ctrl+Shift+= inserted took them cell by cell, 17 billion styles and out of memory (basics
