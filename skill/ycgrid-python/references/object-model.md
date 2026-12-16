@@ -76,7 +76,7 @@ proc.terminate()
   this `python\yc` belongs to (`<YCGrid>\python\yc` -> `<YCGrid>\ycgrid.exe`).
 - `yc.ui.ping()`: True when the UI thread answers; it doesn't wait for the engine's queue like `state()` does (which
   shows this connection's writes), so a slow answer is a frozen screen, not a busy engine.
-- `yc.ui.state()` keys: `pid`, `visible`, `file`, `title` (the title bar: `Book1 [Group] - YCGrid` while sheets are grouped), `dialog` (0 = none), `status`, `status_stats` (the selection statistics on the status bar: `Average: 6.5    Count: 3    Sum: 13`), `circular_status` (the status bar's "Circular References: B2", `""` when none), `copy_mode` (copied cells outlined, Excel's CutCopyMode), `interactive`, `operator_mode`,
+- `yc.ui.state()` keys: `pid`, `visible`, `file`, `title` (the title bar: `Book1 [Group] - YCGrid` while sheets are grouped), `dialog` (0 = none), `status`, `status_stats` (the selection statistics on the status bar: `Average: 6.5    Count: 3    Sum: 13`), `circular_status` (the status bar's "Circular References: B2", `""` when none), `copy_mode` (copied cells outlined, Excel's CutCopyMode), `interactive`, `operator_mode`, `click_mode` (Review > Click Mode),
   `imgui_asserts` (ImGui checks that failed; a debug build stops on the first), `imgui_assert_last` / `imgui_assert_stack` (the last one's check and place, and its stack as offsets into ycgrid.exe: `scripts\dump_stack.py --offsets "<offsets>"` names the functions), `table_headings` (the table whose column names the column headings show, its header row scrolled out of view; "" for the letters), `titlebar_clickable` (the title bar areas Windows lets a real mouse click, in `ui.items` coordinates: a button outside them only drags the window), `alarms` (list of text), `dirty`, `undo` / `redo` (`depth`: steps on the list, `label`: the next one; `undo.made`: steps ever made, which grows when the list is at its limit of 100 and the depth stays), `sheets` (list of `id`, `name`, `visible`, `used` (A1 range or ""), `tables`,
   `charts`), `active_sheet`, `active_cell`, `selection`, `active_value`, `active_text`, `edit` (only while a cell is being typed in: `cell`, `text`, `caret`,
   `formula_bar`, `mode` "enter" / "edit"), `bound_tables` (list of
@@ -940,7 +940,9 @@ the Clipboard as a picture), `Range.CheckSpelling()` (the Spelling dialog over t
 `qat(commands=None)` (the Quick Access Toolbar's command ids, read / set), `commands()` (every command: id, label,
 shortcut, toggle, pressed, enabled, `ribbon`: shown as a button on a built-in ribbon tab, `icon`: that button has an
 icon) and `command(id)` (run one, like `CommandBars.ExecuteMso`; False when the command doesn't exist or is
-disabled); `design_mode()` reads Design Mode (`Application.DesignMode` reads and sets it).
+disabled); `design_mode()` reads Design Mode (`Application.DesignMode` reads and sets it); `click_mode(on=None)` reads
+or turns on Click Mode (Review > Click Mode: no fill handle, no dragging cells, no resizing columns or rows with the
+mouse; typing and Python's writes go on; for the session).
 
 **Screenshots to share** [YC]: Home > Share > Screenshot (Ctrl+Shift+S, also on the Quick Access Toolbar and the cell
 and sheet tab menus) copies a picture of the selection (one cell: its table or data region); the arrow takes a table,

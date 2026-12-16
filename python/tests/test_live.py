@@ -1511,6 +1511,51 @@ class UserFlowTest(unittest.TestCase):
         self.keys("k:Escape|w:8")
         self.assertEqual(ui.state()["dialog"], 0)
 
+    def test_click_mode_turns_the_mouse_edits_off_and_python_still_writes(self):
+        # Review > Click Mode, for a screen clicked all day (an option chain's quotes): the fill handle, dragging cells
+        # and resizing columns with the mouse do nothing; clicks select, typing and Python's writes go on
+        from yc import ui
+
+        self.ws.Range("B2:B3").Value = [[1], [2]]
+        width = self.ws.Columns("C").ColumnWidth
+        try:
+            self.assertTrue(ui.click_mode(True))
+            self.assertTrue(ui.state()["click_mode"])
+            self.assertTrue(next(c for c in ui.commands() if c["id"] == "ClickMode")["pressed"])
+            # the fill handle of B2:B3 dragged down two rows
+            self.keys("m:2,2|A:B2|w:2|H:shift|A:B3|h:|w:3")
+            r = ui.cell_rect("B3")
+            x, y, h = int(r[2]) - 1, int(r[3]) - 1, int(r[3] - r[1])
+            self.keys(f"m:{x},{y}|w:2|d:{x},{y},{x},{y + 2 * h + h // 2}|w:4")
+            self.assertIsNone(self.ws.Range("B4").Value, "no fill in click mode")
+            # B2's border dragged two columns right: no move
+            self.keys("A:B2|w:3")
+            r = ui.cell_rect("B2")
+            x, y, w = int(r[0]) + 1, int((r[1] + r[3]) / 2), int(r[2] - r[0])
+            self.keys(f"m:{x},{y}|w:2|d:{x},{y},{x + 2 * w},{y}|w:4")
+            self.assertEqual(self.ws.Range("B2").Value, 1, "no drag and drop in click mode")
+            # column C's right border in the header dragged 40 pixels
+            r = ui.cell_rect("C1")
+            x, y = int(r[2]), int(r[1]) - 8
+            self.keys(f"m:{x},{y}|w:2|d:{x},{y},{x + 40},{y}|w:4")
+            self.assertEqual(self.ws.Columns("C").ColumnWidth, width, "no resizing in click mode")
+            # a click selects, typing and Python write
+            self.keys("m:2,2|A:D5|w:3|t:7|k:Enter|w:4")
+            self.assertEqual(self.ws.Range("D5").Value, 7)
+            self.ws.Range("E5").Value = 8
+            self.assertEqual(self.ws.Range("E5").Value, 8)
+            # the status bar's chip, or the button again, turns it off: the fill handle fills again
+            self.assertFalse(ui.click_mode(False))
+            self.assertFalse(ui.state()["click_mode"])
+            self.keys("m:2,2|A:B2|w:2|H:shift|A:B3|h:|w:3")
+            r = ui.cell_rect("B3")
+            x, y, h = int(r[2]) - 1, int(r[3]) - 1, int(r[3] - r[1])
+            self.keys(f"m:{x},{y}|w:2|d:{x},{y},{x},{y + 2 * h + h // 2}|w:4")
+            self.assertEqual(self.ws.Range("B4").Value, 3, "the fill handle fills once click mode is off")
+        finally:
+            ui.click_mode(False)
+            self.keys("m:2,2")
+
     def test_double_click_on_the_fill_handle_fills_down_beside_the_data(self):
         from yc import ui
 

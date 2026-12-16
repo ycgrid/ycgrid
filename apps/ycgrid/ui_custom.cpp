@@ -455,6 +455,12 @@ void DrawCustomMenuItems(AppState& s, const char* bar) {
 
 io::MV CommandBarRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err) {
   // ---- yc.ui: panes, ribbon display, the Quick Access Toolbar, the command list ----
+  // Click Mode (Review > Click Mode): read, or turned on or off as its button does
+  if (m == "cmdbar.click_mode") {
+    if (p.Has("on") && p.GetBool("on") != s.click_mode) ui::Commands().Execute("ClickMode");
+    ui::RequestRedrawIn(0.0);
+    return io::MV::Bool(s.click_mode);
+  }
   if (m == "cmdbar.pane") {
     const std::string name = p.GetStr("name");
     if (name.empty()) {  // the names and whether each pane shows

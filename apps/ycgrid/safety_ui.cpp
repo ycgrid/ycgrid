@@ -326,7 +326,7 @@ float DrawSafetyStatus(AppState& s, ImDrawList* dl, const ImRect& bar, float lef
   if (!s.snap) return left;
   const bool has_safety = !s.snap->wb.parameters->empty() || !s.snap->wb.safety->kill_macro.empty() || s.snap->wb.safety->start_read_only ||
                           !s.heartbeats.empty() || !s.operator_mode;
-  if (!has_safety) return left;
+  if (!has_safety && !s.click_mode) return left;
   auto chip = [&](const char* text, ImU32 bg, ImU32 fg, const char* tip) -> bool {
     const ImVec2 ts = ImGui::CalcTextSize(text);
     const ImRect r(ImVec2(left, bar.Min.y + S(3)), ImVec2(left + ts.x + S(14), bar.Max.y - S(3)));
@@ -337,6 +337,10 @@ float DrawSafetyStatus(AppState& s, ImDrawList* dl, const ImRect& bar, float lef
     if (hov) ImGui::SetTooltip("%s", tip);
     return hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   };
+  if (s.click_mode && chip(TR("CLICK MODE"), IM_COL32(0x15, 0x65, 0xC0, 255), IM_COL32_WHITE, TR("Click mode: click to turn it off (Review > Click Mode)"))) {
+    ui::Commands().Execute("ClickMode");
+  }
+  if (!has_safety) return left;
   if (chip(s.operator_mode ? TR("OPERATOR") : TR("READ-ONLY"), s.operator_mode ? IM_COL32(0x2E, 0x7D, 0x32, 255) : IM_COL32(0x60, 0x60, 0x60, 255),
            IM_COL32_WHITE, TR("Operator mode: click to switch (Trading > Operator Mode)"))) {
     ui::Commands().Execute("OperatorMode");

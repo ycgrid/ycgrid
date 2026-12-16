@@ -653,9 +653,9 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
   // a protected sheet offers no drags it would refuse (like Excel), and neither does read-only mode (no "There's already
   // data here" question for a move it then refuses); Application.CellDragAndDrop turns drag and drop off
   const model::SheetProtection& prot = *sh->protection;
-  opt.cell_drag_drop = app::Config().cell_drag_and_drop && !prot.on && g_app.operator_mode;
-  opt.resize_cols = !prot.on || prot.format_columns;
-  opt.resize_rows = !prot.on || prot.format_rows;
+  opt.cell_drag_drop = app::Config().cell_drag_and_drop && !prot.on && g_app.operator_mode && !g_app.click_mode;
+  opt.resize_cols = (!prot.on || prot.format_columns) && !g_app.click_mode;
+  opt.resize_rows = (!prot.on || prot.format_rows) && !g_app.click_mode;
   // Protect Sheet's "Select locked cells" / "Select unlocked cells", and Tab between the unlocked cells (Excel)
   app::ProtectionCellRules(*sh, &g_app.snap->wb.styles.get(), &opt.unlocked, &opt.selectable);
   if (sh->chart_sheet) {

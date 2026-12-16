@@ -7,6 +7,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Added
+- Review > Click Mode (`yc.ui.click_mode(True)`): for a screen clicked all day, such as an option chain's T quotes,
+  the fill handle, dragging cells and resizing columns or rows with the mouse are turned off, while clicks, click
+  actions, typing and Python's writes go on (protecting the sheet would stop Python's writes too). The status bar
+  shows `CLICK MODE`; a click on it turns the mode off.
+
 ## 0.15.0 (2026-12-13)
 
 Feature by feature against Excel 16 again: every area people use (tables, filters, sorts, fills, PivotTables, charts,
