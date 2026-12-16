@@ -2819,3 +2819,15 @@ TEST_CASE("doc_fuzz seed 24024800198: a row's format pushed past the last row by
   REQUIRE(lr.ok);
   CHECK(lr.wb.sheets[0]->row_limit == yc::core::kDefaultRows);
 }
+
+TEST_CASE("doc_fuzz seed 24027332673: a number in parentheses before #REF! reads back as the formula written") {
+  // the writer puts the left side of 21:#REF! in parentheses (a bare text before a reference with !), and the parser
+  // took them for the formula's: one text, two formulas, until a save and an open made them one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=(21):#REF!*2"));
+  REQUIRE(t.Set("A2", "=21:#REF!*2"));
+  CHECK(t.F("A1") == "=(21):#REF!*2");
+  CHECK(t.F("A2") == "=(21):#REF!*2");
+  CHECK(t.d.S(sh)->GetFormula(0, 0) == t.d.S(sh)->GetFormula(1, 0));
+}
