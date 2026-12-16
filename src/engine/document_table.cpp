@@ -1372,7 +1372,24 @@ void Document::GrowDeferredTables() {
   Commit();
 }
 
-void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list) {
+void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list_in) {
+  // the cells one action wrote side by side grow the table once: AutoSum over E5:XFD5 under a table noted 16,380
+  // totals, each grew the table on its own with a rebuild of the dependency index, and the step took half a minute
+  // (key case 12761)
+  std::vector<std::pair<uint32_t, Rect>> list = list_in;
+  std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
+    return std::tie(a.first, a.second.r0, a.second.r1, a.second.c0, a.second.c1) < std::tie(b.first, b.second.r0, b.second.r1, b.second.c0, b.second.c1);
+  });
+  std::vector<std::pair<uint32_t, Rect>> merged;
+  for (const auto& [sheet, w] : list) {
+    if (!merged.empty() && merged.back().first == sheet && merged.back().second.r0 == w.r0 && merged.back().second.r1 == w.r1 &&
+        w.c0 <= merged.back().second.c1 + 1) {
+      merged.back().second.c1 = std::max(merged.back().second.c1, w.c1);
+    } else {
+      merged.emplace_back(sheet, w);
+    }
+  }
+  list = std::move(merged);
   Begin(TR("Table AutoExpansion"));
   for (const auto& [sheet, w] : list) {
     // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the

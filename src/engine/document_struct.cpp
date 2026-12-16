@@ -2,6 +2,7 @@
 // document_struct.cpp - insert / delete rows, columns and cells (with formula reference offsets), sheets, defined names
 #include "engine/chart_layout.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "formula/functions.h"
 #include "core/i18n.h"
 #include "core/geometry.h"
@@ -1141,6 +1142,11 @@ void Document::LogShiftOf(const StructOp& op) {
 void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
   Sheet* s = M(sheet);
   if (!s) return;
+  // the last cell from before lines or cells are deleted: Excel 16 keeps it (Ctrl+End) until the used range is
+  // worked out again (UsedRange read, a save), measured by keys 2026-12-17: rows 4:7 or columns B:D of A1:D6 deleted,
+  // Ctrl+End is still D6 (key_diff seed 11801). Kept as the record a fill leaves (Sheet::fill_record)
+  core::Rect last_before{};
+  const bool keep_last = delta < 0 && engine::UsedArea(*s, &last_before);
   {
     StructShift ss;
     ss.seq = ++shift_seq;
@@ -1616,6 +1622,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     }
   }
   if (!skip_cell_moves_) s->ComputeUsedRange();  // DeleteRowRuns works it out once
+  s = M(sheet);
+  if (keep_last && s && last_before.r1 < s->row_limit) {
+    const core::Rect corner = core::Rect::Cell(last_before.r1, last_before.c1);
+    s->fill_record = s->has_fill_record ? s->fill_record.Union(corner) : corner;
+    s->has_fill_record = true;
+    s->Touch(corner.r0, corner.c0);
+  }
 }
 
 namespace {

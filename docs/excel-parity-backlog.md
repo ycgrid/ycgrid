@@ -503,6 +503,12 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- A list's commands over a merge across whole rows or columns (decided 2026-12-17, macro_diff seeds 604, 606, 608, 614,
+  622): a table, an AutoFilter, Subtotal or RemoveDuplicates over a list that `Range("1:2").Merge()`, `Range("4:5").Merge()`,
+  `Range("D:E").Merge()` or a merge across its rows cut through. Excel 16's results there follow no rule the cases fit
+  (the table A1:XFD3 under a merge of rows 1:2, a filter of $A$1:$D$6 beside D:E merged whole, a reference moved
+  to the table's last row by RemoveDuplicates), and nobody keeps a list under a merged cell as wide as the sheet.
+  YCGrid gives each command its usual list.
 - Guessing a bubble chart's series from a selection the way Excel 16 does (decided 2026-12-15, data_diff seeds 1401 to
   1801): its guess changes with the block's shape and labels without a rule that fits them (4x4 blocks went by columns
   with their labels as values in one case and by rows in another; one row of four values became two series of a

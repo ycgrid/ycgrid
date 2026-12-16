@@ -527,6 +527,12 @@ core::CellPos LastCell(const model::Sheet& s) {
   if (int64_t c0 = -1, c1 = -1; model::Sheet::SizedLines(*s.cols, s.col_limit, true, &c0, &c1) && c1 > static_cast<int64_t>(p.col)) {
     p.col = static_cast<uint32_t>(c1);
   }
+  // and as far as the records a fill left and the last cell before a deletion (Sheet::fill_record, dropped when the
+  // used range is read)
+  if (s.has_fill_record) {
+    p.row = std::max(p.row, s.fill_record.r1);
+    p.col = std::max(p.col, s.fill_record.c1);
+  }
   // and as far as the lines a group made records of (rows 5:6 grouped under A1:E6 take it to E7, measured)
   if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row);
   if (s.outline_last_col > static_cast<int64_t>(p.col)) p.col = static_cast<uint32_t>(s.outline_last_col);

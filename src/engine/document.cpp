@@ -2312,12 +2312,19 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     std::shared_ptr<formula::Array> arr;
     Value v = Value::Number(0);
     bool spills = false;
+    // (its own cell read stops it without a throw, as in the serial pass: a throw for each of a million =G1+1 filled
+    // down took the calculation past 10 s, test_basics_dims)
+    const bool soft = host_->soft_self;
+    host_->soft_self = true;
+    host_->ResetSelf();
     try {
       v = EvaluateFormulaCell(k, &arr);
-      spills = arr && (arr->rows > 1 || arr->cols > 1);
+      spills = !host_->self_hit() && arr && (arr->rows > 1 || arr->cols > 1);
     } catch (const formula::NeedCell&) {
     } catch (const std::exception&) {
     }
+    host_->soft_self = soft;
+    host_->ResetSelf();
     for (const uint64_t m : opened) cycle_break_.erase(m);
     for (const uint64_t m : stack) cycle_block_.insert(m);
     if (!was_pending && !spills) ErasePending(k);
@@ -2361,7 +2368,13 @@ void Document::ResolveCycles() {
     // =SUM(4:4) typed in A1 make A1 29 and D1 58, since D4 reads A4 alone)
     // each cycle on its own, those that share a cell taken as one
     std::vector<std::vector<uint64_t>> groups;
-    {
+    // (only cycles of two or more cells can settle together: a million cycles of one cell each, =G1+1 filled down,
+    // skip the grouping and its hash map)
+    bool any_multi = false;
+    for (size_t at = 0, i = 0; i < ends.size() && !any_multi; at = ends[i++]) any_multi = ends[i] > at + 1;
+    if (!ends.empty() && ends.back() < members.size()) any_multi = any_multi || members.size() - ends.back() > 1;
+    if (ends.empty()) any_multi = members.size() > 1;
+    if (any_multi) {
       size_t at = 0;
       for (const size_t e : ends) {
         if (e > members.size() || e <= at) continue;
