@@ -588,6 +588,9 @@ void StartEdit(AppState& s, bool replace, std::string initial, bool in_formula_b
   if (!replace && DeferWhileEngineBusy(s, [in_formula_bar](AppState& st) { StartEdit(st, false, {}, in_formula_bar); }, true)) return;
   const auto& sel = s.FocusView().sel;
   const Rect anchor = AnchorOf(*sh, sel.act_r, sel.act_c);
+  // the inner corner of a merged cell Ctrl+. went to takes no entry: 7 typed there and Enter change nothing and go on
+  // below the merged cell (Excel 16, measured by keys 2026-12-16, key_diff seed 11001)
+  if (sel.corner_r == sel.act_r && sel.corner_c == sel.act_c && (anchor.r0 != sel.act_r || anchor.c0 != sel.act_c)) return;
   if (RefuseLockedEdit(s, s.focus_sheet, anchor.r0, anchor.c0)) return;  // protected sheet: like Excel, refuse before typing
   if (trust::InProtectedView()) return trust::ProtectedViewBlocked(s);  // Protected View: no cell goes into editing
   if (!s.operator_mode) {  // read-only mode: no cell goes into editing; clicking and selecting still work

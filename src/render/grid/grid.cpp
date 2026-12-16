@@ -2593,7 +2593,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     // an active cell inside a merged cell is the merged cell's first one (Excel 16, measured 2026-11-28: selecting C4
     // of B3:C4, or C4:D5, makes B3 active, and the keys go on from there); C4 stayed active and the arrows, Home and
     // Shift+arrows went from row 4
+    const bool corner_kept = selst.corner_r == selst.act_r && selst.corner_c == selst.act_c && selst.corner_areas == selst.areas;
+    if (!corner_kept) selst.corner_r = selst.corner_c = UINT32_MAX;
     for (const Rect& m : *sheet.merges) {
+      if (corner_kept) break;
       if (m.Contains(selst.act_r, selst.act_c) && (selst.act_r != m.r0 || selst.act_c != m.c0)) {
         selst.act_r = m.r0, selst.act_c = m.c0;
         // the anchor in it too: Shift+arrows from C4 grow B3:C4 to B3:D4, from its far edge (measured)
@@ -4030,6 +4033,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       selst.areas.assign(1, Rect{0, 0, static_cast<uint32_t>(row_limit - 1), static_cast<uint32_t>(col_limit - 1)});
       selst.anc_r = selst.act_r = static_cast<uint32_t>(view.freeze_rows && !view.split ? view.frozen_top : view.v.first);  // (frozen: its first row, finder f17-4)
       selst.anc_c = selst.act_c = static_cast<uint32_t>(view.freeze_cols && !view.split ? view.frozen_left : view.h.first);  // (frozen: its first column, finder f17-4)
+      // no row shown (column): the search for the first one ends on the last (Excel 16, measured by clicks 2026-12-16,
+      // key_diff seed 13501: every row hidden makes A1048576 active, every column XFD1)
+      if (no_rows) selst.anc_r = selst.act_r = static_cast<uint32_t>(row_limit - 1);
+      if (sheet.cols->Offset(col_limit) == 0) selst.anc_c = selst.act_c = static_cast<uint32_t>(col_limit - 1);
       selst.mode = SelectMode::All;
       act.clicked = true;
       act.selection_changed = true;
@@ -4260,6 +4267,12 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (key_pressed(ImGuiKey_LeftArrow)) {
           arrow = true;
           step_to(came.row, next(*sheet.cols, am_h.c0, -1, col_limit));
+        }
+        // Down and Up leave the active cell where it is, alone selected (Excel 16, measured by keys 2026-12-16, key_diff
+        // seed 13501: Ctrl+A, then Down with every row hidden selects F1)
+        if (key_pressed(ImGuiKey_DownArrow) || key_pressed(ImGuiKey_UpArrow)) {
+          arrow = true;
+          step_to(selst.act_r, selst.act_c);
         }
       }
     } else if (!io.KeyAlt) {
@@ -4552,6 +4565,8 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       } else {
         selst.act_r = nr;
         selst.act_c = nc;
+        selst.corner_r = nr, selst.corner_c = nc;
+        selst.corner_areas = selst.areas;
       }
       EnsureVisible(sheet, view, nr, nc);
       act.selection_changed = true;

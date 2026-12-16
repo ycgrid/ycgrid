@@ -100,6 +100,11 @@ struct Selection {
   // active, = click B2 Down into B3:C4 Enter, then Up is B5 and Left D3). Read through CameIn; the grid ends it with any
   // other change of the selection
   uint32_t pt_r = UINT32_MAX, pt_c = UINT32_MAX;
+  // the corner Ctrl+. went to inside a merged cell: it stays the active cell there, where any other way to a merged
+  // cell's inner cell makes its first one active (Excel 16, measured by keys 2026-12-16, key_diff seed 11001: Ctrl+.
+  // on B3:C4 merged makes C3 active); for as long as the selection and the active cell stay
+  uint32_t corner_r = UINT32_MAX, corner_c = UINT32_MAX;
+  std::vector<Rect> corner_areas;
   // call before a Tab moves the active cell (from_c = the column it leaves), and NoteTabDone after. A Shift+Tab keeps
   // a chain going but never starts one (Excel 16, measured: Shift+Tab, then Enter goes straight down)
   // from_c: the column left (a merged cell's last)
