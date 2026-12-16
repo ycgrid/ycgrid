@@ -633,7 +633,11 @@ void Document::RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint3
   for (const auto& spec : info.refs) {
     if (spec.lost_sheet) continue;  // a deleted sheet's cells: nothing to wait for (it is #REF!)
     formula::ResolvedRef ref;
-    if (formula::ResolveRef(spec, at, &ref)) deps_.Add(k, ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet), ref.rect);
+    if (formula::ResolveRef(spec, at, &ref)) {
+      const uint32_t rs = ref.sheet < 0 ? sheet : static_cast<uint32_t>(ref.sheet);
+      deps_.Add(k, rs, ref.rect);
+      if (register_pending_ && !spill_anchor_.empty()) MeetSpillReaders(k, rs, ref.rect);
+    }
   }
   if (info.table) AddTableDeps(k, sheet, at, f->root);
   if (f->flags & (model::FormulaDef::kVolatile | model::FormulaDef::kDynamicRef)) volatile_.insert(k);
@@ -2224,6 +2228,7 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
       }
     }
   }
+  std::vector<uint64_t> fresh_arrays;
   for (size_t i = 0; i < stack.size(); ++i) {
     const uint64_t k = stack[i];
     if (i >= from) cycle_members_.push_back(k);
@@ -2235,6 +2240,16 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     // step that entered it set it, or the cycle left its spill empty (doc_fuzz seed 23 after Redo)
     const model::SpillRange* sp = restored_formulas_.count(k) ? S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
     if (i < from && fresh_formulas_.count(k)) fresh_aborted_.push_back(k);  // a reader of the cycle just entered
+    // a dynamic array just entered that closes the cycle spills what it reads as the cells show (Excel 16, measured
+    // 2026-12-15: =TRANSPOSE(A1:B2) typed in D1 after =D2+1 in A2 spills 0, 1, 5, 7 with A2 kept at 1): calculated once
+    // the stack is set aside, below; a formula of one value shows 0
+    // (and so does one Undo or Redo put back without its spilled values: it spills them again as the cells show)
+    const model::SpillRange* own = S(KeySheet(k))->SpillOf(KeyRow(k), KeyCol(k));
+    if ((fresh_formulas_.count(k) || (sp && !sp->cse)) && !(own && own->cse)) {
+      fresh_arrays.push_back(k);
+      restored_formulas_.erase(k);
+      continue;
+    }
     if (fresh_formulas_.count(k) || (sp && !sp->cse)) {
       StoreResult(k, Value::Number(0), nullptr);
       // set once, as a formula just entered is: met again in the same calculation (its spill woke a reader of the cycle,
@@ -2244,6 +2259,37 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     }
     else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
+  }
+  // the formulas just entered: calculated reading the cycle's cells as they show; an array spills, a value is 0
+  for (const uint64_t k : fresh_arrays) {
+    std::vector<uint64_t> opened;
+    for (const uint64_t m : stack) {
+      if (cycle_break_.insert(m).second) opened.push_back(m);
+      cycle_block_.erase(m);
+    }
+    std::shared_ptr<formula::Array> arr;
+    Value v = Value::Number(0);
+    bool spills = false;
+    try {
+      v = EvaluateFormulaCell(k, &arr);
+      spills = arr && (arr->rows > 1 || arr->cols > 1);
+      // (not over the cells it reads: an array spilling over its own inputs is the cycle itself, shown as 0, as Excel's
+      // =IFERROR(XLOOKUP(17,H:H,C:H),0) in C28 spilling to H28; calc_fuzz seed 6580)
+      if (spills) {
+        const Rect over{KeyRow(k), KeyCol(k), KeyRow(k) + arr->rows - 1, KeyCol(k) + arr->cols - 1};
+        deps_.QueryRect(KeySheet(k), over, [&](uint64_t reader) {
+          if (reader == k) spills = false;
+        });
+      }
+    } catch (const formula::NeedCell&) {
+    } catch (const std::exception&) {
+    }
+    for (const uint64_t m : opened) cycle_break_.erase(m);
+    for (const uint64_t m : stack) cycle_block_.insert(m);
+    if (spills) StoreResult(k, std::move(v), std::move(arr));
+    else if (fresh_formulas_.count(k)) StoreResult(k, Value::Number(0), nullptr);
+    else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
+    else StoreResult(k, Value::Number(0), nullptr);
   }
   stack.clear();
 }
@@ -2679,12 +2725,27 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
       stats_.evaluated += a.probe ? 2 : 1;
       Sheet* ms = M(a.sheet);
       const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+      auto settles = [&](uint32_t i, uint32_t j) {
+        const Value x = value_at(a.v, a.arr.get(), i, j);
+        return !(x.IsError() && x.error() == core::Err::Blocked) && x.SameAs(value_at(v2, arr2.get(), i, j));
+      };
+      // a dynamic array is one formula to a cycle: its values settle together or not at all, so a cell that reads its
+      // spill waits for all of it (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is a circular
+      // reference at D1 in any order, though D2 is B1). An array entered with Ctrl+Shift+Enter settles value by value
+      // (measured, key_diff seed 9001)
+      if (a.dyn) {
+        bool all = true;
+        for (uint32_t i = 0; all && i < rows; ++i) {
+          for (uint32_t j = 0; all && j < cols; ++j) all = a.done[size_t{i} * cols + j] || settles(i, j);
+        }
+        if (!all) continue;
+      }
       for (uint32_t i = 0; i < rows; ++i) {
         for (uint32_t j = 0; j < cols; ++j) {
           const size_t at = size_t{i} * cols + j;
           if (a.done[at]) continue;
+          if (!settles(i, j)) continue;
           Value x = value_at(a.v, a.arr.get(), i, j);
-          if ((x.IsError() && x.error() == core::Err::Blocked) || !x.SameAs(value_at(v2, arr2.get(), i, j))) continue;
           ms->SetValue(a.rect.r0 + i, a.rect.c0 + j, std::move(x));
           a.done[at] = 1;
           ++now;
@@ -3566,6 +3627,24 @@ void Document::TakeSpillsUnder(uint32_t sheet, const Rect& rect) {
     ClearSpill(a, nullptr);
     AddPending(a);
   }
+}
+
+void Document::MeetSpillReaders(uint64_t reader, uint32_t sheet, const Rect& rect) {
+  // a formula entered over part of a dynamic array's spill: a path from that spill back to the anchor is a circular
+  // reference whatever was entered first, as Excel 16 makes it (measured 2026-12-15: =TRANSPOSE(A1:B2) in D1, then
+  // =D2+1 in A2, is circular at D1 as the other way round, though D2 is B1). MeetSpillCycle ran only when a spill
+  // appeared or moved, so the array entered first never met the cycle, and Undo of a step calculating everything left
+  // it without its spill (doc_fuzz rounds 2402217 to 2402331)
+  if (spill_anchor_.size() > 4096) return;
+  std::vector<std::pair<uint64_t, Rect>> hit;
+  const Sheet* s = S(sheet);
+  if (!s) return;
+  for (const auto& [a, sr] : spill_anchor_) {
+    if (a == reader || KeySheet(a) != sheet || sr.IsCell() || !sr.Intersects(rect)) continue;
+    const model::SpillRange* sp = s->SpillOf(KeyRow(a), KeyCol(a));
+    if (sp && !sp->cse) hit.emplace_back(a, sr);
+  }
+  for (const auto& [a, sr] : hit) MeetSpillCycle(a, sr);
 }
 
 void Document::MeetSpillCycle(uint64_t anchor, const Rect& spill) {
