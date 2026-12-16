@@ -1818,3 +1818,30 @@ TEST_CASE("basics seq709815: Clear All out to the last column of a sheet grown p
   REQUIRE(t.d.Undo());
   CHECK(strike(9, 3) == d10_before);
 }
+
+TEST_CASE("key_diff seed 11801: the last cell stays where it was after lines are deleted, until the used range is read") {
+  // Excel 16 (measured by keys 2026-12-17): rows 4:7 of A1:D6 deleted, Ctrl+End is still D6; columns B:D deleted, D6
+  // too. Reading UsedRange (Python) works it out again
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 4; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number(r * 10 + c));
+  }
+  t.d.Begin("d");
+  t.d.DeleteRows(sh, 3, 4);
+  t.d.Commit();
+  auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 5);
+  CHECK(last.col == 3);
+  t.d.DropFillRecord(sh);
+  last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 2);
+  CHECK(last.col == 3);
+  t.d.Begin("c");
+  t.d.DeleteCols(sh, 1, 3);
+  t.d.Commit();
+  last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 2);
+  CHECK(last.col == 3);
+}

@@ -1672,6 +1672,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Cycles met apart are settled apart (`cycle_member_ends_`, joined only through a shared cell): two arrays each
   reading its own spill on two sheets were taken for arrays reading each other, and any inserted line dropped both
   circular references. Joined pair by pair, a million one-cell cycles took hours: join such sets in one walk.
+  And what reads its own cell there reads it through `soft_self`, never a thrown `NeedCell`: a throw for each of a
+  million =G1+1 filled down took the calculation past its 10 s, and build_release failed on that test under load.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

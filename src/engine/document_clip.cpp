@@ -3551,6 +3551,7 @@ void Document::DropFillRecord(uint32_t sheet) {
   Sheet* ms = M(sheet);
   ms->has_fill_record = false;
   ms->fill_record = Rect{};
+  ms->ComputeUsedRange();  // (the estimate had grown to the record)
 }
 
 bool Document::SortRemovesSubtotals(uint32_t sheet, const Rect& rect_in) const {

@@ -11042,6 +11042,10 @@ def Union(*Ranges):  # noqa: N802,N803
     for r in rs:
         if r._sheet != sheet:
             raise ApplicationDefinedError("Union ranges must be on the same sheet")
+        # an argument of 2^31 cells or more is refused (Excel 16, measured 2026-12-16, macro_diff seed 605: A:BZS goes,
+        # A:BZT, the whole sheet and Cells raise; A:AMJ with AMK:BZT goes, a union as large as that)
+        if sum((min(a[2], 1048575) - a[0] + 1) * (a[3] - a[1] + 1) for a in r._areas) >= 2 ** 31:
+            raise ApplicationDefinedError("Method 'Union' of object '_Global' failed: a range of 2,147,483,648 cells or more")
         for a in r._areas:
             _union_add(areas, tuple(a))
     return Range._from(sheet, areas)
