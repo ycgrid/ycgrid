@@ -723,6 +723,7 @@ the UI itself (run them by id).
 | `ProtectSheet` | `Worksheet.Protect`, `Worksheet.Unprotect` |
 | `ProtectWorkbook` | `Workbook.Protect`, `Workbook.Unprotect` |
 | `AllowEditRanges` | `Protection.AllowEditRanges` |
+| `ClickMode` | `yc.ui.click_mode` |
 
 ## View
 

@@ -191,6 +191,10 @@ struct AppState {
   // [YC] safety for live trading (safety_ui.cpp): operator mode (off = read-only: parameter cells and guarded buttons
   // are locked), heartbeats of feeds and scripts, and the time of the user's last input (operator mode's idle timeout)
   bool operator_mode = true;
+  // Review > Click Mode: the cells take clicks and keys only, so a screen clicked all day (an option chain's quotes)
+  // can't be changed by a slip of the mouse: no fill handle, no dragging cells, no column widths or row heights by the
+  // headers. Typing, selecting and Python's writes go on as usual (yc.ui.click_mode). For this session
+  bool click_mode = false;
   double last_input = 0;
   struct Heartbeat {
     std::string name, detail;

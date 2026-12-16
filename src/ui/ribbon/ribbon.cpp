@@ -2800,7 +2800,7 @@ void BuildDefaultTabs(bool* show_gridlines, bool* show_headings, bool* show_form
                         ""});
     t.groups.push_back({TR("Notes"), icon::Comment, {large({btn("NotesMenu", K::Menu)})}, ""});
     t.groups.back().blocks[0].items[0].menu = {"InsertComment", "PreviousNote", "NextNote", "ShowHideNote", "ShowAllNotes", "-", "ConvertToComments"};
-    t.groups.push_back({TR("Protect"), icon::ProtectSheet, {large({btn("ProtectSheet"), btn("ProtectWorkbook"), btn("AllowEditRanges")})}, ""});
+    t.groups.push_back({TR("Protect"), icon::ProtectSheet, {large({btn("ProtectSheet"), btn("ProtectWorkbook"), btn("AllowEditRanges"), btn("ClickMode")})}, ""});
     g_tabs.push_back(std::move(t));
   }
   {

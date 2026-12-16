@@ -430,6 +430,10 @@ void SyncProtectCommands(AppState& s) {
     c->pressed = s.snap && (s.snap->wb.protect_structure || s.snap->wb.protect_windows);
   }
   if (auto* c = ui::Commands().Find("AllowEditRanges")) c->enabled = sh && !on;
+  if (auto* c = ui::Commands().Find("ClickMode")) {
+    c->toggle = true;
+    c->pressed = s.click_mode;
+  }
 }
 
 void RegisterProtectCommands(AppState& s) {
@@ -484,6 +488,14 @@ void RegisterProtectCommands(AppState& s) {
         p.r_title[0] = p.r_ref[0] = p.r_pw[0] = 0;
         p.r_open = p.protect_after = false;
         s.OpenDialog(Dialog::AllowEditRanges);
+      };
+  // a mode of this session, not a protection: the sheet stays as it is and Python writes to it as usual
+  R.Add(make("ClickMode", TR("Click\nMode"), ui::icon::SelectCells,
+             TR("Use the cells by clicking only: no fill handle, no dragging cells and no resizing columns or rows with the mouse. Typing and Python still write (click again to turn it off)."))).execute =
+      [&s](ui::Command& c) {
+        s.click_mode = !s.click_mode;
+        c.pressed = s.click_mode;
+        s.SetStatus(s.click_mode ? TR("Click mode: the fill handle, dragging cells and resizing are off.") : TR("Click mode is off."), 4.0);
       };
 }
 

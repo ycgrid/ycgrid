@@ -218,6 +218,8 @@ STATES = {
     "read_only_typing": (None, "g:F3|t:12|x:OperatorMode"),
     "read_only_f2": (None, "g:A3|k:F2|x:OperatorMode"),
     "read_only_pointing": (None, "g:F3|t:=SUM(|k:UpArrow|x:OperatorMode"),
+    # Review > Click Mode: the mouse's edits off (fill handle, dragging cells, resizing), typing and the rest as usual
+    "click_mode": (None, "g:B3|x:ClickMode"),
     "grouped": (_st_grouped, "g:B3|k:c-s-PageDown|w:2|k:c-PageUp|g:B3"),  # Ctrl+Shift+PgDn groups the next sheet
     "copied": (None, "g:B2:B3|k:c-C|g:F2"),
     "cut": (None, "g:B2:B3|k:c-X|g:F2"),
@@ -712,6 +714,7 @@ class Basics:
         if not excel.ActiveWindow.Visible:  # View > Hide (--tab others) hid the workbook's window
             excel.ActiveWindow.Visible = True
         safety.set_operator_mode(True)
+        ui.click_mode(False)
         excel.Application.Calculation = excel.xlCalculationAutomatic
         old = [excel.Worksheets(i) for i in range(1, excel.Worksheets.Count + 1)]
         self.seq += 1

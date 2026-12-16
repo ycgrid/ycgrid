@@ -665,6 +665,7 @@ Spelling: Range.CheckSpelling, Application.CheckSpelling
 ProtectSheet: Worksheet.Protect, Worksheet.Unprotect
 ProtectWorkbook: Workbook.Protect, Workbook.Unprotect
 AllowEditRanges: Protection.AllowEditRanges
+ClickMode: yc.ui.click_mode
 
 # ---- View ----
 ViewNormal: Window.View

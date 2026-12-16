@@ -459,6 +459,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       o.Set("windows", std::move(wins));  // windows that narrowed by themselves (should stay empty)  // the window with the keyboard: 0 the main one, else New Window's number
       o.Set("status", MV::Str(s.status));
       o.Set("imgui_asserts", MV::Int(yc_imgui_assert_count));
+      o.Set("click_mode", MV::Bool(s.click_mode));
       o.Set("imgui_assert_last", MV::Str(yc_imgui_assert_last));
       o.Set("imgui_assert_stack", MV::Str(yc_imgui_assert_stack));
       // the table whose column names the column headings show (its header row scrolled away), "" for the letters
