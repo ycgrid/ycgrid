@@ -2748,6 +2748,7 @@ void AutoSum(AppState& s, const char* fn) {
     std::vector<Rect> grown;
     AutoSumWritten written;
     std::optional<core::CellPos> edit;
+    Rect edit_area{};
     std::vector<std::optional<core::CellPos>> firsts;
     const int64_t rows = s.FocusSheet()->row_limit;
     for (const Rect& a : order) {
@@ -2773,8 +2774,23 @@ void AutoSum(AppState& s, const char* fn) {
           if (!one.edit) o.cells = one.cells;
         }
       }
+      // whole lines that hold only totals the areas before them just wrote get nothing, the active cell left where it
+      // is: Alt+= over A5:B6,7:7 of a list with A7 active writes =SUM(B5:B6) in B7, the selection B5:B7,7:7, and Enter
+      // goes on to B7 (Excel 16, measured by keys 2026-12-16, key_diff seed 13901, three sheets)
+      const bool whole = (a.r0 == 0 && int64_t{a.r1} >= rows - 1) || (a.c0 == 0 && a.c1 >= core::kMaxCols - 1);
+      if (o.edit && whole) {
+        for (const auto& [at, text] : written) {
+          if (!a.Contains(at.first, at.second)) continue;
+          o.edit = false;
+          o.cells.clear();
+          o.any = false;
+          o.first.reset();
+          break;
+        }
+      }
       if (o.edit) {
         edit = core::CellPos{a.r0, a.c0};
+        edit_area = a;
         break;
       }
       grown.push_back(o.any ? o.grown : a);
@@ -2789,7 +2805,18 @@ void AutoSum(AppState& s, const char* fn) {
       });
     }
     if (edit) {
-      render::SelectCell(v, edit->row, edit->col, false);
+      // whole lines keep their area, the other areas go: Excel 16 edits F1 of A5:B6,F:F with F:F selected, and A7 of
+      // E8,7:7 with 7:7 (measured by keys 2026-12-16, key_diff seed 13901, 13 cases on three sheets)
+      const bool whole_lines = (edit_area.r0 == 0 && int64_t{edit_area.r1} >= rows - 1) ||
+                               (edit_area.c0 == 0 && edit_area.c1 >= core::kMaxCols - 1);
+      if (whole_lines) {
+        render::SelectRange(v, edit_area);
+        if (const model::Sheet* fs = s.FocusSheet()) render::NormalizeWholeSelection(v, *fs, false);
+        v.sel.act_r = v.sel.anc_r = edit->row;
+        v.sel.act_c = v.sel.anc_c = edit->col;
+      } else {
+        render::SelectCell(v, edit->row, edit->col, false);
+      }
       AutoSumIn(s, fn, Rect::Cell(edit->row, edit->col), nullptr, written);
       return;
     }
