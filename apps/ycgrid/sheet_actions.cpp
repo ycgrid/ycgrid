@@ -2926,8 +2926,13 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto is_total = [&](uint32_t r, uint32_t c) { return total_of(r, c) != 0; };
   int not_numbers = 3;  // the totals that aren't numbers of the range: both kinds, changed below for one row or column
   bool bools_numbers = false;  // whole lines cut at the active cell: TRUE and FALSE are numbers there (below)
+  // a block of several rows and columns: a formula is a number whatever it shows (an error, a text, TRUE), as Excel 16
+  // totals each column of =1/0 or ="a" formulas in B8:C9 (measured through ExecuteMso 2026-12-17, key_diff seed 12901);
+  // typed texts are none. Set below, once the selection is known
+  bool formulas_count = false;
   auto numeric = [&](uint32_t r, uint32_t c) {
     const core::Value& v = sh->GetValue(r, c);
+    if (formulas_count && sh->GetFormula(r, c) && !total_of(r, c)) return true;
     return (v.IsNumeric() || (bools_numbers && v.IsBool())) && !(total_of(r, c) & not_numbers);
   };
   // a sheet whose AutoFilter hides rows: every AutoSum on it is a SUBTOTAL, a row's total and one away from the list too
@@ -3280,6 +3285,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
       if (!any_in(sel, numeric) && !(total_of(sel.r1, sel.c1) & not_numbers)) not_numbers = 0;
     }
   }
+  formulas_count = sel.r0 < sel.r1 && sel.c0 < sel.c1 && !full_rows && !full_cols;
   const bool any_numeric = any_in(sel, numeric), any_filled = any_numeric || any_in(sel, taken);
   // empty cells: a row or a column of them gets the first cell's proposal, moved for each cell; a block of them, or
   // a first cell without a proposal, the editor as for one cell (and so do cells with no number at all)
@@ -3355,6 +3361,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     auto text = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString(); };
     while (kept.r0 < kept.r1 && !row_any(kept.r0, kept.c0, kept.c1, numeric) && (sel.c0 < sel.c1 || text(kept.r0, kept.c0))) ++kept.r0;
     while (kept.c0 < kept.c1 && !col_any(kept.c0, kept.r0, kept.r1, numeric) && (sel.r0 < sel.r1 || text(kept.r0, kept.c0))) ++kept.c0;
+  }
+  // (what the labels leave is no block: a formula counts there only by its number; texts in B8:C8 and B9 over ="a" in C9
+  // edit the active cell, measured)
+  if (formulas_count && (a.r0 == a.r1 || a.c0 == a.c1)) {
+    formulas_count = false;
+    if (!any_in(a, numeric)) return edit_cell(v.act_r, v.act_c);
   }
   // a last row (column) without a number gets the column (row) totals: inside it when it is empty, below it (to its
   // right) when it holds a label; both: the grand total in the corner too. Otherwise the totals go below each column
