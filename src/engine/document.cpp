@@ -2052,6 +2052,7 @@ void Document::Recalc() {
     }
     cycle_aborted_.clear();
     cycle_members_.clear();
+    cycle_member_ends_.clear();
     fresh_aborted_.clear();
     in_progress_.clear();
     cycle_break_.clear();
@@ -2260,34 +2261,42 @@ void Document::AbortStack(std::vector<uint64_t>& stack, uint64_t needed) {
     else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else ErasePending(k);
   }
+  if (cycle_member_ends_.empty() || cycle_member_ends_.back() != cycle_members_.size()) cycle_member_ends_.push_back(cycle_members_.size());
   // the formulas just entered: calculated reading the cycle's cells as they show; an array spills, a value is 0
   for (const uint64_t k : fresh_arrays) {
     std::vector<uint64_t> opened;
+    // (but its own cell: a formula that reads it waits for itself and shows 0, as one of a single value does; Excel 16
+    // shows 0 for =A1:A2 typed in A1 and =A2:A5&"x" in A5, and spills =SUM(H:H)+SEQUENCE(1,6) in C28)
     for (const uint64_t m : stack) {
-      if (cycle_break_.insert(m).second) opened.push_back(m);
+      if (m != k && cycle_break_.insert(m).second) opened.push_back(m);
       cycle_block_.erase(m);
     }
+    const bool was_pending = IsPending(k);
+    if (!was_pending) AddPending(k);
+    // an array that reads its own spill range reads it as empty, spills what that gives and is the circular reference
+    // (Excel 16, measured 2026-12-16: =SUM(H:H)+SEQUENCE(1,6) in C28 over 17 in H30 spills 18 to 23, circular at C28,
+    // and keeps them when H30 changes and at a full calculation; entered again after H30 is 20, 21 to 26; as
+    // =IFERROR(XLOOKUP(17,H:H,C:H),0) in C28 over a 17 in H29 spills that row, calc_fuzz seed 6580). Its first
+    // calculation spilled already: read as shown, its own spill was counted again
+    if (spill_anchor_.count(k)) ClearSpill(k, nullptr);
     std::shared_ptr<formula::Array> arr;
     Value v = Value::Number(0);
     bool spills = false;
     try {
       v = EvaluateFormulaCell(k, &arr);
       spills = arr && (arr->rows > 1 || arr->cols > 1);
-      // (not over the cells it reads: an array spilling over its own inputs is the cycle itself, shown as 0, as Excel's
-      // =IFERROR(XLOOKUP(17,H:H,C:H),0) in C28 spilling to H28; calc_fuzz seed 6580)
-      if (spills) {
-        const Rect over{KeyRow(k), KeyCol(k), KeyRow(k) + arr->rows - 1, KeyCol(k) + arr->cols - 1};
-        deps_.QueryRect(KeySheet(k), over, [&](uint64_t reader) {
-          if (reader == k) spills = false;
-        });
-      }
     } catch (const formula::NeedCell&) {
     } catch (const std::exception&) {
     }
     for (const uint64_t m : opened) cycle_break_.erase(m);
     for (const uint64_t m : stack) cycle_block_.insert(m);
-    if (spills) StoreResult(k, std::move(v), std::move(arr));
-    else if (fresh_formulas_.count(k)) StoreResult(k, Value::Number(0), nullptr);
+    if (!was_pending && !spills) ErasePending(k);
+    if (spills) {
+      StoreResult(k, std::move(v), std::move(arr));
+      // set once: a spill over what it reads would keep it waiting for the next pass, which reads the spill as shown
+      ErasePending(k);
+      fresh_formulas_.erase(k);
+    } else if (fresh_formulas_.count(k)) StoreResult(k, Value::Number(0), nullptr);
     else if (const Value* had = RestoredValue(k)) StoreResult(k, *had, nullptr);
     else StoreResult(k, Value::Number(0), nullptr);
   }
@@ -2299,6 +2308,8 @@ void Document::ResolveCycles() {
   std::vector<uint64_t> cells, members;
   cells.swap(cycle_aborted_);
   members.swap(cycle_members_);
+  std::vector<size_t> ends;
+  ends.swap(cycle_member_ends_);
   std::unordered_set<uint64_t> fresh(fresh_aborted_.begin(), fresh_aborted_.end());
   fresh_aborted_.clear();
   std::sort(cells.begin(), cells.end());
@@ -2318,36 +2329,83 @@ void Document::ResolveCycles() {
     // arrays that read each other's cells, every member of the cycle one, or arrays and formulas of one cell: settled
     // together, value by value (Excel 16, measured by keys 2026-12-06, key_diff seed 7923: {=A1:A4*2} in D1:D4 and
     // =SUM(4:4) typed in A1 make A1 29 and D1 58, since D4 reads A4 alone)
-    bool any_array = false;
-    if (settled_keys.empty() && members.size() >= 2 && std::all_of(members.begin(), members.end(), [&](uint64_t k) {
-          const Sheet* ks = S(KeySheet(k));
-          const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
-          if (!ksp) return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) != 0;
-          any_array = true;
-          return ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);  // (a dynamic array's anchor too)
-        }) && any_array) {
-      std::vector<uint64_t> anchors(members.begin(), members.end());
-      std::sort(anchors.begin(), anchors.end());
-      anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
-      // they wait for a formula not calculated yet that reads them (C3 =A1:A3*2 under B1's VLOOKUP over A1:C9, beside
-      // A2 {=A1:B3*2}): it is settled with them, as one array waits for the cell it needs
-      for (int more = 0; more < 8; ++more) {
-        uint64_t need = ~0ull;
-        std::vector<uint64_t> part;
-        if (SettleArraysTogether(anchors, &need, &part)) {
-          settled_keys.insert(anchors.begin(), anchors.end());
-          break;
+    // each cycle on its own, those that share a cell taken as one
+    std::vector<std::vector<uint64_t>> groups;
+    {
+      size_t at = 0;
+      for (const size_t e : ends) {
+        if (e > members.size() || e <= at) continue;
+        groups.emplace_back(members.begin() + static_cast<std::ptrdiff_t>(at), members.begin() + static_cast<std::ptrdiff_t>(e));
+        at = e;
+      }
+      if (at < members.size()) groups.emplace_back(members.begin() + static_cast<std::ptrdiff_t>(at), members.end());
+      // (joined through the cells they share, in one walk: compared pair by pair, a million cycles of one cell each
+      // took hours)
+      if (groups.size() > 1) {
+        std::vector<size_t> parent(groups.size());
+        for (size_t g = 0; g < parent.size(); ++g) parent[g] = g;
+        auto root = [&](size_t g) {
+          while (parent[g] != g) g = parent[g] = parent[parent[g]];
+          return g;
+        };
+        std::unordered_map<uint64_t, size_t> first;
+        first.reserve(members.size());
+        for (size_t g = 0; g < groups.size(); ++g) {
+          for (const uint64_t k : groups[g]) {
+            const auto [it, added] = first.emplace(k, g);
+            if (!added) parent[root(g)] = root(it->second);
+          }
         }
-        if (!part.empty()) {  // some of them are no part of the cycle: the others stay in it
-          settled_keys.insert(part.begin(), part.end());
-          break;
+        std::vector<std::vector<uint64_t>> joined(groups.size());
+        for (size_t g = 0; g < groups.size(); ++g) {
+          auto& into = joined[root(g)];
+          if (into.empty()) into.swap(groups[g]);
+          else into.insert(into.end(), groups[g].begin(), groups[g].end());
         }
-        const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
-        if (!ns || !IsPending(need) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
-            std::find(anchors.begin(), anchors.end(), need) != anchors.end()) {
-          break;
+        groups.clear();
+        for (auto& g : joined) {
+          if (!g.empty()) groups.push_back(std::move(g));
         }
-        anchors.push_back(need);
+      }
+      for (auto& g : groups) {
+        if (g.size() < 2) continue;
+        std::sort(g.begin(), g.end());
+        g.erase(std::unique(g.begin(), g.end()), g.end());
+      }
+    }
+    for (const std::vector<uint64_t>& group : groups) {
+      bool any_array = false;
+      if (std::none_of(group.begin(), group.end(), [&](uint64_t k) { return settled_keys.count(k) > 0; }) && group.size() >= 2 &&
+          std::all_of(group.begin(), group.end(), [&](uint64_t k) {
+            const Sheet* ks = S(KeySheet(k));
+            const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
+            if (!ksp) return ks && ks->GetFormula(KeyRow(k), KeyCol(k)) != 0;
+            any_array = true;
+            return ksp->rect.r0 == KeyRow(k) && ksp->rect.c0 == KeyCol(k);  // (a dynamic array's anchor too)
+          }) && any_array) {
+        std::vector<uint64_t> anchors(group.begin(), group.end());
+        std::sort(anchors.begin(), anchors.end());
+        anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
+        // they wait for a formula not calculated yet that reads them (C3 =A1:A3*2 under B1's VLOOKUP over A1:C9, beside
+        // A2 {=A1:B3*2}): it is settled with them, as one array waits for the cell it needs
+        for (int more = 0; more < 8; ++more) {
+          uint64_t need = ~0ull;
+          std::vector<uint64_t> part;
+          if (SettleArraysTogether(anchors, &need, &part)) {
+            settled_keys.insert(anchors.begin(), anchors.end());
+            break;
+          }
+          if (!part.empty()) {  // some of them are no part of the cycle: the others stay in it
+            settled_keys.insert(part.begin(), part.end());
+            break;
+          }
+          const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
+          if (!ns || !IsPending(need) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
+              std::find(anchors.begin(), anchors.end(), need) != anchors.end()) {
+            break;
+          }
+          anchors.push_back(need);
+        }
       }
     }
     if (!settled_keys.empty()) std::erase_if(members, [&](uint64_t k) { return settled_keys.count(k) > 0; });
@@ -2916,6 +2974,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   cycle_block_.clear();
   cycle_aborted_.clear();
   cycle_members_.clear();
+  cycle_member_ends_.clear();
   fresh_aborted_.clear();
   new_pending_.clear();
   std::erase_if(circular_cells, [&](uint64_t k) {

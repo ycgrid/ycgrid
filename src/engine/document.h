@@ -1804,6 +1804,9 @@ class Document : public formula::SheetResolver {
   // D5 =B5*C5, D6 =SUM(D2:D5); 12.5 typed in D3 leaves D6 at 220). BeginCycles blocks those not calculated again
   std::vector<uint64_t> cycle_readers_;
   std::vector<uint64_t> cycle_aborted_, cycle_members_;
+  // where each cycle met ends in cycle_members_: cycles met apart are settled apart (two arrays each reading its own
+  // spill, on two sheets, were taken for two arrays reading each other and neither stayed circular)
+  std::vector<size_t> cycle_member_ends_;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an
   // edit, F9 or a full calculation (Excel keeps them dirty), MaxIterations rounds each time

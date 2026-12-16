@@ -1663,8 +1663,15 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   anchor, in any order of entry (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is circular
   at D1, though D2 is B1; entered first A2 shows 0, entered last the array spills as the cells show). Its values
   settle all at once in `SettleArraysTogether`, a formula entered over a spill follows it back (`MeetSpillReaders`),
-  and an array a cycle sets aside spills as the cells show unless it spills over its own inputs; an array entered
-  with Ctrl+Shift+Enter stays value by value (key_diff seed 9001).
+  and an array a cycle sets aside spills as the cells show; an array entered with Ctrl+Shift+Enter stays value by
+  value (key_diff seed 9001). Its own spill range reads as empty there: an array that reads it is the circular
+  reference and spills what that gives (=SUM(H:H)+SEQUENCE(1,6) over 17 in H30 spills 18 to 23), then keeps it through
+  edits and full calculations until entered again (Excel 16, measured 2026-12-16). "Shows 0 when it spills over its own
+  inputs" was written from a measurement whose lookup met its match above the spill and never read it (calc_fuzz seed
+  6580): a rule about what a formula reads is measured with the read before the answer and after it.
+  Cycles met apart are settled apart (`cycle_member_ends_`, joined only through a shared cell): two arrays each
+  reading its own spill on two sheets were taken for arrays reading each other, and any inserted line dropped both
+  circular references. Joined pair by pair, a million one-cell cycles took hours: join such sets in one walk.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

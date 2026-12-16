@@ -81,9 +81,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   and the cells end the same; but Excel's table then also takes in the row (column) of cells that moved up next to
   it (C9 deleted up in C7:D10 with `below` in C11 leaves the table C7:D10 holding `below`; YCGrid's is C7:D9).
   Measured 2026-11-15.
-- Formulas: an array formula typed so that it closes a circular reference shows 0 in its own cell; Excel spills zeros
-  over its range (=E8:F8*2 in A2 with =OFFSET(A1,1,1) in E8, which reads B2: Excel shows 0 in A2 and B2). Both
-  report the circular reference. Measured 2026-11-15.
 - Formulas: a name read through a sheet (`Data!Rate`, or `Data!A` a Replace made of `Data!A1`) whose sheet is deleted
   is the workbook's name in Excel 16 (`=SUM(Book1!A:A3)`, #NAME? while no such name exists; measured 2026-11-21);
   YCGrid makes it #REF! (`=SUM(#REF!:A3)`).
