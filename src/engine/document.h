@@ -1737,6 +1737,7 @@ class Document : public formula::SheetResolver {
   bool SpillBlocked(uint64_t key, const Rect& t, const Rect* own) const;
   void RecheckBlockedSpills();  // before a calculation: #SPILL! anchors whose range is free now are calculated again
   void MeetSpillCycle(uint64_t anchor, const Rect& spill);  // a spill that reaches back to its anchor: a cycle
+  void MeetSpillReaders(uint64_t reader, uint32_t sheet, const Rect& rect);  // a formula entered over a spill
   bool ReadsThroughNames(uint64_t key) const;  // its formula reads cells no index holds (a name, OFFSET, INDIRECT)
   void SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>>& reads);  // its index: its references + reads
   void TakeSpillsUnder(uint32_t sheet, const Rect& rect);  // a table gets these cells: the spills over them give them up

@@ -1654,8 +1654,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (key_diff seed 9001).
 - A dynamic array is one formula to a cycle: a cell it reads that reads its spill closes a circular reference at the
   anchor, in any order of entry (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is circular
-  at D1, though D2 is B1). YCGrid reads the values one by one and finds it only when A2 came first, so Undo of a step
-  that calculates everything leaves the array without its spill (open, `[!mayfail]` in test_fuzz_found.cpp).
+  at D1, though D2 is B1; entered first A2 shows 0, entered last the array spills as the cells show). Its values
+  settle all at once in `SettleArraysTogether`, a formula entered over a spill follows it back (`MeetSpillReaders`),
+  and an array a cycle sets aside spills as the cells show unless it spills over its own inputs; an array entered
+  with Ctrl+Shift+Enter stays value by value (key_diff seed 9001).
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

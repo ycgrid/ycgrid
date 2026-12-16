@@ -2626,11 +2626,11 @@ TEST_CASE("a cell reference called as a function is #REF!, a name past the sheet
   CHECK(t.T("C8") == "#NAME?");
 }
 
-TEST_CASE("doc_fuzz rounds 2402217 to 2402331: a dynamic array read back by a cell it reads is one circular reference, and Undo keeps its spill", "[!mayfail]") {
+TEST_CASE("doc_fuzz rounds 2402217 to 2402331: a dynamic array read back by a cell it reads is one circular reference, and Undo keeps its spill") {
   // Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =IF(A1>2,C1,D2) or =D2+1 in A2 is a circular reference
   // at D1 in any order (CircularReference); YCGrid finds it only when A2 came first, reads the values one by one, and
   // Undo of a step that calculates everything (precision as displayed, a sheet moved, copied or deleted) leaves the
-  // array without its spill. Open: the class of 11001 #39 and 11501
+  // array without its spill (fixed 2026-12-16: a dynamic array settles all at once, and spills as the cells show)
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   auto step = [&](auto&& fn) {
@@ -2647,4 +2647,37 @@ TEST_CASE("doc_fuzz rounds 2402217 to 2402331: a dynamic array read back by a ce
   REQUIRE(t.d.Undo());
   t.d.Recalc();
   CHECK(t.T("E1") == e1);
+}
+
+
+TEST_CASE("A dynamic array read back by a cell it reads is circular in either order of entry, as Excel 16 shows it") {
+  // Excel 16, measured 2026-12-15 (B1 5, B2 7): =TRANSPOSE(A1:B2) in D1, then =D2+1 in A2: A2 shows 0 (entered, it
+  // closes the cycle), the array 0, 0, 5, 7; the other way round A2 keeps 1 and the array, entered last, spills 0, 1,
+  // 5, 7 as the cells show. Both are a circular reference at D1
+  for (int order = 0; order < 2; ++order) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B1", "5");
+    t.Set("B2", "7");
+    auto step = [&](uint32_t r, uint32_t c, const char* f) {
+      t.d.Begin("s");
+      t.d.SetInput(sh, r, c, f);
+      t.d.Commit();
+      t.d.Recalc();
+      t.d.TakeChanges();
+    };
+    if (order == 0) {
+      step(0, 3, "=TRANSPOSE(A1:B2)");
+      step(1, 0, "=D2+1");
+    } else {
+      step(1, 0, "=D2+1");
+      step(0, 3, "=TRANSPOSE(A1:B2)");
+    }
+    CHECK_FALSE(t.d.circular_cells.empty());
+    CHECK(t.T("A2") == (order == 0 ? "0" : "1"));
+    CHECK(t.T("D1") == "0");
+    CHECK(t.T("E1") == (order == 0 ? "0" : "1"));
+    CHECK(t.T("D2") == "5");
+    CHECK(t.T("E2") == "7");
+  }
 }
