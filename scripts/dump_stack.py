@@ -8,6 +8,11 @@ Error Log's folder or %TEMP%\ycgrid-dumps (a random round's TEMP folder: copy it
 reads the dump's exception (the thread and its registers), its modules and the memory it kept, and walks the stack
 with dbghelp from the same folder as ycgrid.exe's .pdb (dist_debug for a debug build's dump). For a hang dump (no
 exception) it walks every thread.
+
+    <YCGrid>\runtime\python\python.exe -E -s scripts\dump_stack.py --offsets "<hex> <hex> ..." [<folder>]
+
+names the functions at offsets into ycgrid.exe, as ui.state()["imgui_assert_stack"] gives the stack of the last
+ImGui check that failed (a release build goes on after one, so there is no dump).
 """
 import ctypes
 import os
@@ -207,9 +212,38 @@ def walk(dump, ctx_rva, ctx_size, symdir, title):
     return "\n".join(out)
 
 
+def offsets(text, symdir):
+    """The function and line at each offset into ycgrid.exe."""
+    d.SymSetOptions(0x2 | 0x10)
+    d.SymInitializeW.argtypes = [w.HANDLE, w.LPCWSTR, w.BOOL]
+    d.SymInitializeW(FAKE, symdir, False)
+    d.SymLoadModuleExW.argtypes = [w.HANDLE, w.HANDLE, w.LPCWSTR, w.LPCWSTR, ctypes.c_uint64, w.DWORD, ctypes.c_void_p, w.DWORD]
+    d.SymLoadModuleExW.restype = ctypes.c_uint64
+    base = 0x140000000
+    d.SymLoadModuleExW(FAKE, None, os.path.join(symdir, "ycgrid.exe"), None, base, 0, None, 0)
+    d.SymFromAddr.argtypes = [w.HANDLE, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(SYM)]
+    d.SymGetLineFromAddr64.argtypes = [w.HANDLE, ctypes.c_uint64, ctypes.POINTER(w.DWORD), ctypes.POINTER(LINE64)]
+    for i, off in enumerate(text.split()):
+        pc = base + int(off, 16) - 1  # a return address: the call is the byte before it
+        s = SYM()
+        s.SizeOfStruct, s.MaxNameLen = 88, 512
+        disp = ctypes.c_uint64()
+        ok = d.SymFromAddr(FAKE, pc, ctypes.byref(disp), ctypes.byref(s))
+        ln = LINE64()
+        ln.SizeOfStruct = ctypes.sizeof(LINE64)
+        ld = w.DWORD()
+        okl = d.SymGetLineFromAddr64(FAKE, pc, ctypes.byref(ld), ctypes.byref(ln))
+        name = s.Name.decode(errors="replace") if ok else off
+        where = f"  {ln.FileName.decode(errors='replace')}:{ln.LineNumber}" if okl else ""
+        print(f"  #{i} {name}{where}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if sys.argv[1] == "--offsets" and len(sys.argv) > 2:
+        return offsets(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else os.path.join(root, "dist_release"))
     dump = Dump(sys.argv[1])
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     symdir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(root, "dist_debug")

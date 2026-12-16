@@ -376,9 +376,17 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
       out.cols = one.cols * k;
       out.cells.clear();
       out.cells.reserve(static_cast<size_t>(out.rows) * out.cols);
+      // the table's look (ClipData::look) is laid out as the cells are: left as it was, a paste read past its end and
+      // wrote what it found there as a style (a font of 1E-43 points, a number format id of a billion: a frame of half
+      // a minute and failed ImGui checks, basics seq698902)
+      if (!one.look.empty()) {
+        out.look.clear();
+        out.look.reserve(out.cells.capacity());
+      }
       for (uint32_t i = 0; i < one.rows; ++i) {
         for (uint32_t x = 0; x < k; ++x) {
           out.cells.insert(out.cells.end(), one.cells.begin() + static_cast<std::ptrdiff_t>(i) * one.cols, one.cells.begin() + static_cast<std::ptrdiff_t>(i + 1) * one.cols);
+          if (!one.look.empty()) out.look.insert(out.look.end(), one.look.begin() + static_cast<std::ptrdiff_t>(i) * one.cols, one.look.begin() + static_cast<std::ptrdiff_t>(i + 1) * one.cols);
         }
       }
       return out;
@@ -387,7 +395,10 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     const uint64_t per = uint64_t{big.rows} * big.cols;
     const uint32_t down = static_cast<uint32_t>(std::clamp<uint64_t>(kBlock / std::max<uint64_t>(per, 1), 1, tile_r));
     ClipData block = big;
-    for (uint32_t k = 1; k < down; ++k) block.cells.insert(block.cells.end(), big.cells.begin(), big.cells.end());
+    for (uint32_t k = 1; k < down; ++k) {
+      block.cells.insert(block.cells.end(), big.cells.begin(), big.cells.end());
+      if (!big.look.empty()) block.look.insert(block.look.end(), big.look.begin(), big.look.end());
+    }
     block.rows = big.rows * down;
     const bool was = syncing_tables_;
     syncing_tables_ = true;
@@ -396,6 +407,7 @@ void Document::PasteRepeated(uint32_t sheet, uint32_t r, uint32_t c, uint32_t ti
     if (done < tile_r) {
       block.rows = big.rows * (tile_r - done);
       block.cells.resize(static_cast<size_t>(block.rows) * block.cols);
+      if (!block.look.empty()) block.look.resize(block.cells.size());
       Paste(sheet, r + done * rows, c, block, mode, transpose, skip_blanks, op);
     }
     syncing_tables_ = was;
@@ -641,7 +653,7 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   const Rect pasted_at{r, c, r + (transpose ? clip.cols : clip.rows) - 1, c + (transpose ? clip.rows : clip.cols) - 1};
   // (cells right beside a table or right under it are taken into it as it grows over them: no look of their own,
   // key_diff case 4952: Ctrl+R from a table's header into E1 beside it leaves E1 unformatted in Excel 16)
-  const bool with_look = !clip.look.empty() && !filling && !ui_fill && std::none_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
+  const bool with_look = !clip.look.empty() && clip.look.size() == clip.cells.size() && !filling && !ui_fill && std::none_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
     const bool beside = t.range.c1 + 1 == pasted_at.c0 && pasted_at.r0 <= t.range.r1 && t.range.r0 <= pasted_at.r1;
     const bool under = t.range.r1 + 1 == pasted_at.r0 && pasted_at.c0 <= t.range.c1 && t.range.c0 <= pasted_at.c1;
     return t.range.Intersects(pasted_at) || beside || under;

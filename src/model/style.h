@@ -104,6 +104,7 @@ class StyleTable {
   uint32_t InternString(const std::string& s);   // font names, number format codes
   uint32_t FindString(const std::string& s) const;  // the id of a string already interned; 0 = not there
   const std::string& Str(uint32_t id) const { return id < strings_.size() ? strings_[id] : strings_[0]; }
+  size_t StrCount() const { return strings_.size(); }
 
   const std::string& FontName(const Style& s) const;  // 0 -> default font name
   float FontSize(const Style& s) const { return s.font_size > 0 ? s.font_size : default_font_size; }

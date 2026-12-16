@@ -142,7 +142,7 @@ What every change brings with it:
 - Undo only your own action's step: read `ui.state()["undo"]["made"]` (the steps ever made) before and after;
   `depth` stays at 100 once the list is full, so it can't tell.
 - A crash without a dump: the Application event log has the offset; `crash_stack.py` gives the stack. `ui.state()`'s
-  `imgui_asserts` counts ImGui checks that failed (a debug build stops on the first). `ui.input` goes straight to
+  `imgui_asserts` counts ImGui checks that failed (a debug build stops on the first); `imgui_assert_last` and `imgui_assert_stack` say which and from where (`scripts\dump_stack.py --offsets "<imgui_assert_stack>"`), since a hidden instance's stderr reaches no test. `ui.input` goes straight to
   ImGui, past Windows' hit test: for the title bar, check `titlebar_clickable` too.
 
 ## 6. Keeping this skill right
