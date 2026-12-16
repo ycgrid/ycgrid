@@ -2625,3 +2625,26 @@ TEST_CASE("a cell reference called as a function is #REF!, a name past the sheet
   REQUIRE(t.Set("C8", "=FOO()"));
   CHECK(t.T("C8") == "#NAME?");
 }
+
+TEST_CASE("doc_fuzz rounds 2402217 to 2402331: a dynamic array read back by a cell it reads is one circular reference, and Undo keeps its spill", "[!mayfail]") {
+  // Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =IF(A1>2,C1,D2) or =D2+1 in A2 is a circular reference
+  // at D1 in any order (CircularReference); YCGrid finds it only when A2 came first, reads the values one by one, and
+  // Undo of a step that calculates everything (precision as displayed, a sheet moved, copied or deleted) leaves the
+  // array without its spill. Open: the class of 11001 #39 and 11501
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto step = [&](auto&& fn) {
+    t.d.Begin("s");
+    fn();
+    t.d.Commit();
+    t.d.Recalc();
+    t.d.TakeChanges();
+  };
+  step([&] { t.d.SetInput(sh, 0, 3, "=TRANSPOSE(A1:B2)"); });  // D1
+  step([&] { t.d.SetInput(sh, 1, 0, "=IF(A1>2,C1,D2)"); });    // A2
+  const std::string e1 = t.T("E1");
+  step([&] { t.d.SetPrecisionAsDisplayed(true); });
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.T("E1") == e1);
+}
