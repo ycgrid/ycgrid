@@ -2783,3 +2783,28 @@ TEST_CASE("A dynamic array read back by a cell it reads is circular in either or
     CHECK(t.T("E2") == "7");
   }
 }
+
+TEST_CASE("doc_fuzz seed 24024800198: a row's format pushed past the last row by inserted rows goes") {
+  // a double bottom border over the whole sheet gives the last row a format of its own; two rows inserted pushed it
+  // past the sheet, the used range ran past the last row and a save and an open grew the sheet to two million rows.
+  // Excel drops the formats inserted rows push off the sheet
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("D10", "x"));
+  t.d.Begin("b");
+  t.d.SetBorders(sh, Rect{0, 0, yc::core::kDefaultRows - 1, yc::core::kMaxCols - 1}, yc::engine::BorderPreset::DoubleBottom);
+  t.d.Commit();
+  REQUIRE_FALSE(t.d.S(sh)->row_styles->empty());
+  t.d.Begin("i");
+  t.d.InsertRows(sh, 1, 2);
+  t.d.Commit();
+  const auto* s = t.d.S(sh);
+  CHECK(s->row_limit == yc::core::kDefaultRows);
+  CHECK((s->row_styles->empty() || s->row_styles->rbegin()->first < s->row_limit));
+  CHECK((!s->has_used || s->used.r1 < s->row_limit));
+  CHECK(t.V("D12").str() == "x");
+  const yc::model::Workbook copy = t.d.wb();
+  yc::io::LoadResult lr = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(copy, yc::io::SaveOptions{}));
+  REQUIRE(lr.ok);
+  CHECK(lr.wb.sheets[0]->row_limit == yc::core::kDefaultRows);
+}

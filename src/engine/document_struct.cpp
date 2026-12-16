@@ -1543,11 +1543,12 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   }
   if (!band) {
     // entire row / column styles, row heights and column widths
+    // (a column's past XFD is gone: a style pushed there was kept at column 16,385)
     auto shift_map = [&](std::map<uint32_t, uint32_t>& mp) {
       std::map<uint32_t, uint32_t> o;
       for (auto [k, v] : mp) {
         int64_t x;
-        if (MapIdx(sp, k, &x) && x < core::kMaxRows) o[static_cast<uint32_t>(x)] = v;
+        if (MapIdx(sp, k, &x) && x < (rows ? int64_t{core::kMaxRows} : int64_t{core::kMaxCols})) o[static_cast<uint32_t>(x)] = v;
       }
       mp = std::move(o);
     };
@@ -1605,6 +1606,13 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     if (last >= s->row_limit) {
       const uint64_t want = (uint64_t{last} / core::kDefaultRows + 1) * core::kDefaultRows;
       s->row_limit = static_cast<uint32_t>(std::min<uint64_t>(want, core::kMaxRows));
+    }
+    // a row's own format pushed past the last row goes, as Excel's formats do (what holds something grew the sheet
+    // above): kept, the row past the sheet made the used range run past it, and a save and an open grew the sheet to
+    // two million rows (doc_fuzz seed 24024800198: a double bottom border over the whole sheet, then two rows inserted)
+    if (!s->row_styles->empty() && s->row_styles->rbegin()->first >= s->row_limit) {
+      auto& rs = s->row_styles.mut();
+      rs.erase(rs.lower_bound(s->row_limit), rs.end());
     }
   }
   if (!skip_cell_moves_) s->ComputeUsedRange();  // DeleteRowRuns works it out once
