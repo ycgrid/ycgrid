@@ -1133,7 +1133,7 @@ TEST_CASE("doc_fuzz seed 88001420: a reference to a deleted sheet moves with its
 
 TEST_CASE("doc_fuzz seed 10503625: an array spilling into cells its own inputs read is a circular reference, found in every order") {
   // Excel 16, measured: =Rate*2 (Rate relative, E8:F8 from A2) with =OFFSET(A1,1,1) in E8 reading B2 reports the
-  // circular reference (and spills 0, 0 over A2:B2, where YCGrid shows the typed formula's 0 alone: excel-parity-backlog)
+  // circular reference and spills 0, 0 over A2:B2 (its own spill read as empty: calc_fuzz seed 6580)
   for (const char* f : {"=Rate*2", "=E8:F8*2"}) {
     INFO(f);
     yctest::Doc t;
@@ -1146,6 +1146,108 @@ TEST_CASE("doc_fuzz seed 10503625: an array spilling into cells its own inputs r
     REQUIRE(t.Set("A2", f, data));
     CHECK_FALSE(t.d.circular_cells.empty());
     CHECK(t.N("A2", data) == 0);
+    CHECK(t.V("B2", data).IsNumber());
+    CHECK(t.N("B2", data) == 0);
+  }
+}
+
+TEST_CASE("calc_fuzz seed 6580: an array that reads its own spill range spills it as empty and is the circular reference") {
+  // Excel 16 (measured 2026-12-16, 26 in C30 and 17 in H30): an array in C28 that reads its own spill range C28:H28
+  // reports the circular reference at C28 and spills what reading the range as empty gives; later changes and a full
+  // calculation leave the spill alone; entered again it is worked out the same way. One that never reads the range
+  // (an XLOOKUP searching up from the last row, which meets H30 first) is no cycle
+  auto start = [](yctest::Doc& t) {
+    REQUIRE(t.Set("C30", "26"));
+    REQUIRE(t.Set("H30", "17"));
+  };
+  for (const char* f : {"=IFERROR(XLOOKUP(17,H:H,C:H),0)", "=XLOOKUP(17,H:H,C:H)", "=XLOOKUP(17,H1:H40,C1:H40)", "=C30:H30+COUNT(D28)"}) {
+    INFO(f);
+    yctest::Doc t;
+    start(t);
+    REQUIRE(t.Set("C28", f));
+    t.d.Recalc();
+    CHECK(t.N("C28") == 26);
+    CHECK(t.N("D28") == 0);
+    CHECK(t.N("H28") == 17);
+    CHECK_FALSE(t.d.circular_cells.empty());
+  }
+  {
+    // one that reads its own cell waits for itself and shows 0, as a formula of one value does (Excel 16, measured by
+    // keys: =A1:A2 typed in A1, key_diff case 7931; =A2:A5&"x" typed in A5 under three fruits, basics rand3_003)
+    yctest::Doc t;
+    REQUIRE(t.Set("A2", "Apple"));
+    REQUIRE(t.Set("A3", "Pear"));
+    REQUIRE(t.Set("A1", "=A1:A2"));
+    REQUIRE(t.Set("A5", "=A2:A5&\"x\""));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 0);
+    CHECK(t.N("A5") == 0);
+    CHECK(t.V("A6").IsEmpty());
+    CHECK(t.d.circular_cells.size() == 2);
+  }
+  {
+    yctest::Doc t;
+    start(t);
+    REQUIRE(t.Set("C28", "=XLOOKUP(17,H:H,C:H,0,0,-1)"));
+    t.d.Recalc();
+    CHECK(t.N("C28") == 26);
+    CHECK(t.N("H28") == 17);
+    CHECK(t.d.circular_cells.empty());
+  }
+  yctest::Doc t;
+  start(t);
+  REQUIRE(t.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  CHECK_FALSE(t.d.circular_cells.empty());
+  REQUIRE(t.Set("H30", "20"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  t.d.RecalcAll();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  REQUIRE(t.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 21);
+  CHECK(t.N("H28") == 26);
+  CHECK_FALSE(t.d.circular_cells.empty());
+}
+
+TEST_CASE("calc_fuzz seed 6580: an array that reads its own spill range stays the circular reference when lines are inserted") {
+  // Excel 16 (measured 2026-12-16): 26 in C30, 17 in G30, =IFERROR(XLOOKUP(17,G:G,C:G),0) in C28 spills 26, 0, 0, 0,
+  // 17 and is the circular reference; rows inserted below it or above it and a column inserted inside it keep the
+  // spill (C28:H28 with the column) and the circular reference at the formula's new place
+  struct Case {
+    const char* what;
+    bool rows;
+    uint32_t at;
+    const char* cell;
+    const char* last;
+  };
+  for (const Case& k : {Case{"row 40", true, 39, "C28", "G28"}, Case{"row 2", true, 1, "C29", "G29"}, Case{"column D", false, 3, "C28", "H28"},
+                        Case{"column M", false, 12, "C28", "G28"}}) {
+    INFO(k.what);
+    yctest::Doc t;
+    // (another sheet holds one too: the cycles of every sheet are found again after a shift, macro_diff's run)
+    for (const uint32_t at : {t.sheet(), t.d.AddSheet("Other")}) {
+      REQUIRE(t.Set("C30", "26", at));
+      REQUIRE(t.Set("G30", "17", at));
+      REQUIRE(t.Set("C28", "=IFERROR(XLOOKUP(17,G:G,C:G),0)", at));
+      t.d.Recalc();
+    }
+    const uint32_t sh = t.d.wb().sheets[1]->id;
+    REQUIRE(t.N("G28", sh) == 17);
+    REQUIRE(t.d.circular_cells.size() == 2);
+    if (k.rows) t.d.InsertRows(sh, k.at, 1);
+    else t.d.InsertCols(sh, k.at, 1);
+    t.d.Recalc();
+    CHECK(t.N(k.cell, sh) == 26);
+    CHECK(t.N(k.last, sh) == 17);
+    CHECK(t.d.circular_cells.size() == 2);
+    const uint64_t at = yc::engine::Key(sh, yctest::Doc::P(k.cell).row, yctest::Doc::P(k.cell).col);
+    CHECK(std::find(t.d.circular_cells.begin(), t.d.circular_cells.end(), at) != t.d.circular_cells.end());
   }
 }
 
