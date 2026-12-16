@@ -522,9 +522,11 @@ class Parser {
         // (A):Data!E13: the writer puts a bare name or cell before a sheet's reference in parentheses (see Write), so
         // they are its, not the formula's: kept, the formula read back from its text was another formula than the one
         // written, one text two formulas until a save and an open (doc_fuzz --xlsx --more seed 35490977)
+        // (the same test as Write's, on the texts: a number before #REF! too, =(21):#REF!*2 read back as the formula a
+        // deleted row's end made, doc_fuzz --xlsx --more seed 24027332673)
         const Node& in = lhs.kids[0];
-        const bool bare = (in.kind == NK::Name && in.ref.sheet < 0 && !in.b) ||
-                          (in.kind == NK::Ref && in.ref.sheet < 0 && in.ref.sheet2 < 0 && !in.ref.bad && !in.ref.lost_sheet);
+        const std::string left = ToA1(in, origin_, sheets_);
+        const bool bare = !left.empty() && left.find('!') == std::string::npos && left.back() != ')';
         if (bare) {
           const std::string right = ToA1(rhs, origin_, sheets_);
           if (!right.empty() && right[0] != '(' && right.find('!') != std::string::npos) {

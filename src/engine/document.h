@@ -1807,6 +1807,9 @@ class Document : public formula::SheetResolver {
   // where each cycle met ends in cycle_members_: cycles met apart are settled apart (two arrays each reading its own
   // spill, on two sheets, were taken for two arrays reading each other and neither stayed circular)
   std::vector<size_t> cycle_member_ends_;
+  // arrays reading their own cells settled in one calculation (SettleArrayReadingItself), past which they are cycles
+  static constexpr uint32_t kMaxSettleTries = 512;
+  uint32_t settle_tries_ = 0;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an
   // edit, F9 or a full calculation (Excel keeps them dirty), MaxIterations rounds each time

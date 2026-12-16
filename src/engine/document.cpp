@@ -2039,6 +2039,7 @@ void Document::RecalcWithoutEvents() {
 void Document::Recalc() {
   const auto t0 = std::chrono::steady_clock::now();
   stats_ = CalcStats{};
+  settle_tries_ = 0;
   interrupted_ = false;
   // Workbook.ForceFullCalculation: every calculation calculates every formula
   if (wb_.force_full_calc) {
@@ -2356,11 +2357,16 @@ void Document::ResolveCycles() {
     // of it reads itself, as in Excel 16 ({=B2:C4*2} over C2:C4 shows B2:B4 times 2; {=C2:D3*1} is a circular
     // reference): what read it is calculated after it
     // (a cycle through other cells too isn't settled: its reads of them wait)
+    // (at most a few hundred a pass: Fill Right of part of {=...} over the whole column A made 16,383 arrays reading
+    // themselves, each settling read a million cells, and the calculation never ended; doc_fuzz --wide --more seed
+    // 24027280108. The others stay circular and keep what they show)
+    constexpr size_t kMaxSettled = 512;
     std::unordered_set<uint64_t> tried, settled_keys;
     for (const uint64_t k : members) {
       const Sheet* ks = S(KeySheet(k));
       const model::SpillRange* ksp = ks ? ks->SpillOf(KeyRow(k), KeyCol(k)) : nullptr;
-      if (!ksp || !ksp->cse || !tried.insert(k).second) continue;
+      if (!ksp || !ksp->cse || tried.size() >= kMaxSettled || settle_tries_ > kMaxSettleTries || !tried.insert(k).second) continue;
+      ++settle_tries_;
       if (SettleArrayReadingItself(k)) settled_keys.insert(k);
     }
     // arrays that read each other's cells, every member of the cycle one, or arrays and formulas of one cell: settled
@@ -3181,7 +3187,10 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
             host_->ResetSelf();
             in_progress_.erase(top);
             uint64_t need = ~0ull;
-            if (SettleArrayReadingItself(top, &need)) {
+            // (a few hundred a calculation: 16,383 arrays reading themselves, made by Fill Right of part of one over
+            // the whole column, each read a million cells to settle and the calculation never ended; doc_fuzz --wide
+            // --more seed 24027280108. The others are circular references, as any is)
+            if (++settle_tries_ <= kMaxSettleTries && SettleArrayReadingItself(top, &need)) {
               stack.pop_back();
               continue;
             }
