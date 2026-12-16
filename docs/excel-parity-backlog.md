@@ -126,6 +126,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- AutoSum over a block that is part a table's data and part the cells beside it (B2:F3 of a table in A1:D6, E:F
+  holding numbers) writes row totals in F, where Excel 16 writes =SUBTOTAL(109,...) over the data in E and F and
+  grows the table over them (measured 2026-12-15, key_diff seed 11801). Excel's result overwrites numbers nobody
+  asked to change, without a question; a trader's figures beside a table are not totals to be replaced.
 - Shape.Duplicate names the copy as a new shape (Oval 2) where Excel 16 gives it the original's name, two shapes then
   sharing it (measured 2026-12-12, finder f31-5): Shapes("Oval 1") and every other lookup by name would find one of two.
 - Delete Sheet is an Undo step, and Undo of Insert Sheet can be redone: Excel 16 can't undo a deleted sheet and
@@ -503,6 +507,23 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Which values of an array entered with Ctrl+Shift+Enter read a circular reference (decided 2026-12-17, key_diff seeds
+  11001, 11501): Excel 16 blocks only those values ({=A1:A4*2} in a cycle through D1 leaves D4 readable), YCGrid blocks
+  every value of an array whose anchor is in the cycle. It needs each value's inputs tracked one by one, for arrays in
+  circular references, which no model built for trading or research keeps (tests/unit/test_array_self.cpp holds the
+  measured case, hidden).
+- AutoSum's proposals over layouts that only random sequences make (decided 2026-12-17, key_diff seeds 12601, 13301):
+  whole columns whose first holds only =SUM(2:2) beside =SUM(B3:D5) on a sheet with hidden lines, and A3:C4 of a text, a
+  blank and a merged cell, where Excel 16 writes nothing and selects B5.
+  And a total that reads its own cell (key_diff seed 11901): =SUM(A1,A1) over a text is a number of the column to Excel
+  16 and =SUM(C1,B1) right above the cell is a total (key cases 12102, 4801); no rule fits both.
+- Where Enter and the arrows go after a reference pointed out of a merged cell in a few remaining layouts (decided
+  2026-12-17, key_diff seeds 10201, 11901): Shift+Tab into B3:C4, then =sum( Left Ctrl+Space ) Enter, and Ctrl+Shift+Right
+  after =sum( with a Ctrl+click from inside a merged cell of whole rows. The 330 measured cases of the class match.
+- A fraction typed under a table after its column was filled with =$B$2 and one cell edited (decided 2026-12-17,
+  key_diff seed 11401): Excel 16 leaves it General, YCGrid gives it # ?/?; the same entry from 24 other states matches.
+- Thick Outside Borders over whole rows of a filtered list holding merged cells that overlap the rows (decided
+  2026-12-17, data_diff seed 1401): Excel 16 draws no line on the merged cell, YCGrid outlines it.
 - A list's commands over a merge across whole rows or columns (decided 2026-12-17, macro_diff seeds 604, 606, 608, 614,
   622): a table, an AutoFilter, Subtotal or RemoveDuplicates over a list that `Range("1:2").Merge()`, `Range("4:5").Merge()`,
   `Range("D:E").Merge()` or a merge across its rows cut through. Excel 16's results there follow no rule the cases fit
