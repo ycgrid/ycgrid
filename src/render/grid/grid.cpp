@@ -4741,6 +4741,13 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (in_table) {
           if (r < in_table->range.r0 || r > in_table->range.r1) return false;
           if ((in_table->header && r == in_table->range.r0) || (in_table->totals && r == in_table->range.r1)) return true;
+        } else {
+          // outside a table, its totals row ends the column: t typed under a totals row (a formula typed under the table)
+          // stays t, where under its last data row it completes TSMC (Excel 16, measured by keys 2026-12-16, key_diff
+          // seed 14001)
+          for (const model::Table& tb : *sheet.tables) {
+            if (tb.totals && r == tb.range.r1 && tb.range.c0 <= edit.c && edit.c <= tb.range.c1) return false;
+          }
         }
         const core::Value v = sheet.GetValue(r, edit.c);
         // a blank in the column ends it unless the row holds something beside it (Excel 16, measured by keys 2026-12-01:
