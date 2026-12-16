@@ -867,6 +867,11 @@ class Basics:
             if after != before and op not in NO_UNDO and (state, op) not in NO_UNDO_IN and op[4:] not in COMMAND_NO_UNDO:
                 self.problem(case, "the content changed without an Undo step", self.diff(before, after))
             return
+        # a hidden window takes no keys, as Excel's (no sheet is active): shown again first, so its Ctrl+Z reaches the
+        # entry Hide wrote (typing:cmd:HideWindow)
+        if op in PROBE_SKIP_OPS:
+            excel.ActiveWindow.Visible = True
+            self.keys("w:3")
         self.keys("|".join(["k:c-Z|w:3"] * steps))
         undone = self.dump()
         if undone != before:
