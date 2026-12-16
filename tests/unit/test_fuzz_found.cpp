@@ -1194,6 +1194,17 @@ TEST_CASE("calc_fuzz seed 6580: an array that reads its own spill range spills i
     CHECK(t.N("H28") == 17);
     CHECK(t.d.circular_cells.empty());
   }
+  {
+    // with its range blocked it shows #SPILL! and is the circular reference all the same (Excel 16, measured)
+    yctest::Doc b;
+    start(b);
+    REQUIRE(b.Set("H28", "100"));
+    REQUIRE(b.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+    b.d.Recalc();
+    CHECK(b.V("C28").IsError());
+    REQUIRE(b.d.circular_cells.size() == 1);
+    CHECK(b.d.circular_cells.front() == yc::engine::Key(b.sheet(), 27, 2));
+  }
   yctest::Doc t;
   start(t);
   REQUIRE(t.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));

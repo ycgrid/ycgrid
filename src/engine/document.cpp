@@ -3506,6 +3506,13 @@ void Document::UpdateSpill(uint64_t key, Value* v, const std::shared_ptr<formula
       // remember where it wanted to go: a change there evaluates it again
       spill_blocked_[key] = Rect{r, c, static_cast<uint32_t>(std::min<uint64_t>(r1, core::kMaxRows - 1)),
                                  static_cast<uint32_t>(std::min<uint64_t>(c1, core::kMaxCols - 1))};
+      // one that reads the range it would spill over is the circular reference all the same (Excel 16, measured
+      // 2026-12-16: =SUM(H:H)+SEQUENCE(1,6) in C28 over 100 in H28 shows #SPILL! and is circular at C28)
+      if (!iterate) {
+        bool reads_it = false;
+        deps_.QueryRect(sheet, spill_blocked_[key], [&](uint64_t reader) { reads_it = reads_it || reader == key; });
+        if (reads_it) AppendNew(circular_cells, std::vector<uint64_t>{key});
+      }
       return;
     }
     if (t.r1 >= s->row_limit) {
