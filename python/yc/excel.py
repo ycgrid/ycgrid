@@ -8298,14 +8298,23 @@ class Range:
         from . import rules
 
         # without arguments over a filter that is on, it turns the filter off, several areas or not (Excel 16, measured
-        # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
-        if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
+        # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); a field filters the filter that is on, from its first
+        # area, whatever the others (measured 2026-12-16, macro_diff seed 628: C8,E9:F9 and B3,D5 beside or over a
+        # filtered A1:D6 filter it by their field), as the filter's own range; with no filter on several areas are refused
+        rng = self
+        if len(self._areas) > 1 and self._filter_on():
+            if Field is not None or Criteria1 is not None:
+                a = self._a
+                table = _rq("af.owner", sheet=self._sheet, row=a[0], col=a[1]) or 0
+                af = _rq("af.get", sheet=self._sheet, table=table) if table else _rq("af.get", sheet=self._sheet)
+                rng = Range._from(self._sheet, [tuple(af["range"])]) if af and af.get("range") else Range._from(self._sheet, [self._areas[0]])
+        else:
             _one_area(self)
         # "" is the blanks, as "=" (Excel 16, measured 2026-12-01)
         if Field is not None:
             Criteria1, Criteria2 = ("=" if isinstance(x, str) and x == "" else x for x in (Criteria1, Criteria2))
         self._not_across_table("AutoFilter")
-        return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
+        return rules.range_autofilter(rng, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
 
     def _not_across_table(self, what):
         # part inside a table and part outside it: Excel 16 refuses AutoFilter (measured 2026-11-28 over a table in
