@@ -10335,6 +10335,13 @@ class Range:
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
         _one_area(self)
         rng = self._list_region() if self._one_cell() else self
+        # one cell of a table: the table, not the region around it, so a grand total under the table stays (moved up with
+        # the rows over it; Excel 16, measured 2026-12-17, macro_diff seed 704)
+        if self._one_cell():
+            for t in _rq("table.list", sheet=self._sheet):
+                g = t["range"]
+                if g[0] <= self._a[0] <= g[2] and g[1] <= self._a[1] <= g[3]:
+                    rng = Range._from(self._sheet, [tuple(g)])
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
