@@ -146,6 +146,14 @@ uint32_t Jump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int 
       return static_cast<uint32_t>(std::clamp<int64_t>(int64_t{out} + dir, 0, limit - 1));
     }
     if (!dims.IsHidden(out)) return out;
+    // a table's last row is found though a filter hides it: Ctrl+Down from the last shown row of a table whose last two rows
+    // are filtered out, and Ctrl+Up from under it, stop on it (Excel 16, measured by keys 2026-12-17, macro_diff seed 705;
+    // a walk along shown cells still ends on the last shown one: A1's End(xlDown) over rows 2:4 and 6 hidden is A5)
+    if (vertical && tables) {
+      for (const model::Table& t : *s.tables) {
+        if (t.range.r1 == out && t.range.c0 <= c && c <= t.range.c1) return out;
+      }
+    }
     (vertical ? rr : cc) = out;  // a value in a hidden row: look on past it
   }
   if (totals_stop >= 0) return static_cast<uint32_t>(totals_stop);

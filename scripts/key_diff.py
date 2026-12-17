@@ -112,7 +112,12 @@ def sheet_validated(ws):  # a list and a range to type into
 SHEETS = {"list": sheet_list, "gaps": sheet_gaps, "holes": sheet_holes, "merged": sheet_merged, "hidden": sheet_hidden, "filter": sheet_filter,
           "table": sheet_table, "arrays": sheet_arrays, "empty": sheet_empty}
 # not drawn by seed (Excel answers a refused key with a message): given by --sheets
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates}
+def sheet_tfilter(ws):  # the table filtered by Qty < 35 (its last two rows hidden): a table's edge counts for End where a list's doesn't
+    sheet_table(ws)
+    ws.Range("A1:D6").AutoFilter(2, "<35")
+
+
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",

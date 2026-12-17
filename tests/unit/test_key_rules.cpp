@@ -215,6 +215,24 @@ TEST_CASE("table: a calculated column takes the typed cell's General over a row'
   CHECK(t.d.wb().styles->NumberFormat(style("F2")) == "0%");  // outside the table: the row's own
 }
 
+TEST_CASE("Ctrl+Down and Ctrl+Up find a table's last row though it is hidden (macro_diff seed 705)") {
+  yctest::Doc t;
+  List(t);
+  t.Set("A8", "q");
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  using yc::engine::CtrlJump;
+  t.d.HideRows(t.sheet(), 4, 5, true);  // rows 5:6, the table's last two
+  const yc::model::Sheet& s = *t.d.S(t.sheet());
+  CHECK(CtrlJump(s, 3, 0, true, +1) == 5);  // A4 down: A6 (Excel 16, measured by keys and End(xlDown))
+  CHECK(CtrlJump(s, 7, 0, true, -1) == 5);  // A8 up: A6
+  CHECK(CtrlJump(s, 0, 0, true, +1) == 3);  // A1 down along the shown cells: A4
+  t.d.HideRows(t.sheet(), 4, 5, false);
+  t.d.HideRows(t.sheet(), 1, 3, true);  // rows 2:4 and 6 hidden, 5 shown
+  t.d.HideRows(t.sheet(), 5, 5, true);
+  CHECK(CtrlJump(*t.d.S(t.sheet()), 0, 0, true, +1) == 4);  // A1 down: A5, the last shown
+  CHECK(CtrlJump(*t.d.S(t.sheet()), 7, 0, true, -1) == 5);  // A8 up: A6
+}
+
 TEST_CASE("table: nothing typed beside it doesn't make it a column wider") {
   yctest::Doc t;
   List(t);

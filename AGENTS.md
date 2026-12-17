@@ -823,6 +823,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   rule about one key's twin is measured with each state that could tell them apart. The first two rules fitted passed
   the matrix they came from and failed cases the replay held: a candidate rule is fitted to every step measured
   (95 End steps with hidden columns, from all the probes' records) before it is written down.
+  A table's last row is the other exception: a search past empty cells finds it though it is hidden (Ctrl+Down from the
+  last shown row of a table whose last two rows are filtered out, or hidden by hand, stops on the last one, Ctrl+Up from
+  under the table too), while a walk along shown cells still ends on the last shown one (macro_diff seed 705, measured
+  by keys and End). The key probes had no filtered table: a state made of two (a table, a filter) gets its own sheet.
 - Excel's "last cell" is three answers, each measured: `UsedRange` (cells, merges, rows of their own height or
   hidden, also on an empty sheet; no hidden columns), Ctrl+End's corner (that, out to the last hidden column:
   Ctrl+Shift+End reaches it, Ctrl+End shows the cell up and left of it) and `xlCellTypeLastCell` (the used corner
@@ -980,6 +984,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `scripts\autosum_diff.py`). A rule found on one path of a command is measured on its other paths the day it is found,
   with layouts that hold one special cell at each place first, then random ones: random columns of five formulas
   differed in 66% and no rule could be read from them until one cell at a time showed it.
+  And when a selection leaves no cell free for its totals (7 Ctrl+Entered over all of row 7), the active cell takes its
+  own proposal in place, or is edited when it has none: YCGrid wrote nothing and moved the active cell (key_diff seed
+  14701). A command's last resort ("nothing to write") is measured too, not only the cases where it writes.
   And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
   its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
   of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
