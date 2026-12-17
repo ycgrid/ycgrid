@@ -110,6 +110,20 @@ class DataRound3Test(unittest.TestCase):
         self.ws.Range("A1").RemoveSubtotal()
         self.assertEqual(self.ws.Range("A4").Value, "West")
 
+    def test_remove_subtotal_in_a_table_leaves_the_grand_total_under_it(self):
+        # Excel 16, measured 2026-12-17 (macro_diff seed 704): the table made over a subtotaled list leaves its grand total
+        # under it, and RemoveSubtotal from a cell of the table works on the table, the grand total moving up with the rows
+        ws = self.ws
+        ws.Range("A1:D6").Value = [["h1", "h2", "h3", "h4"], ["b", 3, 1.5, "x"], ["a", 1, 2.5, None], ["c", 2, None, "y"], ["a", 5, 4.5, "z"], ["d", 4, 5.5, "x"]]
+        ws.Range("A1").Subtotal(1, -4157, [2])  # xlSum
+        ws.Range("A1").Select()
+        ws.ListObjects.Add()
+        self.assertEqual(ws.ListObjects(1).Range.Address, "$A$1:$D$11")
+        ws.Range("A1").RemoveSubtotal()
+        self.assertEqual(ws.ListObjects(1).Range.Address, "$A$1:$D$6")
+        self.assertEqual(ws.Range("A7").Value, "Grand Total")
+        self.assertEqual(ws.Range("B7").Formula, "=SUBTOTAL(9,B2:B6)")
+
     # ---- Sort Options: case sensitive, left to right; Sort On icon ----
     def test_sort_options_case_sensitive_from_the_sort_dialog(self):
         self.ws.Range("A1:A4").Value = [["b"], ["a"], ["A"], ["B"]]  # (capitals over a word in small letters are a header)
