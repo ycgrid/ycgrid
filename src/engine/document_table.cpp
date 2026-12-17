@@ -1860,10 +1860,13 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
     }
   }
   // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
-  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General)
+  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General), General too: =1+2 typed into a General E5 beside
+  // the table takes the 0% off E2 and leaves its italic (measured by keys 2026-12-17, key_diff seed 14501)
   if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
     const uint32_t nf = wb_.styles->Get(fs->GetStyle(r, c)).numfmt;
-    if (nf != 0) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+    bool differs = false;
+    for (uint32_t rr = d.r0; rr <= d.r1 && !differs; ++rr) differs = wb_.styles->Get(fs->GetStyle(rr, c)).numfmt != nf;
+    if (differs) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
   }
 }
 
