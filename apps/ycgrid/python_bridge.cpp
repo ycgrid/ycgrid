@@ -4085,13 +4085,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         std::vector<Rect> runs{r};
         // every row (EntireRow of a whole column) too: its end marker kept the filter out and the hidden rows went
         if (const model::Sheet* s = d.S(sheet); s && !ins) runs = engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}});
-        // inserted over a filtered list: as many rows as it shows of them, at the first (Excel 16, measured
+        // inserted while a filter hides rows: as many rows as are shown of them, at the first (Excel 16, measured
         // 2026-11-28: Rows("2:6").Insert with row 2 filtered out inserts 4, Rows("3:6") with row 4 out 3; all hidden,
-        // the rows themselves); every row was inserted
+        // the rows themselves); every row was inserted. Shown is shown: a row hidden by hand counts as hidden too, in the
+        // list and outside it (measured 2026-12-18, macro_diff seed 708: rows 2:4 with row 2 hidden by hand and row 3
+        // filtered out insert 1, rows 7:9 under the list with row 9 hidden 2; without a filter every row is inserted)
         uint32_t count = static_cast<uint32_t>(r.Rows());
-        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit) {
+        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit && engine::FilterHidesRows(*s)) {
           uint64_t shown = 0;
-          for (const Rect& run : engine::FilterShownRuns(*s, {r})) shown += run.Rows();
+          for (int64_t i = r.r0; i <= r.r1; ++i) shown += !s->rows->IsHidden(i);
           if (shown > 0) count = static_cast<uint32_t>(shown);
         }
         if (ins) d.InsertRows(sheet, r.r0, count, origin);

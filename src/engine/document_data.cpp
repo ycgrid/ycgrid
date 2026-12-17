@@ -264,6 +264,32 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
     ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    // the rows the filter hid that the shorter table leaves are shown (Excel 16, measured 2026-12-18, macro_diff seed
+    // 708: a table filtered to nothing over A1:E6 loses one row and shows row 6); they stayed hidden, filtered by nothing
+    if (Sheet* ms = M(sheet)) {
+      std::vector<uint32_t> shown;
+      auto leave = [&](std::map<uint32_t, int32_t>& hidden) {
+        for (auto it = hidden.upper_bound(nr.r1); it != hidden.end() && it->first <= was.range.r1;) {
+          shown.push_back(it->first);
+          it = hidden.erase(it);
+        }
+      };
+      auto holds = [&](const std::map<uint32_t, int32_t>& hidden) {
+        const auto it = hidden.upper_bound(nr.r1);
+        return it != hidden.end() && it->first <= was.range.r1;
+      };
+      if (holds(ms->autofilter->hidden)) leave(ms->autofilter.mut().hidden);
+      for (size_t i = 0; i < ms->tables->size(); ++i) {
+        if ((*ms->tables)[i].id == was.id && holds((*ms->tables)[i].filter.hidden)) leave(ms->tables.mut()[i].filter.hidden);
+      }
+      if (!shown.empty()) {
+        auto& d = ms->rows.mut();
+        for (const uint32_t r : shown) d.Hide(r, false);
+        NoteTouched();
+        // (rows only, not a write to their cells)
+        MarkRowsColsChanged(sheet, Rect{*std::min_element(shown.begin(), shown.end()), 0, *std::max_element(shown.begin(), shown.end()), core::kMaxCols - 1});
+      }
+    }
     keep_rules();
     move_notes();
     return removed;

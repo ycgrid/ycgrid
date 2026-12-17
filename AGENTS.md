@@ -918,6 +918,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it
   hid. The rows a filter hid (`AutoFilter::hidden`) follow inserted and deleted rows (`ShiftSheet`).
+  "The rows it shows" means the rows a person sees: Rows.Insert while a filter hides rows inserts as many as are
+  visible, a row hidden by hand counting as hidden, in the list and under it (macro_diff seed 708); counted from the
+  filter's own record, a row hidden by hand was taken as shown.
   Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
   filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
   nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
@@ -998,6 +1001,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
   of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
   days. A known difference is a rule not measured yet: measure its neighbours before marking it.
+  A rule found for whole columns among other areas is measured for whole rows, not mirrored, and a rule fitted to one
+  sheet is checked on another before it is kept: the rows' rule fitted to 48 cases on a list failed 20 of 36 on a
+  second sheet (an empty row, the active cell outside it), and after a refit 3 of 36 on a third (key_diff seed 14901).
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -1568,6 +1574,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
   moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
   (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.
+  So are the rows a table gives up while its filter hides them (Remove Duplicates in a filtered table: the last row,
+  out of the table, is shown; macro_diff seed 708).
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every
