@@ -12985,7 +12985,8 @@ class Name:
             raise AttributeError(f"Name has no settable property {name}")
 
     def _info(self):
-        for n in Names._all():
+        # its own entry only: listing every name at each property read made a walk over many names quadratic
+        for n in _rq("names.list", name=self._n, scope=self._scope) or []:
             if n["name"].lower() == self._n.lower() and n["scope"] == self._scope:
                 return n
         raise ApplicationDefinedError(f"The name no longer exists: {self._n}")

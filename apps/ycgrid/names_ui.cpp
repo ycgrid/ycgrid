@@ -748,11 +748,9 @@ void DrawNameDialogs(AppState& s) {
       std::string errs;
       s.engine->Call([&](Document& d) {
         d.Begin(TR("Create Names from Selection"));
-        for (auto& def : d.NamesFromSelection(sheet, r, t, l, b, rt)) {
-          std::string err;
-          if (d.DefineName(def, &err)) ++created;
-          else errs += def.name + TR(": ") + err + "\n";
-        }
+        std::vector<std::string> refused;
+        created = static_cast<size_t>(d.DefineNames(d.NamesFromSelection(sheet, r, t, l, b, rt), &refused));
+        for (const std::string& e : refused) errs += e + "\n";
         d.Commit();
       });
       s.SetStatus(TR("Created ") + std::to_string(created) + TR(" names"));

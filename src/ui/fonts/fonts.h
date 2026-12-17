@@ -19,7 +19,7 @@ struct Fonts {
   ImFont* icons = nullptr;    // Fluent UI System Icons
 
   // base size (px before DPI; ImGui scales it by style.FontScaleDpi)
-  float ui_size = 12.0f;
+  float ui_size = 16.0f;  // set by LoadFonts: an em of 12 px (9 pt), as Excel's UI
   float ui_small = 11.0f;
   float grid_size = 15.0f;    // Calibri 11pt ~ 14.67 px (to be calibrated)
   float icon_small = 16.0f;
@@ -30,6 +30,9 @@ Fonts& F();
 
 // icon_resource_id: number of the RCDATA resource in the exe (Fluent icon font).
 bool LoadFonts(int icon_resource_id);
+
+// a font file's line height per em as ImGui sizes it ((hhea ascender - descender) / unitsPerEm; font_no in a .ttc)
+float ImGuiLineHeightPerEm(const std::string& path, int font_no);
 
 // enumerate system font families with DirectWrite (localized Chinese names first), on the first call only.
 const std::vector<std::string>& SystemFontFamilies();

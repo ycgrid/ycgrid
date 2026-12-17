@@ -882,6 +882,8 @@ class Document : public formula::SheetResolver {
   bool AddName(const std::string& name, const std::string& refers_to, int32_t scope = -1, std::string* error = nullptr);
   // ---- Defined names (named ranges) ----
   bool DefineName(model::NameDef def, std::string* error = nullptr);  // adds or replaces by (name, scope)
+  // many names at once, calculated once (Create from Selection); the names refused go into errors as "name: why"
+  int64_t DefineNames(std::vector<model::NameDef> defs, std::vector<std::string>* errors = nullptr);
   // modify a name: renaming also updates the formulas that use it (like Excel)
   bool UpdateName(const std::string& old_name, int32_t old_scope, model::NameDef def, std::string* error = nullptr);
   const model::NameDef* FindName(std::string_view name, uint32_t current_sheet) const;  // sheet-level names first

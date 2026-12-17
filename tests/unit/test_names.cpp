@@ -6,6 +6,8 @@
 #include "io/ycg.h"
 #include "test_helpers.h"
 
+#include <chrono>
+
 using yc::core::Rect;
 namespace model = yc::model;
 
@@ -412,4 +414,31 @@ TEST_CASE("Direct dependents list an array among the cells' areas in Excel's ord
   REQUIRE(direct.size() == 2);
   CHECK(direct[0] == yctest::Doc::Range("A5:B6"));
   CHECK(direct[1] == yctest::Doc::Range("D2:D6"));
+}
+
+TEST_CASE("Create from Selection over whole rows makes a name a column at once (macro_diff seed 706)") {
+  // Excel 16 makes 16,384 names from a header row as wide as the sheet (measured 2026-12-17); defined a name at a time,
+  // each walked every name and calculated again, and YCGrid took 42 s
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t c = 0; c < 16384; ++c) t.d.SetInput(sh, 0, c, "k_" + std::to_string(c + 1));
+  t.Set("A2", "5");
+  t.Set("A4", "=k_1*2");
+  REQUIRE(t.d.DefineName(model::NameDef{"k_2", "=99", -1}));
+  const auto t0 = std::chrono::steady_clock::now();
+  std::vector<model::NameDef> defs = t.d.NamesFromSelection(sh, Rect{0, 0, 1, 16383}, true, false, false, false);
+  REQUIRE(defs.size() == 16384);
+  defs.push_back(model::NameDef{"A1", "=1", -1});  // not a name: refused, the others made
+  std::vector<std::string> refused;
+  CHECK(t.d.DefineNames(std::move(defs), &refused) == 16384);
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+#ifdef NDEBUG
+  CHECK(secs < 3.0);  // was 42 s
+#endif
+  CHECK(refused.size() == 1);
+  CHECK(t.d.wb().names->size() == 16384);  // k_2 was replaced, not added twice
+  int k2 = 0;
+  for (const auto& n : *t.d.wb().names) k2 += n.name == "k_2";
+  CHECK(k2 == 1);
+  CHECK(t.N("A4") == 10);  // a formula using a name made is calculated
 }

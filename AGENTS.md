@@ -461,6 +461,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `ui.items` also lists each id-only button by its bare id (every sheet tab's `##sheettab`, at the tab's place):
   find a control by its whole id (`"Data##sheettab"`), never by a suffix alone, or a test picks the nameless twin
   whenever the map's order puts it first.
+- A number box with - and + buttons is reported as the box a person types in, without them (`NoteUiItem` in
+  print_ui.cpp): reported whole, its middle fell on - once the UI's text grew to Excel's size, and a test's typed
+  margin went nowhere. Tests find a control by its id (`ui.ribbon_items`, `ui.items`) and a cell by `ui.cell_rect`,
+  never by a position or a text width written in pixels: three tests did, and the font change broke them.
 - A control without visible text (the formula bar's Cancel / Enter / fx) gets an id-only label (`##fb_cancel`): a
   label "Cancel" there is found by tests (sorted top to bottom) before the open dialog's Cancel.
 
@@ -553,7 +557,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   text) keeps the cells' font.
 - ImGui scales a font so that ascent + descent equals its size: a font's real line height (rows that fit a taller
   font) comes from its file through GDI (`tmHeight` at a known em size, sheet_actions.cpp `LineHeightPerEm`), not
-  `ImFontBaked`.
+  `ImFontBaked`. So a size in pixels is a line, not an em: the UI's 12 px drew Segoe UI at an em of 9 px (6.8 pt),
+  a quarter smaller than Excel's 9 pt ribbon and dialogs, for years, and a person found it hard to read. The UI's size
+  comes from the font file's `hhea` (`ui::ImGuiLineHeightPerEm`: an em of 12 px is 16 px for Segoe UI, 12 px for
+  Calibri), and a font merged into it (Microsoft JhengHei UI, 1.27) is drawn at the same em (`ExtraSizeScale`).
 
 ### Windows, dialogs and the ribbon
 
@@ -1058,6 +1065,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   place stays with the selection, through Enter, Tab, Shift+arrows, typing and formats, for every arrow after it
   (`Selection::pt_r`; E6,D4, = click B2 Down into B3:C4 in D4, Enter, Up is B5; key_diff seed 8601, 168 sequences).
   A rule measured from one cell is measured within a selection too, and over the keys after the one that ends it.
+  And over each way into the merged cell: a plain arrow's place stays through Ctrl+. (Right into B3:C4, Ctrl+., Down
+  is B5), a Ctrl jump notes none (Ctrl+Right into it, Ctrl+., Down is C5; key_diff seed 14801, 193 sequences); a first
+  fix that dropped the place at Ctrl+. passed the case found and broke 13 others.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
@@ -1876,6 +1886,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`std::find` before `push_back`): over whole columns with a value in the last row that is a million squared steps,
   and a chart took 25 s to insert (`BuildSeriesFromAreas`). Collect, then sort and `unique` once. What a selection
   can make has a bound too (a chart over the whole sheet: 255 series of a million points; 8 million points at most).
+  So does an operation that makes many of a kind (Create from Selection over whole rows: 16,384 names): one batch
+  (`Document::DefineNames`) looks them up through one index and calculates once, where a name at a time took 42 s,
+  and an object's property asks for its own entry (`names.list` with a name), never the whole list: reading 32,000
+  names' properties one by one, each listing every name, froze a probe for hours (macro_diff seed 706).
 - An operation made of many writes (a sort's line pastes, a fill's paste a line) marks the formulas reading them once,
   over the whole range (`Document::deferred_marks_`): each line's paste asked the dependency index for every formula
   reading the column, and a sort of 40,000 rows with =SUM(INDEX(B:B,...)) beside it took 45 s (finder f21-6). Time a

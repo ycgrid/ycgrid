@@ -13,6 +13,14 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   actions, typing and Python's writes go on (protecting the sheet would stop Python's writes too). The status bar
   shows `CLICK MODE`; a click on it turns the mode off.
 
+### Changed
+- The ribbon, menus, dialogs, status bar and Name Box show their text at Excel's size (Segoe UI and Microsoft
+  JhengHei UI at 9 pt); it was drawn a quarter smaller and hard to read.
+
+### Fixed
+- Create from Selection over whole rows (16,384 names) takes a moment instead of 42 s, and a script reading many
+  names one by one no longer freezes.
+
 ## 0.15.0 (2026-12-13)
 
 Feature by feature against Excel 16 again: every area people use (tables, filters, sorts, fills, PivotTables, charts,

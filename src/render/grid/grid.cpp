@@ -4293,6 +4293,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         } else {
           step_to(jump ? r : came.row, jump ? engine::CtrlJump(sheet, r, c, false, dir, view.end_mode && !key_ctrl) : next(dim, dir > 0 ? am_h.c1 : am_h.c0, dir, lim));
         }
+        // a Ctrl jump into a merged cell notes no place it came in by: after Ctrl+. the keys leave from the corner it went
+        // to, where a plain arrow's place stays (Ctrl+Right from A3 into B3:C4, Ctrl+., Down is C5; Right, Ctrl+., Down is
+        // B5: Excel 16, measured by keys 2026-12-17, key_diff seed 14801, 193 sequences)
+        if (jump && key_ctrl && !shift) selst.in_r = selst.in_c = UINT32_MAX;
         // End, then an arrow, into a merged cell comes in at its top-right corner: Down leaves it by its last column,
         // Right by its first row (Excel 16, measured by keys 2026-12-15, key_diff seed 11501: End Down from B2 or End
         // Right from A3 into B3:C4, then Down, is C5; Ctrl+Down and Down are B5)

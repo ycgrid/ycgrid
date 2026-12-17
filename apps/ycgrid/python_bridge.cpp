@@ -4968,9 +4968,18 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "names.list") {
     // name list: name, refers_to (with =), scope (-1 workbook / sheet id), scope_name, comment, visible
     const core::CellPos at = ActiveCellNow();
+    // name and scope given: that name alone (a Name object reads its own entry; listing every name for each property a
+    // script reads made a walk over 32,000 names take hours, macro_diff seed 706)
+    const bool one = p.Has("name");
+    const std::string want = one ? formula::FoldCase(p.GetStr("name")) : std::string();
+    const int64_t want_scope = p.GetInt("scope", -1);
+    auto wanted = [&](std::string_view name, int64_t scope) {
+      return !one || (scope == want_scope && name.size() == want.size() && formula::FoldCase(name) == want);
+    };
     return eng.Call([&](Document& d) {
       MV out = MV::Array();
       for (const auto& n : *d.wb().names) {
+        if (!wanted(n.name, n.sheet_scope)) continue;
         MV x = MV::Map();
         x.Set("name", MV::Str(n.name));
         // relative references shown relative to the active cell, as Excel's RefersTo gives them (kept relative to A1)
@@ -4995,6 +5004,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return q + "$" + core::ColumnName(r.c0) + "$" + std::to_string(r.r0 + 1) + ":$" + core::ColumnName(r.c1) + "$" + std::to_string(r.r1 + 1);
         };
         auto entry = [&](const char* name, const std::string& text) {
+          if (!wanted(name, sp->id)) return;
           MV x = MV::Map();
           x.Set("name", MV::Str(name));
           x.Set("refers_to", MV::Str("=" + text));
@@ -5154,10 +5164,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool top = p.GetBool("top"), left = p.GetBool("left"), bottom = p.GetBool("bottom"), right = p.GetBool("right");
     return eng.Call([&](Document& d) {
       d.Begin("Create Names from Selection");
-      int64_t created = 0;
-      for (auto& def : d.NamesFromSelection(sheet, r, top, left, bottom, right)) {
-        if (d.DefineName(def)) ++created;
-      }
+      const int64_t created = d.DefineNames(d.NamesFromSelection(sheet, r, top, left, bottom, right));
       d.Commit();
       return MV::Int(created);
     });
