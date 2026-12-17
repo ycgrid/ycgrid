@@ -3044,6 +3044,16 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     const core::CellPos t0 = at(k + 1), t1 = at(from);
     p.range = Rect{t0.row, t0.col, t1.row, t1.col};
+    // the range takes in the merged cells it cuts, as a selection does (Excel 16, measured by keys 2026-12-17, key_diff
+    // seed 14201: B5 under B3:C4 merged is =SUM(B2:C4), H2 beside F2:G3 =SUM(B2:G4), over B3:C4 too, H3 =SUM(D2:G3))
+    if (p.totals.empty()) {
+      for (bool grew = true; grew;) {
+        grew = false;
+        for (const Rect& mg : *sh->merges) {
+          if (mg.Intersects(p.range) && !p.range.Contains(mg)) p.range = p.range.Union(mg), grew = true;
+        }
+      }
+    }
     p.ok = true;
     return p;
   };
@@ -3595,7 +3605,21 @@ void FillSelection(AppState& s, int dir) {
     if (!filtered_many) {
       std::vector<Rect> by_place = areas;
       std::stable_sort(by_place.begin(), by_place.end(), [](const Rect& x, const Rect& y) { return std::tie(x.r0, x.c0) < std::tie(y.r0, y.c0); });
-      s.FocusView().sel.excel_order = by_place;
+      auto& fs = s.FocusView().sel;
+      fs.excel_order = by_place;
+      // and Enter and Tab go on in that order: the grid keeps it with the active area last (D8,C7:D7,E5 with E5 active,
+      // Ctrl+R, Enter is C7, where the order as selected went to D8; Excel 16, measured by keys 2026-12-17, key_diff
+      // seed 14201)
+      if (fs.areas.size() == by_place.size()) {
+        size_t at = by_place.size();
+        for (size_t k = 0; k < by_place.size(); ++k)
+          if (by_place[k] == fs.areas.back()) at = k;
+        if (at < by_place.size()) {
+          std::vector<Rect> grid = by_place;
+          std::rotate(grid.begin(), grid.begin() + static_cast<ptrdiff_t>(at) + 1, grid.end());
+          fs.areas = std::move(grid);
+        }
+      }
     }
     bool same = true;
     for (const Rect& x : areas) same = same && (down_up ? x.c0 == areas[0].c0 && x.c1 == areas[0].c1 : x.r0 == areas[0].r0 && x.r1 == areas[0].r1);

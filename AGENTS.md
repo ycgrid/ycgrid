@@ -881,6 +881,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
   the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
   plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).
+  The two lists change together: a command that reorders the areas (Ctrl+D / Ctrl+R lists them by place) sets
+  `excel_order` and the grid's `areas`, that order turned so the active area is last. The fill set the first only, and
+  Enter after it went on in the order as selected (D8 instead of C7; key_diff seed 14201).
 - A selection has one shape: whole rows / columns are stored as full-width / full-height rectangles with the matching
   `SelectMode` (header click, Shift+Space, Name Box, Python alike), so the keys that extend them see the same thing.
 - What a person does to the selection of a filtered list acts on the rows it shows (`engine::FilterShownRuns`):
@@ -966,6 +969,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   SUBTOTAL(9, ...) ones AutoSum writes there and a SUM is a number (seed 10501). `total_text` says what a total is.
   And what a number is differs by the path: whole columns cut at the active cell count TRUE as one, where one cell's
   AutoSum stops at it (seed 10601): a rule about values is measured on each path that reads them.
+  The range it proposes is a range like any other: it takes in the merged cells it cuts (B5 under B3:C4 is
+  =SUM(B2:C4); seed 14201). A rectangle a command makes for a person is asked what a selection of it would be.
   And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
   its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
   of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
