@@ -461,6 +461,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `ui.items` also lists each id-only button by its bare id (every sheet tab's `##sheettab`, at the tab's place):
   find a control by its whole id (`"Data##sheettab"`), never by a suffix alone, or a test picks the nameless twin
   whenever the map's order puts it first.
+- A number box with - and + buttons is reported as the box a person types in, without them (`NoteUiItem` in
+  print_ui.cpp): reported whole, its middle fell on - once the UI's text grew to Excel's size, and a test's typed
+  margin went nowhere. Tests find a control by its id (`ui.ribbon_items`, `ui.items`) and a cell by `ui.cell_rect`,
+  never by a position or a text width written in pixels: three tests did, and the font change broke them.
 - A control without visible text (the formula bar's Cancel / Enter / fx) gets an id-only label (`##fb_cancel`): a
   label "Cancel" there is found by tests (sorted top to bottom) before the open dialog's Cancel.
 

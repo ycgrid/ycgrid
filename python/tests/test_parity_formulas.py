@@ -531,8 +531,10 @@ class FormulaParityTest(unittest.TestCase):
                 bar = bar or next((i for i in ui.items(win) if i["id"] == "##fbar_click"), None)
         self.assertIsNotNone(bar)
         r = bar["rect"]
-        # just after "=": the bar's text starts 6 px in; "=" is about 7 px wide
-        x, y = int(r[0]) + 6 + 8, int((r[1] + r[3]) / 2)
+        # just after "=": the bar's text starts 6 px in, "=" is about 7.4 px wide and "S" 6.4 px in Segoe UI 9 pt (an em
+        # of 12 px), all times the screen's scale, read from the bar's height (22 px for one line)
+        k = (r[3] - r[1]) / 22.0
+        x, y = int(r[0] + 13 * k), int((r[1] + r[3]) / 2)
         self.keys(f"m:{x},{y}|w:2|c:{x},{y}|w:4|t:X|w:3")
         self.assertEqual(self.edit_text(), "=XSUM(A2:A3)")
         self.keys("k:Escape|w:3")

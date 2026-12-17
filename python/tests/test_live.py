@@ -612,8 +612,18 @@ def Workbook_BeforeClose(cancel):
         excel.Application.RibbonDisplay = 1
         try:
             time.sleep(0.3)
-            k = rb()["tabs"]["Home"][0] / 70.0       # the 1600-wide layout -> this window's pixels
-            menu = (1012 * k, 87 * k)                 # Conditional Formatting's drop-down arrow (opens a menu)
+            def cell_mid():  # a cell of the sheet, away from the ribbon
+                from yc import ui as yui
+
+                r = yui.cell_rect("H20")
+                return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+
+            def cf_menu():  # Conditional Formatting's drop-down (opens a menu), where the ribbon draws it now
+                from yc import ui as yui
+
+                r = next(i["rect"] for i in yui.ribbon_items() if i["cmd"] == "ConditionalFormatting")
+                click((r[0] + r[2]) / 2, r[3] - 8)
+
             tab("Home")
             self.assertTrue(rb()["peek"])
             arrow()
@@ -625,14 +635,14 @@ def Workbook_BeforeClose(cancel):
             self.assertFalse(rb()["peek"])
             for close in ("arrow", "tab", "sheet", "esc"):
                 tab("Home")
-                click(*menu)
+                cf_menu()
                 self.assertTrue(rb()["popup_open"], close)
                 if close == "arrow":
                     arrow()
                 elif close == "tab":
                     tab("Home")
                 elif close == "sheet":
-                    click(1000 * k, 700 * k)
+                    click(*cell_mid())
                 else:
                     self.conn.request("ui.input", {"script": "k:Escape|w:6|k:Escape|w:6"}, timeout=20)
                     time.sleep(0.3)

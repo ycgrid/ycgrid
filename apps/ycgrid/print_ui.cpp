@@ -2688,7 +2688,9 @@ void DrawLayoutBox(AppState& s, const std::string& id, const ImRect& r) {
       pct = sh ? FitScalePercent(s, *sh, *ps) : 100;
     }
     ImGui::SetNextItemWidth(r.Max.x - ImGui::GetCursorScreenPos().x - S(4));
-    ui::NoteUiItem("Scale", ImRect(ImGui::GetCursorScreenPos(), ImVec2(r.Max.x - S(4), ImGui::GetCursorScreenPos().y + fh)));
+    // (the box without its - and + buttons, as the Margins tab's boxes)
+    const float scale_x1 = std::max(ImGui::GetCursorScreenPos().x + S(20), r.Max.x - S(4) - 2 * (fh + ImGui::GetStyle().ItemInnerSpacing.x));
+    ui::NoteUiItem("Scale", ImRect(ImGui::GetCursorScreenPos(), ImVec2(scale_x1, ImGui::GetCursorScreenPos().y + fh)));
     ImGui::BeginDisabled(fit);
     if (ImGui::InputInt("##pct", &pct, 5, 10, ImGuiInputTextFlags_EnterReturnsTrue) || (ImGui::IsItemDeactivatedAfterEdit() && !fit)) {
       const int z = std::clamp(pct, 10, 400);
@@ -3423,7 +3425,10 @@ void DrawMarginsTab(PrintUi& u, model::PageSetup& ps) {
     double v = *b.v / unit;
     ImGui::PushID(k);
     ImGui::SetNextItemWidth(bw);
-    ui::NoteUiItem(b.id, ImRect(ImGui::GetCursorScreenPos(), ImGui::GetCursorScreenPos() + ImVec2(bw, fh)));
+    // the box a person types in, without its - and + buttons (square, as tall as the box): a click in the middle of the
+    // whole width pressed - once the UI's text was Excel's size
+    const float field_w = std::max(S(20), bw - 2 * (fh + ImGui::GetStyle().ItemInnerSpacing.x));
+    ui::NoteUiItem(b.id, ImRect(ImGui::GetCursorScreenPos(), ImGui::GetCursorScreenPos() + ImVec2(field_w, fh)));
     if (ImGui::InputDouble("##m", &v, metric ? 0.1 : 0.05, metric ? 0.5 : 0.25, fmt)) {
       *b.v = std::clamp(v, 0.0, metric ? 25.0 : 10.0) * unit;
       u.fit_error = false;
