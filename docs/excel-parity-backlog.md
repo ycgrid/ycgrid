@@ -517,6 +517,11 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   blank and a merged cell, where Excel 16 writes nothing and selects B5.
   And a total that reads its own cell (key_diff seed 11901): =SUM(A1,A1) over a text is a number of the column to Excel
   16 and =SUM(C1,B1) right above the cell is a total (key cases 12102, 4801); no rule fits both.
+  And AutoSum over a selection whose total column holds only formulas (decided 2026-12-17, key_diff seed 14401,
+  `scripts\autosum_diff.py`): a column of numbers split by subtotals of one range matches Excel 16 (80 of 80 measured
+  through ExecuteMso), and so do two thirds of random columns of five SUMs, references, texts and blanks; in the rest Excel
+  takes a SUM of several areas or of a row for a total, skips a reference at the bottom, or totals the column beside
+  instead (the `known` cases of tests/data/excel_autosum_measured.json). Nobody keeps such a column to add up.
 - Where Enter and the arrows go after a reference pointed out of a merged cell in a few remaining layouts (decided
   2026-12-17, key_diff seeds 10201, 11901): Shift+Tab into B3:C4, then =sum( Left Ctrl+Space ) Enter, and Ctrl+Shift+Right
   after =sum( with a Ctrl+click from inside a merged cell of whole rows. The 330 measured cases of the class match.

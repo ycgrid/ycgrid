@@ -3365,8 +3365,17 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // measured through ExecuteMso 2026-12-06, key_diff seed 7922)
     // (and a total there: D2:D6 with =SUM(D1) in D2 is =SUM(D3:D6) in D7; Excel 16, measured by keys 2026-12-08,
     // key_diff seed 7954)
-    auto label = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString() || (total_of(r, c) & not_numbers) != 0; };
-    while (a.r0 < a.r1 && !row_any(a.r0, a.c0, a.c1, numeric) && (sel.c0 < sel.c1 || label(a.r0, a.c0))) ++a.r0;
+    // (a total whose text doesn't say whose it is, =SUM(B2:B4) or =SUM(C2,C3) in D2 of D1:D7, is no label: =SUM(D2:D6);
+    // a blank under a label is one: Total, blank, numbers in D1:D6 is =SUM(D3:D6); Excel 16, measured through ExecuteMso
+    // 2026-12-17, key_diff seed 14401)
+    auto label = [&](uint32_t r, uint32_t c) {
+      const int k = total_of(r, c);
+      return sh->GetValue(r, c).IsString() || (k != 3 && (k & not_numbers) != 0);
+    };
+    while (a.r0 < a.r1 && !row_any(a.r0, a.c0, a.c1, numeric) &&
+           (sel.c0 < sel.c1 || label(a.r0, a.c0) || (a.r0 > sel.r0 && is_empty(a.r0, a.c0)))) {
+      ++a.r0;
+    }
     while (a.c0 < a.c1 && !col_any(a.c0, a.r0, a.r1, numeric) && (sel.r0 < sel.r1 || label(a.r0, a.c0))) ++a.c0;
     auto text = [&](uint32_t r, uint32_t c) { return sh->GetValue(r, c).IsString(); };
     while (kept.r0 < kept.r1 && !row_any(kept.r0, kept.c0, kept.c1, numeric) && (sel.c0 < sel.c1 || text(kept.r0, kept.c0))) ++kept.r0;
@@ -3398,7 +3407,37 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     return -1;
   };
-  auto col_total = [&](uint32_t c, uint32_t r0, uint32_t r1) { return call(ref(r0, c, r1, c)); };
+  // a total inside a column splits it: a SUM of one range of one column (its own or another) that starts at or below the
+  // column's first row of data. The total under the column adds the cells after the lowest such total, without the
+  // texts, blanks and SUMs right under it, and that total alone when nothing is left (Excel 16, measured through ExecuteMso
+  // 2026-12-17, key_diff seed 14401: numbers in D2:D6 with =SUM(D2:D3) or =SUM(B2:B4) in D4 is =SUM(D5:D6) in D7, in D6
+  // =SUM(D6); a SUM of several areas or of a row, a reference, a text or a blank there changes nothing)
+  auto splits_column = [&](uint32_t r, uint32_t c, uint32_t top) {
+    std::string t = total_text(r, c);
+    std::erase(t, '$');
+    const size_t at = f.size() + 2;
+    if (t.size() <= at || t.compare(1, f.size(), f) != 0 || t[at - 1] != '(' || t.back() != ')') return false;
+    const size_t colon = t.find(':', at);
+    if (colon == std::string::npos || t.find_first_of(",()", at) != t.size() - 1) return false;
+    core::CellPos p0, p1;
+    if (!core::ParseCellA1(t.substr(at, colon - at), &p0) || !core::ParseCellA1(t.substr(colon + 1, t.size() - 2 - colon), &p1)) return false;
+    return p0.col == p1.col && p0.row >= top;
+  };
+  auto is_sum = [&](uint32_t r, uint32_t c) {
+    const std::string t = total_text(r, c);
+    return t.size() > f.size() + 1 && t.compare(1, f.size(), f) == 0 && t[f.size() + 1] == '(';
+  };
+  auto col_total = [&](uint32_t c, uint32_t r0, uint32_t r1) {
+    if (r1 > r0 && r1 - r0 < 65536) {  // (a whole column's million rows: as one range)
+      for (uint32_t r = r1; r > r0; --r) {
+        if (!splits_column(r, c, r0)) continue;
+        uint32_t s0 = r + 1;
+        while (s0 <= r1 && (is_empty(s0, c) || sh->GetValue(s0, c).IsString() || is_sum(s0, c))) ++s0;
+        return s0 > r1 ? call(ref(r, c, r, c)) : call(ref(s0, c, r1, c));
+      }
+    }
+    return call(ref(r0, c, r1, c));
+  };
   // a column of totals alone (row totals beside the list, a =SUM(D:D)) gets its total under it like a column of numbers
   // (Excel 16, measured by keys 2026-12-15, key_diff seed 13201: E2:E6 of =SUM(B2:D2) under rows 1:7 selected is
   // =SUM(E2:E6) in E7, one =SUM(B5:D5) in E5 too); YCGrid left the column without a total
