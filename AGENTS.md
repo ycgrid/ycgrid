@@ -378,6 +378,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   one is checked through another path before either is believed. So does a read that fails: Value2 of a whole range gave
   an array's #NAME? as a value comtypes couldn't convert, and key_diff recorded a message Excel never showed (seed 14301);
   a "dialog" a probe reports is reproduced through another read (cell by cell, `Formula`) before it is called Excel's.
+  So is an error it reports: macro_diff passed Selection as comtypes' typed `POINTER(Range)`, and `Intersect(Selection,
+  ...)` over the whole sheet raised an overflow that Excel's own call doesn't (seed 702; arguments go as plain IDispatch).
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an

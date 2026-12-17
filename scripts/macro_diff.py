@@ -178,7 +178,9 @@ class XlObject:
     def __init__(self, d):
         from comtypes.automation import IDispatch
 
-        object.__setattr__(self, "_d", d if isinstance(d, IDispatch) else d.QueryInterface(IDispatch))
+        # always the plain IDispatch: a typed POINTER(Range) passed as an argument reached Excel as something it reads
+        # the Count of, and Intersect(Selection, ...) over the whole sheet raised an overflow (macro_diff seed 702)
+        object.__setattr__(self, "_d", d.QueryInterface(IDispatch))
 
     def __getattr__(self, name):
         if name.startswith("__"):
