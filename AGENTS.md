@@ -1242,7 +1242,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (macro_diff seed 437): measure a rule over blanks before, inside and after the seeds, not only between them.
   A run's step of 0 is a step, not "repeat": `run_step != 0` stood for both, so 20, 10, 20, ab copied its seeds
   where Excel fills the flat fit (16.67) three times (data_diff seed 915). A value that can be 0 never doubles as
-  the flag that says whether it was worked out (`run_fit` is NaN until it is).
+  the flag that says whether it was worked out (`run_fit` is NaN until it is). Nor is General (number format 0) "no
+  format": a calculated column carried the typed cell's format only when it wasn't 0, and a row's 0% stayed on the
+  filled cell where Excel 16 gives it General (key_diff seed 14501).
 - A number AutoFill works out is kept at 15 significant digits, as Excel's (`series15` in `Document::AutoFill`,
   measured through Range.AutoFill of every type): 0.1, 0.2 fill exactly 0.3, 0.4, where the sums left
   0.29999999999999993, shown as 0.3 and compared equal, while =INT(A4*10) gave 2 and Excel 3. The measured replays

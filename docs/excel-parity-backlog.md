@@ -149,7 +149,9 @@ These are not differences to fix; they stay:
   early, 0 then 10 by 7 weekdays to 20 where 1 gives 1, 10, 19 (measured 2026-12-09, data_diff seed 932). YCGrid steps
   every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
   1900-01-01 in a block's later row (4 in A2 under 1/31/2026 in A1, by years, step -1) gets `#NUM!` in Excel's cells
-  where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934).
+  where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934). So do a weekday series with a Stop under 0,
+  which writes nothing in Excel 16, and a month series from 1900-01-30, which lands on the 29th of February 1900 that only
+  Excel's calendar has (serial 60; measured 2026-12-17 over 336 cases, data_diff seed 2001).
 
 - AutoSum over cells that reach a table's last data row: Excel 16 writes a SUBTOTAL into each selected cell over the
   rows above it, over what the cells held (B5:B6 holding 40, 50 of A1:D6 become `=SUBTOTAL(109,B2:B4)` and
@@ -522,6 +524,9 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   through ExecuteMso), and so do two thirds of random columns of five SUMs, references, texts and blanks; in the rest Excel
   takes a SUM of several areas or of a row for a total, skips a reference at the bottom, or totals the column beside
   instead (the `known` cases of tests/data/excel_autosum_measured.json). Nobody keeps such a column to add up.
+  And AutoSum with a whole row selected that crosses a table's data (decided 2026-12-17, key_diff seed 14501): Excel 16
+  writes =SUBTOTAL(109, ...) of the rows above into every cell of the row, over the table's data and out to XFD; YCGrid
+  leaves the row as it is (the block rule of seed 13101 stays off whole lines, where it froze on 16,384 cells).
 - Where Enter and the arrows go after a reference pointed out of a merged cell in a few remaining layouts (decided
   2026-12-17, key_diff seeds 10201, 11901): Shift+Tab into B3:C4, then =sum( Left Ctrl+Space ) Enter, and Ctrl+Shift+Right
   after =sum( with a Ctrl+click from inside a merged cell of whole rows. The 330 measured cases of the class match.

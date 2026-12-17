@@ -197,6 +197,24 @@ TEST_CASE("table: a calculated column goes on past a cell typed over") {
   CHECK(t.d.GetFormulaA1(t.sheet(), 3, 3) == "=B4*C4");
 }
 
+TEST_CASE("table: a calculated column takes the typed cell's General over a row's percent (key_diff seed 14501)") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  const uint32_t pct = t.d.wb_mut().styles.mut().InternString("0%");
+  t.d.ModifyRowStyle(t.sheet(), 1, 1, [pct](yc::model::Style& s) { s.numfmt = pct, s.italic = true; });  // row 2: 0%, italic
+  t.Set("E5", "=1+2");
+  REQUIRE(t.d.S(t.sheet())->tables->front().range == yctest::Doc::Range("A1:E6"));
+  REQUIRE(t.d.GetFormulaA1(t.sheet(), 1, 4) == "=1+2");
+  const auto style = [&](const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col));
+  };
+  CHECK(t.d.wb().styles->NumberFormat(style("E2")) == "General");  // Excel 16 takes the 0% off E2 and keeps its italic
+  CHECK(style("E2").italic);
+  CHECK(t.d.wb().styles->NumberFormat(style("F2")) == "0%");  // outside the table: the row's own
+}
+
 TEST_CASE("table: nothing typed beside it doesn't make it a column wider") {
   yctest::Doc t;
   List(t);
