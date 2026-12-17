@@ -1239,3 +1239,28 @@ TEST_CASE("finder f19-15: Text to Columns reads Taiwan's era dates") {
   CHECK(t.V("A2").AsDouble() == 40543);
   CHECK(t.V("A3").IsString());
 }
+
+TEST_CASE("Remove Duplicates in a filtered table shows the row the shorter table leaves (macro_diff seed 708)") {
+  // Excel 16, measured 2026-12-18: a table over A1:E6 filtered to nothing loses its second "a" and shows row 6, which
+  // stayed hidden with nothing filtering it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* col_a[] = {"h1", "b", "a", "c", "a", "d"};
+  for (uint32_t r = 0; r < 6; ++r) {
+    t.d.SetInput(sh, r, 0, col_a[r]);
+    t.d.SetInput(sh, r, 1, r == 0 ? "h2" : std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 1}, true, "TableStyleMedium2");
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.kind = 1;
+  fc.values = {"x"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);  // (the first table's buttons are the sheet's AutoFilter)
+  for (uint32_t r = 1; r <= 5; ++r) REQUIRE(t.d.S(sh)->rows->IsHidden(r));
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 2, 1}, {0}, true) == 1);
+  CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 4, 1});
+  for (uint32_t r = 1; r <= 4; ++r) CHECK(t.d.S(sh)->rows->IsHidden(r));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(5));
+  CHECK(t.d.S(sh)->tables->front().filter.hidden.count(5) + t.d.S(sh)->autofilter->hidden.count(5) == 0);
+}

@@ -527,6 +527,11 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   And AutoSum with a whole row selected that crosses a table's data (decided 2026-12-17, key_diff seed 14501): Excel 16
   writes =SUBTOTAL(109, ...) of the rows above into every cell of the row, over the table's data and out to XFD; YCGrid
   leaves the row as it is (the block rule of seed 13101 stays off whole lines, where it froze on 16,384 cells).
+  And a cell Ctrl+clicked with whole rows (decided 2026-12-18, key_diff seed 14901): 117 of 120 measured cases match
+  (a filled row gives the row up to the active cell its total, an empty active cell the sum left of it, an empty row
+  without the active cell is edited); on a sheet of arrays and one of scattered values Excel 16 edits the empty active
+  cell where the row holds data, or writes the columns' totals across a row after Shift+Tab left it, which no rule
+  measured so far tells apart. A total of a row is selected with the row, as people do.
 - Where Enter and the arrows go after a reference pointed out of a merged cell in a few remaining layouts (decided
   2026-12-17, key_diff seeds 10201, 11901): Shift+Tab into B3:C4, then =sum( Left Ctrl+Space ) Enter, and Ctrl+Shift+Right
   after =sum( with a Ctrl+click from inside a merged cell of whole rows. The 330 measured cases of the class match.
@@ -556,7 +561,11 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
 - A table over all of an AutoFilter list's header row but fewer of its rows, or starting a row above it (decided 2026-12-13,
   feature walk f1-26): Excel refused both in the walk, while a measurement over a filter set on whole rows took such a
   table over (`test_fuzz_found.cpp`). YCGrid keeps the measured rule (a table over part of the list's columns is
-  refused, one over all of them takes the filter over) until one fresh Excel settles the rows.
+  refused, one over all of them takes the filter over) until one fresh Excel settles the rows. A table without headers
+  over a filtered list and the empty column beside it (decided 2026-12-18, macro_diff seed 708: `ListObjects.Add` over
+  A1:E6 with the list in B1:E6) shows every row in YCGrid, where Excel 16 leaves the row under its new header row hidden
+  and bold: what the filter's hidden rows and the header's formats become when the inserted header row shifts them
+  isn't one rule a measurement shows.
 - VSTACK, HSTACK and TOCOL over a 3-D reference, and TRIMMEAN, PERCENTRANK and FREQUENCY given one (decided 2026-12-13,
   finder f32-1): the stacking functions read the first sheet and the others refuse with #REF!. A day sheet's block is
   stacked by naming each sheet (VSTACK(Jan!A2:C9,Feb!A2:C9)); SUM, COUNT and the other aggregates over 3-D references
@@ -657,7 +666,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   feature walk f18-13): odd-period bond pricing follows Excel's undocumented day counts there; the regular coupon
   functions (PRICE, YIELD, ACCRINT) match.
 - AutoFilter on an empty selection over data in its columns (decided 2026-12-13, feature walk f18-32) is refused; a
-  cell of the list, as people select, filters it.
+  cell of the list, as people select, filters it. So is one Excel 16 takes for the cell records it keeps where nothing
+  shows (decided 2026-12-18, macro_diff seed 708): A1:B1 left of a list `Columns("A:B").Insert` moved right, or A9:B9
+  where a removed Subtotal's rows were, filter as they are in Excel, while the same empty cells beside a list typed there
+  are refused, and UsedRange is the same in both (measured): the records aren't something YCGrid keeps.
 - What follows a cut, a sort or a deletion among the what-if tools and sparklines (decided 2026-12-13, feature walks
   f23-8, f23-10, f23-11): a sparkline whose data is deleted, a data table's input cell and a scenario's changing cells
   after a cut. A model is set up again after it is moved.

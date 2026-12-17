@@ -2777,6 +2777,64 @@ void AutoSum(AppState& s, const char* fn) {
           if (!one.edit) o.cells = one.cells;
         }
       }
+      // whole rows that hold the active cell, among other areas, total the active cell's row up to it, and nothing at the
+      // row's end (Excel 16, measured by keys 2026-12-18, key_diff seed 14901, 84 cases on two sheets): an empty active
+      // cell gets the sum of the cells left of it, from after the last label (else column A): E4 =SUM(B4:D4) beside
+      // TSMC, 30, 3, =B4*C4, B7 =SUM(A7) under nothing; a filled one gives the row up to it its total, as if selected
+      // alone, when that holds two numbers or more: C4 active, =SUM(B4:C4) in E4 past D4; B4 or A4 active, nothing
+      const model::Sheet* fs = s.FocusSheet();
+      auto holds = [&](uint32_t r, uint32_t c) { return !fs->GetValue(r, c).IsEmpty() || fs->GetFormula(r, c) != 0; };
+      // (an empty active cell in a row that holds nothing, with no other area in it, keeps the row's own totals: C9,4:4
+      // with C4 active over numbers in rows 2:3 writes each column's total in row 4)
+      auto row_or_area = [&](uint32_t r) {
+        for (const Rect& other : order) {
+          if (!(other == a) && a.Contains(other)) return true;
+        }
+        for (uint32_t k = 0; k <= std::min<uint32_t>(fs->used.c1, core::kMaxCols - 1); ++k) {
+          if (holds(r, k)) return true;
+        }
+        return false;
+      };
+      if (!o.edit && a.c0 == 0 && a.c1 >= core::kMaxCols - 1 && !(a.r0 == 0 && int64_t{a.r1} >= rows - 1) &&
+          a.Contains(v.sel.act_r, v.sel.act_c) && (holds(v.sel.act_r, v.sel.act_c) || row_or_area(v.sel.act_r))) {
+        const uint32_t r = v.sel.act_r, c = v.sel.act_c;
+        o.cells.clear();
+        if (!holds(r, c)) {
+          uint32_t start = 0;
+          for (uint32_t k = c; k-- > 0;) {
+            if (fs->GetValue(r, k).IsString()) {
+              start = k + 1;
+              break;
+            }
+          }
+          if (start < c) {
+            const std::string from = core::CellA1(r, start), to = core::CellA1(r, c - 1);
+            o.cells.push_back({core::CellPos{r, c}, std::string(fn) + "(" + (start + 1 == c ? from : from + ":" + to) + ")"});
+          }
+        } else {
+          int numbers = 0;
+          for (uint32_t k = 0; k <= c && numbers < 2; ++k) numbers += fs->GetValue(r, k).IsNumeric();
+          AutoSumOut part;
+          if (numbers >= 2) AutoSumIn(s, fn, Rect{r, 0, r, c}, &part, written);
+          if (numbers >= 2 && !part.edit) o.cells = part.cells;
+        }
+      }
+      // empty whole rows that don't hold the active cell, among other areas: the row's first cell is edited, the row
+      // selected (Excel 16, measured by keys 2026-12-18, key_diff seed 14901: B7,4:4 with B7 active over numbers in
+      // rows 2:3 writes =SUM(B5:B6) in B7 and edits A4 of 4:4; with C4 active the columns' totals go in row 4)
+      if (!o.edit && order.size() > 1 && a.c0 == 0 && a.c1 >= core::kMaxCols - 1 && !(a.r0 == 0 && int64_t{a.r1} >= rows - 1) &&
+          !a.Contains(v.sel.act_r, v.sel.act_c) && fs->has_used) {
+        bool filled = false;
+        const Rect in_rows{a.r0, fs->used.c0, std::min(a.r1, fs->used.r1), fs->used.c1};
+        if (in_rows.r0 <= in_rows.r1) {
+          engine::ForEachCellInTiles(fs->values, in_rows, [&](uint32_t, uint32_t, const model::ValueTile& tl, uint32_t idx) { filled = filled || tl.Occupied(idx); });
+          engine::ForEachCellInTiles(fs->meta, in_rows, [&](uint32_t, uint32_t, const model::MetaTile& tl, uint32_t idx) { filled = filled || tl.formula[idx] != 0; });
+        }
+        if (!filled) {
+          o.edit = true;
+          o.cells.clear();
+        }
+      }
       // whole lines that hold only totals the areas before them just wrote get nothing, the active cell left where it
       // is: Alt+= over A5:B6,7:7 of a list with A7 active writes =SUM(B5:B6) in B7, the selection B5:B7,7:7, and Enter
       // goes on to B7 (Excel 16, measured by keys 2026-12-16, key_diff seed 13901, three sheets)
