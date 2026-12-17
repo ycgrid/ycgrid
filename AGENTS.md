@@ -975,6 +975,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   AutoSum stops at it (seed 10601): a rule about values is measured on each path that reads them.
   The range it proposes is a range like any other: it takes in the merged cells it cuts (B5 under B3:C4 is
   =SUM(B2:C4); seed 14201). A rectangle a command makes for a person is asked what a selection of it would be.
+  And the totals one cell's proposal stops at stop a selection's totals too: over C1:D7 each column's total starts after
+  the lowest subtotal in it (=SUM(D5:D6) under =SUM(D2:D3) in D4), where YCGrid summed every row from the top (seed 14401,
+  `scripts\autosum_diff.py`). A rule found on one path of a command is measured on its other paths the day it is found,
+  with layouts that hold one special cell at each place first, then random ones: random columns of five formulas
+  differed in 66% and no rule could be read from them until one cell at a time showed it.
   And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
   its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
   of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
