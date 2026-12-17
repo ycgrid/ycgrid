@@ -4256,7 +4256,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (key_pressed(ImGuiKey_RightArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, 1);
       if (key_pressed(ImGuiKey_LeftArrow)) ScrollBy(view.h, *sheet.cols, view.split ? 0 : fc_end, col_limit, -1);
     } else if (no_rows) {
-      // every row hidden: Right and Left go to the next shown column, Up and Down find none, and with Ctrl or Shift no
+      // every row hidden: Right and Left go to the next shown column, Up and Down find none, and with Ctrl no
       // arrow moves (Excel 16, measured by keys 2026-12-07, key_diff seed 7937: C3, Ctrl+A, Ctrl+9, Right is D3); as
       // with every column hidden, where Down and Up still go to the next shown row (below)
       if (!ctrl && !shift && !io.KeyAlt) {
@@ -4273,6 +4273,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (key_pressed(ImGuiKey_DownArrow) || key_pressed(ImGuiKey_UpArrow)) {
           arrow = true;
           step_to(selst.act_r, selst.act_c);
+        }
+      }
+      // Shift+Right and Shift+Left grow the selection to the next shown column all the same: D1, Shift+Right is D1:E1,
+      // after an entry too (Excel 16, measured by keys 2026-12-18, key_diff seed 15101, 36 cases; "no arrow moves with
+      // Shift" came from Ctrl+A, where the selection had no column left to take)
+      if (shift && !ctrl && !io.KeyAlt) {
+        for (const int dir : {+1, -1}) {
+          if (!key_pressed(dir > 0 ? ImGuiKey_RightArrow : ImGuiKey_LeftArrow)) continue;
+          arrow = true;
+          extend(false, dir, [&](uint32_t at) -> int64_t { return next(*sheet.cols, at, dir, col_limit); });
         }
       }
     } else if (!io.KeyAlt) {

@@ -114,7 +114,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - `Range.AutoFill` from cells that cut a merged cell: Excel 16 raises in some layouts and fills the cells past the
   merged one in others (a fill right of D3:D4 inside B3:D4 to E3:E4 empties E3:E4; a fill left of D2:E2 through
   E2:F2 changes nothing without an error); YCGrid always refuses ("We can't do that to a merged cell."). Six layouts
-  measured (data_diff seeds 901 and 902) show no single rule yet.
+  measured (data_diff seeds 901 and 902) show no single rule yet. So does `Range.FillRight` beside a merged cell its rows
+  cut at the far side (data_diff seed 2101): B1:B3 filled from A1:A3 with A2:A4 merged takes the same values in both,
+  and Excel 16 also merges B2:B3, the part of the merged cell inside the fill; YCGrid leaves B2:B3 apart.
 - Data > Subtotal by a column whose cells are all blank: Excel 16 adds the grand total only and puts its row at outline
   level 2, with the rows above it (data_diff seed 902); YCGrid puts it at level 1. One measured case.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
@@ -509,6 +511,11 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
+  `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
+  (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had
+  pushed them off the sheet; a formula in a few cells under it leaves them. YCGrid keeps the references. Nobody fills a
+  million rows through a table to read the cells under it.
 - Which values of an array entered with Ctrl+Shift+Enter read a circular reference (decided 2026-12-17, key_diff seeds
   11001, 11501): Excel 16 blocks only those values ({=A1:A4*2} in a cycle through D1 leaves D4 readable), YCGrid blocks
   every value of an array whose anchor is in the cycle. It needs each value's inputs tracked one by one, for arrays in
@@ -562,8 +569,8 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   feature walk f1-26): Excel refused both in the walk, while a measurement over a filter set on whole rows took such a
   table over (`test_fuzz_found.cpp`). YCGrid keeps the measured rule (a table over part of the list's columns is
   refused, one over all of them takes the filter over) until one fresh Excel settles the rows. A table without headers
-  over a filtered list and the empty column beside it (decided 2026-12-18, macro_diff seed 708: `ListObjects.Add` over
-  A1:E6 with the list in B1:E6) shows every row in YCGrid, where Excel 16 leaves the row under its new header row hidden
+  over a filtered list, all of it or with the empty column beside it (decided 2026-12-18, macro_diff seeds 708 and 711:
+  `ListObjects.Add` over A1:E6 with the list in B1:E6 or A1:E6) shows every row in YCGrid, where Excel 16 leaves the row under its new header row hidden
   and bold: what the filter's hidden rows and the header's formats become when the inserted header row shifts them
   isn't one rule a measurement shows.
 - VSTACK, HSTACK and TOCOL over a 3-D reference, and TRIMMEAN, PERCENTRANK and FREQUENCY given one (decided 2026-12-13,
