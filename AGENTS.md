@@ -866,6 +866,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   measured", from a measurement of Ctrl and Shift with the arrows only; measure a rule with each modifier apart.
   The same "no arrow moves" stood a second time, in the arrows that end an entry (`MoveActive`), where 7, Left in B1
   goes to A1 (seed 11201): a rule fixed on one path is looked for on the other paths that make the same move.
+  And "with Shift no arrow moves" was measured with the whole sheet selected (Ctrl+A), where Shift had nothing left to
+  take: from D1 Shift+Right is D1:E1 (seed 15101). A rule about a key that grows the selection is measured from a
+  selection that has room to grow.
 - A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
   (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
