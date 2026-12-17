@@ -375,7 +375,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
   looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
   `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
-  one is checked through another path before either is believed.
+  one is checked through another path before either is believed. So does a read that fails: Value2 of a whole range gave
+  an array's #NAME? as a value comtypes couldn't convert, and key_diff recorded a message Excel never showed (seed 14301);
+  a "dialog" a probe reports is reproduced through another read (cell by cell, `Formula`) before it is called Excel's.
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an

@@ -416,29 +416,35 @@ def record(ws, app, side, formats=False):
         f = getattr(rng, fprop)
     except Exception:  # noqa: BLE001
         f = each(fprop, "")
+    def value(vx):
+        if isinstance(vx, bool):
+            return str(vx).upper()
+        if isinstance(vx, (int, float)):
+            return float(vx)
+        if vx is None:
+            return None
+        vx = str(vx)
+        return "#error" if vx.startswith(("VARIANT", "#")) else vx  # comtypes reads an error in an array as a VARIANT
+
+    def table(v):
+        cells = {}
+        for i in range(16):
+            for j in range(10):
+                fx, vx = f[i][j], v[i][j]
+                if fx in (None, "") and vx in (None, ""):
+                    continue
+                vx = value(vx)
+                fx = "" if fx is None else fx
+                if isinstance(fx, (int, float)) and not isinstance(fx, bool):
+                    fx = repr(float(fx)).removesuffix(".0")
+                cells[chr(65 + j) + str(i + 1)] = [str(fx), vx]
+        return cells
+    # an error value read through the whole range can come back as a value comtypes can't convert (#NAME? in an array
+    # entered with Ctrl+Shift+Enter: an unknown typecode, or an access violation; key_diff seed 14301): read cell by cell
     try:
-        v = rng.Value2
+        out["cells"] = table(rng.Value2)
     except Exception:  # noqa: BLE001
-        v = each("Value2", "#error")
-    cells = {}
-    for i in range(16):
-        for j in range(10):
-            fx, vx = f[i][j], v[i][j]
-            if fx in (None, "") and vx in (None, ""):
-                continue
-            if isinstance(vx, bool):
-                vx = str(vx).upper()
-            elif isinstance(vx, (int, float)):
-                vx = float(vx)
-            elif vx is not None:
-                vx = str(vx)
-                if vx.startswith(("VARIANT", "#")):  # comtypes reads an error in an array as a VARIANT
-                    vx = "#error"
-            fx = "" if fx is None else fx
-            if isinstance(fx, (int, float)) and not isinstance(fx, bool):
-                fx = repr(float(fx)).removesuffix(".0")
-            cells[chr(65 + j) + str(i + 1)] = [str(fx), vx]
-    out["cells"] = cells
+        out["cells"] = table(each("Value2", "#error"))
     hid = []
     for i in range(1, 11):
         if ws.Rows(i).Hidden:
