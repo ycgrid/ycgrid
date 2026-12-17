@@ -3527,6 +3527,17 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // whole rows and columns stay whole, as selected
   if (full_cols) grown.r0 = 0, grown.r1 = static_cast<uint32_t>(row_limit - 1);
   if (full_rows) grown.c0 = 0, grown.c1 = static_cast<uint32_t>(col_limit - 1);
+  // whole lines with no cell free for their totals (7 Ctrl+Entered over all of 7:7): the active cell takes its own
+  // proposal in place of what it holds, and is edited when it has none (Excel 16, measured by keys 2026-12-17, key_diff
+  // seed 14701: C7 active is =SUM(C2:C6) under numbers, =SUM(A7:B7) under none, B2 =SUM(A2); A7 and D1 open the editor)
+  if (out.empty() && !collect && (full_rows || full_cols) && sel.Contains(v.act_r, v.act_c)) {
+    const Proposal p = propose_cell(v.act_r, v.act_c);
+    if (!p.ok) return edit_cell(v.act_r, v.act_c);
+    const core::CellPos at{v.act_r, v.act_c};
+    const std::string text = proposal_text(p, 0, 0);
+    s.engine->PostUser(TR("AutoSum"), [sheet, at, text](Document& d) { d.SetInput(sheet, at.row, at.col, text); });
+    return;
+  }
   if (out.empty()) return;
   if (collect) {
     collect->cells = out;
