@@ -112,7 +112,12 @@ def sheet_validated(ws):  # a list and a range to type into
 SHEETS = {"list": sheet_list, "gaps": sheet_gaps, "holes": sheet_holes, "merged": sheet_merged, "hidden": sheet_hidden, "filter": sheet_filter,
           "table": sheet_table, "arrays": sheet_arrays, "empty": sheet_empty}
 # not drawn by seed (Excel answers a refused key with a message): given by --sheets
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates}
+def sheet_tfilter(ws):  # the table filtered by Qty < 35 (its last two rows hidden): a table's edge counts for End where a list's doesn't
+    sheet_table(ws)
+    ws.Range("A1:D6").AutoFilter(2, "<35")
+
+
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -416,29 +421,35 @@ def record(ws, app, side, formats=False):
         f = getattr(rng, fprop)
     except Exception:  # noqa: BLE001
         f = each(fprop, "")
+    def value(vx):
+        if isinstance(vx, bool):
+            return str(vx).upper()
+        if isinstance(vx, (int, float)):
+            return float(vx)
+        if vx is None:
+            return None
+        vx = str(vx)
+        return "#error" if vx.startswith(("VARIANT", "#")) else vx  # comtypes reads an error in an array as a VARIANT
+
+    def table(v):
+        cells = {}
+        for i in range(16):
+            for j in range(10):
+                fx, vx = f[i][j], v[i][j]
+                if fx in (None, "") and vx in (None, ""):
+                    continue
+                vx = value(vx)
+                fx = "" if fx is None else fx
+                if isinstance(fx, (int, float)) and not isinstance(fx, bool):
+                    fx = repr(float(fx)).removesuffix(".0")
+                cells[chr(65 + j) + str(i + 1)] = [str(fx), vx]
+        return cells
+    # an error value read through the whole range can come back as a value comtypes can't convert (#NAME? in an array
+    # entered with Ctrl+Shift+Enter: an unknown typecode, or an access violation; key_diff seed 14301): read cell by cell
     try:
-        v = rng.Value2
+        out["cells"] = table(rng.Value2)
     except Exception:  # noqa: BLE001
-        v = each("Value2", "#error")
-    cells = {}
-    for i in range(16):
-        for j in range(10):
-            fx, vx = f[i][j], v[i][j]
-            if fx in (None, "") and vx in (None, ""):
-                continue
-            if isinstance(vx, bool):
-                vx = str(vx).upper()
-            elif isinstance(vx, (int, float)):
-                vx = float(vx)
-            elif vx is not None:
-                vx = str(vx)
-                if vx.startswith(("VARIANT", "#")):  # comtypes reads an error in an array as a VARIANT
-                    vx = "#error"
-            fx = "" if fx is None else fx
-            if isinstance(fx, (int, float)) and not isinstance(fx, bool):
-                fx = repr(float(fx)).removesuffix(".0")
-            cells[chr(65 + j) + str(i + 1)] = [str(fx), vx]
-    out["cells"] = cells
+        out["cells"] = table(each("Value2", "#error"))
     hid = []
     for i in range(1, 11):
         if ws.Rows(i).Hidden:
@@ -557,7 +568,14 @@ def click_steps(tok, ui):
     """A click token as ui.input steps (pixels of the window, its sheet scrolled to A1)."""
     what, where, mods = (tok.split(":") + ["", ""])[1:4]
     if what in ("cell", "dbl"):
+        # (read again a few frames later when the first read scrolled: from the bottom of the sheet the row headers narrow
+        # from 7 digits after it, and a click on A1 hit nothing there, seed 8401 case 75)
+        first = ui.cell_rect(where)
+        ui._rq("ui.input", script="w:3")
         x0, y0, x1, y1 = ui.cell_rect(where)
+        if (x0, y0, x1, y1) != tuple(first):
+            ui._rq("ui.input", script="w:3")
+            x0, y0, x1, y1 = ui.cell_rect(where)
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
     elif what == "col":
         # (made only where Excel's side makes it: with row 1 hidden too, seed 7937 clicked column F here and not there)

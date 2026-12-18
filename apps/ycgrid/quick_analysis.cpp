@@ -158,7 +158,7 @@ void DrawQuickAnalysis(AppState& s, uint32_t sheet_id, const render::OverlayGeom
   // the corner is taken by the button of a fill, a paste or an insert (Excel shows those instead)
   // (those of this sheet: a paste on another sheet keeps its own state there)
   const bool other = (s.last_fill.active && s.last_fill.sheet == sheet_id) || (s.last_paste.active && s.last_paste.sheet == sheet_id) ||
-                     (s.last_insert.active && s.last_insert.sheet == sheet_id);
+                     (s.last_insert.active && !s.last_insert.refused->load() && s.last_insert.sheet == sheet_id);
   if (!Offered(s, &a) || (other && !popup)) {
     q.open_request = false;
     return;

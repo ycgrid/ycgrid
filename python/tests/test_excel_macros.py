@@ -6,6 +6,7 @@ raised.
 The cases run in shards, each in a YCGrid of its own (contiguous blocks, so a case keeps its neighbors): every case adds a
 sheet, and one workbook of all of them got slower with each (2,700 cases took past an hour)."""
 import json
+import re
 import os
 import sys
 import unittest
@@ -53,11 +54,25 @@ class _Macros:
                                 exec(line, names)
                             except Exception:  # noqa: BLE001, S110 (its result doesn't matter, only the settings it leaves)
                                 pass
+            taken = set()
             for case in cases:
                 if only and not any(only in x for x in case["lines"]):
                     continue
                 if not case["lines"][0].startswith("Sheets.Add"):
                     sheets.Add()
+                else:
+                    # a case names its sheet (S18) and an earlier case of the shard, from another seed, may have taken the
+                    # name: the new sheet kept Sheet573, and formulas that name their sheet (a table's totals turned into
+                    # cells by Unlist) differed from Excel's 'S18'
+                    # (the names are kept here: reading every sheet's name at each case took the shard past its hour)
+                    m = re.match(r'Sheets\.Add\(\)\.Name = "([^"]+)"', case["lines"][0])
+                    if m and m.group(1) in taken:
+                        try:
+                            sheets(m.group(1)).Name = f"{m.group(1)}_{id(case)}"
+                        except Exception:  # noqa: BLE001, S110 (a case deleted or renamed it: the name is free)
+                            pass
+                    if m:
+                        taken.add(m.group(1))
                 raised = ""
                 for line in case["lines"]:
                     raised = ""

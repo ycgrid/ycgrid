@@ -28,6 +28,8 @@
 #include <thread>
 
 extern int yc_imgui_assert_count;  // src/ui/yc_imgui_check.cpp
+extern char yc_imgui_assert_last[512];
+extern char yc_imgui_assert_stack[512];
 
 namespace yc::app {
 
@@ -434,6 +436,7 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       for (const auto& n : s.clipped_windows) clipped.Push(MV::Str(n));
       o.Set("clipped_windows", std::move(clipped));  // dialogs whose contents are cut off on the right (should stay empty)
       o.Set("vscode_request", MV::Str(LastVsCodeRequest()));
+      o.Set("alert_sounds", MV::Int(s.alert_sounds));  // a hidden instance's alerts make no sound: how many it would have
       {
         MV kt = MV::Array();
         for (const std::string& line : KeyTrace()) kt.Push(MV::Str(line));
@@ -456,6 +459,9 @@ MV PythonBridge::DispatchMcp(const std::string& m, const MV& p, std::string* ec,
       o.Set("windows", std::move(wins));  // windows that narrowed by themselves (should stay empty)  // the window with the keyboard: 0 the main one, else New Window's number
       o.Set("status", MV::Str(s.status));
       o.Set("imgui_asserts", MV::Int(yc_imgui_assert_count));
+      o.Set("click_mode", MV::Bool(s.click_mode));
+      o.Set("imgui_assert_last", MV::Str(yc_imgui_assert_last));
+      o.Set("imgui_assert_stack", MV::Str(yc_imgui_assert_stack));
       // the table whose column names the column headings show (its header row scrolled away), "" for the letters
       {
         std::string th;

@@ -476,6 +476,24 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   const Rect header_row{rect.r0, rect.c0, rect.r0, rect.c1};
   // the header row's insertion is asked before anything changes: refused after the rest, it left half a table
   if (!has_headers && RefuseInsertCells(sheet, header_row, true, drop_filter)) return 0;
+  // when the row under the list holds something, everything under it moves down, and a merged cell the shift crosses
+  // part of refuses the table (Excel 16, measured 2026-12-15, macro_diff seed 614: A6:D8 or B7:E7 merged under a list in
+  // A1:C4 with A5:C5 filled; A6:C8 moves whole, and an empty row 5 leaves them where they are, f1-38)
+  if (!has_headers && rect.r1 + 1 < S(sheet)->row_limit) {
+    const Rect below{rect.r1 + 1, rect.c0, rect.r1 + 1, rect.c1};
+    bool holds = false;
+    ForEachCellInTiles(S(sheet)->values, below, [&](uint32_t, uint32_t, const model::ValueTile& vt, uint32_t i) { holds = holds || vt.Occupied(i); });
+    ForEachCellInTiles(S(sheet)->meta, below, [&](uint32_t, uint32_t, const model::MetaTile& mt, uint32_t i) { holds = holds || mt.formula[i] != 0; });
+    for (const Rect& m : *S(sheet)->merges) holds = holds || m.Intersects(below);
+    if (holds) {
+      for (const Rect& m : *S(sheet)->merges) {
+        if (m.r0 > rect.r1 && m.c0 <= rect.c1 && m.c1 >= rect.c0 && (m.c0 < rect.c0 || m.c1 > rect.c1)) {
+          if (error) *error = TR("We can't do that to a merged cell.");
+          return 0;
+        }
+      }
+    }
+  }
   if (drop_filter) ClearAutoFilter(sheet);
   if (merged) Unmerge(sheet, rect);
   if (!has_headers) {
@@ -1228,7 +1246,7 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       const core::Value& v = s->GetValue(rr, cc);
       return v.IsNumeric() ? 1 : v.IsString() ? 2 : v.IsBool() ? 3 : v.IsError() ? 4 : 0;
     };
-    bool ready = true;
+    bool ready = true, reads_row = false;
     formula::Node probe = f->root;
     formula::ForEachRef(probe, [&](formula::RefSpec& ref) {
       // a relative reference to another row (a running total =E6+B7, a previous price =C6) isn't extended (Excel 16,
@@ -1241,14 +1259,20 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
       if (!ready || !ref.HasCells() || ref.sheet >= 0 || ref.whole_cols || ref.whole_rows || ref.r0.abs || ref.r0.v != 0) return;
       if (ref.is_range && (ref.r1.abs || ref.r1.v != 0)) return;
       const int64_t a = ref.c0.Resolve(k), b = ref.is_range ? ref.c1.Resolve(k) : a;
+      reads_row = true;
       for (int64_t cc = std::min(a, b); cc <= std::max(a, b) && ready; ++cc) {
+        // (and a formula there under a value stops it too: =+C3 in B7 under B6's 20 leaves D7 empty, Excel 16, measured by
+        // keys 2026-12-15, key_diff seed 10101, filtered or not)
         if (cc < 0 || cc >= static_cast<int64_t>(core::kMaxCols) || s->IsEmptyCell(r, static_cast<uint32_t>(cc)) ||
-            kind(r, static_cast<uint32_t>(cc)) != kind(r - 1, static_cast<uint32_t>(cc))) {
+            kind(r, static_cast<uint32_t>(cc)) != kind(r - 1, static_cast<uint32_t>(cc)) ||
+            (s->GetFormula(r, static_cast<uint32_t>(cc)) != 0 && s->GetFormula(r - 1, static_cast<uint32_t>(cc)) == 0)) {
           ready = false;
         }
       }
     });
-    if (ready) Paste(sheet, r, k, Copy(sheet, Rect::Cell(r - 1, k)), PasteMode::Formulas);
+    // (and a formula that reads none of the new row isn't extended: =ROW() down D2:D6 leaves D7 empty when 5 is typed in
+    // C7, Excel 16, measured by keys 2026-12-15, key_diff seed 11801)
+    if (ready && reads_row) Paste(sheet, r, k, Copy(sheet, Rect::Cell(r - 1, k)), PasteMode::Formulas);
   }
 }
 
@@ -1265,6 +1289,7 @@ void Document::DropDeferredGrowth() { deferred_growth_.clear(); }  // (a totals 
 void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c) {
   const Sheet* s = S(sheet);
   if (!s || s->tables->empty() || !defer_table_growth) return;
+  std::vector<core::CellPos> whole;
   for (const Table& t : *s->tables) {
     const Rect d = t.Data();
     if (d.r0 > d.r1) continue;
@@ -1280,9 +1305,20 @@ void Document::NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& ar
         n += r1 - r0 + 1;
         at = r0;
       }
+      if (n >= 2 && n == uint64_t{d.r1} - d.r0 + 1 && c <= t.range.c1 && s->GetFormula(d.r0, c)) {
+        if (whole.size() < 4096) whole.push_back(core::CellPos{d.r0, c});
+        continue;
+      }
       if (n != 1 || (at == skip_r && c == skip_c) || !s->GetFormula(at, c)) continue;
       if (deferred_calc_.size() < 4096) deferred_calc_.emplace_back(sheet, core::CellPos{at, c});
     }
+  }
+  // one column is a Calculated Column step of its own, several are filled in the entry's step (Excel 16, measured by
+  // keys 2026-12-14: =A1*2 Ctrl+Entered over C2:D6 from D4 is =#REF!*2 in both columns, and one Ctrl+Z gives back all)
+  if (whole.size() == 1) {
+    deferred_calc_whole_.emplace_back(sheet, whole[0]);
+  } else {
+    for (const core::CellPos& p : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
   }
 }
 
@@ -1290,6 +1326,8 @@ void Document::GrowDeferredTables() {
   defer_table_growth = false;
   const std::vector<std::pair<uint32_t, core::CellPos>> calc = std::move(deferred_calc_);
   deferred_calc_.clear();
+  const std::vector<std::pair<uint32_t, core::CellPos>> whole = std::move(deferred_calc_whole_);
+  deferred_calc_whole_.clear();
   std::vector<std::pair<uint32_t, Rect>> list = std::move(deferred_growth_);
   deferred_growth_.clear();
   std::vector<std::pair<uint32_t, Rect>> totals = std::move(deferred_totals_);
@@ -1318,13 +1356,40 @@ void Document::GrowDeferredTables() {
     for (const auto& [sheet, w] : totals) AutoExpandTable(sheet, w, /*formula=*/true);
     Commit();
   }
-  if (calc.empty()) return;
+  if (calc.empty() && whole.empty()) return;
+  // the entry is calculated before the column is filled, as Excel's own step comes after it: Undo of the fill gives
+  // back the typed cell as it showed, a circular reference's 0, not the value it held before the entry (Excel 16,
+  // measured by keys 2026-12-14, key_diff seed 8801)
+  SettleForRead();
   Begin(TR("Calculated Column"));
+  // (each copy an entry of its own: one that reads a circular reference shows 0, as typed. Excel 16, measured by keys
+  // 2026-12-15, key_diff seed 10401: =A1&B1 typed in D2 of a table whose B2 =SUM(B2:B4) reads itself shows 0 in D3, not
+  // D2's NameQty; the typed cell, calculated before the fill, was no longer one just entered)
+  fill_as_typed_ = true;
   for (const auto& [sheet, p] : calc) FillCalculatedColumn(sheet, p.row, p.col);
+  for (const auto& [sheet, p] : whole) FillCalculatedColumn(sheet, p.row, p.col, true, true);
+  fill_as_typed_ = false;
   Commit();
 }
 
-void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list) {
+void Document::GrowTables(const std::vector<std::pair<uint32_t, Rect>>& list_in) {
+  // the cells one action wrote side by side grow the table once: AutoSum over E5:XFD5 under a table noted 16,380
+  // totals, each grew the table on its own with a rebuild of the dependency index, and the step took half a minute
+  // (key case 12761)
+  std::vector<std::pair<uint32_t, Rect>> list = list_in;
+  std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
+    return std::tie(a.first, a.second.r0, a.second.r1, a.second.c0, a.second.c1) < std::tie(b.first, b.second.r0, b.second.r1, b.second.c0, b.second.c1);
+  });
+  std::vector<std::pair<uint32_t, Rect>> merged;
+  for (const auto& [sheet, w] : list) {
+    if (!merged.empty() && merged.back().first == sheet && merged.back().second.r0 == w.r0 && merged.back().second.r1 == w.r1 &&
+        w.c0 <= merged.back().second.c1 + 1) {
+      merged.back().second.c1 = std::max(merged.back().second.c1, w.c1);
+    } else {
+      merged.emplace_back(sheet, w);
+    }
+  }
+  list = std::move(merged);
   Begin(TR("Table AutoExpansion"));
   for (const auto& [sheet, w] : list) {
     // the cells the write wrote are its own, whichever of its parts noted them (Ctrl+Enter: the active cell, then the
@@ -1712,7 +1777,7 @@ void Document::GrowRangesWithTable(uint32_t sheet, uint32_t first, uint32_t old_
 // (=Table1[@Qty] there is =[@Qty], Table1[Qty] is [Qty]); the other forms keep it: Table1[@[Sym]:[Qty]],
 // Table1[[Qty]:[Px]], Table1[[#Headers],[Qty]] (Excel 16, measured by keys); typed into an empty table column it fills the whole column (a calculated column), and typed over a
 // calculated column it replaces the column's formula in every row (Excel's default)
-void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill) {
+void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill, bool whole) {
   if (no_column_fill_) fill = false;
   const Table* t = TableAt(sheet, r, c);
   if (!t) return;
@@ -1748,17 +1813,17 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   if (r < d.r0 || r > d.r1 || d.Rows() < 2) return;
   bool empty = true;
   for (uint32_t rr = d.r0; rr <= d.r1 && empty; ++rr) empty = rr == r || s->IsEmptyCell(rr, c);
-  if (!empty && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
+  if (!empty && !whole && !CalculatedFormula(*s, c, d.r0, d.r1, r)) return;
   // a column whose formula lost a reference (#REF! after its column was deleted) is no calculated column any more: a
   // formula typed into one of its cells stays there (Excel 16, measured by keys 2026-12-12, finder f30-11 filled it down)
-  if (!empty) {
+  if (!empty && !whole) {
     const uint32_t other = r == d.r0 ? d.r0 + 1 : d.r0;
     if (const formula::CompiledFormula* of = Formula(s->GetFormula(other, c)); of && formula::ToA1(of->root, core::CellPos{other, c}, this).find("#REF!") != std::string::npos) return;
   }
   // a formula whose references fall off the sheet in some row of the column doesn't fill it (Excel 16, measured
   // 2026-11-28: =C1 written in D6 or D3, =SUM(C2:C4) in D4 leave the column; =C3+C2 in D3 fills it): filled, the first
   // rows showed #REF!
-  if (const formula::CompiledFormula* f = Formula(s->GetFormula(r, c))) {
+  if (const formula::CompiledFormula* f = whole ? nullptr : Formula(s->GetFormula(r, c))) {
     if (formula::ToA1(f->root, core::CellPos{r, c}, this).find("#REF!") == std::string::npos) {
       for (const uint32_t rr : {d.r0, d.r1}) {
         if (formula::ToA1(f->root, core::CellPos{rr, c}, this).find("#REF!") != std::string::npos) return;
@@ -1783,12 +1848,25 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   col.src_sheet = sheet;
   col.src = Rect{d.r0, c, d.r1, c};
   col.cells.assign(col.rows, one.cells[0]);
+  // the column is filled from a formula just typed, before it was calculated: its copies are entries too, and a
+  // circular reference shows 0 in each, not the value the typed cell held before (Excel 16, measured by keys
+  // 2026-12-14, key_diff seed 8801: =SUM(2:2) typed over a 7 showed 7 in every row)
+  const bool typed = fill_as_typed_ || fresh_formulas_.count(Key(sheet, r, c)) != 0;
   Paste(sheet, d.r0, c, col, PasteMode::Formulas);
+  if (typed) {
+    const Sheet* ps = S(sheet);
+    for (uint32_t rr = d.r0; rr <= d.r1; ++rr) {
+      if (ps->GetFormula(rr, c) && IsPending(Key(sheet, rr, c))) fresh_formulas_.insert(Key(sheet, rr, c));
+    }
+  }
   // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
-  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General)
+  // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General), General too: =1+2 typed into a General E5 beside
+  // the table takes the 0% off E2 and leaves its italic (measured by keys 2026-12-17, key_diff seed 14501)
   if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
     const uint32_t nf = wb_.styles->Get(fs->GetStyle(r, c)).numfmt;
-    if (nf != 0) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+    bool differs = false;
+    for (uint32_t rr = d.r0; rr <= d.r1 && !differs; ++rr) differs = wb_.styles->Get(fs->GetStyle(rr, c)).numfmt != nf;
+    if (differs) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
   }
 }
 
@@ -1913,8 +1991,17 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
 
 bool Document::TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index) {
   const Table* t = TableById(sheet, id);
-  if (!t || index >= t->range.Cols() || t->range.Cols() <= 1) return false;
+  if (!t || index >= t->range.Cols()) return false;
   if (Refuse(sheet, nullptr, Allow::Never)) return false;
+  if (t->range.Cols() == 1) {
+    // the table's only column: its cells go, the cells beside it move left, and the table goes with them (Excel 16,
+    // measured 2026-12-15, macro_diff seed 620: ListColumns(1).Delete() on a one-column table); YCGrid refused it
+    const Rect r = t->range;
+    NoteStructural();
+    DeleteTable(sheet, id, false);
+    DeleteCells(sheet, r, false);
+    return true;
+  }
   const Table before = *t;
   const uint32_t c = before.range.c0 + index;
   // the shift takes its entry out, so the other columns keep their names and totals, and makes what points at it

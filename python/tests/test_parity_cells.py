@@ -417,6 +417,29 @@ class CommandsTest(_Base):
         self.ws.Range("A10").EntireRow.Insert(CopyOrigin=excel.xlFormatFromRightOrBelow)
         self.assertEqual(self.ws.Range("A10").Interior.Color, 0x00FF00)
 
+    def test_a_refused_insert_offers_no_insert_options(self):
+        # key_diff seed 9301: an insert refused through part of an array left the Insert Options button over B3, a
+        # Ctrl+click there opened its menu, and every key and click after it went to the menu (Excel shows no button)
+        self.ws.Range("D1:D4").FormulaArray = "=ROW(D1:D4)"
+        self.keys("g:A2|w:2|k:s-Space|w:2|k:c-s-Equal|w:6")
+        from yc import ui
+
+        self.assertEqual(self.ws.Range("D2").Formula, "=ROW(D1:D4)", "the insert is refused")
+        self.assertFalse([i for i in ui.items("") if i["id"] == "##insbtn"], "no Insert Options button")
+        x0, y0, x1, y1 = ui.cell_rect("B3")
+        x, y = int((x0 + x1) / 2), int((y0 + y1) / 2)
+        self.keys(f"m:{x},{y}|w:3|H:ctrl|c:{x},{y}|w:2|h:|w:3")
+        from yc import excel
+
+        self.assertEqual(excel.Selection.Address, "$2:$2,$B$3")
+        # nor a refused paste the Paste Options button
+        self.ws.Range("A1").Value = 5
+        self.keys("k:Escape|w:2|g:A1|w:2|k:c-C|w:2|g:D2|w:2|k:c-V|w:6")
+        self.assertEqual(self.ws.Range("D2").Formula, "=ROW(D1:D4)", "the paste is refused")
+        self.assertFalse([i for i in ui.items("") if i["id"] == "##btn" and i["window"] == "Workbook"], "no Paste Options button")
+        self.keys("k:Escape|w:2|k:Escape|w:2")
+        self.ws.Range("D1:D4").ClearContents()
+
     def test_ctrl_y_repeats_when_nothing_to_redo(self):
         # L3: Ctrl+Y only redid
         self.keys("g:A1|w:2|x:Bold|w:3|g:B1|w:2|k:c-Y|w:4")

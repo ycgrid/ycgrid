@@ -168,6 +168,20 @@ RULES = [
          "row and column a cell beside the list adds, and Remove Duplicates compared the blank column and emptied the list, a "
          "sort and Subtotal took the blank row for the header.",
          r"\bengine::CurrentRegion\(", files=["apps/ycgrid/**/*.cpp"]),
+    Rule("argb-draw",
+         "A model color (ARGB, model::ResolveColor) goes to ImGui's draw calls through IM_COL32 of its channels (Col32, "
+         "ToCol): the draw list reads ABGR, and the Sort dialog's Cell Color box showed a red fill as blue.",
+         r"\b(Add(Rect|RectFilled|RectFilledMultiColor|Line|Text|Circle|CircleFilled|Triangle|TriangleFilled|Polyline|"
+         r"ConvexPolyFilled|ConcavePolyFilled|Quad|QuadFilled|Ngon|NgonFilled)|PushStyleColor)\([^;]*\bmodel::ResolveColor\("),
+    Rule("sound",
+         "A hidden instance makes no sound on the user's desktop: a sound is played only where the line says !s.headless "
+         "(an alert rule beeped from every chaos round and test that fired one; the hidden instance counts it, "
+         "ui.state's alert_sounds).",
+         r"\b(MessageBeep|PlaySound\w*|Beep)\s*\(", unless=r"!\s*s\.headless"),
+    Rule("input-number-format",
+         "A number box gives its format (\"%.15g\", \"%g\" for a short one): ImGui's default \"%.6f\" shows 0 as "
+         "0.000000 and 1E-7 as 0.000000 (Parameter Cell's Minimum, Maximum and Largest change).",
+         r"\bInput(Double|Float)\(\s*[^,;]+,\s*&[\w.\[\]>-]+\s*\)"),
     Rule("trading-code",
          "Trading code is the developer's, never yc's (ADR 0015): no feed handler, bar builder, simulator, backtester, "
          "order manager, risk manager or positions in the package. yc.trading traded whole lots only, with one net "

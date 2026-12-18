@@ -195,6 +195,11 @@ ctx = interact.cell_context()                                            # the a
   `text`; in a table also `table`, `column`, `table_row`, `record` (the row by column name); clicks add `button`,
   `double`, `ctrl`, `shift`, `alt`, hotkeys `key`; `ctx.range` is the cell as a Range.
 - Key text: `^` Ctrl, `+` Shift, `%` Alt, then a letter, a digit or `{F5}`, `{ENTER}`, `{ESC}`, `{DEL}`, `{UP}`...
+- **Click mode** for a screen clicked all day (a T-quote chain, a ladder): `yc.ui.click_mode(True)` in `Workbook_Open`
+  (or Review > Click Mode; the status bar shows `CLICK MODE`, a click on it turns it off). The fill handle, dragging
+  cells and resizing columns or rows with the mouse are off, so a slip of the mouse moves nothing; clicks, click
+  actions, typing and Python's writes work as usual. Don't protect the sheet for this: a protected sheet refuses
+  Python's writes to its locked cells too, and the live table stops. It lasts for the session.
 
 ## Alerts (`yc.alerts`)
 

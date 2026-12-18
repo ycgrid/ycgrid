@@ -8298,14 +8298,23 @@ class Range:
         from . import rules
 
         # without arguments over a filter that is on, it turns the filter off, several areas or not (Excel 16, measured
-        # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); otherwise several areas are refused
-        if not (Field is None and Criteria1 is None and len(self._areas) > 1 and self._filter_on()):
+        # 2026-11-28: A1:E1,A3:E3 of a filtered list or a table); a field filters the filter that is on, from its first
+        # area, whatever the others (measured 2026-12-16, macro_diff seed 628: C8,E9:F9 and B3,D5 beside or over a
+        # filtered A1:D6 filter it by their field), as the filter's own range; with no filter on several areas are refused
+        rng = self
+        if len(self._areas) > 1 and self._filter_on():
+            if Field is not None or Criteria1 is not None:
+                a = self._a
+                table = _rq("af.owner", sheet=self._sheet, row=a[0], col=a[1]) or 0
+                af = _rq("af.get", sheet=self._sheet, table=table) if table else _rq("af.get", sheet=self._sheet)
+                rng = Range._from(self._sheet, [tuple(af["range"])]) if af and af.get("range") else Range._from(self._sheet, [self._areas[0]])
+        else:
             _one_area(self)
         # "" is the blanks, as "=" (Excel 16, measured 2026-12-01)
         if Field is not None:
             Criteria1, Criteria2 = ("=" if isinstance(x, str) and x == "" else x for x in (Criteria1, Criteria2))
         self._not_across_table("AutoFilter")
-        return rules.range_autofilter(self, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
+        return rules.range_autofilter(rng, Field, Criteria1, Operator, Criteria2, VisibleDropDown)
 
     def _not_across_table(self, what):
         # part inside a table and part outside it: Excel 16 refuses AutoFilter (measured 2026-11-28 over a table in
@@ -10326,6 +10335,13 @@ class Range:
         """Subtotal > Remove All: the subtotal rows, the list's outline and its page breaks go."""
         _one_area(self)
         rng = self._list_region() if self._one_cell() else self
+        # one cell of a table: the table, not the region around it, so a grand total under the table stays (moved up with
+        # the rows over it; Excel 16, measured 2026-12-17, macro_diff seed 704)
+        if self._one_cell():
+            for t in _rq("table.list", sheet=self._sheet):
+                g = t["range"]
+                if g[0] <= self._a[0] <= g[2] and g[1] <= self._a[1] <= g[3]:
+                    rng = Range._from(self._sheet, [tuple(g)])
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 
@@ -11033,6 +11049,10 @@ def Union(*Ranges):  # noqa: N802,N803
     for r in rs:
         if r._sheet != sheet:
             raise ApplicationDefinedError("Union ranges must be on the same sheet")
+        # an argument of 2^31 cells or more is refused (Excel 16, measured 2026-12-16, macro_diff seed 605: A:BZS goes,
+        # A:BZT, the whole sheet and Cells raise; A:AMJ with AMK:BZT goes, a union as large as that)
+        if sum((min(a[2], 1048575) - a[0] + 1) * (a[3] - a[1] + 1) for a in r._areas) >= 2 ** 31:
+            raise ApplicationDefinedError("Method 'Union' of object '_Global' failed: a range of 2,147,483,648 cells or more")
         for a in r._areas:
             _union_add(areas, tuple(a))
     return Range._from(sheet, areas)
@@ -12965,7 +12985,8 @@ class Name:
             raise AttributeError(f"Name has no settable property {name}")
 
     def _info(self):
-        for n in Names._all():
+        # its own entry only: listing every name at each property read made a walk over many names quadratic
+        for n in _rq("names.list", name=self._n, scope=self._scope) or []:
             if n["name"].lower() == self._n.lower() and n["scope"] == self._scope:
                 return n
         raise ApplicationDefinedError(f"The name no longer exists: {self._n}")

@@ -94,6 +94,17 @@ struct Selection {
   // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other
   // selection (SelectCell, SelectRange); read through CameIn
   uint32_t in_r = UINT32_MAX, in_c = UINT32_MAX;
+  // an entry that pointed into a merged cell, ended by Enter or Tab within a selection of more than one cell: the arrows
+  // leave from that place's column (Up, Down) or row (Left, Right) for as long as the selection stays, through Enter,
+  // Tab, Shift+arrows, typing and formats (Excel 16, measured by keys 2026-12-14, key_diff seed 8601: E6,D4 with D4
+  // active, = click B2 Down into B3:C4 Enter, then Up is B5 and Left D3). Read through CameIn; the grid ends it with any
+  // other change of the selection
+  uint32_t pt_r = UINT32_MAX, pt_c = UINT32_MAX;
+  // the corner Ctrl+. went to inside a merged cell: it stays the active cell there, where any other way to a merged
+  // cell's inner cell makes its first one active (Excel 16, measured by keys 2026-12-16, key_diff seed 11001: Ctrl+.
+  // on B3:C4 merged makes C3 active); for as long as the selection and the active cell stay
+  uint32_t corner_r = UINT32_MAX, corner_c = UINT32_MAX;
+  std::vector<Rect> corner_areas;
   // call before a Tab moves the active cell (from_c = the column it leaves), and NoteTabDone after. A Shift+Tab keeps
   // a chain going but never starts one (Excel 16, measured: Shift+Tab, then Enter goes straight down)
   // from_c: the column left (a merged cell's last)
@@ -129,6 +140,9 @@ struct EditState {
   bool r1c1 = false;                 // the text uses R1C1 references (File -> Options)
   bool ref_dragging = false;
   int comma_at = -1;  // Ctrl+click while pointing: where its comma is, kept until the mouse is released
+  // the last table reference pointing wrote (Table1[@Qty]) and its plain A1 text: a Ctrl+click after it makes it A1
+  std::string point_struct, point_plain;
+  int point_struct_at = -1;
   uint32_t ref_r0 = 0, ref_c0 = 0;
   int ref_header = 0, ref_header_end = -1;  // the last header reference pointed (1 columns, 2 rows) and where its text ends
   int ref_whole = 0;  // the reference being pointed is whole columns (1) or whole rows (2): a header click or drag

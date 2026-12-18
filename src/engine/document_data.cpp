@@ -264,6 +264,32 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
     ClearAll(sheet, Rect{nr.r1 + 1, body.c0, was.range.r1, body.c1}, kSrcUser);
+    // the rows the filter hid that the shorter table leaves are shown (Excel 16, measured 2026-12-18, macro_diff seed
+    // 708: a table filtered to nothing over A1:E6 loses one row and shows row 6); they stayed hidden, filtered by nothing
+    if (Sheet* ms = M(sheet)) {
+      std::vector<uint32_t> shown;
+      auto leave = [&](std::map<uint32_t, int32_t>& hidden) {
+        for (auto it = hidden.upper_bound(nr.r1); it != hidden.end() && it->first <= was.range.r1;) {
+          shown.push_back(it->first);
+          it = hidden.erase(it);
+        }
+      };
+      auto holds = [&](const std::map<uint32_t, int32_t>& hidden) {
+        const auto it = hidden.upper_bound(nr.r1);
+        return it != hidden.end() && it->first <= was.range.r1;
+      };
+      if (holds(ms->autofilter->hidden)) leave(ms->autofilter.mut().hidden);
+      for (size_t i = 0; i < ms->tables->size(); ++i) {
+        if ((*ms->tables)[i].id == was.id && holds((*ms->tables)[i].filter.hidden)) leave(ms->tables.mut()[i].filter.hidden);
+      }
+      if (!shown.empty()) {
+        auto& d = ms->rows.mut();
+        for (const uint32_t r : shown) d.Hide(r, false);
+        NoteTouched();
+        // (rows only, not a write to their cells)
+        MarkRowsColsChanged(sheet, Rect{*std::min_element(shown.begin(), shown.end()), 0, *std::max_element(shown.begin(), shown.end()), core::kMaxCols - 1});
+      }
+    }
     keep_rules();
     move_notes();
     return removed;
@@ -322,10 +348,12 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   move_notes();
   // the sheet's AutoFilter over the list shrinks with it and filters the rows now there again (Excel 16, measured
   // 2026-12-10: x, y, x, z, x filtered on x keeps x, y, z, the filter's range A1:B4 with y and z hidden; the rows the
-  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20)
+  // filter had hidden stayed hidden, one failing it showed: feature walks f8-4, f1-20). The filter's header row may be
+  // the list's first row, read without a header (Header=xlNo over A1:D6 filtered from A1 leaves A1:D5; measured
+  // 2026-12-15, macro_diff seed 612)
   if (removed) {
     const Sheet* fs = S(sheet);
-    if (fs && fs->autofilter->on && fs->autofilter->range.r0 < first && fs->autofilter->range.r1 >= rect.r1 &&
+    if (fs && fs->autofilter->on && fs->autofilter->range.r0 <= first && fs->autofilter->range.r1 >= rect.r1 &&
         fs->autofilter->range.c0 <= rect.c1 && rect.c0 <= fs->autofilter->range.c1) {
       NoteTouched();
       auto& af = M(sheet)->autofilter.mut();

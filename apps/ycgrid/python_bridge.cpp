@@ -2454,7 +2454,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     return eng.Call([&](Document& d) {
       const model::Sheet* s = d.S(sheet);
       Rect r;
-      return s && engine::UsedArea(*s, &r) ? rect4(r) : MV::Nil();
+      // the object model's UsedRange leaves out the blank cells a fill wrote, and drops their record: the last cell
+      // after it is the data's (Excel 16, measured 2026-12-15, macro_diff seed 607: xlCellTypeLastCell G6 before
+      // UsedRange is read, D6 after). Kept, a record outlived the rows data_diff deleted between its cases and the
+      // regions of later cases reached it (the daily check of 2026-12-16, shards 6 and 7)
+      if (!s) return MV::Nil();
+      const bool any = engine::UsedArea(*s, &r, /*records=*/false);
+      if (s->has_fill_record) d.DropFillRecord(sheet);
+      return any ? rect4(r) : MV::Nil();
     });
   }
   if (m == "sheet.has_merges") {
@@ -3142,6 +3149,11 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       d.extra_src_bits = events ? 0 : engine::kSrcNoEvents;
       d.no_calc_fill = p.GetBool("one_of_areas");
       const bool scalar = !vals || vals->t != MV::T::Array;
+      // one value or formula written over a whole table, its header row too, deletes the table first, as Ctrl+Enter does
+      // (`ClearWholeArrays`): Range("A1:D6").Value = -3 over the table A1:D6 leaves 24 cells of -3 and no table, a
+      // one-column table and an empty value alike, where an array of values keeps the table (Excel 16, measured
+      // 2026-12-15, macro_diff seed 612: the headers became -3, -32, -33, -34)
+      if (scalar) d.ClearTablesIn(sheet, r);
       auto cell = [&](uint32_t i, uint32_t j) -> const MV* {
         if (scalar) return vals;
         if (i >= vals->a.size()) return nullptr;
@@ -4073,13 +4085,15 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         std::vector<Rect> runs{r};
         // every row (EntireRow of a whole column) too: its end marker kept the filter out and the hidden rows went
         if (const model::Sheet* s = d.S(sheet); s && !ins) runs = engine::FilterShownRuns(*s, {Rect{r.r0, r.c0, std::min(r.r1, s->row_limit - 1), r.c1}});
-        // inserted over a filtered list: as many rows as it shows of them, at the first (Excel 16, measured
+        // inserted while a filter hides rows: as many rows as are shown of them, at the first (Excel 16, measured
         // 2026-11-28: Rows("2:6").Insert with row 2 filtered out inserts 4, Rows("3:6") with row 4 out 3; all hidden,
-        // the rows themselves); every row was inserted
+        // the rows themselves); every row was inserted. Shown is shown: a row hidden by hand counts as hidden too, in the
+        // list and outside it (measured 2026-12-18, macro_diff seed 708: rows 2:4 with row 2 hidden by hand and row 3
+        // filtered out insert 1, rows 7:9 under the list with row 9 hidden 2; without a filter every row is inserted)
         uint32_t count = static_cast<uint32_t>(r.Rows());
-        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit) {
+        if (const model::Sheet* s = d.S(sheet); s && ins && r.r1 < s->row_limit && engine::FilterHidesRows(*s)) {
           uint64_t shown = 0;
-          for (const Rect& run : engine::FilterShownRuns(*s, {r})) shown += run.Rows();
+          for (int64_t i = r.r0; i <= r.r1; ++i) shown += !s->rows->IsHidden(i);
           if (shown > 0) count = static_cast<uint32_t>(shown);
         }
         if (ins) d.InsertRows(sheet, r.r0, count, origin);
@@ -4956,9 +4970,18 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m == "names.list") {
     // name list: name, refers_to (with =), scope (-1 workbook / sheet id), scope_name, comment, visible
     const core::CellPos at = ActiveCellNow();
+    // name and scope given: that name alone (a Name object reads its own entry; listing every name for each property a
+    // script reads made a walk over 32,000 names take hours, macro_diff seed 706)
+    const bool one = p.Has("name");
+    const std::string want = one ? formula::FoldCase(p.GetStr("name")) : std::string();
+    const int64_t want_scope = p.GetInt("scope", -1);
+    auto wanted = [&](std::string_view name, int64_t scope) {
+      return !one || (scope == want_scope && name.size() == want.size() && formula::FoldCase(name) == want);
+    };
     return eng.Call([&](Document& d) {
       MV out = MV::Array();
       for (const auto& n : *d.wb().names) {
+        if (!wanted(n.name, n.sheet_scope)) continue;
         MV x = MV::Map();
         x.Set("name", MV::Str(n.name));
         // relative references shown relative to the active cell, as Excel's RefersTo gives them (kept relative to A1)
@@ -4983,6 +5006,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
           return q + "$" + core::ColumnName(r.c0) + "$" + std::to_string(r.r0 + 1) + ":$" + core::ColumnName(r.c1) + "$" + std::to_string(r.r1 + 1);
         };
         auto entry = [&](const char* name, const std::string& text) {
+          if (!wanted(name, sp->id)) return;
           MV x = MV::Map();
           x.Set("name", MV::Str(name));
           x.Set("refers_to", MV::Str("=" + text));
@@ -5142,10 +5166,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool top = p.GetBool("top"), left = p.GetBool("left"), bottom = p.GetBool("bottom"), right = p.GetBool("right");
     return eng.Call([&](Document& d) {
       d.Begin("Create Names from Selection");
-      int64_t created = 0;
-      for (auto& def : d.NamesFromSelection(sheet, r, top, left, bottom, right)) {
-        if (d.DefineName(def)) ++created;
-      }
+      const int64_t created = d.DefineNames(d.NamesFromSelection(sheet, r, top, left, bottom, right));
       d.Commit();
       return MV::Int(created);
     });

@@ -414,9 +414,12 @@ void DrawTradingFrame(AppState& s) {
       else std::snprintf(cond, sizeof cond, "%s %g", OpText(a.op), a.a);
       std::string text = sh->name + "!" + core::CellA1(r, c) + " = " + engine::DisplayTextOf(v, "General") + "  (" + cond + ")";
       if (fresh.size() > 1) text += TR(" and ") + std::to_string(fresh.size() - 1) + TR(" more");
-      if (a.sound) ::MessageBeep(MB_ICONEXCLAMATION);
+      // a hidden instance makes no sound and flashes nothing on the user's desktop: chaos and the tests' alert rules
+      // beeped on the machine the person was working at; it counts the sound instead
+      if (a.sound && s.headless) ++s.alert_sounds;
+      if (a.sound && !s.headless) ::MessageBeep(MB_ICONEXCLAMATION);
       if (a.popup) u.toasts.push_back(Toast{a.name, text, now + 8, a.color ? a.color : 0xFFFFC107});
-      if (a.flash_window) {
+      if (a.flash_window && !s.headless) {
         FLASHWINFO fi{sizeof(fi), s.hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 5, 0};
         ::FlashWindowEx(&fi);
       }

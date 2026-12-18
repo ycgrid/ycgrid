@@ -218,6 +218,8 @@ STATES = {
     "read_only_typing": (None, "g:F3|t:12|x:OperatorMode"),
     "read_only_f2": (None, "g:A3|k:F2|x:OperatorMode"),
     "read_only_pointing": (None, "g:F3|t:=SUM(|k:UpArrow|x:OperatorMode"),
+    # Review > Click Mode: the mouse's edits off (fill handle, dragging cells, resizing), typing and the rest as usual
+    "click_mode": (None, "g:B3|x:ClickMode"),
     "grouped": (_st_grouped, "g:B3|k:c-s-PageDown|w:2|k:c-PageUp|g:B3"),  # Ctrl+Shift+PgDn groups the next sheet
     "copied": (None, "g:B2:B3|k:c-C|g:F2"),
     "cut": (None, "g:B2:B3|k:c-X|g:F2"),
@@ -712,6 +714,7 @@ class Basics:
         if not excel.ActiveWindow.Visible:  # View > Hide (--tab others) hid the workbook's window
             excel.ActiveWindow.Visible = True
         safety.set_operator_mode(True)
+        ui.click_mode(False)
         excel.Application.Calculation = excel.xlCalculationAutomatic
         old = [excel.Worksheets(i) for i in range(1, excel.Worksheets.Count + 1)]
         self.seq += 1
@@ -846,7 +849,7 @@ class Basics:
         self.last_err = self._last_error_id()
         # 2. ImGui checks
         if st.get("imgui_asserts", 0) != asserts0:
-            self.problem(case, f"ImGui checks failed ({st.get('imgui_asserts', 0) - asserts0})")
+            self.problem(case, f"ImGui checks failed ({st.get('imgui_asserts', 0) - asserts0}): {st.get('imgui_assert_last', '')} stack {st.get('imgui_assert_stack', '')}")
         if st.get("shrinking_windows") or st.get("clipped_windows"):
             self.problem(case, f"windows shrinking / clipped: {st.get('shrinking_windows')} {st.get('clipped_windows')}")
         after = self.dump()
@@ -867,6 +870,11 @@ class Basics:
             if after != before and op not in NO_UNDO and (state, op) not in NO_UNDO_IN and op[4:] not in COMMAND_NO_UNDO:
                 self.problem(case, "the content changed without an Undo step", self.diff(before, after))
             return
+        # a hidden window takes no keys, as Excel's (no sheet is active): shown again first, so its Ctrl+Z reaches the
+        # entry Hide wrote (typing:cmd:HideWindow)
+        if op in PROBE_SKIP_OPS:
+            excel.ActiveWindow.Visible = True
+            self.keys("w:3")
         self.keys("|".join(["k:c-Z|w:3"] * steps))
         undone = self.dump()
         if undone != before:
@@ -906,6 +914,7 @@ class Basics:
         st0 = self.state()
         asserts0 = st0.get("imgui_asserts", 0)
         depth0 = st0["undo"]["depth"]
+        made0 = st0["undo"].get("made", 0)
         start = self.dump()
         for op in chosen:
             st = self.state()
@@ -924,12 +933,17 @@ class Basics:
             self.last_err = self._last_error_id()
         st = self.state()
         if st.get("imgui_asserts", 0) != asserts0:
-            self.problem(case, "ImGui checks failed")
+            self.problem(case, "ImGui checks failed: " + str(st.get("imgui_assert_last", ""))[:300]
+                         + " stack " + str(st.get("imgui_assert_stack", "")))
         end = self.dump()
         steps = st["undo"]["depth"] - depth0
-        if steps <= 0:
+        if steps <= 0 and st["undo"].get("made", 0) == made0:
             if end != start:
                 self.problem(case, "the content changed without Undo steps", self.diff(start, end))
+            return
+        # steps made beyond those the list holds: the oldest went (the list's 100 steps, or its cells' budget: a fill
+        # down the whole sheet holds millions), and Undo can't reach the start (seq685123)
+        if st["undo"].get("made", 0) - made0 > steps:
             return
         # a circular reference without iteration isn't calculated: its cells and what reads them keep the values they
         # show, which depend on the order things happened (the lesson in AGENTS.md), so values aren't compared while a

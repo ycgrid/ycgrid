@@ -229,7 +229,9 @@ class GroupTest(_Base):
         self.assertEqual(excel.ActiveWindow.SelectedSheets.Count, 2)
         state = {c["id"]: c.get("enabled") for c in ui.commands()}
         for cid in ("InsertTable", "FormatAsTable", "ToggleFilter", "SortAscending", "ConditionalFormatting", "InsertChartColumn",
-                    "DataValidation", "TracePrecedents", "ProtectSheet"):
+                    "DataValidation", "TracePrecedents", "ProtectSheet",
+                    # (measured again 2026-12-14: these four stayed enabled)
+                    "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline"):
             self.assertIs(state.get(cid), False, cid)
         for cid in ("MergeCenter", "Bold", "InsertCells", "AutoSum"):
             self.assertIs(state.get(cid), True, cid)

@@ -300,6 +300,10 @@ void DrawFillOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom& 
 void DrawInsertOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   auto& li = s.last_insert;
   if (!li.active || li.sheet != sheet_id || s.edit.active) return;
+  if (li.refused->load()) {  // the engine refused the insert: nothing to offer
+    li.active = false;
+    return;
+  }
   if (!Config().show_insert_options) return;  // Options > Advanced: "Show Insert Options buttons"
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh) return;
@@ -315,8 +319,11 @@ void DrawInsertOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom
   const int64_t br = li.what == 2 ? int64_t{sel.act_r} + 1 : int64_t{li.rect.r1} + 1;
   const ImVec2 at = g.to_screen(static_cast<double>(sh->cols->Offset(bc)), static_cast<double>(sh->rows->Offset(br)));
   if (!g.cells.Contains(at)) return;
+  // centered on the corner, half over each cell around it: a click on a cell's middle reaches the cell (Excel 16, measured
+  // by clicks 2026-12-15, key_diff seed 10101: Shift+click on E5 after rows inserted at D4 selects D4:E5, formatted rows
+  // or not; the button over E5's middle took the click)
   const float w = S(34), h = S(20);
-  const ImVec2 p(at.x + S(3), at.y + S(3));
+  const ImVec2 p(at.x - w * 0.5f, at.y - h * 0.5f);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImGui::SetCursorScreenPos(p);
   ImGui::PushID("insopts");
@@ -357,6 +364,10 @@ void DrawInsertOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom
 void DrawPasteOptions(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   auto& lp = s.last_paste;
   if (!lp.active || lp.sheet != sheet_id || s.edit.active) return;
+  if (s.engine && s.engine->protect_blocks() != lp.blocks) {  // the paste was refused: nothing to offer
+    lp.active = false;
+    return;
+  }
   if (!Config().show_paste_options) return;  // Options > Advanced: "Show Paste Options button when content is pasted"
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh) return;

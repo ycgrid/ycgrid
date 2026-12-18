@@ -49,11 +49,18 @@ bool NextNonEmpty(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
 
 }  // namespace
 
-uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir) {
+namespace {
+
+uint32_t Jump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir, bool see_hidden) {
+  const int64_t limit = vertical ? s.row_limit : s.col_limit;
   // hidden rows (columns) are passed over as if they weren't there, as in Excel: Ctrl+Down in a filtered list stops
   // at its last shown row, never on a hidden cell
-  const model::DimIndex& dims = vertical ? *s.rows : *s.cols;
-  const int64_t limit = vertical ? s.row_limit : s.col_limit;
+  const model::DimIndex& lines = vertical ? *s.rows : *s.cols;
+  struct Hidden {
+    const model::DimIndex& lines;
+    bool see;
+    bool IsHidden(int64_t i) const { return !see && lines.IsHidden(static_cast<uint32_t>(i)); }
+  } dims{lines, see_hidden};
   auto shown_from = [&](int64_t i) {  // i, or the next shown line past it in dir (out of range when none)
     while (i >= 0 && i < limit && dims.IsHidden(i)) i += dir;
     return i;
@@ -103,6 +110,11 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
       if (n < 0 || n >= limit || !at(n) || (tables && part(n) != part(i))) break;
       i = n;
     }
+    if (see_hidden && lines.IsHidden(static_cast<uint32_t>(i))) {
+      // a block that ends in a hidden line: two lines on, then past hidden ones (Excel 16, measured by keys)
+      i = std::clamp<int64_t>(i + 2 * dir, 0, limit - 1);
+      while (i > 0 && i < limit - 1 && lines.IsHidden(static_cast<uint32_t>(i))) i += dir;
+    }
     return static_cast<uint32_t>(i);
   }
   // down from a table's blank cells: not past the table's last row (Excel 16, measured by keys 2026-12-01: E4 of A1:E6
@@ -128,11 +140,30 @@ uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, 
   uint32_t rr = r, cc = c, out;
   while (NextNonEmpty(s, rr, cc, vertical, dir, &out)) {
     if (totals_stop >= 0 && (dir > 0 ? int64_t{out} > totals_stop : int64_t{out} < totals_stop)) return static_cast<uint32_t>(totals_stop);
+    if (see_hidden && lines.IsHidden(out)) {  // a value found in a hidden line: the line after it, hidden or not
+      // (Excel 16, measured by keys 2026-12-15, key_diff seed 12101: every column hidden, End Left from F2 past 4 in E2
+      // is D2; with D shown it was D as "the next shown line" too: 105 measured steps fit)
+      return static_cast<uint32_t>(std::clamp<int64_t>(int64_t{out} + dir, 0, limit - 1));
+    }
     if (!dims.IsHidden(out)) return out;
+    // a table's last row is found though a filter hides it: Ctrl+Down from the last shown row of a table whose last two rows
+    // are filtered out, and Ctrl+Up from under it, stop on it (Excel 16, measured by keys 2026-12-17, macro_diff seed 705;
+    // a walk along shown cells still ends on the last shown one: A1's End(xlDown) over rows 2:4 and 6 hidden is A5)
+    if (vertical && tables) {
+      for (const model::Table& t : *s.tables) {
+        if (t.range.r1 == out && t.range.c0 <= c && c <= t.range.c1) return out;
+      }
+    }
     (vertical ? rr : cc) = out;  // a value in a hidden row: look on past it
   }
   if (totals_stop >= 0) return static_cast<uint32_t>(totals_stop);
   return static_cast<uint32_t>(edge);
+}
+
+}  // namespace
+
+uint32_t CtrlJump(const model::Sheet& s, uint32_t r, uint32_t c, bool vertical, int dir, bool see_hidden) {
+  return Jump(s, r, c, vertical, dir, see_hidden);
 }
 
 namespace {
@@ -420,7 +451,7 @@ bool LastRowIsTotals(const model::Workbook& wb, uint32_t sheet, const model::She
   return false;
 }
 
-bool UsedArea(const model::Sheet& s, core::Rect* out) {
+bool UsedArea(const model::Sheet& s, core::Rect* out, bool records) {
   bool any = false;
   core::Rect r;
   auto add = [&](const core::Rect& x) {
@@ -452,6 +483,7 @@ bool UsedArea(const model::Sheet& s, core::Rect* out) {
     if (m.c0 == 0 && int64_t{m.c1} + 1 >= s.col_limit) u.c1 = u.c0;
     add(u);
   }
+  if (records && s.has_fill_record) add(s.fill_record);
   // rows of a height of their own (hidden ones too) are used, on a sheet without cells column A of them (Excel 16,
   // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
   int64_t sized0 = -1, sized1 = -1;
@@ -502,6 +534,12 @@ core::CellPos LastCell(const model::Sheet& s) {
   // (hidden columns to the sheet's edge, more than lie before them, don't: key_diff case 3048, `SizedLines`)
   if (int64_t c0 = -1, c1 = -1; model::Sheet::SizedLines(*s.cols, s.col_limit, true, &c0, &c1) && c1 > static_cast<int64_t>(p.col)) {
     p.col = static_cast<uint32_t>(c1);
+  }
+  // and as far as the records a fill left and the last cell before a deletion (Sheet::fill_record, dropped when the
+  // used range is read)
+  if (s.has_fill_record) {
+    p.row = std::max(p.row, s.fill_record.r1);
+    p.col = std::max(p.col, s.fill_record.c1);
   }
   // and as far as the lines a group made records of (rows 5:6 grouped under A1:E6 take it to E7, measured)
   if (s.outline_last_row > static_cast<int64_t>(p.row)) p.row = static_cast<uint32_t>(s.outline_last_row);

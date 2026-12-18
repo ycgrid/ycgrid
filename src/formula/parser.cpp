@@ -522,9 +522,11 @@ class Parser {
         // (A):Data!E13: the writer puts a bare name or cell before a sheet's reference in parentheses (see Write), so
         // they are its, not the formula's: kept, the formula read back from its text was another formula than the one
         // written, one text two formulas until a save and an open (doc_fuzz --xlsx --more seed 35490977)
+        // (the same test as Write's, on the texts: a number before #REF! too, =(21):#REF!*2 read back as the formula a
+        // deleted row's end made, doc_fuzz --xlsx --more seed 24027332673)
         const Node& in = lhs.kids[0];
-        const bool bare = (in.kind == NK::Name && in.ref.sheet < 0 && !in.b) ||
-                          (in.kind == NK::Ref && in.ref.sheet < 0 && in.ref.sheet2 < 0 && !in.ref.bad && !in.ref.lost_sheet);
+        const std::string left = ToA1(in, origin_, sheets_);
+        const bool bare = !left.empty() && left.find('!') == std::string::npos && left.back() != ')';
         if (bare) {
           const std::string right = ToA1(rhs, origin_, sheets_);
           if (!right.empty() && right[0] != '(' && right.find('!') != std::string::npos) {
@@ -646,9 +648,10 @@ class Parser {
           return SheetPrefixed(sheets_ ? sheets_->FindSheet(t.text) : -1, true, sheets_ ? sheets_->FindSheet(last.text) : -1);
         }
         if (Peek().t == TT::LParen) {
-          Node f = Call(t);
-          while (Peek().t == TT::LParen) f = CallOn(std::move(f));  // LAMBDA(x,x+1)(5)
-          return f;
+          // a cell called (=ROW3(), =A1()) calls the cell's value, as a LAMBDA is called: Excel 16 shows #REF!, as no cell
+          // holds a LAMBDA (measured through Range.Formula 2026-12-15, key_diff seed 10801: =ROW3() and =B2(1) are #REF!,
+          // =XFE1() past the last column #NAME?, =LOG10(100) 2); YCGrid called an unknown function ROW3
+          return CallAfterName(t);
         }
         const std::string up = Upper(t.text);
         if (up == "TRUE" || up == "FALSE") {
@@ -944,6 +947,24 @@ class Parser {
       }
     }
     return n;
+  }
+
+  // a name called: a function, or a cell called as one (=ROW3(), =B2(1): the call on its reference). Kept out of the
+  // recursive frame: its Nodes and the upper-cased name, written inline, ran a debug build's 100 parentheses past the
+  // stack budget (the daily check of 2026-12-16)
+#ifdef _MSC_VER
+  __declspec(noinline)
+#endif
+  Node CallAfterName(const Tok& t) {
+    Node called;
+    if (!t.spill && FindFunction(Upper(t.text)) < 0 && IdentRef(t.text, -1, &called)) {
+      Node f = CallOn(std::move(called));
+      while (Peek().t == TT::LParen) f = CallOn(std::move(f));
+      return f;
+    }
+    Node f = Call(t);
+    while (Peek().t == TT::LParen) f = CallOn(std::move(f));  // LAMBDA(x,x+1)(5)
+    return f;
   }
 
   // a union's operands are references; kept out of the recursive frame, whose size bounds the nesting a parse takes

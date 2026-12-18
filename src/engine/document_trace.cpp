@@ -103,7 +103,18 @@ std::vector<Rect> Document::Dependents(uint32_t sheet, const Rect& range, bool d
     });
   }
   std::vector<Rect> out = CellsToRects(std::move(cells));
-  out.insert(out.end(), arrays.begin(), arrays.end());
+  if (!arrays.empty()) {
+    // the arrays among the cells' areas in CellsToRects' order (by first row, one column by its last, then left to
+    // right): appended after them, {=A1:A2*2} in A5:B6 came after D2:D6 where Excel 16 lists A5:B6,D2:D6 (measured by
+    // keys 2026-12-15, key_diff seed 10001)
+    // (an array by its first row whatever its width: {=B2:B3*2} in G1:G2 comes before H1, measured)
+    std::vector<std::pair<std::pair<uint32_t, uint32_t>, Rect>> keyed;
+    for (const Rect& x : out) keyed.push_back({{x.c0 == x.c1 ? x.r1 : x.r0, x.c0}, x});
+    for (const Rect& x : arrays) keyed.push_back({{x.r0, x.c0}, x});
+    std::stable_sort(keyed.begin(), keyed.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    out.clear();
+    for (const auto& k : keyed) out.push_back(k.second);
+  }
   return out;
 }
 

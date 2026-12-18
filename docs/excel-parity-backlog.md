@@ -81,9 +81,6 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   and the cells end the same; but Excel's table then also takes in the row (column) of cells that moved up next to
   it (C9 deleted up in C7:D10 with `below` in C11 leaves the table C7:D10 holding `below`; YCGrid's is C7:D9).
   Measured 2026-11-15.
-- Formulas: an array formula typed so that it closes a circular reference shows 0 in its own cell; Excel spills zeros
-  over its range (=E8:F8*2 in A2 with =OFFSET(A1,1,1) in E8, which reads B2: Excel shows 0 in A2 and B2). Both
-  report the circular reference. Measured 2026-11-15.
 - Formulas: a name read through a sheet (`Data!Rate`, or `Data!A` a Replace made of `Data!A1`) whose sheet is deleted
   is the workbook's name in Excel 16 (`=SUM(Book1!A:A3)`, #NAME? while no such name exists; measured 2026-11-21);
   YCGrid makes it #REF! (`=SUM(#REF!:A3)`).
@@ -117,7 +114,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - `Range.AutoFill` from cells that cut a merged cell: Excel 16 raises in some layouts and fills the cells past the
   merged one in others (a fill right of D3:D4 inside B3:D4 to E3:E4 empties E3:E4; a fill left of D2:E2 through
   E2:F2 changes nothing without an error); YCGrid always refuses ("We can't do that to a merged cell."). Six layouts
-  measured (data_diff seeds 901 and 902) show no single rule yet.
+  measured (data_diff seeds 901 and 902) show no single rule yet. So does `Range.FillRight` beside a merged cell its rows
+  cut at the far side (data_diff seed 2101): B1:B3 filled from A1:A3 with A2:A4 merged takes the same values in both,
+  and Excel 16 also merges B2:B3, the part of the merged cell inside the fill; YCGrid leaves B2:B3 apart.
 - Data > Subtotal by a column whose cells are all blank: Excel 16 adds the grand total only and puts its row at outline
   level 2, with the rows above it (data_diff seed 902); YCGrid puts it at level 1. One measured case.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
@@ -129,6 +128,10 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- AutoSum over a block that is part a table's data and part the cells beside it (B2:F3 of a table in A1:D6, E:F
+  holding numbers) writes row totals in F, where Excel 16 writes =SUBTOTAL(109,...) over the data in E and F and
+  grows the table over them (measured 2026-12-15, key_diff seed 11801). Excel's result overwrites numbers nobody
+  asked to change, without a question; a trader's figures beside a table are not totals to be replaced.
 - Shape.Duplicate names the copy as a new shape (Oval 2) where Excel 16 gives it the original's name, two shapes then
   sharing it (measured 2026-12-12, finder f31-5): Shapes("Oval 1") and every other lookup by name would find one of two.
 - Delete Sheet is an Undo step, and Undo of Insert Sheet can be redone: Excel 16 can't undo a deleted sheet and
@@ -148,7 +151,9 @@ These are not differences to fix; they stay:
   early, 0 then 10 by 7 weekdays to 20 where 1 gives 1, 10, 19 (measured 2026-12-09, data_diff seed 932). YCGrid steps
   every start alike; a weekday series from a time of day is no one's series. A date series that steps back past
   1900-01-01 in a block's later row (4 in A2 under 1/31/2026 in A1, by years, step -1) gets `#NUM!` in Excel's cells
-  where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934).
+  where YCGrid leaves them empty (measured 2026-12-09, data_diff seed 934). So do a weekday series with a Stop under 0,
+  which writes nothing in Excel 16, and a month series from 1900-01-30, which lands on the 29th of February 1900 that only
+  Excel's calendar has (serial 60; measured 2026-12-17 over 336 cases, data_diff seed 2001).
 
 - AutoSum over cells that reach a table's last data row: Excel 16 writes a SUBTOTAL into each selected cell over the
   rows above it, over what the cells held (B5:B6 holding 40, 50 of A1:D6 become `=SUBTOTAL(109,B2:B4)` and
@@ -392,6 +397,19 @@ These are not differences to fix; they stay:
   names the cells for six seconds (a click opens the log). A box over the sheet at every touch of a locked cell
   stopped the work of people at a screen built to be used, not edited. A cell in a range that asks for a password
   still opens Unlock Range, since that is a question to answer, and Python still gets its error.
+- A new workbook takes the Office theme of Excel 2013 to 2021 (accent 1 #4472C4, Calibri), so a table's or a style's
+  theme colors are those; Excel 16 builds since 2023 start from the Office 2023 theme (#156082, Aptos), and a table
+  converted to a range there keeps #156082 where YCGrid keeps #4472C4 (measured 2026-12-15, macro_diff seeds 604,
+  606). The Office 2023 theme is in Page Layout > Themes for a workbook that wants it.
+- A fill left or up (`FillLeft`, `FillUp`, AutoFill) moves each cell's references by that cell's own offset. Excel 16
+  does so from a formula written alone, but from one it keeps as a shared formula (a block written at once, or filled)
+  a reference that leaves the sheet in one cell of the line is #REF! in every cell: `=B2*2` in E2 of E2:E6 filled left
+  over C2:E2 gives D2 `=#REF!*2`, where alone it gives `=A2*2` (measured 2026-12-15, macro_diff seed 607). Excel's
+  result depends on how the source was written, which nothing on the screen shows.
+- `Range.RemoveDuplicates` on one cell takes the list around that cell. Excel 16 takes the list around the active cell
+  instead, whatever cell the call names: `Range("A3").RemoveDuplicates` with G11 active removed G10:G14's duplicates
+  and left A1:D6 alone, and on an empty cell it does the same, raising only when the active cell has no list either
+  (measured 2026-12-15, macro_diff seed 611). Following it would let a script delete rows of a list it never named.
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
 
@@ -493,10 +511,68 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
+  `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
+  (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had
+  pushed them off the sheet; a formula in a few cells under it leaves them. YCGrid keeps the references. Nobody fills a
+  million rows through a table to read the cells under it.
+- Which values of an array entered with Ctrl+Shift+Enter read a circular reference (decided 2026-12-17, key_diff seeds
+  11001, 11501): Excel 16 blocks only those values ({=A1:A4*2} in a cycle through D1 leaves D4 readable), YCGrid blocks
+  every value of an array whose anchor is in the cycle. It needs each value's inputs tracked one by one, for arrays in
+  circular references, which no model built for trading or research keeps (tests/unit/test_array_self.cpp holds the
+  measured case, hidden).
+- AutoSum's proposals over layouts that only random sequences make (decided 2026-12-17, key_diff seeds 12601, 13301):
+  whole columns whose first holds only =SUM(2:2) beside =SUM(B3:D5) on a sheet with hidden lines, and A3:C4 of a text, a
+  blank and a merged cell, where Excel 16 writes nothing and selects B5.
+  And a total that reads its own cell (key_diff seed 11901): =SUM(A1,A1) over a text is a number of the column to Excel
+  16 and =SUM(C1,B1) right above the cell is a total (key cases 12102, 4801); no rule fits both.
+  And AutoSum over a selection whose total column holds only formulas (decided 2026-12-17, key_diff seed 14401,
+  `scripts\autosum_diff.py`): a column of numbers split by subtotals of one range matches Excel 16 (80 of 80 measured
+  through ExecuteMso), and so do two thirds of random columns of five SUMs, references, texts and blanks; in the rest Excel
+  takes a SUM of several areas or of a row for a total, skips a reference at the bottom, or totals the column beside
+  instead (the `known` cases of tests/data/excel_autosum_measured.json). Nobody keeps such a column to add up.
+  And AutoSum with a whole row selected that crosses a table's data (decided 2026-12-17, key_diff seed 14501): Excel 16
+  writes =SUBTOTAL(109, ...) of the rows above into every cell of the row, over the table's data and out to XFD; YCGrid
+  leaves the row as it is (the block rule of seed 13101 stays off whole lines, where it froze on 16,384 cells).
+  And a cell Ctrl+clicked with whole rows (decided 2026-12-18, key_diff seed 14901): 117 of 120 measured cases match
+  (a filled row gives the row up to the active cell its total, an empty active cell the sum left of it, an empty row
+  without the active cell is edited); on a sheet of arrays and one of scattered values Excel 16 edits the empty active
+  cell where the row holds data, or writes the columns' totals across a row after Shift+Tab left it, which no rule
+  measured so far tells apart. A total of a row is selected with the row, as people do.
+- Where Enter and the arrows go after a reference pointed out of a merged cell in a few remaining layouts (decided
+  2026-12-17, key_diff seeds 10201, 11901): Shift+Tab into B3:C4, then =sum( Left Ctrl+Space ) Enter, and Ctrl+Shift+Right
+  after =sum( with a Ctrl+click from inside a merged cell of whole rows. The 330 measured cases of the class match.
+- A fraction typed under a table after its column was filled with =$B$2 and one cell edited (decided 2026-12-17,
+  key_diff seed 11401): Excel 16 leaves it General, YCGrid gives it # ?/?; the same entry from 24 other states matches.
+- Thick Outside Borders over whole rows of a filtered list holding merged cells that overlap the rows (decided
+  2026-12-17, data_diff seed 1401): Excel 16 draws no line on the merged cell, YCGrid outlines it.
+- A list's commands over a merge across whole rows or columns (decided 2026-12-17, macro_diff seeds 604, 606, 608, 614,
+  622): a table, an AutoFilter, Subtotal or RemoveDuplicates over a list that `Range("1:2").Merge()`, `Range("4:5").Merge()`,
+  `Range("D:E").Merge()` or a merge across its rows cut through. Excel 16's results there follow no rule the cases fit
+  (the table A1:XFD3 under a merge of rows 1:2, a filter of $A$1:$D$6 beside D:E merged whole, a reference moved
+  to the table's last row by RemoveDuplicates), and nobody keeps a list under a merged cell as wide as the sheet.
+  YCGrid gives each command its usual list.
+- Guessing a bubble chart's series from a selection the way Excel 16 does (decided 2026-12-15, data_diff seeds 1401 to
+  1801): its guess changes with the block's shape and labels without a rule that fits them (4x4 blocks went by columns
+  with their labels as values in one case and by rows in another; one row of four values became two series of a
+  value and a size). YCGrid takes X from the first column, then each series' values and sizes from the next two, the
+  layout Excel documents for bubble data; Select Data sets any other.
+- DataSeries by weekdays with a Stop value stopping where Excel 16 does (decided 2026-12-15, data_diff seed 1501): Excel's
+  count isn't monotonic in the Stop value (from 8:30 by 7, Stop 20 writes two values and Stop 21 one). YCGrid writes
+  every value up to the Stop.
+- Range.Sort over a subtotaled list from a key cell on a total row (decided 2026-12-15, macro_diff seed 606): Excel 16
+  takes the totals away, the key's row with them, and sorts nothing. YCGrid sorts the list by the key's column.
+- CreateNames with some of Top, Left, Bottom, Right left out (decided 2026-12-15, macro_diff seed 622): Excel 16 guesses
+  each one left out from its edge's text. YCGrid guesses when all four are left out and takes the others as False;
+  recorded macros pass all four.
 - A table over all of an AutoFilter list's header row but fewer of its rows, or starting a row above it (decided 2026-12-13,
   feature walk f1-26): Excel refused both in the walk, while a measurement over a filter set on whole rows took such a
   table over (`test_fuzz_found.cpp`). YCGrid keeps the measured rule (a table over part of the list's columns is
-  refused, one over all of them takes the filter over) until one fresh Excel settles the rows.
+  refused, one over all of them takes the filter over) until one fresh Excel settles the rows. A table without headers
+  over a filtered list, all of it or with the empty column beside it (decided 2026-12-18, macro_diff seeds 708 and 711:
+  `ListObjects.Add` over A1:E6 with the list in B1:E6 or A1:E6) shows every row in YCGrid, where Excel 16 leaves the row under its new header row hidden
+  and bold: what the filter's hidden rows and the header's formats become when the inserted header row shifts them
+  isn't one rule a measurement shows.
 - VSTACK, HSTACK and TOCOL over a 3-D reference, and TRIMMEAN, PERCENTRANK and FREQUENCY given one (decided 2026-12-13,
   finder f32-1): the stacking functions read the first sheet and the others refuse with #REF!. A day sheet's block is
   stacked by naming each sheet (VSTACK(Jan!A2:C9,Feb!A2:C9)); SUM, COUNT and the other aggregates over 3-D references
@@ -597,7 +673,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   feature walk f18-13): odd-period bond pricing follows Excel's undocumented day counts there; the regular coupon
   functions (PRICE, YIELD, ACCRINT) match.
 - AutoFilter on an empty selection over data in its columns (decided 2026-12-13, feature walk f18-32) is refused; a
-  cell of the list, as people select, filters it.
+  cell of the list, as people select, filters it. So is one Excel 16 takes for the cell records it keeps where nothing
+  shows (decided 2026-12-18, macro_diff seed 708): A1:B1 left of a list `Columns("A:B").Insert` moved right, or A9:B9
+  where a removed Subtotal's rows were, filter as they are in Excel, while the same empty cells beside a list typed there
+  are refused, and UsedRange is the same in both (measured): the records aren't something YCGrid keeps.
 - What follows a cut, a sort or a deletion among the what-if tools and sparklines (decided 2026-12-13, feature walks
   f23-8, f23-10, f23-11): a sparkline whose data is deleted, a data table's input cell and a scenario's changing cells
   after a cut. A model is set up again after it is moved.

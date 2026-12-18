@@ -26,7 +26,7 @@ from typing import Any, Optional
 from .errors import ApplicationDefinedError, SubscriptOutOfRangeError, UnsupportedError
 
 __all__ = ["state", "screenshot", "OLEObjects", "OLEObject", "ChartObjects", "ChartObject", "Chart", "Series", "Shapes", "Shape", "Panels", "Containers", "Layout", "LoadPicture",
-           "IRibbonUI", "IRibbonControl", "pane", "panes", "qat", "commands", "command", "windows"]
+           "IRibbonUI", "IRibbonControl", "pane", "panes", "qat", "commands", "command", "windows", "click_mode"]
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +146,16 @@ def pane(name: str, visible: Optional[bool] = None) -> bool:
     if visible is not None:
         p["visible"] = bool(visible)
     return bool(_rq("cmdbar.pane", **p))
+
+
+def click_mode(on: Optional[bool] = None) -> bool:
+    """[YC] Click mode (Review > Click Mode), or turn it on or off: the cells take clicks and keys only, so a screen
+    clicked all day (an option chain's quotes) can't be changed by a slip of the mouse. The fill handle, dragging cells
+    and resizing columns or rows with the mouse are off; typing, selecting, the ribbon and Python's writes work as
+    usual (protecting the sheet would stop Python's writes too). It lasts for the session: a screen's Workbook_Open
+    turns it on. Returns whether it is on."""
+    p = {} if on is None else {"on": bool(on)}
+    return bool(_rq("cmdbar.click_mode", **p))
 
 
 def panes() -> dict:

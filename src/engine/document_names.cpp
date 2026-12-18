@@ -203,14 +203,16 @@ void Document::MarkNameUsers(const std::vector<std::string>& changed) {
   MarkAllVolatileDirty();
 }
 
-bool Document::DefineName(model::NameDef def, std::string* error) {
-  if (RefuseReadOnly()) return false;  // read-only mode: names stay as they are (the UI says why)
+namespace {
+
+// a name's Refers To as it is kept: without its '=', a union of areas in parentheses (WrapTopUnion)
+bool KeptNameDef(model::NameDef& def, const formula::SheetResolver* sheets, std::string* error) {
   if (!ValidateName(def.name, error)) return false;
   std::string_view body = def.refers_to;
   if (!body.empty() && body[0] == '=') body.remove_prefix(1);
-  formula::ParseResult pr = formula::Parse(body, core::CellPos{0, 0}, this);
+  formula::ParseResult pr = formula::Parse(body, core::CellPos{0, 0}, sheets);
   std::string united;
-  if (!pr.ok && WrapTopUnion(body, this, &united)) {
+  if (!pr.ok && WrapTopUnion(body, sheets, &united)) {
     def.refers_to = united;
   } else if (!pr.ok) {
     if (error) *error = TR("The formula in Refers To has an error: ") + pr.error;
@@ -218,6 +220,48 @@ bool Document::DefineName(model::NameDef def, std::string* error) {
   } else {
     def.refers_to = std::string(body);
   }
+  return true;
+}
+
+}  // namespace
+
+int64_t Document::DefineNames(std::vector<model::NameDef> defs, std::vector<std::string>* errors) {
+  // many names at once (Create from Selection over whole rows makes one a column, 16,384): the names are looked up
+  // through one index and the formulas using them marked and calculated once; a name at a time walked every name for
+  // each and took 42 s (macro_diff seed 706)
+  if (defs.empty() || RefuseReadOnly()) return 0;
+  std::unordered_map<std::string, size_t> at;
+  auto key = [](int32_t scope, std::string_view name) { return std::to_string(scope) + '|' + LowerStr(name); };
+  bool noted = false;
+  std::vector<std::string> defined;
+  for (model::NameDef& def : defs) {
+    std::string err;
+    if (!KeptNameDef(def, this, &err)) {
+      if (errors) errors->push_back(def.name + TR(": ") + err);
+      continue;
+    }
+    if (!noted) {
+      NoteStructural();
+      const auto& names = *wb_.names;
+      for (size_t i = 0; i < names.size(); ++i) at.emplace(key(names[i].sheet_scope, names[i].name), i);
+      noted = true;
+    }
+    auto& names = wb_.names.mut();
+    defined.push_back(def.name);
+    const auto [it, added] = at.emplace(key(def.sheet_scope, def.name), names.size());
+    if (added) names.push_back(std::move(def));
+    else names[it->second] = std::move(def);
+  }
+  if (defined.empty()) return 0;
+  MarkNameUsers(defined);
+  Recalc();
+  wb_.dirty = true;
+  return static_cast<int64_t>(defined.size());
+}
+
+bool Document::DefineName(model::NameDef def, std::string* error) {
+  if (RefuseReadOnly()) return false;  // read-only mode: names stay as they are (the UI says why)
+  if (!KeptNameDef(def, this, error)) return false;
   NoteStructural();
   auto& names = wb_.names.mut();
   bool found = false;

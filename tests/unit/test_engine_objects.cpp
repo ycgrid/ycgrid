@@ -142,6 +142,21 @@ TEST_CASE("Table rows and columns inserted and deleted keep the table whole") {
   CHECK_FALSE(t.d.TableDeleteColumn(t.sheet(), id, 99));
 }
 
+TEST_CASE("macro_diff seed 620: deleting a table's only column deletes its cells and the table (Excel 16, measured 2026-12-15)") {
+  yctest::Doc t;
+  for (const char* a : {"A1", "A2", "A3"}) t.Set(a, a);
+  t.Set("B1", "beside");
+  t.Set("B2", "7");
+  std::string err;
+  const uint32_t id = t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:A3"), true, "TableStyleMedium2", &err);
+  REQUIRE(id != 0);
+  REQUIRE(t.d.TableDeleteColumn(t.sheet(), id, 0));
+  CHECK(t.d.S(t.sheet())->tables->empty());
+  CHECK(t.T("A1") == "beside");  // the cells beside it moved left
+  CHECK(t.T("A2") == "7");
+  CHECK(t.T("A3").empty());
+}
+
 TEST_CASE("The engine's user commands, publish interval and Call") {
   engine::Engine eng(model::Workbook::NewDefault("Sheet"));
   eng.Start();
@@ -810,6 +825,30 @@ TEST_CASE("finder f17-2: cells copied out of a table take its look as their own 
   CHECK(f2.fill_color != 0);
   // the table keeps its own cells' formats: nothing was written into it
   CHECK(t.d.S(sh)->GetStyle(0, 0) == 0);
+}
+
+TEST_CASE("basics seq698902: a table's cell pasted over many cells gives each of them the table's look") {
+  // Ctrl+V of one cell of a table over a selection of 300 by 2 goes in blocks of tiles (PasteRepeated): the look the
+  // copy carries (ClipData::look) was left one cell long while the cells were laid out for the blocks, and every pasted
+  // cell past the first read past its end, storing what it found there as a style (a font of 1E-43 points)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetInput(sh, 0, 0, "Name");
+  t.d.SetInput(sh, 1, 0, "a");
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, 1, 0}, true, "TableStyleMedium2"));
+  const auto clip = t.d.Copy(sh, Rect::Cell(0, 0));
+  REQUIRE(clip.look.size() == 1);
+  t.d.PasteRepeated(sh, 4, 3, 300, 2, clip);
+  const auto& styles = *t.d.wb().styles;
+  const auto first = styles.Get(t.d.S(sh)->GetStyle(4, 3));
+  CHECK(first.bold);
+  CHECK(first.font_size == 0.0f);
+  for (uint32_t r = 4; r < 304; ++r) {
+    for (uint32_t c = 3; c <= 4; ++c) {
+      INFO("row " << r << " column " << c);
+      REQUIRE(styles.Get(t.d.S(sh)->GetStyle(r, c)) == first);
+    }
+  }
 }
 
 TEST_CASE("finder f17-10: a structured reference without its table's name copied out of the table takes the name") {

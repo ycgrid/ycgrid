@@ -375,7 +375,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
   looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
   `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
-  one is checked through another path before either is believed.
+  one is checked through another path before either is believed. So does a read that fails: Value2 of a whole range gave
+  an array's #NAME? as a value comtypes couldn't convert, and key_diff recorded a message Excel never showed (seed 14301);
+  a "dialog" a probe reports is reproduced through another read (cell by cell, `Formula`) before it is called Excel's.
+  So is an error it reports: macro_diff passed Selection as comtypes' typed `POINTER(Range)`, and `Intersect(Selection,
+  ...)` over the whole sheet raised an overflow that Excel's own call doesn't (seed 702; arguments go as plain IDispatch).
 - A ribbon command is compared with Excel's own (`CommandBars.ExecuteMso`, `data_diff.py`'s `cmd` section): a few random
   commands over random selections in several states, every cell's formats read after. Its first 240 cases found fifteen
   differences in commands every person uses (Thick Outside Borders, Fill Up, Merge & Center on one cell, Center on an
@@ -429,7 +433,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe reads the cells it set: a layout written past the rows it reads (B10:C11 read through a grid of seven rows)
   comes back empty, which looks like Excel clearing it. A test written from such a reading said Merge clears the
   lines between merged cells, where Excel 16 gives every cell the first cell's right and bottom lines (measured
-  2026-12-06): measure a rule in the cells the probe reads, and print what it wrote beside what it read.
+  2026-12-06): measure a rule in the cells the probe reads, and print what it wrote beside what it read. And it reads
+  them where the operation left them: Remove All deleted four total rows above a group made by hand, f8-36 read row 21
+  where nothing was left and wrote that Remove All clears every row group, where Excel 16 keeps those outside the list
+  (macro_diff seed 610).
 - A value a cell holds is checked as the value, never written out and read back: the validation of a held 8:30
   went through its 15-digit General text, read back as another number, and Circle Invalid Data circled a time that
   is in its list (`ValidateInput`'s `held`).
@@ -454,6 +461,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `ui.items` also lists each id-only button by its bare id (every sheet tab's `##sheettab`, at the tab's place):
   find a control by its whole id (`"Data##sheettab"`), never by a suffix alone, or a test picks the nameless twin
   whenever the map's order puts it first.
+- A number box with - and + buttons is reported as the box a person types in, without them (`NoteUiItem` in
+  print_ui.cpp): reported whole, its middle fell on - once the UI's text grew to Excel's size, and a test's typed
+  margin went nowhere. Tests find a control by its id (`ui.ribbon_items`, `ui.items`) and a cell by `ui.cell_rect`,
+  never by a position or a text width written in pixels: three tests did, and the font change broke them.
 - A control without visible text (the formula bar's Cancel / Enter / fx) gets an id-only label (`##fb_cancel`): a
   label "Cancel" there is found by tests (sorted top to bottom) before the open dialog's Cancel.
 
@@ -498,7 +509,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `SameLine(x)` inside `BeginGroup` counts from the group's start, not the window's: label / box rows that must line
   up are laid out without groups.
 - A failed ImGui check (`IM_ASSERT`) only prints in a release build and stops a debug build: tests read
-  `ui.state()["imgui_asserts"]` (ui_sweep fails a command or dialog that raises it); never move the cursor
+  `ui.state()["imgui_asserts"]` (ui_sweep fails a command or dialog that raises it), and `imgui_assert_last` /
+  `imgui_assert_stack` say which check and from where (`scripts\dump_stack.py --offsets`): a hidden instance's stderr
+  reaches no test. A check that fails one run in ten is a value read from freed or foreign memory until shown
+  otherwise: find where the bad value was stored, not where it was drawn. Never move the cursor
   (`SetCursorScreenPos`) without submitting an item after it, also after the last entry of a menu or list.
 - A text box given the keyboard with `SetKeyboardFocusHere` takes it a frame later and starts with its caret at 0, so
   keys sent right after it opens are lost or land at the start. The cell editor activates its box on the frame it
@@ -514,6 +528,22 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   apart, at most 1,000, and its outline every point.
 - `ImDrawList::AddRect` and `AddPolyline` take thickness before flags in this ImGui version (`rounding, thickness,
   flags`; `col, thickness, flags`): the other order is a deleted overload.
+- The model's colors are ARGB and the draw list's ABGR: a model color reaches `Add*` / `PushStyleColor` through
+  IM_COL32 of its channels (`Col32`, `ToCol`), never as it is (`check_lessons.py`'s `argb-draw`): the Sort dialog's
+  Cell Color box showed a red fill as blue. And what draws into a box only paints: an item drawn there (a list's
+  `Dummy`) became the line's last item, and the box beside it (`SameLine`) moved over it and down.
+- A `Selectable` takes the mouse half the item spacing past each side, whatever gap `SameLine` leaves: a grid of them
+  laid closer than the spacing (`SameLine(0, 0)`) pushes `ItemSpacing.x` to the gap, or each cell's click reaches into
+  the next (Insert Symbol's double-click on L's left part inserted K). `ui.items` reports the reach, so a test checks
+  that neighbours' rectangles don't overlap.
+- Every window is drawn inside the UI's font (`ui::F().ui` at `ui_size`): BuildFrame pushes it, and a window drawn
+  after it returns (main.cpp's Draw* calls after `BuildFrame`) pushes it again, or it comes out in ImGui's default
+  size. Parameter Cell, Change Log, Heartbeats, Alert Rules and Latency Monitor had text and buttons half again as
+  large as the panes beside them (a 38 px button beside 26 px ones).
+- ImGui's InputText pastes the clipboard through its character filter: tabs go (without `AllowTabInput`) and the line
+  break that ends copied cells stays, so two copied cells 1, x pasted into the cell editor came in as `1x` and a
+  copied value after `=1+` ended the formula on an empty line. The cell editor takes Ctrl+V and Shift+Insert itself
+  (`paste` in grid_edit.cpp); a text box where pasted cells matter does the same.
 - ImGui owns Ctrl+Tab / Ctrl+Shift+Tab (its window switcher, even without keyboard navigation) unless
   `ConfigNavWindowingKeyNext` / `Prev` are 0: YCGrid sets them to 0 so the keys switch workbook windows as in Excel.
 - `IsWindowHovered` is false while any item is active, the window's own too: the grid's wheel waited for the end of
@@ -527,7 +557,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   text) keeps the cells' font.
 - ImGui scales a font so that ascent + descent equals its size: a font's real line height (rows that fit a taller
   font) comes from its file through GDI (`tmHeight` at a known em size, sheet_actions.cpp `LineHeightPerEm`), not
-  `ImFontBaked`.
+  `ImFontBaked`. So a size in pixels is a line, not an em: the UI's 12 px drew Segoe UI at an em of 9 px (6.8 pt),
+  a quarter smaller than Excel's 9 pt ribbon and dialogs, for years, and a person found it hard to read. The UI's size
+  comes from the font file's `hhea` (`ui::ImGuiLineHeightPerEm`: an em of 12 px is 16 px for Segoe UI, 12 px for
+  Calibri), and a font merged into it (Microsoft JhengHei UI, 1.27) is drawn at the same em (`ExtraSizeScale`).
 
 ### Windows, dialogs and the ribbon
 
@@ -580,7 +613,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   opened on the desktop goes through `OpenOnDesktop` (settings.h; Python's `excel._open_on_desktop`), which opens
   nothing from a hidden instance: a click on the screenshot toast's picture opened the picture viewer from chaos
   rounds over and over and filled the user's screen. `check_lessons.py` fails on a `ShellExecute` or `startfile`
-  anywhere else (`shell-open`, `py-startfile`).
+  anywhere else (`shell-open`, `py-startfile`). Nor does it make a sound: an alert rule's beep sounded on the
+  person's machine whenever a test or a chaos round fired one; it counts it (`ui.state()["alert_sounds"]`, and
+  `check_lessons.py`'s `sound`).
 - A file written for as long as something runs (a recording) reaches the disk as it goes: its header at once and
   its data at least every second (`TapeWriter::flush_every_ns`), and it opens shared for reading. A 1 MB stdio
   buffer kept even the header of a recording whose YCGrid was ended, and the replay said it wasn't a recording.
@@ -591,7 +626,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   button opens its menu from its lower part; its middle runs the command.
 - A check box on the ribbon is a command too: the command flips the setting (`Item::exec_toggles`), or the same button
   added to the Quick Access Toolbar and Python's `ui.command` do nothing (Gridlines, Headings and Formula Bar had an empty
-  `execute`, feature walk f10-8). Test a command by its id as well as by its ribbon control.
+  `execute`, feature walk f10-8). Test a command by its id as well as by its ribbon control. Its tick reaches the
+  command too (`pressed`, from every check box of the ribbon at once in `SyncCommandState`): Headings and Formula Bar
+  read unticked on the Quick Access Toolbar and in `ui.commands()` while the ribbon showed them ticked.
 - The ribbon's app hooks (`menu_picture`, `menu_entry_height`, `tile_menu`, `submenu_body`) are shared by several
   files: always chain the one already set (`[prev = St().tile_menu]`, call `prev` for ids that aren't yours), never
   assign over it (Cell Styles' tile menu silently replaced Format as Table's).
@@ -701,6 +738,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   ends: `SyncCommandState` grays it through `gray()`, which puts it back the next frame. Format as Table, Table and
   Link grayed by `enable(id, false)` over A1:B2,D4:E5 stayed grayed for the session, and Ctrl+T did nothing on every
   sheet after (`check_lessons.py`'s `gray-once`). Test a grayed command in the state and again after it.
+- What Excel grays is measured over every state at once, not command by command: `scripts\enabled_diff.py` reads
+  `CommandBars.GetEnabledMso` in a hidden Excel and `ui.commands()` in a hidden YCGrid over plain cells, several
+  areas, a table's cell, grouped sheets and a protected sheet under each permission with the selection locked and
+  unlocked. Its first run found 30 commands a protected sheet grays whatever is allowed (AutoSum, Data Validation,
+  Define Name, Spelling), the Insert tab's objects that follow Edit Objects, Format Painter grayed where Excel offers
+  it, and four more a group grays; with more states, 40 cell commands a selected chart or shape grays and Insert
+  Cells a filtering AutoFilter grays. Run it after adding a command or a state.
 
 ### The sheet: selection, editing, objects
 
@@ -730,7 +774,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What an entry does besides its value is part of the entry, not a command of its own: the number format a typed
   date or percent carries went through `ModifyStyle`, which a protected sheet refuses as Format Cells, so an unlocked
   input cell took 2026/1/5 as 46027 in General and said the sheet is protected (Excel 16 takes the format, measured).
-  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in; ask what else an
+  Such a write goes through `Document::EntryFormat` / `entry_format` once the entry was let in (Alt+Enter's wrap and
+  the row it grows too: an unlocked cell kept one line); ask what else an
   entry writes (a table's growth, a link) whether its own check is the entry's. Whether that format replaces the
   cell's own is measured per format, not per kind: US Excel's built-in formats give way, the date and time ones too
   (m/d/yyyy, h:mm, h:mm:ss, h:mm AM/PM, mmm-yy, mm:ss), and a custom code stays whatever is typed (hh:mm)
@@ -740,8 +785,18 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   =1+1 as typed (`formula::IsTextFormatCode`, f7-2), not only the code `@`.
   Ctrl+Enter types the entry into every cell, so every cell asks that question for itself (`FillEntryFormat`): taken
   from whether the active cell's format changed, 50% Ctrl+Entered from a cell already 0% left the others General.
+- A link follows a click on its text, not on the cell: a click on the blank part beside the text selects the cell
+  (Excel 16, measured by clicks posted to its sheet window), and the hand cursor shows over the text only. YCGrid
+  followed a click anywhere in the cell, so a person selecting a wide link cell jumped away; tests that clicked a
+  cell's middle to follow its link clicked its blank part. Click a cell's text where the text matters.
 - A button floating over the cells (Paste Options, Auto Fill Options) goes away on Escape, as Excel's: left there it
   covered the cell below and to the right, and the next click on that cell opened its menu instead of selecting.
+  And it is offered only for what was made: the UI sets it before the engine decides, and an insert refused through
+  part of an array left Insert Options over B3, whose menu then took every click, arrow and key (key_diff seed 9301;
+  a refused paste left Paste Options the same way). A button that follows an action asks the engine whether it was
+  refused (`LastInsert::refused`, `LastPaste::blocks`); try each such button after a refusal.
+  Nor does it lie over a cell's middle, where people click: Insert Options at E5's corner plus 3 px covered E5's middle,
+  and a click there opened its menu where Excel 16 selects E5 (key_diff seed 10101); it is centered on its corner now.
 - An in-place editor (a note's box, a sheet tab's name) takes the sheet's keyboard only while it has the focus, and
   Escape always closes it: one left open by a test that stopped half-way made every later typing test fail.
 - The character that starts an entry is put into the editor, not typed into it: no edit event comes for it, so what
@@ -766,7 +821,19 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What the grid draws is what it keeps: a selection over a merged cell is stored grown to the whole merge (`expand_merges`
   at the frame's start), not only drawn so, or `Selection.Address` and the keys that extend it see a smaller area.
 - Keys that walk the sheet (Ctrl+arrows, `CtrlJump`, Enter / Tab in a selection) treat hidden rows and columns as if
-  they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it.
+  they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it. End, then Left or
+  Right, is the exception: it walks hidden columns as shown ones and stops on the sheet's edge column hidden or not (A:C
+  hidden, End Left from an empty D4 is A4 where Ctrl+Left stays; from 13, x in B6:C6 before a hidden D6 End Right
+  stops on C6 where Ctrl+Right goes on), and a block that ends in a hidden column goes two columns on (10, 11 in C5:D5
+  with D hidden: End Right is F5, empty or not; `CtrlJump`'s `see_hidden`), while End with Up or Down passes hidden
+  rows over as Ctrl does (key_diff seed 9001). "End is Ctrl+arrow" held for every case measured without hidden lines: a
+  rule about one key's twin is measured with each state that could tell them apart. The first two rules fitted passed
+  the matrix they came from and failed cases the replay held: a candidate rule is fitted to every step measured
+  (95 End steps with hidden columns, from all the probes' records) before it is written down.
+  A table's last row is the other exception: a search past empty cells finds it though it is hidden (Ctrl+Down from the
+  last shown row of a table whose last two rows are filtered out, or hidden by hand, stops on the last one, Ctrl+Up from
+  under the table too), while a walk along shown cells still ends on the last shown one (macro_diff seed 705, measured
+  by keys and End). The key probes had no filtered table: a state made of two (a table, a filter) gets its own sheet.
 - Excel's "last cell" is three answers, each measured: `UsedRange` (cells, merges, rows of their own height or
   hidden, also on an empty sheet; no hidden columns), Ctrl+End's corner (that, out to the last hidden column:
   Ctrl+Shift+End reaches it, Ctrl+End shows the cell up and left of it) and `xlCellTypeLastCell` (the used corner
@@ -789,17 +856,26 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
   above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
   block with the typed column filled, and the rule fitted to them took the block's edge for the list's.
+  A cell the formula reads must hold what the cell above holds, a value under a value: =+C3 in B7 under B6's 20 stops
+  =B7*C7 though both are numbers (key_diff seed 10101); a rule about what a cell holds asks whether it is a formula too.
 - A sheet may show no cell at all (every row or every column hidden): the grid still handles the keys, hosts the
   entry's invisible box and draws the headers, scroll bars and tabs (the blank main pane). An early return there
   when no pane had cells left every key going nowhere; code that needs a drawn cell checks `Pane::Valid()` instead.
   The arrows still walk the lines that are shown: with every row hidden Right and Left go to the next shown column,
   as Down and Up do to the next row with every column hidden (key_diff seed 7937). A comment said "no arrow moves,
   measured", from a measurement of Ctrl and Shift with the arrows only; measure a rule with each modifier apart.
+  The same "no arrow moves" stood a second time, in the arrows that end an entry (`MoveActive`), where 7, Left in B1
+  goes to A1 (seed 11201): a rule fixed on one path is looked for on the other paths that make the same move.
+  And "with Shift no arrow moves" was measured with the whole sheet selected (Ctrl+A), where Shift had nothing left to
+  take: from D1 Shift+Right is D1:E1 (seed 15101). A rule about a key that grows the selection is measured from a
+  selection that has room to grow.
 - A selection of several areas is what all of them are: the mode (`SelectMode::Rows`) is worked out from every area
   (`ModeOfAreas`), never set by the last click. A Ctrl+click on a row's header after cells made every area whole rows,
   and Ctrl+Enter wrote rows nobody selected. Whole rows and columns never grow over the merged cells they cut
   (`SelAreas`): Delete over row 4 that cuts a merged B3:C4 cleared rows 2:4. What acts on such an area leaves the cut
-  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01).
+  merged cell alone (formats, Ctrl+Enter) or refuses (Delete), as Excel 16 (measured by clicks 2026-12-01). A block of
+  cells that cuts one (B1:B6 Shift+clicked from column B over B3:C4) is no whole line: Ctrl+Enter writes the merged
+  cell's first cell when the block holds it (key_diff seed 9001); "leaves it alone" had been taken for every cut.
   Python's formats of whole lines leave the cut merged cells alone too (`engine::WithoutCutMerges`, shared with the
   ribbon's `FormatAreas`; borders in `range.border`): `Columns("F").Interior` over F:G merged colored all of F.
   What a rule says about whole lines asks the area it acts in, not the selection's mode: Enter in F2:G3,F:F (mixed,
@@ -813,9 +889,19 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   F:F also cuts it (case 6368, which a first fix asking every area broke). Two rules that move the
   active cell run in the order that keeps it in the selection: the merged cell's first cell (B3 of B3:C4) taken first
   left an AutoSum over row 4 with B3 active, outside the row (key_diff seed 7947).
+  "Beside it for whole rows" holds for Tab and for making the selection; Enter, which walks down the columns, goes
+  under it in the column it reached (B8 of 4:8 over B3:C4 merged, Enter is C5; key_diff seed 13301): a rule about
+  where a step lands is measured for each key that steps.
+- What Excel decides by "the selection" it may decide by its first area alone: Delete turns an AutoFilter off when the
+  first area (Excel's order) holds its whole header row, and keeps it when the header row is in another area, the active
+  one too (B6,A1:D1; Ctrl+A over the list with B6 deselected, which leaves A1:D5 last), measured by keys (key_diff seed
+  8201). YCGrid asked every area. A rule about a selection is measured with its deciding area first and not first.
 - Which area of a selection came first is Excel's order (`render::AreasInExcelOrder`), never `sel.areas[0]`: the grid keeps
   the active area last, so Shift+Tab into B6 of B6,B:B made B:B first, and Ctrl+U left the merged cell column B cuts
   plain, where Excel underlines it as for cells selected before the lines (key_diff seed 7932).
+  The two lists change together: a command that reorders the areas (Ctrl+D / Ctrl+R lists them by place) sets
+  `excel_order` and the grid's `areas`, that order turned so the active area is last. The fill set the first only, and
+  Enter after it went on in the order as selected (D8 instead of C7; key_diff seed 14201).
 - A selection has one shape: whole rows / columns are stored as full-width / full-height rectangles with the matching
   `SelectMode` (header click, Shift+Space, Name Box, Python alike), so the keys that extend them see the same thing.
 - What a person does to the selection of a filtered list acts on the rows it shows (`engine::FilterShownRuns`):
@@ -835,6 +921,17 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
   row, as Excel's" was written here without a measurement, and a script clearing a filtered column wiped the rows it
   hid. The rows a filter hid (`AutoFilter::hidden`) follow inserted and deleted rows (`ShiftSheet`).
+  "The rows it shows" means the rows a person sees: Rows.Insert while a filter hides rows inserts as many as are
+  visible, a row hidden by hand counting as hidden, in the list and under it (macro_diff seed 708); counted from the
+  filter's own record, a row hidden by hand was taken as shown.
+  Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
+  filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
+  nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
+  rule measured over several areas is measured on a filtered sheet too.
+  "A line in row 1 stops the fill" and "stops nothing" were both measured, and both hold: only the first area (Excel's
+  order, as selected) without a line to take stops it, on a filtered sheet too, and a later one is passed over (A1,D:E
+  fills nothing, 2:2,A1,4:4 fills both rows; key_diff seeds 9901, 10501). Two rules that disagree are one rule not yet
+  measured in the case that tells them apart (the area's place in the order).
 - A paste that repeats the copied cells over a selection goes through `Document::PasteRepeated` (Ctrl+V,
   `Worksheet.Paste`, `Range.Copy Destination`): one copied cell over a filtered list fills the rows the filter shows,
   a block of cells fills every row, hidden or not (Excel 16, measured all three ways). Each path tiled with a loop of
@@ -847,7 +944,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - State kept for the button after a paste, a fill or an insert (`last_paste`, `last_fill`, `last_insert`) belongs to
   one sheet: code on another sheet checks `.sheet` too, or one paste blocks that corner on every sheet.
 - Grouped sheets (`[Group]`) get every edit made on the active sheet: a command that changes cells, formats, rows or
-  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it.
+  columns loops over `GroupTargets(s, sheet)`, or the other grouped sheets silently miss it. Each thing an entry does
+  besides its value is measured grouped, one by one: Alt+Enter's wrap and the column a typed date widens reach every
+  grouped sheet, while the link a typed address becomes, Extend data range formats and a table's growth happen on none of them (Excel
+  16, measured by keys 2026-12-13); YCGrid did the first four on the active sheet only and grew every sheet's table.
 - A drag the right button started ends on the right button's release: code that ends drags on `!IsMouseDown(Left)`
   checks the button the drag began with (`view.right_drag`), or a right-drag ends on its first frame.
 - Page Layout view draws the printed pages, not the grid: what the grid does on cells (fill handle, drag and drop,
@@ -884,6 +984,29 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A total belongs to a row or to a column: AutoSum asks which (`total_of`), since a row's total is a plain number to the
   column it stands in (E7 under E2:E6 of =SUM(B2:D2) is =SUM(E2:E6)). A command people use from many places (one cell,
   cells picked one by one, under totals, beside numbers) is measured from each of them, not from its first case.
+  A total of another range is one only when that range starts at or above the top of the numbers it stands among
+  (=SUM(D:D) is, =SUM(7:7) under a 7 isn't; 102 layouts fitted, key_diff seed 9701), the next total is looked for above
+  the cells one adds up (two =SUM(D:D) one over the other are one), and while a filter hides rows the totals are the
+  SUBTOTAL(9, ...) ones AutoSum writes there and a SUM is a number (seed 10501). `total_text` says what a total is.
+  And what a number is differs by the path: whole columns cut at the active cell count TRUE as one, where one cell's
+  AutoSum stops at it (seed 10601): a rule about values is measured on each path that reads them.
+  The range it proposes is a range like any other: it takes in the merged cells it cuts (B5 under B3:C4 is
+  =SUM(B2:C4); seed 14201). A rectangle a command makes for a person is asked what a selection of it would be.
+  And the totals one cell's proposal stops at stop a selection's totals too: over C1:D7 each column's total starts after
+  the lowest subtotal in it (=SUM(D5:D6) under =SUM(D2:D3) in D4), where YCGrid summed every row from the top (seed 14401,
+  `scripts\autosum_diff.py`). A rule found on one path of a command is measured on its other paths the day it is found,
+  with layouts that hold one special cell at each place first, then random ones: random columns of five formulas
+  differed in 66% and no rule could be read from them until one cell at a time showed it.
+  And when a selection leaves no cell free for its totals (7 Ctrl+Entered over all of row 7), the active cell takes its
+  own proposal in place, or is edited when it has none: YCGrid wrote nothing and moved the active cell (key_diff seed
+  14701). A command's last resort ("nothing to write") is measured too, not only the cases where it writes.
+  And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
+  its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
+  of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
+  days. A known difference is a rule not measured yet: measure its neighbours before marking it.
+  A rule found for whole columns among other areas is measured for whole rows, not mirrored, and a rule fitted to one
+  sheet is checked on another before it is kept: the rows' rule fitted to 48 cases on a list failed 20 of 36 on a
+  second sheet (an empty row, the active cell outside it), and after a refit 3 of 36 on a third (key_diff seed 14901).
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -902,6 +1025,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   a value in the sheet's last cell makes it the whole sheet, and AutoSum over D5:XFD1048576 asked 17 billion cells
   whether they held a number (basics seq539251). A question over a selection's cells asks the tiles that hold
   something (`ForEachCellInTiles`), never each cell of a rectangle.
+  A rule widened from blocks to "any selection whose first cell..." is run over whole rows the day it widens: the
+  table AutoSum rule took a row header's 16,384 cells and YCGrid froze (basics seq685234, the day after it merged).
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
@@ -923,7 +1048,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (Ctrl+Space its column's data, then the column with its header and totals; Ctrl+A its data, then the table;
   Ctrl+- and Ctrl+Shift+= its rows or columns without a dialog, `SelectionTable` / `TableRowsCols`), all measured by
   keys. YCGrid had taken whole columns and opened the Delete dialog there since tables came in. Measure a new key in
-  a table, and on its header and totals rows, before calling it done.
+  a table, and on its header and totals rows, before calling it done. "The selection is in a table" means its active
+  area among several: F2,B3 with B3 in a table makes Shift+Space F2,A3:D3 and Ctrl+A F2,A2:D6 (key_diff seed 8301),
+  where YCGrid asked the table question of one area only and took whole lines; measure a table key after a Ctrl+click.
 - A rule measured on one cell is measured within a selection too, and a rule about a table's edge on its edge as shown:
   Enter left a hidden active cell alone only when one cell was selected, and within column D it went down (as far as
   C100004 from a hidden C3), and Shift+Tab wrapped from a table's column A but not from B with A hidden (key_diff seed
@@ -934,7 +1061,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Enter and Tab move by one function (`render::StepInSelection`) on the sheet and after an entry, and Shift's keys by one
   (`extend` in grid.cpp): the edge that moves is worked out from the active cell, never from an anchor kept beside it.
   Whole lines that cut a merged cell take it in before the edge moves (B:B over B3:C4 is B:C, Shift+Right B:D; key_diff
-  seed 7962): they are left uncut only while nothing extends them.
+  seed 7962): they are left uncut only while nothing extends them. So does a block a Shift+click left cutting one (A1:G3
+  over B3:C4, Shift+Down is A1:G5, seed 11001): measured on whole lines first, the rule was written for them alone.
   Each had a copy that knew less: the entry's Enter went onto hidden rows, the anchor's Shift+Right left the active cell
   outside the selection. A merged cell is left along the row or column the keys came in by (`Selection::in_r`, read
   through `CameIn`, cleared by `SelectCell`). So is a merged cell pointed at with the arrows while a formula is typed
@@ -942,6 +1070,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the entry its column (Enter) or row (Tab) (`kp_from_*`; key_diff seeds 7926 and 7929, 161 sequences measured): a rule
   about the active cell is measured for the pointed cell too, with each arrow, a click before it, and each key that ends
   the entry. A rule fitted to arrows alone ("across the arrow's way") held for 140 and failed the first clicks.
+  All 161 started from one cell selected: within several cells (areas or a range) Enter and Tab move as usual, and the
+  place stays with the selection, through Enter, Tab, Shift+arrows, typing and formats, for every arrow after it
+  (`Selection::pt_r`; E6,D4, = click B2 Down into B3:C4 in D4, Enter, Up is B5; key_diff seed 8601, 168 sequences).
+  A rule measured from one cell is measured within a selection too, and over the keys after the one that ends it.
+  And over each way into the merged cell: a plain arrow's place stays through Ctrl+. (Right into B3:C4, Ctrl+., Down
+  is B5), a Ctrl jump notes none (Ctrl+Right into it, Ctrl+., Down is C5; key_diff seed 14801, 193 sequences); a first
+  fix that dropped the place at Ctrl+. passed the case found and broke 13 others.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
@@ -1053,6 +1188,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   error before its own cell (SUM, not COUNT), so `=SUM(2:4)` under an error in row 2 shows that error, and an array
   with a formula that read each other's other values settles value by value (`SettleArraysTogether` takes formulas of
   one cell). A test that a cell shows 0 for a cycle reads its text: `N()` of an error value is 0 too.
+  So does a range through which the cycle would close at another cell: B5 =SUM(D:D) with D5 =B5*C5 under D3's #VALUE!
+  shows #VALUE! (Excel 16, key_diff seed 9301), where YCGrid calculated the waiting D5 first and met B5. The formula a
+  cycle closes at is calculated once more reading its ranges in reading order (`ordered_waits`) before the cycle is
+  believed; done for every read, it would walk a range again at each cell that waits in it. Only a try that gives a value
+  says "no cycle": one that waits for another cell is the cycle as found (key case 6996: {=A1:A4*2} tried again waited
+  for A1's own cycle, was set aside as its reader, and =SUM(B:D) in A2 showed 57 where Excel shows 0; found by the
+  daily check, a day after the fix). A fix to the cycle rules runs the whole key replay before its commit.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed
@@ -1126,7 +1268,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (macro_diff seed 437): measure a rule over blanks before, inside and after the seeds, not only between them.
   A run's step of 0 is a step, not "repeat": `run_step != 0` stood for both, so 20, 10, 20, ab copied its seeds
   where Excel fills the flat fit (16.67) three times (data_diff seed 915). A value that can be 0 never doubles as
-  the flag that says whether it was worked out (`run_fit` is NaN until it is).
+  the flag that says whether it was worked out (`run_fit` is NaN until it is). Nor is General (number format 0) "no
+  format": a calculated column carried the typed cell's format only when it wasn't 0, and a row's 0% stayed on the
+  filled cell where Excel 16 gives it General (key_diff seed 14501).
+- A number AutoFill works out is kept at 15 significant digits, as Excel's (`series15` in `Document::AutoFill`,
+  measured through Range.AutoFill of every type): 0.1, 0.2 fill exactly 0.3, 0.4, where the sums left
+  0.29999999999999993, shown as 0.3 and compared equal, while =INT(A4*10) gave 2 and Excel 3. The measured replays
+  compared values within a tolerance and never saw it: compare a number a series makes by its exact value.
 - AutoFill of dates by a unit (Fill Months, Years, Weekdays) moves seeds that aren't a series in it one unit a round
   (the first by the unit, the others by as many days); blanks repeat and don't split a series. Test fills with two
   or more seeds, with blanks, and with each fill type, against Excel's measured results (`test_basics_fill.cpp`).
@@ -1225,9 +1373,17 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the
   typed value too (`Document::defer_table_growth`, `GrowDeferredTables`). Measure Undo after a new automatic action.
+  Every way of entering a formula makes it: a one-cell array (Ctrl+Shift+Enter) fills the column too (key_diff seed
+  10001), and each copy the fill makes is an entry, so one that reads a circular reference shows 0, though the typed
+  cell was calculated before the fill (`fill_as_typed_`, seed 10401).
   What is put off is noted before the cells around it are asked about, and asked when it is done: AutoSum over C7:D7
   under a table wrote C7, then D7, and D7's check saw C7's formula as "something else in the row", so neither made the
-  totals row.
+  totals row. And it is measured for an entry of many cells too: a formula Ctrl+Entered over a column's every data row
+  makes the column its first row's formula, a step of its own for one column and none for several (=A1*2 over D2:D6
+  from D4 is =#REF!*2 throughout; key_diff seed 8701): the rule written for one cell typed had no case for it.
+  Such a step comes after the entry is calculated (`SettleForRead` before it): the column was filled from a typed
+  =SUM(2:2) not yet calculated, every row took the 7 it had replaced where Excel's circular reference shows 0, and Undo
+  of the fill gave back the 7 (key_diff seed 8801). A step that copies what an entry wrote copies it calculated.
 - A table grows by itself (typing or code writing beside it) only over a line that holds nothing besides what is
   written, and never for an entry that is refused (Excel 16, measured by keys posted to its sheet window): grown over
   `=SUM(B2:B6)` under it, the SUM's range followed to the new row, a circular reference (basics seq470822). Measure a
@@ -1421,6 +1577,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
   moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
   (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.
+  So are the rows a table gives up while its filter hides them (Remove Duplicates in a filtered table: the last row,
+  out of the table, is shown; macro_diff seed 708).
 - References kept as text (defined names, chart series, conditional formats, validation) name sheets by name: every
   deletion of a sheet breaks them (`BreakReferenceTexts`: #REF!, or a sheet added later under that name takes them
   over), every copy of a sheet copies its sheet-level names onto the copy, and every
@@ -1496,11 +1654,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   be worked out from what is hidden: a group hidden under a closed outer group looks the same whether it was open or
   closed. Expanding the grand total's group left every subtotal closed, since YCGrid read "hidden" as "closed";
   `DimIndex::IsCollapsed` keeps it on the summary line. Measure the sequence (close, close the outer, open the outer),
-  not only one click.
+  not only one click. Nor is every hidden row a closed group: a row hidden by hand outside the outline (level 0) closes none,
+  and a sort over a subtotaled list whose header row was hidden sorted nothing (macro_diff seed 606).
 - A paste replaces what the cells under it hold beside their contents (fonts inside the text, hyperlinks): a clip
   built by hand from a `Copy` (a sort's lines, Remove Duplicates' kept rows, AutoFill's one cell) carries the copied
   cells' `rich` and `links` too, or the paste erases them. A sort lost every rich text that way, and a cell's link
   stayed when it was emptied, copied over or sorted away (Excel 16 takes it with the cell, measured 2026-11-28).
+  A clip laid out again (`PasteRepeated`'s blocks of tiles) lays out every list kept in the cells' order with them:
+  the table's `look` stayed one cell long under 600 cells, the paste read past its end and stored what it found as
+  styles (a font of 1E-43 points, a number format id of a billion), and the frames that drew them took half a minute
+  (basics seq698902). A reader of such a list checks its size against the cells' (`with_look`).
 - How an operation rewrites the references it touches is measured over a grid of cases and a random set, not over
   the cases a round showed: the cut and paste rule for a range's edges (`MoveEdges`) was written from a few and was
   wrong in 236 of 5,029 cuts over B2:D5. `scripts\measure_excel_moves.py` measures 13,617 cuts and
@@ -1510,7 +1673,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reads itself or waits for one that does (Excel 16, measured), so its values are settled one by one, its own cells
   read as #BLOCKED! until each is set and the result calculated once more to check it
   (`SettleArrayReadingItself`), and one entered after a cycle shows 0 only in the values that read it. A rule about
-  cycles written for single cells gets its array case measured. Two such arrays that read each other's cells
+  cycles written for single cells gets its array case measured. An array that is itself a member of a cycle through
+  other cells is one formula too: {=A1:A4*2} under =SUM(D:D) in A1 calculates D2 when A2 changes and keeps D1, the
+  value that reads A1 (key_diff seed 8401); the rule for an array reading a cycle had skipped the cycle's members. Two such arrays that read each other's cells
   (B3 {=A1:B3*2} beside A2:A4 {=A1:B3*2}) are settled together (`SettleArraysTogether`): one at a time, each waited for
   the other, the pair was taken for a cycle in one order of calculation and not in another, and C4 reading A4 kept a
   value from before (doc_fuzz --xlsx seed 24002581569; a full calculation gave the right one). The read of its own cell
@@ -1534,6 +1699,28 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   0 in Excel 16 (measured), where YCGrid stored one 0 a pass, and a restored one, set to 0 at every meeting, went
   between 0 and its spill for 64 passes and stopped on either after Redo (doc_fuzz --xlsx --more seed 24021513935). The
   check calculation after settling runs until nothing changes: a lookup settled to #N/A while the probe was missing.
+  What settles together is not all of it a cycle: when the rest still wait for each other, a formula that gave every
+  value is no part of it and keeps them (`SettleArraysTogether`'s `settled_part`): A1 =A1&B1, B1 =SUM(4:4) and
+  {=A1:A4*2} in D1:D4 were one cycle by their formulas, and B1, which reads D4 alone, showed 0 where Excel 16 shows 29
+  (key_diff seed 9001).
+- A dynamic array is one formula to a cycle: a cell it reads that reads its spill closes a circular reference at the
+  anchor, in any order of entry (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is circular
+  at D1, though D2 is B1; entered first A2 shows 0, entered last the array spills as the cells show). Its values
+  settle all at once in `SettleArraysTogether`, a formula entered over a spill follows it back (`MeetSpillReaders`),
+  and an array a cycle sets aside spills as the cells show; an array entered with Ctrl+Shift+Enter stays value by
+  value (key_diff seed 9001). Its own spill range reads as empty there: an array that reads it is the circular
+  reference and spills what that gives (=SUM(H:H)+SEQUENCE(1,6) over 17 in H30 spills 18 to 23), then keeps it through
+  edits and full calculations until entered again (Excel 16, measured 2026-12-16). "Shows 0 when it spills over its own
+  inputs" was written from a measurement whose lookup met its match above the spill and never read it (calc_fuzz seed
+  6580): a rule about what a formula reads is measured with the read before the answer and after it.
+  Cycles met apart are settled apart (`cycle_member_ends_`, joined only through a shared cell): two arrays each
+  reading its own spill on two sheets were taken for arrays reading each other, and any inserted line dropped both
+  circular references. Joined pair by pair, a million one-cell cycles took hours: join such sets in one walk.
+  And what reads its own cell there reads it through `soft_self`, never a thrown `NeedCell`: a throw for each of a
+  million =G1+1 filled down took the calculation past its 10 s, and build_release failed on that test under load.
+  A bound kept per item (SettleArrayReadingItself's work) is no bound on a calculation of thousands of items: a
+  Fill Right of part of a column-wide array made 16,383 of them and the calculation never ended; a calculation settles
+  at most `kMaxSettleTries`, the rest are cycles.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
@@ -1586,6 +1773,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   fills whole rows from column A (whole columns from row 1) is the line's own style (`row_styles`, `col_styles`),
   not one per cell: Ctrl+R over whole rows whose column A had borders of their own wrote 17 billion cells (basics
   seq283522), as `FillLinesInBulk` now does for those lines.
+  A block out to the sheet's last row (last column) with few lines before it is such lines too, the lines before
+  it keeping what they show cell by cell: Fill Down from row 4 to the last row, and Clear All out to XFD on a sheet
+  grown past a million rows, each wrote or refused 17 billion cells (doc_fuzz seed 24025040173, basics seq709815).
+  Each of the four edges is asked for every operation that writes formats; one done for rows is looked for in
+  columns, and a line's own style pushed past the edge by inserted lines goes as the cells' formats do.
 - What a line copies from its neighbor is copied line-wise when the lines are many: inserted rows take the formats
   of the row above, and under a row whose 16,384 cells each had a border (Outside Borders over the whole sheet)
   the million rows Ctrl+Shift+= inserted took them cell by cell, 17 billion styles and out of memory (basics
@@ -1607,6 +1799,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - The used range grows by the cells an operation wrote, never by the rectangle it was given: the bulk fill touched
   its whole target's corners, so Ctrl+A, Ctrl+D over four cells in row 1 made the whole sheet used and Ctrl+C
   refused 17 billion cells (basics seed 2390; Excel's used range is A1:D1048576).
+  Both ways, measured: a fill keeps a record in each cell it writes, blank ones too (Ctrl+D over A5:C6 with A5:A6
+  empty makes column A used, key_diff seed 9801), and across the fill only as far as the line it copies holds something
+  (Ctrl+R over B:B beside A1:D6 leaves Ctrl+End on D6, seed 10201; Ctrl+D down a whole column marks it to the last row).
 - A cell shows its own style, else its row's, else its column's: a cell set back to the default under a row's or
   column's formats gets its own Normal (`model::kStyleOwnNormal`, through `Sheet::ShowStyle`), never style 0, which
   means "none of its own" and shows the line's again (Clear Formats on C5 under a bold column C, Bold off on C6 and a
@@ -1628,6 +1823,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
   while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
   one of the two would have been wrong.
+- And what is written for whole columns is written for whole rows: the reference a name typed in the Name Box (or
+  Define Name's default) takes wrote whole columns as `$C:$C` and whole rows as `$A$1:$XFD$3`, where Excel writes
+  `$1:$3` (the whole sheet `$1:$1048576`). A twin mode gets its twin's rule the day one of them gets it: Paste Special's
+  Formulas and number formats kept only the number format, and Values and number formats took the font, fill and
+  borders too.
 - A row or column operation over the whole sheet never touches a sorted per-index array one entry at a time:
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
@@ -1697,6 +1897,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (`std::find` before `push_back`): over whole columns with a value in the last row that is a million squared steps,
   and a chart took 25 s to insert (`BuildSeriesFromAreas`). Collect, then sort and `unique` once. What a selection
   can make has a bound too (a chart over the whole sheet: 255 series of a million points; 8 million points at most).
+  So does an operation that makes many of a kind (Create from Selection over whole rows: 16,384 names): one batch
+  (`Document::DefineNames`) looks them up through one index and calculates once, where a name at a time took 42 s,
+  and an object's property asks for its own entry (`names.list` with a name), never the whole list: reading 32,000
+  names' properties one by one, each listing every name, froze a probe for hours (macro_diff seed 706).
 - An operation made of many writes (a sort's line pastes, a fill's paste a line) marks the formulas reading them once,
   over the whole range (`Document::deferred_marks_`): each line's paste asked the dependency index for every formula
   reading the column, and a sort of 40,000 rows with =SUM(INDEX(B:B,...)) beside it took 45 s (finder f21-6). Time a
@@ -1718,7 +1922,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   fills on the engine thread through a path of its own, which wrote the cells and grew no table (F2, Ctrl+Enter over
   column B of a table; key_diff seed 7960). A rule added to one path is looked for in its large twin, and a fix that
   copies a step across copies only what the step measured needs: the calculated-column note came with it and
-  overwrote a table's =B*C with =ROW() (case 5798).
+  overwrote a table's =B*C with =ROW() (case 5798). So does each key that ends an entry: Alt+Enter's line break
+  turned Wrap Text on and grew the row after Enter, Tab and the arrows, and Ctrl+Enter's path (`array` in CommitEdit)
+  left every cell unwrapped on one line (Excel 16 wraps them all, measured by keys).
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
@@ -1850,6 +2056,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   shows). A row sizes itself only while its height is what its cells measure (`RowsToFit`, empty cells with a font of
   their own included), so what grows a row sets that measured height (`OneLineRowHeight`): a formula of the font size
   gave another one, the row read as sized by hand, and Clear, ClearFormats or the font set back never shrank it.
+  AutoFit Row Height asks the same question (`MeasureRow`) and answers it the same way: it measured the values only,
+  so an empty cell in 24 pt went back to the standard height (Excel 16 keeps the font's line, measured).
 - A border set takes the place of what the cell across it had on that line (`ClearFacingBorders`), and inserted lines
   keep only the borders both their neighbors have (`CopyNeighborFormats`): B1's thin bottom stayed under B2's thick top.
 - The object model sets a border three ways, each measured apart: one edge (`Borders(xlEdgeTop)`) takes the facing
@@ -1875,7 +2083,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the row at 15 points while the ribbon grew it, as Excel's object model does. Columns too: a number format that
   shows a number wider than a column nobody sized widens it (`ColumnsToWidenForFormat`, Excel 16 measured through
   ExecuteMso and `Range.NumberFormat`); YCGrid showed ######## after two Increase Decimals. A column a format widened
-  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width.
+  is noted (`AppState::auto_widened`) and widens again, one sized by hand since keeps its width. So does a column a
+  typed entry widened (`Document::typed_widths`): read as "not the standard width, so sized by hand", the first typed
+  date's widening kept a longer datetime below it at ####, and the other grouped sheets never widened (Excel 16 widens
+  both, measured by keys). A width an action set by itself is never taken for one a person set.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).
@@ -1999,6 +2210,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `python -c "..."` in Bash expands `$*` (the Currency style lost its `$*`). After patching, grep the diff for
   non-ASCII (`grep -nP '[^\x00-\x7F]'`) and for the strings that hold `$`.
 - Chain patch steps with `&&`: a failed step followed by `;` reran an old patch script and broke a file.
+- A probe's screenshot goes to an absolute path in a scratch folder: `ui.screenshot("x.png")` is written relative to
+  the folder the probe ran in, and two run from the repository root were committed with the next `git add -A`
+  (`.gitignore` now keeps root PNGs out), then a probe's JSON the same way: `check_boundary.py` fails on any file in
+  the root that isn't one of its files (`ROOT_FILES`). Read `git status` before staging everything. A tool's own
+  output goes to the temporary folder too: `yc_doc_fuzz --verbose` wrote its Excel copy where it ran, and it reached a
+  pull request (doc_fuzz writes it to %TEMP% now).
 - Git Bash turns an argument that starts with `//` into a path (`/`): a patch script given `// ---- marker` as an
   argument matched one character late and cut a slash off the file. Put markers inside the script, or start
   them with something else.

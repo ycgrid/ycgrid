@@ -197,6 +197,42 @@ TEST_CASE("table: a calculated column goes on past a cell typed over") {
   CHECK(t.d.GetFormulaA1(t.sheet(), 3, 3) == "=B4*C4");
 }
 
+TEST_CASE("table: a calculated column takes the typed cell's General over a row's percent (key_diff seed 14501)") {
+  yctest::Doc t;
+  List(t);
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  const uint32_t pct = t.d.wb_mut().styles.mut().InternString("0%");
+  t.d.ModifyRowStyle(t.sheet(), 1, 1, [pct](yc::model::Style& s) { s.numfmt = pct, s.italic = true; });  // row 2: 0%, italic
+  t.Set("E5", "=1+2");
+  REQUIRE(t.d.S(t.sheet())->tables->front().range == yctest::Doc::Range("A1:E6"));
+  REQUIRE(t.d.GetFormulaA1(t.sheet(), 1, 4) == "=1+2");
+  const auto style = [&](const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col));
+  };
+  CHECK(t.d.wb().styles->NumberFormat(style("E2")) == "General");  // Excel 16 takes the 0% off E2 and keeps its italic
+  CHECK(style("E2").italic);
+  CHECK(t.d.wb().styles->NumberFormat(style("F2")) == "0%");  // outside the table: the row's own
+}
+
+TEST_CASE("Ctrl+Down and Ctrl+Up find a table's last row though it is hidden (macro_diff seed 705)") {
+  yctest::Doc t;
+  List(t);
+  t.Set("A8", "q");
+  REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2") != 0);
+  using yc::engine::CtrlJump;
+  t.d.HideRows(t.sheet(), 4, 5, true);  // rows 5:6, the table's last two
+  const yc::model::Sheet& s = *t.d.S(t.sheet());
+  CHECK(CtrlJump(s, 3, 0, true, +1) == 5);  // A4 down: A6 (Excel 16, measured by keys and End(xlDown))
+  CHECK(CtrlJump(s, 7, 0, true, -1) == 5);  // A8 up: A6
+  CHECK(CtrlJump(s, 0, 0, true, +1) == 3);  // A1 down along the shown cells: A4
+  t.d.HideRows(t.sheet(), 4, 5, false);
+  t.d.HideRows(t.sheet(), 1, 3, true);  // rows 2:4 and 6 hidden, 5 shown
+  t.d.HideRows(t.sheet(), 5, 5, true);
+  CHECK(CtrlJump(*t.d.S(t.sheet()), 0, 0, true, +1) == 4);  // A1 down: A5, the last shown
+  CHECK(CtrlJump(*t.d.S(t.sheet()), 7, 0, true, -1) == 5);  // A8 up: A6
+}
+
 TEST_CASE("table: nothing typed beside it doesn't make it a column wider") {
   yctest::Doc t;
   List(t);
@@ -233,6 +269,37 @@ TEST_CASE("Ctrl+Down from a table's blank cells stops at its last row") {
   REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:E6"), true, "TableStyleMedium2") != 0);
   CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 2, 4, true, +1) == 5);
   CHECK(yc::engine::CtrlJump(*t.d.S(t.sheet()), 5, 4, true, +1) == t.d.S(t.sheet())->row_limit - 1);
+}
+
+TEST_CASE("a list's formula that reads none of the new row isn't extended (key_diff seed 11801)") {
+  // Excel 16, measured by keys 2026-12-15: =ROW() down D2:D6 beside A1:C6, then 5 typed in C7, leaves D7 empty
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  for (int r = 2; r <= 6; ++r) t.Set(("D" + std::to_string(r)).c_str(), "=ROW()");
+  t.d.Recalc();
+  t.Set("A7", "x");
+  t.Set("B7", "7");
+  t.Set("C7", "5");
+  t.d.ExtendList(sh, 6, 2);
+  CHECK(t.d.S(sh)->IsEmptyCell(6, 3));
+}
+
+TEST_CASE("a formula in the row under a list where the list holds values stops its formulas extending (key_diff seed 10101)") {
+  // Excel 16, measured by keys 2026-12-15: under A1:D6 (D =B*C), 7 in A7, =+C3 in B7 and 1000 in C7 leave D7 empty; with
+  // 7 typed in B7 D7 is =B7*C7
+  yctest::Doc t;
+  List(t);
+  const uint32_t sh = t.sheet();
+  t.Set("A7", "7");
+  t.Set("B7", "=+C3");
+  t.Set("C7", "1000");
+  t.d.Recalc();
+  t.d.ExtendList(sh, 6, 2);
+  CHECK(t.d.S(sh)->IsEmptyCell(6, 3));
+  t.Set("B7", "7");
+  t.d.ExtendList(sh, 6, 1);
+  CHECK(t.d.S(sh)->GetFormula(6, 3) != 0);
 }
 
 TEST_CASE("a plain list's format isn't carried over a typed cell's bold column") {
@@ -328,4 +395,45 @@ TEST_CASE("validation: a limit that refers to an empty cell is skipped, a text l
   // limits that hold values work as before
   CHECK(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "3"));
   CHECK_FALSE(ok(rule(DvType::WholeNumber, CmpOp::Between, "1", "=$D$1"), "7"));
+}
+
+TEST_CASE("End, then Left or Right walks hidden columns as shown ones (key_diff seed 9001)") {
+  // Excel 16, measured by keys 2026-12-14: End Left from an empty D4 with A:C hidden is A4 (Ctrl+Left stays); with E:XFD
+  // hidden End Right is XFD4; with D hidden End Left from E5 beside 9, 10, 11 in B5:D5 stops on C5, past the hidden D5,
+  // and End Right from B6 beside 13, x in B6:C6, D6 empty and E6 filled stops on C6 (Ctrl+Right goes on to E6); from C5
+  // past the hidden 11 in D5 it is F5, empty or holding 7 (measured cases kqc #4, 7106): a block that ends in a hidden
+  // column goes two columns on; and with C hidden End Right from B2 of 1, 2 in B2:C2 is E2 (case 7060)
+  using yc::engine::CtrlJump;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.HideCols(sh, 0, 2, true);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, -1, true) == 0);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, -1) == 3);
+  t.d.HideCols(sh, 0, 2, false);
+  t.d.HideCols(sh, 4, t.d.S(sh)->col_limit - 1, true);
+  CHECK(CtrlJump(*t.d.S(sh), 3, 3, false, +1, true) == t.d.S(sh)->col_limit - 1);
+  t.d.HideCols(sh, 4, t.d.S(sh)->col_limit - 1, false);
+  t.Set("B5", "9");
+  t.Set("C5", "10");
+  t.Set("D5", "11");
+  t.Set("B6", "13");
+  t.Set("C6", "x");
+  t.Set("E6", "1");
+  t.d.HideCols(sh, 3, 3, true);
+  CHECK(CtrlJump(*t.d.S(sh), 4, 4, false, -1, true) == 2);
+  CHECK(CtrlJump(*t.d.S(sh), 5, 1, false, +1, true) == 2);
+  CHECK(CtrlJump(*t.d.S(sh), 5, 1, false, +1) == 4);
+  CHECK(CtrlJump(*t.d.S(sh), 4, 2, false, +1, true) == 5);
+  t.Set("F5", "7");
+  CHECK(CtrlJump(*t.d.S(sh), 4, 2, false, +1, true) == 5);
+  t.d.HideCols(sh, 3, 3, false);
+  t.Set("B2", "1");
+  t.Set("C2", "2");
+  t.Set("E2", "4");
+  t.d.HideCols(sh, 2, 2, true);
+  CHECK(CtrlJump(*t.d.S(sh), 1, 1, false, +1, true) == 4);
+  // every column hidden: End Left from F2 past 4 in E2 is D2, the column after the value, hidden too (key_diff seed 12101)
+  t.d.HideCols(sh, 0, t.d.S(sh)->col_limit - 1, true);
+  CHECK(CtrlJump(*t.d.S(sh), 1, 5, false, -1, true) == 3);
+  // up and down pass hidden rows over as Ctrl does: the grid asks for it only for Left and Right
 }

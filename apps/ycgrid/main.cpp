@@ -653,9 +653,9 @@ render::GridResult DrawSheet(uint32_t id, const ImRect& r, render::TabBarIO* tab
   // a protected sheet offers no drags it would refuse (like Excel), and neither does read-only mode (no "There's already
   // data here" question for a move it then refuses); Application.CellDragAndDrop turns drag and drop off
   const model::SheetProtection& prot = *sh->protection;
-  opt.cell_drag_drop = app::Config().cell_drag_and_drop && !prot.on && g_app.operator_mode;
-  opt.resize_cols = !prot.on || prot.format_columns;
-  opt.resize_rows = !prot.on || prot.format_rows;
+  opt.cell_drag_drop = app::Config().cell_drag_and_drop && !prot.on && g_app.operator_mode && !g_app.click_mode;
+  opt.resize_cols = (!prot.on || prot.format_columns) && !g_app.click_mode;
+  opt.resize_rows = (!prot.on || prot.format_rows) && !g_app.click_mode;
   // Protect Sheet's "Select locked cells" / "Select unlocked cells", and Tab between the unlocked cells (Excel)
   app::ProtectionCellRules(*sh, &g_app.snap->wb.styles.get(), &opt.unlocked, &opt.selectable);
   if (sh->chart_sheet) {
@@ -2665,13 +2665,20 @@ void RenderFrame() {
   }
   BuildFrame(last_ms);
   g_esc_closed_popup = false;
+  // YCGrid's own windows drawn after the frame (Parameter Cell, Change Log, Heartbeats, Alert Rules, the alerts' toasts,
+  // the replay bar, Latency Monitor) in the UI's font, as every other window: outside BuildFrame's they came out in
+  // ImGui's default size, a size larger than the dialogs and panes beside them. A script's figures keep their own
+  ImGui::PushFont(ui::F().ui, ui::F().ui_size);
   app::DrawSafetyFrame(g_app);
   app::DrawTradingFrame(g_app);
   app::DrawAlertRules(g_app);
+  ImGui::PopFont();
   app::DrawFigures(g_app);
+  ImGui::PushFont(ui::F().ui, ui::F().ui_size);
   app::DrawReplayFrame(g_app);
   app::DrawLatencyMonitor(g_app);
   app::DrawScreenshot(g_app);
+  ImGui::PopFont();
   app::DrawDataViews(g_app);
   if (!g_app.interactive && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
     // Application.Interactive = False: an invisible window over everything takes the mouse (dialogs still work)

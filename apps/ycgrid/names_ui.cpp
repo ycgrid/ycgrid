@@ -81,7 +81,10 @@ std::string SelectionRef(AppState& s) {
   const std::string q = core::QuoteSheetName(sh->name) + "!";
   for (const Rect& r : SelAreas(s)) {
     std::string one;
-    if (r.r0 == 0 && r.r1 >= sh->row_limit - 1) one = q + "$" + core::ColumnName(r.c0) + ":$" + core::ColumnName(r.c1);  // entire column
+    // entire rows ($1:$3, the whole sheet too: $1:$1048576) and entire columns, as Excel writes them (a name typed in
+    // the Name Box over rows 1:3 referred to $A$1:$XFD$3)
+    if (r.c0 == 0 && r.c1 >= sh->col_limit - 1) one = q + "$" + std::to_string(r.r0 + 1) + ":$" + std::to_string(std::min(r.r1, sh->row_limit - 1) + 1);
+    else if (r.r0 == 0 && r.r1 >= sh->row_limit - 1) one = q + "$" + core::ColumnName(r.c0) + ":$" + core::ColumnName(r.c1);  // entire column
     else one = q + core::CellA1(r.r0, r.c0, true, true) + (r.IsCell() ? "" : ":" + core::CellA1(r.r1, r.c1, true, true));
     out += (out.empty() ? "" : ",") + one;
   }
@@ -745,11 +748,9 @@ void DrawNameDialogs(AppState& s) {
       std::string errs;
       s.engine->Call([&](Document& d) {
         d.Begin(TR("Create Names from Selection"));
-        for (auto& def : d.NamesFromSelection(sheet, r, t, l, b, rt)) {
-          std::string err;
-          if (d.DefineName(def, &err)) ++created;
-          else errs += def.name + TR(": ") + err + "\n";
-        }
+        std::vector<std::string> refused;
+        created = static_cast<size_t>(d.DefineNames(d.NamesFromSelection(sheet, r, t, l, b, rt), &refused));
+        for (const std::string& e : refused) errs += e + "\n";
         d.Commit();
       });
       s.SetStatus(TR("Created ") + std::to_string(created) + TR(" names"));

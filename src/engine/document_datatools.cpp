@@ -325,11 +325,13 @@ uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in) {
     DeleteRows(sheet, r, 1);
     ++removed;
   }
-  // the sheet's whole outline, rows and columns, and the page breaks inside the list go too (Remove All; Excel 16,
-  // measured 2026-12-10, feature walk f8-36: row groups made by hand and column groups E:F go with it)
+  // the list's row groups, the sheet's column groups and the page breaks inside the list go too (Remove All; Excel 16,
+  // measured 2026-12-10, feature walk f8-36: column groups E:F go with it). Row groups outside the list stay, a second
+  // list's subtotals and groups made by hand alike, and a group across the list's end keeps its part outside (measured
+  // 2026-12-15, macro_diff seed 610: f8-36 had read row 21 after the rows under the list had moved up)
   const uint32_t end = list.r1 - removed;
   if (!M(sheet)) return removed;
-  ClearOutline(sheet, true);
+  ClearOutline(sheet, true, list.r0, end);
   ClearOutline(sheet, false);
   UpdatePageSetup(sheet, [&](model::PageSetup& ps) {
     ps.row_breaks.erase(std::remove_if(ps.row_breaks.begin(), ps.row_breaks.end(), [&](uint32_t b) { return b > list.r0 && b <= end + 1; }), ps.row_breaks.end());

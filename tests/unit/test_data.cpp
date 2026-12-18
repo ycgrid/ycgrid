@@ -180,6 +180,39 @@ TEST_CASE("Fill Down past a table's last row makes room where the rows below hol
   }
 }
 
+TEST_CASE("Fill Right of a blank column beside a table grows nothing; Fill Down of a blank row grows it (measured)") {
+  // Excel 16, measured by keys 2026-12-14 (key_diff seed 8401): with a table in A1:B4 and B2 empty, Ctrl+R in C2 leaves
+  // it A1:B4; with 7 in B3, Ctrl+R over C2:C3 grows it to C; Ctrl+D in A5 under an empty A4 grows it a row
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "h1");
+    t.Set("B1", "h2");
+    t.Set("A2", "1");
+    t.Set("A3", "2");
+    REQUIRE(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 1}, true, "") != 0);
+  };
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.FillRight(t.sheet(), Rect{1, 1, 1, 2});  // B2:C2, B2 empty
+    CHECK(t.d.S(t.sheet())->tables->front().range.c1 == 1);
+    CHECK(t.V("C1").IsEmpty());
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.Set("B3", "7");
+    t.d.FillRight(t.sheet(), Rect{1, 1, 2, 2});  // B2:C3, B3 holds 7
+    CHECK(t.d.S(t.sheet())->tables->front().range.c1 == 2);
+    CHECK(t.N("C3") == 7);
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.FillDown(t.sheet(), Rect{3, 0, 4, 0});  // A4:A5, A4 empty
+    CHECK(t.d.S(t.sheet())->tables->front().range.r1 == 4);
+  }
+}
+
 TEST_CASE("Text to Columns reads the rows of the used range, from its first one") {
   // Excel 16, measured 2026-12-09 (data_diff seed 931): a,b / 1,2 / c,d in A2:A4 split at commas over A1:A4 into A1 go
   // into rows 1:3 and A4 keeps c,d; with a value in H1 (row 1 used) they stay in their rows
@@ -584,6 +617,67 @@ TEST_CASE("feature walk f8-29: a list with subtotals has subtotal rows, one with
   CHECK(t.d.HasSubtotalRows(t.sheet(), Rect{0, 0, 3, 1}));  // the first group and its total
 }
 
+TEST_CASE("macro_diff seed 606: a sort over a subtotaled list whose header row is hidden by hand takes the totals away and sorts (Excel 16, measured 2026-12-15)") {
+  yctest::Doc t;
+  const char* rows[6][2] = {{"h1", "h2"}, {"b", "3"}, {"a", "1"}, {"c", "2"}, {"a", "5"}, {"d", "4"}};
+  for (int r = 0; r < 6; ++r) {
+    t.Set(("A" + std::to_string(r + 1)).c_str(), rows[r][0]);
+    t.Set(("B" + std::to_string(r + 1)).c_str(), rows[r][1]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(t.sheet(), Rect{0, 0, 5, 1}, 1, 3, {1}, true, false, true, &err));
+  REQUIRE(t.T("A12") == "Grand Count");
+  t.d.HideRows(t.sheet(), 0, 0, true);  // row 1, the header, hidden by hand (outline level 0)
+  t.d.Sort(t.sheet(), Rect{0, 0, 11, 1}, {yc::engine::SortKey{0, true}}, false, true, false, false);
+  // the totals go; the hidden header stays where it is, the shown rows are sorted descending
+  CHECK(t.T("A1") == "h1");
+  CHECK(t.T("A2") == "d");
+  CHECK(t.T("A3") == "c");
+  CHECK(t.T("A4") == "b");
+  CHECK(t.T("A5") == "a");
+  CHECK(t.T("A6") == "a");
+  CHECK(t.T("A7").empty());
+  CHECK(t.T("A12").empty());
+}
+
+TEST_CASE("macro_diff seeds 612 and 614: Remove Duplicates without a header shrinks the filter; a table whose header row's insertion cuts a merged cell is refused") {
+  // Excel 16, measured 2026-12-15
+  auto fill = [](yctest::Doc& t) {
+    const char* rows[6][4] = {{"h1", "h2", "h3", "h4"}, {"b", "3", "1.5", "x"}, {"a", "1", "2.5", ""}, {"c", "2", "", "y"}, {"a", "5", "4.5", "z"}, {"d", "4", "5.5", "x"}};
+    for (uint32_t r = 0; r < 6; ++r) {
+      for (uint32_t c = 0; c < 4; ++c) {
+        if (*rows[r][c]) t.d.SetInput(t.sheet(), r, c, rows[r][c]);
+      }
+    }
+  };
+  {
+    // Range("A1").AutoFilter, then RemoveDuplicates(Columns:=1, Header:=xlNo) over A1:D6: the filter is A1:D5
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 5, 3}));
+    REQUIRE(t.d.RemoveDuplicates(t.sheet(), Rect{0, 0, 5, 3}, {0}, false) == 1);
+    CHECK(t.d.S(t.sheet())->autofilter->range == Rect{0, 0, 4, 3});
+  }
+  for (const Rect m : {Rect{5, 0, 7, 3}, Rect{6, 1, 6, 4}}) {
+    // A6:D8 (or B7:E7) merged, a table without headers over A1:C4 with row 5 filled: refused, nothing changes
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.Merge(t.sheet(), m));
+    std::string err;
+    CHECK(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2", &err) == 0);
+    CHECK_FALSE(err.empty());
+    CHECK(t.d.S(t.sheet())->tables->empty());
+    CHECK(t.T("A1") == "h1");
+  }
+  {
+    // A6:C8 merged moves down whole: the table is made
+    yctest::Doc t;
+    fill(t);
+    REQUIRE(t.d.Merge(t.sheet(), Rect{5, 0, 7, 2}));
+    CHECK(t.d.AddTable(t.sheet(), Rect{0, 0, 3, 2}, false, "TableStyleMedium2") != 0);
+  }
+}
+
 TEST_CASE("feature walk f9-50: cells cut without a rule onto cells with one leave the destination's rules (Excel 16, measured 2026-12-10)") {
   auto setup = [](yctest::Doc& t) {
     yc::model::DvRule v;
@@ -721,8 +815,8 @@ TEST_CASE("feature walk f1-27: Subtotal over a list whose filter hides every row
   CHECK(t.V("A9").IsEmpty());
 }
 
-TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column groups, Remove All its row groups too") {
-  // Excel 16 (measured 2026-12-10)
+TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column groups, Remove All the list's row groups") {
+  // Excel 16 (measured 2026-12-10; the rows outside the list measured again 2026-12-15, macro_diff seed 610)
   yctest::Doc t;
   const uint32_t sh = t.sheet();
   const char* rows[6][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "5"}, {"a", "2", "4"}, {"b", "3", "3"}, {"b", "4", "2"}, {"c", "5", "1"}};
@@ -735,10 +829,50 @@ TEST_CASE("feature walk f8-36: Subtotal and Remove All clear the sheet's column 
   REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
   CHECK(t.d.S(sh)->cols->Level(1) == 0);
   t.d.GroupOutline(sh, false, 4, 5, true);  // E:F
-  t.d.GroupOutline(sh, true, 20, 21, true);  // rows 21:22, made by hand
-  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) > 0);
+  t.d.GroupOutline(sh, true, 20, 21, true);  // rows 21:22, made by hand, outside the list A1:C10
+  t.d.GroupOutline(sh, true, 1, 2, true);  // rows 2:3, inside it
+  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) == 4);
   CHECK(t.d.S(sh)->cols->Level(4) == 0);
-  CHECK(t.d.S(sh)->rows->Level(20) == 0);
+  CHECK(t.d.S(sh)->rows->Level(1) == 0);  // the list's own rows lose their groups
+  CHECK(t.d.S(sh)->rows->Level(2) == 0);
+  CHECK(t.d.S(sh)->rows->Level(16) == 1);  // rows 21:22, up four rows to 17:18, keep theirs
+  CHECK(t.d.S(sh)->rows->Level(17) == 1);
+  CHECK(t.d.S(sh)->rows->Level(18) == 0);
+}
+
+TEST_CASE("macro_diff seed 610: Remove All keeps a group across the list's end outside it, and another list's subtotals") {
+  // Excel 16, measured 2026-12-15: rows 9:12 grouped under a subtotaled A1:C10 keep 11:12 (now 7:8); a second list's
+  // subtotals under the first keep their outline
+  const char* rows[6][3] = {{"Sym", "Qty", "Px"}, {"a", "1", "5"}, {"a", "2", "4"}, {"b", "3", "3"}, {"b", "4", "2"}, {"c", "5", "1"}};
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r, c, rows[r][c]);
+  }
+  std::string err;
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
+  t.d.GroupOutline(sh, true, 8, 11, true);  // rows 9:12
+  REQUIRE(t.d.RemoveSubtotal(sh, Rect{0, 0, 9, 2}) == 4);
+  CHECK(t.d.S(sh)->rows->Level(5) == 0);
+  CHECK(t.d.S(sh)->rows->Level(6) == 1);
+  CHECK(t.d.S(sh)->rows->Level(7) == 1);
+  CHECK(t.d.S(sh)->rows->Level(8) == 0);
+  // a second list under the first, subtotaled too
+  yctest::Doc u;
+  const uint32_t sh2 = u.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) u.d.SetInput(sh2, r, c, rows[r][c]);
+  }
+  u.d.SetInput(sh2, 7, 0, "k");
+  u.d.SetInput(sh2, 7, 1, "v");
+  u.d.SetInput(sh2, 8, 0, "q");
+  u.d.SetInput(sh2, 8, 1, "1");
+  REQUIRE(u.d.Subtotal(sh2, Rect{7, 0, 8, 1}, 0, 9, {1}, true, false, true, &err));
+  const int second = u.d.S(sh2)->rows->Level(8);
+  REQUIRE(second > 0);
+  REQUIRE(u.d.Subtotal(sh2, Rect{0, 0, 5, 2}, 0, 9, {2}, true, false, true, &err));
+  REQUIRE(u.d.RemoveSubtotal(sh2, Rect{0, 0, 9, 2}) == 4);
+  CHECK(u.d.S(sh2)->rows->Level(8) == second);
 }
 
 TEST_CASE("feature walk f8-19: a nested subtotal by another column keeps one grand total, another function adds its own") {
@@ -1104,4 +1238,29 @@ TEST_CASE("finder f19-15: Text to Columns reads Taiwan's era dates") {
   CHECK(t.V("A1").AsDouble() == 46027);
   CHECK(t.V("A2").AsDouble() == 40543);
   CHECK(t.V("A3").IsString());
+}
+
+TEST_CASE("Remove Duplicates in a filtered table shows the row the shorter table leaves (macro_diff seed 708)") {
+  // Excel 16, measured 2026-12-18: a table over A1:E6 filtered to nothing loses its second "a" and shows row 6, which
+  // stayed hidden with nothing filtering it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* col_a[] = {"h1", "b", "a", "c", "a", "d"};
+  for (uint32_t r = 0; r < 6; ++r) {
+    t.d.SetInput(sh, r, 0, col_a[r]);
+    t.d.SetInput(sh, r, 1, r == 0 ? "h2" : std::to_string(r));
+  }
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, 5, 1}, true, "TableStyleMedium2");
+  REQUIRE(id);
+  yc::model::FilterColumn fc;
+  fc.kind = 1;
+  fc.values = {"x"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);  // (the first table's buttons are the sheet's AutoFilter)
+  for (uint32_t r = 1; r <= 5; ++r) REQUIRE(t.d.S(sh)->rows->IsHidden(r));
+  CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, 2, 1}, {0}, true) == 1);
+  CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 4, 1});
+  for (uint32_t r = 1; r <= 4; ++r) CHECK(t.d.S(sh)->rows->IsHidden(r));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(5));
+  CHECK(t.d.S(sh)->tables->front().filter.hidden.count(5) + t.d.S(sh)->autofilter->hidden.count(5) == 0);
 }

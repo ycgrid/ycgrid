@@ -570,6 +570,8 @@ class Document : public formula::SheetResolver {
   // ---- Tables (document_table.cpp) ----
   // creates a table (ListObject) over rect; without headers a header row is inserted above. Returns its id (0 = failed)
   uint32_t AddTable(uint32_t sheet, const Rect& rect, bool has_headers, const std::string& style, std::string* error = nullptr);
+  // the record of the blank cells a fill wrote (Sheet::fill_record) goes, as when Excel's UsedRange is read
+  void DropFillRecord(uint32_t sheet);
   // above_totals (ListObject.Resize): a range that ends above the totals row is the headers and the data, the totals go
   // under it; otherwise the range is the whole table, its totals row the last
   bool ResizeTable(uint32_t sheet, uint32_t id, const Rect& rect, std::string* error = nullptr, bool above_totals = false);
@@ -691,8 +693,9 @@ class Document : public formula::SheetResolver {
   bool CoversTableWidth(uint32_t sheet, const Rect& r) const;
   void FillCalculatedColumns(uint32_t sheet, uint32_t at, uint32_t count);  // rows inserted inside a table's data
   // a formula written in (r, c) of a table: the column takes it as a typed one (a calculated column; fill: also fill
-  // the column, without it only the formula's own table loses its name)
-  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true);
+  // the column, without it only the formula's own table loses its name). whole: Ctrl+Enter wrote every data row of the
+  // column, and the column takes its first row's formula whatever the other rows hold
+  void FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool fill = true, bool whole = false);
   void DeleteRows(uint32_t sheet, uint32_t at, uint32_t count);
   void InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origin = 0);
   void DeleteCols(uint32_t sheet, uint32_t at, uint32_t count);
@@ -879,6 +882,8 @@ class Document : public formula::SheetResolver {
   bool AddName(const std::string& name, const std::string& refers_to, int32_t scope = -1, std::string* error = nullptr);
   // ---- Defined names (named ranges) ----
   bool DefineName(model::NameDef def, std::string* error = nullptr);  // adds or replaces by (name, scope)
+  // many names at once, calculated once (Create from Selection); the names refused go into errors as "name: why"
+  int64_t DefineNames(std::vector<model::NameDef> defs, std::vector<std::string>* errors = nullptr);
   // modify a name: renaming also updates the formulas that use it (like Excel)
   bool UpdateName(const std::string& old_name, int32_t old_scope, model::NameDef def, std::string* error = nullptr);
   const model::NameDef* FindName(std::string_view name, uint32_t current_sheet) const;  // sheet-level names first
@@ -998,6 +1003,9 @@ class Document : public formula::SheetResolver {
   // whole_target: the first row / column counts as changed too, as Excel's Change event Target is the range filled
   // (Ctrl+D on one row copies the row above, which isn't selected: false)
   void FillDown(uint32_t sheet, const Rect& rect, bool whole_target = true);
+  // a fill of whole rows (columns): the filled lines take the sizes, hidden states and outline levels of the source's,
+  // repeated (Excel 16, measured 2026-12-02: FillDown, FillUp, AutoFill with every type but Fill Without Formatting)
+  void FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b);
   void FillRight(uint32_t sheet, const Rect& rect, bool whole_target = true);
   // Fill Down (dir 0), Right (1), Up (2), Left (3): the first row (column; the last going up / left) over the others.
   // A rect past the sheet's end stops at it; a large one (whole columns, the whole sheet) is filled a column (row) at
@@ -1312,6 +1320,12 @@ class Document : public formula::SheetResolver {
   // cell took the value and showed General, and Python's write raised). Set around the format's write only
   bool entry_format = false;
   void EntryFormat(uint32_t sheet, uint32_t r, uint32_t c, const std::string& fmt);
+  // the widths a typed entry gave columns (sheet, column -> pixels): a column an entry widened widens again for a
+  // longer one, while one sized by hand since keeps its width (Excel 16, measured by keys 2026-12-13: 2026/12/25
+  // widened D to 9.73, then 1234567890 to 10.73 and 2026/12/25 13:45 to 15.27; YCGrid took the first widening for a
+  // width set by hand and showed ####)
+  std::map<std::pair<uint32_t, uint32_t>, std::set<int32_t>> typed_widths;  // (each width given: Undo goes back to one)
+  bool WidenedByTyping(uint32_t sheet, uint32_t c) const;
   void GrowDeferredTables();
   // The sheet's AutoFilter that is table `id`'s buttons follows the table, whose range was `was` (call it once the table
   // has its new range). Each place that resized a table had compared the filter with the old range only, and a filter
@@ -1326,7 +1340,10 @@ class Document : public formula::SheetResolver {
   void DropDeferredGrowth();  // what the cells of such a write noted one by one (NoteDeferredWrite says it at once)
   // Ctrl+Enter over cells that hold a table column's one data cell of the fill (D2 of A1:E2 over a table in A1:D6):
   // that cell is an entry of the column, whose formula may fill it as a calculated column, as one typed there does
-  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none)
+  // (Excel 16, measured by keys: =ROW() over A1:E2 or rows 1:2 fills D3:D6 and, grown, E3:E6; over 2:3 it fills none).
+  // A fill over every data row of a column makes the column its first row's formula, in a step of its own (Excel 16,
+  // measured by keys 2026-12-14, key_diff seed 8701: =A1*2 Ctrl+Entered over D2:D6 from D4 is =#REF!*2 in every row,
+  // and Ctrl+Z gives back =A1*2 in D4); several such columns are filled in the entry's own step (over C2:D6)
   void NoteCalculatedColumns(uint32_t sheet, const std::vector<Rect>& areas, uint32_t skip_r, uint32_t skip_c);
   void GrowTables(const std::vector<std::pair<uint32_t, Rect>>& writes);  // one step: each write's growth
   std::string audit_user;  // who the user changes of this window are logged as
@@ -1505,9 +1522,6 @@ class Document : public formula::SheetResolver {
   ClipLines LinesOf(uint32_t sheet, bool rows, uint32_t a, uint32_t b) const;
   // gives `lines` to the rows (columns) from `at` on: sizes, hidden and outline levels, and / or their formats
   void PutLines(uint32_t sheet, bool rows, uint32_t at, const ClipLines& lines, bool sizes, bool styles);
-  // a fill of whole rows (columns): the filled lines take the sizes, hidden states and outline levels of the source's,
-  // repeated (Excel 16, measured 2026-12-02: FillDown, FillUp, AutoFill with every type but Fill Without Formatting)
-  void FillLineSizes(uint32_t sheet, bool rows, uint32_t src0, uint32_t src1, uint32_t a, uint32_t b);
   static constexpr size_t kMaxSheetLinks = 65530;
   // the style ids of the cells in rect whose text has fonts of its own (before a format change, for RunsFollowFont)
   std::vector<std::pair<uint64_t, uint32_t>> RichStyleIds(uint32_t sheet, const Rect& rect) const;
@@ -1584,6 +1598,7 @@ class Document : public formula::SheetResolver {
 
  private:
   bool syncing_tables_ = false;
+  bool fill_as_typed_ = false;  // a calculated column filled after an entry: its copies are entries (GrowDeferredTables)
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste
   // asked the dependency index for every formula reading the column, a million times over 40,000 rows (finder f21-6)
@@ -1596,6 +1611,7 @@ class Document : public formula::SheetResolver {
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row
   std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_;  // and its formulas that may fill a table column
+  std::vector<std::pair<uint32_t, core::CellPos>> deferred_calc_whole_;  // the first rows of table columns it wrote whole
   const std::vector<Rect>* growth_written_ = nullptr;  // GrowDeferredTables: every cell its write wrote, on that sheet
   // header cells a table grew over to the right and the style its header row shares, which each takes once
   // SyncTableHeaders made it text: {sheet, r, c, style}
@@ -1723,6 +1739,7 @@ class Document : public formula::SheetResolver {
   bool SpillBlocked(uint64_t key, const Rect& t, const Rect* own) const;
   void RecheckBlockedSpills();  // before a calculation: #SPILL! anchors whose range is free now are calculated again
   void MeetSpillCycle(uint64_t anchor, const Rect& spill);  // a spill that reaches back to its anchor: a cycle
+  void MeetSpillReaders(uint64_t reader, uint32_t sheet, const Rect& rect);  // a formula entered over a spill
   bool ReadsThroughNames(uint64_t key) const;  // its formula reads cells no index holds (a name, OFFSET, INDIRECT)
   void SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>>& reads);  // its index: its references + reads
   void TakeSpillsUnder(uint32_t sheet, const Rect& rect);  // a table gets these cells: the spills over them give them up
@@ -1789,6 +1806,12 @@ class Document : public formula::SheetResolver {
   // D5 =B5*C5, D6 =SUM(D2:D5); 12.5 typed in D3 leaves D6 at 220). BeginCycles blocks those not calculated again
   std::vector<uint64_t> cycle_readers_;
   std::vector<uint64_t> cycle_aborted_, cycle_members_;
+  // where each cycle met ends in cycle_members_: cycles met apart are settled apart (two arrays each reading its own
+  // spill, on two sheets, were taken for two arrays reading each other and neither stayed circular)
+  std::vector<size_t> cycle_member_ends_;
+  // arrays reading their own cells settled in one calculation (SettleArrayReadingItself), past which they are cycles
+  static constexpr uint32_t kMaxSettleTries = 512;
+  uint32_t settle_tries_ = 0;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an
   // edit, F9 or a full calculation (Excel keeps them dirty), MaxIterations rounds each time
@@ -1817,7 +1840,8 @@ class Document : public formula::SheetResolver {
   // several arrays entered with Ctrl+Shift+Enter that read each other's cells (and nothing else of the cycle): their
   // values settled together, each read of the others' cells waiting until that value is set (doc_fuzz --xlsx seed
   // 24002581569: B3 {=A1:B3*2} and A2:A4 {=A1:B3*2} met as a cycle in one order of calculation, not in another)
-  bool SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for = nullptr);
+  // (settled_part: when the rest stay a cycle, the formulas whose every value settled are stored and listed there)
+  bool SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for = nullptr, std::vector<uint64_t>* settled_part = nullptr);
   void RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula);  // RecalcSheet / RecalcRange
   std::unordered_map<uint64_t, uint32_t> pending_tiles_;  // tile key -> number of pending cells
   // (sheet << 32 | column) -> number of pending cells: a range of a column beside pending ones in the same tiles

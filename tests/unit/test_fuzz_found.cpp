@@ -698,6 +698,49 @@ TEST_CASE("a range read up to an error before its own cell is no circular refere
     CHECK(t.T("A1") == "0");
     CHECK(t.N("D1") == 58);
   }
+  SECTION("an error before the cell through which the range would close a cycle") {
+    // key_diff seed 9301, measured by keys in Excel 16: B5 =SUM(D:D) with D5 =B5*C5 and D3 #VALUE! shows #VALUE! and so
+    // does D5; YCGrid met D5 waiting, calculated it, found B5 and showed a circular reference (0, D5 kept 190)
+    REQUIRE(t.Set("B2", "10"));
+    REQUIRE(t.Set("C2", "1.5"));
+    REQUIRE(t.Set("C3", "x"));
+    REQUIRE(t.Set("B5", "40"));
+    REQUIRE(t.Set("C5", "4.75"));
+    REQUIRE(t.Set("D2", "=B2*C2"));
+    REQUIRE(t.Set("D3", "=B3*C3"));
+    REQUIRE(t.Set("D5", "=B5*C5"));
+    t.d.Recalc();
+    CHECK(t.N("D5") == 190);
+    REQUIRE(t.Set("B5", "=SUM(D:D)"));
+    t.d.Recalc();
+    CHECK(t.T("B5") == "#VALUE!");
+    CHECK(t.T("D5") == "#VALUE!");
+    // the error gone, B5 reads D5: a circular reference, whose cells keep what they show (Excel 16)
+    REQUIRE(t.Set("C3", "2"));
+    t.d.Recalc();
+    CHECK(t.T("D3") == "0");
+    CHECK(t.T("B5") == "#VALUE!");
+    CHECK(t.T("D5") == "#VALUE!");
+  }
+  SECTION("a range that reaches the cycle's cell with no error before it is still a cycle") {
+    // key fixture case 6996 (Excel 16, measured by keys): {=A1:A4*2} in D1:D4, A1 =SUM(A:A), then =SUM(B:D) typed in A2,
+    // which D2 reads, shows 0; the reading in order (ordered_waits) calculated it to 57
+    REQUIRE(t.Set("A3", "5"));
+    REQUIRE(t.Set("A4", "7"));
+    REQUIRE(t.Set("B1", "7"));
+    REQUIRE(t.Set("B2", "4"));
+    REQUIRE(t.Set("B3", "6"));
+    REQUIRE(t.Set("B4", "8"));
+    REQUIRE(t.Set("A1", "1"));
+    REQUIRE(t.Set("A2", "3"));
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A1", "=SUM(A:A)"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A2", "=SUM(B:D)"));
+    t.d.Recalc();
+    CHECK(t.T("A2") == "0");
+  }
 }
 
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
@@ -1090,7 +1133,7 @@ TEST_CASE("doc_fuzz seed 88001420: a reference to a deleted sheet moves with its
 
 TEST_CASE("doc_fuzz seed 10503625: an array spilling into cells its own inputs read is a circular reference, found in every order") {
   // Excel 16, measured: =Rate*2 (Rate relative, E8:F8 from A2) with =OFFSET(A1,1,1) in E8 reading B2 reports the
-  // circular reference (and spills 0, 0 over A2:B2, where YCGrid shows the typed formula's 0 alone: excel-parity-backlog)
+  // circular reference and spills 0, 0 over A2:B2 (its own spill read as empty: calc_fuzz seed 6580)
   for (const char* f : {"=Rate*2", "=E8:F8*2"}) {
     INFO(f);
     yctest::Doc t;
@@ -1103,6 +1146,119 @@ TEST_CASE("doc_fuzz seed 10503625: an array spilling into cells its own inputs r
     REQUIRE(t.Set("A2", f, data));
     CHECK_FALSE(t.d.circular_cells.empty());
     CHECK(t.N("A2", data) == 0);
+    CHECK(t.V("B2", data).IsNumber());
+    CHECK(t.N("B2", data) == 0);
+  }
+}
+
+TEST_CASE("calc_fuzz seed 6580: an array that reads its own spill range spills it as empty and is the circular reference") {
+  // Excel 16 (measured 2026-12-16, 26 in C30 and 17 in H30): an array in C28 that reads its own spill range C28:H28
+  // reports the circular reference at C28 and spills what reading the range as empty gives; later changes and a full
+  // calculation leave the spill alone; entered again it is worked out the same way. One that never reads the range
+  // (an XLOOKUP searching up from the last row, which meets H30 first) is no cycle
+  auto start = [](yctest::Doc& t) {
+    REQUIRE(t.Set("C30", "26"));
+    REQUIRE(t.Set("H30", "17"));
+  };
+  for (const char* f : {"=IFERROR(XLOOKUP(17,H:H,C:H),0)", "=XLOOKUP(17,H:H,C:H)", "=XLOOKUP(17,H1:H40,C1:H40)", "=C30:H30+COUNT(D28)"}) {
+    INFO(f);
+    yctest::Doc t;
+    start(t);
+    REQUIRE(t.Set("C28", f));
+    t.d.Recalc();
+    CHECK(t.N("C28") == 26);
+    CHECK(t.N("D28") == 0);
+    CHECK(t.N("H28") == 17);
+    CHECK_FALSE(t.d.circular_cells.empty());
+  }
+  {
+    // one that reads its own cell waits for itself and shows 0, as a formula of one value does (Excel 16, measured by
+    // keys: =A1:A2 typed in A1, key_diff case 7931; =A2:A5&"x" typed in A5 under three fruits, basics rand3_003)
+    yctest::Doc t;
+    REQUIRE(t.Set("A2", "Apple"));
+    REQUIRE(t.Set("A3", "Pear"));
+    REQUIRE(t.Set("A1", "=A1:A2"));
+    REQUIRE(t.Set("A5", "=A2:A5&\"x\""));
+    t.d.Recalc();
+    CHECK(t.N("A1") == 0);
+    CHECK(t.N("A5") == 0);
+    CHECK(t.V("A6").IsEmpty());
+    CHECK(t.d.circular_cells.size() == 2);
+  }
+  {
+    yctest::Doc t;
+    start(t);
+    REQUIRE(t.Set("C28", "=XLOOKUP(17,H:H,C:H,0,0,-1)"));
+    t.d.Recalc();
+    CHECK(t.N("C28") == 26);
+    CHECK(t.N("H28") == 17);
+    CHECK(t.d.circular_cells.empty());
+  }
+  {
+    // with its range blocked it shows #SPILL! and is the circular reference all the same (Excel 16, measured)
+    yctest::Doc b;
+    start(b);
+    REQUIRE(b.Set("H28", "100"));
+    REQUIRE(b.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+    b.d.Recalc();
+    CHECK(b.V("C28").IsError());
+    REQUIRE(b.d.circular_cells.size() == 1);
+    CHECK(b.d.circular_cells.front() == yc::engine::Key(b.sheet(), 27, 2));
+  }
+  yctest::Doc t;
+  start(t);
+  REQUIRE(t.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  CHECK_FALSE(t.d.circular_cells.empty());
+  REQUIRE(t.Set("H30", "20"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  t.d.RecalcAll();
+  CHECK(t.N("C28") == 18);
+  CHECK(t.N("H28") == 23);
+  REQUIRE(t.Set("C28", "=SUM(H:H)+SEQUENCE(1,6)"));
+  t.d.Recalc();
+  CHECK(t.N("C28") == 21);
+  CHECK(t.N("H28") == 26);
+  CHECK_FALSE(t.d.circular_cells.empty());
+}
+
+TEST_CASE("calc_fuzz seed 6580: an array that reads its own spill range stays the circular reference when lines are inserted") {
+  // Excel 16 (measured 2026-12-16): 26 in C30, 17 in G30, =IFERROR(XLOOKUP(17,G:G,C:G),0) in C28 spills 26, 0, 0, 0,
+  // 17 and is the circular reference; rows inserted below it or above it and a column inserted inside it keep the
+  // spill (C28:H28 with the column) and the circular reference at the formula's new place
+  struct Case {
+    const char* what;
+    bool rows;
+    uint32_t at;
+    const char* cell;
+    const char* last;
+  };
+  for (const Case& k : {Case{"row 40", true, 39, "C28", "G28"}, Case{"row 2", true, 1, "C29", "G29"}, Case{"column D", false, 3, "C28", "H28"},
+                        Case{"column M", false, 12, "C28", "G28"}}) {
+    INFO(k.what);
+    yctest::Doc t;
+    // (another sheet holds one too: the cycles of every sheet are found again after a shift, macro_diff's run)
+    for (const uint32_t at : {t.sheet(), t.d.AddSheet("Other")}) {
+      REQUIRE(t.Set("C30", "26", at));
+      REQUIRE(t.Set("G30", "17", at));
+      REQUIRE(t.Set("C28", "=IFERROR(XLOOKUP(17,G:G,C:G),0)", at));
+      t.d.Recalc();
+    }
+    const uint32_t sh = t.d.wb().sheets[1]->id;
+    REQUIRE(t.N("G28", sh) == 17);
+    REQUIRE(t.d.circular_cells.size() == 2);
+    if (k.rows) t.d.InsertRows(sh, k.at, 1);
+    else t.d.InsertCols(sh, k.at, 1);
+    t.d.Recalc();
+    CHECK(t.N(k.cell, sh) == 26);
+    CHECK(t.N(k.last, sh) == 17);
+    CHECK(t.d.circular_cells.size() == 2);
+    const uint64_t at = yc::engine::Key(sh, yctest::Doc::P(k.cell).row, yctest::Doc::P(k.cell).col);
+    CHECK(std::find(t.d.circular_cells.begin(), t.d.circular_cells.end(), at) != t.d.circular_cells.end());
   }
 }
 
@@ -2562,4 +2718,116 @@ TEST_CASE("feature walk f6-15: MAP pairs its arrays by position, #N/A where one 
   CHECK(t.N("E9") == 3);
   CHECK(t.T("F9") == "#N/A");  // not called: no "x"
   CHECK(t.N("K1") == 6);
+}
+
+TEST_CASE("a cell reference called as a function is #REF!, a name past the sheet #NAME? (key_diff seed 10801)") {
+  // Excel 16, measured through Range.Formula 2026-12-15: =ROW3() and =A1() are #REF! (a cell called as a LAMBDA is),
+  // =B2(1) too, =XFE1() past the last column and =FOO() #NAME?, =LOG10(100) 2; the text stays as typed
+  yctest::Doc t;
+  REQUIRE(t.Set("C3", "=ROW3()"));
+  CHECK(t.T("C3") == "#REF!");
+  CHECK(t.F("C3") == "=ROW3()");
+  REQUIRE(t.Set("C4", "=A1()"));
+  CHECK(t.T("C4") == "#REF!");
+  REQUIRE(t.Set("C5", "=B2(1)"));
+  CHECK(t.T("C5") == "#REF!");
+  REQUIRE(t.Set("C6", "=XFE1()"));
+  CHECK(t.T("C6") == "#NAME?");
+  REQUIRE(t.Set("C7", "=LOG10(100)"));
+  CHECK(t.T("C7") == "2");
+  REQUIRE(t.Set("C8", "=FOO()"));
+  CHECK(t.T("C8") == "#NAME?");
+}
+
+TEST_CASE("doc_fuzz rounds 2402217 to 2402331: a dynamic array read back by a cell it reads is one circular reference, and Undo keeps its spill") {
+  // Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =IF(A1>2,C1,D2) or =D2+1 in A2 is a circular reference
+  // at D1 in any order (CircularReference); YCGrid finds it only when A2 came first, reads the values one by one, and
+  // Undo of a step that calculates everything (precision as displayed, a sheet moved, copied or deleted) leaves the
+  // array without its spill (fixed 2026-12-16: a dynamic array settles all at once, and spills as the cells show)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  auto step = [&](auto&& fn) {
+    t.d.Begin("s");
+    fn();
+    t.d.Commit();
+    t.d.Recalc();
+    t.d.TakeChanges();
+  };
+  step([&] { t.d.SetInput(sh, 0, 3, "=TRANSPOSE(A1:B2)"); });  // D1
+  step([&] { t.d.SetInput(sh, 1, 0, "=IF(A1>2,C1,D2)"); });    // A2
+  const std::string e1 = t.T("E1");
+  step([&] { t.d.SetPrecisionAsDisplayed(true); });
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.T("E1") == e1);
+}
+
+
+TEST_CASE("A dynamic array read back by a cell it reads is circular in either order of entry, as Excel 16 shows it") {
+  // Excel 16, measured 2026-12-15 (B1 5, B2 7): =TRANSPOSE(A1:B2) in D1, then =D2+1 in A2: A2 shows 0 (entered, it
+  // closes the cycle), the array 0, 0, 5, 7; the other way round A2 keeps 1 and the array, entered last, spills 0, 1,
+  // 5, 7 as the cells show. Both are a circular reference at D1
+  for (int order = 0; order < 2; ++order) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.Set("B1", "5");
+    t.Set("B2", "7");
+    auto step = [&](uint32_t r, uint32_t c, const char* f) {
+      t.d.Begin("s");
+      t.d.SetInput(sh, r, c, f);
+      t.d.Commit();
+      t.d.Recalc();
+      t.d.TakeChanges();
+    };
+    if (order == 0) {
+      step(0, 3, "=TRANSPOSE(A1:B2)");
+      step(1, 0, "=D2+1");
+    } else {
+      step(1, 0, "=D2+1");
+      step(0, 3, "=TRANSPOSE(A1:B2)");
+    }
+    CHECK_FALSE(t.d.circular_cells.empty());
+    CHECK(t.T("A2") == (order == 0 ? "0" : "1"));
+    CHECK(t.T("D1") == "0");
+    CHECK(t.T("E1") == (order == 0 ? "0" : "1"));
+    CHECK(t.T("D2") == "5");
+    CHECK(t.T("E2") == "7");
+  }
+}
+
+TEST_CASE("doc_fuzz seed 24024800198: a row's format pushed past the last row by inserted rows goes") {
+  // a double bottom border over the whole sheet gives the last row a format of its own; two rows inserted pushed it
+  // past the sheet, the used range ran past the last row and a save and an open grew the sheet to two million rows.
+  // Excel drops the formats inserted rows push off the sheet
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("D10", "x"));
+  t.d.Begin("b");
+  t.d.SetBorders(sh, Rect{0, 0, yc::core::kDefaultRows - 1, yc::core::kMaxCols - 1}, yc::engine::BorderPreset::DoubleBottom);
+  t.d.Commit();
+  REQUIRE_FALSE(t.d.S(sh)->row_styles->empty());
+  t.d.Begin("i");
+  t.d.InsertRows(sh, 1, 2);
+  t.d.Commit();
+  const auto* s = t.d.S(sh);
+  CHECK(s->row_limit == yc::core::kDefaultRows);
+  CHECK((s->row_styles->empty() || s->row_styles->rbegin()->first < s->row_limit));
+  CHECK((!s->has_used || s->used.r1 < s->row_limit));
+  CHECK(t.V("D12").str() == "x");
+  const yc::model::Workbook copy = t.d.wb();
+  yc::io::LoadResult lr = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(copy, yc::io::SaveOptions{}));
+  REQUIRE(lr.ok);
+  CHECK(lr.wb.sheets[0]->row_limit == yc::core::kDefaultRows);
+}
+
+TEST_CASE("doc_fuzz seed 24027332673: a number in parentheses before #REF! reads back as the formula written") {
+  // the writer puts the left side of 21:#REF! in parentheses (a bare text before a reference with !), and the parser
+  // took them for the formula's: one text, two formulas, until a save and an open made them one
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=(21):#REF!*2"));
+  REQUIRE(t.Set("A2", "=21:#REF!*2"));
+  CHECK(t.F("A1") == "=(21):#REF!*2");
+  CHECK(t.F("A2") == "=(21):#REF!*2");
+  CHECK(t.d.S(sh)->GetFormula(0, 0) == t.d.S(sh)->GetFormula(1, 0));
 }

@@ -971,7 +971,7 @@ EV Evaluator::EvalNode(const Node& n) {
     }
     case NK::Call: {
       const EV callee = Eval(n.kids[0]);
-      if (callee.k != EV::K::Lambda) return EV::Err(Err::Value);
+      if (callee.k != EV::K::Lambda) return EV::Err(n.kids[0].kind == NK::Ref ? Err::Ref : Err::Value);  // (a cell called: #REF!)
       std::vector<EV> args;
       std::vector<char> omitted;
       for (size_t i = 1; i < n.kids.size(); ++i) {

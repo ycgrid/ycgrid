@@ -286,8 +286,35 @@ void SyncCommandState(AppState& s) {
         "FillColor", "FontColor", "FontSizeIncrease", "FontSizeDecrease", "WrapText", "IndentDecrease", "IndentIncrease", "AlignLeft",
         "AlignCenter", "AlignRight", "AlignTop", "AlignMiddle", "AlignBottom", "NumberFormat", "AccountingFormat", "CurrencyFormat",
         "PercentStyle", "CommaStyle", "GeneralFormat", "NumberStyle", "TimeFormat", "DateFormat", "ScientificFormat", "DecimalIncrease",
-        "DecimalDecrease", "ClearFormats", "ClearAll", "FormatCellsDialog", "FormatPainter"};
+        "DecimalDecrease", "ClearFormats", "FormatCellsDialog", "ConditionalFormatting", "InsertSymbol", "CellStyles",
+        "FormatCellsNumberDialog"};
     for (const char* id : kCellFormat) enable(id, !pr || pr->format_cells);
+    if (pr) {
+      // what else a protected sheet grays, measured through GetEnabledMso 2026-12-14 under each permission and with the
+      // selection locked and unlocked: Format Painter stays (it was grayed with the formats), Clear All follows the active
+      // cell's lock (it followed Format Cells), Link follows Insert Hyperlinks and the lock, the Insert tab's objects and
+      // comments follow Edit Objects, and these are grayed whatever is allowed
+      static const char* const kNever[] = {
+          "InsertTable", "FormatAsTable", "DataValidation", "RemoveDuplicates", "Subtotal", "DefineName", "AutoSum", "InsertSlicer",
+          "GroupOutline", "UngroupOutline", "TracePrecedents", "TraceDependents", "TraceError", "ErrorChecking", "SheetBackground",
+          "DataTableDialog", "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline", "InsertCells",
+          "DeleteCells", "Spelling"};
+      for (const char* id : kNever) gray(id);
+      const model::Style& act = s.snap->wb.styles->Get(psh->GetStyle(s.FocusView().sel.act_r, s.FocusView().sel.act_c));
+      if (act.locked) gray("ClearAll");
+      if (act.locked || !pr->insert_hyperlinks) gray("InsertHyperlink");
+      if (!pr->objects) {
+        for (const char* id : {"InsertPicture", "InsertShapesMenu", "RecommendedCharts", "InsertChartDialog", "InsertWordArtMenu"}) gray(id);
+        for (const auto& c : Commands().all()) {
+          if (c->enabled && (c->id.rfind("InsertChart", 0) == 0 || c->id.rfind("InsertShape", 0) == 0)) gray(c->id.c_str());
+        }
+      }
+      if (!pr->format_cells) {
+        for (const auto& c : Commands().all()) {
+          if (c->enabled && c->id.rfind("Cf", 0) == 0) gray(c->id.c_str());
+        }
+      }
+    }
     for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "ToggleFilter"}) enable(id, !pr);
     // a table holds no merged cells: Excel grays the merge buttons when the selection is in one, Unmerge Cells too
     // (measured 2026-12-07 through ExecuteMso, data_diff seed 921)
@@ -296,6 +323,9 @@ void SyncCommandState(AppState& s) {
       const bool in_table = std::any_of(psh->tables->begin(), psh->tables->end(), [&](const model::Table& t) { return t.range.Intersects(sel); });
       if (in_table) {
         for (const char* id : {"MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells"}) gray(id);
+        // and a table in a table, Subtotal, Data Table and the outline's settings (GetEnabledMso with a table's cell
+        // selected, measured 2026-12-14)
+        for (const char* id : {"InsertTable", "Subtotal", "DataTableDialog", "OutlineSettings", "ClearOutline"}) gray(id);
       }
     }
     for (const char* id : {"ColumnWidth", "AutoFitColumns", "HideColumns", "UnhideColumns", "DefaultWidth"}) enable(id, !pr || pr->format_columns);
@@ -303,10 +333,10 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"RowHeight", "AutoFitRows", "HideRows", "UnhideRows"}) enable(id, !pr || pr->format_rows);
     enable("InsertRows", !pr || pr->insert_rows);
     enable("InsertColumns", !pr || pr->insert_columns);
-    enable("InsertCells", !pr || pr->insert_rows || pr->insert_columns);
+    enable("InsertCells", !pr);
     enable("DeleteRows", !pr || pr->delete_rows);
     enable("DeleteColumns", !pr || pr->delete_columns);
-    enable("DeleteCells", !pr || pr->delete_rows || pr->delete_columns);
+    enable("DeleteCells", !pr);
     // whole rows selected gray Insert / Delete Sheet Columns, whole columns Insert / Delete Sheet Rows, the whole sheet
     // all four (Excel 16, measured through ExecuteMso 2026-12-05 over 2:3, 2:2,4:4, 2:1048576, B:C, B:B,D:D, A:XFD and
     // the whole sheet, data_diff seed 910): Delete Sheet Columns over rows 2:3 emptied the whole sheet
@@ -335,6 +365,17 @@ void SyncCommandState(AppState& s) {
           gray("HideDetail");
         }
         if (!fs->page_setup->has_area) gray("AddToPrintArea");
+        // the sheet's AutoFilter filtering (a criterion set): Insert Cells is grayed for cells anywhere on the sheet, not
+        // for whole rows or columns (Excel 16, measured through GetEnabledMso 2026-12-14, scripts/enabled_diff.py)
+        const auto& af = *fs->autofilter;
+        const bool filtering = af.on && (!af.hidden.empty() || std::any_of(af.columns.begin(), af.columns.end(), [](const model::FilterColumn& c) { return c.kind != 0; }));
+        if (filtering && mode == render::SelectMode::Cells) gray("InsertCells");
+        // the active cell in a PivotTable report: Filter, Advanced Filter, Table, Remove Duplicates, Subtotal and Link are
+        // grayed (Excel 16, measured through GetEnabledMso 2026-12-14, scripts/enabled_diff.py)
+        const render::Selection& psel = s.FocusView().sel;
+        if (std::any_of(fs->pivots->begin(), fs->pivots->end(), [&](const model::PivotTable& p) { return p.has_output && p.output.Contains(psel.act_r, psel.act_c); })) {
+          for (const char* id : {"ToggleFilter", "AdvancedFilter", "InsertTable", "RemoveDuplicates", "Subtotal", "InsertHyperlink"}) gray(id);
+        }
       }
       // cells of a table among several areas: Insert Sheet Columns is refused (Excel 16, measured 2026-12-10 through
       // ExecuteMso: B2,D4 of a table in A1:D6; one cell, or B2,D4 of a plain list, insert; feature walk f4-13 put two
@@ -363,6 +404,29 @@ void SyncCommandState(AppState& s) {
     for (const char* id : {"InsertTableRowsAbove", "InsertTableColumnsLeft", "DeleteTableRows", "DeleteTableColumns"}) enable(id, sel_table);
     for (const char* id : {"SortAscending", "SortDescending", "CustomSort", "SortCellColorTop", "SortFontColorTop", "SortIconTop"}) enable(id, !pr || pr->sort);
     for (const char* id : {"NewComment", "InsertComment"}) enable(id, !pr || pr->objects);
+    // a chart or a shape selected: what acts on cells is grayed (Excel 16, measured through GetEnabledMso 2026-12-14 with
+    // ChartObjects(1).Select and Shapes(1).Select, scripts/enabled_diff.py); a chart grays a few more (names, What-If,
+    // the print area and titles, Freeze Panes, Show Formulas, Go To Special, Center), a shape keeps its text's alignment
+    if (ObjectSelected(s)) {
+      static const char* const kCellsOnly[] = {
+          "SortAscending", "SortDescending", "CustomSort", "ToggleFilter", "AdvancedFilter", "InsertTable", "FormatAsTable",
+          "ConditionalFormatting", "DataValidation", "MergeCenter", "MergeAcross", "MergeCells", "UnmergeCells", "RemoveDuplicates",
+          "Subtotal", "GroupOutline", "UngroupOutline", "OutlineSettings", "ClearOutline", "NewComment", "InsertFunction", "AutoSum",
+          "FillUp", "FillLeft", "ClearFormats", "ScenarioManager", "DataTableDialog", "TracePrecedents", "TraceDependents", "TraceError",
+          "ErrorChecking", "WrapText", "PercentStyle", "CellStyles", "FormatCellsNumberDialog", "FormatCellsDialog", "InsertCells",
+          "DeleteCells", "RowHeight", "ColumnWidth", "Find", "Replace"};
+      static const char* const kChartAlso[] = {"DefineName", "NameManager", "WhatIfMenu", "GoalSeek", "PrintAreaMenu", "ShowFormulas",
+                                               "FreezePanes", "GoToSpecial", "PrintTitles", "AlignCenter", "CircleInvalidData",
+                                               "ClearValidationCircles"};
+      for (const char* id : kCellsOnly) gray(id);
+      for (const auto& c : Commands().all()) {
+        if (c->enabled && (c->id.rfind("Cf", 0) == 0 || c->id.rfind("Sort", 0) == 0)) gray(c->id.c_str());
+      }
+      const auto ids = SelectedObjectIds();
+      if (std::any_of(ids.begin(), ids.end(), [](const auto& o) { return o.first == 2; })) {
+        for (const char* id : kChartAlso) gray(id);
+      }
+    }
     // several areas: Excel 16 grays Format as Table, Table and Link (measured through GetEnabledMso 2026-11-29 over
     // A1:B2,D4:E5 and A1:B2,A4:B5), so Ctrl+T and Ctrl+K do nothing; they opened their dialogs for the active area
     if (s.FocusView().sel.areas.size() > 1) {
@@ -380,7 +444,9 @@ void SyncCommandState(AppState& s) {
         "InsertWordArtMenu", "DataValidation", "RemoveDuplicates", "WhatIfMenu", "GoalSeek", "ScenarioManager", "DataTableDialog",
         "GroupOutline", "UngroupOutline", "Subtotal", "TracePrecedents", "TraceDependents", "ErrorChecking", "TraceError",
         "NewComment", "InsertComment", "ProtectSheet", "PrintAreaMenu", "SetPrintArea", "ClearPrintArea", "AddToPrintArea",
-        "SheetBackground", "SelectionPane", "PasteLink"};
+        "SheetBackground", "SelectionPane", "PasteLink",
+        // (and, measured again 2026-12-14: Circle Invalid Data, Clear Validation Circles, Outline Settings, Clear Outline)
+        "CircleInvalidData", "ClearValidationCircles", "OutlineSettings", "ClearOutline"};
     static const char* const kFamilies[] = {"Cf", "Sort", "FilterBySelected", "InsertChart", "InsertSpark", "InsertShape"};
     for (const auto& c : Commands().all()) {
       if (!c->enabled) continue;
@@ -482,6 +548,22 @@ void SyncCommandState(AppState& s) {
   set("ViewPageBreakPreview", v.page_view == 1);
   set("ViewPageLayout", v.page_view == 2);
   SyncProtectCommands(s);
+  // every check box of the ribbon tells its command whether it is ticked: Headings and Formula Bar read unticked in
+  // ui.commands() (and on the Quick Access Toolbar, which draws the command) while the ribbon showed them ticked
+  for (const auto& tab : ui::ribbon::Tabs()) {
+    for (const auto& g : tab.groups) {
+      for (const auto& b : g.blocks) {
+        auto tick = [](const ui::ribbon::Item& it) {
+          if (it.kind != ui::ribbon::ItemKind::Check || !it.check) return;
+          if (auto* c = Commands().Find(it.cmd)) c->pressed = *it.check;
+        };
+        for (const auto& it : b.items) tick(it);
+        for (const auto& row : b.rows) {
+          for (const auto& it : row) tick(it);
+        }
+      }
+    }
+  }
 }
 
 // Ctrl+Y and F4: Redo when an Undo left something to redo, otherwise Repeat (Excel 16, measured: Ctrl+Shift+4, Ctrl+Z,
@@ -540,9 +622,16 @@ std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState
   now.act_r = sel.act_r;
   now.act_c = sel.act_c;
   now.mode = static_cast<uint8_t>(sel.mode);
-  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured)
+  // an entry a click on another cell ended: its step selects what was selected when it started (Excel 16, measured);
+  // a click on a row's or column's header too, though the line holds the edited cell (7 in D4, a click on row 4's
+  // header, Ctrl+Z selects D4 again, measured by keys 2026-12-15, key_diff seed 12401)
   const auto& e = s.edit;
-  if (e.active && s.edit_selection && (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }))) {
+  const auto changed = [&] {
+    const auto& was = *s.edit_selection;
+    return was.sheet != s.focus_sheet || was.areas != sel.areas || was.act_r != sel.act_r || was.act_c != sel.act_c;
+  };
+  if (e.active && s.edit_selection &&
+      (e.sheet != s.focus_sheet || std::none_of(sel.areas.begin(), sel.areas.end(), [&](const Rect& a) { return a.Contains(e.r, e.c); }) || changed())) {
     return s.edit_selection;
   }
   if (!last || !(*last == now)) last = std::make_shared<const engine::Document::StepSelection>(std::move(now));
@@ -1166,16 +1255,25 @@ void RegisterCommands(AppState& s) {
   // every area of the selection (Ctrl+selected rows too); Unhide shows the hidden ones inside the selection
   // every row (column) hidden, by whole columns (rows) selected: the selection is the active cell, as Excel leaves it
   // (measured by keys 2026-12-05: Ctrl+9 over A:C with C2 active selects C2; key_diff seeds 7905, 7908)
+  // hiding the lines leaves none shown: the selection becomes the active cell (Excel 16, measured by keys). Every area
+  // together counts, with the lines already hidden between them: 4:1048576,H2:XFD3,A2:E3,1:1 with Ctrl+9 is A1
+  // (key_diff seed 12301), where one area of every line was asked
   auto collapse_if_all = [&s](const std::vector<Rect>& areas, bool rows) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    for (const Rect& r : areas) {
-      if (rows ? (r.r0 == 0 && r.r1 >= sh->row_limit - 1) : (r.c0 == 0 && r.c1 >= sh->col_limit - 1)) {
-        auto& v = s.FocusView();
-        render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
-        return;
-      }
+    const int64_t limit = rows ? sh->row_limit : sh->col_limit;
+    const model::DimIndex& dims = rows ? *sh->rows : *sh->cols;
+    std::vector<std::pair<int64_t, int64_t>> spans;
+    for (const Rect& r : areas) spans.emplace_back(rows ? r.r0 : r.c0, std::min<int64_t>(rows ? r.r1 : r.c1, limit - 1));
+    std::sort(spans.begin(), spans.end());
+    int64_t next = 0;  // the first line not known to end hidden
+    for (const auto& [a, b] : spans) {
+      if (a > next && dims.NextVisible(next, +1, limit) >= 0 && dims.NextVisible(next, +1, limit) < a) return;  // a shown line between
+      next = std::max(next, b + 1);
     }
+    if (next < limit && dims.NextVisible(next, +1, limit) >= 0) return;
+    auto& v = s.FocusView();
+    render::SelectCell(v, v.sel.act_r, v.sel.act_c, false);
   };
   add(Make("HideRows", TR("Hide Rows"), nullptr, "Ctrl+9")).execute = [&s, collapse_if_all](Command&) {
     const auto areas = SelAreas(s);

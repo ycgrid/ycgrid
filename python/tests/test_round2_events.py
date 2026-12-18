@@ -324,7 +324,11 @@ class EventsTest(unittest.TestCase):
         ws.Hyperlinks.Add(ws.Range("B10"), "", SubAddress="Sheet1!H20", TextToDisplay="go")
         self.keys("w:2")
         self.clear()
-        self.keys("A:B10|w:6")  # one click follows a link (Excel)
+        from yc import ui
+
+        r = ui.cell_rect("B10")
+        x, y = int(r[0]) + 6, int((r[1] + r[3]) / 2)
+        self.keys(f"m:{x},{y}|w:3|c:{x},{y}|w:6")  # one click on its text follows a link (Excel)
         got = self.wait_for("FollowHyperlink|$B$10|Sheet1!H20")
         self.assertIn("SheetFollowHyperlink|Sheet1|$B$10", got)
         self.assertEqual(self.ui_state()["active_cell"], "H20")

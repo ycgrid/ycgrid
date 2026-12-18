@@ -193,10 +193,13 @@ std::string CellsDump(const model::Workbook& wb) {
       }
       // what the copy keeps of the format a cell shows (its own, its row's or its column's)
       const model::Style& st = engine::StyleOf(wb, s, r, c);
+      // a theme color as the color it is: an .xlsx copy writes it as that RGB (it carries no theme part), so a table's
+      // look pasted outside it compared fe040000 with ff4472c4 once the table had gone (random round 2402190)
+      auto shown = [&](uint32_t col) { return model::IsThemeColor(col) ? model::ResolveColor(col, *wb.theme) : col; };
       char fmt[160];
       std::snprintf(fmt, sizeof(fmt), "%s%s%s%s h%d v%d fill %08x color %08x border %d%d%d%d",
                     st.bold ? "b" : "", st.italic ? "i" : "", st.strike ? "s" : "", st.wrap ? "w" : "",
-                    static_cast<int>(st.halign), static_cast<int>(st.valign), st.fill_color, st.font_color,
+                    static_cast<int>(st.halign), static_cast<int>(st.valign), shown(st.fill_color), shown(st.font_color),
                     static_cast<int>(st.border[model::kLeft].style), static_cast<int>(st.border[model::kTop].style),
                     static_cast<int>(st.border[model::kRight].style), static_cast<int>(st.border[model::kBottom].style));
       out += "  " + yc::core::CellA1(r, c) + "\t" + input + "\t" + val + "\t[" + wb.styles->NumberFormat(st) + "] " + fmt + "\n";
@@ -903,8 +906,10 @@ struct Fuzz {
           if (had != got) {
             if (g_verbose) {
               std::printf("--- before the Excel copy:\n%s--- the copy opened:\n%s---\n", had.c_str(), got.c_str());
-              std::ofstream("doc_fuzz_copy.xlsx", std::ios::binary).write(xbytes.data(), static_cast<std::streamsize>(xbytes.size()));
-              std::printf("(the copy: doc_fuzz_copy.xlsx)\n");
+              // (in the temporary folder: written where the replay ran, the repository's root, it was committed once)
+              const std::string copy = (std::filesystem::temp_directory_path() / "doc_fuzz_copy.xlsx").string();
+              std::ofstream(copy, std::ios::binary).write(xbytes.data(), static_cast<std::streamsize>(xbytes.size()));
+              std::printf("(the copy: %s)\n", copy.c_str());
               PrintFormulaKeys();
             }
             return Fail("saved as an Excel copy and opened, the cells differ:\n    " + Diff(had, got));

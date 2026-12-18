@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
+#include "engine/navigate.h"
 #include "engine/rule_eval.h"
 #include "test_helpers.h"
 
@@ -201,6 +202,34 @@ TEST_CASE("Basics fill: times step by hours, dates repeat when they aren't a ser
       {"Jan 1 9:00, Jan 2 12:00", {"45292.375", "45293.5"}, "yyyy-mm-dd h:mm", 0, "down", 5,
        "45292.375 45293.5 45294.625 45295.75 45296.875"},
   });
+}
+
+TEST_CASE("Basics fill: a series is kept at 15 significant digits (measured)") {
+  // Excel 16, measured 2026-12-14 through Range.AutoFill: 0.1, 0.2 fill exactly 0.3 ... 0.7 (the sums gave
+  // 0.29999999999999993, and =INT(A4*10) was 2), and a growth trend from 2, 6 exactly 18, 54, 162
+  struct Case {
+    const char* src;
+    std::vector<const char*> seeds;
+    int type;
+    std::vector<double> want;
+  };
+  const Case cases[] = {{"A1:A2", {"0.1", "0.2"}, 0, {0.3, 0.4, 0.5, 0.6, 0.7}},
+                        {"B1:B2", {"1.1", "1.2"}, 0, {1.3, 1.4, 1.5, 1.6, 1.7}},
+                        {"C1:C2", {"0.7", "0.8"}, 2, {0.9, 1.0, 1.1, 1.2, 1.3}},
+                        {"D1:D2", {"1", "1.1"}, 9, {1.2, 1.3, 1.4, 1.5, 1.6}},
+                        {"E1:E2", {"2", "6"}, 10, {18, 54, 162, 486, 1458}}};
+  for (const auto& c : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char col = c.src[0];
+    for (size_t i = 0; i < c.seeds.size(); ++i) t.Set((std::string(1, col) + std::to_string(i + 1)).c_str(), c.seeds[i]);
+    t.d.AutoFill(sh, yctest::Doc::Range(c.src), yctest::Doc::Range((std::string(c.src) .substr(0, 2) + ":" + col + "7").c_str()), c.type);
+    for (size_t i = 0; i < c.want.size(); ++i) {
+      const std::string at = std::string(1, col) + std::to_string(i + 3);
+      INFO(c.src << " " << at);
+      CHECK(t.V(at.c_str()).number() == c.want[i]);
+    }
+  }
 }
 
 TEST_CASE("Basics fill: Fill Days, Weekdays, Months and Years of dates (measured)") {
@@ -1104,4 +1133,49 @@ TEST_CASE("feature walk f1-3: whole rows filled down or up take the source row's
     t.d.FillEdge(t.sheet(), Rect{0, 0, 1, kMaxCols - 1}, 2);  // Rows(1).FillUp from a plain row 2
     CHECK_FALSE(italic(t, 0, 6));
   }
+}
+
+TEST_CASE("Ctrl+D of a blank cell leaves a record in the cells it fills (key_diff seed 9801)") {
+  // Excel 16, measured by keys 2026-12-15: Ctrl+D over A5:C6 with A5:A6 empty beside B2:E6, then Ctrl+Shift+L, filters
+  // A5:C6 (column A is in the used range); without the fill, or after Ctrl+R from column A, it filters B5:C6
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B5", "9");
+  t.Set("C5", "10");
+  t.Set("B6", "13");
+  t.Set("E2", "4");
+  Rect u;
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 1);
+  t.d.Begin("Fill Down");
+  t.d.FillDown(sh, yctest::Doc::Range("A5:C6"));
+  t.d.Commit();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 0);
+  CHECK(t.d.S(sh)->IsEmptyCell(5, 0));
+  // the object model's UsedRange leaves the record out, and the cells keep no format of their own (Excel 16, measured
+  // 2026-12-15, macro_diff seed 607: Range("F2").FillDown() under A1:E6 leaves UsedRange A1:E6, the last cell F6)
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u, /*records=*/false));
+  CHECK(u.c0 == 1);
+  CHECK(t.d.S(sh)->GetStyle(5, 0) == 0);
+  CHECK(yc::engine::LastCell(*t.d.S(sh)).col == 4);
+  t.d.Undo();
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u.c0 == 1);
+}
+
+TEST_CASE("Ctrl+R over a whole column leaves Ctrl+End where the cells end (key_diff seed 10201)") {
+  // Excel 16, measured by keys 2026-12-15: B:B selected beside A1:D6, Ctrl+R, then Ctrl+End goes to D6; YCGrid went to
+  // D1048576, the blank lanes the fill cleared counted as written
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) {
+    for (const char* col : {"A", "B", "C", "D"}) t.Set((std::string(col) + std::to_string(r)).c_str(), std::to_string(r));
+  }
+  t.d.Begin("Fill Right");
+  t.d.FillEdge(sh, Rect{0, 0, t.d.S(sh)->row_limit - 1, 1}, 1);
+  t.d.Commit();
+  const auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 5);
+  CHECK(last.col == 3);
 }

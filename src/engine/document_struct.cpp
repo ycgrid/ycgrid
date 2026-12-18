@@ -2,6 +2,7 @@
 // document_struct.cpp - insert / delete rows, columns and cells (with formula reference offsets), sheets, defined names
 #include "engine/chart_layout.h"
 #include "engine/document.h"
+#include "engine/navigate.h"
 #include "formula/functions.h"
 #include "core/i18n.h"
 #include "core/geometry.h"
@@ -1141,6 +1142,11 @@ void Document::LogShiftOf(const StructOp& op) {
 void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
   Sheet* s = M(sheet);
   if (!s) return;
+  // the last cell from before lines or cells are deleted: Excel 16 keeps it (Ctrl+End) until the used range is
+  // worked out again (UsedRange read, a save), measured by keys 2026-12-17: rows 4:7 or columns B:D of A1:D6 deleted,
+  // Ctrl+End is still D6 (key_diff seed 11801). Kept as the record a fill leaves (Sheet::fill_record)
+  core::Rect last_before{};
+  const bool keep_last = delta < 0 && engine::UsedArea(*s, &last_before);
   {
     StructShift ss;
     ss.seq = ++shift_seq;
@@ -1543,11 +1549,12 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   }
   if (!band) {
     // entire row / column styles, row heights and column widths
+    // (a column's past XFD is gone: a style pushed there was kept at column 16,385)
     auto shift_map = [&](std::map<uint32_t, uint32_t>& mp) {
       std::map<uint32_t, uint32_t> o;
       for (auto [k, v] : mp) {
         int64_t x;
-        if (MapIdx(sp, k, &x) && x < core::kMaxRows) o[static_cast<uint32_t>(x)] = v;
+        if (MapIdx(sp, k, &x) && x < (rows ? int64_t{core::kMaxRows} : int64_t{core::kMaxCols})) o[static_cast<uint32_t>(x)] = v;
       }
       mp = std::move(o);
     };
@@ -1606,8 +1613,22 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       const uint64_t want = (uint64_t{last} / core::kDefaultRows + 1) * core::kDefaultRows;
       s->row_limit = static_cast<uint32_t>(std::min<uint64_t>(want, core::kMaxRows));
     }
+    // a row's own format pushed past the last row goes, as Excel's formats do (what holds something grew the sheet
+    // above): kept, the row past the sheet made the used range run past it, and a save and an open grew the sheet to
+    // two million rows (doc_fuzz seed 24024800198: a double bottom border over the whole sheet, then two rows inserted)
+    if (!s->row_styles->empty() && s->row_styles->rbegin()->first >= s->row_limit) {
+      auto& rs = s->row_styles.mut();
+      rs.erase(rs.lower_bound(s->row_limit), rs.end());
+    }
   }
   if (!skip_cell_moves_) s->ComputeUsedRange();  // DeleteRowRuns works it out once
+  s = M(sheet);
+  if (keep_last && s && last_before.r1 < s->row_limit) {
+    const core::Rect corner = core::Rect::Cell(last_before.r1, last_before.c1);
+    s->fill_record = s->has_fill_record ? s->fill_record.Union(corner) : corner;
+    s->has_fill_record = true;
+    s->Touch(corner.r0, corner.c0);
+  }
 }
 
 namespace {

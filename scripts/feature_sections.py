@@ -1501,6 +1501,19 @@ def s_review(app):
     app.run("AllowEditRanges")
     check("Allow Edit Ranges opens", app.dialog(), "")
     app.escape_all()
+    # Click Mode: the fill handle does nothing, typing still writes, the button turns it off again
+    R(app, "H2:H3").Value = [[1], [2]]
+    app.run("ClickMode")
+    check("Click Mode on", app.ui.click_mode() and app.state()["click_mode"], "")
+    sel(app, "H2:H3")
+    r = app.ui.cell_rect("H3")
+    x, y, h = int(r[2]) - 1, int(r[3]) - 1, int(r[3] - r[1])
+    app.inp(f"m:{x},{y}|w:2|d:{x},{y},{x},{y + 2 * h + h // 2}|w:4|m:2,2")
+    check("Click Mode: the fill handle fills nothing", R(app, "H4").Value in (None, ""), R(app, "H4").Value)
+    typed(app, "H6", "7")
+    check("Click Mode: typing still writes", R(app, "H6").Value == 7, R(app, "H6").Value)
+    app.run("ClickMode")
+    check("Click Mode off", not app.ui.click_mode(), "")
     # comments: two threads, Next / Previous, delete one
     for a, t in (("C3", "first"), ("E5", "second")):
         sel(app, a)
