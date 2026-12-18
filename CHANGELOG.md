@@ -7,6 +7,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.16.0 (2026-12-18)
+
+Keys, AutoSum and the object model compared with Excel 16 again by random sequences of what people press and write:
+the differences they found are fixed, the rare ones recorded under "Not planned" in
+[docs/excel-parity-backlog.md](docs/excel-parity-backlog.md) with their reasons. The interface's text is now Excel's size.
+
 ### Added
 - Review > Click Mode (`yc.ui.click_mode(True)`): for a screen clicked all day, such as an option chain's T quotes,
   the fill handle, dragging cells and resizing columns or rows with the mouse are turned off, while clicks, click
@@ -16,10 +22,32 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 ### Changed
 - The ribbon, menus, dialogs, status bar and Name Box show their text at Excel's size (Segoe UI and Microsoft
   JhengHei UI at 9 pt); it was drawn a quarter smaller and hard to read.
+- Commands are grayed where Excel grays them: on a protected sheet, in a table, in a PivotTable report, with a chart
+  or shape selected, with a filtering AutoFilter and with grouped sheets.
 
 ### Fixed
 - Create from Selection over whole rows (16,384 names) takes a moment instead of 42 s, and a script reading many
-  names one by one no longer freezes.
+  names one by one no longer freezes. A table's cell pasted over many cells, and AutoSum after a row header in a
+  table, no longer freeze the window.
+- Moving with the keys follows Excel around hidden rows and columns, tables and merged cells: Ctrl+arrows and End stop
+  on a table's hidden last row, End with Left or Right walks hidden columns, Shift+arrows grow the selection with
+  every row hidden, Enter and Tab after an entry go where Excel goes inside merged cells and selections of several
+  areas, and Ctrl+. and Select All work with every line hidden.
+- AutoSum writes Excel's totals over subtotals, tables, merged cells, whole rows and columns, several areas and cells
+  Ctrl+clicked with whole rows.
+- Tables: a calculated column gives every cell the typed cell's number format, typing into grouped sheets grows no
+  table, a formula of a table reference takes the format of the cell it names, deleting a table's only column deletes
+  the table, and AutoComplete doesn't complete from a column under its totals row.
+- Filters: Delete turns an AutoFilter off only when the selection's first area holds its header row, Delete Sheet
+  Columns leaves out the areas a filter hides, `Rows.Insert` inserts as many rows as are visible, and Remove
+  Duplicates in a filtered table shows the row the shorter table gives up.
+- Calculation: a dynamic array that reads its own spill range, or a cell that reads it back, is one circular
+  reference as in Excel; AutoFill keeps the numbers a series works out at 15 significant digits.
+- A link follows a click on its text, a click beside the text selects the cell; Ctrl+Shift+; enters the time on the
+  12-hour clock; AutoFit Row Height counts an empty cell's font; a line break typed into a protected sheet's
+  unlocked cell wraps it; Shift+click on a slicer selects the items from the last one clicked.
+- Python: `Range.RemoveSubtotal` from a cell of a table works on the table, and `Range.AutoFilter` with a field over
+  several areas filters the filter that is on.
 
 ## 0.15.0 (2026-12-13)
 
