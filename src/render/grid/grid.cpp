@@ -4171,16 +4171,16 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       const uint32_t lo = rows_dim ? g.r0 : g.c0, hi = rows_dim ? g.r1 : g.c1;
       // the active cell's row (column), with the rows (columns) of the merged cells of the selection that cross it (Excel
       // 16, measured by keys 2026-12-01: A3:C6 over B3:C4 merged, A4 active, Ctrl+Shift+Up is A1:C4)
-      uint32_t b0 = rows_dim ? r : c, b1 = b0;
-      for (bool grew = true; grew;) {
-        grew = false;
-        for (const Rect& mm : *sheet.merges) {
-          if (!mm.Intersects(g)) continue;
-          const uint32_t m0 = rows_dim ? mm.r0 : mm.c0, m1 = rows_dim ? mm.r1 : mm.c1;
-          if (m1 < b0 || m0 > b1 || (m0 >= b0 && m1 <= b1)) continue;
-          b0 = std::min(b0, m0), b1 = std::max(b1, m1);
-          grew = true;
-        }
+      // Only those that cross the active row itself, not those that cross them in turn: B2:J4 with B2 active, F2:G3 and
+      // B3:C4 merged is rows 2:3 for the keys, so Ctrl+Shift+Up moves the bottom edge and leaves B2:J4 (Excel 16, measured
+      // by keys 2026-12-19, key_diff seed 15801); chained, the band was 2:4 and the top edge went to row 1
+      const uint32_t at = rows_dim ? r : c;
+      uint32_t b0 = at, b1 = b0;
+      for (const Rect& mm : *sheet.merges) {
+        if (!mm.Intersects(g)) continue;
+        const uint32_t m0 = rows_dim ? mm.r0 : mm.c0, m1 = rows_dim ? mm.r1 : mm.c1;
+        if (m0 > at || m1 < at) continue;
+        b0 = std::min(b0, m0), b1 = std::max(b1, m1);
       }
       uint32_t mv = moving_edge(lo, hi, b0, b1, dir);
       const bool at_edge = b0 <= lo || b1 >= hi;  // else the active cell lies between: the far edge stays

@@ -1099,6 +1099,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   And over each way into the merged cell: a plain arrow's place stays through Ctrl+. (Right into B3:C4, Ctrl+., Down
   is B5), a Ctrl jump notes none (Ctrl+Right into it, Ctrl+., Down is C5; key_diff seed 14801, 193 sequences); a first
   fix that dropped the place at Ctrl+. passed the case found and broke 13 others.
+  The merged cells that make the active cell's rows are those crossing its row itself, not those chained across them: B2:J4
+  with B2 active over F2:G3 and B3:C4 is rows 2:3, and Ctrl+Shift+Up moves the bottom edge (key_diff seed 15801). A loop that
+  grows a set "until nothing more joins" is a rule of its own, measured with a chain before it is written.
 - A click that is not on a cell (a header, the corner) while an entry is typed ends the entry too, and while a formula is
   typed it points: each clickable part of the grid asks both (`pointing`, `edit.active`), or a typed value is lost.
 - In Enter mode a key that moves on the sheet ends the entry, then does on the sheet what it does there
