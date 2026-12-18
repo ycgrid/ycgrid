@@ -1195,6 +1195,13 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
       }
       return true;
     }
+    // a typed + or - that doesn't read is a formula with a problem, as one typed with =: Formula AutoCorrect offers its
+    // fix (-3+ is -3, +2x3 =2*3, -SUM(B2 =-SUM(B2)) and -A1: says what the problem is (Excel 16, measured by keys
+    // 2026-12-19, key_diff seed 15701); it was kept as text. A lone = stays the text = (measured: = Enter)
+    if (text[0] == '+' || text[0] == '-') {
+      if (error) *error = err;
+      return false;
+    }
   }
   std::string cell_code;
   if (const Sheet* s = S(sheet)) {
