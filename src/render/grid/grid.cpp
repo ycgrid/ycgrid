@@ -1666,6 +1666,7 @@ void SelectLanding(const model::Sheet& sheet, GridView& view, int64_t r, int64_t
 void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
   Selection& s = view.sel;
   s.in_r = s.in_c = s.pt_r = s.pt_c = UINT32_MAX;
+  s.ctrl_a_region = Rect{UINT32_MAX, UINT32_MAX, 0, 0};
   // a move that isn't a Tab ends the Tab chain, though it comes back to the cell the last Tab left (a Tab from a
   // table's last column to A5, Right, Home: Enter goes down from A5, Excel 16 measured by keys 2026-12-03); a Tab notes
   // its cell again after this (NoteTabDone)
@@ -1685,6 +1686,7 @@ void SelectCell(GridView& view, uint32_t r, uint32_t c, bool extend) {
 void SelectRange(GridView& view, const Rect& r) {
   view.sel.in_r = view.sel.in_c = view.sel.pt_r = view.sel.pt_c = UINT32_MAX;
   view.sel.tab_r = view.sel.tab_c = UINT32_MAX;  // the Tab chain ends (SelectCell)
+  view.sel.ctrl_a_region = Rect{UINT32_MAX, UINT32_MAX, 0, 0};
   view.sel.as_is.clear();
   view.sel.areas.assign(1, r);
   view.sel.anc_r = r.r0;
@@ -4482,7 +4484,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
                                (sa.c1 == reg.c1 && reg.c1 > reg.c0 && blank_line(false, reg.c1)));
       // and one on a blank first row or column of its region keeps the region when pressed again (measured: C11, G2, A9
       // stay; B11 inside A10:C12 and a blank corner of the data go on to the whole sheet)
-      const bool sticky = sel_all && already && sheet.IsEmptyCell(selst.act_r, selst.act_c) &&
+      const bool sticky = sel_all && already && selst.ctrl_a_region == reg && sheet.IsEmptyCell(selst.act_r, selst.act_c) &&
                           ((selst.act_r == reg.r0 && blank_line(true, reg.r0)) || (selst.act_c == reg.c0 && blank_line(false, reg.c0)));
       // whole rows or columns go on to the whole sheet (Excel 16, measured by keys 2026-12-01: C:C or 3:4 over a list,
       // Ctrl+A); the region was taken. Ctrl+Shift+8 takes the region always, the active cell alone in an empty spot
@@ -4491,6 +4493,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         selst.areas.assign(1, reg);
         selst.anc_r = reg.r0;
         selst.anc_c = reg.c0;
+        if (sel_all) selst.ctrl_a_region = reg;
         // Ctrl+Shift+8 makes the region's first cell the active one; Ctrl+A keeps it (Excel 16, measured)
         if (star) selst.act_r = reg.r0, selst.act_c = reg.c0;
         selst.mode = SelectMode::Cells;

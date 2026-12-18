@@ -1429,11 +1429,14 @@ def _group_date(v):
 
 
 def _filter_rect(rng):
+    from . import excel
+
     a = rng._areas[0]
     # one merged cell is one cell: the list around it (Excel 16, measured 2026-12-10: B3 of B3:C4 merged inside A1:E6
     # filters $A$1:$E$6; feature walk f1-19 filtered B3:C6)
     if (a[0] == a[2] and a[1] == a[3]) or rng._one_cell():
-        list_ = rng._list_region()
+        # without the columns of a table beside the cell (FilterListAround)
+        list_ = excel.Range._from(rng._sheet, [tuple(_rq("range.current_region", sheet=rng._sheet, row=a[0], col=a[1], list=True, filter=True))])
         g = list_._areas[0]
         inside = a[0] <= g[0] and g[2] <= a[2] and a[1] <= g[1] and g[3] <= a[3]
         if inside and rng.Cells(1, 1).Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
@@ -1441,8 +1444,6 @@ def _filter_rect(rng):
         return list(list_._areas[0])
     # cells that hold nothing at all take no filter (Excel 16, measured 2026-12-10: A10:C12 under a list, or row 7 and row 9
     # under it, raise "This can't be applied to the selected range."; feature walks f8-34, f9-29 put buttons there)
-    from . import excel
-
     # beside a table they do (F1:F6 right of a table A1:E6, Excel 16 measured: TableEdgeTest)
     tables = _rq("table.list", sheet=rng._sheet)
     r1 = a[2] if a[2] < 1 << 30 else rng.Worksheet.RowLimit - 1
