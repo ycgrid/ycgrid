@@ -2947,21 +2947,25 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // SUBTOTAL(9, ...) ones AutoSum writes there, and a SUM is a plain number (Excel 16, measured by keys 2026-12-15,
   // key_diff seed 10501: Alt+= in A3 under =SUM(B3,D5) in A1 and a filtered-out text in A2 is =SUBTOTAL(9,A1:A2))
   bool filtering_totals = false;  // (set with `filtering` below)
-  auto total_text = [&](uint32_t r, uint32_t c) -> std::string {
+  // `any`: a total of either kind, SUM or SUBTOTAL(9, ...), filtered or not: what stops the numbers going up and makes a
+  // total right above (Excel 16, measured by keys 2026-12-18, key_diff seed 15601: D4 under =SUM(D3:D5) beside B4:C4 of
+  // a filtered list is =SUBTOTAL(9,B4:C4), D4 under =SUBTOTAL(9,D2:D2) of a plain one =SUM(B4:C4), and 90 in D4 under a
+  // filtered list's =SUM(B2:C2) in D3, AutoSum in D5, =SUBTOTAL(9,D4))
+  auto total_text = [&](uint32_t r, uint32_t c, bool any = false) -> std::string {
     const auto w = written.find({r, c});
     if (w == written.end() && !sh->GetFormula(r, c)) return {};
     std::string t = w != written.end() ? "=" + w->second : engine::FormulaTextOf(s.snap->wb, sheet, r, c);
-    if (filtering_totals) {
+    if (filtering_totals || any) {
       for (const char* p : {"=SUBTOTAL(9,", "=SUBTOTAL(109,"}) {
         const size_t n = std::strlen(p);
         if (t.size() > n && t.compare(0, n, p) == 0) return "=" + f + "(" + t.substr(n);
       }
-      return {};
+      if (!any) return {};
     }
     return t;
   };
-  auto total_of = [&](uint32_t r, uint32_t c) -> int {
-    const std::string t = total_text(r, c);
+  auto total_of = [&](uint32_t r, uint32_t c, bool any = false) -> int {
+    const std::string t = total_text(r, c, any);
     if (t.empty()) return 0;
     if (!(t.size() > f.size() + 1 && t.compare(1, f.size(), f) == 0 && t[f.size() + 1] == '(')) return 0;
     const size_t end = t.find_first_of(",:)", f.size() + 2);
@@ -3050,9 +3054,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto is_empty = [&](uint32_t rr, uint32_t cc) { return sh->IsEmptyCell(rr, cc) && !written.count({rr, cc}); };
   auto any_number = [&](uint32_t rr, uint32_t cc) { return sh->GetValue(rr, cc).IsNumeric() || written.count({rr, cc}); };
   // the first row of a total's areas, for the total of another column found going up (empty: not known)
-  auto total_rows = [&](uint32_t rr, uint32_t cc) {
+  auto total_rows = [&](uint32_t rr, uint32_t cc, bool any = false) {
     std::vector<uint32_t> rows;
-    const std::string t = total_text(rr, cc);
+    const std::string t = total_text(rr, cc, any);
     if (t.empty() || !TotalAreaFirstRows(t, f.size() + 1, &rows)) rows.clear();
     return rows;
   };
@@ -3060,12 +3064,12 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // a total going up: of its own column always; of another range only when that range starts at or above the top of
     // the numbers it stands among, and one of several areas only at their top (Excel 16, measured by keys 2026-12-15,
     // key_diff seed 9701, 102 layouts: 7 over =SUM(2:2) in A2 is =SUM(A1:A2), =SUM(2:2) in A2 under nothing is a total)
-    auto num_total = [&](uint32_t rr, uint32_t cc) {
+    auto num_total = [&](uint32_t rr, uint32_t cc, bool any = false) {
       if (!any_number(rr, cc)) return false;
-      const int kind = total_of(rr, cc);
+      const int kind = total_of(rr, cc, any);
       if (!(kind & (up ? 1 : 2))) return false;
       if (!up || kind != 3) return true;
-      const std::vector<uint32_t> rows = total_rows(rr, cc);
+      const std::vector<uint32_t> rows = total_rows(rr, cc, any);
       if (rows.empty()) return true;
       uint32_t top = rr;
       while (top > 0 && any_number(top - 1, cc)) --top;
@@ -3098,7 +3102,16 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
         --k;
       }
     } else {
-      while (k >= 0 && any_number(at(k).row, at(k).col) && !num_total(at(k).row, at(k).col)) --k;
+      // numbers going up stop at a total of their own row, SUM or SUBTOTAL (2 under =SUM(B2:C2) in D2, AutoSum in D4 is
+      // =SUM(D3)); a run of row totals is one of numbers (=SUM(D2:D3) under two of them; Excel 16, measured by keys
+      // 2026-12-18, key_diff seed 15601). A total of another range is a number there (7 under =SUM(B2:B4) or =SUM(2:2)
+      // in A1, AutoSum in A3 is =SUM(A1:A2); key cases 10670, 10708), unless it is one going up, filtered or not (90 in
+      // D4 under =SUM(B2:C2) in D3 of a filtered list, AutoSum in D5 is =SUBTOTAL(9,D4); key case 15320)
+      const bool plain = !up || total_of(at(k).row, at(k).col, true) == 0;
+      while (k >= 0 && any_number(at(k).row, at(k).col) && !num_total(at(k).row, at(k).col) &&
+             !(up && plain && (total_of(at(k).row, at(k).col, true) == 2 || num_total(at(k).row, at(k).col, true)))) {
+        --k;
+      }
     }
     const core::CellPos t0 = at(k + 1), t1 = at(from);
     p.range = Rect{t0.row, t0.col, t1.row, t1.col};
@@ -3131,8 +3144,11 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     // totals is =SUM(E3:E5)), and alone it is a total too (C2 under C1's =SUM(A1:B1) beside A2:B2 is =SUM(A2:B2), C3
     // under two of them =SUM(C1:C2); a column's total above it is no number for that: Excel 16, measured by keys
     // 2026-12-04, key_diff seed 7903)
-    const int kind_above = r > 0 && any_number(r - 1, c) ? total_of(r - 1, c) : 0;
-    const bool total_above = (kind_above & 1) || (kind_above == 2 && (r < 2 || !any_number(r - 2, c) || (total_of(r - 2, c) & 1)));
+    // (a total of either kind, filtered or not: SUBTOTAL above a plain list and SUM above a filtered one are totals right
+    // above too; and a row's total over another number than a row's total: D4 under =SUM(B3:C3) over D2's =B2*C2 is
+    // =SUM(B4:C4); Excel 16, measured by keys 2026-12-18, key_diff seed 15601)
+    const int kind_above = r > 0 && any_number(r - 1, c) ? total_of(r - 1, c, true) : 0;
+    const bool total_above = (kind_above & 1) || (kind_above == 2 && (r < 2 || !any_number(r - 2, c) || total_of(r - 2, c, true) != 2));
     if (total_above || (!above && beside)) p = propose(r, c, false);
     if (!p.ok && r > 0) p = propose(r, c, true);
     if (!p.ok && c > 0) p = propose(r, c, false);

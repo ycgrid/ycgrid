@@ -531,6 +531,10 @@ void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet, bool by_
 void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas);
 // the selection's areas in Excel's order (Selection.Address): excel_order while it holds the same areas, else as kept
 std::vector<Rect> AreasInExcelOrder(const Selection& sel);
+// the selection kept takes in the merged cells it touches, whole, however it was made (a drag, Shift+arrows, the Name Box,
+// a Merge from Python): Excel's Selection over A1 and a merged B2:C3 is A1:C3. The grid does it at each frame's start and
+// a read of the selection from outside the frame (Python's Selection) does it first too
+void GrowSelectionOverMerges(Selection& sel, const model::Sheet& sheet);
 
 // cell fill (solid, pattern or gradient) at a scale (pixels per point); also used by dialogs to preview fills
 void DrawCellFill(ImDrawList* dl, const ImRect& r, const model::Style& st, float scale, ImU32 background);

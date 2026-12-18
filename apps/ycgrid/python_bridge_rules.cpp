@@ -70,6 +70,12 @@ Rect RectFromMV(const MV& a) {
   if (a.a.size() < 4) return Rect{};
   return Rect{static_cast<uint32_t>(a.a[0].i), static_cast<uint32_t>(a.a[1].i), static_cast<uint32_t>(a.a[2].i), static_cast<uint32_t>(a.a[3].i)};
 }
+// a rectangle from Python inside the sheet: whole rows and columns come with an end marker (0xFFFFFFFF)
+Rect ClampToSheet(const model::Sheet& s, Rect r) {
+  r.r1 = std::min(r.r1, s.row_limit - 1);
+  r.c1 = std::min(r.c1, s.col_limit - 1);
+  return r;
+}
 MV Rects(const std::vector<Rect>& v) {
   MV a = MV::Array();
   for (const Rect& r : v) a.Push(RectMV(r));
@@ -552,7 +558,9 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         if (!t.range.Contains(row, col)) continue;
         if (p.GetBool("any", false)) {
           const MV* rr = p.Get("rect");
-          if (t.header && (!rr || t.range.Contains(RectFromMV(*rr)))) return t.id;
+          // (a whole column's end marker clamped to the sheet first: Range("A:B").AutoFilter() over a table on A:D
+          // missed the table and set the sheet's filter, where Excel 16 turns the table's off; macro_diff seed 715)
+          if (t.header && (!rr || t.range.Contains(ClampToSheet(*s, RectFromMV(*rr))))) return t.id;
         } else if (engine::TableHasOwnFilter(*s, t)) {
           return t.id;
         }
@@ -587,6 +595,15 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         return AfToMV(a);
       }
       return MV();
+    });
+  }
+  if (m == "af.extent") {  // the list a filter set on rect would take (AutoFilterExtent: the rows under it its data reaches)
+    const MV* rr = p.Get("rect");
+    if (!rr) throw std::runtime_error("af.extent: rect missing");
+    const Rect want = RectFromMV(*rr);
+    return eng.Call([&](Document& d) {
+      const model::Sheet* s = d.S(sheet);
+      return s ? RectMV(engine::AutoFilterExtent(*s, ClampToSheet(*s, want))) : MV();
     });
   }
   if (m == "af.set") {

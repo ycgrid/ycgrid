@@ -1737,6 +1737,25 @@ void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas) {
   sel.mode = SelectMode::Cells;
 }
 
+void GrowSelectionOverMerges(Selection& sel, const model::Sheet& sheet) {
+  if (sel.mode != SelectMode::Cells || sheet.merges->empty()) return;
+  auto grow = [&](Rect& a) {
+    if ((a.r0 == 0 && a.r1 >= sheet.row_limit - 1) || (a.c0 == 0 && a.c1 >= sheet.col_limit - 1)) return;  // (whole lines stay as they are)
+    if (sel.AsIs(a)) return;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Rect& m : *sheet.merges) {
+        if (a.Intersects(m) && !a.Contains(m)) {
+          a = a.Union(m);
+          changed = true;
+        }
+      }
+    }
+  };
+  for (Rect& a : sel.areas) grow(a);
+  for (Rect& a : sel.excel_order) grow(a);
+}
+
 std::vector<Rect> AreasInExcelOrder(const Selection& sel) {
   const auto& e = sel.excel_order;
   const auto& a = sel.areas;
@@ -2544,16 +2563,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   };
   Selection& selst = view.sel;
   std::vector<Rect> sel_areas;
-  if (selst.mode == SelectMode::Cells && !sheet.merges->empty()) {
-    // the selection kept takes in the merged cells it touches, whole, however it was made (a drag, Shift+arrows, the
-    // Name Box): Excel's Selection over A1 and a merged B2:C3 is A1:C3
-    auto grow = [&](Rect& a) {
-      if ((a.r0 == 0 && a.r1 >= row_limit - 1) || (a.c0 == 0 && a.c1 >= col_limit - 1)) return;  // (whole lines stay as they are)
-      if (!selst.AsIs(a)) a = expand_merges(a);
-    };
-    for (Rect& a : selst.areas) grow(a);
-    for (Rect& a : selst.excel_order) grow(a);
-  }
+  GrowSelectionOverMerges(selst, sheet);
   if (!selst.as_is.empty()) {
     std::erase_if(selst.as_is, [&](const Rect& a) { return std::find(selst.areas.begin(), selst.areas.end(), a) == selst.areas.end(); });
   }

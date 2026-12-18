@@ -512,6 +512,8 @@ ALLOWED = [
     ("*", "delete_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Delete Cells command"),
     ("*", "insert_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Insert Cells command"),
     ("*", "delete_row_keys", r"overlapping selections", "Excel 16 refuses Ctrl+- over areas that overlap (measured by keys 2026-12-01)"),
+    ("*", "insert_row_keys", r"overlapping selections",
+     "Excel 16 changes nothing with Ctrl+Shift+= over areas that overlap (B4 Ctrl+clicked with D4 of a table, then Shift+Space: B4,A4:D4; measured by keys 2026-12-18, seq806054)"),
     ("*", "insert_rows", r"overlapping selections", "Excel 16's Insert Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+Shift+= says"),
     ("*", "delete_rows", r"overlapping selections", "Excel 16's Delete Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+- says"),
     ("*", "delete*", r"do that to a merged cell", "Excel 16 refuses Delete over whole rows or a Shift+click's area that cuts a merged cell (measured by clicks 2026-12-01)"),
@@ -585,6 +587,9 @@ ALLOWED = [
      "Ctrl+X, Ctrl+V onto part of a merged cell (J2:K3 made by an earlier paste, A5:E5 cut onto J2, seq664420): refused "
      "as the copy's paste is. Excel 16's Range.Cut Destination goes through there (measured); its keys can't be measured "
      "without the user's clipboard (kept, docs/excel-parity-backlog.md)"),
+    ("*", "copy_paste", r"can't do that to a merged cell",
+     "Ctrl+C, Ctrl+V onto part of a merged cell (J4:J7 filled under the J2:K3 an earlier paste made, pasted onto J2, "
+     "seq805801): refused as the other pastes are (measured: Range.Copy onto part of a merged area)"),
     ("*", "copy_paste_enter", r"can't do that to a merged cell",
      "Enter pastes too: a merged J3:J6 copied onto J2 (part of itself) is refused with this message, as Excel 16's "
      "Range.Copy J2 (measured 2026-11-21, seq437536)"),

@@ -2831,3 +2831,40 @@ TEST_CASE("doc_fuzz seed 24027332673: a number in parentheses before #REF! reads
   CHECK(t.F("A2") == "=(21):#REF!*2");
   CHECK(t.d.S(sh)->GetFormula(0, 0) == t.d.S(sh)->GetFormula(1, 0));
 }
+
+TEST_CASE("doc_fuzz seed 24033372099: what reads an array's other cells waits with it, and a cycle through them is found in every order") {
+  // Excel 16 (measured 2026-12-18): {=A1:B3*2} in B1:C3, A2 =B3*2, then A3 =IFERROR(1/A2,"x") is a circular reference
+  // and shows 0 in A2, A3 and B3. With =SUM(A1:C5) in A9, A2 was calculated in the pass that met A3 and the cycle was
+  // never found: A2 #VALUE!, A3 "x", and a copy opened again showed 0
+  for (int extra = 0; extra < 4; ++extra) {
+    INFO(extra);
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("B1:C3"), "A1:B3*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A2", "=B3*2"));
+    if (extra & 1) REQUIRE(t.Set("A9", "=SUM(A1:C5)"));
+    if (extra & 2) REQUIRE(t.Set("B12", "=C1#"));
+    REQUIRE(t.Set("A3", "=IFERROR(1/A2,\"x\")"));
+    CHECK_FALSE(t.d.circular_cells.empty());
+    CHECK(t.T("A2") == "0");
+    CHECK(t.T("A3") == "0");
+    CHECK(t.T("B3") == "0");
+  }
+}
+
+TEST_CASE("key case 8286: a cell read through an array that waits is no cycle when no value reads itself") {
+  // Excel 16 (key_diff fixture 8286): {=A1:A4*2} in D1:D4, A1 =SUM(B3:D5) reads D3:D4, which read A3:A4 only; then
+  // A2 =A$1 makes the array and A1 wait together, and every value settles: A2 40, D2 80, no circular reference
+  yctest::Doc t;
+  for (const char* c : {"A1", "A2", "A3", "A4", "B1", "B3", "B4"}) REQUIRE(t.Set(c, "7"));
+  REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+  t.d.Recalc();
+  REQUIRE(t.Set("A1", "=SUM(B3:D5)"));
+  CHECK(t.T("A1") == "42");
+  CHECK(t.T("D1") == "84");
+  REQUIRE(t.Set("A2", "=A$1"));
+  CHECK(t.d.circular_cells.empty());
+  CHECK(t.T("A2") == "42");
+  CHECK(t.T("D2") == "84");
+  CHECK(t.T("A1") == "42");
+}
