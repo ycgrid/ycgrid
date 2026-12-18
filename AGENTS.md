@@ -1498,6 +1498,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   to 12 (`13:00 pm` is text), and a number takes one negative mark, with spaces between its marks (`$ -5`, `( 5 )`;
   `(-5)` is text). One function reads typed numbers (`ParseNumberInput`), and `LooksLikeFormula` asks it first, as
   Excel reads an amount before a formula: `-NT$5` is -5, though `NT$5` is also a cell.
+  What follows for `=` follows for `+` and `-`: a typed entry that starts with a sign and doesn't read is a formula
+  with a problem, and Formula AutoCorrect offers its fix as for `=` (`-3+` is -3, `+2x3` =2*3, `-SUM(B2` =-SUM(B2);
+  key_diff seed 15701). YCGrid kept it as text, since every rule for formula entry had been measured from `=`. The fix's
+  first form refused a lone `=` too, which is the text `=`: a rule widened to a family is replayed over the old cases.
 - A grammar checked only on what people type right misses what they mistype: generate a few hundred inputs (spaces
   where they don't belong, marks combined, values past the limits) and compare typing, `="..."+0` and VALUE with
   Excel's, all in one probe. 127 of 703 typed inputs differed (`TRUE `, `1:30PM`, `9:30:`, `-$1 1/2`, `1,2345`), and

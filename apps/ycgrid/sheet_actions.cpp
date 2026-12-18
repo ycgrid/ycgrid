@@ -788,8 +788,12 @@ namespace {
 bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int move, bool cse) {
   auto& e = s.edit;
   if (!e.active || !s.engine || !formula::LooksLikeFormula(e.text)) return false;
-  const std::string fix = formula::ProposeFormulaFix(e.text);
+  // a formula typed with + or - first is fixed as one typed with =, and the fix is typed in its own form: -3+ becomes
+  // the number -3, -1 2 the number -12, +(1 the formula =+(1) (Excel 16, measured by keys 2026-12-19, key_diff seed 15701)
+  const bool sign = e.text[0] == '+' || e.text[0] == '-';
+  const std::string fix = formula::ProposeFormulaFix(sign ? "=" + e.text : e.text);
   if (fix.empty()) return false;
+  const std::string typed = sign ? fix.substr(1) : fix;
   const uint32_t r = e.r, c = e.c;
   const bool r1c1 = e.r1c1;
   const bool reads = s.engine->Call([&](Document& d) {
@@ -799,9 +803,9 @@ bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int mo
   AskChoice(
       s, "YCGrid", TR("We found a typo in your formula and tried to correct it to:\n\n") + fix + TR("\n\nDo you accept this correction?"),
       TR("Yes"),
-      [&s, fix, array, move, cse] {
+      [&s, typed, array, move, cse] {
         if (!s.edit.active) return;
-        render::SetEditText(s.edit, fix, static_cast<int>(fix.size()));
+        render::SetEditText(s.edit, typed, static_cast<int>(typed.size()));
         s.edit.ac_full.clear();
         CommitEdit(s, array, move, cse);
       },

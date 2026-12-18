@@ -75,6 +75,25 @@ TEST_CASE("Round9: an entry that starts with a sign is a formula unless it is an
   t.Set("A5", "-5");
   CHECK(t.F("A5") == "-5");  // an amount stays a number
   CHECK(t.N("A5") == -5);
+  // one that doesn't read is a formula with a problem, as typed with =: refused with the reason, for Formula AutoCorrect
+  // to offer its fix (-3+ is -3, -1 2 is -12; Excel 16, measured by keys 2026-12-19, key_diff seed 15701); a script's
+  // write keeps it as text, as Excel's Range.Formula does
+  for (const char* text : {"-3+", "+1+", "-1)", "+(1", "-A1:", "-1 2", "+2x3", "-B2*", "-SUM(B2"}) {
+    INFO(text);
+    std::string err;
+    CHECK_FALSE(t.d.SetInput(t.sheet(), 9, 0, text, &err, yc::engine::kSrcUser));
+    CHECK_FALSE(err.empty());
+    CHECK(t.d.SetInput(t.sheet(), 9, 0, text, nullptr, yc::engine::kSrcPython));
+    CHECK(t.T("A10") == text);
+  }
+  // a lone = typed is the text = (Excel 16, measured by keys: = Enter, key_diff seed 15701 #5)
+  CHECK(t.d.SetInput(t.sheet(), 10, 0, "=", nullptr, yc::engine::kSrcUser));
+  CHECK(t.T("A11") == "=");
+  CHECK(formula::ProposeFormulaFix("=-3+") == "=-3");
+  CHECK(formula::ProposeFormulaFix("=-1 2") == "=-12");
+  CHECK(formula::ProposeFormulaFix("=+(1") == "=+(1)");
+  CHECK(formula::ProposeFormulaFix("=+2x3") == "=+2*3");
+  CHECK(formula::ProposeFormulaFix("=-A1:").empty());
 }
 
 TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
