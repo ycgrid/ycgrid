@@ -434,6 +434,8 @@ TEST_CASE("Create from Selection over whole rows makes a name a column at once (
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 #ifdef NDEBUG
   CHECK(secs < 3.0);  // was 42 s
+#else
+  CHECK(secs < 30.0);  // (a debug build runs it a few times slower; it was 42 s released)
 #endif
   CHECK(refused.size() == 1);
   CHECK(t.d.wb().names->size() == 16384);  // k_2 was replaced, not added twice
