@@ -999,3 +999,33 @@ TEST_CASE("finder f18-10: Go To Special joins neighbouring rules' cells into one
   const auto got = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1:J9"), yc::engine::Special::AllValidation);
   CHECK(got == std::vector<Rect>{yctest::Doc::Range("G2:H5")});
 }
+
+TEST_CASE("An AutoFilter beside a table takes the list without the table's columns (macro_diff seed 713)") {
+  // Excel 16, measured 2026-12-18: A3 beside a table in C1:D6 filters A1:B6; F5 right of a table in A1:C5 whose old
+  // rows stand in A6:C7 filters D1:F6, neither over the table nor down its columns
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][5] = {{"h1", "h2", "h3", "h4", ""}, {"b", "3", "1.5", "x", "=B2*2"}, {"a", "1", "2.5", "", "=B3*2"},
+                            {"c", "2", "", "y", "=B4*2"}, {"a", "5", "4.5", "z", "=B5*2"}, {"d", "4", "5.5", "x", "=B6*2"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) t.d.SetInput(sh, r, c, grid[r][c]);
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, Rect{0, 2, 5, 3}, true, "TableStyleMedium2"));
+  CHECK(yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), 2, 0) == Rect{0, 0, 5, 1});
+  yctest::Doc u;
+  const uint32_t su = u.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) u.d.SetInput(su, r, c, grid[r][c]);
+    }
+  }
+  u.Set("A7", "q");  // a row of the list's left neighbour under the table
+  u.Set("C7", "5.5");
+  u.Set("F5", "=1");
+  REQUIRE(u.d.AddTable(su, Rect{0, 0, 4, 2}, true, "TableStyleMedium2"));
+  const Rect list = yc::engine::FilterListAround(*u.d.wb().styles, *u.d.S(su), 4, 5);
+  CHECK(list == Rect{0, 3, 5, 5});
+  CHECK(yc::engine::AutoFilterExtent(*u.d.S(su), list) == Rect{0, 3, 5, 5});
+}

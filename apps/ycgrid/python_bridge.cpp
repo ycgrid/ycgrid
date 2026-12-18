@@ -2446,6 +2446,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* s = d.S(sheet);
       if (!s) return MV::Array();
       const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
+      if (p.GetBool("filter", false)) return rect4(engine::FilterListAround(*d.wb().styles, *s, r, c));
       // lesson-ok: list-region Range.CurrentRegion itself
       return rect4(p.GetBool("list", false) ? engine::ListRegion(*d.wb().styles, *s, r, c) : engine::CurrentRegion(*s, r, c));
     });

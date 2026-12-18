@@ -94,6 +94,9 @@ struct Selection {
   // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other
   // selection (SelectCell, SelectRange); read through CameIn
   uint32_t in_r = UINT32_MAX, in_c = UINT32_MAX;
+  // the region the last Ctrl+A took: pressed again from a blank first row or column it stays, while the same cells
+  // selected another way go on to the whole sheet (Excel 16, measured by keys 2026-12-18, key_diff seed 15301)
+  Rect ctrl_a_region{UINT32_MAX, UINT32_MAX, 0, 0};
   // an entry that pointed into a merged cell, ended by Enter or Tab within a selection of more than one cell: the arrows
   // leave from that place's column (Up, Down) or row (Left, Right) for as long as the selection stays, through Enter,
   // Tab, Shift+arrows, typing and formats (Excel 16, measured by keys 2026-12-14, key_diff seed 8601: E6,D4 with D4

@@ -964,6 +964,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   row across, drops one inside another, then joins those of a column down, and keeps areas that only overlap
   (B2:B5,B3:C6; key_diff seed 15201). The order of the joins is the rule: joined down first, or with the inner ones
   dropped first, the same cells came out as other areas, and Enter walks the areas a person sees.
+- What a key does again depends on what did it the first time: a second Ctrl+A from a blank first row of the region
+  keeps the region only when Ctrl+A selected it (`Selection::ctrl_a_region`), and the same cells selected by a
+  Shift+click or Shift+arrows go on to the whole sheet (Excel 16, 56 cases measured by keys, key_diff seed 15301).
+  A state kept for a key's repeat is noted by that key and cleared by every other selection (`SelectCell`,
+  `SelectRange`), never read back from what the selection looks like.
 - A key that acts on "the selection" reads every area (`sel.areas`), not `SelRect` (the active area): Ctrl+[ pressed
   again after it selected B4,C3 asked C3 alone and found nothing. Test a key after a key that leaves several areas.
 - Code that runs while an object is selected (keys, ribbon commands) must act on the object, not on the hidden cells:
@@ -1951,6 +1956,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   for in every command that asks the same question, the day it is found. "Blank" is what Excel shows, measured format
   by format: a fill or a border makes the cell part of the list, bold, a number format, an alignment or a record of
   its own Normal (Borders = xlNone) don't (macro_diff seed 483: `GetStyle != 0` took them all).
+  A filter's list leaves a table beside it out (`engine::FilterListAround`: the key, `Range.AutoFilter` and the
+  growth down in `AutoFilterExtent` alike): the region ran through the table, and `Range("A1").AutoFilter` beside one
+  took its columns into the list (macro_diff seed 713). A region is asked what objects lie in it, not only what cells.
 - A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
   is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
   still gave every totals function to its neighbor. A workaround in one caller is the bug's address.

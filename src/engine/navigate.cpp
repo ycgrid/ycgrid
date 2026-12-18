@@ -257,6 +257,27 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   return a;
 }
 
+core::Rect FilterListAround(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
+  core::Rect a = ListRegion(styles, sh, r, c);
+  bool cut = false;
+  for (const model::Table& t : *sh.tables) {
+    if (t.range.Contains(r, c) || !t.range.Intersects(a)) continue;
+    if (t.range.c1 < c) a.c0 = std::max(a.c0, t.range.c1 + 1), cut = true;
+    else if (t.range.c0 > c) a.c1 = std::min(a.c1, t.range.c0 - 1), cut = true;
+  }
+  if (!cut || a.c0 > a.c1) return a;
+  // ... and its rows those its columns hold something in (D1:F6 beside a table A:C shifted a row down to row 7)
+  uint32_t r0 = UINT32_MAX, r1 = 0;
+  ForEachCellInTiles(sh.values, a, [&](uint32_t rr, uint32_t, const model::ValueTile& tile, uint32_t idx) {
+    if (tile.Occupied(idx)) r0 = std::min(r0, rr), r1 = std::max(r1, rr);
+  });
+  ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t, const model::MetaTile& tile, uint32_t idx) {
+    if (tile.formula[idx]) r0 = std::min(r0, rr), r1 = std::max(r1, rr);
+  });
+  if (r0 <= r1) a.r0 = std::min(r0, r), a.r1 = std::max(r1, r);
+  return a;
+}
+
 core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
   const core::Rect a = CurrentRegion(sh, r, c);
   // a blank cell with a fill or a border is part of the list, its row and column kept (Excel 16, measured 2026-12-05,

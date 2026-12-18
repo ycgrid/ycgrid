@@ -916,8 +916,17 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
     return any;
   };
   Rect reg = r;
+  // (a column beside the list that a table's columns hold is the table's, not the list's neighbour: D1:F6 right of a
+  // table in A1:C5, whose old rows stand in A6:C7, ends at row 6; Excel 16, measured 2026-12-18, macro_diff seed 713)
+  auto tables_col = [&](uint32_t col) {
+    return std::any_of(s.tables->begin(), s.tables->end(), [&](const model::Table& t) {
+      return t.range.c0 <= col && col <= t.range.c1 && t.range.r0 <= reg.r1 && reg.r0 <= t.range.r1;
+    });
+  };
   while (reg.r1 < s.used.r1 && reg.r1 + 1 < s.row_limit) {
-    const uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    if (c0 < reg.c0 && tables_col(c0)) c0 = reg.c0;
+    if (c1 > reg.c1 && tables_col(c1)) c1 = reg.c1;
     if (holds(Rect{reg.r1 + 1, c0, reg.r1 + 1, c1})) {
       ++reg.r1;
       continue;
