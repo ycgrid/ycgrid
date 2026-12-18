@@ -1994,6 +1994,17 @@ void Document::Propagate() {
       AddPending(d);
       return new_pending_.size() > before && changed.Mark(KeySheet(d), KeyRow(d), KeyCol(d));
     });
+    // an array waits with all its cells: what reads any of them waits too. Only the anchor's readers marked, A2 =B3*2
+    // under {=A1:B3*2} in B1:C3 kept its value while the array waited for A3 =IFERROR(1/A2,"x"), A3 read that value,
+    // and the cycle A2, B3, A3 was found or not by the order the cells were met in (=SUM(A1:C5) in A9 calculated A2 in
+    // the same pass; Excel 16 reports it in every order, measured; doc_fuzz --xlsx --more seed 24033372099)
+    if (!spill_anchor_.empty()) {
+      for (const uint64_t k : round) {
+        const auto it = spill_anchor_.find(k);
+        if (it == spill_anchor_.end() || it->second.Count() <= 1) continue;
+        deps_.QueryRect(KeySheet(k), it->second, [&](uint64_t d) { AddPending(d); });
+      }
+    }
   }
 }
 
@@ -2422,6 +2433,7 @@ void Document::ResolveCycles() {
         g.erase(std::unique(g.begin(), g.end()), g.end());
       }
     }
+    std::unordered_set<uint64_t> member_set;  // (made when a settling first asks)
     for (const std::vector<uint64_t>& group : groups) {
       bool any_array = false;
       if (std::none_of(group.begin(), group.end(), [&](uint64_t k) { return settled_keys.count(k) > 0; }) && group.size() >= 2 &&
@@ -2449,7 +2461,16 @@ void Document::ResolveCycles() {
             break;
           }
           const Sheet* ns = need != ~0ull ? S(KeySheet(need)) : nullptr;
-          if (!ns || !IsPending(need) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
+          // or a formula set aside as their reader before the pass met it as part of the cycle: A2 =A$1 typed under
+          // {=A1:A4*2} in D1:D4 with A1 =SUM(B3:D5) waits for A1, which waits for the array, which reads A2; no value
+          // reads itself and Excel 16 shows A2 40, D2 80 (key_diff fixture 8286). Not settled with them, A1 and D1
+          // were reported circular and A2 showed 0
+          auto set_aside = [&](uint64_t k) {
+            if (!std::binary_search(cells.begin(), cells.end(), k)) return false;
+            if (member_set.empty()) member_set.insert(members.begin(), members.end());
+            return member_set.count(k) == 0;
+          };
+          if (!ns || !(IsPending(need) || set_aside(need)) || !ns->GetFormula(KeyRow(need), KeyCol(need)) ||
               std::find(anchors.begin(), anchors.end(), need) != anchors.end()) {
             break;
           }

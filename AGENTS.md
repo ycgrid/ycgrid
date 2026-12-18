@@ -223,6 +223,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   3028 reported a typed cell as no step). At the limit the depth can't tell whether an action made a step: read
   `ui.state()["undo"]["made"]` (`Document::StepsMade`), or a sort that made none was "undone" by taking back the
   typing before it (seed 3130).
+  doc_fuzz read the depth too: a Remove Duplicates over a table as large as the sheet made its step, the undo budget
+  dropped the eight before it and the depth fell, read as a change without a step (seed 24032800017).
 - A cache asked on every call of a formula is free on its hot path: `CompileFormat` took one mutex and made a string
   at every TEXT, and a calculation wave of 160,000 TEXT formulas spent most of its time waiting there (a per-thread
   last entry and a shared lock now; chaos seed 5043). Sample the engine (`ui_sampler.py --thread yc-engine`) before
@@ -820,6 +822,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   State the click adds (Ctrl+click's comma, `EditState::comma_at`) is kept until the mouse is released and put back.
 - What the grid draws is what it keeps: a selection over a merged cell is stored grown to the whole merge (`expand_merges`
   at the frame's start), not only drawn so, or `Selection.Address` and the keys that extend it see a smaller area.
+  What is grown at a frame's start is grown where the change is made too: `Range("A:B").Merge()` over the selected A1,
+  then a table that unmerged A:B before the next frame, left the selection A1, and `Selection.Value = 1` wrote one cell
+  where Excel 16 writes A:B (macro_diff seed 715; alone the case passed). The merge request and Python's Selection read
+  call `GrowSelectionOverMerges`, the grid's own rule; a state a frame settles is never all a request after it reads.
 - Keys that walk the sheet (Ctrl+arrows, `CtrlJump`, Enter / Tab in a selection) treat hidden rows and columns as if
   they weren't there; a walk that lands on a hidden cell leaves the active cell where nobody sees it. End, then Left or
   Right, is the exception: it walks hidden columns as shown ones and stops on the sheet's edge column hidden or not (A:C
@@ -1016,6 +1022,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A rule found for whole columns among other areas is measured for whole rows, not mirrored, and a rule fitted to one
   sheet is checked on another before it is kept: the rows' rule fitted to 48 cases on a list failed 20 of 36 on a
   second sheet (an empty row, the active cell outside it), and after a refit 3 of 36 on a third (key_diff seed 14901).
+  What a total is depends on the question: while a filter hides rows only SUBTOTAL is one to add up (seed 10501), but
+  a SUM still stops the numbers going up and is a total right above (D4 under =SUM(D3:D5) beside B4:C4 is
+  =SUBTOTAL(9,B4:C4)), SUBTOTAL is one on a plain list, and a row's total stops plain numbers under it (=SUM(D3), not
+  =SUM(D2:D3); key_diff seed 15601). One rule fitted to one question was read as the answer to all three: a rule
+  about which cells count is measured for each use of it (the totals added, the run's end, the cell right above).
+  And only a total of its own row stops them: the first fix stopped at any total, and nine measured cases with a
+  =SUM(B2:B4) or =SUM(2:2) above a 7 (=SUM(A1:A2) in Excel) failed the replay; a fitted rule runs the whole replay.
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
@@ -1227,6 +1240,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `cycle_block_`, and `=SUM(D2:D5)` over part of a circular `{=C2:D3+1}` was calculated from its zeros where Excel 16
   keeps the value it shows (cyc_array_self). An index keyed by a cell (blocked, pending) says what it means for the
   cells an array covers.
+  So does a formula marked to wait: `Propagate` marks the readers of every cell of a waiting array, not only of its
+  anchor. A2 =B3*2 under {=A1:B3*2} in B1:C3 kept its old value while the array waited for A3 =IFERROR(1/A2,"x"),
+  A3 read it, and the cycle was found or not by the order the cells were met in (=SUM(A1:C5) in A9 calculated A2 in
+  the same pass and no cycle was reported; doc_fuzz --xlsx --more seed 24033372099). More cells waiting at once meet
+  a cycle earlier: A1 =SUM(B3:D5) now waited with {=A1:A4*2} in D1:D4, the pair was found before A2 =A$1, which reads
+  A1 and which D2 reads, and A2 was set aside as their reader; the settling value by value stopped at it, and A1 and D1
+  were reported circular where Excel 16 shows 40 and 80 (key fixture 8286). A reader the settling waits for is settled
+  with them: a change that makes more cells wait runs the whole key replay before its commit.
 - Part of an array formula (Ctrl+Shift+Enter) can't be changed, by the UI, Python or a structural change: the engine
   refuses (`BlockReason::Array`), not only the UI's typing; a row inserted through the array resized it. Its anchor
   alone is part of it too (Excel 16 changes nothing there, measured): let through as "a range written cell by cell",
@@ -1959,6 +1980,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A filter's list leaves a table beside it out (`engine::FilterListAround`: the key, `Range.AutoFilter` and the
   growth down in `AutoFilterExtent` alike): the region ran through the table, and `Range("A1").AutoFilter` beside one
   took its columns into the list (macro_diff seed 713). A region is asked what objects lie in it, not only what cells.
+  And a rule `CurrentRegion` keeps (a merged cell that holds something fills all its cells) is kept by what cuts the
+  region down after it: ListRegion's trim from an emptied A1 counted cells one by one and dropped F of C2:F3 merged
+  (Excel 16 filters A1:F6, macro_diff seed 715). So does a refusal: "no data here" is asked of the list the filter
+  takes (`af.extent`, grown down through the data), not of the cells selected (blank A1:E6 over a list from row 7).
 - A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
   is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
   still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
@@ -2102,6 +2127,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A whole column's end marker (`ROW_END`, `kRowEnd`) never opts a request out of a rule: clamp it to the sheet and
   apply the rule. `req.r1 != kRowEnd` kept the filter out of `Range("B:B").Value`, `r.r1 < s->row_limit` out of
   EntireRow.Delete of every row, and `a[2] == ROW_END` read the whole sheet's rows as its columns (all measured in Excel).
+  A comparison with it is such an opt-out too: `t.range.Contains(rect)` with A:B's marker was never true, and
+  `Range("A:B").AutoFilter()` inside a table set the sheet's filter where Excel turns the table's off (`ClampToSheet`).
 - A question about the cells an operation changes is asked of the range the script gave, not of one a helper grew to
   read from: FillDown of B4:E4 is sent as B3:E4 (row 3 is its source), and the merged-cell rule taken over B3:E4 met
   E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
@@ -2222,6 +2249,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `python -c "..."` in Bash expands `$*` (the Currency style lost its `$*`). After patching, grep the diff for
   non-ASCII (`grep -nP '[^\x00-\x7F]'`) and for the strings that hold `$`.
 - Chain patch steps with `&&`: a failed step followed by `;` reran an old patch script and broke a file.
+- A patch script writes the bytes it read (`open(p, 'rb')`, `.encode('utf-8')`), never `open(p, 'w')` without an
+  encoding: on this machine that writes the system code page (cp950), and every non-ASCII character of document.cpp
+  became bytes MSVC refuses (C4828). Decoding the file as cp950 and writing it as UTF-8 put it back.
 - A probe's screenshot goes to an absolute path in a scratch folder: `ui.screenshot("x.png")` is written relative to
   the folder the probe ran in, and two run from the repository root were committed with the next `git add -A`
   (`.gitignore` now keeps root PNGs out), then a probe's JSON the same way: `check_boundary.py` fails on any file in

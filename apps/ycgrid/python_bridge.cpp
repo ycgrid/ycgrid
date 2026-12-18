@@ -3999,6 +3999,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"), cut ? &asked : nullptr);
       else d.Unmerge(sheet, r);
     });
+    // the selection takes in the merged cell at once, as Excel's does (Selection reads $A:$B after Range("A:B").Merge()
+    // over the selected A1): left to the grid's next frame, a table added before it unmerged A:B again and
+    // Selection.Value = 1 wrote A1 alone (macro_diff seed 715)
+    if (m == "range.merge") {
+      OnUi([sheet](AppState& s) {
+        if (s.engine) {
+          if (const model::Sheet* cur = s.engine->Current()->Sheet(sheet)) render::GrowSelectionOverMerges(s.ViewFor(sheet).sel, *cur);
+        }
+        return MV();
+      });
+    }
     return {};
   }
   if (m == "range.delete" && p.Has("rects") && p.GetStr("mode") == "rows") {
@@ -6114,7 +6125,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (s.engine) FollowStructureChanges(s, *s.engine->Current());  // rows inserted just now move frozen panes
       const uint32_t sid = has_sheet && s.snap && s.snap->Sheet(sheet) ? sheet : s.focus_sheet;
       auto& w = s.Win(sid);
-      const auto& v = s.ViewFor(sid);  // the active window's, as Excel's Selection
+      auto& v = s.ViewFor(sid);  // the active window's, as Excel's Selection
+      // the merged cells the selection touches, whole, as the grid makes it at its next frame: Range("A:B").Merge() over
+      // the selected A1, then Selection.Value = 1, wrote A1 alone when the frame hadn't come yet (macro_diff seed 715)
+      if (s.engine) {
+        if (const model::Sheet* cur = s.engine->Current()->Sheet(sid)) render::GrowSelectionOverMerges(v.sel, *cur);
+      }
       MV x = MV::Map();
       x.Set("sheet", MV::Int(sid));
       x.Set("focus_sheet", MV::Int(s.focus_sheet));

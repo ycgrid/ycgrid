@@ -1450,7 +1450,11 @@ def _filter_rect(rng):
     touches = any(t[0] - 1 <= r1 and a[0] <= t[2] + 1 and t[1] - 1 <= a[3] and a[1] <= t[3] + 1
                   for t in (x["range"] for x in (tables if isinstance(tables, list) else [])
                             if isinstance(x, dict) and "range" in x))
-    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
+    # what is asked is the list the filter takes, grown down through the data under the cells: blank A1:E6 over a list
+    # in A7:E13 filters $A$1:$E$13 (Excel 16, measured; macro_diff seed 715)
+    ext = _rq("af.extent", sheet=rng._sheet, rect=list(a))
+    ask = tuple(ext) if isinstance(ext, (list, tuple)) and len(ext) == 4 else a
+    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [ask]).Address + ")"):
         raise ApplicationDefinedError("This can't be applied to the selected range. Select a single cell in a range and try again.")
     return list(a)
 

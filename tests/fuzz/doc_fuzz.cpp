@@ -728,7 +728,9 @@ struct Fuzz {
     while (!b.Done() && step < 400) {
       ++step;
       const std::string before = io::ContentDump(d.wb());
-      const size_t depth = d.UndoDepth();
+      // a step is told by the count of steps made: past the undo budget a large step drops the older ones and the
+      // depth falls though a step was made (Remove Duplicates through a table over the whole sheet, seed 24032800017)
+      const uint64_t made = d.StepsMade();
       d.Begin("fuzz");
       const double op_start = CpuSeconds();
       g_step_since = NowMs();
@@ -856,7 +858,7 @@ struct Fuzz {
       const bool setting_only = no_step_;
       const bool force_save_check = interrupted_;
       no_step_ = interrupted_ = false;
-      if (d.UndoDepth() > depth) {
+      if (d.StepsMade() > made && d.UndoDepth() > 0) {
         if (!d.Undo()) return Fail("Undo refused the step just made");
         d.Recalc();
         const std::string undone = io::ContentDump(d.wb());

@@ -274,6 +274,10 @@ core::Rect FilterListAround(const model::StyleTable& styles, const model::Sheet&
   ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t, const model::MetaTile& tile, uint32_t idx) {
     if (tile.formula[idx]) r0 = std::min(r0, rr), r1 = std::max(r1, rr);
   });
+  for (const core::Rect& m : *sh.merges) {  // a merged cell that holds something, over all its rows (as in ListRegion)
+    if (m.IsCell() || !a.Intersects(m) || sh.IsEmptyCell(m.r0, m.c0)) continue;
+    r0 = std::min(r0, std::max(m.r0, a.r0)), r1 = std::max(r1, std::min(m.r1, a.r1));
+  }
   if (r0 <= r1) a.r0 = std::min(r0, r), a.r1 = std::max(r1, r);
   return a;
 }
@@ -300,6 +304,13 @@ core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& sh, u
   ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t i) {
     if (t.formula[i]) add(rr, cc);
   });
+  // a merged cell that holds something holds it over all its cells, as in CurrentRegion: C2:F3 merged over a list in
+  // A1:E6 makes Range("A1").AutoFilter's list A1:F6 from an emptied A1 (Excel 16, measured; macro_diff seed 715)
+  for (const core::Rect& m : *sh.merges) {
+    if (m.IsCell() || !a.Intersects(m) || sh.IsEmptyCell(m.r0, m.c0)) continue;
+    add(std::max(m.r0, a.r0), std::max(m.c0, a.c0));
+    add(std::min(m.r1, a.r1), std::min(m.c1, a.c1));
+  }
   return box.r0 == UINT32_MAX ? core::Rect::Cell(r, c) : box;
 }
 

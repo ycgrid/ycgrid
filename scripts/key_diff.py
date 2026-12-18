@@ -204,7 +204,12 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         # what Formula AutoCorrect makes of a value typed after a closing parenthesis, or a parenthesis after a value
         "typo )5": "'=(1+2)5 Enter", "typo SUM()5": "'=SUM(1,2)5 Enter", "typo 2(": "'=2(3) Enter", "typo )(": "'=(1)(2) Enter",
         "typo )A1": "'=(2)A1 Enter", "typo A1(": "'=A1(2) Enter", "typo )2.5": "'=(2)2.5 Enter", "typo )_5": "'=(1+2)_5 Enter",
-        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter"}
+        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter",
+        # a total above the cell AutoSum is pressed in (key_diff seed 15601: =SUM(D3:D5) in D3 of a filtered list)
+        "type =SUM(D3:D5)": "'=SUM(D3:D5) Enter", "type =SUM(D4:D5)": "'=SUM(D4:D5) Enter",
+        "type =SUM(B3:C3)": "'=SUM(B3:C3) Enter", "type =SUM(D2:D2)": "'=SUM(D2:D2) Enter",
+        "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
+        "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
 OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}

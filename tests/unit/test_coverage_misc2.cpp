@@ -1029,3 +1029,21 @@ TEST_CASE("An AutoFilter beside a table takes the list without the table's colum
   CHECK(list == Rect{0, 3, 5, 5});
   CHECK(yc::engine::AutoFilterExtent(*u.d.S(su), list) == Rect{0, 3, 5, 5});
 }
+
+TEST_CASE("A list around an emptied cell keeps the merged cells it holds whole (macro_diff seed 715)") {
+  // Excel 16, measured 2026-12-18: C2:F3 merged over a list in A1:E6, A1 emptied: Range("A1").AutoFilter filters A1:F6,
+  // the merged cell's value in C2 holding F2:F3 too; the list was cut to E, the last column a cell of its own held
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][5] = {{"h1", "h2", "h3", "h4", ""}, {"b", "3", "1.5", "x", "=B2*2"}, {"a", "1", "2.5", "", "=B3*2"},
+                            {"c", "2", "", "y", "=B4*2"}, {"a", "5", "4.5", "z", "=B5*2"}, {"d", "4", "5.5", "x", "=B6*2"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) t.d.SetInput(sh, r, c, grid[r][c]);
+    }
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("C2:F3")));
+  t.d.ClearContents(sh, yctest::Doc::Range("A1"));
+  CHECK(yc::engine::ListRegion(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
+  CHECK(yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
+}

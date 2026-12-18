@@ -102,6 +102,18 @@ an open pull request.
   ```
 
   Don't squash: a squashed round of fixes loses which test belongs to which fix.
+- Delete the merged branch on GitHub, and check that it is gone: `origin` holds only `main` and `dev`. `--delete-branch`
+  skips the remote branch without an error when the working folder has local changes, and eight merged branches were
+  left behind that way. After every merge:
+
+  ```bat
+  git push origin --delete <branch>
+  git fetch origin --prune
+  git ls-remote --heads origin
+  ```
+
+  The last line must list `refs/heads/dev` and `refs/heads/main` only. Before deleting any other branch found there,
+  check that its pull request was merged and that `git rev-list --count origin/dev..origin/<branch>` is 0.
 
 ## Releasing
 
