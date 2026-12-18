@@ -960,6 +960,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A mode that takes the clicks on the cells (Draw Borders' pen) gets a drag of its own in the grid
   (`GridOptions::pen`), never the selection's drag with the selection put back afterwards: the cells drawn over
   showed as a selection that jumped back on release, where Excel 16 never changes the selection (reported by a user).
+- The areas a command selects are Excel's areas, not a tidy cover of the same cells: Ctrl+[ joins the precedents of a
+  row across, drops one inside another, then joins those of a column down, and keeps areas that only overlap
+  (B2:B5,B3:C6; key_diff seed 15201). The order of the joins is the rule: joined down first, or with the inner ones
+  dropped first, the same cells came out as other areas, and Enter walks the areas a person sees.
 - A key that acts on "the selection" reads every area (`sel.areas`), not `SelRect` (the active area): Ctrl+[ pressed
   again after it selected B4,C3 asked C3 alone and found nothing. Test a key after a key that leaves several areas.
 - Code that runs while an object is selected (keys, ribbon commands) must act on the object, not on the hidden cells:

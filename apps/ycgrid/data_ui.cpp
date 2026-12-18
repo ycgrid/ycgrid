@@ -883,9 +883,44 @@ void RegisterDataCommands(AppState& s) {
       }
       if (areas.size() > 10000) areas.resize(10000);
       for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
-      // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured)
+      // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured): areas of the
+      // same columns that meet up or down join, so do those of the same rows that meet across, and an area inside
+      // another goes; areas that only overlap stay as they are (Excel 16, measured by keys 2026-12-18, key_diff seed
+      // 15201: D:D over =SUM(B2:B5), =B6 and =B3*C3 to =B6*C6 selects B2:B5,B3:C6, where cutting them apart gave
+      // B2:B6,C3:C6)
       const std::vector<Rect> found = areas;
-      core::TidyAreas(&areas);
+      if (areas.size() <= 2000) {
+        // (the areas of a row join across first, then an area inside another goes, then those of a column join down:
+        // B3 and C3 of =B3*C3 are B3:C3 before B2:B5 could take B3 in, the second B6 goes inside B6:C6, and B3:C3 to
+        // B6:C6 stack into B3:C6 beside B2:B5; joined down first B6 made B2:B6, taken in first B3 left C3:C5)
+        auto pass = [&](int kind) {
+          bool any = false;
+          for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t i = 0; i < areas.size() && !changed; ++i) {
+              for (size_t j = 0; j < areas.size() && !changed; ++j) {
+                if (i == j) continue;
+                Rect& a = areas[i];
+                const Rect& b = areas[j];
+                const bool join = kind == 0   ? a.Contains(b)
+                                  : kind == 1 ? a.r0 == b.r0 && a.r1 == b.r1 && int64_t{b.c0} <= int64_t{a.c1} + 1 && int64_t{a.c0} <= int64_t{b.c1} + 1
+                                              : a.c0 == b.c0 && a.c1 == b.c1 && int64_t{b.r0} <= int64_t{a.r1} + 1 && int64_t{a.r0} <= int64_t{b.r1} + 1;
+                if (!join) continue;
+                a = Rect{std::min(a.r0, b.r0), std::min(a.c0, b.c0), std::max(a.r1, b.r1), std::max(a.c1, b.c1)};
+                areas.erase(areas.begin() + static_cast<std::ptrdiff_t>(j));
+                changed = any = true;
+              }
+            }
+          }
+          return any;
+        };
+        for (bool again = true; again;) {
+          const bool across = pass(1), inside = pass(0), down = pass(2);
+          again = across || inside || down;
+        }
+      } else {
+        core::TidyAreas(&areas);
+      }
       if (areas.empty()) return;
       // in the order they were found, as Excel lists them: the formula's references in order, then theirs (=B4+C3
       // selects B4,C3 with B4 active, measured), where the tidying sorted them by place
