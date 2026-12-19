@@ -3249,6 +3249,11 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
         // =SUM(D:D) under D3's #VALUE! with D5 =B5*C5 shows #VALUE!, key_diff seed 9301). Only a try that gives a value
         // says so: one that waits for another cell is the cycle as found (key case 6996: {=A1:A4*2} tried again waited
         // for A1's own cycle, was set aside as its reader, and =SUM(B:D) in A2, which D2 reads, showed 57, not 0)
+        // a try that waits for a cell nothing on the stack holds (not calculated yet, no part of the cycle) calculates
+        // that cell first and tries again: C6 =SUM(9:29) met at a full calculation through B26 =SUM(4:6) waited for
+        // H13's #VALUE!, still to come, and was reported circular, where Excel 16 stops at the error (calc_fuzz seed
+        // 7837, measured)
+        uint64_t first_needed = ~0ull;
         auto stops_before = [&](uint64_t k) {
           host_->record = nullptr;
           host_->ResetSelf();
@@ -3259,7 +3264,9 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
             std::shared_ptr<formula::Array> tried;
             (void)EvaluateFormulaCell(k, &tried);
             gives = !host_->self_hit();
-          } catch (const formula::NeedCell&) {
+          } catch (const formula::NeedCell& w) {
+            const uint64_t wk = Key(static_cast<uint32_t>(w.sheet), w.row, w.col);
+            if (wk != k && IsPending(wk) && !in_progress_.count(wk)) first_needed = wk;
             gives = false;
           } catch (const std::exception&) {
             gives = false;
@@ -3269,13 +3276,17 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
           host_->ResetSelf();
           return gives;
         };
-        if (in_progress_.count(nk) && !iterate && !ordered.count(nk) && stops_before(nk)) {
+        const bool retry = in_progress_.count(nk) && !iterate && !ordered.count(nk);
+        if (retry && stops_before(nk)) {
           // the cells above it go back to waiting, as nothing of them was calculated
           ordered.insert(nk);
           while (!stack.empty() && stack.back() != nk) {
             in_progress_.erase(stack.back());
             stack.pop_back();
           }
+        } else if (retry && first_needed != ~0ull) {
+          stack.push_back(first_needed);
+          in_progress_.insert(first_needed);
         } else if (in_progress_.count(nk) || !IsPending(nk)) {
           // a circular reference, or a cell that is part of one: nothing on the stack is calculated (ResolveCycles)
           AbortStack(stack, nk);

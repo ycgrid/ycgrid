@@ -1220,6 +1220,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   says "no cycle": one that waits for another cell is the cycle as found (key case 6996: {=A1:A4*2} tried again waited
   for A1's own cycle, was set aside as its reader, and =SUM(B:D) in A2 showed 57 where Excel shows 0; found by the
   daily check, a day after the fix). A fix to the cycle rules runs the whole key replay before its commit.
+  Nor is a try that waits for a cell off the stack: that cell (not calculated yet, no part of the cycle) is calculated
+  first and the try made again. C6 =SUM(9:29) under H13's #VALUE! with B26 =SUM(4:6) was reported circular after a full
+  calculation only, which met C6 through B26 before H13 (calc_fuzz seed 7837): a cycle rule is checked after a full
+  calculation too (`RecalcAll`), whose order differs from an entry's.
   With iteration the cycle's cells are calculated again at every recalculation after an edit or F9: MaxIterations
   rounds, each cell once in order (`ResolveCycles`), as Excel (measured to the last bit).
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed
@@ -1848,6 +1852,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   borders), a format of all columns but a few rows goes through the columns' styles (`ModifyAllButRows`), and inside
   borders on whole columns are every cell's top and bottom (measured). A style for each of a million rows made the
   next format of whole columns give every crossing cell a style of its own: 17 billion, a freeze.
+  A line's own Normal (`kStyleOwnNormal`) is a style, not its absence: Fill Right over the whole sheet erased the row
+  styles of plain source cells, the border every column had taken from column A showed on every row, and 16,383 cells
+  a row were set back one by one (basics seq812720, 6 GB). A plain line under styled columns keeps its own Normal, and
+  what compares the style a cell shows takes the two as one look.
 - A format written to a cell makes it used even when the cell looks the same after it (Excel keeps a record of it):
   `ModifyStyle` leaves such a cell its own Normal (`kStyleOwnNormal`), except where Excel writes none (the Normal
   style, the facing borders a line set clears: `marks_used`), and never takes away a record the cell had. Measured

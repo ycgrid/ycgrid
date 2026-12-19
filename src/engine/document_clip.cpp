@@ -1884,11 +1884,17 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
   if ((whole_rows || whole_cols) && n > 0) {
     NoteDims(sheet, whole_rows, whole_rows ? edge.r0 : edge.c0, (whole_rows ? edge.r0 : edge.c0) + n - 1);
     auto& lines = whole_rows ? s->row_styles.mut() : s->col_styles.mut();
+    // a row whose source cell is plain under columns with formats keeps a Normal style of its own, which wins over the
+    // columns' as Excel's row records do: erased, the columns' formats (column A's border, which every column took from
+    // FillFormatsPastLine) showed on every row and each of its 16,383 cells was set back one by one (basics seq812720:
+    // Ctrl+R over the whole sheet after Outside Borders and Clear All froze YCGrid at 6 GB)
+    const bool plain_own = whole_rows && !s->col_styles->empty();
     for (uint32_t k = 0; k < n; ++k) {
       const ClipCell& cc = line.cells[k];
       const uint32_t id = table.Intern(cc.has_style ? cc.style : Style{});
       const uint32_t at = (whole_rows ? edge.r0 : edge.c0) + k;
       if (id) lines[at] = id;
+      else if (plain_own) lines[at] = model::kStyleOwnNormal;
       else lines.erase(at);
     }
   }
@@ -1929,6 +1935,10 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
     if (auto it = cs.find(c); it != cs.end()) return it->second;
     return 0;
   };
+  // a line's own Normal shows what no style shows
+  auto looks_same = [](uint32_t a, uint32_t b) {
+    return a == b || ((a == 0 || a == model::kStyleOwnNormal) && (b == 0 || b == model::kStyleOwnNormal));
+  };
   std::unordered_map<uint32_t, std::vector<uint32_t>> other_cols;  // style -> the lane's columns whose style isn't it
   for (uint32_t k = 0; k < n; ++k) {
     const ClipCell& cc = line.cells[k];
@@ -1943,7 +1953,7 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
     // the others: where what they show isn't the copied style (the default under a row's or column's formats is the
     // cell's own Normal, as in Excel)
     auto fix = [&](uint32_t r, uint32_t c) {
-      if (!s->GetOwnStyle(r, c) && inherited(r, c) != id) s->ShowStyle(r, c, id);
+      if (!s->GetOwnStyle(r, c) && !looks_same(inherited(r, c), id)) s->ShowStyle(r, c, id);
     };
     if (vertical) {
       const uint32_t c = a.c0;
@@ -1957,7 +1967,7 @@ void Document::FillLinesInBulk(uint32_t sheet, const Rect& edge, const Rect& des
     } else {
       const uint32_t r = a.r0;
       if (auto ri = rs.find(r); ri != rs.end()) {
-        if (ri->second != id) {
+        if (!looks_same(ri->second, id)) {
           for (uint32_t c = a.c0; c <= a.c1; ++c) fix(r, c);
         }
       } else {

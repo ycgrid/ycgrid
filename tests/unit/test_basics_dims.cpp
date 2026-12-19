@@ -1074,6 +1074,27 @@ TEST_CASE("cells inserted down most of the sheet under a row with a style in eve
   for (int e = yc::model::kLeft; e <= yc::model::kBottom; ++e) CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(11, 2)).border[e].style == LS::Thin);
 }
 
+TEST_CASE("Fill Right over the whole sheet after Clear All left one row of Outside Borders is done in a moment") {
+  // basics seq812720 (filtered): Ctrl+A, Outside Borders, Clear All over the rows the filter showed (row 3 kept its
+  // borders and its value, the filter went), then Ctrl+R over the whole sheet froze YCGrid and took 6 GB
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  using LS = yc::model::LineStyle;
+  const uint32_t last = yc::core::kMaxRows - 1, right = yc::core::kMaxCols - 1;
+  t.d.SetBorders(sh, yc::core::Rect{0, 0, last, right}, yc::engine::BorderPreset::Outside, LS::Thin, 0);
+  t.Set("A3", "MSFT");
+  t.Set("B3", "20");
+  t.d.ClearAll(sh, yc::core::Rect{0, 0, 1, right}, yc::engine::kSrcUser, true);
+  t.d.ClearAll(sh, yc::core::Rect{3, 0, last, right}, yc::engine::kSrcUser, true);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.FillRight(sh, yc::core::Rect{0, 0, last, right});
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.T("XFD3") == "MSFT");
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, 7)).border[yc::model::kLeft].style == LS::Thin);  // A3's left border
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500, 7)).border[yc::model::kLeft].style == LS::None);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500, right)).border[yc::model::kRight].style == LS::None);  // A500's look
+}
+
 TEST_CASE("cells inserted with a shift right over a sheet grown past a million rows are checked in a moment") {
   // basics seq321952: Insert Sheet Rows over the whole sheet (a value in XFD1048576) grew it to two million rows, and
   // Ctrl+Shift+= with rows 1:1048576 then read 34 billion cells one by one for a value the shift would push off (33 s)
