@@ -376,7 +376,10 @@ These are not differences to fix; they stay:
 - A sort of whole columns over merged cells asks down to the last row holding something: Excel 16 counts cells
   cleared since (E1:E6 written, then E:E merged, keeps E2:E6 and refuses), YCGrid only what the cells hold now (E:E
   merged over E1 alone sorts nothing, as in Excel when E1 was written after the merge; measured 2026-12-07, macro
-  case 2918). The same records of cleared cells as the last cell above.
+  case 2918). The same records of cleared cells as the last cell above. So does AutoFilter over a list cleared or
+  deleted since: Excel 16 filters the selection's part of those records, blank as it is (A1:D6 cleared, then D:E's
+  AutoFilter is D1:E6, B2:C3's is B2:C3), and refuses only where they don't reach (Z10 cleared: D:E refused), where
+  YCGrid finds no list and refuses (measured 2026-12-19, macro_diff seed 721).
 - Before* events (`Workbook_BeforeSave`, `Worksheet_BeforeDoubleClick`...) act a few milliseconds after the click: the
   window never waits for Python, so a handler that hangs can't freeze a trading screen. The outcome is Excel's: the
   action waits for the handler's answer, and Cancel stops it.
@@ -524,6 +527,10 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   `Range("2:3").Merge()` inside A1:E6, then `ListObjects.Add()` from A1): Excel 16 guesses a header and makes $1:$6,
   YCGrid guesses none and inserts Column1, Column2. Merging whole rows inside a list throws its data away first; no
   rule for it could be read from one case, and nobody builds a table on that.
+- Where AutoFilter puts its header row over a list with a merged cell that reaches past the list's last column
+  (decided 2026-12-19, macro_diff seed 724): with D3:F3, D3:F4 or D3:F7 merged in A1:E6, Excel 16 filters from row 2
+  (`$A$2:$F$7` from A1), and from row 1 with D2:F3, D5:F6, D3:E4 or D3:D4 merged (19 layouts measured); YCGrid filters
+  from row 1 in all of them. No rule fits the 19, and a merge across a list's columns throws its values away first.
 - A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
   `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
   (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had

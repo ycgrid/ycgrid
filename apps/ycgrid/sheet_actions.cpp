@@ -420,7 +420,7 @@ std::string AutoCloseParensQuietly(std::string t) {
 void AddTableRowAfterTab(AppState& s, uint32_t sheet_id, int64_t table) {
   if (table < 0 || !s.engine || RefuseReadOnlyUi(s)) return;
   const uint32_t id = static_cast<uint32_t>(table);
-  s.engine->PostUser(TR("Insert Table Rows"), [sheet_id, id](Document& d) { d.TableInsertRow(sheet_id, id, -1); });
+  s.engine->PostUser(TR("Insert Table Rows"), [sheet_id, id](Document& d) { d.TableInsertRow(sheet_id, id, -1, true); });
 }
 
 }  // namespace
@@ -1170,8 +1170,14 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
     if (r_ok && extend) {
       d.ExtendList(sheet, r, c);
       // a percent format the list gave the cell reads the typed number as a percentage, as one already there would (Excel
-      // 16, measured by keys 2026-12-12, finder f30-4: 7 under a column of 0% cells is 7%, it was 700%)
-      if (const model::Sheet* es2 = d.S(sheet)) {
+      // 16, measured by keys 2026-12-12, finder f30-4: 7 under a column of 0% cells is 7%, it was 700%). Not beside a
+      // table, which grows over the cell after the entry and keeps the number as typed: 7 under a table column of 0%
+      // cells is 7, shown 700% (Excel 16, measured by keys 2026-12-19, key_diff seed 16401)
+      const model::Sheet* es2 = d.S(sheet);
+      const bool table_grows = es2 && std::any_of(es2->tables->begin(), es2->tables->end(), [&](const model::Table& t) {
+        return (!t.totals && r == t.range.r1 + 1 && c >= t.range.c0 && c <= t.range.c1) || (c == t.range.c1 + 1 && r >= t.range.r0 && r <= t.range.r1);
+      });
+      if (es2 && !table_grows) {
         const std::string& now_code = d.wb().styles->NumberFormat(d.wb().styles->Get(es2->GetStyle(r, c)));
         const std::string as_percent = formula::PercentEntry(corrected, now_code);
         if (as_percent != entry) d.SetInput(sheet, r, c, as_percent, error, engine::kSrcUser, r1c1);
@@ -3429,7 +3435,23 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     s.engine->PostUser(TR("Table AutoExpansion"), [](Document& d) { d.GrowDeferredTables(); });
     return;
   }
-  if (!any_numeric) return edit_cell(v.act_r, v.act_c);
+  // a line of labels: its last cell is edited, as the one cell the labels before it leave (Excel 16, measured by keys
+  // 2026-12-19, key_diff seed 16561: A1:B1 or A2:A3 of a list edits B1, A3, Enter going on to A1, A2; D1:E1 with E1
+  // empty edits D1)
+  const bool one_line = (sel.r0 == sel.r1) != (sel.c0 == sel.c1);
+  auto edit_at = [&](uint32_t r, uint32_t c) {
+    auto& av = s.FocusView().sel;
+    av.act_r = av.anc_r = r;
+    av.act_c = av.anc_c = c;
+    edit_cell(r, c);
+  };
+  if (!any_numeric) {
+    // (a block too, over a text typed in its last cell: E1:F2 with E2, F2 texts edits F2; a formula's text there edits the
+    // active cell, measured)
+    const bool typed_text = sh->GetValue(sel.r1, sel.c1).IsString() && !sh->GetFormula(sel.r1, sel.c1);
+    if (!collect && (one_line || typed_text) && !full_rows && !full_cols && taken(sel.r1, sel.c1)) return edit_at(sel.r1, sel.c1);
+    return edit_cell(v.act_r, v.act_c);
+  }
   // the labels at its start are left out: leading rows and columns without a number (A1:C4 with a header row and a
   // label column sums B2:C4 and selects from B2)
   Rect a = sel, kept = sel;  // kept: the selection afterwards starts past the texts only, a total skipped stays in it
@@ -3455,6 +3477,11 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     while (kept.r0 < kept.r1 && !row_any(kept.r0, kept.c0, kept.c1, numeric) && (sel.c0 < sel.c1 || text(kept.r0, kept.c0))) ++kept.r0;
     while (kept.c0 < kept.c1 && !col_any(kept.c0, kept.r0, kept.r1, numeric) && (sel.r0 < sel.r1 || text(kept.r0, kept.c0))) ++kept.c0;
   }
+  // what the labels leave is one cell: it is edited with its own proposal, as one cell selected alone (Excel 16, measured
+  // by keys 2026-12-19, key_diff seed 16561, 139 blocks of a list: MSFT, 20 in A3:B3 proposes =SUM(B2) in B3, Enter
+  // goes on to A3; Price, 1.5 in C1:C2 =SUM(B2) in C2; AAPL, 10 in A2:B2 =SUM() in B2); YCGrid looked right for a free
+  // column and wrote =SUM(B3) in E3
+  if (!collect && !full_rows && !full_cols && a.IsCell() && numeric(a.r0, a.c0)) return edit_at(a.r0, a.c0);
   // (what the labels leave is no block: a formula counts there only by its number; texts in B8:C8 and B9 over ="a" in C9
   // edit the active cell, measured)
   if (formulas_count && (a.r0 == a.r1 || a.c0 == a.c1)) {

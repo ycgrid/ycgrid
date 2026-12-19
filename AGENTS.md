@@ -242,6 +242,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A slow step means something only on a machine with CPU to spare: chaos counts a step that took too long only while
   the machine had idle CPU (`Chaos.busy_since`), since rounds beside a build reopened in 12.7 s that took 0.3 s alone.
   A frozen YCGrid spins one thread, under 10% of this machine, so a freeze still counts.
+  And a step over a limit is timed in Excel before it is called slow: 3 million formulas that each read their own cell
+  (=B1+1 filled over B:D) take YCGrid 18 s and Excel 16 19 s (basics seq822006, measured through `Range.Formula`).
 - A floating ImGui window takes the mouse a few pixels outside its rectangle (its resize border): a UI test that
   grabs something beside one keeps clear of it by a margin, or the press resizes that window (chaos grabbed a docked
   tab 5 px above a floating window and reported the tab stuck).
@@ -1026,6 +1028,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   And when a selection leaves no cell free for its totals (7 Ctrl+Entered over all of row 7), the active cell takes its
   own proposal in place, or is edited when it has none: YCGrid wrote nothing and moved the active cell (key_diff seed
   14701). A command's last resort ("nothing to write") is measured too, not only the cases where it writes.
+  And a selection whose labels leave one number is that one cell: it is edited with its own proposal (MSFT, 20 in A3:B3
+  proposes =SUM(B2) in B3), a line of labels edits its last cell (key_diff seed 16561, 139 blocks of a list); the
+  search for a free column to the right was written for two numbers or more and wrote =SUM(B3) in E3.
   And where the selection is changes the rule: a block of filled cells in a table's data under its first row takes
   its first cell's =SUBTOTAL(109, ...) moved to each cell, over the values (A3:C3 of a table), where the same block
   of a plain list gets row totals beside it (key_diff seed 13101); five such cases sat in the fixture as known for
@@ -1066,7 +1071,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
-  object model's rule, and the totals row became a data row.
+  object model's rule, and the totals row became a data row. So does a key and the method that makes the same thing:
+  the row Tab adds in a table's last cell takes what each column's rows share, as a growth, where `ListRows.Add`'s takes
+  the row above's (key_diff seed 16501); YCGrid's Tab called the method and left 0% under a lone 0% cell.
 - A key the grid handles checks the modifiers a shortcut adds to it: Ctrl+PgDn switched the sheet (main.cpp) and the
   grid's PageDown, which asked only about Alt, paged the sheet it left a screen down at every switch, unseen until a
   person came back to it. Alt+Enter moved down as Enter and Alt+Home went to column A, where Excel 16 does nothing
@@ -1113,6 +1120,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   And over each way into the merged cell: a plain arrow's place stays through Ctrl+. (Right into B3:C4, Ctrl+., Down
   is B5), a Ctrl jump notes none (Ctrl+Right into it, Ctrl+., Down is C5; key_diff seed 14801, 193 sequences); a first
   fix that dropped the place at Ctrl+. passed the case found and broke 13 others.
+  And the place the keys came in by is used up by the entry's first pointing: Left from D4 into B3:C4, then = Up points
+  at C2, but =sum( Up , Left ) is =SUM(C2,A3) and Enter goes to B5 (key_diff seed 16561): a remembered place is
+  measured for the second use as well as the first.
   The merged cells that make the active cell's rows are those crossing its row itself, not those chained across them: B2:J4
   with B2 active over F2:G3 and B3:C4 is rows 2:3, and Ctrl+Shift+Up moves the bottom edge (key_diff seed 15801). A loop that
   grows a set "until nothing more joins" is a rule of its own, measured with a chain before it is written.
@@ -1423,6 +1433,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   7957). The rule was "the header beside it", from one-column tables, where the two agree, and a fix from wider
   tables broke the measured one-column cases: a rule taken from one shape is measured on the shape that tells two
   readings apart (one column and several, styles alike and not) before it is written down.
+- An object remembers how it was made, and the cells don't show it: a calculated column made by typing a formula into
+  a table keeps that cell's number format (Excel's dataDxfId, `TableColumn::data_format`) and gives it to a row the
+  table grows by, over what the entry carried (12.5% under =D$3's column is General), where a table made over the same
+  formulas already there keeps the 0.00% typed (Excel 16, measured by keys 2026-12-19, key_diff seed 16401). Measured
+  only on tables made one way, the rule "the grown row takes what the column shares" passed 40 sequences; measure a
+  rule about an object on the object made each way a person makes it. And a rule for a plain list (Extend data range
+  formats reads 7 under 0% cells as 7%) asks whether a table takes the cell first: beside a table it is 7, shown 700%.
 - What Excel does by itself after an entry is an Undo step of its own, measured by Ctrl+Z after the entry: a table's
   growth (Table AutoExpansion) and a calculated column's fill come back one Ctrl+Z each, before the typing (Excel 16;
   Ctrl+D takes its growth back with the fill). YCGrid made them in the typing's step, so the first Ctrl+Z took the
