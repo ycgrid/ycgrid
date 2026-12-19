@@ -108,6 +108,7 @@ model::Workbook RichWorkbook() {
     m.protection.mut().format_cells = true;
   }
   REQUIRE(d.AddTable(sh, Rect{12, 0, 14, 1}, true, "TableStyleMedium2") != 0);
+  d.wb_mut().MutSheetById(sh)->tables.mut().back().columns.at(1).data_format = "0.00%";
   {
     model::ShapeObj sp;
     sp.kind = model::ShapeKind::Rectangle;

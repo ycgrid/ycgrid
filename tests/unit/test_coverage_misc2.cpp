@@ -1268,3 +1268,111 @@ TEST_CASE("A list around an emptied cell keeps the merged cells it holds whole (
   CHECK(yc::engine::ListRegion(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
   CHECK(yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
 }
+
+TEST_CASE("key_diff seed 16401: a row a table grows by takes the number format its calculated column was typed with") {
+  // Excel 16 (measured by keys 2026-12-19): =D$3 typed into General D4 of a table makes D a calculated column, and
+  // 12.5% or 1 1/2 typed under the table then is General; typed in a 0% D4, 7 under it is 0%. A table made over formulas
+  // already there keeps what is typed under it (12.5% is 0.00%)
+  auto numfmt = [](yctest::Doc& t, const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->NumberFormat(t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col)));
+  };
+  auto table = [](yctest::Doc& t, bool formulas) {
+    const char* rows[] = {"Name", "Qty", "Price", "Total"};
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), rows[c]);
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "x" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r * 10));
+      t.Set(("C" + std::to_string(r)).c_str(), "2");
+      if (formulas) t.Set(("D" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*C" + std::to_string(r));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), yc::core::Rect{0, 0, 5, 3}, true, "TableStyleMedium2", &err) != 0);
+  };
+  // typed as a person types: the entry, then the table's growth as a step of its own (sheet_actions' CommitEdit)
+  auto typed = [](yctest::Doc& t, const char* a1, const std::string& text) {
+    const auto p = yctest::Doc::P(a1);
+    t.d.defer_table_growth = true;
+    t.d.Begin("e");
+    REQUIRE(t.d.SetInput(t.sheet(), p.row, p.col, text));
+    t.d.Commit();
+    t.d.defer_table_growth = false;
+    t.d.Begin("g");
+    t.d.GrowDeferredTables();
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  {
+    yctest::Doc t;
+    table(t, true);
+    t.Set("D4", "=D$3");
+    CHECK(t.F("D2") == "=D$3");
+    typed(t, "D7", "12.5%");
+    CHECK(t.d.S(t.sheet())->tables->front().range.r1 == 6);
+    CHECK(t.V("D7").AsDouble() == 0.125);
+    CHECK(numfmt(t, "D7") == "General");
+    typed(t, "D8", "1 1/2");
+    CHECK(numfmt(t, "D8") == "General");
+    // kept through a save and an open
+    auto back = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
+    REQUIRE(back.ok);
+    CHECK(back.wb.sheets[0]->tables->front().columns[3].data_format == "General");
+  }
+  {
+    yctest::Doc t;
+    table(t, true);
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("D4"), [&](yc::model::Style& x) { x.numfmt = t.d.wb_mut().styles.mut().InternString("0%"); });
+    t.Set("D4", "=D$3");
+    CHECK(numfmt(t, "D2") == "0%");
+    typed(t, "D7", "7");
+    CHECK(t.V("D7").AsDouble() == 7);
+    CHECK(numfmt(t, "D7") == "0%");
+  }
+  {
+    yctest::Doc t;
+    table(t, true);
+    typed(t, "D7", "12.5%");
+    CHECK(numfmt(t, "D7") == "0.00%");
+  }
+}
+
+TEST_CASE("key_diff seed 16501: the row Tab adds in a table's last cell takes what each column's rows share") {
+  // Excel 16 (measured by keys and through the object model 2026-12-19): 0% on D6 alone, Tab in the last cell, and D7 is
+  // General; bold B2:B6 make B7 bold. ListRows.Add takes the row above's (D7 0%, B7 bold from B6 alone)
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    t.Set("C1", "Total");
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "x");
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+      t.Set(("C" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*2");
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), yc::core::Rect{0, 0, 5, 2}, true, "TableStyleMedium2", &err);
+    REQUIRE(id != 0);
+    const uint32_t pct = t.d.wb_mut().styles.mut().InternString("0%");
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("C6"), [pct](yc::model::Style& x) { x.numfmt = pct; });
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("B2:B6"), [](yc::model::Style& x) { x.bold = true; });
+    return id;
+  };
+  auto style = [](yctest::Doc& t, const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col));
+  };
+  {
+    yctest::Doc t;
+    const uint32_t id = make(t);
+    REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1, true));
+    CHECK(t.F("C7") == "=B7*2");
+    CHECK(t.d.wb().styles->NumberFormat(style(t, "C7")) == "General");
+    CHECK(style(t, "B7").bold);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = make(t);
+    REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1));
+    CHECK(t.d.wb().styles->NumberFormat(style(t, "C7")) == "0%");
+    CHECK(style(t, "B7").bold);
+  }
+}

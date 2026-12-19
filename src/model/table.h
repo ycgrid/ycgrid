@@ -22,6 +22,11 @@ struct TableColumn {
   std::string name;
   int totals_func = 0;  // totals row: 0 none / label, otherwise the SUBTOTAL function number (101 average ... 109 sum)
   std::string totals_label;
+  // the number format a formula typed into the column gave it as a calculated column (Excel's dataDxfId): a row the
+  // table grows by takes it, over the format an entry there carried (Excel 16, measured by keys 2026-12-19, key_diff
+  // seed 16401: =D$3 typed in General D4, then 12.5% under the table is 0.125 in General). "" none: a table made over
+  // formulas already there keeps what is typed under it
+  std::string data_format;
   bool operator==(const TableColumn&) const = default;
 };
 

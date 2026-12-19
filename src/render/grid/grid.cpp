@@ -4920,8 +4920,20 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       if (act.point_move) {
         if (!edit.kpoint) {
           edit.kpoint = true;
-          edit.kp_r = edit.kp_ar = edit.kp_in_r = edit.kp_from_set ? edit.kp_from_r : edit.r;
-          edit.kp_c = edit.kp_ac = edit.kp_in_c = edit.kp_from_set ? edit.kp_from_c : edit.c;
+          uint32_t start_r = edit.kp_from_set ? edit.kp_from_r : edit.r, start_c = edit.kp_from_set ? edit.kp_from_c : edit.c;
+          // the first pointing of an entry in a merged cell starts from the cell the keys came into it by, and that place
+          // is used up: the pointing after a comma, and Enter after the entry, go from the merged cell's first cell
+          // (Excel 16, measured by keys 2026-12-19, key_diff seed 16561: Left from D4 into B3:C4, then = Up points at C2
+          // and = Left at A4, =sum( Up , Left ) is =SUM(C2,A3), and Enter goes to B5)
+          auto& vs = view.sel;
+          if (!edit.kp_from_set && vs.in_r != UINT32_MAX && vs.act_r == edit.r && vs.act_c == edit.c) {
+            for (const Rect& mm : *sheet.merges) {
+              if (mm.Contains(edit.r, edit.c) && mm.Contains(vs.in_r, vs.in_c)) start_r = vs.in_r, start_c = vs.in_c;
+            }
+            vs.in_r = vs.in_c = UINT32_MAX;
+          }
+          edit.kp_r = edit.kp_ar = edit.kp_in_r = start_r;
+          edit.kp_c = edit.kp_ac = edit.kp_in_c = start_c;
         }
         const int dirn = act.point_move;
         // an arrow without Shift moves on from the reference's anchor, as the active cell moves on the sheet; Shift

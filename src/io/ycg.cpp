@@ -2899,10 +2899,11 @@ std::string SaveYcgToBytes(const model::Workbook& wb, const SaveOptions& opt) {
             (t.filter_button ? 64 : 0));
       w.Array(static_cast<uint32_t>(t.columns.size()));
       for (const auto& c : t.columns) {
-        w.Array(3);
+        w.Array(4);
         w.Str(c.name);
         w.Int(c.totals_func);
         w.Str(c.totals_label);
+        w.Str(c.data_format);
       }
       WriteAf(w, t.filter);
     }
@@ -4171,7 +4172,8 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
               model::TableColumn c;
               int64_t fn = 0;
               ok = r.Array(&g) && g >= 3 && r.Str(&c.name) && r.Int(&fn) && r.Str(&c.totals_label);
-              for (uint32_t y = 3; ok && y < g; ++y) ok = r.Skip();
+              if (ok && g > 3) ok = r.Str(&c.data_format);
+              for (uint32_t y = 4; ok && y < g; ++y) ok = r.Skip();
               c.totals_func = static_cast<int>(fn);
               t.columns.push_back(std::move(c));
             }

@@ -594,7 +594,9 @@ class Document : public formula::SheetResolver {
   // options (style, banding, header / totals row...); turning the totals row on or off adds or removes that row
   bool UpdateTable(uint32_t sheet, uint32_t id, const std::function<void(model::Table&)>& fn);
   bool SetTableTotal(uint32_t sheet, uint32_t id, uint32_t column, int func, const std::string& label);  // func: SUBTOTAL number
-  bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos);       // pos: 0-based data row; < 0 = at the end
+  // pos: 0-based data row; < 0 = at the end. as_grown: the row Tab in the last cell adds, which takes what each column's
+  // data rows share (as a row the table grows by), not the row above's formats as ListRows.Add's
+  bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos, bool as_grown = false);
   bool TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index);    // index: 0-based data row
   bool TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos);    // < 0 = at the end
   bool TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index);
