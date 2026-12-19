@@ -1679,7 +1679,28 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     ms->Touch(used_part.r0, used_part.c0);
     ms->Touch(std::min(used_part.r1, ms->row_limit - 1), std::min(used_part.c1, ms->col_limit - 1));
   }
-  if (whole_target) MarkChanged(sheet, edge, kSrcUser);
+  if (whole_target) {
+    // the line copied counts as changed (Excel's Change event names the whole range filled), but nothing was written
+    // there: a dynamic array's spilled values in it stay its values. Marked as written, they left the spill as typed
+    // values and its anchor showed #SPILL! (Ctrl+R over F1:G3 right of =SEQUENCE(3) in F1; key_diff seed 16201)
+    std::vector<Rect> parts{edge};
+    if (const Sheet* es = S(sheet)) {
+      for (const auto& [k, sp] : *es->spills) {
+        if (sp.cse || !sp.rect.Intersects(edge)) continue;
+        std::vector<Rect> next;
+        for (const Rect& p : parts) {
+          for (const Rect& q : SubtractRect(p, sp.rect)) next.push_back(q);
+          if (p.Contains(sp.rect.r0, sp.rect.c0)) next.push_back(Rect::Cell(sp.rect.r0, sp.rect.c0));  // (the anchor's formula is the line's)
+        }
+        parts = std::move(next);
+        if (parts.size() > 64) {
+          parts.clear();
+          break;
+        }
+      }
+    }
+    for (const Rect& p : parts) MarkChanged(sheet, p, kSrcUser);
+  }
 }
 
 // what pasting `line` (one row going down / up, one column going sideways) over every line of dest does, a source

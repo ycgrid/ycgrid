@@ -41,6 +41,22 @@ void ForEachCellInTiles(const model::TileDir<T>& dir, const core::Rect& r, Fn&& 
   });
 }
 
+// the same over the tiles `wanted(tile)` takes: a question about what cells hold skips the tiles that hold none of it
+// (a fill down whole columns leaves a tile in every row band, and Clear walked 16 million empty cells of B:C twice at
+// every call after it was cleared)
+template <class T, class Want, class Fn>
+void ForEachCellInTiles(const model::TileDir<T>& dir, const core::Rect& r, Want&& wanted, Fn&& fn) {
+  ForEachTileInRect(dir, r, [&](uint32_t rt, uint32_t ct, const T& t) {
+    if (!wanted(t)) return;
+    const uint32_t br = rt * model::kTileRows, bc = ct * model::kTileCols;
+    const uint32_t r0 = std::max(r.r0, br), r1 = std::min(r.r1, br + model::kTileRows - 1);
+    const uint32_t c0 = std::max(r.c0, bc), c1 = std::min(std::min(r.c1, core::kMaxCols - 1), bc + model::kTileCols - 1);
+    for (uint32_t c = c0; c <= c1; ++c) {
+      for (uint32_t row = r0; row <= r1; ++row) fn(row, c, t, model::TileIndex(row, c));
+    }
+  });
+}
+
 // non-empty values in row-major order (TEXTJOIN, CONCAT etc. need the order); fn returns false to stop
 inline void ForEachValueRowMajor(const model::Sheet& s, const core::Rect& r,
                                  const std::function<bool(uint32_t, uint32_t, const core::Value&)>& fn) {

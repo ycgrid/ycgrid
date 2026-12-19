@@ -682,26 +682,7 @@ bool RefusePartOfArray(AppState& s, uint32_t sheet, const std::vector<Rect>& are
 // header, typed again there, so the data cells get the entry as typed (1 Ctrl+Enter over E2:E6 beside a table: E2 the
 // header "1", E3:E6 the number 1, Excel 16 measured by keys); the header is made text again at Commit
 // Ctrl+Enter over merged cells writes each merged cell's first cell only, its other cells keep what they hold (Excel
-// 16, measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3); they took the entry too
-static std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas) {
-  for (const Rect& m : *s.merges) {
-    if (m.IsCell() || std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m); })) continue;
-    std::vector<Rect> tails;
-    if (m.c1 > m.c0) tails.push_back(Rect{m.r0, m.c0 + 1, m.r0, m.c1});
-    if (m.r1 > m.r0) tails.push_back(Rect{m.r0 + 1, m.c0, m.r1, m.c1});
-    for (const Rect& t : tails) {
-      std::vector<Rect> next;
-      for (const Rect& a : areas) {
-        if (!a.Intersects(t)) next.push_back(a);
-        else for (const Rect& p : engine::SubtractRect(a, t)) next.push_back(p);
-      }
-      areas = std::move(next);
-    }
-    if (areas.size() > 100'000) break;  // a whole column of merged cells: the rest as it is
-  }
-  return areas;
-}
-
+// 16, measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3); they took the entry too (engine::WithoutMergedTails)
 static bool FillSourceCell(Document& d, uint32_t sheet, const std::vector<Rect>& areas, std::string_view text, bool r1c1, uint32_t* r, uint32_t* c) {
   const model::Sheet* s = d.S(sheet);
   if (!s || s->tables->empty()) return true;
@@ -1043,7 +1024,7 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
           }
         }
       }
-      areas = WithoutMergedTails(*fsh, WithoutCutMerges(*fsh, std::move(areas)));
+      areas = engine::WithoutMergedTails(*fsh, WithoutCutMerges(*fsh, std::move(areas)));
       areas.insert(areas.end(), firsts.begin(), firsts.end());
     }
     keep_active = std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Contains(r, c); });
@@ -2697,12 +2678,12 @@ void InsertOrDelete(AppState& s, bool insert, int what) {
       for (const Rect& x : order) {
         switch (what) {
           case 1:
-            if (insert) d.InsertRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
+            if (insert) d.InsertRows(g, x.r0, static_cast<uint32_t>(x.Rows())), d.RecordInsertedLines(g, true, x.r0, static_cast<uint32_t>(x.Rows()));
             else d.DeleteRows(g, x.r0, static_cast<uint32_t>(x.Rows()));
             if (whole_sheet) d.DeleteCols(g, 0, core::kMaxCols);
             break;
           case 2:
-            if (insert) d.InsertCols(g, x.c0, static_cast<uint32_t>(x.Cols()));
+            if (insert) d.InsertCols(g, x.c0, static_cast<uint32_t>(x.Cols())), d.RecordInsertedLines(g, false, x.c0, static_cast<uint32_t>(x.Cols()));
             else d.DeleteCols(g, x.c0, static_cast<uint32_t>(x.Cols()));
             break;
           case 3:
@@ -3394,11 +3375,26 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     const uint32_t br = whole_line ? v.act_r : sel.r0, bc = whole_line ? v.act_c : sel.c0;
     const Proposal p = propose_cell(br, bc);
     if (!p.ok) return edit_cell(v.act_r, v.act_c);
-    // (a whole empty column: down to the used area's end, not a million formulas; a row's 16,384 are Excel's)
-    const uint32_t r_end = sel.Rows() > 65536 ? std::max(sel.r0, used_r1 + 1) : sel.r1;
+    // (a whole empty column: down to the used area's end, not a million formulas; a row's 16,384 are Excel's). A block
+    // of blanks to the sheet's end takes the proposal in every cell, as Excel 16 does: A8:A1048576 under 7 in A7 is
+    // =SUM(A7) in A8 down to =SUM(A1048575) (measured by keys 2026-12-19, key_diff seed 16201), filled as one formula
+    const uint32_t r_end = full_cols && sel.Rows() > 65536 ? std::max(sel.r0, used_r1 + 1) : sel.r1;
     const uint32_t c_end = sel.c1;
     std::vector<std::pair<core::CellPos, std::string>> out;
     const bool filtered = engine::FilterHidesRows(*sh);
+    if (!collect && !filtered && sel.c0 == sel.c1 && r_end - sel.r0 > 65536 && p.totals.empty() &&
+        std::none_of(sh->tables->begin(), sh->tables->end(), [&](const model::Table& tb) {
+          const uint32_t row = tb.totals ? tb.range.r1 : tb.range.r1 + 1;
+          return row >= sel.r0 && row <= r_end && tb.range.c0 <= sel.c0 && sel.c0 <= tb.range.c1;
+        })) {
+      const std::string first = proposal_text(p, sel.r0 - br, sel.c0 - bc);
+      const Rect rest{sel.r0 + 1, sel.c0, r_end, sel.c0};
+      const uint32_t r0 = sel.r0, c0 = sel.c0;
+      s.engine->PostUser(TR("AutoSum"), [sheet, r0, c0, first, rest](Document& d) {
+        if (d.SetInput(sheet, r0, c0, first)) d.FillFrom(sheet, r0, c0, {rest});
+      });
+      return;
+    }
     for (uint32_t r = sel.r0; r <= r_end; ++r) {
       // a row the filter hides gets none (Excel 16, measured by keys 2026-12-12: E2:E6 beside A1:D6 filtered on row 2
       // writes E3:E6; finder f17-5 wrote into the hidden E2 too)
@@ -3822,17 +3818,21 @@ void FillSelection(AppState& s, int dir) {
     // among several areas, one line has nothing to take (Excel 16, measured by keys 2026-12-01: Ctrl+D over A5:C5,B3 or
     // A5:C5,4:4 changes nothing); each took the line before it and wrote over what it held
     if (each.size() > 1 && (dir == 0 || dir == 2 ? a.r0 == a.r1 : a.c0 == a.c1)) continue;
-    // Fill Right / Left whose source column holds a dynamic array's spilled values: nothing (Excel 16, measured
-    // 2026-12-12: G3:H3 over =SEQUENCE(5) in G1; finder f25-9 typed the spilled 3 into G3 and the array showed #SPILL!)
+    // Fill Right / Left whose source column holds a dynamic array's spilled values without its anchor: nothing (Excel
+    // 16, measured 2026-12-12: G3:H3 over =SEQUENCE(5) in G1; finder f25-9 typed the spilled 3 into G3 and the array
+    // showed #SPILL!). With the anchor's row in the area the anchor is copied and spills (G1:G3, G1:G5 or G:G right of
+    // =SEQUENCE(3) in F1 make G1 =SEQUENCE(3); G2:G3 nothing: measured by keys 2026-12-19, key_diff seed 16201)
     if (dir == 1 || dir == 3) {
       const model::Sheet* fs1 = d.S(sheet);
       // (one column takes the column left of it: Ctrl+R in C4 of a spill copies B4, measured)
       const uint32_t src_c = dir == 1 ? (a.c0 == a.c1 && a.c0 > 0 ? a.c0 - 1 : a.c0) : a.c1;
       bool from_spill = false;
-      for (uint32_t rr = a.r0; fs1 && !fs1->spills->empty() && rr <= std::min(a.r1, fs1->row_limit - 1) && !from_spill; ++rr) {
-        uint32_t ar = 0, ac = 0;
-        const model::SpillRange* sp = fs1->SpillAt(rr, src_c, &ar, &ac);
-        from_spill = sp && !sp->cse && !(ar == rr && ac == src_c);
+      if (fs1) {
+        for (const auto& [key, sp] : *fs1->spills) {
+          if (sp.cse || sp.rect.c0 > src_c || sp.rect.c1 < src_c || sp.rect.r1 < a.r0 || sp.rect.r0 > a.r1) continue;
+          // (with its anchor out of the area, what the area's rows hold of it in the source column is spilled values)
+          if (!(sp.rect.c0 == src_c && a.r0 <= sp.rect.r0 && sp.rect.r0 <= a.r1)) from_spill = true;
+        }
       }
       if (from_spill) continue;
     }

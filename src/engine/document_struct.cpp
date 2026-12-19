@@ -1485,6 +1485,9 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     } else if (af.on) {
       af.range = r2;
       shift_fields(af, before, r2);
+      // the end Excel keeps moves with the rows as the range's does
+      Rect b2;
+      if (af.base_end < before.r1) af.base_end = map_rect(Rect{before.r0, before.c0, af.base_end, before.c1}, &b2) && b2.r1 < r2.r1 ? b2.r1 : UINT32_MAX;
     }
   }
   // an advanced filter's list (filtered in place) moves with its cells whether or not it hides rows now, and is
@@ -2208,6 +2211,43 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
   return true;
+}
+
+// Excel 16 gives the cells a person inserts beside cells that hold something a record of their own, as it copies the
+// line's formats: Shift+Space, Ctrl+Shift+= on row 7 under a list in A1:D6 takes Ctrl+End to D7, a column inserted at E
+// beside it to E6, while one a row or a column farther, and Rows(7).Insert from the object model, leave D6 (measured
+// by keys 2026-12-19, key_diff seed 16001). The record shows what the cell showed, its row's or column's formats or
+// Normal. Over many lines only the last one takes them (its records make the same last cell; a million rows inserted
+// under a full row would be billions of cells)
+void Document::RecordInsertedLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count) {
+  Sheet* s = M(sheet);
+  if (!s || at == 0 || count == 0) return;
+  const uint32_t from = at - 1;
+  const Rect line = rows ? Rect{from, 0, from, core::kMaxCols - 1} : Rect{0, from, s->row_limit - 1, from};
+  std::vector<uint32_t> held;  // the columns (rows) of the line before that hold a value or a formula
+  ForEachCellInTiles(s->values, line, [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t i) {
+    if (t.Occupied(i)) held.push_back(rows ? c : r);
+  });
+  ForEachCellInTiles(s->meta, line, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t i) {
+    if (t.formula[i]) held.push_back(rows ? c : r);
+  });
+  if (held.empty()) return;
+  std::sort(held.begin(), held.end());
+  held.erase(std::unique(held.begin(), held.end()), held.end());
+  const uint32_t limit = rows ? s->row_limit : core::kMaxCols;
+  const uint32_t last = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{at} + count, limit)) - 1;
+  const uint32_t first = uint64_t{held.size()} * (last - at + 1) > 1000000 ? last : at;
+  bool noted = false;
+  for (uint32_t k = first; k <= last; ++k) {
+    for (const uint32_t o : held) {
+      const uint32_t r = rows ? k : o, c = rows ? o : k;
+      if (s->GetOwnStyle(r, c)) continue;
+      const uint32_t shown = s->LineStyleAt(r, c);
+      s->SetStyle(r, c, shown ? shown : model::kStyleOwnNormal);
+      noted = true;
+    }
+  }
+  if (noted) NoteTouched();
 }
 
 bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift_up, Rect* grown) {

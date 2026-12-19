@@ -82,6 +82,8 @@ struct WritePolicy {
   bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
                                // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
   bool live = false;           // a live value pushed into a bound cell: sheet protection and read-only mode don't stop it
+  bool concat_format = false;  // & passes on the one format its operands share: typed only (Excel 16, measured
+                               // 2026-12-19: =A1&B1 typed over two 0% cells is 0%, through Range.Formula General)
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -94,6 +96,7 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
   p.live = (src & kSrcLive) != 0;
+  p.concat_format = base == kSrcUser;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";
   return p;
@@ -409,6 +412,9 @@ bool ValidateName(std::string_view name, std::string* error);
 std::vector<Rect> SubtractRect(const Rect& a, const Rect& b);
 // the areas without the merged cells they cut (cut out whole): what whole rows or columns format leaves alone
 std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas);
+// the areas without the cells of each merged cell after its first: what Ctrl+Enter writes over merged cells (Excel 16,
+// measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3)
+std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas);
 
 // a PivotTable's report area, or its placeholder (3 x 18 cells) while it has no fields
 Rect PivotArea(const model::PivotTable& p);
@@ -704,6 +710,9 @@ class Document : public formula::SheetResolver {
   // for a command that inserts cells after other changes (a table's header row): sheet_filter_goes leaves out the rows
   // the sheet's AutoFilter hides, for a command that removes it before the insertion
   bool InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, int origin = 0);
+  // after a person's Insert Sheet Rows / Columns (the ribbon, the keys; not the object model's Insert): the cells put
+  // beside cells of the line before that hold something keep a record of their own, looking the same
+  void RecordInsertedLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count);
   bool RefuseInsertCells(uint32_t sheet, const Rect& rect, bool shift_down, bool sheet_filter_goes = false);
   // the questions DeleteCells and Insert / DeleteRows / Cols ask before changing anything (grown: the cells a deletion
   // inside a table takes): a command over several areas asks them for all of its areas first, as Excel refuses the
@@ -860,8 +869,9 @@ class Document : public formula::SheetResolver {
   // a rule's formulas written for the cell `from` written again for `to` (a part of the rule that becomes a rule of its own)
   void RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to);
   void ClearValidation(uint32_t sheet, const Rect& area);
-  bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false);  // range includes the header row; exact: as
-  // given, its extent already worked out (the filter key over whole rows or columns)
+  bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false, uint32_t base_end = UINT32_MAX);  // range
+  // includes the header row; exact: as given, its extent already worked out (the filter key over whole rows or columns);
+  // base_end: the end Excel keeps for it (the last row selected), when the range was already grown past it
   void ClearAutoFilter(uint32_t sheet);
   void SetFilterColumn(uint32_t sheet, const model::FilterColumn& col);  // kind 0 = clear the column's criteria; filters again afterwards
   void ShowAllData(uint32_t sheet);

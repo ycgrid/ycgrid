@@ -803,7 +803,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Escape always closes it: one left open by a test that stopped half-way made every later typing test fail.
 - The character that starts an entry is put into the editor, not typed into it: no edit event comes for it, so what
   reacts to typing (AutoComplete, `EditState::ac_first`) also runs once for it, or one Chinese character never
-  completes.
+  completes. TRUE and FALSE in a column stop no AutoComplete: "t under TRUE stays t" was the list's header row taken
+  out (Trade over TRUE), and a rule that TRUE makes t ambiguous kept t under TRUE in A1 over AAPL..AMZN, where Excel
+  16 completes TSMC (key_diff seed 16201). A rule fitted to one case is measured with the value moved (first row,
+  middle, last) before it is written down. Capitals posted to Excel's sheet window by key_diff arrive in lower case
+  (no Shift): a measured difference in case is the probe's.
 - The text that starts an entry can be several characters (a Chinese IME commits `12.5%` in one frame): what the
   first character decides (automatic percent entry adds a %) looks at all of it, or 12.5% was the text 12.5%%. Test
   a typed entry as one `t:` step too, not only one character a step.
@@ -851,7 +855,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   about lines with a run to the edge and with every line hidden, not only with a few in the middle.
   Excel also keeps records nothing on the screen shows: a row group gives its rows and the row under it one, a column
   group its columns, and they stay after Ungroup; Ctrl+End and `xlCellTypeLastCell` reach them, UsedRange doesn't
-  (`Sheet::outline_last_row` / `_col`, saved; key_diff seed 7938). A command that leaves Ctrl+End elsewhere than the
+  (`Sheet::outline_last_row` / `_col`, saved; key_diff seed 7938). So does a row or column a person inserts right
+  beside the data (Shift+Space, Ctrl+Shift+= on row 7 under A1:D6 takes Ctrl+End to D7), where the object model's
+  Rows(7).Insert leaves D6 (`RecordInsertedLines`, key_diff seed 16001): a rule about what a command leaves is
+  measured through the keys and through the object model apart. A command that leaves Ctrl+End elsewhere than the
   cells say gets its last cell measured after it, and after its undoing command. What makes the used range bigger
   makes Ctrl+End's corner bigger too: `LastCell` read the grow-only estimate, which no line style grows, and stopped
   in A1 beside an underlined column B (key_diff seed 7956); a new thing `UsedArea` counts is counted in `LastCell`.
@@ -930,6 +937,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   "The rows it shows" means the rows a person sees: Rows.Insert while a filter hides rows inserts as many as are
   visible, a row hidden by hand counting as hidden, in the list and under it (macro_diff seed 708); counted from the
   filter's own record, a row hidden by hand was taken as shown.
+  And what stops a fill over merged cells is asked of the rows the fill takes: FillDown, FillUp and FillRight over a
+  filtered list did nothing when a merged cell lay wholly in rows the filter hides, where Excel 16 fills the rows it
+  shows (macro_diff seed 717); one in a row shown still stops it. A rule a command checks over its range is asked again
+  of the part a filter leaves it.
   Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
   filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
   nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
@@ -1049,6 +1060,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   something (`ForEachCellInTiles`), never each cell of a rectangle.
   A rule widened from blocks to "any selection whose first cell..." is run over whole rows the day it widens: the
   table AutoSum rule took a row header's 16,384 cells and YCGrid froze (basics seq685234, the day after it merged).
+  And a block to the sheet's end is no whole column: Ctrl+Shift+Down under 7 in A7, then Alt+=, writes =SUM(A7) down
+  to A1048576 in Excel 16, where YCGrid stopped at the used range as for A:A (key_diff seed 16201); written as one
+  formula filled down (`FillFrom`), never a million entries made one by one on the UI thread.
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
@@ -1283,7 +1297,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   command asks `RefuseInsertCells` before its first change. Ctrl+T without headers over part of a filtered list had
   its header row's insertion refused and made the table anyway, a formula turned into header text (basics seq2708);
   a table's header and totals rows, ListRows.Add and a bound table's growth wrote over the cells in the way the same
-  way. A table over part of the sheet's AutoFilter list is refused, one over all of its header row and columns takes
+  way. The cells a command inserts take what that command gives them, measured, not Insert's default (the row above):
+  a table's header row takes the formats of the row under it, its conditional formats as rules of their own and no
+  validation (macro_diff seed 717: bold A2:C2 above a table in A3:C6 made its header bold, a rule on A1 joined it).
+  A table over part of the sheet's AutoFilter list is refused, one over all of its header row and columns takes
   it over, its criteria kept only when it is the list (Excel 16, measured). The list is what Excel reads back:
   an AutoFilter set on whole rows or columns goes as far as the data when it is set (`SetAutoFilter` applies
   `AutoFilterExtent`; `3:4` over data in A1:H7 is A3:H7), or the table rule refused a table Excel makes.
@@ -1496,7 +1513,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Values a dynamic array spilled are not typed values: a region copied back for Undo / Redo (`CopyRegionFrom`) or the
   source of Fill Down / Right leaves them out and the array spills again (Excel, measured). Copied as values they
   blocked the array: Redo after a Ctrl+D through a spill showed #SPILL!. Undo also takes back the rows a spill grew
-  the sheet by.
+  the sheet by. Nor are cells a step only counts as changed (`MarkChanged` of a fill's source line, for the Change
+  event) written: marked so, a spill's values left it as typed values, and Ctrl+R over F1:G3 right of =SEQUENCE(3)
+  showed #SPILL! in F1 (key_diff seed 16201). What a command reports as changed and what it writes are kept apart.
 - What acts on the rows a filter shows acts on the cells themselves when the filter hides every one of them (Excel,
   measured): `FilterShownRuns` gives the areas back then, so a copy, Replace, Clear and a write over a hidden row change
   it. An empty copy read as "the selection is too large to copy", and Replace left a hidden row's text (rand2_085).
@@ -1521,6 +1540,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A formula entered in a General cell takes a format once, as Excel's (`InferResultFormat` in document.cpp): `=A1+1`
   shows as A1 does. A test that wants a formula's result in General (an error check of a misleading format) sets
   the cell back to General after entering it, or reads cells whose references are General.
+  A typed & shows the format its operands share (=A1&B1 over two 0% cells), Range.Formula's never (WritePolicy's
+  `concat_format`; key_diff seed 16001): the typing and the object model infer formats apart, and each operator is
+  measured both ways.
 - A number format code Excel refuses is refused where it comes in (`formula::ValidFormatCode`: Format Cells,
   `Range.NumberFormat`, a style's format), not only shown as General: a new place that takes a code calls it.
 - Measure an iterative function (RATE, IRR) with large amounts too: its last steps are in the rounding noise, and
@@ -1927,6 +1949,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Cow) and refreshed on a clock (`CondFormatEval::KeepStatsFrom`, main.cpp's `StatsCache`). A value a frame asks for
   is kept up to date as its data changes, never found by a scan: the outline's depth (`DimIndex::MaxLevel`) walked
   every grouped row each frame, a million after Subtotal.
+- What a sheet once held costs nothing once it is cleared: a fill down whole columns B:C left a tile in each of the
+  4,096 row bands, and after Clear every walk read each band's 1,024 tile pointers and every empty cell of those tiles
+  (Clear 16 million cells twice, UsedRange once more), so the sheet stayed four times slower for the session
+  (tests.test_excel_data's shard 4 went past its hour after case 1316). A tile page walks only to the highest column
+  tile ever written (`TileDir::Page::hi`), and a question about what cells hold skips the tiles that hold none of it
+  (`ForEachCellInTiles` with a tile test, `t.count` in `UsedArea`). Time an operation on a sheet after a whole-column
+  fill was cleared, not only on a fresh one; a replay shard that runs slower than the others is such a state.
 - What a frame draws over the cells is cut to the cells shown before it is drawn: the page breaks were dashed
   from the print area's first row to its last, millions of hidden dashes a frame on a small paper size, and the
   layout behind them (`LayoutPages`, 600 ms on a debug build) was made again at every snapshot. It is kept while
@@ -1938,6 +1967,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A list of cells typed into a dialog (a scenario's changing cells, its result cells) stops one past its limit while
   it is built, never after: the Scenario Manager collected every cell of A:XFD (17 billion) to say "at most 32".
   Ask Excel what the limit is and enforce it in the Document, where Python's path meets the dialog's.
+- A set of areas cut by many rectangles is cut in one sweep, never one rectangle at a time: Ctrl+Enter left out each
+  merged cell's other cells by copying the list of areas for every merged cell, and after Ctrl+D had repeated B9:C10
+  down the column (524,284 merged cells) the window stood still past two minutes (basics seq820340;
+  `engine::WithoutMergedTails`). Time a command over a selection after Ctrl+D has filled merged cells down it.
 - A list built from a selection's rows or columns never checks each new entry against the list so far
   (`std::find` before `push_back`): over whole columns with a value in the last row that is a million squared steps,
   and a chart took 25 s to insert (`BuildSeriesFromAreas`). Collect, then sort and `unique` once. What a selection
@@ -1985,6 +2018,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   shorter after a row was deleted. Excel takes the region around column A of the last row selected, and keeps the end it
   found while data goes on under it until an entry reaches the list (`AutoFilter::fixed_end`); read back, YCGrid's
   filter on 1:7 grew down a column of formulas a million rows long (key_diff seed 7941).
+  And what Excel keeps is the end the rows were given (the rows selected, a range cut to the data), read down to where
+  the data under it reaches each time it is asked (`AutoFilter::base_end`): kept as the end it had grown to, YCGrid's
+  list never shrank, and after its rows were cleared 2:4 still read A2:G9 where Excel reads A2:G4 (key_diff seed 15901).
+  A range Excel reads again at each use is measured after its cells are cleared, not only after they are typed.
 - A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
   the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
   before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank

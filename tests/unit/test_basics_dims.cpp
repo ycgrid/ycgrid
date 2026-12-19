@@ -10,6 +10,7 @@
 #include "engine/pivot_engine.h"
 #include "io/ycg.h"
 #include "model/dim_index.h"
+#include "model/tile_dir.h"
 #include "test_helpers.h"
 
 #include <chrono>
@@ -1074,6 +1075,47 @@ TEST_CASE("cells inserted down most of the sheet under a row with a style in eve
   for (int e = yc::model::kLeft; e <= yc::model::kBottom; ++e) CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(11, 2)).border[e].style == LS::Thin);
 }
 
+TEST_CASE("Ctrl+Enter's cells over half a million merged cells down a column are found in a moment") {
+  using yc::engine::WithoutMergedTails;
+  auto cells = [](const std::vector<yc::core::Rect>& v) {
+    uint64_t n = 0;
+    for (const auto& r : v) n += uint64_t{r.Rows()} * r.Cols();
+    return n;
+  };
+  auto has = [](const std::vector<yc::core::Rect>& v, uint32_t r, uint32_t c) {
+    return std::any_of(v.begin(), v.end(), [&](const yc::core::Rect& x) { return x.Contains(r, c); });
+  };
+  {  // B2:C4 with B3:C4 merged: B2, C2 and B3 (Excel 16, measured by keys 2026-11-29)
+    yctest::Doc t;
+    REQUIRE(t.d.Merge(t.sheet(), yctest::Doc::Range("B3:C4")));
+    const auto v = WithoutMergedTails(*t.d.S(t.sheet()), {yctest::Doc::Range("B2:C4")});
+    CHECK(cells(v) == 3);
+    CHECK(has(v, 1, 1));
+    CHECK(has(v, 1, 2));
+    CHECK(has(v, 2, 1));
+    CHECK_FALSE(has(v, 2, 2));
+    CHECK_FALSE(has(v, 3, 1));
+  }
+  // basics seq820340: B9:C10 merged, Ctrl+Shift+Down and Ctrl+D made it 524,284 merged cells down to the sheet's end,
+  // and Ctrl+Enter over them froze the window (every merged cell copied the list of areas it had cut)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t last = t.d.S(sh)->row_limit - 1;
+  {
+    auto& mm = t.d.wb_mut().MutSheetById(sh)->merges.mut();
+    for (uint32_t r = 8; r + 1 <= last; r += 2) mm.push_back(yc::core::Rect{r, 1, r + 1, 2});
+  }
+  REQUIRE(t.d.S(sh)->merges->size() > 500000);
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto v = WithoutMergedTails(*t.d.S(sh), {yc::core::Rect{8, 1, last, 2}});
+  CHECK(Seconds(t0) < Limit(2.0));
+  CHECK(cells(v) == t.d.S(sh)->merges->size());  // one first cell of each
+  CHECK(has(v, 8, 1));
+  CHECK_FALSE(has(v, 8, 2));
+  CHECK_FALSE(has(v, 9, 1));
+  CHECK(has(v, 10, 1));
+}
+
 TEST_CASE("Fill Right over the whole sheet after Clear All left one row of Outside Borders is done in a moment") {
   // basics seq812720 (filtered): Ctrl+A, Outside Borders, Clear All over the rows the filter showed (row 3 kept its
   // borders and its value, the filter went), then Ctrl+R over the whole sheet froze YCGrid and took 6 GB
@@ -1865,4 +1907,59 @@ TEST_CASE("key_diff seed 11801: the last cell stays where it was after lines are
   last = yc::engine::LastCell(*t.d.S(sh));
   CHECK(last.row == 2);
   CHECK(last.col == 3);
+}
+
+TEST_CASE("Tiles: a walk over a sheet a whole-column fill reached reads only the columns ever written") {
+  // B:C filled down a whole column made a page for each of the 4,096 row bands, and every walk read all 1,024 tile
+  // pointers of each (64 MB), cleared or not: Clear and UsedRange took four times as long on that sheet for the rest of
+  // the session (tests.test_excel_data's shard 4 went past its hour after case 1316)
+  yc::model::TileDir<int> dir;
+  for (uint32_t rt = 0; rt < 4096; ++rt) dir.Mutable(rt, 0) = static_cast<int>(rt);
+  const auto t0 = std::chrono::steady_clock::now();
+  size_t seen = 0;
+  for (int k = 0; k < 300; ++k) dir.ForEach([&](uint32_t, uint32_t, const int&) { ++seen; });
+  CHECK(Seconds(t0) < Limit(0.5));  // was about 4 s
+  CHECK(seen == size_t{300} * 4096);
+  // a tile far right is still visited, in a copy of the page too, and by a band's walk
+  dir.Replace(7, 1023, std::make_shared<int>(-1));
+  yc::model::TileDir<int> copy = dir;
+  copy.Mutable(7, 0) = 70;  // copies the page
+  int right = 0, band = 0;
+  copy.ForEach([&](uint32_t rt, uint32_t ct, const int& v) {
+    if (rt == 7 && ct == 1023) right = v;
+  });
+  copy.ForEachInBand(7, 0, 1023, [&](uint32_t, const int&) { ++band; });
+  CHECK(right == -1);
+  CHECK(band == 2);
+  CHECK(*dir.Get(7, 0) == 7);
+}
+
+TEST_CASE("Tiles: Clear and the used range of a sheet whose filled columns were cleared skip the emptied tiles") {
+  // after a fill down whole columns was cleared, Clear walked 16 million empty cells twice and UsedRange once more at
+  // every call (the tiles stay, empty: a cell in each of the 4,096 row bands of four column tiles makes the same)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t r = 0; r < 1048576; r += 256) {
+    for (uint32_t c : {1u, 17u, 33u, 49u}) t.d.SetValue(sh, r, c, yc::core::Value::Number(r));
+  }
+  t.d.Begin("c");
+  t.d.ClearContents(sh, Rect{0, 0, 1048575, 16383}, yc::engine::kSrcUser);
+  t.d.Commit();
+  t.d.TakeChanges();
+  const auto t0 = std::chrono::steady_clock::now();
+  Rect u;
+  int used = 0;
+  for (int k = 0; k < 50; ++k) {
+    t.d.Begin("c");
+    t.d.ClearContents(sh, Rect{0, 0, 1048575, 16383}, yc::engine::kSrcUser);
+    t.d.Commit();
+    t.d.TakeChanges();
+    used += yc::engine::UsedArea(*t.d.S(sh), &u) ? 1 : 0;
+  }
+  CHECK(Seconds(t0) < Limit(1.5));  // was 3.4 s, 0.7 s now
+  CHECK(used == 0);
+  t.d.SetValue(sh, 700000, 1, yc::core::Value::Number(1));
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u == Rect::Cell(700000, 1));
 }
