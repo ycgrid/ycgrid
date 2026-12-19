@@ -1368,11 +1368,12 @@ ResultFormat CombineFormats(ResultFormat a, ResultFormat b) {
 using StructCellFn = std::function<bool(const formula::Node&, int32_t*, uint32_t*, uint32_t*)>;
 
 ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
-                               const std::function<std::string(int32_t, uint32_t, uint32_t)>& format_at, const StructCellFn& struct_at) {
+                               const std::function<std::string(int32_t, uint32_t, uint32_t)>& format_at, const StructCellFn& struct_at,
+                               bool typed) {
   using formula::NK;
   switch (n.kind) {
     case NK::Paren:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at);
+      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at, typed);
     case NK::Num:
     case NK::Str:
     case NK::Bool:
@@ -1398,10 +1399,27 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       return {ResultFormat::Code, std::move(code)};
     }
     case NK::Unary:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at);
+      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at, typed);
     case NK::Binary:
+      // typed, & passes on the format its operands share, each a reference, a function that passes one on or another &
+      // (Excel 16, measured by keys 2026-12-19, key_diff seed 16001: over A1:C1 in 0%, =A1&B1, =(A1&B1), =A1&B1&C1,
+      // =SUM(A1)&B1 are 0%; =A1&B1&D1 with D1 General, =A1&"x", =-A1&B1 and =A1&B1+0 are General; Range.Formula's
+      // =A1&B1 is General whatever its references show)
+      if (n.op == '&' && typed && n.kids.size() == 2) {
+        std::function<ResultFormat(const formula::Node&)> operand = [&](const formula::Node& k) -> ResultFormat {
+          if (k.kind == NK::Paren && !k.kids.empty()) return operand(k.kids[0]);
+          if (k.kind == NK::Ref || k.kind == NK::StructRef || k.kind == NK::Func || (k.kind == NK::Binary && k.op == '&')) {
+            ResultFormat f = InferResultFormat(k, at, format_at, struct_at, typed);
+            if (f.kind == ResultFormat::Code) return f;
+          }
+          return {ResultFormat::General, {}};
+        };
+        const ResultFormat a = operand(n.kids[0]), b = operand(n.kids[1]);
+        if (a.kind == ResultFormat::Code && b.kind == ResultFormat::Code && a.code == b.code) return a;
+        return {ResultFormat::General, {}};
+      }
       if ((n.op == '+' || n.op == '-') && n.kids.size() == 2)
-        return CombineFormats(InferResultFormat(n.kids[0], at, format_at, struct_at), InferResultFormat(n.kids[1], at, format_at, struct_at));
+        return CombineFormats(InferResultFormat(n.kids[0], at, format_at, struct_at, typed), InferResultFormat(n.kids[1], at, format_at, struct_at, typed));
       return {ResultFormat::General, {}};
     case NK::Func: {
       static const std::set<std::string> kPass = {"SUM",   "AVERAGE",   "MIN", "MAX",   "MEDIAN", "ROUND",
@@ -1409,7 +1427,7 @@ ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
       static const std::set<std::string> kMoney = {"PMT", "PV", "FV", "NPV", "IPMT", "PPMT", "SLN", "DDB", "SYD", "DB"};
       if (kPass.count(n.str)) {
         ResultFormat r;
-        for (const formula::Node& k : n.kids) r = CombineFormats(r, InferResultFormat(k, at, format_at, struct_at));
+        for (const formula::Node& k : n.kids) r = CombineFormats(r, InferResultFormat(k, at, format_at, struct_at, typed));
         return r;
       }
       if (kMoney.count(n.str)) return {ResultFormat::Code, "$#,##0.00_);[Red]($#,##0.00)"};
@@ -1461,7 +1479,7 @@ bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_vi
       if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
       *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
       return true;
-    });
+    }, PolicyFor(src).concat_format);
     if (rf.kind == ResultFormat::Code) auto_format = rf.code;
   }
   const uint32_t id = InternFormula(std::move(pr.root));
@@ -1494,7 +1512,7 @@ std::string Document::InferredFormat(uint32_t sheet, uint32_t r, uint32_t c, std
     if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
     *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
     return true;
-  });
+  }, false);  // (Python's: Range.Formula's & gives General)
   return rf.kind == ResultFormat::Code ? rf.code : std::string();
 }
 
@@ -1597,17 +1615,19 @@ void Document::ClearContents(uint32_t sheet, const Rect& rect, uint8_t src) {
   Sheet* s = M(sheet);
   if (!s) return;
   std::vector<std::pair<uint32_t, uint32_t>> cells;
-  ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
-    if (t.formula[idx]) cells.emplace_back(r, c);
-  });
+  ForEachCellInTiles(s->meta, rect, [](const model::MetaTile& t) { return t.formula_count > 0; },
+                     [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+                       if (t.formula[idx]) cells.emplace_back(r, c);
+                     });
   for (auto [r, c] : cells) {
     UnregisterFormulaCell(sheet, r, c);
     s->SetFormula(r, c, 0);
   }
   cells.clear();
-  ForEachCellInTiles(s->values, rect, [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t idx) {
-    if (t.Occupied(idx)) cells.emplace_back(r, c);
-  });
+  ForEachCellInTiles(s->values, rect, [](const model::ValueTile& t) { return t.count > 0; },
+                     [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t idx) {
+                       if (t.Occupied(idx)) cells.emplace_back(r, c);
+                     });
   for (auto [r, c] : cells) s->SetValue(r, c, Value());
   EraseRich(sheet, rect);
   EraseLinksIn(sheet, rect);

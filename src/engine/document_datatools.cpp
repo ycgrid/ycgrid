@@ -141,16 +141,24 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
       open = false;
       continue;
     }
-    // a merged cell's later rows hold its value for the grouping: one group over the merge (Excel 16, measured
-    // 2026-12-10, feature walk f9-37: "b" merged over rows 4:5 is one b Total, =SUBTOTAL(9,B5:B6))
+    // a blank cell of a merged cell goes on with the group above it: "b" merged over rows 4:5 is one b Total,
+    // =SUBTOTAL(9,B5:B6) (Excel 16, measured 2026-12-10, feature walk f9-37), and rows 3:4 under 1.5 with B3:B4 merged
+    // and blank, or A3:B4 merged with 1 in A3, are 1.5's (measured 2026-12-19, macro_diff seed 717: the merged cell's
+    // value made a group "1" of them, the blank one broke 1.5's off; a blank cell of no merged cell still does)
     Value v = s->GetValue(r, group_col);
     if (v.IsEmpty()) {
+      const Rect* in = nullptr;
       for (const Rect& m : *s->merges) {
         if (m.Contains(r, group_col)) {
-          v = s->GetValue(m.r0, m.c0);
+          in = &m;
           break;
         }
       }
+      if (in && open) {
+        groups.back().b = r;
+        continue;
+      }
+      if (in) v = s->GetValue(in->r0, in->c0);
     }
     // blank keys: no total under them, one over each (Excel 16, measured)
     // a label differs from the one above by spaces before or after it only: one group (Excel 16, measured 2026-12-12,

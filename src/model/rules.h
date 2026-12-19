@@ -196,6 +196,11 @@ struct AutoFilter {
   // set where data went on right under it (whole rows taken to their data's end): the list is the range as it is, never
   // grown by those rows when it is read or filtered again (Excel 16, measured by keys 2026-12-07, key_diff seed 7941)
   bool fixed_end = false;
+  // the end Excel keeps for the list, under which it reads the rows its data reaches (UINT32_MAX: the range's own end):
+  // the rows selected for whole rows, else the range given cut to the data. Read from it, the list shrinks again when
+  // the rows under it are cleared (Excel 16, measured 2026-12-19, key_diff seed 15901: 2:4 over a list in A5:D9 is
+  // A2:D9, A2:D4 once A5:D9 is cleared, A2:D6 once row 7 is; A1:D3 over A1:D6 is A1:D6, A1:D3 once row 4 is)
+  uint32_t base_end = UINT32_MAX;
   bool operator==(const AutoFilter&) const = default;
 };
 

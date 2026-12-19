@@ -4517,10 +4517,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const bool vert = dir == 0 || dir == 2;
         bool met = false;
         uint32_t shift = 0;  // how far before the range the line taken in starts (a merged cell across its near side)
+        // a filtered list fills the rows it shows: a merged cell wholly in rows the filter hides stops nothing (Excel 16,
+        // measured 2026-12-19, macro_diff seed 717: FillDown, FillUp and FillRight over A1:D6 or A:D with A3:D4 merged and
+        // hidden fill rows 1:2; one in a row shown still changes nothing)
+        std::vector<Rect> shown_runs;
+        if (!s->merges->empty() && (s->autofilter->on || !s->autofilter->hidden.empty() || !s->tables->empty())) {
+          shown_runs = engine::FilterShownRuns(*s, {in});
+          if (shown_runs.size() == 1 && shown_runs[0] == in) shown_runs.clear();
+        }
+        auto hidden_only = [&](const Rect& mg) {
+          return !shown_runs.empty() && std::none_of(shown_runs.begin(), shown_runs.end(), [&](const Rect& run) { return run.Intersects(mg); });
+        };
         for (bool grew = true; grew;) {
           grew = false;
           for (const Rect& mg : *s->merges) {
-            if (!mg.Intersects(in)) continue;
+            if (!mg.Intersects(in) || hidden_only(mg)) continue;
             const bool across = vert ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
             // in the line the fill takes in beside the range given (FillDown on B4:E4 copies row 3), a merged cell that
             // crosses its far side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's

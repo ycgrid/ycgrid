@@ -4756,14 +4756,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
   const bool editing_away = edit.active && edit.sheet != sheet.id && edit.view_id == opt.view_id && opt.host_away_edit;
   if (editing_here || editing_away) {
     // AutoComplete's words: the entries in the column above and below the cell, up to the first empty cell (as in
-    // Excel): text and a formula's text. TRUE / FALSE complete nothing and make an entry ambiguous (tr with Trade and TRUE;
-    // t under TRUE alone stays t, measured 2026-12-01). Without the list's header row (Item over Apple, 10 completes no i), measured in Excel 16
+    // Excel): text and a formula's text. TRUE / FALSE complete nothing and stop nothing: tr under Trade over TRUE stays tr
+    // because Trade is the list's header, and t under TRUE in A1 over A2:A6 completes TSMC (measured by keys 2026-12-19,
+    // key_diff seed 16201; a rule "TRUE makes t ambiguous", fitted to the first case, blocked the second). Without the
+    // list's header row (Item over Apple, 10 completes no i), measured in Excel 16
     const uint64_t key = (static_cast<uint64_t>(edit.sheet) << 52) ^ (static_cast<uint64_t>(edit.r) << 20) ^ edit.c;
     if (editing_here && edit.column_words_for != key + 1) {
       edit.column_words_for = key + 1;
       edit.column_words.clear();
       edit.column_multi.clear();
-      edit.column_true = edit.column_false = false;
       // begun by typing (the text isn't the cell's own): the first character typed may already complete, as in Excel
       const core::Value cur = sheet.GetValue(edit.r, edit.c);
       // (typing over a formula completes too: Excel 16, measured by keys 2026-12-02; its F2 text starts with =)
@@ -4797,7 +4798,6 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
         if (v.IsEmpty()) return (edit.c > 0 && !sheet.IsEmptyCell(r, edit.c - 1)) || (edit.c + 1 < sheet.col_limit && !sheet.IsEmptyCell(r, edit.c + 1));
         if (r < edit.r && !seen_text) seen_text = true, nearest = v.IsString() ? v.str() : std::string();  // the nearest value above
         if (v.IsString() && v.str().find(static_cast<char>(10)) == std::string::npos) edit.column_words.emplace_back(v.str());
-        else if (v.IsBool()) (v.boolean() ? edit.column_true : edit.column_false) = true;
         return true;
       };
       for (uint32_t r = edit.r; r > 0 && edit.column_words.size() < 2000; --r) {

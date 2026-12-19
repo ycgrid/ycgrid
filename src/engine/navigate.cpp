@@ -501,7 +501,11 @@ bool UsedArea(const model::Sheet& s, core::Rect* out, bool records) {
       }
     }
   };
-  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) { tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); }); });
+  // (an emptied tile is skipped as the meta's are: a column filled down whole and cleared left one in each row band,
+  // 16 million empty cells read at every UsedRange)
+  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) {
+    if (t.count) tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); });
+  });
   s.meta.ForEach([&](uint32_t tr, uint32_t tc, const model::MetaTile& t) {
     if (t.formula_count || t.style_count) tile(tr, tc, [&](uint32_t i) { return t.formula[i] != 0 || t.style[i] != 0; });
   });

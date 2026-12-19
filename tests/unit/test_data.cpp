@@ -1123,6 +1123,31 @@ TEST_CASE("feature walk f9-37: Subtotal counts a merged cell's rows in its group
   CHECK(t.N("B7") == 7);
 }
 
+TEST_CASE("macro_diff seed 717: Subtotal takes the blank cells of a merged cell into the group above them") {
+  // Excel 16 (measured 2026-12-19): under 1.5 in B2, B3:B4 merged and blank, or A3:B4 merged with 1 in A3, the 1.5 Count
+  // is =SUBTOTAL(3,A2:A4) in row 5; plain blank cells there still end the group (1.5's count is A2:A2)
+  for (const char* merged : {"B3:B4", "A3:B4", ""}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const char* rows[6][2] = {{"h2", "h3"}, {"3", "1.5"}, {"1", ""}, {"2", ""}, {"5", "4.5"}, {"4", "5.5"}};
+    for (uint32_t r = 0; r < 6; ++r) {
+      for (uint32_t c = 0; c < 2; ++c) {
+        if (*rows[r][c]) t.d.SetInput(sh, r, c, rows[r][c]);
+      }
+    }
+    if (*merged) t.d.Merge(sh, yctest::Doc::Range(merged));
+    std::string err;
+    REQUIRE(t.d.Subtotal(sh, Rect{0, 0, 5, 1}, 1, 3, {0}, true, false, true, &err));
+    INFO(merged);
+    if (*merged) {
+      CHECK(t.d.GetFormulaA1(sh, 4, 0) == "=SUBTOTAL(3,A2:A4)");
+      CHECK(t.d.GetFormulaA1(sh, 9, 0) == "=SUBTOTAL(3,A2:A8)");
+    } else {
+      CHECK(t.d.GetFormulaA1(sh, 2, 0) == "=SUBTOTAL(3,A2:A2)");
+    }
+  }
+}
+
 TEST_CASE("feature walk f1-16: Subtotal over a merged group label totals its rows under it, outside the merge") {
   // Excel 16 (measured 2026-12-10): b Total in row 4, =SUBTOTAL(9,B2:B3), A2:A3 stays the merged cell
   yctest::Doc t;

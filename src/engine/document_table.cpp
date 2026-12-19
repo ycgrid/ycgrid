@@ -520,7 +520,16 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
         std::erase_if(M(sheet)->merges.mut(), [&](const Rect& m) { return std::find(set_aside.begin(), set_aside.end(), m) != set_aside.end(); });
       }
     }
-    if (!InsertCells(sheet, header_row, true)) return 0;
+    // the header row takes the formats of the list's first row under it, its conditional formats as rules of their own
+    // and no validation, not what stands above it (Excel 16, measured 2026-12-19, macro_diff seed 717: a rule on A1 is
+    // $A$1 and $A$2 after ListObjects.Add over A1:C4 without headers; bold and 0.00 on A2:C2 stay off a header in A3)
+    if (!InsertCells(sheet, header_row, true, 2)) return 0;
+    {
+      ClipData first = Copy(sheet, Rect{header_row.r0 + 1, header_row.c0, header_row.r0 + 1, header_row.c1});
+      first.carry_notes = true;     // a copy, whose rules are rules of their own...
+      first.src_sheet = UINT32_MAX;  // ... never joined to the rule they came from, though they make one line with it
+      Paste(sheet, header_row.r0, header_row.c0, first, PasteMode::Formats);
+    }
     if (below_empty) {
       const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
       if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);

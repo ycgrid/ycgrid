@@ -511,6 +511,19 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- Ctrl+' or Ctrl+Shift+" in row 1 on a cell of an array entered with Ctrl+Shift+Enter, then Enter (decided 2026-12-19,
+  key_diff seed 16201): Excel 16 answers the Enter with its "part of an array" refusal, as if the key had opened the
+  editor; YCGrid moves down. Every other cell of row 1 agrees (27 cases measured), and nothing is copied from above
+  row 1 either way.
+- The column a merged cell was entered by, remembered after it moved (decided 2026-12-19, key_diff seed 16101): on the
+  merged sheet, 7 and Shift+Enter into B3:C4 from C5, columns B:C inserted, Shift+Left to B:B, Ctrl+9 hiding every
+  row and Down go to C3 in Excel 16, which still leaves the merged cell (now D3:E4) by column C; YCGrid stays on B3,
+  as Excel does from every other way into that state measured (70 sequences). It is a leftover of the merged cell's
+  entry, met only with every row of the sheet hidden.
+- Whether a table made over whole rows merged into one cell has a header row (decided 2026-12-19, macro_diff seed 719:
+  `Range("2:3").Merge()` inside A1:E6, then `ListObjects.Add()` from A1): Excel 16 guesses a header and makes $1:$6,
+  YCGrid guesses none and inserts Column1, Column2. Merging whole rows inside a list throws its data away first; no
+  rule for it could be read from one case, and nobody builds a table on that.
 - A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
   `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
   (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had
