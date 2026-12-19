@@ -632,6 +632,9 @@ ALLOWED = [
      "B2 and D4:D5 share neither rows nor columns: Excel refuses to copy or cut them with this message"),
     ("far", "autosum", r"problem with this formula", "AutoSum at XFD1048576, nothing to add: =SUM() is refused, as Excel's"),
     ("pointing", "alt_enter", r"problem with this formula", "=SUM(F1:F2a, a line break, b: Excel refuses it too"),
+    ("f2", "type_ref_formula", r"problem with this formula",
+     "F2 on MSFT, =, Up moves the caret to the start (Edit mode), so +1 makes +1MSFT=: a formula with a problem, which Excel 16 "
+     "refuses too (measured by keys, key_diff 2026-12-19: F2 = Up +1 on A3 of the list)"),
     ("pointing", "recalc", r"problem with this formula", "F9 on the unfinished =SUM(F1:F2: Excel can't calculate it either"),
     ("pointing", "*", r"circular", "=SUM(F1:F2 then typing 42 is =SUM(F1:F242), which holds its own cell: Excel warns too"),
 ]

@@ -741,6 +741,21 @@ TEST_CASE("a range read up to an error before its own cell is no circular refere
     t.d.Recalc();
     CHECK(t.T("A2") == "0");
   }
+  SECTION("an error before the cell through which the range would close a cycle, at a full calculation") {
+    // calc_fuzz seed 7837 (Excel 16, measured 2026-12-19: typed, CalculateFull and CalculateFullRebuild alike): C6
+    // =SUM(9:29) meets H13's #VALUE! before B26 =SUM(4:6), which reads C6, so neither is a circular reference; the full
+    // calculation YCGrid runs at an open reported C6 circular
+    REQUIRE(t.Set("H13", "=1+\"a\""));
+    REQUIRE(t.Set("B26", "=SUM(4:6)"));
+    REQUIRE(t.Set("C6", "=SUM(9:29)"));
+    t.d.Recalc();
+    CHECK(t.T("C6") == "#VALUE!");
+    CHECK(t.d.circular_cells.empty());
+    t.d.RecalcAll();
+    CHECK(t.T("C6") == "#VALUE!");
+    CHECK(t.T("B26") == "#VALUE!");
+    CHECK(t.d.circular_cells.empty());
+  }
 }
 
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
