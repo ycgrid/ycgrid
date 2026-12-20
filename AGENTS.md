@@ -2374,6 +2374,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   later removes such folders whose process ended (`RemoveLeftDataViewFiles`): left in the temporary folder, 50 million
   rows took 1.3 GB at every call and stayed after the window closed. Files the caller asked for (`save_columns`,
   `yccols_`) are the caller's and never deleted; a new temporary file gets a name that tells the two apart.
+- Work over all of a large dataset that a person starts in a window (the Data View's sort and filter, at every key
+  typed in its filter box) runs on a thread of its own over data shared read-only, the window drawing the rows it
+  had, and a request that needs its answer waits for it off the UI thread: done in the frame, fifty million rows
+  stood the window still a second a step. Time such a window's steps with another connection asking `ui.state`
+  meanwhile, not only the step itself.
+- A naive `datetime64` is a wall-clock time: shown as written (the Data View), as local time on a time axis
+  (`plot_files`, as `yc.plot` takes naive times), and kept to its last digit (ticks, not seconds in a double):
+  read as UTC, 08:45 showed as 16:45 in Taipei, and a tick's milliseconds were lost.
 
 ### Build and toolchain
 

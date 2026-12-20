@@ -1005,9 +1005,14 @@ recalculates when its ranges change; UDFs that return arrays spill too.
 **Data View** [YC] (`yc.data`): `save_columns(data, folder=None)` writes a DataFrame / dict / Parquet, Feather or CSV
 path as one `.npy` per column and returns `{column: path}`; `view(data, title=None)` opens a window over all the rows
 (tens of millions), read by C++ from those files: virtual scrolling, header click to sort, a filter row (`>100`, `<=5`,
-`=7`, `!=0`, `a..b`, text contains), column statistics, To Sheet (the shown rows, at most 1,048,575). The returned
-`DataView` has `filter(column, expr)`, `sort(column, descending)`, `state()` (`rows`, `shown`, `first`) and `close()`.
-`Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files. YCGrid reads the files whole
+`=7`, `!=0`, `a..b`, text contains; on a date column `>2026-01-02 09:30` and `2026-01-02 09:00..2026-01-02 09:05:30.5`),
+column statistics, To Sheet (the shown rows, at most 1,048,575). Sorting and filtering run on a thread of their own:
+the window keeps drawing the rows it had, with "Working..." beside the count. Dates show the wall-clock time a naive
+`datetime64` holds, to the fraction of a second the column needs (`.123`, down to nanoseconds), and sort exactly;
+missing text (None, NaN) is blank. The returned `DataView` has `filter(column, expr)` and `sort(column, descending)`
+(each answers once the work is done), `state()` (`rows`, `shown`, `first`, `cells`: the texts of the first rows) and
+`close()`. `Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files (a naive
+`datetime64` as local time, as `yc.plot` takes naive times). YCGrid reads the files whole
 when the view or the plot opens, so the folder `save_columns` returns is the caller's to delete (`shutil.rmtree`) once
 those calls returned; `view` of a DataFrame writes its own files (`%TEMP%\ycview_<pid>_...`) and deletes them at once,
 and YCGrid removes at its next start any such folder whose Python process ended first (a crash). `yccols_...` folders

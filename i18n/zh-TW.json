@@ -5659,6 +5659,7 @@
  "Workbook KV (ThisWorkbook.Store): %zu entries": "活頁簿 KV（ThisWorkbook.Store）：%zu 筆",
  "Workbook Views": "活頁簿檢視",
  "Workbooks opened by scripts, yc.launch and the MCP tools follow Application.AutomationSecurity instead (Low by default: their code runs).": "由指令碼、yc.launch 與 MCP 工具開啟的活頁簿則改依 Application.AutomationSecurity 決定 (預設為 Low：其程式碼會執行)。",
+ "Working...": "處理中...",
  "Worksheet": "工作表",
  "Worksheet: ": "工作表: ",
  "World": "世界",

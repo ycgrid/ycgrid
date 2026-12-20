@@ -3263,6 +3263,94 @@ class ColumnFilesLiveTest(unittest.TestCase):
             shutil.rmtree(alive, ignore_errors=True)
             shutil.rmtree(os.path.dirname(mine["px"]), ignore_errors=True)
 
+    def test_dates_show_the_time_they_hold_to_the_fraction_their_column_needs(self):
+        # a tick's milliseconds were lost (whole seconds only, the date read as a double), and a naive datetime64 was
+        # shown in local time (08:45 as 16:45 in Taipei) while To Sheet and yc.plot showed 08:45 (agent report 2026-12-20)
+        import numpy as np
+
+        from yc import data
+
+        ms = np.array(["2026-01-02T08:45:00.124", "2026-01-02T08:45:00.123", "NaT"], dtype="datetime64[ns]")
+        ns = np.array(["2026-01-02T08:45:00.000000002", "2026-01-02T08:45:00.000000001", "2026-01-02T08:45:00.000000003"], dtype="datetime64[ns]")
+        whole = np.array(["2026-01-02T08:45:00", "1969-12-31T23:59:59", "2026-01-02T09:00:00"], dtype="datetime64[s]")
+        v = data.view({"ms": ms, "ns": ns, "s": whole}, title="ticks")
+        try:
+            st = v.state()
+            self.assertEqual(st["cells"][0], ["2026-01-02 08:45:00.124", "2026-01-02 08:45:00.000000002", "2026-01-02 08:45:00"])
+            self.assertEqual(st["cells"][1], ["2026-01-02 08:45:00.123", "2026-01-02 08:45:00.000000001", "1969-12-31 23:59:59"])
+            self.assertEqual(st["cells"][2][0], "")  # NaT
+            self.assertEqual(v.sort("ns"), 3)  # one nanosecond apart, in order
+            self.assertEqual(v.state()["first"], [1, 0, 2])
+            self.assertEqual(v.sort("ms", descending=True), 3)
+            self.assertEqual(v.state()["first"], [0, 1, 2])  # the missing one last either way
+            self.assertEqual(v.filter("ms", ">2026-01-02 08:45:00.1235"), 1)
+            self.assertEqual(v.filter("ms", ""), 3)
+            self.assertEqual(v.filter("s", "2026-01-02 08:00..2026-01-02 08:50"), 1)
+        finally:
+            v.close()
+
+    def test_text_columns_sort_filter_and_show_missing_values_blank(self):
+        from yc import data
+
+        v = data.view({"side": ["S", "B", None, "b", "S"], "n": [1, 2, 3, 4, 5]}, title="sides")
+        try:
+            self.assertEqual([r[0] for r in v.state()["cells"]], ["S", "B", "", "b", "S"])
+            self.assertEqual(v.sort("side"), 5)
+            self.assertEqual(v.state()["first"], [2, 1, 0, 4, 3])  # "" < "B" < "S" < "b", equal values in order
+            self.assertEqual(v.filter("side", "b"), 2)  # contains, case-insensitive
+            self.assertEqual(v.filter("side", ""), 5)
+        finally:
+            v.close()
+
+    def test_rows_in_order_or_in_the_opposite_order_sort_with_equal_values_in_the_data_order(self):
+        # ticks come in time order: such a column is sorted without a sort, both ways, and equal values keep their order
+        from yc import data
+
+        v = data.view({"x": [1.0, 1.0, 2.0, 2.0, 3.0, float("nan")]}, title="ordered")
+        try:
+            self.assertEqual(v.sort("x"), 6)
+            self.assertEqual(v.state()["first"], [0, 1, 2, 3, 4, 5])
+            self.assertEqual(v.sort("x", descending=True), 6)
+            self.assertEqual(v.state()["first"], [4, 2, 3, 0, 1, 5])  # the missing value last either way
+        finally:
+            v.close()
+
+    def test_sorting_millions_of_rows_leaves_the_window_live(self):
+        # the sort and the filter ran on the UI thread: 50 million rows stopped the window for seconds
+        import threading
+
+        import numpy as np
+
+        from yc import data
+
+        n = 10_000_000
+        files = data.save_columns({"px": np.random.default_rng(5).random(n)}, folder=os.path.join(self.dir, "big"))
+        v = data.view(files, title="big")
+        try:
+            done, longest = [], [0.0]
+
+            def sort():
+                other = yc.connect(target=self.proc.pid)
+                t0 = time.perf_counter()
+                done.append(other.request("dataview.sort", {"id": v.id, "column": "px", "descending": False}))
+                done.append(time.perf_counter() - t0)
+
+            th = threading.Thread(target=sort)
+            th.start()
+            while th.is_alive():
+                t0 = time.perf_counter()
+                self.conn.request("ui.state", {})
+                longest[0] = max(longest[0], time.perf_counter() - t0)
+            th.join()
+            yc.connect(target=self.proc.pid)
+            self.assertEqual(done[0], n)
+            first = v.state()["first"]
+            px = np.load(files["px"])
+            self.assertTrue(all(px[first[i]] <= px[first[i + 1]] for i in range(len(first) - 1)))
+            self.assertLess(longest[0], 0.5, f"the window stood still {longest[0]:.2f} s while a sort of {done[1]:.2f} s ran")
+        finally:
+            v.close()
+
     def test_small_integers_and_half_floats_are_read(self):
         # int8 / int16 / uint8 / uint16 / float16 columns of a DataFrame failed with "unsupported dtype"
         import numpy as np
