@@ -307,6 +307,18 @@ std::vector<Rect> FormatAreas(AppState& s) {
     const bool lines_first = areas.size() == 1 || first.c1 >= core::kMaxCols - 1 || first.r1 >= sh->row_limit - 1 || CutsMerge(*sh, {first});
     // (and the columns hidden in it, while the filter hides rows: Excel 16, measured through ExecuteMso; feature walk f4-1)
     areas = engine::FilterVisibleCells(*sh, lines_first ? WithoutCutMerges(*sh, std::move(areas)) : std::move(areas), true);
+    // the runs of whole rows a filter shows are whole rows still, and leave the merged cells they cut alone: rows 2:3
+    // over A1:A2 merged select 1:3, and with row 2 filtered out Bold and the borders keep off A1:A2 (Excel 16, measured
+    // through ExecuteMso, data_diff seed 2601); a whole column's runs are blocks of cells and format it (A:A bolds A1)
+    if (lines_first && !sh->merges->empty()) {
+      std::vector<Rect> rows, rest;
+      for (const Rect& a : areas) (a.c0 == 0 && a.c1 >= core::kMaxCols - 1 ? rows : rest).push_back(a);
+      if (!rows.empty() && CutsMerge(*sh, rows)) {
+        rows = WithoutCutMerges(*sh, std::move(rows));
+        rest.insert(rest.end(), rows.begin(), rows.end());
+        areas = std::move(rest);
+      }
+    }
   }
   return areas;
 }

@@ -958,6 +958,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   filtered list did nothing when a merged cell lay wholly in rows the filter hides, where Excel 16 fills the rows it
   shows (macro_diff seed 717); one in a row shown still stops it. A rule a command checks over its range is asked again
   of the part a filter leaves it.
+  And the runs of whole rows a filter shows are whole rows still: rows 2:3 over A1:A2 merged select 1:3, the run of
+  row 1 cuts A1:A2, and Excel 16 leaves it alone as whole rows do, where a whole column's runs are blocks of cells and
+  format it (data_diff seed 2601, `FormatAreas`). A rule about a selection's shape is asked again of the parts a filter
+  leaves. So does Unhide Rows: a selection whose every row is hidden shows them all, the filter's too, where one that
+  holds a shown row keeps them hidden.
   Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
   filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
   nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
