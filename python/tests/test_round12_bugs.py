@@ -1760,6 +1760,17 @@ class Round12Test(unittest.TestCase):
         self.assertEqual(ws.Range("F4").Value, 9)  # (f22-7: Ctrl+Down read the column before the typing)
         ws.Range("K1:K500000").ClearContents()
 
+    def test_a_correction_taken_after_the_engine_was_behind_moves_as_the_enter_did(self):
+        # key case 15477: -1) Enter right after 50% Enter was handed to the engine still busy with the 50%, refused there, and
+        # Yes to the correction entered -1 and stayed on the cell, three times in ten; Excel 16 moves down, as YCGrid did
+        # where the engine had caught up (each try has the race, so ten of them fail without the fix)
+        from yc import excel
+
+        ws = self.ws
+        for col in "ABCDEFGHIJ":
+            self.keys(f"m:2,2|g:{col}1|w:1|t:5|t:0|t:%|k:Enter|w:3|t:-|t:1|t:)|k:Enter|w:3|k:Enter|w:3")
+            self.assertEqual((ws.Range(f"{col}2").Value, excel.ActiveCell.Address(False, False)), (-1, f"{col}3"))
+
     def test_a_tab_color_takes_a_theme_color_and_a_color_index(self):
         # finder f19-3: a recorded tab color (ThemeColor, ColorIndex) stopped the macro, and no color read -4142 (Excel 16:
         # False; measured 2026-12-12)

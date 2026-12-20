@@ -128,6 +128,23 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- AutoSum looks for the numbers to add in the row or column the selection is in, wherever they are. Excel 16 looks only
+  in the cells its window shows: AutoSum over an empty Z4:Z10 or XFD4:XFD1048576 beside numbers in A1:C6 edits the
+  active cell with an empty =SUM() while the window shows A:Y, and M4:M10 does the same once the window is scrolled
+  past column C (measured 2026-12-20). What a formula adds up doesn't change with where the window was scrolled.
+- Ctrl+Shift+L on a blank row above a list refuses ("This can't be applied to the selected range"), as Excel 16 does
+  on a fresh sheet. Right after a row is inserted by keys, and until something reads UsedRange, Excel 16 filters such
+  a row instead: the inserted row 2 over a list in B2:E6 filters B2:E4, row 1 above it B1:E1 (measured 2026-12-20, key
+  cases 3979, 3987). A state an earlier command leaves until a read clears it is no rule a person relies on.
+- A clear refused for part of an array entered with Ctrl+Shift+Enter changes nothing. Excel 16 refuses it too, and
+  leaves a dynamic array whose anchor was in the range showing #SPILL! with its spilled values gone (Delete over row 1
+  through D1 of {=A1:A4*2}, or `Rows(1).ClearContents`, beside =SEQUENCE(3) in F1; measured 2026-12-19, key_diff seed
+  16701). A refused command that breaks a formula it never touched is not a rule a sheet relies on.
+- `Range.Sort` over any part of a table with `Header:=xlNo` (its default) sorts the table's data body. Excel 16 sorts
+  the table's whole range, its header row taken as one more record: C3:C5 of a table over A1:D6 sorted ascending put
+  Item, Qty, Price, Total in row 6 and a record in the header (measured 2026-12-19 in a fresh Excel, macro_diff seed
+  726). The column names a table's formulas, slicers and readers use would be scrambled by a call that names neither;
+  `Header:=xlYes` sorts the body in both.
 - AutoSum over a block that is part a table's data and part the cells beside it (B2:F3 of a table in A1:D6, E:F
   holding numbers) writes row totals in F, where Excel 16 writes =SUBTOTAL(109,...) over the data in E and F and
   grows the table over them (measured 2026-12-15, key_diff seed 11801). Excel's result overwrites numbers nobody
@@ -531,6 +548,14 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   (decided 2026-12-19, macro_diff seed 724): with D3:F3, D3:F4 or D3:F7 merged in A1:E6, Excel 16 filters from row 2
   (`$A$2:$F$7` from A1), and from row 1 with D2:F3, D5:F6, D3:E4 or D3:D4 merged (19 layouts measured); YCGrid filters
   from row 1 in all of them. No rule fits the 19, and a merge across a list's columns throws its values away first.
+- A data series whose start is a merged cell (decided 2026-12-19, macro_diff seed 725): with C2:D3 merged and 1 in it,
+  DataSeries over C2:D9 gives 2, 3, 4 in C4, C6, C8 in Excel 16, the merged cell's height taken as the step between
+  values; YCGrid refuses the merged cell the range cuts, as Excel 16 does for a series that starts beside one. A series
+  of merged blocks is a layout nobody computes on.
+- Subtotal's and AutoFilter's header guesses in two layouts no other case shares (decided 2026-12-19, macro_diff seed
+  725): Subtotal over C5:F7 filled with "x" under a column of formulas in E2:E4 takes row 5 as data in Excel 16 (as a
+  header without the formulas above); AutoFilter from an emptied A1 after A1 was copied over B2 and cut away filters
+  from row 2. Each changed with any one step taken out of its sequence.
 - A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
   `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
   (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had

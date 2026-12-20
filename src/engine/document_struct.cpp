@@ -323,6 +323,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   // `again` holds new positions, `again_old` positions before the shift (mapped at the end). Recalculating every
   // formula of the workbook took seconds with millions of them.
   std::vector<uint64_t> again, again_old;
+  // the formulas on other sheets that read this one: the only ones there the shift can change (RebuildSheetDeps)
+  std::vector<uint64_t> outside_readers;
+  deps_.QueryRect(sheet, Rect{0, 0, core::kMaxRows - 1, core::kMaxCols - 1}, [&](uint64_t k) {
+    if (KeySheet(k) != sheet) outside_readers.push_back(k);
+  });
   if (const Sheet* s0 = S(sheet)) {
     for (const auto& [k, spr] : *s0->spills) {  // dynamic arrays spill again
       if (spr.cse) continue;
@@ -1026,7 +1031,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   }
   model::EditWorkbookRefTexts(wb_, [&](std::string& t) { adjust_text(t, 0xFFFFFFFFu); });  // texts that name their sheet
   if (any_moved) {
-    RebuildAll(false);  // the dependency index at the new positions; what to calculate is marked below
+    RebuildSheetDeps(sheet, std::move(outside_readers));  // the index at the new positions; what to calculate is marked below
     ClearPending();
   } else {
     // no formula moved and none changed (columns deleted to the right of everything, rows inserted below it): the

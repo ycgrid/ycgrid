@@ -131,8 +131,10 @@ class AutoCompleteTest(TypingTest):
     def test_formula_text_and_logicals_are_candidates(self):
         self.ws.Range("A5").Formula = '="Kiwi"'
         self.assertEqual(self.typed("A6", "t:k"), "Kiwi")
+        # TRUE completes nothing and stops nothing: tr under Kiwi, Kiwi, Trade, TRUE is Trade (Excel 16, measured by keys
+        # 2026-12-20; under Trade, TRUE alone it stays tr, Trade being the list's header)
         self.fill({"A7": "Trade", "A8": True})
-        self.assertEqual(self.typed("A9", "t:tr"), "tr")
+        self.assertEqual(self.typed("A9", "t:tr"), "Trade")
 
 
 @unittest.skipUnless(LIVE, "no built ycgrid.exe")

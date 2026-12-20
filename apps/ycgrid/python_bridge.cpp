@@ -2645,10 +2645,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         return 0;
       }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
+      bool in_table = false;
       if (const model::Sheet* ds = d.S(sheet)) {
         for (const auto& tb : *ds->tables) {
           if (!tb.range.Contains(areas[0])) continue;
           for (uint32_t& c : cols) c = c - areas[0].c0 + tb.range.c0;
+          in_table = true;
+        }
+        // a column past the sheet's last cell raises: the range is cut to it first (Excel 16, measured 2026-12-19,
+        // macro_diff seed 726: E3:G7 by its second column with nothing in F or G raises, with G9 written once it works)
+        // (a range wholly right of it is cut to nothing and does nothing: G8:XFD8 beside A1:E6 by its first column, macro
+        // case 4361)
+        if (!in_table && ds->has_used && areas[0].c0 <= ds->used.c1 && std::any_of(cols.begin(), cols.end(), [&](uint32_t c) { return c > ds->used.c1; })) {
+          refused = "Application-defined or object-defined error";
+          return 0;
         }
       }
       d.Begin("RemoveDuplicates");

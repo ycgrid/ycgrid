@@ -1344,9 +1344,21 @@ void RegisterRuleCommands(AppState& s) {
       // columns (Excel 16, measured by keys 2026-12-01)
       Rect used;
       if (!engine::UsedArea(*sh, &used)) used = sh->used;
+      // blank rows above the data are no part of the list around them, as blank rows under it aren't: 1:1 over B2:E6
+      // filters nothing, where 4:4 between B2:E3 and B5:E6 filters B4:E6 (Excel 16, measured by keys 2026-12-19,
+      // key_diff seed 16901: the region around column A of the last row, without the row that cell adds above it)
+      // (right after a row is inserted by keys Excel filters such a row until UsedRange is read: kept on purpose, see
+      // docs/excel-parity-backlog.md; key cases 3979, 3987)
+      if (r_rows && SelRect(s).r1 < used.r0) {
+        s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+        return;
+      }
       if (r_cols) {
         if (r.c0 <= used.c1 && r.c1 >= used.c0) {
           r.r0 = used.r0, r.r1 = std::max(used.r0, used.r1);
+          // from the used range's first column: A:B over B2:E6 filters B2:B6 (Excel 16, measured by keys 2026-12-19,
+          // key_diff seed 16901), as whole rows start at its first row
+          r.c0 = std::max(r.c0, used.c0);
           whole_cols = true;
         }
       } else {

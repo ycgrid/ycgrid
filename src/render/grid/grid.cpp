@@ -1857,7 +1857,9 @@ void StepInSelection(const model::Sheet& sheet, GridView& view, int dir, bool ta
       if (!keep.empty()) sel.areas.insert(sel.areas.begin(), keep.begin(), keep.end());
     }
     if (tab) sel.NoteTabDone();
-    else sel.tab_from = UINT32_MAX;
+    // an Enter that moved nowhere (Shift+Enter in row 1) keeps the row Tab typed: the next Enter still starts the next
+    // row under its first cell (Excel 16, measured by keys: B1, Tab, Shift+Enter, Enter is B2; key_diff seed 16701)
+    else if (r != at.row || c != at.col) sel.tab_from = UINT32_MAX;
     EnsureVisible(sheet, view, sel.act_r, sel.act_c);
     return;
   }
@@ -3301,6 +3303,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
     if (edit.sheet != sheet.id || !(r == edit.r && c == edit.c)) {
       edit.ref_whole = 0;
       edit.box_drag = 0;
+      // the place the keys came into the edited merged cell by is used up by the entry's first pointing, a click's as an
+      // arrow's: the move after the entry starts from the merged cell's first cell (Excel 16, measured by clicks: C2,
+      // Enter into B3:C4, = click E5, Enter is B5; key_diff seed 16861)
+      if (selst.act_r == edit.r && selst.act_c == edit.c) selst.in_r = selst.in_c = UINT32_MAX;
       if (io.KeyShift && edit.kpoint && edit.ref_begin >= 0) {
         // Shift+click: the reference pointed at grows from its anchor to the clicked cell (A1 -> A1:A5)
         edit.ref_dragging = true;

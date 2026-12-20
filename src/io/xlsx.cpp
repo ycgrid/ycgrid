@@ -1057,6 +1057,19 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       core::Value v;
     };
     std::vector<Member> members;  // the values the file gives a dynamic array's other cells
+    // a formula keeps the value the file gives it, and so does every cell of an array entered with Ctrl+Shift+Enter: what
+    // a circular reference leaves uncalculated on open shows them, as in the workbook saved, where it showed 0 as a
+    // formula just typed (doc_fuzz --xlsx --more seed 24037013292: {=A4:B5*2} reading a cycle's reader, copied there by
+    // AutoFill, showed 2 in D14 and 0 once reopened)
+    std::vector<Member> formula_values;
+    std::vector<core::Rect> cse;
+    std::vector<Member> cse_members;
+    auto in_cse = [&](uint32_t r, uint32_t c) {
+      for (const core::Rect& a : cse) {
+        if (a.Contains(r, c)) return true;
+      }
+      return false;
+    };
     auto spilled = [&](uint32_t r, uint32_t c) {
       for (const core::Rect& d : dynamic) {
         if (d.Contains(r, c) && !(d.r0 == r && d.c0 == c)) return true;
@@ -1089,6 +1102,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           if (sid) doc.wb_mut().MutSheetById(sr.id)->SetStyle(cr, cc, sid);
         }
         // formula
+        bool loaded = false;
         if (const auto f = cell.child("f")) {
           const std::string ftype = f.attribute("t").as_string("normal");
           std::string text = StripPrefixes(f.text().get());
@@ -1109,15 +1123,16 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
               core::Rect ar;
               // an array formula without cm is a legacy one (Ctrl+Shift+Enter), of one cell too: read as a plain formula
               // it spilled (=A1:B3*2 in F1 filled F1:G3 where Excel shows the array's first value)
-              ok = ParseRange(f.attribute("ref").value(), &ar) ? doc.SetArrayFormula(sr.id, ar, text, &err, kFromFile)
-                                                               : doc.SetFormula(sr.id, cr, cc, text, &err, kFromFile);
+              const bool many = ParseRange(f.attribute("ref").value(), &ar);
+              ok = many ? doc.SetArrayFormula(sr.id, ar, text, &err, kFromFile) : doc.SetFormula(sr.id, cr, cc, text, &err, kFromFile);
+              if (ok && many) cse.push_back(ar);
             } else {
               core::Rect ar;
               if (ftype == "array" && cell.attribute("cm") && ParseRange(f.attribute("ref").value(), &ar) && !ar.IsCell()) dynamic.push_back(ar);
               ok = doc.SetFormula(sr.id, cr, cc, text, &err, kFromFile);
             }
-            if (ok) continue;
-            ++formula_errors;
+            if (ok) loaded = true;
+            else ++formula_errors;
           }
         }
         // value
@@ -1143,7 +1158,12 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
         } else if (v) {
           val = core::Value::Number(v.text().as_double());
         }
-        if (!val.IsEmpty() && !dynamic.empty() && spilled(cr, cc)) members.push_back({cr, cc, val});
+        if (loaded) {
+          if (!val.IsEmpty()) formula_values.push_back({cr, cc, val});
+          continue;
+        }
+        if (!val.IsEmpty() && !cse.empty() && in_cse(cr, cc)) cse_members.push_back({cr, cc, val});
+        else if (!val.IsEmpty() && !dynamic.empty() && spilled(cr, cc)) members.push_back({cr, cc, val});
         else if (!val.IsEmpty()) doc.SetValue(sr.id, cr, cc, val, kFromFile);
         if (!rich.runs.empty()) doc.SetRichText(sr.id, cr, cc, std::move(rich));
       }
@@ -1172,9 +1192,21 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           }
         }
       }
+      for (const Member& m : formula_values) {
+        if (ms->GetFormula(m.r, m.c)) ms->SetValue(m.r, m.c, m.v);
+      }
+      for (const Member& m : cse_members) {
+        for (const auto& [k, sp] : *ms->spills) {
+          if (sp.cse && sp.rect.Contains(m.r, m.c)) {
+            ms->SetValue(m.r, m.c, m.v);
+            break;
+          }
+        }
+      }
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
+  doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
   doc.ClearUndo();
   *wb = doc.wb();

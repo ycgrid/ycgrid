@@ -1963,3 +1963,104 @@ TEST_CASE("Tiles: Clear and the used range of a sheet whose filled columns were 
   REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
   CHECK(u == Rect::Cell(700000, 1));
 }
+
+TEST_CASE("Spills: a whole row of arrays each reading the next one's spill is calculated in a moment (chaos seed 9940)") {
+  // =UNIQUE(B1:B20) Ctrl+Entered over row 12 reads the next column's rows 1:20, the next array's spill among them: each
+  // spill that appeared walked the 16,384 formulas back in search of a cycle, 17 s a row (four rows 74 s, a debug
+  // build's chaos round past 20 minutes). The walks share one budget a calculation (Document::meet_budget_)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 20; ++r) t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r % 7));
+  t.Set("A12", "=UNIQUE(B1:B20)");
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Fill");
+  t.d.FillFrom(sh, 11, 0, {yc::core::Rect{11, 0, 11, yc::core::kMaxCols - 1}});
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(4.0));
+  CHECK(t.d.S(sh)->GetFormula(11, 100) != 0);
+}
+
+TEST_CASE("Rows inserted or deleted on one sheet don't register a million formulas on another again (macro shard 11)") {
+  // check_all 2026-12-20: beside three million formulas on another sheet every row inserted, table added or column
+  // deleted rebuilt the whole workbook's dependency index (18 s each); only the sheet shifted and the formulas that read it
+  // are registered again, and both still follow what they read
+  yctest::Doc t;
+  const uint32_t data = t.sheet();
+  const uint32_t other = t.d.AddSheet("Other");
+  t.Set("A1", "1", data);
+  t.Set("B1", "=A1*2", data);
+  t.d.FillEdge(data, yc::core::Rect{0, 0, 999999, 1}, 0);  // a million formulas
+  t.Set("E1", "=B1+A2", data);  // and two million more, each reading two cells (case 7983 had four million)
+  t.Set("F1", "=E1*A2", data);
+  t.d.FillEdge(data, yc::core::Rect{0, 4, 999999, 5}, 0);
+  t.Set("A10", "5", data);
+  t.Set("D1", "=Other!B5", data);
+  t.Set("B5", "3", other);
+  t.Set("C4", "=Sheet1!B10+1", other);
+  t.d.Recalc();
+  REQUIRE(t.N("D1", data) == 3);
+  REQUIRE(t.N("C4", other) == 11);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Insert");
+  t.d.InsertRows(other, 1, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(2.0));  // was 13 s
+  CHECK(t.F("D1", data) == "=Other!B6");
+  CHECK(t.F("C5", other) == "=Sheet1!B10+1");
+  t.Set("B6", "8", other);
+  CHECK(t.N("D1", data) == 8);
+  t.Set("A10", "6", data);
+  CHECK(t.N("C5", other) == 13);
+  const auto t1 = std::chrono::steady_clock::now();
+  t.d.Begin("Delete");
+  t.d.DeleteRows(other, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t1) < Limit(2.0));
+  CHECK(t.F("D1", data) == "=Other!B4");
+  t.Set("B4", "9", other);
+  CHECK(t.N("D1", data) == 9);
+  t.Set("A10", "7", data);
+  CHECK(t.N("C3", other) == 15);
+  // and the big sheet's own formulas still follow their cells
+  t.Set("A999999", "4", data);
+  CHECK(t.N("B999999", data) == 8);
+  // a table made and resized there recalculated the whole workbook (20 s beside case 7983's column of a million cells):
+  // what reads its sheet, a structured reference on another sheet among them, still follows it
+  t.Set("K1", "v", other);
+  t.Set("K2", "2", other);
+  t.Set("K3", "3", other);
+  t.Set("K4", "4", other);
+  std::string err;
+  const auto t2 = std::chrono::steady_clock::now();
+  t.d.Begin("Table");
+  const uint32_t tid = t.d.AddTable(other, yctest::Doc::Range("K1:K3"), true, "TableStyleMedium2", &err);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(tid != 0);
+  t.Set("G1", "=SUM(Table1[v])", data);
+  CHECK(t.N("G1", data) == 5);
+  t.d.Begin("Resize");
+  CHECK(t.d.ResizeTable(other, tid, yctest::Doc::Range("K1:K4"), &err));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t2) < Limit(3.0));
+  CHECK(t.N("G1", data) == 9);
+  t.Set("K3", "10", other);
+  CHECK(t.N("G1", data) == 16);
+  // and so did cells cut and pasted there: what read them follows them
+  t.Set("P1", "3", other);
+  t.Set("H1", "=Other!P1*2", data);
+  CHECK(t.N("H1", data) == 6);
+  const auto t3 = std::chrono::steady_clock::now();
+  t.d.Begin("Move");
+  CHECK(t.d.MoveCells(other, yctest::Doc::Range("P1"), other, 0, 16));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t3) < Limit(2.0));
+  CHECK(t.F("H1", data) == "=Other!Q1*2");
+  t.Set("Q1", "5", other);
+  CHECK(t.N("H1", data) == 10);
+}
