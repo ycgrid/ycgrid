@@ -1624,6 +1624,9 @@ class Document : public formula::SheetResolver {
 
  private:
   bool syncing_tables_ = false;
+  // Undo or Redo is marking the cells it put back: they are no person's writes, and what a write decides (the end a
+  // filter's list keeps) was decided by the step itself (doc_fuzz --more seed 24039611362)
+  bool restoring_cells_ = false;
   bool fill_as_typed_ = false;  // a calculated column filled after an entry: its copies are entries (GrowDeferredTables)
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste

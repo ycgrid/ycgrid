@@ -827,8 +827,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   completes. TRUE and FALSE in a column stop no AutoComplete: "t under TRUE stays t" was the list's header row taken
   out (Trade over TRUE), and a rule that TRUE makes t ambiguous kept t under TRUE in A1 over AAPL..AMZN, where Excel
   16 completes TSMC (key_diff seed 16201). A rule fitted to one case is measured with the value moved (first row,
-  middle, last) before it is written down. Capitals posted to Excel's sheet window by key_diff arrive in lower case
-  (no Shift): a measured difference in case is the probe's.
+  middle, last) before it is written down. Capitals posted to Excel's sheet window by key_diff arrived in lower case
+  (no Shift), and ten of thirteen differences of seed 17301 were that: the probe posts a capital with Shift now. A
+  limit of a probe written down as a lesson is fixed in the probe, or every later run repeats its noise.
 - The text that starts an entry can be several characters (a Chinese IME commits `12.5%` in one frame): what the
   first character decides (automatic percent entry adds a %) looks at all of it, or 12.5% was the text 12.5%%. Test
   a typed entry as one `t:` step too, not only one character a step.
@@ -1339,6 +1340,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   alone is part of it too (Excel 16 changes nothing there, measured): let through as "a range written cell by cell",
   a plain formula took the anchor while the array's record and its other values stayed, and a formula reading them
   was never calculated again (doc_fuzz seed 17241693). A write that replaces the array covers all of it.
+  What an entry replaces goes once the entry is taken: an entry over an array of one cell emptied it before the formula
+  was read, and -A1:, refused and given up with Escape, lost the array Excel keeps (key_diff seed 17301). A step that
+  clears before it writes checks everything that can refuse the write first.
 - So is an insertion or deletion of rows or columns through a PivotTable report (`RefusePivotShift`, Excel's "...it
   will affect a PivotTable"): lines that hold all of it move it or delete it with them (Excel 16's object model,
   measured 2026-11-16: Rows.Insert / Delete and Columns.Insert inside the report raise, Rows(1).Insert above it moves
@@ -1600,6 +1604,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   with a problem, and Formula AutoCorrect offers its fix as for `=` (`-3+` is -3, `+2x3` =2*3, `-SUM(B2` =-SUM(B2);
   key_diff seed 15701). YCGrid kept it as text, since every rule for formula entry had been measured from `=`. The fix's
   first form refused a lone `=` too, which is the text `=`: a rule widened to a family is replayed over the old cases.
+  And what F2 shows of a text is what typing it gives back: the apostrophe goes before a text that typing would read
+  otherwise, never before the lone `=`, or F2, +, F2, Left over it stays text where Excel points (`InputTextOf`,
+  key_diff seed 17301). A rule about what an entry is asks the same of what the editor shows.
   A typo rule is measured over what can follow it: `)` takes a `*` before a value (=(2)A1) and not before a word
   (=PI()x is refused), and letters after a cell are fixed only where the word can't be a name (C3x reads as R1C1's C3,
   so =B3*C3x is =B3*C3 and C3xy is CXY3, where A1x is a name and shows #NAME?; key_diff seed 17101). A generic
@@ -2122,6 +2129,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   at E or a column deleted keeps it; a write under it doesn't take that row back (key_diff seed 17101). A table's
   buttons keep no such end: they follow the table, Undo makes them again from it, and the end kept for them was taken
   back by an Undo of a later step (doc_fuzz --gaps seed 118). What a plain list keeps asks whether a table owns the list.
+  Nor do the cells Undo and Redo put back count as a person's writes: they were marked so, and the Undo of a cut out of
+  the list took its kept end away (doc_fuzz --more seed 24039611362; `restoring_cells_`). A state a write decides is
+  decided by the step, and what restores the step's cells leaves it as the version has it.
 - A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
   the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
   before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank

@@ -2756,8 +2756,10 @@ void AutoSum(AppState& s, const char* fn) {
   auto& v = s.FocusView();
   // several areas: each one gets its totals as if it were selected alone, all written as one step, and every area
   // grows to take its totals in (Excel 16, measured by keys 2026-11-29: Alt+= over A1:B2,D4:E5 writes =SUM(A1:A2)
-  // in A3 and =SUM(D4:D5) in D6, the selection A1:B3,D4:E6); only the active area got its totals
-  if (v.sel.areas.size() > 1 && v.sel.mode == render::SelectMode::Cells) {
+  // in A3 and =SUM(D4:D5) in D6, the selection A1:B3,D4:E6); only the active area got its totals. Whole columns or rows
+  // alike: D:D,B:B gets both columns' totals, F:F,B:B (F empty) edits F1 alone, E:XFD,A:C on an empty sheet edits E1
+  // (Excel 16, measured by keys 2026-12-21, key_diff seed 17301, 24 cases on three sheets)
+  if (v.sel.areas.size() > 1) {
     const std::vector<Rect> order = render::AreasInExcelOrder(v.sel);
     // Cells selected one by one (B7, Ctrl+click on D7) get each its proposal, one after the other, the later seeing the
     // earlier totals; the first that holds something, or has nothing to add up, is edited alone instead and the areas
