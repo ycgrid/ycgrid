@@ -34,3 +34,4 @@
 9674  en  360  # resizing a chart's title or legend by a handle past the chart's edge crossed std::clamp's bounds (a debug build stopped)
 9853  zh-TW  360  # the Error Log stayed docked after a double-click on its tab, once, in a round beside builds (not reproduced alone)
 10166  en  360  # a script click on a cell rows above frozen panes kept out of view fell on the title bar's close button and closed YCGrid (skipped now)
+10156  en  360  # chaos double-clicked a guessed tab of the Error Log docked in a node 48 px wide, where ImGui shows no tab (skipped now)
