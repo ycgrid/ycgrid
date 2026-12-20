@@ -7,6 +7,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.17.0 (2026-12-21)
+
 The Data View made for tens of millions of rows of ticks: the columns reach it through memory in their own types,
 it shows times to the millisecond as they were recorded, and sorting and filtering never stop the window. Keys,
 AutoSum and fills follow Excel 16 in more of the places random sequences of keys found them apart.
