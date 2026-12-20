@@ -958,6 +958,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   filtered list did nothing when a merged cell lay wholly in rows the filter hides, where Excel 16 fills the rows it
   shows (macro_diff seed 717); one in a row shown still stops it. A rule a command checks over its range is asked again
   of the part a filter leaves it.
+  And the runs of whole rows a filter shows are whole rows still: rows 2:3 over A1:A2 merged select 1:3, the run of
+  row 1 cuts A1:A2, and Excel 16 leaves it alone as whole rows do, where a whole column's runs are blocks of cells and
+  format it (data_diff seed 2601, `FormatAreas`). A rule about a selection's shape is asked again of the parts a filter
+  leaves. So does Unhide Rows: a selection whose every row is hidden shows them all, the filter's too, where one that
+  holds a shown row keeps them hidden.
   Several areas on a filtered sheet are the runs of rows they show, for the keys too: Ctrl+D over B3:B4,A1:A3 with row 2
   filtered out fills B4 and leaves A1:A3 (A1 and A3, two lines with nothing to take), a line in row 1 among them stops
   nothing, and the areas keep their order, where an unfiltered sheet's fill reorders them (key_diff seed 8401). A
@@ -1175,6 +1180,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A value derived under a cell's format (precision as displayed rounds a result to what it shows) is derived again
   when the format changes, in the step and in its Undo and Redo (`CalculateUnderNewFormats`): a spilled value kept
   the old rounding until a reopen calculated the array again (doc_fuzz --xlsx --gaps seed 24006751937).
+  So does an array entered with Ctrl+Shift+Enter, calculated at its anchor: a format on D6 alone
+  of {=A1:B3*2} in C6:D8 kept the value rounded to the old one (doc_fuzz --gaps seed 24037631667); a rule found for
+  dynamic arrays is asked of the other kind the day it is found.
 - What a person's action leaves out is left out on the person's path, never in the shared primitive: a protected
   sheet's hidden formula copied off it is its value (Excel 16, measured), done in `CopyShown` (Ctrl+C, Range.Copy),
   since `Copy` also serves a sort, the fills and the tables, which would have lost the formulas they move (finder

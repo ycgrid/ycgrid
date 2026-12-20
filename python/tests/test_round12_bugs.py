@@ -218,6 +218,50 @@ class Round12Test(unittest.TestCase):
             time.sleep(0.3)
             self.assertEqual(ws.Range("B7").Formula, want, cmd)
 
+    def test_unhide_rows_over_only_hidden_rows_of_a_filtered_list_shows_them(self):
+        # data_diff seed 2601: Excel 16 (measured through ExecuteMso) keeps the rows a filter hides, and the list's rows
+        # hidden by hand, while the selection holds a shown row; a selection whose every row is hidden (B2 the filter
+        # hides, B2 and B4 with B4 hidden by hand, row 2) shows them all, as without a filter
+        from yc import ui
+
+        ws = self.ws
+        for sel, want in (("B2", [4]), ("A2:D2", [4]), ("2:2", [4]), ("B2,D2", [4]), ("B2,B4", []), ("B4", [2]),
+                          ("A1:D6", [2, 4]), ("B2,B3", [2, 4]), ("A2:D2,F9", [2, 4])):
+            ws.AutoFilterMode = False
+            ws.Rows("1:20").Hidden = False
+            ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10 - 10, r, r] for r in range(2, 7)]
+            ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">15")  # hides row 2 (10)
+            ws.Rows(4).Hidden = True  # by hand
+            ws.Range(sel).Select()
+            self.assertTrue(ui.command("UnhideRows"))
+            time.sleep(0.3)
+            self.assertEqual([r for r in range(1, 9) if ws.Rows(r).Hidden], want, sel)
+
+    def test_formats_over_whole_rows_of_a_filtered_list_leave_the_merged_cells_their_runs_cut(self):
+        # data_diff seed 2601: rows 2:3 over A1:A2 merged select 1:3; with row 2 filtered out, the rows shown are runs of
+        # whole rows, which leave the merged cell they cut alone (Excel 16, measured through ExecuteMso: A1 stays plain),
+        # while a whole column's runs are blocks of cells (A:A bolds A1)
+        from yc import ui
+
+        ws = self.ws
+        for sel, cmd, a1 in (("2:3", "Bold", False), ("1:3", "Bold", False), ("A:A", "Bold", True), ("A1:D3", "Bold", True),
+                             ("2:3", "BorderTopThickBottom", None)):
+            ws.AutoFilterMode = False
+            ws.Cells.Clear()
+            ws.Rows("1:20").Hidden = False
+            ws.Range("A1:D6").Value = [["n", "q", "p", "t"]] + [[f"r{r}", r * 10 - 10, r, r] for r in range(2, 7)]
+            ws.Range("A1:D6").AutoFilter(Field=2, Criteria1=">15")  # hides row 2 (10)
+            ws.Range("A2").ClearContents()
+            ws.Range("A1:A2").Merge()
+            ws.Range(sel).Select()
+            self.assertTrue(ui.command(cmd))
+            time.sleep(0.3)
+            if cmd == "Bold":
+                self.assertEqual((ws.Range("A1").Font.Bold, ws.Range("A3").Font.Bold), (a1, True), sel)
+            else:
+                self.assertEqual([ws.Range("A1").Borders(k).LineStyle for k in (8, 9)], [-4142, -4142], sel)
+                self.assertEqual([ws.Range("A3").Borders(k).LineStyle for k in (8, 9)], [1, 1], sel)
+
     def test_sort_from_one_cell_leaves_the_selection_on_that_cell(self):
         # feature walk f4-6: Excel 16 (measured 2026-12-10 through ExecuteMso) sorts the list around B4 by column B and
         # leaves B4 selected; YCGrid selected the whole list, so the next key acted on all of it

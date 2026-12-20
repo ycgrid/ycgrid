@@ -2233,6 +2233,35 @@ TEST_CASE("doc_fuzz --xlsx seed 2400534: an array reads a lookup that never read
   CHECK(u.T("C4").empty());
 }
 
+TEST_CASE("Fuzz found: with precision as displayed, a new format on a Ctrl+Shift+Enter array's other cell takes its value back") {
+  // doc_fuzz --gaps seed 24037631667: {=A1:B3*2} in C6:D8 with 1E-7 in B1, D6 in 0.000 (2E-7 kept as 0), then D6:D8
+  // in another format: D6 kept 0 until a save and an open calculated the array again under the new format
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B1", "0.0000001");
+  auto format = [&](const char* range, const char* code) {
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(code);
+    t.d.Begin("format");
+    t.d.ModifyStyle(sh, yctest::Doc::Range(range), [nf](model::Style& s) { s.numfmt = nf; });
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  format("D6", "0.000");
+  t.d.SetPrecisionAsDisplayed(true);
+  t.d.Begin("array");
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("C6:D8"), "A1:B3*2"));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("D6") == 0);
+  format("D6:D8", "0.00E+00");
+  CHECK(t.N("D6") == 0.0000002);
+  t.d.RecalcAll();
+  CHECK(t.N("D6") == 0.0000002);
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.N("D6") == 0);
+}
+
 TEST_CASE("Fuzz found: with precision as displayed, a new format on a spilled value takes it back from the array") {
   // doc_fuzz --xlsx --gaps seed 24006751937: =SEQUENCE(3) in D9, D10:D11 in #,##0.0, (2 shows 0.0, kept as 0), then
   // # ?/?: D10 kept 0 until a calculation from the file spilled 2 again. A format a value was rounded to goes with the

@@ -1289,6 +1289,20 @@ void RegisterCommands(AppState& s) {
     const auto areas = SelAreas(s);
     const uint32_t sheet = s.focus_sheet;
     s.engine->PostUser(TR("Unhide Rows"), [=](Document& d) {
+      // a selection whose every row is hidden (by a filter or by hand) shows them all, as without a filter (Excel 16,
+      // measured through ExecuteMso: B2 a filter hides, B2,B4 with B4 hidden by hand; data_diff seed 2601); one that
+      // holds a shown row keeps what the filter rules below keep
+      if (const model::Sheet* sh = d.S(sheet)) {
+        const bool all_hidden = std::all_of(areas.begin(), areas.end(), [&](const Rect& r) {
+          const int64_t last = std::min<int64_t>(r.r1, sh->row_limit - 1);
+          const int64_t next = sh->rows->NextVisible(r.r0, +1, sh->row_limit);
+          return next < 0 || next > last;
+        });
+        if (all_hidden) {
+          for (const Rect& r : areas) d.HideRows(sheet, r.r0, r.r1, false);
+          return;
+        }
+      }
       for (const Rect& r : areas) {
         // the rows a filter hides stay hidden (Excel 16, measured by keys 2026-12-01: Ctrl+Shift+9 over a filtered list)
         const model::Sheet* sh = d.S(sheet);

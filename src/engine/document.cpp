@@ -719,8 +719,10 @@ void Document::CalculateUnderNewFormats(const std::vector<CellChange>& regions) 
     ForEachCellInTiles(s->meta, rect, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
       if (t.formula[idx]) again.push_back(Key(rg.sheet, r, c));
     });
+    // an array entered with Ctrl+Shift+Enter too: a format on its other cells alone left the value rounded to the old
+    // one until a calculation from the file (doc_fuzz --gaps seed 24037631667: 2E-7 kept as 0 from 0.000 in yyyy-mm-dd)
     for (const auto& [k, sp] : *s->spills) {
-      if (!sp.cse && sp.rect.Intersects(rect)) again.push_back(Key(rg.sheet, sp.rect.r0, sp.rect.c0));
+      if (sp.rect.Intersects(rect)) again.push_back(Key(rg.sheet, sp.rect.r0, sp.rect.c0));
     }
     for (const uint64_t k : again) AddPending(k);
   }
