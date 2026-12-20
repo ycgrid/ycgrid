@@ -549,7 +549,11 @@ class Chaos:
                      and x["rect"][0] < wr[2] and wr[0] < x["rect"][2] and x["rect"][1] < wr[3] and wr[1] < x["rect"][3]]
             if not mates:
                 return "Error Log floats alone in its group"
-        tab = w.get("tab") or [w["rect"][0], w["rect"][1], w["rect"][0] + 100, w["rect"][1] + 26]
+        # a docked window whose tab ui.windows leaves out shows none: its node is too narrow and ImGui draws only the
+        # node's menu button there, which a double-click at a guessed tab hit (seed 10156, a node 48 px wide)
+        if not w.get("tab"):
+            return "Error Log tab not shown (its node is too narrow)"
+        tab = w["tab"]
         # what floats over the sheets: a floating window, or a group of docked windows floating as one
         over = [x for x in ui.windows() if x.get("visible", True) and (not x.get("docked") or x.get("floating"))
                 and x.get("rect") and "yc_errors" not in x["name"]]

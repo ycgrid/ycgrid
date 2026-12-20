@@ -1909,6 +1909,77 @@ TEST_CASE("key_diff seed 11801: the last cell stays where it was after lines are
   CHECK(last.col == 3);
 }
 
+TEST_CASE("key_diff seed 17001: lines formatted on their own make the last cell and the used range, to the sheet's edge too") {
+  // Excel 16 (measured 2026-12-20, by keys and UsedRange): an empty sheet with row 8 bold is used at A8, column F at F1,
+  // rows 1048570:1048576 at A1048570:A1048576; rows 3:1048576 struck through leave rows 1:2 a style of their own (A1:A2)
+  // and Ctrl+End beside A1:D6 on D6; XFD3:XFD1048576 bold is the column's style, with XFD1:XFD2 recorded
+  using yc::core::Rect;
+  auto bold = [](yc::model::Style& s) { s.bold = true; };
+  auto used = [](yctest::Doc& t, uint32_t sh) {
+    Rect u{};
+    return yc::engine::UsedArea(*t.d.S(sh), &u) ? u : Rect{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  };
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.ModifyStyle(sh, Rect{7, 0, 7, yc::core::kMaxCols - 1}, bold);
+    CHECK(used(t, sh) == Rect::Cell(7, 0));
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 7);
+    CHECK(last.col == 0);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{0, 5, lr, 5}, bold);
+    CHECK(used(t, sh) == Rect::Cell(0, 5));
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 0);
+    CHECK(last.col == 5);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{lr - 6, 0, lr, yc::core::kMaxCols - 1}, bold);
+    CHECK(used(t, sh) == Rect{lr - 6, 0, lr, 0});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{2, 0, lr, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.strike = true; });
+    CHECK(used(t, sh) == Rect{0, 0, 1, 0});
+    CHECK(t.d.S(sh)->GetOwnStyle(0, 5) == 0);
+    for (uint32_t c : {0u, 3u, yc::core::kMaxCols - 1}) {
+      CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, c)).strike == false);
+      CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, c)).strike == true);
+    }
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 6; ++r) {
+      for (uint32_t c = 0; c < 4; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number(r * 10 + c));
+    }
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{2, 0, lr, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.strike = true; });
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 5);
+    CHECK(last.col == 3);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1, lc = yc::core::kMaxCols - 1;
+    t.d.ModifyStyle(sh, Rect{2, lc, lr, lc}, bold);
+    CHECK(used(t, sh) == Rect{0, lc, 1, lc});
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500000, lc)).bold == true);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, lc)).bold == false);
+  }
+}
+
 TEST_CASE("Tiles: a walk over a sheet a whole-column fill reached reads only the columns ever written") {
   // B:C filled down a whole column made a page for each of the 4,096 row bands, and every walk read all 1,024 tile
   // pointers of each (64 MB), cleared or not: Clear and UsedRange took four times as long on that sheet for the rest of
