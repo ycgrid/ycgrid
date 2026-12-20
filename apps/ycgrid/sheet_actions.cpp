@@ -1279,6 +1279,8 @@ void CommitEdit(AppState& s, bool array, int move, bool cse) {
   if (EngineBehind(s) && !s.in_request) {
     auto pc = std::make_shared<AppState::PendingCommit>();
     pc->edit = e;
+    pc->array = array;
+    pc->move = move;
     if (!s.pending_commits.empty()) pc->before = s.pending_commits.back();
     s.pending_commits.push_back(pc);
     s.engine->Post([work, pc, eng = s.engine.get()](Document& d) {
@@ -1340,8 +1342,10 @@ void ApplyPendingCommit(AppState& s) {
   }
   s.edit.focus_request = true;
   if (pc->error.empty()) return;  // refused: the refusal says why (as above)
-  // (the active cell already moved on: a correction taken is entered where the editor is, and the cell stays)
-  if (OfferFormulaFix(s, pc->error, false, 0, !pc->hint)) return;
+  // a correction taken is entered where the editor is, and the active cell moves as the key that ended the entry did,
+  // as where the engine wasn't busy (Excel 16: -1) Enter, Yes is -1 and the cell under it; key case 15477 stayed on the
+  // cell when the entry before it still kept the engine busy, two runs in ten)
+  if (OfferFormulaFix(s, pc->error, pc->array, pc->move, !pc->hint)) return;
   if (!pc->hint) {
     s.ShowError("YCGrid", TR("There's a problem with this formula.\n\n") + pc->error);
     return;
@@ -2310,11 +2314,13 @@ void ClearSelection(AppState& s, int what) {
   // a filtered list: only the rows it shows are cleared (Excel)
   // and the columns hidden in it, while the filter hides rows (Excel 16, measured through ExecuteMso: Clear Contents over
   // B2:D6 with column C hidden keeps C3:C6; feature walk f4-1, they were wiped)
+  // and the rows hidden by hand while the filter is on, as the formats and Ctrl+D skip them (Excel 16, measured by keys:
+  // Delete over B1:D7 with rows 5:6 hidden under a filter keeps B5:D6; key_diff seed 16601)
   // whether a whole table is cleared is asked of the selection, not of the rows its filter shows: the table goes, its
   // hidden rows shown with their data (Excel 16, measured by keys 2026-12-12, finder f17-13; it kept the table and its
   // header became Column1..Column4)
   const std::vector<Rect> selected = areas;
-  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterVisibleCells(*sh, areas);
+  if (const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr) areas = engine::FilterVisibleCells(*sh, areas, true);
   const std::vector<uint32_t> group = GroupTargets(s, sheet);  // grouped sheets are cleared too (Excel)
   // Delete on one empty cell beside the data (in a column the used range doesn't reach, or on an empty sheet) changes
   // nothing and leaves no Undo step: Ctrl+Z after it takes back the edit before (Excel 16, measured by keys 2026-12-12,
@@ -3748,7 +3754,9 @@ void FillSelection(AppState& s, int dir) {
     bool same_lines = true;
     for (const Rect& x : picked) same_lines = same_lines && (down_up ? x.c0 == picked[0].c0 && x.c1 == picked[0].c1 : x.r0 == picked[0].r0 && x.r1 == picked[0].r1);
     const Rect& first = picked[0];
-    if (!same_lines && ((dir == 0 && first.r0 == 0 && first.r1 == 0) || (dir == 1 && first.c0 == 0 && first.c1 == 0))) return;
+    // (on a filtered sheet areas of the same columns are no block either: B1,B3:B6 or B1,B3:B1048576 that Alt+; made of
+    // column B with row 2 filtered out fill nothing; Excel 16, measured by keys, key_diff seed 16701)
+    if ((!same_lines || filtered_many) && ((dir == 0 && first.r0 == 0 && first.r1 == 0) || (dir == 1 && first.c0 == 0 && first.c1 == 0))) return;
   }
   if (areas.size() > 1) {
     // afterwards Excel lists the areas by place, top to bottom, then left to right (A4:B5,A1:B2 reads A1:B2,A4:B5),

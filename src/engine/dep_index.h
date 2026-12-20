@@ -58,6 +58,7 @@ class DepIndex {
   // cell = core::CellKey(sheet_id, row, col) of the formula cell
   void Add(uint64_t cell, uint32_t ref_sheet, const core::Rect& rect);
   void Remove(uint64_t cell);  // remove every registration of this cell
+  void RemoveSheet(uint32_t sheet);  // remove every registration of the formula cells on this sheet
   // query: fn(dependent cell key); a cell may be reported more than once (the caller dedupes)
   template <class Fn>
   void Query(uint32_t sheet, uint32_t row, uint32_t col, Fn&& fn) const;
@@ -134,6 +135,12 @@ class DepIndex {
       size_t cap = 64;
       while (cap * 7 < n * 10) cap *= 2;
       if (cap > keys_.size()) Grow(cap);
+    }
+    template <class Fn>
+    void for_each(Fn&& fn) {  // fn(key, Reg&)
+      for (size_t i = 0; i < keys_.size(); ++i) {
+        if (keys_[i] != kEmpty) fn(keys_[i], vals_[i]);
+      }
     }
     template <class Pred>
     void erase_if(Pred&& drop) {  // rebuilt without them (no tombstones in a linear-probing table)

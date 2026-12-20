@@ -231,6 +231,8 @@ struct AppState {
     std::string error;
     render::EditState edit;  // the editor as it was, given back when the entry is refused
     bool hint = true;        // the message adds "Not trying to type a formula?" (not for an array formula)
+    bool array = false;      // Ctrl+Enter: a correction taken fills the selection again
+    int move = 0;            // the key's move: a correction taken moves as the key did (Enter goes down)
     uint64_t published = 0;  // the snapshot out when it was made: the entry is on the screen from the next one
     std::shared_ptr<PendingCommit> before;  // the entry handed over before it, while that one was waiting
     // on the engine, before the entry: true when an entry before it was refused (this one is then not made)

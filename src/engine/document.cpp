@@ -838,6 +838,63 @@ void Document::RebuildAll(bool mark_pending) {
   register_pending_ = true;
 }
 
+void Document::RebuildForSheet(uint32_t sheet) {
+  // a table's change rebuilt and calculated the whole workbook again: beside a circular reference down a million rows on
+  // another sheet every table added, resized or filtered took 20 s (test_excel_macros' shard 11, cases 7986 to 7990).
+  // A structured reference is registered on its table's sheet like any other, so the readers of this sheet are all
+  // the formulas a table here can change.
+  std::vector<uint64_t> readers;
+  deps_.QueryRect(sheet, Rect{0, 0, core::kMaxRows - 1, core::kMaxCols - 1}, [&](uint64_t k) {
+    if (KeySheet(k) != sheet) readers.push_back(k);
+  });
+  RebuildSheetDeps(sheet, std::move(readers), true);
+}
+
+void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, bool mark_pending) {
+  // inserting a row on a small sheet rebuilt the index of the whole workbook: beside three million formulas on another
+  // sheet every table added, row inserted or column deleted took 18 s (test_excel_macros' shard 11 past its hour, cases
+  // 7983 to 7990). Formulas on other sheets that read nothing here keep their places, references and registrations.
+  register_pending_ = mark_pending;
+  formula_ids_.clear();
+  const auto& ft = *wb_.formulas;
+  for (uint32_t id = 1; id <= ft.size(); ++id) {
+    const auto* f = static_cast<const formula::CompiledFormula*>(ft.Get(id));
+    if (f && !f->key.empty()) formula_ids_.emplace(f->key, id);
+  }
+  deps_.RemoveSheet(sheet);
+  for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
+  if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
+    std::vector<uint64_t> here;
+    for (const uint64_t k : pending_) {
+      if (KeySheet(k) == sheet) here.push_back(k);
+    }
+    for (const uint64_t k : here) ErasePending(k);
+  } else {
+    ClearPending();
+  }
+  RebuildSpillIndex();
+  if (const Sheet* s = S(sheet)) {
+    s->meta.ForEach([&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+      if (t.formula_count == 0) return;
+      for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
+        if (!t.formula[idx]) continue;
+        RegisterFormulaCell(sheet, rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.formula[idx], true);
+      }
+    });
+  }
+  std::sort(readers.begin(), readers.end());
+  readers.erase(std::unique(readers.begin(), readers.end()), readers.end());
+  for (const uint64_t k : readers) {
+    if (KeySheet(k) == sheet) continue;
+    const Sheet* rs = S(KeySheet(k));
+    const uint32_t fid = rs ? rs->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    deps_.Remove(k);
+    volatile_.erase(k);
+    if (fid) RegisterFormulaCell(KeySheet(k), KeyRow(k), KeyCol(k), fid, true);  // (as RebuildAll: no formula entered)
+  }
+  register_pending_ = true;
+}
+
 // ---- pending ----
 
 void Document::AddPending(uint64_t key) {
@@ -2078,6 +2135,7 @@ void Document::Recalc() {
   const auto t0 = std::chrono::steady_clock::now();
   stats_ = CalcStats{};
   settle_tries_ = 0;
+  meet_budget_ = kMeetBudget;
   interrupted_ = false;
   // Workbook.ForceFullCalculation: every calculation calculates every formula
   if (wb_.force_full_calc) {
@@ -3033,6 +3091,7 @@ void Document::RecalcRange(uint32_t sheet, const Rect& rect_in) {
 void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) {
   const Sheet* s = S(sheet);
   if (!s) return;
+  meet_budget_ = kMeetBudget;
   // the sheet's (range's) volatile formulas; the others wait (they are calculated with the rest of the workbook)
   for (uint64_t k : volatile_) {
     if (KeySheet(k) == sheet && rect.Contains(KeyRow(k), KeyCol(k))) AddPending(k);
@@ -3838,8 +3897,9 @@ void Document::MeetSpillCycle(uint64_t anchor, const Rect& spill) {
       if (from.emplace(k, parent).second) todo.push_back(k);
     });
   };
+  if (meet_budget_ == 0) return;
   reach(sheet, spill, anchor);
-  for (size_t i = 0; i < todo.size() && i < 20000; ++i) {
+  for (size_t i = 0; i < todo.size() && i < 20000 && meet_budget_ > 0; ++i, --meet_budget_) {
     const uint64_t k = todo[i];
     if (k == anchor) {
       for (uint64_t at = from[anchor]; at != anchor && from.count(at); at = from[at]) AddPending(at);

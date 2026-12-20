@@ -2015,11 +2015,23 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   }
   Sheet* d = M(dst_sheet);
   auto& table = wb_.styles.mut();
+  // cells cut out of a table take its look with them as their own formats, as a copy does, to a place outside every
+  // table (Excel 16, measured 2026-12-19, macro_diff seed 726: A2:C5 of a table over A1:C5 cut to F4 fills F4:H4 with
+  // the first band's color); a table cut whole went with the cells and lies at the destination
+  const bool with_look = !clip.look.empty() && clip.look.size() == clip.cells.size() &&
+                         std::none_of(d->tables->begin(), d->tables->end(), [&](const model::Table& t) {
+                           const bool beside = t.range.c1 + 1 == dst.c0 && dst.r0 <= t.range.r1 && t.range.r0 <= dst.r1;
+                           const bool under = t.range.r1 + 1 == dst.r0 && dst.c0 <= t.range.c1 && t.range.c0 <= dst.c1;
+                           return t.range.Intersects(dst) || beside || under;
+                         });
   for (uint32_t i = 0; i < clip.rows; ++i) {
     for (uint32_t j = 0; j < clip.cols; ++j) {
       const ClipCell& cc = clip.cells[static_cast<size_t>(i) * clip.cols + j];
       if (!cc.value.IsEmpty()) d->SetValue(dst.r0 + i, dst.c0 + j, cc.value);
-      if (cc.has_style) {
+      if (with_look) {
+        if (const uint32_t sid = table.Intern(clip.look[static_cast<size_t>(i) * clip.cols + j])) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
+        else if (d->protection->on) d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
+      } else if (cc.has_style) {
         const uint32_t sid = table.Intern(cc.style);
         if (sid) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
       } else if (d->protection->on) {
@@ -2100,7 +2112,9 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
     }
     ds->spills.mut()[(uint64_t{sp.rect.r0} << 16) | sp.rect.c0] = sp;
   }
-  RebuildAll();
+  // what reads the two sheets is all a move can change (the whole workbook was calculated again at every cut and paste)
+  RebuildForSheet(src_sheet);
+  if (dst_sheet != src_sheet) RebuildForSheet(dst_sheet);
   for (const model::SpillRange& sp : cse_moving) AddPending(Key(dst_sheet, sp.rect.r0, sp.rect.c0));
   // the cells were written without MarkChanged: a table header they cover or leave holds text again (a number or a
   // formula cut onto it, a name cut away), as any other write makes it (doc_fuzz seeds 10280369, 10270301)

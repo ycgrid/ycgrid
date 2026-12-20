@@ -1134,7 +1134,15 @@ std::vector<Rect> FilterShownRuns(const model::Sheet& s, const std::vector<Rect>
 
 std::vector<Rect> FilterVisibleCells(const model::Sheet& s, const std::vector<Rect>& areas, bool every_hidden) {
   std::vector<Rect> rows = FilterShownRuns(s, areas, every_hidden);
-  if (rows == areas) return areas;  // no filter that hides rows here: hidden columns are a person's own (Excel acts on them)
+  // no filter that hides rows here: hidden columns are a person's own (Excel acts on them); a person's action (every_hidden)
+  // asks whether the filter is on at all, since Delete over A4:D5 with column B hidden keeps B4:B5 though the rows the
+  // filter hides lie elsewhere (Excel 16, measured by keys, key_diff seed 16601)
+  bool filtering = rows != areas;
+  if (!filtering && every_hidden) {
+    filtering = !s.autofilter->hidden.empty();
+    for (const auto& t : *s.tables) filtering = filtering || !t.filter.hidden.empty();
+  }
+  if (!filtering) return areas;
   std::vector<uint32_t> hidden;  // the hidden columns, once (a selection of many runs asks each)
   for (const auto& e : s.cols->Entries()) {
     if (e.size == 0 && e.index >= 0 && e.index < static_cast<int64_t>(core::kMaxCols)) hidden.push_back(static_cast<uint32_t>(e.index));
@@ -1495,25 +1503,11 @@ void Document::FillEdge(uint32_t sheet, const Rect& rect_in, int dir, bool whole
     // move down), and the empty rows before it are taken in (Excel 16, measured: tblfill_down_ cases; a fill wider than
     // the table, AutoFill, Fill Right and a write there write over the cells instead)
     if (dir == 0) {
-      std::vector<Rect> room;
-      for (const auto& tb : *s0->tables) {
-        if (tb.totals || tb.range.r1 >= dest.r1 || tb.range.r1 + 1 < dest.r0 || dest.c0 < tb.range.c0 || dest.c1 > tb.range.c1) continue;
-        const Rect band{tb.range.r1 + 1, tb.range.c0, dest.r1, tb.range.c1};
-        uint32_t first = UINT32_MAX;
-        ForEachCellInTiles(s0->values, band, [&](uint32_t r, uint32_t, const model::ValueTile& t, uint32_t idx) {
-          if (t.Occupied(idx)) first = std::min(first, r);
-        });
-        ForEachCellInTiles(s0->meta, band, [&](uint32_t r, uint32_t, const model::MetaTile& t, uint32_t idx) {
-          if (t.formula[idx]) first = std::min(first, r);
-        });
-        if (first != UINT32_MAX) room.push_back(Rect{first, tb.range.c0, dest.r1, tb.range.c1});
-      }
-      for (const Rect& r : room) {
-        if (!InsertCells(sheet, r, /*shift_down=*/true)) return;
-      }
+      bool made = false;
+      if (!MakeTableRoomBelow(sheet, dest, false, &made)) return;
       s0 = S(sheet);
       if (!s0) return;
-      if (!room.empty()) {  // the line as the insertion left it (its references to the moved cells moved)
+      if (made) {  // the line as the insertion left it (its references to the moved cells moved)
         line = Copy(sheet, edge);
         BlankSpilledCells(*s0, edge, &line);
       }
@@ -2969,6 +2963,39 @@ std::string Document::AutoFillTip(const model::Workbook& wb, const model::Sheet&
   return DisplayTextOf(v, d.wb().styles->NumberFormat(d.wb().styles->Get(d.S(sh)->GetStyle(lr, lc))));
 }
 
+bool Document::MakeTableRoomBelow(uint32_t sheet, const Rect& dest, bool from_above_last_row, bool* made, bool column_a_only) {
+  // a fill down inside a table's columns that reaches past its last row makes room for it where the rows below hold
+  // something: from the first such row to the fill's end, table rows are inserted (the cells below its whole width move
+  // down), and the empty rows before it are taken in (Excel 16, measured: tblfill_down_ cases for FillDown, macro_diff
+  // seed 726 for AutoFill from any of the table's rows and DataSeries from a row above its last; a DataSeries from the
+  // last row writes over the cells). AutoFill and DataSeries make room only below a table that starts in column A, and
+  // write over the cells under one that starts further right (C1:D5 or a one-column D1:D5 over a list, where FillDown
+  // makes room under any: Excel 16, measured 2026-12-20, basics case tblfill_autofill)
+  if (made) *made = false;
+  const Sheet* s0 = S(sheet);
+  if (!s0 || s0->tables->empty()) return true;
+  std::vector<Rect> room;
+  for (const auto& tb : *s0->tables) {
+    if (tb.totals || tb.range.r1 >= dest.r1 || tb.range.r1 + 1 < dest.r0 || dest.c0 < tb.range.c0 || dest.c1 > tb.range.c1) continue;
+    if (from_above_last_row && dest.r0 >= tb.range.r1) continue;
+    if (column_a_only && tb.range.c0 != 0) continue;
+    const Rect band{tb.range.r1 + 1, tb.range.c0, dest.r1, tb.range.c1};
+    uint32_t first = UINT32_MAX;
+    ForEachCellInTiles(s0->values, band, [&](uint32_t r, uint32_t, const model::ValueTile& t, uint32_t idx) {
+      if (t.Occupied(idx)) first = std::min(first, r);
+    });
+    ForEachCellInTiles(s0->meta, band, [&](uint32_t r, uint32_t, const model::MetaTile& t, uint32_t idx) {
+      if (t.formula[idx]) first = std::min(first, r);
+    });
+    if (first != UINT32_MAX) room.push_back(Rect{first, tb.range.c0, dest.r1, tb.range.c1});
+  }
+  for (const Rect& r : room) {
+    if (!InsertCells(sheet, r, /*shift_down=*/true)) return false;
+  }
+  if (made) *made = !room.empty();
+  return true;
+}
+
 void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int type) {
   FillScope fill_scope(filling);  // (no table look: Document::filling)
   if (RefuseReadOnly(sheet)) return;
@@ -2995,6 +3022,13 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
     if (target.r0 <= target.r1 && target.c0 <= target.c1 && Refuse(sheet, &target)) return;
   }
   if (FillCutsMerge(*s0, src, dest)) return;
+  // a fill down from a table's data past its last row onto rows that hold something inserts table rows for it, as
+  // FillDown does; a fill of formats only writes over them (Excel 16, measured, macro_diff seed 726)
+  if (dir == 0 && type != 3) {
+    if (!MakeTableRoomBelow(sheet, dest, false, nullptr, true)) return;
+    s0 = S(sheet);
+    if (!s0) return;
+  }
   // a fill down from a table's data into or past its totals row adds data rows first: the totals row moves down and the
   // fill lands in the new rows, its calculated columns filled (Excel 16, measured 2026-12-12, finder f17-1: B5:B6 filled
   // to B9 over a totals row in row 7 makes B7:B9 data and the totals row 10; YCGrid wrote 60 into the total)
@@ -3617,7 +3651,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   const bool whole_lines = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= s->col_limit - 1;
   if (RefuseTableOutsideList(sheet, whole_lines ? rect : Rect{rect_in.r0, rect_in.c0, std::min(rect_in.r1, s->row_limit - 1), std::min(rect_in.c1, s->col_limit - 1)})) return;
   // cells inside a table sort the table: its whole data body, whatever part of it was given and whether a header was
-  // named (Excel 16's Range.Sort, measured: C2:C4 of a table over A1:G6 sorts A2:G6 by C; A2:G4 with a header too)
+  // named (Excel 16's Range.Sort with a header, measured: A2:G4 of a table over A1:G6 sorts A2:G6; without one Excel
+  // sorts the header row in as a record, which YCGrid leaves out on purpose: docs/excel-parity-backlog.md, Kept on
+  // purpose, macro_diff seed 726)
   // Worksheet.Sort's SetRange is the range as given inside a table: B2:C4 of a table on A1:E6 sorts B2:C4 alone, and a
   // range that meets the totals row changes nothing (Excel 16, measured 2026-12-10; feature walk f2-13 sorted the table)
   if (as_given && !left_to_right) {
@@ -4187,6 +4223,20 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   if (RefuseReadOnly(sheet)) return;
   const Sheet* s0 = S(sheet);
   if (!s0) return;
+  // a range none of whose lines starts with a number does nothing, and says nothing about the merged cells it cuts
+  // (Excel 16, measured 2026-12-19, macro_diff seed 725: C1:D9 or C:D across A2:D3 merged with C1 empty or text); a
+  // protected sheet still refuses it (not measured without a number)
+  {
+    const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(by_cols ? rect.Cols() : rect.Rows(), 16384));
+    bool any = false;
+    for (uint32_t li = 0; li < n && !any; ++li) {
+      any = s0->GetValue(by_cols ? rect.r0 : rect.r0 + li, by_cols ? rect.c0 + li : rect.c0).IsNumeric();
+    }
+    if (!any) {
+      if (ProtectionApplies(sheet)) Refuse(sheet, nullptr, Allow::Never);
+      return;
+    }
+  }
   // merged cells take no series (Excel 16 raises over a range that cuts one, measured 2026-12-01): it wrote values into
   // the cells a merged cell hides
   if (RefuseSeries(sheet, rect)) return;
@@ -4194,6 +4244,17 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
   // a step of 0 with a Stop value fills nothing, of any type (Excel 16's DataSeries raises, measured 2026-12-06; without a
   // Stop value it repeats the start, a growth gives 0)
   if (has_stop && step == 0) return;
+  // a series down from a table's rows above its last, past it onto rows that hold something, inserts table rows for
+  // it as FillDown does, a line at a time, so a range wider than the table too (Excel 16, measured: D4:D7 or D3:F7 of a
+  // table over A1:D5 moves row 6 down two rows; D5:D7 writes over it; macro_diff seed 726). Once room is made the rows
+  // under the table are empty, and its other lines make none
+  if (by_cols && !s0->tables->empty()) {
+    for (uint32_t c = rect.c0; c <= rect.c1 && c < core::kMaxCols; ++c) {
+      if (!MakeTableRoomBelow(sheet, Rect{rect.r0, c, rect.r1, c}, true, nullptr, true)) return;
+    }
+    s0 = S(sheet);
+    if (!s0) return;
+  }
   const uint32_t lines = static_cast<uint32_t>(by_cols ? rect.Cols() : rect.Rows());
   // a selection one cell long with a Stop value goes on past it to the Stop value, as far as the sheet's edge
   // (Excel 16, measured: 1 in A1, step 3, stop 10 fills A1:A4); a longer one stops at its end or the Stop value
@@ -4338,6 +4399,20 @@ void Document::FillSeries(uint32_t sheet, const Rect& rect, bool by_cols, int ty
         any = !sh->IsEmptyCell(r, c);
       }
       if (any) ClearContents(sheet, line);
+    }
+    // the block the series wrote or emptied, every line of it as far as the longest went, keeps a record as a fill's
+    // blank cells do (Sheet::fill_record): the last cell and what cuts a range to it see it (Excel 16, measured: 4 in E3,
+    // DataSeries over E3:G7 makes the last cell G7, and RemoveDuplicates by column F then works; with a Stop value
+    // reached at E5 it is E5; macro_diff seed 726)
+    if (Sheet* ms = M(sheet)) {
+      const Rect rec = by_cols ? Rect{rect.r0, rect.c0, rect.r0 + extent, rect.c1} : Rect{rect.r0, rect.c0, rect.r1, rect.c0 + extent};
+      if (!ms->has_fill_record || !ms->fill_record.Contains(rec)) {
+        NoteTouched();  // a part of the sheet beside its cells: Undo takes it back with the workbook's version
+        ms->fill_record = ms->has_fill_record ? ms->fill_record.Union(rec) : rec;
+        ms->has_fill_record = true;
+        ms->Touch(rec.r0, rec.c0);
+        ms->Touch(rec.r1, rec.c1);
+      }
     }
   }
 }

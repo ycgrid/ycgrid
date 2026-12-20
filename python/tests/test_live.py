@@ -2318,7 +2318,10 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
 
     def test_an_empty_formatted_column_to_the_sheet_end_writes_totals_as_far_as_the_data(self):
         # basics seq417545: a number format over XFD4:XFD1048576 made the used range reach the sheet's end, and AutoSum
-        # over that empty column wrote a total in each of its million rows (18 s); formats aren't values
+        # over that empty column took 18 s; formats aren't values. Excel 16 writes a row total in every row of an empty
+        # block to the sheet's end when the numbers beside it are in view (F4:F1048576 beside A1:C6: =SUM(A4:E4) down to
+        # row 1048576, measured 2026-12-20); from XFD it edits the active cell, since it looks for numbers only in the
+        # cells its window shows (kept on purpose: docs/excel-parity-backlog.md)
         from yc import excel
 
         proc = yc.launch(hidden=True, exe=EXE, lang="en")
@@ -2327,12 +2330,13 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
             inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
             ws = excel.ActiveSheet
             ws.Range("A1:C6").Value = [[r * 10 + c for c in range(1, 4)] for r in range(1, 7)]
-            ws.Range("XFD4:XFD1048576").NumberFormat = "#,##0.00"
+            ws.Range("F4:F1048576").NumberFormat = "#,##0.00"
             t0 = time.time()
-            inp("g:XFD4:XFD1048576|w:2|k:a-Equal|w:3")
+            inp("g:F4:F1048576|w:2|k:a-Equal|w:3")
             self.assertLess(time.time() - t0, 8)
-            # as without the format: the totals stop past the data, not at the sheet's end
-            self.assertEqual(ws.Range("XFD100").Formula, "")
+            self.assertEqual(ws.Range("F4").Formula, "=SUM(A4:E4)")
+            self.assertEqual(ws.Range("F100").Formula, "=SUM(A100:E100)")
+            self.assertEqual(ws.Range("F1048576").Formula, "=SUM(A1048576:E1048576)")
         finally:
             proc.kill()
 

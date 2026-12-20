@@ -2883,3 +2883,28 @@ TEST_CASE("key case 8286: a cell read through an array that waits is no cycle wh
   CHECK(t.T("D2") == "84");
   CHECK(t.T("A1") == "42");
 }
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24037013292: formulas read from a file keep the values a circular reference leaves them") {
+  // {=A4:B5*2} reading a cycle's reader, copied there by AutoFill, showed 2 in D14; saved as .xlsx and opened it showed 0,
+  // every formula read being taken as one just typed, and an array's values dropped. Excel keeps the file's values
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=B1+1"));
+  REQUIRE(t.Set("B1", "=A1+1"));
+  REQUIRE(t.Set("C1", "=A1*2"));
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:E1"), "A1:B1*2", &err));
+  t.d.Recalc();
+  REQUIRE_FALSE(t.d.circular_cells.empty());
+  model::Workbook wb = t.d.wb();
+  model::Sheet* ms = wb.MutSheetById(sh);
+  ms->SetValue(0, 2, yc::core::Value::Number(9));  // the values the workbook showed when it was saved
+  ms->SetValue(0, 3, yc::core::Value::Number(4));
+  ms->SetValue(0, 4, yc::core::Value::Number(6));
+  model::Workbook back;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(wb), &back, &err, nullptr));
+  const model::Sheet& s = *back.sheets[0];
+  CHECK(s.GetValue(0, 2).AsDouble() == 9);
+  CHECK(s.GetValue(0, 3).AsDouble() == 4);
+  CHECK(s.GetValue(0, 4).AsDouble() == 6);
+}

@@ -1179,3 +1179,171 @@ TEST_CASE("Ctrl+R over a whole column leaves Ctrl+End where the cells end (key_d
   CHECK(last.row == 5);
   CHECK(last.col == 3);
 }
+
+TEST_CASE("A data series keeps a record of the block it wrote, as a fill does (macro_diff seed 726)") {
+  // Excel 16, measured 2026-12-19: 4 in E3, DataSeries over E3:G7 makes the last cell G7 (UsedRange stays E3:E7), and
+  // RemoveDuplicates by the range's second column then removes E5:E7; with a Stop value reached at E5 the last cell is E5
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("E3", "4");
+  t.d.Begin("Series");
+  t.d.FillSeries(sh, yctest::Doc::Range("E3:G7"), true, 0, 0, 1.0, false, 0.0);
+  t.d.Commit();
+  auto last = yc::engine::LastCell(*t.d.S(sh));
+  CHECK(last.row == 6);
+  CHECK(last.col == 6);
+  yc::core::Rect u;
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u, /*records=*/false));
+  CHECK(u.c1 == 4);
+  t.d.Begin("RemoveDuplicates");
+  CHECK(t.d.RemoveDuplicates(sh, yctest::Doc::Range("E3:G7"), {5}, true) == 3);
+  t.d.Commit();
+  CHECK(t.N("E4") == 5);
+  CHECK(t.V("E5").IsEmpty());
+  yctest::Doc s;
+  s.Set("E3", "4");
+  s.d.FillSeries(s.sheet(), yctest::Doc::Range("E3:E9"), true, 0, 0, 1.0, true, 6.0);
+  last = yc::engine::LastCell(*s.d.S(s.sheet()));
+  CHECK(last.row == 4);
+  CHECK(last.col == 4);
+}
+
+TEST_CASE("AutoFill and a data series from a table's rows past its last row make room as Fill Down does (macro_diff seed 726)") {
+  // Excel 16, measured 2026-12-19: a table over A1:D5 with rows 6:9 under it; D4 filled down to D7 inserts table rows 6:7
+  // and the rows under move down (e 5 6 7 to row 8); DataSeries over D4:D7 the same; DataSeries over D5:D7, from the
+  // table's last row, writes over rows 6:7
+  auto make = [](yctest::Doc& t) {
+    const char* rows[] = {"k,q,p,t", "a,1,2,3", "b,2,3,4", "c,3,4,5", "d,4,5,6", "e,5,6,7", "f,6,7,8", "g,7,8,9"};
+    for (int r = 0; r < 8; ++r) {
+      std::string line = rows[r];
+      for (int c = 0; c < 4; ++c) {
+        const size_t at = line.find(',');
+        t.Set((std::string(1, static_cast<char>('A' + c)) + std::to_string(r + 1)).c_str(), line.substr(0, at));
+        line = at == std::string::npos ? "" : line.substr(at + 1);
+      }
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:D5"), true, "TableStyleMedium2", &err) != 0);
+  };
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.Begin("AutoFill");
+    t.d.AutoFill(t.sheet(), yctest::Doc::Range("D4"), yctest::Doc::Range("D4:D7"), 0);
+    t.d.Commit();
+    CHECK(t.T("A8") == "e");
+    CHECK(t.N("D8") == 7);
+    CHECK(t.V("A6").IsEmpty());
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.Begin("Series");
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("D4:D7"), true, 0, 0, 1.0, false, 0.0);
+    t.d.Commit();
+    CHECK(t.T("A8") == "e");
+    CHECK(t.N("D6") == 7);
+    CHECK(t.N("D7") == 8);
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.Begin("Series");
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("D5:D7"), true, 0, 0, 1.0, false, 0.0);
+    t.d.Commit();
+    CHECK(t.T("A6") == "e");
+    CHECK(t.N("D7") == 8);
+    CHECK(t.T("A8") == "g");
+  }
+  // under a table that starts further right AutoFill and DataSeries write over the cells, where FillDown makes room
+  // (Excel 16, measured 2026-12-20, basics case tblfill_autofill: C1:D5 over C1:D9, D4:D5 filled to D7 leaves D8 9)
+  auto make_c = [](yctest::Doc& t) {
+    for (int r = 1; r <= 9; ++r) {
+      t.Set(("C" + std::to_string(r)).c_str(), r == 1 ? std::string("p") : std::to_string(r));
+      t.Set(("D" + std::to_string(r)).c_str(), r == 1 ? std::string("t") : std::to_string(r + 1));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("C1:D5"), true, "TableStyleMedium2", &err) != 0);
+  };
+  {
+    yctest::Doc t;
+    make_c(t);
+    t.d.Begin("AutoFill");
+    t.d.AutoFill(t.sheet(), yctest::Doc::Range("D4:D5"), yctest::Doc::Range("D4:D7"), 0);
+    t.d.Commit();
+    CHECK(t.N("D8") == 9);
+    CHECK(t.N("C8") == 8);
+    CHECK(t.N("D7") == 8);
+  }
+  {
+    yctest::Doc t;
+    make_c(t);
+    t.d.Begin("Series");
+    t.d.FillSeries(t.sheet(), yctest::Doc::Range("D4:D7"), true, 0, 0, 3.0, false, 0.0);
+    t.d.Commit();
+    CHECK(t.N("D6") == 11);
+    CHECK(t.N("D7") == 14);
+    CHECK(t.N("D8") == 9);
+  }
+  {
+    yctest::Doc t;
+    make_c(t);
+    t.d.Begin("Fill");
+    t.d.FillEdge(t.sheet(), yctest::Doc::Range("D5:D7"), 0);
+    t.d.Commit();
+    CHECK(t.N("D8") == 7);
+  }
+}
+
+TEST_CASE("A data series whose lines start with no number does nothing, merged cells or not (macro_diff seed 725)") {
+  // Excel 16, measured 2026-12-19: A2:D3 merged, C1 empty or text, DataSeries over C1:D9 raises nothing and writes
+  // nothing; with 1 in C1 it raises (the merged cell is cut)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.Merge(sh, yctest::Doc::Range("A2:D3"));
+  t.Set("C1", "a");
+  const auto before = t.d.protect_blocks();
+  t.d.FillSeries(sh, yctest::Doc::Range("C1:D9"), true, 0, 0, 1.0, false, 0.0);
+  CHECK(t.d.protect_blocks() == before);
+  t.Set("C1", "1");
+  t.d.FillSeries(sh, yctest::Doc::Range("C1:D9"), true, 0, 0, 1.0, false, 0.0);
+  CHECK(t.d.protect_blocks() > before);
+  CHECK(t.V("C4").IsEmpty());
+}
+
+TEST_CASE("Cells cut out of a table take its look with them, as a copy does (macro_diff seed 726)") {
+  // Excel 16, measured 2026-12-19: A2:C5 of a table over A1:C5 cut to F4 fills F4:H4 and F6:H6 with the bands' color as
+  // the cells' own; the table cut whole moves and its cells take nothing
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "a"), t.Set("B1", "b"), t.Set("C1", "c");
+    for (int r = 2; r <= 5; ++r) {
+      for (const char* col : {"A", "B", "C"}) t.Set((std::string(col) + std::to_string(r)).c_str(), std::to_string(r));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), yctest::Doc::Range("A1:C5"), true, "TableStyleMedium2", &err) != 0);
+  };
+  auto filled = [](yctest::Doc& t, uint32_t r, uint32_t c) {
+    const uint32_t sid = t.d.S(t.sheet())->GetStyle(r, c);
+    return sid != 0 && t.d.wb().styles->Get(sid).HasFill();
+  };
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.Begin("Cut");
+    REQUIRE(t.d.MoveCells(t.sheet(), yctest::Doc::Range("A2:C5"), t.sheet(), 3, 5));  // to F4
+    t.d.Commit();
+    CHECK(filled(t, 3, 5));   // F4
+    CHECK(filled(t, 3, 7));   // H4
+    CHECK(!filled(t, 4, 5));  // F5
+    CHECK(filled(t, 5, 5));   // F6
+  }
+  {
+    yctest::Doc t;
+    make(t);
+    t.d.Begin("Cut");
+    REQUIRE(t.d.MoveCells(t.sheet(), yctest::Doc::Range("A1:C5"), t.sheet(), 3, 5));
+    t.d.Commit();
+    CHECK(!filled(t, 4, 5));  // F5: the table's first data row, its own look only
+    CHECK(t.d.S(t.sheet())->tables->size() == 1);
+  }
+}

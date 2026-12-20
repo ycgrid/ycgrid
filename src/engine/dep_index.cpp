@@ -132,6 +132,17 @@ void DepIndex::Remove(uint64_t cell) {
   MaybeCompact();
 }
 
+void DepIndex::RemoveSheet(uint32_t sheet) {
+  reg_.for_each([&](uint64_t k, Reg& r) {
+    if (static_cast<uint32_t>(k >> 48) != sheet || r.n == 0) return;  // (core::CellKey: the sheet in the top 16 bits)
+    live_ -= r.n;
+    stale_ += r.n;
+    r.n = 0;
+    ++r.gen;
+  });
+  MaybeCompact();
+}
+
 void DepIndex::CompactBucket(Bucket& b, const DepIndex& self) {
   b.erase(std::remove_if(b.begin(), b.end(), [&](const Entry& e) { return !self.Valid(e); }), b.end());
 }

@@ -562,7 +562,7 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   SyncTableHeaders(sheet);
   // the table gets the sheet's AutoFilter when the sheet has none
   if (!S(sheet)->autofilter->on) SetAutoFilter(sheet, rect);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, rect, kSrcUser});
   wb_.dirty = true;
   return t.id;
@@ -751,7 +751,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     }
   }
   FollowChartTableTies(chart_ties);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -942,7 +942,7 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   if (const Sheet* s = S(sheet); s && TableOwnsSheetFilter(*s, copy)) ClearAutoFilter(sheet);
   auto& tables = M(sheet)->tables.mut();
   tables.erase(std::remove_if(tables.begin(), tables.end(), [&](const Table& x) { return x.id == id; }), tables.end());
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, copy.range, kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1096,7 +1096,7 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
   // the totals row's cells are written when it comes, not at every change of the table: a formula typed into it
   // (=MAX(C3:C6)) was cleared by Banded Rows
   if (after.totals && !before.totals) WriteTotalsRow(sheet, id);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, before.range.Union(after.range), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1519,7 +1519,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           RegisterFormulaCell(sheet, w.r0, c, nid);
         }
       }
-      RebuildAll();
+      RebuildForSheet(sheet);
       changes_.push_back(CellChange{sheet, Rect{old.r0, old.c0, w.r0, old.c1}, kSrcUser});
       wb_.dirty = true;
       return;
@@ -1687,7 +1687,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
         }
       }
     }
-    RebuildAll();
+    RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     return;
   }
@@ -1987,7 +1987,7 @@ bool Document::TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index) {
       nr.r1 = nr.r0;
       MutTable(sheet, id)->range = nr;
       FollowTableFilter(sheet, id, old);
-      RebuildAll();
+      RebuildForSheet(sheet);
       changes_.push_back(CellChange{sheet, old, kSrcUser});
       wb_.dirty = true;
       return true;
@@ -2028,7 +2028,7 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
     m->columns.resize(moved.Cols());
     m->columns.insert(m->columns.begin(), model::TableColumn{});
     FollowTableFilter(sheet, id, moved);
-    RebuildAll();
+    RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     wb_.dirty = true;
   } else {

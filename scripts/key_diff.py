@@ -117,7 +117,17 @@ def sheet_tfilter(ws):  # the table filtered by Qty < 35 (its last two rows hidd
     ws.Range("A1:D6").AutoFilter(2, "<35")
 
 
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter}
+def sheet_audit(ws):  # formulas that read formulas, levels apart: Ctrl+Shift+[ joins the areas of every level
+    for addr, f in (("A1", "1"), ("A2", "1"), ("A3", "=A1+1"), ("C3", "5"), ("A4", "=SUM(A1:A3)"), ("B4", "=A4*2"),
+                    ("C4", "=B4+C3"), ("E3", "1"), ("E4", "1"), ("F4", "=E4"), ("G4", "=F4+E3"), ("H5", "3"),
+                    ("I5", "2"), ("H6", "=H5*1"), ("J6", "=H6+I5"), ("E8", "1"), ("F8", "=E8"), ("G8", "=F8"),
+                    ("H8", "=G8+E9"), ("E9", "2"), ("B10", "1"), ("B11", "=B10"), ("C11", "=B11"), ("C12", "=C11+B12"),
+                    ("B12", "4")):
+        ws.Range(addr).Formula = f
+
+
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter,
+               "audit": sheet_audit}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -146,7 +156,7 @@ EDITS = {
     "c-I": "c-I", "c-U": "c-U", "c-s-5": "c-s-5", "c-s-6": "c-s-6", "F2 c-Left": "F2 c-Left '3 Enter", "F2 c-s-Left": "F2 c-s-Left Delete '6 Enter",
     "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
     "type ='x": "'' '007 Enter", "type TRUE": "'true Enter", "group rows": "s-Space a-s-Right", "ungroup rows": "s-Space a-s-Left",
-    "c-[": "c-[", "c-]": "c-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
+    "c-[": "c-[", "c-]": "c-]", "c-s-[": "c-s-[", "c-s-]": "c-s-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
     "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",
     "type 7 c-Down": "'7 c-Down", "type 7 Home": "'7 Home", "type 7 c-Home": "'7 c-Home", "type 7 s-Right": "'7 s-Right",
     }

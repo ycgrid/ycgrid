@@ -441,6 +441,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   them where the operation left them: Remove All deleted four total rows above a group made by hand, f8-36 read row 21
   where nothing was left and wrote that Remove All clears every row group, where Excel 16 keeps those outside the list
   (macro_diff seed 610).
+- A probe's own reads change Excel's state: reading `UsedRange` through COM resets Excel's last cell, so a probe that
+  read it before Ctrl+Shift+L on a blank row inserted over a list measured "no filter", where the keys alone filter
+  B2:E4 (key cases 3979, 3987, measured again 2026-12-20). A probe that reads anything between a person's keys measures
+  them once more without the read before its result is believed.
+- A measurement tells two rules apart only where they predict different results: Range.Sort over part of a table was
+  measured descending by a column whose text header sorts first either way, and written down as "the header stays"
+  (tblsort_one_col); sorted ascending, Excel 16 sorts the header in as a record (macro_diff seed 726). Before a
+  measurement is written down as a rule, ask which other rule gives the same cells, and measure the case where they part.
 - A value a cell holds is checked as the value, never written out and read back: the validation of a held 8:30
   went through its 15-digit General text, read back as another number, and Circle Invalid Data circled a time that
   is in its list (`ValidateInput`'s `held`).
@@ -729,6 +737,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   f22-7). A script's next key waits until what was typed is on the screen (`UiWaitsForEngine`: entries handed over,
   `UserActionsPending`, an Undo's selection), what an entry reads of its cell is read in the engine's work (the percent
   format), and entries handed over queue in order, a refused one keeping those after it from being made.
+  A refused entry given back to its editor keeps what the key that ended it does next (`PendingCommit::move`, `array`):
+  -1) Enter right after 50% Enter was handed over, refused, and Yes to Formula AutoCorrect's fix stayed on the cell
+  where an idle engine's moved down (key case 15477, three times in ten). A path that does the same work later carries
+  everything the direct path knew when it began.
 - A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
   loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
   still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame
@@ -931,6 +943,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Columns and fills act on the cells they can see while the filter is on, the whole selection when none is visible
   (`engine::FilterVisibleCells`; a hidden column's data was cleared and deleted, feature walks f4-1, f4-25, f4-12). A
   person's command on a filtered sheet asks which hidden lines are in it, rows and columns, by filter or by hand.
+  "While the filter is on" means the sheet's filter, not the rows it hides in the selection: Delete cleared rows hidden by
+  hand (its call left out `every_hidden`) and a hidden column of A4:D5 while the rows the filter hid lay elsewhere
+  (key_diff seed 16601). A rule written for one command's path is looked for in each command's own call of it.
   Measure a filtered list's rule both ways. An array of values and `Copy Destination` are their own rules. A table other than the first
   filters with its own `Table::filter`, not the sheet's: `FilterShownRuns` reads both, and a new rule about filtered
   rows does too (Delete and Ctrl+D wiped a second table's hidden rows). "Python acts on every
@@ -983,11 +998,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   row across, drops one inside another, then joins those of a column down, and keeps areas that only overlap
   (B2:B5,B3:C6; key_diff seed 15201). The order of the joins is the rule: joined down first, or with the inner ones
   dropped first, the same cells came out as other areas, and Enter walks the areas a person sees.
+  And the joins measured for one level were not those of several: Ctrl+Shift+[ (every level) gave A4:B4,C3,A1:A3 where
+  Excel 16 gives B4,C3,A1:A4, since Excel takes the cells found from the last one back, each joining the first area it
+  fits, which for one level happens to agree with "across, then down" (check_all 2026-12-20). A rule fitted to the
+  direct key is measured with the Shift key over chains of levels.
 - What a key does again depends on what did it the first time: a second Ctrl+A from a blank first row of the region
   keeps the region only when Ctrl+A selected it (`Selection::ctrl_a_region`), and the same cells selected by a
   Shift+click or Shift+arrows go on to the whole sheet (Excel 16, 56 cases measured by keys, key_diff seed 15301).
   A state kept for a key's repeat is noted by that key and cleared by every other selection (`SelectCell`,
-  `SelectRange`), never read back from what the selection looks like.
+  `SelectRange`), never read back from what the selection looks like. A key that moves nowhere is no other selection:
+  Shift+Enter in row 1 kept the row Tab typed, and Enter after it went back to its first column (key_diff seed 16701).
 - A key that acts on "the selection" reads every area (`sel.areas`), not `SelRect` (the active area): Ctrl+[ pressed
   again after it selected B4,C3 asked C3 alone and found nothing. Test a key after a key that leaves several areas.
 - Code that runs while an object is selected (keys, ribbon commands) must act on the object, not on the hidden cells:
@@ -1122,7 +1142,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   fix that dropped the place at Ctrl+. passed the case found and broke 13 others.
   And the place the keys came in by is used up by the entry's first pointing: Left from D4 into B3:C4, then = Up points
   at C2, but =sum( Up , Left ) is =SUM(C2,A3) and Enter goes to B5 (key_diff seed 16561): a remembered place is
-  measured for the second use as well as the first.
+  measured for the second use as well as the first. A click is a pointing too: C2, Enter into B3:C4, = click E5, Enter
+  is B5, where the fix for arrows alone left C5 (key_diff seed 16861); a rule about pointing is made where every way of
+  pointing meets, or measured for each.
   The merged cells that make the active cell's rows are those crossing its row itself, not those chained across them: B2:J4
   with B2 active over F2:G3 and B3:C4 is rows 2:3, and Ctrl+Shift+Up moves the bottom edge (key_diff seed 15801). A loop that
   grows a set "until nothing more joins" is a rule of its own, measured with a chain before it is written.
@@ -1262,6 +1284,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   made each row or column inserted anywhere take 9 s (macro case 4324, a replay shard past its hour). A cycle wholly
   on other sheets, none of whose cells the shift changes or calculates, keeps its cells and readers. Time a row
   inserted on another sheet beside a large cycle, a large spill and a million formulas, not only on the sheet itself.
+  So does what a change registers again: a row inserted, a table added, resized or filtered and cells cut and pasted
+  each rebuilt the whole workbook's dependency index (`RebuildAll`), the table's and the move's calculating every
+  formula again too, and beside =RC[-1]&R[1]C down two whole columns on another sheet (a cycle of a million cells) each
+  took 20 s (macro cases 7983 to 7990, a replay shard past its hour). A change on one sheet goes through
+  `RebuildSheetDeps` / `RebuildForSheet`: that sheet's formulas and what reads it, found in the index before the change.
 - Finding what to calculate grows with the formulas, not with their chain's length: `Propagate` marks a cell it finds
   in the round's own tiles at once (`ChangedCells::Mark`), so a chain of a million formulas down a column takes a
   round per tile; a round per cell, each scanning its tile's entries, made Ctrl+' over the chain's first cell take
@@ -1725,6 +1752,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   decides by reading order, and of two arrays that met the one that had shown #SPILL! took the cells (doc_fuzz
   --xlsx seed 110480). `doc_fuzz --xlsx` saves and opens an Excel copy at every save check: run it after a change
   to the .xlsx reader or writer.
+  So does it keep the values the file gives its formulas, an array's every cell too, and a formula it reads is no
+  formula typed (`Document::LoadedNotEntered`): what a circular reference leaves uncalculated on open showed 0, as one
+  just typed, where the saved workbook showed the value a copy had given it (doc_fuzz --xlsx --more seed 24037013292).
 - A file's cells come back as the file saved them: the .xlsx reader writes with `kSrcFile`, so a formula takes no format from its references and a value next to a table doesn't grow it: a General `=SUM(A1:A5)` reopened in A1's red / blue format. What a write does by its source is decided in one table (`engine::PolicyFor`: input, table rules, format inference, outside Undo); a new source picks its row there, and `check_lessons.py` fails on a `src & kSrc...` test anywhere else.
 - A dynamic array that spills over cells it reads is a circular reference, the first time as after Undo or a reopen: its spill marks the anchor pending again and `StoreResult` keeps it pending; an anchor whose reads aren't in the dependency index (a name, OFFSET, INDIRECT: `kDynamicRef`) is calculated once more when its spill appears or moves. The first calculation spilled as if nothing read the cells, and Redo found the cycle (doc_fuzz seed 23).
 - A multi-cell array formula over a table is refused, as in Excel ("Multi-cell array formulas aren't allowed in tables."): its header held a result as text and turned into a number on reopen (doc_fuzz seed 112).
@@ -1800,7 +1830,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   million =G1+1 filled down took the calculation past its 10 s, and build_release failed on that test under load.
   A bound kept per item (SettleArrayReadingItself's work) is no bound on a calculation of thousands of items: a
   Fill Right of part of a column-wide array made 16,383 of them and the calculation never ended; a calculation settles
-  at most `kMaxSettleTries`, the rest are cycles.
+  at most `kMaxSettleTries`, the rest are cycles. So is a walk bounded per call: MeetSpillCycle followed at most 20,000
+  formulas a spill, and =UNIQUE(B1:B20) Ctrl+Entered over a whole row, each array reading the next one's spill, walked
+  the row back 16,384 times (17 s a row; a debug build's chaos round past 20 minutes, seed 9940). Its calls share a
+  budget a calculation (`meet_budget_`); a check made at every write or spill gets one too.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).
@@ -2023,6 +2056,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A rule measured for typing is measured for every other way cells get written: a table grew over what was typed beside
   it and not over what was pasted, cut, dragged or filled there (Excel grows it over all of them; `GrowTablesOver`, 61 cases
   in `tests.test_excel_tables`). `excel_diff.py --state table` (merged, filter) compares the object model's writes.
+  So is a rule found for one fill or one move: FillDown past a table's last row inserted its rows and a copy out of it
+  took its look, while AutoFill, DataSeries and a cut did neither, and a series wrote no record of its blank cells as the
+  fills did (Excel 16 does all of it, macro_diff seed 726). The fills (FillEdge, AutoFill, FillSeries) and the moves
+  (Paste, MoveCells) each ask the same questions: share the helper (`MakeTableRoomBelow`), don't copy the rule.
+  And a rule measured on objects in one place is measured with them elsewhere: every table of seed 726 started in
+  column A, and AutoFill and DataSeries make room only under those; under a table that starts in C or D they write over
+  the cells, where FillDown makes room under any (Excel 16, measured 2026-12-20; the shared helper broke two measured
+  basics cases). Place the object off column A and row 1 before writing down what an operation does beside it.
 - A copy cut down to the used range (whole rows, whole columns, the whole sheet) is still the block that was selected:
   `ClipData::area` / `PasteSize` say how many rows and columns it pastes over, and what is past the used part empties the
   destination. A column of 5 rows pasted on one of 20 left rows 6:20, a row pasted on three repeated across all 16,384

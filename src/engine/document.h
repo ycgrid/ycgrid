@@ -1030,6 +1030,10 @@ class Document : public formula::SheetResolver {
   // type is Excel's XlAutoFillType: 0 default, 1 copy, 2 series, 3 formats only, 4 values only (no formats), 5 days, 6 weekdays, 7 months,
   // 8 years, 9 linear trend, 10 growth trend
   void AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int type = 0);
+  // a fill down inside a table's columns past its last row inserts table rows from the first row below that holds
+  // something to dest's end (from_above_last_row: only when dest starts above the table's last row, as DataSeries);
+  // false when the insertion was refused
+  bool MakeTableRoomBelow(uint32_t sheet, const Rect& dest, bool from_above_last_row, bool* made = nullptr, bool column_a_only = false);
   // a fill's data validation: each cell of target the rule of the source cell it repeats (document_rules.cpp)
   void FillValidations(uint32_t sheet, const Rect& src, const Rect& target, bool vertical, bool reverse);
   // the fill handle across: the formula at (r, c), filled from (src_r, src_c), names table columns delta further on
@@ -1120,6 +1124,9 @@ class Document : public formula::SheetResolver {
 
   // ---- Recalculation ----
   void Recalc();     // only pending + volatile
+  // the formulas set so far were read from a file, not typed: a circular reference that leaves them uncalculated keeps
+  // the values they hold, where a formula just typed shows 0 (an importer calls it before its first Recalc)
+  void LoadedNotEntered() { fresh_formulas_.clear(); }
   // a write with Application.EnableEvents = False: its recalculation happens now and reports no Worksheet_Calculate, as
   // in Excel (which calculates during the write). Only when nothing else was waiting to be calculated.
   void RecalcWithoutEvents();
@@ -1445,6 +1452,13 @@ class Document : public formula::SheetResolver {
   // rebuild the formula dedup table and the dependency index, and mark every formula pending (mark_pending false:
   // the caller marks what changed itself; two million set insertions it then threw away)
   void RebuildAll(bool mark_pending = true);
+  // RebuildAll for a change of one sheet: only that sheet's formulas and those elsewhere that read it (`readers`, found in
+  // the index before the change) are registered again; with `mark_pending` they are what is calculated again (a
+  // table's change), without it nothing is (a shift: AdjustFormulas marks what moved)
+  void RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, bool mark_pending = false);
+  // RebuildAll for a change on this sheet (a table added, resized or deleted, cells moved in or out): what reads the
+  // sheet, its structured references included, is registered and calculated again
+  void RebuildForSheet(uint32_t sheet);
 
  private:
   friend class CalcHost;
@@ -1824,6 +1838,11 @@ class Document : public formula::SheetResolver {
   // arrays reading their own cells settled in one calculation (SettleArrayReadingItself), past which they are cycles
   static constexpr uint32_t kMaxSettleTries = 512;
   uint32_t settle_tries_ = 0;
+  // the formulas MeetSpillCycle may follow in one calculation, all its calls together: a bound per call is no bound on
+  // thousands of spills, each read by the next (=UNIQUE(B1:B20) Ctrl+Entered over a whole row reads the next column's
+  // spill: 16,384 walks of 8,000 formulas took 17 s, four rows 74 s; chaos seed 9940). Set by Recalc and RecalcOnly
+  static constexpr uint64_t kMeetBudget = 1'000'000;
+  uint64_t meet_budget_ = kMeetBudget;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an
   // edit, F9 or a full calculation (Excel keeps them dirty), MaxIterations rounds each time
