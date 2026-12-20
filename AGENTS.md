@@ -745,6 +745,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   -1) Enter right after 50% Enter was handed over, refused, and Yes to Formula AutoCorrect's fix stayed on the cell
   where an idle engine's moved down (key case 15477, three times in ten). A path that does the same work later carries
   everything the direct path knew when it began.
+  It gives back the active cell too, within a selection as for one cell: the Enter that handed over A2 of 1:3 had moved it
+  to A3, the refusal left it there, and Yes to the fix moved it on to B1, one run in eight (key_diff seed 17101). A race
+  is shown by replaying the case a few dozen times, before and after the fix.
 - A call into another process (Windows' spell checker through COM, a web request) is never made once a cell in a
   loop on the UI thread: F7 asked the spell checker for every text of the sheet in one frame and the window stood
   still past 30 s (chaos seed 9273, sampled in `CoWaitForMultipleHandles`). Such work goes in slices a frame
@@ -1101,6 +1104,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   And a block to the sheet's end is no whole column: Ctrl+Shift+Down under 7 in A7, then Alt+=, writes =SUM(A7) down
   to A1048576 in Excel 16, where YCGrid stopped at the used range as for A:A (key_diff seed 16201); written as one
   formula filled down (`FillFrom`), never a million entries made one by one on the UI thread.
+  It fills only under a number: B8:B1048576 under a blank B7 edits B8 and writes nothing (key_diff seed 17101). The
+  first rule was measured with 7 right above the block, and a rule measured beside one neighbour is measured with
+  that neighbour blank.
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
@@ -1592,6 +1598,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   with a problem, and Formula AutoCorrect offers its fix as for `=` (`-3+` is -3, `+2x3` =2*3, `-SUM(B2` =-SUM(B2);
   key_diff seed 15701). YCGrid kept it as text, since every rule for formula entry had been measured from `=`. The fix's
   first form refused a lone `=` too, which is the text `=`: a rule widened to a family is replayed over the old cases.
+  A typo rule is measured over what can follow it: `)` takes a `*` before a value (=(2)A1) and not before a word
+  (=PI()x is refused), and letters after a cell are fixed only where the word can't be a name (C3x reads as R1C1's C3,
+  so =B3*C3x is =B3*C3 and C3xy is CXY3, where A1x is a name and shows #NAME?; key_diff seed 17101). A generic
+  `type:<text>` op in key_diff measures such a matrix without a name for each entry.
 - A grammar checked only on what people type right misses what they mistype: generate a few hundred inputs (spaces
   where they don't belong, marks combined, values past the limits) and compare typing, `="..."+0` and VALUE with
   Excel's, all in one probe. 127 of 703 typed inputs differed (`TRUE `, `1:30PM`, `9:30:`, `-$1 1/2`, `1,2345`), and
@@ -2100,6 +2110,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   the data under it reaches each time it is asked (`AutoFilter::base_end`): kept as the end it had grown to, YCGrid's
   list never shrank, and after its rows were cleared 2:4 still read A2:G9 where Excel reads A2:G4 (key_diff seed 15901).
   A range Excel reads again at each use is measured after its cells are cleared, not only after they are typed.
+  And after columns are inserted inside it: a column inserted at B or C of A1:D7, grown by a value typed in C7, is A1:E6
+  in Excel 16, the row it grew by left out until a write in its rows (`fixed_end` set in `ShiftSheet`), where one at A,
+  at E or a column deleted keeps it; a write under it doesn't take that row back (key_diff seed 17101).
 - A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
   the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
   before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank

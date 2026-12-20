@@ -945,6 +945,40 @@ TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not a
   CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
 }
 
+TEST_CASE("key_diff seed 17101: a column inserted inside a filter's list leaves it at its own end until its rows are written") {
+  using yc::engine::AutoFilterExtent;
+  auto extent = [](yctest::Doc& t, uint32_t sh) { return AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range); };
+  auto made = [](yctest::Doc& t) {
+    const uint32_t sh = t.sheet();
+    for (int r = 0; r < 6; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 3}));
+    t.Set("C7", "5");  // typed under A1:D6: the list is A1:D7
+    REQUIRE(AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
+    return sh;
+  };
+  {  // a column inserted at C: A1:E6, and 5 typed under it in C7 keeps it so; 5 in B3 takes row 7 in again
+    yctest::Doc t;
+    const uint32_t sh = made(t);
+    t.d.InsertCols(sh, 2, 1);
+    CHECK(extent(t, sh) == Rect{0, 0, 5, 4});
+    t.Set("C7", "5");
+    CHECK(extent(t, sh) == Rect{0, 0, 5, 4});
+    t.Set("B3", "5");
+    CHECK(extent(t, sh) == Rect{0, 0, 6, 4});
+  }
+  {  // at A the whole list moves with its rows (B1:E7), at E beside it nothing changes (A1:D7)
+    yctest::Doc t;
+    const uint32_t sh = made(t);
+    t.d.InsertCols(sh, 0, 1);
+    CHECK(extent(t, sh) == Rect{0, 1, 6, 4});
+    yctest::Doc u;
+    const uint32_t su = made(u);
+    u.d.InsertCols(su, 4, 1);
+    CHECK(extent(u, su) == Rect{0, 0, 6, 3});
+  }
+}
+
 TEST_CASE("key_diff seed 15901: a filter's list is read down from the end Excel keeps, so it shrinks when the rows under it are cleared") {
   using yc::engine::AutoFilterExtent;
   auto list = [](yctest::Doc& t, uint32_t first) {

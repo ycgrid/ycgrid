@@ -2316,6 +2316,36 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
         finally:
             proc.kill()
 
+    def test_blanks_to_the_sheet_end_fill_only_under_a_number_and_an_edited_area_stays_selected(self):
+        # Excel 16, measured by keys 2026-12-20 (key_diff seed 17101): B8:B1048576 under a blank B7 edits B8 and writes
+        # nothing, B7:B1048576 under B6's number takes the proposal in every cell, and A7 of A7:A9,F2 is edited with A7:A9
+        # still selected (YCGrid wrote a million formulas, and kept only A7)
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
+            ws = excel.ActiveSheet
+            ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[n, q, p, q * p] for n, q, p in
+                                                                             [("AAPL", 10, 1.5), ("MSFT", 20, 2.25), ("TSMC", 30, 3), ("NVDA", 40, 4.75), ("AMZN", 50, 5)]]
+            inp("g:B8|w:2|k:c-s-DownArrow|w:3|k:a-Equal|w:4")
+            st = ui.state()
+            self.assertEqual((st.get("edit") or {}).get("cell"), "B8")
+            self.assertEqual(st["selection"], "B8:B1048576")
+            inp("k:Escape|w:3")
+            self.assertEqual(ws.Range("B9").Formula, "")
+            inp("g:B7|w:2|k:c-s-DownArrow|w:3|k:a-Equal|w:4")
+            self.assertEqual(ws.Range("B7").Formula, "=SUM(B2:B6)")
+            self.assertEqual(ws.Range("B8").Formula, "=SUM(B3:B7)")
+            inp("k:c-Z|w:3|g:A7:A9,F2|w:2|k:a-Equal|w:4")
+            st = ui.state()
+            self.assertEqual((st.get("edit") or {}).get("cell"), "A7")
+            self.assertEqual(st["selection"], "A7:A9")
+            inp("k:Escape|w:3")
+        finally:
+            proc.kill()
+
     def test_an_empty_formatted_column_to_the_sheet_end_writes_totals_as_far_as_the_data(self):
         # basics seq417545: a number format over XFD4:XFD1048576 made the used range reach the sheet's end, and AutoSum
         # over that empty column took 18 s; formats aren't values. Excel 16 writes a row total in every row of an empty
