@@ -111,27 +111,13 @@ class LocalTime {
   double off_ = 0;
 };
 
-using PreKey = std::tuple<std::wstring, int, NpyUse>;
+using PreKey = std::pair<std::wstring, int>;
 std::mutex g_pre_mu;
 std::map<PreKey, std::shared_ptr<NpyColumn>> g_pre;
 
-bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column, NpyUse use);
+bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column);
 
 }  // namespace
-
-void NpyCivil(int64_t days, int* y, int* m, int* d) {  // H. Hinnant's civil_from_days
-  days += 719468;
-  const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
-  const int64_t doe = days - era * 146097;
-  const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  const int64_t mp = (5 * doy + 2) / 153;
-  const int64_t dd = doy - (153 * mp + 2) / 5 + 1;
-  const int64_t mm = mp < 10 ? mp + 3 : mp - 9;
-  *y = static_cast<int>(yoe + era * 400 + (mm <= 2));
-  *m = static_cast<int>(mm);
-  *d = static_cast<int>(dd);
-}
 
 std::vector<std::string> NpyColumn::Strings() const {
   std::vector<std::string> out;
@@ -140,21 +126,11 @@ std::vector<std::string> NpyColumn::Strings() const {
   return out;
 }
 
-double NpyColumn::Seconds(size_t r) const {
-  if (!date || ticks.empty()) return r < num.size() ? num[r] : std::nan("");
-  const int64_t t = ticks[r];
-  if (t == std::numeric_limits<int64_t>::min()) return std::nan("");
-  if (tick_ns >= 1'000'000'000) return static_cast<double>(t) * static_cast<double>(tick_ns / 1'000'000'000);
-  const int64_t per = 1'000'000'000 / tick_ns;  // ticks a second
-  const int64_t s = t / per - (t % per < 0 ? 1 : 0);
-  return static_cast<double>(s) + static_cast<double>(t - s * per) / static_cast<double>(per);
-}
-
-bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int column, NpyUse use) {
+bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int column) {
   std::shared_ptr<NpyColumn> pre;
   {
     std::lock_guard<std::mutex> lk(g_pre_mu);
-    auto it = g_pre.find({path, column, use});
+    auto it = g_pre.find({path, column});
     if (it != g_pre.end()) {
       pre = std::move(it->second);
       g_pre.erase(it);
@@ -164,10 +140,10 @@ bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int c
     *out = std::move(*pre);
     return true;
   }
-  return ReadNpyFile(path, out, error, column, use);
+  return ReadNpyFile(path, out, error, column);
 }
 
-void NpyPreload::Add(const std::wstring& path, int column, NpyUse use) { keys_.push_back({path, column, use}); }
+void NpyPreload::Add(const std::wstring& path, int column) { keys_.emplace_back(path, column); }
 
 void NpyPreload::Load() {
   // every file at once (a column a thread): one after the other, four columns of fifty million rows took four reads
@@ -178,19 +154,19 @@ void NpyPreload::Load() {
     threads.emplace_back([this, i, &cols, &ok] {
       auto col = std::make_shared<NpyColumn>();
       std::string why;
-      if (ReadNpyFile(keys_[i].path, col.get(), &why, keys_[i].column, keys_[i].use)) cols[i] = std::move(col), ok[i] = 1;
+      if (ReadNpyFile(keys_[i].first, col.get(), &why, keys_[i].second)) cols[i] = std::move(col), ok[i] = 1;
     });
   }
   for (auto& t : threads) t.join();
   std::lock_guard<std::mutex> lk(g_pre_mu);
   for (size_t i = 0; i < keys_.size(); ++i) {
-    if (ok[i]) g_pre[{keys_[i].path, keys_[i].column, keys_[i].use}] = std::move(cols[i]);  // else read again where used, for its reason
+    if (ok[i]) g_pre[keys_[i]] = std::move(cols[i]);  // else read again where used, for its reason
   }
 }
 
 NpyPreload::~NpyPreload() {
   std::lock_guard<std::mutex> lk(g_pre_mu);
-  for (const auto& k : keys_) g_pre.erase({k.path, k.column, k.use});
+  for (const auto& k : keys_) g_pre.erase(k);
 }
 
 namespace {
@@ -203,7 +179,7 @@ struct RawHash {
   }
 };
 
-bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column, NpyUse use) {
+bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column) {
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     return false;
@@ -340,28 +316,6 @@ bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, i
       fn(r0, r1);
     });
   };
-  if (out->date && use == NpyUse::View) {
-    // exact: the ticks themselves, and the fraction of a second they need
-    out->tick_ns = tick_ns;
-    out->ticks.resize(static_cast<size_t>(n));
-    std::vector<int> need_digits(blocks.size(), 0);
-    each_block([&](size_t r0, size_t r1) {
-      int dg = 0;
-      for (size_t r = r0; r < r1; ++r) {
-        int64_t x;
-        std::memcpy(&x, raw.data() + r * stride + off, 8);
-        out->ticks[r] = x;
-        if (dg == 9 || tick_ns >= 1'000'000'000 || x == std::numeric_limits<int64_t>::min()) continue;
-        const int64_t per = 1'000'000'000 / tick_ns;  // ticks a second
-        const int64_t frac = ((x % per) + per) % per * tick_ns;  // nanoseconds past the second
-        const int d = frac == 0 ? 0 : frac % 1'000'000 == 0 ? 3 : frac % 1'000 == 0 ? 6 : 9;
-        dg = std::max(dg, d);
-      }
-      need_digits[(r0 / kBlock)] = dg;
-    });
-    out->digits = need_digits.empty() ? 0 : *std::max_element(need_digits.begin(), need_digits.end());
-    return true;
-  }
   out->num.resize(static_cast<size_t>(n));
   const double nan = std::numeric_limits<double>::quiet_NaN();
   auto convert = [&](auto get) {

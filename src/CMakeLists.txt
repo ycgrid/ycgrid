@@ -103,6 +103,7 @@ add_library(yc_engine STATIC
   engine/document_whatif.cpp
   engine/document_datatools.cpp
   engine/chart_layout.cpp
+  engine/column_view.cpp
 )
 target_link_libraries(yc_engine PUBLIC yc_formula)
 yc_target_defaults(yc_engine)

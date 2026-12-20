@@ -1050,25 +1050,230 @@ class DataView:
 
 def view(data, title: Optional[str] = None) -> DataView:
     """Open a Data View: tens of millions of rows in a window that scrolls, sorts and filters in C++ (on all cores),
-    with column statistics and To Sheet. data: a DataFrame, a pyarrow Table, a dict of columns, a Parquet / Feather / CSV path, or the
-    {column: path} of save_columns(). Nothing goes through cells or the data channel: the columns are .npy files."""
-    import shutil
-    import tempfile
-
+    with column statistics and To Sheet. data: a pandas / polars DataFrame, a pyarrow Table, a dict of columns, a
+    Parquet / Feather / Arrow / CSV path, or the {column: path} of save_columns(). The columns go to YCGrid through
+    shared memory in their own types (no file, no cells, no data channel): numbers, booleans, datetimes (a naive one as
+    the wall-clock time it holds, a time zone's as its wall-clock time), text and categories (each distinct value once),
+    missing values (None, NaN, NaT, nullable and Arrow nulls) blank. .npy files are mapped into memory as they are."""
     name = title or (os.path.basename(data) if isinstance(data, str) else "Data")
-    if isinstance(data, dict) and all(isinstance(v, str) and v.endswith(".npy") for v in data.values()):
-        files, own = data, None  # the caller's files: left as they are
-    else:
-        # files of its own, deleted once YCGrid has read them (it reads them whole at the open): 50 million rows left
-        # 1.3 GB in the temporary folder at every call, kept after the window closed. Named for this process, so a
-        # YCGrid that starts later removes a folder a crash left (RemoveLeftDataViewFiles), and never save_columns'
-        own = tempfile.mkdtemp(prefix=f"ycview_{os.getpid()}_")
-    try:
-        if own:
-            files = save_columns(data, own)
-        cols = [{"name": n, "path": os.path.abspath(pth)} for n, pth in files.items()]
+    if isinstance(data, dict) and data and all(isinstance(v, str) and v.lower().endswith(".npy") for v in data.values()):
+        cols = [{"name": str(n), "path": os.path.abspath(p)} for n, p in data.items()]
         return DataView(int(_conn().request("dataview.open", {"title": name, "columns": cols})), name)
-    finally:
-        if own:
-            shutil.rmtree(own, ignore_errors=True)
+    columns = _view_columns(data)
+    with _SharedColumns(columns) as params:
+        params["title"] = name
+        return DataView(int(_conn().request("dataview.open", params)), name)
+
+
+# ---------------------------------------------------------------------------
+# Columns through shared memory (yc.data.view)
+# ---------------------------------------------------------------------------
+_TICK_NS = {"ns": 1, "us": 1_000, "ms": 1_000_000, "s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000, "D": 86_400_000_000_000}
+_shm_counter = [0]
+
+
+def _arrow():
+    try:
+        import pyarrow as pa
+        import pyarrow.compute as pc
+
+        return pa, pc
+    except ImportError:
+        return None, None
+
+
+def _view_columns(data) -> list:
+    """Each column of data as (name, {type, rows, ...}, {buffer: numpy array}) in the types YCGrid reads."""
+    import numpy as np
+
+    pa, _ = _arrow()
+    if isinstance(data, str):
+        low = data.lower()
+        if pa is not None and low.endswith((".feather", ".arrow", ".ipc")):
+            import pyarrow.feather as feather
+
+            data = feather.read_table(data, memory_map=True)
+        elif pa is not None and low.endswith(".parquet"):
+            import pyarrow.parquet as pq
+
+            data = pq.read_table(data, memory_map=True)
+        else:
+            import pandas as pd
+
+            data = pd.read_parquet(data) if low.endswith(".parquet") else pd.read_feather(data) if low.endswith((".feather", ".arrow")) else pd.read_csv(data)
+    if type(data).__module__.startswith("polars"):
+        data = data.to_arrow() if pa is not None else {c: data[c].to_numpy() for c in data.columns}
+    if isinstance(data, dict):
+        items = [(str(k), v) for k, v in data.items()]
+    elif hasattr(data, "column_names") and hasattr(data, "column"):  # a pyarrow Table / RecordBatch
+        items = [(str(n), data.column(i)) for i, n in enumerate(data.column_names)]
+    elif hasattr(data, "iloc") and hasattr(data, "columns"):  # pandas: by position, names may repeat
+        items = [(str(c), data.iloc[:, i]) for i, c in enumerate(data.columns)]
+    else:
+        raise YcError("E_ARG", f"view: can't read columns from {type(data).__name__}; pass a DataFrame, a pyarrow Table, a dict of columns or a path")
+    if not items:
+        raise YcError("E_ARG", "view: no columns")
+    out = [_view_column(n, c, np) for n, c in items]
+    rows = {d["rows"] for _, d, _ in out}
+    if len(rows) > 1:
+        raise YcError("E_ARG", "view: the columns have different lengths: " + ", ".join(f"{n} {d['rows']}" for n, d, _ in out))
+    return out
+
+
+def _text_column(name, values, np, codes=None, uniques=None):
+    """A text column as a dictionary: int32 codes (-1 missing) and each distinct text once."""
+    if codes is None:
+        try:
+            import pandas as pd
+
+            codes, uniques = pd.factorize(values)  # missing values: -1
+            uniques = ["" if u is None else str(u) for u in np.asarray(uniques, dtype=object)]
+        except ImportError:
+            arr = np.asarray(values).astype(str)
+            uniques, codes = np.unique(arr, return_inverse=True)
+            uniques = [str(u) for u in uniques]
+    encoded = [u.encode("utf-8", "surrogatepass") for u in uniques]
+    offsets = np.zeros(len(encoded) + 1, dtype=np.uint64)
+    if encoded:
+        np.cumsum([len(e) for e in encoded], out=offsets[1:])
+    text = np.frombuffer(b"".join(encoded), dtype=np.uint8) if encoded else np.zeros(0, np.uint8)
+    codes = np.ascontiguousarray(np.asarray(codes), dtype=np.int32)
+    return name, {"type": "dict", "rows": len(codes), "dict_count": len(encoded), "dict_bytes": int(text.size)}, \
+        {"offset": codes, "dict_offsets": offsets, "dict_data": text}
+
+
+def _valid_bits(has, np):
+    """A bool array (True: has a value) as an Arrow validity bitmap, or None when every row has one."""
+    has = np.asarray(has, dtype=bool)
+    return None if has.all() else np.packbits(has, bitorder="little")
+
+
+def _numpy_column(name, a, np, valid=None):
+    a = np.asarray(a)
+    kind = a.dtype.kind
+    bufs = {}
+    if kind == "M":
+        unit, step = np.datetime_data(a.dtype)
+        if unit not in _TICK_NS:  # weeks, months, years: as nanoseconds
+            a, unit, step = a.astype("datetime64[ns]"), "ns", 1
+        desc = {"type": "time", "tick_ns": _TICK_NS[unit] * int(step)}
+        a = a.view(np.int64)
+    elif kind == "m":
+        desc, a = {"type": "i8"}, a.astype("timedelta64[ns]").view(np.int64)
+    elif kind == "b":
+        desc, a = {"type": "b1"}, a.view(np.uint8)
+    elif kind in "iu":
+        desc = {"type": f"{kind}{a.dtype.itemsize}"}
+    elif kind == "f":
+        if a.dtype.itemsize < 4:
+            a = a.astype(np.float32)
+        elif a.dtype.itemsize > 8:
+            a = a.astype(np.float64)
+        desc = {"type": f"f{a.dtype.itemsize}"}
+    else:  # objects, str, bytes: text
+        return _text_column(name, a, np)
+    a = np.ascontiguousarray(a)
+    if a.dtype.byteorder == ">":
+        a = a.byteswap().view(a.dtype.newbyteorder("<"))
+    desc["rows"] = len(a)
+    bufs["offset"] = a
+    if valid is not None:
+        bufs["valid"] = valid
+    return name, desc, bufs
+
+
+def _arrow_column(name, arr, np):
+    pa, pc = _arrow()
+    if isinstance(arr, pa.ChunkedArray):
+        arr = arr.combine_chunks() if arr.num_chunks != 1 else arr.chunk(0)
+    t = arr.type
+    if pa.types.is_dictionary(t):
+        idx = pc.fill_null(arr.indices.cast(pa.int64()), -1).to_numpy(zero_copy_only=False)  # polars' are uint32
+        values = arr.dictionary
+        if not (pa.types.is_string(values.type) or pa.types.is_large_string(values.type)):
+            values = values.cast(pa.string())
+        return _text_column(name, None, np, idx, ["" if v is None else v for v in values.to_pylist()])
+    if pa.types.is_string(t) or pa.types.is_large_string(t) or getattr(pa.types, "is_string_view", lambda _: False)(t):
+        return _arrow_column(name, pc.dictionary_encode(arr), np)
+    if pa.types.is_timestamp(t) or pa.types.is_date(t):
+        import pandas as pd
+
+        return _pandas_column(name, pd.Series(arr.to_pandas()), np)
+    if pa.types.is_boolean(t) or pa.types.is_integer(t) or pa.types.is_floating(t):
+        valid = _valid_bits(arr.is_valid().to_numpy(zero_copy_only=False), np) if arr.null_count else None
+        fill = False if pa.types.is_boolean(t) else 0
+        values = (pc.fill_null(arr, fill) if arr.null_count else arr).to_numpy(zero_copy_only=False)
+        return _numpy_column(name, values, np, valid)
+    return _arrow_column(name, arr.cast(pa.string()), np)
+
+
+def _pandas_column(name, s, np):
+    import pandas as pd
+
+    dt = s.dtype
+    if isinstance(dt, pd.CategoricalDtype):
+        return _text_column(name, None, np, s.cat.codes.to_numpy(), [str(c) for c in s.cat.categories])
+    if isinstance(dt, pd.DatetimeTZDtype):
+        return _numpy_column(name, s.dt.tz_localize(None).to_numpy(), np)  # the wall-clock time of its own zone
+    if hasattr(s.array, "__arrow_array__") and type(dt).__name__ == "ArrowDtype":
+        return _arrow_column(name, s.array.__arrow_array__(), np)
+    numpy_dtype = getattr(dt, "numpy_dtype", None)
+    if numpy_dtype is not None and numpy_dtype.kind in "iufb":  # nullable Int64, Float64, boolean
+        missing = s.isna().to_numpy()
+        values = s.to_numpy(dtype=numpy_dtype, na_value=False if numpy_dtype.kind == "b" else 0)
+        return _numpy_column(name, values, np, _valid_bits(~missing, np))
+    if isinstance(dt, np.dtype) and dt.kind != "O":
+        return _numpy_column(name, s.to_numpy(), np)
+    return _text_column(name, s.to_numpy(dtype=object), np)
+
+
+def _view_column(name, col, np):
+    pa, _ = _arrow()
+    if type(col).__module__.startswith("polars"):
+        col = col.to_arrow() if pa is not None else col.to_numpy()
+    if pa is not None and isinstance(col, (pa.Array, pa.ChunkedArray)):
+        return _arrow_column(name, col, np)
+    if hasattr(col, "dtype") and hasattr(col, "iloc"):
+        return _pandas_column(name, col, np)
+    if hasattr(col, "to_numpy") and not isinstance(col, np.ndarray):
+        col = col.to_numpy()
+    a = np.asarray(col)
+    if a.dtype.kind == "O" and len(a) and isinstance(next((v for v in a if v is not None), None), (_dt.datetime, _dt.date)):
+        import pandas as pd
+
+        return _pandas_column(name, pd.Series(pd.to_datetime(a)), np)
+    return _numpy_column(name, a, np)
+
+
+class _SharedColumns:
+    """The columns written into a named shared memory section, open while YCGrid maps it (it keeps its own handle)."""
+
+    def __init__(self, columns):
+        self.columns = columns
+
+    def __enter__(self):
+        import numpy as np
+
+        size, layout, descs = 0, [], []
+        for name, desc, bufs in self.columns:
+            d = dict(desc, name=name)
+            for key, arr in bufs.items():
+                size = (size + 63) // 64 * 64  # aligned for every type
+                d[key] = size
+                layout.append((size, arr))
+                size += arr.nbytes
+            descs.append(d)
+        _shm_counter[0] += 1
+        self.tag = f"Local\\YCGrid.dv.{os.getpid()}.{_shm_counter[0]}"
+        self.mm = mmap.mmap(-1, max(size, 1), tagname=self.tag)
+        for off, arr in layout:
+            if arr.nbytes:
+                dst = np.frombuffer(self.mm, dtype=np.uint8, count=arr.nbytes, offset=off)
+                dst[:] = np.ascontiguousarray(arr).reshape(-1).view(np.uint8)
+                del dst
+        return {"shm": self.tag, "size": max(size, 1), "columns": descs}
+
+    def __exit__(self, *exc):
+        self.mm.close()  # YCGrid holds its own handle: the section lives on while a view shows it
+        return False
 

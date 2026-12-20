@@ -3296,9 +3296,59 @@ class ColumnFilesLiveTest(unittest.TestCase):
         try:
             self.assertEqual([r[0] for r in v.state()["cells"]], ["S", "B", "", "b", "S"])
             self.assertEqual(v.sort("side"), 5)
-            self.assertEqual(v.state()["first"], [2, 1, 0, 4, 3])  # "" < "B" < "S" < "b", equal values in order
+            self.assertEqual(v.state()["first"], [1, 0, 4, 3, 2])  # "B" < "S" < "b", equal values in order, the missing one last
             self.assertEqual(v.filter("side", "b"), 2)  # contains, case-insensitive
             self.assertEqual(v.filter("side", ""), 5)
+        finally:
+            v.close()
+
+    def test_a_dataframe_reaches_the_window_in_its_own_types_through_shared_memory(self):
+        # every column was a double in a file: nullable integers lost their blanks, a time zone's times showed as
+        # text, an order id of 13 digits showed as 1.23456789e+12
+        import numpy as np
+        import pandas as pd
+
+        from yc import data
+
+        df = pd.DataFrame({
+            "n": pd.array([1, None, 3], dtype="Int64"),
+            "q": np.array([5, 6, 7], dtype=np.int32),
+            "id": np.array([1234567890123, 2, 3], dtype=np.int64),
+            "x": np.array([0.5, np.nan, 2.5], dtype=np.float32),
+            "ok": [True, False, True],
+            "cat": pd.Categorical(["b", None, "a"]),
+            "tz": pd.to_datetime(["2026-01-02 00:45:00.250", "2026-01-02 01:00:00.000", "2026-01-02 01:15:00.000"]).tz_localize("UTC").tz_convert("Asia/Taipei"),
+        })
+        v = data.view(df, title="types")
+        try:
+            st = v.state()
+            self.assertEqual(st["types"], ["i8", "i4", "i8", "f4", "b1", "dict", "time"])
+            self.assertEqual(st["cells"][0], ["1", "5", "1234567890123", "0.5", "1", "b", "2026-01-02 08:45:00.250"])
+            self.assertEqual(st["cells"][1][0], "")  # a nullable integer's NA is blank
+            self.assertEqual(st["cells"][1][3], "")
+            self.assertEqual(st["cells"][1][5], "")
+            self.assertEqual(v.filter("n", ">=1"), 2)  # the blank passes no filter
+            self.assertEqual(v.filter("n", ""), 3)
+            self.assertEqual(v.sort("n", descending=True), 3)
+            self.assertEqual(v.state()["first"], [2, 0, 1])  # the blank last
+            self.assertEqual(v.sort("cat"), 3)
+            self.assertEqual(v.state()["first"], [2, 0, 1])
+        finally:
+            v.close()
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pyarrow") is not None, "pyarrow isn't installed")
+    def test_an_arrow_table_reaches_the_window_with_its_nulls(self):
+        import pyarrow as pa
+
+        from yc import data
+
+        t = pa.table({"i": pa.array([1, None, 3], pa.int16()), "s": pa.array(["B", None, "S"]), "f": pa.array([1.5, None, 2.5])})
+        v = data.view(t, title="arrow")
+        try:
+            st = v.state()
+            self.assertEqual(st["types"], ["i2", "dict", "f8"])
+            self.assertEqual(st["cells"], [["1", "B", "1.5"], ["", "", ""], ["3", "S", "2.5"]])
+            self.assertEqual(v.filter("f", ">0"), 2)
         finally:
             v.close()
 
