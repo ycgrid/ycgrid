@@ -2463,6 +2463,32 @@ class PasteOffSheetTest(unittest.TestCase):
             proc.kill()
 
 
+class HiddenCellClickTest(unittest.TestCase):
+    """A scripted click on a cell no scrolling shows (rows above the top of frozen panes) is skipped and noted: its place
+    worked out above the cells fell on the title bar's close button, and a chaos round's click on F2 closed YCGrid
+    (chaos seed 10166)."""
+
+    def test_a_click_on_a_cell_frozen_panes_keep_out_of_view(self):
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
+            w = excel.ActiveWindow
+            w.ScrollRow = 16
+            excel.ActiveSheet.Range("C25").Select()
+            w.FreezePanes = True
+            inp("A:XFA2|w:3")    # the far right of a row above the panes: where the close button is
+            self.assertIsNone(proc.poll())
+            self.assertEqual(ui.state()["active_cell"], "C25")
+            self.assertTrue(any("XFA2 isn't shown" in t for t in ui.state()["key_trace"]), ui.state()["key_trace"][-5:])
+            inp("A:B20|w:3")     # a cell the panes show is clicked as before
+            self.assertEqual(ui.state()["active_cell"], "B20")
+        finally:
+            proc.kill()
+
+
 class ContainerKeyboardTest(unittest.TestCase):
     """A click on a container's free part keeps the keyboard there: typing then went into the active cell behind it,
     and Ctrl+Enter filled ten million selected cells (chaos seed 5501)."""

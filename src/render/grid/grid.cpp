@@ -1644,9 +1644,17 @@ static void ReplaceAreas(Selection& sel, std::vector<Rect> areas, int64_t row_li
 
 core::CellPos CameIn(const model::Sheet& sheet, const Selection& sel) {
   if (sel.in_r != UINT32_MAX) {
+    // the place stays once the active cell is no merged cell's: columns inserted beside it moved the merged cell away, or
+    // Enter / Tab went on within the selection made from it, and the arrows still leave from that row or column (Excel
+    // 16, measured by keys 2026-12-20, key_diff seed 17001: Up from C5 into B3:C4 merged, Ctrl+Space, Ctrl+Shift+=, then
+    // Left is A4 and Down C4; Ctrl+Space, Enter to B5, then Left is A4 and Down C6)
+    bool in_merge = false;
     for (const Rect& m : *sheet.merges) {
-      if (m.Contains(sel.act_r, sel.act_c) && m.Contains(sel.in_r, sel.in_c)) return core::CellPos{sel.in_r, sel.in_c};
+      if (!m.Contains(sel.act_r, sel.act_c)) continue;
+      in_merge = true;
+      if (m.Contains(sel.in_r, sel.in_c)) return core::CellPos{sel.in_r, sel.in_c};
     }
+    if (!in_merge) return core::CellPos{sel.in_r, sel.in_c};
   }
   if (sel.pt_r != UINT32_MAX) return core::CellPos{sel.pt_r, sel.pt_c};
   return core::CellPos{sel.act_r, sel.act_c};
@@ -4487,10 +4495,25 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       // keys: F1 beside A1:E6, A7 under it, D12 beside C12; a blank cell inside the data's bounds, its corners too,
       // takes the region, as do B11 inside A10:C12, C11 over C12 and G2 left of H1:H3)
       // (a region one column wide has no last column apart from its first: C11 over C12 takes C11:C12; nor one row high)
+      // the active cell with a fill or a border is no blank there, as for the list around it (engine::ListRegion): F3
+      // with Outside Borders beside =$D$2 in E2 takes E2:F3, where without them or bold it goes on to the whole sheet
+      // (Excel 16, measured by keys 2026-12-20, key_diff seed 17001)
+      auto shown_blank = [&](uint32_t rr, uint32_t cc) {
+        if (!sheet.IsEmptyCell(rr, cc)) return false;
+        if (rr != selst.act_r || cc != selst.act_c) return true;
+        const uint32_t id = sheet.GetStyle(rr, cc);
+        if (id == 0) return true;
+        const model::Style& st = styles.Get(id);
+        if (st.HasFill()) return false;
+        for (int e = model::kLeft; e <= model::kBottom; ++e) {
+          if (st.border[e].style != model::LineStyle::None) return false;
+        }
+        return true;
+      };
       auto blank_line = [&](bool rows_dim, uint32_t at) {
         const uint32_t lo = rows_dim ? reg.c0 : reg.r0, hi = rows_dim ? reg.c1 : reg.r1;
         for (uint32_t k = lo; k <= hi; ++k) {
-          if (!(rows_dim ? sheet.IsEmptyCell(at, k) : sheet.IsEmptyCell(k, at))) return false;
+          if (!(rows_dim ? shown_blank(at, k) : shown_blank(k, at))) return false;
         }
         return true;
       };
@@ -4924,6 +4947,10 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
       }
       // keyboard pointing: arrow keys move the reference (Shift extends)
       if (act.point_move) {
+        // the first arrow of an entry in a cell that is no longer merged, though the keys came into it as a merged cell: it
+        // leaves the cell along the row or column they came in by (Excel 16, measured by keys 2026-12-20, key_diff seed
+        // 17001: Up from C5 into B3:C4 merged, Ctrl+Space, Ctrl+Shift+=, then = Left in B3 points at A4, = Up at C2)
+        std::optional<Rect> place_from;
         if (!edit.kpoint) {
           edit.kpoint = true;
           uint32_t start_r = edit.kp_from_set ? edit.kp_from_r : edit.r, start_c = edit.kp_from_set ? edit.kp_from_c : edit.c;
@@ -4933,8 +4960,15 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
           // and = Left at A4, =sum( Up , Left ) is =SUM(C2,A3), and Enter goes to B5)
           auto& vs = view.sel;
           if (!edit.kp_from_set && vs.in_r != UINT32_MAX && vs.act_r == edit.r && vs.act_c == edit.c) {
+            bool in_merge = false;
             for (const Rect& mm : *sheet.merges) {
-              if (mm.Contains(edit.r, edit.c) && mm.Contains(vs.in_r, vs.in_c)) start_r = vs.in_r, start_c = vs.in_c;
+              if (!mm.Contains(edit.r, edit.c)) continue;
+              in_merge = true;
+              if (mm.Contains(vs.in_r, vs.in_c)) start_r = vs.in_r, start_c = vs.in_c;
+            }
+            if (!in_merge && !act.point_extend && !act.point_ctrl && act.point_move <= 4) {
+              place_from = Rect::Cell(edit.r, edit.c);
+              start_r = vs.in_r, start_c = vs.in_c;
             }
             vs.in_r = vs.in_c = UINT32_MAX;
           }
@@ -4978,7 +5012,7 @@ GridResult DrawGrid(const engine::Snapshot& snap, const model::Sheet& sheet, Gri
             }
             return Rect::Cell(static_cast<uint32_t>(mr), static_cast<uint32_t>(mc));
           };
-          const Rect from = act.point_extend ? Rect::Cell(kr, kc) : merged(nr, nc);
+          const Rect from = place_from ? *place_from : act.point_extend ? Rect::Cell(kr, kc) : merged(nr, nc);
           auto move = [&](const Rect& f) {
             if (dirn == 1) nr = step(*sheet.rows, f.r1, +1, row_limit);
             if (dirn == 2) nr = step(*sheet.rows, f.r0, -1, row_limit);

@@ -265,6 +265,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   competing for the CPU makes timing tests fail at random.
 - UI tests never assume 4/3 pixels per point: a hidden instance may run at another screen scale; measure it from
   `ui.cell_rect` and `Range.Width`.
+- A scripted click on a cell (`A:F2`) clicks only a cell the view shows: rows above the top of frozen panes can't be
+  scrolled into view, the place worked out for F2 lay on the title bar's close button, and a chaos round closed
+  YCGrid with it (seed 10166). It is skipped and noted in `ui.state()["key_trace"]`; `ui.cell_rect` still answers
+  for measurements, so a test that clicks at a rect it read checks the rect is inside the window first.
 - A hidden instance never asks Windows about the real mouse or keyboard: ImGui's Win32 backend calls WindowFromPoint
   at the cursor every frame, and on a desktop slow to answer it (the screen asleep at night) that took 500 ms, so
   every frame of every hidden instance did and trader_session reported frozen big workbooks. After its first frame
@@ -879,6 +883,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   So does what searches up to the last cell: Go To Special and SpecialCells from one cell stopped at the used range,
   short of a group's records (rows 5:6 grouped under A1:B2: Excel's blanks are A3:B7, macro_diff seed 575). Their
   three entry points ask `SearchCorner`, and a kind that clips again (Blanks) adds the records to its clip.
+  A rule measured where cells already make a used range is measured on an empty sheet too: a line's own format
+  counted for Ctrl+End only beside data, and row 8 struck through on an empty sheet left it on A1 where Excel 16
+  goes to A8; and a run of formatted lines to the edge is dropped only when it is longer than the lines before it
+  (`Rows("1048570:1048576")` bold is A1048570:A1048576, rows 3:1048576 are A1:A2; key_diff seed 17001).
 - What Excel does by itself under a list (Extend data range formats and formulas, `ExtendList`) looks past empty
   columns: a formula column five empty columns from the typed one is extended, and nothing is under an empty cell
   above the typed one (Excel 16, measured by keys, key_diff seed 7956). The 30 layouts first measured were all one
@@ -1150,6 +1158,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   measured for the second use as well as the first. A click is a pointing too: C2, Enter into B3:C4, = click E5, Enter
   is B5, where the fix for arrows alone left C5 (key_diff seed 16861); a rule about pointing is made where every way of
   pointing meets, or measured for each.
+  And the place outlives the merged cell: a column inserted or deleted beside it, Ctrl+Space and Enter, or Tab take the
+  active cell out of every merged cell, and the next arrow and a pointing arrow still go from the place (Left from D4
+  into B3:C4, a column inserted, then = Left points at A4; key_diff seed 17001): a kept place is dropped by what makes
+  a new one, never by leaving the merged cell.
   The merged cells that make the active cell's rows are those crossing its row itself, not those chained across them: B2:J4
   with B2 active over F2:G3 and B3:C4 is rows 2:3, and Ctrl+Shift+Up moves the bottom edge (key_diff seed 15801). A loop that
   grows a set "until nothing more joins" is a rule of its own, measured with a chain before it is written.
@@ -2095,6 +2107,8 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   for in every command that asks the same question, the day it is found. "Blank" is what Excel shows, measured format
   by format: a fill or a border makes the cell part of the list, bold, a number format, an alignment or a record of
   its own Normal (Borders = xlNone) don't (macro_diff seed 483: `GetStyle != 0` took them all).
+  Ctrl+A asks it of its active cell too: a blank cell with Outside Borders beside a list takes the list, where the
+  grid's own blank test took the whole sheet (key_diff seed 17001).
   A filter's list leaves a table beside it out (`engine::FilterListAround`: the key, `Range.AutoFilter` and the
   growth down in `AutoFilterExtent` alike): the region ran through the table, and `Range("A1").AutoFilter` beside one
   took its columns into the list (macro_diff seed 713). A region is asked what objects lie in it, not only what cells.

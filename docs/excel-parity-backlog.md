@@ -37,10 +37,15 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
   unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
   merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
-- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576, rows
-  8:1048576): Excel 16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04),
-  where YCGrid's runs to XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives
-  the rows above a record of their own, and has no record that ends both ways. Cells that reach one edge follow Excel.
+- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576): Excel
+  16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04), where YCGrid's runs to
+  XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives the rows above a record
+  of their own, and has no record that ends both ways. Cells that reach one edge, and whole rows to the last one,
+  follow Excel.
+- Borders over whole rows to the last row: Excel 16's used range and Ctrl+End stop at lines YCGrid's don't (a top edge
+  over rows 8:1048576 under A1:B2 makes UsedRange A1:B7 where YCGrid's is A1:B8, BorderAround over 3:1048576 A1:A3
+  on an empty sheet, and Ctrl+Shift+7 over 3:1048576 beside A1:D6 sends Ctrl+End to D1048576 where YCGrid goes to
+  XFD1048576; measured 2026-12-20, key_diff seed 17001), not understood yet: fonts over the same rows follow Excel.
 - Ctrl+. on a merged cell (B3:C4 selected alone): Excel 16 moves the active cell to the merged cell's next corner (C3),
   and what reads the active cell after it (Ctrl+Shift+" copies from C2) follows; YCGrid keeps the active cell at the
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
