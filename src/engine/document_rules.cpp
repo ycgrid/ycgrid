@@ -35,6 +35,54 @@ std::vector<Rect> SubtractRect(const Rect& a, const Rect& b) {
   return out;
 }
 
+// (one sweep down each area: subtracted tail by tail, every merged cell copied the whole list of areas, and a column of
+// 500,000 merged cells Ctrl+D had made under B9:C10 froze the window at Ctrl+Enter; basics seq820340)
+std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas) {
+  std::vector<Rect> tails;  // the cells of each merged cell after its first, that the areas meet
+  for (const Rect& m : *s.merges) {
+    if (m.IsCell() || std::none_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m); })) continue;
+    if (m.c1 > m.c0) tails.push_back(Rect{m.r0, m.c0 + 1, m.r0, m.c1});
+    if (m.r1 > m.r0) tails.push_back(Rect{m.r0 + 1, m.c0, m.r1, m.c1});
+  }
+  if (tails.empty()) return areas;
+  std::sort(tails.begin(), tails.end(), [](const Rect& x, const Rect& y) { return x.r0 < y.r0; });
+  std::vector<Rect> out;
+  for (const Rect& a : areas) {
+    // the tails in this area, clipped to it, by their first row
+    std::vector<Rect> in;
+    for (const Rect& t : tails) {
+      if (t.Intersects(a)) in.push_back(Rect{std::max(t.r0, a.r0), std::max(t.c0, a.c0), std::min(t.r1, a.r1), std::min(t.c1, a.c1)});
+    }
+    if (in.empty()) {
+      out.push_back(a);
+      continue;
+    }
+    // bands of rows between the tails' first and past-last rows: in each, the area's columns that no tail covers
+    std::vector<uint64_t> edges{a.r0, uint64_t{a.r1} + 1};
+    for (const Rect& t : in) edges.push_back(t.r0), edges.push_back(uint64_t{t.r1} + 1);
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    std::vector<const Rect*> active;
+    size_t next = 0;
+    for (size_t e = 0; e + 1 < edges.size(); ++e) {
+      const uint32_t b0 = static_cast<uint32_t>(edges[e]), b1 = static_cast<uint32_t>(edges[e + 1] - 1);
+      if (b1 < a.r0 || b0 > a.r1) continue;
+      std::erase_if(active, [&](const Rect* t) { return t->r1 < b0; });
+      while (next < in.size() && in[next].r0 <= b0) active.push_back(&in[next++]);
+      std::vector<std::pair<uint32_t, uint32_t>> cover;
+      for (const Rect* t : active) cover.emplace_back(t->c0, t->c1);
+      std::sort(cover.begin(), cover.end());
+      uint64_t col = a.c0;
+      for (const auto& [c0, c1] : cover) {
+        if (c0 > col) out.push_back(Rect{b0, static_cast<uint32_t>(col), b1, c0 - 1});
+        col = std::max<uint64_t>(col, uint64_t{c1} + 1);
+      }
+      if (col <= a.c1) out.push_back(Rect{b0, static_cast<uint32_t>(col), b1, a.c1});
+    }
+  }
+  return out;
+}
+
 std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas) {
   auto cuts = [&](const Rect& m) { return std::any_of(areas.begin(), areas.end(), [&](const Rect& a) { return a.Intersects(m) && !a.Contains(m); }); };
   if (sh.merges->empty()) return areas;
@@ -754,7 +802,7 @@ void Document::RebaseValidation(model::DvRule& r, core::CellPos from, core::Cell
 
 // ---- AutoFilter ----
 
-bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact) {
+bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact, uint32_t base_end) {
   if (Refuse(sheet, nullptr, Allow::AutoFilter)) return false;
   Sheet* s = M(sheet);
   if (!s) return false;
@@ -799,6 +847,11 @@ bool Document::SetAutoFilter(uint32_t sheet, const Rect& range_in, bool exact) {
   af.range = for_table ? range : AutoFilterExtent(*s, range);
   if (exact && !for_table) af.range = Rect{range.r0, range.c0, range.r1, af.range.c1};
   af.fixed_end = exact && !for_table && AutoFilterExtent(*s, af.range).r1 != af.range.r1;
+  // the end Excel keeps, read down from (AutoFilterExtent): the rows given, cut to the data's last row
+  if (!for_table) {
+    const uint32_t base = std::clamp(std::min(base_end, range.r1), af.range.r0, af.range.r1);
+    if (base < af.range.r1) af.base_end = base;
+  }
   wb_.dirty = true;
   return true;
 }
@@ -871,9 +924,23 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   }
   if (!s.has_used) return r;
   if (s.autofilter->fixed_end && r == s.autofilter->range) return r;
+  // the sheet's list is read down from the end Excel keeps for it, so it gives back the rows under it once they are
+  // cleared (never above a row the filter hides: those would be shown by nothing)
+  if (s.autofilter->on && r == s.autofilter->range && s.autofilter->base_end < r.r1) {
+    uint32_t end = std::max(s.autofilter->base_end, r.r0);
+    if (!s.autofilter->hidden.empty()) end = std::max(end, std::min(r.r1, s.autofilter->hidden.rbegin()->first));
+    r.r1 = end;
+  }
   // up to the sheet's last cell, a range given as whole columns or by its cells (Range("A1:A11").AutoFilter over A1:A8
   // reads A1:A8, with C10 filled A1:A10: Excel 16, measured 2026-12-08 on fresh sheets, data_diff seed 930)
   if (r.r1 > s.used.r1) r.r1 = std::max(r.r0, s.used.r1);
+  // a range to the sheet's last row (the region of a merged whole column, which the estimate counts whole) goes as far
+  // as the used range Excel reads, a merged whole column in its first row: A:A merged beside A1:E6 filters A1:E6 (Excel
+  // 16, measured 2026-12-19, macro_diff seed 717; it took A:E)
+  if (r.r1 >= s.row_limit - 1 && r.r1 > r.r0) {
+    Rect u;
+    if (UsedArea(s, &u)) r.r1 = std::max(r.r0, std::min(r.r1, u.r1));
+  }
   // whole rows: up to the data's last column, formats not counted (Excel 16, measured by keys: a row outlined by
   // Ctrl+Shift+7, whose last cell has a border of its own, and filtered is A2:F6)
   if (r.c1 > s.used.c1 || r.c1 >= core::kMaxCols - 1) {
@@ -916,8 +983,17 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
     return any;
   };
   Rect reg = r;
+  // (a column beside the list that a table's columns hold is the table's, not the list's neighbour: D1:F6 right of a
+  // table in A1:C5, whose old rows stand in A6:C7, ends at row 6; Excel 16, measured 2026-12-18, macro_diff seed 713)
+  auto tables_col = [&](uint32_t col) {
+    return std::any_of(s.tables->begin(), s.tables->end(), [&](const model::Table& t) {
+      return t.range.c0 <= col && col <= t.range.c1 && t.range.r0 <= reg.r1 && reg.r0 <= t.range.r1;
+    });
+  };
   while (reg.r1 < s.used.r1 && reg.r1 + 1 < s.row_limit) {
-    const uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    uint32_t c0 = reg.c0 ? reg.c0 - 1 : 0, c1 = std::min(reg.c1 + 1, core::kMaxCols - 1);
+    if (c0 < reg.c0 && tables_col(c0)) c0 = reg.c0;
+    if (c1 > reg.c1 && tables_col(c1)) c1 = reg.c1;
     if (holds(Rect{reg.r1 + 1, c0, reg.r1 + 1, c1})) {
       ++reg.r1;
       continue;

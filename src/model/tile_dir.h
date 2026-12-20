@@ -8,6 +8,7 @@
 // Publishing a snapshot copies the Dir (a vector of Chunk pointers): about 1,500 pointers even for 100 million rows.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -58,6 +59,11 @@ class TileDir {
  public:
   struct Page {
     std::array<std::shared_ptr<T>, kPageTiles> tiles{};
+    // one past the highest column tile ever set (it never shrinks): a walk stops there. Every walk read all 1,024
+    // pointers of a page (16 KB), and after a fill down whole columns B:C had made a page for each of the 4,096 row
+    // bands, every Clear or UsedRange on that sheet read 64 MB of empty pointers, cleared or not (tests.test_excel_data's
+    // shards ran a quarter slower after such a case, and one went past its hour)
+    uint32_t hi = 0;
   };
   struct Chunk {
     std::array<std::shared_ptr<Page>, kChunkPages> pages{};
@@ -97,6 +103,7 @@ class TileDir {
     auto& page = chunk->pages[row_tile % kChunkPages];
     if (!page) page = std::make_shared<Page>();
     else if (page.use_count() > 1) page = std::make_shared<Page>(*page);
+    page->hi = std::max(page->hi, col_tile + 1);
     auto& tile = page->tiles[col_tile];
     if (!tile) tile = NewTile<T>();
     else if (tile.use_count() > 1) tile = NewTile<T>(*tile);
@@ -114,6 +121,7 @@ class TileDir {
     auto& page = chunk->pages[row_tile % kChunkPages];
     if (!page) page = std::make_shared<Page>();
     else if (page.use_count() > 1) page = std::make_shared<Page>(*page);
+    if (t) page->hi = std::max(page->hi, col_tile + 1);
     page->tiles[col_tile] = std::move(t);
   }
 
@@ -125,7 +133,7 @@ class TileDir {
       for (uint32_t pi = 0; pi < kChunkPages; ++pi) {
         const auto& page = chunks_[ci]->pages[pi];
         if (!page) continue;
-        for (uint32_t ct = 0; ct < kPageTiles; ++ct) {
+        for (uint32_t ct = 0; ct < page->hi; ++ct) {
           if (page->tiles[ct]) fn(ci * kChunkPages + pi, ct, *page->tiles[ct]);
         }
       }
@@ -138,7 +146,7 @@ class TileDir {
     if (ci >= chunks_.size() || !chunks_[ci]) return;
     const auto& page = chunks_[ci]->pages[row_tile % kChunkPages];
     if (!page) return;
-    for (uint32_t ct = ct0; ct <= ct1 && ct < kPageTiles; ++ct) {
+    for (uint32_t ct = ct0; ct <= ct1 && ct < page->hi; ++ct) {
       if (page->tiles[ct]) fn(ct, *page->tiles[ct]);
     }
   }

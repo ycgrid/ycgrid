@@ -741,6 +741,21 @@ TEST_CASE("a range read up to an error before its own cell is no circular refere
     t.d.Recalc();
     CHECK(t.T("A2") == "0");
   }
+  SECTION("an error before the cell through which the range would close a cycle, at a full calculation") {
+    // calc_fuzz seed 7837 (Excel 16, measured 2026-12-19: typed, CalculateFull and CalculateFullRebuild alike): C6
+    // =SUM(9:29) meets H13's #VALUE! before B26 =SUM(4:6), which reads C6, so neither is a circular reference; the full
+    // calculation YCGrid runs at an open reported C6 circular
+    REQUIRE(t.Set("H13", "=1+\"a\""));
+    REQUIRE(t.Set("B26", "=SUM(4:6)"));
+    REQUIRE(t.Set("C6", "=SUM(9:29)"));
+    t.d.Recalc();
+    CHECK(t.T("C6") == "#VALUE!");
+    CHECK(t.d.circular_cells.empty());
+    t.d.RecalcAll();
+    CHECK(t.T("C6") == "#VALUE!");
+    CHECK(t.T("B26") == "#VALUE!");
+    CHECK(t.d.circular_cells.empty());
+  }
 }
 
 TEST_CASE("what read a circular reference stays uncalculated at later calculations, as Excel 16 (measured 2026-12-06, basics rand_043)") {
@@ -2218,6 +2233,35 @@ TEST_CASE("doc_fuzz --xlsx seed 2400534: an array reads a lookup that never read
   CHECK(u.T("C4").empty());
 }
 
+TEST_CASE("Fuzz found: with precision as displayed, a new format on a Ctrl+Shift+Enter array's other cell takes its value back") {
+  // doc_fuzz --gaps seed 24037631667: {=A1:B3*2} in C6:D8 with 1E-7 in B1, D6 in 0.000 (2E-7 kept as 0), then D6:D8
+  // in another format: D6 kept 0 until a save and an open calculated the array again under the new format
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B1", "0.0000001");
+  auto format = [&](const char* range, const char* code) {
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(code);
+    t.d.Begin("format");
+    t.d.ModifyStyle(sh, yctest::Doc::Range(range), [nf](model::Style& s) { s.numfmt = nf; });
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  format("D6", "0.000");
+  t.d.SetPrecisionAsDisplayed(true);
+  t.d.Begin("array");
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("C6:D8"), "A1:B3*2"));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("D6") == 0);
+  format("D6:D8", "0.00E+00");
+  CHECK(t.N("D6") == 0.0000002);
+  t.d.RecalcAll();
+  CHECK(t.N("D6") == 0.0000002);
+  REQUIRE(t.d.Undo());
+  t.d.Recalc();
+  CHECK(t.N("D6") == 0);
+}
+
 TEST_CASE("Fuzz found: with precision as displayed, a new format on a spilled value takes it back from the array") {
   // doc_fuzz --xlsx --gaps seed 24006751937: =SEQUENCE(3) in D9, D10:D11 in #,##0.0, (2 shows 0.0, kept as 0), then
   // # ?/?: D10 kept 0 until a calculation from the file spilled 2 again. A format a value was rounded to goes with the
@@ -2830,4 +2874,82 @@ TEST_CASE("doc_fuzz seed 24027332673: a number in parentheses before #REF! reads
   CHECK(t.F("A1") == "=(21):#REF!*2");
   CHECK(t.F("A2") == "=(21):#REF!*2");
   CHECK(t.d.S(sh)->GetFormula(0, 0) == t.d.S(sh)->GetFormula(1, 0));
+}
+
+TEST_CASE("doc_fuzz seed 24033372099: what reads an array's other cells waits with it, and a cycle through them is found in every order") {
+  // Excel 16 (measured 2026-12-18): {=A1:B3*2} in B1:C3, A2 =B3*2, then A3 =IFERROR(1/A2,"x") is a circular reference
+  // and shows 0 in A2, A3 and B3. With =SUM(A1:C5) in A9, A2 was calculated in the pass that met A3 and the cycle was
+  // never found: A2 #VALUE!, A3 "x", and a copy opened again showed 0
+  for (int extra = 0; extra < 4; ++extra) {
+    INFO(extra);
+    yctest::Doc t;
+    REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("B1:C3"), "A1:B3*2"));
+    t.d.Recalc();
+    REQUIRE(t.Set("A2", "=B3*2"));
+    if (extra & 1) REQUIRE(t.Set("A9", "=SUM(A1:C5)"));
+    if (extra & 2) REQUIRE(t.Set("B12", "=C1#"));
+    REQUIRE(t.Set("A3", "=IFERROR(1/A2,\"x\")"));
+    CHECK_FALSE(t.d.circular_cells.empty());
+    CHECK(t.T("A2") == "0");
+    CHECK(t.T("A3") == "0");
+    CHECK(t.T("B3") == "0");
+  }
+}
+
+TEST_CASE("key case 8286: a cell read through an array that waits is no cycle when no value reads itself") {
+  // Excel 16 (key_diff fixture 8286): {=A1:A4*2} in D1:D4, A1 =SUM(B3:D5) reads D3:D4, which read A3:A4 only; then
+  // A2 =A$1 makes the array and A1 wait together, and every value settles: A2 40, D2 80, no circular reference
+  yctest::Doc t;
+  for (const char* c : {"A1", "A2", "A3", "A4", "B1", "B3", "B4"}) REQUIRE(t.Set(c, "7"));
+  REQUIRE(t.d.SetArrayFormula(t.sheet(), yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+  t.d.Recalc();
+  REQUIRE(t.Set("A1", "=SUM(B3:D5)"));
+  CHECK(t.T("A1") == "42");
+  CHECK(t.T("D1") == "84");
+  REQUIRE(t.Set("A2", "=A$1"));
+  CHECK(t.d.circular_cells.empty());
+  CHECK(t.T("A2") == "42");
+  CHECK(t.T("D2") == "84");
+  CHECK(t.T("A1") == "42");
+}
+
+TEST_CASE("doc_fuzz --xlsx --more seed 24037013292: formulas read from a file keep the values a circular reference leaves them") {
+  // {=A4:B5*2} reading a cycle's reader, copied there by AutoFill, showed 2 in D14; saved as .xlsx and opened it showed 0,
+  // every formula read being taken as one just typed, and an array's values dropped. Excel keeps the file's values
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  REQUIRE(t.Set("A1", "=B1+1"));
+  REQUIRE(t.Set("B1", "=A1+1"));
+  REQUIRE(t.Set("C1", "=A1*2"));
+  std::string err;
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:E1"), "A1:B1*2", &err));
+  t.d.Recalc();
+  REQUIRE_FALSE(t.d.circular_cells.empty());
+  model::Workbook wb = t.d.wb();
+  model::Sheet* ms = wb.MutSheetById(sh);
+  ms->SetValue(0, 2, yc::core::Value::Number(9));  // the values the workbook showed when it was saved
+  ms->SetValue(0, 3, yc::core::Value::Number(4));
+  ms->SetValue(0, 4, yc::core::Value::Number(6));
+  model::Workbook back;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(wb), &back, &err, nullptr));
+  const model::Sheet& s = *back.sheets[0];
+  CHECK(s.GetValue(0, 2).AsDouble() == 9);
+  CHECK(s.GetValue(0, 3).AsDouble() == 4);
+  CHECK(s.GetValue(0, 4).AsDouble() == 6);
+}
+
+TEST_CASE("doc_fuzz --gaps seed 118: a column inserted inside a table keeps no end of its own for the table's filter") {
+  // a column inserted inside a plain filter list keeps the list at its own end (key_diff seed 17101); the same was kept
+  // for a table's buttons, which follow the table, and an Undo of a later step (borders over the header) made them again
+  // from the table without it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.AddSheet("Data");
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("F1:G3"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { t.d.AddTable(sh, yctest::Doc::Range("D10:E13"), true, "TableStyleMedium2"); });
+  CheckStep(t, [&] { t.d.InsertCols(sh, 4, 1); });
+  CHECK_FALSE(t.d.wb().SheetById(sh)->autofilter->fixed_end);
+  CheckStep(t, [&] { t.d.SetBorders(sh, yctest::Doc::Range("F8:F10"), yc::engine::BorderPreset::None, model::LineStyle::Thin); });
 }

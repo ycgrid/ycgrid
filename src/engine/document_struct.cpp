@@ -323,6 +323,11 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   // `again` holds new positions, `again_old` positions before the shift (mapped at the end). Recalculating every
   // formula of the workbook took seconds with millions of them.
   std::vector<uint64_t> again, again_old;
+  // the formulas on other sheets that read this one: the only ones there the shift can change (RebuildSheetDeps)
+  std::vector<uint64_t> outside_readers;
+  deps_.QueryRect(sheet, Rect{0, 0, core::kMaxRows - 1, core::kMaxCols - 1}, [&](uint64_t k) {
+    if (KeySheet(k) != sheet) outside_readers.push_back(k);
+  });
   if (const Sheet* s0 = S(sheet)) {
     for (const auto& [k, spr] : *s0->spills) {  // dynamic arrays spill again
       if (spr.cse) continue;
@@ -1026,7 +1031,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   }
   model::EditWorkbookRefTexts(wb_, [&](std::string& t) { adjust_text(t, 0xFFFFFFFFu); });  // texts that name their sheet
   if (any_moved) {
-    RebuildAll(false);  // the dependency index at the new positions; what to calculate is marked below
+    RebuildSheetDeps(sheet, std::move(outside_readers));  // the index at the new positions; what to calculate is marked below
     ClearPending();
   } else {
     // no formula moved and none changed (columns deleted to the right of everything, rows inserted below it): the
@@ -1485,6 +1490,22 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     } else if (af.on) {
       af.range = r2;
       shift_fields(af, before, r2);
+      // the end Excel keeps moves with the rows as the range's does
+      Rect b2;
+      if (af.base_end < before.r1) af.base_end = map_rect(Rect{before.r0, before.c0, af.base_end, before.c1}, &b2) && b2.r1 < r2.r1 ? b2.r1 : UINT32_MAX;
+      // whole columns inserted inside the list leave it at its own end, without the rows its data reaches under it, until
+      // something is written in its rows (Excel 16, measured by keys 2026-12-20, key_diff seed 17101: 5 typed in C7 under
+      // A1:D6 makes A1:D7, a column inserted at B or C makes it A1:E6, at A or E it stays B1:E7 or A1:D7, and a column
+      // deleted A1:C7; then 5 in B3 is A1:E7 again, 5 in C7 under it A1:E6)
+      // A table's buttons are no such list: they follow the table's range, and Undo makes them again from it (doc_fuzz
+      // --gaps seed 118: the end kept for a table's filter was taken back by an Undo of a later step)
+      const bool table_owned = std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
+        return t.range.r0 == before.r0 && t.range.c0 == before.c0 && (t.range.c1 == before.c1 || t.range.c1 == r2.c1);
+      });
+      if (!rows && !band && delta > 0 && at > before.c0 && at <= before.c1 && !table_owned) {
+        af.fixed_end = false;
+        af.fixed_end = AutoFilterExtent(*s, r2).r1 != r2.r1;
+      }
     }
   }
   // an advanced filter's list (filtered in place) moves with its cells whether or not it hides rows now, and is
@@ -2128,6 +2149,31 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
     CopyNeighborFormats(*s, wb_.styles.mut(), false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
+  } else if (Sheet* s2 = M(sheet); s2 && origin == 0 && at == 0 && count < core::kMaxCols) {
+    // columns inserted at A, with no column on their left, take the look of a run of columns to the sheet's edge longer
+    // than the columns before it, which Excel keeps as the sheet's other columns: G:XFD hidden or bold makes the new
+    // A:C hidden or bold, where XFD, XFC or XFC:XFD alone give nothing, nor do rows 9:1048576 to a row inserted at 1
+    // (Excel 16, measured by keys 2026-12-20, key_diff seed 17201)
+    const uint32_t edge = core::kMaxCols - 1;
+    auto style_of = [&](uint32_t c) {
+      const auto it = s2->col_styles->find(c);
+      return it != s2->col_styles->end() ? it->second : 0u;
+    };
+    const uint32_t st = style_of(edge);
+    auto sized = [&](uint32_t c) { return s2->cols->IsCustom(c) || s2->cols->IsHidden(c); };  // IsCustom: shown ones only
+    const bool custom = sized(edge);
+    const int32_t size = s2->cols->Size(edge);
+    uint32_t start = edge;  // the run's first column, after the shift
+    while (start > count && style_of(start - 1) == st && sized(start - 1) == custom && s2->cols->Size(start - 1) == size) --start;
+    const uint32_t before = start - count;  // the columns before the run, as they were
+    if ((st || custom) && core::kMaxCols - before > before) {
+      if (st) {
+        auto& m = s2->col_styles.mut();
+        for (uint32_t k = 0; k < count; ++k) m[k] = st;
+      }
+      if (custom && size == 0) HideCols(sheet, 0, count - 1, true);
+      else if (custom) SetColWidth(sheet, 0, count - 1, size);
+    }
   }
   if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, false, os->cols->Offset(at) * 0.75, os->cols->Offset(int64_t{at} + count) * 0.75, true);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
@@ -2208,6 +2254,43 @@ bool Document::InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, in
   changes_.push_back(CellChange{sheet, Rect{rect.r0, rect.c0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
   return true;
+}
+
+// Excel 16 gives the cells a person inserts beside cells that hold something a record of their own, as it copies the
+// line's formats: Shift+Space, Ctrl+Shift+= on row 7 under a list in A1:D6 takes Ctrl+End to D7, a column inserted at E
+// beside it to E6, while one a row or a column farther, and Rows(7).Insert from the object model, leave D6 (measured
+// by keys 2026-12-19, key_diff seed 16001). The record shows what the cell showed, its row's or column's formats or
+// Normal. Over many lines only the last one takes them (its records make the same last cell; a million rows inserted
+// under a full row would be billions of cells)
+void Document::RecordInsertedLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count) {
+  Sheet* s = M(sheet);
+  if (!s || at == 0 || count == 0) return;
+  const uint32_t from = at - 1;
+  const Rect line = rows ? Rect{from, 0, from, core::kMaxCols - 1} : Rect{0, from, s->row_limit - 1, from};
+  std::vector<uint32_t> held;  // the columns (rows) of the line before that hold a value or a formula
+  ForEachCellInTiles(s->values, line, [&](uint32_t r, uint32_t c, const model::ValueTile& t, uint32_t i) {
+    if (t.Occupied(i)) held.push_back(rows ? c : r);
+  });
+  ForEachCellInTiles(s->meta, line, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t i) {
+    if (t.formula[i]) held.push_back(rows ? c : r);
+  });
+  if (held.empty()) return;
+  std::sort(held.begin(), held.end());
+  held.erase(std::unique(held.begin(), held.end()), held.end());
+  const uint32_t limit = rows ? s->row_limit : core::kMaxCols;
+  const uint32_t last = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{at} + count, limit)) - 1;
+  const uint32_t first = uint64_t{held.size()} * (last - at + 1) > 1000000 ? last : at;
+  bool noted = false;
+  for (uint32_t k = first; k <= last; ++k) {
+    for (const uint32_t o : held) {
+      const uint32_t r = rows ? k : o, c = rows ? o : k;
+      if (s->GetOwnStyle(r, c)) continue;
+      const uint32_t shown = s->LineStyleAt(r, c);
+      s->SetStyle(r, c, shown ? shown : model::kStyleOwnNormal);
+      noted = true;
+    }
+  }
+  if (noted) NoteTouched();
 }
 
 bool Document::RefuseDeleteCells(uint32_t sheet, const Rect& rect_in, bool shift_up, Rect* grown) {

@@ -82,6 +82,8 @@ struct WritePolicy {
   bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
                                // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
   bool live = false;           // a live value pushed into a bound cell: sheet protection and read-only mode don't stop it
+  bool concat_format = false;  // & passes on the one format its operands share: typed only (Excel 16, measured
+                               // 2026-12-19: =A1&B1 typed over two 0% cells is 0%, through Range.Formula General)
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -94,6 +96,7 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
   p.live = (src & kSrcLive) != 0;
+  p.concat_format = base == kSrcUser;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";
   return p;
@@ -409,6 +412,9 @@ bool ValidateName(std::string_view name, std::string* error);
 std::vector<Rect> SubtractRect(const Rect& a, const Rect& b);
 // the areas without the merged cells they cut (cut out whole): what whole rows or columns format leaves alone
 std::vector<Rect> WithoutCutMerges(const model::Sheet& sh, std::vector<Rect> areas);
+// the areas without the cells of each merged cell after its first: what Ctrl+Enter writes over merged cells (Excel 16,
+// measured by keys 2026-11-29: 7 over B2:C4 with B3:C4 merged fills B2, C2 and B3)
+std::vector<Rect> WithoutMergedTails(const model::Sheet& s, std::vector<Rect> areas);
 
 // a PivotTable's report area, or its placeholder (3 x 18 cells) while it has no fields
 Rect PivotArea(const model::PivotTable& p);
@@ -588,7 +594,9 @@ class Document : public formula::SheetResolver {
   // options (style, banding, header / totals row...); turning the totals row on or off adds or removes that row
   bool UpdateTable(uint32_t sheet, uint32_t id, const std::function<void(model::Table&)>& fn);
   bool SetTableTotal(uint32_t sheet, uint32_t id, uint32_t column, int func, const std::string& label);  // func: SUBTOTAL number
-  bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos);       // pos: 0-based data row; < 0 = at the end
+  // pos: 0-based data row; < 0 = at the end. as_grown: the row Tab in the last cell adds, which takes what each column's
+  // data rows share (as a row the table grows by), not the row above's formats as ListRows.Add's
+  bool TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos, bool as_grown = false);
   bool TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index);    // index: 0-based data row
   bool TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos);    // < 0 = at the end
   bool TableDeleteColumn(uint32_t sheet, uint32_t id, uint32_t index);
@@ -704,6 +712,9 @@ class Document : public formula::SheetResolver {
   // for a command that inserts cells after other changes (a table's header row): sheet_filter_goes leaves out the rows
   // the sheet's AutoFilter hides, for a command that removes it before the insertion
   bool InsertCells(uint32_t sheet, const Rect& rect, bool shift_down, int origin = 0);
+  // after a person's Insert Sheet Rows / Columns (the ribbon, the keys; not the object model's Insert): the cells put
+  // beside cells of the line before that hold something keep a record of their own, looking the same
+  void RecordInsertedLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count);
   bool RefuseInsertCells(uint32_t sheet, const Rect& rect, bool shift_down, bool sheet_filter_goes = false);
   // the questions DeleteCells and Insert / DeleteRows / Cols ask before changing anything (grown: the cells a deletion
   // inside a table takes): a command over several areas asks them for all of its areas first, as Excel refuses the
@@ -860,8 +871,9 @@ class Document : public formula::SheetResolver {
   // a rule's formulas written for the cell `from` written again for `to` (a part of the rule that becomes a rule of its own)
   void RebaseValidation(model::DvRule& r, core::CellPos from, core::CellPos to);
   void ClearValidation(uint32_t sheet, const Rect& area);
-  bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false);  // range includes the header row; exact: as
-  // given, its extent already worked out (the filter key over whole rows or columns)
+  bool SetAutoFilter(uint32_t sheet, const Rect& range, bool exact = false, uint32_t base_end = UINT32_MAX);  // range
+  // includes the header row; exact: as given, its extent already worked out (the filter key over whole rows or columns);
+  // base_end: the end Excel keeps for it (the last row selected), when the range was already grown past it
   void ClearAutoFilter(uint32_t sheet);
   void SetFilterColumn(uint32_t sheet, const model::FilterColumn& col);  // kind 0 = clear the column's criteria; filters again afterwards
   void ShowAllData(uint32_t sheet);
@@ -1018,6 +1030,10 @@ class Document : public formula::SheetResolver {
   // type is Excel's XlAutoFillType: 0 default, 1 copy, 2 series, 3 formats only, 4 values only (no formats), 5 days, 6 weekdays, 7 months,
   // 8 years, 9 linear trend, 10 growth trend
   void AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int type = 0);
+  // a fill down inside a table's columns past its last row inserts table rows from the first row below that holds
+  // something to dest's end (from_above_last_row: only when dest starts above the table's last row, as DataSeries);
+  // false when the insertion was refused
+  bool MakeTableRoomBelow(uint32_t sheet, const Rect& dest, bool from_above_last_row, bool* made = nullptr, bool column_a_only = false);
   // a fill's data validation: each cell of target the rule of the source cell it repeats (document_rules.cpp)
   void FillValidations(uint32_t sheet, const Rect& src, const Rect& target, bool vertical, bool reverse);
   // the fill handle across: the formula at (r, c), filled from (src_r, src_c), names table columns delta further on
@@ -1108,6 +1124,9 @@ class Document : public formula::SheetResolver {
 
   // ---- Recalculation ----
   void Recalc();     // only pending + volatile
+  // the formulas set so far were read from a file, not typed: a circular reference that leaves them uncalculated keeps
+  // the values they hold, where a formula just typed shows 0 (an importer calls it before its first Recalc)
+  void LoadedNotEntered() { fresh_formulas_.clear(); }
   // a write with Application.EnableEvents = False: its recalculation happens now and reports no Worksheet_Calculate, as
   // in Excel (which calculates during the write). Only when nothing else was waiting to be calculated.
   void RecalcWithoutEvents();
@@ -1433,6 +1452,13 @@ class Document : public formula::SheetResolver {
   // rebuild the formula dedup table and the dependency index, and mark every formula pending (mark_pending false:
   // the caller marks what changed itself; two million set insertions it then threw away)
   void RebuildAll(bool mark_pending = true);
+  // RebuildAll for a change of one sheet: only that sheet's formulas and those elsewhere that read it (`readers`, found in
+  // the index before the change) are registered again; with `mark_pending` they are what is calculated again (a
+  // table's change), without it nothing is (a shift: AdjustFormulas marks what moved)
+  void RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, bool mark_pending = false);
+  // RebuildAll for a change on this sheet (a table added, resized or deleted, cells moved in or out): what reads the
+  // sheet, its structured references included, is registered and calculated again
+  void RebuildForSheet(uint32_t sheet);
 
  private:
   friend class CalcHost;
@@ -1812,6 +1838,11 @@ class Document : public formula::SheetResolver {
   // arrays reading their own cells settled in one calculation (SettleArrayReadingItself), past which they are cycles
   static constexpr uint32_t kMaxSettleTries = 512;
   uint32_t settle_tries_ = 0;
+  // the formulas MeetSpillCycle may follow in one calculation, all its calls together: a bound per call is no bound on
+  // thousands of spills, each read by the next (=UNIQUE(B1:B20) Ctrl+Entered over a whole row reads the next column's
+  // spill: 16,384 walks of 8,000 formulas took 17 s, four rows 74 s; chaos seed 9940). Set by Recalc and RecalcOnly
+  static constexpr uint64_t kMeetBudget = 1'000'000;
+  uint64_t meet_budget_ = kMeetBudget;
   std::vector<uint64_t> fresh_aborted_;  // formulas just entered that AbortStack set aside (ResolveCycles)
   // iterative calculation: the cells of the cycles found, calculated again at every recalculation that follows an
   // edit, F9 or a full calculation (Excel keeps them dirty), MaxIterations rounds each time

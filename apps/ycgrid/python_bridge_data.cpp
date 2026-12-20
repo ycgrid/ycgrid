@@ -748,6 +748,7 @@ MV PythonBridge::DispatchData(Conn& c, const std::string& m, const MV& p, std::s
     if (const MV* fl = p.Get("files"); fl && fl->t == MV::T::Map) {
       for (const auto& [name, path] : fl->m) files.Add(FromUtf8(path.s));
     }
+    files.Load();
     std::string e;
     const int64_t owner = c.id;
     const bool host = c.host;

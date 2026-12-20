@@ -1002,12 +1002,25 @@ recalculates when its ranges change; UDFs that return arrays spill too.
 =PY("import numpy as np; r = x.pct_change().dropna(); np.polyfit(r.TXF, r.Stock, 1)[0]", A1:C251)
 ```
 
-**Data View** [YC] (`yc.data`): `save_columns(data, folder=None)` writes a DataFrame / dict / Parquet, Feather or CSV
-path as one `.npy` per column and returns `{column: path}`; `view(data, title=None)` opens a window over all the rows
-(tens of millions), read by C++ from those files: virtual scrolling, header click to sort, a filter row (`>100`, `<=5`,
-`=7`, `!=0`, `a..b`, text contains), column statistics, To Sheet (the shown rows, at most 1,048,575). The returned
-`DataView` has `filter(column, expr)`, `sort(column, descending)`, `state()` (`rows`, `shown`, `first`) and `close()`.
-`Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files.
+**Data View** [YC] (`yc.data`): `view(data, title=None)` opens a window over all the rows (tens of millions):
+virtual scrolling, header click to sort, a filter row (`>100`, `<=5`, `=7`, `!=0`, `a..b`, text contains; on a date
+column `>2026-01-02 09:30` and `2026-01-02 09:00..2026-01-02 09:05:30.5`), column statistics, To Sheet (the shown
+rows, at most 1,048,575). `data`: a pandas or polars DataFrame, a pyarrow Table, a dict of columns, a Parquet /
+Feather / Arrow / CSV path (Arrow files are memory mapped when pyarrow is installed), or the `{column: path}` of
+`save_columns`. The columns reach YCGrid through shared memory in their own types, nothing written to disk: numbers
+of every width, booleans, datetimes (a naive one as the wall-clock time it holds, a time zone's as its own wall-clock
+time, to the fraction of a second the column needs, down to nanoseconds), text and categories (each distinct value
+once), Arrow buffers as they are; missing values (None, NaN, NaT, pandas' nullable NA, Arrow nulls) are blank, pass
+no filter and sort last. Filters work a column at a time and skip blocks of 65,536 rows by their range (a time range
+over ticks in order looks at a few blocks); typing more of a filter tests only the rows shown; a column's sorted order
+is kept, so sorting it again or filtering a sorted view takes milliseconds. Sorting and filtering run on a thread of
+their own: the window keeps drawing the rows it had, with "Working..." beside the count, and a newer filter cancels
+the one under way. The returned `DataView` has `filter(column, expr)` and `sort(column, descending)` (each answers
+once the work is done), `state()` (`rows`, `shown`, `first`, `cells`: the texts of the first rows, `types`) and
+`close()`. `save_columns(data, folder=None)` writes one `.npy` per column and returns `{column: path}`: a view of
+those paths maps the files into memory without reading them, and `Axes.plot_files(kind, **columns)` draws an item
+from them (a naive `datetime64` as local time, as `yc.plot` takes naive times). The folder is the caller's: it may be
+deleted once the calls returned (the view keeps its mapping until it closes). `yccols_...` folders are never touched.
 
 **Trading code is yours** [YC]: YCGrid ships no feed handler, bar builder, simulator, order manager or risk manager.
 A data feed is a process of your own (`[[python.feeds]]` in `ycgrid.toml`: YCGrid starts it with the host and restarts

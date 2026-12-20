@@ -1291,6 +1291,9 @@ void RegisterRuleCommands(AppState& s) {
     const bool r_rows = r.c0 == 0 && r.c1 >= sh->col_limit - 1, r_cols = r.r0 == 0 && r.r1 >= sh->row_limit - 1, lines = r_rows || r_cols;
     bool one = r.IsCell(), whole_cols = false;
     for (const Rect& m : *sh->merges) one = one || m == r;  // (a merged cell is one cell)
+    // whole rows: Excel keeps their last row as the list's end and reads the rows its data reaches under it (2:4 over a
+    // list in A5:D9 is A2:D4 again once A5:D9 is cleared; Excel 16, measured 2026-12-19, key_diff seed 15901)
+    const uint32_t base_end = r_rows ? r.r1 : UINT32_MAX;
     // the part of a rectangle that holds something (r0 and c0 UINT32_MAX, r1 and c1 0: nothing), from its tiles: asked cell
     // by cell, a column with a value in the sheet's last cell stood still for minutes (basics seq554339)
     auto filled = [&](const Rect& q) {
@@ -1304,7 +1307,7 @@ void RegisterRuleCommands(AppState& s) {
     // one blank cell beside a list filters the list (Excel 16, measured by keys 2026-12-01: A1 beside B2:C3 filters B2:C3)
     if (one) {
       const Rect cell = r;
-      r = engine::ListRegion(*s.snap->wb.styles, *sh, cell.r0, cell.c0);
+      r = engine::FilterListAround(*s.snap->wb.styles, *sh, cell.r0, cell.c0);
       // a cell of a dynamic array's spill: its columns, from its first row down to the list's last (Excel 16, measured by
       // keys 2026-12-05 over 20 cases, key_diff seed 7912: =A1:A2 spilled in F2:F3 beside B2:E6 filters F2:F6, in E7:E8
       // under it E7:E8; an array entered with Ctrl+Shift+Enter is a list of its own as before)
@@ -1341,9 +1344,21 @@ void RegisterRuleCommands(AppState& s) {
       // columns (Excel 16, measured by keys 2026-12-01)
       Rect used;
       if (!engine::UsedArea(*sh, &used)) used = sh->used;
+      // blank rows above the data are no part of the list around them, as blank rows under it aren't: 1:1 over B2:E6
+      // filters nothing, where 4:4 between B2:E3 and B5:E6 filters B4:E6 (Excel 16, measured by keys 2026-12-19,
+      // key_diff seed 16901: the region around column A of the last row, without the row that cell adds above it)
+      // (right after a row is inserted by keys Excel filters such a row until UsedRange is read: kept on purpose, see
+      // docs/excel-parity-backlog.md; key cases 3979, 3987)
+      if (r_rows && SelRect(s).r1 < used.r0) {
+        s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
+        return;
+      }
       if (r_cols) {
         if (r.c0 <= used.c1 && r.c1 >= used.c0) {
           r.r0 = used.r0, r.r1 = std::max(used.r0, used.r1);
+          // from the used range's first column: A:B over B2:E6 filters B2:B6 (Excel 16, measured by keys 2026-12-19,
+          // key_diff seed 16901), as whole rows start at its first row
+          r.c0 = std::max(r.c0, used.c0);
           whole_cols = true;
         }
       } else {
@@ -1364,7 +1379,7 @@ void RegisterRuleCommands(AppState& s) {
     }
     // whole rows or columns were taken to their extent above: grown again by what stands under the rows the extent ends at,
     // =A1 down the whole of F took 2:4 over A1:D6 to F1048576 (key_diff seed 7941)
-    s.engine->PostUser(TR("Filter"), [sheet, r, lines](Document& d) { d.SetAutoFilter(sheet, r, lines); });
+    s.engine->PostUser(TR("Filter"), [sheet, r, lines, base_end](Document& d) { d.SetAutoFilter(sheet, r, lines, base_end); });
   };
   Rg.Add(make("ClearFilter", TR("Clear"), ui::icon::FilterClear, "", TR("Clear all filters and show all data."))).execute = [&s](ui::Command&) {
     const uint32_t sheet = s.focus_sheet;

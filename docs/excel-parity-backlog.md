@@ -37,10 +37,15 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 - A cut onto its merged cell's old place (A1:E6 holding A2:D4 merged, cut to B4): Excel 16's `Range.Cut Destination`
   unmerges the cell there and YCGrid's does too (measured 2026-12-03); Ctrl+X, Ctrl+V and a drag of the cells keep it
   merged in YCGrid, unmeasured, since a probe never touches Windows' clipboard and posted drags follow the real mouse.
-- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576, rows
-  8:1048576): Excel 16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04),
-  where YCGrid's runs to XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives
-  the rows above a record of their own, and has no record that ends both ways. Cells that reach one edge follow Excel.
+- A format over cells that reach both the last row and the last column from inside the sheet (E8:XFD1048576): Excel
+  16's used range ends the line before them both ways (A1:D7 under A1:B2, measured 2026-12-04), where YCGrid's runs to
+  XFD (or stays A1:D2 for a format that changes nothing): YCGrid formats the columns and gives the rows above a record
+  of their own, and has no record that ends both ways. Cells that reach one edge, and whole rows to the last one,
+  follow Excel.
+- Borders over whole rows to the last row: Excel 16's used range and Ctrl+End stop at lines YCGrid's don't (a top edge
+  over rows 8:1048576 under A1:B2 makes UsedRange A1:B7 where YCGrid's is A1:B8, BorderAround over 3:1048576 A1:A3
+  on an empty sheet, and Ctrl+Shift+7 over 3:1048576 beside A1:D6 sends Ctrl+End to D1048576 where YCGrid goes to
+  XFD1048576; measured 2026-12-20, key_diff seed 17001), not understood yet: fonts over the same rows follow Excel.
 - Ctrl+. on a merged cell (B3:C4 selected alone): Excel 16 moves the active cell to the merged cell's next corner (C3),
   and what reads the active cell after it (Ctrl+Shift+" copies from C2) follows; YCGrid keeps the active cell at the
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
@@ -128,6 +133,23 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- AutoSum looks for the numbers to add in the row or column the selection is in, wherever they are. Excel 16 looks only
+  in the cells its window shows: AutoSum over an empty Z4:Z10 or XFD4:XFD1048576 beside numbers in A1:C6 edits the
+  active cell with an empty =SUM() while the window shows A:Y, and M4:M10 does the same once the window is scrolled
+  past column C (measured 2026-12-20). What a formula adds up doesn't change with where the window was scrolled.
+- Ctrl+Shift+L on a blank row above a list refuses ("This can't be applied to the selected range"), as Excel 16 does
+  on a fresh sheet. Right after a row is inserted by keys, and until something reads UsedRange, Excel 16 filters such
+  a row instead: the inserted row 2 over a list in B2:E6 filters B2:E4, row 1 above it B1:E1 (measured 2026-12-20, key
+  cases 3979, 3987). A state an earlier command leaves until a read clears it is no rule a person relies on.
+- A clear refused for part of an array entered with Ctrl+Shift+Enter changes nothing. Excel 16 refuses it too, and
+  leaves a dynamic array whose anchor was in the range showing #SPILL! with its spilled values gone (Delete over row 1
+  through D1 of {=A1:A4*2}, or `Rows(1).ClearContents`, beside =SEQUENCE(3) in F1; measured 2026-12-19, key_diff seed
+  16701). A refused command that breaks a formula it never touched is not a rule a sheet relies on.
+- `Range.Sort` over any part of a table with `Header:=xlNo` (its default) sorts the table's data body. Excel 16 sorts
+  the table's whole range, its header row taken as one more record: C3:C5 of a table over A1:D6 sorted ascending put
+  Item, Qty, Price, Total in row 6 and a record in the header (measured 2026-12-19 in a fresh Excel, macro_diff seed
+  726). The column names a table's formulas, slicers and readers use would be scrambled by a call that names neither;
+  `Header:=xlYes` sorts the body in both.
 - AutoSum over a block that is part a table's data and part the cells beside it (B2:F3 of a table in A1:D6, E:F
   holding numbers) writes row totals in F, where Excel 16 writes =SUBTOTAL(109,...) over the data in E and F and
   grows the table over them (measured 2026-12-15, key_diff seed 11801). Excel's result overwrites numbers nobody
@@ -376,7 +398,10 @@ These are not differences to fix; they stay:
 - A sort of whole columns over merged cells asks down to the last row holding something: Excel 16 counts cells
   cleared since (E1:E6 written, then E:E merged, keeps E2:E6 and refuses), YCGrid only what the cells hold now (E:E
   merged over E1 alone sorts nothing, as in Excel when E1 was written after the merge; measured 2026-12-07, macro
-  case 2918). The same records of cleared cells as the last cell above.
+  case 2918). The same records of cleared cells as the last cell above. So does AutoFilter over a list cleared or
+  deleted since: Excel 16 filters the selection's part of those records, blank as it is (A1:D6 cleared, then D:E's
+  AutoFilter is D1:E6, B2:C3's is B2:C3), and refuses only where they don't reach (Z10 cleared: D:E refused), where
+  YCGrid finds no list and refuses (measured 2026-12-19, macro_diff seed 721).
 - Before* events (`Workbook_BeforeSave`, `Worksheet_BeforeDoubleClick`...) act a few milliseconds after the click: the
   window never waits for Python, so a handler that hangs can't freeze a trading screen. The outcome is Excel's: the
   action waits for the handler's answer, and Cancel stops it.
@@ -511,6 +536,41 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- An entry right under a sheet's filter list whose columns hold sparse data (decided 2026-12-20, key_diff seed 17101):
+  Excel 16 sometimes doesn't take the row in (A1:D4 over A1:B4 beside an array in D1:D4: 5 in C5 makes A1:D5, 5 in D5
+  leaves A1:D4; D1:F4 with a spill in F1:F3: 5 in E5 makes D1:F5, in F5 not; =C6 and 7 in C5:C6 under the same data:
+  5 in C7 leaves A1:D6), where YCGrid takes every row that holds something under the list or beside it. Full rows,
+  lists with blanks (holes, gaps), merged cells, an array or a spill under them alone all agree (144 sequences
+  measured); no rule fits the few that differ, and a list whose last rows are a few cells hanging under one column
+  isn't one a person filters. The cases are marked known in tests/data/excel_keys_measured.json.
+- AutoSum over a row's cells up to a formula among other areas (decided 2026-12-20, key_diff seed 17101: A7:C7,C7,F2
+  with =A1*B1 in C7 under a list in A1:D6): Excel 16 writes =SUM(C2:C6) over C7's formula and =SUM(A7:C7) in D7, YCGrid
+  edits A7. One layout, with a formula picked twice; marked known.
+- Ctrl+' or Ctrl+Shift+" in row 1 on a cell of an array entered with Ctrl+Shift+Enter, then Enter (decided 2026-12-19,
+  key_diff seed 16201): Excel 16 answers the Enter with its "part of an array" refusal, as if the key had opened the
+  editor; YCGrid moves down. Every other cell of row 1 agrees (27 cases measured), and nothing is copied from above
+  row 1 either way.
+- The column a merged cell was entered by, remembered after it moved (decided 2026-12-19, key_diff seed 16101): on the
+  merged sheet, 7 and Shift+Enter into B3:C4 from C5, columns B:C inserted, Shift+Left to B:B, Ctrl+9 hiding every
+  row and Down go to C3 in Excel 16, which still leaves the merged cell (now D3:E4) by column C; YCGrid stays on B3,
+  as Excel does from every other way into that state measured (70 sequences). It is a leftover of the merged cell's
+  entry, met only with every row of the sheet hidden.
+- Whether a table made over whole rows merged into one cell has a header row (decided 2026-12-19, macro_diff seed 719:
+  `Range("2:3").Merge()` inside A1:E6, then `ListObjects.Add()` from A1): Excel 16 guesses a header and makes $1:$6,
+  YCGrid guesses none and inserts Column1, Column2. Merging whole rows inside a list throws its data away first; no
+  rule for it could be read from one case, and nobody builds a table on that.
+- Where AutoFilter puts its header row over a list with a merged cell that reaches past the list's last column
+  (decided 2026-12-19, macro_diff seed 724): with D3:F3, D3:F4 or D3:F7 merged in A1:E6, Excel 16 filters from row 2
+  (`$A$2:$F$7` from A1), and from row 1 with D2:F3, D5:F6, D3:E4 or D3:D4 merged (19 layouts measured); YCGrid filters
+  from row 1 in all of them. No rule fits the 19, and a merge across a list's columns throws its values away first.
+- A data series whose start is a merged cell (decided 2026-12-19, macro_diff seed 725): with C2:D3 merged and 1 in it,
+  DataSeries over C2:D9 gives 2, 3, 4 in C4, C6, C8 in Excel 16, the merged cell's height taken as the step between
+  values; YCGrid refuses the merged cell the range cuts, as Excel 16 does for a series that starts beside one. A series
+  of merged blocks is a layout nobody computes on.
+- Subtotal's and AutoFilter's header guesses in two layouts no other case shares (decided 2026-12-19, macro_diff seed
+  725): Subtotal over C5:F7 filled with "x" under a column of formulas in E2:E4 takes row 5 as data in Excel 16 (as a
+  header without the formulas above); AutoFilter from an emptied A1 after A1 was copied over B2 and cut away filters
+  from row 2. Each changed with any one step taken out of its sequence.
 - A formula written over a whole column through a table (decided 2026-12-18, key_diff seed 15101: Ctrl+Enter over D:D,
   `Range("D:D").Formula`): Excel 16 turns every reference to the cells under the table in its columns into #REF!
   (=C7 and =SUM(A7:D7) under A1:D6, measured through keys and the object model), as if the rows the table grew by had

@@ -520,7 +520,16 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
         std::erase_if(M(sheet)->merges.mut(), [&](const Rect& m) { return std::find(set_aside.begin(), set_aside.end(), m) != set_aside.end(); });
       }
     }
-    if (!InsertCells(sheet, header_row, true)) return 0;
+    // the header row takes the formats of the list's first row under it, its conditional formats as rules of their own
+    // and no validation, not what stands above it (Excel 16, measured 2026-12-19, macro_diff seed 717: a rule on A1 is
+    // $A$1 and $A$2 after ListObjects.Add over A1:C4 without headers; bold and 0.00 on A2:C2 stay off a header in A3)
+    if (!InsertCells(sheet, header_row, true, 2)) return 0;
+    {
+      ClipData first = Copy(sheet, Rect{header_row.r0 + 1, header_row.c0, header_row.r0 + 1, header_row.c1});
+      first.carry_notes = true;     // a copy, whose rules are rules of their own...
+      first.src_sheet = UINT32_MAX;  // ... never joined to the rule they came from, though they make one line with it
+      Paste(sheet, header_row.r0, header_row.c0, first, PasteMode::Formats);
+    }
     if (below_empty) {
       const Rect moved_down{rect.r1 + 2, rect.c0, rect.r1 + 2, rect.c1};  // the empty row, a row down now
       if (!RefuseDeleteCells(sheet, moved_down, true)) DeleteCells(sheet, moved_down, true);
@@ -553,7 +562,7 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   SyncTableHeaders(sheet);
   // the table gets the sheet's AutoFilter when the sheet has none
   if (!S(sheet)->autofilter->on) SetAutoFilter(sheet, rect);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, rect, kSrcUser});
   wb_.dirty = true;
   return t.id;
@@ -742,7 +751,7 @@ bool Document::ResizeTable(uint32_t sheet, uint32_t id, const Rect& asked, std::
     }
   }
   FollowChartTableTies(chart_ties);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, old.Union(rect), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -933,7 +942,7 @@ bool Document::DeleteTable(uint32_t sheet, uint32_t id, bool keep_look) {
   if (const Sheet* s = S(sheet); s && TableOwnsSheetFilter(*s, copy)) ClearAutoFilter(sheet);
   auto& tables = M(sheet)->tables.mut();
   tables.erase(std::remove_if(tables.begin(), tables.end(), [&](const Table& x) { return x.id == id; }), tables.end());
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, copy.range, kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1087,7 +1096,7 @@ bool Document::UpdateTable(uint32_t sheet, uint32_t id, const std::function<void
   // the totals row's cells are written when it comes, not at every change of the table: a formula typed into it
   // (=MAX(C3:C6)) was cleared by Banded Rows
   if (after.totals && !before.totals) WriteTotalsRow(sheet, id);
-  RebuildAll();
+  RebuildForSheet(sheet);
   changes_.push_back(CellChange{sheet, before.range.Union(after.range), kSrcUser});
   wb_.dirty = true;
   return true;
@@ -1510,7 +1519,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           RegisterFormulaCell(sheet, w.r0, c, nid);
         }
       }
-      RebuildAll();
+      RebuildForSheet(sheet);
       changes_.push_back(CellChange{sheet, Rect{old.r0, old.c0, w.r0, old.c1}, kSrcUser});
       wb_.dirty = true;
       return;
@@ -1639,6 +1648,19 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
           ms->ShowStyle(r, c, st);
         }
       }
+      // a calculated column made by a formula typed into the table gives the new row its number format, over what the
+      // entry carried: 12.5% or 1 1/2 typed under =D$3's column is General (Excel 16, measured by keys 2026-12-19,
+      // key_diff seed 16401; Ctrl+Z of the growth gives the 0.00% back)
+      if (below) {
+        if (const Table* gt = TableById(sheet, id)) {
+          for (uint32_t c = std::max(add.c0, gt->range.c0); c <= add.c1 && c - gt->range.c0 < gt->columns.size(); ++c) {
+            const std::string code = gt->columns[c - gt->range.c0].data_format;
+            if (code.empty()) continue;
+            const uint32_t nf = code == "General" ? 0 : wb_.styles.mut().InternString(code);
+            ModifyStyle(sheet, Rect{add.r0, c, add.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+          }
+        }
+      }
     }
     if (below) GrowRangesWithTable(sheet, old.r0, old.r1, nr.r1, old.c0, old.c1);
     if (below) {
@@ -1665,7 +1687,7 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
         }
       }
     }
-    RebuildAll();
+    RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     return;
   }
@@ -1862,11 +1884,19 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
   // the column takes the edited cell's number format with its formula (Excel 16, measured by keys 2026-12-12, finder
   // f17-31: =C3 typed into a 0% D4 left D2, D3, D5, D6 in General), General too: =1+2 typed into a General E5 beside
   // the table takes the 0% off E2 and leaves its italic (measured by keys 2026-12-17, key_diff seed 14501)
+  const uint32_t table_id = t->id;
   if (const Sheet* fs = S(sheet); fs && !ProtectionApplies(sheet)) {
     const uint32_t nf = wb_.styles->Get(fs->GetStyle(r, c)).numfmt;
     bool differs = false;
     for (uint32_t rr = d.r0; rr <= d.r1 && !differs; ++rr) differs = wb_.styles->Get(fs->GetStyle(rr, c)).numfmt != nf;
     if (differs) ModifyStyle(sheet, Rect{d.r0, c, d.r1, c}, [nf](model::Style& x) { x.numfmt = nf; });
+    // and keeps it for the rows the table grows by (TableColumn::data_format)
+    model::Style probe;
+    probe.numfmt = nf;
+    const std::string code = wb_.styles->NumberFormat(probe);
+    if (Table* mt = MutTable(sheet, table_id); mt && c >= mt->range.c0 && c - mt->range.c0 < mt->columns.size()) {
+      mt->columns[c - mt->range.c0].data_format = code;
+    }
   }
 }
 
@@ -1875,7 +1905,7 @@ void Document::FillCalculatedColumn(uint32_t sheet, uint32_t r, uint32_t c, bool
 namespace yc::engine {
 
 // ListRows.Add / ListRow.Delete / ListColumns.Add / ListColumn.Delete: cells inside the table move, the rest of the sheet doesn't
-bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
+bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos, bool as_grown) {
   if (RefuseReadOnly(sheet)) return false;  // read-only mode: nothing of the table changes (it changed half)
   const Table* t = TableById(sheet, id);
   if (!t) return false;
@@ -1913,6 +1943,27 @@ bool Document::TableInsertRow(uint32_t sheet, uint32_t id, int64_t pos) {
   } else if (t3 && at == t3->Data().r0) {
     FillCalculatedColumns(sheet, at, 1);  // at the first data row: the column's formula from the rows under it (Excel)
   }
+  // the row Tab adds in the last cell takes what each column's data rows share, and a calculated column's typed number
+  // format, as a row the table grows by; ListRows.Add's takes the row above's (Excel 16, measured by keys and through
+  // the object model 2026-12-19, key_diff seed 16501: 50% typed over D6's =B6*C6, then Tab, leaves D7 in General)
+  if (const Table* t4 = as_grown ? TableById(sheet, id) : nullptr; t4 && !ProtectionApplies(sheet) && at > t4->Data().r0) {
+    const uint32_t body0 = t4->Data().r0;
+    const Rect row{at, t4->range.c0, at, t4->range.c1};
+    NoteFormat(sheet, row);
+    Sheet* ms = M(sheet);
+    for (uint32_t c = row.c0; c <= row.c1; ++c) {
+      const uint32_t with = SharedColumnStyle(*ms, wb_.styles.mut(), c, body0, at - 1, 0);
+      if (ms->GetStyle(at, c) != with) ms->ShowStyle(at, c, with);
+    }
+    if (const Table* t5 = TableById(sheet, id)) {
+      for (uint32_t c = row.c0; c <= row.c1 && c - t5->range.c0 < t5->columns.size(); ++c) {
+        const std::string code = t5->columns[c - t5->range.c0].data_format;
+        if (code.empty()) continue;
+        const uint32_t nf = code == "General" ? 0 : wb_.styles.mut().InternString(code);
+        ModifyStyle(sheet, Rect::Cell(at, c), [nf](model::Style& x) { x.numfmt = nf; });
+      }
+    }
+  }
   return true;
 }
 
@@ -1936,7 +1987,7 @@ bool Document::TableDeleteRow(uint32_t sheet, uint32_t id, uint32_t index) {
       nr.r1 = nr.r0;
       MutTable(sheet, id)->range = nr;
       FollowTableFilter(sheet, id, old);
-      RebuildAll();
+      RebuildForSheet(sheet);
       changes_.push_back(CellChange{sheet, old, kSrcUser});
       wb_.dirty = true;
       return true;
@@ -1977,7 +2028,7 @@ bool Document::TableInsertColumn(uint32_t sheet, uint32_t id, int64_t pos) {
     m->columns.resize(moved.Cols());
     m->columns.insert(m->columns.begin(), model::TableColumn{});
     FollowTableFilter(sheet, id, moved);
-    RebuildAll();
+    RebuildForSheet(sheet);
     changes_.push_back(CellChange{sheet, nr, kSrcUser});
     wb_.dirty = true;
   } else {

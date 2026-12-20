@@ -257,6 +257,31 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   return a;
 }
 
+core::Rect FilterListAround(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
+  core::Rect a = ListRegion(styles, sh, r, c);
+  bool cut = false;
+  for (const model::Table& t : *sh.tables) {
+    if (t.range.Contains(r, c) || !t.range.Intersects(a)) continue;
+    if (t.range.c1 < c) a.c0 = std::max(a.c0, t.range.c1 + 1), cut = true;
+    else if (t.range.c0 > c) a.c1 = std::min(a.c1, t.range.c0 - 1), cut = true;
+  }
+  if (!cut || a.c0 > a.c1) return a;
+  // ... and its rows those its columns hold something in (D1:F6 beside a table A:C shifted a row down to row 7)
+  uint32_t r0 = UINT32_MAX, r1 = 0;
+  ForEachCellInTiles(sh.values, a, [&](uint32_t rr, uint32_t, const model::ValueTile& tile, uint32_t idx) {
+    if (tile.Occupied(idx)) r0 = std::min(r0, rr), r1 = std::max(r1, rr);
+  });
+  ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t, const model::MetaTile& tile, uint32_t idx) {
+    if (tile.formula[idx]) r0 = std::min(r0, rr), r1 = std::max(r1, rr);
+  });
+  for (const core::Rect& m : *sh.merges) {  // a merged cell that holds something, over all its rows (as in ListRegion)
+    if (m.IsCell() || !a.Intersects(m) || sh.IsEmptyCell(m.r0, m.c0)) continue;
+    r0 = std::min(r0, std::max(m.r0, a.r0)), r1 = std::max(r1, std::min(m.r1, a.r1));
+  }
+  if (r0 <= r1) a.r0 = std::min(r0, r), a.r1 = std::max(r1, r);
+  return a;
+}
+
 core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
   const core::Rect a = CurrentRegion(sh, r, c);
   // a blank cell with a fill or a border is part of the list, its row and column kept (Excel 16, measured 2026-12-05,
@@ -279,6 +304,13 @@ core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& sh, u
   ForEachCellInTiles(sh.meta, a, [&](uint32_t rr, uint32_t cc, const model::MetaTile& t, uint32_t i) {
     if (t.formula[i]) add(rr, cc);
   });
+  // a merged cell that holds something holds it over all its cells, as in CurrentRegion: C2:F3 merged over a list in
+  // A1:E6 makes Range("A1").AutoFilter's list A1:F6 from an emptied A1 (Excel 16, measured; macro_diff seed 715)
+  for (const core::Rect& m : *sh.merges) {
+    if (m.IsCell() || !a.Intersects(m) || sh.IsEmptyCell(m.r0, m.c0)) continue;
+    add(std::max(m.r0, a.r0), std::max(m.c0, a.c0));
+    add(std::min(m.r1, a.r1), std::min(m.c1, a.c1));
+  }
   return box.r0 == UINT32_MAX ? core::Rect::Cell(r, c) : box;
 }
 
@@ -469,7 +501,11 @@ bool UsedArea(const model::Sheet& s, core::Rect* out, bool records) {
       }
     }
   };
-  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) { tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); }); });
+  // (an emptied tile is skipped as the meta's are: a column filled down whole and cleared left one in each row band,
+  // 16 million empty cells read at every UsedRange)
+  s.values.ForEach([&](uint32_t tr, uint32_t tc, const model::ValueTile& t) {
+    if (t.count) tile(tr, tc, [&](uint32_t i) { return t.Occupied(i); });
+  });
   s.meta.ForEach([&](uint32_t tr, uint32_t tc, const model::MetaTile& t) {
     if (t.formula_count || t.style_count) tile(tr, tc, [&](uint32_t i) { return t.formula[i] != 0 || t.style[i] != 0; });
   });
@@ -486,6 +522,17 @@ bool UsedArea(const model::Sheet& s, core::Rect* out, bool records) {
   if (records && s.has_fill_record) add(s.fill_record);
   // rows of a height of their own (hidden ones too) are used, on a sheet without cells column A of them (Excel 16,
   // measured 2026-12-06: Rows("3:4").Hidden = True or .RowHeight = 30 on an empty sheet makes UsedRange A3:A4)
+  // a sheet without cells: its lines with a style of their own are used, rows in column A, columns in row 1 (Excel 16,
+  // measured 2026-12-20: Rows(8) bold makes UsedRange A8, Columns("F") F1; key_diff seed 17001 read none and Ctrl+End
+  // stayed on A1)
+  if (!any) {
+    if (const int64_t lr = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false); lr >= 0) {
+      add(core::Rect{std::min(s.row_styles->begin()->first, static_cast<uint32_t>(lr)), 0, static_cast<uint32_t>(lr), 0});
+    }
+    if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc >= 0) {
+      add(core::Rect{0, std::min(s.col_styles->begin()->first, static_cast<uint32_t>(lc)), 0, static_cast<uint32_t>(lc)});
+    }
+  }
   int64_t sized0 = -1, sized1 = -1;
   const bool sized = model::Sheet::SizedLines(*s.rows, s.row_limit, false, &sized0, &sized1);
   if (sized && !any) add(core::Rect{static_cast<uint32_t>(sized0), 0, static_cast<uint32_t>(sized1), 0});
@@ -517,16 +564,15 @@ bool SearchCorner(const model::Sheet& s, core::CellPos* out) {
 
 core::CellPos LastCell(const model::Sheet& s) {
   core::CellPos p{0, 0};
-  if (s.has_used) {
-    p = core::CellPos{s.used.r1, s.used.c1};
-    // and the lines with a style of their own, as the used range (`UsedArea`): 7 in A1 and column B underlined, then
-    // Ctrl+End goes to B1 (Excel 16, measured by keys 2026-12-08, key_diff seed 7956)
-    if (const int64_t lr = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false); lr > static_cast<int64_t>(p.row)) {
-      p.row = static_cast<uint32_t>(lr);
-    }
-    if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc > static_cast<int64_t>(p.col)) {
-      p.col = static_cast<uint32_t>(lc);
-    }
+  if (s.has_used) p = core::CellPos{s.used.r1, s.used.c1};
+  // and the lines with a style of their own, as the used range (`UsedArea`): 7 in A1 and column B underlined, then
+  // Ctrl+End goes to B1 (Excel 16, measured by keys 2026-12-08, key_diff seed 7956); on an empty sheet too: row 8
+  // struck through takes it to A8, column F to F1 (measured 2026-12-20, key_diff seed 17001)
+  if (const int64_t lr = model::Sheet::LastStyledLine(*s.row_styles, s.row_limit, false); lr > static_cast<int64_t>(p.row)) {
+    p.row = static_cast<uint32_t>(lr);
+  }
+  if (const int64_t lc = model::Sheet::LastStyledLine(*s.col_styles, s.col_limit, false); lc > static_cast<int64_t>(p.col)) {
+    p.col = static_cast<uint32_t>(lc);
   }
   // Ctrl+End and Ctrl+Shift+End go as far as the last hidden column, though the used range doesn't (Excel 16, measured
   // 2026-12-06 by keys, key_diff seed 7924: B2:E6 with G:H hidden, Ctrl+Shift+End from I10 selects H6:I10 and Ctrl+End

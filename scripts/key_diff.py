@@ -117,7 +117,17 @@ def sheet_tfilter(ws):  # the table filtered by Qty < 35 (its last two rows hidd
     ws.Range("A1:D6").AutoFilter(2, "<35")
 
 
-MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter}
+def sheet_audit(ws):  # formulas that read formulas, levels apart: Ctrl+Shift+[ joins the areas of every level
+    for addr, f in (("A1", "1"), ("A2", "1"), ("A3", "=A1+1"), ("C3", "5"), ("A4", "=SUM(A1:A3)"), ("B4", "=A4*2"),
+                    ("C4", "=B4+C3"), ("E3", "1"), ("E4", "1"), ("F4", "=E4"), ("G4", "=F4+E3"), ("H5", "3"),
+                    ("I5", "2"), ("H6", "=H5*1"), ("J6", "=H6+I5"), ("E8", "1"), ("F8", "=E8"), ("G8", "=F8"),
+                    ("H8", "=G8+E9"), ("E9", "2"), ("B10", "1"), ("B11", "=B10"), ("C11", "=B11"), ("C12", "=C11+B12"),
+                    ("B12", "4")):
+        ws.Range(addr).Formula = f
+
+
+MORE_SHEETS = {"protected": sheet_protected, "validated": sheet_validated, "dates": sheet_dates, "tfilter": sheet_tfilter,
+               "audit": sheet_audit}
 
 MOVES = {
     "Down": "Down", "Up": "Up", "Left": "Left", "Right": "Right", "c-Down": "c-Down", "c-Up": "c-Up", "c-Left": "c-Left",
@@ -146,7 +156,7 @@ EDITS = {
     "c-I": "c-I", "c-U": "c-U", "c-s-5": "c-s-5", "c-s-6": "c-s-6", "F2 c-Left": "F2 c-Left '3 Enter", "F2 c-s-Left": "F2 c-s-Left Delete '6 Enter",
     "F2 Left bs": "F2 Left Backspace Enter", "type 1e3": "'1e3 Enter", "type 50%": "'50% Enter", "type 1 1/2": "'1_1/2 Enter",
     "type ='x": "'' '007 Enter", "type TRUE": "'true Enter", "group rows": "s-Space a-s-Right", "ungroup rows": "s-Space a-s-Left",
-    "c-[": "c-[", "c-]": "c-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
+    "c-[": "c-[", "c-]": "c-]", "c-s-[": "c-s-[", "c-s-]": "c-s-]", "point c-Space": "'=sum( Left c-Space ') Enter", "point 2": "'=sum( Up ', Left ') Enter", "point F4 F4": "'= Up F4 F4 Enter",
     "type c-Enter =": "'=row() c-Enter", "type &": "'=a1&b1 Enter", "F2 c-Home": "F2 c-Home Delete Enter", "type 7 Up": "'7 Up", "type 7 Left": "'7 Left",
     "type 7 c-Down": "'7 c-Down", "type 7 Home": "'7 Home", "type 7 c-Home": "'7 c-Home", "type 7 s-Right": "'7 s-Right",
     }
@@ -172,7 +182,7 @@ for _a in ("2", "4", "7"):
 CLICKS |= {
     "corner": "M:corner:A1", "=sum click s-click": "'=sum( M:cell:B3 M:cell:D5:s ') Enter", "=sum click c-click": "'=sum( M:cell:B3 M:cell:D5:c ') Enter",
     "= click + click": "'= M:cell:B2 '+ M:cell:C3 Enter", "= click F4": "'= M:cell:B2 F4 Enter", "= click Down": "'= M:cell:B2 Down Enter",
-    "=sum click s-Down": "'=sum( M:cell:B2 s-Down s-Down ') Enter", "F2 = click": "F2 '+ M:cell:C3 Enter", "= click click": "'= M:cell:B2 M:cell:D4 Enter",
+    "=sum click s-Down": "'=sum( M:cell:B2 s-Down s-Down ') Enter", "F2 = click": "F2 '+ M:cell:C3 Enter", "F2 + Enter": "F2 '+ Enter", "type -3+": "'-3+ Enter", "type +1+": "'+1+ Enter", "type -1)": "'-1) Enter", "type +(1": "'+(1 Enter", "type -A1:": "'-A1: Enter", "type -1 2": "'-1_2 Enter", "type +2x3": "'+2x3 Enter", "type -B2*": "'-B2* Enter", "type =-3+": "'=-3+ Enter", "type -SUM(B2": "'-SUM(B2 Enter", "F2 = Up +1": "F2 End '= Up '+1 Enter", "F2 Up +1": "F2 Up '+1 Enter", "F2 = Up": "F2 End '= Up Enter", "F2 Down +1": "F2 Down '+1 Enter", "F2 = Up Up +1": "F2 '= Up Up '+1 Enter", "type a1&x": "'=a1&\"x\" Enter", "type x&a1": "'=\"x\"&a1 Enter", "type b1&a1": "'=b1&a1 Enter", "type concat": "'=concat(a1,b1) Enter", "type a1": "'=a1 Enter", "type a1&a2": "'=a1&a2 Enter", "type -a1&b1": "'=-a1&b1 Enter", "type text(a1)": "'=text(a1,\"0\") Enter", "type a1&b1&c1": "'=a1&b1&c1 Enter", "type a1&b1&d1": "'=a1&b1&d1 Enter", "type (a1&b1)": "'=(a1&b1) Enter", "type a1&b1+0": "'=a1&b1+0 Enter", "type sum(a1)&b1": "'=sum(a1)&b1 Enter", "type a1&a1": "'=a1&a1 Enter", "type a1*b1": "'=a1*b1 Enter", "type a1/b1": "'=a1/b1 Enter", "c-s-Quote x": "c-s-Quote 'x Enter", "c-Quote x": "c-Quote 'x Enter", "type tr": "'tr Enter", "type Trade": "'Trade Enter", "type fa": "'fa Enter", "type Fast": "'Fast Enter", "type FALSE": "'false Enter", "type ts": "'ts Enter", "type TRADE": "'TRADE Enter", "type trade": "'trade Enter", "type 5": "'5 Enter", "type TR": "'TR Enter", "F2 + click B3": "F2 '+ M:cell:B3 Enter", "= click click": "'= M:cell:B2 M:cell:D4 Enter",
     "= click Esc": "'= M:cell:B2 Escape", "=sum col s-col": "'=sum( M:col:B M:col:D:s ') Enter", "7 col D": "'7 M:col:D", "7 row 4": "'7 M:row:4",
     "dbl fill": "M:dblfill:", "dbl edge down": "M:dbledge:down", "dbl edge right": "M:dbledge:right", "dbl edge up": "M:dbledge:up", "dbl edge left": "M:dbledge:left",
     "s-dbl edge down": "M:dbledge:down:s", "s-dbl edge right": "M:dbledge:right:s",
@@ -204,8 +214,26 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         # what Formula AutoCorrect makes of a value typed after a closing parenthesis, or a parenthesis after a value
         "typo )5": "'=(1+2)5 Enter", "typo SUM()5": "'=SUM(1,2)5 Enter", "typo 2(": "'=2(3) Enter", "typo )(": "'=(1)(2) Enter",
         "typo )A1": "'=(2)A1 Enter", "typo A1(": "'=A1(2) Enter", "typo )2.5": "'=(2)2.5 Enter", "typo )_5": "'=(1+2)_5 Enter",
-        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter"}
-OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
+        "typo )5)": "'=SUM((1)5) Enter", "typo )-5": "'=(2)-5 Enter",
+        # a total above the cell AutoSum is pressed in (key_diff seed 15601: =SUM(D3:D5) in D3 of a filtered list)
+        "type =SUM(D3:D5)": "'=SUM(D3:D5) Enter", "type =SUM(D4:D5)": "'=SUM(D4:D5) Enter",
+        "type =SUM(B3:C3)": "'=SUM(B3:C3) Enter", "type =SUM(D2:D2)": "'=SUM(D2:D2) Enter",
+        "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
+        "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
+class _Ops(dict):
+    """The operations by name, and any text typed and ended with Enter as `type:<text>` (_ for a space, no comma):
+    a matrix of entries (typos Formula AutoCorrect fixes, key_diff seed 17101) needs no name of its own for each."""
+
+    def __contains__(self, op):
+        return super().__contains__(op) or (isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op)
+
+    def __missing__(self, op):
+        if isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op:
+            return f"'{op[5:]} Enter"
+        raise KeyError(op)
+
+
+OPS = _Ops({**MOVES, **EDITS, **CLICKS, **HAND})
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
 # "W" in an operation: a person's pause before the next key, past the engine's work on the one before: Ctrl+9 over

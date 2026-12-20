@@ -2310,6 +2310,12 @@ bool CellScreenCenter(const std::string& addr, ImVec2* out) {
   render::EnsureVisible(*sh, v, r.r0, r.c0);
   const ImRect rc = RangeScreenRect(*sh, v, Rect::Cell(r.r0, r.c0));
   *out = rc.GetCenter();
+  // a cell no scrolling shows (rows above the top of frozen panes) lies outside the cells: a person can't click it,
+  // and the click went wherever its place fell, on the title bar's close button once (chaos seed 10166)
+  if (!v.cells_rect.Contains(*out)) {
+    app::NoteKeyTrace("script: " + addr + " isn't shown, its click skipped");
+    return false;
+  }
   return true;
 }
 
@@ -3189,6 +3195,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
   }
   app::StartWatchdog(hwnd);  // a dump of every thread when the window stops responding, or on a crash
+  app::RemoveLeftDataViewFiles();
   app::ApplyCustomListSettings();
   {
     const app::Settings& cfg = app::Config();

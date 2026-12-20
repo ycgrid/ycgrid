@@ -10342,6 +10342,10 @@ class Range:
                 g = t["range"]
                 if g[0] <= self._a[0] <= g[2] and g[1] <= self._a[1] <= g[3]:
                     rng = Range._from(self._sheet, [tuple(g)])
+            # a blank cell with no list around it raises (Excel 16, measured 2026-12-19, macro_diff seed 717: A1 two
+            # columns left of a list, or on an empty sheet; A1 right beside it removes the list's subtotals)
+            if not self.Worksheet.Evaluate("COUNTA(" + rng.Address + ")"):
+                raise ApplicationDefinedError("RemoveSubtotal method of Range class failed: there is no list around the cell")
         _rq("range.removesubtotal", sheet=self._sheet, rect=list(rng._a))
         return True
 

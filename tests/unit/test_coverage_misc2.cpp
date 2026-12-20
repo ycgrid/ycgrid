@@ -945,6 +945,261 @@ TEST_CASE("An AutoFilter on whole rows ends at their data or their region, not a
   CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
 }
 
+TEST_CASE("key_diff seed 17101: a column inserted inside a filter's list leaves it at its own end until its rows are written") {
+  using yc::engine::AutoFilterExtent;
+  auto extent = [](yctest::Doc& t, uint32_t sh) { return AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range); };
+  auto made = [](yctest::Doc& t) {
+    const uint32_t sh = t.sheet();
+    for (int r = 0; r < 6; ++r)
+      for (int c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c + 1));
+    REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, 5, 3}));
+    t.Set("C7", "5");  // typed under A1:D6: the list is A1:D7
+    REQUIRE(AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range) == Rect{0, 0, 6, 3});
+    return sh;
+  };
+  {  // a column inserted at C: A1:E6, and 5 typed under it in C7 keeps it so; 5 in B3 takes row 7 in again
+    yctest::Doc t;
+    const uint32_t sh = made(t);
+    t.d.InsertCols(sh, 2, 1);
+    CHECK(extent(t, sh) == Rect{0, 0, 5, 4});
+    t.Set("C7", "5");
+    CHECK(extent(t, sh) == Rect{0, 0, 5, 4});
+    t.Set("B3", "5");
+    CHECK(extent(t, sh) == Rect{0, 0, 6, 4});
+  }
+  {  // at A the whole list moves with its rows (B1:E7), at E beside it nothing changes (A1:D7)
+    yctest::Doc t;
+    const uint32_t sh = made(t);
+    t.d.InsertCols(sh, 0, 1);
+    CHECK(extent(t, sh) == Rect{0, 1, 6, 4});
+    yctest::Doc u;
+    const uint32_t su = made(u);
+    u.d.InsertCols(su, 4, 1);
+    CHECK(extent(u, su) == Rect{0, 0, 6, 3});
+  }
+}
+
+TEST_CASE("key_diff seed 15901: a filter's list is read down from the end Excel keeps, so it shrinks when the rows under it are cleared") {
+  using yc::engine::AutoFilterExtent;
+  auto list = [](yctest::Doc& t, uint32_t first) {
+    for (const char* h : {"A1", "B1", "C1", "D1"}) t.Set(h, "h");
+    for (uint32_t r = first; r < first + 5; ++r)
+      for (uint32_t c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+  };
+  auto read = [](yctest::Doc& t) { return AutoFilterExtent(*t.d.S(t.sheet()), t.d.S(t.sheet())->autofilter->range); };
+  auto clear = [](yctest::Doc& t, const char* a1) { t.d.ClearContents(t.sheet(), yctest::Doc::Range(a1)); };
+  {  // rows 2:4 over a list in A5:D9 (Range("2:4").AutoFilter): A2:D9, A2:D4 once the list is cleared, A2:D5 with A5 typed
+    yctest::Doc t;
+    list(t, 4);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{1, 0, 3, yc::core::kMaxCols - 1}));
+    CHECK(read(t) == Rect{1, 0, 8, 3});
+    clear(t, "A5:D9");
+    CHECK(read(t) == Rect{1, 0, 3, 3});
+    t.Set("A5", "x");
+    CHECK(read(t) == Rect{1, 0, 4, 3});
+    clear(t, "A5");
+    t.d.ApplyAutoFilter(t.sheet());  // filtered again: the list it keeps is the one read
+    CHECK(t.d.S(t.sheet())->autofilter->range == Rect{1, 0, 3, 3});
+  }
+  {  // the filter key over rows 2:4 gives its extent and the rows selected: row 7 cleared ends the list at row 6
+    yctest::Doc t;
+    list(t, 4);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{1, 0, 8, 3}, true, 3));
+    CHECK(read(t) == Rect{1, 0, 8, 3});
+    clear(t, "A7:D7");
+    CHECK(read(t) == Rect{1, 0, 5, 3});
+    clear(t, "A5:A9");  // (a row with B:D left in it goes on)
+    CHECK(read(t) == Rect{1, 0, 5, 3});
+  }
+  {  // A1:D3 over A1:D6 reads A1:D6 and A1:D3 once row 4 is cleared; the list from A1 keeps its end
+    yctest::Doc t;
+    list(t, 1);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, 2, 3}));
+    CHECK(read(t) == Rect{0, 0, 5, 3});
+    clear(t, "A3:D3");  // (inside what it keeps: row 4 still goes on from it)
+    CHECK(read(t) == Rect{0, 0, 5, 3});
+    clear(t, "A4:D4");
+    CHECK(read(t) == Rect{0, 0, 2, 3});
+    yctest::Doc u;
+    list(u, 1);
+    REQUIRE(u.d.SetAutoFilter(u.sheet(), Rect{0, 0, 5, 3}));
+    clear(u, "A2:D6");
+    CHECK(read(u) == Rect{0, 0, 5, 3});
+    u.Set("A7", "x");
+    CHECK(read(u) == Rect{0, 0, 6, 3});
+    clear(u, "A7");
+    CHECK(read(u) == Rect{0, 0, 5, 3});
+  }
+  {  // the end it keeps moves with rows inserted above it and is saved with the workbook
+    yctest::Doc t;
+    list(t, 4);
+    REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{1, 0, 3, yc::core::kMaxCols - 1}));
+    t.d.InsertRows(t.sheet(), 2, 1);
+    CHECK(t.d.S(t.sheet())->autofilter->base_end == 4);
+    clear(t, "A6:D10");
+    CHECK(read(t) == Rect{1, 0, 4, 3});
+  }
+}
+
+TEST_CASE("macro_diff seed 717: a table made without headers gives its header row the formats of the row under it, its rules as rules of their own") {
+  auto make = [](yctest::Doc& t, const Rect& fmt, const Rect& table) {
+    for (uint32_t r = 0; r < 6; ++r)
+      for (uint32_t c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+    t.d.ModifyStyle(t.sheet(), fmt, [](yc::model::Style& s) { s.bold = true; });
+    yc::model::CfRule cf;
+    cf.type = yc::model::CfType::Expression;
+    cf.formula1 = "=A1>2";
+    cf.ranges = {fmt};
+    t.d.AddCondFormat(t.sheet(), cf);
+    yc::model::DvRule dv;
+    dv.type = yc::model::DvType::WholeNumber;
+    dv.formula1 = "1";
+    dv.formula2 = "9";
+    t.d.SetValidation(t.sheet(), fmt, dv);
+    REQUIRE(t.d.AddTable(t.sheet(), table, false, "TableStyleMedium2") != 0);
+  };
+  auto bold = [](yctest::Doc& t, const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col)).bold;
+  };
+  {  // A1:C4 formatted, the table over A1:C4: the header A1:C1 is bold, its rule $A$1:$C$1 apart from $A$2:$C$5, no validation
+    yctest::Doc t;
+    make(t, Rect{0, 0, 3, 2}, Rect{0, 0, 3, 2});
+    CHECK(bold(t, "A1"));
+    CHECK(bold(t, "C1"));
+    CHECK_FALSE(bold(t, "D1"));
+    const auto& rules = *t.d.S(t.sheet())->cond_formats;
+    REQUIRE(rules.size() == 2);
+    std::vector<Rect> got;
+    for (const auto& r : rules) got.insert(got.end(), r.ranges.begin(), r.ranges.end());
+    CHECK(std::count(got.begin(), got.end(), Rect{0, 0, 0, 2}) == 1);
+    CHECK(std::count(got.begin(), got.end(), Rect{1, 0, 4, 2}) == 1);
+    for (const auto& r : rules) {
+      if (r.ranges.front() == Rect{0, 0, 0, 2}) CHECK(r.formula1 == "=A1>2");  // (written for its own first cell)
+    }
+    for (const auto& v : *t.d.S(t.sheet())->validations) {
+      for (const Rect& x : v.ranges) CHECK_FALSE(x.Intersects(Rect{0, 0, 0, 2}));
+    }
+  }
+  {  // A2:C2 formatted above a table over A3:C6: the header in row 3 takes row 3's plain look, not row 2's
+    yctest::Doc t;
+    make(t, Rect{1, 0, 1, 2}, Rect{2, 0, 5, 2});
+    CHECK(bold(t, "A2"));
+    CHECK_FALSE(bold(t, "A3"));
+    REQUIRE(t.d.S(t.sheet())->cond_formats->size() == 1);
+    CHECK(t.d.S(t.sheet())->cond_formats->front().ranges == std::vector<Rect>{Rect{1, 0, 1, 2}});
+  }
+}
+
+TEST_CASE("macro_diff seed 717: a filter from a merged whole column goes as far as the used range") {
+  yctest::Doc t;
+  for (uint32_t r = 0; r < 6; ++r)
+    for (uint32_t c = 0; c < 5; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+  REQUIRE(t.d.Merge(t.sheet(), Rect{0, 0, t.d.S(t.sheet())->row_limit - 1, 0}));
+  // (the region of A1 is A:E, the merged cell holding a value all the way down)
+  REQUIRE(t.d.SetAutoFilter(t.sheet(), Rect{0, 0, t.d.S(t.sheet())->row_limit - 1, 4}));
+  CHECK(t.d.S(t.sheet())->autofilter->range == Rect{0, 0, 5, 4});
+}
+
+TEST_CASE("key_diff seed 16001: rows and columns a person inserts beside a list keep records, so Ctrl+End reaches them") {
+  using yc::engine::LastCell;
+  auto list = [](yctest::Doc& t) {
+    for (uint32_t r = 0; r < 6; ++r)
+      for (uint32_t c = 0; c < 4; ++c) t.Set(yc::core::CellA1(r, c).c_str(), std::to_string(r * 10 + c));
+  };
+  auto corner = [](yctest::Doc& t) {
+    const auto p = LastCell(*t.d.S(t.sheet()));
+    return yc::core::CellA1(p.row, p.col);
+  };
+  {  // row 7 under A1:D6: D7, the cells under A6:D6 showing what they showed
+    yctest::Doc t;
+    list(t);
+    t.d.InsertRows(t.sheet(), 6, 1);
+    CHECK(corner(t) == "D6");  // (the object model's Rows(7).Insert: no records)
+    t.d.RecordInsertedLines(t.sheet(), true, 6, 1);
+    CHECK(corner(t) == "D7");
+    CHECK(t.d.S(t.sheet())->GetOwnStyle(6, 3) == yc::model::kStyleOwnNormal);
+    CHECK(t.d.S(t.sheet())->GetOwnStyle(6, 4) == 0);
+  }
+  {  // column E beside it: E6; two rows: D8
+    yctest::Doc t;
+    list(t);
+    t.d.InsertCols(t.sheet(), 4, 1);
+    t.d.RecordInsertedLines(t.sheet(), false, 4, 1);
+    CHECK(corner(t) == "E6");
+    t.d.InsertRows(t.sheet(), 6, 2);
+    t.d.RecordInsertedLines(t.sheet(), true, 6, 2);
+    CHECK(corner(t) == "E8");
+  }
+  {  // a row farther down (row 8): no record; under a bold column, the record is the column's look
+    yctest::Doc t;
+    list(t);
+    t.d.InsertRows(t.sheet(), 7, 1);
+    t.d.RecordInsertedLines(t.sheet(), true, 7, 1);
+    CHECK(corner(t) == "D6");
+    t.d.ModifyStyle(t.sheet(), Rect{0, 1, t.d.S(t.sheet())->row_limit - 1, 1}, [](yc::model::Style& s) { s.bold = true; });
+    t.d.InsertRows(t.sheet(), 6, 1);
+    t.d.RecordInsertedLines(t.sheet(), true, 6, 1);
+    const uint32_t id = t.d.S(t.sheet())->GetOwnStyle(6, 1);
+    CHECK(id != 0);
+    CHECK(t.d.wb().styles->Get(id).bold);
+  }
+  {  // a million rows under a full row: only the last of them takes records, at once
+    yctest::Doc t;
+    for (uint32_t c = 0; c < 2000; ++c) t.d.SetInput(t.sheet(), 0, c, "1");
+    const uint32_t n = t.d.S(t.sheet())->row_limit - 2;
+    t.d.InsertRows(t.sheet(), 1, n);
+    t.d.RecordInsertedLines(t.sheet(), true, 1, n);
+    CHECK(LastCell(*t.d.S(t.sheet())).row == n);
+    CHECK(t.d.S(t.sheet())->GetOwnStyle(1, 0) == 0);
+  }
+}
+
+TEST_CASE("key_diff seed 16001: a typed & shows the format its operands share, Range.Formula's none") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Name");
+  t.Set("B1", "Qty");
+  t.Set("C1", "0.5");
+  t.Set("D1", "Total");
+  const uint32_t nf = t.d.wb_mut().styles.mut().InternString("0%");
+  t.d.ModifyStyle(sh, yctest::Doc::Range("A1:C1"), [nf](yc::model::Style& s) { s.numfmt = nf; });
+  auto fmt = [&](const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->NumberFormat(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(p.row, p.col)));
+  };
+  const std::pair<const char*, const char*> typed[] = {
+      {"=A1&B1", "0%"}, {"=(A1&B1)", "0%"}, {"=A1&B1&C1", "0%"}, {"=SUM(C1)&B1", "0%"}, {"=A1&A1", "0%"},
+      {"=A1&B1&D1", "General"}, {"=A1&\"x\"", "General"}, {"=-A1&B1", "General"}, {"=A1&B1+0", "General"}, {"=A1*B1", "General"},
+      {"=A1&D1", "General"}};
+  uint32_t row = 9;
+  for (const auto& [f, want] : typed) {
+    const std::string cell = "F" + std::to_string(++row);
+    t.Set(cell.c_str(), f);
+    INFO(f);
+    CHECK(fmt(cell.c_str()) == want);
+  }
+  REQUIRE(t.d.SetInput(sh, 30, 6, "=A1&B1", nullptr, yc::engine::kSrcPython));  // (Range.Formula)
+  CHECK(fmt("G31") == "General");
+}
+
+TEST_CASE("key_diff seed 16201: Fill Right over a dynamic array's column keeps its spill and copies its anchor") {
+  // Ctrl+R over F1:G3 right of =SEQUENCE(3) in F1: G1 is =SEQUENCE(3) and spills, F1:F3 stay its spill (Excel 16,
+  // measured by keys 2026-12-19); the line counted as changed took F2:F3 out of the spill and F1 showed #SPILL!
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("F1", "=SEQUENCE(3)");
+  t.d.TakeChanges();
+  t.d.FillRight(sh, yctest::Doc::Range("F1:G3"));
+  t.d.Recalc();
+  CHECK(t.T("F1") == "1");
+  CHECK(t.T("F3") == "3");
+  CHECK(t.F("G1") == "=SEQUENCE(3)");
+  CHECK(t.T("G3") == "3");
+  REQUIRE(t.d.S(sh)->spills->size() == 2);
+  for (const auto& [k, sp] : *t.d.S(sh)->spills) CHECK(sp.rect.Rows() == 3);
+}
+
 TEST_CASE("feature walks f9-33, f5-8: Ctrl+arrow and End stop at a table's edge and on an empty totals cell (Excel 16, measured 2026-12-10)") {
   using yc::engine::CtrlJump;
   yctest::Doc t;
@@ -998,4 +1253,207 @@ TEST_CASE("finder f18-10: Go To Special joins neighbouring rules' cells into one
   t.d.SetValidation(sh, yctest::Doc::Range("H2:H5"), dv);
   const auto got = yc::engine::SpecialCells(*t.d.S(sh), yctest::Doc::Range("A1:J9"), yc::engine::Special::AllValidation);
   CHECK(got == std::vector<Rect>{yctest::Doc::Range("G2:H5")});
+}
+
+TEST_CASE("An AutoFilter beside a table takes the list without the table's columns (macro_diff seed 713)") {
+  // Excel 16, measured 2026-12-18: A3 beside a table in C1:D6 filters A1:B6; F5 right of a table in A1:C5 whose old
+  // rows stand in A6:C7 filters D1:F6, neither over the table nor down its columns
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][5] = {{"h1", "h2", "h3", "h4", ""}, {"b", "3", "1.5", "x", "=B2*2"}, {"a", "1", "2.5", "", "=B3*2"},
+                            {"c", "2", "", "y", "=B4*2"}, {"a", "5", "4.5", "z", "=B5*2"}, {"d", "4", "5.5", "x", "=B6*2"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) t.d.SetInput(sh, r, c, grid[r][c]);
+    }
+  }
+  REQUIRE(t.d.AddTable(sh, Rect{0, 2, 5, 3}, true, "TableStyleMedium2"));
+  CHECK(yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), 2, 0) == Rect{0, 0, 5, 1});
+  yctest::Doc u;
+  const uint32_t su = u.sheet();
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) u.d.SetInput(su, r, c, grid[r][c]);
+    }
+  }
+  u.Set("A7", "q");  // a row of the list's left neighbour under the table
+  u.Set("C7", "5.5");
+  u.Set("F5", "=1");
+  REQUIRE(u.d.AddTable(su, Rect{0, 0, 4, 2}, true, "TableStyleMedium2"));
+  const Rect list = yc::engine::FilterListAround(*u.d.wb().styles, *u.d.S(su), 4, 5);
+  CHECK(list == Rect{0, 3, 5, 5});
+  CHECK(yc::engine::AutoFilterExtent(*u.d.S(su), list) == Rect{0, 3, 5, 5});
+}
+
+TEST_CASE("A list around an emptied cell keeps the merged cells it holds whole (macro_diff seed 715)") {
+  // Excel 16, measured 2026-12-18: C2:F3 merged over a list in A1:E6, A1 emptied: Range("A1").AutoFilter filters A1:F6,
+  // the merged cell's value in C2 holding F2:F3 too; the list was cut to E, the last column a cell of its own held
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][5] = {{"h1", "h2", "h3", "h4", ""}, {"b", "3", "1.5", "x", "=B2*2"}, {"a", "1", "2.5", "", "=B3*2"},
+                            {"c", "2", "", "y", "=B4*2"}, {"a", "5", "4.5", "z", "=B5*2"}, {"d", "4", "5.5", "x", "=B6*2"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 5; ++c) {
+      if (*grid[r][c]) t.d.SetInput(sh, r, c, grid[r][c]);
+    }
+  }
+  REQUIRE(t.d.Merge(sh, yctest::Doc::Range("C2:F3")));
+  t.d.ClearContents(sh, yctest::Doc::Range("A1"));
+  CHECK(yc::engine::ListRegion(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
+  CHECK(yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), 0, 0) == yctest::Doc::Range("A1:F6"));
+}
+
+TEST_CASE("key_diff seed 16401: a row a table grows by takes the number format its calculated column was typed with") {
+  // Excel 16 (measured by keys 2026-12-19): =D$3 typed into General D4 of a table makes D a calculated column, and
+  // 12.5% or 1 1/2 typed under the table then is General; typed in a 0% D4, 7 under it is 0%. A table made over formulas
+  // already there keeps what is typed under it (12.5% is 0.00%)
+  auto numfmt = [](yctest::Doc& t, const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->NumberFormat(t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col)));
+  };
+  auto table = [](yctest::Doc& t, bool formulas) {
+    const char* rows[] = {"Name", "Qty", "Price", "Total"};
+    for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), rows[c]);
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "x" + std::to_string(r));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r * 10));
+      t.Set(("C" + std::to_string(r)).c_str(), "2");
+      if (formulas) t.Set(("D" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*C" + std::to_string(r));
+    }
+    std::string err;
+    REQUIRE(t.d.AddTable(t.sheet(), yc::core::Rect{0, 0, 5, 3}, true, "TableStyleMedium2", &err) != 0);
+  };
+  // typed as a person types: the entry, then the table's growth as a step of its own (sheet_actions' CommitEdit)
+  auto typed = [](yctest::Doc& t, const char* a1, const std::string& text) {
+    const auto p = yctest::Doc::P(a1);
+    t.d.defer_table_growth = true;
+    t.d.Begin("e");
+    REQUIRE(t.d.SetInput(t.sheet(), p.row, p.col, text));
+    t.d.Commit();
+    t.d.defer_table_growth = false;
+    t.d.Begin("g");
+    t.d.GrowDeferredTables();
+    t.d.Commit();
+    t.d.Recalc();
+  };
+  {
+    yctest::Doc t;
+    table(t, true);
+    t.Set("D4", "=D$3");
+    CHECK(t.F("D2") == "=D$3");
+    typed(t, "D7", "12.5%");
+    CHECK(t.d.S(t.sheet())->tables->front().range.r1 == 6);
+    CHECK(t.V("D7").AsDouble() == 0.125);
+    CHECK(numfmt(t, "D7") == "General");
+    typed(t, "D8", "1 1/2");
+    CHECK(numfmt(t, "D8") == "General");
+    // kept through a save and an open
+    auto back = yc::io::LoadYcgFromBytes(yc::io::SaveYcgToBytes(t.d.wb(), {}));
+    REQUIRE(back.ok);
+    CHECK(back.wb.sheets[0]->tables->front().columns[3].data_format == "General");
+  }
+  {
+    yctest::Doc t;
+    table(t, true);
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("D4"), [&](yc::model::Style& x) { x.numfmt = t.d.wb_mut().styles.mut().InternString("0%"); });
+    t.Set("D4", "=D$3");
+    CHECK(numfmt(t, "D2") == "0%");
+    typed(t, "D7", "7");
+    CHECK(t.V("D7").AsDouble() == 7);
+    CHECK(numfmt(t, "D7") == "0%");
+  }
+  {
+    yctest::Doc t;
+    table(t, true);
+    typed(t, "D7", "12.5%");
+    CHECK(numfmt(t, "D7") == "0.00%");
+  }
+}
+
+TEST_CASE("key_diff seed 16501: the row Tab adds in a table's last cell takes what each column's rows share") {
+  // Excel 16 (measured by keys and through the object model 2026-12-19): 0% on D6 alone, Tab in the last cell, and D7 is
+  // General; bold B2:B6 make B7 bold. ListRows.Add takes the row above's (D7 0%, B7 bold from B6 alone)
+  auto make = [](yctest::Doc& t) {
+    t.Set("A1", "Name");
+    t.Set("B1", "Qty");
+    t.Set("C1", "Total");
+    for (int r = 2; r <= 6; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), "x");
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+      t.Set(("C" + std::to_string(r)).c_str(), "=B" + std::to_string(r) + "*2");
+    }
+    std::string err;
+    const uint32_t id = t.d.AddTable(t.sheet(), yc::core::Rect{0, 0, 5, 2}, true, "TableStyleMedium2", &err);
+    REQUIRE(id != 0);
+    const uint32_t pct = t.d.wb_mut().styles.mut().InternString("0%");
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("C6"), [pct](yc::model::Style& x) { x.numfmt = pct; });
+    t.d.ModifyStyle(t.sheet(), yctest::Doc::Range("B2:B6"), [](yc::model::Style& x) { x.bold = true; });
+    return id;
+  };
+  auto style = [](yctest::Doc& t, const char* a1) {
+    const auto p = yctest::Doc::P(a1);
+    return t.d.wb().styles->Get(t.d.S(t.sheet())->GetStyle(p.row, p.col));
+  };
+  {
+    yctest::Doc t;
+    const uint32_t id = make(t);
+    REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1, true));
+    CHECK(t.F("C7") == "=B7*2");
+    CHECK(t.d.wb().styles->NumberFormat(style(t, "C7")) == "General");
+    CHECK(style(t, "B7").bold);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t id = make(t);
+    REQUIRE(t.d.TableInsertRow(t.sheet(), id, -1));
+    CHECK(t.d.wb().styles->NumberFormat(style(t, "C7")) == "0%");
+    CHECK(style(t, "B7").bold);
+  }
+}
+
+TEST_CASE("key_diff seed 17201: columns inserted at A take the look of a run of columns to the sheet's edge") {
+  const uint32_t last = yc::core::kMaxCols - 1;
+  auto bold_col = [](yctest::Doc& t, uint32_t c) {
+    const auto& st = t.d.S(t.sheet())->col_styles;
+    const auto it = st->find(c);
+    return it != st->end() && t.d.wb().styles->Get(it->second).bold;
+  };
+  {  // G:XFD hidden: a column inserted at A is hidden, three at A all three, one at B none
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideCols(sh, 6, last, true);
+    t.d.InsertCols(sh, 0, 1);
+    CHECK(t.d.S(sh)->cols->IsHidden(0));
+    CHECK_FALSE(t.d.S(sh)->cols->IsHidden(1));
+    CHECK(t.d.S(sh)->cols->IsHidden(7));
+    t.d.InsertCols(sh, 1, 1);
+    CHECK_FALSE(t.d.S(sh)->cols->IsHidden(1));
+    yctest::Doc u;
+    u.d.HideCols(u.sheet(), 6, last, true);
+    u.d.InsertCols(u.sheet(), 0, 3);
+    for (uint32_t c = 0; c < 3; ++c) CHECK(u.d.S(u.sheet())->cols->IsHidden(c));
+    CHECK_FALSE(u.d.S(u.sheet())->cols->IsHidden(3));
+  }
+  {  // XFC:XFD hidden, or XFC alone: a run no longer than the columns before it gives nothing
+    yctest::Doc t;
+    t.d.HideCols(t.sheet(), last - 1, last, true);
+    t.d.InsertCols(t.sheet(), 0, 1);
+    CHECK_FALSE(t.d.S(t.sheet())->cols->IsHidden(0));
+  }
+  {  // G:XFD bold: the new A is bold; XFD bold alone gives nothing
+    yctest::Doc t;
+    t.d.ModifyStyle(t.sheet(), Rect{0, 6, t.d.S(t.sheet())->row_limit - 1, last}, [](yc::model::Style& s) { s.bold = true; });
+    t.d.InsertCols(t.sheet(), 0, 1);
+    CHECK(bold_col(t, 0));
+    yctest::Doc u;
+    u.d.ModifyStyle(u.sheet(), Rect{0, last, u.d.S(u.sheet())->row_limit - 1, last}, [](yc::model::Style& s) { s.bold = true; });
+    u.d.InsertCols(u.sheet(), 0, 1);
+    CHECK_FALSE(bold_col(u, 0));
+  }
+  {  // rows 9:1048576 hidden: a row inserted at 1 isn't (rows aren't columns, measured)
+    yctest::Doc t;
+    t.d.HideRows(t.sheet(), 8, t.d.S(t.sheet())->row_limit - 1, true);
+    t.d.InsertRows(t.sheet(), 0, 1);
+    CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(0));
+  }
 }

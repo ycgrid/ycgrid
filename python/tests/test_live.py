@@ -2316,9 +2316,42 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
         finally:
             proc.kill()
 
+    def test_blanks_to_the_sheet_end_fill_only_under_a_number_and_an_edited_area_stays_selected(self):
+        # Excel 16, measured by keys 2026-12-20 (key_diff seed 17101): B8:B1048576 under a blank B7 edits B8 and writes
+        # nothing, B7:B1048576 under B6's number takes the proposal in every cell, and A7 of A7:A9,F2 is edited with A7:A9
+        # still selected (YCGrid wrote a million formulas, and kept only A7)
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
+            ws = excel.ActiveSheet
+            ws.Range("A1:D6").Value = [["Name", "Qty", "Price", "Total"]] + [[n, q, p, q * p] for n, q, p in
+                                                                             [("AAPL", 10, 1.5), ("MSFT", 20, 2.25), ("TSMC", 30, 3), ("NVDA", 40, 4.75), ("AMZN", 50, 5)]]
+            inp("g:B8|w:2|k:c-s-DownArrow|w:3|k:a-Equal|w:4")
+            st = ui.state()
+            self.assertEqual((st.get("edit") or {}).get("cell"), "B8")
+            self.assertEqual(st["selection"], "B8:B1048576")
+            inp("k:Escape|w:3")
+            self.assertEqual(ws.Range("B9").Formula, "")
+            inp("g:B7|w:2|k:c-s-DownArrow|w:3|k:a-Equal|w:4")
+            self.assertEqual(ws.Range("B7").Formula, "=SUM(B2:B6)")
+            self.assertEqual(ws.Range("B8").Formula, "=SUM(B3:B7)")
+            inp("k:c-Z|w:3|g:A7:A9,F2|w:2|k:a-Equal|w:4")
+            st = ui.state()
+            self.assertEqual((st.get("edit") or {}).get("cell"), "A7")
+            self.assertEqual(st["selection"], "A7:A9")
+            inp("k:Escape|w:3")
+        finally:
+            proc.kill()
+
     def test_an_empty_formatted_column_to_the_sheet_end_writes_totals_as_far_as_the_data(self):
         # basics seq417545: a number format over XFD4:XFD1048576 made the used range reach the sheet's end, and AutoSum
-        # over that empty column wrote a total in each of its million rows (18 s); formats aren't values
+        # over that empty column took 18 s; formats aren't values. Excel 16 writes a row total in every row of an empty
+        # block to the sheet's end when the numbers beside it are in view (F4:F1048576 beside A1:C6: =SUM(A4:E4) down to
+        # row 1048576, measured 2026-12-20); from XFD it edits the active cell, since it looks for numbers only in the
+        # cells its window shows (kept on purpose: docs/excel-parity-backlog.md)
         from yc import excel
 
         proc = yc.launch(hidden=True, exe=EXE, lang="en")
@@ -2327,12 +2360,13 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
             inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
             ws = excel.ActiveSheet
             ws.Range("A1:C6").Value = [[r * 10 + c for c in range(1, 4)] for r in range(1, 7)]
-            ws.Range("XFD4:XFD1048576").NumberFormat = "#,##0.00"
+            ws.Range("F4:F1048576").NumberFormat = "#,##0.00"
             t0 = time.time()
-            inp("g:XFD4:XFD1048576|w:2|k:a-Equal|w:3")
+            inp("g:F4:F1048576|w:2|k:a-Equal|w:3")
             self.assertLess(time.time() - t0, 8)
-            # as without the format: the totals stop past the data, not at the sheet's end
-            self.assertEqual(ws.Range("XFD100").Formula, "")
+            self.assertEqual(ws.Range("F4").Formula, "=SUM(A4:E4)")
+            self.assertEqual(ws.Range("F100").Formula, "=SUM(A100:E100)")
+            self.assertEqual(ws.Range("F1048576").Formula, "=SUM(A1048576:E1048576)")
         finally:
             proc.kill()
 
@@ -2455,6 +2489,32 @@ class PasteOffSheetTest(unittest.TestCase):
             self.assertEqual(ws.UsedRange.Address, "$B$5:$C$6")
             ws.Range("B5:XFD6").Copy(ws.Range("A8"))  # fits from column A
             self.assertEqual(ws.Range("B9").Value, 2)
+        finally:
+            proc.kill()
+
+
+class HiddenCellClickTest(unittest.TestCase):
+    """A scripted click on a cell no scrolling shows (rows above the top of frozen panes) is skipped and noted: its place
+    worked out above the cells fell on the title bar's close button, and a chaos round's click on F2 closed YCGrid
+    (chaos seed 10166)."""
+
+    def test_a_click_on_a_cell_frozen_panes_keep_out_of_view(self):
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
+            w = excel.ActiveWindow
+            w.ScrollRow = 16
+            excel.ActiveSheet.Range("C25").Select()
+            w.FreezePanes = True
+            inp("A:XFA2|w:3")    # the far right of a row above the panes: where the close button is
+            self.assertIsNone(proc.poll())
+            self.assertEqual(ui.state()["active_cell"], "C25")
+            self.assertTrue(any("XFA2 isn't shown" in t for t in ui.state()["key_trace"]), ui.state()["key_trace"][-5:])
+            inp("A:B20|w:3")     # a cell the panes show is clicked as before
+            self.assertEqual(ui.state()["active_cell"], "B20")
         finally:
             proc.kill()
 
@@ -3161,6 +3221,185 @@ class ColumnFilesLiveTest(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(b"\x93NUMPY\x01\x00" + len(h).to_bytes(2, "little") + h + data)
         return path
+
+    def test_a_dataframe_view_leaves_no_files_and_those_a_crash_left_go_at_the_next_start(self):
+        # agent report 2026-12-20: 50 million rows left 1.3 GB in the temporary folder at every view(DataFrame), kept
+        # after the window closed. Its files go once YCGrid has read them, a folder a crash left goes when YCGrid
+        # starts next, and save_columns' folders (the caller's files) stay
+        from yc import data
+
+        tmp = tempfile.gettempdir()
+
+        def views():
+            return {n for n in os.listdir(tmp) if n.startswith("ycview_")}
+
+        before = views()
+        v = data.view({"px": [1.5, 2.5, 3.5], "side": ["B", "S", "B"]}, title="df")
+        try:
+            self.assertEqual(v.state()["rows"], 3)
+            self.assertEqual(v.filter("px", ">2"), 2)
+        finally:
+            v.close()
+        self.assertEqual(views(), before)
+        left = os.path.join(tmp, "ycview_999998_left")  # no process has that id (Windows' ids are multiples of 4)
+        alive = os.path.join(tmp, f"ycview_{os.getpid()}_live")  # a process still running: still in use
+        mine = data.save_columns({"px": [1.0]})  # yccols_...: the caller's
+        for d in (left, alive):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "000_px.npy"), "wb") as f:
+                f.write(b"x")
+        p = None
+        try:
+            p = yc.launch(hidden=True, exe=EXE, lang="en")
+            self.assertFalse(os.path.exists(left))
+            self.assertTrue(os.path.exists(os.path.join(alive, "000_px.npy")))
+            self.assertTrue(os.path.exists(mine["px"]))
+        finally:
+            if p is not None:
+                p.terminate()
+                p.wait(10)
+            yc.connect(target=self.proc.pid)
+            shutil.rmtree(left, ignore_errors=True)
+            shutil.rmtree(alive, ignore_errors=True)
+            shutil.rmtree(os.path.dirname(mine["px"]), ignore_errors=True)
+
+    def test_dates_show_the_time_they_hold_to_the_fraction_their_column_needs(self):
+        # a tick's milliseconds were lost (whole seconds only, the date read as a double), and a naive datetime64 was
+        # shown in local time (08:45 as 16:45 in Taipei) while To Sheet and yc.plot showed 08:45 (agent report 2026-12-20)
+        import numpy as np
+
+        from yc import data
+
+        ms = np.array(["2026-01-02T08:45:00.124", "2026-01-02T08:45:00.123", "NaT"], dtype="datetime64[ns]")
+        ns = np.array(["2026-01-02T08:45:00.000000002", "2026-01-02T08:45:00.000000001", "2026-01-02T08:45:00.000000003"], dtype="datetime64[ns]")
+        whole = np.array(["2026-01-02T08:45:00", "1969-12-31T23:59:59", "2026-01-02T09:00:00"], dtype="datetime64[s]")
+        v = data.view({"ms": ms, "ns": ns, "s": whole}, title="ticks")
+        try:
+            st = v.state()
+            self.assertEqual(st["cells"][0], ["2026-01-02 08:45:00.124", "2026-01-02 08:45:00.000000002", "2026-01-02 08:45:00"])
+            self.assertEqual(st["cells"][1], ["2026-01-02 08:45:00.123", "2026-01-02 08:45:00.000000001", "1969-12-31 23:59:59"])
+            self.assertEqual(st["cells"][2][0], "")  # NaT
+            self.assertEqual(v.sort("ns"), 3)  # one nanosecond apart, in order
+            self.assertEqual(v.state()["first"], [1, 0, 2])
+            self.assertEqual(v.sort("ms", descending=True), 3)
+            self.assertEqual(v.state()["first"], [0, 1, 2])  # the missing one last either way
+            self.assertEqual(v.filter("ms", ">2026-01-02 08:45:00.1235"), 1)
+            self.assertEqual(v.filter("ms", ""), 3)
+            self.assertEqual(v.filter("s", "2026-01-02 08:00..2026-01-02 08:50"), 1)
+        finally:
+            v.close()
+
+    def test_text_columns_sort_filter_and_show_missing_values_blank(self):
+        from yc import data
+
+        v = data.view({"side": ["S", "B", None, "b", "S"], "n": [1, 2, 3, 4, 5]}, title="sides")
+        try:
+            self.assertEqual([r[0] for r in v.state()["cells"]], ["S", "B", "", "b", "S"])
+            self.assertEqual(v.sort("side"), 5)
+            self.assertEqual(v.state()["first"], [1, 0, 4, 3, 2])  # "B" < "S" < "b", equal values in order, the missing one last
+            self.assertEqual(v.filter("side", "b"), 2)  # contains, case-insensitive
+            self.assertEqual(v.filter("side", ""), 5)
+        finally:
+            v.close()
+
+    def test_a_dataframe_reaches_the_window_in_its_own_types_through_shared_memory(self):
+        # every column was a double in a file: nullable integers lost their blanks, a time zone's times showed as
+        # text, an order id of 13 digits showed as 1.23456789e+12
+        import numpy as np
+        import pandas as pd
+
+        from yc import data
+
+        df = pd.DataFrame({
+            "n": pd.array([1, None, 3], dtype="Int64"),
+            "q": np.array([5, 6, 7], dtype=np.int32),
+            "id": np.array([1234567890123, 2, 3], dtype=np.int64),
+            "x": np.array([0.5, np.nan, 2.5], dtype=np.float32),
+            "ok": [True, False, True],
+            "cat": pd.Categorical(["b", None, "a"]),
+            "tz": pd.to_datetime(["2026-01-02 00:45:00.250", "2026-01-02 01:00:00.000", "2026-01-02 01:15:00.000"]).tz_localize("UTC").tz_convert("Asia/Taipei"),
+        })
+        v = data.view(df, title="types")
+        try:
+            st = v.state()
+            self.assertEqual(st["types"], ["i8", "i4", "i8", "f4", "b1", "dict", "time"])
+            self.assertEqual(st["cells"][0], ["1", "5", "1234567890123", "0.5", "1", "b", "2026-01-02 08:45:00.250"])
+            self.assertEqual(st["cells"][1][0], "")  # a nullable integer's NA is blank
+            self.assertEqual(st["cells"][1][3], "")
+            self.assertEqual(st["cells"][1][5], "")
+            self.assertEqual(v.filter("n", ">=1"), 2)  # the blank passes no filter
+            self.assertEqual(v.filter("n", ""), 3)
+            self.assertEqual(v.sort("n", descending=True), 3)
+            self.assertEqual(v.state()["first"], [2, 0, 1])  # the blank last
+            self.assertEqual(v.sort("cat"), 3)
+            self.assertEqual(v.state()["first"], [2, 0, 1])
+        finally:
+            v.close()
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pyarrow") is not None, "pyarrow isn't installed")
+    def test_an_arrow_table_reaches_the_window_with_its_nulls(self):
+        import pyarrow as pa
+
+        from yc import data
+
+        t = pa.table({"i": pa.array([1, None, 3], pa.int16()), "s": pa.array(["B", None, "S"]), "f": pa.array([1.5, None, 2.5])})
+        v = data.view(t, title="arrow")
+        try:
+            st = v.state()
+            self.assertEqual(st["types"], ["i2", "dict", "f8"])
+            self.assertEqual(st["cells"], [["1", "B", "1.5"], ["", "", ""], ["3", "S", "2.5"]])
+            self.assertEqual(v.filter("f", ">0"), 2)
+        finally:
+            v.close()
+
+    def test_rows_in_order_or_in_the_opposite_order_sort_with_equal_values_in_the_data_order(self):
+        # ticks come in time order: such a column is sorted without a sort, both ways, and equal values keep their order
+        from yc import data
+
+        v = data.view({"x": [1.0, 1.0, 2.0, 2.0, 3.0, float("nan")]}, title="ordered")
+        try:
+            self.assertEqual(v.sort("x"), 6)
+            self.assertEqual(v.state()["first"], [0, 1, 2, 3, 4, 5])
+            self.assertEqual(v.sort("x", descending=True), 6)
+            self.assertEqual(v.state()["first"], [4, 2, 3, 0, 1, 5])  # the missing value last either way
+        finally:
+            v.close()
+
+    def test_sorting_millions_of_rows_leaves_the_window_live(self):
+        # the sort and the filter ran on the UI thread: 50 million rows stopped the window for seconds
+        import threading
+
+        import numpy as np
+
+        from yc import data
+
+        n = 10_000_000
+        files = data.save_columns({"px": np.random.default_rng(5).random(n)}, folder=os.path.join(self.dir, "big"))
+        v = data.view(files, title="big")
+        try:
+            done, longest = [], [0.0]
+
+            def sort():
+                other = yc.connect(target=self.proc.pid)
+                t0 = time.perf_counter()
+                done.append(other.request("dataview.sort", {"id": v.id, "column": "px", "descending": False}))
+                done.append(time.perf_counter() - t0)
+
+            th = threading.Thread(target=sort)
+            th.start()
+            while th.is_alive():
+                t0 = time.perf_counter()
+                self.conn.request("ui.state", {})
+                longest[0] = max(longest[0], time.perf_counter() - t0)
+            th.join()
+            yc.connect(target=self.proc.pid)
+            self.assertEqual(done[0], n)
+            first = v.state()["first"]
+            px = np.load(files["px"])
+            self.assertTrue(all(px[first[i]] <= px[first[i + 1]] for i in range(len(first) - 1)))
+            self.assertLess(longest[0], 0.5, f"the window stood still {longest[0]:.2f} s while a sort of {done[1]:.2f} s ran")
+        finally:
+            v.close()
 
     def test_small_integers_and_half_floats_are_read(self):
         # int8 / int16 / uint8 / uint16 / float16 columns of a DataFrame failed with "unsupported dtype"

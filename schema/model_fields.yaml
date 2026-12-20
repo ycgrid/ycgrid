@@ -303,6 +303,7 @@ references:
   Table.style: none a style's name
   TableColumn.name: none a column's name
   TableColumn.totals_label: none text
+  TableColumn.data_format: none a number format code
   TableStyleDef.name: none a style's name
   Theme.name: none the theme's name
   Theme.colors_name: none a color set's name

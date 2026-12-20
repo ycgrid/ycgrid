@@ -2102,7 +2102,7 @@ bool ReadDv(MsgReader& r, model::DvRule* d) {
 }
 
 void WriteAf(MsgWriter& w, const model::AutoFilter& a) {
-  w.Map(7);
+  w.Map(8);
   w.KBool(1, a.on);
   w.Int(2);
   WriteRect(w, a.range);
@@ -2144,6 +2144,7 @@ void WriteAf(MsgWriter& w, const model::AutoFilter& a) {
     w.Bool(l.desc);
   }
   w.KBool(7, a.fixed_end);  // the list's end set where data went on under it
+  w.KInt(8, a.base_end == UINT32_MAX ? -1 : static_cast<int64_t>(a.base_end));  // the end Excel keeps for it
 }
 
 bool ReadAf(MsgReader& r, model::AutoFilter* a) {
@@ -2231,6 +2232,12 @@ bool ReadAf(MsgReader& r, model::AutoFilter* a) {
         break;
       }
       case 7: ok = r.Bool(&a->fixed_end); break;
+      case 8: {
+        int64_t v = -1;
+        ok = r.Int(&v);
+        a->base_end = v < 0 || v > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(v);
+        break;
+      }
       default: ok = r.Skip(); break;
     }
   }
@@ -2892,10 +2899,11 @@ std::string SaveYcgToBytes(const model::Workbook& wb, const SaveOptions& opt) {
             (t.filter_button ? 64 : 0));
       w.Array(static_cast<uint32_t>(t.columns.size()));
       for (const auto& c : t.columns) {
-        w.Array(3);
+        w.Array(4);
         w.Str(c.name);
         w.Int(c.totals_func);
         w.Str(c.totals_label);
+        w.Str(c.data_format);
       }
       WriteAf(w, t.filter);
     }
@@ -4164,7 +4172,8 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
               model::TableColumn c;
               int64_t fn = 0;
               ok = r.Array(&g) && g >= 3 && r.Str(&c.name) && r.Int(&fn) && r.Str(&c.totals_label);
-              for (uint32_t y = 3; ok && y < g; ++y) ok = r.Skip();
+              if (ok && g > 3) ok = r.Str(&c.data_format);
+              for (uint32_t y = 4; ok && y < g; ++y) ok = r.Skip();
               c.totals_func = static_cast<int>(fn);
               t.columns.push_back(std::move(c));
             }

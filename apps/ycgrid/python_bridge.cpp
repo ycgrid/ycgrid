@@ -5,6 +5,7 @@
 #include "watchdog.h"
 
 #include "app_state.h"
+#include "column_source.h"
 #include "npy.h"
 #include "screenshot.h"
 #include "settings.h"
@@ -2446,6 +2447,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       const model::Sheet* s = d.S(sheet);
       if (!s) return MV::Array();
       const uint32_t r = static_cast<uint32_t>(p.GetInt("row")), c = static_cast<uint32_t>(p.GetInt("col"));
+      if (p.GetBool("filter", false)) return rect4(engine::FilterListAround(*d.wb().styles, *s, r, c));
       // lesson-ok: list-region Range.CurrentRegion itself
       return rect4(p.GetBool("list", false) ? engine::ListRegion(*d.wb().styles, *s, r, c) : engine::CurrentRegion(*s, r, c));
     });
@@ -2644,10 +2646,20 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         return 0;
       }
       // part of a table: the table's data, the columns counted from its first (Excel 16, measured 2026-12-02)
+      bool in_table = false;
       if (const model::Sheet* ds = d.S(sheet)) {
         for (const auto& tb : *ds->tables) {
           if (!tb.range.Contains(areas[0])) continue;
           for (uint32_t& c : cols) c = c - areas[0].c0 + tb.range.c0;
+          in_table = true;
+        }
+        // a column past the sheet's last cell raises: the range is cut to it first (Excel 16, measured 2026-12-19,
+        // macro_diff seed 726: E3:G7 by its second column with nothing in F or G raises, with G9 written once it works)
+        // (a range wholly right of it is cut to nothing and does nothing: G8:XFD8 beside A1:E6 by its first column, macro
+        // case 4361)
+        if (!in_table && ds->has_used && areas[0].c0 <= ds->used.c1 && std::any_of(cols.begin(), cols.end(), [&](uint32_t c) { return c > ds->used.c1; })) {
+          refused = "Application-defined or object-defined error";
+          return 0;
         }
       }
       d.Begin("RemoveDuplicates");
@@ -3998,6 +4010,17 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (m == "range.merge") d.Merge(sheet, r, p.GetBool("across"), false, p.GetBool("property"), cut ? &asked : nullptr);
       else d.Unmerge(sheet, r);
     });
+    // the selection takes in the merged cell at once, as Excel's does (Selection reads $A:$B after Range("A:B").Merge()
+    // over the selected A1): left to the grid's next frame, a table added before it unmerged A:B again and
+    // Selection.Value = 1 wrote A1 alone (macro_diff seed 715)
+    if (m == "range.merge") {
+      OnUi([sheet](AppState& s) {
+        if (s.engine) {
+          if (const model::Sheet* cur = s.engine->Current()->Sheet(sheet)) render::GrowSelectionOverMerges(s.ViewFor(sheet).sel, *cur);
+        }
+        return MV();
+      });
+    }
     return {};
   }
   if (m == "range.delete" && p.Has("rects") && p.GetStr("mode") == "rows") {
@@ -4362,11 +4385,26 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   if (m.rfind("dataview.", 0) == 0) {
     std::string err;
     const MV pc = p;
-    NpyPreload files;  // twenty million rows are read here, not on the UI thread
-    if (const MV* cols = m == "dataview.open" ? p.Get("columns") : nullptr) {
-      for (const MV& col : cols->a) files.Add(FromUtf8(col.GetStr("path")), static_cast<int>(col.GetInt("column", -1)));
+    // the columns mapped (shared memory, .npy files) and prepared here, not on the UI thread
+    std::shared_ptr<const engine::cols::Table> table;
+    if (m == "dataview.open") {
+      table = LoadViewTable(p, &err);
+      if (!table) {
+        *ec = "E_APP";
+        *em = err;
+        return MV();
+      }
     }
-    MV r = OnUi([&err, m, pc](AppState& s) { return DataViewRequest(s, m, pc, &err); });
+    // a filter or a sort runs on a thread of its own (the window keeps drawing): its answer is waited for here, never
+    // on the UI thread, and asked again once the work is done
+    std::function<void()> wait;
+    MV r = OnUi([&err, &wait, m, pc, table](AppState& s) { return DataViewRequest(s, m, pc, &err, &wait, table); });
+    while (wait && err.empty()) {
+      wait();
+      wait = nullptr;
+      r = OnUi([&err, &wait, pc](AppState& s) { return DataViewRequest(s, "dataview.state", pc, &err, &wait); });
+      if (!wait && m != "dataview.state" && r.t == MV::T::Map) r = MV::Int(r.GetInt("shown", 0));
+    }
     if (!err.empty()) {
       *ec = "E_APP";
       *em = err;
@@ -4505,10 +4543,21 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         const bool vert = dir == 0 || dir == 2;
         bool met = false;
         uint32_t shift = 0;  // how far before the range the line taken in starts (a merged cell across its near side)
+        // a filtered list fills the rows it shows: a merged cell wholly in rows the filter hides stops nothing (Excel 16,
+        // measured 2026-12-19, macro_diff seed 717: FillDown, FillUp and FillRight over A1:D6 or A:D with A3:D4 merged and
+        // hidden fill rows 1:2; one in a row shown still changes nothing)
+        std::vector<Rect> shown_runs;
+        if (!s->merges->empty() && (s->autofilter->on || !s->autofilter->hidden.empty() || !s->tables->empty())) {
+          shown_runs = engine::FilterShownRuns(*s, {in});
+          if (shown_runs.size() == 1 && shown_runs[0] == in) shown_runs.clear();
+        }
+        auto hidden_only = [&](const Rect& mg) {
+          return !shown_runs.empty() && std::none_of(shown_runs.begin(), shown_runs.end(), [&](const Rect& run) { return run.Intersects(mg); });
+        };
         for (bool grew = true; grew;) {
           grew = false;
           for (const Rect& mg : *s->merges) {
-            if (!mg.Intersects(in)) continue;
+            if (!mg.Intersects(in) || hidden_only(mg)) continue;
             const bool across = vert ? mg.c0 < in.c0 || mg.c1 > in.c1 : mg.r0 < in.r0 || mg.r1 > in.r1;
             // in the line the fill takes in beside the range given (FillDown on B4:E4 copies row 3), a merged cell that
             // crosses its far side is read cell by cell (Excel 16, data_diff seed 902: E3:G3 merged above B4:E4 puts E3's
@@ -6113,7 +6162,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       if (s.engine) FollowStructureChanges(s, *s.engine->Current());  // rows inserted just now move frozen panes
       const uint32_t sid = has_sheet && s.snap && s.snap->Sheet(sheet) ? sheet : s.focus_sheet;
       auto& w = s.Win(sid);
-      const auto& v = s.ViewFor(sid);  // the active window's, as Excel's Selection
+      auto& v = s.ViewFor(sid);  // the active window's, as Excel's Selection
+      // the merged cells the selection touches, whole, as the grid makes it at its next frame: Range("A:B").Merge() over
+      // the selected A1, then Selection.Value = 1, wrote A1 alone when the frame hadn't come yet (macro_diff seed 715)
+      if (s.engine) {
+        if (const model::Sheet* cur = s.engine->Current()->Sheet(sid)) render::GrowSelectionOverMerges(v.sel, *cur);
+      }
       MV x = MV::Map();
       x.Set("sheet", MV::Int(sid));
       x.Set("focus_sheet", MV::Int(s.focus_sheet));

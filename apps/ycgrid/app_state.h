@@ -28,6 +28,10 @@ namespace yc::engine {
 struct ChartValues;
 }
 
+namespace yc::engine::cols {
+struct Table;
+}  // namespace yc::engine::cols
+
 namespace yc::app {
 
 using core::Rect;
@@ -231,6 +235,8 @@ struct AppState {
     std::string error;
     render::EditState edit;  // the editor as it was, given back when the entry is refused
     bool hint = true;        // the message adds "Not trying to type a formula?" (not for an array formula)
+    bool array = false;      // Ctrl+Enter: a correction taken fills the selection again
+    int move = 0;            // the key's move: a correction taken moves as the key did (Enter goes down)
     uint64_t published = 0;  // the snapshot out when it was made: the entry is on the screen from the next one
     std::shared_ptr<PendingCommit> before;  // the entry handed over before it, while that one was waiting
     // on the engine, before the entry: true when an entry before it was refused (this one is then not made)
@@ -1207,8 +1213,12 @@ std::vector<std::string> FigureWindowNames();                 // the open keyed 
 bool PlotLiveWants();  // some item follows a topic
 void PlotLiveFeed(const std::vector<PlotLiveUpdate>& updates);
 // [YC] Data View (dataview_ui.cpp): tens of millions of rows of .npy columns in a window (yc.data.view)
-io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err);
+// a request the sorting and filtering haven't caught up with yet answers nothing and sets *wait: wait for it off the
+// UI thread, then ask again
+io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err, std::function<void()>* wait = nullptr,
+                       std::shared_ptr<const engine::cols::Table> table = nullptr);  // dataview.open: the columns LoadViewTable read
 void DrawDataViews(AppState& s);
+void RemoveLeftDataViewFiles();  // at startup: the column files a crashed yc.data.view left in %TEMP%
 // the time machine: a figure request from a tape (not recorded again, not dropped); the figures as requests that rebuild
 // them; backing up / restoring the figures a replay takes over
 io::MV ReplayFigureRequest(AppState& s, const std::string& m, const io::MV& p, const std::shared_ptr<engine::RawFrame>& data, std::string* err);

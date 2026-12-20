@@ -1429,11 +1429,14 @@ def _group_date(v):
 
 
 def _filter_rect(rng):
+    from . import excel
+
     a = rng._areas[0]
     # one merged cell is one cell: the list around it (Excel 16, measured 2026-12-10: B3 of B3:C4 merged inside A1:E6
     # filters $A$1:$E$6; feature walk f1-19 filtered B3:C6)
     if (a[0] == a[2] and a[1] == a[3]) or rng._one_cell():
-        list_ = rng._list_region()
+        # without the columns of a table beside the cell (FilterListAround)
+        list_ = excel.Range._from(rng._sheet, [tuple(_rq("range.current_region", sheet=rng._sheet, row=a[0], col=a[1], list=True, filter=True))])
         g = list_._areas[0]
         inside = a[0] <= g[0] and g[2] <= a[2] and a[1] <= g[1] and g[3] <= a[3]
         if inside and rng.Cells(1, 1).Formula == "":  # nothing around it (Excel 16, measured 2026-12-02)
@@ -1441,15 +1444,17 @@ def _filter_rect(rng):
         return list(list_._areas[0])
     # cells that hold nothing at all take no filter (Excel 16, measured 2026-12-10: A10:C12 under a list, or row 7 and row 9
     # under it, raise "This can't be applied to the selected range."; feature walks f8-34, f9-29 put buttons there)
-    from . import excel
-
     # beside a table they do (F1:F6 right of a table A1:E6, Excel 16 measured: TableEdgeTest)
     tables = _rq("table.list", sheet=rng._sheet)
     r1 = a[2] if a[2] < 1 << 30 else rng.Worksheet.RowLimit - 1
     touches = any(t[0] - 1 <= r1 and a[0] <= t[2] + 1 and t[1] - 1 <= a[3] and a[1] <= t[3] + 1
                   for t in (x["range"] for x in (tables if isinstance(tables, list) else [])
                             if isinstance(x, dict) and "range" in x))
-    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [a]).Address + ")"):
+    # what is asked is the list the filter takes, grown down through the data under the cells: blank A1:E6 over a list
+    # in A7:E13 filters $A$1:$E$13 (Excel 16, measured; macro_diff seed 715)
+    ext = _rq("af.extent", sheet=rng._sheet, rect=list(a))
+    ask = tuple(ext) if isinstance(ext, (list, tuple)) and len(ext) == 4 else a
+    if not touches and not rng.Worksheet.Evaluate("COUNTA(" + excel.Range._from(rng._sheet, [ask]).Address + ")"):
         raise ApplicationDefinedError("This can't be applied to the selected range. Select a single cell in a range and try again.")
     return list(a)
 

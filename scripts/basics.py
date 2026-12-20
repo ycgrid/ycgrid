@@ -512,6 +512,8 @@ ALLOWED = [
     ("*", "delete_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Delete Cells command"),
     ("*", "insert_cells", r"entire rows or columns, and also other cells|overlapping selections", "the same over the Insert Cells command"),
     ("*", "delete_row_keys", r"overlapping selections", "Excel 16 refuses Ctrl+- over areas that overlap (measured by keys 2026-12-01)"),
+    ("*", "insert_row_keys", r"overlapping selections",
+     "Excel 16 changes nothing with Ctrl+Shift+= over areas that overlap (B4 Ctrl+clicked with D4 of a table, then Shift+Space: B4,A4:D4; measured by keys 2026-12-18, seq806054)"),
     ("*", "insert_rows", r"overlapping selections", "Excel 16's Insert Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+Shift+= says"),
     ("*", "delete_rows", r"overlapping selections", "Excel 16's Delete Sheet Rows changes nothing over areas whose cells overlap (measured through ExecuteMso 2026-12-06), as Ctrl+- says"),
     ("*", "delete*", r"do that to a merged cell", "Excel 16 refuses Delete over whole rows or a Shift+click's area that cuts a merged cell (measured by clicks 2026-12-01)"),
@@ -585,6 +587,9 @@ ALLOWED = [
      "Ctrl+X, Ctrl+V onto part of a merged cell (J2:K3 made by an earlier paste, A5:E5 cut onto J2, seq664420): refused "
      "as the copy's paste is. Excel 16's Range.Cut Destination goes through there (measured); its keys can't be measured "
      "without the user's clipboard (kept, docs/excel-parity-backlog.md)"),
+    ("*", "copy_paste", r"can't do that to a merged cell",
+     "Ctrl+C, Ctrl+V onto part of a merged cell (J4:J7 filled under the J2:K3 an earlier paste made, pasted onto J2, "
+     "seq805801): refused as the other pastes are (measured: Range.Copy onto part of a merged area)"),
     ("*", "copy_paste_enter", r"can't do that to a merged cell",
      "Enter pastes too: a merged J3:J6 copied onto J2 (part of itself) is refused with this message, as Excel 16's "
      "Range.Copy J2 (measured 2026-11-21, seq437536)"),
@@ -627,6 +632,9 @@ ALLOWED = [
      "B2 and D4:D5 share neither rows nor columns: Excel refuses to copy or cut them with this message"),
     ("far", "autosum", r"problem with this formula", "AutoSum at XFD1048576, nothing to add: =SUM() is refused, as Excel's"),
     ("pointing", "alt_enter", r"problem with this formula", "=SUM(F1:F2a, a line break, b: Excel refuses it too"),
+    ("f2", "type_ref_formula", r"problem with this formula",
+     "F2 on MSFT, =, Up moves the caret to the start (Edit mode), so +1 makes +1MSFT=: a formula with a problem, which Excel 16 "
+     "refuses too (measured by keys, key_diff 2026-12-19: F2 = Up +1 on A3 of the list)"),
     ("pointing", "recalc", r"problem with this formula", "F9 on the unfinished =SUM(F1:F2: Excel can't calculate it either"),
     ("pointing", "*", r"circular", "=SUM(F1:F2 then typing 42 is =SUM(F1:F242), which holds its own cell: Excel warns too"),
 ]

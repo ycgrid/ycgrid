@@ -75,6 +75,40 @@ TEST_CASE("Round9: an entry that starts with a sign is a formula unless it is an
   t.Set("A5", "-5");
   CHECK(t.F("A5") == "-5");  // an amount stays a number
   CHECK(t.N("A5") == -5);
+  // one that doesn't read is a formula with a problem, as typed with =: refused with the reason, for Formula AutoCorrect
+  // to offer its fix (-3+ is -3, -1 2 is -12; Excel 16, measured by keys 2026-12-19, key_diff seed 15701); a script's
+  // write keeps it as text, as Excel's Range.Formula does
+  for (const char* text : {"-3+", "+1+", "-1)", "+(1", "-A1:", "-1 2", "+2x3", "-B2*", "-SUM(B2"}) {
+    INFO(text);
+    std::string err;
+    CHECK_FALSE(t.d.SetInput(t.sheet(), 9, 0, text, &err, yc::engine::kSrcUser));
+    CHECK_FALSE(err.empty());
+    CHECK(t.d.SetInput(t.sheet(), 9, 0, text, nullptr, yc::engine::kSrcPython));
+    CHECK(t.T("A10") == text);
+  }
+  // a lone = typed is the text = (Excel 16, measured by keys: = Enter, key_diff seed 15701 #5)
+  CHECK(t.d.SetInput(t.sheet(), 10, 0, "=", nullptr, yc::engine::kSrcUser));
+  CHECK(t.T("A11") == "=");
+  CHECK(formula::ProposeFormulaFix("=-3+") == "=-3");
+  CHECK(formula::ProposeFormulaFix("=-1 2") == "=-12");
+  CHECK(formula::ProposeFormulaFix("=+(1") == "=+(1)");
+  CHECK(formula::ProposeFormulaFix("=+2x3") == "=+2*3");
+  CHECK(formula::ProposeFormulaFix("=-A1:").empty());
+  // letters typed after a cell no name can be (C3x reads as R1C1's C3), and a word after a parenthesis (Excel 16,
+  // measured by keys 2026-12-20, key_diff seed 17101; Ctrl+' then x in D4 of a list entered =B3*C3)
+  CHECK(formula::ProposeFormulaFix("=B3*C3x") == "=B3*C3");
+  CHECK(formula::ProposeFormulaFix("=C3x") == "=C3");
+  CHECK(formula::ProposeFormulaFix("=B3+C3x") == "=B3+C3");
+  CHECK(formula::ProposeFormulaFix("=B3*C3x9") == "=B3*C3*9");
+  CHECK(formula::ProposeFormulaFix("=B3*C3xy") == "=B3*CXY3");
+  CHECK(formula::ProposeFormulaFix("=B3*C3q") == "=B3*CQ3");
+  CHECK(formula::ProposeFormulaFix("=1+C3z") == "=1+CZ3");
+  CHECK(formula::ProposeFormulaFix("=C3x*2") == "=CX3*2");
+  CHECK(formula::ProposeFormulaFix("=SUM(B2:B3)x").empty());
+  CHECK(formula::ProposeFormulaFix("=(B3)x").empty());
+  CHECK(formula::ProposeFormulaFix("=PI()x").empty());
+  CHECK(formula::ProposeFormulaFix("=(2)A1") == "=(2)*A1");
+  CHECK(formula::ProposeFormulaFix("=B3*2x") == "=B3*2");
 }
 
 TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {

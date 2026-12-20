@@ -5,14 +5,22 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace yc::app {
 
 struct NpyColumn {
-  bool text = false, date = false;  // date: datetime64 converted to Unix seconds
-  std::vector<double> num;          // numbers (NaN = missing)
-  std::vector<std::string> str;     // text ('<U' columns)
+  bool text = false, date = false;
+  // numbers (NaN = missing); dates as the Unix seconds of their local wall-clock time (a naive datetime64 is a
+  // wall-clock time, as yc.plot takes naive times: read as UTC, 08:45 was 16:45 in Taipei)
+  std::vector<double> num;
+  // text: each row's index into dict, one entry a distinct value (B / S over fifty million rows is two strings)
+  std::vector<uint32_t> codes;
+  std::vector<std::string> dict;
+
+  size_t rows() const { return text ? codes.size() : num.size(); }
+  std::vector<std::string> Strings() const;  // every row's text
 };
 
 // a 1-D array (or a column of a 2-D C-order array: column = its index); false with the reason on failure. A column
@@ -20,8 +28,8 @@ struct NpyColumn {
 bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int column = -1);
 
 // Reads files on the calling thread (a request's connection thread) before the request goes to the UI thread, so
-// opening twenty million rows doesn't stop the screen; ReadNpy there takes them. What isn't taken is dropped when
-// the scope ends.
+// opening twenty million rows doesn't stop the screen; ReadNpy there takes them. Load reads every file added side by
+// side. What isn't taken is dropped when the scope ends.
 class NpyPreload {
  public:
   NpyPreload() = default;
@@ -29,6 +37,7 @@ class NpyPreload {
   NpyPreload& operator=(const NpyPreload&) = delete;
   ~NpyPreload();
   void Add(const std::wstring& path, int column = -1);
+  void Load();
 
  private:
   std::vector<std::pair<std::wstring, int>> keys_;

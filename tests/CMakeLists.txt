@@ -22,6 +22,7 @@ add_executable(yc_unit_tests
   unit/test_coverage_analysis.cpp
   unit/test_coverage_rules_doc.cpp
   unit/test_coverage_misc2.cpp
+  unit/test_column_view.cpp
   unit/test_coverage_print.cpp
   unit/test_coverage_datatools.cpp
   unit/test_coverage_shapes.cpp

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // dataview_ui.cpp - [YC] Data View: a read-only window over tens of millions of rows of columnar data (yc.data.view).
-// The columns come from .npy files straight into C++ (no cells, no Python objects); rows scroll virtually, sorting and
-// filtering run on all cores over the columns, and a block of rows can go to a sheet or the Clipboard.
+// The columns stay where they were handed over (a shared memory section, mapped .npy files: column_source.cpp) in
+// their own types; filtering and sorting (engine/column_view.h) run on a thread of their own, the window drawing the
+// rows it had, and a block of rows can go to a sheet.
 #include "app_state.h"
 #include "core/i18n.h"
-#include "npy.h"
 #include "python_bridge.h"
+#include "settings.h"
 
+#include "engine/column_view.h"
 #include "engine/engine.h"
 #include "frame/frame_context.h"
 
@@ -15,48 +17,64 @@
 #include "yc_ui_items.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
-#include <execution>
+#include <filesystem>
+#include <functional>
+#include <future>
 #include <map>
-#include <numeric>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace yc::app {
 
 using io::MV;
 using ui::S;
+namespace cv = engine::cols;
 
 namespace {
 
-struct DvColumn {
-  std::string name;
-  NpyColumn data;
-  char filter[96] = {};
+// the rows a spec shows: the filters it was made for, the rows they let through (in the data's order), and those
+// rows as shown (sorted, or the same list)
+struct DvResult {
+  std::vector<cv::Pred> preds;
+  cv::Rows filtered, order;
+};
+using DvFuture = std::shared_future<std::shared_ptr<const DvResult>>;
+
+struct DvSpec {
+  std::vector<std::string> filters;
+  int sort_col = -1;
+  bool sort_desc = false;
+};
+
+struct DvStatsJob {  // one column's statistics over the rows shown, worked out beside the window
+  int col = -1;
+  uint64_t of = 0;  // the shown result's version it is for
+  std::shared_future<cv::Stats> result;
 };
 
 struct DataView {
   int64_t id = 0;
   std::string title;
-  std::vector<DvColumn> cols;
-  size_t rows = 0;
-  std::vector<uint32_t> order;  // the rows shown, in their shown order (filtered and sorted)
+  std::shared_ptr<const cv::Table> table;
+  std::vector<std::array<char, 96>> filter;  // the filter row's boxes
   int sort_col = -1;
   bool sort_desc = false;
   bool open = true;
-  bool dirty = true;  // filters changed: rebuild the order
+  bool dirty = true;                          // the spec changed since the work running or done began
+  std::shared_ptr<const DvResult> shown;      // the last finished work (null before the first)
+  DvFuture running;                           // the work under way, if any
+  std::shared_ptr<std::atomic<bool>> cancel;  // tells the work under way that a newer spec waits
   int stats_col = 0;
-  uint64_t order_version = 0;  // bumped whenever the shown rows change
-  struct {                     // the footer's statistics, computed once per column and shown rows, not every frame
-    int col = -1;
-    uint64_t version = ~0ull;
-    size_t n = 0;
-    double mean = 0, lo = 0, hi = 0;
-  } stats;
-  std::string note;
+  DvStatsJob stats;
+  uint64_t shown_version = 0;  // bumped whenever `shown` changes
 };
 
 std::map<int64_t, DataView>& Views() {
@@ -75,205 +93,133 @@ std::string Grouped(size_t n) {
   return out;
 }
 
-std::string Number(const DvColumn& c, double v) {
-  if (!std::isfinite(v)) return {};
-  char b[64];
-  if (c.data.date) {
-    const std::time_t t = static_cast<std::time_t>(std::floor(v));
-    std::tm tm{};
-    localtime_s(&tm, &t);
-    std::snprintf(b, sizeof(b), "%04d-%02d-%02d %02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+bool Same(const std::vector<cv::Pred>& a, const std::vector<cv::Pred>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (!cv::Narrows(a[i], b[i]) || !cv::Narrows(b[i], a[i])) return false;
+  }
+  return true;
+}
+
+// the work, on a thread of its own: the filters (only the rows shown before when they only narrow), then the sorted
+// order the column keeps, cut to those rows. Null when a newer spec cancelled it
+std::shared_ptr<const DvResult> Compute(const std::shared_ptr<const cv::Table>& t, const DvSpec& spec, const std::shared_ptr<const DvResult>& prev,
+                                        const std::atomic<bool>* cancel) {
+  auto res = std::make_shared<DvResult>();
+  for (size_t c = 0; c < t->cols.size(); ++c) res->preds.push_back(cv::Compile(t->cols[c], c < spec.filters.size() ? spec.filters[c] : std::string()));
+  if (prev && Same(res->preds, prev->preds)) res->filtered = prev->filtered;
+  else res->filtered = cv::Filter(*t, res->preds, prev ? prev->filtered : nullptr, prev ? &prev->preds : nullptr, cancel);
+  if (!res->filtered) return nullptr;
+  if (spec.sort_col >= 0 && static_cast<size_t>(spec.sort_col) < t->cols.size()) {
+    const cv::Rows sorted = cv::Sorted(t->cols[static_cast<size_t>(spec.sort_col)], spec.sort_desc, cancel);
+    res->order = cv::Keep(sorted, res->filtered, t->rows, cancel);
+    if (!res->order) return nullptr;
   } else {
-    std::snprintf(b, sizeof(b), "%.10g", v);
+    res->order = res->filtered;
   }
-  return b;
+  return res;
 }
 
-std::string Cell(const DvColumn& c, size_t r) {
-  if (c.data.text) return r < c.data.str.size() ? c.data.str[r] : std::string();
-  return Number(c, r < c.data.num.size() ? c.data.num[r] : std::nan(""));
-}
-
-// a filter: ">5", ">=5", "<5", "<=5", "=5", "!=5", "a..b" (numbers, dates as Unix seconds), text otherwise (contains,
-// case-insensitive); "" = no filter
-struct Filter {
-  int op = 0;  // 0 none, 1 >, 2 >=, 3 <, 4 <=, 5 =, 6 !=, 7 range, 8 contains
-  double a = 0, b = 0;
-  std::string text;
-};
-
-Filter ParseFilter(const char* s, bool text_col) {
-  Filter f;
-  std::string t(s);
-  while (!t.empty() && t.front() == ' ') t.erase(t.begin());
-  while (!t.empty() && t.back() == ' ') t.pop_back();
-  if (t.empty()) return f;
-  auto num = [](const std::string& x, double* v) {
-    char* e = nullptr;
-    *v = std::strtod(x.c_str(), &e);
-    return e && *e == 0 && !x.empty();
-  };
-  if (!text_col) {
-    static const std::pair<const char*, int> ops[] = {{">=", 2}, {"<=", 4}, {"!=", 6}, {">", 1}, {"<", 3}, {"=", 5}};
-    for (const auto& [p, o] : ops) {
-      if (t.rfind(p, 0) == 0 && num(t.substr(std::strlen(p)), &f.a)) {
-        f.op = o;
-        return f;
-      }
-    }
-    if (const size_t k = t.find(".."); k != std::string::npos && num(t.substr(0, k), &f.a) && num(t.substr(k + 2), &f.b)) {
-      f.op = 7;
-      return f;
-    }
-    if (num(t, &f.a)) {
-      f.op = 5;
-      return f;
-    }
+// starts the work for the view's spec when none runs; a running one is told to stop and the spec waits for it
+void StartWork(DataView& v) {
+  if (!v.dirty) return;
+  if (v.running.valid()) {
+    if (v.cancel) v.cancel->store(true);
+    return;
   }
-  f.op = 8;
-  f.text = engine::Lower(t);
-  return f;
-}
-
-bool Pass(const DvColumn& c, const Filter& f, size_t r) {
-  if (f.op == 0) return true;
-  if (f.op == 8) {
-    const std::string s = c.data.text ? c.data.str[r] : Cell(c, r);
-    return engine::Lower(s).find(f.text) != std::string::npos;
-  }
-  if (c.data.text) return false;
-  const double v = c.data.num[r];
-  if (!std::isfinite(v)) return false;
-  switch (f.op) {
-    case 1: return v > f.a;
-    case 2: return v >= f.a;
-    case 3: return v < f.a;
-    case 4: return v <= f.a;
-    case 5: return v == f.a;
-    case 6: return v != f.a;
-    case 7: return v >= std::min(f.a, f.b) && v <= std::max(f.a, f.b);
-    default: return true;
-  }
-}
-
-void Rebuild(DataView& v) {
-  std::vector<Filter> fs;
-  bool any = false;
-  for (const auto& c : v.cols) {
-    fs.push_back(ParseFilter(c.filter, c.data.text));
-    any = any || fs.back().op != 0;
-  }
-  v.order.resize(v.rows);
-  std::iota(v.order.begin(), v.order.end(), 0u);
-  if (any) {
-    // each row checked against every filter, on all cores
-    std::vector<uint8_t> keep(v.rows, 1);
-    std::vector<size_t> idx(v.rows);
-    std::iota(idx.begin(), idx.end(), size_t{0});
-    std::for_each(std::execution::par, idx.begin(), idx.end(), [&](size_t r) {
-      for (size_t c = 0; c < v.cols.size(); ++c) {
-        if (!Pass(v.cols[c], fs[c], r)) {
-          keep[r] = 0;
-          return;
-        }
-      }
-    });
-    size_t w = 0;
-    for (size_t r = 0; r < v.rows; ++r) {
-      if (keep[r]) v.order[w++] = static_cast<uint32_t>(r);
-    }
-    v.order.resize(w);
-  }
-  if (v.sort_col >= 0 && static_cast<size_t>(v.sort_col) < v.cols.size()) {
-    const auto& c = v.cols[static_cast<size_t>(v.sort_col)];
-    const bool desc = v.sort_desc;
-    if (c.data.text) {
-      std::stable_sort(std::execution::par, v.order.begin(), v.order.end(),
-                       [&](uint32_t a, uint32_t b) { return desc ? c.data.str[b] < c.data.str[a] : c.data.str[a] < c.data.str[b]; });
-    } else {
-      // missing values last either way
-      std::stable_sort(std::execution::par, v.order.begin(), v.order.end(), [&](uint32_t a, uint32_t b) {
-        const double x = c.data.num[a], y = c.data.num[b];
-        if (!std::isfinite(x)) return false;
-        if (!std::isfinite(y)) return true;
-        return desc ? y < x : x < y;
-      });
-    }
-  }
+  DvSpec spec;
+  for (const auto& f : v.filter) spec.filters.emplace_back(f.data());
+  spec.sort_col = v.sort_col;
+  spec.sort_desc = v.sort_desc;
+  auto promise = std::make_shared<std::promise<std::shared_ptr<const DvResult>>>();
+  v.running = promise->get_future().share();
+  v.cancel = std::make_shared<std::atomic<bool>>(false);
   v.dirty = false;
-  ++v.order_version;
+  std::thread([table = v.table, spec = std::move(spec), prev = v.shown, cancel = v.cancel, promise] {
+    try {
+      promise->set_value(Compute(table, spec, prev, cancel.get()));
+    } catch (...) {  // out of memory over hundreds of millions of rows: the rows shown stay
+      promise->set_exception(std::current_exception());
+    }
+  }).detach();
 }
+
+// takes the finished work's rows (unless cancelled), and starts the next spec's
+void PollWork(DataView& v) {
+  if (v.running.valid() && v.running.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    try {
+      if (auto r = v.running.get()) v.shown = std::move(r), ++v.shown_version;
+    } catch (...) {
+    }
+    v.running = DvFuture();
+    v.cancel.reset();
+  }
+  StartWork(v);
+}
+
+bool Busy(const DataView& v) { return v.running.valid() || v.dirty; }
 
 // the shown rows (at most 1,048,576) on a new sheet
 void ToSheet(AppState& s, const DataView& v) {
-  const size_t n = std::min<size_t>(v.order.size(), 1048575);
-  const uint32_t ncols = static_cast<uint32_t>(v.cols.size());
+  if (!v.shown) return;
+  const cv::Table& t = *v.table;
+  const std::vector<uint32_t>& order = *v.shown->order;
+  const size_t n = std::min<size_t>(order.size(), 1048575);
+  const uint32_t ncols = static_cast<uint32_t>(t.cols.size());
   std::vector<core::Value> vals;
   vals.reserve((n + 1) * ncols);
-  for (const auto& c : v.cols) vals.push_back(core::Value::String(c.name));
+  for (const auto& c : t.cols) vals.push_back(core::Value::String(c.name));
   for (size_t i = 0; i < n; ++i) {
-    const size_t r = v.order[i];
-    for (const auto& c : v.cols) {
-      if (c.data.text) vals.push_back(core::Value::String(c.data.str[r]));
-      else if (!std::isfinite(c.data.num[r])) vals.push_back(core::Value());
-      else vals.push_back(core::Value::Number(c.data.date ? c.data.num[r] / 86400.0 + 25569.0 : c.data.num[r]));
+    const size_t r = order[i];
+    for (const auto& c : t.cols) {
+      if (c.Missing(r)) vals.push_back(core::Value());
+      else if (c.IsText()) vals.push_back(core::Value::String(cv::Text(c, r)));
+      else vals.push_back(core::Value::Number(c.IsTime() ? c.Number(r) / 86400.0 + 25569.0 : c.Number(r)));
     }
   }
-  std::vector<uint32_t> date_cols;
+  std::vector<std::pair<uint32_t, bool>> date_cols;  // a column, and whether it shows fractions of a second
   for (uint32_t k = 0; k < ncols; ++k) {
-    if (v.cols[k].data.date) date_cols.push_back(k);
+    if (t.cols[k].IsTime()) date_cols.emplace_back(k, t.cols[k].digits > 0);
   }
-  const uint32_t id = s.engine->Call([&](engine::Document& d) {
-    d.Begin(TR("Data View to Sheet"));
-    const uint32_t sid = d.AddSheet();
-    d.SetValues(sid, Rect{0, 0, static_cast<uint32_t>(n), ncols - 1}, vals, engine::kSrcUser);
-    const uint32_t fmt = d.wb_mut().styles.mut().InternString("yyyy-mm-dd hh:mm:ss");
-    for (uint32_t k : date_cols) d.ModifyStyle(sid, Rect{1, k, static_cast<uint32_t>(n), k}, [fmt](model::Style& st) { st.numfmt = fmt; });
-    d.Commit();
+  const uint32_t id = s.engine->Call([&](engine::Document& doc) {
+    doc.Begin(TR("Data View to Sheet"));
+    const uint32_t sid = doc.AddSheet();
+    doc.SetValues(sid, Rect{0, 0, static_cast<uint32_t>(n), ncols - 1}, vals, engine::kSrcUser);
+    const uint32_t whole = doc.wb_mut().styles.mut().InternString("yyyy-mm-dd hh:mm:ss");
+    const uint32_t frac = doc.wb_mut().styles.mut().InternString("yyyy-mm-dd hh:mm:ss.000");
+    for (const auto& [k, ms] : date_cols) {
+      const uint32_t fmt = ms ? frac : whole;
+      doc.ModifyStyle(sid, Rect{1, k, static_cast<uint32_t>(n), k}, [fmt](model::Style& st) { st.numfmt = fmt; });
+    }
+    doc.Commit();
     return sid;
   });
   s.engine->Sync();
   s.snap = s.engine->Current();
   ActivateSheet(s, id);
-  s.SetStatus(std::to_string(n) + TR(" rows written to a new sheet") + (n < v.order.size() ? TR(" (the sheet's limit)") : std::string()), 6.0);
+  s.SetStatus(std::to_string(n) + TR(" rows written to a new sheet") + (n < order.size() ? TR(" (the sheet's limit)") : std::string()), 6.0);
 }
 
 }  // namespace
 
-// dataview.open {title, columns: [{name, path, column}]} / dataview.close {id} / dataview.filter {id, column, filter} /
-// dataview.sort {id, column, descending} / dataview.state {id}
-io::MV DataViewRequest(AppState& /*s*/, const std::string& m, const io::MV& p, std::string* err) {
+// dataview.open {title, + the columns LoadViewTable read: given as `table`} / dataview.close {id} / dataview.filter
+// {id, column, filter} / dataview.sort {id, column, descending} / dataview.state {id}. A filter, a sort or a state the
+// work hasn't caught up with yet sets *wait: the caller waits for it off the UI thread and asks dataview.state again.
+io::MV DataViewRequest(AppState& /*s*/, const std::string& m, const io::MV& p, std::string* err, std::function<void()>* wait,
+                       std::shared_ptr<const engine::cols::Table> table) {
   auto& views = Views();
   if (m == "dataview.open") {
-    DataView v;
-    v.id = g_next_view++;
-    v.title = p.GetStr("title", "Data");
-    if (const MV* cols = p.Get("columns")) {
-      for (const MV& c : cols->a) {
-        DvColumn col;
-        col.name = c.GetStr("name");
-        std::string why;
-        if (!ReadNpy(FromUtf8(c.GetStr("path")), &col.data, &why, static_cast<int>(c.GetInt("column", -1)))) {
-          *err = col.name + ": " + why;
-          return MV();
-        }
-        const size_t n = col.data.text ? col.data.str.size() : col.data.num.size();
-        if (!v.cols.empty() && n != v.rows) {
-          *err = col.name + " has " + std::to_string(n) + " rows, the others " + std::to_string(v.rows);
-          return MV();
-        }
-        v.rows = n;
-        v.cols.push_back(std::move(col));
-      }
-    }
-    if (v.cols.empty()) {
+    if (!table) {
       *err = "No columns";
       return MV();
     }
-    if (v.rows > 0xFFFFFFFFull) {
-      *err = "At most 4,294,967,295 rows";
-      return MV();
-    }
+    DataView v;
+    v.id = g_next_view++;
+    v.title = p.GetStr("title", "Data");
+    v.filter.resize(table->cols.size());
+    for (auto& f : v.filter) f.fill(0);
+    v.table = std::move(table);
+    StartWork(v);
     const int64_t id = v.id;
     views[id] = std::move(v);
     ui::RequestRedrawIn(0.0);
@@ -286,13 +232,14 @@ io::MV DataViewRequest(AppState& /*s*/, const std::string& m, const io::MV& p, s
   }
   DataView& v = it->second;
   auto col_index = [&](const std::string& name) -> int {
-    for (size_t c = 0; c < v.cols.size(); ++c) {
-      if (engine::Lower(v.cols[c].name) == engine::Lower(name)) return static_cast<int>(c);
+    for (size_t c = 0; c < v.table->cols.size(); ++c) {
+      if (engine::Lower(v.table->cols[c].name) == engine::Lower(name)) return static_cast<int>(c);
     }
     return -1;
   };
   ui::RequestRedrawIn(0.0);
   if (m == "dataview.close") {
+    if (v.cancel) v.cancel->store(true);
     views.erase(it);
     return MV::Bool(true);
   }
@@ -302,28 +249,73 @@ io::MV DataViewRequest(AppState& /*s*/, const std::string& m, const io::MV& p, s
       *err = "No column " + p.GetStr("column");
       return MV();
     }
-    std::snprintf(v.cols[static_cast<size_t>(c)].filter, sizeof(v.cols[0].filter), "%s", p.GetStr("filter").c_str());
-    Rebuild(v);
-    return MV::Int(static_cast<int64_t>(v.order.size()));
-  }
-  if (m == "dataview.sort") {
-    v.sort_col = p.GetStr("column").empty() ? -1 : col_index(p.GetStr("column"));
+    std::snprintf(v.filter[static_cast<size_t>(c)].data(), v.filter[0].size(), "%s", p.GetStr("filter").c_str());
+    v.dirty = true;
+  } else if (m == "dataview.sort") {
+    const std::string col = p.GetStr("column");
+    v.sort_col = col.empty() ? -1 : col_index(col);
+    if (!col.empty() && v.sort_col < 0) {
+      *err = "No column " + col;
+      return MV();
+    }
     v.sort_desc = p.GetBool("descending", false);
-    Rebuild(v);
-    return MV::Int(static_cast<int64_t>(v.order.size()));
+    v.dirty = true;
+  } else if (m != "dataview.state") {
+    *err = "Unknown data view request: " + m;
+    return MV();
   }
-  if (m == "dataview.state") {
-    if (v.dirty) Rebuild(v);
-    MV x = MV::Map();
-    x.Set("rows", MV::Int(static_cast<int64_t>(v.rows)));
-    x.Set("shown", MV::Int(static_cast<int64_t>(v.order.size())));
-    MV first = MV::Array();  // the first shown row numbers (0-based in the data), for checks
-    for (size_t i = 0; i < v.order.size() && i < 20; ++i) first.Push(MV::Int(v.order[i]));
-    x.Set("first", std::move(first));
-    return x;
+  PollWork(v);
+  if (Busy(v) || !v.shown) {  // the answer is the work's: wait for it (off this thread), then ask again
+    if (wait && v.running.valid()) *wait = [f = v.running] { f.wait(); };
+    return MV();
   }
-  *err = "Unknown data view request: " + m;
-  return MV();
+  if (m != "dataview.state") return MV::Int(static_cast<int64_t>(v.shown->order->size()));
+  const std::vector<uint32_t>& order = *v.shown->order;
+  MV x = MV::Map();
+  x.Set("rows", MV::Int(static_cast<int64_t>(v.table->rows)));
+  x.Set("shown", MV::Int(static_cast<int64_t>(order.size())));
+  MV first = MV::Array();  // the first shown row numbers (0-based in the data), for checks
+  MV cells = MV::Array();  // and the texts they show, a list a row
+  for (size_t i = 0; i < order.size() && i < 20; ++i) {
+    first.Push(MV::Int(order[i]));
+    MV row = MV::Array();
+    for (const auto& c : v.table->cols) row.Push(MV::Str(cv::Text(c, order[i])));
+    cells.Push(std::move(row));
+  }
+  x.Set("first", std::move(first));
+  x.Set("cells", std::move(cells));
+  MV types = MV::Array();  // each column's type as read, for checks
+  static const char* kNames[] = {"i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f4", "f8", "b1", "time", "dict"};
+  for (const auto& c : v.table->cols) types.Push(MV::Str(kNames[static_cast<int>(c.type)]));
+  x.Set("types", std::move(types));
+  return x;
+}
+
+// Earlier versions of yc.data.view wrote a DataFrame's columns into the temporary folder's ycview_<pid>_... and
+// deleted the folder once YCGrid had read them; a process that ended first (a crash) left it, up to gigabytes. Such
+// folders go at the next start, once their process is gone (the columns go through shared memory now). save_columns'
+// folders (yccols_...) hold the caller's files and are never touched.
+void RemoveLeftDataViewFiles() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  std::vector<fs::path> left;
+  for (fs::directory_iterator it(fs::path(TempFolder()), ec), end; !ec && it != end; it.increment(ec)) {
+    const std::wstring name = it->path().filename().wstring();
+    std::error_code dir_ec;
+    if (name.rfind(L"ycview_", 0) != 0 || !it->is_directory(dir_ec)) continue;
+    const DWORD pid = std::wcstoul(name.c_str() + 7, nullptr, 10);
+    if (pid == 0) continue;
+    if (HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+      DWORD code = 0;
+      const bool alive = ::GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+      ::CloseHandle(h);
+      if (alive) continue;  // still writing or reading it
+    } else if (::GetLastError() == ERROR_ACCESS_DENIED) {
+      continue;  // a process that exists, of another user
+    }
+    left.push_back(it->path());
+  }
+  for (const fs::path& p : left) fs::remove_all(p, ec);
 }
 
 void DrawDataViews(AppState& s) {
@@ -331,89 +323,121 @@ void DrawDataViews(AppState& s) {
   for (auto it = views.begin(); it != views.end();) {
     DataView& v = it->second;
     if (!v.open) {
+      if (v.cancel) v.cancel->store(true);
       it = views.erase(it);
       continue;
     }
-    if (v.dirty) Rebuild(v);
+    PollWork(v);
+    if (Busy(v)) ui::RequestRedrawIn(0.05);  // until the work comes back
+    const cv::Table& t = *v.table;
+    static const std::vector<uint32_t> kNone;
+    const std::vector<uint32_t>& order = v.shown ? *v.shown->order : kNone;
     ImGui::SetNextWindowSize(ImVec2(S(900), S(560)), ImGuiCond_FirstUseEver);
     PlaceNewWindow(WindowPlace::Center);
-    const std::string title = v.title + "  (" + Grouped(v.rows) + TR(" rows") + ")###yc_view" + std::to_string(v.id);
+    const std::string title = v.title + "  (" + Grouped(t.rows) + TR(" rows") + ")###yc_view" + std::to_string(v.id);
     if (ImGui::Begin(title.c_str(), &v.open, ImGuiWindowFlags_NoSavedSettings)) {
       // the footer: shown rows, statistics of one column, actions
       const float footer = ImGui::GetFrameHeightWithSpacing() * 1.6f;
       const ImGuiTableFlags tf = ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                                  ImGuiTableFlags_Resizable | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate | ImGuiTableFlags_Hideable;
-      const int ncols = static_cast<int>(v.cols.size()) + 1;
+      const int ncols = static_cast<int>(t.cols.size()) + 1;
       if (ImGui::BeginTable("##data", ncols, tf, ImVec2(0, -footer))) {
         ImGui::TableSetupScrollFreeze(1, 2);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_NoSort | ImGuiTableColumnFlags_WidthFixed, S(70));
-        for (const auto& c : v.cols) ImGui::TableSetupColumn(c.name.c_str(), c.data.text ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_PreferSortDescending);
+        for (const auto& c : t.cols) {
+          if (c.IsTime()) {  // wide enough for its whole time (cut to "2026-01-" at the default width)
+            const std::string sample = cv::WallText(0, 0, c.digits);
+            ImGui::TableSetupColumn(c.name.c_str(), ImGuiTableColumnFlags_PreferSortDescending | ImGuiTableColumnFlags_WidthFixed,
+                                    ImGui::CalcTextSize(sample.c_str()).x + ImGui::GetStyle().CellPadding.x * 2 + S(4));
+          } else {
+            ImGui::TableSetupColumn(c.name.c_str(), c.IsText() ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_PreferSortDescending);
+          }
+        }
         ImGui::TableHeadersRow();
         if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs(); ss && ss->SpecsDirty) {
           v.sort_col = ss->SpecsCount ? ss->Specs[0].ColumnIndex - 1 : -1;
           v.sort_desc = ss->SpecsCount && ss->Specs[0].SortDirection == ImGuiSortDirection_Descending;
           ss->SpecsDirty = false;
-          Rebuild(v);
+          v.dirty = true;
+          StartWork(v);
         }
         // the filter row: ">100", "a..b", text
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::TextDisabled("%s", TR("filter"));
-        for (size_t c = 0; c < v.cols.size(); ++c) {
+        for (size_t c = 0; c < t.cols.size(); ++c) {
           ImGui::TableNextColumn();
           ImGui::SetNextItemWidth(-1);
           ImGui::PushID(static_cast<int>(c));
-          if (ImGui::InputTextWithHint("##f", v.cols[c].data.text ? TR("contains") : ">x  <x  a..b", v.cols[c].filter, sizeof(v.cols[c].filter))) v.dirty = true;
+          const char* hint = t.cols[c].IsText() ? TR("contains") : t.cols[c].IsTime() ? ">2026-01-02 09:00" : ">x  <x  a..b";
+          if (ImGui::InputTextWithHint("##f", hint, v.filter[c].data(), v.filter[c].size())) {
+            v.dirty = true;
+            StartWork(v);
+          }
           ImGui::PopID();
         }
         ImGuiListClipper clip;
-        clip.Begin(static_cast<int>(std::min<size_t>(v.order.size(), 0x7FFFFFFF)));
+        clip.Begin(static_cast<int>(std::min<size_t>(order.size(), 0x7FFFFFFF)));
         while (clip.Step()) {
           for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-            const size_t r = v.order[static_cast<size_t>(i)];
+            const size_t r = order[static_cast<size_t>(i)];
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%zu", r + 1);
-            for (const auto& c : v.cols) {
+            for (const auto& c : t.cols) {
               ImGui::TableNextColumn();
-              const std::string t = Cell(c, r);
-              if (!c.data.text) {  // numbers to the right
-                const float w = ImGui::CalcTextSize(t.c_str()).x;
+              const std::string txt = cv::Text(c, r);
+              if (!c.IsText()) {  // numbers to the right
+                const float w = ImGui::CalcTextSize(txt.c_str()).x;
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
               }
-              ImGui::TextUnformatted(t.c_str());
+              ImGui::TextUnformatted(txt.c_str());
             }
           }
         }
         ImGui::EndTable();
       }
-      ImGui::Text("%s %s / %s", TR("Rows shown:"), Grouped(v.order.size()).c_str(), Grouped(v.rows).c_str());
+      ImGui::Text("%s %s / %s", TR("Rows shown:"), Grouped(order.size()).c_str(), Grouped(t.rows).c_str());
+      if (Busy(v)) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", TR("Working..."));
+      }
       ImGui::SameLine();
       ImGui::SetNextItemWidth(S(160));
       std::vector<const char*> names;
-      for (const auto& c : v.cols) names.push_back(c.name.c_str());
+      for (const auto& c : t.cols) names.push_back(c.name.c_str());
       ui::Combo("##stat", &v.stats_col, names.data(), static_cast<int>(names.size()));
       ImGui::SameLine();
       if (ImGui::Button(TR("To Sheet"))) ToSheet(s, v);
       ImGui::SetItemTooltip("%s", TR("Write the shown rows (at most 1,048,575) to a new sheet."));
-      if (v.stats_col >= 0 && static_cast<size_t>(v.stats_col) < v.cols.size() && !v.cols[static_cast<size_t>(v.stats_col)].data.text) {
-        const auto& c = v.cols[static_cast<size_t>(v.stats_col)];
-        auto& st = v.stats;
-        if (st.col != v.stats_col || st.version != v.order_version) {  // millions of rows: once, not every frame
-          double sum = 0, lo = INFINITY, hi = -INFINITY;
-          size_t n = 0;
-          for (uint32_t r : v.order) {
-            const double x = c.data.num[r];
-            if (!std::isfinite(x)) continue;
-            sum += x, lo = std::min(lo, x), hi = std::max(hi, x), ++n;
-          }
-          st.col = v.stats_col, st.version = v.order_version, st.n = n;
-          st.mean = n ? sum / static_cast<double>(n) : 0, st.lo = lo, st.hi = hi;
+      if (v.shown && v.stats_col >= 0 && static_cast<size_t>(v.stats_col) < t.cols.size() && !t.cols[static_cast<size_t>(v.stats_col)].IsText()) {
+        // the statistics of the column picked over the rows shown, worked out beside the window
+        if (v.stats.col != v.stats_col || v.stats.of != v.shown_version) {
+          v.stats.col = v.stats_col, v.stats.of = v.shown_version;
+          auto promise = std::make_shared<std::promise<cv::Stats>>();
+          v.stats.result = promise->get_future().share();
+          std::thread([table = v.table, col = static_cast<size_t>(v.stats_col), rows = v.shown->filtered, promise] {
+            try {
+              promise->set_value(cv::StatsOf(table->cols[col], rows));
+            } catch (...) {
+              promise->set_exception(std::current_exception());
+            }
+          }).detach();
         }
+        const auto& c = t.cols[static_cast<size_t>(v.stats_col)];
         ImGui::SameLine();
-        if (st.n)
-          ImGui::TextDisabled("n %s   %s %s   %s %s   %s %s", Grouped(st.n).c_str(), TR("mean"), Number(c, st.mean).c_str(), TR("min"),
-                              Number(c, st.lo).c_str(), TR("max"), Number(c, st.hi).c_str());
+        if (v.stats.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+          ui::RequestRedrawIn(0.05);
+        } else {
+          cv::Stats st{};
+          try {
+            st = v.stats.result.get();
+          } catch (...) {
+          }
+          if (st.n)
+            ImGui::TextDisabled("n %s   %s %s   %s %s   %s %s", Grouped(st.n).c_str(), TR("mean"), cv::NumberText(c, st.mean).c_str(), TR("min"),
+                                cv::NumberText(c, st.lo).c_str(), TR("max"), cv::NumberText(c, st.hi).c_str());
+        }
       }
     }
     ImGui::End();

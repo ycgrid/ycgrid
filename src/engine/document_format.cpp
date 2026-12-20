@@ -126,7 +126,9 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
     }
     return false;
   };
-  if (marks_used && !s->protection->on && to_last_row != to_last_col) {
+  // (a block in the last column to the last row is the column's: XFD3:XFD1048576 bold makes UsedRange XFD1:XFD2, Excel
+  // 16, measured 2026-12-20; cell by cell it took a million records)
+  if (marks_used && !s->protection->on && (to_last_row || to_last_col)) {
     if (to_last_row && rect.Rows() > rect.r0 && uint64_t{rect.r0} * rect.Cols() <= 20000000 &&
         !rich_in(Rect{0, rect.c0, rect.r0 - 1, rect.c1})) {
       ModifyAllButRows(sheet, rect, fn, marks_used);
@@ -250,7 +252,22 @@ void Document::ModifyAllButRows(uint32_t sheet, const Rect& rect, const std::fun
   ModifyColStyle(sheet, c0, rect.c1, fn);
   if (protect_blocks_ != refused) return;
   s = M(sheet);
+  // whole rows to the last one: the rows left out keep what they showed through a style of their own, not a record in each
+  // of their 16,384 cells: Strikethrough over rows 3:1048576 makes UsedRange A1:A2 on an empty sheet and leaves Ctrl+End
+  // on D6 beside A1:D6, where a cell's record each took it to XFD (Excel 16, measured by keys 2026-12-20, key_diff seed
+  // 17001)
+  const bool whole_rows = c0 == 0 && rect.c1 + 1 >= s->col_limit;
   for (const Kept& k : kept) {
+    if (whole_rows && !k.had_line) {
+      s->row_styles.mut()[k.row] = model::kStyleOwnNormal;
+      NoteDims(sheet, true, k.row, k.row);
+      for (uint32_t i = 0; i < cols; ++i) {
+        // what a column's own style showed there is the cell's now, the row's Normal being over the columns'
+        const uint32_t want = k.own[i] ? k.own[i] : k.shown[i] == model::kStyleOwnNormal ? 0 : k.shown[i];
+        if (want != s->GetOwnStyle(k.row, c0 + i)) s->SetStyle(k.row, c0 + i, want);
+      }
+      continue;
+    }
     if (k.had_line) s->row_styles.mut()[k.row] = k.line;
     NoteDims(sheet, true, k.row, k.row);
     for (uint32_t i = 0; i < cols; ++i) {

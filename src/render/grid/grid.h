@@ -94,6 +94,9 @@ struct Selection {
   // keys 2026-12-01: Down, Down from C2 over B3:C4 merged goes to C5, Left, Left from D4 to A4). Cleared by every other
   // selection (SelectCell, SelectRange); read through CameIn
   uint32_t in_r = UINT32_MAX, in_c = UINT32_MAX;
+  // the region the last Ctrl+A took: pressed again from a blank first row or column it stays, while the same cells
+  // selected another way go on to the whole sheet (Excel 16, measured by keys 2026-12-18, key_diff seed 15301)
+  Rect ctrl_a_region{UINT32_MAX, UINT32_MAX, 0, 0};
   // an entry that pointed into a merged cell, ended by Enter or Tab within a selection of more than one cell: the arrows
   // leave from that place's column (Up, Down) or row (Left, Right) for as long as the selection stays, through Enter,
   // Tab, Shift+arrows, typing and formats (Excel 16, measured by keys 2026-12-14, key_diff seed 8601: E6,D4 with D4
@@ -181,7 +184,6 @@ struct EditState {
   // an entry of several lines is offered only when it is the nearest value above an empty cell, and then before the others
   // (Excel 16, measured by keys 2026-12-02: a under ab and a<Alt+Enter>b is a<Alt+Enter>b; a over t, or under t or 7, stays a)
   std::string column_multi;
-  bool column_true = false, column_false = false;  // TRUE / FALSE among them
   uint64_t column_words_for = 0;  // which cell they were gathered for (sheet, row, column)
   int ac_prev_len = 0;            // the length typed (without a completion): shorter after an edit is a deletion, no completion
   bool ac_first = false;          // the entry began by typing: its first character completes too (one Chinese character)
@@ -528,6 +530,10 @@ void NormalizeWholeSelection(GridView& view, const model::Sheet& sheet, bool by_
 void SetAreasActiveFirst(Selection& sel, std::vector<Rect> areas);
 // the selection's areas in Excel's order (Selection.Address): excel_order while it holds the same areas, else as kept
 std::vector<Rect> AreasInExcelOrder(const Selection& sel);
+// the selection kept takes in the merged cells it touches, whole, however it was made (a drag, Shift+arrows, the Name Box,
+// a Merge from Python): Excel's Selection over A1 and a merged B2:C3 is A1:C3. The grid does it at each frame's start and
+// a read of the selection from outside the frame (Python's Selection) does it first too
+void GrowSelectionOverMerges(Selection& sel, const model::Sheet& sheet);
 
 // cell fill (solid, pattern or gradient) at a scale (pixels per point); also used by dialogs to preview fills
 void DrawCellFill(ImDrawList* dl, const ImRect& r, const model::Style& st, float scale, ImU32 background);

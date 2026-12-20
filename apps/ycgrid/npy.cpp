@@ -3,14 +3,21 @@
 // dict literal {'descr': '<f8', 'fortran_order': False, 'shape': (n,)}, then the data.
 #include "npy.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#include <execution>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace yc::app {
@@ -79,12 +86,45 @@ double Half(uint16_t h) {  // IEEE 754 half precision (numpy float16)
   return sign * std::ldexp(m + 1024, e - 25);
 }
 
+// the Unix seconds of a wall-clock time in the local time zone (as SerialToEpoch in figures_ui.cpp); the offset is
+// asked once an hour of the data, not once a point
+class LocalTime {
+ public:
+  double operator()(double wall) {
+    if (!std::isfinite(wall)) return wall;
+    const int64_t hour = static_cast<int64_t>(std::floor(wall / 3600.0));
+    if (hour != hour_) {
+      hour_ = hour;
+      off_ = 0;
+      const std::time_t t = static_cast<std::time_t>(hour * 3600);
+      std::tm tm{};
+      if (gmtime_s(&tm, &t) == 0) {
+        tm.tm_isdst = -1;
+        if (const std::time_t e = std::mktime(&tm); e != -1) off_ = static_cast<double>(t - e);
+      }
+    }
+    return wall - off_;
+  }
+
+ private:
+  int64_t hour_ = std::numeric_limits<int64_t>::min();
+  double off_ = 0;
+};
+
+using PreKey = std::pair<std::wstring, int>;
 std::mutex g_pre_mu;
-std::map<std::pair<std::wstring, int>, std::shared_ptr<NpyColumn>> g_pre;
+std::map<PreKey, std::shared_ptr<NpyColumn>> g_pre;
 
 bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column);
 
 }  // namespace
+
+std::vector<std::string> NpyColumn::Strings() const {
+  std::vector<std::string> out;
+  out.reserve(codes.size());
+  for (uint32_t c : codes) out.push_back(dict[c]);
+  return out;
+}
 
 bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int column) {
   std::shared_ptr<NpyColumn> pre;
@@ -103,13 +143,25 @@ bool ReadNpy(const std::wstring& path, NpyColumn* out, std::string* error, int c
   return ReadNpyFile(path, out, error, column);
 }
 
-void NpyPreload::Add(const std::wstring& path, int column) {
-  auto col = std::make_shared<NpyColumn>();
-  std::string why;
-  if (!ReadNpyFile(path, col.get(), &why, column)) return;  // read again (and the reason given) where it is used
+void NpyPreload::Add(const std::wstring& path, int column) { keys_.emplace_back(path, column); }
+
+void NpyPreload::Load() {
+  // every file at once (a column a thread): one after the other, four columns of fifty million rows took four reads
+  std::vector<std::shared_ptr<NpyColumn>> cols(keys_.size());
+  std::vector<uint8_t> ok(keys_.size(), 0);
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < keys_.size(); ++i) {
+    threads.emplace_back([this, i, &cols, &ok] {
+      auto col = std::make_shared<NpyColumn>();
+      std::string why;
+      if (ReadNpyFile(keys_[i].first, col.get(), &why, keys_[i].second)) cols[i] = std::move(col), ok[i] = 1;
+    });
+  }
+  for (auto& t : threads) t.join();
   std::lock_guard<std::mutex> lk(g_pre_mu);
-  g_pre[{path, column}] = std::move(col);
-  keys_.emplace_back(path, column);
+  for (size_t i = 0; i < keys_.size(); ++i) {
+    if (ok[i]) g_pre[keys_[i]] = std::move(cols[i]);  // else read again where used, for its reason
+  }
 }
 
 NpyPreload::~NpyPreload() {
@@ -118,6 +170,14 @@ NpyPreload::~NpyPreload() {
 }
 
 namespace {
+
+struct RawHash {
+  size_t operator()(const std::string& s) const noexcept {  // FNV-1a: short keys (B, S, a ticker)
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+    return static_cast<size_t>(h);
+  }
+};
 
 bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, int column) {
   auto fail = [&](const std::string& why) {
@@ -158,9 +218,7 @@ bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, i
   const char order = descr[0], kind = descr[1];
   if (order == '>') return fail("big-endian arrays aren't supported");
   const std::string unit = descr.substr(2);
-  out->text = out->date = false;
-  out->num.clear();
-  out->str.clear();
+  *out = NpyColumn{};
   // the data must be in the file: what the header says is never allocated before that is checked
   const std::streamoff data_at = f.tellg();
   f.seekg(0, std::ios::end);
@@ -179,88 +237,140 @@ bool ReadNpyFile(const std::wstring& path, NpyColumn* out, std::string* error, i
   if (!known) return fail("unsupported dtype " + descr);
   uint64_t row_bytes = 0, need = 0;
   if (!Mul(item, width, &row_bytes) || !Mul(row_bytes, n, &need) || need > avail) return fail("the file is cut short");
-  if (text) {  // fixed-width text: UTF-32 ('U') or bytes ('S', read as UTF-8)
+  if (n > 0xFFFFFFFFull && text) return fail("at most 4,294,967,295 rows of text");
+  if (text) {
+    // fixed-width text: UTF-32 ('U') or bytes ('S', read as UTF-8), one dictionary entry a distinct value. Made into a
+    // string a row, fifty million B / S took longer than the three number columns beside them together
     const uint64_t chars = kind == 'U' ? item / 4 : item;
-    std::vector<char> row(static_cast<size_t>(row_bytes));
     out->text = true;
-    out->str.reserve(static_cast<size_t>(n));
-    for (uint64_t r = 0; r < n; ++r) {
-      if (!f.read(row.data(), static_cast<std::streamsize>(row.size()))) return fail("the file is cut short");
-      const char* at = row.data() + static_cast<size_t>(static_cast<uint64_t>(col) * item);
-      std::string s;
-      for (uint64_t k = 0; k < chars; ++k) {
+    out->codes.resize(static_cast<size_t>(n));
+    std::unordered_map<std::string, uint32_t, RawHash> seen;
+    std::string key, last;
+    uint32_t last_code = 0;
+    bool have_last = false;
+    const uint64_t chunk_rows = std::max<uint64_t>(1, (64ull << 20) / std::max<uint64_t>(row_bytes, 1));
+    std::vector<char> buf;
+    for (uint64_t r0 = 0; r0 < n; r0 += chunk_rows) {
+      const uint64_t rows = std::min(chunk_rows, n - r0);
+      buf.resize(static_cast<size_t>(rows * row_bytes));
+      if (!f.read(buf.data(), static_cast<std::streamsize>(buf.size()))) return fail("the file is cut short");
+      for (uint64_t r = 0; r < rows; ++r) {
+        const char* at = buf.data() + static_cast<size_t>(r * row_bytes + static_cast<uint64_t>(col) * item);
+        // the value's bytes up to its first zero character
+        size_t len = 0;
         if (kind == 'S') {
-          if (!at[k]) break;
-          s.push_back(at[k]);
+          while (len < chars && at[len]) ++len;
+        } else {
+          for (uint64_t k = 0; k < chars; ++k, len += 4) {
+            uint32_t cp;
+            std::memcpy(&cp, at + k * 4, 4);
+            if (!cp) break;
+          }
+        }
+        if (have_last && last.size() == len && std::memcmp(last.data(), at, len) == 0) {  // runs of one value
+          out->codes[static_cast<size_t>(r0 + r)] = last_code;
           continue;
         }
-        uint32_t cp;
-        std::memcpy(&cp, at + k * 4, 4);
-        if (!cp) break;
-        Utf8(&s, cp);
+        key.assign(at, len);
+        auto it = seen.find(key);
+        if (it == seen.end()) {
+          std::string s;
+          if (kind == 'S') {
+            s = key;
+          } else {
+            for (size_t k = 0; k < len; k += 4) {
+              uint32_t cp;
+              std::memcpy(&cp, key.data() + k, 4);
+              Utf8(&s, cp);
+            }
+          }
+          it = seen.emplace(key, static_cast<uint32_t>(out->dict.size())).first;
+          out->dict.push_back(std::move(s));
+        }
+        last = key, last_code = it->second, have_last = true;
+        out->codes[static_cast<size_t>(r0 + r)] = it->second;
       }
-      out->str.push_back(std::move(s));
     }
     return true;
   }
   const size_t size = static_cast<size_t>(item);
-  out->date = kind == 'M';  // datetime64[unit]: to Unix seconds
-  double date_scale = 1.0;
+  out->date = kind == 'M';
+  int64_t tick_ns = 1'000'000'000;  // datetime64[unit]
   if (out->date) {
     const size_t lb = unit.find('['), rb = unit.find(']');
     const std::string u = lb == std::string::npos ? "s" : unit.substr(lb + 1, rb - lb - 1);
-    date_scale = u == "ns" ? 1e-9 : u == "us" ? 1e-6 : u == "ms" ? 1e-3 : u == "s" ? 1.0 : u == "m" ? 60.0 : u == "h" ? 3600.0 : u == "D" ? 86400.0 : 1.0;
+    tick_ns = u == "ns" ? 1 : u == "us" ? 1'000 : u == "ms" ? 1'000'000 : u == "s" ? 1'000'000'000 : u == "m" ? 60'000'000'000
+            : u == "h" ? 3'600'000'000'000 : u == "D" ? 86'400'000'000'000 : 0;
+    if (!tick_ns) return fail("unsupported dtype " + descr);
   }
   std::vector<uint8_t> raw(static_cast<size_t>(need));
   if (!f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()))) return fail("the file is cut short");
+  const size_t stride = static_cast<size_t>(width) * size, off = static_cast<size_t>(col) * size;
+  // the rows in blocks, on all cores
+  constexpr size_t kBlock = 1 << 20;
+  std::vector<size_t> blocks((static_cast<size_t>(n) + kBlock - 1) / kBlock);
+  std::iota(blocks.begin(), blocks.end(), size_t{0});
+  auto each_block = [&](auto&& fn) {
+    std::for_each(std::execution::par, blocks.begin(), blocks.end(), [&](size_t b) {
+      const size_t r0 = b * kBlock, r1 = std::min<size_t>(static_cast<size_t>(n), r0 + kBlock);
+      fn(r0, r1);
+    });
+  };
   out->num.resize(static_cast<size_t>(n));
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  for (uint64_t r = 0; r < n; ++r) {
-    const uint8_t* p = raw.data() + static_cast<size_t>(r * width + static_cast<uint64_t>(col)) * size;
-    double v = nan;
-    if (kind == 'f' && size == 8) std::memcpy(&v, p, 8);
-    else if (kind == 'f' && size == 4) {
-      float x;
-      std::memcpy(&x, p, 4);
-      v = x;
-    } else if ((kind == 'i' || kind == 'M') && size == 8) {
+  auto convert = [&](auto get) {
+    each_block([&](size_t r0, size_t r1) {
+      for (size_t r = r0; r < r1; ++r) out->num[r] = get(raw.data() + r * stride + off);
+    });
+  };
+  auto as = [](auto zero) {
+    return [](const uint8_t* p) {
+      decltype(zero) x;
+      std::memcpy(&x, p, sizeof(x));
+      return static_cast<double>(x);
+    };
+  };
+  if (kind == 'M') {
+    const double scale = static_cast<double>(tick_ns) * 1e-9;
+    convert([&](const uint8_t* p) {
       int64_t x;
       std::memcpy(&x, p, 8);
-      v = kind == 'M' ? (x == std::numeric_limits<int64_t>::min() ? nan : static_cast<double>(x) * date_scale) : static_cast<double>(x);
-    } else if (kind == 'i' && size == 4) {
-      int32_t x;
-      std::memcpy(&x, p, 4);
-      v = x;
-    } else if (kind == 'i' && size == 2) {
-      int16_t x;
-      std::memcpy(&x, p, 2);
-      v = x;
-    } else if (kind == 'i' && size == 1) {
-      v = static_cast<int8_t>(*p);
-    } else if (kind == 'u' && size == 2) {
+      return x == std::numeric_limits<int64_t>::min() ? nan : static_cast<double>(x) * scale;
+    });
+    // naive datetime64 holds the wall-clock time: the plot's time axis shows local time, as yc.plot does for naive
+    // times (shown as UTC, 08:45 was 16:45 in Taipei)
+    LocalTime local;
+    for (double& v : out->num) v = local(v);
+  } else if (kind == 'f' && size == 8) {
+    convert(as(double{}));
+  } else if (kind == 'f' && size == 4) {
+    convert(as(float{}));
+  } else if (kind == 'f' && size == 2) {
+    convert([](const uint8_t* p) {
       uint16_t x;
       std::memcpy(&x, p, 2);
-      v = x;
-    } else if (kind == 'u' && size == 1) {
-      v = *p;
-    } else if (kind == 'f' && size == 2) {
-      uint16_t x;
-      std::memcpy(&x, p, 2);
-      v = Half(x);
-    } else if (kind == 'u' && size == 8) {
-      uint64_t x;
-      std::memcpy(&x, p, 8);
-      v = static_cast<double>(x);
-    } else if (kind == 'u' && size == 4) {
-      uint32_t x;
-      std::memcpy(&x, p, 4);
-      v = x;
-    } else if (kind == 'b') {
-      v = *p ? 1.0 : 0.0;
-    } else {
-      return fail("unsupported dtype " + descr);
-    }
-    out->num[static_cast<size_t>(r)] = v;
+      return Half(x);
+    });
+  } else if (kind == 'i' && size == 8) {
+    convert(as(int64_t{}));
+  } else if (kind == 'i' && size == 4) {
+    convert(as(int32_t{}));
+  } else if (kind == 'i' && size == 2) {
+    convert(as(int16_t{}));
+  } else if (kind == 'i' && size == 1) {
+    convert(as(int8_t{}));
+  } else if (kind == 'u' && size == 8) {
+    convert(as(uint64_t{}));
+  } else if (kind == 'u' && size == 4) {
+    convert(as(uint32_t{}));
+  } else if (kind == 'u' && size == 2) {
+    convert(as(uint16_t{}));
+  } else if (kind == 'u' && size == 1) {
+    convert(as(uint8_t{}));
+  } else if (kind == 'b') {
+    convert([](const uint8_t* p) { return *p ? 1.0 : 0.0; });
+  } else {
+    return fail("unsupported dtype " + descr);
   }
   return true;
 }

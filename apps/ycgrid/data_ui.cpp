@@ -883,24 +883,62 @@ void RegisterDataCommands(AppState& s) {
       }
       if (areas.size() > 10000) areas.resize(10000);
       for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
-      // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured)
+      // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured): areas of the
+      // same columns that meet up or down join, so do those of the same rows that meet across, and an area inside
+      // another goes; areas that only overlap stay as they are (Excel 16, measured by keys 2026-12-18, key_diff seed
+      // 15201: D:D over =SUM(B2:B5), =B6 and =B3*C3 to =B6*C6 selects B2:B5,B3:C6, where cutting them apart gave
+      // B2:B6,C3:C6)
       const std::vector<Rect> found = areas;
-      core::TidyAreas(&areas);
-      if (areas.empty()) return;
-      // in the order they were found, as Excel lists them: the formula's references in order, then theirs (=B4+C3
-      // selects B4,C3 with B4 active, measured), where the tidying sorted them by place
-      if (areas.size() > 1 && areas.size() * found.size() <= 4000000) {
-        std::vector<std::pair<size_t, Rect>> keyed;
-        keyed.reserve(areas.size());
-        for (const Rect& a : areas) {
-          size_t first = found.size();
-          for (size_t i = 0; i < found.size() && first == found.size(); ++i)
-            if (a.Contains(found[i])) first = i;
-          keyed.emplace_back(first, a);
+      if (prec && areas.size() <= 2000) {
+        // Excel takes the precedents it found from the last one back, each joining the first area it makes a rectangle with
+        // (up, down, across or inside; the area grown joins the next it fits, and stays where the oldest of them was),
+        // and lists the areas made the other way round: =B4+C3 over =A4*2 and =SUM(A1:A3) is B4,C3,A1:A4 (A4 joined
+        // A1:A3 before B4 came), =H6+I5 over =H5*1 is H6,H5:I5, =G8+E9 over =F8 and =E8 is E9,E8:G8 (Excel 16,
+        // measured by keys 2026-12-20; joining across, then down, gave A4:B4,C3,A1:A3 and E8:G8,E9). Dependents keep the
+        // order below: Ctrl+] over A3:B6,D4 beside =SUM(D:D) in A2 and =$A$3 in A3 selects A2:A3 first (key case 14718),
+        // where this rule put D3:D6 first
+        auto joins = [](const Rect& a, const Rect& b) {
+          return a.Contains(b) || b.Contains(a) ||
+                 (a.r0 == b.r0 && a.r1 == b.r1 && int64_t{b.c0} <= int64_t{a.c1} + 1 && int64_t{a.c0} <= int64_t{b.c1} + 1) ||
+                 (a.c0 == b.c0 && a.c1 == b.c1 && int64_t{b.r0} <= int64_t{a.r1} + 1 && int64_t{a.r0} <= int64_t{b.r1} + 1);
+        };
+        std::vector<Rect> built;
+        for (size_t i = found.size(); i-- > 0;) {
+          Rect x = found[i];
+          size_t pos = built.size();
+          for (bool more = true; more;) {
+            more = false;
+            for (size_t j = 0; j < built.size(); ++j) {
+              if (!joins(built[j], x)) continue;
+              const Rect& o = built[j];
+              x = Rect{std::min(x.r0, o.r0), std::min(x.c0, o.c0), std::max(x.r1, o.r1), std::max(x.c1, o.c1)};
+              built.erase(built.begin() + static_cast<std::ptrdiff_t>(j));
+              pos = std::min(pos, j);
+              more = true;
+              break;
+            }
+          }
+          pos = std::min(pos, built.size());
+          built.insert(built.begin() + static_cast<std::ptrdiff_t>(pos), x);
         }
-        std::stable_sort(keyed.begin(), keyed.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-        for (size_t i = 0; i < areas.size(); ++i) areas[i] = keyed[i].second;
+        areas.assign(built.rbegin(), built.rend());
+      } else {
+        core::TidyAreas(&areas);
+        // in the order they were found, as Excel lists them: the formula's references in order, then theirs
+        if (areas.size() > 1 && areas.size() * found.size() <= 4000000) {
+          std::vector<std::pair<size_t, Rect>> keyed;
+          keyed.reserve(areas.size());
+          for (const Rect& a : areas) {
+            size_t first = found.size();
+            for (size_t i = 0; i < found.size() && first == found.size(); ++i)
+              if (a.Contains(found[i])) first = i;
+            keyed.emplace_back(first, a);
+          }
+          std::stable_sort(keyed.begin(), keyed.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+          for (size_t i = 0; i < areas.size(); ++i) areas[i] = keyed[i].second;
+        }
       }
+      if (areas.empty()) return;
       auto& view = s.FocusView();
       render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
       render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);

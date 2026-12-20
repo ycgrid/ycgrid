@@ -165,13 +165,20 @@ class SyncTest(unittest.TestCase):
 class ColumnFilesTest(unittest.TestCase):
     """save_columns: the .npy files a Data View and plot_files read, from pandas, pyarrow-like tables and dicts."""
 
+    def setUp(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()  # a folder of the test's own: the default one is the caller's to delete
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
     def test_pandas_and_arrow_tables(self):
         import numpy as np
         import pandas as pd
 
         df = pd.DataFrame({"t": pd.date_range("2026-01-01", periods=3, freq="min"), "px": [1.5, 2.5, 3.5],
                            "side": ["B", "S", "B"], "n": [1, 2, 3]})
-        files = data.save_columns(df)
+        files = data.save_columns(df, os.path.join(self.dir, "a"))
         self.assertEqual(list(files), ["t", "px", "side", "n"])
         self.assertEqual(np.load(files["t"]).dtype, np.dtype("datetime64[ns]"))
         self.assertEqual(list(np.load(files["side"])), ["B", "S", "B"])
@@ -189,20 +196,188 @@ class ColumnFilesTest(unittest.TestCase):
             def column(self, name):
                 return Column(df[name].tolist())
 
-        files = data.save_columns(ArrowTable())
+        files = data.save_columns(ArrowTable(), os.path.join(self.dir, "b"))
         self.assertEqual(list(files), ["px", "side"])
         self.assertEqual(list(np.load(files["px"])), [1.5, 2.5, 3.5])
         self.assertEqual(list(np.load(files["side"])), ["B", "S", "B"])
+
+    def test_text_is_made_once_a_distinct_value_and_missing_values_are_blank(self):
+        # a str() a row made fifty million B / S the slowest column to write; None and NaN were "None" and "nan"
+        import numpy as np
+        import pandas as pd
+
+        files = data.save_columns(pd.DataFrame({"side": ["B", None, "S", float("nan"), "B"]}), self.dir)
+        self.assertEqual(list(np.load(files["side"])), ["B", "", "S", "", "B"])
 
     def test_small_dtypes_and_bytes_stay_as_they_are(self):
         # bytes columns (dtype S) were turned into float64 and failed; YCGrid reads them, and 1- and 2-byte numbers, as they are
         import numpy as np
 
         cols = {"s": np.array([b"ab", b"c"]), "i2": np.array([1, 2], dtype=np.int16), "f2": np.array([0.5, 1], dtype=np.float16)}
-        files = data.save_columns(cols)
+        files = data.save_columns(cols, self.dir)
         self.assertEqual(np.load(files["s"]).dtype.kind, "S")
         self.assertEqual(np.load(files["i2"]).dtype, np.dtype("int16"))
         self.assertEqual(np.load(files["f2"]).dtype, np.dtype("float16"))
+
+
+class ViewColumnsTest(unittest.TestCase):
+    """yc.data.view hands the columns to YCGrid through shared memory in their own types (a file a call left 1.3 GB in
+    the temporary folder for 50 million rows, agent report 2026-12-20): what YCGrid reads, decoded the way it reads it."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        p = mock.patch("tempfile.tempdir", self.tmp)  # nothing may be written there
+        p.start()
+        self.addCleanup(p.stop)
+
+    def open(self, frame, fail=False, keep=()):
+        """view(frame) against a fake YCGrid that reads the shared memory as YCGrid does; returns {name: (type, values, tick_ns)}"""
+        import mmap
+        from unittest import mock
+
+        import numpy as np
+
+        got = {}
+        types = {"i1": np.int8, "i2": np.int16, "i4": np.int32, "i8": np.int64, "u1": np.uint8, "u2": np.uint16, "u4": np.uint32,
+                 "u8": np.uint64, "f4": np.float32, "f8": np.float64, "b1": np.uint8, "time": np.int64}
+
+        class Conn:
+            def request(_, method, params):
+                self.assertEqual(method, "dataview.open")
+                mm = mmap.mmap(-1, params["size"], tagname=params["shm"])
+                try:
+                    for d in params["columns"]:
+                        n, t = d["rows"], d["type"]
+                        self.assertEqual(d["offset"] % 64, 0)
+                        if t == "dict":
+                            codes = np.frombuffer(mm, np.int32, n, d["offset"]).tolist()
+                            offs = np.frombuffer(mm, np.uint64, d["dict_count"] + 1, d["dict_offsets"]).tolist()
+                            text = bytes(mm[d["dict_data"]:d["dict_data"] + d["dict_bytes"]])
+                            words = [text[offs[i]:offs[i + 1]].decode("utf-8") for i in range(d["dict_count"])]
+                            vals = [None if k < 0 else words[k] for k in codes]
+                        else:
+                            vals = np.frombuffer(mm, types[t], n, d["offset"]).tolist()
+                            if "valid" in d:
+                                bits = np.unpackbits(np.frombuffer(mm, np.uint8, (n + 7) // 8, d["valid"]), bitorder="little")[:n]
+                                vals = [v if b else None for v, b in zip(vals, bits)]
+                        got[d["name"]] = (t, vals, d.get("tick_ns"))
+                finally:
+                    mm.close()
+                if fail:
+                    raise data.YcError("E_APP", "px: bad")
+                return 7
+
+        with mock.patch.object(data, "_conn", lambda: Conn()):
+            v = data.view(frame, title="t")
+        self.assertEqual(v.id, 7)
+        self.assertEqual([f for f in os.listdir(self.tmp) if f not in keep], [])  # no file written
+        return got
+
+    def test_pandas_columns_in_their_own_types_missing_values_blank(self):
+        import numpy as np
+        import pandas as pd
+
+        df = pd.DataFrame({
+            "px": [1.5, np.nan, 3.25],
+            "qty": np.array([1, 2, 3], dtype=np.int32),
+            "n": pd.array([1, None, 3], dtype="Int64"),
+            "ok": [True, False, True],
+            "t": pd.to_datetime(["2026-01-02 08:45:00.123", None, "2026-01-02 08:45:01.000"]),
+            "tz": pd.to_datetime(["2026-01-02 00:45", "2026-01-02 01:00", "2026-01-02 01:15"]).tz_localize("UTC").tz_convert("Asia/Taipei"),
+            "side": ["B", None, "S"],
+            "cat": pd.Categorical(["x", None, "y"]),
+            "s": pd.array(["a", None, "a"], dtype="string"),
+            "f2": np.array([0.5, 1, 2], dtype=np.float16),
+        })
+        got = self.open(df)
+        self.assertEqual(got["px"][0], "f8")
+        self.assertTrue(np.isnan(got["px"][1][1]))
+        self.assertEqual(got["qty"], ("i4", [1, 2, 3], None))
+        self.assertEqual(got["n"], ("i8", [1, None, 3], None))
+        self.assertEqual(got["ok"], ("b1", [1, 0, 1], None))
+        def ns(text):
+            return int(np.datetime64(text, "ns").astype(np.int64))
+
+        t, vals, tick = got["t"]  # in the column's own unit (pandas 2 may keep microseconds)
+        self.assertEqual(t, "time")
+        self.assertEqual(vals[0] * tick, ns("2026-01-02T08:45:00.123"))
+        self.assertEqual(vals[1], np.iinfo(np.int64).min)  # NaT
+        # a time zone's column: the wall-clock time in its own zone (00:45 UTC is 08:45 in Taipei)
+        self.assertEqual(got["tz"][1][0] * got["tz"][2], ns("2026-01-02T08:45"))
+        self.assertEqual(got["side"], ("dict", ["B", None, "S"], None))
+        self.assertEqual(got["cat"], ("dict", ["x", None, "y"], None))
+        self.assertEqual(got["s"], ("dict", ["a", None, "a"], None))
+        self.assertEqual(got["f2"], ("f4", [0.5, 1.0, 2.0], None))
+
+    def test_dicts_lists_and_repeated_names(self):
+        import pandas as pd
+
+        got = self.open({"a": [1, 2], "b": ["x", "y"], "d": [dt.datetime(2026, 1, 2, 8, 45), None]})
+        self.assertEqual(got["a"][0], "i8")
+        self.assertEqual(got["b"], ("dict", ["x", "y"], None))
+        self.assertEqual(got["d"][0], "time")
+        df = pd.DataFrame([[1, 2]], columns=["x", "x"])  # names may repeat in pandas
+        self.open(df)
+
+    def test_a_failed_open_and_unequal_lengths(self):
+        with self.assertRaises(data.YcError):
+            self.open({"px": [1.5, 2.5]}, fail=True)
+        self.assertEqual(os.listdir(self.tmp), [])
+        with self.assertRaises(data.YcError):
+            data._view_columns({"a": [1, 2], "b": [1]})
+
+    def test_npy_files_are_handed_over_as_paths(self):
+        from unittest import mock
+
+        sent = []
+
+        class Conn:
+            def request(_, method, params):
+                sent.append(params)
+                return 3
+
+        files = data.save_columns({"px": [1.5, 2.5]}, os.path.join(self.tmp, "mine"))
+        with mock.patch.object(data, "_conn", lambda: Conn()):
+            data.view(files)
+        self.assertEqual(sent[0]["columns"], [{"name": "px", "path": os.path.abspath(files["px"])}])
+        self.assertTrue(os.path.exists(files["px"]))  # the caller's files stay
+
+    @unittest.skipUnless(data._arrow()[0] is not None, "pyarrow isn't installed")
+    def test_arrow_columns(self):
+        import pyarrow as pa
+
+        t = pa.table({"i": pa.array([1, None, 3], pa.int16()), "s": pa.array(["B", None, "S"]),
+                      "d": pa.array(["x", "y", "x"]).dictionary_encode(), "b": pa.array([True, None, False])})
+        got = self.open(t)
+        self.assertEqual(got["i"], ("i2", [1, None, 3], None))
+        self.assertEqual(got["s"], ("dict", ["B", None, "S"], None))
+        self.assertEqual(got["d"], ("dict", ["x", "y", "x"], None))
+        self.assertEqual(got["b"], ("b1", [1, None, 0], None))
+        # a Feather file read through Arrow (memory mapped), and a timestamp with a time zone as its wall-clock time
+        import pyarrow.feather as feather
+
+        path = os.path.join(self.tmp, "t.feather")
+        feather.write_feather(pa.table({"x": pa.array([1.5, None]), "t": pa.array([1767314700000, None], pa.timestamp("ms", tz="Asia/Taipei"))}), path)
+        got = self.open(path, keep=("t.feather",))
+        self.assertEqual(got["x"][0], "f8")
+        self.assertIsNone(got["x"][1][1])  # an Arrow null: missing through the validity bitmap
+        self.assertEqual(got["t"][0], "time")
+        self.assertEqual(got["t"][1][0] * got["t"][2], 1767343500000 * 1_000_000)  # 00:45 UTC is 08:45 in Taipei
+        os.remove(path)
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("polars") is not None, "polars isn't installed")
+    def test_polars_columns(self):
+        import polars as pl
+
+        got = self.open(pl.DataFrame({"i": [1, None, 3], "s": ["B", None, "S"], "c": pl.Series(["x", "y", "x"], dtype=pl.Categorical)}))
+        self.assertEqual(got["i"], ("i8", [1, None, 3], None))
+        self.assertEqual(got["s"], ("dict", ["B", None, "S"], None))
+        self.assertEqual(got["c"], ("dict", ["x", "y", "x"], None))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@
 #include "engine/pivot_engine.h"
 #include "io/ycg.h"
 #include "model/dim_index.h"
+#include "model/tile_dir.h"
 #include "test_helpers.h"
 
 #include <chrono>
@@ -1074,6 +1075,68 @@ TEST_CASE("cells inserted down most of the sheet under a row with a style in eve
   for (int e = yc::model::kLeft; e <= yc::model::kBottom; ++e) CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(11, 2)).border[e].style == LS::Thin);
 }
 
+TEST_CASE("Ctrl+Enter's cells over half a million merged cells down a column are found in a moment") {
+  using yc::engine::WithoutMergedTails;
+  auto cells = [](const std::vector<yc::core::Rect>& v) {
+    uint64_t n = 0;
+    for (const auto& r : v) n += uint64_t{r.Rows()} * r.Cols();
+    return n;
+  };
+  auto has = [](const std::vector<yc::core::Rect>& v, uint32_t r, uint32_t c) {
+    return std::any_of(v.begin(), v.end(), [&](const yc::core::Rect& x) { return x.Contains(r, c); });
+  };
+  {  // B2:C4 with B3:C4 merged: B2, C2 and B3 (Excel 16, measured by keys 2026-11-29)
+    yctest::Doc t;
+    REQUIRE(t.d.Merge(t.sheet(), yctest::Doc::Range("B3:C4")));
+    const auto v = WithoutMergedTails(*t.d.S(t.sheet()), {yctest::Doc::Range("B2:C4")});
+    CHECK(cells(v) == 3);
+    CHECK(has(v, 1, 1));
+    CHECK(has(v, 1, 2));
+    CHECK(has(v, 2, 1));
+    CHECK_FALSE(has(v, 2, 2));
+    CHECK_FALSE(has(v, 3, 1));
+  }
+  // basics seq820340: B9:C10 merged, Ctrl+Shift+Down and Ctrl+D made it 524,284 merged cells down to the sheet's end,
+  // and Ctrl+Enter over them froze the window (every merged cell copied the list of areas it had cut)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t last = t.d.S(sh)->row_limit - 1;
+  {
+    auto& mm = t.d.wb_mut().MutSheetById(sh)->merges.mut();
+    for (uint32_t r = 8; r + 1 <= last; r += 2) mm.push_back(yc::core::Rect{r, 1, r + 1, 2});
+  }
+  REQUIRE(t.d.S(sh)->merges->size() > 500000);
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto v = WithoutMergedTails(*t.d.S(sh), {yc::core::Rect{8, 1, last, 2}});
+  CHECK(Seconds(t0) < Limit(2.0));
+  CHECK(cells(v) == t.d.S(sh)->merges->size());  // one first cell of each
+  CHECK(has(v, 8, 1));
+  CHECK_FALSE(has(v, 8, 2));
+  CHECK_FALSE(has(v, 9, 1));
+  CHECK(has(v, 10, 1));
+}
+
+TEST_CASE("Fill Right over the whole sheet after Clear All left one row of Outside Borders is done in a moment") {
+  // basics seq812720 (filtered): Ctrl+A, Outside Borders, Clear All over the rows the filter showed (row 3 kept its
+  // borders and its value, the filter went), then Ctrl+R over the whole sheet froze YCGrid and took 6 GB
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  using LS = yc::model::LineStyle;
+  const uint32_t last = yc::core::kMaxRows - 1, right = yc::core::kMaxCols - 1;
+  t.d.SetBorders(sh, yc::core::Rect{0, 0, last, right}, yc::engine::BorderPreset::Outside, LS::Thin, 0);
+  t.Set("A3", "MSFT");
+  t.Set("B3", "20");
+  t.d.ClearAll(sh, yc::core::Rect{0, 0, 1, right}, yc::engine::kSrcUser, true);
+  t.d.ClearAll(sh, yc::core::Rect{3, 0, last, right}, yc::engine::kSrcUser, true);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.FillRight(sh, yc::core::Rect{0, 0, last, right});
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.T("XFD3") == "MSFT");
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, 7)).border[yc::model::kLeft].style == LS::Thin);  // A3's left border
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500, 7)).border[yc::model::kLeft].style == LS::None);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500, right)).border[yc::model::kRight].style == LS::None);  // A500's look
+}
+
 TEST_CASE("cells inserted with a shift right over a sheet grown past a million rows are checked in a moment") {
   // basics seq321952: Insert Sheet Rows over the whole sheet (a value in XFD1048576) grew it to two million rows, and
   // Ctrl+Shift+= with rows 1:1048576 then read 34 billion cells one by one for a value the shift would push off (33 s)
@@ -1844,4 +1907,231 @@ TEST_CASE("key_diff seed 11801: the last cell stays where it was after lines are
   last = yc::engine::LastCell(*t.d.S(sh));
   CHECK(last.row == 2);
   CHECK(last.col == 3);
+}
+
+TEST_CASE("key_diff seed 17001: lines formatted on their own make the last cell and the used range, to the sheet's edge too") {
+  // Excel 16 (measured 2026-12-20, by keys and UsedRange): an empty sheet with row 8 bold is used at A8, column F at F1,
+  // rows 1048570:1048576 at A1048570:A1048576; rows 3:1048576 struck through leave rows 1:2 a style of their own (A1:A2)
+  // and Ctrl+End beside A1:D6 on D6; XFD3:XFD1048576 bold is the column's style, with XFD1:XFD2 recorded
+  using yc::core::Rect;
+  auto bold = [](yc::model::Style& s) { s.bold = true; };
+  auto used = [](yctest::Doc& t, uint32_t sh) {
+    Rect u{};
+    return yc::engine::UsedArea(*t.d.S(sh), &u) ? u : Rect{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  };
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.ModifyStyle(sh, Rect{7, 0, 7, yc::core::kMaxCols - 1}, bold);
+    CHECK(used(t, sh) == Rect::Cell(7, 0));
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 7);
+    CHECK(last.col == 0);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{0, 5, lr, 5}, bold);
+    CHECK(used(t, sh) == Rect::Cell(0, 5));
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 0);
+    CHECK(last.col == 5);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{lr - 6, 0, lr, yc::core::kMaxCols - 1}, bold);
+    CHECK(used(t, sh) == Rect{lr - 6, 0, lr, 0});
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{2, 0, lr, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.strike = true; });
+    CHECK(used(t, sh) == Rect{0, 0, 1, 0});
+    CHECK(t.d.S(sh)->GetOwnStyle(0, 5) == 0);
+    for (uint32_t c : {0u, 3u, yc::core::kMaxCols - 1}) {
+      CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(0, c)).strike == false);
+      CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(2, c)).strike == true);
+    }
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 6; ++r) {
+      for (uint32_t c = 0; c < 4; ++c) t.d.SetValue(sh, r, c, yc::core::Value::Number(r * 10 + c));
+    }
+    const uint32_t lr = t.d.S(sh)->row_limit - 1;
+    t.d.ModifyStyle(sh, Rect{2, 0, lr, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.strike = true; });
+    const auto last = yc::engine::LastCell(*t.d.S(sh));
+    CHECK(last.row == 5);
+    CHECK(last.col == 3);
+  }
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t lr = t.d.S(sh)->row_limit - 1, lc = yc::core::kMaxCols - 1;
+    t.d.ModifyStyle(sh, Rect{2, lc, lr, lc}, bold);
+    CHECK(used(t, sh) == Rect{0, lc, 1, lc});
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(500000, lc)).bold == true);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, lc)).bold == false);
+  }
+}
+
+TEST_CASE("Tiles: a walk over a sheet a whole-column fill reached reads only the columns ever written") {
+  // B:C filled down a whole column made a page for each of the 4,096 row bands, and every walk read all 1,024 tile
+  // pointers of each (64 MB), cleared or not: Clear and UsedRange took four times as long on that sheet for the rest of
+  // the session (tests.test_excel_data's shard 4 went past its hour after case 1316)
+  yc::model::TileDir<int> dir;
+  for (uint32_t rt = 0; rt < 4096; ++rt) dir.Mutable(rt, 0) = static_cast<int>(rt);
+  const auto t0 = std::chrono::steady_clock::now();
+  size_t seen = 0;
+  for (int k = 0; k < 300; ++k) dir.ForEach([&](uint32_t, uint32_t, const int&) { ++seen; });
+  CHECK(Seconds(t0) < Limit(0.5));  // was about 4 s
+  CHECK(seen == size_t{300} * 4096);
+  // a tile far right is still visited, in a copy of the page too, and by a band's walk
+  dir.Replace(7, 1023, std::make_shared<int>(-1));
+  yc::model::TileDir<int> copy = dir;
+  copy.Mutable(7, 0) = 70;  // copies the page
+  int right = 0, band = 0;
+  copy.ForEach([&](uint32_t rt, uint32_t ct, const int& v) {
+    if (rt == 7 && ct == 1023) right = v;
+  });
+  copy.ForEachInBand(7, 0, 1023, [&](uint32_t, const int&) { ++band; });
+  CHECK(right == -1);
+  CHECK(band == 2);
+  CHECK(*dir.Get(7, 0) == 7);
+}
+
+TEST_CASE("Tiles: Clear and the used range of a sheet whose filled columns were cleared skip the emptied tiles") {
+  // after a fill down whole columns was cleared, Clear walked 16 million empty cells twice and UsedRange once more at
+  // every call (the tiles stay, empty: a cell in each of the 4,096 row bands of four column tiles makes the same)
+  using yc::core::Rect;
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t r = 0; r < 1048576; r += 256) {
+    for (uint32_t c : {1u, 17u, 33u, 49u}) t.d.SetValue(sh, r, c, yc::core::Value::Number(r));
+  }
+  t.d.Begin("c");
+  t.d.ClearContents(sh, Rect{0, 0, 1048575, 16383}, yc::engine::kSrcUser);
+  t.d.Commit();
+  t.d.TakeChanges();
+  const auto t0 = std::chrono::steady_clock::now();
+  Rect u;
+  int used = 0;
+  for (int k = 0; k < 50; ++k) {
+    t.d.Begin("c");
+    t.d.ClearContents(sh, Rect{0, 0, 1048575, 16383}, yc::engine::kSrcUser);
+    t.d.Commit();
+    t.d.TakeChanges();
+    used += yc::engine::UsedArea(*t.d.S(sh), &u) ? 1 : 0;
+  }
+  CHECK(Seconds(t0) < Limit(1.5));  // was 3.4 s, 0.7 s now
+  CHECK(used == 0);
+  t.d.SetValue(sh, 700000, 1, yc::core::Value::Number(1));
+  REQUIRE(yc::engine::UsedArea(*t.d.S(sh), &u));
+  CHECK(u == Rect::Cell(700000, 1));
+}
+
+TEST_CASE("Spills: a whole row of arrays each reading the next one's spill is calculated in a moment (chaos seed 9940)") {
+  // =UNIQUE(B1:B20) Ctrl+Entered over row 12 reads the next column's rows 1:20, the next array's spill among them: each
+  // spill that appeared walked the 16,384 formulas back in search of a cycle, 17 s a row (four rows 74 s, a debug
+  // build's chaos round past 20 minutes). The walks share one budget a calculation (Document::meet_budget_)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 20; ++r) t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r % 7));
+  t.Set("A12", "=UNIQUE(B1:B20)");
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Fill");
+  t.d.FillFrom(sh, 11, 0, {yc::core::Rect{11, 0, 11, yc::core::kMaxCols - 1}});
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(4.0));
+  CHECK(t.d.S(sh)->GetFormula(11, 100) != 0);
+}
+
+TEST_CASE("Rows inserted or deleted on one sheet don't register a million formulas on another again (macro shard 11)") {
+  // check_all 2026-12-20: beside three million formulas on another sheet every row inserted, table added or column
+  // deleted rebuilt the whole workbook's dependency index (18 s each); only the sheet shifted and the formulas that read it
+  // are registered again, and both still follow what they read
+  yctest::Doc t;
+  const uint32_t data = t.sheet();
+  const uint32_t other = t.d.AddSheet("Other");
+  t.Set("A1", "1", data);
+  t.Set("B1", "=A1*2", data);
+  t.d.FillEdge(data, yc::core::Rect{0, 0, 999999, 1}, 0);  // a million formulas
+  t.Set("E1", "=B1+A2", data);  // and two million more, each reading two cells (case 7983 had four million)
+  t.Set("F1", "=E1*A2", data);
+  t.d.FillEdge(data, yc::core::Rect{0, 4, 999999, 5}, 0);
+  t.Set("A10", "5", data);
+  t.Set("D1", "=Other!B5", data);
+  t.Set("B5", "3", other);
+  t.Set("C4", "=Sheet1!B10+1", other);
+  t.d.Recalc();
+  REQUIRE(t.N("D1", data) == 3);
+  REQUIRE(t.N("C4", other) == 11);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Insert");
+  t.d.InsertRows(other, 1, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(2.0));  // was 13 s
+  CHECK(t.F("D1", data) == "=Other!B6");
+  CHECK(t.F("C5", other) == "=Sheet1!B10+1");
+  t.Set("B6", "8", other);
+  CHECK(t.N("D1", data) == 8);
+  t.Set("A10", "6", data);
+  CHECK(t.N("C5", other) == 13);
+  const auto t1 = std::chrono::steady_clock::now();
+  t.d.Begin("Delete");
+  t.d.DeleteRows(other, 0, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t1) < Limit(2.0));
+  CHECK(t.F("D1", data) == "=Other!B4");
+  t.Set("B4", "9", other);
+  CHECK(t.N("D1", data) == 9);
+  t.Set("A10", "7", data);
+  CHECK(t.N("C3", other) == 15);
+  // and the big sheet's own formulas still follow their cells
+  t.Set("A999999", "4", data);
+  CHECK(t.N("B999999", data) == 8);
+  // a table made and resized there recalculated the whole workbook (20 s beside case 7983's column of a million cells):
+  // what reads its sheet, a structured reference on another sheet among them, still follows it
+  t.Set("K1", "v", other);
+  t.Set("K2", "2", other);
+  t.Set("K3", "3", other);
+  t.Set("K4", "4", other);
+  std::string err;
+  const auto t2 = std::chrono::steady_clock::now();
+  t.d.Begin("Table");
+  const uint32_t tid = t.d.AddTable(other, yctest::Doc::Range("K1:K3"), true, "TableStyleMedium2", &err);
+  t.d.Commit();
+  t.d.Recalc();
+  REQUIRE(tid != 0);
+  t.Set("G1", "=SUM(Table1[v])", data);
+  CHECK(t.N("G1", data) == 5);
+  t.d.Begin("Resize");
+  CHECK(t.d.ResizeTable(other, tid, yctest::Doc::Range("K1:K4"), &err));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t2) < Limit(3.0));
+  CHECK(t.N("G1", data) == 9);
+  t.Set("K3", "10", other);
+  CHECK(t.N("G1", data) == 16);
+  // and so did cells cut and pasted there: what read them follows them
+  t.Set("P1", "3", other);
+  t.Set("H1", "=Other!P1*2", data);
+  CHECK(t.N("H1", data) == 6);
+  const auto t3 = std::chrono::steady_clock::now();
+  t.d.Begin("Move");
+  CHECK(t.d.MoveCells(other, yctest::Doc::Range("P1"), other, 0, 16));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t3) < Limit(2.0));
+  CHECK(t.F("H1", data) == "=Other!Q1*2");
+  t.Set("Q1", "5", other);
+  CHECK(t.N("H1", data) == 10);
 }
