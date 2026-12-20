@@ -4386,9 +4386,19 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const MV pc = p;
     NpyPreload files;  // twenty million rows are read here, not on the UI thread
     if (const MV* cols = m == "dataview.open" ? p.Get("columns") : nullptr) {
-      for (const MV& col : cols->a) files.Add(FromUtf8(col.GetStr("path")), static_cast<int>(col.GetInt("column", -1)));
+      for (const MV& col : cols->a) files.Add(FromUtf8(col.GetStr("path")), static_cast<int>(col.GetInt("column", -1)), NpyUse::View);
     }
-    MV r = OnUi([&err, m, pc](AppState& s) { return DataViewRequest(s, m, pc, &err); });
+    files.Load();
+    // a filter or a sort runs on a thread of its own (the window keeps drawing): its answer is waited for here, never
+    // on the UI thread, and asked again once the work is done
+    std::function<void()> wait;
+    MV r = OnUi([&err, &wait, m, pc](AppState& s) { return DataViewRequest(s, m, pc, &err, &wait); });
+    while (wait && err.empty()) {
+      wait();
+      wait = nullptr;
+      r = OnUi([&err, &wait, pc](AppState& s) { return DataViewRequest(s, "dataview.state", pc, &err, &wait); });
+      if (!wait && m != "dataview.state" && r.t == MV::T::Map) r = MV::Int(r.GetInt("shown", 0));
+    }
     if (!err.empty()) {
       *ec = "E_APP";
       *em = err;

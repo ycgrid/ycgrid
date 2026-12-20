@@ -1209,7 +1209,9 @@ std::vector<std::string> FigureWindowNames();                 // the open keyed 
 bool PlotLiveWants();  // some item follows a topic
 void PlotLiveFeed(const std::vector<PlotLiveUpdate>& updates);
 // [YC] Data View (dataview_ui.cpp): tens of millions of rows of .npy columns in a window (yc.data.view)
-io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err);
+// a request the sorting and filtering haven't caught up with yet answers nothing and sets *wait: wait for it off the
+// UI thread, then ask again
+io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err, std::function<void()>* wait = nullptr);
 void DrawDataViews(AppState& s);
 void RemoveLeftDataViewFiles();  // at startup: the column files a crashed yc.data.view left in %TEMP%
 // the time machine: a figure request from a tape (not recorded again, not dropped); the figures as requests that rebuild

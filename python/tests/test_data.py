@@ -201,6 +201,14 @@ class ColumnFilesTest(unittest.TestCase):
         self.assertEqual(list(np.load(files["px"])), [1.5, 2.5, 3.5])
         self.assertEqual(list(np.load(files["side"])), ["B", "S", "B"])
 
+    def test_text_is_made_once_a_distinct_value_and_missing_values_are_blank(self):
+        # a str() a row made fifty million B / S the slowest column to write; None and NaN were "None" and "nan"
+        import numpy as np
+        import pandas as pd
+
+        files = data.save_columns(pd.DataFrame({"side": ["B", None, "S", float("nan"), "B"]}), self.dir)
+        self.assertEqual(list(np.load(files["side"])), ["B", "", "S", "", "B"])
+
     def test_small_dtypes_and_bytes_stay_as_they_are(self):
         # bytes columns (dtype S) were turned into float64 and failed; YCGrid reads them, and 1- and 2-byte numbers, as they are
         import numpy as np

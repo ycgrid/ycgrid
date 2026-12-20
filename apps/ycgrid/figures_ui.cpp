@@ -2166,7 +2166,7 @@ io::MV FigureRequest(AppState& s, const std::string& m, const io::MV& p, const s
           *err = name + ": " + why + " (" + path.s + ")";
           return MV();
         }
-        if (col.text) item.labels = std::move(col.str);
+        if (col.text) item.labels = col.Strings();
         else item.cols[name] = std::move(col.num);
       }
       TakeColors(item);

@@ -992,6 +992,17 @@ def save_columns(data, folder: Optional[str] = None) -> dict:
         raise
 
 
+def _text_array(a, np):
+    """An object column as fixed-width text, missing values (None, NaN) empty. Each distinct value is made text once
+    (pandas' factorize): a str() a row made fifty million B / S the slowest column to write."""
+    try:
+        import pandas as pd
+    except ImportError:
+        return a.astype(str)
+    codes, uniques = pd.factorize(a)  # missing values: -1
+    return np.append(np.asarray(uniques, dtype=object).astype(str), "")[codes]
+
+
 def _write_columns(cols: dict, folder: str, np) -> dict:
     out = {}
     for i, (name, col) in enumerate(cols.items()):
@@ -999,7 +1010,7 @@ def _write_columns(cols: dict, folder: str, np) -> dict:
         if a.dtype.kind == "M":
             a = a.astype("datetime64[ns]")
         elif a.dtype.kind == "O":
-            a = a.astype(str)  # text: fixed-width unicode
+            a = _text_array(a, np)  # text: fixed-width unicode
         elif a.dtype.kind not in "fiubUS":
             a = a.astype("float64")
         path = os.path.join(folder, f"{i:03d}_{re.sub(r'[^A-Za-z0-9_.-]', '_', str(name))[:40]}.npy")
@@ -1018,8 +1029,10 @@ class DataView:
         return f"<DataView {self.title!r}>"
 
     def filter(self, column: str, expr: str = "") -> int:
-        """Filter a column like the filter row: ">100", "<=5", "=7", "!=0", "a..b" (dates: Unix seconds), or text
-        (contains, case-insensitive); "" clears it. Returns the rows shown."""
+        """Filter a column like the filter row: ">100", "<=5", "=7", "!=0", "a..b" (dates: ">2026-01-02 09:30",
+        "2026-01-02 09:00..2026-01-02 09:05:30.5", or Unix seconds of that wall-clock time), or text (contains,
+        case-insensitive); "" clears it. Returns the rows shown, once the filter has run (on a thread of its own: the
+        window keeps drawing meanwhile)."""
         return int(_conn().request("dataview.filter", {"id": self.id, "column": str(column), "filter": str(expr)}))
 
     def sort(self, column: Optional[str] = None, descending: bool = False) -> int:
@@ -1027,7 +1040,8 @@ class DataView:
         return int(_conn().request("dataview.sort", {"id": self.id, "column": column or "", "descending": bool(descending)}))
 
     def state(self) -> dict:
-        """rows, shown, first (the data row numbers of the first shown rows)."""
+        """rows, shown, first (the data row numbers of the first shown rows) and cells (the texts those rows show, a
+        list a row: dates to the fraction of a second their column needs)."""
         return _conn().request("dataview.state", {"id": self.id})
 
     def close(self):
