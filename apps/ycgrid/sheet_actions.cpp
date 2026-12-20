@@ -3417,8 +3417,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
         })) {
       // (only under a number: B8:B1048576 under a blank B7 edits B8 with its proposal and keeps the block, where B7:B1048576
       // under B6's number fills; blocks a few rows long fill either way: Excel 16, measured by keys 2026-12-20, key_diff
-      // seed 17101, 48 cases on two sheets)
-      if (sel.r0 == 0 || !sh->GetValue(sel.r0 - 1, sel.c0).IsNumeric()) return edit_cell(v.act_r, v.act_c);
+      // seed 17101, 48 cases on two sheets); a row's total beside numbers fills either way (F4:F1048576 beside A1:C6 is
+      // =SUM(A4:E4) down to the last row, measured 2026-12-20)
+      if (p.up && (sel.r0 == 0 || !sh->GetValue(sel.r0 - 1, sel.c0).IsNumeric())) return edit_cell(v.act_r, v.act_c);
       const std::string first = proposal_text(p, sel.r0 - br, sel.c0 - bc);
       const Rect rest{sel.r0 + 1, sel.c0, r_end, sel.c0};
       const uint32_t r0 = sel.r0, c0 = sel.c0;

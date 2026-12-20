@@ -2937,3 +2937,19 @@ TEST_CASE("doc_fuzz --xlsx --more seed 24037013292: formulas read from a file ke
   CHECK(s.GetValue(0, 3).AsDouble() == 4);
   CHECK(s.GetValue(0, 4).AsDouble() == 6);
 }
+
+TEST_CASE("doc_fuzz --gaps seed 118: a column inserted inside a table keeps no end of its own for the table's filter") {
+  // a column inserted inside a plain filter list keeps the list at its own end (key_diff seed 17101); the same was kept
+  // for a table's buttons, which follow the table, and an Undo of a later step (borders over the header) made them again
+  // from the table without it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.AddSheet("Data");
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("F1:G3"), "A1:B3*2"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { t.d.AddTable(sh, yctest::Doc::Range("D10:E13"), true, "TableStyleMedium2"); });
+  CheckStep(t, [&] { t.d.InsertCols(sh, 4, 1); });
+  CHECK_FALSE(t.d.wb().SheetById(sh)->autofilter->fixed_end);
+  CheckStep(t, [&] { t.d.SetBorders(sh, yctest::Doc::Range("F8:F10"), yc::engine::BorderPreset::None, model::LineStyle::Thin); });
+}

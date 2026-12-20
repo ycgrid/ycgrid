@@ -1106,7 +1106,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formula filled down (`FillFrom`), never a million entries made one by one on the UI thread.
   It fills only under a number: B8:B1048576 under a blank B7 edits B8 and writes nothing (key_diff seed 17101). The
   first rule was measured with 7 right above the block, and a rule measured beside one neighbour is measured with
-  that neighbour blank.
+  that neighbour blank. And it is a column total's rule: F4:F1048576 beside numbers in A1:C6 takes a row's total down to
+  the last row, measured the same day, and the fix edited F4 instead (check_all 2026-12-21). A rule added to one of a
+  command's proposals asks which proposal it was measured for.
 - A dialog and the object-model method behind it are measured apart, by keys and through COM: Ctrl+T's Create Table
   refuses a list its AutoFilter filters and proposes the region without a last row of totals, where
   `ListObjects.Add` takes the filtered list over (Excel 16, measured 2026-11-29); YCGrid's dialog had followed the
@@ -2117,7 +2119,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A range Excel reads again at each use is measured after its cells are cleared, not only after they are typed.
   And after columns are inserted inside it: a column inserted at B or C of A1:D7, grown by a value typed in C7, is A1:E6
   in Excel 16, the row it grew by left out until a write in its rows (`fixed_end` set in `ShiftSheet`), where one at A,
-  at E or a column deleted keeps it; a write under it doesn't take that row back (key_diff seed 17101).
+  at E or a column deleted keeps it; a write under it doesn't take that row back (key_diff seed 17101). A table's
+  buttons keep no such end: they follow the table, Undo makes them again from it, and the end kept for them was taken
+  back by an Undo of a later step (doc_fuzz --gaps seed 118). What a plain list keeps asks whether a table owns the list.
 - A command that looks for the list around one cell takes `engine::ListRegion`, the region without the blank row and column
   the cell adds beside the list (`check_lessons.py`'s `list-region`). Ctrl+Shift+L had learned it from keys measured the day
   before, and every other command kept `CurrentRegion`: Remove Duplicates from the cell left of a list compared the blank
