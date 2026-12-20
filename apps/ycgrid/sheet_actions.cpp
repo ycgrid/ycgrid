@@ -1350,6 +1350,12 @@ void ApplyPendingCommit(AppState& s) {
     auto& v = s.FocusView();
     if (v.sel.areas.size() == 1 && v.sel.areas[0].IsCell() && (v.sel.act_r != s.edit.r || v.sel.act_c != s.edit.c)) {
       render::SelectRange(v, Rect::Cell(s.edit.r, s.edit.c));
+    } else if (!v.sel.areas.empty() && v.sel.areas.back().Contains(s.edit.r, s.edit.c)) {
+      // within a selection the Enter that ended it moved the active cell on: it comes back to the edited cell, or Yes to
+      // Formula AutoCorrect's fix moved it a second time (A2 of 1:3 went to B1, not A3: key_diff seed 17101, one run in
+      // eight while the engine was busy)
+      v.sel.act_r = s.edit.r;
+      v.sel.act_c = s.edit.c;
     }
   }
   s.edit.focus_request = true;
@@ -2875,18 +2881,16 @@ void AutoSum(AppState& s, const char* fn) {
       });
     }
     if (edit) {
-      // whole lines keep their area, the other areas go: Excel 16 edits F1 of A5:B6,F:F with F:F selected, and A7 of
-      // E8,7:7 with 7:7 (measured by keys 2026-12-16, key_diff seed 13901, 13 cases on three sheets)
+      // the edited area keeps its place, the other areas go: Excel 16 edits F1 of A5:B6,F:F with F:F selected, and A7 of
+      // E8,7:7 with 7:7 (measured by keys 2026-12-16, key_diff seed 13901, 13 cases on three sheets), and a block too:
+      // A7 of A7:A9,C7,F2 with A7:A9, B8 of B8:XFD8,B3 with B8:XFD8 (measured by keys 2026-12-20, key_diff seed 17101)
       const bool whole_lines = (edit_area.r0 == 0 && int64_t{edit_area.r1} >= rows - 1) ||
                                (edit_area.c0 == 0 && edit_area.c1 >= core::kMaxCols - 1);
-      if (whole_lines) {
-        render::SelectRange(v, edit_area);
+      render::SelectRange(v, edit_area);
+      if (whole_lines)
         if (const model::Sheet* fs = s.FocusSheet()) render::NormalizeWholeSelection(v, *fs, false);
-        v.sel.act_r = v.sel.anc_r = edit->row;
-        v.sel.act_c = v.sel.anc_c = edit->col;
-      } else {
-        render::SelectCell(v, edit->row, edit->col, false);
-      }
+      v.sel.act_r = v.sel.anc_r = edit->row;
+      v.sel.act_c = v.sel.anc_c = edit->col;
       AutoSumIn(s, fn, Rect::Cell(edit->row, edit->col), nullptr, written);
       return;
     }
@@ -3411,6 +3415,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
           const uint32_t row = tb.totals ? tb.range.r1 : tb.range.r1 + 1;
           return row >= sel.r0 && row <= r_end && tb.range.c0 <= sel.c0 && sel.c0 <= tb.range.c1;
         })) {
+      // (only under a number: B8:B1048576 under a blank B7 edits B8 with its proposal and keeps the block, where B7:B1048576
+      // under B6's number fills; blocks a few rows long fill either way: Excel 16, measured by keys 2026-12-20, key_diff
+      // seed 17101, 48 cases on two sheets)
+      if (sel.r0 == 0 || !sh->GetValue(sel.r0 - 1, sel.c0).IsNumeric()) return edit_cell(v.act_r, v.act_c);
       const std::string first = proposal_text(p, sel.r0 - br, sel.c0 - bc);
       const Rect rest{sel.r0 + 1, sel.c0, r_end, sel.c0};
       const uint32_t r0 = sel.r0, c0 = sel.c0;

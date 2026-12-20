@@ -1493,6 +1493,14 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       // the end Excel keeps moves with the rows as the range's does
       Rect b2;
       if (af.base_end < before.r1) af.base_end = map_rect(Rect{before.r0, before.c0, af.base_end, before.c1}, &b2) && b2.r1 < r2.r1 ? b2.r1 : UINT32_MAX;
+      // whole columns inserted inside the list leave it at its own end, without the rows its data reaches under it, until
+      // something is written in its rows (Excel 16, measured by keys 2026-12-20, key_diff seed 17101: 5 typed in C7 under
+      // A1:D6 makes A1:D7, a column inserted at B or C makes it A1:E6, at A or E it stays B1:E7 or A1:D7, and a column
+      // deleted A1:C7; then 5 in B3 is A1:E7 again, 5 in C7 under it A1:E6)
+      if (!rows && !band && delta > 0 && at > before.c0 && at <= before.c1) {
+        af.fixed_end = false;
+        af.fixed_end = AutoFilterExtent(*s, r2).r1 != r2.r1;
+      }
     }
   }
   // an advanced filter's list (filtered in place) moves with its cells whether or not it hides rows now, and is

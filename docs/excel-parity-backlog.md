@@ -536,6 +536,16 @@ Each with its reason. Don't list these as missing again. Members of Excel's obje
 settings) are classified one by one in `schema/excel_parity.toml`; [excel-object-model.md](excel-object-model.md)
 lists what is YCGrid's, what is not planned and the open gaps by priority.
 
+- An entry right under a sheet's filter list whose columns hold sparse data (decided 2026-12-20, key_diff seed 17101):
+  Excel 16 sometimes doesn't take the row in (A1:D4 over A1:B4 beside an array in D1:D4: 5 in C5 makes A1:D5, 5 in D5
+  leaves A1:D4; D1:F4 with a spill in F1:F3: 5 in E5 makes D1:F5, in F5 not; =C6 and 7 in C5:C6 under the same data:
+  5 in C7 leaves A1:D6), where YCGrid takes every row that holds something under the list or beside it. Full rows,
+  lists with blanks (holes, gaps), merged cells, an array or a spill under them alone all agree (144 sequences
+  measured); no rule fits the few that differ, and a list whose last rows are a few cells hanging under one column
+  isn't one a person filters. The cases are marked known in tests/data/excel_keys_measured.json.
+- AutoSum over a row's cells up to a formula among other areas (decided 2026-12-20, key_diff seed 17101: A7:C7,C7,F2
+  with =A1*B1 in C7 under a list in A1:D6): Excel 16 writes =SUM(C2:C6) over C7's formula and =SUM(A7:C7) in D7, YCGrid
+  edits A7. One layout, with a formula picked twice; marked known.
 - Ctrl+' or Ctrl+Shift+" in row 1 on a cell of an array entered with Ctrl+Shift+Enter, then Enter (decided 2026-12-19,
   key_diff seed 16201): Excel 16 answers the Enter with its "part of an array" refusal, as if the key had opened the
   editor; YCGrid moves down. Every other cell of row 1 agrees (27 cases measured), and nothing is copied from above

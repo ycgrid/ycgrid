@@ -220,7 +220,20 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         "type =SUM(B3:C3)": "'=SUM(B3:C3) Enter", "type =SUM(D2:D2)": "'=SUM(D2:D2) Enter",
         "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
         "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
-OPS = {**MOVES, **EDITS, **CLICKS, **HAND}
+class _Ops(dict):
+    """The operations by name, and any text typed and ended with Enter as `type:<text>` (_ for a space, no comma):
+    a matrix of entries (typos Formula AutoCorrect fixes, key_diff seed 17101) needs no name of its own for each."""
+
+    def __contains__(self, op):
+        return super().__contains__(op) or (isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op)
+
+    def __missing__(self, op):
+        if isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op:
+            return f"'{op[5:]} Enter"
+        raise KeyError(op)
+
+
+OPS = _Ops({**MOVES, **EDITS, **CLICKS, **HAND})
 LAST_CELL = {"c-End", "c-s-End", "End Home"}
 SHRINKS = {"row del", "col del", "Delete", "Backspace Enter", "c-Z", "c-Z c-Y", "c-Z c-Z"}
 # "W" in an operation: a person's pause before the next key, past the engine's work on the one before: Ctrl+9 over

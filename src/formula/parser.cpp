@@ -2004,6 +2004,19 @@ std::string ProposeFormulaFix(std::string_view text) {
   auto alpha = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
   auto word = [&](char ch) { return digit(ch) || alpha(ch) || ch == '_' || ch == '.' || ch == '$' || static_cast<unsigned char>(ch) >= 0x80; };
   // out ends with a number written on its own (1, 1.5), not the row of a reference or the end of a name
+  // the length of a cell reference starting at k ($A$1, AB12), followed by no more of a word or a call; 0 when none
+  auto ref_len = [&](size_t k) -> size_t {
+    const size_t n0 = body.size(), k0 = k;
+    if (k < n0 && body[k] == '$') ++k;
+    const size_t a = k;
+    while (k < n0 && alpha(body[k]) && k - a < 3) ++k;
+    if (k == a) return 0;
+    if (k < n0 && body[k] == '$') ++k;
+    const size_t dg = k;
+    while (k < n0 && digit(body[k])) ++k;
+    if (k == dg || (k < n0 && (word(body[k]) || body[k] == '('))) return 0;
+    return k - k0;
+  };
   auto ends_number = [&](const std::string& s) {
     size_t k = s.size();
     if (k == 0 || !digit(s[k - 1])) return false;
@@ -2037,8 +2050,9 @@ std::string ProposeFormulaFix(std::string_view text) {
     }
     const bool starts_number = (digit(ch) || (ch == '.' && i + 1 < n && digit(body[i + 1]))) && (out.empty() || !word(out.back()));
     // a value written against a parenthesis multiplies: =(1+2)5 is =(1+2)*5, =(2)A1 is =(2)*A1, =(1)(2) is =(1)*(2) and
-    // =2(3) is =2*(3), while =A1(2) and =(1+2) 5 stay as typed (Excel 16, measured by keys 2026-12-07, key_diff 7934)
-    if (!out.empty() && ((out.back() == ')' && (starts_number || alpha(ch) || ch == '$' || ch == '(')) || (ch == '(' && ends_number(out)))) {
+    // =2(3) is =2*(3), while =A1(2) and =(1+2) 5 stay as typed (Excel 16, measured by keys 2026-12-07, key_diff 7934); a
+    // word that is no cell isn't a value: =SUM(B2:B3)x, =(B3)x and =PI()x are refused (measured 2026-12-20, key_diff 17101)
+    if (!out.empty() && ((out.back() == ')' && (starts_number || ((alpha(ch) || ch == '$') && ref_len(i) > 0) || ch == '(')) || (ch == '(' && ends_number(out)))) {
       out += '*';
     }
     if (starts_number) {
@@ -2097,6 +2111,38 @@ std::string ProposeFormulaFix(std::string_view text) {
         }
       }
       continue;
+    }
+    // a cell with letters typed after it, which no name can be (C3x reads as R1C1's C3): an x at the end goes, an x before
+    // digits multiplies, other letters join the column (=B3*C3x is =B3*C3, =C3x9 =C3*9, =B3*C3xy =B3*CXY3, =C3x*2
+    // =CX3*2; A1x, a name, is left to read as one: Excel 16, measured by keys 2026-12-20, key_diff seed 17101)
+    if ((ch == 'C' || ch == 'c' || ch == 'R' || ch == 'r') && (out.empty() || !word(out.back())) && i + 1 < n && digit(body[i + 1])) {
+      size_t d = i + 1;
+      while (d < n && digit(body[d])) ++d;
+      size_t l = d;
+      while (l < n && alpha(body[l])) ++l;
+      size_t u = l;
+      while (u < n && digit(body[u])) ++u;
+      if (l > d && (u >= n || (!word(body[u]) && body[u] != '('))) {
+        const std::string_view row = body.substr(i + 1, d - (i + 1)), extra = body.substr(d, l - d);
+        const bool x = extra.size() == 1 && (extra[0] == 'x' || extra[0] == 'X');
+        size_t rest = u;
+        while (rest < n && body[rest] == ' ') ++rest;
+        std::string fixed;
+        if (x && u > l) {
+          fixed = std::string(1, ch) + std::string(row) + "*" + std::string(body.substr(l, u - l));
+        } else if (x && u == l && rest >= n) {
+          fixed = std::string(1, ch) + std::string(row);
+        } else if (u == l && extra.size() <= 2) {
+          fixed = std::string(1, ch);
+          for (char e : extra) fixed += static_cast<char>(e >= 'a' && e <= 'z' ? e - 32 : e);
+          fixed += row;
+        }
+        if (!fixed.empty()) {
+          out += fixed;
+          i = u;
+          continue;
+        }
+      }
     }
     if (alpha(ch) && (out.empty() || !word(out.back()))) {  // =A 1 is =A1
       size_t k = i;
