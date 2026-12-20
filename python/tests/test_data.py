@@ -165,13 +165,20 @@ class SyncTest(unittest.TestCase):
 class ColumnFilesTest(unittest.TestCase):
     """save_columns: the .npy files a Data View and plot_files read, from pandas, pyarrow-like tables and dicts."""
 
+    def setUp(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()  # a folder of the test's own: the default one is the caller's to delete
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
     def test_pandas_and_arrow_tables(self):
         import numpy as np
         import pandas as pd
 
         df = pd.DataFrame({"t": pd.date_range("2026-01-01", periods=3, freq="min"), "px": [1.5, 2.5, 3.5],
                            "side": ["B", "S", "B"], "n": [1, 2, 3]})
-        files = data.save_columns(df)
+        files = data.save_columns(df, os.path.join(self.dir, "a"))
         self.assertEqual(list(files), ["t", "px", "side", "n"])
         self.assertEqual(np.load(files["t"]).dtype, np.dtype("datetime64[ns]"))
         self.assertEqual(list(np.load(files["side"])), ["B", "S", "B"])
@@ -189,7 +196,7 @@ class ColumnFilesTest(unittest.TestCase):
             def column(self, name):
                 return Column(df[name].tolist())
 
-        files = data.save_columns(ArrowTable())
+        files = data.save_columns(ArrowTable(), os.path.join(self.dir, "b"))
         self.assertEqual(list(files), ["px", "side"])
         self.assertEqual(list(np.load(files["px"])), [1.5, 2.5, 3.5])
         self.assertEqual(list(np.load(files["side"])), ["B", "S", "B"])
@@ -199,10 +206,74 @@ class ColumnFilesTest(unittest.TestCase):
         import numpy as np
 
         cols = {"s": np.array([b"ab", b"c"]), "i2": np.array([1, 2], dtype=np.int16), "f2": np.array([0.5, 1], dtype=np.float16)}
-        files = data.save_columns(cols)
+        files = data.save_columns(cols, self.dir)
         self.assertEqual(np.load(files["s"]).dtype.kind, "S")
         self.assertEqual(np.load(files["i2"]).dtype, np.dtype("int16"))
         self.assertEqual(np.load(files["f2"]).dtype, np.dtype("float16"))
+
+
+class ViewFilesTest(unittest.TestCase):
+    """yc.data.view of a DataFrame writes its column files and deletes them once YCGrid has read them: 50 million rows
+    left 1.3 GB in the temporary folder at every call, kept after the window closed (agent report 2026-12-20)."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        p = mock.patch("tempfile.tempdir", self.tmp)  # mkdtemp's folders go where the test can count them
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fake(self, fail=False):
+        seen = []
+
+        class Conn:
+            def request(_, method, params):
+                seen.append([os.path.exists(c["path"]) for c in params["columns"]])
+                if fail:
+                    raise data.YcError("E_APP", "px: not a .npy file")
+                return 7
+
+        return Conn(), seen
+
+    def test_files_it_writes_go_once_the_view_opened(self):
+        from unittest import mock
+
+        conn, seen = self.fake()
+        with mock.patch.object(data, "_conn", lambda: conn):
+            v = data.view({"px": [1.5, 2.5], "side": ["B", "S"]}, title="t")
+        self.assertEqual(v.id, 7)
+        self.assertEqual(seen, [[True, True]])  # there while YCGrid read them
+        self.assertEqual(os.listdir(self.tmp), [])  # gone after
+
+    def test_and_when_the_open_fails(self):
+        from unittest import mock
+
+        conn, seen = self.fake(fail=True)
+        with mock.patch.object(data, "_conn", lambda: conn), self.assertRaises(data.YcError):
+            data.view({"px": [1.5, 2.5]})
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_the_callers_files_stay(self):
+        from unittest import mock
+
+        files = data.save_columns({"px": [1.5, 2.5]}, os.path.join(self.tmp, "mine"))
+        conn, _ = self.fake()
+        with mock.patch.object(data, "_conn", lambda: conn):
+            data.view(files)
+        self.assertTrue(os.path.exists(files["px"]))
+
+    def test_a_write_that_fails_leaves_no_folder(self):
+        class Bad:
+            def __array__(self, *a, **k):
+                raise OSError("disk full")
+
+        with self.assertRaises(OSError):
+            data.save_columns({"px": [1.0], "bad": Bad()})
+        self.assertEqual(os.listdir(self.tmp), [])
 
 
 if __name__ == "__main__":

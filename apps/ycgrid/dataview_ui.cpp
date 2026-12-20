@@ -6,6 +6,7 @@
 #include "core/i18n.h"
 #include "npy.h"
 #include "python_bridge.h"
+#include "settings.h"
 
 #include "engine/engine.h"
 #include "frame/frame_context.h"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <ctime>
 #include <execution>
+#include <filesystem>
 #include <map>
 #include <numeric>
 #include <string>
@@ -324,6 +326,33 @@ io::MV DataViewRequest(AppState& /*s*/, const std::string& m, const io::MV& p, s
   }
   *err = "Unknown data view request: " + m;
   return MV();
+}
+
+// yc.data.view writes a DataFrame's columns into the temporary folder's ycview_<pid>_... (pid: the Python process writing them) and
+// deletes the folder once YCGrid has read them (whole, at the open). A process that ended before that (a crash, a kill)
+// left it, up to gigabytes for tens of millions of rows: such folders go at the next start, once their process is gone.
+// save_columns' folders (yccols_...) hold the caller's files and are never touched.
+void RemoveLeftDataViewFiles() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  std::vector<fs::path> left;
+  for (fs::directory_iterator it(fs::path(TempFolder()), ec), end; !ec && it != end; it.increment(ec)) {
+    const std::wstring name = it->path().filename().wstring();
+    std::error_code dir_ec;
+    if (name.rfind(L"ycview_", 0) != 0 || !it->is_directory(dir_ec)) continue;
+    const DWORD pid = std::wcstoul(name.c_str() + 7, nullptr, 10);
+    if (pid == 0) continue;
+    if (HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+      DWORD code = 0;
+      const bool alive = ::GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+      ::CloseHandle(h);
+      if (alive) continue;  // still writing or reading it
+    } else if (::GetLastError() == ERROR_ACCESS_DENIED) {
+      continue;  // a process that exists, of another user
+    }
+    left.push_back(it->path());
+  }
+  for (const fs::path& p : left) fs::remove_all(p, ec);
 }
 
 void DrawDataViews(AppState& s) {

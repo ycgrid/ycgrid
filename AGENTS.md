@@ -2364,6 +2364,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `SaveAs`, `SaveCopyAs` and `Close(SaveChanges=True)` ignored the answer, so a save that wrote nothing looked done.
   An error the UI's code would show as a message box during such a request goes into `AppState::quiet_error` (no box,
   as Excel's object model raises without one), and only a deliberate Cancel (`Workbook_BeforeSave`) answers False.
+- What a call writes to disk only for YCGrid to read (the `.npy` columns of `yc.data.view(DataFrame)`) is deleted by
+  that call once YCGrid has read it, in a folder named for its process (`ycview_<pid>_`), and a YCGrid that starts
+  later removes such folders whose process ended (`RemoveLeftDataViewFiles`): left in the temporary folder, 50 million
+  rows took 1.3 GB at every call and stayed after the window closed. Files the caller asked for (`save_columns`,
+  `yccols_`) are the caller's and never deleted; a new temporary file gets a name that tells the two apart.
 
 ### Build and toolchain
 

@@ -3222,6 +3222,47 @@ class ColumnFilesLiveTest(unittest.TestCase):
             f.write(b"\x93NUMPY\x01\x00" + len(h).to_bytes(2, "little") + h + data)
         return path
 
+    def test_a_dataframe_view_leaves_no_files_and_those_a_crash_left_go_at_the_next_start(self):
+        # agent report 2026-12-20: 50 million rows left 1.3 GB in the temporary folder at every view(DataFrame), kept
+        # after the window closed. Its files go once YCGrid has read them, a folder a crash left goes when YCGrid
+        # starts next, and save_columns' folders (the caller's files) stay
+        from yc import data
+
+        tmp = tempfile.gettempdir()
+
+        def views():
+            return {n for n in os.listdir(tmp) if n.startswith("ycview_")}
+
+        before = views()
+        v = data.view({"px": [1.5, 2.5, 3.5], "side": ["B", "S", "B"]}, title="df")
+        try:
+            self.assertEqual(v.state()["rows"], 3)
+            self.assertEqual(v.filter("px", ">2"), 2)
+        finally:
+            v.close()
+        self.assertEqual(views(), before)
+        left = os.path.join(tmp, "ycview_999998_left")  # no process has that id (Windows' ids are multiples of 4)
+        alive = os.path.join(tmp, f"ycview_{os.getpid()}_live")  # a process still running: still in use
+        mine = data.save_columns({"px": [1.0]})  # yccols_...: the caller's
+        for d in (left, alive):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "000_px.npy"), "wb") as f:
+                f.write(b"x")
+        p = None
+        try:
+            p = yc.launch(hidden=True, exe=EXE, lang="en")
+            self.assertFalse(os.path.exists(left))
+            self.assertTrue(os.path.exists(os.path.join(alive, "000_px.npy")))
+            self.assertTrue(os.path.exists(mine["px"]))
+        finally:
+            if p is not None:
+                p.terminate()
+                p.wait(10)
+            yc.connect(target=self.proc.pid)
+            shutil.rmtree(left, ignore_errors=True)
+            shutil.rmtree(alive, ignore_errors=True)
+            shutil.rmtree(os.path.dirname(mine["px"]), ignore_errors=True)
+
     def test_small_integers_and_half_floats_are_read(self):
         # int8 / int16 / uint8 / uint16 / float16 columns of a DataFrame failed with "unsupported dtype"
         import numpy as np
