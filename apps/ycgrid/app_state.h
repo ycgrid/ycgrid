@@ -1211,6 +1211,7 @@ void PlotLiveFeed(const std::vector<PlotLiveUpdate>& updates);
 // [YC] Data View (dataview_ui.cpp): tens of millions of rows of .npy columns in a window (yc.data.view)
 io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err);
 void DrawDataViews(AppState& s);
+void RemoveLeftDataViewFiles();  // at startup: the column files a crashed yc.data.view left in %TEMP%
 // the time machine: a figure request from a tape (not recorded again, not dropped); the figures as requests that rebuild
 // them; backing up / restoring the figures a replay takes over
 io::MV ReplayFigureRequest(AppState& s, const std::string& m, const io::MV& p, const std::shared_ptr<engine::RawFrame>& data, std::string* err);

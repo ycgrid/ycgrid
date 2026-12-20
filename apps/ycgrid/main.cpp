@@ -3195,6 +3195,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
   }
   app::StartWatchdog(hwnd);  // a dump of every thread when the window stops responding, or on a crash
+  app::RemoveLeftDataViewFiles();
   app::ApplyCustomListSettings();
   {
     const app::Settings& cfg = app::Config();

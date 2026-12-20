@@ -962,7 +962,10 @@ def tables() -> list[BoundTable]:
 def save_columns(data, folder: Optional[str] = None) -> dict:
     """Write each column as a .npy file YCGrid reads straight from disk (no data channel, no Python objects): numbers,
     datetimes (kept as datetime64), booleans, text. data: a pandas / polars DataFrame, a pyarrow Table, a dict of
-    columns, or a Parquet / Feather / Arrow / CSV path (read with pandas). Returns {column: path}; folder defaults to a new temporary folder."""
+    columns, or a Parquet / Feather / Arrow / CSV path (read with pandas). Returns {column: path}; folder defaults to a new temporary folder.
+    The files are the caller's: YCGrid reads them whole when a Data View or plot_files opens them, so delete the folder
+    (shutil.rmtree) once those calls have returned. view(DataFrame) writes and deletes its own."""
+    import shutil
     import tempfile
 
     import numpy as np
@@ -978,8 +981,18 @@ def save_columns(data, folder: Optional[str] = None) -> dict:
         cols = {str(n): data.column(n).to_numpy() for n in data.column_names}
     else:  # pandas or polars
         cols = {str(c): data[c] for c in data.columns}
+    made = not folder
     folder = folder or tempfile.mkdtemp(prefix="yccols_")
     os.makedirs(folder, exist_ok=True)
+    try:
+        return _write_columns(cols, folder, np)
+    except BaseException:
+        if made:  # a write that failed half way (a full disk) leaves no folder behind
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def _write_columns(cols: dict, folder: str, np) -> dict:
     out = {}
     for i, (name, col) in enumerate(cols.items()):
         a = np.asarray(col)
@@ -1025,8 +1038,23 @@ def view(data, title: Optional[str] = None) -> DataView:
     """Open a Data View: tens of millions of rows in a window that scrolls, sorts and filters in C++ (on all cores),
     with column statistics and To Sheet. data: a DataFrame, a pyarrow Table, a dict of columns, a Parquet / Feather / CSV path, or the
     {column: path} of save_columns(). Nothing goes through cells or the data channel: the columns are .npy files."""
-    files = data if isinstance(data, dict) and all(isinstance(v, str) and v.endswith(".npy") for v in data.values()) else save_columns(data)
+    import shutil
+    import tempfile
+
     name = title or (os.path.basename(data) if isinstance(data, str) else "Data")
-    cols = [{"name": n, "path": os.path.abspath(pth)} for n, pth in files.items()]
-    return DataView(int(_conn().request("dataview.open", {"title": name, "columns": cols})), name)
+    if isinstance(data, dict) and all(isinstance(v, str) and v.endswith(".npy") for v in data.values()):
+        files, own = data, None  # the caller's files: left as they are
+    else:
+        # files of its own, deleted once YCGrid has read them (it reads them whole at the open): 50 million rows left
+        # 1.3 GB in the temporary folder at every call, kept after the window closed. Named for this process, so a
+        # YCGrid that starts later removes a folder a crash left (RemoveLeftDataViewFiles), and never save_columns'
+        own = tempfile.mkdtemp(prefix=f"ycview_{os.getpid()}_")
+    try:
+        if own:
+            files = save_columns(data, own)
+        cols = [{"name": n, "path": os.path.abspath(pth)} for n, pth in files.items()]
+        return DataView(int(_conn().request("dataview.open", {"title": name, "columns": cols})), name)
+    finally:
+        if own:
+            shutil.rmtree(own, ignore_errors=True)
 

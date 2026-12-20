@@ -1007,7 +1007,11 @@ path as one `.npy` per column and returns `{column: path}`; `view(data, title=No
 (tens of millions), read by C++ from those files: virtual scrolling, header click to sort, a filter row (`>100`, `<=5`,
 `=7`, `!=0`, `a..b`, text contains), column statistics, To Sheet (the shown rows, at most 1,048,575). The returned
 `DataView` has `filter(column, expr)`, `sort(column, descending)`, `state()` (`rows`, `shown`, `first`) and `close()`.
-`Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files.
+`Axes.plot_files(kind, **columns)` draws an item whose columns C++ reads from such files. YCGrid reads the files whole
+when the view or the plot opens, so the folder `save_columns` returns is the caller's to delete (`shutil.rmtree`) once
+those calls returned; `view` of a DataFrame writes its own files (`%TEMP%\ycview_<pid>_...`) and deletes them at once,
+and YCGrid removes at its next start any such folder whose Python process ended first (a crash). `yccols_...` folders
+are never touched.
 
 **Trading code is yours** [YC]: YCGrid ships no feed handler, bar builder, simulator, order manager or risk manager.
 A data feed is a process of your own (`[[python.feeds]]` in `ycgrid.toml`: YCGrid starts it with the host and restarts
