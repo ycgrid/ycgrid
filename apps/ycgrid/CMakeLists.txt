@@ -32,6 +32,7 @@ add_executable(ycgrid WIN32
   latency_ui.cpp
   screenshot_ui.cpp
   npy.cpp
+  column_source.cpp
   dataview_ui.cpp
   error_log.cpp
   dock_tabs.cpp

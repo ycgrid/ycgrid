@@ -2369,11 +2369,16 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   `SaveAs`, `SaveCopyAs` and `Close(SaveChanges=True)` ignored the answer, so a save that wrote nothing looked done.
   An error the UI's code would show as a message box during such a request goes into `AppState::quiet_error` (no box,
   as Excel's object model raises without one), and only a deliberate Cancel (`Workbook_BeforeSave`) answers False.
-- What a call writes to disk only for YCGrid to read (the `.npy` columns of `yc.data.view(DataFrame)`) is deleted by
-  that call once YCGrid has read it, in a folder named for its process (`ycview_<pid>_`), and a YCGrid that starts
-  later removes such folders whose process ended (`RemoveLeftDataViewFiles`): left in the temporary folder, 50 million
-  rows took 1.3 GB at every call and stayed after the window closed. Files the caller asked for (`save_columns`,
-  `yccols_`) are the caller's and never deleted; a new temporary file gets a name that tells the two apart.
+- Data a script hands YCGrid for it to read goes through memory, never a temporary file: `yc.data.view(DataFrame)`
+  wrote `.npy` files that stayed after the window closed (50 million rows left 1.3 GB at every call), and the write and
+  read took most of its 6 s. The columns go through a named shared memory section in their own types (`_SharedColumns`,
+  `column_source.cpp`, which YCGrid maps and keeps open while the view shows them), and a file a person names is mapped,
+  not read. Files the caller asked for (`save_columns`, `yccols_`) are the caller's and never deleted; YCGrid still
+  removes at its start the `ycview_<pid>_` folders an earlier version's crash left (`RemoveLeftDataViewFiles`).
+- Work over every row of a large dataset is done a column at a time in the column's own type (`engine/column_view`):
+  a loop the compiler vectorizes, block ranges that skip what can't pass, the rows shown before when a filter only
+  narrows, a sorted order kept by the column. Converted to doubles and tested row by row across every column, fifty
+  million rows took seconds a step and twice the memory.
 - Work over all of a large dataset that a person starts in a window (the Data View's sort and filter, at every key
   typed in its filter box) runs on a thread of its own over data shared read-only, the window drawing the rows it
   had, and a request that needs its answer waits for it off the UI thread: done in the frame, fifty million rows

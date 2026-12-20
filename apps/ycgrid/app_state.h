@@ -28,6 +28,10 @@ namespace yc::engine {
 struct ChartValues;
 }
 
+namespace yc::engine::cols {
+struct Table;
+}  // namespace yc::engine::cols
+
 namespace yc::app {
 
 using core::Rect;
@@ -1211,7 +1215,8 @@ void PlotLiveFeed(const std::vector<PlotLiveUpdate>& updates);
 // [YC] Data View (dataview_ui.cpp): tens of millions of rows of .npy columns in a window (yc.data.view)
 // a request the sorting and filtering haven't caught up with yet answers nothing and sets *wait: wait for it off the
 // UI thread, then ask again
-io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err, std::function<void()>* wait = nullptr);
+io::MV DataViewRequest(AppState& s, const std::string& m, const io::MV& p, std::string* err, std::function<void()>* wait = nullptr,
+                       std::shared_ptr<const engine::cols::Table> table = nullptr);  // dataview.open: the columns LoadViewTable read
 void DrawDataViews(AppState& s);
 void RemoveLeftDataViewFiles();  // at startup: the column files a crashed yc.data.view left in %TEMP%
 // the time machine: a figure request from a tape (not recorded again, not dropped); the figures as requests that rebuild
