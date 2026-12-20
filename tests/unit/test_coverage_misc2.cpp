@@ -1410,3 +1410,50 @@ TEST_CASE("key_diff seed 16501: the row Tab adds in a table's last cell takes wh
     CHECK(style(t, "B7").bold);
   }
 }
+
+TEST_CASE("key_diff seed 17201: columns inserted at A take the look of a run of columns to the sheet's edge") {
+  const uint32_t last = yc::core::kMaxCols - 1;
+  auto bold_col = [](yctest::Doc& t, uint32_t c) {
+    const auto& st = t.d.S(t.sheet())->col_styles;
+    const auto it = st->find(c);
+    return it != st->end() && t.d.wb().styles->Get(it->second).bold;
+  };
+  {  // G:XFD hidden: a column inserted at A is hidden, three at A all three, one at B none
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideCols(sh, 6, last, true);
+    t.d.InsertCols(sh, 0, 1);
+    CHECK(t.d.S(sh)->cols->IsHidden(0));
+    CHECK_FALSE(t.d.S(sh)->cols->IsHidden(1));
+    CHECK(t.d.S(sh)->cols->IsHidden(7));
+    t.d.InsertCols(sh, 1, 1);
+    CHECK_FALSE(t.d.S(sh)->cols->IsHidden(1));
+    yctest::Doc u;
+    u.d.HideCols(u.sheet(), 6, last, true);
+    u.d.InsertCols(u.sheet(), 0, 3);
+    for (uint32_t c = 0; c < 3; ++c) CHECK(u.d.S(u.sheet())->cols->IsHidden(c));
+    CHECK_FALSE(u.d.S(u.sheet())->cols->IsHidden(3));
+  }
+  {  // XFC:XFD hidden, or XFC alone: a run no longer than the columns before it gives nothing
+    yctest::Doc t;
+    t.d.HideCols(t.sheet(), last - 1, last, true);
+    t.d.InsertCols(t.sheet(), 0, 1);
+    CHECK_FALSE(t.d.S(t.sheet())->cols->IsHidden(0));
+  }
+  {  // G:XFD bold: the new A is bold; XFD bold alone gives nothing
+    yctest::Doc t;
+    t.d.ModifyStyle(t.sheet(), Rect{0, 6, t.d.S(t.sheet())->row_limit - 1, last}, [](yc::model::Style& s) { s.bold = true; });
+    t.d.InsertCols(t.sheet(), 0, 1);
+    CHECK(bold_col(t, 0));
+    yctest::Doc u;
+    u.d.ModifyStyle(u.sheet(), Rect{0, last, u.d.S(u.sheet())->row_limit - 1, last}, [](yc::model::Style& s) { s.bold = true; });
+    u.d.InsertCols(u.sheet(), 0, 1);
+    CHECK_FALSE(bold_col(u, 0));
+  }
+  {  // rows 9:1048576 hidden: a row inserted at 1 isn't (rows aren't columns, measured)
+    yctest::Doc t;
+    t.d.HideRows(t.sheet(), 8, t.d.S(t.sheet())->row_limit - 1, true);
+    t.d.InsertRows(t.sheet(), 0, 1);
+    CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(0));
+  }
+}

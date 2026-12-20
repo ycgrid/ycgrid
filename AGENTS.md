@@ -1967,6 +1967,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   sheet's edge counts to the line before it, `Sheet::LastStyledLine`): formatted cell by cell, Alt+; and a format of
   the visible cells sent End Home to XFD1048576 (key_diff seed 7901). Measure a rule about cells over shapes that
   reach the sheet's edges, not only over a cell in the middle.
+- A run of lines to the sheet's edge longer than the lines before it is Excel's "other lines", and it shows in more
+  than the last cell: columns inserted at A take its look (G:XFD hidden or bold makes the new A hidden or bold, where
+  XFC:XFD gives nothing), while rows inserted at row 1 under rows 9:1048576 take nothing (Excel 16, measured by keys,
+  key_diff seed 17201; `InsertCols`). A rule about such a run is looked for in every operation that reads a
+  neighbor's look, for rows and columns apart.
 - A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
   while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
   one of the two would have been wrong.

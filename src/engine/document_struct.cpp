@@ -2144,6 +2144,31 @@ void Document::InsertCols(uint32_t sheet, uint32_t at, uint32_t count, int origi
     CopyNeighborFormats(*s, wb_.styles.mut(), false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     CopyNeighborRules(*s, false, static_cast<uint32_t>(from), at, count, 0, s->row_limit - 1);
     if (s->cols->IsCustom(from) && !s->cols->IsHidden(from)) SetColWidth(sheet, at, at + count - 1, s->cols->Size(static_cast<uint32_t>(from)));
+  } else if (Sheet* s2 = M(sheet); s2 && origin == 0 && at == 0 && count < core::kMaxCols) {
+    // columns inserted at A, with no column on their left, take the look of a run of columns to the sheet's edge longer
+    // than the columns before it, which Excel keeps as the sheet's other columns: G:XFD hidden or bold makes the new
+    // A:C hidden or bold, where XFD, XFC or XFC:XFD alone give nothing, nor do rows 9:1048576 to a row inserted at 1
+    // (Excel 16, measured by keys 2026-12-20, key_diff seed 17201)
+    const uint32_t edge = core::kMaxCols - 1;
+    auto style_of = [&](uint32_t c) {
+      const auto it = s2->col_styles->find(c);
+      return it != s2->col_styles->end() ? it->second : 0u;
+    };
+    const uint32_t st = style_of(edge);
+    auto sized = [&](uint32_t c) { return s2->cols->IsCustom(c) || s2->cols->IsHidden(c); };  // IsCustom: shown ones only
+    const bool custom = sized(edge);
+    const int32_t size = s2->cols->Size(edge);
+    uint32_t start = edge;  // the run's first column, after the shift
+    while (start > count && style_of(start - 1) == st && sized(start - 1) == custom && s2->cols->Size(start - 1) == size) --start;
+    const uint32_t before = start - count;  // the columns before the run, as they were
+    if ((st || custom) && core::kMaxCols - before > before) {
+      if (st) {
+        auto& m = s2->col_styles.mut();
+        for (uint32_t k = 0; k < count; ++k) m[k] = st;
+      }
+      if (custom && size == 0) HideCols(sheet, 0, count - 1, true);
+      else if (custom) SetColWidth(sheet, 0, count - 1, size);
+    }
   }
   if (const Sheet* os = S(sheet)) ObjectsFollowLines(sheet, false, os->cols->Offset(at) * 0.75, os->cols->Offset(int64_t{at} + count) * 0.75, true);
   changes_.push_back(CellChange{sheet, Rect{0, at, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
