@@ -1044,7 +1044,7 @@ void Document::MarkChanged(uint32_t sheet, const Rect& rect, uint8_t src) {
   // beside it (Excel 16, measured by keys 2026-12-07, key_diff seed 7941: F2, Ctrl+Enter over 1:7 made A1:F7 A:F), and
   // not by what is written under it (a value typed in C7 under A1:E6 that a column inserted inside left at row 6 keeps
   // it so, one typed in B3 takes row 7 in again; measured by keys 2026-12-20, key_diff seed 17101)
-  if (policy.input) {
+  if (policy.input && !restoring_cells_) {
     if (const Sheet* fs = S(sheet); fs && fs->autofilter->on && fs->autofilter->fixed_end) {
       const Rect& g = fs->autofilter->range;
       if (rect.Intersects(Rect{g.r0, g.c0 ? g.c0 - 1 : 0, g.r1, g.c1 + 1})) M(sheet)->autofilter.mut().fixed_end = false;
@@ -1114,27 +1114,36 @@ void Document::SetRowLimit(uint32_t sheet, uint32_t rows) {
 // ---- Cell contents ----
 
 bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text, std::string* error, uint8_t src, bool r1c1) {
+  // an entry over an array of one cell entered with Ctrl+Shift+Enter replaces the array: =A1:A2 typed over {=A1:A2*2}
+  // in C3 spills into C4 (Excel 16, measured by keys 2026-12-04, key_diff seed 7901), as Python's writes did; typed,
+  // the cell stayed an array of one cell. It goes only once the entry is taken: -A1: typed over it is refused and the
+  // array stays (Excel 16, measured by keys 2026-12-21, key_diff seed 17301; it was emptied)
+  bool one_cell_array = false;
   {
     const Rect cell = Rect::Cell(r, c);
     if (Refuse(sheet, &cell)) return false;
-    // an entry over an array of one cell entered with Ctrl+Shift+Enter replaces the array: =A1:A2 typed over {=A1:A2*2}
-    // in C3 spills into C4 (Excel 16, measured by keys 2026-12-04, key_diff seed 7901), as Python's writes did; typed,
-    // the cell stayed an array of one cell
     if (const Sheet* as = S(sheet); as && !as->spills->empty()) {
       uint32_t ar = 0, ac = 0;
-      if (const model::SpillRange* sp = as->SpillAt(r, c, &ar, &ac); sp && sp->cse && sp->rect == cell) ClearContents(sheet, cell, src);
+      const model::SpillRange* sp = as->SpillAt(r, c, &ar, &ac);
+      one_cell_array = sp && sp->cse && sp->rect == cell;
     }
   }
+  const auto drop_array = [&] {
+    if (one_cell_array) ClearContents(sheet, Rect::Cell(r, c), src);
+    one_cell_array = false;
+  };
   if (text.empty()) {
     ClearContents(sheet, Rect::Cell(r, c), src);
     return true;
   }
   if (text[0] == '\'') {
+    drop_array();
     SetValue(sheet, r, c, Value::String(text.substr(1)), src);
     return true;
   }
   // a cell formatted as Text keeps what is typed as text, as in Excel: 00123 keeps its zeros and =A1 shows as =A1
   if (IsTextFormatted(sheet, r, c)) {
+    drop_array();
     SetValue(sheet, r, c, Value::String(text), src);
     return true;
   }
@@ -1209,13 +1218,24 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
   // ...but a formula that is refused changes nothing, as in Excel: F2, 9, Enter on =SUM(B2:B6) under a table grew
   // the table over it, its range followed to =SUM(B2:B7), a circular reference, and left an Undo step (basics
   // seq470822). One with a structured reference ([@Qty]) may need the table grown first to read
-  if (table_rules && text[0] == '=' && text.size() > 1 && text.find('[') == std::string_view::npos) {
+  if ((table_rules || one_cell_array) && text[0] == '=' && text.size() > 1 && text.find('[') == std::string_view::npos) {
     const formula::ParseResult pre = formula::Parse(text.substr(1), core::CellPos{r, c}, this, r1c1);
     if (!pre.ok) {
       if (error) *error = pre.error;
       return false;
     }
   }
+  // (so is one typed with + or - over an array of one cell: what doesn't read is refused below, the array kept)
+  if (one_cell_array && (text[0] == '+' || text[0] == '-') && PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text)) {
+    std::string_view body = text;
+    if (body[0] == '+' && (std::isdigit(static_cast<unsigned char>(body[1])) || body[1] == '.')) body.remove_prefix(1);
+    const formula::ParseResult pre = formula::Parse(body, core::CellPos{r, c}, this, r1c1);
+    if (!pre.ok) {
+      if (error) *error = pre.error;
+      return false;
+    }
+  }
+  drop_array();
   if (table_rules) {
     // a formula with a structured reference grows the table at once ([@Qty] beside it reads the grown table); the
     // rest may wait (defer_table_growth)
@@ -2010,8 +2030,9 @@ std::string InputTextOf(const Value& v, std::string_view numfmt) {
     case core::VType::StrHeap: {
       std::string s(v.str());
       // text that looks like a number or a formula: needs a leading ' to round-trip as text (Excel 16 shows '=1 for a
-      // text =1, and its PrefixCharacter is ': F2, Enter turned it into a formula, feature walk f7-15)
-      if (formula::LooksLikeFormula(s)) return "'" + s;
+      // text =1, and its PrefixCharacter is ': F2, Enter turned it into a formula, feature walk f7-15); a lone = is text
+      // typed as it is, and F2 shows it so: F2, +, F2, Left points at the cell beside it (=+A4; key_diff seed 17301)
+      if (s != "=" && formula::LooksLikeFormula(s)) return "'" + s;
       const formula::InputParse p = formula::ParseInput(s);
       if (!p.value.IsString() && !s.empty()) return "'" + s;
       return s;
@@ -4607,7 +4628,9 @@ void Document::RestoreSelective(const UndoEntry& e) {
       continue;
     }
     RebuildDepsInRegion(rg.sheet, rg.rect, leaving);
+    restoring_cells_ = true;
     MarkChanged(rg.sheet, rg.rect, kSrcUser);
+    restoring_cells_ = false;
   }
   for (const auto& d : e.dims) {
     const Sheet* s = S(d.sheet);
@@ -4766,7 +4789,9 @@ void Document::RestoreFrom(model::Workbook&& target, const std::vector<CellChang
   spill_hook_ = false;
   for (const auto& rg : regions) {
     RebuildDepsInRegion(rg.sheet, rg.rect, leaving);
+    restoring_cells_ = true;
     MarkChanged(rg.sheet, rg.rect, kSrcUser);
+    restoring_cells_ = false;
   }
   spill_hook_ = true;
 }

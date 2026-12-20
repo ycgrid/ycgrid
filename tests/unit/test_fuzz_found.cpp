@@ -2953,3 +2953,20 @@ TEST_CASE("doc_fuzz --gaps seed 118: a column inserted inside a table keeps no e
   CHECK_FALSE(t.d.wb().SheetById(sh)->autofilter->fixed_end);
   CheckStep(t, [&] { t.d.SetBorders(sh, yctest::Doc::Range("F8:F10"), yc::engine::BorderPreset::None, model::LineStyle::Thin); });
 }
+
+TEST_CASE("doc_fuzz --more seed 24039611362: Undo of a cut out of a filter's list keeps the end the list kept") {
+  // a column inserted inside a filter's list keeps the list at its own end until a person writes in its rows (key_diff
+  // seed 17101); Undo marked the cells it put back as written, and took that end away
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  t.d.SetAutoFilter(data, yctest::Doc::Range("A5:B8"));
+  REQUIRE(t.d.SetInput(data, 1, 1, "TRUE"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { t.d.InsertCols(data, 1, 1); });
+  const bool kept = t.d.wb().SheetById(data)->autofilter->fixed_end;
+  CheckStep(t, [&] { REQUIRE(t.d.MoveCells(data, yctest::Doc::Range("A5"), sh, 0, 0)); });
+  CheckStep(t, [&] { REQUIRE(t.d.SetInput(data, 9, 3, "5")); });
+  INFO(kept);
+}

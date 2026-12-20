@@ -185,3 +185,40 @@ TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
     CHECK(formula::ProposeFormulaFix(typed).empty());
   }
 }
+
+TEST_CASE("key_diff seed 17301: a lone = typed is text that F2 shows without an apostrophe") {
+  // Excel 16 (measured by keys 2026-12-21): = typed in B4 is the text =, and F2, +, F2, Left points at A4 (=+A4); YCGrid
+  // gave the editor '= as for a text that reads as a formula, and the entry stayed the text =+
+  yctest::Doc t;
+  t.Set("B4", "=");
+  CHECK(t.T("B4") == "=");
+  CHECK(t.d.GetInputText(t.sheet(), 3, 1) == "=");
+  t.Set("B5", "'=1");
+  CHECK(t.d.GetInputText(t.sheet(), 4, 1) == "'=1");  // a text that reads as a formula keeps its apostrophe
+  t.Set("B6", "'==");
+  CHECK(t.d.GetInputText(t.sheet(), 5, 1) == "'==");
+}
+
+TEST_CASE("key_diff seed 17301: an entry refused over an array of one cell keeps the array") {
+  // Excel 16 (measured by keys 2026-12-21): -A1: typed over {=A1:A2*2} in F4 says what the problem is, and Escape leaves
+  // the array; YCGrid emptied the cell before the entry was read. An entry taken still replaces it (key_diff seed 7901)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* bad : {"-A1:", "=A1:", "+SUM(", "=SUM(1"}) {
+    INFO(bad);
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("F4"), "A1:A2*2"));
+    t.d.Recalc();
+    t.d.Begin("Enter");
+    std::string err;
+    CHECK_FALSE(t.d.SetInput(sh, 3, 5, bad, &err));
+    t.d.Commit();
+    CHECK_FALSE(err.empty());
+    const yc::model::SpillRange* sp = t.d.wb().SheetById(sh)->SpillAt(3, 5, nullptr, nullptr);
+    REQUIRE(sp);
+    CHECK(sp->cse);
+    CHECK(t.F("F4") == "=A1:A2*2");
+  }
+  REQUIRE(t.Set("F4", "7"));
+  CHECK(t.d.wb().SheetById(sh)->SpillAt(3, 5, nullptr, nullptr) == nullptr);
+  CHECK(t.N("F4") == 7);
+}

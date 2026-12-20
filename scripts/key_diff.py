@@ -412,7 +412,9 @@ class Keys:
                 if ch in CHARS:
                     sh, vk = CHARS[ch]
                 else:
-                    sh, vk = 0, ord(ch.upper())
+                    # (a capital with Shift: posted without it, Trade arrived as trade and every measured difference in
+                    # case was the probe's, key_diff seed 17301)
+                    sh, vk = int(ch.isupper()), ord(ch.upper())
                 self.chord(vk, 0, sh)
             return
         c = s = a = 0
