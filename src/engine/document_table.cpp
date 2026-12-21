@@ -1544,6 +1544,15 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
       return;
     }
     if (!below && !right) continue;
+    // and the whole of what the action wrote beside it: Ctrl+Enter notes its active cell apart, and E2 of E2:E7 beside a
+    // table in A1:D6 grew it, where Excel 16 grows nothing for an entry that goes on past the table's rows (E2:E7,
+    // E1:E7, E2:E1048576, E:E; E2:E6 and E2:F6 grow it: measured by keys 2026-12-21, key_diff seed 17801)
+    if (right && growth_written_ &&
+        std::any_of(growth_written_->begin(), growth_written_->end(), [&](const Rect& x) {
+          return x.c1 > t.range.c1 && x.c0 <= w.c1 && (x.r0 < t.range.r0 || x.r1 > t.range.r1);
+        })) {
+      continue;
+    }
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;
     else nr.c1 = std::min(w.c1, core::kMaxCols - 1);

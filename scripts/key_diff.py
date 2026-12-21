@@ -221,16 +221,28 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
         "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
 class _Ops(dict):
-    """The operations by name, and any text typed and ended with Enter as `type:<text>` (_ for a space, no comma):
-    a matrix of entries (typos Formula AutoCorrect fixes, key_diff seed 17101) needs no name of its own for each."""
+    """The operations by name, any text typed and ended with Enter as `type:<text>` (_ for a space, no comma), and any
+    keys as `keys:<token>~<token>...` (the tokens the named operations use, `'+` for typed text): a matrix of entries
+    (typos Formula AutoCorrect fixes, key_diff seed 17101) or of key sequences needs no name of its own for each."""
+
+    @staticmethod
+    def _generic(op):
+        if not isinstance(op, str) or " " in op:
+            return None
+        if op.startswith("type:") and len(op) > 5:
+            return f"'{op[5:]} Enter"
+        if op.startswith("keys:") and len(op) > 5:
+            return " ".join(t for t in op[5:].split("~") if t)
+        return None
 
     def __contains__(self, op):
-        return super().__contains__(op) or (isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op)
+        return super().__contains__(op) or self._generic(op) is not None
 
     def __missing__(self, op):
-        if isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op:
-            return f"'{op[5:]} Enter"
-        raise KeyError(op)
+        g = self._generic(op)
+        if g is None:
+            raise KeyError(op)
+        return g
 
 
 OPS = _Ops({**MOVES, **EDITS, **CLICKS, **HAND})

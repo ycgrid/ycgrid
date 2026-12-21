@@ -1526,6 +1526,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A rule measured on one side of a table is measured on the other: a formula typed with + grows nothing under a table
   and grows it by a calculated column beside it (Excel 16, measured by keys 2026-12-02 and 2026-12-06); taken for
   both sides from the first measurement, F2, +, a click, Enter beside a table left it as it was (key_diff seed 7923).
+  And a rule about what is written asks all of it, not the part a path notes first: Ctrl+Enter notes its active cell
+  apart from the rest, and E2 of E2:E1048576 beside a table in A1:D6 grew it, where Excel 16 grows nothing for an
+  entry that goes on past the table's rows (key_diff seed 17801; `growth_written_`).
 - A drag is the mouse moving, not the cell under it changing: a click that ended an entry shrank the entry's row under
   the still mouse, and the next frame took the cell now under it as a drag (B3:B4 selected; finder f5-7). The grid's
   selection drag waits for the mouse to move (`MouseDragMaxDistanceSqr`); what reacts to the cell under a held button
