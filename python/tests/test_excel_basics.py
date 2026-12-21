@@ -67,9 +67,6 @@ KEPT_ON_PURPOSE: dict[str, str] = {
     "rand3_126": "a cycle closed by a script (C2 =D6-D2): what reads it keeps the values it showed",
     "cyc_array_sum": "a cycle closed by a script ({=SUM(B2:B5)} in A1:B2): Other!D1, written with the case, shows 0",
     "cyc_array_self": "a cycle closed by a script ({=C2:D3+1}): Other!D2, written with the case, shows 0",
-    # a sheet grows past Excel's 1,048,576 rows when rows go in (docs/excel-parity-backlog.md, Kept on purpose): what
-    # Excel cuts at its last row (I2:I1048576 stays, I1048576 is #REF!) moves down with the rows in YCGrid
-    "edge_insert_rows_range": "rows inserted: =SUM(I2:I1048576) and =I1048576+1 move to row 1048577, past Excel's last row",
 }
 
 # A cycle a script closes is calculated with the writes before it or after them by when the engine gets to it: such a

@@ -32,6 +32,7 @@ struct ShiftSpec {
   int64_t delta;    // > 0 insert; < 0 delete
   bool has_band = false;
   int64_t b0 = 0, b1 = 0;  // range in the other dimension (when inserting / deleting cells)
+  int64_t row_edge = core::kMaxRows;  // rows inserted: the sheet's last row after the shift (it grows only for what is pushed past)
 };
 
 bool MapIdx(const ShiftSpec& sp, int64_t x, int64_t* out) {
@@ -86,8 +87,10 @@ bool InBand(const ShiftSpec& sp, int64_t lo, int64_t hi) { return !sp.has_band |
 // formulas of one text until then: doc_fuzz seed 33240081, cells A3:XFD5 inserted to the right)
 bool PastEdge(const ShiftSpec& sp, bool range, int64_t* lo, int64_t* hi) {
   if (sp.delta <= 0) return false;
-  // (rows: the hard limit, as ShiftSheet moves cells: a sheet grows past its rows when cells are pushed down)
-  const int64_t limit = sp.rows ? int64_t{core::kMaxRows} : int64_t{core::kMaxCols};
+  // (rows: the sheet's rows after the shift, which grow only when what the sheet holds is pushed past them, as
+  // ShiftSheet moves cells: =A1048576 in A1 is #REF! after two rows inserted above an empty last row, Excel 16,
+  // macro_diff seed 801; it read A1048578)
+  const int64_t limit = sp.rows ? sp.row_edge : int64_t{core::kMaxCols};
   if (*lo >= limit) return true;
   if (range && *hi >= limit) *hi = limit - 1;
   return false;
@@ -384,6 +387,18 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     sp.has_band = true;
     sp.b0 = rows ? band->c0 : band->r0;
     sp.b1 = rows ? band->c1 : band->r1;
+  }
+  if (const Sheet* s0 = S(sheet); s0 && rows && delta > 0) {
+    // the rows the sheet will have: grown as ShiftSheet grows it, by what lies at or under the inserted rows
+    int64_t last = -1;
+    if (core::Rect u; UsedArea(*s0, &u)) last = u.r1;
+    for (const Rect& m : *s0->merges) last = std::max<int64_t>(last, m.r1);
+    for (const auto& t : *s0->tables) last = std::max<int64_t>(last, t.range.r1);
+    sp.row_edge = s0->row_limit;
+    if (last >= int64_t{at} && last + delta >= sp.row_edge) {
+      const int64_t want = ((last + delta) / int64_t{core::kDefaultRows} + 1) * int64_t{core::kDefaultRows};
+      sp.row_edge = std::min<int64_t>(want, core::kMaxRows);
+    }
   }
 
   // 1. every formula cell: compute the new def (using old coordinates)
@@ -1152,6 +1167,41 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   // Ctrl+End is still D6 (key_diff seed 11801). Kept as the record a fill leaves (Sheet::fill_record)
   core::Rect last_before{};
   const bool keep_last = delta < 0 && engine::UsedArea(*s, &last_before);
+  // a run of rows to the sheet's last row longer than the rows before it is Excel's other rows, which rows deleted
+  // above don't move: a hidden run stays where it starts and the rows that come up out of it show, a run of a height
+  // or a format of its own goes on to the last row (Excel 16, measured 2026-12-21, macro_diff seed 801:
+  // Rows("7:1048576") hidden, Rows("2:3").Delete leaves 5:6 shown and 7:1048576 hidden; 30 points or bold reach row
+  // 1,048,576; a run of 524,288 rows or of 7 rows moves up with the rest)
+  const int64_t edge = s->row_limit, gone = rows && !band && delta < 0 ? -delta : 0;
+  int64_t hidden_run = -1, sized_run = -1, style_run = -1;
+  int32_t run_size = 0, run_saved = 0;
+  uint32_t run_style = 0;
+  // (a row a filter hid is none of it: Excel 16 kept 7:1048576 hidden over row 6 filtered out, macro_diff seed 801)
+  auto filtered = [&](int64_t r) {
+    if (s->autofilter->hidden.count(static_cast<uint32_t>(r))) return true;
+    for (const auto& t : *s->tables) {
+      if (t.filter.hidden.count(static_cast<uint32_t>(r))) return true;
+    }
+    return false;
+  };
+  if (gone > 0 && s->rows->custom_count() > 0 && (s->rows->IsCustom(edge - 1) || s->rows->IsHidden(edge - 1))) {
+    const bool hid = s->rows->IsHidden(edge - 1);
+    run_size = s->rows->Size(edge - 1);
+    int64_t start = edge;
+    for (const model::DimIndex::Entry& e : [&] { auto v = s->rows->Entries(); std::reverse(v.begin(), v.end()); return v; }()) {
+      if (e.index >= edge) continue;
+      if (e.index != start - 1 || (hid ? e.size != 0 || filtered(e.index) : e.size != run_size)) break;
+      if (start == edge) run_saved = e.saved;
+      start = e.index;
+    }
+    if (edge - start > start) (hid ? hidden_run : sized_run) = start;
+  }
+  if (gone > 0 && !s->row_styles->empty() && s->row_styles->rbegin()->first + 1 == edge) {
+    run_style = s->row_styles->rbegin()->second;
+    int64_t start = edge;
+    for (auto it = s->row_styles->rbegin(); it != s->row_styles->rend() && it->first + 1 == start && it->second == run_style; ++it) start = it->first;
+    if (edge - start > start) style_run = start;
+  }
   {
     StructShift ss;
     ss.seq = ++shift_seq;
@@ -1583,6 +1633,22 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       if (!s->row_styles->empty()) shift_map(s->row_styles.mut());
       if (delta > 0) s->rows.mut().Insert(at, delta);
       else s->rows.mut().Remove(at, -delta);
+      if (style_run >= 0) {
+        auto& rs = s->row_styles.mut();
+        for (int64_t r = edge - gone; r < edge; ++r) rs[static_cast<uint32_t>(r)] = run_style;
+      }
+      if (sized_run >= 0) {
+        for (int64_t r = edge - gone; r < edge; ++r) s->rows.mut().Set(r, run_size);
+      } else if (hidden_run >= 0) {
+        // the rows before the run keep what they were; those that came up out of it show, and the run is whole again
+        std::vector<model::DimIndex::Entry> keep;
+        for (const model::DimIndex::Entry& e : s->rows->Entries()) {
+          if (e.index < hidden_run && (e.index < static_cast<int64_t>(at) ? e.index : e.index + gone) < hidden_run) keep.push_back(e);
+        }
+        const int32_t saved = run_saved > 0 ? run_saved : s->rows->default_size();
+        for (int64_t r = hidden_run; r < edge; ++r) keep.push_back(model::DimIndex::Entry{r, 0, saved});
+        s->rows.mut().PutRange(0, edge - 1, keep);
+      }
     } else {
       if (!s->col_styles->empty()) shift_map(s->col_styles.mut());
       // every column deleted takes the rows' own formats with it, where every row deleted leaves the columns' (Excel

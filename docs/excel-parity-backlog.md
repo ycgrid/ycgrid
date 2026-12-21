@@ -373,9 +373,10 @@ These are not differences to fix; they stay:
   `Range("B:C").Merge()` does, or the rows inserted outnumber the empty ones under the data: Ctrl+Shift+Down then Ctrl+Shift+= from row 2, `Columns(1).EntireRow.Insert`) grows the sheet past
   1,048,576 rows (rows grow on demand, PLAN 5.1); Excel refuses ("To prevent possible loss of data...", measured
   2026-12-06, key_diff seed 7919, macro_diff seeds 468, 470). Inserting columns that would push data past XFD is
-  refused, as in Excel. So a reference to row 1,048,576 moved down by inserted rows names row 1,048,577 (`=R[-1]C`
-  in A1 reads A1048576 and is `=A1048577` after a row inserted at 1), where Excel makes it `=#REF!` (measured
-  2026-12-05, macro_diff seed 450).
+  refused, as in Excel. So a reference to row 1,048,576 moved down by rows inserted while the sheet grows names row
+  1,048,577, where Excel refuses the insertion; when nothing is pushed past the last row the sheet keeps its rows and
+  the reference is `=#REF!` as Excel's (`=R[-1]C` in A1 reads A1048576 and is `=#REF!` after a row inserted at 1;
+  measured 2026-12-05, macro_diff seeds 450 and 801).
 - A sort leaves Excel 16's last cell (Ctrl+End, `SpecialCells(xlCellTypeLastCell)`, the cells Go To Special's blanks
   search) on the row under the sorted range, with or without formats there, while `UsedRange` keeps the data's last
   row (measured through `Range.Sort` 2026-12-09, macro_diff seed 560): nothing on that row, and YCGrid's last cell stays
