@@ -2135,3 +2135,97 @@ TEST_CASE("Rows inserted or deleted on one sheet don't register a million formul
   t.Set("Q1", "5", other);
   CHECK(t.N("H1", data) == 10);
 }
+
+TEST_CASE("macro_diff seed 801: a reference rows inserted above push past an empty last row is #REF!") {
+  // Excel 16, measured 2026-12-21: =R[-1]C entered in A1 is =A1048576, and two rows inserted at 1 make it =#REF!; with
+  // something in the last row the sheet grows (YCGrid's rows grow on demand) and the reference follows it
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "=A1048576");
+  t.Set("B1", "=B1048576");
+  t.d.InsertRows(sh, 0, 2);
+  CHECK(t.F("A3") == "=#REF!");
+  yctest::Doc u;
+  const uint32_t sh2 = u.sheet();
+  u.Set("A1048576", "7");
+  u.Set("A1", "=A1048576");
+  u.d.InsertRows(sh2, 0, 2);
+  CHECK(u.F("A3") == "=A1048578");
+}
+
+TEST_CASE("macro_diff seed 801: rows deleted above a run of rows to the last row longer than the rows before it leave it") {
+  // Excel 16, measured 2026-12-21 (Rows("7:1048576") hidden, sized or bold, then Rows("2:3").Delete)
+  const uint32_t last = 1048575;
+  {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 6, last, true);
+    t.d.DeleteRows(sh, 1, 2);
+    const auto& rows = *t.d.S(sh)->rows;
+    CHECK_FALSE(rows.IsHidden(4));  // rows 5:6 came up out of the run and show
+    CHECK_FALSE(rows.IsHidden(5));
+    CHECK(rows.IsHidden(6));
+    CHECK(rows.IsHidden(last));
+  }
+  {
+    // with rows 8:9 shown the run is 10:1048576, and row 7 moves up as any row does
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 6, last, true);
+    t.d.HideRows(sh, 7, 8, false);
+    t.d.DeleteRows(sh, 1, 2);
+    const auto& rows = *t.d.S(sh)->rows;
+    CHECK(rows.IsHidden(4));
+    for (uint32_t r = 5; r <= 8; ++r) CHECK_FALSE(rows.IsHidden(r));
+    CHECK(rows.IsHidden(9));
+    CHECK(rows.IsHidden(last));
+  }
+  {
+    // rows deleted across the run's start (5:10) leave it from row 7
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 6, last, true);
+    t.d.DeleteRows(sh, 4, 6);
+    const auto& rows = *t.d.S(sh)->rows;
+    CHECK_FALSE(rows.IsHidden(5));
+    CHECK(rows.IsHidden(6));
+    CHECK(rows.IsHidden(last));
+  }
+  {
+    // a run as long as the rows before it (524289:1048576) and a short one move up with the rest
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.HideRows(sh, 524288, last, true);
+    t.d.DeleteRows(sh, 1, 2);
+    CHECK(t.d.S(sh)->rows->IsHidden(524286));
+    CHECK_FALSE(t.d.S(sh)->rows->IsHidden(last));
+    t.d.HideRows(sh, 0, last, false);
+    t.d.HideRows(sh, 1048569, last, true);
+    t.d.DeleteRows(sh, 0, 5);
+    CHECK(t.d.S(sh)->rows->IsHidden(1048564));
+    CHECK(t.d.S(sh)->rows->IsHidden(1048570));
+    CHECK_FALSE(t.d.S(sh)->rows->IsHidden(1048571));
+    CHECK_FALSE(t.d.S(sh)->rows->IsHidden(last));
+  }
+  {
+    // a height of its own goes on to the last row, the rows that came up keeping theirs
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.SetRowHeight(sh, 6, last, 40);
+    t.d.DeleteRows(sh, 1, 2);
+    const auto& rows = *t.d.S(sh)->rows;
+    CHECK(rows.Size(4) == 40);
+    CHECK(rows.Size(last) == 40);
+    CHECK(rows.Size(3) == rows.default_size());
+  }
+  {
+    // and so does a format of its own (rows 400000:1048576 bold)
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    t.d.ModifyStyle(sh, yc::core::Rect{399999, 0, last, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });
+    t.d.DeleteRows(sh, 1, 2);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(last, 0)).bold);
+    CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(399997, 3)).bold);
+    CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(399996, 3)).bold);
+  }
+}

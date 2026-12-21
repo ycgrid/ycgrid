@@ -1307,7 +1307,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A reference a shift moves is checked against the sheet's edge where it is moved (`PastEdge` in `AdjustAst`): pushed
   past XFD it is #REF! (a range's end stops there), as Excel's, or its text reads #REF! while the formula keeps an
   offset past the sheet, and two formulas of one text became one only after a save and an open (doc_fuzz seed
-  33240081). Rows follow `ShiftSheet`, which grows the sheet past its rows instead.
+  33240081). Rows follow `ShiftSheet`, which grows the sheet past its rows only for what the sheet holds there: a
+  reference pushed past an empty last row is #REF! as Excel's (=A1048576 in A1 after two rows inserted above read
+  =A1048578; macro_diff seed 801, `ShiftSpec::row_edge`). What grows on demand asks whether it grows this time.
 - What the engine does after every command is what a change needs: a command that only reads (ui.state, the
   status bar's sum) recalculated every volatile formula, and a million =TEXT(NOW(),"yyyy") made each request wait
   3 s (chaos seed 8248); volatiles wait for a change (`changes_`) or F9. Time requests after a large volatile fill.
@@ -1989,6 +1991,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   XFC:XFD gives nothing), while rows inserted at row 1 under rows 9:1048576 take nothing (Excel 16, measured by keys,
   key_diff seed 17201; `InsertCols`). A rule about such a run is looked for in every operation that reads a
   neighbor's look, for rows and columns apart.
+  Rows deleted above it don't move it either: a hidden run stays where it starts and the rows that come up out of it
+  show, a height or a format of its own goes on to the last row, and a row a filter hid is no part of it (Excel 16,
+  measured 2026-12-21 through values the probe reads: macro_diff seed 801; `ShiftSheet`). The first probe wrote its
+  readings into Z1 and W1, outside the A1:P40 macro_diff reads, and "matched" on nothing: a probe's readings go where
+  it looks, checked by one reading that differs before any is believed.
 - A rule about rows is measured for columns, not mirrored: deleting every column takes the rows' own formats with it,
   while deleting every row keeps the columns' (Excel 16, measured 2026-12-07; macro_diff seed 495). Mirrored either way,
   one of the two would have been wrong.
