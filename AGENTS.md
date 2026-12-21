@@ -1019,6 +1019,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Excel 16 gives B4,C3,A1:A4, since Excel takes the cells found from the last one back, each joining the first area it
   fits, which for one level happens to agree with "across, then down" (check_all 2026-12-20). A rule fitted to the
   direct key is measured with the Shift key over chains of levels.
+  So is what stops it: Ctrl+[ with a value active does nothing, and that rule had been given to Ctrl+Shift+[ too, which
+  lists every level of the selection's formulas whatever is active (B2:E6 from a 1 in B2 over =A1+A2 in E6 selects
+  A1:A2; key_diff seed 17401).
 - What a key does again depends on what did it the first time: a second Ctrl+A from a blank first row of the region
   keeps the region only when Ctrl+A selected it (`Selection::ctrl_a_region`), and the same cells selected by a
   Shift+click or Shift+arrows go on to the whole sheet (Excel 16, 56 cases measured by keys, key_diff seed 15301).
@@ -1851,7 +1854,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   What settles together is not all of it a cycle: when the rest still wait for each other, a formula that gave every
   value is no part of it and keeps them (`SettleArraysTogether`'s `settled_part`): A1 =A1&B1, B1 =SUM(4:4) and
   {=A1:A4*2} in D1:D4 were one cycle by their formulas, and B1, which reads D4 alone, showed 0 where Excel 16 shows 29
-  (key_diff seed 9001).
+  (key_diff seed 9001). And a cycle found before, outside them, stops nothing: its cells read as not settled, and a
+  value that waits for them alone keeps what it shows. {=A1:A4*2} reading A1 =TEXT(A1,"0") and A2 =SUM(B3:D5) typed
+  after were both taken for a cycle (A2 0) where Excel 16 shows 38 and D2 76 (key_diff seed 17401; `open_outside`).
+  A value kept reads as not settled until the settling ends, so what reads it waits for that cycle too: given its
+  value at once (left holding the probe's number), A2 =SUM(B3:D5) over D3 kept for A3 =$A$3 was calculated to 32 when B4
+  changed, where Excel 16 keeps 38 (key fixture 10650, which the 17401 fix broke: a cycle fix runs the key replay).
 - A dynamic array is one formula to a cycle: a cell it reads that reads its spill closes a circular reference at the
   anchor, in any order of entry (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is circular
   at D1, though D2 is B1; entered first A2 shows 0, entered last the array spills as the cells show). Its values
