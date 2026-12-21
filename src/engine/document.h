@@ -176,6 +176,9 @@ bool FilterHidesRows(const model::Sheet& s);
 // the cells a fill of src over dest writes: dest without src
 Rect FilledPart(const Rect& src, const Rect& dest);
 bool PasteRunsOffSheet(const ClipData& clip, uint32_t r, uint32_t c, bool transpose = false);
+// a formula moved to `origin` (relative references read from there): the references that fall off the sheet become
+// #REF!, as a copy makes them; whether any did
+bool FixOutOfBounds(formula::Node& root, core::CellPos origin, uint32_t row_limit);
 bool AreaRunsOffSheet(const Rect& area, uint32_t r, uint32_t c, bool transpose = false);
 // how a copied block of rows x cols fills a destination: each direction repeats it when its size is a multiple, as long
 // as the other's is a multiple too or one row / column (a row of three on G7:G9 fills G7:I9; on E2:E5 x 2 columns that

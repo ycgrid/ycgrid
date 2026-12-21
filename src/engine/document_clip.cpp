@@ -30,15 +30,6 @@ namespace yc::engine {
 using model::Sheet;
 using model::Style;
 
-namespace {
-
-Rect ClampToUsed(const Sheet& s, Rect r) {
-  if (!s.has_used) return Rect{r.r0, r.c0, r.r0, r.c0};
-  r.r1 = std::max(r.r0, std::min(r.r1, s.used.r1));
-  r.c1 = std::max(r.c0, std::min(r.c1, s.used.c1));
-  return r;
-}
-
 // after moving a formula to its new origin, references that fall outside the sheet become #REF!
 bool FixOutOfBounds(formula::Node& root, core::CellPos origin, uint32_t row_limit) {
   bool changed = false;
@@ -65,6 +56,15 @@ bool FixOutOfBounds(formula::Node& root, core::CellPos origin, uint32_t row_limi
     }
   });
   return changed;
+}
+
+namespace {
+
+Rect ClampToUsed(const Sheet& s, Rect r) {
+  if (!s.has_used) return Rect{r.r0, r.c0, r.r0, r.c0};
+  r.r1 = std::max(r.r0, std::min(r.r1, s.used.r1));
+  r.c1 = std::max(r.c0, std::min(r.c1, s.used.c1));
+  return r;
 }
 
 // Paste Special > Transpose: the formula of copied cell (i, j) going to (r + j, c + i). Excel (measured): references
