@@ -1266,8 +1266,10 @@ class Document : public formula::SheetResolver {
   bool Subtotal(uint32_t sheet, const Rect& list, uint32_t group_col, int func, const std::vector<uint32_t>& total_cols, bool replace,
                 bool page_breaks, bool summary_below, std::string* error);
   // Subtotal > Remove All (Range.RemoveSubtotal): deletes the rows holding SUBTOTAL formulas, the list's outline and
-  // page breaks; returns the rows deleted
-  uint32_t RemoveSubtotal(uint32_t sheet, const Rect& list);
+  // page breaks; returns the rows deleted. with_first: the list's first row too (Remove All and RemoveSubtotal ask it of
+  // every row of the list, a total above the header and a header that holds one alike: Excel 16, measured 2026-12-21,
+  // macro_diff seed 804, Subtotal's Replace too); otherwise from its second row (a sort's)
+  uint32_t RemoveSubtotal(uint32_t sheet, const Rect& list, bool with_first = false);
   // a sort of rect takes Subtotal's totals away first (all of a subtotaled list's rows shown); the UI asks before it
   bool SortRemovesSubtotals(uint32_t sheet, const Rect& rect) const;
   // a row of Subtotal's totals among the grouped rows of rect (Remove Duplicates refuses such a list: Excel 16 raises,

@@ -237,7 +237,7 @@ void DrawSubtotal(AppState& s) {
     if (!RefuseReadOnlyUi(s)) {
       s.engine->Call([&](Document& d) {
         d.Begin(TR("Remove Subtotals"));
-        d.RemoveSubtotal(sheet, list);
+        d.RemoveSubtotal(sheet, list, /*with_first=*/true);
         d.Commit();
         return 0;
       });

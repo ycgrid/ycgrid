@@ -1275,6 +1275,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A tool that makes a new sheet (Forecast Sheet, reports) checks everything it can refuse before it adds the sheet:
   Forecast Sheet refused an early Forecast Start after adding its sheet, and an empty sheet stayed before the data's
   (where the next command on "the first sheet" then ran).
+- What a command looks for in a list it asks of every row of it, the first one too: Remove All and Subtotal's Replace
+  delete a row with a SUBTOTAL formula when it is the list's header or a total right above it (B1 =SUBTOTAL(9,B3:B7) over
+  A2:C7 is part of the region; Excel 16, macro_diff seed 804). The loop started under the header, as a list's data does.
 - A tool that inserts rows and writes formulas (Subtotal) inserts every row first, then writes the formulas at their
   final places: a formula written before an insertion above it moved but kept waiting for a calculation at its old
   place.
@@ -2072,6 +2075,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   tile ever written (`TileDir::Page::hi`), and a question about what cells hold skips the tiles that hold none of it
   (`ForEachCellInTiles` with a tile test, `t.count` in `UsedArea`). Time an operation on a sheet after a whole-column
   fill was cleared, not only on a fresh one; a replay shard that runs slower than the others is such a state.
+- What every calculation asks is asked of the smaller side: whether a spill crosses a merged area walked each merged
+  area's tiles, A:B merged is 8,192 of them, and with a few hundred such sheets every calculation hashed millions of keys
+  (a macro replay shard, whose earlier cases had left them, ran past its hour; `RecheckBlockedSpills` asks the spills
+  when they are fewer). A check that runs at every calculation is timed with many sheets holding the large case.
 - What a frame draws over the cells is cut to the cells shown before it is drawn: the page breaks were dashed
   from the print area's first row to its last, millions of hidden dashes a frame on a small paper size, and the
   layout behind them (`LayoutPages`, 600 ms on a debug build) was made again at every snapshot. It is kept while
