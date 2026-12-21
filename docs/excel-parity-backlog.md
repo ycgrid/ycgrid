@@ -46,6 +46,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   over rows 8:1048576 under A1:B2 makes UsedRange A1:B7 where YCGrid's is A1:B8, BorderAround over 3:1048576 A1:A3
   on an empty sheet, and Ctrl+Shift+7 over 3:1048576 beside A1:D6 sends Ctrl+End to D1048576 where YCGrid goes to
   XFD1048576; measured 2026-12-20, key_diff seed 17001), not understood yet: fonts over the same rows follow Excel.
+  Ctrl+Shift+7 over the whole sheet (Ctrl+A) leaves Excel 16's last cell where the data ends (End, Home goes to G7 on
+  the merged sheet), where YCGrid's goes to XFD1048576 (key_diff seed 17801, marked known).
+- F2, +, F2, Left in the cells a deleted table column leaves selected (Ctrl+Space, Ctrl+- in a table, then from D1 of
+  D1:D6 beside it): Excel 16 ends the entry as the text + and moves left, where after Down, Up or the same cells
+  selected otherwise it points as YCGrid does (measured by keys 2026-12-21, key_diff seed 17801, marked known).
 - Ctrl+. on a merged cell (B3:C4 selected alone): Excel 16 moves the active cell to the merged cell's next corner (C3),
   and what reads the active cell after it (Ctrl+Shift+" copies from C2) follows; YCGrid keeps the active cell at the
   merged cell's first cell (measured by keys 2026-12-04, key_diff seed 7903, marked known in
@@ -122,6 +127,11 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   measured (data_diff seeds 901 and 902) show no single rule yet. So does `Range.FillRight` beside a merged cell its rows
   cut at the far side (data_diff seed 2101): B1:B3 filled from A1:A3 with A2:A4 merged takes the same values in both,
   and Excel 16 also merges B2:B3, the part of the merged cell inside the fill; YCGrid leaves B2:B3 apart.
+- AutoFilter on blank cells that held data before (A1:D6 written and cleared with ClearContents, or emptied by deleting
+  its columns): Excel 16 filters them (`Range("A1:C3").AutoFilter 1, "a"` hides rows 2:3), deciding by the used range it
+  remembers until `UsedRange` is read; YCGrid refuses as for cells that never held anything, as Excel does on a new
+  sheet or beside data elsewhere (measured 2026-12-21, macro_diff seed 802, eleven layouts). The used range Excel
+  remembers would have to be kept whole (YCGrid keeps its last cell only) and the key's path asked the same.
 - Data > Subtotal by a column whose cells are all blank: Excel 16 adds the grand total only and puts its row at outline
   level 2, with the rows above it (data_diff seed 902); YCGrid puts it at level 1. One measured case.
 - Home > Paste > Paste Special with an operation (Add, Subtract, Multiply, Divide) or Skip Blanks over any cell of an array formula
