@@ -592,6 +592,9 @@ class Parser {
       }
       case TT::Op:
         if (t.text == "-" || t.text == "+" || t.text == "@") {
+          // a plus written against a number is part of the number: =+1 is =1, =2*+3 is =2*3, ++1 typed is =+1, -+1 is
+          // =-1, while =+ 1, =+A1, =+(1) and =+"a" keep it (Excel 16, measured by keys 2026-12-21, key_diff seed 17901)
+          if (t.text == "+" && Peek().t == TT::Num && Peek().pos == t.pos + 1) return Expr(70);
           Node n;
           n.kind = NK::Unary;
           n.op = t.text[0];
@@ -1990,6 +1993,9 @@ bool LooksLikeFormula(std::string_view text) {
   if (text[0] == '=') return true;
   if (text[0] != '+' && text[0] != '-') return false;
   if (text.size() < 2) return false;
+  // signs alone, all of one kind, are text (Excel 16, measured by keys 2026-12-21, key_diff seed 17901: --, ---, ++ and
+  // +++ are typed as they are; +- and -+ are formulas with a problem)
+  if (text.find_first_not_of(text[0]) == std::string_view::npos) return false;
   // a typed amount, as Excel reads it first: -5, +.5, -$5, -NT$5 (NT$5 is also a cell), - 5, -%12.5, -1 1/2; anything
   // else after a sign is a formula, digits first too (Excel 16, measured: +1+2 is =1+2, -2^2 is =-2^2, +1/2 is =1/2)
   InputParse amount;
