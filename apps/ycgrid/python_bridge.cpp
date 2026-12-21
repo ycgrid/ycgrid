@@ -3276,7 +3276,12 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
         std::string text(std::string_view(vals->s).substr(1));
         if (sr != r.r0 || sc != r.c0) {
           formula::ParseResult pr = formula::Parse(text, core::CellPos{r.r0, r.c0}, &d);
-          if (pr.ok) text = formula::ToA1(pr.root, core::CellPos{sr, sc}, &d);
+          // moved as a copy moves it: what falls off the sheet is #REF! (=SUM(R1C:R[-1]C) over C:C through a table's
+          // header reads C$1:C1048576 in C1 and is =SUM(#REF!) in C2, Excel 16, macro_diff seed 803; it read C1048577)
+          if (pr.ok) {
+            engine::FixOutOfBounds(pr.root, core::CellPos{sr, sc}, sb ? sb->row_limit : core::kMaxRows);
+            text = formula::ToA1(pr.root, core::CellPos{sr, sc}, &d);
+          }
         }
         const std::string inferred = d.InferredFormat(sheet, r.r0, r.c0, std::string_view(vals->s).substr(1));
         if (!found && covered(sr, sc)) {

@@ -36,6 +36,8 @@ core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& s, ui
 // the cell's side of it (Excel 16, measured 2026-12-18, macro_diff seed 713: A3 beside a table in C1:D6 filters
 // A1:B6, F5 right of one in A1:C4 filters D1:F6); the AutoFilter would otherwise lie over the table
 core::Rect FilterListAround(const model::StyleTable& styles, const model::Sheet& s, uint32_t r, uint32_t c);
+// the same list before its header row is guessed
+core::Rect FilterListAroundCell(const model::StyleTable& styles, const model::Sheet& s, uint32_t r, uint32_t c);
 // whether the range's first row is its header: Create Table's and ListObjects.Add(xlGuess)'s guess by its first three
 // rows, a sort's and Remove Duplicates' by the first two (depth; Excel 16, measured: 3,422 blocks and 681 sorts)
 bool GuessHeaderRow(const model::StyleTable& styles, const model::Sheet& s, const core::Rect& r, uint32_t depth = 3);

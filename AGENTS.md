@@ -2166,6 +2166,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   region down after it: ListRegion's trim from an emptied A1 counted cells one by one and dropped F of C2:F3 merged
   (Excel 16 filters A1:F6, macro_diff seed 715). So does a refusal: "no data here" is asked of the list the filter
   takes (`af.extent`, grown down through the data), not of the cells selected (blank A1:E6 over a list from row 7).
+  And a filter from one cell guesses its header: when the list's first row holds what its second does and the second
+  differs from the third, the second row is the header and the first is left out (a, 1 / b, 2 / c, x / d, 4 filters
+  A2:B4; Excel 16, 30 layouts by the object model and by keys, macro_diff seed 803; `FilterListAround`). Two layouts
+  listed as having no rule (an emptied A1, a merged cell) may be this one: a guess no case explains is measured over
+  small patterns of kinds (number, text, blank) before it is called rule-less.
 - A list kept in step with a range (a table's columns) is changed where the range is (`ShiftSheet`), at the place the change
   is, never sized from its end: `TableInsertColumn` had a workaround for it, and a sheet column inserted inside the table
   still gave every totals function to its neighbor. A workaround in one caller is the bug's address.
@@ -2316,6 +2321,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
 - A method whose Excel default is the selection (`Worksheet.Paste` without a Destination) takes the selection's area of
   the active cell, not the active cell alone: one copied cell pasted into B1:B3 filled B1 only.
+- What moves a formula moves it as a copy does: `Range("C:C").FormulaR1C1` through a table's header writes the formula
+  from C2, moved there by its text, and `C$1:C1048576` came out `C$1:C1048577`, where a copy (`FixOutOfBounds`) makes
+  what falls off the sheet #REF! (Excel 16, macro_diff seed 803). Text written at a new place goes through the same check.
 - A Python method that acts on a range sends the whole range, never only its first cell: `PasteSpecial` sent row
   and column, the bridge selected one cell, and a copy never filled the destination as Excel's does (`ui.paste`
   takes `rect`).

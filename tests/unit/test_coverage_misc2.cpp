@@ -1457,3 +1457,30 @@ TEST_CASE("key_diff seed 17201: columns inserted at A take the look of a run of 
     CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(0));
   }
 }
+
+TEST_CASE("macro_diff seed 803: a filter from one cell takes the second row for the header when only it differs from the row under it") {
+  // Excel 16, measured 2026-12-21 by the object model and by keys (Ctrl+Shift+L)
+  auto list = [](std::vector<std::vector<const char*>> g, uint32_t at = 0) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < g.size(); ++r) {
+      for (uint32_t c = 0; c < g[r].size(); ++c) {
+        if (*g[r][c]) t.d.SetInput(sh, at + r, c, g[r][c]);
+      }
+    }
+    return yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), at, 0);
+  };
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}, 4) == yctest::Doc::Range("A6:B8"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "TRUE"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));
+  CHECK(list({{"", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));  // a blank matches any kind
+  CHECK(list({{"a", "1"}, {"b", "x"}, {"c", "3"}, {"d", "4"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "x"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"a", "1"}, {"b", ""}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"1", "2"}, {"3", "4"}, {"5", "6"}, {"7", "8"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"x", "y"}, {"1", "2"}, {"3", "4"}}) == yctest::Doc::Range("A1:B3"));
+  CHECK(list({{"a", "1"}, {"b", "2"}}) == yctest::Doc::Range("A1:B2"));
+  // text over a number moves nothing (key case 7906), nor does a constant over a formula in the first two rows (14704)
+  CHECK(list({{"1", ""}, {"5", "ab"}, {"", "1000"}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"1", "4"}, {"5", "=A1"}, {"t", ""}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
+}
