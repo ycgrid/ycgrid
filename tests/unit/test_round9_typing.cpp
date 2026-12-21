@@ -222,3 +222,30 @@ TEST_CASE("key_diff seed 17301: an entry refused over an array of one cell keeps
   CHECK(t.d.wb().SheetById(sh)->SpillAt(3, 5, nullptr, nullptr) == nullptr);
   CHECK(t.N("F4") == 7);
 }
+
+TEST_CASE("key_diff seed 17901: a plus written against a number is part of it, and signs alone are text") {
+  // Excel 16, measured by keys 2026-12-21
+  yctest::Doc t;
+  const std::pair<const char*, const char*> typed[] = {
+      {"=+1", "=1"}, {"++1", "=+1"}, {"+++1", "=++1"}, {"-+1", "=-1"}, {"-++1", "=-+1"}, {"=1++1", "=1+1"},
+      {"=2*+3", "=2*3"}, {"=SUM(+1)", "=SUM(1)"}, {"=+1.5", "=1.5"}, {"=1-+1", "=1-1"}, {"+(+1)", "=+(1)"},
+      {"=+1%", "=1%"}, {"=-+1%", "=-1%"}, {"=1+(+2)*+3", "=1+(2)*3"},
+      // a plus before anything else stays
+      {"=+A1", "=+A1"}, {"=+(1)", "=+(1)"}, {"=+\"a\"", "=+\"a\""}, {"=+TRUE", "=+TRUE"}, {"++A1", "=++A1"},
+      {"+-1", "=+-1"}, {"--1", "=--1"}};
+  for (const auto& [in, want] : typed) {
+    INFO(in);
+    t.Set("C3", in);
+    CHECK(t.F("C3") == want);
+  }
+  for (const char* text : {"--", "---", "++", "+++"}) {
+    INFO(text);
+    CHECK_FALSE(formula::LooksLikeFormula(text));
+    t.Set("C4", text);
+    CHECK(t.T("C4") == text);
+  }
+  for (const char* text : {"+-", "-+", "+--", "-+-"}) {
+    INFO(text);
+    CHECK(formula::LooksLikeFormula(text));
+  }
+}

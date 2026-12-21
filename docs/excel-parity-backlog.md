@@ -127,6 +127,14 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   measured (data_diff seeds 901 and 902) show no single rule yet. So does `Range.FillRight` beside a merged cell its rows
   cut at the far side (data_diff seed 2101): B1:B3 filled from A1:A3 with A2:A4 merged takes the same values in both,
   and Excel 16 also merges B2:B3, the part of the merged cell inside the fill; YCGrid leaves B2:B3 apart.
+- An entry that starts with a sign or `=` and an `=` after it (`+=1`, `-=2`, `+=2*3`, `+=A1`, `=+=1`, `==1`): Excel 16
+  takes them (1, -2, =2*3, =+A1, =1, =1 without asking), where YCGrid refuses them or asks about a typo; `+=a` and `+=`
+  are refused in both (measured by keys 2026-12-21, key_diff seed 17901, marked known). No rule fits all of them yet,
+  and nobody types them on purpose.
+- Ctrl+Shift+[ over A1:F3 of the table sheet with =SUM(F:F) in F1 and F2 (a circular whole column) and =A1&B1&C1 in
+  B3: Excel 16 selects B2:C3,F:F,A1:C1 with B2 active, YCGrid A1,B1:C3,F:F with A1 active (key_diff seed 17901, marked
+  known); the joins measured on 2026-12-20 give YCGrid's areas, and Excel's order of the levels with a whole column
+  among them isn't understood yet.
 - AutoFilter on blank cells that held data before (A1:D6 written and cleared with ClearContents, or emptied by deleting
   its columns): Excel 16 filters them (`Range("A1:C3").AutoFilter 1, "a"` hides rows 2:3), deciding by the used range it
   remembers until `UsedRange` is read; YCGrid refuses as for cells that never held anything, as Excel does on a new

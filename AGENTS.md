@@ -1619,6 +1619,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   (=PI()x is refused), and letters after a cell are fixed only where the word can't be a name (C3x reads as R1C1's C3,
   so =B3*C3x is =B3*C3 and C3xy is CXY3, where A1x is a name and shows #NAME?; key_diff seed 17101). A generic
   `type:<text>` op in key_diff measures such a matrix without a name for each entry.
+  And what Excel's parser makes of a formula is part of the formula: a plus written against a number is part of the
+  number, so =+1 is =1, =2*+3 =2*3 and ++1 typed =+1, while =+ 1, =+A1 and =+(1) keep it; signs alone of one kind (--,
+  +++) are text (key_diff seed 17901, the parser's `Prefix`, `LooksLikeFormula`). A formula is compared with Excel by its
+  text read back, not only by its value: =++1 and =+1 are the same number.
 - A grammar checked only on what people type right misses what they mistype: generate a few hundred inputs (spaces
   where they don't belong, marks combined, values past the limits) and compare typing, `="..."+0` and VALUE with
   Excel's, all in one probe. 127 of 703 typed inputs differed (`TRUE `, `1:30PM`, `9:30:`, `-$1 1/2`, `1,2345`), and

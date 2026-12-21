@@ -3002,7 +3002,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   };
   auto is_total = [&](uint32_t r, uint32_t c) { return total_of(r, c) != 0; };
   int not_numbers = 3;  // the totals that aren't numbers of the range: both kinds, changed below for one row or column
-  bool bools_numbers = false;  // whole lines cut at the active cell: TRUE and FALSE are numbers there (below)
+  bool bools_numbers = false;  // whole lines cut at the active cell: TRUE, FALSE and errors are numbers there (below)
   // a block of several rows and columns: a formula is a number whatever it shows (an error, a text, TRUE), as Excel 16
   // totals each column of =1/0 or ="a" formulas in B8:C9 (measured through ExecuteMso 2026-12-17, key_diff seed 12901);
   // typed texts are none. Set below, once the selection is known
@@ -3010,7 +3010,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   auto numeric = [&](uint32_t r, uint32_t c) {
     const core::Value& v = sh->GetValue(r, c);
     if (formulas_count && sh->GetFormula(r, c) && !total_of(r, c)) return true;
-    return (v.IsNumeric() || (bools_numbers && v.IsBool())) && !(total_of(r, c) & not_numbers);
+    return (v.IsNumeric() || (bools_numbers && (v.IsBool() || v.IsError()))) && !(total_of(r, c) & not_numbers);
   };
   // a sheet whose AutoFilter hides rows: every AutoSum on it is a SUBTOTAL, a row's total and one away from the list too
   // (Excel 16, measured by keys 2026-12-01: E3 beside A1:D6 is =SUBTOTAL(9,B3:D3), G10 under typed G8:G9 =SUBTOTAL(9,G8:G9))
@@ -3340,7 +3340,9 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   if (!collect && full_cols != full_rows && sel.Contains(v.act_r, v.act_c)) {
     // (a TRUE counts as a number there, for its row's total and the column's: TRUE in A1, 7 in A2, A:D with A3 active
     // gives =SUM(A1:C1) in D1 and =SUM(A1:A2) in A3, where one cell's AutoSum stops at the TRUE; Excel 16, measured by
-    // keys 2026-12-15, key_diff seed 10601; a text counts for neither)
+    // keys 2026-12-15, key_diff seed 10601; a text counts for neither), and so does an error: #DIV/0! in D8 left of E8
+    // active in 8:8 gives =SUM(A8:D8) in E8, where YCGrid summed the column above (measured by keys 2026-12-21, key_diff
+    // seed 17901)
     bools_numbers = true;
     Rect cut = sel;
     if (full_cols) cut.r1 = v.act_r;
