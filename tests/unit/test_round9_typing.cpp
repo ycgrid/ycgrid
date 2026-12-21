@@ -90,6 +90,13 @@ TEST_CASE("Round9: an entry that starts with a sign is a formula unless it is an
   CHECK(t.d.SetInput(t.sheet(), 10, 0, "=", nullptr, yc::engine::kSrcUser));
   CHECK(t.T("A11") == "=");
   CHECK(formula::ProposeFormulaFix("=-3+") == "=-3");
+  // an = typed after the sign goes (key_diff seed 17901): +=1 is +1, =+=1 is =+1, -=2 is -2, +==1 is +1; += alone stays
+  CHECK(formula::ProposeFormulaFix("=+=1") == "=+1");
+  CHECK(formula::ProposeFormulaFix("=-=2") == "=-2");
+  CHECK(formula::ProposeFormulaFix("=+==1") == "=+1");
+  CHECK(formula::ProposeFormulaFix("=+=2*3") == "=+2*3");
+  CHECK(formula::ProposeFormulaFix("=+=A1") == "=+A1");
+  CHECK(formula::ProposeFormulaFix("=+=").empty());
   CHECK(formula::ProposeFormulaFix("=-1 2") == "=-12");
   CHECK(formula::ProposeFormulaFix("=+(1") == "=+(1)");
   CHECK(formula::ProposeFormulaFix("=+2x3") == "=+2*3");

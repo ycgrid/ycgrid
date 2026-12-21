@@ -1626,6 +1626,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   number, so =+1 is =1, =2*+3 =2*3 and ++1 typed =+1, while =+ 1, =+A1 and =+(1) keep it; signs alone of one kind (--,
   +++) are text (key_diff seed 17901, the parser's `Prefix`, `LooksLikeFormula`). A formula is compared with Excel by its
   text read back, not only by its value: =++1 and =+1 are the same number.
+  And an = typed after the sign is a typo Formula AutoCorrect drops (+=1 is 1, -=2 -2, +=A1 =+A1, =+=1 =1), offered
+  only when what is left names nothing unknown (+=a and += stay refused). It was written down as "no rule fits" the
+  same night: a probe whose Excel answers every question by itself (DisplayAlerts off) shows the fix, never the
+  question, so a set of entries Excel "takes" is read as typos its AutoCorrect fixes before a rule is looked for.
 - A grammar checked only on what people type right misses what they mistype: generate a few hundred inputs (spaces
   where they don't belong, marks combined, values past the limits) and compare typing, `="..."+0` and VALUE with
   Excel's, all in one probe. 127 of 703 typed inputs differed (`TRUE `, `1:30PM`, `9:30:`, `-$1 1/2`, `1,2345`), and

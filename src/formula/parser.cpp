@@ -2006,6 +2006,16 @@ std::string ProposeFormulaFix(std::string_view text) {
   if (text.size() < 2 || text[0] != '=') return {};
   std::string_view body = text.substr(1);
   while (!body.empty() && body[0] == '=') body.remove_prefix(1);  // ==1+2
+  // the = typed after a sign goes too: +=1 is +1, -=2 -2, +=2*3 =2*3, =+=1 =1 (Excel 16, measured by keys 2026-12-21,
+  // key_diff seed 17901); with nothing after it there is nothing to fix (+=)
+  std::string unsigned_eq;
+  if (body.size() >= 2 && (body[0] == '+' || body[0] == '-') && body[1] == '=') {
+    size_t k = 1;
+    while (k < body.size() && body[k] == '=') ++k;
+    if (k == body.size()) return {};
+    unsigned_eq = std::string(1, body[0]) + std::string(body.substr(k));
+    body = unsigned_eq;
+  }
   auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
   auto alpha = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
   auto word = [&](char ch) { return digit(ch) || alpha(ch) || ch == '_' || ch == '.' || ch == '$' || static_cast<unsigned char>(ch) >= 0x80; };
