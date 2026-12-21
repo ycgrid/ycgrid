@@ -2562,7 +2562,7 @@ void Document::ResolveCycles() {
         for (int more = 0; more < 8; ++more) {
           uint64_t need = ~0ull;
           std::vector<uint64_t> part;
-          if (SettleArraysTogether(anchors, &need, &part)) {
+          if (SettleArraysTogether(anchors, &need, &part, &cells)) {
             settled_keys.insert(anchors.begin(), anchors.end());
             break;
           }
@@ -2839,7 +2839,8 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   return true;
 }
 
-bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for, std::vector<uint64_t>* settled_part) {
+bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64_t* waits_for, std::vector<uint64_t>* settled_part,
+                                    const std::vector<uint64_t>* pass_cells) {
   struct Arr {
     uint64_t key;
     uint32_t sheet;
@@ -2851,6 +2852,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     bool blocked, pending;
     bool probe = true;  // (UnsetProbe: not for a volatile formula)
     bool dyn = false;   // a dynamic array: its result is as large as its rectangle
+    std::vector<char> kept;  // a value that reads a circular reference found before: it keeps what it shows
   };
   std::vector<Arr> list;
   uint64_t cells = 0;
@@ -2882,6 +2884,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     if (cells > 4096) return false;  // each round calculates all of them: a round a value at most
     Arr a{key, sheet, at, {}, std::vector<char>(static_cast<size_t>(at.Count()), 0), {}, nullptr, false, false};
     a.dyn = dyn;
+    a.kept.assign(a.done.size(), 0);
     const formula::CompiledFormula* af = Formula(s->GetFormula(r, c));
     a.probe = !(af && (af->flags & model::FormulaDef::kVolatile));
     for (uint32_t i = at.r0; i <= at.r1; ++i) {
@@ -2899,20 +2902,69 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     if (x.IsEmpty()) x = Value::Number(0);
     return x;
   };
-  auto evaluate = [&](Arr& a) {
-    try {
-      a.v = EvaluateFormulaCell(a.key, &a.arr);
-      if (a.dyn) return a.arr && a.arr->rows == a.rect.Rows() && a.arr->cols == a.rect.Cols();
-      return !(a.arr && a.rect.IsCell() && (a.arr->rows > 1 || a.arr->cols > 1) && !S(a.sheet)->SpillOf(a.rect.r0, a.rect.c0));
-    } catch (const formula::NeedCell& n) {  // it reads a cell still waiting (of a cycle outside these arrays)
-      if (waits_for) *waits_for = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
-      return false;
-    } catch (const std::exception&) {
-      return false;
-    }
-  };
   // every cell of them reads as a value nothing calculates to until it is settled
   const Value unset = Value::Error(core::Err::Blocked);
+  // a cell of a circular reference found before (not one this pass met): read as not settled too, and a value that
+  // waits for it alone keeps what it shows, as an array that reads a cycle does. {=A1:A4*2} in D1:D4 with A1
+  // =TEXT(A1,"0"), then =SUM(B3:D5) typed in A2: A2 and the array wait for each other by their formulas, no value reads
+  // itself, and Excel 16 shows A2 38 and D2 76 while D1 keeps its 2 (measured by keys 2026-12-21, key_diff seed 17401);
+  // the read of A1 stopped the settling and both were taken for a cycle
+  struct Outside {
+    uint64_t key;
+    uint32_t sheet;
+    Rect rect;
+    std::vector<Value> was;
+  };
+  std::vector<Outside> outside;
+  auto open_outside = [&](uint64_t need) {
+    if (!pass_cells || outside.size() >= 16 || !cycle_block_.count(need) || std::binary_search(pass_cells->begin(), pass_cells->end(), need)) return false;
+    for (const Arr& a : list) {
+      if (a.key == need) return false;
+    }
+    const uint32_t ns = KeySheet(need);
+    Sheet* ms = M(ns);
+    if (!ms) return false;
+    const model::SpillRange* nsp = ms->SpillOf(KeyRow(need), KeyCol(need));
+    const Rect at = nsp && nsp->rect.r0 == KeyRow(need) && nsp->rect.c0 == KeyCol(need) ? nsp->rect : Rect::Cell(KeyRow(need), KeyCol(need));
+    if (at.Count() > 4096) return false;
+    Outside o{need, ns, at, {}};
+    for (uint32_t i = at.r0; i <= at.r1; ++i) {
+      for (uint32_t j = at.c0; j <= at.c1; ++j) {
+        o.was.push_back(ms->GetValue(i, j));
+        ms->SetValue(i, j, unset);
+      }
+    }
+    cycle_block_.erase(need);
+    outside.push_back(std::move(o));
+    return true;
+  };
+  auto close_outside = [&] {
+    for (const Outside& o : outside) {
+      Sheet* ms = M(o.sheet);
+      size_t n = 0;
+      for (uint32_t i = o.rect.r0; i <= o.rect.r1; ++i) {
+        for (uint32_t j = o.rect.c0; j <= o.rect.c1; ++j) ms->SetValue(i, j, o.was[n++]);
+      }
+      cycle_block_.insert(o.key);
+    }
+    outside.clear();
+  };
+  auto evaluate = [&](Arr& a) {
+    for (;;) {
+      try {
+        a.v = EvaluateFormulaCell(a.key, &a.arr);
+        if (a.dyn) return a.arr && a.arr->rows == a.rect.Rows() && a.arr->cols == a.rect.Cols();
+        return !(a.arr && a.rect.IsCell() && (a.arr->rows > 1 || a.arr->cols > 1) && !S(a.sheet)->SpillOf(a.rect.r0, a.rect.c0));
+      } catch (const formula::NeedCell& n) {  // it reads a cell still waiting (of a cycle outside these arrays)
+        const uint64_t need = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
+        if (open_outside(need)) continue;
+        if (waits_for) *waits_for = need;
+        return false;
+      } catch (const std::exception&) {
+        return false;
+      }
+    }
+  };
   for (Arr& a : list) {
     a.blocked = cycle_block_.erase(a.key) > 0;
     a.pending = IsPending(a.key);
@@ -2990,11 +3042,58 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
         }
       }
     }
+    if (now == 0 && ok && !outside.empty()) {
+      // the values still waiting that read a cycle found before: calculated with the rest read as a number, one still
+      // not settled waits for that cycle alone and keeps what it shows (0 for an array just entered)
+      set_unsettled(UnsetProbe());
+      for (Arr& a : list) {
+        if (std::all_of(a.done.begin(), a.done.end(), [](char x) { return x != 0; })) continue;
+        Value pv;
+        std::shared_ptr<formula::Array> parr;
+        std::swap(pv, a.v);
+        std::swap(parr, a.arr);
+        const bool probed = evaluate(a);
+        std::swap(pv, a.v);
+        std::swap(parr, a.arr);
+        if (!probed) continue;
+        const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
+        for (uint32_t i = 0; i < rows; ++i) {
+          for (uint32_t j = 0; j < cols; ++j) {
+            const size_t at = size_t{i} * cols + j;
+            if (a.done[at]) continue;
+            const Value x = value_at(pv, parr.get(), i, j);
+            if (!(x.IsError() && x.error() == core::Err::Blocked)) continue;
+            a.done[at] = a.kept[at] = 1;
+            ++now;
+          }
+        }
+      }
+      // (a value kept still reads as not settled, so what reads it waits for that cycle too and is kept at the next
+      // round: A2 =SUM(B3:D5) reading D3 of {=A1:A4*2}, whose A3 =$A$3 reads itself, keeps its 38 when B4 changes, and
+      // D2 its 76 (Excel 16, key fixture 10650); given D3's value, A2 was calculated to 32)
+      set_unsettled(unset);
+      for (const Arr& a : list) {
+        Sheet* ms = M(a.sheet);
+        const uint32_t cols = static_cast<uint32_t>(a.rect.Cols());
+        for (size_t n = 0; n < a.kept.size(); ++n) {
+          if (a.kept[n]) ms->SetValue(a.rect.r0 + static_cast<uint32_t>(n / cols), a.rect.c0 + static_cast<uint32_t>(n % cols), unset);
+        }
+      }
+    }
     if (now == 0) {  // the rest wait for each other: a circular reference
       ok = false;
       stuck = true;
     }
     left -= std::min(left, now);
+  }
+  // the values kept show what they showed (0 for an array just entered)
+  for (Arr& a : list) {
+    Sheet* ms = M(a.sheet);
+    const uint32_t cols = static_cast<uint32_t>(a.rect.Cols());
+    const bool fresh = fresh_formulas_.count(a.key) > 0;
+    for (size_t n = 0; n < a.kept.size(); ++n) {
+      if (a.kept[n]) ms->SetValue(a.rect.r0 + static_cast<uint32_t>(n / cols), a.rect.c0 + static_cast<uint32_t>(n % cols), fresh ? Value::Number(0) : a.before[n]);
+    }
   }
   // the rest wait for each other, and some of them gave every value: those are no part of the cycle, which runs through
   // the values still waiting. {=A1:A4*2} in D1:D4 under A1 =A1&B1 and B1 =SUM(4:4): B1 reads D4, which doesn't read A1,
@@ -3018,7 +3117,9 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
         const uint32_t rows = static_cast<uint32_t>(a.rect.Rows()), cols = static_cast<uint32_t>(a.rect.Cols());
         const Sheet* ms = S(a.sheet);
         for (uint32_t i = 0; partial && i < rows; ++i) {
-          for (uint32_t j = 0; partial && j < cols; ++j) partial = value_at(a.v, a.arr.get(), i, j).SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+          for (uint32_t j = 0; partial && j < cols; ++j) {
+            partial = a.kept[size_t{i} * cols + j] || value_at(a.v, a.arr.get(), i, j).SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j));
+          }
         }
         part[n] = 1;
       }
@@ -3037,6 +3138,7 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
       Sheet* ms = M(a.sheet);
       for (uint32_t i = 0; ok && i < rows; ++i) {
         for (uint32_t j = 0; ok && j < cols; ++j) {
+          if (a.kept[size_t{i} * cols + j]) continue;
           Value x = value_at(a.v, a.arr.get(), i, j);
           if (x.SameAs(ms->GetValue(a.rect.r0 + i, a.rect.c0 + j))) continue;
           same = false;
@@ -3047,6 +3149,24 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     if (same) break;
     if (again >= 3) ok = false;  // still changing: a circular reference
   }
+  // a value kept goes into the result as it shows (the result holds #BLOCKED! there)
+  for (Arr& a : list) {
+    if (std::none_of(a.kept.begin(), a.kept.end(), [](char x) { return x != 0; })) continue;
+    const Sheet* ms = S(a.sheet);
+    const uint32_t cols = static_cast<uint32_t>(a.rect.Cols());
+    auto kept_at = [&](size_t n) { return ms->GetValue(a.rect.r0 + static_cast<uint32_t>(n / cols), a.rect.c0 + static_cast<uint32_t>(n % cols)); };
+    if (a.kept[0]) a.v = kept_at(0);
+    if (a.arr) {
+      auto copy = std::make_shared<formula::Array>(*a.arr);
+      const uint32_t ac = copy->cols ? copy->cols : 1;
+      for (size_t n = 0; n < a.kept.size(); ++n) {
+        const size_t i = n / cols, j = n % cols;
+        if (a.kept[n] && i < copy->rows && j < ac) copy->v[i * ac + j] = kept_at(n);
+      }
+      a.arr = std::move(copy);
+    }
+  }
+  close_outside();
   for (const Arr& a : list) {  // the values from before: StoreResult compares with them and marks what reads them
     Sheet* ms = M(a.sheet);
     size_t at = 0;

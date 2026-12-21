@@ -858,8 +858,10 @@ void RegisterDataCommands(AppState& s) {
         if (prec && src.IsCell() && !sh->spills->empty() && sh->SpillAt(src.r0, src.c0, &ar, &ac)) src = Rect::Cell(ar, ac);
       }
       // Ctrl+[ with a value or a blank active does nothing, whatever else is selected (Excel 16, measured by keys
-      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2)
-      if (prec && !sh->GetFormula(audit_sel.act_r, audit_sel.act_c) && !(!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr))) {
+      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2); Ctrl+Shift+[ asks no such thing and lists every level of the
+      // selection's formulas (B2:E6 from the 1 in B2 over =A1+A2 in E6 selects A1:A2, measured by keys 2026-12-21)
+      const bool act_formula = sh->GetFormula(audit_sel.act_r, audit_sel.act_c) || (!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr));
+      if (prec && direct && !act_formula) {
         s.SetStatus(TR("No cells were found."));
         return;
       }
@@ -869,7 +871,7 @@ void RegisterDataCommands(AppState& s) {
       if (uint32_t ar = 0, ac = 0; !sh->spills->empty() && sh->SpillAt(act.r0, act.c0, &ar, &ac)) act = Rect::Cell(ar, ac);
       std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
         std::vector<Rect> out;
-        if (prec && d.Precedents(sid, act, true).empty()) return out;
+        if (prec && (direct || act_formula) && d.Precedents(sid, act, true).empty()) return out;
         for (const Rect& src : srcs) {
           std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
           out.insert(out.end(), more.begin(), more.end());
