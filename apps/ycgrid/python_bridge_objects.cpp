@@ -1882,7 +1882,7 @@ MV PivotToMV(const Document& d, uint32_t sheet, const model::PivotTable& p) {
   }
   {
     // captions of the data fields and the report's bands (for TableRange1 / DataBodyRange)
-    engine::PivotCache cache;
+    std::shared_ptr<const engine::PivotCache> read;
     std::string err;
     MV caps = MV::Array();
     int64_t page_rows = 0, header_rows = 0, label_cols = 0, body_cols = 0;
@@ -1890,7 +1890,8 @@ MV PivotToMV(const Document& d, uint32_t sheet, const model::PivotTable& p) {
       for (const auto& c : b->captions) caps.Push(MV::Str(c));
       o.Set("cube_fields", StrList(b->cube_names));
       page_rows = b->page_rows, header_rows = b->header_rows, label_cols = b->label_cols, body_cols = b->body_cols;
-    } else if (engine::ReadPivotSource(d.wb(), p, &cache, &err)) {
+    } else if ((read = engine::SharedPivotSource(d.wb(), p, &err))) {
+      const engine::PivotCache& cache = *read;
       for (size_t i = 0; i < p.data.size(); ++i) caps.Push(MV::Str(engine::PivotDataCaption(p, cache, i)));
       o.Set("cube_fields", StrList(cache.cube_names));
       const engine::PivotReport rep = engine::ComputePivot(p, cache);
@@ -3025,13 +3026,14 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         return MV::Bool(true);
       }
       if (m == "pivot.items") {
-        engine::PivotCache cache;
+        const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *pt, &err);
         const int field = static_cast<int>(p.GetInt("field", -1));
-        if (!engine::ReadPivotSource(d.wb(), *pt, &cache, &err) || field < 0 || static_cast<size_t>(field) >= cache.items.size()) {
+        if (!read || field < 0 || static_cast<size_t>(field) >= read->items.size()) {
           code = "E_APP";
           if (err.empty()) err = "No such field";
           return MV();
         }
+        const engine::PivotCache& cache = *read;
         if (p.GetBool("order")) {
           // the items in the order the report shows them (manual order, Position)
           const engine::PivotReport rep = engine::ComputePivot(*pt, cache);
@@ -3072,9 +3074,9 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
       } else if (const MV* def = p.Get("def")) {
         // calculated fields: their formulas may only use the source's fields
         if (const MV* cfs = def->Get("calc_fields")) {
-          engine::PivotCache cache;
           std::string why;
-          if (engine::ReadPivotSource(d.wb(), *pt, &cache, &why)) {
+          if (const auto read = engine::SharedPivotSource(d.wb(), *pt, &why)) {
+            const engine::PivotCache& cache = *read;
             const std::vector<std::string> src(cache.names.begin(), cache.names.begin() + static_cast<std::ptrdiff_t>(cache.source_fields));
             for (const auto& e : cfs->a) {
               if (!engine::CheckPivotFormula(src, e.GetStr("formula"), &why)) {
@@ -3133,9 +3135,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     return eng.Call([&](Document& d) {
       const model::PivotTable* pt = d.PivotAt(sheet, row, col);
       if (!pt || !pt->has_output) return MV();
-      engine::PivotCache cache;
       std::string why;
-      if (!engine::ReadPivotSource(d.wb(), *pt, &cache, &why)) return MV();
+      const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *pt, &why);
+      if (!read) return MV();
+      const engine::PivotCache& cache = *read;
       const engine::PivotReport rep = engine::ComputePivot(*pt, cache);
       const uint32_t rr = row - pt->output.r0, cc = col - pt->output.c0;
       if (rr >= rep.rows || cc >= rep.cols) return MV();
@@ -3217,9 +3220,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     return eng.Call([&](Document& d) {
       const model::PivotTable* pt = d.PivotAt(sheet, row, col);
       if (!pt || !pt->has_output) return MV();
-      engine::PivotCache cache;
       std::string why;
-      if (!engine::ReadPivotSource(d.wb(), *pt, &cache, &why)) return MV();
+      const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *pt, &why);
+      if (!read) return MV();
+      const engine::PivotCache& cache = *read;
       const engine::PivotReport rep = engine::ComputePivot(*pt, cache);
       const uint32_t rr = row - pt->output.r0, cc = col - pt->output.c0;
       if (rr >= rep.rows || cc >= rep.cols) return MV();
@@ -3248,9 +3252,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     return eng.Call([&](Document& d) {
       const model::PivotTable* pt = FindPivotOn(d, sheet, name);
       if (!pt || !pt->has_output || field < 0) return MV();
-      engine::PivotCache cache;
       std::string why;
-      if (!engine::ReadPivotSource(d.wb(), *pt, &cache, &why) || static_cast<size_t>(field) >= cache.items.size()) return MV();
+      const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *pt, &why);
+      if (!read || static_cast<size_t>(field) >= read->items.size()) return MV();
+      const engine::PivotCache& cache = *read;
       const auto& items = cache.items[static_cast<size_t>(field)];
       const auto found = std::find(items.begin(), items.end(), item);
       if (found == items.end()) return MV();
@@ -3326,9 +3331,10 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     return eng.Call([&](Document& d) {
       const model::PivotTable* pt = FindPivotOn(d, sheet, name);
       if (!pt || !pt->has_output) return MV();
-      engine::PivotCache cache;
       std::string why;
-      if (!engine::ReadPivotSource(d.wb(), *pt, &cache, &why)) return MV();
+      const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *pt, &why);
+      if (!read) return MV();
+      const engine::PivotCache& cache = *read;
       const engine::PivotReport rep = engine::ComputePivot(*pt, cache);
       if (rep.rows == 0 || rep.cols == 0) return MV();
       const uint32_t R0 = pt->output.r0, C0 = pt->output.c0;

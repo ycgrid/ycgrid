@@ -8,6 +8,7 @@
 
 #include "formula/eval.h"
 #include "formula/parser.h"
+#include "formula/range_cache.h"
 #include "model/workbook.h"
 
 #include <memory>
@@ -47,6 +48,13 @@ class SnapshotEvalHost final : public formula::EvalHost, public formula::SheetRe
     *out = sp->rect;
     return true;
   }
+
+  // what the formulas share of long ranges (range_cache.h): a rule =COUNTIF($G$2:$G$300001,$G2)>1 read the list for every
+  // cell on the screen, and a filter by its color never ended
+  formula::RangeCache* shared = nullptr;
+  formula::RangeCache* Shared() override { return has_ov_ ? nullptr : shared; }
+  bool Clean() override { return true; }
+  bool WaitingRows(int32_t sheet, uint32_t, std::vector<uint32_t>*) override { return sheet >= 0 && wb_.SheetById(static_cast<uint32_t>(sheet)); }
 
   // formula text (without '=') parsed relative to base and evaluated at (r,c)
   core::Value Evaluate(uint32_t sheet, const formula::Node& root, uint32_t r, uint32_t c);
@@ -107,7 +115,8 @@ class CondFormatEval {
   // a new snapshot (live data, a recalculation in slices) made every rule gather its range again: a color scale over
   // a million cells sorted a million numbers a frame. A rule unchanged since prev (the same rules: the Cow is shared)
   // keeps prev's statistics for half a second when its range holds 100,000 cells or more, so its colors follow the
-  // data twice a second there and the screen keeps its frame rate
+  // data twice a second there and the screen keeps its frame rate. What its formulas share of long columns is kept as
+  // well, and for as long as the columns are the same
   void KeepStatsFrom(const CondFormatEval& prev);
 
  private:
@@ -126,6 +135,13 @@ class CondFormatEval {
     std::optional<formula::ParseResult> f1, f2;
     std::shared_ptr<Stats> stats = std::make_shared<Stats>();
   };
+  struct Ranges {
+    explicit Ranges(const model::Workbook& book);
+    model::Workbook wb;
+    SnapshotEvalHost reader;
+    formula::RangeCache cache;
+    double built_at = 0;
+  };
   bool Match(Prepared& p, uint32_t r, uint32_t c, const core::Value& v, CfVisual* out);
   void BuildStats(Prepared& p);
   std::string KeyOf(const core::Value& v) const;
@@ -135,6 +151,7 @@ class CondFormatEval {
   const model::Sheet* sh_ = nullptr;
   SnapshotEvalHost host_;
   std::vector<Prepared> rules_;
+  std::shared_ptr<Ranges> ranges_;
 };
 
 // ---- Data validation ----

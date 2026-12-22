@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -64,6 +65,7 @@ struct Cached {
   std::shared_ptr<const engine::PivotReport> rep;
   std::map<int, std::vector<char>> with_data;  // slicers: the items of a field that still have data under the other filters
   std::map<int, std::pair<double, double>> dates;  // timelines: a field's first and last day
+  std::future<std::unique_ptr<Cached>> coming;  // being read again on a thread of its own, its source having changed
 };
 
 struct PivotUi {
@@ -337,11 +339,30 @@ std::vector<std::shared_ptr<const void>> SourceTiles(const model::Workbook& wb, 
   return out;
 }
 
+std::unique_ptr<Cached> ReadCached(std::shared_ptr<const engine::Snapshot> snap, const PivotTable& p, std::vector<std::shared_ptr<const void>> from) {
+  const auto began = std::chrono::steady_clock::now();
+  auto made = std::make_unique<Cached>();
+  Cached& c = *made;
+  c.version = snap->version;
+  c.def = p;
+  c.from = std::move(from);
+  c.cache = engine::SharedPivotSource(snap->wb, p, &c.err);
+  c.ok = c.cache != nullptr;
+  if (!c.ok) c.cache = std::make_shared<engine::PivotCache>();
+  c.rep = std::make_shared<engine::PivotReport>(c.ok ? engine::ComputePivot(p, *c.cache) : engine::PivotReport());
+  c.cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+  return made;
+}
+
 // the source and report of a PivotTable as this snapshot has it, read again when its source changed: a long one (300,000
-// rows take 0.4 s) at most a fifth of the time, or every price that ticks in the list stopped the window for as long
+// rows take a second) beside the window, which shows what it read before meanwhile, and at most a fifth of the time
 const Cached& CacheFor(AppState& s, const PivotTable& p) {
   Cached& c = U().cached[p.id];
   const uint64_t v = s.snap ? s.snap->version : 0;
+  if (c.coming.valid() && c.coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    c = std::move(*c.coming.get());
+    c.built_at = ImGui::GetTime();
+  }
   if (c.version == v && c.cache) return c;
   if (!s.snap) return c;
   std::vector<std::shared_ptr<const void>> from = p.from_model ? std::vector<std::shared_ptr<const void>>{} : SourceTiles(s.snap->wb, p);
@@ -350,20 +371,14 @@ const Cached& CacheFor(AppState& s, const PivotTable& p) {
       c.version = v;
       return c;
     }
-    if (c.cost > 0.02 && ImGui::GetTime() - c.built_at < 5 * c.cost) return c;
+    if (c.coming.valid()) return c;
+    if (c.cost > 0.02) {
+      if (ImGui::GetTime() - c.built_at >= 5 * c.cost) c.coming = std::async(std::launch::async, ReadCached, s.snap, p, std::move(from));
+      return c;
+    }
   }
-  const auto began = std::chrono::steady_clock::now();
-  c = Cached{};
-  c.version = v;
-  c.def = p;
-  c.from = std::move(from);
+  c = std::move(*ReadCached(s.snap, p, std::move(from)));
   c.built_at = ImGui::GetTime();
-  auto cache = std::make_shared<engine::PivotCache>();
-  c.ok = engine::ReadPivotSource(s.snap->wb, p, cache.get(), &c.err);
-  if (c.ok) c.rep = std::make_shared<engine::PivotReport>(engine::ComputePivot(p, *cache));
-  else c.rep = std::make_shared<engine::PivotReport>();
-  c.cache = std::move(cache);
-  c.cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
   return c;
 }
 
@@ -1154,8 +1169,9 @@ void DrawArea(AppState& s, const PivotTable& p, int area, const char* title, flo
 bool GroupItems(Document& d, uint32_t sheet, uint32_t id, int field, const std::vector<std::string>& items, std::string* err) {
   const PivotTable* p = d.PivotById(sheet, id);
   if (!p) return false;
-  engine::PivotCache cache;
-  if (!engine::ReadPivotSource(d.wb(), *p, &cache, err)) return false;
+  const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), *p, err);
+  if (!read) return false;
+  const engine::PivotCache& cache = *read;
   if (items.empty() || field < 0 || static_cast<size_t>(field) >= cache.columns) {
     *err = TR("Cannot group that selection.");
     return false;
@@ -1195,8 +1211,9 @@ bool PivotGroupCells(Document& d, uint32_t sheet, const Rect& sel, std::string* 
   if (!sh) return false;
   for (const auto& p : *sh->pivots) {
     if (!p.has_output || !p.output.Intersects(sel)) continue;
-    engine::PivotCache cache;
-    if (!engine::ReadPivotSource(d.wb(), p, &cache, err)) return false;
+    const std::shared_ptr<const engine::PivotCache> read = engine::SharedPivotSource(d.wb(), p, err);
+    if (!read) return false;
+    const engine::PivotCache& cache = *read;
     const engine::PivotReport rep = engine::ComputePivot(p, cache);
     int field = -1;
     std::vector<std::string> items;
@@ -2598,9 +2615,8 @@ void DrawPivotDialogs(AppState& s) {
         // the source is read (checked, then cached by the PivotTable) on the engine thread: the screen stays live
         s.engine->Post([made, p, new_sheet, focus, dest_sheet, label](Document& d) {
           // check the source before anything is created (a bad source mustn't leave an empty new sheet)
-          engine::PivotCache probe;
           std::string why;
-          if (!engine::ReadPivotSource(d.wb(), p, &probe, &why)) {
+          if (!engine::SharedPivotSource(d.wb(), p, &why)) {
             made->err = why;
             made->message = true;
             made->done = true;
@@ -2995,7 +3011,7 @@ void DrawPivotDialogs(AppState& s) {
     // the source, read once per snapshot: the recommendations and a preview of each
     static std::string read_src;
     static uint64_t read_ver = ~0ull;
-    static std::shared_ptr<engine::PivotCache> cache;
+    static std::shared_ptr<const engine::PivotCache> cache;
     static model::PivotTable base;
     static std::vector<Recommendation> recs;
     static std::string why;
@@ -3003,7 +3019,7 @@ void DrawPivotDialogs(AppState& s) {
       read_src = u.rec_source;
       read_ver = s.snap->version;
       base = model::PivotTable{};
-      cache = std::make_shared<engine::PivotCache>();
+      cache = nullptr;
       recs.clear();
       why.clear();
       uint32_t sid = 0;
@@ -3015,7 +3031,8 @@ void DrawPivotDialogs(AppState& s) {
         base.src_sheet = sid;
         base.src = r;
       }
-      if (engine::ReadPivotSource(s.snap->wb, base, cache.get(), &why)) recs = Recommend(*cache);
+      cache = engine::SharedPivotSource(s.snap->wb, base, &why);
+      if (cache) recs = Recommend(*cache);
     }
     if (recs.empty()) {
       ImGui::TextWrapped("%s", why.empty() ? TR("YCGrid found no PivotTables to recommend for this data.") : why.c_str());

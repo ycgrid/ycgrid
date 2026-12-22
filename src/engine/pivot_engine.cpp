@@ -17,13 +17,17 @@
 #include "formula/parser.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <cctype>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <tuple>
@@ -102,7 +106,8 @@ int Rank(const Value& v) {
 
 // an item's identity when the source is read: its kind and its text without case (Excel: AAPL and aapl are one item,
 // shown as first spelled; the text "10" and the number 10 are two)
-std::string ItemKey(const Value& v) { return std::to_string(Rank(v)) + '\x1f' + formula::FoldCase(PivotItemText(v)); }
+std::string ItemKey(const Value& v, const std::string& text) { return std::to_string(Rank(v)) + '\x1f' + formula::FoldCase(text); }
+std::string ItemKey(const Value& v) { return ItemKey(v, PivotItemText(v)); }
 
 // item names saved in the PivotTable (hidden, collapsed, the page item) match the cache's items without case: the
 // spelling an item shows is its first record's, which may change when the source does
@@ -971,16 +976,17 @@ std::vector<int> RemapPivotFields(model::PivotTable* pt, const PivotCache& cache
   return map;
 }
 
-bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, PivotCache* out, std::string* err) {
-  *out = PivotCache{};
-  if (pt.from_model) return ReadModelSource(wb, pt, out, err);
+namespace {
+
+// the sheet and the cells a PivotTable reads now: its headings, then its records
+const model::Sheet* SourceCells(const model::Workbook& wb, const model::PivotTable& pt, core::Rect* cells, std::string* err) {
   uint32_t sid = pt.src_sheet;
   core::Rect r = pt.src;
   if (!pt.src_table.empty()) {
     const model::Table* t = model::FindTable(wb, pt.src_table, &sid);
     if (!t) {
       *err = TR("The PivotTable's source table doesn't exist: ") + pt.src_table;
-      return false;
+      return nullptr;
     }
     r = t->range;
     if (t->totals && r.r1 > r.r0) --r.r1;
@@ -988,7 +994,7 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
   const model::Sheet* sh = wb.SheetById(sid);
   if (!sh) {
     *err = TR("The PivotTable's source sheet doesn't exist");
-    return false;
+    return nullptr;
   }
   // entire columns: up to the used range
   if (r.r1 >= sh->row_limit - 1) {
@@ -998,12 +1004,131 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
   }
   if (r.c1 >= core::kMaxCols - 1 || r.Cols() > 512) {
     *err = TR("The PivotTable's source is too wide");
-    return false;
+    return nullptr;
   }
   if (r.r1 <= r.r0) {
     *err = TR("The PivotTable's source needs a header row and at least one row of data");
-    return false;
+    return nullptr;
   }
+  *cells = r;
+  return sh;
+}
+
+// everything ReadPivotSource reads, held as it was: equal, and the source reads the same
+struct SourceRead {
+  std::vector<std::shared_ptr<const void>> tiles;  // the cells' values and styles, the rows' and columns' formats
+  std::vector<std::pair<uint32_t, std::string>> formats;  // the number formats of the styles met
+  core::Rect cells{};
+  std::vector<model::PivotGroup> groups;
+  std::vector<model::PivotCalcItem> calc_items;
+  std::vector<model::PivotCalcField> calc_fields;
+  std::vector<model::PivotAxisField> rows, cols, pages;  // (calculated items multiply the fields that aren't on them)
+  std::vector<model::PivotDataField> data;
+  bool custom_lists = true, date1904 = false;
+  std::string blank, number;  // the language's and the region's texts
+  std::shared_future<std::shared_ptr<const PivotCache>> cache;
+
+  bool Same(const SourceRead& o, const model::Workbook& wb) const {
+    return cells == o.cells && custom_lists == o.custom_lists && date1904 == o.date1904 && blank == o.blank && number == o.number && tiles == o.tiles &&
+           groups == o.groups && calc_items == o.calc_items && calc_fields == o.calc_fields && rows == o.rows && cols == o.cols && pages == o.pages &&
+           data == o.data && std::all_of(formats.begin(), formats.end(), [&](const auto& f) { return wb.styles->NumberFormat(wb.styles->Get(f.first)) == f.second; });
+  }
+};
+
+constexpr uint64_t kShareFrom = 4096;  // cells: a shorter source is read in a few ms
+constexpr size_t kSourcesKept = 3;
+std::mutex g_sources_mu;
+std::vector<SourceRead> g_sources;  // the last used at the end
+
+}  // namespace
+
+void ForgetPivotSources() {
+  std::vector<SourceRead> gone;
+  const std::lock_guard lock(g_sources_mu);
+  gone.swap(g_sources);
+}
+
+std::shared_ptr<const PivotCache> SharedPivotSource(const model::Workbook& wb, const model::PivotTable& pt, std::string* err) {
+  auto read = [&]() -> std::shared_ptr<const PivotCache> {
+    auto cache = std::make_shared<PivotCache>();
+    if (!ReadPivotSource(wb, pt, cache.get(), err)) return nullptr;
+    return cache;
+  };
+  core::Rect r;
+  std::string why;
+  const model::Sheet* sh = pt.from_model ? nullptr : SourceCells(wb, pt, &r, &why);
+  if (!sh || r.Count() < kShareFrom) return read();
+  SourceRead now;
+  now.cells = r;
+  for (uint32_t rt = r.r0 / model::kTileRows; rt <= r.r1 / model::kTileRows; ++rt) {
+    for (uint32_t ct = r.c0 / model::kTileCols; ct <= r.c1 / model::kTileCols; ++ct) {
+      now.tiles.push_back(sh->values.Share(rt, ct));
+      now.tiles.push_back(sh->meta.Share(rt, ct));
+    }
+  }
+  now.tiles.push_back(sh->row_styles.share());
+  now.tiles.push_back(sh->col_styles.share());
+  now.groups = pt.groups, now.calc_items = pt.calc_items, now.calc_fields = pt.calc_fields;
+  if (!pt.calc_items.empty()) now.rows = pt.rows, now.cols = pt.cols, now.pages = pt.pages, now.data = pt.data;
+  now.custom_lists = pt.custom_lists, now.date1904 = wb.date1904;
+  now.blank = PivotItemText(Value()), now.number = DisplayTextOf(Value::Number(1234.5), "#,##0.0");
+  using Read = std::shared_future<std::shared_ptr<const PivotCache>>;
+  auto held = [&]() -> Read {  // (under the lock)
+    for (size_t i = g_sources.size(); i-- > 0;) {
+      if (!g_sources[i].Same(now, wb)) continue;
+      std::rotate(g_sources.begin() + static_cast<std::ptrdiff_t>(i), g_sources.begin() + static_cast<std::ptrdiff_t>(i) + 1, g_sources.end());
+      return g_sources.back().cache;
+    }
+    return {};
+  };
+  Read there;
+  {
+    const std::lock_guard lock(g_sources_mu);
+    there = held();
+  }
+  std::promise<std::shared_ptr<const PivotCache>> made;
+  if (!there.valid()) {
+    std::unordered_set<uint32_t> met;
+    for (uint32_t row = r.r0; row <= r.r1; ++row) {
+      for (uint32_t c = r.c0; c <= r.c1; ++c) {
+        const uint32_t id = sh->GetStyle(row, c);
+        if (met.insert(id).second) now.formats.emplace_back(id, wb.styles->NumberFormat(wb.styles->Get(id)));
+      }
+    }
+    now.cache = made.get_future().share();
+    std::vector<SourceRead> gone;  // (freed after the lock: a long source takes a while)
+    const std::lock_guard lock(g_sources_mu);
+    there = held();
+    if (!there.valid()) {
+      if (g_sources.size() >= kSourcesKept) {
+        gone.push_back(std::move(g_sources.front()));
+        g_sources.erase(g_sources.begin());
+      }
+      g_sources.push_back(now);
+    }
+  }
+  if (there.valid()) {
+    // (being read by another thread: it is waited for. One it couldn't read says why here)
+    std::shared_ptr<const PivotCache> cache = there.get();
+    return cache ? cache : read();
+  }
+  std::shared_ptr<const PivotCache> cache;
+  try {
+    cache = read();
+  } catch (...) {
+    made.set_value(nullptr);
+    throw;
+  }
+  made.set_value(cache);
+  return cache;
+}
+
+bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, PivotCache* out, std::string* err) {
+  *out = PivotCache{};
+  if (pt.from_model) return ReadModelSource(wb, pt, out, err);
+  core::Rect r;
+  const model::Sheet* sh = SourceCells(wb, pt, &r, err);
+  if (!sh) return false;
   const uint32_t nf = static_cast<uint32_t>(r.Cols());
   std::set<std::string> seen;
   for (uint32_t c = 0; c < nf; ++c) {
@@ -1194,55 +1319,15 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
     for (const auto& t : per_rec) out->item_of[f].push_back(index[t]);
   };
   std::vector<std::unordered_map<std::string, int>> key_index(nsrc);  // [field] ItemKey -> item (fields not grouped)
-  for (size_t f = 0; f < nsrc; ++f) {
-    if (f >= nf) {
-      const Made& m = made[f - nf];
-      const auto& g = pt.groups[m.group];
-      if (m.period != 0) {
-        const GroupLabeler L = labeler(g, m.period);
-        by_label(f, [&](const Value& v, double* order) { return L.Label(v, order); });
-        continue;
-      }
-      // a group of items: the group's name for its members (placed where its first member was), the item otherwise
-      const size_t base = static_cast<size_t>(m.base);
-      // (names without case, as the base field's items: the members name items as they were spelled then)
-      std::unordered_map<std::string, int> base_index;
-      for (size_t i = 0; i < out->items[base].size(); ++i) base_index.emplace(formula::FoldCase(out->items[base][i]), static_cast<int>(i));
-      std::unordered_map<std::string, std::pair<std::string, double>> member;
-      for (const auto& [name, members] : g.named) {
-        double first = 1e300;
-        for (const auto& it : members) {
-          const auto bi = base_index.find(formula::FoldCase(it));
-          if (bi != base_index.end()) first = std::min(first, static_cast<double>(bi->second));
-        }
-        for (const auto& it : members) member.emplace(formula::FoldCase(it), std::make_pair(name, first));
-      }
-      const auto& base_keys = key_index[base];
-      by_label(f, [&](const Value& v, double* order) {
-        // the base field's item for the value (its first spelling), else its text
-        const auto ki = base_keys.find(ItemKey(v));
-        const std::string t = ki != base_keys.end() ? out->items[base][static_cast<size_t>(ki->second)] : PivotItemText(v);
-        const std::string ft = formula::FoldCase(t);
-        const auto mi = member.find(ft);
-        if (mi != member.end()) {
-          *order = mi->second.second;
-          return mi->second.first;
-        }
-        const auto bi = base_index.find(ft);
-        *order = bi != base_index.end() ? bi->second : 1e300;
-        return t;
-      });
-      continue;
-    }
+  auto group_of = [&](size_t f) {
     const model::PivotGroup* grp = nullptr;
     for (const auto& g : pt.groups) {
       if (g.field == static_cast<int>(f) && g.by != model::PivotGroupBy::None && g.by != model::PivotGroupBy::Items) grp = &g;
     }
-    if (grp) {
-      const GroupLabeler L = labeler(*grp, grp->periods ? FinestPeriod(grp->periods) : 0);
-      by_label(f, [&](const Value& v, double* order) { return L.Label(v, order); });
-      continue;
-    }
+    return grp;
+  };
+  // the items of a field as its values are
+  auto own_items = [&](size_t f) {
     // one item per kind and text without case (ItemKey): its name is the first record's spelling
     std::map<std::string, std::pair<std::string, Value>> uniq;  // key -> (the item's text, a value of it for the order)
     // each distinct value's key is made once: formatting every record's value to its text twice was most of a report
@@ -1270,8 +1355,9 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
         id = it->second, fresh = ins;
       }
       if (fresh) {
-        distinct_keys.push_back(ItemKey(x));
-        uniq.emplace(distinct_keys.back(), std::make_pair(PivotItemText(x), x));
+        std::string text = PivotItemText(x);
+        distinct_keys.push_back(ItemKey(x, text));
+        uniq.emplace(distinct_keys.back(), std::make_pair(std::move(text), x));
       }
       rec_ids.push_back(id);
     }
@@ -1323,6 +1409,66 @@ bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, Piv
       out->item_values[f].push_back(Value::String(ci->name));
       if (out->formula_items.size() < nsrc) out->formula_items.resize(nsrc);
       out->formula_items[f].emplace_back(k, ci->formula);
+    }
+  };
+  // the fields of a long source on several threads (their own: a report is read while the workbook is calculated)
+  std::vector<size_t> own;
+  for (size_t f = 0; f < nf; ++f) {
+    if (!group_of(f)) own.push_back(f);
+  }
+  const size_t threads = out->records.size() < 20000 || !formula_calc.empty() ? 1 : std::min<size_t>({own.size(), 6, std::max(1u, std::thread::hardware_concurrency() / 2)});
+  std::atomic<size_t> next{0};
+  auto work = [&] {
+    for (size_t i = next++; i < own.size(); i = next++) own_items(own[i]);
+  };
+  std::vector<std::future<void>> others;
+  for (size_t t = 1; t < threads; ++t) others.push_back(std::async(std::launch::async, work));
+  work();
+  for (auto& o : others) o.get();
+  for (size_t f = 0; f < nsrc; ++f) {
+    if (f >= nf) {
+      const Made& m = made[f - nf];
+      const auto& g = pt.groups[m.group];
+      if (m.period != 0) {
+        const GroupLabeler L = labeler(g, m.period);
+        by_label(f, [&](const Value& v, double* order) { return L.Label(v, order); });
+        continue;
+      }
+      // a group of items: the group's name for its members (placed where its first member was), the item otherwise
+      const size_t base = static_cast<size_t>(m.base);
+      // (names without case, as the base field's items: the members name items as they were spelled then)
+      std::unordered_map<std::string, int> base_index;
+      for (size_t i = 0; i < out->items[base].size(); ++i) base_index.emplace(formula::FoldCase(out->items[base][i]), static_cast<int>(i));
+      std::unordered_map<std::string, std::pair<std::string, double>> member;
+      for (const auto& [name, members] : g.named) {
+        double first = 1e300;
+        for (const auto& it : members) {
+          const auto bi = base_index.find(formula::FoldCase(it));
+          if (bi != base_index.end()) first = std::min(first, static_cast<double>(bi->second));
+        }
+        for (const auto& it : members) member.emplace(formula::FoldCase(it), std::make_pair(name, first));
+      }
+      const auto& base_keys = key_index[base];
+      by_label(f, [&](const Value& v, double* order) {
+        // the base field's item for the value (its first spelling), else its text
+        const auto ki = base_keys.find(ItemKey(v));
+        const std::string t = ki != base_keys.end() ? out->items[base][static_cast<size_t>(ki->second)] : PivotItemText(v);
+        const std::string ft = formula::FoldCase(t);
+        const auto mi = member.find(ft);
+        if (mi != member.end()) {
+          *order = mi->second.second;
+          return mi->second.first;
+        }
+        const auto bi = base_index.find(ft);
+        *order = bi != base_index.end() ? bi->second : 1e300;
+        return t;
+      });
+      continue;
+    }
+    if (const model::PivotGroup* grp = group_of(f)) {
+      const GroupLabeler L = labeler(*grp, grp->periods ? FinestPeriod(grp->periods) : 0);
+      by_label(f, [&](const Value& v, double* order) { return L.Label(v, order); });
+      continue;
     }
   }
   return true;

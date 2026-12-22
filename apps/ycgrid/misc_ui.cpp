@@ -885,7 +885,7 @@ std::string GetPivotDataFor(AppState& s, uint32_t sheet, uint32_t r, uint32_t c)
     struct Kept {
       uint64_t version = ~0ull;
       uint32_t sheet = 0, id = 0;
-      engine::PivotCache cache;
+      std::shared_ptr<const engine::PivotCache> cache;
       engine::PivotReport rep;
       bool ok = false;
     };
@@ -894,11 +894,12 @@ std::string GetPivotDataFor(AppState& s, uint32_t sheet, uint32_t r, uint32_t c)
       kept = Kept{};
       kept.version = s.snap->version, kept.sheet = sheet, kept.id = pt.id;
       std::string why;
-      kept.ok = engine::ReadPivotSource(s.snap->wb, pt, &kept.cache, &why);
-      if (kept.ok) kept.rep = engine::ComputePivot(pt, kept.cache);
+      kept.cache = engine::SharedPivotSource(s.snap->wb, pt, &why);
+      kept.ok = kept.cache != nullptr;
+      if (kept.ok) kept.rep = engine::ComputePivot(pt, *kept.cache);
     }
     if (!kept.ok) return {};
-    const engine::PivotCache& cache = kept.cache;
+    const engine::PivotCache& cache = *kept.cache;
     const engine::PivotReport& rep = kept.rep;
     const uint32_t rr = r - pt.output.r0, cc = c - pt.output.c0;
     if (rr >= rep.rows || cc >= rep.cols) return {};

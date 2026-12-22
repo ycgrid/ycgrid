@@ -5,6 +5,7 @@
 
 #include "core/parallel.h"
 #include "engine/document.h"
+#include "engine/rule_eval.h"
 #include "io/xlsx.h"
 
 #include <chrono>
@@ -42,6 +43,7 @@ void Data(Document& d, uint32_t sh, uint32_t seed) {
 const std::vector<std::string>& Formulas() {
   static const std::vector<std::string> f = {
       "=COUNTIF($A$1:$A$260,A#)", "=COUNTIF(A$1:A#,A#)", "=COUNTIF(A:A,A#)", "=COUNTIF($A$1:$A$260,\"<>\"&A#)", "=COUNTIF($A$1:$A$260,\">=\"&A#)",
+      "=COUNTIF($B$1:$B$260,\">\"&B#)", "=COUNTIFS($B$1:$D$260,\"<=\"&B#)", "=COUNTIF($A$1:$A$260,\"<\"&ROW()/20)", "=COUNTIF(B:B,\">=0.3\")+ROW()",
       "=COUNTIFS($A$1:$A$260,A#,$C$1:$C$260,C#)", "=COUNTIFS(C$1:C#,C#,B$1:B#,\">0\")", "=COUNTIFS(A:A,A#,C:C,\"<>\"&C#)",
       "=SUMIF($A$1:$A$260,A#,$B$1:$B$260)", "=SUMIF(C:C,C#,D:D)", "=SUMIF($C$1:$C$260,C#,$B$1)", "=SUMIF($B$1:$B$260,B#)",
       "=SUMIFS($B$1:$B$260,$C$1:$C$260,C#,$A$1:$A$260,A#)", "=SUMIFS(D$1:D#,C$1:C#,C#)", "=SUMIFS($B$1:$B$260,$C$1:$C$259,C#)",
@@ -105,7 +107,46 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
       one.Recalc(), many.Recalc();
       same(("after " + text + " in row " + std::to_string(r + 1)).c_str());
     }
+    // manual calculation: cells that wait, the formulas entered again beside them, then a range, the sheet, everything
+    one.auto_calc = many.auto_calc = false;
+    for (uint32_t r = 3; r < kRows; r += 41) one.SetInput(s1, r, 1, "-3"), many.SetInput(s2, r, 1, "-3");
+    Fill(one, s1), Fill(many, s2);
+    one.CalcEntered(), many.CalcEntered();
+    same("entered in manual calculation");
+    for (uint32_t r = 5; r < kRows; r += 37) one.SetInput(s1, r, 1, "77"), many.SetInput(s2, r, 1, "77");
+    const yc::core::Rect part{20, 5, 200, 30};
+    one.RecalcRange(s1, part), many.RecalcRange(s2, part);
+    same("a range calculated");
+    one.RecalcSheet(s1), many.RecalcSheet(s2);
+    same("the sheet calculated");
+    one.Recalc(), many.Recalc();
+    same("calculated at last");
   }
+}
+
+TEST_CASE("Manual calculation: a running total and a count filled down a long list, and the sheet calculated, take a moment") {
+  Document d;
+  d.auto_calc = false;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 0, "1");
+  for (uint32_t r = 0; r < kLong; ++r) {
+    const std::string row = std::to_string(r + 1);
+    d.SetInput(sh, r, 1, "=SUM(A$1:A" + row + ")");
+    d.SetInput(sh, r, 2, r ? "=C" + std::to_string(r) + "+A" + row : "=A1");
+    d.SetInput(sh, r, 3, "=MAX(C$1:C" + row + ")-C" + row + "+COUNTIF($A$1:$A$" + std::to_string(kLong) + ",A" + row + ")");
+  }
+  auto t = std::chrono::steady_clock::now();
+  d.CalcEntered();
+  CHECK(Seconds(t) < kLimit / 4);
+  CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong);
+  CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong);
+  d.SetInput(sh, 0, 0, "11");
+  CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong);  // (it waits for F9)
+  t = std::chrono::steady_clock::now();
+  d.RecalcSheet(sh);
+  CHECK(Seconds(t) < kLimit / 4);
+  CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong + 10);
+  CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong - 1);
 }
 
 TEST_CASE("A count, a lookup and a running total for each row of a long list are calculated in a moment") {
@@ -173,4 +214,86 @@ TEST_CASE("A step that writes many cells marks what reads them in a moment, and 
   d.Recalc();
   CHECK(d.GetValue(sh, kLong, 2).number() == kLong);
   CHECK(d.GetValue(sh, 1, 3).number() == 10);
+}
+
+TEST_CASE("A cell typed above a running balance beside a count for each row waits a moment") {
+  Document d;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  const std::string last = std::to_string(kLong);
+  for (uint32_t r = 0; r < kLong; ++r) {
+    const std::string row = std::to_string(r + 1);
+    d.SetInput(sh, r, 0, "S" + std::to_string(r % 50));
+    d.SetInput(sh, r, 1, "1");
+    d.SetInput(sh, r, 2, "=COUNTIF($A$1:$A$" + last + ",A" + row + ")");
+    d.SetInput(sh, r, 3, r ? "=D" + std::to_string(r) + "+B" + row : "=B1");
+    d.SetInput(sh, r, 4, "=MAX(D$1:D" + row + ")-D" + row);
+    d.SetInput(sh, r, 5, r ? "=MAX(F" + std::to_string(r) + ",E" + row + ")" : "=E1");
+  }
+  d.Recalc();
+  const auto t = std::chrono::steady_clock::now();
+  d.SetInput(sh, 0, 1, "101");
+  d.Recalc();
+  CHECK(Seconds(t) < kLimit / 8);
+  CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong + 100);
+  d.SetInput(sh, 1, 1, "-200");
+  d.Recalc();
+  CHECK(d.GetValue(sh, 9, 4).number() == 192);
+  CHECK(d.GetValue(sh, kLong - 1, 5).number() == 200);
+}
+
+TEST_CASE("Windows that move down a list, each read by several formulas, leave room for the running total beside them") {
+  // (every window made a form of its own to the list's end: 8 GB for 60,000 rows, and the running total read its cells)
+  Document d;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 0, std::to_string((r * 7919) % 1000));
+  for (uint32_t r = 199; r < kLong; ++r) {
+    const std::string w = "A" + std::to_string(r - 198) + ":A" + std::to_string(r + 1), row = std::to_string(r + 1);
+    d.SetInput(sh, r, 1, "=AVERAGE(" + w + ")");
+    d.SetInput(sh, r, 2, "=(A" + row + "-MIN(" + w + "))/(MAX(" + w + ")-MIN(" + w + "))");
+    d.SetInput(sh, r, 3, "=SUM(" + w + ")+COUNT(" + w + ")");
+    d.SetInput(sh, r, 4, "=LARGE(" + w + ",5)+SMALL(" + w + ",5)+RANK(A" + row + "," + w + ")");
+    d.SetInput(sh, r, 5, "=SUM(A$1:A" + row + ")");
+  }
+  const auto t = std::chrono::steady_clock::now();
+  d.Recalc();
+  CHECK(Seconds(t) < kLimit / 2);
+  double sum = 0, all = 0;
+  for (uint32_t r = 0; r < kLong; ++r) {
+    all += (r * 7919) % 1000;
+    if (r >= kLong - 200) sum += (r * 7919) % 1000;
+  }
+  CHECK(d.GetValue(sh, kLong - 1, 5).number() == all);
+  CHECK(d.GetValue(sh, kLong - 1, 3).number() == sum + 200);
+}
+
+TEST_CASE("A conditional format that counts a long list answers for every row in a moment, and follows an edit") {
+  Document d;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 6, "ORD-" + std::to_string(r % (kLong - 3)));
+  yc::model::CfRule rule;
+  rule.type = yc::model::CfType::Expression;
+  rule.ranges = {yc::core::Rect{0, 0, kLong - 1, 6}};
+  rule.formula1 = "=COUNTIF($G$1:$G$" + std::to_string(kLong) + ",$G1)>1";
+  rule.fmt.has_fill = true;
+  d.SetCondFormats(sh, {rule});
+  auto colored = [&](yc::engine::CondFormatEval& ev) {
+    uint32_t n = 0;
+    for (uint32_t r = 0; r < kLong; ++r) {
+      yc::engine::CfVisual v;
+      n += ev.Eval(r, 2, &v);
+    }
+    return n;
+  };
+  const auto t = std::chrono::steady_clock::now();
+  yc::engine::CondFormatEval before(d.wb(), sh);
+  CHECK(colored(before) == 6);
+  d.SetInput(sh, 500, 6, "ORD-900");
+  yc::engine::CondFormatEval after(d.wb(), sh);
+  after.KeepStatsFrom(before);
+  CHECK(colored(after) == 8);
+  d.SetInput(sh, 500, 40, "elsewhere");  // (the same column of numbers: kept)
+  yc::engine::CondFormatEval kept(d.wb(), sh);
+  kept.KeepStatsFrom(after);
+  CHECK(colored(kept) == 8);
+  CHECK(Seconds(t) < kLimit / 4);
 }

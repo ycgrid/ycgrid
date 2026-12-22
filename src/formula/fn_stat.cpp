@@ -99,6 +99,18 @@ EV FCountBlank(Evaluator& ev, const Node& call) {
   return Num(static_cast<double>(r.Count() - nonblank));
 }
 
+// COUNTIF(F$2:F$300001,">"&F2), a rank: the numbers above or below one, off the list in order. -1: read the cells
+double CountBeyond(Evaluator& ev, const EV& range, const Criteria& cr) {
+  if (cr.op < 2 || cr.blank || cr.wildcard || !cr.target.IsNumeric()) return -1;
+  const std::vector<double>* v = InOrder(ev, range);
+  if (!v) return -1;
+  const double x = cr.target.AsDouble();
+  const auto less = std::partition_point(v->begin(), v->end(), [&](double y) { return Compare15(y, x) < 0; });
+  const auto more = std::partition_point(less, v->end(), [&](double y) { return Compare15(y, x) == 0; });
+  const auto n = cr.op == 2 ? less - v->begin() : cr.op == 3 ? more - v->begin() : cr.op == 4 ? v->end() - more : v->end() - less;
+  return static_cast<double>(n);
+}
+
 EV FCountIf(Evaluator& ev, const Node& call) {
   const EV range = ev.Eval(call.kids[0]);
   // an error where the range goes (INDIRECT or OFFSET finding no cells) is the answer: #REF! (Excel 16, measured
@@ -106,6 +118,7 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   if (range.k == EV::K::Scalar && range.s.IsError()) return range;
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
+  if (const double beyond = CountBeyond(ev, range, cr); beyond >= 0) return Num(beyond);
   if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; })) return Num(static_cast<double>(n));
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
   // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
@@ -133,6 +146,9 @@ EV FCountIf(Evaluator& ev, const Node& call) {
 EV FCountIfs(Evaluator& ev, const Node& call) {
   const IfsArgs args = EvalIfs(ev, call, 0);
   size_t n = 0;
+  if (args.ranges.size() == 1) {
+    if (const double beyond = CountBeyond(ev, args.ranges[0], args.criteria[0]); beyond >= 0) return Num(beyond);
+  }
   if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; })) return Num(static_cast<double>(n));
   std::vector<char> ok;
   Value err;

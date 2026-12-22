@@ -3,7 +3,8 @@
 //
 // A column of =COUNTIFS($B$2:$B$300001,B2) or =XLOOKUP(H2,Orders[ID],Orders[Qty]) read the whole list at every row:
 // 40,000 rows took 27 s and 300,000 a quarter of an hour. One wave of a parallel recalculation (Document::RecalcWaves)
-// only reads the workbook, so what is worked out from a range holds until the wave ends, when all of it goes.
+// only reads the workbook, so what is worked out from a range holds until the wave ends, when all of it goes. The
+// conditional formats read a snapshot, which never changes (CondFormatEval).
 #pragma once
 
 #include "formula/eval.h"
@@ -38,7 +39,7 @@ class ColumnKeys {
 
 // SUM(D$2:D2), SUM(D$2:D3)... and AVERAGE, COUNT, MAX and MIN: a column from one row down, up to each of its rows
 struct RunningSums {
-  RunningSums(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0);
+  RunningSums(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   bool usable = true;                // no Decimals (SUM adds those exactly)
   std::vector<double> sum, before;   // as SUM adds, and without the last number
   std::vector<double> most, least;
@@ -61,7 +62,7 @@ class RangeCache {
   // reader: reads the cells for every thread (it has nothing of a formula's own)
   explicit RangeCache(EvalHost& reader) : reader_(reader) {}
 
-  // null: read the cells (few formulas asked for it so far, or a cell of the range still waits to be calculated)
+  // null: read the cells (the formulas asked for few of them so far, or a cell of the range still waits to be calculated)
   const ColumnKeys* Keys(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
@@ -70,38 +71,47 @@ class RangeCache {
   // away (told to the host; no reading of 300,000 cells first)
   bool Waits(EvalHost& host, int32_t sheet, const core::Rect& rect);
 
+  std::vector<std::pair<int32_t, uint32_t>> Columns() const;  // the (sheet, column) of the ranges asked for so far
+
   // the answers of whole calls (=E2/MAX(E$2:E$300001), a list of 300,000 rows with 97 symbols): key says all it reads
   bool Recall(const std::string& key, core::Value* out);
   void Remember(const std::string& key, const core::Value& v);
 
  private:
-  static constexpr int kFirstAsks = 4;       // read cell by cell before a shared form is made
-  static constexpr size_t kMostHeld = 4096;  // of a kind (a window that moves down the list asks for another at each row)
+  static constexpr uint64_t kFirstAsks = 4;  // a shared form is made once formulas read this many times its cells
+  static constexpr uint64_t kMostRows = 1 << 23;  // of a running total
   template <class T>
   struct Entry {
-    std::atomic<int> asks{0};
     std::once_flag made;
     std::unique_ptr<T> held;
   };
   template <class T>
   struct Shelf {
-    std::shared_mutex mu;
+    explicit Shelf(uint64_t cells) : most(cells) {}
+    const uint64_t most;             // cells of it to hold: the fuller, the more a form must be asked for to join
+    std::atomic<uint64_t> cells{0};
+    mutable std::shared_mutex mu;
     std::unordered_map<std::string, std::unique_ptr<Entry<T>>> held;
-    Entry<T>* At(const std::string& key);
   };
+  // the cells formulas read of each form not made yet. A window that moves down the list (=AVERAGE(B2:B201) for each row)
+  // asks for another form at every row, and each is read a few times: they were all made, 8 GB for 60,000 rows of six
+  // columns, and left no room for the running total beside them. The counts of two forms that meet in a slot start again
+  std::array<std::atomic<uint64_t>, 1 << 14> asked_{};
+  bool Worth(uint64_t hash, uint64_t cells, uint64_t enough);
   struct Waiting {
     bool known = false;
     std::vector<uint32_t> rows;
   };
   const Waiting* WaitingIn(int32_t sheet, uint32_t col);
+  // reads: the cells the formula reads without the form; cells: those the form is made of (0: made at once)
   template <class T, class Make>
-  const T* Get(Shelf<T>& shelf, const std::string& key, int first_asks, Make&& make);
+  const T* Get(Shelf<T>& shelf, const std::string& key, uint64_t reads, uint64_t cells, Make&& make);
 
   EvalHost& reader_;
-  Shelf<ColumnKeys> keys_;
-  Shelf<RunningSums> sums_;
-  Shelf<SortedNumbers> sorted_;
-  Shelf<Waiting> waiting_;
+  Shelf<ColumnKeys> keys_{1 << 26};
+  Shelf<RunningSums> sums_{1 << 24};
+  Shelf<SortedNumbers> sorted_{1 << 26};
+  Shelf<Waiting> waiting_{1};
   struct Answers {
     std::mutex mu;
     std::unordered_map<std::string, core::Value> held;

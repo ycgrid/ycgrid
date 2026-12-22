@@ -129,6 +129,24 @@ class Run:
         self.step("a running count", lambda: setattr(w.Range(f"M2:M{last}"), "Formula", "=COUNTIF(B$2:B2,B2)"))
         self.step("a running total", lambda: setattr(w.Range(f"M2:M{last}"), "Formula", "=SUM(D$2:D2)"))
 
+        def windows():   # the average, the place between the high and the low, the rank, of the last 200 rows
+            w.Range(f"M201:M{last}").Formula = "=AVERAGE(E2:E201)"
+            w.Range(f"N201:N{last}").Formula = "=(E201-MIN(E2:E201))/(MAX(E2:E201)-MIN(E2:E201))"
+            w.Range(f"O201:O{last}").Formula = "=RANK(E201,E2:E201)+SUM(E$2:E201)"
+
+        def manual():
+            X.Application.Calculation = X.xlCalculationManual
+            w.Range(f"M2:M{last}").Formula = "=SUM(D$2:D2)"
+            w.Range(f"N2:N{last}").Formula = f"=COUNTIFS($B$2:$B${last},B2)"
+            w.Range("D2").Value = 5
+            w.Calculate()
+            X.Application.Calculation = X.xlCalculationAutomatic
+
+        self.step("windows of 200 rows", windows, undo=False)
+        self.step("all of them again", lambda: w.Range(f"E2:E{last}").Replace("1", "2"), undo=False, limit=10)
+        self.step("manual calculation", manual, undo=False)
+        w.Range(f"M2:O{last}").ClearContents()
+
         def pivot():
             pt = X.ActiveWorkbook.PivotCaches().Create(X.xlDatabase, f"'{w.Name}'!R1C1:R{last}C7").CreatePivotTable(w.Range("P3"), "P1")
             pt.PivotFields("Symbol").Orientation = X.xlRowField
@@ -158,17 +176,18 @@ class Run:
             self.step("filter", lambda: w.Range(f"A1:G{self.a.rows + 1}").AutoFilter(3, "Buy"), undo=False)
             self.edits(w, True)
             self.step("show all", lambda: w.Range(f"A1:G{self.a.rows + 1}").AutoFilter(3), undo=False)
-            print(" beside a count and a running total for each row", flush=True)
+            print(" beside a count, a running total and a balance for each row", flush=True)
             last = self.a.rows + 1
             w.Range(f"M2:M{last}").Formula = f"=COUNTIFS($B$2:$B${last},B2)"
             w.Range(f"N2:N{last}").Formula = "=SUM(D$2:D2)"
+            w.Range(f"O2:O{last}").Formula = '=N(O1)+IF(C2="Buy",-D2,D2)'
             self.settle()
             self.edits(w, False)
             print(" and the rows a filter shows beside them", flush=True)
             w.Range(f"A1:G{last}").AutoFilter(3, "Buy")
             self.edits(w, True)
             w.Range(f"A1:G{last}").AutoFilter(3)
-            w.Range(f"M2:N{last}").ClearContents()
+            w.Range(f"M2:O{last}").ClearContents()
             print(" made from the list", flush=True)
             self.whole(w)
         except Exception as e:  # noqa: BLE001

@@ -26,7 +26,8 @@ std::string PlaceKey(int32_t sheet, uint32_t a, uint32_t b = 0, uint32_t c = 0, 
   return s;
 }
 
-core::Rect ColumnRect(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0 = 0) { return core::Rect{r0, col, std::max(r0, host.UsedRect(sheet).r1), col}; }
+// the last row of [r0, r1] with anything in it
+uint32_t LastRow(EvalHost& host, int32_t sheet, uint32_t r0, uint32_t r1) { return std::max(r0, std::min(r1, host.UsedRect(sheet).r1)); }
 
 }  // namespace
 
@@ -38,7 +39,7 @@ ColumnKeys::ColumnKeys(EvalHost& host, int32_t sheet, uint32_t col) {
     if (fresh) ++lists;
     at.emplace_back(it->second, row);
   };
-  host.ForEachCell(sheet, ColumnRect(host, sheet, col), [&](uint32_t r, uint32_t, const Value& v) {
+  host.ForEachCell(sheet, core::Rect{0, col, LastRow(host, sheet, 0, UINT32_MAX), col}, [&](uint32_t r, uint32_t, const Value& v) {
     if (v.IsNumeric()) {
       put(numbers_, NumberKey(v.AsDouble()), r);
     } else if (v.IsString()) {
@@ -73,8 +74,8 @@ std::span<const uint32_t> ColumnKeys::Within(std::span<const uint32_t> rows, uin
   return {a, b};
 }
 
-RunningSums::RunningSums(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0) {
-  const core::Rect rect = ColumnRect(host, sheet, col, r0);
+RunningSums::RunningSums(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  const core::Rect rect{r0, col, r1, col};
   const size_t rows = rect.Rows();
   sum.reserve(rows), before.reserve(rows), most.reserve(rows), least.reserve(rows), count.reserve(rows);
   double s = 0, b = 0, hi = 0, lo = 0;
@@ -114,34 +115,59 @@ SortedNumbers::SortedNumbers(EvalHost& host, int32_t sheet, const core::Rect& re
   std::sort(v.begin(), v.end());
 }
 
-template <class T>
-RangeCache::Entry<T>* RangeCache::Shelf<T>::At(const std::string& key) {
-  {
-    std::shared_lock lk(mu);
-    if (const auto it = held.find(key); it != held.end()) return it->second.get();
-    if (held.size() >= kMostHeld) return nullptr;
-  }
-  std::unique_lock lk(mu);
-  auto& e = held[key];
-  if (!e) e = std::make_unique<Entry<T>>();
-  return e.get();
+bool RangeCache::Worth(uint64_t hash, uint64_t cells, uint64_t enough) {
+  constexpr uint64_t kCount = (uint64_t{1} << 40) - 1;  // below it the count, above it which form the slot counts for
+  std::atomic<uint64_t>& slot = asked_[hash % asked_.size()];
+  const uint64_t was = slot.load(std::memory_order_relaxed), form = hash & ~kCount;
+  const uint64_t n = std::min(kCount, ((was & ~kCount) == form ? was & kCount : 0) + cells);
+  slot.store(form | n, std::memory_order_relaxed);  // (a count two threads add to at once may lose one of them)
+  return n > enough;
 }
 
 template <class T, class Make>
-const T* RangeCache::Get(Shelf<T>& shelf, const std::string& key, int first_asks, Make&& make) {
-  Entry<T>* e = shelf.At(key);
-  if (!e) return nullptr;
-  if (e->asks.load(std::memory_order_relaxed) < first_asks && e->asks.fetch_add(1, std::memory_order_relaxed) < first_asks) return nullptr;
+const T* RangeCache::Get(Shelf<T>& shelf, const std::string& key, uint64_t reads, uint64_t cells, Make&& make) {
+  Entry<T>* e = nullptr;
+  {
+    std::shared_lock lk(shelf.mu);
+    if (const auto it = shelf.held.find(key); it != shelf.held.end()) e = it->second.get();
+  }
+  if (!e) {
+    if (cells != 0) {
+      // twice as many asks for each sixteenth of the room taken: what a few formulas share fills no more than a part of
+      // it, and what thousands read always finds room
+      const uint64_t full = std::min<uint64_t>(shelf.cells.load(std::memory_order_relaxed) * 16 / shelf.most, 20);
+      const uint64_t hash = std::hash<std::string>{}(key) * 0x9E3779B97F4A7C15ull + reinterpret_cast<uintptr_t>(&shelf);
+      if (!Worth(hash ^ (hash >> 29), reads, (kFirstAsks * cells) << full)) return nullptr;
+    }
+    std::unique_lock lk(shelf.mu);
+    auto& at = shelf.held[key];
+    if (!at) {
+      at = std::make_unique<Entry<T>>();
+      shelf.cells += cells;
+    }
+    e = at.get();
+  }
   std::call_once(e->made, [&] { e->held = make(); });
   return e->held.get();
 }
 
 const RangeCache::Waiting* RangeCache::WaitingIn(int32_t sheet, uint32_t col) {
-  return Get(waiting_, PlaceKey(sheet, col), 0, [&] {
+  return Get(waiting_, PlaceKey(sheet, col), 0, 0, [&] {
     auto made = std::make_unique<Waiting>();
     made->known = reader_.WaitingRows(sheet, col, &made->rows);
     return made;
   });
+}
+
+std::vector<std::pair<int32_t, uint32_t>> RangeCache::Columns() const {
+  std::shared_lock lk(waiting_.mu);
+  std::vector<std::pair<int32_t, uint32_t>> out;
+  for (const auto& [key, e] : waiting_.held) {
+    uint32_t v[2];
+    std::memcpy(v, key.data(), sizeof(v));
+    out.emplace_back(static_cast<int32_t>(v[0]), v[1]);
+  }
+  return out;
 }
 
 bool RangeCache::Waits(EvalHost& host, int32_t sheet, const core::Rect& rect) {
@@ -166,12 +192,18 @@ bool RangeCache::Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) 
 
 const ColumnKeys* RangeCache::Keys(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
   if (!Settled(sheet, col, r0, r1)) return nullptr;
-  return Get(keys_, PlaceKey(sheet, col), kFirstAsks, [&] { return std::make_unique<ColumnKeys>(reader_, sheet, col); });
+  const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, cells = LastRow(reader_, sheet, 0, UINT32_MAX) + 1;
+  return Get(keys_, PlaceKey(sheet, col), reads, cells, [&] { return std::make_unique<ColumnKeys>(reader_, sheet, col); });
 }
 
 const RunningSums* RangeCache::Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
   if (!Settled(sheet, col, r0, r1)) return nullptr;
-  const RunningSums* s = Get(sums_, PlaceKey(sheet, col, r0), kFirstAsks, [&] { return std::make_unique<RunningSums>(reader_, sheet, col, r0); });
+  // the rows up to the next power of two: the totals of a group that starts at r0 don't read the list to its end
+  const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, upto = std::bit_ceil(reads);
+  if (upto > kMostRows) return nullptr;
+  const uint32_t end = LastRow(reader_, sheet, r0, r0 + static_cast<uint32_t>(upto) - 1);
+  const RunningSums* s = Get(sums_, PlaceKey(sheet, col, r0, static_cast<uint32_t>(upto)), reads, end - r0 + 1,
+                             [&] { return std::make_unique<RunningSums>(reader_, sheet, col, r0, end); });
   return s && s->usable ? s : nullptr;
 }
 
@@ -180,8 +212,9 @@ const SortedNumbers* RangeCache::Sorted(int32_t sheet, const core::Rect& rect) {
   for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
     if (!Settled(sheet, c, rect.r0, rect.r1)) return nullptr;
   }
+  const uint64_t cells = (LastRow(reader_, sheet, rect.r0, rect.r1) - rect.r0 + 1) * rect.Cols();
   const SortedNumbers* s =
-      Get(sorted_, PlaceKey(sheet, rect.r0, rect.c0, rect.r1, rect.c1), kFirstAsks, [&] { return std::make_unique<SortedNumbers>(reader_, sheet, rect); });
+      Get(sorted_, PlaceKey(sheet, rect.r0, rect.c0, rect.r1, rect.c1), cells, 2 * cells, [&] { return std::make_unique<SortedNumbers>(reader_, sheet, rect); });
   return s && s->usable ? s : nullptr;
 }
 

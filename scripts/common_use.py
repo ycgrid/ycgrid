@@ -425,7 +425,10 @@ class Scenario:
         row[f] = new[f] or "note"
         name = next(k for k, v in FIELDS.items() if v == f)
         cell = f"{self.col(name)}{i + 2}"
-        self.inp(f"g:{cell}|w:1|t:{self.typed(f, row[f])}|k:{self.r.choice(['Enter', 'Tab'])}|w:2")
+        key = self.r.choice(["Enter", "Tab"])
+        if self.table and i == len(st.rows) - 1 and name == st.cols[-1]:
+            key = "Enter"   # Tab in a table's last cell adds a row to it
+        self.inp(f"g:{cell}|w:1|t:{self.typed(f, row[f])}|k:{key}|w:2")
         st.rows[i] = tuple(row)
         return f"typed {row[f]!r} in {cell}"
 
@@ -640,7 +643,8 @@ class Scenario:
             what += f", deleted the {len(shown)} rows shown"
         elif do == "type":   # a note typed into all the rows shown with Ctrl+Enter
             c = self.col("Note")
-            self.inp(f"g:{c}{shown[0] + 2}:{c}{shown[-1] + 2}|w:1|k:a-Semicolon|w:2|t:checked|k:c-Enter|w:3")
+            some = "k:a-Semicolon|w:2|" if len(shown) > 1 else ""   # (over one cell it selects the sheet's)
+            self.inp(f"g:{c}{shown[0] + 2}:{c}{shown[-1] + 2}|w:1|{some}t:checked|k:c-Enter|w:3")
             for i in shown:
                 st.rows[i] = st.rows[i][:NOTE] + ("checked",)
             what += ", typed a note in the rows shown"

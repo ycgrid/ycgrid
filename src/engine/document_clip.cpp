@@ -132,6 +132,7 @@ PasteTiles TilePaste(uint32_t rows, uint32_t cols, const Rect& dest, const Rect*
 
 bool TileAreas(uint32_t rows, uint32_t cols, const std::vector<Rect>& dests, const Rect* src, std::vector<PasteTiles>* out) {
   out->clear();
+  if (!rows || !cols) return false;  // nothing copied (rows a filter hides, a sheet that is gone)
   for (const Rect& d : dests) {
     if ((d.Rows() % rows != 0 && d.Rows() != 1) || (d.Cols() % cols != 0 && d.Cols() != 1)) return false;
     const PasteTiles t = TilePaste(rows, cols, d, src);

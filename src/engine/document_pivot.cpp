@@ -50,12 +50,13 @@ uint32_t Document::AddPivot(uint32_t sheet, model::PivotTable pt, std::string* e
   Sheet* s = M(sheet);
   if (!s) return 0;
   // the source must be readable before anything is created
-  PivotCache cache;
   std::string e;
-  if (!ReadPivotSource(wb_, pt, &cache, &e)) {
+  const std::shared_ptr<const PivotCache> read = SharedPivotSource(wb_, pt, &e);
+  if (!read) {
     if (err) *err = e;
     return 0;
   }
+  const PivotCache& cache = *read;
   NoteTouched();
   pt.id = wb_.next_object_id++;
   if (pt.name.empty()) pt.name = NextPivotName();
@@ -205,26 +206,28 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
     if (p.id == id) cur = &p;
   }
   if (!cur) return false;
-  PivotCache cache;
   std::string e;
-  if (!ReadPivotSource(wb_, *cur, &cache, &e)) {
+  std::shared_ptr<const PivotCache> read = SharedPivotSource(wb_, *cur, &e);
+  if (!read) {
     if (err) *err = e;
     return false;
   }
   // fields follow their names (the source's columns moved, a group made fields): read again with the fields where
   // they are now (groups and calculated items name their field by position)
   model::PivotTable next = *cur;
-  std::vector<int> map = RemapPivotFields(&next, cache);
+  std::vector<int> map = RemapPivotFields(&next, *read);
   if (!map.empty()) {
-    if (!ReadPivotSource(wb_, next, &cache, &e)) {
+    read = SharedPivotSource(wb_, next, &e);
+    if (!read) {
       if (err) *err = e;
       return false;
     }
-    const std::vector<int> again = RemapPivotFields(&next, cache);
+    const std::vector<int> again = RemapPivotFields(&next, *read);
     if (!again.empty()) {
       for (int& m : map) m = m >= 0 && static_cast<size_t>(m) < again.size() ? again[static_cast<size_t>(m)] : -1;
     }
   }
+  const PivotCache& cache = *read;
   next.fields = cache.names;
   next.fields_src = static_cast<int64_t>(cache.source_fields);
   // fields made by a group go next to its field, once ("Years" before "Date", "Region2" before "Region")
@@ -395,7 +398,7 @@ bool Document::RefreshPivot(uint32_t sheet, uint32_t id, std::string* err) {
     b.cube_names = cache.cube_names;
     pivot_bands_[{sheet, id}] = std::move(b);
   }
-  pivot_caches_[{sheet, id}] = std::make_shared<const PivotCache>(std::move(cache));
+  pivot_caches_[{sheet, id}] = read;
   const uint32_t r0 = next.r0, c0 = next.c0;
   const model::PivotTable& opt = next;
   struct Writing {
@@ -617,12 +620,13 @@ uint32_t Document::PivotShowDetails(uint32_t sheet, uint32_t r, uint32_t c, std:
   if (RefuseReadOnly(sheet)) return 0;  // read-only mode: no details sheet
   const model::PivotTable* pt = PivotAt(sheet, r, c);
   if (!pt || !pt->has_output) return 0;
-  PivotCache cache;
   std::string e;
-  if (!ReadPivotSource(wb_, *pt, &cache, &e)) {
+  const std::shared_ptr<const PivotCache> read = SharedPivotSource(wb_, *pt, &e);
+  if (!read) {
     if (err) *err = e;
     return 0;
   }
+  const PivotCache& cache = *read;
   const PivotReport rep = ComputePivot(*pt, cache);
   const uint32_t rr = r - pt->r0, cc = c - pt->c0;
   if (rr >= rep.rows || cc >= rep.cols || rep.at(rr, cc).kind != PivotCell::Data) return 0;
@@ -673,9 +677,10 @@ bool PivotChartSeries(const model::Workbook& wb, const model::PivotTable& pt_ref
   const model::PivotTable* pt = &pt_ref;
   {
     {
-      PivotCache cache;
       std::string e;
-      if (!ReadPivotSource(wb, *pt, &cache, &e)) return false;
+      const std::shared_ptr<const PivotCache> read = SharedPivotSource(wb, *pt, &e);
+      if (!read) return false;
+      const PivotCache& cache = *read;
       const PivotReport rep = ComputePivot(*pt, cache);
       // categories: the item rows (a collapsed item is one; outer / inner labels joined); series: the item columns
       std::vector<uint32_t> rows;
@@ -1150,10 +1155,9 @@ bool Document::PivotLookupAt(uint32_t sheet, uint32_t r, uint32_t c, const std::
   if (!pt) return false;
   // the report as it was last refreshed (Excel 16, measured: an edit of the source changes nothing until Refresh)
   if (const auto it = pivot_caches_.find({sheet, pt->id}); it != pivot_caches_.end()) return PivotLookup(*pt, *it->second, data_field, pairs, out);
-  PivotCache cache;
   std::string e;
-  if (!ReadPivotSource(wb_, *pt, &cache, &e)) return false;
-  return PivotLookup(*pt, cache, data_field, pairs, out);
+  const std::shared_ptr<const PivotCache> read = SharedPivotSource(wb_, *pt, &e);
+  return read && PivotLookup(*pt, *read, data_field, pairs, out);
 }
 
 }  // namespace yc::engine

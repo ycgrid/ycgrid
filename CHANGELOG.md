@@ -28,6 +28,15 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   its own row, takes a moment (10,000 rows took 10 s, 300,000 never ended).
 - A count, a lookup, a sum or a running total for each row of a long list (`=COUNTIFS(B$2:B$300001,B2)`, `=XLOOKUP(...)`,
   `=SUM(D$2:D2)`, `=RANK(...)`) takes a second for 300,000 rows; 40,000 unique IDs took half a minute, 300,000 never ended.
+- A conditional format that counts a long list for each row (`=COUNTIF($G$2:$G$300001,$G2)>1`) no longer slows scrolling
+  to 16 s a screen, and a filter by its color ends.
+- A cell typed at the top of a list with a running balance and a count for each row takes under a second (300,000 rows took
+  18 s).
+- A field put on a PivotTable of a list of 300,000 rows takes a tenth of a second (it took two to three, and the window
+  stood still for one of them), and its panes read a changed list again without stopping the window.
+- In manual calculation, a running total or a count filled down a long list is calculated in a moment (300,000 rows never
+  ended), and so are `Range.Calculate` and `Worksheet.Calculate` over them.
+- `Range.Copy` of nothing to several areas no longer ends YCGrid.
 - Clearing, filling or pasting into the rows a filter shows, and Replace, take a moment in a column that thousands of
   formulas read (Replace beside 40,000 rows of them took 39 s, clearing the rows shown beside 20,000 took 10 s).
 - An `.xlsx` with a formula over the list at each row opens in seconds (300,000 running totals took 3 min 40 s).

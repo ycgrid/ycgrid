@@ -594,3 +594,66 @@ TEST_CASE("feature walk f11-10: a refresh right after a formula is written into 
   REQUIRE(t.d.RefreshPivot(t.sheet(), id));
   CHECK(t.N("H4") == 541);
 }
+
+TEST_CASE("a PivotTable's source is read once while it stays as it is, and again when anything of it changes") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, 0, c, c == 0 ? "Day" : c == 1 ? "Symbol" : "Qty");
+  for (uint32_t r = 1; r <= 2000; ++r) {
+    t.d.SetInput(sh, r, 0, std::to_string(46000 + r % 90));
+    t.d.SetInput(sh, r, 1, "S" + std::to_string(r % 7));
+    t.d.SetInput(sh, r, 2, std::to_string(r));
+  }
+  t.d.Recalc();
+  yc::model::PivotTable p;
+  p.src_sheet = sh;
+  p.src = yc::core::Rect{0, 0, 2000, 2};
+  std::string err;
+  auto shared = [&] { return yc::engine::SharedPivotSource(t.d.wb(), p, &err); };
+  auto fresh = [&](const yc::engine::PivotCache& c) {
+    yc::engine::PivotCache now;
+    REQUIRE(yc::engine::ReadPivotSource(t.d.wb(), p, &now, &err));
+    CHECK(c.names == now.names);
+    CHECK(c.items == now.items);
+    CHECK(c.item_of == now.item_of);
+    CHECK(c.display == now.display);
+  };
+  const auto first = shared();
+  REQUIRE(first);
+  p.rows.push_back({});
+  p.rows.back().field = 1;
+  t.d.SetInput(sh, 5, 9, "beside it, in the same tiles or not");
+  t.d.SetInput(sh, 700, 40, "elsewhere");
+  CHECK(shared()->records.size() == 2000);
+  p.name = "another name";
+  const auto same = shared();
+  p.row_grand = false;
+  CHECK(shared() == same);
+
+  t.d.SetInput(sh, 1500, 1, "NEW");  // a value
+  auto now = shared();
+  CHECK(now != same);
+  CHECK(now->items[1].size() == 8);
+  fresh(*now);
+  t.d.ModifyStyle(sh, yc::core::Rect{1, 0, 2000, 0}, [&](yc::model::Style& s) { s.numfmt = t.d.wb_mut().styles.mut().InternString("yyyy/mm/dd"); });  // a format
+  now = shared();
+  CHECK(now->display[0][0] == "2025/12/09");
+  fresh(*now);
+  yc::model::PivotGroup g;  // a group
+  g.field = 2;
+  g.by = yc::model::PivotGroupBy::Numbers;
+  g.interval = 500;
+  p.groups.push_back(g);
+  now = shared();
+  CHECK(now->items[2].size() < 10);
+  fresh(*now);
+  p.src.r1 = 1000;  // fewer rows
+  now = shared();
+  CHECK(now->records.size() == 1000);
+  fresh(*now);
+  t.d.SetInput(sh, 0, 1, "");  // a heading gone: it can't be read, and says why each time
+  CHECK_FALSE(shared());
+  err.clear();
+  CHECK_FALSE(shared());
+  CHECK_FALSE(err.empty());
+}

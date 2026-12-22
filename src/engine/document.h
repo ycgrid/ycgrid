@@ -1632,7 +1632,10 @@ class Document : public formula::SheetResolver {
   void Propagate();
   void RecalcWaves();                      // step 2 above
   uint64_t CellsRead(const std::vector<uint64_t>& cells, uint64_t enough);  // by these formulas, counted up to `enough`
-  void EvaluatePendingSerial(int64_t only_sheet = -1);  // step 3 above (only_sheet: just that sheet's cells)
+  void EvaluatePendingSerial(int64_t only_sheet = -1, bool light = false);  // step 3 above (only_sheet: just that sheet's cells)
+  bool ReadsLittle(uint64_t key);           // fewer cells than are worth a RangeCache
+  void EvaluatePendingTogether();           // step 2: the waves, the chains between them (what is left: the serial pass)
+  bool InScope(uint64_t key) const { return only_sheet_ < 0 || (KeySheet(key) == static_cast<uint64_t>(only_sheet_) && only_rect_.Contains(KeyRow(key), KeyCol(key))); }
   // write a recalculated value and record the change; arr = the whole result of a formula that spills
   void StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array> arr = nullptr);
 
