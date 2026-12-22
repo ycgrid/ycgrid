@@ -33,7 +33,7 @@ struct ShiftSpec {
   bool has_band = false;
   int64_t b0 = 0, b1 = 0;  // range in the other dimension (when inserting / deleting cells)
   int64_t row_edge = core::kMaxRows;  // rows inserted: the sheet's last row after the shift (it grows only for what is pushed past)
-  const std::vector<LineRun>* runs = nullptr;  // several runs of lines deleted at once
+  const std::vector<LineRun>* runs = nullptr;  // several runs of lines deleted, or put in, at once
 };
 
 // the last run that starts at or before x (nullptr: none)
@@ -44,7 +44,8 @@ const LineRun* RunBefore(const ShiftSpec& sp, int64_t x) {
 
 bool MapIdx(const ShiftSpec& sp, int64_t x, int64_t* out) {
   if (sp.delta > 0) {
-    *out = x >= sp.at ? x + sp.delta : x;
+    const LineRun* run = sp.runs ? RunBefore(sp, x) : nullptr;
+    *out = sp.runs ? (run ? x + run->before + run->last - run->first + 1 : x) : x >= sp.at ? x + sp.delta : x;
     return true;
   }
   if (sp.runs) {
@@ -65,9 +66,16 @@ bool MapIdx(const ShiftSpec& sp, int64_t x, int64_t* out) {
   return false;
 }
 
-// where the line at x after the shift was before it (the lines from sp.at on)
+// where the line at x after the shift was before it (the lines from sp.at on); -1: a line put in
 int64_t UnmapIdx(const ShiftSpec& sp, int64_t x) {
   if (!sp.runs) return x - sp.delta;
+  if (sp.delta > 0) {
+    auto it = std::upper_bound(sp.runs->begin(), sp.runs->end(), x, [](int64_t v, const LineRun& r) { return v < r.first + r.before; });
+    if (it == sp.runs->begin()) return x;
+    --it;
+    const int64_t old = x - it->before - (it->last - it->first + 1);
+    return old < it->first ? -1 : old;
+  }
   auto it = std::upper_bound(sp.runs->begin(), sp.runs->end(), x, [](int64_t v, const LineRun& r) { return v < r.first - r.before; });
   if (it == sp.runs->begin()) return x;
   --it;
@@ -76,11 +84,7 @@ int64_t UnmapIdx(const ShiftSpec& sp, int64_t x) {
 
 // range end point: false means the whole span was deleted
 bool MapSpan(const ShiftSpec& sp, int64_t lo, int64_t hi, int64_t* olo, int64_t* ohi) {
-  if (sp.delta > 0) {
-    *olo = lo >= sp.at ? lo + sp.delta : lo;
-    *ohi = hi >= sp.at ? hi + sp.delta : hi;
-    return true;
-  }
+  if (sp.delta > 0) return MapIdx(sp, lo, olo) && MapIdx(sp, hi, ohi);
   if (sp.runs) {
     // to the first line that stays from its start on, and the last one up to its end
     if (const LineRun* run = RunBefore(sp, lo); run && lo <= run->last) lo = run->last + 1;
@@ -389,7 +393,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     // past the band (=SUM(A11:H28) when only A:C shift) keeps its text but reads other cells now
     const Rect moved = rows ? Rect{at, band->c0, core::kMaxRows - 1, band->c1} : Rect{band->r0, at, band->r1, core::kMaxCols - 1};
     deps_.QueryRect(sheet, moved, [&](uint64_t k) { again_old.push_back(k); });
-  } else if (runs) {
+  } else if (runs && delta < 0) {
     for (const LineRun& run : *runs) {
       const uint32_t a = static_cast<uint32_t>(run.first), z = static_cast<uint32_t>(run.last);
       deps_.QueryRect(sheet, rows ? Rect{a, 0, z, core::kMaxCols - 1} : Rect{0, a, core::kMaxRows - 1, z}, [&](uint64_t k) { again_old.push_back(k); });
@@ -432,8 +436,10 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     for (const Rect& m : *s0->merges) last = std::max<int64_t>(last, m.r1);
     for (const auto& t : *s0->tables) last = std::max<int64_t>(last, t.range.r1);
     sp.row_edge = s0->row_limit;
-    if (last >= int64_t{at} && last + delta >= sp.row_edge) {
-      const int64_t want = ((last + delta) / int64_t{core::kDefaultRows} + 1) * int64_t{core::kDefaultRows};
+    int64_t to = last;
+    if (last >= int64_t{at}) MapIdx(sp, last, &to);
+    if (last >= int64_t{at} && to >= sp.row_edge) {
+      const int64_t want = (to / int64_t{core::kDefaultRows} + 1) * int64_t{core::kDefaultRows};
       sp.row_edge = std::min<int64_t>(want, core::kMaxRows);
     }
   }
@@ -1259,7 +1265,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   };
   if (!runs) log_shift(at, delta);
   else  // the last first, each at its place before the others go
-    for (auto it = runs->rbegin(); it != runs->rend(); ++it) log_shift(static_cast<uint32_t>(it->first), it->first - it->last - 1);
+    for (auto it = runs->rbegin(); it != runs->rend(); ++it) log_shift(static_cast<uint32_t>(it->first), delta > 0 ? it->last - it->first + 1 : it->first - it->last - 1);
   Rect region = rows ? Rect{at, 0, core::kMaxRows, core::kMaxCols - 1} : Rect{0, at, core::kMaxRows, core::kMaxCols - 1};
   if (band) {
     if (rows) {
@@ -1678,7 +1684,11 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     };
     if (rows) {
       if (!s->row_styles->empty()) shift_map(s->row_styles.mut());
-      if (delta > 0) s->rows.mut().Insert(at, delta);
+      if (delta > 0 && runs) {
+        std::vector<std::pair<int64_t, int64_t>> lines;
+        for (const LineRun& run : *runs) lines.emplace_back(run.first, run.last - run.first + 1);
+        s->rows.mut().InsertRuns(lines);
+      } else if (delta > 0) s->rows.mut().Insert(at, delta);
       else if (!runs) s->rows.mut().Remove(at, -delta);
       else {
         std::vector<std::pair<int64_t, int64_t>> lines;
@@ -2016,6 +2026,56 @@ void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
     for (const auto& [p0, p1] : at_px) ObjectsFollowLines(sheet, true, p0, p1, false);
   }
   changes_.push_back(CellChange{sheet, Rect{first, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
+  wb_.dirty = true;
+}
+
+void Document::InsertRowsAt(uint32_t sheet, std::vector<uint32_t> at, int origin) {
+  std::sort(at.begin(), at.end());
+  at.erase(std::unique(at.begin(), at.end()), at.end());
+  const Sheet* s = S(sheet);
+  if (!s || at.empty()) return;
+  for (const uint32_t r : at) {
+    if (RefuseRowsCols(sheet, true, true, r, 1)) return;
+  }
+  if (RefuseOffSheet(sheet, true, static_cast<uint32_t>(at.size()), nullptr)) return;
+  // one shift for all of them, as DeleteRowRuns: Subtotal put a row in under each group, each moving everything under it,
+  // and 10,000 groups took 8 s, a list nobody had sorted never ended (feature walk f37-41). The same kinds of sheet keep
+  // the way of a row at a time, and so does one with objects over its rows
+  const Rect moving{at.front(), 0, s->row_limit - 1, core::kMaxCols - 1};
+  const int64_t edge = int64_t{s->row_limit} - 1;
+  bool once = at.size() > 1 && s->spills->empty() && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) && s->charts->empty() &&
+              s->controls->empty() && s->shapes->empty() && s->slicers->empty() &&
+              (s->row_styles->empty() || s->row_styles->rbegin()->first + at.size() < s->row_limit);
+  for (const auto& t : *s->tables) once = once && !t.range.Intersects(moving);
+  for (const model::CfRule& r : *s->cond_formats) {
+    model::CfRule probe = r;
+    model::ForEachCfRefText(probe, [&](std::string& text) { once = once && text.empty(); });
+  }
+  if (!once) {
+    for (size_t i = at.size(); i-- > 0;) InsertRows(sheet, at[i], 1, origin);
+    return;
+  }
+  std::vector<LineRun> put;
+  for (const uint32_t r : at) put.push_back(LineRun{r, r, static_cast<int64_t>(put.size())});
+  for (size_t i = at.size(); i-- > 0;) RecordStruct(StructOp{StructOp::InsertRows, s->name, at[i], 1});
+  NoteStructural();
+  AdjustFormulas(sheet, true, at.front(), static_cast<int64_t>(at.size()), nullptr, &put);
+  if (Sheet* m = M(sheet)) {
+    // the formats, rules, outline level and height of the row beside each, as InsertRows gives them (the last one first)
+    const bool levels = !m->rows->Levels().empty();
+    for (size_t i = at.size(); i-- > 0;) {
+      const uint32_t row = at[i] + static_cast<uint32_t>(i);
+      const int64_t from = origin == 0 ? int64_t{row} - 1 : origin == 1 ? int64_t{row} + 1 : -1;
+      // (a row put in inside a group joins it, whatever it takes its formats from: DimIndex::Insert)
+      if (levels && row > 0) m->rows.mut().SetLevel(row, std::min(m->rows->Level(row - 1), m->rows->Level(int64_t{row} + 1)));
+      if (from < 0 || from >= int64_t{m->row_limit}) continue;
+      if (levels) m->rows.mut().SetLevel(row, m->rows->Level(from));
+      CopyNeighborFormats(*m, wb_.styles.mut(), true, static_cast<uint32_t>(from), row, 1, 0, core::kMaxCols - 1);
+      CopyNeighborRules(*m, true, static_cast<uint32_t>(from), row, 1, 0, core::kMaxCols - 1);
+      if (m->rows->IsCustom(from) && !m->rows->IsHidden(from)) SetRowHeight(sheet, row, row, m->rows->Size(static_cast<uint32_t>(from)));
+    }
+  }
+  changes_.push_back(CellChange{sheet, Rect{at.front(), 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
   wb_.dirty = true;
 }
 

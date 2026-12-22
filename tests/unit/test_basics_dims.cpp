@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/parallel.h"
+#include "engine/chart_layout.h"
 #include "engine/dep_index.h"
 #include "engine/navigate.h"
 #include "engine/page_layout.h"
@@ -2467,7 +2468,7 @@ TEST_CASE("Many runs of rows deleted at once leave what deleting them one by one
   CHECK(t.d.S(sh)->rows->IsHidden(4));
 }
 
-TEST_CASE("Runs of rows deleted in one shift equal the same rows deleted a run at a time, over random sheets (feature walk f37-20)") {
+TEST_CASE("Rows deleted, or put in, in one shift equal the same rows a run at a time, over random sheets (feature walks f37-20, f37-41)") {
   // every reference, rule, name, merged area, note, break and print area mapped past all the runs at once
   const auto rnd = [](uint32_t& x, uint32_t n) {
     x = x * 1664525u + 1013904223u;
@@ -2556,45 +2557,62 @@ TEST_CASE("Runs of rows deleted in one shift equal the same rows deleted a run a
       }
       return runs;
     };
-    yctest::Doc a, b;
-    const std::vector<Rect> runs = build(a);
-    build(b);
-    INFO("seed " << seed);
-    REQUIRE(diff(a, b) == "");
-    a.d.Begin("Delete");
-    a.d.DeleteRowRuns(a.sheet(), runs);
-    a.d.Commit();
-    b.d.Begin("Delete");
-    for (size_t i = runs.size(); i-- > 0;) b.d.DeleteRows(b.sheet(), runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
-    b.d.Commit();
-    a.d.Recalc();
-    b.d.Recalc();
-    REQUIRE(*a.d.wb().names == *b.d.wb().names);
-    const yc::model::Sheet &sa = *a.d.S(a.sheet()), &sb = *b.d.S(b.sheet());
-    REQUIRE(*sa.page_setup == *sb.page_setup);
-    const auto rules = [](const yc::model::Sheet& s) {
-      std::string out;
-      for (const auto& v : *s.validations) {
-        for (const Rect& r : v.ranges) out += yc::core::CellA1(r.r0, r.c0) + ":" + yc::core::CellA1(r.r1, r.c1) + " ";
-        out += v.formula1 + " | " + v.formula2 + "\n";
+    for (const bool insert : {false, true}) {
+      yctest::Doc a, b;
+      const std::vector<Rect> runs = build(a);
+      build(b);
+      INFO("seed " << seed << (insert ? " inserted" : " deleted"));
+      REQUIRE(diff(a, b) == "");
+      a.d.Begin("Delete");
+      std::vector<uint32_t> at;
+      for (const Rect& r : runs) at.push_back(r.r0);
+      const int origin = static_cast<int>(seed % 3) - 1;  // no neighbor's formats, the row above's, the row below's
+      if (insert) a.d.InsertRowsAt(a.sheet(), at, origin);
+      else a.d.DeleteRowRuns(a.sheet(), runs);
+      a.d.Commit();
+      b.d.Begin("Delete");
+      for (size_t i = runs.size(); i-- > 0;) {
+        if (insert) b.d.InsertRows(b.sheet(), at[i], 1, origin);
+        else b.d.DeleteRows(b.sheet(), runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
       }
-      return out;
-    };
-    REQUIRE(rules(sa) == rules(sb));
-    REQUIRE(*sa.cond_formats == *sb.cond_formats);
-    REQUIRE(sa.autofilter->on == sb.autofilter->on);
-    REQUIRE(sa.autofilter->range == sb.autofilter->range);
-    REQUIRE(sa.autofilter->base_end == sb.autofilter->base_end);
-    REQUIRE(sa.autofilter->fixed_end == sb.autofilter->fixed_end);
-    REQUIRE(sa.outline_last_row == sb.outline_last_row);
-    REQUIRE(sa.row_limit == sb.row_limit);
-    REQUIRE(sa.has_fill_record == sb.has_fill_record);
-    REQUIRE(sa.fill_record == sb.fill_record);
-    REQUIRE(yc::engine::LastCell(sa).row == yc::engine::LastCell(sb).row);
-    REQUIRE(diff(a, b) == "");
-    a.d.Undo();
-    b.d.Undo();
-    REQUIRE(diff(a, b) == "");
+      b.d.Commit();
+      a.d.Recalc();
+      b.d.Recalc();
+      REQUIRE(*a.d.wb().names == *b.d.wb().names);
+      const yc::model::Sheet &sa = *a.d.S(a.sheet()), &sb = *b.d.S(b.sheet());
+      REQUIRE(*sa.page_setup == *sb.page_setup);
+      const auto rules = [](const yc::model::Sheet& s) {
+        std::string out;
+        for (const auto& v : *s.validations) {
+          for (const Rect& r : v.ranges) out += yc::core::CellA1(r.r0, r.c0) + ":" + yc::core::CellA1(r.r1, r.c1) + " ";
+          out += v.formula1 + " | " + v.formula2 + "\n";
+        }
+        return out;
+      };
+      REQUIRE(rules(sa) == rules(sb));
+      REQUIRE(*sa.cond_formats == *sb.cond_formats);
+      REQUIRE(sa.autofilter->on == sb.autofilter->on);
+      REQUIRE(sa.autofilter->range == sb.autofilter->range);
+      REQUIRE(sa.autofilter->base_end == sb.autofilter->base_end);
+      REQUIRE(sa.autofilter->fixed_end == sb.autofilter->fixed_end);
+      REQUIRE(sa.outline_last_row == sb.outline_last_row);
+      REQUIRE(sa.row_limit == sb.row_limit);
+      REQUIRE(sa.has_fill_record == sb.has_fill_record);
+      REQUIRE(sa.fill_record == sb.fill_record);
+      REQUIRE(yc::engine::LastCell(sa).row == yc::engine::LastCell(sb).row);
+      const auto dims = [](const yc::model::Sheet& s) {
+        std::string out;
+        for (const auto& e : s.rows->Entries()) out += std::to_string(e.index) + "=" + std::to_string(e.size) + "/" + std::to_string(e.saved) + " ";
+        for (const auto& [i, l] : s.rows->Levels()) out += "L" + std::to_string(i) + "=" + std::to_string(l) + " ";
+        for (const auto& [i, l] : *s.row_styles) out += "S" + std::to_string(i) + "=" + std::to_string(l) + " ";
+        return out;
+      };
+      REQUIRE(dims(sa) == dims(sb));
+      REQUIRE(diff(a, b) == "");
+      a.d.Undo();
+      b.d.Undo();
+      REQUIRE(diff(a, b) == "");
+    }
   }
 }
 
@@ -2733,4 +2751,150 @@ TEST_CASE("Formulas entered beside a long column of running sums take a moment (
   CHECK(t.N("G60000") == 10);
   // 1 s a step before
   CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(4));
+}
+
+TEST_CASE("Subtotal over a list nobody sorted, a total under every row, takes a moment (feature walk f37-41)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 20000;
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r <= n; ++r) {
+    v.push_back(r ? yc::core::Value::String(r % 2 ? "AAPL" : "MSFT") : yc::core::Value::String("Name"));
+    v.push_back(r ? yc::core::Value::Number(r) : yc::core::Value::String("Qty"));
+  }
+  t.d.SetValues(sh, Rect{0, 0, n, 1}, v);
+  const auto start = std::chrono::steady_clock::now();
+  std::string err;
+  t.d.Begin("Subtotal");
+  REQUIRE(t.d.Subtotal(sh, Rect{0, 0, n, 1}, 0, 9, {1}, true, false, true, &err));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.F("B3") == "=SUBTOTAL(9,B2:B2)");
+  CHECK(t.F(("B" + std::to_string(2 * n + 1)).c_str()) == "=SUBTOTAL(9,B" + std::to_string(2 * n) + ":B" + std::to_string(2 * n) + ")");
+  CHECK(t.N(("B" + std::to_string(2 * n + 2)).c_str()) == n * (n + 1.0) / 2);
+  t.d.Begin("Remove");
+  CHECK(t.d.RemoveSubtotal(sh, Rect{0, 0, 2 * n + 1, 1}, false) == n + 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N(("B" + std::to_string(n + 1)).c_str()) == n);
+  // 33 s and 80 s before
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(6));
+}
+
+TEST_CASE("A long line keeps every pixel column's first, lowest, highest and last point (feature walk f37-40)") {
+  std::mt19937 rng(40);
+  std::vector<double> x, y;
+  double v = 100;
+  for (int i = 0; i < 300000; ++i) {
+    x.push_back(i + 1);
+    v += (static_cast<double>(rng() % 2001) - 1000) / 10000;
+    y.push_back(i > 1000 && i < 1100 ? std::nan("") : v);
+  }
+  const int n = static_cast<int>(x.size()), columns = 640;
+  const std::vector<int> at = yc::engine::LinePixels(x.data(), y.data(), n, 0, 300001, columns);
+  REQUIRE(at.size() > 640);
+  CHECK(at.size() < 4 * 642 + 10);
+  CHECK(std::is_sorted(at.begin(), at.end()));
+  CHECK(std::adjacent_find(at.begin(), at.end()) == at.end());
+  CHECK(at.front() == 0);
+  CHECK(at.back() == n - 1);
+  CHECK(std::count_if(at.begin(), at.end(), [&](int i) { return std::isnan(y[static_cast<size_t>(i)]); }) == 1);  // the gap stays one
+  std::vector<double> low(642, 1e9), high(642, -1e9), low2 = low, high2 = high;
+  const auto col = [&](int i) { return static_cast<size_t>((x[static_cast<size_t>(i)] - 0) * columns / 300001); };
+  for (int i = 0; i < n; ++i) {
+    const double q = y[static_cast<size_t>(i)];
+    if (!std::isnan(q)) low[col(i)] = std::min(low[col(i)], q), high[col(i)] = std::max(high[col(i)], q);
+  }
+  for (const int i : at) {
+    const double q = y[static_cast<size_t>(i)];
+    if (!std::isnan(q)) low2[col(i)] = std::min(low2[col(i)], q), high2[col(i)] = std::max(high2[col(i)], q);
+  }
+  CHECK(low == low2);
+  CHECK(high == high2);
+  // short, or not going to the right: drawn as it is
+  CHECK(yc::engine::LinePixels(x.data(), y.data(), 1000, 0, 1001, columns).empty());
+  std::swap(x[5], x[50000]);
+  CHECK(yc::engine::LinePixels(x.data(), y.data(), n, 0, 300001, columns).empty());
+  // points on each other: the last of each cell
+  const std::vector<int> top = yc::engine::PointPixels(10000, 99, 49, 10, [](int i, float* px, float* py) {
+    *px = static_cast<float>(i % 100);
+    *py = static_cast<float>(i / 100 % 50);
+    return i != 9999;
+  });
+  CHECK(top.size() == 50);
+  CHECK(top.back() == 9998);
+}
+
+TEST_CASE("Charts of parts and steps by the hundred thousand are laid out in a moment (feature walk f37-40)") {
+  for (const auto type : {yc::model::ChartType::Treemap, yc::model::ChartType::Sunburst, yc::model::ChartType::Waterfall}) {
+    yc::model::ChartObj ch;
+    ch.type = type;
+    ch.series.resize(1);
+    yc::engine::ChartValues v;
+    v.series.resize(1);
+    for (int i = 0; i < 200000; ++i) {
+      v.cats.push_back("item " + std::to_string(i));
+      v.series[0].x.push_back(i + 1);
+      v.series[0].y.push_back(type == yc::model::ChartType::Waterfall ? (i % 7 - 3) : 1 + i % 977);
+    }
+    v.points = 200000;
+    yc::engine::ChartScene scene;
+    const auto start = std::chrono::steady_clock::now();
+    yc::engine::BuildChartScene(ch, v, 600, 360, 12, [](const std::string& s, float k) { return 6 * k * static_cast<float>(s.size()); }, &scene);
+    INFO(static_cast<int>(type));
+    CHECK(!scene.prims.empty());
+    CHECK(scene.prims.size() < 12000);
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2));
+  }
+}
+
+TEST_CASE("The outline's level over thousands of groups beside a formula column takes a moment (feature walk f37-43)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 60000;
+  t.d.SetValues(sh, Rect{0, 0, n - 1, 0}, std::vector<yc::core::Value>(n, yc::core::Value::Number(1)));
+  std::string err;
+  t.d.SetFormula(sh, 0, 1, "A1*2", &err);
+  t.d.FillDown(sh, Rect{0, 1, n - 1, 1});
+  t.Set("D1", "=SUBTOTAL(109,A:A)");
+  t.d.Begin("Group");
+  for (uint32_t r = 0; r + 20 < n; r += 20) t.d.GroupOutline(sh, true, r, r + 17, true);
+  t.d.Commit();
+  t.d.Recalc();
+  const auto start = std::chrono::steady_clock::now();
+  t.d.Begin("Level 1");
+  t.d.ShowOutlineLevel(sh, true, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.S(sh)->rows->IsHidden(0));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(19));
+  CHECK(t.N("D1") == 60000 - 2999 * 18);
+  t.d.Begin("Level 2");
+  t.d.ShowOutlineLevel(sh, true, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("D1") == 60000);
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+}
+
+TEST_CASE("Defining a name costs little beside sheets full of formulas that use none (feature walk f37-44)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 1000000;
+  std::string err;
+  t.d.SetFormula(sh, 0, 1, "A1*2", &err);
+  t.d.FillDown(sh, Rect{0, 1, n - 1, 1});
+  t.Set("D1", "=Rate+1");
+  t.Set("D2", "=Twice(4)");  // the name of a LAMBDA, as a function
+  t.Set("D3", "=Outer(4)");
+  t.d.Recalc();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 1000; ++i) REQUIRE(t.d.DefineName(yc::model::NameDef{"px_" + std::to_string(i), "Sheet1!$A$1", -1}, &err));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "5", -1}, &err));
+  CHECK(t.N("D1") == 6);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*2)", -1}, &err));
+  CHECK(t.N("D2") == 8);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Outer", "=LAMBDA(x,Twice(x)+1)", -1}, &err));
+  CHECK(t.N("D3") == 9);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*3)", -1}, &err));
+  CHECK(t.N("D2") == 12);
+  CHECK(t.N("D3") == 13);
 }

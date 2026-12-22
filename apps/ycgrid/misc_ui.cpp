@@ -1706,17 +1706,8 @@ void DrawMiscDialogs(AppState& s) {
         const uint32_t sid = s.focus_sheet;
         const std::vector<Rect> srcs = render::AreasInExcelOrder(view.sel);
         const bool prec = m.gs_kind == 9, direct = !m.gs_all_levels;
-        areas = s.engine->Call([&](engine::Document& d) {
-          std::vector<Rect> out;
-          for (const Rect& src : srcs) {
-            std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
-            out.insert(out.end(), more.begin(), more.end());
-            if (out.size() > 20000) break;
-          }
-          return out;
-        });
+        areas = s.engine->Call([&](engine::Document& d) { return d.TraceAreas(sid, srcs, prec, direct); });
         for (Rect& a : areas) a.r1 = std::min(a.r1, sh.row_limit - 1);
-        if (srcs.size() > 1) core::TidyAreas(&areas);
       // lesson-ok: list-region Go To Special > Current region is Excel's Ctrl+Shift+*
       } else if (m.gs_kind == 4) areas.push_back(engine::CurrentRegion(sh, view.sel.act_r, view.sel.act_c));
       else if (m.gs_kind == 11) {

@@ -342,9 +342,20 @@ namespace {
 constexpr int kUseNameMenu = 40;  // Use in Formula lists up to this many names
 
 // the names Use in Formula offers: the workbook's and the active sheet's, not hidden, sorted
-std::vector<std::string> NamesInScope(AppState& s) {
-  std::vector<std::string> out;
-  if (!s.snap) return out;
+const std::vector<std::string>& NamesInScope(AppState& s) {
+  // asked every frame (SyncUseInFormulaMenu): sorted again only when the names or the sheet change
+  static std::vector<std::string> out;
+  static std::shared_ptr<const std::vector<model::NameDef>> of;
+  static uint32_t of_sheet = 0;
+  if (!s.snap) {
+    out.clear();
+    of.reset();
+    return out;
+  }
+  if (of && of == s.snap->wb.names.share() && of_sheet == s.focus_sheet) return out;
+  of = s.snap->wb.names.share();
+  of_sheet = s.focus_sheet;
+  out.clear();
   for (const auto& x : *s.snap->wb.names) {
     if (!x.hidden && (x.sheet_scope < 0 || static_cast<uint32_t>(x.sheet_scope) == s.focus_sheet)) out.push_back(x.name);
   }

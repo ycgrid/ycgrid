@@ -464,10 +464,10 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   const bool af_free = af.on && std::none_of(s->tables->begin(), s->tables->end(), [&](const Table& t) { return TableOwnsSheetFilter(*s, t); });
   bool drop_filter = false;
   if (af_free && af.range.Intersects(rect)) {
-    // with headers it starts on the filter's header row: A1:D7 over a list on A2:D7 is refused too (Excel 16, measured
-    // 2026-12-10; feature walk f1-26 made it)
-    const bool above = has_headers && rect.r0 < af.range.r0;
-    if (above || rect.r0 > af.range.r0 || rect.r1 < af.range.r0 || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
+    // it starts on the filter's header row and holds all of the list, with headers or without: A1:D7 over a list on A2:D7
+    // is refused, and so is A2:E6 over A2:E7 (Excel 16, 32 layouts measured 2026-12-22, macro_diff seed 809; f1-26). The
+    // rows the list was given: those its data grew it by may be left out (A1:E6 over A1:E6 grown to row 7, measured)
+    if (rect.r0 != af.range.r0 || rect.r1 < std::min(af.range.r1, af.base_end) || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
       if (error) *error = TR("This will change a filtered range on your worksheet. To complete this task, please remove AutoFilters.");
       return 0;
     }

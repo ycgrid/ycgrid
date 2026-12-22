@@ -186,7 +186,7 @@ std::vector<T> Recommend(AppState& s) {
   };
   if (!BuildChartFromSelection(s, T::ColumnClustered, &base, &anchor)) return {T::ColumnClustered, T::Line, T::Pie, T::BarClustered};
   engine::ChartValues v;
-  ResolveChartValues(*s.snap, s.focus_sheet, base, &v);
+  ResolveChartValues(*s.snap, s.focus_sheet, base, &v, 3000);
   const size_t ns = v.series.size();
   const int n = ns ? v.series[0].N() : 0;
   // open, high, low, close: a stock chart
@@ -463,7 +463,7 @@ void DrawInsertChartDialog(AppState& s) {
   // Combo: each series' type and axis
   if (IsCombo(d)) {
     engine::ChartValues vals;
-    ResolveChartValues(*s.snap, d.sheet, pv, &vals);
+    ResolveChartValues(*s.snap, d.sheet, pv, &vals, 2);  // (their names)
     if (d.combo_type.size() != pv.series.size()) InitCombo(d, pv);
     if (ImGui::BeginTable("##combo", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, ImVec2(pw, S(110)))) {
       ImGui::TableSetupColumn(TR("Series Name"), ImGuiTableColumnFlags_WidthStretch);

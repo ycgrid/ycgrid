@@ -133,6 +133,10 @@ invent a sixth:
   breaks another is what this catches; (5) a lesson line below when the mistake could happen elsewhere. A new mode, a
   new kind of selection or a new place a person can be adds its state to `STATES`; a new basic operation adds itself to
   `OPS`; a message added to `ALLOWED` names the Excel behavior it matches.
+- **A long list is a state too**: `scripts\scale_sweep.py --dense` runs one command of each family over 300,000 rows (a
+  cell, the list, a column, a filter showing every third row) and fails a step over 3 s. Its first run found the charts,
+  Subtotal and the duplicates rule (feature walks f37-40 to f37-42); run it after a change to what a command does over a
+  list.
 - **The sheet's limits are a state too**: `scripts\scale_sweep.py` runs every command over the whole sheet, whole
   columns, whole rows and B2:XFD1048576 (a value in the last cell), accepts its dialog, undoes it, and fails a step
   over 10 s; run it after a change to what a command does over a selection (it takes hours: `--only REGEX`). The
@@ -1029,6 +1033,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Excel 16 gives B4,C3,A1:A4, since Excel takes the cells found from the last one back, each joining the first area it
   fits, which for one level happens to agree with "across, then down" (check_all 2026-12-20). A rule fitted to the
   direct key is measured with the Shift key over chains of levels.
+  And over one area or several: dependents came area by area where Excel lists each level's together, a row at a time, and
+  the object model joined them by a rule of its own (key_diff seed 18601). The keys, Go To Special and Range.Precedents share
+  `Document::TraceAreas` now, checked over 22 random sheets (`excel_measured_traces.inc`): a rule read off a dozen cases one
+  at a time was replaced in an hour by a model fitted to 265 random ones at once. Fit the order of a list that way first.
   So is what stops it: Ctrl+[ with a value active does nothing, and that rule had been given to Ctrl+Shift+[ too, which
   lists every level of the selection's formulas whatever is active (B2:E6 from a 1 in B2 over =A1+A2 in E6 selects
   A1:A2; key_diff seed 17401).
@@ -2096,6 +2104,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
   new per-row structure gets a test on all 1,048,576 rows with a time limit (`test_basics_dims.cpp`).
+- Rows put in at many places go in with one shift (`InsertRowsAt`), as those taken out (`DeleteRowRuns`): Subtotal put a
+  row under each group and moved everything below it each time, 8 s for 10,000 groups (feature walk f37-41). Whether one
+  shift equals the rows one by one is asked of the same random sheets.
 - An operation over a selection of many areas is not the one-area operation run per area: deleting the 2,000 runs of
   rows a filter shows ran `DeleteRows` per run, and each moved every cell under it and rebuilt the filter's map of
   hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` shifts the sheet once for all of them, every
@@ -2193,6 +2204,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reads the source again: it comes from the last refresh (`CachedPivotBands`). And a cache built over many records
   makes each distinct value's text once: formatting every record's value twice was most of a report over 500,000
   rows (finder f21-3).
+- What a definition changes is asked of the formulas (their table, each once), never of every cell that holds one: a name
+  defined looked at each formula cell of the workbook, 45 ms a name beside 2.4 million of them, and 5,000 names from a script
+  took five minutes (feature walk f37-44). And a lookup by name asks for that name (`names.list` with `name`), not the list.
 - A comparison a sort calls millions of times works on keys made once a line (`Document::Sort` lowers the texts
   first), never converting both sides at each call (two lowered copies a comparison: a million rows took 4 s); the
   keys keep `Evaluator::Compare`'s order, and a test compares the two on random lists.
@@ -2289,6 +2303,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `engine::ChartPalette` gives the palette of the chart being drawn: hold an `engine::PaletteScope(ch.color_scheme)`
   around every drawing of a chart (screen, print, thumbnails), and keep a chart's axis bounds in its
   `ChartAxisFormat` (`min_auto` / `max_auto` each), not in one Automatic flag for both ends.
+- A chart draws what its pixels show, never every point: a line's first, lowest, highest and last point of each pixel
+  column (`engine::LinePixels`), the last of the points in each cell of a scatter chart (`PointPixels`), a dialog's picture
+  a sample of the rows. Three hundred thousand points a series took half a second a frame, whatever else was on the sheet
+  (feature walk f37-40). A new chart type is timed over 300,000 rows (`scripts\scale_sweep.py --dense`, `test_live_limits`).
 - Chart code runs every frame (a date axis' plan, the hit boxes): keep it linear in the points, no sort per frame;
   and new `ChartType` / `ChartElem` values are appended (stored numbers keep their meaning), with Python's
   `_XL_TO_TYPE` / `_ELEM_*` numbers following.

@@ -62,6 +62,7 @@ class DimIndex {
   void Insert(int64_t at, int64_t count);
   void Remove(int64_t at, int64_t count);
   void RemoveRuns(const std::vector<std::pair<int64_t, int64_t>>& runs);  // (first, last) each, ascending: all deleted at once
+  void InsertRuns(const std::vector<std::pair<int64_t, int64_t>>& runs);  // (line, how many go in before it), in order; plain lines
 
   // for serialization
   struct Entry {

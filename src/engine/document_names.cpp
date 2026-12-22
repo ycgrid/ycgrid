@@ -167,6 +167,16 @@ std::string ShownNameUnion(const std::string& refers_to, const formula::SheetRes
 // function too), wait to be calculated with the volatile ones. Defining a name calculated every formula of the
 // workbook: seconds a name on a workbook of hundreds of sheets (test_excel_macros' one instance, 5.5 s at 900 sheets)
 void Document::MarkNameUsers(const std::vector<std::string>& changed) {
+  // a formula with a name in it is a dynamic one and waits with the volatile ones; what is left to find is a LAMBDA's
+  // name used as a function. Asked of the formulas first, not of every cell: beside sheets of 600,000 formulas each
+  // name defined took 45 ms, and a script's 5,000 names minutes (feature walk f37-44)
+  MarkAllVolatileDirty();
+  std::vector<uint32_t> calls;
+  for (uint32_t id = 1, n = wb_.formulas->size(); id <= n; ++id) {
+    const formula::CompiledFormula* f = Formula(id);
+    if (f && (f->flags & model::FormulaDef::kUdf)) calls.push_back(id);
+  }
+  if (calls.empty()) return;
   std::unordered_set<std::string> hit;
   auto base = [](std::string_view n) {  // Sheet1!qty is qty
     const size_t bang = n.rfind('!');
@@ -185,22 +195,19 @@ void Document::MarkNameUsers(const std::vector<std::string>& changed) {
       if (pr.ok && uses(pr.root)) hit.insert(base(n.name)), grew = true;
     }
   }
-  std::unordered_map<uint32_t, bool> by_id;  // a formula is shared by many cells: asked once
+  std::unordered_set<uint32_t> users;  // a formula is shared by many cells: asked once
+  for (const uint32_t id : calls) {
+    if (uses(Formula(id)->root)) users.insert(id);
+  }
+  if (users.empty()) return;
   for (const auto& sp : wb_.sheets) {
     const Sheet& s = *sp;
     if (!s.has_used) continue;
     ForEachCellInTiles(s.meta, s.used, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
       const uint32_t id = t.formula[idx];
-      if (!id) return;
-      auto [it, fresh] = by_id.try_emplace(id, false);
-      if (fresh) {
-        const formula::CompiledFormula* f = Formula(id);
-        it->second = f && uses(f->root);
-      }
-      if (it->second) AddPending(Key(s.id, r, c));
+      if (id && users.count(id)) AddPending(Key(s.id, r, c));
     });
   }
-  MarkAllVolatileDirty();
 }
 
 namespace {
