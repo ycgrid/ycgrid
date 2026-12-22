@@ -1163,9 +1163,6 @@ class Document : public formula::SheetResolver {
   // the formulas set so far were read from a file, not typed: a circular reference that leaves them uncalculated keeps
   // the values they hold, where a formula just typed shows 0 (an importer calls it before its first Recalc)
   void LoadedNotEntered() { fresh_formulas_.clear(); }
-  // while a file is read, the readers of its cells are marked once at the end: 300,000 formulas =SUM(D$2:D2) made every
-  // cell read after them ask for all of them, and the file open for minutes
-  void DeferMarks(bool on);
   // a write with Application.EnableEvents = False: its recalculation happens now and reports no Worksheet_Calculate, as
   // in Excel (which calculates during the write). Only when nothing else was waiting to be calculated.
   void RecalcWithoutEvents();
@@ -1203,7 +1200,7 @@ class Document : public formula::SheetResolver {
   void ProviderChanged();
   void MarkAllVolatileDirty();
   const CalcStats& last_stats() const { return stats_; }
-  bool has_pending() const { return !pending_.empty(); }
+  bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -1534,7 +1531,7 @@ class Document : public formula::SheetResolver {
   };
   void RecordStruct(StructOp op);
   void DropUndo(std::vector<UndoEntry>&& entries);  // through release_later
-  bool Settled() const { return pending_.empty() && new_pending_.empty(); }
+  bool Settled() const { return pending_.empty() && new_pending_.empty() && late_marks_.empty(); }
 
   void RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint32_t id, bool fresh = false);  // fresh: nothing registered yet
   void UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c);
@@ -1683,6 +1680,22 @@ class Document : public formula::SheetResolver {
     bool on = false;
     std::vector<std::pair<uint32_t, Rect>> rects;
   } deferred_marks_;
+  // the readers of the first 64 places written since the last calculation are looked for at once, those of the others
+  // together, before anything is calculated or moved: with 20,000 formulas over a column, writing 10,000 of its cells one
+  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times
+  uint32_t marks_ = 0;
+  bool calculating_ = false;  // what a calculation writes (a spill) is marked at once: the same calculation goes on with it
+  struct Calculating {
+    Document& d;
+    bool was;
+    explicit Calculating(Document& doc) : d(doc), was(doc.calculating_) {
+      d.MarkLate();
+      d.calculating_ = true;
+    }
+    ~Calculating() { d.calculating_ = was; }
+  };
+  std::vector<std::pair<uint32_t, Rect>> late_marks_;
+  void MarkLate();
   bool no_column_fill_ = false;  // Replace: a formula it changes isn't a calculated column's new one
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row

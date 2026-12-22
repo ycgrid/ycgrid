@@ -594,6 +594,10 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
   for (const EV& e : ranges) {
     if (!column(e)) return false;
   }
+  if (values && shared->Waits(ev.host(), values->r.sheet, values->r.rect)) return true;
+  for (const EV& e : ranges) {
+    if (shared->Waits(ev.host(), e.r.sheet, e.r.rect)) return true;
+  }
   size_t best = SIZE_MAX;
   std::span<const uint32_t> least;
   for (size_t i = 0; i < ranges.size(); ++i) {

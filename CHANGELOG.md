@@ -28,6 +28,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   its own row, takes a moment (10,000 rows took 10 s, 300,000 never ended).
 - A count, a lookup, a sum or a running total for each row of a long list (`=COUNTIFS(B$2:B$300001,B2)`, `=XLOOKUP(...)`,
   `=SUM(D$2:D2)`, `=RANK(...)`) takes a second for 300,000 rows; 40,000 unique IDs took half a minute, 300,000 never ended.
+- Clearing, filling or pasting into the rows a filter shows, and Replace, take a moment in a column that thousands of
+  formulas read (Replace beside 40,000 rows of them took 39 s, clearing the rows shown beside 20,000 took 10 s).
 - An `.xlsx` with a formula over the list at each row opens in seconds (300,000 running totals took 3 min 40 s).
 - The window goes on while a list changes under a PivotTable of it on the screen: each change stopped it for as long as
   the whole list takes to read (0.4 s for 300,000 rows).

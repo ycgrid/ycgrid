@@ -136,12 +136,29 @@ const T* RangeCache::Get(Shelf<T>& shelf, const std::string& key, int first_asks
   return e->held.get();
 }
 
-bool RangeCache::Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
-  const Waiting* w = Get(waiting_, PlaceKey(sheet, col), 0, [&] {
+const RangeCache::Waiting* RangeCache::WaitingIn(int32_t sheet, uint32_t col) {
+  return Get(waiting_, PlaceKey(sheet, col), 0, [&] {
     auto made = std::make_unique<Waiting>();
     made->known = reader_.WaitingRows(sheet, col, &made->rows);
     return made;
   });
+}
+
+bool RangeCache::Waits(EvalHost& host, int32_t sheet, const core::Rect& rect) {
+  if (rect.Rows() < kWorthIt || rect.Cols() > 64) return false;
+  for (uint32_t c = rect.c0; c <= rect.c1; ++c) {
+    const Waiting* w = WaitingIn(sheet, c);
+    if (!w || !w->known) continue;
+    const auto it = std::lower_bound(w->rows.begin(), w->rows.end(), rect.r0);
+    if (it == w->rows.end() || *it > rect.r1) continue;
+    host.Cell(sheet, *it, c);
+    return true;
+  }
+  return false;
+}
+
+bool RangeCache::Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  const Waiting* w = WaitingIn(sheet, col);
   if (!w || !w->known) return false;
   const auto it = std::lower_bound(w->rows.begin(), w->rows.end(), r0);
   return it == w->rows.end() || *it > r1;

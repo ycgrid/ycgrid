@@ -1125,7 +1125,6 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   }
   const uint32_t kMaxRow = core::kMaxRows - 1, kMaxCol = core::kMaxCols - 1;
   size_t formula_errors = 0;
-  doc.DeferMarks(true);
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
     if (sr.path.empty() || !load(sr.path, &sx)) {
@@ -1326,7 +1325,6 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
-  doc.DeferMarks(false);
   doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
   doc.ClearUndo();

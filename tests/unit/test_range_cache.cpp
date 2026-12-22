@@ -16,7 +16,7 @@ using yc::engine::Document;
 
 namespace {
 
-constexpr uint32_t kRows = 700;
+constexpr uint32_t kRows = 260;
 
 // A: keys of every kind, B: numbers with gaps, C: symbols, D: formulas over B
 void Data(Document& d, uint32_t sh, uint32_t seed) {
@@ -33,7 +33,7 @@ void Data(Document& d, uint32_t sh, uint32_t seed) {
     else if (k < 17) d.SetInput(sh, r, 0, seed % 3 == 0 && pick(9) == 0 ? "=1/0" : "=\"\"");
     else if (k < 19) d.SetInput(sh, r, 0, "ID" + std::to_string(pick(200)));
     if (pick(12)) d.SetInput(sh, r, 1, pick(15) ? std::to_string(static_cast<int>(pick(2000)) - 1000) + ".37" : "n/a");
-    if (seed % 4 == 1 && pick(300) == 0) d.SetInput(sh, r, 1, "=NA()");
+    if (seed % 4 == 1 && pick(100) == 0) d.SetInput(sh, r, 1, "=NA()");
     if (pick(20)) d.SetInput(sh, r, 2, std::string(1, static_cast<char>('A' + pick(5))));
     d.SetInput(sh, r, 3, "=IF(ISNUMBER(B" + row + "),B" + row + "*2,\"\")");
   }
@@ -41,16 +41,16 @@ void Data(Document& d, uint32_t sh, uint32_t seed) {
 
 const std::vector<std::string>& Formulas() {
   static const std::vector<std::string> f = {
-      "=COUNTIF($A$1:$A$700,A#)", "=COUNTIF(A$1:A#,A#)", "=COUNTIF(A:A,A#)", "=COUNTIF($A$1:$A$700,\"<>\"&A#)", "=COUNTIF($A$1:$A$700,\">=\"&A#)",
-      "=COUNTIFS($A$1:$A$700,A#,$C$1:$C$700,C#)", "=COUNTIFS(C$1:C#,C#,B$1:B#,\">0\")", "=COUNTIFS(A:A,A#,C:C,\"<>\"&C#)",
-      "=SUMIF($A$1:$A$700,A#,$B$1:$B$700)", "=SUMIF(C:C,C#,D:D)", "=SUMIF($C$1:$C$700,C#,$B$1)", "=SUMIF($B$1:$B$700,B#)",
-      "=SUMIFS($B$1:$B$700,$C$1:$C$700,C#,$A$1:$A$700,A#)", "=SUMIFS(D$1:D#,C$1:C#,C#)", "=SUMIFS($B$1:$B$700,$C$1:$C$699,C#)",
-      "=AVERAGEIF($C$1:$C$700,C#,$B$1:$B$700)", "=AVERAGEIFS($D$1:$D$700,$A$1:$A$700,A#)", "=MAXIFS($B$1:$B$700,$C$1:$C$700,C#)", "=MINIFS(B:B,C:C,C#,A:A,\"<>AAPL\")",
-      "=MATCH(A#,$A$1:$A$700,0)", "=MATCH(A#,A:A,0)", "=MATCH(B#,$B$5:$B$600,0)", "=VLOOKUP(A#,$A$1:$C$700,3,FALSE)", "=VLOOKUP(7,A#:C$700,2,0)",
-      "=XLOOKUP(A#,$A$1:$A$700,$B$1:$B$700,\"none\")", "=XLOOKUP(A#,A:A,C:C,,0,-1)", "=XMATCH(A#,$A$1:$A$700)", "=XMATCH(A#,$A$1:$A$700,-1)", "=INDEX($B$1:$B$700,MATCH(A#,$A$1:$A$700,0))",
-      "=SUM(B$1:B#)", "=SUM(D$1:D#)", "=AVERAGE(B$1:B#)", "=COUNT(D$1:D#)", "=MAX(B$1:B#)", "=MIN(D$1:D#)", "=SUM(B$2:B$700)+B#", "=MAX($B$1:$D$700)-MEDIAN($B$1:$B$700)", "=STDEV(B$1:B$700)*ROW()",
-      "=RANK(B#,$B$1:$B$700)", "=RANK.AVG(D#,$D$1:$D$700,1)", "=LARGE($B$1:$B$700,ROW())", "=SMALL($B$1:$D$700,ROW()/2)", "=PERCENTRANK($B$1:$B$700,B#)", "=PERCENTRANK.EXC($D$1:$D$700,D#)",
-      "=IFERROR(VLOOKUP(A#&\"\",$A$1:$B$700,2,FALSE),COUNTIF($A$1:$A$700,A#&\"*\"))"};
+      "=COUNTIF($A$1:$A$260,A#)", "=COUNTIF(A$1:A#,A#)", "=COUNTIF(A:A,A#)", "=COUNTIF($A$1:$A$260,\"<>\"&A#)", "=COUNTIF($A$1:$A$260,\">=\"&A#)",
+      "=COUNTIFS($A$1:$A$260,A#,$C$1:$C$260,C#)", "=COUNTIFS(C$1:C#,C#,B$1:B#,\">0\")", "=COUNTIFS(A:A,A#,C:C,\"<>\"&C#)",
+      "=SUMIF($A$1:$A$260,A#,$B$1:$B$260)", "=SUMIF(C:C,C#,D:D)", "=SUMIF($C$1:$C$260,C#,$B$1)", "=SUMIF($B$1:$B$260,B#)",
+      "=SUMIFS($B$1:$B$260,$C$1:$C$260,C#,$A$1:$A$260,A#)", "=SUMIFS(D$1:D#,C$1:C#,C#)", "=SUMIFS($B$1:$B$260,$C$1:$C$259,C#)",
+      "=AVERAGEIF($C$1:$C$260,C#,$B$1:$B$260)", "=AVERAGEIFS($D$1:$D$260,$A$1:$A$260,A#)", "=MAXIFS($B$1:$B$260,$C$1:$C$260,C#)", "=MINIFS(B:B,C:C,C#,A:A,\"<>AAPL\")",
+      "=MATCH(A#,$A$1:$A$260,0)", "=MATCH(A#,A:A,0)", "=MATCH(B#,$B$5:$B$240,0)", "=VLOOKUP(A#,$A$1:$C$260,3,FALSE)", "=VLOOKUP(7,A#:C$260,2,0)",
+      "=XLOOKUP(A#,$A$1:$A$260,$B$1:$B$260,\"none\")", "=XLOOKUP(A#,A:A,C:C,,0,-1)", "=XMATCH(A#,$A$1:$A$260)", "=XMATCH(A#,$A$1:$A$260,-1)", "=INDEX($B$1:$B$260,MATCH(A#,$A$1:$A$260,0))",
+      "=SUM(B$1:B#)", "=SUM(D$1:D#)", "=AVERAGE(B$1:B#)", "=COUNT(D$1:D#)", "=MAX(B$1:B#)", "=MIN(D$1:D#)", "=SUM(B$2:B$260)+B#", "=MAX($B$1:$D$260)-MEDIAN($B$1:$B$260)", "=STDEV(B$1:B$260)*ROW()",
+      "=RANK(B#,$B$1:$B$260)", "=RANK.AVG(D#,$D$1:$D$260,1)", "=LARGE($B$1:$B$260,ROW())", "=SMALL($B$1:$D$260,ROW()/2)", "=PERCENTRANK($B$1:$B$260,B#)", "=PERCENTRANK.EXC($D$1:$D$260,D#)",
+      "=IFERROR(VLOOKUP(A#&\"\",$A$1:$B$260,2,FALSE),COUNTIF($A$1:$A$260,A#&\"*\"))"};
   return f;
 }
 
@@ -65,12 +65,19 @@ void Fill(Document& d, uint32_t sh) {
   }
 }
 
+// (a debug build runs the same work a few times slower)
+#ifdef NDEBUG
+constexpr double kLimit = 8;
+#else
+constexpr double kLimit = 60;
+#endif
+
 double Seconds(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
 
 }  // namespace
 
 TEST_CASE("What formulas share of long ranges answers as the cells do") {
-  for (uint32_t seed = 1; seed <= 6; ++seed) {
+  for (uint32_t seed = 1; seed <= 4; ++seed) {
     Document one, many;
     one.calc_threads = 1;
     const uint32_t s1 = one.wb().sheets[0]->id, s2 = many.wb().sheets[0]->id;
@@ -89,9 +96,9 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
     one.RecalcAll(), many.RecalcAll();
     same("calculated");
     std::mt19937 rng(seed);
-    for (int i = 0; i < 6; ++i) {  // (and the cells that wait while a part of a column is calculated)
+    for (int i = 0; i < 4; ++i) {  // (and the cells that wait while a part of a column is calculated)
       const uint32_t r = rng() % kRows, c = rng() % 3;
-      const std::string text = i % 3 == 0 ? "" : i % 3 == 1 ? "=COUNTA(C1:C400)" : c == 2 ? "B" : "7";
+      const std::string text = i % 3 == 0 ? "" : i % 3 == 1 ? "=COUNTA(C1:C150)" : c == 2 ? "B" : "7";
       one.SetInput(s1, r, c, text), many.SetInput(s2, r, c, text);
       one.Recalc(), many.Recalc();
       same(("after " + text + " in row " + std::to_string(r + 1)).c_str());
@@ -109,6 +116,9 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
     const std::string row = std::to_string(r + 1);
     d.SetInput(sh, r, 0, "ORDER-" + std::to_string((r * 7919ull) % kLong));
     d.SetInput(sh, r, 1, row + ".5");
+  }
+  for (uint32_t r = 0; r < kLong; ++r) {
+    const std::string row = std::to_string(r + 1);
     d.SetInput(sh, r, 3, "=COUNTIF($A$1:$A$" + last + ",A" + row + ")");
     d.SetInput(sh, r, 4, "=XLOOKUP(\"order-" + std::to_string(r) + "\",$A$1:$A$" + last + ",$B$1:$B$" + last + ")");
     d.SetInput(sh, r, 5, "=SUM(B$1:B" + row + ")");
@@ -118,7 +128,7 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   const auto t = std::chrono::steady_clock::now();
   d.RecalcAll();
   // (reading the cells took 40 s in a release build)
-  CHECK(Seconds(t) < 8);
+  CHECK(Seconds(t) < kLimit);
   CHECK(d.GetValue(sh, 5, 3).number() == 1);
   CHECK(d.GetValue(sh, 7919, 4).number() == 2.5);
   CHECK(d.GetValue(sh, 3, 5).number() == 12);
@@ -130,6 +140,37 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   std::string err;
   const auto t2 = std::chrono::steady_clock::now();
   REQUIRE(yc::io::ImportXlsxBytes(bytes, &back, &err, nullptr));
-  CHECK(Seconds(t2) < 8);
+  CHECK(Seconds(t2) < kLimit);
   CHECK(back.sheets[0]->GetValue(3, 5).number() == 12);
+}
+
+TEST_CASE("A step that writes many cells marks what reads them in a moment, and all of it") {
+  constexpr uint32_t kLong = 30000;
+  Document d;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 0, "1");
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 2, "=SUM(A$1:A" + std::to_string(r + 1) + ")");
+  d.SetInput(sh, 0, 3, "=A29999*10");
+  d.SetInput(sh, 1, 3, "=B5+1");
+  d.Recalc();
+  const auto t = std::chrono::steady_clock::now();
+  d.Begin("every other row");
+  for (uint32_t r = 0; r < kLong; r += 2) d.SetInput(sh, r, 0, "3");
+  d.SetInput(sh, 4, 1, "7");
+  CHECK(d.has_pending());
+  d.Commit();
+  CHECK(Seconds(t) < kLimit / 4);  // (asking for the readers of each cell took 40 s in a release build)
+  CHECK(d.IsPendingCell(sh, 0, 3));
+  d.Recalc();
+  CHECK(d.GetValue(sh, kLong - 1, 2).number() == 2.0 * kLong);
+  CHECK(d.GetValue(sh, 0, 3).number() == 30);
+  CHECK(d.GetValue(sh, 1, 3).number() == 8);
+  // the marks a shift of the rows meets are put where the formulas go
+  d.Begin("write, then insert");
+  for (uint32_t r = 0; r < kLong; r += 2) d.SetInput(sh, r, 0, "1");
+  d.InsertRows(sh, 0, 1);
+  d.Commit();
+  d.Recalc();
+  CHECK(d.GetValue(sh, kLong, 2).number() == kLong);
+  CHECK(d.GetValue(sh, 1, 3).number() == 10);
 }

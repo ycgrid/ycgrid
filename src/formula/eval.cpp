@@ -782,6 +782,9 @@ EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
     }
     same = same && cells >= RangeCache::kWorthIt;
   }
+  for (size_t i = 0; same && i < n.kids.size(); ++i) {
+    if (args[i].k == EV::K::Range && host_.Shared()->Waits(host_, args[i].r.sheet, args[i].r.rect)) return EV::S(Value());
+  }
   const ArgFrame saved = frame_;
   struct Restore {
     ArgFrame& f;

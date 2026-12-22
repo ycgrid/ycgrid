@@ -353,6 +353,7 @@ void Document::FollowChartTableTies(const std::vector<ChartTableTie>& ties) {
 }
 
 void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band, const std::vector<LineRun>* runs) {
+  MarkLate();  // (the index still knows the cells by their old places)
   const std::vector<ChartTableTie> chart_ties = rows ? ChartTableTies(sheet) : std::vector<ChartTableTie>{};
   // What has to be calculated again afterwards: formulas keep their values when they move with what they read.
   // `again` holds new positions, `again_old` positions before the shift (mapped at the end). Recalculating every

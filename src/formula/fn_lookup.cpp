@@ -83,11 +83,12 @@ bool FindShared(Evaluator& ev, const Grid& g, const Value& key, bool last, int64
   if (!g.is_range || g.r.sheet2 >= 0 || g.rows < RangeCache::kWorthIt || !(key.IsNumeric() || key.IsString())) return false;
   RangeCache* shared = ev.host().Shared();
   const core::Rect& r = g.r.rect;
+  *pos = -1;
+  if (shared && shared->Waits(ev.host(), g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0})) return true;
   const ColumnKeys* keys = shared ? shared->Keys(g.r.sheet, r.c0, r.r0, r.r1) : nullptr;
   if (!keys) return false;
   ev.host().Note(g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0});
   const auto rows = ColumnKeys::Within(key.IsString() ? keys->Text(Lower(key.str())) : keys->Number(key.AsDouble()), r.r0, r.r1);
-  *pos = -1;
   for (size_t i = 0; i < rows.size() && *pos < 0; ++i) {
     const uint32_t row = rows[last ? rows.size() - 1 - i : i];
     if (LooseEq(key, ev.host().Cell(g.r.sheet, row, r.c0))) *pos = row - r.r0;

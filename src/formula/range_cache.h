@@ -66,6 +66,9 @@ class RangeCache {
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
   bool Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);  // no cell of these waits
+  // a cell of these waits, and the formula calculated through `host` with them: whatever it makes of the rest is thrown
+  // away (told to the host; no reading of 300,000 cells first)
+  bool Waits(EvalHost& host, int32_t sheet, const core::Rect& rect);
 
   // the answers of whole calls (=E2/MAX(E$2:E$300001), a list of 300,000 rows with 97 symbols): key says all it reads
   bool Recall(const std::string& key, core::Value* out);
@@ -86,6 +89,11 @@ class RangeCache {
     std::unordered_map<std::string, std::unique_ptr<Entry<T>>> held;
     Entry<T>* At(const std::string& key);
   };
+  struct Waiting {
+    bool known = false;
+    std::vector<uint32_t> rows;
+  };
+  const Waiting* WaitingIn(int32_t sheet, uint32_t col);
   template <class T, class Make>
   const T* Get(Shelf<T>& shelf, const std::string& key, int first_asks, Make&& make);
 
@@ -93,10 +101,6 @@ class RangeCache {
   Shelf<ColumnKeys> keys_;
   Shelf<RunningSums> sums_;
   Shelf<SortedNumbers> sorted_;
-  struct Waiting {
-    bool known = false;
-    std::vector<uint32_t> rows;
-  };
   Shelf<Waiting> waiting_;
   struct Answers {
     std::mutex mu;

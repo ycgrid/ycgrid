@@ -896,6 +896,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
     const auto* f = static_cast<const formula::CompiledFormula*>(ft.Get(id));
     if (f && !f->key.empty()) formula_ids_.emplace(f->key, id);
   }
+  MarkLate();
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
@@ -949,6 +950,7 @@ void Document::ClearPending() {
     pending_ = {};  // lesson-ok: pending-clear moved to the thread above
   }
   pending_.clear();  // lesson-ok: pending-clear the one place the set is emptied, with its indexes
+  late_marks_.clear();
   pending_tiles_.clear();
   pending_cols_.clear();
   new_pending_.clear();
@@ -1116,6 +1118,10 @@ void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
     deferred_marks_.rects.emplace_back(sheet, rect);
     return;
   }
+  if (!calculating_ && ++marks_ > 64) {
+    late_marks_.emplace_back(sheet, rect);
+    return;
+  }
   if (rect.IsCell()) {
     deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k); });
   } else {
@@ -1123,10 +1129,47 @@ void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
   }
 }
 
-void Document::DeferMarks(bool on) {
-  deferred_marks_.on = on;
-  if (on) return;
-  for (const auto& [ds, dr] : std::exchange(deferred_marks_.rects, {})) MarkDependentsOf(ds, dr);
+void Document::MarkLate() {
+  marks_ = 0;
+  if (late_marks_.empty()) return;
+  const auto marks = std::exchange(late_marks_, {});
+  // by sheet and columns: the rows written, runs in order
+  std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::vector<std::pair<uint32_t, uint32_t>>> areas;
+  for (const auto& [sheet, r] : marks) areas[{sheet, r.c0, r.c1}].emplace_back(r.r0, r.r1);
+  size_t runs = 0;
+  for (auto& [at, rows] : areas) {
+    std::sort(rows.begin(), rows.end());
+    size_t n = 0;
+    for (const auto& [a, b] : rows) {
+      if (n && a <= uint64_t{rows[n - 1].second} + 1) rows[n - 1].second = std::max(rows[n - 1].second, b);
+      else rows[n++] = {a, b};
+    }
+    rows.resize(n);
+    runs += n;
+  }
+  if (runs <= 64) {
+    for (const auto& [at, rows] : areas) {
+      for (const auto& [a, b] : rows) deps_.QueryRect(std::get<0>(at), Rect{a, std::get<1>(at), b, std::get<2>(at)}, [&](uint64_t k) { AddPending(k); });
+    }
+    return;
+  }
+  for (auto it = areas.begin(); it != areas.end();) {
+    const uint32_t sheet = std::get<0>(it->first);
+    auto end = it;
+    while (end != areas.end() && std::get<0>(end->first) == sheet) ++end;
+    deps_.QuerySheet(
+        sheet,
+        [&](const Rect& e) {
+          for (auto a = it; a != end; ++a) {
+            if (std::get<1>(a->first) > e.c1 || std::get<2>(a->first) < e.c0) continue;
+            const auto run = std::lower_bound(a->second.begin(), a->second.end(), e.r0, [](const auto& x, uint32_t r) { return x.second < r; });
+            if (run != a->second.end() && run->first <= e.r1) return true;
+          }
+          return false;
+        },
+        [&](uint64_t k) { AddPending(k); });
+    it = end;
+  }
 }
 
 std::vector<CellChange> Document::TakeChanges() {
@@ -2089,6 +2132,7 @@ void Document::CalcEntered() {
   // manual calculation (Excel): a formula is computed when it is entered, from the values the cells show now; what
   // depends on it, and on cells changed meanwhile, waits for F9
   if (entered_.empty()) return;
+  const Calculating now(*this);
   stale_reads_ = true;
   for (uint64_t k : entered_) {
     if (!IsPending(k)) continue;
@@ -2125,6 +2169,7 @@ void Document::RecalcWithoutEvents() {
 }
 
 void Document::Recalc() {
+  const Calculating now(*this);
   const auto t0 = std::chrono::steady_clock::now();
   stats_ = CalcStats{};
   settle_tries_ = 0;
@@ -3228,6 +3273,7 @@ void Document::RecalcRange(uint32_t sheet, const Rect& rect_in) {
 }
 
 void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) {
+  const Calculating now(*this);
   const Sheet* s = S(sheet);
   if (!s) return;
   meet_budget_ = kMeetBudget;
@@ -4552,6 +4598,7 @@ void Document::Commit() {
     grown_header_styles_.clear();
   }
   if (--txn_depth_ > 0) return;
+  MarkLate();
   if (pending_undo_.regions.empty() && pending_undo_.dims.empty() && !pending_undo_.structural && !pending_undo_.touched) {
     pending_undo_ = UndoEntry{};
     return;
