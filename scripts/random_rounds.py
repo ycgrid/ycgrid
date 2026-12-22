@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rounds of random testing, and whether they still find things: the convergence curve.
 
-    python scripts/random_rounds.py run [--rounds N] [--jobs J] [--tools doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz] [--snapshot]
+    python scripts/random_rounds.py run [--rounds N] [--jobs J] [--tools doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz,request_fuzz] [--snapshot]
     python scripts/random_rounds.py report
 
 `run` starts N rounds spread over the random tools (fresh seeds, after the last ones logged), J at a time, each against
@@ -80,7 +80,7 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
     """(name, tool, seed, command) for each round, the tools taken in turn."""
     seeds = {"doc_fuzz": next_seed("doc_fuzz", 1000), "chaos": next_seed("chaos", 5000), "basics": next_seed("basics", 2000),
              "calc_fuzz": next_seed("calc_fuzz", 3000), "formula_fuzz": next_seed("formula_fuzz", 4000),
-             "gaps_fuzz": next_seed("gaps_fuzz", 100)}
+             "gaps_fuzz": next_seed("gaps_fuzz", 100), "request_fuzz": next_seed("request_fuzz", 10)}
     out = []
     for i in range(rounds):
         tool = tools[i % len(tools)]
@@ -115,6 +115,8 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
             cmd = [RPY, "-E", "-s", S("gaps_fuzz.py"), "--exe", REXE, "--seed", str(seed * 1000), "--rounds", "600", "--lang", lang]
+        elif tool == "request_fuzz":
+            cmd = [RPY, "-E", "-s", S("request_fuzz.py"), "--exe", REXE, "--seed", str(seed * 100), "--rounds", "12"]
         else:
             cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "600", "--eval", "--exe", REXE]
         out.append((f"{tool}_{seed}", tool, seed, cmd))
@@ -297,7 +299,7 @@ def main() -> int:
     r = sub.add_parser("run")
     r.add_argument("--rounds", type=int, default=20)
     r.add_argument("--jobs", type=int, default=6)
-    r.add_argument("--tools", default="doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz")
+    r.add_argument("--tools", default="doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz,request_fuzz")
     r.add_argument("--snapshot", action="store_true", help="run copies of the builds, so a build can run meanwhile")
     sub.add_parser("report")
     a = ap.parse_args()

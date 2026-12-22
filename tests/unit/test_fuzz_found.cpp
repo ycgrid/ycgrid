@@ -3017,3 +3017,16 @@ TEST_CASE("key fixture 10650: a value that reads an array's value kept for a cir
   CHECK(t.N("D3") == 10);
   CHECK(t.N("D4") == 14);
 }
+
+TEST_CASE("doc_fuzz --wide seed 992000070: a sort in a table as large as the sheet sorts its rows") {
+  // the key's column was copied down to the used range only, and its blank rows below were read past its end
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const auto& [a, v] : std::vector<std::pair<const char*, const char*>>{{"A1", "h"}, {"A2", "3"}, {"A3", "1"}, {"A4", "2"}, {"B4", "x"}}) REQUIRE(t.Set(a, v));
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, t.d.S(sh)->row_limit - 1, yc::core::kMaxCols - 1}, true, "", nullptr));
+  t.d.Sort(sh, yctest::Doc::Range("A3:B4"), {yc::engine::SortKey{0, false}}, false);
+  CHECK(t.N("A2") == 1);
+  CHECK(t.N("A3") == 2);
+  CHECK(t.T("B3") == "x");
+  CHECK(t.N("A4") == 3);
+}

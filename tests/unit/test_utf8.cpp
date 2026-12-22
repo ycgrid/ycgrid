@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/utf8.h"
+#include "io/msgvalue.h"
 
 #include <string>
 
@@ -59,4 +60,28 @@ TEST_CASE("A caret lands on a character's first byte (chaos seed 8851)") {
   CHECK(Utf8Caret(t, 6) == 6);
   CHECK(Utf8Caret(t, -2) == 0);
   CHECK(Utf8Caret(t, 999) == static_cast<int>(t.size()));
+}
+
+TEST_CASE("Text from outside is made valid UTF-8, and a message can't claim more than it holds") {
+  using yc::core::Utf8Valid;
+  const std::string fffd = "\xEF\xBF\xBD";
+  CHECK(Utf8Valid("abc") == "abc");
+  CHECK(Utf8Valid("\xE4\xB8\xAD\xF0\x9F\x98\x80") == "\xE4\xB8\xAD\xF0\x9F\x98\x80");
+  CHECK(Utf8Valid("\xFF\xFE") == fffd + fffd);
+  CHECK(Utf8Valid(std::string("a\0b\0", 4)) == "ab");
+  CHECK(Utf8Valid("a\xE4\xB8") == "a" + fffd + fffd);              // half a character
+  CHECK(Utf8Valid("\xED\xA0\x80x") == fffd + fffd + fffd + "x");  // a surrogate
+  CHECK(Utf8Valid("\xC0\x80") == fffd + fffd);                     // an overlong form
+  // [0xFFFFFFFF items] in five bytes
+  yc::io::MV v;
+  const std::string claims("\xDD\xFF\xFF\xFF\xFF", 5), map("\xDF\xFF\xFF\xFF\xFF\x00\x00", 7);
+  yc::io::MsgReader r(claims), r2(map);
+  CHECK_FALSE(yc::io::Decode(r, &v));
+  CHECK_FALSE(yc::io::Decode(r2, &v));
+  yc::io::MV list = yc::io::MV::Array();
+  list.Push(yc::io::MV::Int(5));
+  const yc::io::MV& c = list;
+  CHECK(c.a[0].i == 5);
+  CHECK(c.a[3].IsNil());
+  CHECK_THROWS(list.a[3].i = 1);
 }

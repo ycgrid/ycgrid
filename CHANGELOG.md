@@ -31,6 +31,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A PivotTable without fields holds its place, 18 rows of 3 columns, as in Excel.
 - Ctrl+], Ctrl+[ and `Range.Dependents` / `Precedents` over several areas list the cells in Excel's order, and every one of
   them (a chain stopped at 200,000 cells, the selection at 10,000 areas).
+- A request without a parameter it needs (an older `yc` beside a newer YCGrid, a script speaking the protocol itself) ended
+  YCGrid; it raises now.
+- Opening an `.xlsx` and saving one keep the formats of whole rows and columns.
 - A table over part of a filtered list is refused where Excel refuses it, and a filter's list goes on past a merged cell
   beside it.
 

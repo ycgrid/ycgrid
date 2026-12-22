@@ -21,6 +21,7 @@ Jobs:
                                    interrupted calculation): tests/fuzz/corpus/gaps, then 120 fixed seeds with --gaps
 - gaps_fuzz                        the object model's members of the Excel gap list, 400 fixed rounds, each checked by
                                    its result (pivot areas and values, panes, OpenText, DisplayFormat...)
+- request_fuzz                     every request of the bridge, with parameters missing or wrong
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
 Each job gets its own TEMP folder (hidden instances put their unsaved projects there), and its own log:
@@ -99,6 +100,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     gz = os.path.join(ROOT, "scripts", "gaps_fuzz.py")
     par.append(("gaps_fuzz", py + [gz, "--seed", "1", "--rounds", "400", "--exe", EXE], ROOT))
     par.append(("gaps_fuzz:zh", py + [gz, "--seed", "100001", "--rounds", "200", "--lang", "zh-TW", "--exe", EXE], ROOT))
+    # every request the bridge takes, with parameters missing or wrong: an answer or an error, never a crash
+    par.append(("request_fuzz", py + [os.path.join(ROOT, "scripts", "request_fuzz.py"), "--seed", "1", "--rounds", "8", "--exe", EXE], ROOT))
     # the Document in-process (tests/fuzz/doc_fuzz.cpp): every stream that failed once, then fixed seeds (Undo / Redo,
     # .ycg round trips and a full recalculation checked after every step)
     doc_fuzz = os.path.join(ROOT, "build", "msvc-release", "tests", "yc_doc_fuzz.exe")

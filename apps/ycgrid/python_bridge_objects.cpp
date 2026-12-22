@@ -233,7 +233,7 @@ void ApplyControl(Control& c, const MV& p) {
   if (const MV* v = p.Get("back_color")) c.back_color = static_cast<uint32_t>(v->i);
   if (const MV* v = p.Get("fore_color")) c.fore_color = static_cast<uint32_t>(v->i);
   if (const MV* v = p.Get("font_name")) c.font_name = v->s;
-  if (const MV* v = p.Get("font_size")) c.font_size = static_cast<float>(v->Num());
+  if (const MV* v = p.Get("font_size")) c.font_size = v->Num() > 0 ? static_cast<float>(std::clamp(v->Num(), 1.0, 409.0)) : 0.0f;
   if (const MV* v = p.Get("bold")) c.bold = v->b;
   if (const MV* v = p.Get("italic")) c.italic = v->b;
   if (const MV* v = p.Get("items")) c.items = ToStrList(*v);
@@ -1250,7 +1250,7 @@ void ApplyShape(model::ShapeObj& x, const MV& p) {
   if (p.Has("flip_v")) x.flip_v = p.GetBool("flip_v");
   if (p.Has("text")) x.text = p.GetStr("text");
   if (p.Has("font_name")) x.font_name = p.GetStr("font_name");
-  if (p.Has("font_size")) x.font_size = static_cast<float>(std::max(1.0, p.GetDouble("font_size")));
+  if (p.Has("font_size")) x.font_size = static_cast<float>(std::clamp(p.GetDouble("font_size"), 1.0, 409.0));
   if (p.Has("font_color")) x.font_color = static_cast<uint32_t>(p.GetInt("font_color"));
   if (p.Has("bold")) x.bold = p.GetBool("bold");
   if (p.Has("italic")) x.italic = p.GetBool("italic");
@@ -2480,7 +2480,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     model::ShapeObj sh;
     ApplyShape(sh, p);
     if (sh.kind == model::ShapeKind::Picture) {
-      sh.image = p.GetStr("image");
+      sh.image = p.GetBytes("image");
       int w = 0, h = 0;
       if (sh.image.empty() || !ImageSize(sh.image, &w, &h)) {
         SetErr(ec, em, "E_APP", "The picture can't be read");

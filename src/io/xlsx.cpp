@@ -1037,11 +1037,19 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       if (const auto dw = fmt.attribute("defaultColWidth")) msh->cols.mut().set_default_size(char_px(dw.as_double()));
       if (const auto dh = fmt.attribute("defaultRowHeight")) msh->rows.mut().set_default_size(static_cast<int32_t>(std::lround(dh.as_double() * 96.0 / 72.0)));
     }
+    // the formats of whole columns and rows, which their cells without one of their own show: a column colored in Excel
+    // came in plain past its data (Excel's workbooks swapped with it, 2026-12-22)
+    auto line_style = [&](const pugi::xml_attribute& at) -> uint32_t {
+      const size_t si = at.as_uint(0);
+      return si > 0 && si < st.xfs.size() ? doc.wb_mut().styles.mut().Intern(st.xfs[si]) : 0;
+    };
     for (const auto& c : ws.child("cols").children("col")) {
+      const uint32_t style = line_style(c.attribute("style"));
       const uint32_t a = c.attribute("min").as_uint(1) - 1, b = std::min(c.attribute("max").as_uint(1) - 1, kMaxCol);
       for (uint32_t k = a; k <= b && k - a < 16384; ++k) {
         if (c.attribute("width")) msh->cols.mut().Set(k, char_px(c.attribute("width").as_double()));
         if (c.attribute("hidden").as_bool()) msh->cols.mut().Hide(k, true);
+        if (style) msh->col_styles.mut()[k] = style;
       }
     }
     // cells
@@ -1085,6 +1093,10 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
         if (row.attribute("ht")) msh->rows.mut().Set(r, static_cast<int32_t>(std::lround(row.attribute("ht").as_double() * 96.0 / 72.0)));
       }
       if (row.attribute("hidden").as_bool()) msh->rows.mut().Hide(r, true);
+      if (row.attribute("customFormat").as_bool()) {
+        if (const uint32_t style = line_style(row.attribute("s"))) msh->row_styles.mut()[r] = style;
+        else if (!msh->col_styles->empty()) msh->row_styles.mut()[r] = model::kStyleOwnNormal;  // plain over the columns' formats
+      }
       uint32_t next_c = 0;
       for (const auto& cell : row.children("c")) {
         uint32_t cr = r, cc = next_c;
@@ -1097,10 +1109,12 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
         const size_t si = cell.attribute("s").as_uint(0);
         if (si > 0 && si < st.xfs.size()) {
           const uint32_t sid = doc.wb_mut().styles.mut().Intern(st.xfs[si]);
-          doc.wb_mut().MutSheetById(sr.id)->SetStyle(cr, cc, sid);
+          doc.wb_mut().MutSheetById(sr.id)->ShowStyle(cr, cc, sid);
         } else if (si == 0 && !st.xfs.empty() && !(st.xfs[0] == model::Style{})) {
           const uint32_t sid = doc.wb_mut().styles.mut().Intern(st.xfs[0]);
-          if (sid) doc.wb_mut().MutSheetById(sr.id)->SetStyle(cr, cc, sid);
+          doc.wb_mut().MutSheetById(sr.id)->ShowStyle(cr, cc, sid);
+        } else if (si == 0) {
+          doc.wb_mut().MutSheetById(sr.id)->ShowStyle(cr, cc, 0);  // a plain cell in a formatted row or column
         }
         // formula
         bool loaded = false;
@@ -1462,14 +1476,25 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     if (sh.cols->default_size() != 64) x += " defaultColWidth=\"" + Num((sh.cols->default_size() - 5) / 7.0) + "\"";
     x += "/>";
     // columns
-    const auto cols = sh.cols->Entries();
+    std::map<int64_t, std::string> cols;  // a column's attributes: its size and the format of the whole column
+    for (const auto& e : sh.cols->Entries()) {
+      if (e.index > 16383) continue;
+      const int32_t px = e.size > 0 ? e.size : (e.saved > 0 ? e.saved : sh.cols->default_size());
+      cols[e.index] = " width=\"" + Num(std::max(0.0, (px - 5) / 7.0)) + "\" customWidth=\"1\"" + (e.size == 0 ? " hidden=\"1\"" : "");
+    }
+    for (const auto& [c, style] : *sh.col_styles) {
+      std::string& a = cols[c];
+      if (a.empty()) a = " width=\"" + Num((sh.cols->default_size() - 5) / 7.0) + "\"";
+      if (const int xf = styles.Index(wb.styles->Get(style))) a += " style=\"" + std::to_string(xf) + "\"";
+    }
     if (!cols.empty()) {
       x += "<cols>";
-      for (const auto& e : cols) {
-        if (e.index > 16383) continue;
-        const int32_t px = e.size > 0 ? e.size : (e.saved > 0 ? e.saved : sh.cols->default_size());
-        x += "<col min=\"" + std::to_string(e.index + 1) + "\" max=\"" + std::to_string(e.index + 1) + "\" width=\"" + Num(std::max(0.0, (px - 5) / 7.0)) +
-             "\" customWidth=\"1\"" + (e.size == 0 ? " hidden=\"1\"" : "") + "/>";
+      for (auto it = cols.begin(); it != cols.end();) {
+        int64_t last = it->first;
+        auto next = std::next(it);
+        for (; next != cols.end() && next->first == last + 1 && next->second == it->second; ++next) ++last;
+        x += "<col min=\"" + std::to_string(it->first + 1) + "\" max=\"" + std::to_string(last + 1) + "\"" + it->second + "/>";
+        it = next;
       }
       x += "</cols>";
     }
@@ -1478,8 +1503,9 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     for (const auto& e : sh.rows->Entries()) row_sizes[e.index] = e;
     x += "<sheetData>";
     std::string rows;
-    const uint32_t last_row = std::max<uint32_t>(sh.has_used ? used.r1 : 0, row_sizes.empty() ? 0 : static_cast<uint32_t>(std::min<int64_t>(row_sizes.rbegin()->first, core::kMaxRows - 1)));
-    for (uint32_t r = 0; r <= last_row && (sh.has_used || !row_sizes.empty()); ++r) {
+    uint32_t last_row = std::max<uint32_t>(sh.has_used ? used.r1 : 0, row_sizes.empty() ? 0 : static_cast<uint32_t>(std::min<int64_t>(row_sizes.rbegin()->first, core::kMaxRows - 1)));
+    if (!sh.row_styles->empty()) last_row = std::max(last_row, std::min(sh.row_styles->rbegin()->first, core::kMaxRows - 1));
+    for (uint32_t r = 0; r <= last_row && (sh.has_used || !row_sizes.empty() || !sh.row_styles->empty()); ++r) {
       std::string cells;
       if (sh.has_used && r >= used.r0 && r <= used.r1) {
         for (uint32_t c = used.c0; c <= used.c1; ++c) {
@@ -1546,13 +1572,16 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
         }
       }
       auto rs = row_sizes.find(r);
-      if (cells.empty() && rs == row_sizes.end()) continue;
+      int row_xf = -1;  // (0 is a plain row over formatted columns)
+      if (auto it = sh.row_styles->find(r); it != sh.row_styles->end()) row_xf = styles.Index(wb.styles->Get(it->second));
+      if (cells.empty() && rs == row_sizes.end() && row_xf < 0) continue;
       std::string row = "<row r=\"" + std::to_string(r + 1) + "\"";
       if (rs != row_sizes.end()) {
         const int32_t px = rs->second.size > 0 ? rs->second.size : (rs->second.saved > 0 ? rs->second.saved : sh.rows->default_size());
         row += " ht=\"" + Num(px * 72.0 / 96.0) + "\" customHeight=\"1\"";
         if (rs->second.size == 0) row += " hidden=\"1\"";
       }
+      if (row_xf >= 0) row += " s=\"" + std::to_string(row_xf) + "\" customFormat=\"1\"";
       rows += cells.empty() ? row + "/>" : row + ">" + cells + "</row>";
     }
     x += rows + "</sheetData>";
