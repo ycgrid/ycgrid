@@ -15,7 +15,7 @@
 namespace yc::engine {
 
 namespace {
-constexpr size_t kTraceLimit = 200000;  // limit on visited formula cells (so huge workbooks don't hang)
+constexpr size_t kTraceLimit = 4000000;  // limit on visited formula cells (so huge workbooks don't hang)
 }
 
 std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool direct) {
@@ -58,24 +58,140 @@ std::vector<Rect> Document::Precedents(uint32_t sheet, const Rect& range, bool d
     // B3 =B2+A3 and C1:C4 {=A1:A4*2} selects B2,A1:A4, B3's first)
     std::sort(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.col != b.col ? a.col < b.col : a.row < b.row; });
     for (const core::CellPos& p : cells) {
-      const formula::CompiledFormula* f = Formula(s->GetFormula(p.row, p.col));
-      if (!f) continue;
-      std::vector<formula::ResolvedRef> refs;
-      formula::CollectRefs(f->root, p, &refs);
-      for (const auto& ref : refs) {
-        if (ref.sheet < 0 || static_cast<uint32_t>(ref.sheet) == sheet) add(ref.rect);
-      }
-      // names used in formulas: resolved to ranges (dynamic names too)
-      std::vector<std::string> names;
-      formula::CollectNames(f->root, &names);
-      for (const std::string& n : names) {
-        uint32_t sid = 0;
-        Rect r;
-        if (ResolveNameRef(n, sheet, &sid, &r, nullptr, p) && sid == sheet) add(r);
-      }
+      ForEachPrecedent(sheet, p, add);
     }
   }
   return out;
+}
+
+void Document::ForEachPrecedent(uint32_t sheet, core::CellPos p, const std::function<void(Rect)>& add) {
+  const model::Sheet* s = S(sheet);
+  const formula::CompiledFormula* f = s ? Formula(s->GetFormula(p.row, p.col)) : nullptr;
+  if (!f) return;
+  std::vector<formula::ResolvedRef> refs;
+  formula::CollectRefs(f->root, p, &refs);
+  for (const auto& ref : refs) {
+    if (ref.sheet < 0 || static_cast<uint32_t>(ref.sheet) == sheet) add(ref.rect);
+  }
+  // names used in formulas: resolved to ranges (dynamic names too)
+  std::vector<std::string> names;
+  formula::CollectNames(f->root, &names);
+  for (const std::string& n : names) {
+    uint32_t sid = 0;
+    Rect r;
+    if (ResolveNameRef(n, sheet, &sid, &r, nullptr, p) && sid == sheet) add(r);
+  }
+}
+
+namespace {
+
+// Excel lists what a trace found from the last one back, each joining the first area it makes a rectangle with (up, down,
+// across or inside; the area grown joins the next it fits, and stays where the oldest of them was), then the areas made
+// the other way round: =B4+C3 over =A4*2 and =SUM(A1:A3) is B4,C3,A1:A4 (A4 joined A1:A3 before B4 came), =H6+I5 over
+// =H5*1 is H6,H5:I5, =G8+E9 over =F8 and =E8 is E9,E8:G8. False when it would take too long (many areas apart)
+bool JoinTraced(const std::vector<Rect>& found, std::vector<Rect>* areas) {
+  auto joins = [](const Rect& a, const Rect& b) {
+    return a.Contains(b) || b.Contains(a) ||
+           (a.r0 == b.r0 && a.r1 == b.r1 && int64_t{b.c0} <= int64_t{a.c1} + 1 && int64_t{a.c0} <= int64_t{b.c1} + 1) ||
+           (a.c0 == b.c0 && a.c1 == b.c1 && int64_t{b.r0} <= int64_t{a.r1} + 1 && int64_t{a.r0} <= int64_t{b.r1} + 1);
+  };
+  size_t work = 0;
+  std::vector<Rect> built;
+  for (size_t i = found.size(); i-- > 0;) {
+    Rect x = found[i];
+    size_t pos = built.size();
+    for (bool more = true; more;) {
+      more = false;
+      for (size_t j = 0; j < built.size(); ++j) {
+        if (!joins(built[j], x)) continue;
+        const Rect& o = built[j];
+        x = Rect{std::min(x.r0, o.r0), std::min(x.c0, o.c0), std::max(x.r1, o.r1), std::max(x.c1, o.c1)};
+        built.erase(built.begin() + static_cast<std::ptrdiff_t>(j));
+        pos = std::min(pos, j);
+        more = true;
+        break;
+      }
+      work += built.size() + 1;
+    }
+    if (work > 200000000) return false;
+    pos = std::min(pos, built.size());
+    built.insert(built.begin() + static_cast<std::ptrdiff_t>(pos), x);
+  }
+  areas->assign(built.rbegin(), built.rend());
+  return true;
+}
+
+}  // namespace
+
+// Ctrl+[, Ctrl+], with Shift, Go To Special and Range.Precedents / Dependents over any areas, as Excel 16 lists them
+// (measured 2026-12-22 over 22 sheets of random formulas and 265 selections, key_diff seed 18601): level by level; the
+// dependents of a level are those of all its cells together, a row at a time; the precedents are those of each area's
+// formulas in turn, a row at a time, every formula once
+std::vector<Rect> Document::TraceAreas(uint32_t sheet, const std::vector<Rect>& from, bool precedents, bool direct) {
+  std::vector<Rect> found;
+  const model::Sheet* s = S(sheet);
+  if (!s || !s->has_used) return found;
+  std::unordered_set<uint64_t> seen;
+  auto by_row = [](std::vector<core::CellPos>& cells) {
+    std::sort(cells.begin(), cells.end(), [](const core::CellPos& a, const core::CellPos& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
+  };
+  // an array formula (Ctrl+Shift+Enter) is one formula, kept at its first cell, and all of its cells
+  auto whole = [&](const core::CellPos& p) {
+    if (!s->spills->empty()) {
+      if (auto it = s->spills->find((uint64_t{p.row} << 16) | p.col); it != s->spills->end() && it->second.cse) return it->second.rect;
+    }
+    return Rect::Cell(p.row, p.col);
+  };
+  std::vector<Rect> level = from;
+  while (!level.empty() && seen.size() < kTraceLimit) {
+    std::vector<core::CellPos> cells;
+    if (precedents) {
+      std::vector<core::CellPos> area;
+      for (Rect cur : level) {
+        cur.r1 = std::min(cur.r1, s->used.r1);
+        cur.c1 = std::min(cur.c1, s->used.c1);
+        if (cur.r0 > cur.r1 || cur.c0 > cur.c1) continue;
+        area.clear();
+        // H3 of {=B2:B3*2} in H2:H3 has B2:B3 for precedents (Excel 16, measured 2026-12-12; finder f20-8)
+        for (const auto& [k, spr] : *s->spills) {
+          if (!spr.cse || !spr.rect.Intersects(cur) || cur.Contains(spr.rect.r0, spr.rect.c0)) continue;
+          if (seen.insert(core::CellKey(sheet, spr.rect.r0, spr.rect.c0)).second) area.push_back(core::CellPos{spr.rect.r0, spr.rect.c0});
+        }
+        ForEachCellInTiles(s->meta, cur, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t idx) {
+          if (t.formula[idx] && seen.insert(core::CellKey(sheet, r, c)).second) area.push_back(core::CellPos{r, c});
+        });
+        by_row(area);
+        cells.insert(cells.end(), area.begin(), area.end());
+      }
+      level.clear();
+      for (const core::CellPos& p : cells) {
+        ForEachPrecedent(sheet, p, [&](Rect r) {
+          if (r.r0 >= s->row_limit) return;                 // entirely past the sheet: nothing to select
+          if (r.r1 >= s->row_limit) r.r1 = core::kRowEnd;  // entire columns stay entire columns
+          level.push_back(r);
+        });
+      }
+      found.insert(found.end(), level.begin(), level.end());
+    } else {
+      for (const Rect& cur : level) {
+        deps_.QueryRect(sheet, cur, [&](uint64_t key) {
+          if (KeySheet(key) == sheet && seen.insert(key).second) cells.push_back(core::CellPos{KeyRow(key), KeyCol(key)});
+        });
+      }
+      by_row(cells);
+      level.clear();
+      for (const core::CellPos& p : cells) level.push_back(whole(p));
+      found.insert(found.end(), level.begin(), level.end());
+      if (std::vector<Rect> joined; JoinTraced(level, &joined)) level = std::move(joined);  // fewer questions of the index
+    }
+    if (direct) break;
+  }
+  std::vector<Rect> areas;
+  if (!JoinTraced(found, &areas)) {
+    areas = std::move(found);
+    core::TidyAreas(&areas);
+  }
+  return areas;
 }
 
 std::vector<Rect> Document::Dependents(uint32_t sheet, const Rect& range, bool direct) {

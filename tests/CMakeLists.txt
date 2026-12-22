@@ -43,6 +43,7 @@ add_executable(yc_unit_tests
   unit/test_document.cpp
   unit/test_io.cpp
   unit/test_rules.cpp
+  unit/test_measured_traces.cpp
   unit/test_names.cpp
   unit/test_i18n.cpp
   unit/test_parallel_calc.cpp

@@ -10645,15 +10645,11 @@ class Range:
         # unlocked cells too (measured 2026-11-29), as the ribbon's Trace buttons are grayed
         if _rq("protect.get", sheet=self._sheet)["on"]:
             raise ApplicationDefinedError("No cells were found.")
-        areas = []
-        for a in self._areas:
-            areas += [tuple(x) for x in _rq(method, sheet=self._sheet, rect=list(a), direct=direct) if tuple(x) not in areas]
+        # joined and in Excel's order (Document::TraceAreas)
+        areas = [tuple(x) for x in _rq(method, sheet=self._sheet, rects=[list(a) for a in self._areas], direct=direct)]
         if not areas:
             raise ApplicationDefinedError("No cells were found.")
-        # a set of cells, as Excel gives it: no area inside another, touching ones joined (=A1+B1 traces $A$1:$B$1)
-        inside = lambda a, b: b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]  # noqa: E731
-        areas = [a for i, a in enumerate(areas) if not any(j != i and inside(a, b) and (a != b or j < i) for j, b in enumerate(areas))]
-        return Range._from(self._sheet, _join_adjacent(areas))
+        return Range._from(self._sheet, areas)
 
     @property
     def Precedents(self):  # noqa: N802
@@ -13213,15 +13209,16 @@ class _Names:
         self._sheet = sheet_id
 
     @staticmethod
-    def _all():
-        return _rq("names.list") or []
+    def _all(name=None):
+        # one name asked for: its entries only (looked up in the list of every name, a script's 5,000 names took minutes)
+        return (_rq("names.list") if name is None else _rq("names.list", name=name, any_scope=True)) or []
 
     @staticmethod
     def _sorted(lst):
         return sorted(lst, key=lambda n: (n["name"].lower(), n["scope"]))
 
-    def _list(self):
-        lst = self._all()
+    def _list(self, name=None):
+        lst = self._all(name)
         if self._sheet is not None:
             lst = [n for n in lst if n["scope"] == self._sheet]
         return self._sorted(lst)
@@ -13229,7 +13226,7 @@ class _Names:
     def _find(self, key):
         key = str(key)
         sheet_name, local = _split_sheet(key)
-        lst = self._list()
+        lst = self._list(key if sheet_name is None else local)
         if sheet_name is not None:
             sid = Worksheets(sheet_name)._id
             hit = [n for n in lst if n["scope"] == sid and n["name"].lower() == local.lower()]

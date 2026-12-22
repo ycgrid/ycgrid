@@ -977,8 +977,14 @@ Rect AutoFilterExtent(const model::Sheet& s, const Rect& range) {
   }
   // the rows under it as far as its region goes: a value beside the list, in the column next to it or touching its corner,
   // takes its row in too (Excel 16, measured 2026-12-01: D7 and E8 under A1:C6 make it A1:C8)
+  // (a merged cell that holds something fills all its cells, as in CurrentRegion: C6:D9 merged with x beside A1:A6 takes
+  // rows 7:9 in; Excel 16, macro_diff seed 809)
+  std::vector<Rect> filled;
+  for (const Rect& m : *s.merges) {
+    if (m.r1 > r.r1 && m.r1 < s.row_limit - 1 && filled.size() < 1000 && !s.IsEmptyCell(m.r0, m.c0)) filled.push_back(m);
+  }
   auto holds = [&](const Rect& x) {
-    bool any = false;
+    bool any = std::any_of(filled.begin(), filled.end(), [&](const Rect& m) { return m.Intersects(x); });
     ForEachCellInTiles(s.values, x, [&](uint32_t, uint32_t, const model::ValueTile& t, uint32_t idx) { any = any || t.Occupied(idx); });
     return any;
   };

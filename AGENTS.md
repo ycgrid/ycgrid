@@ -1033,6 +1033,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Excel 16 gives B4,C3,A1:A4, since Excel takes the cells found from the last one back, each joining the first area it
   fits, which for one level happens to agree with "across, then down" (check_all 2026-12-20). A rule fitted to the
   direct key is measured with the Shift key over chains of levels.
+  And over one area or several: dependents came area by area where Excel lists each level's together, a row at a time, and
+  the object model joined them by a rule of its own (key_diff seed 18601). The keys, Go To Special and Range.Precedents share
+  `Document::TraceAreas` now, checked over 22 random sheets (`excel_measured_traces.inc`): a rule read off a dozen cases one
+  at a time was replaced in an hour by a model fitted to 265 random ones at once. Fit the order of a list that way first.
   So is what stops it: Ctrl+[ with a value active does nothing, and that rule had been given to Ctrl+Shift+[ too, which
   lists every level of the selection's formulas whatever is active (B2:E6 from a 1 in B2 over =A1+A2 in E6 selects
   A1:A2; key_diff seed 17401).
@@ -2200,6 +2204,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   reads the source again: it comes from the last refresh (`CachedPivotBands`). And a cache built over many records
   makes each distinct value's text once: formatting every record's value twice was most of a report over 500,000
   rows (finder f21-3).
+- What a definition changes is asked of the formulas (their table, each once), never of every cell that holds one: a name
+  defined looked at each formula cell of the workbook, 45 ms a name beside 2.4 million of them, and 5,000 names from a script
+  took five minutes (feature walk f37-44). And a lookup by name asks for that name (`names.list` with `name`), not the list.
 - A comparison a sort calls millions of times works on keys made once a line (`Document::Sort` lowers the texts
   first), never converting both sides at each call (two lowered copies a comparison: a million rows took 4 s); the
   keys keep `Evaluator::Compare`'s order, and a test compares the two on random lists.

@@ -949,11 +949,14 @@ class Document : public formula::SheetResolver {
   // formula auditing: precedents / dependents (like Range.Precedents, DirectPrecedents, Dependents, DirectDependents; same sheet only)
   std::vector<Rect> Precedents(uint32_t sheet, const Rect& range, bool direct);
   std::vector<Rect> Dependents(uint32_t sheet, const Rect& range, bool direct);
+  // the same from any areas, joined and in the order Excel selects them (Ctrl+[, Ctrl+], Range.Precedents...)
+  std::vector<Rect> TraceAreas(uint32_t sheet, const std::vector<Rect>& from, bool precedents, bool direct);
   // the cells on other sheets (or other workbooks) one cell's formula reads, and the formulas on other sheets that read
   // the cell: Trace Precedents / Dependents draw a dashed arrow to a sheet icon for them, as Excel does
   std::vector<std::pair<int32_t, Rect>> OtherSheetPrecedents(uint32_t sheet, uint32_t r, uint32_t c);
   std::vector<std::pair<int32_t, Rect>> OtherSheetDependents(uint32_t sheet, uint32_t r, uint32_t c);
   bool DeleteName(const std::string& name, int32_t scope = -1);
+  void ForEachPrecedent(uint32_t sheet, core::CellPos p, const std::function<void(Rect)>& add);  // one formula's, same sheet
   void MarkNameUsers(const std::vector<std::string>& changed);  // what uses these names (and names reading them) waits
 
   // ---- Data tools (document_data.cpp) ----
@@ -972,6 +975,7 @@ class Document : public formula::SheetResolver {
   void ShowOutlineLevel(uint32_t sheet, bool rows, int level);  // hides everything deeper than level
   // hides (true) or shows the lines given, a run of consecutive lines with one choice at a time
   void HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pair<int64_t, bool>>& lines);
+  int hide_marks_ = 0;  // 1: HideRows leaves the marking to HideLineRuns; 2: and hid or showed some
   // hiding or showing lines by hand collapses the groups it hides whole and opens those it shows part of (Excel 16,
   // measured 2026-12-02)
   void NoteOutlineHidden(uint32_t sheet, bool rows, uint32_t a, uint32_t b, bool hidden);

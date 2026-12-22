@@ -965,8 +965,11 @@ void Document::HideRows(uint32_t sheet, uint32_t r0, uint32_t r1, bool hidden) {
   if (hidden) TouchSizedRows(s, r0, r1);  // (a hidden row is used, as one of its own height)
   NoteOutlineHidden(sheet, true, r0, r1, hidden);
   const Rect band{r0, 0, r1, core::kMaxCols - 1};
-  // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay)
-  MarkRowsColsChanged(sheet, band);
+  // SUBTOTAL 101-111 depends on hidden rows: recalculate dependents (no cell was written: spills stay). Of many runs of
+  // rows at once: each asked every formula of a list of 300,000 rows, and the outline's level 2 over 900 groups took 6 s
+  // (HideLineRuns; feature walk f37-43)
+  if (hide_marks_) hide_marks_ = 2;
+  else MarkRowsColsChanged(sheet, band);
 }
 
 void Document::HideCols(uint32_t sheet, uint32_t c0, uint32_t c1, bool hidden) {

@@ -2846,3 +2846,55 @@ TEST_CASE("Charts of parts and steps by the hundred thousand are laid out in a m
     CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(2));
   }
 }
+
+TEST_CASE("The outline's level over thousands of groups beside a formula column takes a moment (feature walk f37-43)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 60000;
+  t.d.SetValues(sh, Rect{0, 0, n - 1, 0}, std::vector<yc::core::Value>(n, yc::core::Value::Number(1)));
+  std::string err;
+  t.d.SetFormula(sh, 0, 1, "A1*2", &err);
+  t.d.FillDown(sh, Rect{0, 1, n - 1, 1});
+  t.Set("D1", "=SUBTOTAL(109,A:A)");
+  t.d.Begin("Group");
+  for (uint32_t r = 0; r + 20 < n; r += 20) t.d.GroupOutline(sh, true, r, r + 17, true);
+  t.d.Commit();
+  t.d.Recalc();
+  const auto start = std::chrono::steady_clock::now();
+  t.d.Begin("Level 1");
+  t.d.ShowOutlineLevel(sh, true, 1);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.S(sh)->rows->IsHidden(0));
+  CHECK_FALSE(t.d.S(sh)->rows->IsHidden(19));
+  CHECK(t.N("D1") == 60000 - 2999 * 18);
+  t.d.Begin("Level 2");
+  t.d.ShowOutlineLevel(sh, true, 2);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("D1") == 60000);
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+}
+
+TEST_CASE("Defining a name costs little beside sheets full of formulas that use none (feature walk f37-44)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), n = 1000000;
+  std::string err;
+  t.d.SetFormula(sh, 0, 1, "A1*2", &err);
+  t.d.FillDown(sh, Rect{0, 1, n - 1, 1});
+  t.Set("D1", "=Rate+1");
+  t.Set("D2", "=Twice(4)");  // the name of a LAMBDA, as a function
+  t.Set("D3", "=Outer(4)");
+  t.d.Recalc();
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 1000; ++i) REQUIRE(t.d.DefineName(yc::model::NameDef{"px_" + std::to_string(i), "Sheet1!$A$1", -1}, &err));
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(1.5));
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Rate", "5", -1}, &err));
+  CHECK(t.N("D1") == 6);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*2)", -1}, &err));
+  CHECK(t.N("D2") == 8);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Outer", "=LAMBDA(x,Twice(x)+1)", -1}, &err));
+  CHECK(t.N("D3") == 9);
+  REQUIRE(t.d.DefineName(yc::model::NameDef{"Twice", "=LAMBDA(x,x*3)", -1}, &err));
+  CHECK(t.N("D2") == 12);
+  CHECK(t.N("D3") == 13);
+}

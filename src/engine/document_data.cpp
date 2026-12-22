@@ -1065,14 +1065,21 @@ int64_t Document::SummaryLine(uint32_t sheet, bool rows, int64_t a, int64_t b) c
 // consecutive lines given the same choice are hidden or shown in one call: a line at a time, the million rows of a
 // whole sheet's group took 8 s to show
 void Document::HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pair<int64_t, bool>>& lines) {
+  if (lines.empty()) return;
+  hide_marks_ = rows ? 1 : 0;  // what reads hidden rows is asked once, for all of them (HideRows)
+  uint32_t lo = UINT32_MAX, hi = 0;
   for (size_t k = 0; k < lines.size();) {
     size_t e = k;
     while (e + 1 < lines.size() && lines[e + 1].first == lines[e].first + 1 && lines[e + 1].second == lines[k].second) ++e;
     const auto a = static_cast<uint32_t>(lines[k].first), b = static_cast<uint32_t>(lines[e].first);
     if (rows) HideRows(sheet, a, b, lines[k].second);
     else HideCols(sheet, a, b, lines[k].second);
+    lo = std::min(lo, a), hi = std::max(hi, b);
     k = e + 1;
   }
+  const bool hid = hide_marks_ == 2;  // (none on a sheet that refuses it)
+  hide_marks_ = 0;
+  if (const Sheet* s = S(sheet); hid && s && lo < s->row_limit) MarkRowsColsChanged(sheet, Rect{lo, 0, std::min(hi, s->row_limit - 1), core::kMaxCols - 1});
 }
 
 bool Document::OutlineBlock(uint32_t sheet, bool rows, uint32_t index, int level, uint32_t* a, uint32_t* b) const {

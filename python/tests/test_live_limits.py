@@ -226,6 +226,20 @@ class LongListTest(unittest.TestCase):
         self.keys("k:c-Z|w:5")
         self.assertEqual(self.excel.Application.WorksheetFunction.CountIf(ws.Range("A:A"), "x"), 0)
 
+    def test_a_name_among_thousands_is_found_by_itself(self):
+        names = self.excel.ActiveWorkbook.Names
+        sheet = self.ws.Name
+        for i in range(2000):
+            names.Add(f"px_{i}", f"='{sheet}'!$A${i + 1}")
+        names.Add(f"'{sheet}'!px_7", f"='{sheet}'!$B$7")
+        start = time.perf_counter()
+        for i in range(300):
+            self.assertEqual(names(f"PX_{i + 100}").RefersTo.split("!")[1], f"$A${i + 101}")
+        self.assertLess(time.perf_counter() - start, 3)
+        self.assertEqual(names("px_7").RefersTo.split("!")[1], "$B$7")  # the active sheet's own first
+        self.assertEqual(self.ws.Names("px_7").RefersTo.split("!")[1], "$B$7")
+        self.assertNotIn("px_9999", names)
+
     def test_convert_to_number_changes_every_row(self):
         ws, n = self.ws, 150000
         ws.Range(f"M1:M{n}").Value = [["'" + str(i)] for i in range(n)]

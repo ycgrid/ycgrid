@@ -5051,8 +5051,9 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const bool one = p.Has("name");
     const std::string want = one ? formula::FoldCase(p.GetStr("name")) : std::string();
     const int64_t want_scope = p.GetInt("scope", -1);
+    const bool any_scope = p.GetBool("any_scope");  // Names("x"): the workbook's and every sheet's of that name
     auto wanted = [&](std::string_view name, int64_t scope) {
-      return !one || (scope == want_scope && name.size() == want.size() && formula::FoldCase(name) == want);
+      return !one || ((any_scope || scope == want_scope) && name.size() == want.size() && formula::FoldCase(name) == want);
     };
     return eng.Call([&](Document& d) {
       MV out = MV::Array();
@@ -5349,15 +5350,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
   }
   if (m == "range.precedents" || m == "range.dependents") {
-    const Rect req = RectOf(*p.Get("rect"));
+    const MV* req = p.Get("rects");
     const bool direct = p.GetBool("direct");
     const bool prec = m == "range.precedents";
     return eng.Call([&](Document& d) {
       MV out = MV::Array();
       const model::Sheet* s = d.S(sheet);
       if (!s) return out;
-      const Rect r = Clamp(*s, req);
-      for (const Rect& x : prec ? d.Precedents(sheet, r, direct) : d.Dependents(sheet, r, direct)) out.Push(rect4(x));
+      std::vector<Rect> from;
+      for (const MV& r : req->a) from.push_back(Clamp(*s, RectOf(r)));
+      for (const Rect& x : d.TraceAreas(sheet, from, prec, direct)) out.Push(rect4(x));
       return out;
     });
   }

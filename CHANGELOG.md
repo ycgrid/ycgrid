@@ -16,6 +16,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   before), and filtering or hiding rows calculates only what depends on hidden rows.
 - Deleting the rows a filter shows takes 1.2 s for a million rows, and Save As to `.xlsx` or `.csv` leaves the window live.
 - Formulas calculate over up to 20,000,000 cells at once (4,000,000 before).
+- Charts, Subtotal, the duplicates rule and the outline's level buttons keep up with a list of 300,000 rows, and
+  defining a name takes about a millisecond beside millions of formulas.
 
 ### Fixed
 - A formula of more than 256 terms was `#NUM!` and one of 1,500 ended YCGrid; a `LAMBDA` calling itself about 100 times
@@ -27,6 +29,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   first 10,000 areas, 100,000 rows or million cells of a selection, without a word.
 - `LARGE`, `SMALL`, `RANK`, `PERCENTILE`, `SUBTOTAL` and `AGGREGATE` over several ranges were `#VALUE!`.
 - A PivotTable without fields holds its place, 18 rows of 3 columns, as in Excel.
+- Ctrl+], Ctrl+[ and `Range.Dependents` / `Precedents` over several areas list the cells in Excel's order, and every one of
+  them (a chain stopped at 200,000 cells, the selection at 10,000 areas).
+- A table over part of a filtered list is refused where Excel refuses it, and a filter's list goes on past a merged cell
+  beside it.
 
 ## 0.17.0 (2026-12-21)
 
