@@ -107,7 +107,7 @@ class Run:
         self.step("copy, paste values", lambda: self.inp(f"g:D2:D{last}|k:c-C|g:G2|x:PasteValues|w:3|k:Escape"))
         self.step("fill down", lambda: self.inp(f"g:G2:G{last}|k:c-D"))
         self.step("fill a formula", lambda: self.inp(f"g:G2:G{last}|t:=D2+1|k:c-Enter"))
-        self.step("sort", lambda: self.inp("g:E3|x:SortAscending"))
+        self.step("sort", lambda: self.inp("g:E3|x:SortAscending"), limit=max(5, self.a.limit))
         self.step("insert a row", lambda: self.inp("g:20:20|k:c-S-Equal"))
         self.step("insert a column", lambda: self.inp("g:C:C|k:c-S-Equal"))
         self.step("delete a column", lambda: self.inp("g:C:C|k:c-Minus"))
@@ -158,6 +158,13 @@ class Run:
             self.step("filter", lambda: w.Range(f"A1:G{self.a.rows + 1}").AutoFilter(3, "Buy"), undo=False)
             self.edits(w, True)
             self.step("show all", lambda: w.Range(f"A1:G{self.a.rows + 1}").AutoFilter(3), undo=False)
+            print(" beside a count and a running total for each row", flush=True)
+            last = self.a.rows + 1
+            w.Range(f"M2:M{last}").Formula = f"=COUNTIFS($B$2:$B${last},B2)"
+            w.Range(f"N2:N{last}").Formula = "=SUM(D$2:D2)"
+            self.settle()
+            self.edits(w, False)
+            w.Range(f"M2:N{last}").ClearContents()
             print(" made from the list", flush=True)
             self.whole(w)
         except Exception as e:  # noqa: BLE001

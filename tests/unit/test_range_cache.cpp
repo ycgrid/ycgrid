@@ -5,6 +5,7 @@
 
 #include "core/parallel.h"
 #include "engine/document.h"
+#include "io/xlsx.h"
 
 #include <chrono>
 #include <random>
@@ -123,4 +124,12 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   CHECK(d.GetValue(sh, 3, 5).number() == 12);
   CHECK(d.GetValue(sh, 9, 6).number() == 0);
   CHECK(d.GetValue(sh, 9, 7).number() == 10.5);
+  // and its .xlsx opens as quickly: every cell read marked all the formulas read before it
+  const std::string bytes = yc::io::ExportXlsxBytes(d.wb());
+  yc::model::Workbook back;
+  std::string err;
+  const auto t2 = std::chrono::steady_clock::now();
+  REQUIRE(yc::io::ImportXlsxBytes(bytes, &back, &err, nullptr));
+  CHECK(Seconds(t2) < 8);
+  CHECK(back.sheets[0]->GetValue(3, 5).number() == 12);
 }

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +55,9 @@ struct DragField {
 // a PivotTable's source and report, read once per snapshot (slicers, menus and dialogs read them every frame)
 struct Cached {
   uint64_t version = ~0ull;
+  model::PivotTable def;                           // the PivotTable it was read for,
+  std::vector<std::shared_ptr<const void>> from;   // the tiles of its source then,
+  double built_at = 0, cost = 0;                   // when, and the seconds it took
   bool ok = false;
   std::string err;
   std::shared_ptr<const engine::PivotCache> cache;
@@ -308,18 +312,58 @@ const PivotTable* ActivePivot(AppState& s) {
   return nullptr;
 }
 
-// the source and report of a PivotTable as this snapshot has it (read again only when the workbook changed)
+// what a PivotTable reads, by the tiles that hold it: the same ones, the same source
+std::vector<std::shared_ptr<const void>> SourceTiles(const model::Workbook& wb, const PivotTable& p) {
+  std::vector<std::shared_ptr<const void>> out;
+  uint32_t sid = p.src_sheet;
+  core::Rect r = p.src;
+  if (!p.src_table.empty()) {
+    const model::Table* t = model::FindTable(wb, p.src_table, &sid);
+    if (!t) return out;
+    r = t->range;
+    if (t->totals) --r.r1;
+    out.push_back(wb.sheets[static_cast<size_t>(wb.IndexOfId(sid))]->tables.share());
+  }
+  const int i = wb.IndexOfId(sid);
+  if (i < 0) return out;
+  const model::Sheet& sh = *wb.sheets[static_cast<size_t>(i)];
+  const uint32_t bands = std::max(sh.values.RowTileCapacity(), sh.meta.RowTileCapacity());
+  for (uint32_t rt = r.r0 / model::kTileRows; rt <= r.r1 / model::kTileRows && rt < bands; ++rt) {
+    for (uint32_t ct = r.c0 / model::kTileCols; ct <= std::min(r.c1, core::kMaxCols - 1) / model::kTileCols; ++ct) {
+      out.push_back(sh.values.Share(rt, ct));
+      out.push_back(sh.meta.Share(rt, ct));
+    }
+  }
+  return out;
+}
+
+// the source and report of a PivotTable as this snapshot has it, read again when its source changed: a long one (300,000
+// rows take 0.4 s) at most a fifth of the time, or every price that ticks in the list stopped the window for as long
 const Cached& CacheFor(AppState& s, const PivotTable& p) {
   Cached& c = U().cached[p.id];
   const uint64_t v = s.snap ? s.snap->version : 0;
   if (c.version == v && c.cache) return c;
+  if (!s.snap) return c;
+  std::vector<std::shared_ptr<const void>> from = p.from_model ? std::vector<std::shared_ptr<const void>>{} : SourceTiles(s.snap->wb, p);
+  if (c.cache && c.def == p) {
+    if (!p.from_model && !from.empty() && c.from == from) {
+      c.version = v;
+      return c;
+    }
+    if (c.cost > 0.02 && ImGui::GetTime() - c.built_at < 5 * c.cost) return c;
+  }
+  const auto began = std::chrono::steady_clock::now();
   c = Cached{};
   c.version = v;
+  c.def = p;
+  c.from = std::move(from);
+  c.built_at = ImGui::GetTime();
   auto cache = std::make_shared<engine::PivotCache>();
   c.ok = engine::ReadPivotSource(s.snap->wb, p, cache.get(), &c.err);
   if (c.ok) c.rep = std::make_shared<engine::PivotReport>(engine::ComputePivot(p, *cache));
   else c.rep = std::make_shared<engine::PivotReport>();
   c.cache = std::move(cache);
+  c.cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
   return c;
 }
 

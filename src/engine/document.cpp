@@ -1123,6 +1123,12 @@ void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
   }
 }
 
+void Document::DeferMarks(bool on) {
+  deferred_marks_.on = on;
+  if (on) return;
+  for (const auto& [ds, dr] : std::exchange(deferred_marks_.rects, {})) MarkDependentsOf(ds, dr);
+}
+
 std::vector<CellChange> Document::TakeChanges() {
   if (!wb_.parameters->empty() && !changes_.empty()) AuditParameters(changes_);
   std::vector<CellChange> out;

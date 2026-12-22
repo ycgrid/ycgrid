@@ -1163,6 +1163,9 @@ class Document : public formula::SheetResolver {
   // the formulas set so far were read from a file, not typed: a circular reference that leaves them uncalculated keeps
   // the values they hold, where a formula just typed shows 0 (an importer calls it before its first Recalc)
   void LoadedNotEntered() { fresh_formulas_.clear(); }
+  // while a file is read, the readers of its cells are marked once at the end: 300,000 formulas =SUM(D$2:D2) made every
+  // cell read after them ask for all of them, and the file open for minutes
+  void DeferMarks(bool on);
   // a write with Application.EnableEvents = False: its recalculation happens now and reports no Worksheet_Calculate, as
   // in Excel (which calculates during the write). Only when nothing else was waiting to be calculated.
   void RecalcWithoutEvents();
