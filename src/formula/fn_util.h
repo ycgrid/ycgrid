@@ -135,7 +135,9 @@ bool SameText(std::string_view a, std::string_view low);  // Lower(a) == low: ho
 // the rows that meet the criteria, found through the column's index (RangeCache). ranges[i] goes with criteria[i]; values:
 // a range read at those rows (null: none). false: read the cells instead. fn(offset from the ranges' first row) stops
 // the walk with false
-bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn);
+// count (COUNTIFS, no values): set in place of the calls when the number of rows is known without walking them
+bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn,
+                 size_t* count = nullptr);
 
 // the arguments of SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS and MINIFS from `first` on
 struct IfsArgs {

@@ -149,7 +149,7 @@ EV FCountIfs(Evaluator& ev, const Node& call) {
   if (args.ranges.size() == 1) {
     if (const double beyond = CountBeyond(ev, args.ranges[0], args.criteria[0]); beyond >= 0) return Num(beyond);
   }
-  if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; })) return Num(static_cast<double>(n));
+  if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
   std::vector<char> ok;
   Value err;
   uint64_t past = 0;

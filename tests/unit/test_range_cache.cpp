@@ -45,6 +45,8 @@ const std::vector<std::string>& Formulas() {
       "=COUNTIF($A$1:$A$260,A#)", "=COUNTIF(A$1:A#,A#)", "=COUNTIF(A:A,A#)", "=COUNTIF($A$1:$A$260,\"<>\"&A#)", "=COUNTIF($A$1:$A$260,\">=\"&A#)",
       "=COUNTIF($B$1:$B$260,\">\"&B#)", "=COUNTIFS($B$1:$D$260,\"<=\"&B#)", "=COUNTIF($A$1:$A$260,\"<\"&ROW()/20)", "=COUNTIF(B:B,\">=0.3\")+ROW()",
       "=COUNTIFS($A$1:$A$260,A#,$C$1:$C$260,C#)", "=COUNTIFS(C$1:C#,C#,B$1:B#,\">0\")", "=COUNTIFS(A:A,A#,C:C,\"<>\"&C#)",
+      "=COUNTIFS($B$1:$B$260,\">=\"&B#-90,$B$1:$B$260,\"<=\"&B#)", "=SUMIFS($D$1:$D$260,$B$1:$B$260,\">\"&B#-90,$B$1:$B$260,\"<\"&B#+90)", "=COUNTIFS(B:B,\">\"&B#,C:C,C#)", "=COUNTIFS(B$1:B#,\"<=\"&B#,D$1:D#,\">-500\")",
+      "=SUMIF(B:B,\">\"&B#,D:D)", "=MAXIFS(D:D,B:B,\"<\"&B#)", "=AVERAGEIFS(B$1:B#,A$1:A#,\">=0.3\",B$1:B#,\"<\"&B#)", "=COUNTIFS(D:D,\"<\"&B#,D:D,\">\"&B#)",
       "=SUMIF($A$1:$A$260,A#,$B$1:$B$260)", "=SUMIF(C:C,C#,D:D)", "=SUMIF($C$1:$C$260,C#,$B$1)", "=SUMIF($B$1:$B$260,B#)",
       "=SUMIFS($B$1:$B$260,$C$1:$C$260,C#,$A$1:$A$260,A#)", "=SUMIFS(D$1:D#,C$1:C#,C#)", "=SUMIFS($B$1:$B$260,$C$1:$C$259,C#)",
       "=AVERAGEIF($C$1:$C$260,C#,$B$1:$B$260)", "=AVERAGEIFS($D$1:$D$260,$A$1:$A$260,A#)", "=MAXIFS($B$1:$B$260,$C$1:$C$260,C#)", "=MINIFS(B:B,C:C,C#,A:A,\"<>AAPL\")",

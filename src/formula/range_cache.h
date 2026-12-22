@@ -55,6 +55,13 @@ struct SortedNumbers {
   std::vector<double> v;
 };
 
+// the numbers of a column in order, each with its row (SUMIFS(..., Time, ">="&A2-0.01, Time, "<="&A2): a window of time)
+struct NumbersByRow {
+  NumbersByRow(EvalHost& host, int32_t sheet, uint32_t col);
+  std::vector<std::pair<double, uint32_t>> v;
+  uint32_t first = UINT32_MAX, last = 0;  // the rows they lie between
+};
+
 class RangeCache {
  public:
   static constexpr uint64_t kWorthIt = 128;  // cells: a shorter range is read as quickly
@@ -66,6 +73,7 @@ class RangeCache {
   const ColumnKeys* Keys(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
+  const NumbersByRow* ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   bool Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);  // no cell of these waits
   // a cell of these waits, and the formula calculated through `host` with them: whatever it makes of the rest is thrown
   // away (told to the host; no reading of 300,000 cells first)
@@ -111,6 +119,7 @@ class RangeCache {
   Shelf<ColumnKeys> keys_{1 << 26};
   Shelf<RunningSums> sums_{1 << 24};
   Shelf<SortedNumbers> sorted_{1 << 26};
+  Shelf<NumbersByRow> by_row_{1 << 26};
   Shelf<Waiting> waiting_{1};
   struct Answers {
     std::mutex mu;

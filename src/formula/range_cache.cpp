@@ -124,6 +124,14 @@ bool RangeCache::Worth(uint64_t hash, uint64_t cells, uint64_t enough) {
   return n > enough;
 }
 
+NumbersByRow::NumbersByRow(EvalHost& host, int32_t sheet, uint32_t col) {
+  host.ForEachCell(sheet, core::Rect{0, col, LastRow(host, sheet, 0, UINT32_MAX), col}, [&](uint32_t r, uint32_t, const Value& x) {
+    if (x.IsNumeric()) v.emplace_back(x.AsDouble(), r), first = std::min(first, r), last = r;
+    return true;
+  });
+  std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
 template <class T, class Make>
 const T* RangeCache::Get(Shelf<T>& shelf, const std::string& key, uint64_t reads, uint64_t cells, Make&& make) {
   Entry<T>* e = nullptr;
@@ -216,6 +224,12 @@ const SortedNumbers* RangeCache::Sorted(int32_t sheet, const core::Rect& rect) {
   const SortedNumbers* s =
       Get(sorted_, PlaceKey(sheet, rect.r0, rect.c0, rect.r1, rect.c1), cells, 2 * cells, [&] { return std::make_unique<SortedNumbers>(reader_, sheet, rect); });
   return s && s->usable ? s : nullptr;
+}
+
+const NumbersByRow* RangeCache::ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  if (!Settled(sheet, col, r0, r1)) return nullptr;
+  const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, cells = LastRow(reader_, sheet, 0, UINT32_MAX) + 1;
+  return Get(by_row_, PlaceKey(sheet, col), reads, cells, [&] { return std::make_unique<NumbersByRow>(reader_, sheet, col); });
 }
 
 bool RangeCache::Recall(const std::string& key, Value* out) {

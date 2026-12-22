@@ -129,6 +129,9 @@ class Run:
         self.step("a running count", lambda: setattr(w.Range(f"M2:M{last}"), "Formula", "=COUNTIF(B$2:B2,B2)"))
         self.step("a running total", lambda: setattr(w.Range(f"M2:M{last}"), "Formula", "=SUM(D$2:D2)"))
 
+        self.step("a window of dates", lambda: setattr(w.Range(f"M2:M{last}"), "Formula",
+                                                       f'=SUMIFS($D$2:$D${last},$A$2:$A${last},">="&A2,$A$2:$A${last},"<="&A2)'))
+
         def windows():   # the average, the place between the high and the low, the rank, of the last 200 rows
             w.Range(f"M201:M{last}").Formula = "=AVERAGE(E2:E201)"
             w.Range(f"N201:N{last}").Formula = "=(E201-MIN(E2:E201))/(MAX(E2:E201)-MIN(E2:E201))"
