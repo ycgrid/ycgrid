@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "io/xlsx.h"
 
+#include "core/utf8.h"
 #include "core/i18n.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
@@ -1520,10 +1521,13 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             }
           }
           if (v.IsString()) {
-            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + Esc(v.str()) + "</v></c>";
-            else if (auto ri = sh.rich->find((uint64_t{r} << 16) | c); ri != sh.rich->end() && ri->second.text == v.str())
+            // a cell of an Excel workbook holds 32,767 characters; YCGrid's holds more (Excel cuts a longer text a script
+            // writes there, measured, and repairs a file that has one)
+            const std::string_view text = core::Utf16First(v.str(), 32767);
+            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + Esc(std::string(text)) + "</v></c>";
+            else if (auto ri = sh.rich->find((uint64_t{r} << 16) | c); ri != sh.rich->end() && ri->second.text == text)
               cell += " t=\"s\"><v>" + std::to_string(shared_rich(ri->second, st)) + "</v></c>";
-            else cell += " t=\"s\"><v>" + std::to_string(shared(std::string(v.str()))) + "</v></c>";
+            else cell += " t=\"s\"><v>" + std::to_string(shared(std::string(text))) + "</v></c>";
           } else if (v.IsBool()) {
             cell += " t=\"b\">" + f + "<v>" + (v.boolean() ? "1" : "0") + "</v></c>";
           } else if (v.IsError()) {

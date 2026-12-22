@@ -159,7 +159,7 @@ void OpenSubtotal(AppState& s) {
     s.ShowMessage("YCGrid", TR("Subtotals can't be added to a table. Convert the table to a range first (Table Design > Convert to Range)."));
     return;
   }
-  Rect r = SelRect(s);
+  Rect r = SelRectOrCell(s);
   if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
   if (sh->has_used) r.r1 = std::min(r.r1, std::max(r.r0, sh->used.r1)), r.c1 = std::min(r.c1, std::max(r.c0, sh->used.c1));
   if (r.Rows() < 2) {
@@ -295,7 +295,7 @@ void OpenForecast(AppState& s) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.snap) return;
   ToolsUi& u = U();
-  Rect r = SelRect(s);
+  Rect r = SelRectOrCell(s);
   if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
   if (sh->has_used) r.r1 = std::min(r.r1, std::max(r.r0, sh->used.r1));
   // Excel takes the selection's two columns: the timeline (dates or numbers) and the values

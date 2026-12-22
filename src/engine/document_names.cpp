@@ -497,117 +497,120 @@ int Document::ApplyNames(uint32_t sheet, const Rect& area, const std::vector<std
     a.c1 = std::min(a.c1, s->used.c1);
   }
   std::vector<std::pair<core::CellPos, std::string>> out;
-  for (uint32_t r = a.r0; r <= a.r1 && r - a.r0 < 100000; ++r) {
-    for (uint32_t c = a.c0; c <= a.c1 && c - a.c0 < 16384; ++c) {
-      const formula::CompiledFormula* f = Formula(s->GetFormula(r, c));
-      if (!f) continue;
-      formula::Node root = f->root;
-      bool changed = false;
-      const core::CellPos origin{r, c};
-      std::function<void(formula::Node&)> walk = [&](formula::Node& n) {
-        if (n.kind == formula::NK::Ref && !n.ref.bad && !n.ref.spill && n.ref.sheet2 < 0) {
-          formula::ResolvedRef rr;
-          if (formula::ResolveRef(n.ref, origin, &rr)) {
-            const uint32_t rs = rr.sheet < 0 ? sheet : static_cast<uint32_t>(rr.sheet);
-            const bool absolute = n.ref.r0.abs && n.ref.c0.abs && (!n.ref.is_range || (n.ref.r1.abs && n.ref.c1.abs));
+  std::vector<core::CellPos> cells;
+  ForEachCellInTiles(s->meta, a, [&](uint32_t r, uint32_t c, const model::MetaTile& t, uint32_t i) {
+    if (t.formula[i]) cells.push_back(core::CellPos{r, c});
+  });
+  std::sort(cells.begin(), cells.end(), [](const core::CellPos& x, const core::CellPos& y) { return x.row != y.row ? x.row < y.row : x.col < y.col; });
+  for (const auto& [r, c] : cells) {
+    const formula::CompiledFormula* f = Formula(s->GetFormula(r, c));
+    if (!f) continue;
+    formula::Node root = f->root;
+    bool changed = false;
+    const core::CellPos origin{r, c};
+    std::function<void(formula::Node&)> walk = [&](formula::Node& n) {
+      if (n.kind == formula::NK::Ref && !n.ref.bad && !n.ref.spill && n.ref.sheet2 < 0) {
+        formula::ResolvedRef rr;
+        if (formula::ResolveRef(n.ref, origin, &rr)) {
+          const uint32_t rs = rr.sheet < 0 ? sheet : static_cast<uint32_t>(rr.sheet);
+          const bool absolute = n.ref.r0.abs && n.ref.c0.abs && (!n.ref.is_range || (n.ref.r1.abs && n.ref.c1.abs));
+          for (const Target& t : targets) {
+            if (t.sheet != rs || !(t.rect == rr.rect) || (!ignore_relative && !absolute)) continue;
+            formula::Node name;
+            name.kind = formula::NK::Name;
+            name.str = t.name;
+            n = std::move(name);
+            changed = true;
+            return;
+          }
+          // a range whose first or last cell has a name of its own: that end is named (Excel 16, measured:
+          // =SUM(B2:C3) with Rate =$B$2 becomes =SUM(Rate:C3)), each end by its own $ when relative ones are kept
+          if (n.ref.is_range && !n.ref.whole_rows && !n.ref.whole_cols) {
+            const bool abs0 = n.ref.r0.abs && n.ref.c0.abs, abs1 = n.ref.r1.abs && n.ref.c1.abs;
+            const Target* first = nullptr;
+            const Target* last = nullptr;
             for (const Target& t : targets) {
-              if (t.sheet != rs || !(t.rect == rr.rect) || (!ignore_relative && !absolute)) continue;
-              formula::Node name;
-              name.kind = formula::NK::Name;
-              name.str = t.name;
-              n = std::move(name);
+              if (t.sheet != rs || !t.rect.IsCell()) continue;
+              if (!first && t.rect.r0 == rr.rect.r0 && t.rect.c0 == rr.rect.c0 && (ignore_relative || abs0)) first = &t;
+              if (!last && t.rect.r0 == rr.rect.r1 && t.rect.c0 == rr.rect.c1 && (ignore_relative || abs1)) last = &t;
+            }
+            if (first || last) {
+              auto end_node = [&](const Target* t, bool second) {
+                formula::Node x;
+                if (t) {
+                  x.kind = formula::NK::Name;
+                  x.str = t->name;
+                  return x;
+                }
+                x = n;
+                x.ref.is_range = false;
+                if (second) {
+                  x.ref.r0 = n.ref.r1;
+                  x.ref.c0 = n.ref.c1;
+                }
+                x.ref.r1 = x.ref.r0;
+                x.ref.c1 = x.ref.c0;
+                return x;
+              };
+              formula::Node repl;
+              repl.kind = formula::NK::Binary;
+              repl.op = ':';
+              repl.kids.push_back(end_node(first, false));
+              repl.kids.push_back(end_node(last, true));
+              n = std::move(repl);
               changed = true;
               return;
             }
-            // a range whose first or last cell has a name of its own: that end is named (Excel 16, measured:
-            // =SUM(B2:C3) with Rate =$B$2 becomes =SUM(Rate:C3)), each end by its own $ when relative ones are kept
-            if (n.ref.is_range && !n.ref.whole_rows && !n.ref.whole_cols) {
-              const bool abs0 = n.ref.r0.abs && n.ref.c0.abs, abs1 = n.ref.r1.abs && n.ref.c1.abs;
-              const Target* first = nullptr;
-              const Target* last = nullptr;
-              for (const Target& t : targets) {
-                if (t.sheet != rs || !t.rect.IsCell()) continue;
-                if (!first && t.rect.r0 == rr.rect.r0 && t.rect.c0 == rr.rect.c0 && (ignore_relative || abs0)) first = &t;
-                if (!last && t.rect.r0 == rr.rect.r1 && t.rect.c0 == rr.rect.c1 && (ignore_relative || abs1)) last = &t;
-              }
-              if (first || last) {
-                auto end_node = [&](const Target* t, bool second) {
-                  formula::Node x;
-                  if (t) {
-                    x.kind = formula::NK::Name;
-                    x.str = t->name;
-                    return x;
-                  }
-                  x = n;
-                  x.ref.is_range = false;
-                  if (second) {
-                    x.ref.r0 = n.ref.r1;
-                    x.ref.c0 = n.ref.c1;
-                  }
-                  x.ref.r1 = x.ref.r0;
-                  x.ref.c1 = x.ref.c0;
-                  return x;
-                };
-                formula::Node repl;
+          }
+          // Use row and column names: one cell no name covers exactly, where a name of a row of cells crosses a
+          // name of a column of cells: "RowName ColumnName" (Excel's intersection operator); the name of the
+          // formula's own column (or row) is left out with Omit column (row) name, and the other one is then read
+          // in the formula's column (row) by implicit intersection (@)
+          if (o.use_row_column && rr.rect.IsCell() && (ignore_relative || absolute)) {
+            const Target* row_name = nullptr;
+            const Target* col_name = nullptr;
+            const uint32_t cr = rr.rect.r0, cc = rr.rect.c0;
+            for (const Target& t : targets) {
+              if (t.sheet != rs || t.rect.IsCell() || !t.rect.Contains(cr, cc)) continue;
+              if (!row_name && t.rect.r0 == t.rect.r1) row_name = &t;
+              if (!col_name && t.rect.c0 == t.rect.c1) col_name = &t;
+            }
+            if (row_name && col_name && row_name != col_name) {
+              const bool same_sheet = rs == sheet;
+              const bool omit_col = o.omit_column && same_sheet && origin.col == cc;
+              const bool omit_row = o.omit_row && same_sheet && origin.row == cr;
+              auto name_node = [](const std::string& nm) {
+                formula::Node x;
+                x.kind = formula::NK::Name;
+                x.str = nm;
+                return x;
+              };
+              formula::Node repl;
+              if (omit_col && omit_row) {
+                // the formula's own cell: nothing to name
+              } else if (omit_col || omit_row) {
+                repl.kind = formula::NK::Unary;
+                repl.op = '@';
+                repl.kids.push_back(name_node(omit_col ? row_name->name : col_name->name));
+              } else {
                 repl.kind = formula::NK::Binary;
-                repl.op = ':';
-                repl.kids.push_back(end_node(first, false));
-                repl.kids.push_back(end_node(last, true));
+                repl.op = ' ';
+                repl.kids.push_back(name_node(o.row_first ? row_name->name : col_name->name));
+                repl.kids.push_back(name_node(o.row_first ? col_name->name : row_name->name));
+              }
+              if (!(omit_col && omit_row)) {
                 n = std::move(repl);
                 changed = true;
                 return;
               }
             }
-            // Use row and column names: one cell no name covers exactly, where a name of a row of cells crosses a
-            // name of a column of cells: "RowName ColumnName" (Excel's intersection operator); the name of the
-            // formula's own column (or row) is left out with Omit column (row) name, and the other one is then read
-            // in the formula's column (row) by implicit intersection (@)
-            if (o.use_row_column && rr.rect.IsCell() && (ignore_relative || absolute)) {
-              const Target* row_name = nullptr;
-              const Target* col_name = nullptr;
-              const uint32_t cr = rr.rect.r0, cc = rr.rect.c0;
-              for (const Target& t : targets) {
-                if (t.sheet != rs || t.rect.IsCell() || !t.rect.Contains(cr, cc)) continue;
-                if (!row_name && t.rect.r0 == t.rect.r1) row_name = &t;
-                if (!col_name && t.rect.c0 == t.rect.c1) col_name = &t;
-              }
-              if (row_name && col_name && row_name != col_name) {
-                const bool same_sheet = rs == sheet;
-                const bool omit_col = o.omit_column && same_sheet && origin.col == cc;
-                const bool omit_row = o.omit_row && same_sheet && origin.row == cr;
-                auto name_node = [](const std::string& nm) {
-                  formula::Node x;
-                  x.kind = formula::NK::Name;
-                  x.str = nm;
-                  return x;
-                };
-                formula::Node repl;
-                if (omit_col && omit_row) {
-                  // the formula's own cell: nothing to name
-                } else if (omit_col || omit_row) {
-                  repl.kind = formula::NK::Unary;
-                  repl.op = '@';
-                  repl.kids.push_back(name_node(omit_col ? row_name->name : col_name->name));
-                } else {
-                  repl.kind = formula::NK::Binary;
-                  repl.op = ' ';
-                  repl.kids.push_back(name_node(o.row_first ? row_name->name : col_name->name));
-                  repl.kids.push_back(name_node(o.row_first ? col_name->name : row_name->name));
-                }
-                if (!(omit_col && omit_row)) {
-                  n = std::move(repl);
-                  changed = true;
-                  return;
-                }
-              }
-            }
           }
         }
-        for (formula::Node& k : n.kids) walk(k);
-      };
-      walk(root);
-      if (changed) out.emplace_back(origin, formula::ToA1(root, origin, this));  // SetFormula takes it without "="
-    }
+      }
+      for (formula::Node& k : n.kids) walk(k);
+    };
+    walk(root);
+    if (changed) out.emplace_back(origin, formula::ToA1(root, origin, this));  // SetFormula takes it without "="
   }
   int done = 0;
   for (const auto& [p, text] : out) done += SetFormula(sheet, p.row, p.col, text) ? 1 : 0;

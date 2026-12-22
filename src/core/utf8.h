@@ -39,6 +39,19 @@ inline std::string_view Utf8First(std::string_view s, size_t max_chars) {
   return s;
 }
 
+// the longest prefix of s of at most max_units UTF-16 units (Excel's characters: one past U+FFFF is two)
+inline std::string_view Utf16First(std::string_view s, size_t max_units) {
+  if (s.size() <= max_units) return s;
+  size_t units = 0;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const unsigned char b = static_cast<unsigned char>(s[i]);
+    if (!Utf8Lead(b)) continue;
+    units += b >= 0xF0 ? 2 : 1;
+    if (units > max_units) return s.substr(0, i);
+  }
+  return s;
+}
+
 // a caret in s: clamped to it and on a character's first byte (a caret kept from an older text fell inside a Chinese
 // character, and text typed there made the entry invalid UTF-8: chaos seed 8851)
 inline int Utf8Caret(std::string_view s, int pos) {

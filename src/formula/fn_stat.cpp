@@ -329,31 +329,32 @@ EV LargeSmall(Evaluator& ev, const Node& call, bool large) {
   // largest); 0.5 and 10.5 of ten values are #NUM! in both
   if (!(kf >= 1 && kf <= static_cast<double>(v.size()))) return Er(Err::Num);
   const size_t k = static_cast<size_t>(large ? std::ceil(kf) : std::floor(kf));
-  std::sort(v.begin(), v.end());
-  return Num(large ? v[v.size() - k] : v[k - 1]);
+  const size_t at = large ? v.size() - k : k - 1;
+  std::nth_element(v.begin(), v.begin() + static_cast<ptrdiff_t>(at), v.end());
+  return Num(v[at]);
 }
 EV FLarge(Evaluator& ev, const Node& call) { return LargeSmall(ev, call, true); }
 EV FSmall(Evaluator& ev, const Node& call) { return LargeSmall(ev, call, false); }
 
 EV RankImpl(Evaluator& ev, const Node& call, bool avg) {
   YC_NUM(x, 0);
-  std::vector<double> v;
+  size_t more = 0, less = 0, equal = 0;  // counted as they are read: a column of ranks reads the list at each row
   Value err;  // an error among the numbers is the answer (RANK(1, A1:A10) with #N/A in A10 is #N/A: Excel 16, measured)
   ev.ForEachValue(ev.Eval(call.kids[1]), [&](const Value& y) {
     if (y.IsError()) {
       err = y;
       return false;
     }
-    if (y.IsNumeric()) v.push_back(y.AsDouble());
+    if (!y.IsNumeric()) return true;
+    const double d = y.AsDouble();
+    if (d == x) ++equal;
+    else if (d > x) ++more;
+    else ++less;
     return true;
   });
   if (err.IsError()) return EV::S(err);
   YC_NUM_OPT(order, 2, 0);
-  size_t better = 0, equal = 0;
-  for (double y : v) {
-    if (y == x) ++equal;
-    else if (order == 0 ? y > x : y < x) ++better;
-  }
+  const size_t better = order == 0 ? more : less;
   if (!equal) return Er(Err::NA);
   if (avg) return Num(static_cast<double>(better) + (static_cast<double>(equal) + 1) / 2.0);
   return Num(static_cast<double>(better + 1));

@@ -3,6 +3,7 @@
 #include "engine/document.h"
 #include "engine/external.h"
 #include "engine/navigate.h"
+#include "engine/result_format.h"
 #include "core/i18n.h"
 
 #include "core/parallel.h"
@@ -20,6 +21,10 @@
 #include <thread>
 #include <cmath>
 #include <exception>
+
+namespace yc::formula::fn {
+size_t Utf16Length(std::string_view s);  // fn_text.cpp
+}
 
 namespace yc::engine {
 
@@ -92,7 +97,7 @@ class CalcHost final : public formula::EvalHost {
     // a cell of a circular reference (or one that reads it) that this calculation doesn't calculate: its readers aren't
     // calculated either (Excel)
     uint64_t ca = k;
-    if (!stale && !d_.cycle_block_.empty() && (d_.cycle_block_.count(k) || d_.CycleSpillAt(static_cast<uint32_t>(sheet), r, c, &ca))) {
+    if (!stale && !d_.cycle_block_.empty() && (d_.cycle_block_.count(k) || d_.KeptBlockedAt(k) || d_.CycleSpillAt(static_cast<uint32_t>(sheet), r, c, &ca))) {
       if (cycle_as_unset) return Unset();
       // (a cell of a circular array waits for its anchor)
       if (!parallel_) throw formula::NeedCell{static_cast<int32_t>(KeySheet(ca)), KeyRow(ca), KeyCol(ca)};
@@ -176,7 +181,7 @@ class CalcHost final : public formula::EvalHost {
       const uint32_t sid = static_cast<uint32_t>(sheet);
       ForEachValueRowMajor(*s, rect, [&](uint32_t rr, uint32_t cc, const Value& v) {
         uint64_t a;
-        const bool blocked = d_.cycle_block_.count(Key(sid, rr, cc)) || d_.CycleSpillAt(sid, rr, cc, &a);
+        const bool blocked = d_.cycle_block_.count(Key(sid, rr, cc)) || d_.KeptBlockedAt(Key(sid, rr, cc)) || d_.CycleSpillAt(sid, rr, cc, &a);
         return fn(rr, cc, blocked ? Unset() : v);
       });
       return;
@@ -195,7 +200,7 @@ class CalcHost final : public formula::EvalHost {
         if (live.Contains(rr, cc)) {
           const uint64_t k = Key(sid, rr, cc);
           uint64_t a = k;
-          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) ||
+          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) || d_.KeptBlockedAt(k) ||
               (!d_.pending_spills_.empty() && d_.PendingSpillAt(sid, rr, cc, &a)) || d_.CycleSpillAt(sid, rr, cc, &a)) {
             at = a;  // (a spilled cell waits for its anchor)
             stop_r = rr, stop_c = cc;
@@ -613,6 +618,9 @@ const Document::RefInfo& Document::RefInfoOf(uint32_t id, const formula::Compile
     RefInfo ri;
     formula::CollectRefSpecs(f->root, &ri.refs);
     ri.table = f->key.find("T'") != std::string::npos;
+    // (a name may stand for either)
+    ri.hidden_rows = (f->flags & model::FormulaDef::kDynamicRef) || f->key.find("SUBTOTAL(") != std::string::npos ||
+                     f->key.find("AGGREGATE(") != std::string::npos;
     info = ref_info_.emplace(id, std::move(ri)).first;
   }
   last_ref_id_ = id;
@@ -1061,7 +1069,14 @@ void Document::MarkRowsColsChanged(uint32_t sheet, const Rect& band) {
   ++input_seq_;
   if (!in_tables_) tables_dirty_ = true;
   changes_.push_back(CellChange{sheet, band, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
-  MarkDependentsOf(sheet, band);
+  // no value changed: only what asks which rows are hidden is calculated again. Marked with every formula reading the
+  // list, a filter clicked on a million rows calculated each SUMIFS and SORTBY over it again (feature walk f37-28)
+  deps_.QueryRect(sheet, band, [&](uint64_t k) {
+    const Sheet* s = S(KeySheet(k));
+    const uint32_t id = s ? s->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    const formula::CompiledFormula* f = Formula(id);
+    if (f && RefInfoOf(id, f).hidden_rows) AddPending(k);
+  });
   wb_.dirty = true;
 }
 
@@ -1112,6 +1127,17 @@ void Document::SetRowLimit(uint32_t sheet, uint32_t rows) {
 }
 
 // ---- Cell contents ----
+
+namespace {
+// more characters than a formula holds (its = counted)
+bool FormulaTooLong(std::string_view text, uint8_t src, std::string* error) {
+  if (text.size() < 8192 || !PolicyFor(src).limits_text) return false;
+  if (!text.empty() && text[0] == '=') text.remove_prefix(1);
+  if (formula::fn::Utf16Length(text) + 1 <= 8192) return false;
+  if (error) *error = TR("The formula is too long: a formula holds 8,192 characters at most.");
+  return true;
+}
+}  // namespace
 
 bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text, std::string* error, uint8_t src, bool r1c1) {
   // an entry over an array of one cell entered with Ctrl+Shift+Enter replaces the array: =A1:A2 typed over {=A1:A2*2}
@@ -1214,6 +1240,11 @@ bool Document::SetInput(uint32_t sheet, uint32_t r, uint32_t c, std::string_view
         break;
       }
     }
+  }
+  // (one too long to be a formula, before anything grows for it)
+  if (text.size() >= 8192 && (text[0] == '=' || (PolicyFor(src).sign_formulas && formula::LooksLikeFormula(text))) &&
+      FormulaTooLong(text, src, error)) {
+    return false;
   }
   // ...but a formula that is refused changes nothing, as in Excel: F2, 9, Enter on =SUM(B2:B6) under a table grew
   // the table over it, its range followed to =SUM(B2:B7), a circular reference, and left an Undo step (basics
@@ -1420,111 +1451,6 @@ namespace {
 
 const formula::Node& RootCall(const formula::Node& n) { return n.kind == formula::NK::Paren && !n.kids.empty() ? RootCall(n.kids[0]) : n; }
 
-// the date format Excel gives a typed date (and a date function's result in a General cell)
-std::string DateFormatCode(bool with_time) {
-  static const std::string date = formula::ParseInput("2024/1/5").format;
-  const std::string d = date.empty() ? std::string("yyyy/m/d") : date;
-  return with_time ? d + " h:mm" : d;
-}
-
-// The number format Excel gives a formula's result when it is entered into a General cell (measured against Excel
-// 16): a reference passes its cell's format on (a range its first cell's), and so do + and -, unary signs and these
-// functions' first formatted argument; constants and General cells pass nothing on; anything else (* / ^ & %, the
-// other functions) gives General, and so do two dates added or subtracted (=A2-A1 counts days). Date and time
-// functions, the depreciation and payment functions and RATE / IRR / MIRR give their own formats.
-struct ResultFormat {
-  enum Kind : uint8_t { None, General, Code } kind = None;
-  std::string code;
-};
-
-ResultFormat CombineFormats(ResultFormat a, ResultFormat b) {
-  if (a.kind == ResultFormat::General || b.kind == ResultFormat::General) return {ResultFormat::General, {}};
-  if (a.kind == ResultFormat::None) return b;
-  if (b.kind == ResultFormat::None) return a;
-  if (formula::FormatShowsDate(a.code) && formula::FormatShowsDate(b.code)) return {ResultFormat::General, {}};
-  return a;
-}
-
-// (struct_at: the first cell a table reference names, false when it names none)
-using StructCellFn = std::function<bool(const formula::Node&, int32_t*, uint32_t*, uint32_t*)>;
-
-ResultFormat InferResultFormat(const formula::Node& n, core::CellPos at,
-                               const std::function<std::string(int32_t, uint32_t, uint32_t)>& format_at, const StructCellFn& struct_at,
-                               bool typed) {
-  using formula::NK;
-  switch (n.kind) {
-    case NK::Paren:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at, typed);
-    case NK::Num:
-    case NK::Str:
-    case NK::Bool:
-    case NK::Err:
-    case NK::Missing:
-    case NK::Name:
-      return {};
-    case NK::Ref: {
-      formula::ResolvedRef ref;
-      if (n.ref.bad || n.ref.sheet2 >= 0 || !formula::ResolveRef(n.ref, at, &ref)) return {};
-      std::string code = format_at(ref.sheet, ref.rect.r0, ref.rect.c0);
-      if (code.empty() || code == "General") return {};
-      return {ResultFormat::Code, std::move(code)};
-    }
-    case NK::StructRef: {
-      // a table reference passes its first cell's format on, as a cell reference does (Excel 16, measured by keys
-      // 2026-12-15, key_diff seed 11701: =Table1[[#Headers],[12.50%]] pointed at in A2 shows 0.00% as the header)
-      int32_t sh = -1;
-      uint32_t rr = 0, cc = 0;
-      if (!struct_at || !struct_at(n, &sh, &rr, &cc)) return {};
-      std::string code = format_at(sh, rr, cc);
-      if (code.empty() || code == "General") return {};
-      return {ResultFormat::Code, std::move(code)};
-    }
-    case NK::Unary:
-      return n.kids.empty() ? ResultFormat{} : InferResultFormat(n.kids[0], at, format_at, struct_at, typed);
-    case NK::Binary:
-      // typed, & passes on the format its operands share, each a reference, a function that passes one on or another &
-      // (Excel 16, measured by keys 2026-12-19, key_diff seed 16001: over A1:C1 in 0%, =A1&B1, =(A1&B1), =A1&B1&C1,
-      // =SUM(A1)&B1 are 0%; =A1&B1&D1 with D1 General, =A1&"x", =-A1&B1 and =A1&B1+0 are General; Range.Formula's
-      // =A1&B1 is General whatever its references show)
-      if (n.op == '&' && typed && n.kids.size() == 2) {
-        std::function<ResultFormat(const formula::Node&)> operand = [&](const formula::Node& k) -> ResultFormat {
-          if (k.kind == NK::Paren && !k.kids.empty()) return operand(k.kids[0]);
-          if (k.kind == NK::Ref || k.kind == NK::StructRef || k.kind == NK::Func || (k.kind == NK::Binary && k.op == '&')) {
-            ResultFormat f = InferResultFormat(k, at, format_at, struct_at, typed);
-            if (f.kind == ResultFormat::Code) return f;
-          }
-          return {ResultFormat::General, {}};
-        };
-        const ResultFormat a = operand(n.kids[0]), b = operand(n.kids[1]);
-        if (a.kind == ResultFormat::Code && b.kind == ResultFormat::Code && a.code == b.code) return a;
-        return {ResultFormat::General, {}};
-      }
-      if ((n.op == '+' || n.op == '-') && n.kids.size() == 2)
-        return CombineFormats(InferResultFormat(n.kids[0], at, format_at, struct_at, typed), InferResultFormat(n.kids[1], at, format_at, struct_at, typed));
-      return {ResultFormat::General, {}};
-    case NK::Func: {
-      static const std::set<std::string> kPass = {"SUM",   "AVERAGE",   "MIN", "MAX",   "MEDIAN", "ROUND",
-                                                  "ROUNDUP", "ROUNDDOWN", "INT", "TRUNC", "MOD"};
-      static const std::set<std::string> kMoney = {"PMT", "PV", "FV", "NPV", "IPMT", "PPMT", "SLN", "DDB", "SYD", "DB"};
-      if (kPass.count(n.str)) {
-        ResultFormat r;
-        for (const formula::Node& k : n.kids) r = CombineFormats(r, InferResultFormat(k, at, format_at, struct_at, typed));
-        return r;
-      }
-      if (kMoney.count(n.str)) return {ResultFormat::Code, "$#,##0.00_);[Red]($#,##0.00)"};
-      if (n.str == "RATE" || n.str == "IRR" || n.str == "MIRR") return {ResultFormat::Code, "0%"};
-      if (n.str == "DATE" || n.str == "TODAY") return {ResultFormat::Code, DateFormatCode(false)};
-      if (n.str == "NOW") return {ResultFormat::Code, DateFormatCode(true)};
-      if (n.str == "TIME") return {ResultFormat::Code, "h:mm AM/PM"};
-      // any other function gives no format of its own and takes none away: =A2+NETWORKDAYS(A2,A13) shows A2's date,
-      // =LEN(B2)+C2 C2's currency (Excel 16, measured 2026-12-12, finder f18-1; General wiped the reference's format out)
-      return {};
-    }
-    default:
-      return {ResultFormat::General, {}};
-  }
-}
-
 }  // namespace
 
 bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text, std::string* error, uint8_t src, bool r1c1) {
@@ -1536,6 +1462,7 @@ bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_vi
     const Rect cell = Rect::Cell(r, c);
     if (Refuse(sheet, &cell)) return false;
   }
+  if (FormulaTooLong(text, src, error)) return false;
   formula::ParseResult pr = formula::Parse(text, core::CellPos{r, c}, this, r1c1);
   if (!pr.ok) {
     if (error) *error = pr.error;
@@ -1547,23 +1474,11 @@ bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_vi
   // like Excel: a formula typed into a cell without a number format, or written there by a macro, shows its result
   // in the format its references or its function give it (=A1+1 as A1, =SUM(B:B) as B1, =TODAY() as a date); a
   // file's cell keeps the format the file gave it (a General formula over formatted cells stays General)
+  const uint32_t id = InternFormula(std::move(pr.root));
   std::string auto_format;
   if (PolicyFor(src).infer_format && !wb_.styles->Get(s->GetStyle(r, c)).numfmt) {
-    const ResultFormat rf = InferResultFormat(pr.root, core::CellPos{r, c}, [&](int32_t ref_sheet, uint32_t rr, uint32_t cc) {
-      const Sheet* rs = S(ref_sheet < 0 ? sheet : static_cast<uint32_t>(ref_sheet));
-      if (!rs) return std::string();
-      const uint32_t id = wb_.styles->Get(rs->GetStyle(rr, cc)).numfmt;
-      return id ? std::string(wb_.styles->Str(id)) : std::string();
-    }, [&](const formula::Node& sn, int32_t* out_sheet, uint32_t* out_r, uint32_t* out_c) {
-      uint32_t ts = sheet;
-      Rect tr;
-      if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
-      *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
-      return true;
-    }, PolicyFor(src).concat_format);
-    if (rf.kind == ResultFormat::Code) auto_format = rf.code;
+    auto_format = InferFormat(sheet, r, c, *Formula(id), PolicyFor(src).typed_format, text.size() < 2000);
   }
-  const uint32_t id = InternFormula(std::move(pr.root));
   s = M(sheet);
   s->SetFormula(r, c, id);
   if (!auto_format.empty() && !wb_.styles->Get(s->GetStyle(r, c)).numfmt) {
@@ -1579,22 +1494,43 @@ bool Document::SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_vi
   return true;
 }
 
-std::string Document::InferredFormat(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text) {
-  formula::ParseResult pr = formula::Parse(text, core::CellPos{r, c}, this);
-  if (!pr.ok) return std::string();
-  const ResultFormat rf = InferResultFormat(pr.root, core::CellPos{r, c}, [&](int32_t ref_sheet, uint32_t rr, uint32_t cc) {
+std::string Document::InferFormat(uint32_t sheet, uint32_t r, uint32_t c, const formula::CompiledFormula& f, bool typed, bool with_value) {
+  FormatSources from;
+  from.format_at = [&](int32_t ref_sheet, uint32_t rr, uint32_t cc) {
     const Sheet* rs = S(ref_sheet < 0 ? sheet : static_cast<uint32_t>(ref_sheet));
     if (!rs) return std::string();
     const uint32_t id = wb_.styles->Get(rs->GetStyle(rr, cc)).numfmt;
     return id ? std::string(wb_.styles->Str(id)) : std::string();
-  }, [&](const formula::Node& sn, int32_t* out_sheet, uint32_t* out_r, uint32_t* out_c) {
+  };
+  from.struct_at = [&](const formula::Node& sn, int32_t* out_sheet, uint32_t* out_r, uint32_t* out_c) {
     uint32_t ts = sheet;
     Rect tr;
     if (ResolveStructRef(sheet, sn, core::CellPos{r, c}, &ts, &tr) != 0) return false;
     *out_sheet = static_cast<int32_t>(ts), *out_r = tr.r0, *out_c = tr.c0;
     return true;
-  }, false);  // (Python's: Range.Formula's & gives General)
-  return rf.kind == ResultFormat::Code ? rf.code : std::string();
+  };
+  // (no Python function is called, and no stream opened, to choose a format)
+  if (with_value && !(f.flags & (model::FormulaDef::kUdf | model::FormulaDef::kStream))) {
+    from.value = [&](const formula::Node& n) -> std::optional<double> {
+      try {
+        formula::Evaluator ev(*host_, static_cast<int32_t>(sheet), core::CellPos{r, c});
+        const Value v = ev.ToScalar(ev.Eval(n));
+        if (v.IsPending()) return std::nullopt;
+        return v.IsNumeric() ? v.AsDouble() : v.IsEmpty() ? 0.0 : std::nan("");
+      } catch (const formula::NeedCell&) {
+        return std::nullopt;
+      }
+    };
+  }
+  return InferResultFormat(f.root, core::CellPos{r, c}, from, typed);
+}
+
+std::string Document::InferredFormat(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text) {
+  formula::ParseResult pr = formula::Parse(text, core::CellPos{r, c}, this);
+  if (!pr.ok) return std::string();
+  formula::CompiledFormula f;
+  f.root = std::move(pr.root);
+  return InferFormat(sheet, r, c, f, false, false);  // Python's (Range.Formula)
 }
 
 bool Document::SetArrayFormula(uint32_t sheet, const Rect& rect, std::string_view text, std::string* error, uint8_t src, bool r1c1) {
@@ -1607,6 +1543,7 @@ bool Document::SetArrayFormula(uint32_t sheet, const Rect& rect, std::string_vie
     if (error) *error = TR("The selection is too large for an array formula (at most 20,000,000 cells).");
     return false;
   }
+  if (FormulaTooLong(text, src, error)) return false;
   formula::ParseResult pr = formula::Parse(text, core::CellPos{rect.r0, rect.c0}, this, r1c1);
   if (!pr.ok) {
     if (error) *error = pr.error;
@@ -1672,7 +1609,7 @@ void Document::ClearContents(uint32_t sheet, const Rect& rect, uint8_t src) {
     if (const Sheet* ps = S(sheet); ps && !ps->pivots->empty()) {
       std::vector<uint32_t> whole;
       for (const auto& p : *ps->pivots) {
-        if (p.has_output && rect.Contains(p.output)) whole.push_back(p.id);
+        if (rect.Contains(PivotArea(p))) whole.push_back(p.id);
       }
       for (const uint32_t id : whole) DeletePivot(sheet, id, true);
     }
@@ -2160,6 +2097,7 @@ void Document::Recalc() {
   const auto t0 = std::chrono::steady_clock::now();
   stats_ = CalcStats{};
   settle_tries_ = 0;
+  settle_work_ = 0;
   meet_budget_ = kMeetBudget;
   interrupted_ = false;
   // Workbook.ForceFullCalculation: every calculation calculates every formula
@@ -2182,6 +2120,7 @@ void Document::Recalc() {
   stats_.circular = static_cast<uint32_t>(circular_cells.size());
   if (pending_.empty()) {
     cycle_block_.clear();
+    cycle_kept_block_.clear();
     fresh_formulas_.clear();
     restored_formulas_.clear();
     restored_version_.reset();
@@ -2190,7 +2129,7 @@ void Document::Recalc() {
     return;
   }
   spills_changed_ = false;
-  if (calc_threads != 1 && pending_.size() >= kParallelMin && core::WorkerCount() > 1) RecalcWaves();
+  if (calc_threads != 1 && pending_.size() >= 2 && core::WorkerCount() > 1) RecalcWaves();
   EvaluatePendingSerial();
   if (StopRequested()) {
     // interrupted (CalculationInterruptKey, CheckAbort): the cells not calculated stay pending, nothing half done is
@@ -2209,6 +2148,7 @@ void Document::Recalc() {
     in_progress_.clear();
     cycle_break_.clear();
     cycle_block_.clear();
+    cycle_kept_block_.clear();
     new_pending_.clear();
     stats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return;
@@ -2255,6 +2195,7 @@ void Document::Recalc() {
   in_progress_.clear();
   cycle_break_.clear();
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   new_pending_.clear();
   fresh_formulas_.clear();
   restored_formulas_.clear();
@@ -2319,6 +2260,7 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
     cycles_checked_seq_ = input_seq_;
   }
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   // nothing to calculate: nothing reads the block (Recalc returns at once and clears it). Rebuilt anyway, a million
   // circular cells cost a million inserts at every recalculation, edits elsewhere and Python's requests alike
   // (basics seq444742: Ctrl+D of =G1+1 down the column took 10 s where Excel 16 takes 2)
@@ -2329,9 +2271,18 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
   // again meets the cycle itself (or no longer reads it)
   if (iterate || circular_cells.empty()) {
     cycle_readers_.clear();
+    cycle_kept_values_.clear();
   } else {
     std::erase_if(cycle_readers_, [&](uint64_t k) { return IsPending(k) || !has_formula(k); });
     for (uint64_t k : cycle_readers_) cycle_block_.insert(k);
+    // an array value kept for a cycle, while its array isn't calculated again (calculated, it keeps it again or not)
+    std::erase_if(cycle_kept_values_, [&](const std::pair<uint64_t, uint64_t>& p) {
+      if (IsPending(p.second) || !has_formula(p.second)) return true;
+      const Sheet* ks = S(KeySheet(p.second));
+      const model::SpillRange* sp = ks ? ks->SpillOf(KeyRow(p.second), KeyCol(p.second)) : nullptr;
+      return !sp || !sp->cse || !sp->rect.Contains(KeyRow(p.first), KeyCol(p.first));
+    });
+    for (const auto& p : cycle_kept_values_) cycle_kept_block_.insert(p.first);
   }
 }
 
@@ -2630,10 +2581,15 @@ void Document::ResolveCycles() {
         host_->cycle_as_unset = false;
         if (!ok) continue;
         const uint64_t width = at.Cols();
+        std::vector<std::pair<uint64_t, uint64_t>> kept_here;
         auto zero_unset = [&](Value& x, uint64_t i, uint64_t j) {
           if (!(x.IsError() && x.error() == core::Err::Blocked)) return;
           const uint64_t idx = i * width + j;
-          x = !is_fresh && i < at.Rows() && j < width && idx < before.size() ? before[static_cast<size_t>(idx)] : Value::Number(0);
+          const bool kept = !is_fresh && i < at.Rows() && j < width && idx < before.size();
+          x = kept ? before[static_cast<size_t>(idx)] : Value::Number(0);
+          if (kept && kept_here.size() < 4096) {
+            kept_here.emplace_back(Key(KeySheet(k), at.r0 + static_cast<uint32_t>(i), at.c0 + static_cast<uint32_t>(j)), k);
+          }
         };
         zero_unset(v, 0, 0);
         if (arr) {
@@ -2648,6 +2604,7 @@ void Document::ResolveCycles() {
         StoreResult(k, std::move(v), std::move(arr));
         ErasePending(k);
         if (!member) settled_keys.insert(k);
+        if (!member && cycle_kept_values_.size() < 4096) cycle_kept_values_.insert(cycle_kept_values_.end(), kept_here.begin(), kept_here.end());
       }
     }
     const bool settled = !settled_keys.empty();
@@ -2718,24 +2675,24 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const bool probe = !(tf && (tf->flags & model::FormulaDef::kVolatile));  // (UnsetProbe)
   // each round calculates all of it and settles a value at least: the rounds are bounded by the work they take, not the
   // array's size, as most settle in one round ({=A1:A2*2} over row 2, 16,384 cells, showed 0 as a cycle past a cap of
-  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932)
-  constexpr uint64_t kMaxCells = 1'000'000, kMaxWork = 64'000'000;
-  if (t.Count() > kMaxCells) return false;
+  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932). Any array entered is settled (20,000,000 cells at
+  // most, SetArrayFormula's own limit), with room for a few rounds over it: {=A1:A2*2} over A2:A1048575 settles in two,
+  // and past a cap of a million cells it showed 0 throughout where Excel 16 shows 0, 0 and #N/A (key_diff seed 18001)
+  constexpr uint64_t kMaxCells = 20'000'000;
+  if (t.Count() > kMaxCells || settle_work_ >= kMaxSettleWork) return false;
+  // (few rounds past a million cells: one that is a circular reference is tried at every calculation, and 32 rounds over a
+  // whole column took 12 s each time, doc_fuzz --wide --more seed 24027280108)
+  const uint64_t kMaxWork = t.Count() > 1'000'000 ? 8 * t.Count() : 64'000'000;
   uint64_t work = 0;
+  settle_work_ += 2 * t.Count();  // (its cells set aside and put back, whatever comes of it)
   const uint32_t rows = static_cast<uint32_t>(t.Rows()), cols = static_cast<uint32_t>(t.Cols());
   // its cells read as a value nothing calculates to until each is settled: a value of it that reads one of them
   // waits, and one that reads itself (or another that waits for it) never settles
   const Value unset = Value::Error(core::Err::Blocked);
-  std::vector<Value> before(static_cast<size_t>(t.Count()));
-  for (uint32_t i = 0; i < rows; ++i) {
-    for (uint32_t j = 0; j < cols; ++j) before[size_t{i} * cols + j] = s->GetValue(t.r0 + i, t.c0 + j);
-  }
-  auto put_back = [&] {
-    Sheet* ms = M(sheet);
-    for (uint32_t i = 0; i < rows; ++i) {
-      for (uint32_t j = 0; j < cols; ++j) ms->SetValue(t.r0 + i, t.c0 + j, before[size_t{i} * cols + j]);
-    }
-  };
+  // the sheet's values as they are, put back whole: written back cell by cell, every calculation left the version it was
+  // tried in tiles of its own, 8 GB over a few dozen steps
+  const auto before = s->values;
+  auto put_back = [&] { M(sheet)->values = before; };
   // a value of the result where UpdateSpill puts it (one row or column repeats, the rest is #N/A, empty is 0)
   auto value_at = [&](const Value& v, const formula::Array* arr, uint32_t i, uint32_t j) -> Value {
     if (!arr) return v;
@@ -2785,6 +2742,7 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   std::shared_ptr<formula::Array> arr2;
   while (ok && left > 0) {
     work += 2 * t.Count();
+    settle_work_ += 2 * t.Count();
     if (work > kMaxWork || !evaluate(&v, &arr)) {
       ok = false;
       break;
@@ -3190,6 +3148,11 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     return false;
   }
   for (Arr& a : list) {
+    // a value kept for a circular reference found before is read as a reader of it (cycle_kept_values_)
+    const uint32_t cols = static_cast<uint32_t>(a.rect.Cols());
+    for (size_t n = 0; n < a.kept.size() && cycle_kept_values_.size() < 4096; ++n) {
+      if (a.kept[n]) cycle_kept_values_.emplace_back(Key(a.sheet, a.rect.r0 + static_cast<uint32_t>(n / cols), a.rect.c0 + static_cast<uint32_t>(n % cols)), a.key);
+    }
     StoreResult(a.key, std::move(a.v), std::move(a.arr));
     ErasePending(a.key);
     std::erase(new_pending_, a.key);
@@ -3273,6 +3236,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   in_progress_.clear();
   cycle_break_.clear();
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   cycle_aborted_.clear();
   cycle_members_.clear();
   cycle_member_ends_.clear();
@@ -3325,6 +3289,12 @@ bool Document::CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* an
 
 bool Document::CycleBlockedIn(uint32_t sheet, const Rect& rect, uint64_t* first) const {
   if (cycle_block_.empty()) return false;
+  for (const uint64_t k : cycle_kept_block_) {  // (an array value kept for a cycle: a few)
+    if (KeySheet(k) == sheet && rect.Contains(KeyRow(k), KeyCol(k))) {
+      *first = k;
+      return true;
+    }
+  }
   // the smaller side is walked: the cells of the range, or the blocked cells. An array's cells are blocked with its
   // anchor: =SUM(D2:D5) over part of a circular {=C2:D3+1} was calculated from its zeros, where Excel 16 keeps the
   // value it shows, as for a cell of any cycle (measured: cyc_array_ cases)
@@ -3572,7 +3542,42 @@ void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array
   if (!again && !fresh_formulas_.empty()) fresh_formulas_.erase(key);
 }
 
+uint64_t Document::CellsRead(const std::vector<uint64_t>& cells, uint64_t enough) {
+  uint64_t n = 0;
+  uint32_t rows = 0;  // of the largest table, for a formula that names one
+  for (const uint64_t k : cells) {
+    const Sheet* s = S(KeySheet(k));
+    const uint32_t id = s ? s->GetFormula(KeyRow(k), KeyCol(k)) : 0;
+    const formula::CompiledFormula* f = Formula(id);
+    if (!f) continue;
+    const RefInfo& info = RefInfoOf(id, f);
+    for (const auto& spec : info.refs) {
+      formula::ResolvedRef ref;
+      if (spec.lost_sheet || !formula::ResolveRef(spec, core::CellPos{KeyRow(k), KeyCol(k)}, &ref)) continue;
+      const Sheet* rs = ref.sheet < 0 ? s : S(static_cast<uint32_t>(ref.sheet));
+      if (!rs) continue;
+      const Rect used = rs->used;
+      if (ref.rect.r0 > used.r1 || ref.rect.c0 > used.c1) continue;
+      n += (uint64_t{std::min(ref.rect.r1, used.r1)} - ref.rect.r0 + 1) * (uint64_t{std::min(ref.rect.c1, used.c1)} - ref.rect.c0 + 1);
+    }
+    if (info.table) {
+      if (rows == 0) {
+        rows = 1;
+        for (const auto& sh : wb_.sheets) {
+          for (const model::Table& t : *sh->tables) rows = std::max(rows, static_cast<uint32_t>(t.range.Rows()));
+        }
+      }
+      n += rows;
+    }
+    if (n >= enough) return n;
+  }
+  return n;
+}
+
 void Document::RecalcWaves() {
+  // a few formulas are worth the threads when each reads a long list: 300 COUNTIFS over a million rows took 24 s one
+  // after the other (feature walk f37-27)
+  if (pending_.size() < kParallelMin && CellsRead(std::vector<uint64_t>(pending_.begin(), pending_.end()), kParallelCells) < kParallelCells) return;
   // the worker threads only read the model: finish the lazy rebuilds (row / column index) first
   wb_.FinalizeForSnapshot();
   std::vector<uint64_t> cand;
@@ -3590,12 +3595,15 @@ void Document::RecalcWaves() {
   std::vector<uint8_t> state;
   std::vector<uint64_t> next;
   std::vector<std::vector<std::pair<int32_t, Rect>>> reads;  // per formula reading through names (SetDynamicDeps)
-  while (cand.size() >= kParallelMin && !StopRequested()) {
+  while (cand.size() >= 2 && !StopRequested()) {
+    // (thousands of cheap formulas go in chunks, a few that read a lot one at a time)
+    const bool heavy = cand.size() < 16 * kParallelMin && CellsRead(cand, kParallelCells) >= kParallelCells;
+    if (cand.size() < kParallelMin && !heavy) break;
     out.assign(cand.size(), Value());
     state.assign(cand.size(), kBlocked);
     reads.assign(cand.size(), {});
     const auto t_eval = std::chrono::steady_clock::now();
-    core::ParallelFor(cand.size(), 64, [&](size_t b, size_t e) {
+    core::ParallelFor(cand.size(), heavy ? 1 : 64, [&](size_t b, size_t e) {
       CalcHost host(*this, true);
       for (size_t i = b; i < e; ++i) {
         const uint64_t k = cand[i];

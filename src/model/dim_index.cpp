@@ -202,6 +202,32 @@ void DimIndex::Remove(int64_t at, int64_t count) {
   dirty_ = true;
 }
 
+void DimIndex::RemoveRuns(const std::vector<std::pair<int64_t, int64_t>>& runs) {
+  // the entries are in order, as the runs are: one walk along both (a Remove a run copied every entry each time, and the
+  // rows a filter shows of a long list are thousands of runs among as many hidden rows)
+  auto walk = [&](const auto& items, auto index_of, auto keep) {
+    size_t k = 0;
+    int64_t gone = 0;  // lines deleted before the entry
+    for (const auto& x : items) {
+      const int64_t i = index_of(x);
+      while (k < runs.size() && runs[k].second < i) gone += runs[k].second - runs[k].first + 1, ++k;
+      if (k < runs.size() && i >= runs[k].first) continue;
+      keep(x, i - gone);
+    }
+  };
+  const std::vector<Entry> was = Entries();
+  std::vector<Entry> now;
+  now.reserve(was.size());
+  walk(was, [](const Entry& e) { return e.index; }, [&](const Entry& e, int64_t i) { now.push_back({i, e.size, e.saved}); });
+  std::map<int64_t, uint8_t> levels;
+  walk(levels_, [](const auto& e) { return e.first; }, [&](const auto& e, int64_t i) { levels.emplace_hint(levels.end(), i, e.second); });
+  std::set<int64_t> collapsed;
+  walk(collapsed_, [](int64_t i) { return i; }, [&](int64_t, int64_t i) { collapsed.emplace_hint(collapsed.end(), i); });
+  Load(default_, now);
+  LoadLevels(std::move(levels));
+  collapsed_ = std::move(collapsed);
+}
+
 std::vector<DimIndex::Entry> DimIndex::Entries() const {
   std::vector<Entry> out;
   out.reserve(idx_.size() - stale_);

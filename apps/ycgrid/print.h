@@ -40,8 +40,8 @@ struct PrintRequest {
 
 inline constexpr wchar_t kPdfPrinter[] = L"Microsoft Print to PDF";
 
-// selection: print only that range of each sheet; ignore_area: print the used range even when a print area is set
-std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const core::Rect* selection = nullptr,
+// selection: print only those cells of each sheet, each area on pages of its own; ignore_area: print the used range even when a print area is set
+std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const std::vector<core::Rect>& selection = {},
                                           bool ignore_area = false);
 // File > Print > Print Selected Chart: one page with the chart (an empty list when it isn't there)
 std::vector<PrintSheetJob> BuildChartJob(const engine::Snapshot& snap, uint32_t sheet, int chart);

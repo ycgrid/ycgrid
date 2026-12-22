@@ -10,6 +10,7 @@ add_library(yc_core STATIC
   core/parallel.cpp
   core/paths.cpp
   core/py_source.cpp
+  core/stack.cpp
 )
 target_include_directories(yc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
@@ -94,6 +95,7 @@ add_library(yc_engine STATIC
   engine/document_pivot.cpp
   engine/document_rules.cpp
   engine/document_names.cpp
+  engine/result_format.cpp
   engine/document_trace.cpp
   engine/error_check.cpp
   engine/navigate.cpp

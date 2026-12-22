@@ -81,6 +81,7 @@ bool IsCsv(const std::wstring& path) {
 // at a time; the frame loop finishes it, and anything that replaces the workbook or exits waits for it first.
 struct BackgroundSave {
   YcgSave plan;
+  std::function<bool(bool ok, const std::string& err)> finish;  // a copy (.xlsx, .csv): what is said once it is written
   std::thread th;
   std::atomic<bool> done{false};
   bool ok = false;
@@ -522,7 +523,30 @@ void FinishBackgroundSave(AppState& s, bool wait) {
   }
   std::unique_ptr<BackgroundSave> b = std::move(g_bg_save);
   b->th.join();
-  FinishYcgSave(s, b->plan, b->ok, b->err);
+  if (b->finish) b->finish(b->ok, b->err);
+  else FinishYcgSave(s, b->plan, b->ok, b->err);
+}
+
+// writes a copy, on a thread of its own when a person asked for it: a million rows as .xlsx took 4.5 s and as .csv 2.5 s,
+// the window and its live data standing still (feature walk f37-37)
+static bool WriteCopy(AppState& s, bool background, const std::wstring& path, std::function<bool(std::string*)> write,
+                      std::function<bool(bool, const std::string&)> finish) {
+  if (!background) {
+    std::string err;
+    const bool ok = write(&err);
+    return finish(ok, err);
+  }
+  auto b = std::make_unique<BackgroundSave>();
+  b->finish = std::move(finish);
+  BackgroundSave* job = b.get();
+  b->th = std::thread([job, write = std::move(write)] {
+    job->ok = write(&job->err);
+    job->done.store(true);
+  });
+  g_bg_save = std::move(b);
+  s.SetStatus(TR("Saving ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + "...");
+  ui::RequestRedrawIn(0.05);
+  return true;
 }
 
 bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background) {
@@ -539,36 +563,40 @@ bool SaveWorkbookTo(AppState& s, std::wstring path, int filter, bool background)
   std::error_code dir_ec;
   std::filesystem::create_directories(std::filesystem::path(path).parent_path(), dir_ec);
   if (io::IsXlsxPath(path) || filter == 3) {
-    std::string err;
     if (!io::IsXlsxPath(path)) path += L".xlsx";
     s.engine->Sync();
     s.snap = s.engine->Current();
-    if (!io::ExportXlsx(s.snap->wb, path, &err)) {
-      s.ShowError("YCGrid", TR("Can't save the Excel workbook: ") + err);
-      FireAfterSave(s, false);
-      return false;
-    }
-    FireAfterSave(s, true);
-    // what the copy doesn't hold is said every time (ADR 0004); a person's Save As was asked first (SaveAsExcelChecked)
-    std::string left_out;
-    for (const std::string& l : io::XlsxExportSkipped(s.snap->wb).Lines()) left_out += (left_out.empty() ? "" : ", ") + l;
-    if (s.python && !s.python->NoProject()) left_out += (left_out.empty() ? "" : ", ") + std::string(TR("the Python project"));
-    if (left_out.empty()) s.SetStatus(TR("Saved a copy as an Excel workbook"), 8.0);
-    else s.SetStatus(TR("Saved a copy as an Excel workbook; not written (they stay in the .ycg): ") + left_out, 8.0);
-    return true;
+    return WriteCopy(s, background, path, [snap = s.snap, path](std::string* err) { return io::ExportXlsx(snap->wb, path, err); },
+                     [&s, snap = s.snap](bool ok, const std::string& err) {
+      if (!ok) {
+        s.ShowError("YCGrid", TR("Can't save the Excel workbook: ") + err);
+        FireAfterSave(s, false);
+        return false;
+      }
+      FireAfterSave(s, true);
+      // what the copy doesn't hold is said every time (ADR 0004); a person's Save As was asked first (SaveAsExcelChecked)
+      std::string left_out;
+      for (const std::string& l : io::XlsxExportSkipped(snap->wb).Lines()) left_out += (left_out.empty() ? "" : ", ") + l;
+      if (s.python && !s.python->NoProject()) left_out += (left_out.empty() ? "" : ", ") + std::string(TR("the Python project"));
+      if (left_out.empty()) s.SetStatus(TR("Saved a copy as an Excel workbook"), 8.0);
+      else s.SetStatus(TR("Saved a copy as an Excel workbook; not written (they stay in the .ycg): ") + left_out, 8.0);
+      return true;
+    });
   }
   if (IsCsv(path) || filter == 2) {
-    std::string err;
     s.engine->Sync();  // include the edit just committed and Python's latest writes
     s.snap = s.engine->Current();
-    if (!io::ExportCsv(*s.snap, s.focus_sheet, path, &err)) {
-      s.ShowError("YCGrid", TR("Can't save CSV: ") + err);
-      FireAfterSave(s, false);
-      return false;
-    }
-    FireAfterSave(s, true);
-    s.SetStatus(TR("Saved the current sheet as CSV (values only, no formulas or formatting)"), 8.0);
-    return true;
+    return WriteCopy(s, background, path, [snap = s.snap, sheet = s.focus_sheet, path](std::string* err) { return io::ExportCsv(*snap, sheet, path, err); },
+                     [&s](bool ok, const std::string& err) {
+      if (!ok) {
+        s.ShowError("YCGrid", TR("Can't save CSV: ") + err);
+        FireAfterSave(s, false);
+        return false;
+      }
+      FireAfterSave(s, true);
+      s.SetStatus(TR("Saved the current sheet as CSV (values only, no formulas or formatting)"), 8.0);
+      return true;
+    });
   }
   if (background) {
     auto b = std::make_unique<BackgroundSave>();

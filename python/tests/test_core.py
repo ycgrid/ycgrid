@@ -1167,12 +1167,87 @@ class PrintRequestTest(RequestShapeTest):
         self.assertEqual(p["sheets"], [2])
         self.assertEqual(path, p["path"])
         excel.Range._from(2, [(0, 0, 9, 3)]).ExportAsFixedFormat(excel.xlTypePDF, "r.pdf")
-        self.assertEqual(self.sent[-1][1]["area"], [0, 0, 9, 3])
+        self.assertEqual(self.sent[-1][1]["areas"], [[0, 0, 9, 3]])
+        excel.Range._from(2, [(0, 0, 9, 3), (12, 0, 13, 1)]).PrintOut(ActivePrinter="P")
+        self.assertEqual(self.sent[-1][0], "print.out")
+        self.assertEqual(self.sent[-1][1]["areas"], [[0, 0, 9, 3], [12, 0, 13, 1]])
         with self.assertRaises(excel.UnsupportedError):
             ws.ExportAsFixedFormat(excel.xlTypeXPS, "x")
 
     def test_workbook_properties(self):
         self.assertTrue(hasattr(excel.Workbook(), "CustomDocumentProperties"))
+
+
+class ManyAreasTest(unittest.TestCase):
+    """The areas of a filtered list's visible cells are thousands: what goes through them finds partners by rows, with the
+    result of looking at every pair (feature walk f37-22)."""
+
+    @staticmethod
+    def areas(rnd, n, rows, cols):
+        out = []
+        for _ in range(n):
+            r, c = rnd.randrange(rows), rnd.randrange(cols)
+            out.append((r, c, r + rnd.choice((0, 0, 1, 2, 9)), c + rnd.choice((0, 0, 1, 3))))
+        return out
+
+    def test_union_is_the_one_every_area_looked_through_gives(self):
+        import random
+
+        rnd = random.Random(5)
+        for case in range(300):
+            areas = self.areas(rnd, rnd.randrange(1, 30), 700 if case % 3 == 0 else 14, 8)
+            want = []
+            for b in areas:
+                while True:
+                    for i in range(len(want) - 1, -1, -1):
+                        u = excel._union_of(want[i], b)
+                        if u:
+                            b = u
+                            del want[i]
+                            break
+                    else:
+                        want.append(b)
+                        break
+            got = excel._UnionAreas()
+            for a in areas:
+                got.add(a)
+            self.assertEqual(got.list(), want, areas)
+
+    def test_pairs_whose_rows_meet_in_the_order_of_every_pair(self):
+        import random
+
+        rnd = random.Random(6)
+        for _ in range(200):
+            xs, ys = self.areas(rnd, rnd.randrange(1, 20), 60, 5), self.areas(rnd, rnd.randrange(1, 20), 60, 5)
+            want = [(a, b) for a in xs for b in ys if a[0] <= b[2] and b[0] <= a[2]]
+            self.assertEqual(list(excel._meeting_pairs(xs, ys)), want)
+
+    def test_pieces_one_under_the_other_are_joined(self):
+        self.assertEqual(excel._join_under([(0, 0, 1, 0), (2, 0, 3, 0), (4, 1, 4, 1), (4, 0, 4, 0)]), [(0, 0, 4, 0), (4, 1, 4, 1)])
+        self.assertEqual(excel._join_under([(3, 0, 3, 0), (1, 0, 2, 0), (5, 0, 5, 0)]), [(1, 0, 3, 0), (5, 0, 5, 0)])
+
+    def test_several_areas_are_one_argument_of_a_function(self):
+        self.assertEqual(excel._literal(3), "3")
+        r = excel.Range._from(1, [(0, 0, 1, 0), (4, 0, 4, 0)])
+        orig = excel._rq
+        excel._rq = lambda m, **k: {"sheets": [{"id": 1, "name": "S", "visible": True}]}
+        try:
+            text = excel._literal(r)
+        finally:
+            excel._rq = orig
+        self.assertTrue(text.startswith("(") and text.endswith(")") and text.count(",") == 1, text)
+
+    def test_large_unions_take_a_moment(self):
+        import time
+
+        runs = [(r, 0, r + 1, 2) for r in range(1, 300000, 7)]
+        t = time.time()
+        u = excel._UnionAreas()
+        for a in runs + [(5, 4, 5, 4)]:
+            u.add(a)
+        self.assertEqual(len(u.list()), len(runs) + 1)
+        self.assertEqual(sum(1 for _ in excel._meeting_pairs(runs, [(0, 1, 1048575, 1)])), len(runs))
+        self.assertLess(time.time() - t, 10)
 
 
 class ControlRequestTest(RequestShapeTest):

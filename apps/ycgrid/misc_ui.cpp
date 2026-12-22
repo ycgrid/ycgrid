@@ -1673,7 +1673,7 @@ void DrawMiscDialogs(AppState& s) {
     } else if (gs_ok && s.FocusSheet()) {
       const model::Sheet& sh = *s.FocusSheet();
       auto& view = s.FocusView();
-      Rect within = SelRect(s);
+      Rect within = SelRectOrCell(s);
       // notes, conditional formats and validation can sit on empty cells, outside the used range: the whole sheet
       if (within.IsCell() && (m.gs_kind == 0 || m.gs_kind == 7 || m.gs_kind == 8)) {
         within = Rect{0, 0, sh.row_limit - 1, sh.col_limit - 1};
@@ -1764,7 +1764,6 @@ void DrawMiscDialogs(AppState& s) {
       } else if (areas.empty()) {
         s.ShowMessage("YCGrid", TR("No cells were found."));
       } else {
-        if (areas.size() > 10000) areas.resize(10000);
         render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
         render::EnsureVisible(sh, view, view.sel.act_r, view.sel.act_c);
       }

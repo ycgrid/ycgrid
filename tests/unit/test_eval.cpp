@@ -183,6 +183,80 @@ TEST_CASE("Files from before Excel's DECIMAL read DECIMAL(x, places) as DECIMAL.
   CHECK(d2.GetValue(d2.wb().sheets[0]->id, 0, 0).AsDouble() == 255);
 }
 
+TEST_CASE("A LAMBDA calls itself thousands of times deep, and without an end it is #NUM! (feature walk f37-25)") {
+  // Excel 16 (measured 2026-12-22): 4,000 levels are calculated, 5,000 and a call without an end are #NUM!
+  yctest::Doc t;
+  CHECK(t.Eval("LET(f,LAMBDA(me,n,IF(n<2,1,n+me(me,n-1))),f(f,100))") == "5050");
+  CHECK(t.Eval("LET(f,LAMBDA(me,n,IF(n<2,1,n+me(me,n-1))),f(f,4000))") == "8002000");
+  CHECK(t.Eval("LET(f,LAMBDA(me,n,IF(n<2,1,n+me(me,n-1))),f(f,5000))") == "#NUM!");
+  CHECK(t.Eval("LET(f,LAMBDA(me,me(me)),f(f))") == "#NUM!");
+  // 200 parentheses in each other and 500 signs in a row are read
+  CHECK(t.Eval((std::string(200, '(') + "1" + std::string(200, ')')).c_str()) == "1");
+  CHECK(t.Eval((std::string(500, '-') + "1").c_str()) == "1");
+}
+
+TEST_CASE("Long chains of operators are calculated, and a formula past 8,192 characters is refused (feature walk f37-24)") {
+  // Excel 16 (measured 2026-12-22): =1+1+1... with 4,095 additions (8,192 characters) is 4096, one more raises
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const auto chain = [](const char* first, const char* more, int n) {
+    std::string s = first;
+    for (int i = 0; i < n; ++i) s += more;
+    return s;
+  };
+  REQUIRE(t.Set("A1", chain("=1", "+1", 4095).c_str()));
+  CHECK(t.N("A1") == 4096);
+  CHECK(t.F("A1").size() == 8192);
+  std::string err;
+  CHECK_FALSE(t.d.SetInput(sh, 1, 0, chain("=1", "+1", 4096), &err));
+  CHECK(err.find("8,192") != std::string::npos);
+  CHECK_FALSE(t.d.SetFormula(sh, 1, 0, chain("1", "+1", 4096), &err, yc::engine::kSrcPython));
+  REQUIRE(t.Set("A3", chain("=1", "^1", 3000).c_str()));
+  CHECK(t.N("A3") == 1);
+  REQUIRE(t.Set("A4", chain("=\"a\"", "&\"b\"", 2000).c_str()));
+  CHECK(t.d.S(sh)->GetValue(3, 0).str().size() == 2001);
+  REQUIRE(t.Set("A5", chain("=A1", "-A3", 1500).c_str()));
+  CHECK(t.N("A5") == 4096 - 1500);
+  // rows inserted, a copy, Undo and a save and an open walk its tree too
+  t.d.Begin("Insert");
+  t.d.InsertRows(sh, 0, 1, 0);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("A6") == 4096 - 1500);
+  t.d.Paste(sh, 10, 3, t.d.Copy(sh, yc::core::Rect{1, 0, 5, 0}));
+  t.d.Recalc();
+  CHECK(t.d.S(sh)->GetValue(14, 3).AsDouble() == 4096 - 1500);
+  t.d.Undo();
+  // a file's longer formula: an error, not the end of the process
+  CHECK_FALSE(yc::formula::Parse(chain("1", "+1", 200000), yc::core::CellPos{0, 0}, nullptr).ok);
+  CHECK(yc::formula::Parse(chain("1", "+1", 6000), yc::core::CellPos{0, 0}, nullptr).ok);
+}
+
+TEST_CASE("Union references: one list of numbers for LARGE, RANK, PERCENTILE and the like (Excel 16, measured 2026-12-22)") {
+  yctest::Doc t;
+  const char* v[] = {"4", "9", "100", "100", "7"};
+  for (int i = 0; i < 5; ++i) t.Set(("A" + std::to_string(i + 1)).c_str(), v[i]);
+  CHECK(t.Eval("LARGE((A1:A2,A5),1)") == "9");
+  CHECK(t.Eval("SMALL((A1:A2,A5),2)") == "7");
+  CHECK(t.Eval("RANK(7,(A1:A2,A5))") == "2");
+  CHECK(t.Eval("RANK.EQ(7,(A1:A2,A5))") == "2");
+  CHECK(t.Eval("LARGE((Sheet1!A1:A2,Sheet1!A5),1)") == "9");
+  CHECK(t.Eval("PERCENTILE((A1:A2,A5),0.5)") == "7");
+  CHECK(t.Eval("PERCENTILE.INC((A1:A2,A5),0.5)") == "7");
+  CHECK(t.Eval("PERCENTILE.EXC((A1:A2,A5),0.5)") == "7");
+  CHECK(t.Eval("QUARTILE((A1:A2,A5),2)") == "7");
+  CHECK(t.Eval("SUBTOTAL(9,(A1:A2,A5))") == "20");
+  CHECK(t.Eval("AGGREGATE(9,6,(A1:A2,A5))") == "20");
+  CHECK(t.Eval("ROUND(TRIMMEAN((A1:A2,A5),0.4),6)") == "6.666667");
+  CHECK(t.Eval("PERCENTRANK((A1:A2,A5),7)") == "0.5");
+  CHECK(t.Eval("INDEX(FREQUENCY((A1:A2,A5),5),1)") == "1");
+  CHECK(t.Eval("LARGE((A1:A2,A9),3)") == "#NUM!");
+  // the union's cells are dependencies
+  REQUIRE(t.Set("C1", "=LARGE((A1:A2,A5),1)"));
+  REQUIRE(t.Set("A5", "70"));
+  CHECK(t.N("C1") == 70);
+}
+
 TEST_CASE("Union references: (A1:B2,D4) in SUM, COUNT, AREAS and INDEX") {
   yctest::Doc t;
   REQUIRE(t.Set("A1", "1"));

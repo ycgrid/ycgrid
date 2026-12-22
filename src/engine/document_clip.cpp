@@ -176,10 +176,35 @@ uint64_t Document::CopyCellCount(uint32_t sheet, const Rect& rect_in) const {
   return (to_end ? ClampToUsed(*s, rect_in) : rect_in).Count();
 }
 
-ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
-  ClipData clip;
+std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r) {
+  std::vector<char> holds(r.Cols(), 0);
+  ForEachCellInTiles(s.values, r, [](const model::ValueTile& t) { return t.count > 0; },
+                     [&](uint32_t, uint32_t c, const model::ValueTile& t, uint32_t i) { holds[c - r.c0] |= t.Occupied(i) ? 1 : 0; });
+  ForEachCellInTiles(s.meta, r, [](const model::MetaTile& t) { return t.formula_count > 0 || t.style_count > 0; },
+                     [&](uint32_t, uint32_t c, const model::MetaTile& t, uint32_t i) { holds[c - r.c0] |= t.formula[i] || t.style[i] ? 1 : 0; });
+  const uint32_t step = std::max<uint32_t>(1, static_cast<uint32_t>(4'000'000 / r.Rows()));
+  std::vector<Rect> out;
+  for (uint32_t c = 0; c < holds.size();) {
+    if (!holds[c]) {
+      ++c;
+      continue;
+    }
+    uint32_t to = c;
+    while (to + 1 < holds.size() && holds[to + 1] && to + 1 - c < step) ++to;
+    out.push_back(Rect{r.r0, r.c0 + c, r.r1, r.c0 + to});
+    c = to + 1;
+  }
+  return out;
+}
+
+ClipData Document::Copy(uint32_t sheet, const Rect& rect) const {
   const Sheet* s = S(sheet);
-  if (!s) return clip;
+  return s ? CopyFrom(*s, sheet, rect) : ClipData{};
+}
+
+ClipData Document::CopyFrom(const Sheet& from, uint32_t sheet, const Rect& rect_in) const {
+  ClipData clip;
+  const Sheet* s = &from;
   // whole rows / columns (or a huge block) are cut down to the used range; any other block is copied as selected, so
   // its empty cells clear the destination's (Excel: A1:D10 copied pastes 10 x 4 cells wherever the data ends)
   const bool to_end = rect_in.r1 >= s->row_limit - 1 || rect_in.c1 >= core::kMaxCols - 1 || rect_in.Count() > 4'000'000;
@@ -190,7 +215,7 @@ ClipData Document::Copy(uint32_t sheet, const Rect& rect_in) const {
   clip.cut_down = to_end;
   clip.rows = static_cast<uint32_t>(rect.Rows());
   clip.cols = static_cast<uint32_t>(rect.Cols());
-  if (uint64_t{clip.rows} * clip.cols > 20000000) {
+  if (uint64_t{clip.rows} * clip.cols > kMaxCopyCells) {
     clip.rows = clip.cols = 0;
     return clip;
   }
@@ -1313,6 +1338,83 @@ void Document::DeleteCellsShown(uint32_t sheet, const Rect& rect, bool shift_up)
   }
 }
 
+void AppendRows(ClipData* to, ClipData part) {
+  ClipData& out = *to;
+  if (part.rows == 0 || part.cols == 0) return;
+  if (out.rows == 0) {
+    out = std::move(part);
+    return;
+  }
+  if (part.cols != out.cols) return;  // whole columns clamped differently: keep the first width
+  const size_t base = static_cast<size_t>(out.rows) * out.cols;
+  const auto down = [&](const Rect& r) { return Rect{r.r0 + out.rows, r.c0, r.r1 + out.rows, r.c1}; };
+  // a table's look is kept for every cell of the clip or for none
+  if (!out.look.empty() || !part.look.empty()) {
+    const auto plain = [](ClipData& c) {
+      if (!c.look.empty()) return;
+      c.look.reserve(c.cells.size());
+      for (const ClipCell& cc : c.cells) c.look.push_back(cc.has_style ? cc.style : model::Style{});
+    };
+    plain(out);
+    plain(part);
+    out.look.insert(out.look.end(), part.look.begin(), part.look.end());
+  }
+  for (const Rect& m : part.merges) out.merges.push_back(down(m));
+  for (auto& [idx, rt] : part.rich) out.rich.emplace_back(base + idx, std::move(rt));
+  for (auto& [idx, l] : part.links) out.links.emplace_back(base + idx, std::move(l));
+  for (auto& [k, n] : part.notes) out.notes.emplace_back(k + (uint64_t{out.rows} << 16), std::move(n));
+  for (ClipData::ArrayPart a : part.arrays) {
+    a.rect = down(a.rect);
+    out.arrays.push_back(std::move(a));
+  }
+  // the rules of every part, one of the same rule's parts a rule of all their cells: only the first part's came along, and
+  // a filtered list pasted elsewhere had its validation and its conditional formats on its first rows alone (feature
+  // walk f37-21; Excel 16 has them on every row)
+  const auto add_rules = [&](auto& have, auto& more) {
+    for (auto& r : more) {
+      for (Rect& x : r.rule.ranges) x = down(x);
+      auto same = std::find_if(have.begin(), have.end(), [&](const auto& h) {
+        if (h.base.row != r.base.row || h.base.col != r.base.col) return false;
+        auto a = h.rule, b = r.rule;
+        a.ranges.clear(), b.ranges.clear();
+        return a == b;
+      });
+      if (same == have.end()) {
+        have.push_back(std::move(r));
+        continue;
+      }
+      for (const Rect& x : r.rule.ranges) {
+        Rect& last = same->rule.ranges.back();
+        if (last.c0 == x.c0 && last.c1 == x.c1 && last.r1 + 1 == x.r0) last.r1 = x.r1;
+        else same->rule.ranges.push_back(x);
+      }
+    }
+  };
+  add_rules(out.rules, part.rules);
+  add_rules(out.validations, part.validations);
+  out.cells.insert(out.cells.end(), std::make_move_iterator(part.cells.begin()), std::make_move_iterator(part.cells.end()));
+  // whole rows of the list: each row's size goes with it, the rows as many as shown
+  for (ClipLines::Line l : part.line_rows.lines) {
+    l.off += out.rows;
+    out.line_rows.lines.push_back(l);
+  }
+  out.rows += part.rows;
+  if (out.line_rows.count) out.line_rows.count = out.area.r1 - out.area.r0 + 1 + part.rows, out.area.r1 += part.rows;
+}
+
+ClipData Document::CopyRuns(uint32_t sheet, const std::vector<Rect>& runs) const {
+  ClipData out;
+  for (const Rect& run : runs) AppendRows(&out, Copy(sheet, run));
+  if (runs.size() > 1) {
+    for (ClipCell& c : out.cells) c.formula = nullptr;
+    out.arrays.clear();
+  }
+  if (!runs.empty()) out.src = Rect{runs.front().r0, runs.front().c0, runs.back().r1, runs.back().c1};
+  out.area = out.src;
+  out.src_sheet = sheet;
+  return out;
+}
+
 ClipData Document::CopyShown(uint32_t sheet, const Rect& rect) const {
   const Sheet* s = S(sheet);
   if (!s) return {};
@@ -1337,28 +1439,7 @@ ClipData Document::CopyShown(uint32_t sheet, const Rect& rect) const {
   // (measured); an empty copy read as "the selection is too large to copy"
   if (runs.empty() || (runs.size() == 1 && runs[0] == rect)) return copy(rect);
   ClipData out;
-  for (const Rect& run : runs) {
-    ClipData part = copy(run);
-    if (part.rows == 0 || part.cols == 0) continue;
-    if (out.rows == 0) {
-      out = std::move(part);
-      continue;
-    }
-    if (part.cols != out.cols) continue;  // whole columns clamped differently: keep the first width
-    const size_t base = static_cast<size_t>(out.rows) * out.cols;
-    for (const Rect& m : part.merges) out.merges.push_back(Rect{m.r0 + out.rows, m.c0, m.r1 + out.rows, m.c1});
-    for (auto& [idx, rt] : part.rich) out.rich.emplace_back(base + idx, std::move(rt));
-    for (auto& [idx, l] : part.links) out.links.emplace_back(base + idx, std::move(l));
-    for (auto& [k, n] : part.notes) out.notes.emplace_back(k + (uint64_t{out.rows} << 16), std::move(n));
-    out.cells.insert(out.cells.end(), std::make_move_iterator(part.cells.begin()), std::make_move_iterator(part.cells.end()));
-    // whole rows of the list: each row's size goes with it, the rows as many as shown
-    for (ClipLines::Line l : part.line_rows.lines) {
-      l.off += out.rows;
-      out.line_rows.lines.push_back(l);
-    }
-    out.rows += part.rows;
-    if (out.line_rows.count) out.line_rows.count = out.area.r1 - out.area.r0 + 1 + part.rows, out.area.r1 += part.rows;
-  }
+  for (const Rect& run : runs) AppendRows(&out, copy(run));
   out.src_sheet = sheet;
   out.src = rect;
   return out;
@@ -3058,6 +3139,10 @@ void Document::AutoFill(uint32_t sheet, const Rect& src, const Rect& dest, int t
   const uint32_t lanes = vertical ? static_cast<uint32_t>(lanes_src.Cols()) : static_cast<uint32_t>(lanes_src.Rows());
   const uint32_t n = vertical ? static_cast<uint32_t>(src.Rows()) : static_cast<uint32_t>(src.Cols());
   const uint32_t total = vertical ? static_cast<uint32_t>(dest.Rows()) : static_cast<uint32_t>(dest.Cols());
+  if (lanes_src.Count() > 20'000'000) {  // (more than a copy holds)
+    NoteTooLarge(sheet, lanes_src);
+    return;
+  }
   const ClipData clip = Copy(sheet, lanes_src);
   if (clip.rows * clip.cols == 0 || (vertical ? clip.cols : clip.rows) != lanes || (vertical ? clip.rows : clip.cols) != n) return;
   // cells beside each other across the fill that belong to one series (10 and 20, Jan and Feb, Item1 and Item2; blanks
@@ -3730,8 +3815,22 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   // 2026-11-20: G:G, G2:G4 or A1:G4 over G2:G4's array raise). Whole, its cells were sorted as values and the array
   // moved with its references shifted (=B1:B3*2 in G1). An array of one cell is sorted as a cell (measured)
   if (RefuseArrayOperation(sheet, rect, /*multi_cell_only=*/true) || RefuseSpillRearrange(sheet, rect)) return;
-  const ClipData data = Copy(sheet, rect);
-  if (data.rows == 0) return;
+  // a list past the 20,000,000 cells a copy holds (a million rows of 25 columns, or the whole sheet selected with a value in
+  // its last cell) is copied by its key columns, then moved a few columns at a time, the ones that hold nothing left
+  // out: the copy came back empty and the sort did nothing, without a word (feature walk f37-17)
+  const bool wide = rect.Count() > kMaxCopyCells;
+  if (wide && (left_to_right || rect.Rows() > 4'000'000)) {
+    NoteTooLarge(sheet, rect);
+    return;
+  }
+  const ClipData whole = wide ? ClipData{} : Copy(sheet, rect);
+  std::map<uint32_t, ClipData> key_cols;  // wide: a key's column (from the list's first) -> its cells
+  if (wide) {
+    for (const SortKey& k : keys) {
+      if (k.col >= rect.c0 && k.col <= rect.c1 && !key_cols.count(k.col - rect.c0)) key_cols[k.col - rect.c0] = Copy(sheet, Rect{rect.r0, k.col, rect.r1, k.col});
+    }
+  }
+  if (!wide && whole.rows == 0) return;
   const auto cf_before = s->cond_formats;  // copy on write: cheap
   std::vector<std::pair<uint64_t, model::CellNote>> notes_before;
   for (const auto& [key, n] : *s->notes) {
@@ -3742,9 +3841,10 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     if (rect.Contains(static_cast<uint32_t>(key >> 16), static_cast<uint32_t>(key & 0xFFFF))) live_before.emplace_back(key, n);
   }
   // the lines moved: rows, or columns when sorting left to right; the keys name a column (a row) of the list
-  const uint32_t lines = left_to_right ? data.cols : data.rows;
+  const uint32_t lines = wide ? static_cast<uint32_t>(rect.Rows()) : left_to_right ? whole.cols : whole.rows;
   auto cell = [&](uint32_t line, uint32_t key) -> const ClipCell& {
-    return left_to_right ? data.cells[static_cast<size_t>(key) * data.cols + line] : data.cells[static_cast<size_t>(line) * data.cols + key];
+    if (wide) return key_cols.find(key)->second.cells[line];
+    return left_to_right ? whole.cells[static_cast<size_t>(key) * whole.cols + line] : whole.cells[static_cast<size_t>(line) * whole.cols + key];
   };
   const uint32_t k0 = left_to_right ? rect.r0 : rect.c0, k1 = left_to_right ? rect.r1 : rect.c1;
   // hidden rows (a filtered list) don't move, as in Excel: the visible rows are sorted among themselves
@@ -4018,18 +4118,6 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   // a sort that leaves every line where it was is still a step, as Excel's (measured 2026-11-16: Undo is enabled after
   // sorting 1, 2, 3): a Ctrl+Z after it took back the edit before it
   if (std::equal(order.begin(), order.end(), slots.begin(), slots.end())) NoteRegion(sheet, rect);
-  // the fonts inside a line's texts and its hyperlinks move with it (Excel 16, measured 2026-11-28 for the links): the
-  // paste of the line takes those of the cells under it away. at(i, j): the cell's index in the line, -1 off it
-  auto carry = [&](ClipData& line, const auto& at) {
-    for (const auto& [idx, rt] : data.rich) {
-      const int64_t x = at(static_cast<uint32_t>(idx / data.cols), static_cast<uint32_t>(idx % data.cols));
-      if (x >= 0) line.rich.emplace_back(static_cast<size_t>(x), rt);
-    }
-    for (const auto& [idx, l] : data.links) {
-      const int64_t x = at(static_cast<uint32_t>(idx / data.cols), static_cast<uint32_t>(idx % data.cols));
-      if (x >= 0) line.links.emplace_back(static_cast<size_t>(x), l);
-    }
-  };
   // the borders stay on their cells, every other format moves with its line (Excel 16, measured 2026-12-02)
   auto keep_borders = [&](ClipCell& cc, const ClipCell& there) {
     if (!cc.has_style && !there.has_style) return;
@@ -4049,47 +4137,67 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
     }
   } mark_once{*this, deferred_marks_.on};
   deferred_marks_.on = true;
-  for (size_t k = 0; k < slots.size(); ++k) {
-    if (order[k] == slots[k]) continue;
-    ClipData line;
-    const int64_t delta = static_cast<int64_t>(slots[k]) - static_cast<int64_t>(order[k]);
-    if (left_to_right) {
-      line.rows = data.rows;
-      line.cols = 1;
-      for (uint32_t i = 0; i < data.rows; ++i) line.cells.push_back(data.cells[static_cast<size_t>(i) * data.cols + order[k]]);
-      for (auto& cc : line.cells) fit_line(cc, delta, int64_t{rect.c0} + static_cast<int64_t>(slots[k]));
-      for (uint32_t i = 0; i < data.rows; ++i) keep_borders(line.cells[i], data.cells[static_cast<size_t>(i) * data.cols + slots[k]]);
-      for (const ClipData::ArrayPart& part : data.arrays) {  // a one-cell array stays an array (as below)
-        if (part.rect.c0 != order[k] || !part.rect.IsCell()) continue;
-        ClipCell tmp;
-        tmp.formula = part.formula;
-        fit_line(tmp, delta, int64_t{rect.c0} + static_cast<int64_t>(slots[k]));
-        line.arrays.push_back(ClipData::ArrayPart{Rect{part.rect.r0, 0, part.rect.r0, 0}, tmp.formula});
+  // the lines of the cells at `at`, copied in `data`, moved to their places
+  auto move_lines = [&](const Rect& at, const ClipData& data) {
+    // the fonts inside a line's texts and its hyperlinks move with it (Excel 16, measured 2026-11-28 for the links): the
+    // paste of the line takes those of the cells under it away. place(i, j): the cell's index in the line, -1 off it
+    auto carry = [&](ClipData& line, const auto& place) {
+      for (const auto& [idx, rt] : data.rich) {
+        const int64_t x = place(static_cast<uint32_t>(idx / data.cols), static_cast<uint32_t>(idx % data.cols));
+        if (x >= 0) line.rich.emplace_back(static_cast<size_t>(x), rt);
       }
-      carry(line, [&](uint32_t i, uint32_t j) { return j == order[k] ? static_cast<int64_t>(i) : -1; });
-      sorting_lines_ = true;
-      Paste(sheet, rect.r0, rect.c0 + slots[k], line);
-      sorting_lines_ = false;
-    } else {
-      line.rows = 1;
-      line.cols = data.cols;
-      line.cells.assign(data.cells.begin() + static_cast<ptrdiff_t>(order[k]) * data.cols, data.cells.begin() + static_cast<ptrdiff_t>(order[k] + 1) * data.cols);
-      for (auto& cc : line.cells) fit_line(cc, delta, int64_t{rect.r0} + static_cast<int64_t>(slots[k]));
-      for (uint32_t j = 0; j < data.cols; ++j) keep_borders(line.cells[j], data.cells[static_cast<size_t>(slots[k]) * data.cols + j]);
-      // a one-cell array of the line stays an array (the copy writes its cell as a value): pasted alone, it came back
-      // as a plain formula, which spilled (#SPILL!) where Excel 16 shows the array's first value (measured)
-      for (const ClipData::ArrayPart& part : data.arrays) {
-        if (part.rect.r0 != order[k] || !part.rect.IsCell()) continue;
-        ClipCell tmp;
-        tmp.formula = part.formula;
-        fit_line(tmp, delta, int64_t{rect.r0} + static_cast<int64_t>(slots[k]));
-        line.arrays.push_back(ClipData::ArrayPart{Rect{0, part.rect.c0, 0, part.rect.c0}, tmp.formula});
+      for (const auto& [idx, l] : data.links) {
+        const int64_t x = place(static_cast<uint32_t>(idx / data.cols), static_cast<uint32_t>(idx % data.cols));
+        if (x >= 0) line.links.emplace_back(static_cast<size_t>(x), l);
       }
-      carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
-      sorting_lines_ = true;
-      Paste(sheet, rect.r0 + slots[k], rect.c0, line);
-      sorting_lines_ = false;
+    };
+    for (size_t k = 0; k < slots.size(); ++k) {
+      if (order[k] == slots[k]) continue;
+      ClipData line;
+      const int64_t delta = static_cast<int64_t>(slots[k]) - static_cast<int64_t>(order[k]);
+      if (left_to_right) {
+        line.rows = data.rows;
+        line.cols = 1;
+        for (uint32_t i = 0; i < data.rows; ++i) line.cells.push_back(data.cells[static_cast<size_t>(i) * data.cols + order[k]]);
+        for (auto& cc : line.cells) fit_line(cc, delta, int64_t{at.c0} + static_cast<int64_t>(slots[k]));
+        for (uint32_t i = 0; i < data.rows; ++i) keep_borders(line.cells[i], data.cells[static_cast<size_t>(i) * data.cols + slots[k]]);
+        for (const ClipData::ArrayPart& part : data.arrays) {  // a one-cell array stays an array (as below)
+          if (part.rect.c0 != order[k] || !part.rect.IsCell()) continue;
+          ClipCell tmp;
+          tmp.formula = part.formula;
+          fit_line(tmp, delta, int64_t{at.c0} + static_cast<int64_t>(slots[k]));
+          line.arrays.push_back(ClipData::ArrayPart{Rect{part.rect.r0, 0, part.rect.r0, 0}, tmp.formula});
+        }
+        carry(line, [&](uint32_t i, uint32_t j) { return j == order[k] ? static_cast<int64_t>(i) : -1; });
+        sorting_lines_ = true;
+        Paste(sheet, at.r0, at.c0 + slots[k], line);
+        sorting_lines_ = false;
+      } else {
+        line.rows = 1;
+        line.cols = data.cols;
+        line.cells.assign(data.cells.begin() + static_cast<ptrdiff_t>(order[k]) * data.cols, data.cells.begin() + static_cast<ptrdiff_t>(order[k] + 1) * data.cols);
+        for (auto& cc : line.cells) fit_line(cc, delta, int64_t{at.r0} + static_cast<int64_t>(slots[k]));
+        for (uint32_t j = 0; j < data.cols; ++j) keep_borders(line.cells[j], data.cells[static_cast<size_t>(slots[k]) * data.cols + j]);
+        // a one-cell array of the line stays an array (the copy writes its cell as a value): pasted alone, it came back
+        // as a plain formula, which spilled (#SPILL!) where Excel 16 shows the array's first value (measured)
+        for (const ClipData::ArrayPart& part : data.arrays) {
+          if (part.rect.r0 != order[k] || !part.rect.IsCell()) continue;
+          ClipCell tmp;
+          tmp.formula = part.formula;
+          fit_line(tmp, delta, int64_t{at.r0} + static_cast<int64_t>(slots[k]));
+          line.arrays.push_back(ClipData::ArrayPart{Rect{0, part.rect.c0, 0, part.rect.c0}, tmp.formula});
+        }
+        carry(line, [&](uint32_t i, uint32_t j) { return i == order[k] ? static_cast<int64_t>(j) : -1; });
+        sorting_lines_ = true;
+        Paste(sheet, at.r0 + slots[k], at.c0, line);
+        sorting_lines_ = false;
+      }
     }
+  };
+  if (!wide) {
+    move_lines(rect, whole);
+  } else {
+    for (const Rect& at : CopyParts(*s, rect)) move_lines(at, Copy(sheet, at));
   }
   if (!merges_kept.empty()) {
     NoteTouched();  // a part of the workbook changed directly: in the step, for Undo
@@ -4164,21 +4272,15 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   }
 }
 
-std::vector<core::CellPos> Document::FindAll(uint32_t sheet, const Rect& within_in, std::string_view what, bool by_rows, bool match_case, bool whole_cell,
+std::vector<core::CellPos> Document::FindAll(uint32_t sheet, const Rect& within, std::string_view what, bool by_rows, bool match_case, bool whole_cell,
                                              bool look_in_formulas, size_t max, const FormatSpec* fmt) const {
   std::vector<core::CellPos> out;
-  const Sheet* s = S(sheet);
-  if (!s || !s->has_used) return out;
-  const Rect within = ClampToUsed(*s, within_in);
-  uint32_t r = within.r1, c = within.c1;  // start after the last cell (= at the first cell)
-  while (out.size() < max) {
-    uint32_t nr, nc;
-    if (!Find(sheet, within, what, r, c, by_rows, match_case, whole_cell, look_in_formulas, &nr, &nc, fmt)) break;
-    if (!out.empty() && nr == out.front().row && nc == out.front().col) break;  // wrap around to the first one
-    out.push_back(core::CellPos{nr, nc});
-    r = nr;
-    c = nc;
-  }
+  if (max == 0) return out;
+  // one walk from the first cell (a Find a match walked every tile again for each one found)
+  ScanFind(sheet, within, what, nullptr, by_rows, match_case, whole_cell, look_in_formulas, fmt, [&](uint32_t r, uint32_t c) {
+    out.push_back(core::CellPos{r, c});
+    return out.size() < max;
+  });
   return out;
 }
 
@@ -4622,15 +4724,95 @@ static std::string FoldWidth(std::string s, std::vector<size_t>* map = nullptr) 
   return out;
 }
 
-bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
+bool Document::Find(uint32_t sheet, const Rect& within, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
                     bool look_in_formulas, uint32_t* out_r, uint32_t* out_c, const FormatSpec* fmt) const {
+  const core::CellPos start{start_r, start_c};
+  bool found = false;
+  ScanFind(sheet, within, what, &start, by_rows, match_case, whole_cell, look_in_formulas, fmt, [&](uint32_t r, uint32_t c) {
+    *out_r = r, *out_c = c;
+    found = true;
+    return false;
+  });
+  return found;
+}
+
+bool Document::FindInAreas(uint32_t sheet, const std::vector<Rect>& ar, std::string_view what, const core::CellPos* from, bool previous, bool by_rows,
+                           bool match_case, bool whole_cell, bool look_in_formulas, uint32_t* out_r, uint32_t* out_c, const FormatSpec* fmt,
+                           bool* wrapped) const {
+  const Sheet* s = S(sheet);
+  if (!s || !s->has_used || ar.empty()) return false;
+  auto key = [&](uint32_t r, uint32_t c) { return by_rows ? (uint64_t{r} << 32 | c) : (uint64_t{c} << 32 | r); };
+  bool over = false;
+  if (!wrapped) wrapped = &over;
+  *wrapped = false;
+  size_t k = 0;
+  for (size_t i = 0; from && i < ar.size(); ++i) {
+    if (!ar[i].Contains(from->row, from->col)) continue;
+    k = i;
+    break;
+  }
+  const uint64_t sk = from ? key(from->row, from->col) : 0;
+  if (previous) {
+    // the last match of an area before `below`, found from the area's end a band at a time: a list of the first million
+    // matches ended before the last ones (Cells.Find("*", SearchDirection:=xlPrevious) over 200,000 rows of five columns
+    // gave $E$200000 where Excel 16 gives $E$200001; finder f18-25)
+    auto last_in = [&](Rect a, uint64_t below) {
+      a.r1 = std::min(a.r1, s->used.r1);
+      a.c1 = std::min(a.c1, s->used.c1);
+      if (a.r0 > a.r1 || a.c0 > a.c1) return false;
+      const uint64_t across = by_rows ? uint64_t{a.c1} - a.c0 + 1 : uint64_t{a.r1} - a.r0 + 1;
+      const int64_t step = static_cast<int64_t>(std::max<uint64_t>(1, 500000 / across));
+      const int64_t first = by_rows ? a.r0 : a.c0;
+      for (int64_t hi = by_rows ? a.r1 : a.c1; hi >= first; hi -= step) {
+        Rect b = a;
+        const uint32_t lo = static_cast<uint32_t>(std::max<int64_t>(first, hi - step + 1));
+        if (by_rows) b.r0 = lo, b.r1 = static_cast<uint32_t>(hi);
+        else b.c0 = lo, b.c1 = static_cast<uint32_t>(hi);
+        if (key(b.r0, b.c0) >= below) continue;  // all of the band is at or after the start
+        bool found = false;
+        ScanFind(sheet, b, what, nullptr, by_rows, match_case, whole_cell, look_in_formulas, fmt, [&](uint32_t r, uint32_t c) {
+          if (key(r, c) >= below) return false;
+          *out_r = r, *out_c = c;
+          return found = true;
+        });
+        if (found) return true;
+      }
+      return false;
+    };
+    if (from && last_in(ar[k], sk)) return true;
+    for (size_t i = from ? k : ar.size(); i-- > 0;) {
+      if (last_in(ar[i], UINT64_MAX)) return true;
+    }
+    if (!from) return false;
+    *wrapped = true;
+    for (size_t i = ar.size(); i-- > k + 1;) {
+      if (last_in(ar[i], UINT64_MAX)) return true;
+    }
+    return last_in(ar[k], UINT64_MAX) && key(*out_r, *out_c) >= sk;
+  }
+  auto first_in = [&](const Rect& a) { return Find(sheet, a, what, a.r1, a.c1, by_rows, match_case, whole_cell, look_in_formulas, out_r, out_c, fmt); };
+  if (from && Find(sheet, ar[k], what, from->row, from->col, by_rows, match_case, whole_cell, look_in_formulas, out_r, out_c, fmt) && key(*out_r, *out_c) > sk)
+    return true;
+  for (size_t i = from ? k + 1 : 0; i < ar.size(); ++i) {
+    if (first_in(ar[i])) return true;
+  }
+  if (!from) return false;
+  *wrapped = true;
+  for (size_t i = 0; i < k; ++i) {
+    if (first_in(ar[i])) return true;
+  }
+  return first_in(ar[k]) && key(*out_r, *out_c) <= sk;
+}
+
+void Document::ScanFind(uint32_t sheet, const Rect& within_in, std::string_view what, const core::CellPos* after, bool by_rows, bool match_case,
+                        bool whole_cell, bool look_in_formulas, const FormatSpec* fmt, const std::function<bool(uint32_t, uint32_t)>& hit) const {
   const Sheet* s = S(sheet);
   if (fmt && !fmt->Any()) fmt = nullptr;
-  if (!s || !s->has_used || (what.empty() && !fmt)) return false;
+  if (!s || !s->has_used || (what.empty() && !fmt)) return;
   const Rect within = ClampToUsed(*s, within_in);
   const std::string needle = FoldWidth(match_case ? std::string(what) : Lower(what));
   const bool wild = what.find_first_of("*?~") != std::string_view::npos;
-  if (wild && UnpairedTilde(what)) return false;
+  if (wild && UnpairedTilde(what)) return;
   // rows a filter hides are passed over, values and formulas alike (Excel 16, measured 2026-11-20: Find("AAPL") in a
   // list whose filter hides AAPL's row finds nothing); they were found
   auto filtered = [&](uint32_t r) {
@@ -4680,30 +4862,90 @@ bool Document::Find(uint32_t sheet, const Rect& within_in, std::string_view what
     }
     return whole_cell ? text == needle : text.find(needle) != std::string::npos;
   };
-  // start after start and wrap around once
+  // from the cell after `after` round to it (from the first cell to the last without one)
+  auto key = [&](uint32_t r, uint32_t c) { return by_rows ? (uint64_t{r} << 32 | c) : (uint64_t{c} << 32 | r); };
+  const bool from_start = after == nullptr;
+  // (a start past the used range keeps its own place in the order: clamped to it, a search from A20 over A1:B5 began at B5
+  // instead of going round to A1)
+  const uint64_t start = from_start ? 0 : key(after->row, after->col);
   const uint64_t rows = within.Rows(), cols = within.Cols(), total = rows * cols;
-  if (total > 50000000) return false;
-  uint64_t start;
-  if (by_rows) start = (uint64_t{std::clamp(start_r, within.r0, within.r1) - within.r0}) * cols + (std::clamp(start_c, within.c0, within.c1) - within.c0);
-  else start = (uint64_t{std::clamp(start_c, within.c0, within.c1) - within.c0}) * rows + (std::clamp(start_r, within.r0, within.r1) - within.r0);
-  for (uint64_t k = 1; k <= total; ++k) {
-    const uint64_t i = (start + k) % total;
-    uint32_t r, c;
-    if (by_rows) {
-      r = within.r0 + static_cast<uint32_t>(i / cols);
-      c = within.c0 + static_cast<uint32_t>(i % cols);
-    } else {
-      c = within.c0 + static_cast<uint32_t>(i / rows);
-      r = within.r0 + static_cast<uint32_t>(i % rows);
+  if (what.empty() && total <= 50000000) {
+    // by format only: the empty cells a row's or column's format shows on count too, so each cell is asked
+    const uint64_t minor = by_rows ? cols : rows;
+    uint64_t at = total - 1;
+    if (!from_start && start < key(within.r1, within.c1)) {
+      const uint32_t sr = std::clamp(after->row, within.r0, within.r1), sc = std::clamp(after->col, within.c0, within.c1);
+      at = by_rows ? uint64_t{sr - within.r0} * minor + (sc - within.c0) : uint64_t{sc - within.c0} * minor + (sr - within.r0);
     }
-    if (s->IsEmptyCell(r, c) && !(what.empty() && s->GetStyle(r, c))) continue;  // by format only: formatted empty cells too
-    if (matches(r, c)) {
-      *out_r = r;
-      *out_c = c;
-      return true;
+    for (uint64_t k = 1; k <= total; ++k) {
+      const uint64_t i = (at + k) % total;
+      const uint32_t major = static_cast<uint32_t>(i / minor), rest = static_cast<uint32_t>(i % minor);
+      const uint32_t r = within.r0 + (by_rows ? major : rest), c = within.c0 + (by_rows ? rest : major);
+      if (s->IsEmptyCell(r, c) && !s->GetStyle(r, c)) continue;
+      if (matches(r, c) && !hit(r, c)) return;
+    }
+    return;
+  }
+  // the tiles that hold something, in the search order: asked cell by cell, a range past 50,000,000 cells was given up as
+  // "nothing found", and a value in the sheet's last cell hid AAPL in A5 from Find (feature walk f37-1)
+  struct Block {
+    uint32_t major, minor;  // tile numbers along the search order
+    const model::ValueTile* v = nullptr;
+    const model::MetaTile* m = nullptr;
+  };
+  std::vector<Block> blocks;
+  ForEachTileInRect(s->values, within, [&](uint32_t rt, uint32_t ct, const model::ValueTile& t) {
+    if (t.count) blocks.push_back(Block{by_rows ? rt : ct, by_rows ? ct : rt, &t, nullptr});
+  });
+  const bool styles = what.empty();
+  ForEachTileInRect(s->meta, within, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
+    if (t.formula_count || (styles && t.style_count)) blocks.push_back(Block{by_rows ? rt : ct, by_rows ? ct : rt, nullptr, &t});
+  });
+  std::sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.major != b.major ? a.major < b.major : a.minor < b.minor; });
+  size_t n = 0;
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    if (n > 0 && blocks[n - 1].major == blocks[i].major && blocks[n - 1].minor == blocks[i].minor) {
+      if (blocks[i].v) blocks[n - 1].v = blocks[i].v;
+      if (blocks[i].m) blocks[n - 1].m = blocks[i].m;
+    } else {
+      blocks[n++] = blocks[i];
     }
   }
-  return false;
+  blocks.resize(n);
+  const uint32_t major_size = by_rows ? model::kTileRows : model::kTileCols, minor_size = by_rows ? model::kTileCols : model::kTileRows;
+  const uint32_t a0 = by_rows ? within.r0 : within.c0, a1 = by_rows ? within.r1 : within.c1;
+  const uint32_t b0 = by_rows ? within.c0 : within.r0, b1 = by_rows ? within.c1 : within.r1;
+  // the cells whose key lies in [lo, hi]; false: stopped
+  auto walk = [&](uint64_t lo, uint64_t hi) {
+    for (size_t i = 0; i < blocks.size();) {
+      size_t j = i;
+      while (j < blocks.size() && blocks[j].major == blocks[i].major) ++j;
+      const uint32_t base = blocks[i].major * major_size;
+      const uint32_t m0 = std::max({a0, base, static_cast<uint32_t>(lo >> 32)});
+      const uint32_t m1 = std::min({a1, base + major_size - 1, static_cast<uint32_t>(hi >> 32)});
+      for (uint32_t m = m0; m <= m1; ++m) {
+        for (size_t x = i; x < j; ++x) {
+          const Block& bl = blocks[x];
+          const uint32_t sub = bl.minor * minor_size;
+          for (uint32_t q = std::max(b0, sub); q <= std::min(b1, sub + minor_size - 1); ++q) {
+            const uint32_t r = by_rows ? m : q, c = by_rows ? q : m;
+            const uint32_t idx = model::TileIndex(r, c);
+            if (!(bl.v && bl.v->Occupied(idx)) && !(bl.m && (bl.m->formula[idx] || (styles && bl.m->style[idx])))) continue;
+            const uint64_t k = key(r, c);
+            if (k < lo || k > hi) continue;
+            if (matches(r, c) && !hit(r, c)) return false;
+          }
+        }
+      }
+      i = j;
+    }
+    return true;
+  };
+  if (from_start) {
+    walk(0, UINT64_MAX);
+  } else if (walk(start + 1, UINT64_MAX)) {
+    walk(0, start);
+  }
 }
 
 uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_view what, std::string_view with, bool match_case, bool whole_cell,
@@ -4716,7 +4958,10 @@ uint32_t Document::Replace(uint32_t sheet, const Rect& within_in, std::string_vi
   // measured 2026-12-12, finder f18-16: the habit of replacing nothing with 0 in a list with gaps; it changed nothing)
   if (s && s->has_used && what.empty() && !find_fmt && !repl_fmt && !with.empty()) {
     const Rect area = ClampToUsed(*s, within_in);
-    if (area.Count() > 20'000'000) return 0;
+    if (area.Count() > 20'000'000) {
+      NoteTooLarge(sheet, area);
+      return 0;
+    }
     std::vector<std::pair<uint32_t, uint32_t>> blanks;
     for (uint32_t r = area.r0; r <= area.r1; ++r) {
       for (uint32_t c = area.c0; c <= area.c1; ++c) {

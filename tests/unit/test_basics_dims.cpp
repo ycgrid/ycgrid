@@ -4,21 +4,26 @@
 // give the same rows back.
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/parallel.h"
 #include "engine/dep_index.h"
 #include "engine/navigate.h"
 #include "engine/page_layout.h"
 #include "engine/pivot_engine.h"
+#include "io/content_dump.h"
 #include "io/ycg.h"
 #include "model/dim_index.h"
 #include "model/tile_dir.h"
 #include "test_helpers.h"
 
 #include <chrono>
+#include <random>
 #include <set>
+#include <sstream>
 
 #include <windows.h>
 #include <psapi.h>
 
+using yc::core::Rect;
 using yc::model::DimIndex;
 
 namespace {
@@ -2247,4 +2252,485 @@ TEST_CASE("A calculation beside many merged whole columns doesn't walk their til
   }
   CHECK(Seconds(t0) < Limit(1.0));
   CHECK(t.N("D3") == 3);
+}
+
+TEST_CASE("A format of a list of a million rows and 25 columns is made (feature walk f37-10)") {
+  // past 20,000,000 cells a format did nothing, without a word
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "1");
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.ModifyStyle(sh, Rect{1, 1, 1000000, 24}, [](yc::model::Style& s) { s.bold = true; });
+  CHECK(Seconds(t0) < Limit(5.0));
+  const auto bold = [&](uint32_t r, uint32_t c) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).bold; };
+  CHECK(bold(1, 1));
+  CHECK(bold(1000000, 24));
+  CHECK_FALSE(bold(0, 1));
+  CHECK_FALSE(bold(1000001, 1));
+  CHECK_FALSE(bold(5, 25));
+  // far more over most of the rows: through the columns
+  const auto t1 = std::chrono::steady_clock::now();
+  t.d.ModifyStyle(sh, Rect{1, 1, 1048570, 16000}, [](yc::model::Style& s) { s.italic = true; });
+  CHECK(Seconds(t1) < Limit(5.0));
+  const auto italic = [&](uint32_t r, uint32_t c) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).italic; };
+  CHECK(italic(1, 1));
+  CHECK(bold(1, 1));
+  CHECK(italic(1048570, 16000));
+  CHECK_FALSE(italic(0, 5));
+  CHECK_FALSE(italic(1048571, 5));
+  CHECK_FALSE(italic(7, 0));
+  // and what can be made neither way is refused with its reason
+  const uint64_t blocked = t.d.protect_blocks();
+  t.d.ModifyStyle(sh, Rect{1, 1, 400000, 16000}, [](yc::model::Style& s) { s.strike = true; });
+  CHECK(t.d.protect_blocks() > blocked);
+  CHECK(t.d.block_too_large());
+}
+
+TEST_CASE("Whether any cell of whole columns or rows shows a style is asked of the lines (feature walk f37-11)") {
+  // Decrease Indent over a whole column asked cell by cell, gave up past a million of them and did nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const auto flat = [&](const Rect& r) {
+    return yc::engine::AnyCellShows(*t.d.S(sh), r, [&](uint32_t id) { return t.d.wb().styles->Get(id).indent == 0; });
+  };
+  const auto indent = [&](const Rect& r) { t.d.ModifyStyle(sh, r, [](yc::model::Style& s) { s.indent = 1; }); };
+  const auto clear = [&](const Rect& r) { t.d.ModifyStyle(sh, r, [](yc::model::Style& s) { s.indent = 0; }); };
+  const Rect col_b{0, 1, 1048575, 1}, rows{0, 0, 99, 16383};
+  CHECK(flat(col_b));
+  indent(col_b);
+  CHECK_FALSE(flat(col_b));
+  CHECK(flat(Rect{0, 1, 1048575, 2}));
+  clear(Rect{6, 1, 6, 1});  // one cell of it back to none
+  CHECK(flat(col_b));
+  CHECK_FALSE(flat(Rect{0, 1, 5, 1}));
+  indent(Rect{6, 1, 6, 1});
+  CHECK_FALSE(flat(col_b));
+  indent(rows);
+  CHECK_FALSE(flat(rows));
+  CHECK_FALSE(flat(col_b));
+  CHECK(flat(Rect{0, 0, 100, 16383}));
+  clear(Rect{3, 0, 3, 16383});  // a row's own style over the column's
+  CHECK(flat(rows));
+  CHECK(flat(col_b));
+}
+
+TEST_CASE("The whole sheet sorts with a value in its last cell (feature walk f37-17)") {
+  // more than 20,000,000 cells: the copy the sort was made from came back empty, and nothing was sorted, without a word
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Name");
+  t.Set("B1", "Qty");
+  const char* names[] = {"b", "a", "d", "c"};
+  for (int i = 0; i < 4; ++i) {
+    const std::string r = std::to_string(i + 2);
+    t.Set(("A" + r).c_str(), names[i]);
+    t.Set(("B" + r).c_str(), std::to_string(i + 1));
+    t.Set(("E" + r).c_str(), "=B" + r + "*10");
+  }
+  t.d.ModifyStyle(sh, yctest::Doc::Range("B3"), [](yc::model::Style& s) { s.bold = true; });
+  t.d.SetInput(sh, 1048575, 16383, "9");
+  t.d.Recalc();
+  const auto t0 = std::chrono::steady_clock::now();
+  yc::engine::SortKey k;
+  k.col = 0;
+  t.d.Begin("Sort");
+  t.d.Sort(sh, Rect{0, 0, 1048575, 16383}, {k}, true);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.d.GetInputText(sh, 1, 0) == "a");
+  CHECK(t.d.GetInputText(sh, 2, 0) == "b");
+  CHECK(t.d.GetInputText(sh, 3, 0) == "c");
+  CHECK(t.d.GetInputText(sh, 4, 0) == "d");
+  CHECK(t.d.GetInputText(sh, 1, 1) == "2");
+  CHECK(t.F("E2") == "=B2*10");
+  CHECK(t.d.S(sh)->GetValue(1, 4).AsDouble() == 20);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(1, 1)).bold);
+  CHECK(t.d.GetInputText(sh, 1048575, 16383) == "9");  // its row has no name: it stays last
+  t.d.Undo();
+  CHECK(t.d.GetInputText(sh, 1, 0) == "b");
+  CHECK(t.d.GetInputText(sh, 1, 1) == "1");
+}
+
+TEST_CASE("Remove Duplicates keeps the rows of a list larger than a copy holds (feature walk f37-18)") {
+  // past 20,000,000 cells the kept rows were copied as nothing, the list was cleared and nothing came back
+  for (const bool table : {false, true}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    const uint32_t rows = 1000000, cols = 21;
+    std::vector<yc::core::Value> v(rows);
+    for (uint32_t c = 0; c < cols; ++c) {
+      for (uint32_t r = 0; r < rows; ++r) v[r] = yc::core::Value::Number(c == 0 ? r % 5 : c * 100 + r % 5);
+      t.d.SetValues(sh, Rect{1, c, rows, c}, v);
+      t.d.SetInput(sh, 0, c, "h" + std::to_string(c));
+    }
+    if (table) REQUIRE(t.d.AddTable(sh, Rect{0, 0, rows, cols - 1}, true, "TableStyleMedium2") != 0);
+    t.d.Begin("Remove Duplicates");
+    CHECK(t.d.RemoveDuplicates(sh, Rect{0, 0, rows, cols - 1}, {0}, true) == rows - 5);
+    t.d.Commit();
+    for (uint32_t r = 0; r < 5; ++r) {
+      CHECK(t.d.S(sh)->GetValue(r + 1, 0).AsDouble() == r);
+      CHECK(t.d.S(sh)->GetValue(r + 1, 20).AsDouble() == 2000 + r);
+    }
+    CHECK(t.d.S(sh)->IsEmptyCell(6, 0));
+    CHECK(t.d.S(sh)->IsEmptyCell(6, 20));
+    if (table) CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 5, cols - 1});
+  }
+}
+
+TEST_CASE("A cut of more cells than a copy holds arrives whole (feature walk f37-19)") {
+  // past 20,000,000 cells the source was cleared and nothing was written at the destination
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t rows = 1000000, cols = 21;
+  std::vector<yc::core::Value> v(rows);
+  for (uint32_t c = 0; c < cols; ++c) {
+    for (uint32_t r = 0; r < rows; ++r) v[r] = yc::core::Value::Number(c * 10000000.0 + r);
+    t.d.SetValues(sh, Rect{0, c, rows - 1, c}, v);
+  }
+  t.d.ModifyStyle(sh, Rect{5, 20, 5, 20}, [](yc::model::Style& s) { s.bold = true; });
+  t.d.SetInput(sh, 3, 2, "=A1+1");
+  t.d.SetInput(sh, 0, 60, "=U6");
+  REQUIRE(t.d.Merge(sh, Rect{7, 4, 7, 5}));
+  t.d.Recalc();
+  t.d.Begin("Move");
+  REQUIRE(t.d.MoveCells(sh, Rect{0, 0, rows - 1, cols - 1}, sh, 2, 30));
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.S(sh)->GetValue(2, 30).AsDouble() == 0);
+  CHECK(t.d.S(sh)->GetValue(rows + 1, 50).AsDouble() == 200000000.0 + rows - 1);
+  CHECK(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(7, 50)).bold);
+  CHECK(t.d.GetInputText(sh, 5, 32) == "=AE3+1");
+  CHECK(t.d.S(sh)->GetValue(5, 32).AsDouble() == 1);
+  CHECK(t.d.GetInputText(sh, 0, 60) == "=AY8");
+  CHECK(t.d.S(sh)->MergeAt(9, 34) != nullptr);
+  CHECK(t.d.S(sh)->IsEmptyCell(0, 0));
+  CHECK(t.d.S(sh)->IsEmptyCell(rows - 1, 20));
+  t.d.Undo();
+  CHECK(t.d.S(sh)->GetValue(rows - 1, 20).AsDouble() == 200000000.0 + rows - 1);
+  CHECK(t.d.S(sh)->IsEmptyCell(2, 30));
+}
+
+TEST_CASE("Many runs of rows deleted at once leave what deleting them one by one leaves (feature walk f37-20)") {
+  // the rows a filter shows, deleted: the rows' sizes, hidden states, outline, formats, notes and the last cell kept
+  const auto build = [](yctest::Doc& t) {
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < 60; ++r) {
+      t.d.SetInput(sh, r, 0, std::to_string(r));
+      t.d.SetInput(sh, r, 2, "t" + std::to_string(r % 7));
+      if (r % 5 == 0) t.d.SetRowHeight(sh, r, r, 30 + static_cast<int32_t>(r));
+      if (r % 9 == 4) t.d.HideRows(sh, r, r, true);
+      if (r % 11 == 3) t.d.ModifyStyle(sh, Rect{r, 0, r, 16383}, [](yc::model::Style& s) { s.italic = true; });
+      if (r % 6 == 1) t.d.ModifyStyle(sh, Rect::Cell(r, 2), [](yc::model::Style& s) { s.bold = true; });
+      if (r % 8 == 2) t.d.wb_mut().sheets[0].mut().notes.mut()[uint64_t{r} << 16] = yc::model::CellNote{"a", "n" + std::to_string(r)};
+    }
+    t.d.GroupOutline(sh, true, 20, 28, true);
+    t.d.SetInput(sh, 1, 5, "=1+1");
+    t.d.Recalc();
+  };
+  const std::vector<Rect> runs{Rect{3, 0, 3, 16383}, Rect{5, 0, 8, 16383}, Rect{12, 0, 12, 16383}, Rect{21, 0, 24, 16383}, Rect{26, 0, 26, 16383}, Rect{50, 0, 59, 16383}};
+  yctest::Doc a, b;
+  build(a);
+  build(b);
+  a.d.DeleteRowRuns(a.sheet(), runs);
+  for (size_t i = runs.size(); i-- > 0;) b.d.DeleteRows(b.sheet(), runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
+  a.d.Recalc();
+  b.d.Recalc();
+  CHECK(yc::io::ContentDump(a.d.wb()) == yc::io::ContentDump(b.d.wb()));
+  const yc::core::CellPos la = yc::engine::LastCell(*a.d.S(a.sheet())), lb = yc::engine::LastCell(*b.d.S(b.sheet()));
+  CHECK(la.row == lb.row);
+  CHECK(la.col == lb.col);
+
+  // and a long list goes in a moment: 50,000 runs among 350,000 rows, most of them hidden by the filter
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), rows = 350000;
+  std::vector<yc::core::Value> v(rows);
+  for (uint32_t r = 0; r < rows; ++r) v[r] = yc::core::Value::Number(r % 7);
+  t.d.SetValues(sh, Rect{1, 0, rows, 0}, v);
+  t.Set("A1", "h");
+  REQUIRE(t.d.SetAutoFilter(sh, Rect{0, 0, rows, 0}));
+  yc::model::FilterColumn fc;
+  fc.kind = 1;
+  fc.values = {"3"};
+  fc.blanks = false;
+  t.d.SetFilterColumn(sh, fc);
+  const std::vector<Rect> shown = yc::engine::FilterShownRuns(*t.d.S(sh), {Rect{1, 0, rows, 16383}});
+  REQUIRE(shown.size() == rows / 7);
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Delete");
+  t.d.DeleteRowRuns(sh, shown);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.d.S(sh)->GetValue(3, 0).AsDouble() == 2);
+  CHECK(t.d.S(sh)->GetValue(4, 0).AsDouble() == 4);  // the 3 is gone
+  CHECK(t.d.S(sh)->IsEmptyCell(rows - rows / 7 + 1, 0));
+  CHECK(t.d.S(sh)->rows->IsHidden(4));
+}
+
+TEST_CASE("Runs of rows deleted in one shift equal the same rows deleted a run at a time, over random sheets (feature walk f37-20)") {
+  // every reference, rule, name, merged area, note, break and print area mapped past all the runs at once
+  const auto rnd = [](uint32_t& x, uint32_t n) {
+    x = x * 1664525u + 1013904223u;
+    return (x >> 8) % n;
+  };
+  // the lines of one dump that aren't in the other's place (the first few)
+  const auto diff = [](const yctest::Doc& a, const yctest::Doc& b) {
+    std::istringstream x(yc::io::ContentDump(a.d.wb())), y(yc::io::ContentDump(b.d.wb()));
+    std::string out, l, m;
+    int n = 0;
+    while (true) {
+      const bool p = static_cast<bool>(std::getline(x, l)), q = static_cast<bool>(std::getline(y, m));
+      if (!p && !q) return out;
+      if (!p) l.clear();
+      if (!q) m.clear();
+      if (l != m && ++n <= 4) out += "at once: " + l + "\none by one: " + m + "\n";
+    }
+  };
+  for (uint32_t seed = 1; seed <= 150; ++seed) {
+    const auto build = [&](yctest::Doc& t) {
+      uint32_t x = seed * 7919u;
+      const uint32_t sh = t.sheet();
+      const uint32_t other = t.d.AddSheet("Other");
+      const auto cell = [&](bool abs_ok) {
+        std::string s;
+        if (abs_ok && rnd(x, 3) == 0) s += "$";
+        s += static_cast<char>('A' + rnd(x, 4));
+        if (abs_ok && rnd(x, 3) == 0) s += "$";
+        return s + std::to_string(1 + rnd(x, 40));
+      };
+      const auto ref = [&]() -> std::string {
+        switch (rnd(x, 6)) {
+          case 0: return "SUM(" + cell(true) + ":" + cell(true) + ")";
+          case 1: return "SUM(B:B)";
+          case 2: { const uint32_t r = 1 + rnd(x, 40); return "SUM(" + std::to_string(r) + ":" + std::to_string(r + rnd(x, 4)) + ")"; }
+          case 3: return "COUNT(" + cell(true) + ":" + cell(true) + "," + cell(true) + ")";
+          default: return cell(true);
+        }
+      };
+      for (uint32_t r = 0; r < 40; ++r) {
+        for (uint32_t c = 0; c < 4; ++c) {
+          const uint32_t k = rnd(x, 6);
+          if (k < 3) t.d.SetValue(sh, r, c, yc::core::Value::Number(r * 10 + c), yc::engine::kSrcPython);
+          else if (k == 3) t.d.SetValue(sh, r, c, yc::core::Value::String("s" + std::to_string(r)), yc::engine::kSrcPython);
+        }
+        if (rnd(x, 2)) t.d.SetInput(sh, r, 5, "=" + ref() + "+ROW()");
+        if (rnd(x, 3) == 0) t.d.SetInput(sh, r, 6, "=" + ref());
+        if (rnd(x, 4) == 0) t.d.SetInput(other, r, 1, "=" + std::string("Sheet1!") + cell(true));
+        if (rnd(x, 4) == 0) t.d.SetInput(other, r, 2, "=SUM(Sheet1!" + cell(true) + ":" + cell(true) + ")");
+        if (rnd(x, 7) == 0) t.d.SetRowHeight(sh, r, r, 25 + static_cast<int32_t>(rnd(x, 30)));
+        if (rnd(x, 9) == 0) t.d.HideRows(sh, r, r, true);
+        if (rnd(x, 9) == 0) t.d.ModifyStyle(sh, Rect{r, 0, r, 16383}, [](yc::model::Style& s) { s.italic = true; });
+        if (rnd(x, 6) == 0) t.d.ModifyStyle(sh, Rect::Cell(r, rnd(x, 7)), [](yc::model::Style& s) { s.bold = true; });
+        if (rnd(x, 9) == 0) t.d.wb_mut().sheets[0].mut().notes.mut()[(uint64_t{r} << 16) | rnd(x, 5)] = yc::model::CellNote{"a", "n"};
+      }
+      for (int i = 0; i < 3; ++i) {
+        const uint32_t r = rnd(x, 38), h = rnd(x, 3);
+        t.d.Merge(sh, Rect{r, 8, r + h, 9});
+        yc::model::NameDef n;
+        n.name = "nm" + std::to_string(i);
+        n.refers_to = "=Sheet1!$A$" + std::to_string(1 + rnd(x, 40)) + (i ? ":$C$" + std::to_string(1 + rnd(x, 40)) : std::string());
+        t.d.DefineName(n);
+        yc::model::DvRule dv;
+        dv.type = yc::model::DvType::WholeNumber;
+        dv.formula1 = "=$B$" + std::to_string(1 + rnd(x, 40));  // (a relative one: the test after this)
+        dv.formula2 = "=$D$" + std::to_string(1 + rnd(x, 40));
+        const uint32_t v0 = rnd(x, 38);
+        t.d.SetValidation(sh, Rect{v0, static_cast<uint32_t>(10 + i), v0 + rnd(x, 6), static_cast<uint32_t>(10 + i)}, dv);
+      }
+      yc::model::CfRule cs;
+      cs.type = yc::model::CfType::ColorScale;
+      cs.ranges = {Rect{rnd(x, 20), 0, 20 + rnd(x, 20), 1}, Rect{rnd(x, 40), 3, 40, 3}};
+      t.d.SetCondFormats(sh, {cs});
+      auto& ps = t.d.wb_mut().sheets[0].mut().page_setup.mut();
+      ps.has_area = true;
+      ps.area = Rect{rnd(x, 10), 0, 15 + rnd(x, 20), 6};
+      ps.row_breaks = {5 + rnd(x, 5), 14 + rnd(x, 6), 30 + rnd(x, 6)};
+      if (rnd(x, 2)) t.d.SetAutoFilter(sh, Rect{rnd(x, 4), 0, 30 + rnd(x, 9), 3});
+      if (rnd(x, 3) == 0) t.d.GroupOutline(sh, true, 8 + rnd(x, 5), 16 + rnd(x, 8), true);
+      t.d.Recalc();
+      std::vector<Rect> runs;
+      for (uint32_t r = rnd(x, 6); r < 40;) {
+        const uint32_t z = r + rnd(x, 4);
+        runs.push_back(Rect{r, 0, z, 16383});
+        r = z + 1 + rnd(x, 7);
+      }
+      return runs;
+    };
+    yctest::Doc a, b;
+    const std::vector<Rect> runs = build(a);
+    build(b);
+    INFO("seed " << seed);
+    REQUIRE(diff(a, b) == "");
+    a.d.Begin("Delete");
+    a.d.DeleteRowRuns(a.sheet(), runs);
+    a.d.Commit();
+    b.d.Begin("Delete");
+    for (size_t i = runs.size(); i-- > 0;) b.d.DeleteRows(b.sheet(), runs[i].r0, static_cast<uint32_t>(runs[i].Rows()));
+    b.d.Commit();
+    a.d.Recalc();
+    b.d.Recalc();
+    REQUIRE(*a.d.wb().names == *b.d.wb().names);
+    const yc::model::Sheet &sa = *a.d.S(a.sheet()), &sb = *b.d.S(b.sheet());
+    REQUIRE(*sa.page_setup == *sb.page_setup);
+    const auto rules = [](const yc::model::Sheet& s) {
+      std::string out;
+      for (const auto& v : *s.validations) {
+        for (const Rect& r : v.ranges) out += yc::core::CellA1(r.r0, r.c0) + ":" + yc::core::CellA1(r.r1, r.c1) + " ";
+        out += v.formula1 + " | " + v.formula2 + "\n";
+      }
+      return out;
+    };
+    REQUIRE(rules(sa) == rules(sb));
+    REQUIRE(*sa.cond_formats == *sb.cond_formats);
+    REQUIRE(sa.autofilter->on == sb.autofilter->on);
+    REQUIRE(sa.autofilter->range == sb.autofilter->range);
+    REQUIRE(sa.autofilter->base_end == sb.autofilter->base_end);
+    REQUIRE(sa.autofilter->fixed_end == sb.autofilter->fixed_end);
+    REQUIRE(sa.outline_last_row == sb.outline_last_row);
+    REQUIRE(sa.row_limit == sb.row_limit);
+    REQUIRE(sa.has_fill_record == sb.has_fill_record);
+    REQUIRE(sa.fill_record == sb.fill_record);
+    REQUIRE(yc::engine::LastCell(sa).row == yc::engine::LastCell(sb).row);
+    REQUIRE(diff(a, b) == "");
+    a.d.Undo();
+    b.d.Undo();
+    REQUIRE(diff(a, b) == "");
+  }
+}
+
+TEST_CASE("A rule whose first cell goes with other rows reads as the first cell left reads it (feature walk f37-20)") {
+  // Excel 16 (measured 2026-12-22): validation on K5:K10, two rows deleted together
+  struct Case {
+    const char* formula;
+    std::vector<uint32_t> rows;
+    const char* first;
+    const char* want;
+  };
+  const Case cases[] = {{"=$A7", {5, 8}, "K5", "=#REF!"}, {"=$A6", {5, 6, 8}, "K5", "=#REF!"}, {"=$A8", {5, 9}, "K5", "=#REF!"}, {"=$A3", {5, 3}, "K4", "=$A3"}, {"=$A3", {4, 5, 8}, "K4", "=#REF!"}};
+  for (const Case& c : cases) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 20; ++r) t.Set(("A" + std::to_string(r)).c_str(), "1");
+    yc::model::DvRule dv;
+    dv.type = yc::model::DvType::WholeNumber;
+    dv.formula1 = c.formula;
+    dv.formula2 = "9";
+    t.d.SetValidation(sh, yctest::Doc::Range("K5:K10"), dv);
+    std::vector<Rect> runs;
+    for (const uint32_t r : c.rows) runs.push_back(Rect{r - 1, 0, r - 1, 16383});
+    t.d.DeleteRowRuns(sh, runs);
+    INFO(c.formula << " " << c.rows.size());
+    REQUIRE(t.d.S(sh)->validations->size() == 1);
+    const auto& got = t.d.S(sh)->validations->front();
+    CHECK(yc::core::CellA1(got.ranges[0].r0, got.ranges[0].c0) == c.first);
+    CHECK(got.formula1 == c.want);
+  }
+}
+
+TEST_CASE("Formulas over a million rows of eight columns are calculated (feature walk f37-26)") {
+  // Excel 16 (measured 2026-12-22): 30,000,000 cells too; past 4,000,000 every array was #NUM!
+  yctest::Doc t;
+  t.d.SetValues(t.sheet(), Rect{0, 0, 999999, 7}, std::vector<yc::core::Value>(8000000, yc::core::Value::Number(1)));
+  CHECK(t.Eval("SUMPRODUCT((A1:E1000000>0)*1)") == "5000000");
+  CHECK(t.Eval("SUM(FILTER(A1:H1000000,A1:A1000000=1))") == "8000000");
+  CHECK(t.Eval("SUM(SEQUENCE(1000000,8,1,0))") == "8000000");
+  CHECK(t.Eval("ROWS(SORT(A1:H1000000))") == "1000000");
+}
+
+TEST_CASE("A few formulas that each read a long list are calculated side by side (feature walk f37-27)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetValues(sh, Rect{0, 0, 299999, 0}, std::vector<yc::core::Value>(300000, yc::core::Value::Number(3)));
+  t.d.Begin("Enter");
+  for (int i = 0; i < 20; ++i) t.d.SetInput(sh, static_cast<uint32_t>(i), 2, "=COUNTIF(A:A,ROW())+SUM(D$1:D$2)");
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.N("C3") == 300000);
+  CHECK(t.N("C4") == 0);
+  if (yc::core::WorkerCount() > 1) CHECK(t.d.last_stats().parallel == 20);
+  // a few cheap ones aren't worth the threads
+  t.Set("D1", "5");
+  t.Set("F1", "=D1+1");
+  t.Set("F2", "=D1+2");
+  t.Set("D1", "6");
+  CHECK(t.N("C4") == 6);
+  CHECK(t.N("F2") == 8);
+}
+
+TEST_CASE("Hiding rows calculates only what asks which rows are hidden (feature walk f37-28)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) t.Set(("A" + std::to_string(r)).c_str(), "1");
+  yc::model::NameDef shown;
+  shown.name = "Shown";
+  shown.refers_to = "SUBTOTAL(109,Sheet1!$A$1:$A$6)";
+  REQUIRE(t.d.DefineName(shown));
+  t.Set("C1", "=SUBTOTAL(109,A1:A6)");
+  t.Set("C2", "=AGGREGATE(9,5,A1:A6)");
+  t.Set("C3", "=Shown*1");
+  t.Set("C4", "=C1*2");
+  for (int r = 1; r <= 9; ++r) t.Set(("D" + std::to_string(r)).c_str(), "=SUM(A$1:A$6)");
+  t.d.Begin("Hide");
+  t.d.HideRows(sh, 1, 2, true);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(t.d.last_stats().evaluated == 4);
+  for (const char* c : {"C1", "C2", "C3"}) CHECK(t.N(c) == 4);
+  CHECK(t.N("C4") == 8);
+  CHECK(t.N("D9") == 6);
+  t.d.Undo();
+  t.d.Recalc();
+  for (const char* c : {"C1", "C2", "C3"}) CHECK(t.N(c) == 6);
+}
+
+TEST_CASE("The changed cells answer for a range as looking at each cell does (feature walk f37-31)") {
+  std::mt19937 rng(37);
+  const auto pick = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+  for (int round = 0; round < 60; ++round) {
+    yc::engine::ChangedCells ch;
+    std::set<std::pair<uint32_t, uint32_t>> cells;
+    const uint32_t rows = round % 2 ? 700 : 5000, cols = round % 3 ? 40 : 6;
+    for (uint32_t i = 0, n = 1 + pick(30); i < n; ++i) {
+      const uint32_t r = pick(rows), c = pick(cols);
+      ch.Add(1, r, c);
+      cells.emplace(r, c);
+    }
+    ch.Finish();
+    for (int i = 0; i < 20; ++i) {  // found while it is queried
+      const uint32_t r = pick(rows), c = pick(cols);
+      if (ch.Mark(1, r, c)) cells.emplace(r, c);
+    }
+    for (int i = 0; i < 400; ++i) {
+      Rect a{pick(rows), pick(cols), pick(rows), pick(cols)};
+      if (a.r0 > a.r1) std::swap(a.r0, a.r1);
+      if (a.c0 > a.c1) std::swap(a.c0, a.c1);
+      if (i % 4 == 0) a.c1 = a.c0;
+      if (i % 5 == 0) a.r1 = std::min(a.r0 + 20, rows);
+      const bool want = std::any_of(cells.begin(), cells.end(), [&](const auto& p) { return a.Contains(p.first, p.second); });
+      REQUIRE(ch.AnyIn(1, a) == want);
+      REQUIRE_FALSE(ch.AnyIn(2, a));
+    }
+  }
+}
+
+TEST_CASE("Formulas entered beside a long column of running sums take a moment (feature walk f37-31)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.d.SetValues(sh, Rect{0, 3, 59999, 3}, std::vector<yc::core::Value>(60000, yc::core::Value::Number(1)));
+  std::string err;
+  t.d.Begin("Enter");
+  t.d.SetFormula(sh, 0, 5, "SUM(D$1:D1)", &err);
+  t.d.Commit();
+  t.d.FillDown(sh, Rect{0, 5, 59999, 5});
+  t.d.Recalc();
+  REQUIRE(t.N("F60000") == 60000);
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 10; ++i) {
+    t.d.SetFormula(sh, 0, 6, "D1+" + std::to_string(i), &err);
+    t.d.FillDown(sh, Rect{0, 6, 59999, 6});
+    t.d.Recalc();
+  }
+  CHECK(t.N("G60000") == 10);
+  // 1 s a step before
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < Limit(4));
 }

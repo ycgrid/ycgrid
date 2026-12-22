@@ -128,14 +128,12 @@ void SelectDifferences(AppState& s, bool rows) {
       }
       std::vector<Rect> part = engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
       areas.insert(areas.end(), part.begin(), part.end());
-      if (areas.size() > 10000) break;
     }
   }
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
   }
-  if (areas.size() > 10000) areas.resize(10000);
   // the active cell is the first cell found, top to bottom (Excel 16, measured)
   render::SetAreasActiveFirst(view.sel, areas);
   render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
@@ -176,7 +174,7 @@ void Justify(AppState& s, uint32_t sheet, Rect a) {
   if (!sh || !s.engine) return;
   if (sh->has_used) a.r1 = std::min(a.r1, std::max(a.r0, sh->used.r1));
   std::vector<std::string> words;
-  for (uint32_t r = a.r0; r <= a.r1 && r - a.r0 < 10000; ++r) {
+  for (uint32_t r = a.r0; r <= a.r1; ++r) {
     const core::Value& v = sh->GetValue(r, a.c0);
     if (sh->GetFormula(r, a.c0) || v.IsNumeric()) {
       s.ShowError("YCGrid", TR("Cannot justify: the cells hold numbers or formulas."));

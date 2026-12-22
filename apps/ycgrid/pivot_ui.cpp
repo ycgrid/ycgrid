@@ -1349,7 +1349,7 @@ void RegisterPivotCommands(AppState& s) {
     PivotUi& u = U();
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    Rect r = SelRect(s);
+    Rect r = SelRectOrCell(s);
     std::string src;
     // a table: its name; a single cell: the current region
     const auto& sel = s.FocusView().sel;
@@ -1519,7 +1519,7 @@ void RegisterPivotCommands(AppState& s) {
           if (const model::Table* t = model::TableAt(s.snap->wb, s.focus_sheet, sel.act_r, sel.act_c)) {
             src = t->name;
           } else {
-            Rect r = SelRect(s);
+            Rect r = SelRectOrCell(s);
             if (r.IsCell()) r = ExpandToRegion(*s.snap->wb.styles, *sh, r);
             src = RangeText(s, s.focus_sheet, r);
           }

@@ -131,6 +131,9 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
   B3: Excel 16 selects B2:C3,F:F,A1:C1 with B2 active, YCGrid A1,B1:C3,F:F with A1 active (key_diff seed 17901, marked
   known); the joins measured on 2026-12-20 give YCGrid's areas, and Excel's order of the levels with a whole column
   among them isn't understood yet.
+- The format of a cell whose formula joins texts, on cells that are all 0%: Excel 16 makes `=A1%&B1` General as it is typed,
+  and a cell with `=-A1&B1` General once `=SUM(A1)&B1` typed in A1 closes a circular reference; YCGrid keeps the cell's
+  0%, as Excel does for sixteen other such formulas (measured 2026-12-22, key_diff seed 18301).
 - AutoFilter on blank cells that held data before (A1:D6 written and cleared with ClearContents, or emptied by deleting
   its columns): Excel 16 filters them (`Range("A1:C3").AutoFilter 1, "a"` hides rows 2:3), deciding by the used range it
   remembers until `UsedRange` is read; YCGrid refuses as for cells that never held anything, as Excel does on a new
@@ -147,6 +150,17 @@ at the moment (measured against Excel 16 on 2026-11-08), except:
 
 These are not differences to fix; they stay:
 
+- The format a typed formula takes (engine/result_format.h) follows Excel 16 in 890 of 904 formulas measured by keys
+  2026-12-22. Left as they are: the decimals of a power added to a number in #,##0.00 (`=B1^2+A1` shows #,##0.0 there),
+  of a percent added to TODAY() or PMT() (0.000% for 0.00%), and of $5 less NOW().
+- AutoSum over cells picked apart after Ctrl+Shift+L turned a filter off (E1:E2,B3 with a total of its own in B3) leaves
+  E1:E3,B3 selected in Excel 16 and B4 in YCGrid; the totals written are the same (key_diff seed 18401).
+- A text longer than 32,767 characters is kept whole in a cell; Excel 16 cuts one a script writes there without a word
+  (measured 2026-12-22). `&` cuts at 32,767 in both, and so does YCGrid's copy as .xlsx, which Excel would repair
+  otherwise. Texts longer than 255 characters typed inside a formula and more than 64 functions in each other are
+  taken too.
+- An array in a calculation holds 20,000,000 cells at most (320 MB), past it the formula is #NUM!; Excel 16 calculates
+  =SUM(SEQUENCE(1000000,30)) (measured 2026-12-22).
 - AutoSum looks for the numbers to add in the row or column the selection is in, wherever they are. Excel 16 looks only
   in the cells its window shows: AutoSum over an empty Z4:Z10 or XFD4:XFD1048576 beside numbers in A1:C6 edits the
   active cell with an empty =SUM() while the window shows A:Y, and M4:M10 does the same once the window is scrolled
@@ -450,6 +464,12 @@ These are not differences to fix; they stay:
   instead, whatever cell the call names: `Range("A3").RemoveDuplicates` with G11 active removed G10:G14's duplicates
   and left A1:D6 alone, and on an empty cell it does the same, raising only when the active cell has no list either
   (measured 2026-12-15, macro_diff seed 611). Following it would let a script delete rows of a list it never named.
+- `Range.Copy Destination:=` several areas of which a later one can't take the cells (a merged cell in the way): Excel
+  16 writes the areas before it, then raises, and leaves them written (`Range("C9").Copy Range("A4,C6:D7")` over C:D
+  merged empties A4, measured 2026-12-22, macro_diff seed 806); YCGrid raises and writes none of them.
+- `Range.Copy` of several areas to a cell between them (`Range("A1,A9").Copy Range("A6")`): Excel 16 refuses, as the block
+  from A1 to A9 overlaps the destination; YCGrid copies the cells, none of which it writes over (measured 2026-12-22,
+  macro_diff seed 807).
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
 

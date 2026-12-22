@@ -229,7 +229,7 @@ void OpenFilterMenu(AppState& s, uint32_t sheet, uint32_t field, ImVec2 pos, uin
   const auto& tbl = *s.snap->wb.styles;
   size_t nums = 0, texts = 0, dates = 0;
   std::set<uint32_t> fills, fonts;
-  for (uint32_t r = rg.r0 + 1; r <= rg.r1 && r - rg.r0 < 100000; ++r) {
+  for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
     if (!others.Passes(r, static_cast<int>(field))) continue;
     const model::Style& st = tbl.Get(sh->GetStyle(r, col));
     fills.insert((st.fill_color >> 24) ? st.fill_color : 0u);
@@ -268,7 +268,7 @@ void OpenFilterMenu(AppState& s, uint32_t sheet, uint32_t field, ImVec2 pos, uin
   if (!sh->cond_formats->empty()) {
     engine::CondFormatEval ev(s.snap->wb, sheet);
     std::set<int> seen;
-    for (uint32_t r = rg.r0 + 1; r <= rg.r1 && r - rg.r0 < 100000; ++r) {
+    for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
       if (!others.Passes(r, static_cast<int>(field))) continue;
       engine::CfVisual v;
       seen.insert(ev.Eval(r, col, &v) && v.icon >= 0 ? (int{v.icon_style} << 8) | v.icon : -1);
@@ -1520,7 +1520,8 @@ void RegisterRuleCommands(AppState& s) {
               const double x = v.AsDouble();
               lo = n ? std::min(lo, x) : x;
               hi = n ? std::max(hi, x) : x;
-              return ++n < 100000;
+              ++n;
+              return true;
             });
           }
           if (n) {

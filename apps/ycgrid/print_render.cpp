@@ -1777,7 +1777,7 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
 }  // namespace
 
 // ---------------------------------------------------------------------------
-std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const Rect* selection, bool ignore_area) {
+std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const std::vector<Rect>& selection, bool ignore_area) {
   std::vector<PrintSheetJob> jobs;
   for (uint32_t id : sheets) {
     const model::Sheet* sh = snap.Sheet(id);
@@ -1786,9 +1786,12 @@ std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const st
     j.sheet = id;
     j.ps = *sh->page_setup;
     if (ignore_area) j.ps.has_area = false;
-    if (selection) {
+    if (!selection.empty()) {
+      // each area on pages of its own, and nothing of the sheet's print area with them (Excel 16, measured through
+      // ExportAsFixedFormat: A1:B2,D4:E5 is two pages, G7:H8 one on a sheet with a print area of two; feature walk f37-14)
       j.ps.has_area = true;
-      j.ps.area = *selection;
+      j.ps.area = selection[0];
+      j.ps.more_areas.assign(selection.begin() + 1, selection.end());
     }
     if (sh->chart_sheet) {  // a chart sheet: one page, its chart fills the margins
       j.ps.has_area = true;
@@ -2248,12 +2251,13 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         const Slot* rs = FindSlot(rows, it.r);
         const Slot* cs = FindSlot(cols, it.c);
         const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
-        if (!src || it.src.Count() > 10000) continue;
+        if (!src) continue;
         if (all ? !rs || !cs || merge_at(it.r, it.c) : it.r != r || it.c != c) continue;
         double lo = NAN, hi = NAN;
         engine::SparklineAxis(snap.wb, sg, &lo, &hi);
         std::vector<double> xfrac;
-        const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        engine::ThinSparkline(&vals, &xfrac);
         if (all) DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
         else DrawSparklineGdi(g, x0, y0, x1, y1, sg, vals, sc, lo, hi, &xfrac);
       }

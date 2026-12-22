@@ -519,7 +519,7 @@ DataRange FindDataRange(AppState& s) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.snap) return out;
   const auto& v = s.FocusView();
-  const Rect sel = SelRect(s);
+  const Rect sel = SelRectOrCell(s);
   const uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
   auto clamp_used = [&](Rect r) {
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
@@ -781,7 +781,7 @@ void RegisterDataCommands(AppState& s) {
   R.Add(make("AutoOutline", TR("Auto Outline"), nullptr, "", TR("Group the rows and columns that SUM and SUBTOTAL formulas add up."))).execute = [&s](ui::Command&) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    Rect area = SelRect(s);
+    Rect area = SelRectOrCell(s);
     if (area.IsCell() && sh->has_used) area = sh->used;  // one cell: the whole sheet's data, as Excel
     const uint32_t sheet = s.focus_sheet;
     const int n = s.engine->Call([&](Document& d) {
@@ -1283,7 +1283,7 @@ void DrawDataDialogs(AppState& s) {
         bool filled = false;
         if (sh) {
           uint32_t out_w = 1;
-          for (uint32_t r = src.r0; r <= src.r1 && r - src.r0 < 100000; ++r) {
+          for (uint32_t r = src.r0; r <= std::min(src.r1, sh->used.r1); ++r) {
             const auto& v = sh->GetValue(r, src.c0);
             if (!v.IsString()) continue;
             const auto parts = engine::SplitColumns(std::string(v.str()), o);
@@ -1496,6 +1496,7 @@ bool BreaksItsRule(AppState& s, const model::Sheet& sh, uint32_t r, uint32_t c) 
 
 int CircleInvalidData(AppState& s, uint32_t sheet_id) {
   ClearValidationCircles(s, sheet_id);
+  if (s.snap) FollowStructureChanges(s, *s.snap);  // the circles are placed after the rows inserted just now, never moved by them again
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh || !sh->has_used) return 0;
   int n = 0;
@@ -1525,6 +1526,9 @@ int ValidationCircleCount(uint32_t sheet_id) {
 
 void DrawValidationCircles(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   if (g_circles.empty() || !s.snap) return;
+  // lines inserted or deleted that FollowStructureChanges has yet to move the circles by, later in this frame: checked at
+  // their old places they were all taken away (feature walk f37-7)
+  if (s.snap->shift_log && !s.snap->shift_log->empty() && s.snap->shift_log->back().seq > s.struct_seq_seen) return;
   // a value corrected (or its rule removed) loses its circle at once, as in Excel
   if (g_circles_checked != s.snap->version) {
     g_circles_checked = s.snap->version;
@@ -1741,8 +1745,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the selection's text dates with their four-digit year, entered as typed (a date)
       std::vector<std::tuple<uint32_t, uint32_t, std::string>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 100000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrTextDate) continue;
             out.emplace_back(rr, cc, FourDigitYear(sh->GetValue(rr, cc).str(), id == 4));
           }
@@ -1757,8 +1761,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the numbers stored as text in the selection become numbers (their text read as typed)
       std::vector<std::tuple<uint32_t, uint32_t, core::Value>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 1000000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrNumberAsText) continue;
             out.emplace_back(rr, cc, formula::ParseInput(sh->GetValue(rr, cc).str()).value);
           }
@@ -1811,7 +1815,7 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       if (!t) break;
       const Rect d = t->Data();
       uint32_t src = UINT32_MAX;
-      for (uint32_t rr = d.r0; rr <= d.r1 && rr - d.r0 < 100000; ++rr) {
+      for (uint32_t rr = d.r0; rr <= d.r1; ++rr) {
         if (rr != r && sh->GetFormula(rr, c)) {
           src = rr;
           break;
@@ -2105,6 +2109,17 @@ void TraceError(AppState& s) {
   }
 }
 
+bool FollowShift(const engine::StructShift& x, uint32_t sheet, uint32_t* r, uint32_t* c) {
+  if (sheet != x.sheet) return true;
+  uint32_t& main = x.rows ? *r : *c;
+  const uint32_t other = x.rows ? *c : *r;
+  if (x.has_band && (other < (x.rows ? x.band.c0 : x.band.r0) || other > (x.rows ? x.band.c1 : x.band.r1))) return true;
+  if (main < x.at) return true;
+  if (x.delta < 0 && int64_t{main} < int64_t{x.at} - x.delta) return false;
+  main = static_cast<uint32_t>(int64_t{main} + x.delta);
+  return true;
+}
+
 // rows / columns inserted or deleted since the last frame: the watched cells move with them (a deleted one goes)
 void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   if (!snap.shift_log || snap.shift_log->empty()) return;
@@ -2138,6 +2153,7 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   for (const engine::StructShift& x : *snap.shift_log) {
     if (x.seq <= s.struct_seq_seen) continue;
     s.struct_seq_seen = x.seq;
+    FollowFindHits(x);
     for (auto& [id, w] : s.wins) follow_freeze(w.view, id, x);
     for (auto& w : s.extra_wins) follow_freeze(w.view, w.view.sheet, x);
     // a click action's cells (yc.interact.on_click) move with them, and go with them (finder f21-9: an order button
@@ -2165,18 +2181,9 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
       lo = static_cast<uint32_t>(nlo), hi = static_cast<uint32_t>(nhi);
     }
     for (size_t i = s.watches.size(); i-- > 0;) {
-      auto& w = s.watches[i];
-      if (w.sheet != x.sheet) continue;
-      uint32_t& main = x.rows ? w.r : w.c;
-      const uint32_t other = x.rows ? w.c : w.r;
-      if (x.has_band && (other < (x.rows ? x.band.c0 : x.band.r0) || other > (x.rows ? x.band.c1 : x.band.r1))) continue;
-      if (main < x.at) continue;
-      if (x.delta < 0 && int64_t{main} < int64_t{x.at} - x.delta) {
-        s.watches.erase(s.watches.begin() + static_cast<std::ptrdiff_t>(i));
-        continue;
-      }
-      main = static_cast<uint32_t>(int64_t{main} + x.delta);
+      if (!FollowShift(x, s.watches[i].sheet, &s.watches[i].r, &s.watches[i].c)) s.watches.erase(s.watches.begin() + static_cast<std::ptrdiff_t>(i));
     }
+    std::erase_if(g_circles, [&](ValidationCircle& v) { return !FollowShift(x, v.sheet, &v.r, &v.c); });
   }
 }
 

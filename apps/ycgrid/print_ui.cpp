@@ -267,7 +267,12 @@ std::vector<uint32_t> JobSheets(AppState& s, int what) {
       if (sh->visible) ids.push_back(sh->id);
     }
   } else {
-    ids.push_back(s.focus_sheet);
+    // Print Active Sheets: every sheet selected ([Group]), in the tabs' order, as Excel; a selection's cells on each too
+    const std::vector<uint32_t>& g = s.group_sheets;
+    const bool grouped = g.size() > 1 && std::find(g.begin(), g.end(), s.focus_sheet) != g.end();
+    for (const auto& sh : s.snap->wb.sheets) {
+      if (sh->id == s.focus_sheet || (grouped && sh->visible && std::find(g.begin(), g.end(), sh->id) != g.end())) ids.push_back(sh->id);
+    }
   }
   return ids;
 }
@@ -278,8 +283,7 @@ std::vector<PrintSheetJob> CurrentJobs(AppState& s) {
     auto jobs = BuildChartJob(*s.snap, s.focus_sheet, u.chart);
     if (!jobs.empty()) return jobs;
   }
-  const Rect sel = SelRect(s);
-  return BuildPrintJobs(*s.snap, JobSheets(s, u.what), u.what == 2 ? &sel : nullptr, u.ignore_area);
+  return BuildPrintJobs(*s.snap, JobSheets(s, u.what), u.what == 2 ? render::AreasInExcelOrder(s.FocusView().sel) : std::vector<Rect>{}, u.ignore_area);
 }
 
 void RefreshPrinters() {
@@ -962,7 +966,7 @@ void DrawExportPdfButton(AppState& s) {
 }
 
 bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, std::string* err,
-               const Rect* area) {
+               const std::vector<Rect>& areas) {
   std::wstring def;
   const auto names = PrinterNames(&def);
   if (std::find(names.begin(), names.end(), std::wstring(kPdfPrinter)) == names.end()) {
@@ -971,7 +975,7 @@ bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t
   }
   std::error_code ec;
   std::filesystem::remove(path, ec);  // the driver doesn't overwrite reliably
-  const auto jobs = BuildPrintJobs(*s.snap, sheets, area, ignore_area);
+  const auto jobs = BuildPrintJobs(*s.snap, sheets, areas, ignore_area);
   PrintRequest rq;
   rq.printer = kPdfPrinter;
   rq.output = path;
@@ -988,7 +992,7 @@ bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t
 }
 
 bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate, const std::wstring& to_file,
-                 std::string* err) {
+                 std::string* err, const std::vector<Rect>& areas, bool ignore_area) {
   std::wstring def;
   PrinterNames(&def);
   PrintRequest rq;
@@ -1002,7 +1006,7 @@ bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::ws
     *err = TR("No printer is installed.");
     return false;
   }
-  return PrintJobs(*s.snap, BuildPrintJobs(*s.snap, sheets), rq, MakePrintInfo(s.file_path), err);
+  return PrintJobs(*s.snap, BuildPrintJobs(*s.snap, sheets, areas, ignore_area), rq, MakePrintInfo(s.file_path), err);
 }
 
 int PageCount(AppState& s, uint32_t sheet) {
@@ -3220,7 +3224,7 @@ void RegisterPrintCommands(AppState& s) {
     const std::wstring path = PickPdf(s.hwnd, std::filesystem::path(s.file_path.empty() ? L"Book1" : s.file_path).stem().wstring() + L".pdf");
     if (path.empty()) return;
     std::string err;
-    if (!ExportPdf(s, path, {s.focus_sheet}, false, 1, 0, &err)) s.ShowError("YCGrid", err);
+    if (!ExportPdf(s, path, JobSheets(s, 0), false, 1, 0, &err)) s.ShowError("YCGrid", err);
     else s.SetStatus(TR("PDF saved: ") + ToUtf8(path));
   };
   // ---- Page Layout -> Page Setup ----

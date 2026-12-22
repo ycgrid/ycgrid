@@ -33,11 +33,24 @@ struct ShiftSpec {
   bool has_band = false;
   int64_t b0 = 0, b1 = 0;  // range in the other dimension (when inserting / deleting cells)
   int64_t row_edge = core::kMaxRows;  // rows inserted: the sheet's last row after the shift (it grows only for what is pushed past)
+  const std::vector<LineRun>* runs = nullptr;  // several runs of lines deleted at once
 };
+
+// the last run that starts at or before x (nullptr: none)
+const LineRun* RunBefore(const ShiftSpec& sp, int64_t x) {
+  auto it = std::upper_bound(sp.runs->begin(), sp.runs->end(), x, [](int64_t v, const LineRun& r) { return v < r.first; });
+  return it == sp.runs->begin() ? nullptr : &*(it - 1);
+}
 
 bool MapIdx(const ShiftSpec& sp, int64_t x, int64_t* out) {
   if (sp.delta > 0) {
     *out = x >= sp.at ? x + sp.delta : x;
+    return true;
+  }
+  if (sp.runs) {
+    const LineRun* run = RunBefore(sp, x);
+    if (run && x <= run->last) return false;
+    *out = run ? x - (run->before + run->last - run->first + 1) : x;
     return true;
   }
   const int64_t n = -sp.delta;
@@ -52,12 +65,27 @@ bool MapIdx(const ShiftSpec& sp, int64_t x, int64_t* out) {
   return false;
 }
 
+// where the line at x after the shift was before it (the lines from sp.at on)
+int64_t UnmapIdx(const ShiftSpec& sp, int64_t x) {
+  if (!sp.runs) return x - sp.delta;
+  auto it = std::upper_bound(sp.runs->begin(), sp.runs->end(), x, [](int64_t v, const LineRun& r) { return v < r.first - r.before; });
+  if (it == sp.runs->begin()) return x;
+  --it;
+  return x + it->before + it->last - it->first + 1;
+}
+
 // range end point: false means the whole span was deleted
 bool MapSpan(const ShiftSpec& sp, int64_t lo, int64_t hi, int64_t* olo, int64_t* ohi) {
   if (sp.delta > 0) {
     *olo = lo >= sp.at ? lo + sp.delta : lo;
     *ohi = hi >= sp.at ? hi + sp.delta : hi;
     return true;
+  }
+  if (sp.runs) {
+    // to the first line that stays from its start on, and the last one up to its end
+    if (const LineRun* run = RunBefore(sp, lo); run && lo <= run->last) lo = run->last + 1;
+    if (const LineRun* run = RunBefore(sp, hi); run && hi <= run->last) hi = run->first - 1;
+    return lo <= hi && MapIdx(sp, lo, olo) && MapIdx(sp, hi, ohi);
   }
   const int64_t n = -sp.delta, end = sp.at + n;
   if (hi < sp.at) {
@@ -320,7 +348,7 @@ void Document::FollowChartTableTies(const std::vector<ChartTableTie>& ties) {
   }
 }
 
-void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
+void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band, const std::vector<LineRun>* runs) {
   const std::vector<ChartTableTie> chart_ties = rows ? ChartTableTies(sheet) : std::vector<ChartTableTie>{};
   // What has to be calculated again afterwards: formulas keep their values when they move with what they read.
   // `again` holds new positions, `again_old` positions before the shift (mapped at the end). Recalculating every
@@ -352,6 +380,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   std::vector<uint64_t> kept_readers, maybe_readers;
   for (uint64_t k : cycle_readers_) (!calc_off_.empty() && calc_off_.count(KeySheet(k)) ? kept_readers : maybe_readers).push_back(k);
   cycle_readers_.clear();
+  cycle_kept_values_.clear();  // (the arrays are calculated again: those that still read a cycle keep their values again)
   // formulas written but not calculated yet stay pending at their new places: the rebuild below empties the pending
   // set, and a script that wrote formulas and deleted a row at once read blanks from all of them
   again_old.insert(again_old.end(), pending_.begin(), pending_.end());
@@ -360,6 +389,13 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     // past the band (=SUM(A11:H28) when only A:C shift) keeps its text but reads other cells now
     const Rect moved = rows ? Rect{at, band->c0, core::kMaxRows - 1, band->c1} : Rect{band->r0, at, band->r1, core::kMaxCols - 1};
     deps_.QueryRect(sheet, moved, [&](uint64_t k) { again_old.push_back(k); });
+  } else if (runs) {
+    for (const LineRun& run : *runs) {
+      const uint32_t a = static_cast<uint32_t>(run.first), z = static_cast<uint32_t>(run.last);
+      deps_.QueryRect(sheet, rows ? Rect{a, 0, z, core::kMaxCols - 1} : Rect{0, a, core::kMaxRows - 1, z}, [&](uint64_t k) { again_old.push_back(k); });
+    }
+    std::sort(again_old.begin(), again_old.end());  // (=SUM(A:A) reads every run)
+    again_old.erase(std::unique(again_old.begin(), again_old.end()), again_old.end());
   } else if (delta < 0) {  // what reads the deleted rows / columns (A:A keeps its text but loses the values)
     const uint32_t last = static_cast<uint32_t>(int64_t{at} - delta - 1);
     const Rect gone = rows ? Rect{at, 0, last, core::kMaxCols - 1} : Rect{0, at, core::kMaxRows - 1, last};
@@ -383,6 +419,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   };
   ClearSheetSpills(sheet);  // dynamic arrays spill again after the move
   ShiftSpec sp{sheet, rows, at, delta};
+  sp.runs = runs;
   if (band) {
     sp.has_band = true;
     sp.b0 = rows ? band->c0 : band->r0;
@@ -521,7 +558,10 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     auto read_at = [&](const Rect& first) {
       core::CellPos oo{first.r0, first.c0};
       if (sid != sheet || delta >= 0) return oo;
-      const int64_t idx = rows ? oo.row : oo.col, end = int64_t{at} - delta;
+      const int64_t idx = rows ? oo.row : oo.col;
+      const LineRun* run = runs ? RunBefore(sp, idx) : nullptr;
+      if (runs && !run) return oo;
+      const int64_t end = run ? run->last + 1 : int64_t{at} - delta;
       if (idx < int64_t{at} || idx >= end || end > int64_t{rows ? first.r1 : first.c1}) return oo;
       if (band && !(rows ? (oo.col >= band->c0 && oo.col <= band->c1) : (oo.row >= band->r0 && oo.row <= band->r1))) return oo;
       (rows ? oo.row : oo.col) = static_cast<uint32_t>(end);
@@ -685,7 +725,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
             return x;
           };
           // the runs of lines, as ranges
-          auto runs = [&](std::vector<int64_t> ls) {
+          auto as_ranges = [&](std::vector<int64_t> ls) {
             std::sort(ls.begin(), ls.end());
             std::vector<Rect> rs;
             for (size_t i = 0; i < ls.size();) {
@@ -724,7 +764,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
           }
           for (auto& gp : groups) {
             model::CfRule part = r;
-            part.ranges = runs(gp.second);
+            part.ranges = as_ranges(gp.second);
             rebase(part);
             out.push_back(std::move(part));
           }
@@ -760,7 +800,7 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
   }
 
   // 2. move the data
-  ShiftSheet(sheet, rows, at, delta, band);
+  ShiftSheet(sheet, rows, at, delta, band, runs);
   SyncTableHeaders(sheet);  // inserted table columns get names
   // sparklines: the cells they are in (this sheet) and their data (any sheet's sparklines reading this one)
   for (auto& sc : wb_.sheets) {
@@ -990,7 +1030,10 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
         // =$B$2:$D2 with column D; =B$2:B$5 and =$B2:$D2 shrink; finder f23-1 shrank them all)
         if (delta < 0 && r.is_range && (r.r0.abs != r.r1.abs || r.c0.abs != r.c1.abs) &&
             static_cast<uint32_t>(r.TargetSheet(static_cast<int32_t>(ctx_sheet))) == sheet) {
-          auto hit = [&](const formula::RefCoord& x) { return x.abs && int64_t{x.v} >= int64_t{at} && int64_t{x.v} < int64_t{at} - delta; };
+          auto hit = [&](const formula::RefCoord& x) {
+            int64_t to = 0;
+            return x.abs && !MapIdx(sp, int64_t{x.v}, &to);
+          };
           if (rows ? (!r.whole_cols && (hit(r.r0) || hit(r.r1))) : (!r.whole_rows && (hit(r.c0) || hit(r.c1)))) {
             r.bad = true;
             moved = true;
@@ -1159,7 +1202,7 @@ void Document::LogShiftOf(const StructOp& op) {
   if (shift_log.size() > 256) shift_log.erase(shift_log.begin(), shift_log.begin() + 64);
 }
 
-void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band) {
+void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band, const std::vector<LineRun>* runs) {
   Sheet* s = M(sheet);
   if (!s) return;
   // the last cell from before lines or cells are deleted: Excel 16 keeps it (Ctrl+End) until the used range is
@@ -1172,7 +1215,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   // or a format of its own goes on to the last row (Excel 16, measured 2026-12-21, macro_diff seed 801:
   // Rows("7:1048576") hidden, Rows("2:3").Delete leaves 5:6 shown and 7:1048576 hidden; 30 points or bold reach row
   // 1,048,576; a run of 524,288 rows or of 7 rows moves up with the rest)
-  const int64_t edge = s->row_limit, gone = rows && !band && delta < 0 ? -delta : 0;
+  const int64_t edge = s->row_limit, gone = rows && !band && delta < 0 && !runs ? -delta : 0;  // (runs: DeleteRowRuns has asked)
   int64_t hidden_run = -1, sized_run = -1, style_run = -1;
   int32_t run_size = 0, run_saved = 0;
   uint32_t run_style = 0;
@@ -1202,18 +1245,21 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     for (auto it = s->row_styles->rbegin(); it != s->row_styles->rend() && it->first + 1 == start && it->second == run_style; ++it) start = it->first;
     if (edge - start > start) style_run = start;
   }
-  {
+  auto log_shift = [&](uint32_t from, int64_t by) {
     StructShift ss;
     ss.seq = ++shift_seq;
     ss.sheet = sheet;
     ss.rows = rows;
-    ss.at = at;
-    ss.delta = delta;
+    ss.at = from;
+    ss.delta = by;
     ss.has_band = band != nullptr;
     if (band) ss.band = *band;
     shift_log.push_back(ss);
     if (shift_log.size() > 256) shift_log.erase(shift_log.begin(), shift_log.begin() + 64);
-  }
+  };
+  if (!runs) log_shift(at, delta);
+  else  // the last first, each at its place before the others go
+    for (auto it = runs->rbegin(); it != runs->rend(); ++it) log_shift(static_cast<uint32_t>(it->first), it->first - it->last - 1);
   Rect region = rows ? Rect{at, 0, core::kMaxRows, core::kMaxCols - 1} : Rect{0, at, core::kMaxRows, core::kMaxCols - 1};
   if (band) {
     if (rows) {
@@ -1226,7 +1272,8 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   }
   // collect (two flat lists: a hash map of millions of cells was most of the time)
   ShiftSpec sp{sheet, rows, at, delta};
-  if (!skip_cell_moves_) {
+  sp.runs = runs;
+  {
   struct MovedValue {
     uint32_t r, c;
     Value v;
@@ -1304,7 +1351,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   };
   // the cell whose move lands on (r, c), if one does (it is unmoved yet)
   auto feeder = [&](uint32_t r, uint32_t c, uint32_t* fr, uint32_t* fc) {
-    const int64_t main = (rows ? int64_t{r} : int64_t{c}) - delta;
+    const int64_t main = UnmapIdx(sp, rows ? int64_t{r} : int64_t{c});
     if (main < 0) return false;
     if (delta < 0 ? false : main < at) return false;  // inserting: only cells at or after the insertion point move
     *fr = rows ? static_cast<uint32_t>(main) : r;
@@ -1346,7 +1393,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     uint64_t want = (max_row / core::kDefaultRows + 1) * core::kDefaultRows;
     s->row_limit = static_cast<uint32_t>(std::min<uint64_t>(want, core::kMaxRows));
   }
-  }  // (skip_cell_moves_)
+  }
 
   // merged areas
   {
@@ -1501,8 +1548,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   // the rows a filter hid follow their rows (whole rows inserted or deleted): left at their old numbers, a row hidden
   // by hand read as filtered and a filtered one as hidden by hand (SUBTOTAL(9) counted it after a row went in above)
   auto shift_hidden = [&](std::map<uint32_t, int32_t>& hidden) {
-    // (DeleteRowRuns maps the sheet's once, after all its runs)
-    if (hidden.empty() || !rows || band || skip_cell_moves_) return;
+    if (hidden.empty() || !rows || band) return;
     std::map<uint32_t, int32_t> o;
     for (const auto& [r, h] : hidden) {
       int64_t x;
@@ -1530,7 +1576,8 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
   if (s->autofilter->on || !s->autofilter->hidden.empty()) {
     Rect r2;
     const Rect before = s->autofilter->range;
-    const bool header_gone = s->autofilter->on && rows && delta < 0 && before.r0 >= at && before.r0 < at - delta &&
+    int64_t header_to = 0;
+    const bool header_gone = s->autofilter->on && rows && delta < 0 && !MapIdx(sp, before.r0, &header_to) &&
                              (!band || (band->c0 <= before.c0 && band->c1 >= before.c1));
     model::AutoFilter& af = s->autofilter.mut();
     const bool left = !af.on || map_rect(before, &r2);
@@ -1632,7 +1679,12 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
     if (rows) {
       if (!s->row_styles->empty()) shift_map(s->row_styles.mut());
       if (delta > 0) s->rows.mut().Insert(at, delta);
-      else s->rows.mut().Remove(at, -delta);
+      else if (!runs) s->rows.mut().Remove(at, -delta);
+      else {
+        std::vector<std::pair<int64_t, int64_t>> lines;
+        for (const LineRun& run : *runs) lines.emplace_back(run.first, run.last);
+        s->rows.mut().RemoveRuns(lines);
+      }
       if (style_run >= 0) {
         auto& rs = s->row_styles.mut();
         for (int64_t r = edge - gone; r < edge; ++r) rs[static_cast<uint32_t>(r)] = run_style;
@@ -1656,14 +1708,15 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       // column's; macro_diff seed 495)
       if (delta < 0 && at == 0 && -delta >= int64_t{core::kMaxCols} && !s->row_styles->empty()) s->row_styles.mut().clear();
       if (delta > 0) s->cols.mut().Insert(at, delta);
-      else s->cols.mut().Remove(at, -delta);
+      else s->cols.mut().Remove(at, -delta);  // (runs of columns: none delete them)
     }
     // the lines a group made records of move with them, and deleted with them the last record left is the line
     // before (the records lie together: a group's lines and the row under it)
     int64_t& last = rows ? s->outline_last_row : s->outline_last_col;
     if (last >= static_cast<int64_t>(at)) {
       int64_t x;
-      last = MapIdx(sp, last, &x) ? x : static_cast<int64_t>(at) - 1;
+      const LineRun* run = runs ? RunBefore(sp, last) : nullptr;
+      last = MapIdx(sp, last, &x) ? x : (run ? run->first - run->before : static_cast<int64_t>(at)) - 1;
     }
   }
   // what is kept per cell beside the tiles (notes, hyperlinks, fonts inside a text) moves with its cell: with a band
@@ -1708,7 +1761,7 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       rs.erase(rs.lower_bound(s->row_limit), rs.end());
     }
   }
-  if (!skip_cell_moves_) s->ComputeUsedRange();  // DeleteRowRuns works it out once
+  s->ComputeUsedRange();
   s = M(sheet);
   if (keep_last && s && last_before.r1 < s->row_limit) {
     const core::Rect corner = core::Rect::Cell(last_before.r1, last_before.c1);
@@ -1922,88 +1975,48 @@ void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
   for (const Rect& r : runs) {
     if (RefuseRowsCols(sheet, true, false, r.r0, static_cast<uint32_t>(r.Rows()))) return;
   }
-  // the cells move once when nothing between the runs reads them as they move: no formula on the moving rows, none
-  // elsewhere reading them, no array or table there (each run's ShiftSheet moved every cell under it, and 2,000 runs
-  // of a filtered list of 40,000 rows took 12.6 s, finder f21-2)
-  const uint32_t first = runs.back().r0;
+  // all of them in one shift, every reference, rule and cell mapped past every run at once: a run at a time, each moved
+  // everything under it, and the rows a filter shows of a list of 20,000 rows with a formula column took 15 s, those of a
+  // million rows without one never ended (finder f21-2, feature walk f37-20). What the shift decides by one block of
+  // lines keeps the way of a run at a time: arrays, tables among the moving rows, rows sized, hidden or formatted to the
+  // sheet's edge (Excel's other rows), rules whose formulas read other rows (AdjustFormulas splits them)
+  std::vector<LineRun> gone;
+  int64_t total = 0;
+  for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
+    if (!gone.empty() && int64_t{it->r0} <= gone.back().last + 1) {
+      total += std::max<int64_t>(0, int64_t{it->r1} - gone.back().last);
+      gone.back().last = std::max<int64_t>(gone.back().last, it->r1);
+      continue;
+    }
+    gone.push_back(LineRun{it->r0, it->r1, total});
+    total += int64_t{it->r1} - it->r0 + 1;
+  }
+  const uint32_t first = static_cast<uint32_t>(gone.front().first);
   const Rect moving{first, 0, s->row_limit - 1, core::kMaxCols - 1};
-  bool once = runs.size() > 1 && s->spills->empty();
+  const int64_t edge = int64_t{s->row_limit} - 1;
+  bool once = gone.size() > 1 && s->spills->empty() && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) &&
+              (s->row_styles->empty() || s->row_styles->rbegin()->first != s->row_limit - 1);
   for (const auto& t : *s->tables) once = once && !t.range.Intersects(moving);
-  ForEachTileInRect(s->meta, moving, [&](uint32_t, uint32_t, const model::MetaTile& t) { once = once && t.formula_count == 0; });
-  if (once) deps_.QueryRect(sheet, moving, [&](uint64_t) { once = false; });
+  for (const model::CfRule& r : *s->cond_formats) {
+    model::CfRule probe = r;
+    model::ForEachCfRefText(probe, [&](std::string& text) { once = once && text.empty(); });
+  }
   if (!once) {
     for (const Rect& r : runs) DeleteRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
     return;
   }
-  skip_cell_moves_ = true;
-  for (const Rect& r : runs) DeleteRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
-  skip_cell_moves_ = false;
-  // every cell of the moving rows to its row less the rows deleted above it; those of the deleted rows go
-  std::vector<uint32_t> g0, g1, before;  // the runs ascending, and the rows deleted before each
-  uint32_t total = 0;
-  for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
-    g0.push_back(it->r0);
-    g1.push_back(it->r1);
-    before.push_back(total);
-    total += it->r1 - it->r0 + 1;
+  std::vector<std::pair<double, double>> at_px;  // where each run was, for the objects over the rows
+  for (auto it = gone.rbegin(); it != gone.rend(); ++it) {
+    RecordStruct(StructOp{StructOp::DeleteRows, s->name, static_cast<uint32_t>(it->first), static_cast<uint32_t>(it->last - it->first + 1)});
+    at_px.emplace_back(s->rows->Offset(it->first) * 0.75, s->rows->Offset(it->last + 1) * 0.75);
   }
-  auto new_row = [&](uint32_t r, bool* deleted) {
-    *deleted = false;
-    const size_t k = static_cast<size_t>(std::upper_bound(g0.begin(), g0.end(), r) - g0.begin());  // runs starting at or before r
-    if (k == 0) return r;
-    if (r <= g1[k - 1]) {
-      *deleted = true;
-      return 0u;
-    }
-    return r - (before[k - 1] + (g1[k - 1] - g0[k - 1] + 1));
-  };
-  Sheet* ms = M(sheet);
-  struct Cell {
-    uint32_t r, c;
-    Value v;
-  };
-  struct Meta {
-    uint32_t r, c, st;
-  };
-  std::vector<Cell> vals;
-  std::vector<Meta> metas;
-  ForEachTileInRect(ms->values, moving, [&](uint32_t rt, uint32_t ct, const model::ValueTile& t) {
-    if (!t.count) return;
-    for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
-      if (!t.Occupied(idx)) continue;
-      vals.push_back(Cell{rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.v[idx]});
-    }
-  });
-  ForEachTileInRect(ms->meta, moving, [&](uint32_t rt, uint32_t ct, const model::MetaTile& t) {
-    if (!t.style_count) return;
-    for (uint32_t idx = 0; idx < model::kTileCells; ++idx) {
-      if (t.style[idx]) metas.push_back(Meta{rt * model::kTileRows + idx % model::kTileRows, ct * model::kTileCols + idx / model::kTileRows, t.style[idx]});
-    }
-  });
-  for (const Cell& x : vals) ms->SetValue(x.r, x.c, Value());
-  for (const Meta& x : metas) ms->SetStyle(x.r, x.c, 0);
-  for (Cell& x : vals) {
-    bool del = false;
-    const uint32_t nr = new_row(x.r, &del);
-    if (!del) ms->SetValue(nr, x.c, std::move(x.v));
+  NoteStructural();
+  AdjustFormulas(sheet, true, first, -total, nullptr, &gone);
+  if (const Sheet* os = S(sheet); os && !(os->charts->empty() && os->controls->empty() && os->shapes->empty() && os->slicers->empty())) {
+    for (const auto& [p0, p1] : at_px) ObjectsFollowLines(sheet, true, p0, p1, false);
   }
-  for (const Meta& x : metas) {
-    bool del = false;
-    const uint32_t nr = new_row(x.r, &del);
-    if (!del) ms->SetStyle(nr, x.c, x.st);
-  }
-  // the rows the sheet's filter hid, once (no table crosses the moving rows)
-  if (!ms->autofilter->hidden.empty()) {
-    std::map<uint32_t, int32_t> o;
-    for (const auto& [r, h] : ms->autofilter->hidden) {
-      bool del = false;
-      const uint32_t nr = r < first ? r : new_row(r, &del);
-      if (!del) o.emplace_hint(o.end(), nr, h);
-    }
-    ms->autofilter.mut().hidden = std::move(o);
-  }
-  ms->ComputeUsedRange();
-  changes_.push_back(CellChange{sheet, moving, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
+  changes_.push_back(CellChange{sheet, Rect{first, 0, core::kMaxRows, core::kMaxCols - 1}, static_cast<uint8_t>(kSrcUser | extra_src_bits)});
+  wb_.dirty = true;
 }
 
 void Document::ObjectsFollowLines(uint32_t sheet, bool rows, double p0, double p1, bool insert) {

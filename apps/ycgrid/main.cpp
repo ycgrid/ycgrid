@@ -2626,7 +2626,8 @@ void RenderFrame() {
   // button); in a drop-down of the ribbon the arrows move and Enter picks (Alt, H, N, Down, Enter); elsewhere the keys
   // belong to the grid
   const bool ribbon_menu = ImGui::GetFrameCount() - ui::ribbon::St().menu_frame <= 1;
-  if (g_app.dialog != app::Dialog::None || app::ContextMenuOpen() || ribbon_menu) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  const bool plain_drop_down = app::DropDownOverPlainDialog();  // (Find and Replace's Within, Search and Look in took none of them)
+  if (g_app.dialog != app::Dialog::None || app::ContextMenuOpen() || ribbon_menu || plain_drop_down) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   // a dialog or menu open as the frame starts: an Escape now closes it and nothing else (Excel: the first Escape puts
   // the context menu or dialog away, the copied cells stay outlined). Read before NewFrame, where ImGui's keyboard
@@ -2641,7 +2642,8 @@ void RenderFrame() {
     for (int i = 0; i < g.OpenPopupStack.Size; ++i) {
       if (g.OpenPopupStack[i].Window && (g.OpenPopupStack[i].Window->Flags & ImGuiWindowFlags_Modal)) top_modal = i;
     }
-    over_dialog = top_modal >= 0 && top_modal + 1 < g.OpenPopupStack.Size;
+    // (over a dialog that isn't modal too: Escape in Find and Replace's Look in closed the whole window; feature walk f37-8)
+    over_dialog = (top_modal >= 0 && top_modal + 1 < g.OpenPopupStack.Size) || plain_drop_down;
   }
   ImGui::NewFrame();
   if (popup_before && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) g_esc_closed_popup = true;

@@ -1170,7 +1170,7 @@ TEST_CASE("key_diff seed 16001: a typed & shows the format its operands share, R
   };
   const std::pair<const char*, const char*> typed[] = {
       {"=A1&B1", "0%"}, {"=(A1&B1)", "0%"}, {"=A1&B1&C1", "0%"}, {"=SUM(C1)&B1", "0%"}, {"=A1&A1", "0%"},
-      {"=A1&B1&D1", "General"}, {"=A1&\"x\"", "General"}, {"=-A1&B1", "General"}, {"=A1&B1+0", "General"}, {"=A1*B1", "General"},
+      {"=A1&B1&D1", "General"}, {"=A1&\"x\"", "General"}, {"=-A1&B1", "General"}, {"=A1&B1+0", "General"}, {"=A1*B1", "General"},  // (two texts: #VALUE!)
       {"=A1&D1", "General"}};
   uint32_t row = 9;
   for (const auto& [f, want] : typed) {

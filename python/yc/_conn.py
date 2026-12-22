@@ -109,12 +109,19 @@ class Connection:
         handle = ctypes.c_void_p(msvcrt.get_osfhandle(self._r.fileno()))
         avail = ctypes.c_ulong(0)
         pause = 0.0
+        # most answers come within 0.1 ms, and the shortest sleep takes a whole one: each property read took 1 ms (a
+        # million-row script's 100,000 reads over a minute and a half; feature walk f37-32). So the first 2 ms are
+        # watched without sleeping
+        awake = time.perf_counter() + 0.002
         while True:
             if not k32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
                 self.closed = True
                 raise YcConnectionError()
             if avail.value:
                 return
+            if time.perf_counter() < awake:  # (time.monotonic() steps by 15 ms)
+                time.sleep(0)
+                continue
             if time.monotonic() > deadline:
                 raise YcError(f"YCGrid didn't answer {method} in time (E_TIMEOUT)", 0, "E_TIMEOUT")
             time.sleep(pause)

@@ -2913,78 +2913,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const Rect& a : areas) ar.push_back(Clamp(*s, a));
       const MV* st = p.Get("start");
       const uint32_t sr = st ? static_cast<uint32_t>(st->a[0].i) : ar[0].r0, sc = st ? static_cast<uint32_t>(st->a[1].i) : ar[0].c0;
-      size_t k = 0;
-      for (size_t i = 0; i < ar.size(); ++i) {
-        if (ar[i].Contains(sr, sc)) {
-          k = i;
-          break;
-        }
-      }
-      const bool by_rows = p.GetBool("by_rows", true);
-      auto key = [&](uint32_t r, uint32_t c) { return by_rows ? (uint64_t{r} << 32 | c) : (uint64_t{c} << 32 | r); };
-      const uint64_t sk = key(sr, sc);
-      const std::string what = p.GetStr("what");
-      const bool match_case = p.GetBool("match_case"), whole = p.GetBool("whole"), formulas = p.GetBool("formulas");
       const engine::FormatSpec fmt = FormatSpecOf(p.Get("fmt"));
-      const engine::FormatSpec* fp = fmt.Any() ? &fmt : nullptr;
-      auto cell = [](uint32_t r, uint32_t c) {
-        MV x = MV::Array();
-        x.Push(MV::Int(r));
-        x.Push(MV::Int(c));
-        return x;
-      };
-      // the areas after the start's, then those before it
-      std::vector<size_t> others;
-      for (size_t i = k + 1; i < ar.size(); ++i) others.push_back(i);
-      for (size_t i = 0; i < k; ++i) others.push_back(i);
-      if (p.GetBool("previous")) {
-        // search backwards (FindPrevious, SearchDirection:=xlPrevious): the last match before the start, wrapping round
-        // the last match of an area before `below`, found from the area's end a band at a time: a list of the first
-        // million matches ended before the last ones (Cells.Find("*", SearchDirection:=xlPrevious) over 200,000 rows of
-        // five columns gave $E$200000 where Excel 16 gives $E$200001; finder f18-25)
-        auto last_in = [&](const Rect& area, uint64_t below, core::CellPos* out) {
-          Rect a = area;
-          if (const model::Sheet* fs = d.S(sheet)) {
-            if (!fs->has_used) return false;
-            a.r1 = std::min(a.r1, fs->used.r1);
-            a.c1 = std::min(a.c1, fs->used.c1);
-          }
-          if (a.r0 > a.r1 || a.c0 > a.c1) return false;
-          const uint64_t across = by_rows ? uint64_t{a.c1} - a.c0 + 1 : uint64_t{a.r1} - a.r0 + 1;
-          const int64_t step = static_cast<int64_t>(std::max<uint64_t>(1, 500000 / across));
-          const int64_t first = by_rows ? a.r0 : a.c0;
-          for (int64_t hi = by_rows ? a.r1 : a.c1; hi >= first; hi -= step) {
-            Rect b = a;
-            const uint32_t lo = static_cast<uint32_t>(std::max<int64_t>(first, hi - step + 1));
-            if (by_rows) b.r0 = lo, b.r1 = static_cast<uint32_t>(hi);
-            else b.c0 = lo, b.c1 = static_cast<uint32_t>(hi);
-            if (key(b.r0, b.c0) >= below) continue;  // all of the band is at or after the start
-            const auto m = d.FindAll(sheet, b, what, by_rows, match_case, whole, formulas, 1000000, fp);
-            for (auto it = m.rbegin(); it != m.rend(); ++it) {
-              if (key(it->row, it->col) < below) {
-                *out = *it;
-                return true;
-              }
-            }
-          }
-          return false;
-        };
-        core::CellPos at{};
-        if (last_in(ar[k], sk, &at)) return cell(at.row, at.col);
-        for (auto it = others.rbegin(); it != others.rend(); ++it) {
-          if (last_in(ar[*it], UINT64_MAX, &at)) return cell(at.row, at.col);
-        }
-        if (last_in(ar[k], UINT64_MAX, &at) && key(at.row, at.col) >= sk) return cell(at.row, at.col);
-        return MV();
-      }
+      const core::CellPos from{sr, sc};
       uint32_t r = 0, c2 = 0;
-      auto first_in = [&](const Rect& a) { return d.Find(sheet, a, what, a.r1, a.c1, by_rows, match_case, whole, formulas, &r, &c2, fp); };
-      if (d.Find(sheet, ar[k], what, sr, sc, by_rows, match_case, whole, formulas, &r, &c2, fp) && key(r, c2) > sk) return cell(r, c2);
-      for (const size_t i : others) {
-        if (first_in(ar[i])) return cell(r, c2);
-      }
-      if (first_in(ar[k]) && key(r, c2) <= sk) return cell(r, c2);
-      return MV();
+      if (!d.FindInAreas(sheet, ar, p.GetStr("what"), &from, p.GetBool("previous"), p.GetBool("by_rows", true), p.GetBool("match_case"),
+                         p.GetBool("whole"), p.GetBool("formulas"), &r, &c2, fmt.Any() ? &fmt : nullptr))
+        return MV();
+      MV x = MV::Array();
+      x.Push(MV::Int(r));
+      x.Push(MV::Int(c2));
+      return x;
     });
   }
   if (m == "range.geometry") {
@@ -3037,6 +2975,23 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
   }
 
   // ---- Range: write (Python writes don't go on the undo stack, like Excel clears undo after running a macro) ----
+  if (m == "range.set" && p.Has("rects")) {
+    // one value over many areas, or a formula with its text for each: one request, the areas written in order up to one
+    // refused (a request an area took 3 s over 2,900 areas; feature walk f37-22)
+    MV q = MV::Map();
+    for (const char* k : {"sheet", "kind", "events", "values", "one_of_areas"}) {
+      if (const MV* v = p.Get(k)) q.Set(k, *v);
+    }
+    const MV* texts = p.Get("texts");
+    const auto& rects = p.Get("rects")->a;
+    for (size_t i = 0; i < rects.size(); ++i) {
+      q.Set("rect", rects[i]);
+      if (texts && i < texts->a.size()) q.Set("values", texts->a[i]);
+      Dispatch(c, m, q, ec, em);
+      if (ec && !ec->empty()) return MV();
+    }
+    return {};
+  }
   if (m == "range.set") {
     const Rect req = RectOf(*p.Get("rect"));
     // one value written over rows of a filtered list goes into the rows the filter shows, as Excel 16's Range.Value
@@ -4511,6 +4466,31 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     });
   }
   if (m == "range.shown_runs") {  // the parts of a range a filter shows (FilterShownRuns): Python's fills over areas
+    if (p.Has("rects")) {
+      // of each of many areas, whether the filter shows any of it, or (runs) the parts it shows of them all: one request
+      // (thousands of areas, a request each)
+      const bool runs = p.GetBool("runs", false);
+      return eng.Call([&](Document& d) {
+        MV out = MV::Array();
+        const model::Sheet* s = d.S(sheet);
+        for (const MV& x : p.Get("rects")->a) {
+          const Rect a = RectOf(x);
+          if (runs && s) {
+            const Rect in{a.r0, a.c0, std::min(a.r1, s->row_limit - 1), a.c1};
+            for (const Rect& run : engine::FilterShownRuns(*s, {in})) {
+              MV one = MV::Array();  // (a whole column's run to its end keeps the end marker)
+              for (const uint32_t v : {run.r0, run.c0, run.r1 == in.r1 ? a.r1 : run.r1, run.c1}) one.Push(MV::Int(static_cast<int64_t>(v)));
+              out.Push(std::move(one));
+            }
+            continue;
+          }
+          bool any = false;
+          for (uint32_t rr = a.r0; s && !any && rr <= std::min(a.r1, s->row_limit - 1); ++rr) any = !engine::FilterHidRow(*s, rr);
+          out.Push(MV::Bool(any));
+        }
+        return out;
+      });
+    }
     const Rect r = RectOf(*p.Get("rect"));
     return eng.Call([&](Document& d) {
       MV out = MV::Array();
@@ -4620,6 +4600,37 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       }
       d.FillEdge(sheet, r, dir);  // down, right, up, left: stops at the sheet's end (a whole column's end marker)
     });
+    return {};
+  }
+  if (m == "range.copy" && p.Has("runs")) {
+    // several areas of the same columns, one under the other (the rows a filter shows): one block, closed up, its formulas
+    // as their values, pasted once. An area at a time, three requests each, the 2,900 runs of a filtered list of 20,000
+    // rows took 15 s (feature walk f37-22)
+    const uint32_t dsheet = static_cast<uint32_t>(p.GetInt("dest_sheet", sheet));
+    const uint32_t row = static_cast<uint32_t>(p.GetInt("row")), col = static_cast<uint32_t>(p.GetInt("col"));
+    bool off_sheet = false;
+    eng.Call([&](Document& d) {
+      d.ForeignWrite();
+      d.SettleForRead();  // (values of formulas just written)
+      const model::Sheet* s = d.S(sheet);
+      const model::Sheet* ts = d.S(dsheet);
+      if (!s || !ts) return;
+      std::vector<Rect> runs;
+      for (const MV& x : p.Get("runs")->a) runs.push_back(Clamp(*s, RectOf(x)));
+      engine::ClipData clip = d.CopyRuns(sheet, runs);
+      clip.carry_notes = true;
+      if (clip.rows == 0) return;
+      if (uint64_t{row} + clip.rows > ts->row_limit || uint64_t{col} + clip.cols > core::kMaxCols) {
+        off_sheet = true;
+        return;
+      }
+      d.PasteRepeated(dsheet, row, col, 1, 1, clip);
+      d.GrowTablesOver(dsheet, Rect{row, col, row + clip.rows - 1, col + clip.cols - 1});
+    });
+    if (off_sheet) {
+      return Err(ec, em, "E_APP", "We can't paste here because the Copy area and paste area aren't the same size: the copied cells would run past the "
+                                  "sheet's last row or column from the destination"), MV();
+    }
     return {};
   }
   if (m == "range.copy") {
@@ -4984,6 +4995,14 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     // Range("A2:A3").Columns.AutoFit: only those rows' cells (Excel); without rows the whole column
     std::vector<Rect> rows;
     if (col && p.Has("row0")) rows.push_back(Rect{static_cast<uint32_t>(p.GetInt("row0")), first, static_cast<uint32_t>(p.GetInt("row1")), last});
+    // (every area of a range at once: a request an area waited a frame for each, 83 s for 10,000; feature walk f37-33)
+    std::vector<std::pair<uint32_t, uint32_t>> lines;
+    if (const MV* runs = p.Get("runs"); runs && !runs->a.empty()) {
+      for (const MV& r : runs->a) {
+        if (r.a.size() == 2) lines.emplace_back(static_cast<uint32_t>(r.a[0].i), static_cast<uint32_t>(r.a[1].i));
+      }
+    }
+    if (lines.empty()) lines.emplace_back(first, last);
     // a protected sheet that doesn't allow formatting columns (rows) refuses it here, as Excel 16's AutoFit raises
     // (measured 2026-11-20); the fit the UI posted was refused later, where the request no longer saw it
     if (eng.Call([&](Document& d) { return d.RefuseFormatDims(sheet, col); })) return MV();
@@ -4995,10 +5014,13 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       eng.Call([&](Document& d) {
         const model::Sheet* s = d.S(sheet);
         if (!s) return 0;
-        const uint32_t end = std::min<uint32_t>(last, s->row_limit - 1);
-        if (first > end) return 0;
-        std::vector<Rect> hidden;
-        for (const Rect& run : engine::FilterShownRuns(*s, {Rect{first, 0, end, 0}})) {
+        std::vector<Rect> asked, hidden;
+        for (const auto& [a, b] : lines) {
+          const uint32_t end = std::min<uint32_t>(b, s->row_limit - 1);
+          if (a <= end) asked.push_back(Rect{a, 0, end, 0});
+        }
+        if (asked.empty()) return 0;
+        for (const Rect& run : engine::FilterShownRuns(*s, asked)) {
           bool any = false;
           for (uint32_t r = run.r0; r <= run.r1 && !any; ++r) any = s->rows->IsHidden(r);
           if (any) hidden.push_back(run);
@@ -5015,7 +5037,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     eng.Sync();
     return OnUi([=](AppState& s) {
       s.snap = s.engine->Current();
-      AutoFitDims(s, sheet, col, {{first, last}}, rows.empty() ? nullptr : &rows);  // every row / column of the range, one undo step
+      AutoFitDims(s, sheet, col, lines, rows.empty() ? nullptr : &rows);  // every row / column of the range, one undo step
       return MV();
     });
   }

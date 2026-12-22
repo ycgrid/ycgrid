@@ -5052,6 +5052,7 @@
  "The formula is incomplete": "公式不完整",
  "The formula is nested too deeply": "公式的巢狀層數太多",
  "The formula is relative to the upper-left cell of the selection (relative references adjust per cell)": "公式以選取範圍的左上角為基準（相對參照會逐格調整）",
+ "The formula is too long: a formula holds 8,192 characters at most.": "公式太長：一個公式最多 8,192 個字元。",
  "The formula or function used is dividing by zero or empty cells.": "所使用的公式或函數除以零或空白儲存格。",
  "The formula refers to cells that were deleted or replaced.": "公式參照到已刪除或取代的儲存格。",
  "The formula uses a name that isn't a field of the source, or has a syntax error.": "公式使用了不是來源欄位的名稱，或有語法錯誤。",

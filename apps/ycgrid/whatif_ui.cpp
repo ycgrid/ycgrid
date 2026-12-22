@@ -266,7 +266,7 @@ void RegisterWhatIfCommands(AppState& s) {
     WhatIfUi& w = W();
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    Rect r = SelRect(s);
+    Rect r = SelRectOrCell(s);
     if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     Copy(w.af_list, sizeof(w.af_list), Abs(r));
     s.OpenDialog(Dialog::AdvancedFilter);

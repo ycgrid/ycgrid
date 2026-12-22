@@ -2264,4 +2264,107 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input) {
   return r;
 }
 
+namespace {
+// Increase / Decrease Decimal on one section of a format code (Excel 16, measured): only a number section's
+// decimals change, in scientific notation the mantissa's (0.00E+00 -> 0.000E+00, ##0.0E+0 -> ##0E+0); a date or
+// time section (mm:ss.0), a fraction (# ?/?), General, text and a section without digit placeholders ("-") stay as
+// they are, except accounting's zero section ("-"?? after a * fill), whose question marks keep the dash lined up
+// with the decimals. A new decimal repeats the kind of the last one (0.? -> 0.??, #.## -> #.###).
+std::string ShiftSectionDecimals(std::string sec, int delta) {
+  constexpr size_t npos = std::string::npos;
+  std::vector<size_t> ph;  // digit placeholders (0 # ?) outside quotes, brackets and escapes
+  size_t dot = npos, exp = npos, dash_end = npos;
+  bool skip = false, digits = false;
+  for (size_t i = 0; i < sec.size(); ++i) {
+    const char ch = sec[i];
+    if (ch == '"') {
+      const size_t close = sec.find('"', i + 1);
+      if (close == npos) break;
+      if (close == i + 2 && sec[i + 1] == '-') dash_end = close;
+      i = close;
+      continue;
+    }
+    if (ch == '\\' || ch == '_') {  // an escaped character, a space as wide as one
+      ++i;
+      continue;
+    }
+    if (ch == '*') {  // the fill character follows
+      ++i;
+      continue;
+    }
+    if (ch == '[') {  // a color, a condition, a locale or an elapsed time ([h])
+      const size_t close = sec.find(']', i + 1);
+      if (close == npos) break;
+      if (close == i + 2 && (sec[i + 1] == 'h' || sec[i + 1] == 'H' || sec[i + 1] == 'm' || sec[i + 1] == 'M' ||
+                             sec[i + 1] == 's' || sec[i + 1] == 'S')) {
+        skip = true;
+      }
+      i = close;
+      continue;
+    }
+    const char lc = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
+    if (lc == 'g' && i + 7 <= sec.size()) {
+      std::string w = sec.substr(i, 7);
+      for (char& c : w) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+      if (w == "general") {
+        skip = true;
+        break;
+      }
+    }
+    if (lc == 'e' && exp == npos && i + 1 < sec.size() && (sec[i + 1] == '+' || sec[i + 1] == '-')) {
+      exp = i;
+      ++i;
+      continue;
+    }
+    if (lc == 'y' || lc == 'm' || lc == 'd' || lc == 'h' || lc == 's' || ch == '/' || ch == '@') {
+      skip = true;  // a date, a time, a fraction or text
+      break;
+    }
+    if (ch == '0' || ch == '#' || ch == '?') {
+      if (exp == npos) ph.push_back(i);
+      if (ch != '?') digits = true;
+    }
+    if (ch == '.' && dot == npos && exp == npos) dot = i;
+  }
+  if (skip) return sec;
+  // accounting's zero section ("-"??) stays as it is: only the number sections change (Excel 16, measured 2026-12-10 on
+  // US Accounting, Comma Style and Taiwan's comma code; feature walk f4-4 gave it one ? per decimal)
+  if (!digits && dash_end != npos) return sec;
+  if (ph.empty()) return sec;
+  const size_t last = ph.back();  // the mantissa's last placeholder
+  if (delta > 0) {
+    if (dot == npos) sec.insert(last + 1, ".0");
+    else if (last > dot) sec.insert(last + 1, 1, sec[last]);
+    else sec.insert(dot + 1, "0");
+  } else if (dot != npos && last > dot) {
+    const bool more = ph.size() >= 2 && ph[ph.size() - 2] > dot;
+    sec.erase(last, 1);
+    if (!more) sec.erase(dot, 1);
+  }
+  return sec;
+}
+}  // namespace
+
+// the code Increase / Decrease Decimal makes of a format code (not General): each section on its own
+std::string ShiftCodeDecimals(const std::string& code, int delta) {
+  std::string out, sec;
+  bool in_q = false;
+  for (size_t i = 0; i < code.size(); ++i) {
+    const char ch = code[i];
+    if (!in_q && ch == '\\' && i + 1 < code.size()) {
+      sec += ch;
+      sec += code[++i];
+      continue;
+    }
+    if (ch == '"') in_q = !in_q;
+    if (!in_q && ch == ';') {
+      out += ShiftSectionDecimals(sec, delta) + ";";
+      sec.clear();
+      continue;
+    }
+    sec += ch;
+  }
+  return out + ShiftSectionDecimals(sec, delta);
+}
+
 }  // namespace yc::formula

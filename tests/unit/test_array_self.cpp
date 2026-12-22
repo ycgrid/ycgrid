@@ -320,3 +320,69 @@ TEST_CASE("A formula typed over a dynamic array's anchor reads the cells its spi
   CHECK(t.T("F2") == "");
   CHECK(t.N("F1") == 13);
 }
+
+TEST_CASE("An array as tall as the sheet that reads its own cells settles too (key_diff seed 18001)") {
+  // {=A1:A2*2} entered over A2:A1048575 (Ctrl+Shift+Down, Shift+Up, Ctrl+Shift+Enter): A2 is A1*2, A3 reads A2, a
+  // value of it settled first, and the rest is #N/A (Excel 16, measured by keys); past a cap of a million cells YCGrid
+  // took it for a circular reference and showed 0 in every cell
+  for (const char* rng : {"A2:A10", "A2:A1048575"}) {
+    INFO(rng);
+    yctest::Doc t;
+    t.Set("C2", "2");
+    REQUIRE(Array(t, rng, "A1:A2*2"));
+    CHECK(t.d.circular_cells.empty());
+    CHECK(t.N("A2") == 0);
+    CHECK(t.N("A3") == 0);
+    CHECK(t.V("A4").IsError());
+    CHECK(t.V("A10").IsError());
+  }
+}
+
+TEST_CASE("A formula entered after a cycle reads an array value kept for it as a reader of the cycle (key_diff seed 18101)") {
+  // Excel 16 (measured by keys 2026-12-22): 1..8 in A1:B4, {=A1:A4*2} in D1:D4, then =-A1&B1 typed in A1 (circular):
+  // D1 keeps its 2, D2:D4 are calculated. A formula typed after that reads D1 shows 0 (=D1, =D1+1, =SUM(D:D),
+  // =SUM(D1:D2)), and so does one reading it; one reading only the values calculated doesn't (=D2 6, =SUM(D2:D4) 30).
+  // YCGrid read D1's 2 and showed 2, 3, 32 and 8
+  const char* cases[][2] = {{"=D1", "0"},        {"=D1+1", "0"},         {"=SUM(D:D)", "0"},
+                            {"=SUM(D1:D2)", "0"}, {"=D2", "6"},           {"=SUM(D2:D4)", "30"},
+                            {"=SUM(A2:A4)", "15"}, {"=A1+1", "0"}};
+  for (const auto& c : cases) {
+    INFO(c[0]);
+    yctest::Doc t;
+    for (int r = 1; r <= 4; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), std::to_string(2 * r - 1));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(2 * r));
+    }
+    REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+    t.Set("A1", "=-A1&B1");
+    REQUIRE_FALSE(t.d.circular_cells.empty());
+    CHECK(t.N("D1") == 2);
+    CHECK(t.N("D2") == 6);
+    t.Set("E5", c[0]);
+    CHECK(t.T("E5") == c[1]);
+  }
+  SECTION("what reads such a formula, typed after it") {
+    yctest::Doc t;
+    for (int r = 1; r <= 4; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), std::to_string(2 * r - 1));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(2 * r));
+    }
+    REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+    t.Set("A1", "=-A1&B1");
+    t.Set("E5", "=D1");
+    t.Set("E6", "=E5+1");
+    CHECK(t.N("E5") == 0);
+    CHECK(t.N("E6") == 0);
+  }
+  SECTION("one entered before the cycle keeps its value") {  // E5 =SUM(D:D) typed first stays 32 (measured)
+    yctest::Doc t;
+    for (int r = 1; r <= 4; ++r) {
+      t.Set(("A" + std::to_string(r)).c_str(), std::to_string(2 * r - 1));
+      t.Set(("B" + std::to_string(r)).c_str(), std::to_string(2 * r));
+    }
+    REQUIRE(Array(t, "D1:D4", "A1:A4*2"));
+    t.Set("E5", "=SUM(D:D)");
+    t.Set("A1", "=-A1&B1");
+    CHECK(t.N("E5") == 32);
+  }
+}

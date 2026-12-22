@@ -267,3 +267,18 @@ TEST_CASE("finder f25-8: an .xlsx keeps its calculation mode") {
   const auto back = Reopen(wb);
   CHECK(back->wb().calc_mode == 1);
 }
+
+TEST_CASE("A text longer than an Excel cell holds is cut in an Excel copy, on a character (feature walk f37-29)") {
+  // 32,767 UTF-16 characters: a longer one made Excel repair the file
+  yctest::Doc t;
+  std::string wide;
+  for (int i = 0; i < 20000; ++i) wide += "\xF0\x9F\x98\x80";  // two UTF-16 units each
+  t.Set("A1", std::string(40000, 'x'));
+  t.Set("A2", wide);
+  t.Set("A3", "=A1");
+  CHECK(t.V("A1").str().size() == 40000);
+  const auto back = Reopen(t.d.wb());
+  const uint32_t sh = back->wb().sheets[0]->id;
+  CHECK(back->GetValue(sh, 0, 0).str().size() == 32767);
+  CHECK(back->GetValue(sh, 1, 0).str().size() == 16383 * 4);
+}

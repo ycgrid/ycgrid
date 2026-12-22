@@ -5,6 +5,7 @@
 #include "model/sheet.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -42,7 +43,9 @@ std::vector<double> SparklineValues(const model::Workbook& wb, const model::Spar
   std::vector<double> v;
   if (xfrac) xfrac->clear();
   const model::Sheet* src = wb.SheetById(it.src_sheet);
-  if (!src || it.src.Count() > 10000) return v;
+  // a sparkline reads one row or column, a whole one at most (past 10,000 points the cell stayed empty: a day's ticks,
+  // feature walk f37-12)
+  if (!src || it.src.Count() > 2'000'000) return v;
   std::vector<std::pair<uint32_t, uint32_t>> cells;
   EachCell(*src, it.src, g.show_hidden, [&](uint32_t r, uint32_t c) { cells.emplace_back(r, c); });
   for (const auto& [r, c] : cells) {
@@ -97,6 +100,45 @@ std::vector<double> SparklineValues(const model::Workbook& wb, const model::Spar
     }
   }
   return v;
+}
+
+void ThinSparkline(std::vector<double>* v, std::vector<double>* xfrac) {
+  constexpr size_t kStretches = 2000;
+  const size_t n = v->size();
+  if (n <= 2 * kStretches) return;
+  const bool placed = xfrac->size() == n;
+  size_t first = n, last = n;
+  for (size_t i = 0; i < n; ++i) {
+    if (std::isnan((*v)[i])) continue;
+    if (first == n) first = i;
+    last = i;
+  }
+  std::vector<double> out, at;
+  out.reserve(2 * kStretches + 2), at.reserve(2 * kStretches + 2);
+  auto put = [&](size_t i) {
+    out.push_back((*v)[i]);
+    at.push_back(placed ? (*xfrac)[i] : (static_cast<double>(i) + 0.5) / static_cast<double>(n));
+  };
+  for (size_t b = 0; b < kStretches; ++b) {
+    const size_t i0 = b * n / kStretches, i1 = (b + 1) * n / kStretches;
+    size_t lo = n, hi = n;
+    for (size_t i = i0; i < i1; ++i) {
+      if (std::isnan((*v)[i])) continue;
+      if (lo == n || (*v)[i] < (*v)[lo]) lo = i;
+      if (hi == n || (*v)[i] > (*v)[hi]) hi = i;
+    }
+    if (lo == n) {
+      put(i0);  // a gap
+      continue;
+    }
+    std::array<size_t, 4> pick{first >= i0 && first < i1 ? first : lo, std::min(lo, hi), std::max(lo, hi), last >= i0 && last < i1 ? last : hi};
+    std::sort(pick.begin(), pick.end());
+    for (size_t k = 0; k < pick.size(); ++k) {
+      if (k == 0 || pick[k] != pick[k - 1]) put(pick[k]);
+    }
+  }
+  *v = std::move(out);
+  *xfrac = std::move(at);
 }
 
 void SparklineAxis(const model::Workbook& wb, const model::SparklineGroup& g, double* lo, double* hi) {

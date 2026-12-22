@@ -1464,7 +1464,11 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
   if (formula && w.r0 == w.r1) {
     for (const Table& t : *s->tables) {
       if (t.totals || w.r0 != t.range.r1 + 1 || w.c0 < t.range.c0 || w.c1 > t.range.c1) continue;
-      if (!t.header && t.range.r0 == t.range.r1) continue;  // a table of one row keeps it as data
+      // a table of one row keeps it as data: one without headers, and one whose data rows were all deleted (its header
+      // row alone), where the row under it is the empty row Excel left and a formula typed there is its first data row,
+      // a calculated column a row added under it takes (Excel 16, measured by keys: key_diff seed 18101; it was the
+      // totals row and the table never grew again)
+      if (t.range.r0 == t.range.r1) continue;
       // never over what a table can't hold: another table's header in that row made two tables overlap
       // (doc_fuzz --xlsx seed 24004181633), as the growth as data asks too
       if (!TableCantHold(sheet, Rect{t.range.r0, t.range.c0, w.r0, t.range.c1}, t.id).empty()) return;

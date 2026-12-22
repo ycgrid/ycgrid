@@ -17,7 +17,7 @@
 namespace yc::formula::fn {
 namespace {
 
-constexpr uint64_t kMaxCells = 4'000'000;
+constexpr uint64_t kMaxCells = 20'000'000;  // as kMaxArrayCells (eval.cpp)
 
 using ArrP = std::shared_ptr<Array>;
 

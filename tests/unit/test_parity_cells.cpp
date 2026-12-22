@@ -239,3 +239,77 @@ TEST_CASE("parity cells: Find and Replace skip a text's apostrophe and find noth
   CHECK(t.d.Find(sh, Rect{0, 0, 3, 0}, "abc", 0, 0, true, false, true, true, &r, &c));
   CHECK(r == 3);
 }
+
+TEST_CASE("Find looks through a sheet with a value in its last cell (feature walk f37-1)") {
+  // past 50,000,000 cells of used range Find gave up and said nothing was found: AAPL in A5 beside a value in XFD1048576
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A5", "AAPL");
+  t.Set("C900", "=\"AA\"&\"PL\"");
+  t.Set("B7", "aapl x");
+  t.d.SetInput(sh, 1048575, 16383, "TSMC");
+  t.d.Recalc();
+  const Rect all{0, 0, 1048575, 16383};
+  uint32_t r = 0, c = 0;
+  auto at = [&] { return std::pair<uint32_t, uint32_t>{r, c}; };
+  using P = std::pair<uint32_t, uint32_t>;
+  for (const bool by_rows : {true, false}) {
+    REQUIRE(t.d.Find(sh, all, "AAPL", 0, 0, by_rows, false, false, false, &r, &c));
+    CHECK(at() == P{4, 0});
+    REQUIRE(t.d.Find(sh, all, "AAPL", 4, 0, by_rows, false, false, false, &r, &c));
+    CHECK(at() == P{6, 1});
+    REQUIRE(t.d.Find(sh, all, "AAPL", 6, 1, by_rows, false, false, false, &r, &c));
+    CHECK(at() == P{899, 2});
+    REQUIRE(t.d.Find(sh, all, "AAPL", 899, 2, by_rows, false, false, false, &r, &c));  // round to the first
+    CHECK(at() == P{4, 0});
+    REQUIRE(t.d.Find(sh, all, "tsmc", 4, 0, by_rows, false, true, true, &r, &c));
+    CHECK(at() == P{1048575, 16383});
+    CHECK_FALSE(t.d.Find(sh, all, "nothing", 4, 0, by_rows, false, false, true, &r, &c));
+    CHECK(t.d.FindAll(sh, all, "aapl", by_rows, false, false, false).size() == 3);
+  }
+  // the whole sheet's matches come one at a time from one walk
+  CHECK(t.d.FindAll(sh, all, "aapl", true, false, false, false, 2).size() == 2);
+}
+
+TEST_CASE("Find over several areas goes through them in their order, forwards and backwards (feature walk f37-3)") {
+  // Excel 16 (measured): A8,J1:J2 searched from A8 finds J1, then J2, then A8
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* a : {"A8", "A9", "J1", "J2", "J3"}) t.Set(a, "AAPL");
+  const std::vector<Rect> areas{yctest::Doc::Range("A8"), yctest::Doc::Range("J1:J2")};
+  auto next = [&](const char* from, bool back, bool* wrapped) {
+    const Rect f = yctest::Doc::Range(from);
+    const yc::core::CellPos p{f.r0, f.c0};
+    uint32_t r = 0, c = 0;
+    if (!t.d.FindInAreas(sh, areas, "aapl", &p, back, true, false, false, true, &r, &c, nullptr, wrapped)) return std::string("-");
+    return yc::core::CellA1(r, c);
+  };
+  bool w = false;
+  CHECK(next("A8", false, &w) == "J1");
+  CHECK_FALSE(w);
+  CHECK(next("J1", false, &w) == "J2");
+  CHECK_FALSE(w);
+  CHECK(next("J2", false, &w) == "A8");
+  CHECK(w);
+  CHECK(next("J2", true, &w) == "J1");
+  CHECK(next("J1", true, &w) == "A8");
+  CHECK_FALSE(w);
+  CHECK(next("A8", true, &w) == "J2");
+  CHECK(w);
+  uint32_t r = 0, c = 0;
+  REQUIRE(t.d.FindInAreas(sh, areas, "aapl", nullptr, false, true, false, false, true, &r, &c));
+  CHECK(yc::core::CellA1(r, c) == "A8");
+  REQUIRE(t.d.FindInAreas(sh, areas, "aapl", nullptr, true, true, false, false, true, &r, &c));
+  CHECK(yc::core::CellA1(r, c) == "J2");
+}
+
+TEST_CASE("Find from a cell past the data goes round to the first match (feature walk f37-6)") {
+  // the start was clamped to the used range: from A20 over A1:B5 the search began at A5 and found B5 before A2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A2", "x");
+  t.Set("B5", "x");
+  uint32_t r = 0, c = 0;
+  REQUIRE(t.d.Find(sh, Rect{0, 0, 1048575, 16383}, "x", 19, 0, true, false, false, true, &r, &c));
+  CHECK(yc::core::CellA1(r, c) == "A2");
+}
