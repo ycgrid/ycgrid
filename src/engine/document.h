@@ -82,8 +82,10 @@ struct WritePolicy {
   bool sign_formulas = false;  // text that starts with + or - and a reference is a formula: typed only (Excel 16, measured:
                                // Range.Formula = "-A1" or "+1+2" stays text, where the keys make =-A1)
   bool live = false;           // a live value pushed into a bound cell: sheet protection and read-only mode don't stop it
-  bool concat_format = false;  // & passes on the one format its operands share: typed only (Excel 16, measured
-                               // 2026-12-19: =A1&B1 typed over two 0% cells is 0%, through Range.Formula General)
+  bool typed_format = false;  // a product, a quotient and & pass a format on: typed only (Excel 16, measured by keys
+                              // 2026-12-19 and 2026-12-22, result_format.h; Range.Formula's are General)
+  bool limits_text = false;    // a formula of more than 8,192 characters is refused: typed and written by code (Excel 16,
+                               // measured: 8,192 with the = go in); a file's formulas are taken as they are
   const char* name = "calc";  // as the audit log and change events name it
 };
 constexpr WritePolicy PolicyFor(uint8_t src) {
@@ -96,7 +98,8 @@ constexpr WritePolicy PolicyFor(uint8_t src) {
   p.sign_formulas = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) == 0;
   p.foreign = (src & (kSrcPython | kSrcLive | kSrcRemote | kSrcFile)) != 0;
   p.live = (src & kSrcLive) != 0;
-  p.concat_format = base == kSrcUser;
+  p.typed_format = base == kSrcUser;
+  p.limits_text = base == kSrcUser || base == kSrcPython;
   p.name = (src & kSrcUser) ? "user" : (src & kSrcPython) ? "python" : (src & kSrcLive) ? "live" : (src & kSrcRemote) ? "remote"
            : file ? "file" : "calc";
   return p;
@@ -198,6 +201,11 @@ bool TileAreas(uint32_t rows, uint32_t cols, const std::vector<Rect>& dests, con
 void PasteSize(const ClipData& clip, const model::Sheet& dest, bool transpose, uint32_t* rows, uint32_t* cols);
 // the cells that clip repeated in those tiles would write are more than a paste may (as a copy that large)
 bool PasteTooLarge(const ClipData& clip, const PasteTiles& t);
+// the most cells one Copy holds: past it the copy is empty, so an operation that copies cells and then clears them asks this
+// first, and goes over CopyParts' blocks (a cut, Remove Duplicates and a sort of a million rows of 25 columns)
+inline constexpr uint64_t kMaxCopyCells = 20'000'000;
+// the columns of r that hold something (values, formulas, formats of their own), as blocks one Copy holds
+std::vector<Rect> CopyParts(const model::Sheet& s, const Rect& r);
 // the copy area of a selection: whole rows / columns (to the sheet's row_limit) run to Excel's last row / column
 Rect CopyAreaOf(const model::Sheet& s, const Rect& rect);
 
@@ -265,6 +273,8 @@ struct ClipData {
   };
   std::vector<ArrayPart> arrays;
 };
+// part's rows put under out's (the same columns): cells, looks, merged cells, fonts, links, notes, rules, arrays, row sizes
+void AppendRows(ClipData* out, ClipData part);
 
 // FormulasAndFormats: Paste Special > Formulas and number formats (the formulas and the number formats, not fills or borders)
 // Comments: Paste Special > Comments and Notes; Validation: only the data validation; AllSourceTheme: All with the
@@ -313,6 +323,12 @@ std::vector<std::string> SplitColumns(const std::string& text, const TextToColum
 // one step of Evaluate Formula: the formula with the part evaluated next at [hl_begin, hl_begin + hl_len)
 // rows / columns inserted or deleted (with a band: cells shifted), in order: what the UI holds by position (the Watch
 // Window's cells) follows them. delta > 0 inserts before `at`; < 0 deletes [at, at - delta)
+// lines first..last deleted with others in one shift (DeleteRowRuns), `before` of them deleted before it; ascending, never
+// side by side
+struct LineRun {
+  int64_t first = 0, last = 0, before = 0;
+};
+
 struct StructShift {
   uint64_t seq = 0;
   uint32_t sheet = 0;
@@ -464,6 +480,7 @@ class Document : public formula::SheetResolver {
   int max_iterations = 100;
   double max_change = 0.001;
   static constexpr size_t kParallelMin = 512;  // fewer pending formulas than this: the serial pass is faster
+  static constexpr uint64_t kParallelCells = 2'000'000;  // ... unless they read this many cells between them
   ExternalProvider* provider = nullptr;
   // =PY with no Python host running (no provider yet): the app starts one; called on the engine thread, once until the
   // UDF cache is cleared (the host's start clears it and recalculates)
@@ -488,6 +505,7 @@ class Document : public formula::SheetResolver {
   // the number format a formula typed at (r, c) gives its result from its references or function (=A1+1 as A1, =TODAY()
   // as a date), whatever format the cell has; "" when it gives none
   std::string InferredFormat(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text);
+  std::string InferFormat(uint32_t sheet, uint32_t r, uint32_t c, const formula::CompiledFormula& f, bool typed, bool with_value);
   bool SetFormula(uint32_t sheet, uint32_t r, uint32_t c, std::string_view text, std::string* error = nullptr, uint8_t src = kSrcUser,
                   bool r1c1 = false);  // text without the '='
   // Ctrl+Shift+Enter: one array formula for the whole rect (text without the '='); the result is fitted to the rect.
@@ -985,10 +1003,13 @@ class Document : public formula::SheetResolver {
 
   // ---- Clipboard, fill, sort ----
   ClipData Copy(uint32_t sheet, const Rect& rect) const;
+  ClipData CopyFrom(const model::Sheet& s, uint32_t sheet, const Rect& rect) const;  // ... from a version of the sheet kept before a change
   // the cells Copy would hold for rect (cut down to the used range as it cuts it), asked before copying
   uint64_t CopyCellCount(uint32_t sheet, const Rect& rect) const;
   // a copy of the rows a filter shows (FilterShownRuns), one under the other: pasted as one block, as in Excel
   ClipData CopyShown(uint32_t sheet, const Rect& rect) const;
+  // rows of the same columns copied as one block, closed up (Range.Copy of several areas): formulas as their values
+  ClipData CopyRuns(uint32_t sheet, const std::vector<Rect>& runs) const;
   // Fill Down over a filtered list: the first row it shows goes into the other rows it shows, the hidden ones keep
   // theirs (Excel 16: Ctrl+D and Range.FillDown, measured); false when the filter hides none of rect's rows
   // Fill Down (up: Fill Up) over a filtered list: the top (bottom) row it shows goes into the other rows it shows
@@ -1567,6 +1588,7 @@ class Document : public formula::SheetResolver {
   void RunsFollowFont(uint32_t sheet, const std::vector<std::pair<uint64_t, uint32_t>>& before,
                       const std::function<void(model::Style&)>& fn);
   void RestyleNamed(uint32_t name_id, const std::function<void(model::Style&)>& fn);  // every cell with that named style
+  void NoteTooLarge(uint32_t sheet, const Rect& rect);  // an operation refused for its size: said as a refusal, never done silently
   // Find and FindAll: every match in the search order from the cell after `after` round to it (nullptr: from the first cell
   // to the last), until hit returns false
   void ScanFind(uint32_t sheet, const Rect& within, std::string_view what, const core::CellPos* after, bool by_rows, bool match_case, bool whole_cell,
@@ -1579,7 +1601,8 @@ class Document : public formula::SheetResolver {
 
   // formula offsets for structural changes: f maps old coordinates to new ones (-1 = deleted)
   using MapFn = std::function<int64_t(int64_t)>;
-  void ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
+  // runs: several runs of lines deleted at once, `at` the first of them and -delta all their lines
+  void ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band, const std::vector<LineRun>* runs = nullptr);
   // a structural step taken back or made again is a shift for what the UI keeps by cell (click actions, watches, frozen
   // panes: they follow shift_log; finder f21-9's buttons stayed shifted after Undo)
   void LogShiftOf(const StructOp& op);
@@ -1595,13 +1618,14 @@ class Document : public formula::SheetResolver {
   std::vector<ChartTableTie> ChartTableTies(uint32_t sheet);
   void FollowChartTableTies(const std::vector<ChartTableTie>& ties);
   uint8_t filter_shift_ = 0;  // what ShiftSheet did to a filter: 1 a criterion's column went, 2 the filter itself
-  void AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band);
+  void AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t delta, const Rect* band, const std::vector<LineRun>* runs = nullptr);
 
   Value EvaluateFormulaCell(uint64_t key, std::shared_ptr<formula::Array>* spill = nullptr);
   // evaluate part of a formula at origin (Evaluate Formula): ranges up to 100 cells come back as arrays, one cell as its value
   formula::EV EvaluateNodeAt(uint32_t sheet, core::CellPos origin, const formula::Node& n);
   void Propagate();
   void RecalcWaves();                      // step 2 above
+  uint64_t CellsRead(const std::vector<uint64_t>& cells, uint64_t enough);  // by these formulas, counted up to `enough`
   void EvaluatePendingSerial(int64_t only_sheet = -1);  // step 3 above (only_sheet: just that sheet's cells)
   // write a recalculated value and record the change; arr = the whole result of a formula that spills
   void StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array> arr = nullptr);
@@ -1646,7 +1670,6 @@ class Document : public formula::SheetResolver {
   bool sorting_lines_ = false;  // a sort's own pastes: no facing borders cleared between its lines (Paste)
   // the cells whose readers wait to be marked (a sort's line pastes mark them once, over the sorted range): each paste
   // asked the dependency index for every formula reading the column, a million times over 40,000 rows (finder f21-6)
-  bool skip_cell_moves_ = false;  // DeleteRowRuns: ShiftSheet leaves the cells, moved once afterwards
   struct DeferredMarks {
     bool on = false;
     std::vector<std::pair<uint32_t, Rect>> rects;
@@ -1801,6 +1824,7 @@ class Document : public formula::SheetResolver {
   struct RefInfo {
     std::vector<formula::RefSpec> refs;
     bool table = false;
+    bool hidden_rows = false;  // its result depends on which rows are hidden (SUBTOTAL, AGGREGATE)
   };
   std::unordered_map<uint32_t, RefInfo> ref_info_;
   const RefInfo& RefInfoOf(uint32_t id, const formula::CompiledFormula* f);
@@ -1864,6 +1888,10 @@ class Document : public formula::SheetResolver {
   // arrays reading their own cells settled in one calculation (SettleArrayReadingItself), past which they are cycles
   static constexpr uint32_t kMaxSettleTries = 512;
   uint32_t settle_tries_ = 0;
+  // and by the cells those tries read and wrote: once a calculation has spent this many, no other array is tried (one is
+  // always tried whatever its size; 512 arrays as tall as the sheet were 512 million cells a round)
+  static constexpr uint64_t kMaxSettleWork = 32'000'000;
+  uint64_t settle_work_ = 0;
   // the formulas MeetSpillCycle may follow in one calculation, all its calls together: a bound per call is no bound on
   // thousands of spills, each read by the next (=UNIQUE(B1:B20) Ctrl+Entered over a whole row reads the next column's
   // spill: 16,384 walks of 8,000 formulas took 17 s, four rows 74 s; chaos seed 9940). Set by Recalc and RecalcOnly

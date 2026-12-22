@@ -233,6 +233,15 @@ void Document::CountBlock(BlockReason why) {
   if (block_reason) block_reason->store(static_cast<int>(why), std::memory_order_relaxed);
 }
 
+void Document::NoteTooLarge(uint32_t sheet, const Rect& rect) {
+  CountBlock(BlockReason::TooLarge);
+  block_sheet_ = sheet;
+  block_cells_ = rect;
+  block_range_ = -1;
+  block_python_ = python_call;
+  block_too_large_ = true;
+}
+
 bool Document::RefuseOffSheet(uint32_t sheet, bool rows, uint32_t count, const Rect* band) {
   const Sheet* s = S(sheet);
   if (!s || count == 0) return false;
@@ -663,7 +672,8 @@ bool Document::Refuse(uint32_t sheet, const Rect* cells, Allow allow) {
   if (allow == Allow::Cells && cells && !pivot_writing_) {
     if (const Sheet* ps = S(sheet); ps && !ps->pivots->empty()) {
       for (const auto& p : *ps->pivots) {
-        if (!p.has_output || !p.output.Intersects(*cells)) continue;
+        // (a report without fields has its cells too, 18 rows of 3: Excel 16, measured 2026-12-22)
+        if (!PivotArea(p).Intersects(*cells)) continue;
         CountBlock(BlockReason::Pivot);
         block_sheet_ = sheet;
         block_range_ = -1;

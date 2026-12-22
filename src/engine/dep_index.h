@@ -13,7 +13,7 @@
 #include "core/geometry.h"
 
 #include <algorithm>
-#include <bitset>
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -38,7 +38,13 @@ class ChangedCells {
   friend class DepIndex;
   struct Tile {
     uint32_t sheet, rt, ct;
-    std::bitset<4096> bits;  // column-major inside the tile: (col % 16) * 256 + row % 256
+    std::array<uint64_t, 64> bits;  // column-major inside the tile: four words a column, a bit a row
+    uint16_t cols = 0;              // the columns with a bit set
+    uint32_t band = 0;              // its column band in band_cols_
+    void Set(uint32_t row, uint32_t col) {
+      bits[(col % 16) * 4 + (row % 256) / 64] |= uint64_t{1} << (row % 64);
+      cols = static_cast<uint16_t>(cols | (1u << (col % 16)));
+    }
   };
   static uint64_t TileKey(uint32_t sheet, uint32_t rt, uint32_t ct) { return (uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct; }
   static uint64_t BandKey(uint32_t sheet, uint32_t t) { return (uint64_t{sheet} << 32) | t; }
@@ -48,6 +54,9 @@ class ChangedCells {
   std::unordered_map<uint64_t, size_t> index_;  // tile key -> position in tiles_
   // per column band (sheet, ct): (rt, position) sorted by rt, for tall rectangles
   std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> bands_;
+  // the columns changed in each band's tiles (Tile::band): running sums down D (=SUM(D$2:D2), 100,000 of them) walked
+  // every tile of the band when only column G beside it had changed, 2.7 s at each step (feature walk f37-31)
+  std::vector<uint16_t> band_cols_;
   // per row band (sheet, rt): (ct, position) sorted by ct, for wide ones: a row's SUM across the sheet walked 1,024
   // column bands, and a million of them (AutoSum's row totals) took 18 s to propagate (basics seq535050)
   std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> row_bands_;

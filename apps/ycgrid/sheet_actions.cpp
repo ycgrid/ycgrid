@@ -1529,7 +1529,6 @@ void SelectSpecial(AppState& s, int kind, int values) {
       }
       std::vector<Rect> part = engine::SpecialCells(*sh, a, sk, values);
       areas.insert(areas.end(), part.begin(), part.end());
-      if (areas.size() > 10000) break;
     }
   } else {
     areas = engine::SpecialCells(*sh, within, sk, values);
@@ -1538,7 +1537,6 @@ void SelectSpecial(AppState& s, int kind, int values) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
   }
-  if (areas.size() > 10000) areas.resize(10000);
   render::SetAreasActiveFirst(view.sel, areas);  // the first area holds the active cell
   render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
 }
@@ -2081,11 +2079,8 @@ void CopySelection(AppState& s, bool cut, bool wait) {
           out.merges.clear();
           out.rich.clear();
         } else if (same_cols && part.cols == out.cols) {  // rows one under the other
-          out.cells.insert(out.cells.end(), part.cells.begin(), part.cells.end());
-          for (auto& [idx, l] : part.links) out.links.emplace_back(static_cast<size_t>(out.rows) * out.cols + idx, std::move(l));
-          out.rows += part.rows;
+          engine::AppendRows(&out, std::move(part));
           out.merges.clear();
-          out.rich.clear();
         }
       }
       out.src = Rect{areas.front().r0, areas.front().c0, areas.back().r1, areas.back().c1};
@@ -4245,107 +4240,6 @@ void Goto(AppState& s, const std::string& ref_in) {
 
 namespace {
 
-// Increase / Decrease Decimal on one section of a format code (Excel 16, measured): only a number section's
-// decimals change, in scientific notation the mantissa's (0.00E+00 -> 0.000E+00, ##0.0E+0 -> ##0E+0); a date or
-// time section (mm:ss.0), a fraction (# ?/?), General, text and a section without digit placeholders ("-") stay as
-// they are, except accounting's zero section ("-"?? after a * fill), whose question marks keep the dash lined up
-// with the decimals. A new decimal repeats the kind of the last one (0.? -> 0.??, #.## -> #.###).
-std::string ShiftSectionDecimals(std::string sec, int delta) {
-  constexpr size_t npos = std::string::npos;
-  std::vector<size_t> ph;  // digit placeholders (0 # ?) outside quotes, brackets and escapes
-  size_t dot = npos, exp = npos, dash_end = npos;
-  bool skip = false, digits = false;
-  for (size_t i = 0; i < sec.size(); ++i) {
-    const char ch = sec[i];
-    if (ch == '"') {
-      const size_t close = sec.find('"', i + 1);
-      if (close == npos) break;
-      if (close == i + 2 && sec[i + 1] == '-') dash_end = close;
-      i = close;
-      continue;
-    }
-    if (ch == '\\' || ch == '_') {  // an escaped character, a space as wide as one
-      ++i;
-      continue;
-    }
-    if (ch == '*') {  // the fill character follows
-      ++i;
-      continue;
-    }
-    if (ch == '[') {  // a color, a condition, a locale or an elapsed time ([h])
-      const size_t close = sec.find(']', i + 1);
-      if (close == npos) break;
-      if (close == i + 2 && (sec[i + 1] == 'h' || sec[i + 1] == 'H' || sec[i + 1] == 'm' || sec[i + 1] == 'M' ||
-                             sec[i + 1] == 's' || sec[i + 1] == 'S')) {
-        skip = true;
-      }
-      i = close;
-      continue;
-    }
-    const char lc = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
-    if (lc == 'g' && i + 7 <= sec.size()) {
-      std::string w = sec.substr(i, 7);
-      for (char& c : w) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-      if (w == "general") {
-        skip = true;
-        break;
-      }
-    }
-    if (lc == 'e' && exp == npos && i + 1 < sec.size() && (sec[i + 1] == '+' || sec[i + 1] == '-')) {
-      exp = i;
-      ++i;
-      continue;
-    }
-    if (lc == 'y' || lc == 'm' || lc == 'd' || lc == 'h' || lc == 's' || ch == '/' || ch == '@') {
-      skip = true;  // a date, a time, a fraction or text
-      break;
-    }
-    if (ch == '0' || ch == '#' || ch == '?') {
-      if (exp == npos) ph.push_back(i);
-      if (ch != '?') digits = true;
-    }
-    if (ch == '.' && dot == npos && exp == npos) dot = i;
-  }
-  if (skip) return sec;
-  // accounting's zero section ("-"??) stays as it is: only the number sections change (Excel 16, measured 2026-12-10 on
-  // US Accounting, Comma Style and Taiwan's comma code; feature walk f4-4 gave it one ? per decimal)
-  if (!digits && dash_end != npos) return sec;
-  if (ph.empty()) return sec;
-  const size_t last = ph.back();  // the mantissa's last placeholder
-  if (delta > 0) {
-    if (dot == npos) sec.insert(last + 1, ".0");
-    else if (last > dot) sec.insert(last + 1, 1, sec[last]);
-    else sec.insert(dot + 1, "0");
-  } else if (dot != npos && last > dot) {
-    const bool more = ph.size() >= 2 && ph[ph.size() - 2] > dot;
-    sec.erase(last, 1);
-    if (!more) sec.erase(dot, 1);
-  }
-  return sec;
-}
-
-// the code Increase / Decrease Decimal makes of a format code (not General): each section on its own
-std::string ShiftCodeDecimals(const std::string& code, int delta) {
-  std::string out, sec;
-  bool in_q = false;
-  for (size_t i = 0; i < code.size(); ++i) {
-    const char ch = code[i];
-    if (!in_q && ch == '\\' && i + 1 < code.size()) {
-      sec += ch;
-      sec += code[++i];
-      continue;
-    }
-    if (ch == '"') in_q = !in_q;
-    if (!in_q && ch == ';') {
-      out += ShiftSectionDecimals(sec, delta) + ";";
-      sec.clear();
-      continue;
-    }
-    sec += ch;
-  }
-  return out + ShiftSectionDecimals(sec, delta);
-}
-
 // the code Increase / Decrease Decimal gives a General cell, from what General shows (`shown`, Excel 16, measured):
 // one decimal more or less than it shows (1234.5678 -> 0.00000 / 0.000), in E notation when General shows that
 // (2.5E-10 -> 0.00E+00 / 0E+00, 1.23457E+11 -> 0.000000E+00); "" keeps General: a text, or fewer decimals than none
@@ -4385,7 +4279,7 @@ void ChangeDecimals(AppState& s, int delta) {
     code = GeneralShiftedCode(drawn ? view.active_shown : formula::FormatGeneral(v.AsDouble(), 11), delta);
     if (code.empty()) return;
   } else {
-    code = ShiftCodeDecimals(old_code, delta);
+    code = formula::ShiftCodeDecimals(old_code, delta);
     if (code == old_code) return;  // a date, a time, a fraction or text: Excel changes nothing
   }
   ApplyNumberFormat(s, code, delta > 0 ? TR("Increase Decimal") : TR("Decrease Decimal"));
@@ -4401,7 +4295,6 @@ std::vector<std::pair<uint32_t, int32_t>> ColumnsToWidenForFormat(AppState& s, u
   const auto fmt = formula::CompileFormat(code);
   if (!fmt) return out;
   std::set<uint32_t> seen;
-  int64_t cells = 0;
   for (const Rect& a0 : areas) {
     const Rect a{std::max(a0.r0, sh->used.r0), std::max(a0.c0, sh->used.c0), std::min(a0.r1, sh->used.r1), std::min(a0.c1, sh->used.c1)};
     if (a.r0 > a.r1 || a.c0 > a.c1) continue;
@@ -4411,17 +4304,25 @@ std::vector<std::pair<uint32_t, int32_t>> ColumnsToWidenForFormat(AppState& s, u
       const auto aw = s.auto_widened.find({sheet, c});
       if (sh->cols->IsCustom(c) && (aw == s.auto_widened.end() || aw->second != now)) continue;
       int32_t best = now;
+      size_t longest = 0;
+      uint32_t longest_style = ~0u;
       engine::ForEachValueRowMajor(*sh, Rect{a.r0, c, a.r1, c}, [&](uint32_t row, uint32_t, const core::Value& v) {
-        if (!v.IsNumeric()) return ++cells < 200000;
+        if (!v.IsNumeric()) return true;
         for (const Rect& m : *sh->merges) {
-          if (m.Contains(row, c) && !m.IsCell()) return ++cells < 200000;
+          if (m.Contains(row, c) && !m.IsCell()) return true;
         }
-        const model::Style& st = s.snap->wb.styles->Get(sh->GetStyle(row, c));
+        const uint32_t sid = sh->GetStyle(row, c);
+        const model::Style& st = s.snap->wb.styles->Get(sid);
         const std::string text = formula::FormatValue(v, *fmt).text;
+        // digits are of one width: a shorter text in the same style isn't laid out (every row of the list is asked; only
+        // the first 200,000 were, and a wide number under them showed ####)
+        if (sid == longest_style && text.size() + 1 < longest) return true;
+        longest = sid == longest_style ? std::max(longest, text.size()) : text.size();
+        longest_style = sid;
         ImFont* font = ui::CellFont(s.snap->wb.styles->FontName(st), st.bold, st.italic);
         const float px = s.snap->wb.styles->FontSize(st) * (96.0f / 72.0f);
         best = std::max(best, static_cast<int32_t>(std::ceil(font->CalcTextSizeA(px, FLT_MAX, 0.0f, text.c_str()).x)) + 8);
-        return ++cells < 200000;
+        return true;
       });
       if (best > now) out.emplace_back(c, best);
     }
@@ -4524,7 +4425,6 @@ int32_t MeasureColumn(AppState& s, const model::Sheet& sh, uint32_t c, const std
   } else {
     parts.push_back(Rect{sh.used.r0, c, sh.used.r1, c});
   }
-  int count = 0;
   for (const Rect& r : parts)
   engine::ForEachValueRowMajor(sh, r, [&](uint32_t row, uint32_t col, const core::Value& v) {
     for (const Rect& m : *sh.merges) {
@@ -4544,7 +4444,7 @@ int32_t MeasureColumn(AppState& s, const model::Sheet& sh, uint32_t c, const std
     const auto& af = *sh.autofilter;
     if (af.on && row == af.range.r0 && col >= af.range.c0 && col <= af.range.c1) w += 19.0f;
     best = std::max(best, static_cast<int32_t>(std::ceil(w)) + 8);
-    return ++count < 200000;
+    return true;
   });
   return best;
 }
@@ -4631,7 +4531,7 @@ void AutoFitDims(AppState& s, uint32_t sheet, bool cols, const std::vector<std::
   std::vector<std::pair<uint32_t, int32_t>> sizes;
   int64_t next = 0;  // overlapping spans are measured once
   for (auto [lo, hi] : todo) {
-    for (int64_t i = std::max<int64_t>(lo, next); i <= hi && sizes.size() < 100000; ++i) {
+    for (int64_t i = std::max<int64_t>(lo, next); i <= hi && sizes.size() < core::kMaxRows; ++i) {
       const uint32_t k = static_cast<uint32_t>(i);
       if (cols) {
         const int32_t w = MeasureColumn(s, *sh, k, rows);

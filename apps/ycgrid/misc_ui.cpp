@@ -1764,7 +1764,6 @@ void DrawMiscDialogs(AppState& s) {
       } else if (areas.empty()) {
         s.ShowMessage("YCGrid", TR("No cells were found."));
       } else {
-        if (areas.size() > 10000) areas.resize(10000);
         render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
         render::EnsureVisible(sh, view, view.sel.act_r, view.sel.act_c);
       }

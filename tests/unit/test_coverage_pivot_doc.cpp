@@ -183,3 +183,30 @@ TEST_CASE("Pivot document coverage: a timeline filters every PivotTable it is co
   CHECK_FALSE(t.d.SetSlicerDates(t.sheet(), 9999, 45323, 45382, &err));
   CHECK_FALSE(t.d.SetSlicerDates(999, sid, 45323, 45382, &err));
 }
+
+TEST_CASE("A PivotTable without fields holds its place: 18 rows of 3 columns (feature walk f37-30)") {
+  // Excel 16 (measured 2026-12-22): TableRange1 is E3:G20, F5 and a row inserted at 4 are refused, K5 and G21 are not
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "n");
+  t.Set("A2", "a");
+  t.Set("B1", "q");
+  t.Set("B2", "1");
+  yc::model::PivotTable p;
+  p.src_sheet = sh;
+  p.src = yctest::Doc::Range("A1:B2");
+  p.r0 = 2;
+  p.c0 = 4;
+  REQUIRE(t.d.AddPivot(sh, p) != 0);
+  CHECK_FALSE(t.Set("F5", "5"));
+  CHECK(t.V("F5").IsEmpty());
+  t.Set("K5", "5");
+  t.Set("G21", "5");
+  CHECK(t.N("K5") == 5);
+  CHECK(t.N("G21") == 5);
+  // cleared as a whole, the report goes
+  t.d.Begin("Clear");
+  t.d.ClearContents(sh, yctest::Doc::Range("D1:H22"));
+  t.d.Commit();
+  CHECK(t.d.S(sh)->pivots->empty());
+}

@@ -380,6 +380,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A tool that writes a file of measured cases adds to it (`key_diff.py fixture`, `macro_diff.py keep`): written from
   one run's files only, the fixture of 4,009 key sequences became 122 and the commit said "added". Read a data file's
   diff stat before committing it.
+- A probe types every character it is given or says it can't: key_diff posted `^` and `>` as nothing, `=A1^2` was measured
+  as `=A12` and `=IF(B1>0,A1,0)` as `=IF(B10,A1,0)`, and both looked like rules of Excel's (2026-12-22). Read back what the
+  probe typed (the cell's formula) beside the result of every new kind of entry.
 - What was measured by macro lines is kept (`macro_diff.py keep`, replayed by `tests.test_excel_macros`). A probe's own bug
   looks like Excel's rule: VARIANTs copied into the argument array shared their strings, freed before the call, and
   `Replace("a", "q")` "changed nothing" in Excel, `AutoFilter` "ignored" Criteria2. A measurement that contradicts an older
@@ -1578,12 +1581,30 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   length: A:A cut to 3 rows beside B:B cut to 5 made SUMPRODUCT, FILTER and SORTBY #VALUE!, and XLOOKUP compared its
   return column with the lookup column's cut part (feature walk f6-1). A size check between two ranges compares
   their whole sizes, never the part the used range left of one.
+- What a change marks for calculation is what reads what changed: rows hidden or filtered change no value, and only what
+  asks which rows are hidden (SUBTOTAL, AGGREGATE, a name that may stand for one: `RefInfo::hidden_rows`) is calculated
+  again. Marked as cells written, a filter clicked on a million rows calculated each SUMIFS, SORTBY and COUNTIFS over them,
+  seconds a click (feature walk f37-28). And how much a calculation costs is the cells it reads (`CellsRead`), not how many
+  formulas there are: 300 COUNTIFS over a million rows ran on one thread, since fewer than 512 formulas were called cheap
+  (24 s; 2.8 s side by side, f37-27). Time a list with a few hundred summary formulas over it, not only a column of cheap ones.
+- A cap in the UI is a wrong answer too, and nobody sees it: Go To Special kept 10,000 areas (Ctrl+Enter then filled a
+  part of the blanks), Convert to Number 100,000 rows, AutoFit 200,000 values, and Merge & Center asked nothing past a
+  million cells, a whole column (feature walks f37-33 to f37-36). Each was put in to keep a loop short, over the rectangle
+  or a request an area; walk the cells that hold something and the cap isn't needed. `grep -nE "(size\(\)|Count\(\)) *[<>]"`
+  lists them: a new one says what the person sees when it is reached.
 - A cap on the cells a question walks answers it wrongly past the cap, without a word: Find gave up past 50,000,000 cells
   of used range as "nothing found", so one value in the sheet's last cell hid every AAPL (feature walk f37-1). Walk the
   tiles that hold something (`Document::ScanFind`) instead of capping the rectangle, and try each command that reads
   with a value in XFD1048576. Looking for other early returns on a count found three more the same day: a format of more
   than 20,000,000 cells (a million rows of 25 columns) and Decrease Indent over a whole column did nothing, a sparkline
   of more than 10,000 points stayed empty. A cap that stays refuses with its reason (`BlockReason::TooLarge`).
+- An operation that copies cells, clears them and writes the copy back loses them when the copy holds nothing: `Copy` gives
+  an empty clip past 20,000,000 cells (`kMaxCopyCells`), and a cut (`Range.Cut`, a drag) and Remove Duplicates of a million
+  rows of 25 columns emptied the list, a sort did nothing (feature walk f37-17 to f37-19). Such an operation goes over
+  `CopyParts`' blocks, from the sheet as it was (`CopyFrom`), or refuses before its first change (`NoteTooLarge`). New
+  operations on a list are tried on a million rows of 25 columns, checked by the cells after them.
+- Two tests find these without Excel: the same operation on a sheet and on its twin with a value in XFD1048576 must
+  leave the same A1:Z60 (it found the sort), and every command over two grouped sheets alike must leave them alike.
 - A binary search over whole rows or columns (approximate MATCH, VLOOKUP, LOOKUP, XMATCH's search modes 2 / -2) runs
   over the range's whole length, the cells past the used range empty (`Grid::full_rows`), as Excel's (measured: the
   answer over unsorted data doesn't change when other columns grow). Cut to the used range, a paste elsewhere changed
@@ -1675,9 +1696,11 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A formula entered in a General cell takes a format once, as Excel's (`InferResultFormat` in document.cpp): `=A1+1`
   shows as A1 does. A test that wants a formula's result in General (an error check of a misleading format) sets
   the cell back to General after entering it, or reads cells whose references are General.
-  A typed & shows the format its operands share (=A1&B1 over two 0% cells), Range.Formula's never (WritePolicy's
-  `concat_format`; key_diff seed 16001): the typing and the object model infer formats apart, and each operator is
-  measured both ways.
+  A typed & shows the format its operands share (=A1&B1 over two 0% cells), Range.Formula's never (key_diff seed 16001):
+  the typing and the object model infer formats apart (WritePolicy's `typed_format`, `engine/result_format.h`), and each
+  operator is measured both ways. `*` and `/` had been measured through Range.Formula alone, General there, and the rule
+  written for both: =A1*2 typed over $5 showed 10 where Excel 16 shows $10 (seed 18401; 900 typed formulas fitted). A
+  rule measured through one of the two is not known for the other.
 - A number format code Excel refuses is refused where it comes in (`formula::ValidFormatCode`: Format Cells,
   `Range.NumberFormat`, a style's format), not only shown as General: a new place that takes a code calls it.
 - Measure an iterative function (RATE, IRR) with large amounts too: its last steps are in the rounding noise, and
@@ -1772,6 +1795,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   copy is a rule of its own (first) unless it lands on its rule or makes one line with it, and a cut keeps its cells in
   the rule while they read alike (measured 2026-12-02); YCGrid had grown every alike rule, so a copied Top 10 or
   duplicates rule judged the source and the copy together. Remove Duplicates moves the notes as a sort does.
+- A recursion is guarded by the stack that is left (`core::StackLeft`), never by a count of levels: 256 levels in the
+  evaluator made =1+1+... of 300 terms and a LAMBDA calling itself 100 times #NUM!, where Excel 16 calculates 4,096 terms
+  and 4,000 calls (measured), and 1,500 terms still overflowed another walk of the same tree (feature walks f37-24,
+  f37-25). A chain of operators is walked in a loop, every thread's stack is 64 MB (CMakeLists.txt), and `Parse` refuses a
+  tree higher than every walk was tried with. A limit is tried from both sides: the largest thing Excel takes, and one no
+  person makes (a file's text of a million characters).
 - What a filter keeps by column (`FilterColumn::field`, its sort levels) is an index into its range, so `ShiftSheet`
   moves it with inserted and deleted columns and filters again when a criterion's column goes; when the filter itself goes
   (its header row, its cells), the rows it hid are shown first. Rows hidden by something that is gone look like lost data.
@@ -1934,6 +1963,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formulas a spill, and =UNIQUE(B1:B20) Ctrl+Entered over a whole row, each array reading the next one's spill, walked
   the row back 16,384 times (17 s a row; a debug build's chaos round past 20 minutes, seed 9940). Its calls share a
   budget a calculation (`meet_budget_`); a check made at every write or spill gets one too.
+  A bound by the number of tries is no bound once each try may be larger: with the cap on an array's size raised, 512 tries
+  of arrays as tall as the sheet took ten minutes and 8 GB (`kMaxSettleWork` counts the cells; doc_fuzz --wide --more seed
+  24027280108, in the corpus since the first time and not among the jobs run after the change: a change to the settling
+  runs every doc_fuzz corpus).
   And a bound that gives up gives up to an answer a person can see: past a cap of a million cells an array was taken
   for a circular reference, and {=A1:A2*2} over A2:A1048575 (Ctrl+Shift+Down, Shift+Up) showed 0 in every cell where
   Excel 16 shows 0, 0 and #N/A (key_diff seed 18001). A cap on settling is the largest object a person can make
@@ -2065,8 +2098,13 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   new per-row structure gets a test on all 1,048,576 rows with a time limit (`test_basics_dims.cpp`).
 - An operation over a selection of many areas is not the one-area operation run per area: deleting the 2,000 runs of
   rows a filter shows ran `DeleteRows` per run, and each moved every cell under it and rebuilt the filter's map of
-  hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` moves the cells and the map once, when nothing
-  reads the moving cells meanwhile; time a command over a filtered list's shown rows, not only over one block.
+  hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` shifts the sheet once for all of them, every
+  reference, rule and cell mapped past every run (`LineRun`, `MapIdx`): moved once only for cells without formulas, a
+  list of 20,000 rows with a formula column still took 15 s and one of a million rows never ended (feature walk f37-20).
+  Whether one shift equals the runs one by one is asked of random sheets (`test_basics_dims.cpp`), and where they differ
+  (a rule whose first cell goes), Excel is measured: it deletes them together. Time a command over a filtered list's shown
+  rows with formulas in the list and at two sizes: a time that grows with the square is a freeze at a million rows.
+  From Python count the requests too: an area each (`_shown_areas`) or a comparison of every pair was minutes of its own.
 - Whether a function reads TRUE / FALSE as 1 / 0 is measured per function: the date functions that came from the
   Analysis ToolPak (EDATE, WORKDAY, NETWORKDAYS, WEEKNUM, YEARFRAC) refuse them while WEEKDAY, DATEDIF and DAYS
   take them (`ArgDate`'s `no_bool`), and which argument is checked first too (YEARFRAC's basis, NETWORKDAYS.INTL's
@@ -2375,6 +2413,14 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A question about the cells an operation changes is asked of the range the script gave, not of one a helper grew to
   read from: FillDown of B4:E4 is sent as B3:E4 (row 3 is its source), and the merged-cell rule taken over B3:E4 met
   E3:G3 above and filled nothing, where Excel 16 copies row 3 in (data_diff seed 902; `range.fill`'s `orig`).
+- A wait for an answer that comes in 0.03 ms never sleeps first: `time.sleep` takes a whole millisecond at least, and
+  every property a script outside YCGrid read took one (`Connection._wait_frame`; feature walk f37-32). Measure a request's
+  round trip (`tests.test_live_limits`) after a change to the connection.
+- A range of many areas (a filtered list's visible cells: thousands) is one request and one argument: `_shown_areas`,
+  `_set` and `_copy_areas` send every area at once, and a worksheet function gets the union in parentheses, which the
+  functions that take one list read as one (`UnionListArg`: LARGE, RANK, PERCENTILE, SUBTOTAL). Asked an area at a time,
+  copying 20,000 visible rows took 15 s, and LARGE of them was #VALUE! (feature walks f37-22, f37-23). Try a method over a
+  filtered list of 100,000 rows with every other row hidden.
 - A method whose Excel default is the selection (`Worksheet.Paste` without a Destination) takes the selection's area of
   the active cell, not the active cell alone: one copied cell pasted into B1:B3 filled B1 only.
 - What moves a formula moves it as a copy does: `Range("C:C").FormulaR1C1` through a table's header writes the formula

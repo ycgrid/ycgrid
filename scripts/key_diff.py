@@ -221,7 +221,7 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
         "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
 class _Ops(dict):
-    """The operations by name, any text typed and ended with Enter as `type:<text>` (_ for a space, no comma), and any
+    """The operations by name, any text typed and ended with Enter as `type:<text>` (_ for a space, {c} for a comma), and any
     keys as `keys:<token>~<token>...` (the tokens the named operations use, `'+` for typed text): a matrix of entries
     (typos Formula AutoCorrect fixes, key_diff seed 17101) or of key sequences needs no name of its own for each."""
 
@@ -229,6 +229,7 @@ class _Ops(dict):
     def _generic(op):
         if not isinstance(op, str) or " " in op:
             return None
+        op = op.replace("{c}", ",")
         if op.startswith("type:") and len(op) > 5:
             return f"'{op[5:]} Enter"
         if op.startswith("keys:") and len(op) > 5:
@@ -257,7 +258,8 @@ VK = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0
       "Right": 0x27, "Down": 0x28, "Home": 0x24, "End": 0x23, "F2": 0x71, "F4": 0x73, "F8": 0x77, "Period": 0xBE, "Quote": 0xDE,
       "Semicolon": 0xBA, "Equal": 0xBB, "Minus": 0xBD, "[": 0xDB, "]": 0xDD}
 CHARS = {"=": (0, 0xBB), "+": (1, 0xBB), "-": (0, 0xBD), "*": (1, 0x38), "(": (1, 0x39), ")": (1, 0x30), ".": (0, 0xBE), ",": (0, 0xBC),
-         ":": (1, 0xBA), "%": (1, 0x35), "/": (0, 0xBF), "'": (0, 0xDE), "$": (1, 0x34), "&": (1, 0x37), " ": (0, 0x20), '"': (1, 0xDE)}
+         ":": (1, 0xBA), "%": (1, 0x35), "/": (0, 0xBF), "'": (0, 0xDE), "$": (1, 0x34), "&": (1, 0x37), " ": (0, 0x20), '"': (1, 0xDE),
+         "^": (1, 0x36), ">": (1, 0xBE), "<": (1, 0xBC), "@": (1, 0x32), "#": (1, 0x33), "!": (1, 0x31), "{": (1, 0xDB), "}": (1, 0xDD)}
 MISSING = None
 EXT = {"Left", "Up", "Right", "Down", "Home", "End", "Delete"}
 
@@ -423,6 +425,8 @@ class Keys:
             for ch in tok[1:].replace("_", " "):
                 if ch in CHARS:
                     sh, vk = CHARS[ch]
+                elif not ch.isascii() or not ch.isalnum():
+                    raise ValueError(f"no key is known for {ch!r} (CHARS)")
                 else:
                     # (a capital with Shift: posted without it, Trade arrived as trade and every measured difference in
                     # case was the probe's, key_diff seed 17301)

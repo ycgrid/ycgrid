@@ -614,7 +614,7 @@ std::shared_ptr<const engine::Document::StepSelection> SelectionContext(AppState
   // 2026-12-12, finder f30-2: Undo after a sort run that way moved the active cell)
   if ((s.in_request && !s.command_request) || !s.FocusSheet()) return nullptr;
   const auto& sel = s.FocusView().sel;
-  if (sel.areas.size() > 1000) return nullptr;
+  if (sel.areas.size() > 100'000) return nullptr;
   engine::Document::StepSelection now;
   now.sheet = s.focus_sheet;
   now.areas = sel.areas;
@@ -1074,23 +1074,24 @@ void RegisterCommands(AppState& s) {
       if (!unmerge && sh) {
         bool lose = false;
         for (const Rect& a : areas) {
-          if (a.Count() > 1000000) continue;
           bool already = false;
           for (const Rect& m : *sh->merges) already = already || (center ? a.Contains(m) : m == a);
           if (already && center) continue;  // Merge & Center on a merged area unmerges it
-          // Merge Across merges each row on its own
+          // Merge Across merges each row on its own. The cells that hold something are walked, whole columns too: past a
+          // million cells nothing was asked, and Merge & Center on column A kept one value (feature walk f37-34)
           int count = 0;
-          for (uint32_t r = a.r0; r <= a.r1 && !lose; ++r) {
-            if (across) count = 0;
-            for (uint32_t c = a.c0; c <= a.c1 && count < 2; ++c) {
-              // (a value a dynamic array spilled isn't one: finder f25-3)
-              uint32_t ar = 0, ac = 0;
-              const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(r, c, &ar, &ac);
-              const bool spilled = sp && !sp->cse && !(ar == r && ac == c);
-              count += sh->IsEmptyCell(r, c) || spilled ? 0 : 1;
-            }
-            lose = count > 1;
-          }
+          uint32_t row = core::kMaxRows;
+          engine::ForEachValueRowMajor(*sh, a, [&](uint32_t r, uint32_t c, const core::Value& v) {
+            if (v.IsEmpty()) return true;
+            // (a value a dynamic array spilled isn't one: finder f25-3)
+            uint32_t ar = 0, ac = 0;
+            const model::SpillRange* sp = sh->spills->empty() ? nullptr : sh->SpillAt(r, c, &ar, &ac);
+            if (sp && !sp->cse && !(ar == r && ac == c)) return true;
+            if (across && r != row) count = 0;
+            row = r;
+            return ++count < 2;
+          });
+          lose = count > 1;
           if (lose) break;
         }
         if (lose) {

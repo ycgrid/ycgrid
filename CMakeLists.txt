@@ -24,6 +24,10 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)  # no C++20 modules: skip the per-file depen
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 if(MSVC)
+  # every thread's stack (reserved, committed as it is used): a formula of 8,192 characters is a tree of 4,096 levels, and
+  # 1 MB ran out in walks of it (src/formula/parser.cpp, kMaxTreeHeight)
+  # (a debug build's frames are several times larger)
+  add_link_options($<IF:$<CONFIG:Debug>,/STACK:268435456,/STACK:67108864>)
   # every TU (third-party included) reads sources and the execution character set as UTF-8.
   add_compile_options(/utf-8 /Zc:__cplusplus /permissive- /MP)
   add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

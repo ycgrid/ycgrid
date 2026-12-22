@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace yc::model {
@@ -60,6 +61,7 @@ class DimIndex {
   // offset custom entries when rows/columns are inserted or deleted
   void Insert(int64_t at, int64_t count);
   void Remove(int64_t at, int64_t count);
+  void RemoveRuns(const std::vector<std::pair<int64_t, int64_t>>& runs);  // (first, last) each, ascending: all deleted at once
 
   // for serialization
   struct Entry {

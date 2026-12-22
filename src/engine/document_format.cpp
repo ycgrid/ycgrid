@@ -150,12 +150,7 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
       ModifyAllButRows(sheet, rect, fn);
       return;
     }
-    CountBlock(BlockReason::TooLarge);
-    block_sheet_ = sheet;
-    block_cells_ = rect;
-    block_range_ = -1;
-    block_python_ = python_call;
-    block_too_large_ = true;
+    NoteTooLarge(sheet, rect);
     return;
   }
   const auto rich_before = RichStyleIds(sheet, rect);

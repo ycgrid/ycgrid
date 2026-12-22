@@ -1283,7 +1283,7 @@ void DrawDataDialogs(AppState& s) {
         bool filled = false;
         if (sh) {
           uint32_t out_w = 1;
-          for (uint32_t r = src.r0; r <= src.r1 && r - src.r0 < 100000; ++r) {
+          for (uint32_t r = src.r0; r <= std::min(src.r1, sh->used.r1); ++r) {
             const auto& v = sh->GetValue(r, src.c0);
             if (!v.IsString()) continue;
             const auto parts = engine::SplitColumns(std::string(v.str()), o);
@@ -1745,8 +1745,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the selection's text dates with their four-digit year, entered as typed (a date)
       std::vector<std::tuple<uint32_t, uint32_t, std::string>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 100000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrTextDate) continue;
             out.emplace_back(rr, cc, FourDigitYear(sh->GetValue(rr, cc).str(), id == 4));
           }
@@ -1761,8 +1761,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the numbers stored as text in the selection become numbers (their text read as typed)
       std::vector<std::tuple<uint32_t, uint32_t, core::Value>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 1000000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrNumberAsText) continue;
             out.emplace_back(rr, cc, formula::ParseInput(sh->GetValue(rr, cc).str()).value);
           }
@@ -1815,7 +1815,7 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       if (!t) break;
       const Rect d = t->Data();
       uint32_t src = UINT32_MAX;
-      for (uint32_t rr = d.r0; rr <= d.r1 && rr - d.r0 < 100000; ++rr) {
+      for (uint32_t rr = d.r0; rr <= d.r1; ++rr) {
         if (rr != r && sh->GetFormula(rr, c)) {
           src = rr;
           break;

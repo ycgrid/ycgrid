@@ -195,7 +195,7 @@ class Evaluator {
   core::CellPos origin() const { return origin_; }
   core::Rect ClampRect(int32_t sheet, const core::Rect& r);
 
-  int depth = 0;
+  int calls = 0;  // LAMBDAs called inside each other now
 
   // LET / LAMBDA variables, innermost last
   std::vector<Var> vars;

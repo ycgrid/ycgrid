@@ -93,4 +93,7 @@ InputParse ParseInput(std::string_view text, bool excel_15_digit_input = false);
 // mixed fraction, as Excel reads them; *out gets the value and the format
 bool ParseNumberInput(std::string_view text, InputParse* out, bool excel_15_digit_input = false);
 
+// the code Increase / Decrease Decimal makes of a format code (not General), a decimal more (1) or fewer (-1)
+std::string ShiftCodeDecimals(const std::string& code, int delta);
+
 }  // namespace yc::formula
