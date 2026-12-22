@@ -68,8 +68,10 @@ void Fill(Document& d, uint32_t sh) {
 // (a debug build runs the same work a few times slower)
 #ifdef NDEBUG
 constexpr double kLimit = 8;
+constexpr uint32_t kSeeds = 4, kLong = 30000;
 #else
 constexpr double kLimit = 60;
+constexpr uint32_t kSeeds = 1, kLong = 8000;
 #endif
 
 double Seconds(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
@@ -77,7 +79,7 @@ double Seconds(std::chrono::steady_clock::time_point t) { return std::chrono::du
 }  // namespace
 
 TEST_CASE("What formulas share of long ranges answers as the cells do") {
-  for (uint32_t seed = 1; seed <= 4; ++seed) {
+  for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
     Document one, many;
     one.calc_threads = 1;
     const uint32_t s1 = one.wb().sheets[0]->id, s2 = many.wb().sheets[0]->id;
@@ -108,7 +110,6 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
 
 TEST_CASE("A count, a lookup and a running total for each row of a long list are calculated in a moment") {
   if (yc::core::WorkerCount() < 2) return;
-  constexpr uint32_t kLong = 30000;
   Document d;
   const uint32_t sh = d.wb().sheets[0]->id;
   const std::string last = std::to_string(kLong);
@@ -130,7 +131,7 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   // (reading the cells took 40 s in a release build)
   CHECK(Seconds(t) < kLimit);
   CHECK(d.GetValue(sh, 5, 3).number() == 1);
-  CHECK(d.GetValue(sh, 7919, 4).number() == 2.5);
+  CHECK(d.GetValue(sh, 7919 % kLong, 4).number() == 2.5);
   CHECK(d.GetValue(sh, 3, 5).number() == 12);
   CHECK(d.GetValue(sh, 9, 6).number() == 0);
   CHECK(d.GetValue(sh, 9, 7).number() == 10.5);
@@ -145,7 +146,6 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
 }
 
 TEST_CASE("A step that writes many cells marks what reads them in a moment, and all of it") {
-  constexpr uint32_t kLong = 30000;
   Document d;
   const uint32_t sh = d.wb().sheets[0]->id;
   for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 0, "1");
