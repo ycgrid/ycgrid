@@ -1897,6 +1897,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   formulas a spill, and =UNIQUE(B1:B20) Ctrl+Entered over a whole row, each array reading the next one's spill, walked
   the row back 16,384 times (17 s a row; a debug build's chaos round past 20 minutes, seed 9940). Its calls share a
   budget a calculation (`meet_budget_`); a check made at every write or spill gets one too.
+  And a bound that gives up gives up to an answer a person can see: past a cap of a million cells an array was taken
+  for a circular reference, and {=A1:A2*2} over A2:A1048575 (Ctrl+Shift+Down, Shift+Up) showed 0 in every cell where
+  Excel 16 shows 0, 0 and #N/A (key_diff seed 18001). A cap on settling is the largest object a person can make
+  (SetArrayFormula's 20,000,000 cells), its work bounded by rounds over it, and tried at that size.
 - `formula::NeedCell` (a read of a cell still waiting) isn't a `std::exception`: code that evaluates a formula outside
   the calculation's own loop catches it by name, or the read of a cell a cycle blocks ends the process (doc_fuzz
   --gaps seed 26, the array settling added that day).

@@ -2718,9 +2718,12 @@ bool Document::SettleArrayReadingItself(uint64_t key, uint64_t* waits_for) {
   const bool probe = !(tf && (tf->flags & model::FormulaDef::kVolatile));  // (UnsetProbe)
   // each round calculates all of it and settles a value at least: the rounds are bounded by the work they take, not the
   // array's size, as most settle in one round ({=A1:A2*2} over row 2, 16,384 cells, showed 0 as a cycle past a cap of
-  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932)
-  constexpr uint64_t kMaxCells = 1'000'000, kMaxWork = 64'000'000;
+  // 4,096 cells where Excel 16 shows #VALUE!: key_diff seed 7932). Any array entered is settled (20,000,000 cells at
+  // most, SetArrayFormula's own limit), with room for a few rounds over it: {=A1:A2*2} over A2:A1048575 settles in two,
+  // and past a cap of a million cells it showed 0 throughout where Excel 16 shows 0, 0 and #N/A (key_diff seed 18001)
+  constexpr uint64_t kMaxCells = 20'000'000;
   if (t.Count() > kMaxCells) return false;
+  const uint64_t kMaxWork = std::max<uint64_t>(64'000'000, 8 * t.Count());
   uint64_t work = 0;
   const uint32_t rows = static_cast<uint32_t>(t.Rows()), cols = static_cast<uint32_t>(t.Cols());
   // its cells read as a value nothing calculates to until each is settled: a value of it that reads one of them

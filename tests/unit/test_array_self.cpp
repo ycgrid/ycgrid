@@ -320,3 +320,20 @@ TEST_CASE("A formula typed over a dynamic array's anchor reads the cells its spi
   CHECK(t.T("F2") == "");
   CHECK(t.N("F1") == 13);
 }
+
+TEST_CASE("An array as tall as the sheet that reads its own cells settles too (key_diff seed 18001)") {
+  // {=A1:A2*2} entered over A2:A1048575 (Ctrl+Shift+Down, Shift+Up, Ctrl+Shift+Enter): A2 is A1*2, A3 reads A2, a
+  // value of it settled first, and the rest is #N/A (Excel 16, measured by keys); past a cap of a million cells YCGrid
+  // took it for a circular reference and showed 0 in every cell
+  for (const char* rng : {"A2:A10", "A2:A1048575"}) {
+    INFO(rng);
+    yctest::Doc t;
+    t.Set("C2", "2");
+    REQUIRE(Array(t, rng, "A1:A2*2"));
+    CHECK(t.d.circular_cells.empty());
+    CHECK(t.N("A2") == 0);
+    CHECK(t.N("A3") == 0);
+    CHECK(t.V("A4").IsError());
+    CHECK(t.V("A10").IsError());
+  }
+}
