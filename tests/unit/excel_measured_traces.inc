@@ -1,4 +1,4 @@
-// Precedents and dependents measured in Excel 16 (2026-12-22, through Range.Precedents, DirectPrecedents, Dependents and
+// generated from measurements of Excel 16: precedents and dependents (2026-12-22, through Range.Precedents, DirectPrecedents, Dependents and
 // DirectDependents): the areas and their order over random formulas, from one area or several. Not edited to fit YCGrid.
 // {the sheet, {{P / p / D / d (all or direct), the cells asked, the areas, "" where Excel finds none}}}
 {"G8=1|E9=2|B6=3|H9=4|H1=5|C1=6|C6==H9|D4==G8+B6+G8|D3==SUM(C6:D6)|B5==G8|C7==B6+B5|H8==SUM(E9:F9)|A3==C1|B1==SUM(A3:A4)|G7==A3+A3|G9==H1|H6==B6|D5==H6|A7==H1+C7|F5==D5|B2==C7|E2==B6",
