@@ -1636,7 +1636,8 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       // its totals row deleted (the row, or its cells shifted up across its width): the table has no totals row, so
       // ShowTotals reads False and setting it again brings the row back (Excel 16, measured 2026-12-10; feature walk
       // f9-49 kept the flag on without the row)
-      if (rows && delta < 0 && t.totals && t.range.r1 >= at && int64_t{t.range.r1} < int64_t{at} - delta &&
+      // (runs: DeleteRowRuns has asked, none takes it)
+      if (rows && delta < 0 && !runs && t.totals && t.range.r1 >= at && int64_t{t.range.r1} < int64_t{at} - delta &&
           (!band || (band->c0 <= t.range.c0 && band->c1 >= t.range.c1))) {
         nt.totals = false;
       }
@@ -1982,6 +1983,35 @@ bool Document::RefuseRowsCols(uint32_t sheet, bool rows, bool insert, uint32_t a
   return rows && RefuseTableHeaderDelete(sheet, at, at + count - 1, 0, core::kMaxCols - 1);
 }
 
+// array formulas over cells of their own (Ctrl+Shift+Enter); dynamic arrays (=UNIQUE(B2:B500) beside a list) are cleared
+// before a shift and spill again after it
+static bool HasFixedArrays(const Sheet& s) {
+  return std::any_of(s.spills->begin(), s.spills->end(), [](const auto& x) { return x.second.cse; });
+}
+
+// a conditional format whose formulas read other rows than each cell's own, counted from it (=A1>A2): AdjustFormulas
+// splits it at every run of rows. =$F2>100 and =$F2>$H$1 only follow their cells
+bool Document::RuleReadsOtherRows(const model::CfRule& rule) {
+  bool other = false;
+  model::CfRule probe = rule;
+  model::ForEachCfRefText(probe, [&](std::string& text) {
+    if (text.empty() || other) return;
+    std::string_view tv = text;
+    if (tv[0] == '=') tv.remove_prefix(1);
+    const uint32_t base = rule.ranges.empty() ? 0 : rule.ranges.front().r0;
+    formula::ParseResult pr = formula::Parse(tv, core::CellPos{base, rule.ranges.empty() ? 0 : rule.ranges.front().c0}, this);
+    if (!pr.ok) {
+      other = true;
+      return;
+    }
+    formula::ForEachRef(pr.root, [&](formula::RefSpec& r) {
+      if (!r.HasCells() || r.whole_cols) return;
+      other = other || (!r.r0.abs && r.r0.Resolve(base) != int64_t{base}) || (r.is_range && !r.r1.abs && r.r1.Resolve(base) != int64_t{base});
+    });
+  });
+  return other;
+}
+
 void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
   std::sort(runs.begin(), runs.end(), [](const Rect& a, const Rect& b) { return a.r0 > b.r0; });
   const Sheet* s = S(sheet);
@@ -1992,8 +2022,10 @@ void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
   // all of them in one shift, every reference, rule and cell mapped past every run at once: a run at a time, each moved
   // everything under it, and the rows a filter shows of a list of 20,000 rows with a formula column took 15 s, those of a
   // million rows without one never ended (finder f21-2, feature walk f37-20). What the shift decides by one block of
-  // lines keeps the way of a run at a time: arrays, tables among the moving rows, rows sized, hidden or formatted to the
-  // sheet's edge (Excel's other rows), rules whose formulas read other rows (AdjustFormulas splits them)
+  // lines keeps the way of a run at a time: array formulas (HasFixedArrays), a table losing its first row, its totals row or all of its data, rows
+  // sized, hidden or formatted to the sheet's edge (Excel's other rows), rules whose formulas read other rows. (Every
+  // table among the moving rows kept it: the rows a filter shows of a table of 10,000 rows took 10 s, of 300,000 never
+  // ended)
   std::vector<LineRun> gone;
   int64_t total = 0;
   for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
@@ -2008,13 +2040,20 @@ void Document::DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs) {
   const uint32_t first = static_cast<uint32_t>(gone.front().first);
   const Rect moving{first, 0, s->row_limit - 1, core::kMaxCols - 1};
   const int64_t edge = int64_t{s->row_limit} - 1;
-  bool once = gone.size() > 1 && s->spills->empty() && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) &&
+  bool once = gone.size() > 1 && !HasFixedArrays(*s) && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) &&
               (s->row_styles->empty() || s->row_styles->rbegin()->first != s->row_limit - 1);
-  for (const auto& t : *s->tables) once = once && !t.range.Intersects(moving);
-  for (const model::CfRule& r : *s->cond_formats) {
-    model::CfRule probe = r;
-    model::ForEachCfRefText(probe, [&](std::string& text) { once = once && text.empty(); });
+  for (const auto& t : *s->tables) {
+    if (!once || !t.range.Intersects(moving)) continue;
+    const Rect d = t.Data();
+    int64_t left = int64_t{d.r1} - d.r0 + 1;
+    for (const LineRun& run : gone) {
+      const auto takes = [&](uint32_t row) { return int64_t{row} >= run.first && int64_t{row} <= run.last; };
+      once = once && !takes(t.range.r0) && !(t.totals && takes(t.range.r1));
+      left -= std::max<int64_t>(0, std::min<int64_t>(run.last, d.r1) - std::max<int64_t>(run.first, d.r0) + 1);
+    }
+    once = once && left > 0;
   }
+  for (const model::CfRule& r : *s->cond_formats) once = once && !RuleReadsOtherRows(r);
   if (!once) {
     for (const Rect& r : runs) DeleteRows(sheet, r.r0, static_cast<uint32_t>(r.Rows()));
     return;
@@ -2047,14 +2086,11 @@ void Document::InsertRowsAt(uint32_t sheet, std::vector<uint32_t> at, int origin
   // the way of a row at a time, and so does one with objects over its rows
   const Rect moving{at.front(), 0, s->row_limit - 1, core::kMaxCols - 1};
   const int64_t edge = int64_t{s->row_limit} - 1;
-  bool once = at.size() > 1 && s->spills->empty() && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) && s->charts->empty() &&
+  bool once = at.size() > 1 && !HasFixedArrays(*s) && !s->rows->IsCustom(edge) && !s->rows->IsHidden(edge) && s->charts->empty() &&
               s->controls->empty() && s->shapes->empty() && s->slicers->empty() &&
               (s->row_styles->empty() || s->row_styles->rbegin()->first + at.size() < s->row_limit);
   for (const auto& t : *s->tables) once = once && !t.range.Intersects(moving);
-  for (const model::CfRule& r : *s->cond_formats) {
-    model::CfRule probe = r;
-    model::ForEachCfRefText(probe, [&](std::string& text) { once = once && text.empty(); });
-  }
+  for (const model::CfRule& r : *s->cond_formats) once = once && !RuleReadsOtherRows(r);
   if (!once) {
     for (size_t i = at.size(); i-- > 0;) InsertRows(sheet, at[i], 1, origin);
     return;

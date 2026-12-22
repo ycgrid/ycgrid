@@ -130,7 +130,7 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             cmd = [RPY, "-E", "-s", S("basics.py"), "--exe", REXE, "--sequences", "60", "--seed", str(seed * 100), "--lang", lang]
         elif tool == "calc_fuzz":
             mode = ("recalc", "undo", "files")[seed % 3]
-            cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "400", "undo": "200", "files": "40"}[mode],
+            cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "4000", "undo": "2000", "files": "400"}[mode],
                    "--exe", REXE]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
@@ -138,7 +138,7 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
         elif tool == "request_fuzz":
             cmd = [RPY, "-E", "-s", S("request_fuzz.py"), "--exe", REXE, "--seed", str(seed * 100), "--rounds", "12"]
         else:
-            cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "600", "--eval", "--exe", REXE]
+            cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "20000", "--eval", "--exe", REXE]
         out.append((f"{tool}_{seed}", tool, seed, cmd))
     return out
 

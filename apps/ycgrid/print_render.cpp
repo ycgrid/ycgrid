@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 
@@ -2726,7 +2727,19 @@ bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* 
   return ok;
 }
 
-bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err) {
+bool RunPrint(const PrintPlan& plan, std::string* err, const std::function<bool()>& stop) {
+  static std::mutex one;  // two prints to one file follow each other
+  std::lock_guard<std::mutex> lk(one);
+  if (plan.replace) {
+    std::error_code ec;
+    std::filesystem::remove(plan.rq.output, ec);
+  }
+  if (plan.blank) return PrintBlankPage(plan.rq, plan.info, err);
+  return PrintJobs(*plan.snap, plan.jobs, plan.rq, plan.info, err, stop);
+}
+
+bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err,
+               const std::function<bool()>& stop) {
   if (jobs.empty()) {
     *err = "There's nothing to print.";
     return false;
@@ -2800,6 +2813,11 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
           ::ResetDCW(dc, dm);
         }
         current_job = it.job;
+        if (stop && stop()) {
+          ok = false;
+          *err = "Printing was stopped.";
+          break;
+        }
         if (::StartPage(dc) <= 0) {
           ok = false;
           *err = "Printing failed.";

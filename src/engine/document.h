@@ -715,6 +715,7 @@ class Document : public formula::SheetResolver {
   // whole rows of many runs deleted at once (the rows a filter shows), the runs in any order: as DeleteRows run by run
   // from the last, with the cells moved once when nothing on the moving rows reads or holds a formula
   void DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs);
+  bool RuleReadsOtherRows(const model::CfRule& rule);
   void InsertRowsAt(uint32_t sheet, std::vector<uint32_t> at, int origin = 0);  // one row before each of these (old places), in one shift
   // drawing objects (shapes, charts, controls) follow whole lines inserted or deleted, as their placement says: [p0, p1)
   // in points is the span inserted (after the insertion) or deleted (before it)

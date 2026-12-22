@@ -2927,17 +2927,15 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         if (a.a.size() == 4) areas.push_back(Rect{static_cast<uint32_t>(a.a[0].i), static_cast<uint32_t>(a.a[1].i), static_cast<uint32_t>(a.a[2].i), static_cast<uint32_t>(a.a[3].i)});
       }
     }
-    MV r = OnUi([&](AppState& s) {
-      bool ok;
-      if (m == "print.pdf") {
-        ok = ExportPdf(s, path, sheets, ignore, from, to, &err, areas);
-      } else {
-        ok = PrintSheets(s, sheets, FromUtf8(p.GetStr("printer")), from, to, static_cast<int>(p.GetInt("copies", 1)), p.GetBool("collate", true), path, &err, areas, ignore);
-      }
-      return MV::Bool(ok);
-    });
+    PrintPlan plan;
+    bool ok = OnUi([&](AppState& s) {
+      if (m == "print.pdf") return MV::Bool(PlanPdf(s, path, sheets, ignore, from, to, &plan, &err, areas));
+      return MV::Bool(PlanPrint(s, sheets, FromUtf8(p.GetStr("printer")), from, to, static_cast<int>(p.GetInt("copies", 1)), p.GetBool("collate", true), path, &plan, &err,
+                                areas, ignore));
+    }).b;
+    if (ok) ok = RunPrint(plan, &err, [this] { return HostStopping(); });  // on this request's thread: the window goes on
     if (!err.empty()) SetErr(ec, em, "E_APP", err);
-    return r;
+    return MV::Bool(ok);
   }
   if (m == "print.preview") {
     return OnUi([](AppState&) {

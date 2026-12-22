@@ -24,6 +24,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   row stayed outside, and the totals and lookups that name the table missed it.
 - Formulas that name a table's columns (`=SUM(Trades[Qty])`) are calculated in an opened `.xlsx`, whose tables come in with it,
   and in a copy saved as `.xlsx`; they were `#REF!`.
+- Deleting the rows a filter shows of a table, or of a list with a dynamic array beside it or a conditional format that reads
+  its own row, takes a moment (10,000 rows took 10 s, 300,000 never ended).
+- The window and its live data go on while a PDF is written or a sheet printed; they stood still for 2 to 6 s a page.
 - Rows added under a filtered list stay in the filter when a column is inserted.
 - AutoSum's Average, Count Numbers, Max and Min under a table leave out the rows a filter hides, as its Sum does.
 - A `.csv` saved after rows were deleted ends with the list's last row; empty lines followed it.

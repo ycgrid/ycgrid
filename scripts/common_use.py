@@ -543,7 +543,6 @@ class Scenario:
         self.inp(f"g:{letter(i)}:{letter(i)}|w:1|k:c-X|w:2|g:{letter(to)}:{letter(to)}|w:1|k:c-s-Equal|w:3|k:Escape")
         st.cols.remove("Note")
         st.cols.insert(to - 1 if to < i else to - 2, "Note")
-        self.ws().AutoFilterMode = False   # its range doesn't take a column moved before it in, in Excel too
         return f"moved the Note column from {letter(i)} before {letter(to)}"
 
     def task_replace(self):
@@ -566,6 +565,8 @@ class Scenario:
 
         ws = self.ws()
         rng = ws.Range(f"A1:{letter(len(self.st.cols))}{self.last}")
+        if not self.table and ws.AutoFilterMode and ws.AutoFilter.Range.Column > 1:
+            ws.AutoFilterMode = False   # a column moved before the list isn't in its filter, in Excel too
         at = lambda n: self.st.cols.index(n) + 1  # noqa: E731
         if kind == "symbol":
             code = r.choice(self.st.rows)[SYM]
@@ -892,10 +893,243 @@ class Scenario:
                     raise Failed(f"line {i + 1} of the .csv is {got[i]}, expected {row}")
         return "exported the list as .csv"
 
+    # ---- on a sheet beside the list, deleted afterwards ----
+    def scratch(self):
+        from yc import excel as X
+
+        return X.Worksheets.Add(After=X.Worksheets(X.Worksheets.Count))
+
+    def leave(self, sheet):
+        sheet.Delete()
+        self.ws().Activate()
+        self.undo.clear()
+
+    def holds(self, ws, a1: str, want: list, what: str):
+        got = ws.Range(a1).Value2
+        got = [list(r) for r in got] if isinstance(got, (list, tuple)) else [[got]]
+        for i, line in enumerate(want):
+            for j, v in enumerate(line):
+                if not self.same(v, got[i][j]):
+                    raise Failed(f"{what}: row {i + 1}, column {j + 1} of {a1} is {got[i][j]!r}, expected {v!r}")
+
+    def task_fill_series(self):
+        """1, 2 / a date / Q1 / a formula filled down with the fill handle's series."""
+        ws, n = self.scratch(), self.r.randint(5, 60)
+        self.inp("g:A1|w:1|t:5|k:Enter|t:8|k:Enter|w:2|g:B1|w:1|t:2026/1/30|k:Enter|w:2|g:C1|w:1|t:Q1|k:Enter|w:2|g:D1|w:1|t:=A1*2+ROW()|k:Enter|w:2"
+                 "|g:E1|w:1|t:Item 1|k:Enter|w:2")
+        ws.Range("A1:A2").AutoFill(ws.Range(f"A1:A{n}"))
+        for c in "BCDE":
+            ws.Range(f"{c}1").AutoFill(ws.Range(f"{c}1:{c}{n}"))
+        d0 = (datetime.date(2026, 1, 30) - EPOCH).days
+        self.holds(ws, f"A1:E{n + 1}", [[5 + 3 * i, d0 + i, f"Q{i % 4 + 1}", (5 + 3 * i) * 2 + i + 1, f"Item {i + 1}"] for i in range(n)] + [[None] * 5], "the filled series")
+        self.leave(ws)
+        return f"filled series down {n} rows"
+
+    def task_paste_special(self):
+        """Values, transposed, and multiplied by a cell."""
+        from yc import excel as X
+
+        ws = self.scratch()
+        a = [[self.r.randint(1, 99) for _ in range(3)] for _ in range(4)]
+        ws.Range("A1:C4").Value = a
+        ws.Range("D1:D4").Formula = "=SUM(A1:C1)"
+        ws.Range("A1:D4").Copy()
+        ws.Range("F1").PasteSpecial(Paste=X.xlPasteValues, Transpose=True)
+        full = [r + [sum(r)] for r in a]
+        self.holds(ws, "F1:I4", [list(c) for c in zip(*full)], "pasted as values, transposed")
+        ws.Range("K1").Value = 1000
+        ws.Range("K1").Copy()
+        ws.Range("A1:C4").PasteSpecial(Paste=X.xlPasteAll, Operation=X.xlPasteSpecialOperationMultiply)
+        self.holds(ws, "A1:D4", [[v * 1000 for v in r] for r in full], "multiplied by a cell")
+        X.Application.CutCopyMode = False
+        self.leave(ws)
+        return "Paste Special: values, transpose, multiply"
+
+    def task_move_cells(self):
+        """Cells that formulas read cut and pasted elsewhere: the formulas follow; copied: relative references move."""
+        ws = self.scratch()
+        self.inp("g:A1|w:1|t:5|k:Enter|t:7|k:Enter|w:1|g:B1|w:1|t:=A1*10|k:Enter|t:=SUM($A$1:A2)|k:Enter|w:2|g:B1:B2|w:1|k:c-C|w:1|g:D4|w:1|k:c-V|w:2|k:Escape"
+                 "|g:A1:A2|w:1|k:c-X|w:1|g:F9|w:1|k:c-V|w:2")
+        got = [ws.Range(c).Formula for c in ("B1", "B2", "D4", "D5", "F9", "F10")]
+        if got != ["=F9*10", "=SUM($F$9:F10)", "=C4*10", "=SUM($A$1:C5)", 5, 7] and [str(v) for v in got] != ["=F9*10", "=SUM($F$9:F10)", "=C4*10", "=SUM($A$1:C5)", "5", "7"]:
+            raise Failed(f"cells cut from A1:A2 to F9, B1:B2 copied to D4: {got}")
+        self.holds(ws, "B1:B2", [[50], [12]], "the formulas of moved cells")
+        self.leave(ws)
+        return "cut and pasted cells that formulas read"
+
+    def task_copy_whole_sheet(self):
+        """The sheet itself copied: its cells the same, then deleted."""
+        from yc import excel as X
+
+        if self.big:
+            return None
+        want = self.expected()[self.st.sheet]
+        self.ws().Copy(After=X.Worksheets(X.Worksheets.Count))
+        ws = X.Worksheets(X.Worksheets.Count)
+        self.holds(ws, f"A1:{letter(len(want[0]))}{len(want)}", want, "the copied sheet")
+        self.leave(ws)
+        return "copied the sheet"
+
+    def task_subtotal(self):
+        """Data > Subtotal over a sorted copy of the list, its totals, and Remove All."""
+        from yc import excel as X
+
+        ws = self.scratch()
+        rows = sorted(([x[SYM], x[QTY]] for x in self.st.rows[:2000]), key=lambda x: x[0])
+        if self.codes is TEXT:
+            ws.Columns("A").NumberFormat = "@"
+        ws.Range(f"A1:B{len(rows) + 1}").Value = [["Symbol", "Qty"]] + rows
+        ws.Range(f"A1:B{len(rows) + 1}").Subtotal(GroupBy=1, Function=X.xlSum, TotalList=[2])
+        codes = sorted({r[0] for r in rows})
+        n = len(rows) + len(codes) + 2
+        got = ws.Range(f"A1:B{n}").Value2
+        f = ws.Range(f"B1:B{n}").Formula
+        totals = [got[i][1] for i in range(n) if str(f[i][0]).startswith("=SUBTOTAL")]
+        want = [sum(q for c, q in rows if c == code) for code in codes] + [sum(q for _, q in rows)]
+        if totals != want:
+            raise Failed(f"Subtotal's totals are {totals}, expected {want}")
+        ws.Range(f"A1:B{n}").RemoveSubtotal()
+        self.holds(ws, f"A1:B{len(rows) + 2}", [["Symbol", "Qty"]] + rows + [[None, None]], "Subtotal removed")
+        self.leave(ws)
+        return "Subtotal by symbol, and removed"
+
+    def task_text_to_columns(self):
+        """Lines pasted from elsewhere split at their commas."""
+        from yc import excel as X
+
+        ws = self.scratch()
+        rows = [[self.r.choice(US)[0], self.r.randint(1, 9000), self.r.choice(["Buy", "Sell"]), round(self.r.uniform(1, 900), 2)] for _ in range(12)]
+        ws.Range("A1:A12").Value = [[",".join(str(v) for v in r)] for r in rows]
+        ws.Range("A1:A12").TextToColumns(Destination=ws.Range("A1"), DataType=X.xlDelimited, Comma=True)
+        self.holds(ws, "A1:E12", [r + [None] for r in rows], "Text to Columns")
+        self.leave(ws)
+        return "Text to Columns"
+
+    def task_validation(self):
+        """A list of allowed entries: one typed stays, another is refused."""
+        from yc import excel as X, ui
+
+        ws = self.scratch()
+        ws.Range("A1:A5").Validation.Add(X.xlValidateList, X.xlValidAlertStop, X.xlBetween, "Buy,Sell")
+        # a hidden window answers the message with Cancel and lists it in Error Log
+        self.inp("g:A1|w:1|t:Buy|k:Enter|w:2|t:Hold|k:Enter|w:4")
+        said = ui.errors(errors_only=True)
+        ui.clear_errors()
+        if len(said) != 1:
+            raise Failed(f"Hold typed where only Buy and Sell are allowed: the messages were {[e.get('text') for e in said]}")
+        self.holds(ws, "A1:A2", [["Buy"], [None]], "a refused entry")
+        self.leave(ws)
+        return "typed into cells with a list validation"
+
+    def task_cond_format(self):
+        """Quantities over a limit colored: the color follows the values."""
+        from yc import excel as X
+
+        ws = self.scratch()
+        v = [self.r.randint(1, 100) for _ in range(20)]
+        ws.Range("A1:A20").Value = [[x] for x in v]
+        ws.Range("A1:A20").FormatConditions.Add(X.xlCellValue, X.xlGreater, "=50").Interior.Color = 255
+        i = self.r.randrange(20)
+        v[i] = 101 - v[i]
+        self.inp(f"g:A{i + 1}|w:1|t:{v[i]}|k:Enter|w:2")
+        got = [ws.Range(f"A{k + 1}").DisplayFormat.Interior.Color == 255 for k in range(20)]
+        if got != [x > 50 for x in v]:
+            raise Failed(f"the rule > 50 over {v} colors {got}")
+        self.leave(ws)
+        return "a conditional format"
+
+    def task_formulas(self):
+        """Formulas typed into cells of their own, wanting the list's answers."""
+        ws = self.scratch()
+        code, side, rows = self.r.choice(self.codes)[0], self.r.choice(["Buy", "Sell"]), self.st.rows
+        q, s, d, p = (self.rng(c) for c in ("Qty", "Symbol", "Side", "Price"))
+        if " " in self.st.sheet or "(" in self.st.sheet:
+            q, s, d, p = (x.replace(self.st.sheet, f"'{self.st.sheet}'") for x in (q, s, d, p))
+        lit = f'"{code}"' if isinstance(code, str) else str(code)
+        bought = [x for x in rows if x[SYM] == code and x[SIDE] == side]
+        todo = [(f'=SUMIFS({q},{s},{lit},{d},"{side}")', sum(x[QTY] for x in bought)),
+                (f'=IF(COUNTIFS({s},{lit})>5,"many","few")', "many" if sum(x[SYM] == code for x in rows) > 5 else "few"),
+                (f"=ROUND(AVERAGE({p}),1)&\" avg\"", None),
+                (f"=SUM({q})/COUNT({q})", sum(x[QTY] for x in rows) / len(rows)),
+                ("=IFERROR(1/0,\"n/a\")", "n/a"), ("=TEXT(DATE(2026,2,28)+1,\"yyyy/mm/dd\")", "2026/03/01"),
+                ("=EDATE(DATE(2026,1,31),1)", (datetime.date(2026, 2, 28) - EPOCH).days), ("=2^10-MOD(17,5)", 1022),
+                ('=LEFT("TSM US",3)&LEN("abc")', "TSM3"), ("=LET(x,3,x*x)", 9), ("=SUM({1,2;3,4})", 10), ("=0.1+0.2=0.3", True)]
+        if self.big:
+            todo = todo[:2]
+        self.inp("g:B2|w:1|" + "|".join(f"t:{f}|k:Enter|w:1" for f, _ in todo) + "|w:3")
+        for i, (f, want) in enumerate(todo, 2):
+            got = ws.Range(f"B{i}").Value2
+            if want is not None and not self.same(want, got) and got is not want:
+                raise Failed(f"typed {f} in B{i}: {got!r} ({ws.Range(f'B{i}').Formula}), expected {want!r}")
+        self.leave(ws)
+        return "typed formulas"
+
+    def task_live_prices(self):
+        """Prices coming in from Python many times a second while the list is sorted and edited."""
+        import threading
+        from yc import excel as X
+
+        k = len(self.st.symbols)
+        updates = [[round(self.r.uniform(20, 900), 2) for _ in range(k)] for _ in range(20 if self.big else 60)]
+        sheet = X.Worksheets("Symbols")
+        failed = []
+
+        def feed():
+            try:
+                for u in updates:
+                    sheet.Range(f"C2:C{k + 1}").Value = [[v] for v in u]
+                    time.sleep(0.01)
+            except Exception as e:  # noqa: BLE001
+                failed.append(e)
+
+        t = threading.Thread(target=feed)
+        t.start()
+        said = [getattr(self, "task_" + n)() for n in self.r.sample(["sort", "edit", "type_trade"], 2)]
+        t.join(120)
+        if failed or t.is_alive():
+            raise Failed(f"the price feed failed: {failed}")
+        self.st.symbols = [(c, n, v, prev) for (c, n, _, prev), v in zip(self.st.symbols, updates[-1])]
+        self.undo.clear()
+        return "live prices while: " + "; ".join(said)
+
+    def task_hide_columns(self):
+        """Columns hidden and shown, rows grouped and collapsed: the values stay."""
+        ws = self.ws()
+        c, n = self.col("Name"), self.r.randint(3, 20)
+        self.inp(f"g:{c}:{c}|w:1|x:HideColumns|w:2")
+        if not ws.Columns(c).Hidden:
+            raise Failed(f"Hide Columns left {c} shown")
+        self.verify("a hidden column")
+        ws.Columns(c).Hidden = False
+        ws.Rows(f"3:{n}").Group()
+        ws.Outline.ShowLevels(RowLevels=1)
+        if not ws.Rows(3).Hidden:
+            raise Failed("the outline's level 1 left its rows shown")
+        ws.Outline.ShowLevels(RowLevels=2)
+        ws.Rows(f"3:{n}").Ungroup()
+        if ws.Rows(3).Hidden or ws.Columns(c).Hidden:
+            raise Failed("shown again, a row or column is still hidden")
+        self.undo.clear()
+        return "hid and showed a column, grouped rows"
+
+    def task_pdf(self):
+        """The summary printed to a PDF."""
+        from yc import excel as X
+
+        path = os.path.join(self.dir, f"summary{len(self.log)}.pdf")
+        X.Worksheets("Summary").ExportAsFixedFormat(X.xlTypePDF, path)
+        with open(path, "rb") as f:
+            data = f.read()
+        if not data.startswith(b"%PDF") or len(data) < 2000:
+            raise Failed(f"the PDF has {len(data)} bytes")
+        return "printed the summary to a PDF"
+
     COMMON = [("type_trade", 12), ("edit", 14), ("price", 8), ("delete_cells", 3), ("sort", 9), ("sort_two", 3), ("insert_row", 5), ("delete_rows", 6),
               ("fee_column", 4), ("insert_column", 2), ("move_column", 2), ("replace", 4), ("filter", 14), ("undo", 10), ("autosum", 3),
               ("total_row", 2), ("copy_sheet", 3), ("pivot", 4), ("chart", 2), ("rename", 1), ("format", 4), ("remove_duplicates", 2),
-              ("paste_block", 5), ("save", 3), ("xlsx", 2), ("csv", 1)]
+              ("paste_block", 5), ("save", 3), ("xlsx", 2), ("csv", 1), ("fill_series", 3),
+              ("paste_special", 2), ("move_cells", 3), ("copy_whole_sheet", 2), ("subtotal", 2), ("text_to_columns", 1), ("validation", 2),
+              ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("hide_columns", 2), ("pdf", 1)]
 
     def made(self) -> int:
         from yc import ui
