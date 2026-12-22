@@ -1606,6 +1606,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   with a value in XFD1048576. Looking for other early returns on a count found three more the same day: a format of more
   than 20,000,000 cells (a million rows of 25 columns) and Decrease Indent over a whole column did nothing, a sparkline
   of more than 10,000 points stayed empty. A cap that stays refuses with its reason (`BlockReason::TooLarge`).
+- What cuts a range down cuts every reader of it alike: a sort in a table as large as the sheet took the table's rows, and
+  the copy of its key's column went down to the used range only, so the comparison read past its end (doc_fuzz --wide seed
+  992000070, the day after such sorts were first allowed). A limit lifted is a new state: the fuzzers that reach it run
+  before the change lands, `yc_doc_fuzz --wide` with fresh seeds among them.
 - An operation that copies cells, clears them and writes the copy back loses them when the copy holds nothing: `Copy` gives
   an empty clip past 20,000,000 cells (`kMaxCopyCells`), and a cut (`Range.Cut`, a drag) and Remove Duplicates of a million
   rows of 25 columns emptied the list, a sort did nothing (feature walk f37-17 to f37-19). Such an operation goes over
@@ -2464,6 +2468,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - Python's warnings are messages, not errors: the host sends them as `log` of kind `warning` (`warnings.showwarning`),
   which the Error Log keeps with its messages. Left on stderr, numpy's RuntimeWarning from a PY cell fed zeros was
   logged as an error (chaos seed 5111).
+- A request's parameter is read through `Need(p, "rect")` where the request can't do without it, never through
+  `*p.Get("rect")`: missing, it was a null pointer, and a `yc` of another version beside YCGrid ended the person's window
+  (found when a new client met an old build; `scripts/request_fuzz.py`, which sends every request without parameters and
+  with wrong ones, found six more in its first minute). A list from a message reads nil past its end (`MVList`), text that
+  comes in is made valid UTF-8 (`core::Utf8Valid`: bytes written as a value made every later answer that held them
+  unreadable), and a message can't claim more items than its bytes. A new request is fuzzed by itself.
 - What a script gives a building block is checked twice: refused in Python with a YcError where it comes in, and
   bounded in C++ where it is used, since a request can come past Python. A plot's fmt went to printf (`%s` read a
   pointer), a colormap number indexed ImPlot's table, a bin count and ImPlot's Scott rule over a NaN overflowed: each

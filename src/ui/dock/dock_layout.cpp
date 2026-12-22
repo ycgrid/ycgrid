@@ -357,7 +357,7 @@ void BuildDefaultLayout(const char* grid_window, const char* chart_window, ImVec
   const ImGuiID id = MainDockspaceId();
   ImGui::DockBuilderRemoveNode(id);
   ImGui::DockBuilderAddNode(id, ImGuiDockNodeFlags_DockSpace);
-  ImGui::DockBuilderSetNodeSize(id, size);
+  ImGui::DockBuilderSetNodeSize(id, ImVec2(std::max(size.x, 1.0f), std::max(size.y, 1.0f)));  // (a window lower than the ribbon)
   // the grid fills the main dock space; other windows such as charts are docked by the user (or Python) when they open
   ImGui::DockBuilderDockWindow(grid_window, id);
   (void)chart_window;

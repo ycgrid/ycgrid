@@ -426,3 +426,33 @@ TEST_CASE("feature walk f11-15: a worksheet YCGrid writes has its sheetViews, or
   CHECK(views < fmt);
   CHECK(it->data.find("ht=\"30\"") != std::string::npos);
 }
+
+TEST_CASE("xlsx: the formats of whole rows and columns come along, past the cells that hold something") {
+  // (Excel's workbooks and YCGrid's swapped with it, 2026-12-22: a column colored whole came in plain under its data)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B2", "x");
+  using yc::core::Rect;
+  t.d.Begin("Formats");
+  t.d.ModifyStyle(sh, Rect{0, 1, yc::core::kRowEnd, 3}, [](yc::model::Style& s) { s.fill_color = yc::model::Rgb(255, 200, 0); });  // B:D
+  t.d.ModifyStyle(sh, Rect{8, 0, 8, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });                              // row 9
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C5"), [](yc::model::Style& s) { s = yc::model::Style{}; });                                 // a plain cell in them
+  t.d.Commit();
+  std::string err;
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(t.d.wb()), &wb, &err, &warnings));
+  const yc::model::Sheet& s = *wb.sheets[0];
+  const yc::model::Sheet& was = *t.d.wb().sheets[0];
+  for (const char* a : {"A1", "B2", "B900", "C5", "C6", "D1000000", "E3", "A9", "C9", "Z9", "XFD9", "A10"}) {
+    const Rect r = yctest::Doc::Range(a);
+    INFO(a);
+    const yc::model::Style &now = wb.styles->Get(s.GetStyle(r.r0, r.c0)), &before = t.d.wb().styles->Get(was.GetStyle(r.r0, r.c0));
+    CHECK(now.fill_color == before.fill_color);
+    CHECK(now.bold == before.bold);
+  }
+  CHECK(wb.styles->Get(s.GetStyle(899, 1)).fill_color == yc::model::Rgb(255, 200, 0));
+  CHECK(wb.styles->Get(s.GetStyle(8, 500)).bold);
+  CHECK(wb.styles->Get(s.GetStyle(4, 2)).fill_color == 0);
+}

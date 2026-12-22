@@ -517,8 +517,8 @@ engine::CondFormatEval* CfFor(const engine::Snapshot& snap, const model::Sheet& 
 }
 
 float FontPxFor(const Ctx& c, const model::Style& st) {
-  const float pt = c.styles.FontSize(st);
-  return pt * (96.0f / 72.0f) * Dpi() * c.zoom;
+  const float pt = std::clamp(c.styles.FontSize(st), 1.0f, 409.0f);  // (whatever a file or a request holds)
+  return std::max(1.0f, pt * (96.0f / 72.0f) * Dpi() * c.zoom);  // (3 pt at 10% rounds to no size at all, which ImGui refuses)
 }
 
 ImFont* FontFor(const Ctx& c, const model::Style& st) { return ui::CellFont(c.styles.FontName(st), st.bold, st.italic); }

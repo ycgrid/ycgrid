@@ -311,7 +311,7 @@ bool MsgReader::Array(uint32_t* n) {
   if (!bytes || !Need(1 + static_cast<size_t>(bytes))) return false;
   ++p_;
   *n = static_cast<uint32_t>(ReadBe(bytes));
-  return true;
+  return *n <= d_.size() - p_;  // each item takes a byte at least: never allocate what a damaged message claims
 }
 
 bool MsgReader::Map(uint32_t* n) {
@@ -326,7 +326,7 @@ bool MsgReader::Map(uint32_t* n) {
   if (!bytes || !Need(1 + static_cast<size_t>(bytes))) return false;
   ++p_;
   *n = static_cast<uint32_t>(ReadBe(bytes));
-  return true;
+  return *n <= (d_.size() - p_) / 2;  // a key and a value each
 }
 
 bool MsgReader::Ext(int8_t* type, std::string_view* data) {

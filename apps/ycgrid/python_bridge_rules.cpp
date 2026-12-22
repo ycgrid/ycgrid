@@ -440,8 +440,10 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
           });
           for (size_t i = 0; i < v.size(); ++i) v[i].priority = static_cast<int>(i);
         }
-        for (const auto& c : *d.S(sheet)->cond_formats) {
-          if (c.id == id) out = CfToMV(c);
+        if (const model::Sheet* s = d.S(sheet)) {
+          for (const auto& c : *s->cond_formats) {
+            if (c.id == id) out = CfToMV(c);
+          }
         }
       }
       d.ForeignWrite();
@@ -827,7 +829,7 @@ MV DispatchRules(engine::Engine& eng, const std::string& m, const MV& p, std::st
         if (q.Has("dx")) lk.dx = q.GetDouble("dx");
         if (q.Has("dy")) lk.dy = q.GetDouble("dy");
         if (q.Has("font_name")) lk.font_name = q.GetStr("font_name");
-        if (q.Has("font_size")) lk.font_size = static_cast<float>(q.GetDouble("font_size"));
+        if (q.Has("font_size")) lk.font_size = static_cast<float>(std::clamp(q.GetDouble("font_size"), 0.0, 409.0));
         if (q.Has("bold")) lk.bold = q.GetBool("bold");
         if (q.Has("italic")) lk.italic = q.GetBool("italic");
         if (q.Has("font_color")) lk.font_color = static_cast<uint32_t>(q.GetInt("font_color"));

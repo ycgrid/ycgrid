@@ -226,6 +226,34 @@ class LongListTest(unittest.TestCase):
         self.keys("k:c-Z|w:5")
         self.assertEqual(self.excel.Application.WorksheetFunction.CountIf(ws.Range("A:A"), "x"), 0)
 
+    def test_a_request_without_what_it_needs_is_an_error(self):
+        """What an older yc or a script speaking the protocol may send (scripts/request_fuzz.py sends every request so)."""
+        sheet = self.ws._id
+        for method, params in (("range.get", {}), ("range.precedents", {"rect": [0, 0, 0, 0]}), ("ui.copy", {}), ("range.subtotal", {}),
+                               ("view.set", {"active": [1]}), ("view.set", {"ensure_visible": "x"}),
+                               ("cf.set", {"id": 1, "sheet": 999, "props": {}})):
+            with self.assertRaises(yc.YcError, msg=method):
+                self.conn.request(method, {"sheet": sheet, **params})
+        # bytes where a text goes, as the protocol can carry them: still readable afterwards
+        self.conn.request("range.set", {"sheet": sheet, "rect": [0, 0, 0, 0], "values": [[b"\xff\xfeab"]]})
+        self.assertEqual(self.ws.Range("A1").Value, "\ufffd\ufffdab")
+        self.assertEqual(self.ui.state()["pid"], self.proc.pid)
+
+    def test_a_whole_empty_column_is_justified_at_once(self):
+        start = time.perf_counter()
+        self.ws.Range("A:A").Justify()
+        self.assertLess(time.perf_counter() - start, 3)
+
+    def test_the_smallest_font_at_the_smallest_zoom_draws(self):
+        self.ws.Activate()
+        self.ws.Range("A1:C5").Value = "x"
+        self.ws.Range("A1:C5").Font.Size = 2
+        before = self.ui.state()["imgui_asserts"]
+        self.excel.ActiveWindow.Zoom = 10
+        self.keys("w:5")
+        self.excel.ActiveWindow.Zoom = 100
+        self.assertEqual(self.ui.state()["imgui_asserts"], before)
+
     def test_a_name_among_thousands_is_found_by_itself(self):
         names = self.excel.ActiveWorkbook.Names
         sheet = self.ws.Name

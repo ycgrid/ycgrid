@@ -3749,7 +3749,9 @@ void Document::Sort(uint32_t sheet, const Rect& rect_in, const std::vector<SortK
   if (!left_to_right && !as_given) {
     for (const model::Table& t : *s->tables) {
       if (!t.range.Contains(rect) || !t.HasData()) continue;
-      rect = t.Data();
+      // down to the used range, as the list given: a table as large as the sheet has a million blank rows under its data,
+      // and the key's column, copied to the used range, held fewer lines than the table (doc_fuzz --wide seed 992000070)
+      rect = ClampToUsed(*s, t.Data());
       has_header = false;
       break;
     }

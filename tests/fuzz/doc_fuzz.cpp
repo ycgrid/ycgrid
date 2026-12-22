@@ -216,6 +216,15 @@ std::string CellsDump(const model::Workbook& wb) {
                " size " + std::to_string(e.size) + "\n";
       }
     }
+    // the formats of whole rows and columns, as their last cell shows them (an .xlsx left them out until 2026-12-22)
+    auto line = [&](const std::string& name, uint32_t r, uint32_t c) {
+      const model::Style& st = engine::StyleOf(wb, s, r, c);
+      if (!st.bold && !st.italic && !st.wrap && !(st.fill_color >> 24) && !st.numfmt) return;
+      out += "  " + name + (st.bold ? " b" : "") + (st.italic ? " i" : "") + (st.wrap ? " w" : "") + ((st.fill_color >> 24) ? " fill" : "") +
+             " [" + wb.styles->NumberFormat(st) + "]\n";
+    };
+    for (const auto& [r, id] : *s.row_styles) line("row " + std::to_string(r + 1) + " format", r, yc::core::kMaxCols - 1);
+    for (const auto& [c, id] : *s.col_styles) line("col " + yc::core::ColumnName(c) + " format", s.row_limit - 1, c);
     if (!s.visible) out += "  hidden\n";
   }
   // the defined names, each with the sheet it belongs to
