@@ -7854,7 +7854,7 @@ bool EditChartFont(model::ChartFont& f, float default_pt) {
     const std::string now = f.name.empty() ? std::string(TR("(Automatic)")) : f.name;
     ImGui::SetNextItemWidth(S(180));
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    ui::NoteUiItem(TR("Font"), ImRect(at, at + ImVec2(S(180), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+    ui::NoteUiItem(TR("Font"), ImRect(at, at + ImVec2(S(180), ImGui::GetFrameHeight())));  // combos report no label
     if (ui::BeginCombo(TR("Font"), now.c_str(), ImGuiComboFlags_HeightLarge)) {
       if (ImGui::Selectable(TR("(Automatic)"), f.name.empty())) f.name.clear(), changed = true;
       for (const std::string& fam : ui::SystemFontFamilies()) {
@@ -8775,7 +8775,7 @@ uint32_t ArgbToBgr(uint32_t c) { return c ? SwapRB(c & 0xFFFFFF) : 0; }
 
 bool PickBgr(const char* label, uint32_t* bgr, bool allow_auto = true);
 
-// a combo box the UI item recorder finds by its label (combos report none, AGENTS.md)
+// a combo box the UI item recorder finds by its label (combos report none)
 bool NotedCombo(const char* label, const char* id, int* v, const char* const items[], int n, float w) {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   ui::NoteUiItem(label, ImRect(at, at + ImVec2(w, ImGui::GetFrameHeight())));
@@ -9007,7 +9007,7 @@ bool PickDash(const char* label, int* dash) {
   int d = std::clamp(*dash, 0, 5);
   ImGui::SetNextItemWidth(S(150));
   const ImVec2 at = ImGui::GetCursorScreenPos();
-  ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+  ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label
   if (!ui::Combo(label, &d, names, 6)) return false;
   *dash = d;
   return true;
@@ -9086,7 +9086,7 @@ bool EditSeriesBlock(AppState& s, ObjSel o, const ChartObj& m, model::ChartSerie
             int k = std::clamp(*v, 0, n - 1);
             ImGui::SetNextItemWidth(S(150));
             const ImVec2 at = ImGui::GetCursorScreenPos();
-            ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+            ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label
             if (ui::Combo(label, &k, items, n)) *v = k, changed = true;
           };
           combo(TR("Alignment"), &se.tile_align, aligns, 9);
@@ -9098,7 +9098,7 @@ bool EditSeriesBlock(AppState& s, ObjSel o, const ChartObj& m, model::ChartSerie
         int pk = std::clamp(se.pattern, 0, model::kChartPatternCount - 1);
         ImGui::SetNextItemWidth(S(180));
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        ui::NoteUiItem(TR("Pattern"), ImRect(at, at + ImVec2(S(180), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+        ui::NoteUiItem(TR("Pattern"), ImRect(at, at + ImVec2(S(180), ImGui::GetFrameHeight())));  // combos report no label
         if (ui::Combo(TR("Pattern"), &pk, pats, model::kChartPatternCount)) se.pattern = pk, changed = true;
         changed |= PickBgr(TR("Foreground"), &se.color);
         changed |= PickBgr(TR("Background"), &se.pattern_back);
@@ -9160,7 +9160,7 @@ bool EditSeriesBlock(AppState& s, ObjSel o, const ChartObj& m, model::ChartSerie
         int k = std::clamp(*v, 0, n - 1);
         ImGui::SetNextItemWidth(S(150));
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+        ui::NoteUiItem(label, ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label
         if (ui::Combo(label, &k, items, n)) *v = k, changed = true;
       };
       const char* compounds[] = {TR("Single"), TR("Double"), TR("Thick Thin"), TR("Thin Thick"), TR("Triple")};
@@ -9181,7 +9181,7 @@ bool EditSeriesBlock(AppState& s, ObjSel o, const ChartObj& m, model::ChartSerie
     int mk = std::clamp(se.marker + 1, 0, 7);
     ImGui::SetNextItemWidth(S(150));
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    ui::NoteUiItem(TR("Marker"), ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label (AGENTS.md)
+    ui::NoteUiItem(TR("Marker"), ImRect(at, at + ImVec2(S(150), ImGui::GetFrameHeight())));  // combos report no label
     if (ui::Combo(TR("Marker"), &mk, markers, 8)) {
       se.marker = mk - 1;
       changed = true;
@@ -12483,7 +12483,7 @@ void UpdateShapeContext(AppState& s) {
       ObjSel o;
       const ChartObj* ch = SelectedChart(s, &o);
       ImGui::SetCursorScreenPos(ImVec2(r.Min.x, r.Min.y + std::max(0.0f, (r.GetHeight() - ImGui::GetFrameHeight()) * 0.5f)));
-      ui::NoteUiItem(TR("Chart Elements"), r);  // combos report no label (AGENTS.md)
+      ui::NoteUiItem(TR("Chart Elements"), r);  // combos report no label
       if (!ch) {
         ImGui::BeginDisabled();
         ImGui::SetNextItemWidth(r.GetWidth());

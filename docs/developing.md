@@ -1,0 +1,90 @@
+# Developing and testing YCGrid itself
+
+For work on the YCGrid repository. Building an app on YCGrid is the skill's job
+([SKILL.md](../skill/ycgrid-python/SKILL.md)); the rules are in [AGENTS.md](../AGENTS.md), the mistakes to avoid in
+[pitfalls.md](pitfalls.md).
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `apps/ycgrid/` | the program: UI (ImGui), commands, dialogs, the bridge to Python (`python_bridge*.cpp`; some requests are handled beside their UI: `errors.*` in `error_log.cpp`, `plot.*` in `figures_ui.cpp`) |
+| `src/` | `core`, `model`, `engine` (document, calculation, undo), `formula`, `io` (`.ycg`, `.xlsx`, `.csv`), `render`, `ui`, `app` (file associations) |
+| `python/yc/` | the Python package (`excel` is the object model); `python/yc/mcp/` the MCP server |
+| `mcp/tools.json` | the source of the MCP tools; `mcp/gen_tools_doc.py` writes the skill's `mcp-tools.md` |
+| `schema/` | `commands.yaml` (each UI command's Python entry point), `model_fields.yaml` (what keeps each saved field right), `excel_parity.toml` (Excel's members: YCGrid's, a gap, or not planned) |
+| `i18n/zh-TW.json` | the UI translations; `src/core/i18n_zh.inc` is generated |
+| `tests/unit/`, `tests/fuzz/`, `python/tests/` | Catch2 tests, the in-process fuzzer and its corpus, Python tests (most drive a hidden YCGrid) |
+| `scripts/`, `tools/` | build, packaging, checks; the README's pictures |
+
+## Build
+
+- `scripts\build.cmd release /silent` (or `debug`) checks the versions in `third_party\deps.lock`, builds, runs the
+  Catch2 tests (`build\<preset>\tests\yc_unit_tests.exe`, which takes a test name or `[tag]`) and stages
+  `dist_release` / `dist_debug`. Don't call cmake or ninja yourself.
+- `build_release.cmd` at the root is the same build for a double-click. `scripts\make_sln.cmd [/open]` makes a Visual
+  Studio solution, `scripts\package.cmd [--with-python]` the release zip, `scripts\build_wheel.cmd` the wheel,
+  `scripts\setup_runtime.cmd` installs the portable Python.
+
+## What a change brings with it
+
+| Change | Comes with |
+|---|---|
+| engine, formula or file behavior | a Catch2 test in `tests/unit/` |
+| a Python member | a Python test and its entry in the skill's `object-model.md` (`yc_api_lookup` reads it); an Excel member also leaves the gaps in `schema/excel_parity.toml` |
+| a UI command | its line in `schema/commands.yaml` (`check_commands.py --write`), a check of its result in `scripts/feature_sections.py`, its texts translated |
+| saved state | a new integer key or chunk, a round-trip test, its line in `schema/model_fields.yaml` |
+| a text or rectangle that names cells | `src/model/ref_texts.h`, a slot in `tests/unit/test_ref_registry.cpp` |
+
+Generated files are regenerated, never edited: the skill's `mcp-tools.md` (`python mcp\gen_tools_doc.py`) and
+`ui-coverage.md` (`check_commands.py --write`), `docs/excel-object-model.md` (`check_excel_parity.py --write`).
+
+## Tests
+
+```bat
+cd python
+..\dist_release\runtime\python\python.exe -E -s -m unittest tests.test_core tests.test_live.UserFlowTest
+```
+
+- Without a running YCGrid (also run on GitHub): `test_core`, `test_mcp`, `test_data`, `test_plot`, `test_analysis`,
+  `test_pure`, `test_example_lib`.
+- `test_live*` drive a hidden YCGrid as a person does; `test_parity_*` and `test_round*` hold Excel's behavior by area;
+  `test_excel_*` replay results measured in Excel (`tests/data`). A known difference there stays unless it is a P0 / P1.
+- `scripts\check_parallel.py [--quick | --chaos] [--only name,...] [--list]` runs the slow jobs side by side, each with
+  its own YCGrid and TEMP folder; logs in `%TEMP%\yc_check_<job>.txt`. New test modules are found by themselves.
+- `scripts\check_all.cmd` is everything: the build, the static checks, `check_parallel.py`, the chaos seeds on the debug
+  build. `/quick` stops after the Python tests.
+
+## The checks one by one
+
+| Script | Does |
+|---|---|
+| `common_use.py` | everyday work on realistic workbooks, every value checked ([random-testing.md](random-testing.md)) |
+| `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
+| `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
+| `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |
+| `basics.py [--states ..] [--ops ..] [--only state:op] [--sequences N]` | every basic operation in every state: Undo and Redo exact, nothing left open |
+| `calc_fuzz.py`, `formula_fuzz.py`, `gaps_fuzz.py`, `request_fuzz.py` | recalculation against a full one; formulas and object-model members against answers worked out in Python; bad requests |
+| `feature_check.py [--only section]` | every command clicked where a person finds it, and its result |
+| `ui_sweep.py [commands] [dialogs] [examples]` | every command, every dialog with Enter and Escape, every example screen |
+| `trader_session.py`, `scale_sweep.py [--dense]` | a day's work, timed; every command on 300,000 rows (`--dense`) or the whole sheet |
+| `check_commands.py`, `check_boundary.py`, `check_lessons.py`, `check_model_fields.py`, `check_excel_parity.py`, `i18n_build.py check` | the static checks |
+| `coverage.cmd` | line coverage of the Catch2 tests |
+| `key_diff.py`, `macro_diff.py`, `data_diff.py`, `excel_diff.py`, `enabled_diff.py`, `autosum_*.py`, `measure_*.py` | the same steps in a hidden Excel and in YCGrid. For a P0 / P1 question only: run at random they find rare differences nobody meets |
+
+## When something goes wrong
+
+- **A crash**: a hidden instance's dumps are in `%TEMP%\ycgrid-dumps` (a normal one's in `%LOCALAPPDATA%\ycgrid\logs`);
+  `scripts\dump_stack.py <file.dmp>` prints the stack. Without a dump (fast-fail `0xC0000409`),
+  `scripts\crash_stack.py <pid>` attaches to the hidden instance.
+- **A freeze or a stutter**: `perf.stats` gives each frame's work (`frame_cpu_max_ms`), `scripts\ui_sampler.py <pid>`
+  names the functions (`--thread yc-engine` for the engine), `debug.engine` the index sizes.
+- **An ImGui check**: `ui.state()`'s `imgui_asserts`, `imgui_assert_last`, `imgui_assert_stack`
+  (`dump_stack.py --offsets`). A debug build stops on the first one.
+- **What changed**: `conn.request("debug.dump")` before and after a step.
+
+## Pictures in the repository
+
+`tools/make_readme_shots.py` and `tools/make_readme_gif.py` (needs Pillow) make the README's pictures in both languages;
+run them again after a change to YCGrid's look. A picture must not show a user name or a personal path: look at each
+one before committing it.

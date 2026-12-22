@@ -24,8 +24,7 @@ runtime\python\python.exe -E -s scripts\bench.py --pid <YCGrid pid> --seconds 10
 | whole table, 20 updates / s | 22 million | 41 / 59 ms | 61 |
 | whole table, as fast as possible | ~45 million | ~89 / 121 ms (queueing) | 70 |
 
-The table above is a visible window. The same runs on a hidden window (`yc.launch(hidden=True)`, paced at 60 Hz) after
-the pooled tile memory (2026-10-25):
+The table above is a visible window. The same runs on a hidden window (`yc.launch(hidden=True)`, paced at 60 Hz) :
 
 | Load (hidden window) | Cells written / s | p50 / p99 | Frames / s |
 |---|---:|---:|---:|

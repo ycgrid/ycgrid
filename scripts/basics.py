@@ -37,7 +37,7 @@ i18n/zh-TW.json, so ALLOWED holds one list for both languages).
 
 A failure prints the case, what broke, the dump difference and a screenshot under %TEMP%\yc_basics\. Exit code 1 when
 any case failed. A bug found in a basic operation is fixed with the case that shows it here: add the state or the
-operation it needed (AGENTS.md, "Basic operations").
+operation it needed (docs/random-testing.md).
 """
 from __future__ import annotations
 
@@ -959,7 +959,7 @@ class Basics:
         if st["undo"].get("made", 0) - made0 > steps:
             return
         # a circular reference without iteration isn't calculated: its cells and what reads them keep the values they
-        # show, which depend on the order things happened (the lesson in AGENTS.md), so values aren't compared while a
+        # show, which depend on the order things happened (docs/pitfalls.md), so values aren't compared while a
         # sheet has one, as doc_fuzz does; formulas and formats still are (seq306507: =C1+1 typed in C1, then read)
         cyclic = self.cyclic()
         self.keys("|".join(["k:c-Z|w:3"] * steps))

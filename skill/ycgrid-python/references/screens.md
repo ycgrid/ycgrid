@@ -33,7 +33,7 @@ before writing it.
 
 ## Screen layout rules
 
-Each rule comes from a trader looking at a screen that "worked". Check them on a screenshot at the user's window size
+Check them on a screenshot at the user's window size
 (often 1920x1080) before calling a screen done.
 
 - **A header is aligned like its numbers.** Numeric columns (Bid, Ask, IV, Delta, P&L) are right-aligned, and so are
@@ -98,7 +98,7 @@ A bound table keyed by "Price" (`My Bid | Bid | Price | Ask | My Ask`), recentre
 when the last trade comes near an edge; conditional formats for the last price's row and red / green prices above /
 below it; `interact.on_click` on the Bid column sends a buy at that price through your order code (the example's
 `om.submit("TXF", "buy", 1, price)`), on My Bid cancels. Click
-actions run in the YCGrid host only (`_util.in_host()`).
+actions run in the YCGrid host only (`ex_util.in_host()`).
 
 ### Blotter and positions - `examples/lib/ex_util.py`
 
@@ -132,7 +132,7 @@ resting liquidity over time.
 
 ## Research maths
 
-The examples carry the maths they need in `examples/_math.py` (Black-Scholes price / Greeks / implied volatility,
+The examples carry the maths they need in `examples/lib/ex_math.py` (Black-Scholes price / Greeks / implied volatility,
 an SVI fit, SMA / EMA / RSI, performance statistics, drawdown, monthly returns): copy them or use a package. Other
 examples compute in place: rank IC and quintile portfolios (`factor_research.py`), Monte Carlo VaR / ES with
 Cornish-Fisher (`monte_carlo_var.py`), a long-only frontier and Excel's Solver for maximum Sharpe

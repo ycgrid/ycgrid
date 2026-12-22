@@ -1,61 +1,28 @@
-# YCGrid: a high-performance Excel-like spreadsheet front end — implementation plan
+# YCGrid: a high-performance Excel-like spreadsheet front end — design
 
-> Version: 3.0 (2026-10-30) | Audience: implementing agents (Claude Code etc.) and the development team | Previous versions: 2.0 (2026-10-23) and 1.1 (2026-10-11)
 > Project name: **YCGrid**; executable `ycgrid.exe`; C++ namespace and Python import package: `yc` (Python distribution name `ycgrid`); workbook files `.ycg`; control protocol YCP (YCGrid Control Protocol)
 > Core technology: C++20, Dear ImGui **v1.93.0-docking** + ImPlot (master `851cdbd`), both pinned as git submodules (§3.2); Win32 + Direct3D 11; Python 3.12 in a separate process (YCP protocol)
 > Terminology: this document uses Excel's terms — **row**, **column**, cell, worksheet, workbook, formula bar, name box, fill handle, ribbon.
 > Scope: C++ front-end UI + Python back end, Windows only. Excel files: `.xlsx` / `.xlsm` open and a copy can be saved as `.xlsx` (values, formulas, formatting; ADR 0004); other languages are out of scope for this version (§1.2).
-> This document is the main specification (§0–§22). Detailed interface definitions live in separate files in the repo (see "Appendix files"); the files in the repo are authoritative.
-
-## Main changes in 3.0
-
-| Item | Change | Section |
-|---|---|---|
-| Naming | the product is YCGrid: `yc` code prefix, `.ycg` workbooks, the YCP control protocol, the [YC] doc marker, `YCGRID_*` environment variables (ADR 0014) | whole document |
-
-## Main changes in 2.0
-
-| Item | Change | Section |
-|---|---|---|
-| ImGui + ImPlot integration | ImGui v1.93.0-docking + ImPlot master, pinned submodules, three version checks | §3 |
-| Charts | changed from "not doing" to Excel-style charts drawn with ImPlot | §9 |
-| Python controls all UI | UI object model, custom panels, floating worksheet windows, containers, saving and loading layouts | §10 |
-| Ribbon | the full Excel ribbon (adaptive scaling, command system, RibbonX) | §11 |
-| Design mode | buttons + combo boxes that can float anywhere | §12.9 |
-| Python | fixed at 3.12, upgradable; `main.py` entry point; one-key development with Alt+F11; automatic package installation; per-cell OnChange; "anything the UI can do, Python can do" | §13 |
-| One-click packaging / installation | `.cmd` scripts (no PowerShell); double-click a `.ycg` to open it | §13.16 |
-| File format | backward-compatible, upgradable `.ycg`; built-in workbook key/value store | §15 |
-| Sheet size | 1,048,576 rows by default, grown dynamically on demand | §5.1 |
-| Exact decimals | nanosecond timestamps with 10 integer digits + 9 decimal places | §5.2a |
-| Low latency | end-to-end latency budget, vsync publish mode | §2 |
+> This document is the main specification (§0–§15). Detailed interface definitions live in separate files in the repo; the files in the repo are authoritative.
 
 ## Contents
 
-0. Guidance for implementing agents
-1. Goals and scope
-2. Performance targets (SLO)
-3. Technology choices and dependency version management
-4. System architecture
-5. Data model
-6. Formula engine
-7. Dependency graph and recalculation
-8. Rendering layer (Dear ImGui)
-9. Charts (ImPlot)
-10. UI object model, custom panels, floating windows and containers
-11. Ribbon and window frame
-12. Interaction and editing (matching Excel's behavior; 12.9 design mode and controls)
-13. Python integration (separate process, Excel compatibility, project rules, automatic installation, one-click packaging)
-14. Excel UI parity checklist
-15. Files: a backward-compatible, upgradable `.ycg`
-16. Directory layout
-17. Testing and verification
-18. Coding conventions
-19. Milestones and acceptance gates
-20. Risks and mitigations
-21. Open questions
-22. References
-
-Appendix files: separate files in the repo (see "Appendix files" at the end)
+- 0. Guidance for implementing agents
+- 1. Goals and scope
+- 2. Performance targets (SLO)
+- 3. Technology choices and dependency version management
+- 4. System architecture
+- 5. Data model
+- 6. Formula engine
+- 7. Dependency graph and recalculation
+- 8. Rendering layer (Dear ImGui)
+- 9. Charts (ImPlot)
+- 10. UI object model, custom panels, floating windows and containers
+- 11. Ribbon and window frame
+- 12. Interaction and editing (matching Excel's behavior)
+- 13. Python integration (separate process, Excel compatibility, project rules, automatic installation, one-click packaging)
+- 15. Files: a backward-compatible, upgradable `.ycg`
 
 ---
 
@@ -63,15 +30,11 @@ Appendix files: separate files in the repo (see "Appendix files" at the end)
 
 ### 0.1 How to use this document
 
-- Implement in the milestone order of §19; each milestone ends with a **Gate (acceptance criteria)**, and the next stage must not start until it passes.
-- **P0/P1/P2/P3** = feature priority (P0 required, P1 high, P2 medium, P3 deferred); **M0–M15** = milestones.
-- Reading order: read §0, §1, §2 and §19 first; then read the sections for the milestone you are working on.
-- Detailed interface definitions live in separate files in the repo ("Appendix files" at the end), and the files in the repo are authoritative: the Python object model is defined by `skill/ycgrid-python/references/object-model.md` (written by hand; the planned `schema/om.yaml` was not built), the UI commands by `schema/commands.yaml`, the MCP tools by `mcp/tools.json`, the file format by `docs/ycg-format.md`.
-- Versions and upgrade rules for third-party libraries (ImGui, ImPlot) are in §3.2, §3.3 and `third_party/README.md`.
-- Values marked "**to be calibrated**" (colors, pixels, default fonts, dash styles, etc.) must be calibrated against real Excel screenshots or files supplied by the user, never decided from memory.
-- Record every difference from Excel's behavior: a deliberate one in this PLAN or an ADR (with the reason), one still to fix in `docs/excel-parity-backlog.md`.
-- Architecture decisions that deviate from this document get an ADR in `docs/adr/NNNN-title.md`.
-- At the end of each milestone, write the performance numbers to `docs/benchmark.md` (measured with `scripts\bench.py` and `scripts\bench_plot.py`; the planned `bench/results/` folder was not built).
+- It is the design: why the parts are built as they are. The code is authoritative for what they do today, and an ADR
+  in [adr/](adr/) overrides a section it changes. Code comments refer to the section numbers, so they stay.
+- Interfaces live in files of their own (hard rule 13); YCGrid's features are listed in [features.md](features.md).
+- A larger decision that departs from a section gets an ADR.
+- [YC] marks what Excel doesn't have. "to be calibrated" marks a value to compare with real Excel, not to guess.
 
 ### 0.2 Hard rules (a violation is a defect)
 
@@ -81,21 +44,21 @@ Appendix files: separate files in the repo (see "Appendix files" at the end)
 4. **Hot/cold split**: values (hot) are stored separately from formats / formulas / structure (cold); live market data only triggers copy-on-write of the hot layer.
 5. The grid area must **not** use the ImGui Tables API or ImGui's built-in scrolling; it is always drawn with `ImDrawList` and has its own scrolling (§8.2).
 6. **Every queue is bounded**; market data is always conflated ("last value wins") and must never build up a backlog.
-7. **Incremental recalculation must equal a full recalculation**; checked at random by `scripts\calc_fuzz.py --mode recalc` (each step against `CalculateFull`) and `yc_doc_fuzz` (§7.7; the planned `--verify-recalc` switch was not built).
+7. **Incremental recalculation must equal a full recalculation**; checked at random by `scripts\calc_fuzz.py --mode recalc` (each step against `CalculateFull`) and `yc_doc_fuzz` (§7.7).
 8. Core modules (`core/ model/ formula/ engine/`) **must not depend on ImGui**, and use Win32 only behind a few narrow calls (collation with `CompareStringEx`, file mappings for bound tables, thread names, environment variables). The product is Windows only; this rule keeps module boundaries clean and modules testable on their own (the Catch2 unit tests link them without the UI).
 9. Per-cell work inside the render loop **must not allocate heap memory** (use a frame arena).
 10. **No Microsoft Office icons, trademarks or other proprietary assets**; "faithful clone" means layout and behavior, and icons come from an open-source icon set (§3).
 11. **ycgrid.exe does not embed Python**: all Python code runs in separate processes and talks over YCP (§13.3). Every wait ycgrid.exe does on Python is bounded; when the Python host crashes, restarts or is paused in a debugger, the UI keeps working and separate data feed processes (§13.13) keep pushing market data.
 12. **The Python API uses Excel's names and values**: class, member and parameter names and constant values follow Excel (constants written by hand from the Excel type library, `python/yc/constants.py`); no invented synonyms; YCGrid-specific extensions are always marked [YC] (§13.5).
-13. **Single source for external interfaces**: the MCP tools have `mcp/tools.json` (`mcp/gen_tools_doc.py` writes `mcp-tools.md`) and the UI commands `schema/commands.yaml` (`scripts/check_commands.py --write` writes `ui-coverage.md`); the object model's single source is `object-model.md` and the YCP methods' is the code (`schema/om.yaml` and `schema/ycp.yaml` were planned, not built). Interface changes must update them together.
+13. **Single source for external interfaces**: the MCP tools have `mcp/tools.json` (`mcp/gen_tools_doc.py` writes `mcp-tools.md`) and the UI commands `schema/commands.yaml` (`scripts/check_commands.py --write` writes `ui-coverage.md`); the object model's single source is `object-model.md` and the YCP methods' is the code. Interface changes must update them together.
 14. **Render only the visible area**: invisible cells are still calculated (formulas, UDFs, events, saving), but are not formatted, laid out, evaluated for conditional formats, or drawn (§8.0).
 15. **Portable folders**: project folders only use relative paths; copying the whole folder to another path or another computer is enough to run it (§13.15). ycgrid.exe **does not write the registry** in normal use; only when the user runs `install.cmd` (`ycgrid.exe --install`) does it write the `.ycg` file association under HKCU, and `uninstall.cmd` removes it completely (§13.16). The Python runtime is self-contained and doesn't affect any Python already on the system.
-16. **All C++ code lives under `namespace yc`**, with sub-namespaces matching modules (`yc::core`, `yc::model`, ..., §18); the Python import package is `yc`.
+16. **All C++ code lives under `namespace yc`**, with sub-namespaces matching modules (`yc::core`, `yc::model`, ...); the Python import package is `yc`.
 17. **Third-party UI libraries come in only as submodules**: imgui and implot live in `third_party/`, and **submodule contents must not be modified**; customization always goes through `src/ui/yc_imconfig.h` and wrapper layers (§3.2).
 18. **Three version locks**: `third_party/deps.lock` + a CMake configure-time check + a compile-time `static_assert`; upgrades must go through an ADR and the §3.3 process, and ImGui must not be upgraded to a version ImPlot doesn't support.
 19. **ImPlot is only called on the UI thread**; chart data is always prepared by the engine into a SeriesCache in the snapshot (§9.2), and the UI never scans cells per frame.
 20. **Python never makes ImGui calls directly**: Python only changes properties of "declarative UI objects" and view state (through requests the UI thread runs at the start of a frame, `PythonBridge::OnUi`, §4.6), and the UI thread draws them; the UI thread never waits for Python.
-21. **Backward-compatible files**: new versions must open every older `.ycg` (counted from `.ycg` 1.0); format changes must come with an upgrade function and compatibility corpus files (§15, §17.12). Saved content must not depend on ImGui's internal formats (such as `imgui.ini`).
+21. **Backward-compatible files**: new versions must open every older `.ycg` (counted from `.ycg` 1.0); format changes must come with an upgrade function and compatibility corpus files (§15, `tests/compat/ycg/`). Saved content must not depend on ImGui's internal formats (such as `imgui.ini`).
 
 ---
 
@@ -121,13 +84,9 @@ Appendix files: separate files in the repo (see "Appendix files" at the end)
 ### 1.2 Not doing / deferred
 
 - **Not doing**: an Excel macro language, its editor, macro recording; the binary `.xls` format (`.xlsx` / `.xlsm` open and a copy saves as `.xlsx` since ADR 0004; the clipboard and CSV also work, §15.3); platforms other than Windows; languages other than Python (the protocol stays language-neutral so others can be added later).
-- **Deferred (P2 / P3, room left in the architecture)**:
-  - Done since: selecting and formatting individual chart elements, chart sheets, KeyTips, two windows on the same sheet (New Window, split panes), several workbooks, context menu customization (`CommandBars`), ribbon display options.
-  - P3: in-process C++ plug-ins (§6.9), external C++ programs writing shared memory directly, remote Python (§13.13), the simplified ribbon. (Co-authoring was built, then removed by ADR 0012.)
+- **Later, if somebody needs it**: C++ plug-ins, external programs writing shared memory directly, Python on another computer.
 
-  - Done after the first release: sparklines, pictures / shapes / text boxes, printing, Print Preview, the Page Layout tab and PDF export (through Microsoft Print to PDF), the Review tab (protection), tables, dynamic arrays, ActiveX-style check boxes, option and toggle buttons, text boxes, labels, list boxes, spin buttons, scroll bars and images, RibbonX (customUI.xml), PivotTables (compact / outline / tabular reports, filters, Show Values As, GETPIVOTDATA, grouping, calculated fields and items, Show Details, PivotCharts, slicers, timelines), form controls, UserForms, Page Break Preview and Page Layout view, radar / waterfall / statistical / hierarchy charts, threaded comments, workbook encryption, Flash Fill, spelling, `.xlsx` import / export (ADR 0004). Get & Transform queries (ADR 0005) were built and later removed (ADR 0012).
-
-### 1.3 Default assumptions (can change before delivery, see §21)
+### 1.3 Defaults
 
 | Item | Default |
 |---|---|
@@ -165,7 +124,7 @@ The targets were set for an 8-core / 16-thread desktop CPU (recent Core i7 / Ryz
 
 ### 2.3 Test scenarios
 
-- **A quote wall**: 100,000 rows × 10 columns = 1 million live numeric cells, each updated twice per second on average (2 million updates/s in total); plus 200,000 formulas (mid price, spread, percent change, etc.) referencing those cells; publish interval 200 ms. Market data is fed by a Python data feed process (§13.13) or a bound table (`scripts\bench.py`, `scripts\stress_realtime.py`; the planned native `tools/feed_sim` was not built).
+- **A quote wall**: 100,000 rows × 10 columns = 1 million live numeric cells, each updated twice per second on average (2 million updates/s in total); plus 200,000 formulas (mid price, spread, percent change, etc.) referencing those cells; publish interval 200 ms. Market data is fed by a Python data feed process (§13.13) or a bound table (`scripts\bench.py`, `scripts\stress_realtime.py`).
 - **B heavy calculation**: 1 million formulas (10 columns × 100,000 rows, filled down as shared formulas), 30% dirtied each interval; plus 1,000 XLOOKUPs over 100,000 rows and 10 whole-column SUMs.
 - **C Python UDF**: 50,000 cells calling a vectorized Python UDF (e.g. a Black-Scholes price), all recalculated every interval; Python runs in a separate host process.
 - **E chart wall**, **F large sheet**: see §2.9.
@@ -178,8 +137,7 @@ The targets were set for an 8-core / 16-thread desktop CPU (recent Core i7 / Ryz
 | UI frame time (continuous scrolling / drag-selecting while A runs) | p99 ≤ 8 ms, p99.9 ≤ 16 ms | A, B, C |
 | Key press to screen response | ≤ 1 frame | A |
 | Result shown after editing a cell (affecting ≤ 10,000 cells) | ≤ 30 ms | B |
-| Native Topic table write throughput (not built: the native table and `tools/feed_sim`, ADR 0007) | ≥ 20 million/s (contiguous blocks); ≥ 8 million/s (randomly scattered) | — |
-| Market data write throughput: Python batches through shared memory (bound tables, ADR 0007; the planned fast lane extension was not built) | ≥ 10 million/s | — |
+| Market data write throughput: Python batches through shared memory (bound tables, ADR 0007) | ≥ 10 million/s | — |
 | Market data write throughput: Python batches over YCP | ≥ 2 million/s | — |
 | Engine work per interval (market data sampling + recalculation + publish) | A ≤ 20 ms; B ≤ 60 ms (8 cores) | A, B |
 | Framework overhead of a 50,000-row vectorized UDF (excluding the function body, including cross-process transfer) | ≤ 15 ms | C |
@@ -197,7 +155,7 @@ The targets were set for an 8-core / 16-thread desktop CPU (recent Core i7 / Ryz
 ### 2.5 Degradation under overload
 
 - Recalculation plus publishing takes longer than one interval: **skip the missed slots** (no catch-up publishes) and publish the latest state in the next slot; the status bar shows the actual interval and latency.
-- Market data sources never block: a bound table's frame that repeats the waiting frame's keys and columns replaces it, so only the latest values are kept (ADR 0007; the planned Topic conflation table of §4.4 was not built). Python's requests and the UI's commands share the engine's one command queue (`Engine::Loop`), which publishes when the interval is due even while commands keep coming.
+- Market data sources never block: a bound table's frame that repeats the waiting frame's keys and columns replaces it, so only the latest values are kept (ADR 0007). Python's requests and the UI's commands share the engine's one command queue (`Engine::Loop`), which publishes when the interval is due even while commands keep coming.
 - Python UDFs over budget: that batch of cells keeps its previous values and is marked "calculating"; the results are merged in the next interval after they arrive (§13.8).
 - Python host unresponsive (crashed or paused in a debugger): UDFs take the timeout path immediately, events are not sent, and the status bar shows a notice (§13.2).
 - Every degradation event is counted and shown in the built-in "Performance" panel.
@@ -211,13 +169,13 @@ The targets were set for an 8-core / 16-thread desktop CPU (recent Core i7 / Ryz
 | Publishing and reading never block each other | single writer + tile-level copy-on-write snapshots held by `shared_ptr` (ADR 0001); readers never wait on locks | §4.2, ADR 0001 |
 | Fast recalculation | parallel recalculation in waves (ADR 0002) + early cutoff; shared formulas store one definition; lookup caches; volatile control | §6.3, §7.8, ADR 0002 |
 | Python never slows the UI | Python runs in a separate process; every UI wait on Python is bounded; UDFs are called vectorized in whole batches | §13.2, §13.8 |
-| Fast Python reads and writes | numpy arrays and bound tables read and written in one go (the client-side tile cache of §13.6 was not built) | §13.6 |
+| Fast Python reads and writes | numpy arrays and bound tables read and written in one go | §13.6 |
 | Saving and loading large files without freezing | background saves from a snapshot; parallel tile decoding; zstd compression | §15.1 |
 | No compromise on correctness | incremental recalculation must equal full recalculation (`scripts\calc_fuzz.py`, `yc_doc_fuzz`); every queue is bounded | §0.2, §7.7 |
 
 ### 2.7 End-to-end latency budget
 
-"Ultra-low latency" is defined by the table below; every row has a matching measurement (§17.6), and missing a target is a defect.
+"Ultra-low latency" is defined by the table below; every row has a matching measurement, and missing a target is a defect.
 
 | Path | Target (p99) | Key design |
 |---|---|---|
@@ -230,15 +188,6 @@ The targets were set for an 8-core / 16-thread desktop CPU (recent Core i7 / Ryz
 | Panel `LinkedCell` display → screen | same as cells (same snapshot) | no Python round trip (§10.3) |
 
 Optional: on VRR (variable refresh rate) displays, present with `DXGI_PRESENT_ALLOW_TEARING` to reduce vsync waits.
-
-### 2.8 Publish modes
-
-> Not built: there is no `publish_mode` setting; the engine publishes once the commands it has are done, at most every `publish_interval_ms` for changes from Python and data feeds, and at once for the user's own edits (`Engine::Loop`, §2.1). The design below is kept for reference.
-
-`[engine].publish_mode`:
-
-- `interval` (default): publish every `publish_interval_ms` (§2.1). Maximizes COW coalescing per interval and uses the least CPU.
-- `vsync`: the UI sends a "need a new snapshot" signal at the start of every frame, and the engine publishes right after the next ingest; market data → screen latency drops to about 2 frames. The cost is more COW (estimated as tile count × 64 KB, §4.5), so it's only recommended for trading screens with a small amount of high-frequency data.
 
 ### 2.9 SLOs for charts and large sheets
 
@@ -262,31 +211,31 @@ Scenario **E chart wall**: 20 line / candlestick charts, with series sourced one
 | Area | Choice | Reason | Alternatives / notes |
 |---|---|---|---|
 | Language | C++20 | concepts, span, jthread, atomic_ref | a C++23 subset (e.g. `std::expected`) where the compiler supports it |
-| Compiler | Visual Studio 2026 (MSVC 14.5x, toolset v145) primarily, clang-cl secondarily | Windows-only releases | a `clang-cl-release` preset exists; the planned TSan runs of the core tests on WSL2 were not set up (§17.1) |
+| Compiler | Visual Studio 2026 (MSVC 14.5x, toolset v145) primarily, clang-cl secondarily | Windows-only releases | a `clang-cl-release` preset exists |
 | Build | CMake ≥ 3.28 + CMakePresets + Ninja; vcpkg manifest; one-click build `scripts\build.cmd` (§13.16) | VS 2026 ships CMake, Ninja and vcpkg, nothing else to install | static CRT (`/MT`, vcpkg triplet `x64-windows-static`), so distributions don't need the VC++ runtime |
 | GUI | **Dear ImGui v1.93.0-docking** (submodule) + imgui_freetype | dynamic fonts since 1.92 (any size, glyphs loaded on demand) → per-cell font sizes and CJK without pre-baking huge glyph sets; docking + multi-viewport support floating windows and containers | version pinning and upgrade process in §3.2, §3.3 |
 | Charts | **ImPlot master `851cdbd`** (submodule) | same draw pipeline as ImGui, GPU batching, million-point scale; `ImPlotSpec` style API since 1.0 | the ImPlot v1.0 release is not compatible with ImGui 1.92.8+ (§3.2); 3-D charts are drawn from a projected scene instead of ImPlot3D |
 | Platform back end | Win32 + Direct3D 11 (official imgui backends) | IME, clipboard, cursors and DPI straight from Win32 | Windows only |
 | Icons | the Fluent UI System Icons font (MIT), embedded in ycgrid.exe | close to the Office style and legal to use; dynamic fonts render at any size per DPI | proprietary Office icons are banned (hard rule 10) |
-| Parallelism | a small persistent worker pool in standard C++ (`core::ParallelFor`, `src/core/parallel.h`; one thread per logical core minus two) | no dependency; parallel recalculation in waves (ADR 0002) | oneTBB was planned and not adopted |
-| Snapshots | copy-on-write with `std::shared_ptr` (`core::Cow`, `model::TileDir`; ADR 0001) | simple and safe to share across threads | the planned seqlocks and epoch reclamation were not built |
-| Hash tables | the standard library's containers | | ankerl::unordered_dense was planned and not adopted |
-| Allocators | the default allocator; a pooled allocator for tiles (`TileAllocator`, `src/model/tile_dir.h`) | | mimalloc was planned and not adopted |
+| Parallelism | a small persistent worker pool in standard C++ (`core::ParallelFor`, `src/core/parallel.h`; one thread per logical core minus two) | no dependency; parallel recalculation in waves (ADR 0002) |  |
+| Snapshots | copy-on-write with `std::shared_ptr` (`core::Cow`, `model::TileDir`; ADR 0001) | simple and safe to share across threads |  |
+| Hash tables | the standard library's containers | |  |
+| Allocators | the default allocator; a pooled allocator for tiles (`TileAllocator`, `src/model/tile_dir.h`) | |  |
 | 128-bit integers | custom `yc::core::Int128` (`_mul128`, `_umul128`, `_udiv128` intrinsics) | exact decimals (§5.2a); MSVC has no `__int128` | |
 | JSON | nlohmann-json (layouts, settings, reports) | | not used on hot paths |
 | Python | **CPython 3.12** (python-build-standalone, portable), packages installed and managed by **uv** | 3.12 has the most complete package ecosystem; uv is fast, locks versions and downloads portable Pythons | upgradable (§13.15); free-threaded to be evaluated after moving to 3.14 |
-| Python client | pure Python, with its own msgpack encoder (`yc/_msgpack.py`); live tables and plots send column frames through a shared-memory ring with `mmap` (ADR 0007) | no native extension, so any Python from 3.12 up works without a rebuild | the planned nanobind fast lane was not built (ADR 0007) |
+| Python client | pure Python, with its own msgpack encoder (`yc/_msgpack.py`); live tables and plots send column frames through a shared-memory ring with `mmap` (ADR 0007) | no native extension, so any Python from 3.12 up works without a rebuild |  |
 | IPC | Windows named pipes + msgpack framing (YCP, §13.3; C++ side `src/io/msgpack.cpp`) | low latency on the local machine | TCP (remote Python) is P3 |
 | MCP server | YCGrid's own stdio JSON-RPC server (`python/yc/mcp/server.py`, standard library only) | VS Code (Copilot) and Claude Code both support MCP | — |
 | Macro extraction | custom (pure-Python parsing of OLE compound files) | only reads macro code and control lists from .xlsm / .xls so AI can port them | a development tool, not a YCGrid feature |
-| Interface sources | `schema/commands.yaml` (checked by `scripts/check_commands.py`), `mcp/tools.json` (`mcp/gen_tools_doc.py`), `docs/ycg-format.md` and `object-model.md` kept by hand | each interface has one source (hard rule 13) | the planned YAML schemas with Jinja2 generators were not built |
+| Interface sources | `schema/commands.yaml` (checked by `scripts/check_commands.py`), `mcp/tools.json` (`mcp/gen_tools_doc.py`), `docs/ycg-format.md` and `object-model.md` kept by hand | each interface has one source (hard rule 13) |  |
 | Number to string | `std::to_chars` + a custom Excel number format engine (including [YC] `[epoch]` and nanoseconds) | | |
 | Saving | a custom chunk format (§15) + msgpack (metadata) + zstd | backward compatible, upgradable | |
 | Tests | Catch2 v3 (`tests/unit/`), Python `unittest` (`python/tests/`) | | |
-| Excel reference data | probe scripts that drive a hidden Excel of their own over COM (`scripts/measure_excel_basics.py`, `scripts/measure_test_formulas.py`, `scripts/excel_diff.py`; no pywin32 needed) | expected answers are measured in real Excel and committed (`tests/unit/excel_measured_*.inc`, `tests/data/`) | only runs on development machines with Excel installed (§17.2) |
-| Performance | Catch2 benchmarks (`yc_unit_tests "[bench]"`), `scripts\bench.py`, `scripts\bench_plot.py`, `perf.stats` over YCP | | Google Benchmark and Tracy were planned and not adopted |
-| Logging | the Error Log window and its log file (`errors` in `docs/settings.md`) | | spdlog was planned and not adopted |
-| Fuzzing | `yc_doc_fuzz` (`tests/fuzz/doc_fuzz.cpp`, the Document in-process), `scripts\calc_fuzz.py`, `scripts\formula_fuzz.py`, `scripts\chaos.py` | | libFuzzer was planned and not adopted |
+| Excel reference data | probe scripts that drive a hidden Excel of their own over COM (`scripts/measure_excel_basics.py`, `scripts/measure_test_formulas.py`, `scripts/excel_diff.py`; no pywin32 needed) | expected answers are measured in real Excel and committed (`tests/unit/excel_measured_*.inc`, `tests/data/`) | only runs on development machines with Excel installed |
+| Performance | Catch2 benchmarks (`yc_unit_tests "[bench]"`), `scripts\bench.py`, `scripts\bench_plot.py`, `perf.stats` over YCP | |  |
+| Logging | the Error Log window and its log file (`errors` in `docs/settings.md`) | |  |
+| Fuzzing | `yc_doc_fuzz` (`tests/fuzz/doc_fuzz.cpp`, the Document in-process), `scripts\calc_fuzz.py`, `scripts\formula_fuzz.py`, `scripts\chaos.py` | |  |
 
 ### 3.2 Dependency sources and version pinning
 
@@ -321,7 +270,7 @@ Scenario **E chart wall**: 20 line / candlestick charts, with series sourced one
 **Build settings** (`src/ui/yc_imconfig.h`, injected into every TU through a PUBLIC `IMGUI_USER_CONFIG` to avoid ODR mismatches; the submodules must not be modified):
 
 - `IMGUI_DEFINE_MATH_OPERATORS`, `ImDrawIdx unsigned int` (the grid area and large charts exceed 65,535 vertices), `IMGUI_USE_WCHAR32` (CJK extension blocks).
-- `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`, `IMPLOT_DISABLE_OBSOLETE_FUNCTIONS`: catch API drift early. M0 confirmed that ImPlot `851cdbd` builds with zero errors under these settings.
+- `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`, `IMPLOT_DISABLE_OBSOLETE_FUNCTIONS`: catch API drift early. ImPlot `851cdbd` builds with zero errors under these settings.
 - `IMGUI_ENABLE_FREETYPE` (CMake option `YC_USE_FREETYPE`, ON by default).
 - `IMGUI_DISABLE_DEFAULT_FONT`: ImGui's embedded fonts are left out; text uses the fonts in Windows' Fonts folder.
 - `IMGUI_ENABLE_TEST_ENGINE`: only the test engine hooks, which the UI item recorder uses (`yc_ui_items.cpp`, `ui.items`) while a test turns them on.
@@ -342,8 +291,8 @@ Scenario **E chart wall**: 20 line / candlestick charts, with series sourced one
 2. First make sure ImPlot supports the new ImGui: **when ImPlot lags behind, ImGui is not upgraded**; if necessary, temporarily fork ImPlot to our own GitHub account and note it in `deps.lock`.
 3. Move the submodules (`git -C third_party\imgui checkout v1.xx.x-docking` etc.) and update `deps.lock`.
 4. `scripts\build.cmd`: builds with zero warnings under `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`.
-5. Smoke test: `ycgrid.exe --warp --frames 300 --report r.json --screenshot s.png` (wide, medium and narrow widths, §17.7), and open the ImGui / ImPlot demos for a visual check.
-6. Screenshot comparison, performance benchmarks, layout save/load and the `.ycg` compatibility corpus all pass (§17).
+5. Smoke test: `ycgrid.exe --warp --frames 300 --report r.json --screenshot s.png` (wide, medium and narrow widths), and open the ImGui / ImPlot demos for a visual check.
+6. Screenshot comparison, performance benchmarks, layout save/load and the `.ycg` compatibility corpus all pass.
 7. Commit `third_party/imgui`, `third_party/implot` and `third_party/deps.lock` together.
 
 ---
@@ -407,100 +356,15 @@ No thread priorities or affinities are set (all threads run at normal priority).
 
 ### 4.3 Engine main loop
 
-> Not built as designed: the loop is `Engine::Loop` (`src/engine/engine.cpp`). It waits on one command queue (a mutex and a condition variable), runs the commands in order, recalculates (or calculates only what was entered, in manual mode) and publishes at once after a user's edit, or when `publish_interval_ms` has passed for changes from Python and data feeds. There is no `CalcPolicy`, `continuous_tick_ms`, `min_urgent_interval_ms` or epoch reclamation (ADR 0001); conditional formats are evaluated by the UI for the visible cells (§8.8). The design below is kept for reference.
-
-```cpp
-void Engine::run() {
-  Deadline next_pub = now() + interval_;
-  while (!stop_) {
-    // Wait for: UI commands, urgent events, or the publish time.
-    // The timer uses CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) to reach ±1 ms.
-    wait_until(policy_ == CalcPolicy::Continuous ? min(next_pub, now() + continuous_tick_)
-                                                 : next_pub);
-    const bool urgent = drain_commands();          // user edits, YCP sync → urgent
-    const bool due    = now() >= next_pub;
-    if (urgent || due || policy_ == CalcPolicy::Continuous) {
-      ingest_topics();               // scan the dirty bitmap → write bound cells (§4.4)
-      drain_bulk_ring();             // bulk writes from YCP clients
-      apply_late_udf_results();      // Python results that timed out earlier
-      recalc();                      // §7.3
-      if (urgent || due) {
-        eval_conditional_formats();  // §8.8
-        compute_view_results();      // selection statistics, filter lists, etc. (§12.2)
-        publish();                   // §4.5
-        if (due) next_pub = next_slot(next_pub, now());   // don't catch up on missed slots
-      }
-      reclaim();                     // epoch reclamation (§4.5)
-    }
-  }
-}
-```
-
-- `calc_policy = on_publish` (default): "sample → recalculate → publish" at every publish time, for maximum coalescing.
-- `calc_policy = continuous`: sample and recalculate every `continuous_tick_ms` (default 10 ms), but still only publish at publish times; for Python strategies that need to read formula results more promptly.
-- Urgent publishes have a minimum spacing `min_urgent_interval_ms` (default 16 ms) to prevent COW storms from high-frequency client `sync`s; urgent requests inside the spacing are merged into the next publish.
+The loop is `Engine::Loop` (`src/engine/engine.cpp`). It waits on one command queue (a mutex and a condition variable), runs the commands in order, recalculates (or calculates only what was entered, in manual mode) and publishes at once after a user's edit, or when `publish_interval_ms` has passed for changes from Python and data feeds. There is no `CalcPolicy`, `continuous_tick_ms`, `min_urgent_interval_ms` or epoch reclamation (ADR 0001); conditional formats are evaluated by the UI for the visible cells (§8.8).
 
 ### 4.4 Three input channels
 
-> Not built: the UI and every YCP connection post commands to the engine's one queue, and topic updates arrive over the pipe as `stream.push` (`Application.Topics.Push`). The shared-memory Topic conflation table with seqlocks and a dirty bitmap was never built; live data goes through bound tables and column frames in shared memory instead ([ADR 0007](adr/0007-data-binding-over-shared-memory.md)). The design below is kept for reference.
-
-| Channel | Purpose | Structure | When full |
-|---|---|---|---|
-| UI command queue | user edits, formatting, structural operations | MPSC, high priority, low volume | never fills in practice; grows if necessary (the UI must not block) |
-| Batch write ring | values, formulas, formats and structural operations from YCP clients | bounded MPSC + large payload buffers | YCP applies backpressure to that connection (stops reading); the UI is unaffected |
-| Topic conflation table | live market data | fixed-capacity slot array + seqlock + dirty bitmap | never fills: each topic only keeps its last value |
-
-**Topic conflation table** (the main path for market data):
-
-- Each market data field (e.g. `TXO202610W2C23000.bid`) is registered as a topic id (`uint32`). Names are unique within a workbook: registering the same name again returns the same id.
-- A slot is 32 bytes (half a cache line): `seq` (seqlock), `timestamp_ns`, `Value` (16 bytes, §5.2). With multiple producer threads, topic ids are allocated in per-producer ranges to avoid false sharing between adjacent slots.
-- Topic values are limited to numbers, booleans, errors and inline strings of ≤ 14 bytes; longer strings go through the batch write ring (a seqlock reader can't safely follow heap pointers).
-- Producers (any thread): seqlock-write the slot, then `fetch_or` the matching bit of the dirty bitmap.
-- Engine, every interval: `exchange(0)` word by word to collect dirty topics → seqlock-read the values (retry on failure) → write the cells and mark changes through `TopicBinding` (a CSR structure: topic → list of cells); grouped by target tile and written in parallel (one task per tile).
-- Each topic has a "single writer" by default; use the CAS version `push_mp()` when multiple writers are needed.
-- Shared memory version: the same slot array and bitmap live in a named file mapping, and the Python client's fast lane writes them directly with zero copies (§13.4).
-- C++ memory model: the seqlock's data fields must be read and written with relaxed atomics (e.g. moving 16 bytes as two `std::atomic_ref<uint64_t>`), to avoid the undefined behavior of a data race (see the Boehm paper in §22).
-- Two ways to bind, sharing one table:
-  1. Python `Range.BindTopics(ids)`: one-to-one per cell, zero formula cost, fastest;
-  2. The cell formula `=QUOTE("TXO202610W2C23000","bid")`: a streaming function (§13.9) that feels like Excel RTD.
-- When the user types into a bound cell by hand, that cell is unbound (just like overwriting an RTD formula in Excel).
+The UI and every YCP connection post commands to the engine's one queue, and topic updates arrive over the pipe as `stream.push` (`Application.Topics.Push`). The shared-memory Topic conflation table with seqlocks and a dirty bitmap was never built; live data goes through bound tables and column frames in shared memory instead ([ADR 0007](adr/0007-data-binding-over-shared-memory.md)).
 
 ### 4.5 Snapshot publishing and memory reclamation (MVCC)
 
-> Superseded by [ADR 0001](adr/0001-snapshot-shared-ptr.md): every shared structure is copy-on-write through `std::shared_ptr` (`core::Cow`, `model::TileDir`), publishing copies the `Workbook`'s pointers into an `std::atomic<std::shared_ptr<const Snapshot>>`, and a snapshot is freed when its last reader drops it (the UI hands old snapshots to the `yc-snapshot-release` thread). There are no epochs, reader slots, `SheetSnapshot`, `BookSnapshot` or `CfTile`. The design below is kept for reference.
-
-```cpp
-struct SheetSnapshot {
-  uint32_t sheet_id;
-  const TileDir<ValueTile>* values;   // hot layer: COW every interval
-  const TileDir<MetaTile>*  meta;     // cold layer: styles / formulas / flags; COW only on structure or format changes
-  const TileDir<CfTile>*    cf;       // conditional format result overlay (§8.8)
-  const DimIndex* rows;               // row heights (§5.7)
-  const DimIndex* cols;               // column widths
-  const MergeIndex* merges;           // merged cells (§5.6)
-  const SheetProps* props;            // name, freeze panes, gridlines, zoom, tab color, filter state...
-};
-struct BookSnapshot {
-  uint64_t epoch;
-  std::span<const SheetSnapshot* const> sheets;
-  const StyleTables* styles;
-  const NameTable* names;
-  const ViewResults* view;            // computed by the engine: selection statistics (status bar), filter value lists...
-  CalcStatus calc;                    // calculating, circular reference location, actual interval, overload counters
-};
-```
-
-Rules:
-
-1. The engine owns the "working version" W. Before writing a tile it checks `tile->born_epoch == W.epoch`; if not, it copies first (COW) and then writes, handing the old tile to the reclaimer (retire). The two-level directory `TileDir` itself is COW too.
-2. Before parallel recalculation, the engine makes every tile that rank will write writable (`prepare_writable()`, run serially); workers only write the cells they own and never touch the directory.
-3. Publish: `published.store(new_snap, release)` → `global_epoch++` → replaced objects are retired tagged with the old epoch.
-4. Readers (the UI once per frame, Python reads, saving): `reader_slot = global_epoch` (seq_cst) → read `published` → use it → `reader_slot = IDLE` when done. The engine's publish (the store to `published`) and its scan of the reader slots must also be seq_cst (or use an equivalent fence), otherwise reclamation can interleave with pinning and cause a use-after-free.
-5. **Reclamation happens only on the engine thread**: free objects with `retire_epoch < min(active reader slots)`. Releasing a snapshot on the UI side is a single atomic store and never frees.
-6. Ownership of heap strings: owned by "the cell referencing it in the latest version"; retired when overwritten or cleared in the working version; not freed when an old tile is reclaimed. Strings created and overwritten in the same interval (never published) can be freed immediately. Strings overwritten by undoable operations are held by that undo record instead (§12.8).
-7. Debug builds: reclaimed memory is filled with a poison value (`0xDD`); `--epoch-stress` provides a stress test (many readers pinning / releasing randomly).
-
-Cost estimate: COW cost per interval = number of written tiles × 64 KB. With all 1 million cells changing that's about 16–25 MB per interval (depending on tile fill; scenario A only uses 10 columns, a fill of 10/16), about 80–125 MB/s of memcpy at a 200 ms interval, far below memory bandwidth.
+([ADR 0001](adr/0001-snapshot-shared-ptr.md)) every shared structure is copy-on-write through `std::shared_ptr` (`core::Cow`, `model::TileDir`), publishing copies the `Workbook`'s pointers into an `std::atomic<std::shared_ptr<const Snapshot>>`, and a snapshot is freed when its last reader drops it (the UI hands old snapshots to the `yc-snapshot-release` thread). There are no epochs, reader slots, `SheetSnapshot`, `BookSnapshot` or `CfTile`.
 
 ### 4.6 View state: requests the UI thread runs
 
@@ -516,8 +380,6 @@ View state such as selection and scrolling belongs to the UI thread and isn't in
 - **UI requests** (`PythonBridge::OnUi`): a YCP request that reads or changes view state (`Range.Select`, `ActiveWindow.ScrollRow`, `Zoom`, panel control properties, `Application.Layout`, `Selection`, `ActiveCell`, `VisibleRange`...) is queued for the UI thread, which runs the queue at the start of its next frame; the YCP thread waits for the answer. Before queuing, the engine publishes what this connection changed (`Engine::Sync`), so the UI sees it.
 - `Application.Sync(Wait="ui")` [YC]: returns once the UI thread has handled what this connection sent before (e.g. scroll first, then take a screenshot); `Wait="engine"` once the engine has applied the writes.
 - The UI never waits for Python; the YCP thread's wait for the UI is bounded by the request's timeout.
-
-The planned UI command ring (bounded SPSC, last value wins) and the `UiSnapshot` read by other threads were not built.
 
 ```mermaid
 flowchart LR
@@ -618,7 +480,7 @@ static_assert(sizeof(Value) == 16);
 
 - `Range.Value` returns `decimal.Decimal` when it reads a Decimal; writing a `decimal.Decimal` stores it exactly. [YC] `Range.ValueNs` reads and writes int nanoseconds.
 - `ToNumpy()` converts scale = 9 columns to `datetime64[ns]` or `int64`; writing a `datetime64[ns]` array stores Decimal(scale 9) automatically and applies a nanosecond time format to cells in the General format.
-- Topics: `Topics.Register(name, Type=ycDecimal9)` (the planned fast lane that pushes int64 nanosecond arrays into shared-memory slots was not built, ADR 0007).
+- Topics: `Topics.Register(name, Type=ycDecimal9)`.
 
 **Other**
 
@@ -653,7 +515,7 @@ template <class T> class TileDir {    // three levels, allocated on demand, COW
 ```
 
 - The top level of `TileDir` is a **growable vector** of Chunks; when RowLimit grows it is copied (pointers only) and old snapshots are unaffected. Writing a cell copies only the three nodes on its path. Spill ranges, notes, hyperlinks and other per-cell objects are per-sheet maps, not tile flags (ADR 0003).
-- Why 256×16: range functions mostly run down columns (`SUM(B2:B100001)`) → column segments are contiguous; updates to one instrument spread over the columns of one row land in the same tile; a window (about 50 rows × 20 columns) touches only 2–4 tiles. The constants live in `src/model/tile_dir.h` (`kTileRows`, `kTileCols`); M2 compares against 128×32 with benchmarks before deciding.
+- Why 256×16: range functions mostly run down columns (`SUM(B2:B100001)`) → column segments are contiguous; updates to one instrument spread over the columns of one row land in the same tile; a window (about 50 rows × 20 columns) touches only 2–4 tiles. The constants live in `src/model/tile_dir.h` (`kTileRows`, `kTileCols`).
 - Engine-private (not in snapshots): the dependency index, the pending set and the per-round change bitmaps (`ChangedCells`, ADR 0002); there are no ranks.
 
 ### 5.4 Styles
@@ -700,13 +562,12 @@ Format codes are compiled into small programs and cached by id. Required support
 
 ### 5.7 Row heights and column widths: a sparse index
 
-- v1.1's Fenwick tree allocated an array sized by the row count: 100 million rows would need 400 MB, which conflicts with dynamic growth (§5.1). 2.0 uses **`DimIndex` = a default size + only the custom sizes** (`src/model/dim_index.h`: a sorted array with prefix deltas, rebuilt lazily once per batch of writes; entries set back to the default stay as stale ones and are compacted in bulk):
+- An array sized by the row count would need 400 MB for 100 million rows (§5.1), so sizes are kept in **`DimIndex` = a default size + only the custom sizes** (`src/model/dim_index.h`: a sorted array with prefix deltas, rebuilt lazily once per batch of writes; entries set back to the default stay as stale ones and are compacted in bulk):
   - `Offset(i) = i × default + Σ(deltas of custom entries with index < i)`, O(log k).
   - `IndexAt(px)`: reverse lookup of which row a pixel falls in, O(log k).
   - k = the number of rows with custom heights; memory is proportional only to k, independent of RowLimit.
   - Hidden = custom size 0 (the original size is kept for unhiding); `NextVisible(i, dir)` skips hidden rows.
   - Units are pixels at 100% zoom, type int64: even 2.1 billion rows × 20 px won't overflow.
-- The B+tree planned for M1 was not needed: the sorted array, verified by property tests "compared against a naive array" and by whole-sheet tests with a time limit (`test_basics_dims.cpp`), stays.
 - Default row height and column width derive from the default font and are **to be calibrated**: in English Excel, Calibri 11 gives 15 pt (20 px) and 8.43 characters (64 px); other UI languages use other default fonts (historically PMingLiU 12 in Traditional Chinese; newer Microsoft 365 builds may differ) and different row heights, so follow the user's real machine. Externally (UI hints, clipboard, Python) Excel units are used: row height in pt, column width in "characters". The tooltip while dragging matches Excel: "Width: 8.43 (64 pixels)".
 - **Automatic row height**: rows without a custom height must adjust when the font grows or wrap text is set. A lazy strategy is used: mark `needs_autofit`; the UI measures when the row enters the visible range (including one screen of prefetch above and below) and sends back `SetRowHeight`. Invisible rows aren't measured (§8.0) but adjusted when scrolled to, so the scroll bar position may shift slightly.
 
@@ -722,9 +583,9 @@ Format codes are compiled into small programs and cached by id. Required support
 |---|---|---|
 | Defined names | tables at workbook / worksheet scope | can point to ranges, constants, formulas |
 | Conditional format rules | per-sheet rule list: applies-to range (multiple rectangles), priority, "Stop If True" | §8.8 |
-| Data validation | rules + applies-to ranges | §14 |
+| Data validation | rules + applies-to ranges | |
 | Notes, hyperlinks, rich text, spill ranges | per-sheet maps keyed by `row << 16 \| col` (`Sheet::notes`, `links`, `rich`, `spills`) | ADR 0003 |
-| Filters | one AutoFilter range per sheet + per-column criteria | §14 |
+| Filters | one AutoFilter range per sheet + per-column criteria | |
 | Tables (ListObject) | per-sheet list (`model/table.h`), done | structured references |
 | Overlay objects: charts, controls | one list per sheet + a spatial index keyed by row tile | §8.13, §9, §12.9 |
 | Custom panels, containers, layouts | workbook level | §10 |
@@ -786,7 +647,7 @@ Must be reproduced (all in the golden tests):
 
 ### 6.5 Function library tiers
 
-| Category | P0 (M3–M4) | P1 (before M12) | P2 |
+| Category | P0 | P1 | P2 |
 |---|---|---|---|
 | Math | SUM SUMIF SUMIFS SUMPRODUCT PRODUCT ABS SIGN INT TRUNC ROUND ROUNDUP ROUNDDOWN MOD SQRT POWER EXP LN LOG LOG10 PI RAND RANDBETWEEN CEILING.MATH FLOOR.MATH SUBTOTAL | QUOTIENT MROUND CEILING FLOOR EVEN ODD GCD LCM FACT COMBIN SUMSQ AGGREGATE trigonometric functions DEGREES RADIANS | SEQUENCE RANDARRAY |
 | Statistical | AVERAGE AVERAGEIF AVERAGEIFS COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS MAX MIN MAXIFS MINIFS MEDIAN LARGE SMALL RANK.EQ STDEV.S STDEV.P VAR.S VAR.P NORM.DIST NORM.S.DIST NORM.INV NORM.S.INV | AVERAGEA MAXA MINA MODE.SNGL RANK.AVG PERCENTILE.INC/EXC QUARTILE.INC CORREL COVARIANCE.S SLOPE INTERCEPT FORECAST.LINEAR LOGNORM.DIST STANDARDIZE and the legacy compatibility names (STDEV, VAR, RANK...) | |
@@ -816,8 +677,8 @@ After a structural operation: update the dependency index, update affected ranks
 
 ### 6.7 Arrays and dynamic arrays
 
-- M3–M11: the `Array` value type, array constants, and array operations such as TRANSPOSE and SUMPRODUCT work.
-- M14 (done, ADR 0003): dynamic arrays and spilling, LET / LAMBDA (variables and closures in the evaluator; named LAMBDAs through defined names), MAP REDUCE SCAN BYROW BYCOL MAKEARRAY ISOMITTED — spill ranges per sheet (`Sheet::spills`; members hold plain values), `#SPILL!` when blocked, `A1#` references, `@` implicit intersection, a blue border around the active cell's range, the anchor's formula grayed in the formula bar for members. Functions that expect one value are lifted over arrays (`FuncInfo::lift`). A change of spill range marks the dependents of its cells pending.
+- The `Array` value type, array constants, and array operations such as TRANSPOSE and SUMPRODUCT work.
+- Dynamic arrays (ADR 0003) and spilling, LET / LAMBDA (variables and closures in the evaluator; named LAMBDAs through defined names), MAP REDUCE SCAN BYROW BYCOL MAKEARRAY ISOMITTED — spill ranges per sheet (`Sheet::spills`; members hold plain values), `#SPILL!` when blocked, `A1#` references, `@` implicit intersection, a blue border around the active cell's range, the anchor's formula grayed in the formula bar for members. Functions that expect one value are lifted over arrays (`FuncInfo::lift`). A change of spill range marks the dependents of its cells pending.
 - CSE array formulas (Ctrl+Shift+Enter, done): one formula over a fixed range (`Document::SetArrayFormula`, a `cse` spill range), the result fitted to the range (one row / column repeats, the rest is `#N/A`), shown as `{=...}`, edited only as a whole; Python `Range.FormulaArray`, `HasArray`, `CurrentArray`.
 
 ### 6.8 Formula text reconstruction
@@ -825,22 +686,11 @@ After a structural operation: update the dependency index, update affected ranks
 - Text is rebuilt from tokens / the AST (function names and references in upper case, whitespace tokens kept); the displayed text after inserting / deleting rows and columns always comes from the reconstructor.
 - `FORMULATEXT`, the formula bar and copying to the clipboard share the same reconstructor.
 
-### 6.9 Native C++ extensions (P3, not in this version; room left in the architecture)
-
-- Load `plugins/*.dll` at startup; a stable C ABI (`sdk/yc_plugin.h`): `yc_plugin_init(const YcHostApi*)` calls `register_function` / `register_stream`.
-- Two function interfaces: scalar `fn(const YcValue* args, int argc, YcValue* out)`; columnar batch `fn(const YcColumn* in, int argc, size_t n, YcColumn* out)`. Functions declared `thread_safe` **run in parallel directly on calc workers, without Python and without the GIL**.
-- Plug-ins can create their own market data threads and call `api->topic_push()` directly.
-- The sample plug-in `yc_options`: `YC.BS()`, `YC.BSIV()`, `YC.GREEK()` (columnar batches, parallel), which also serve as ABI acceptance samples. In this version heavy calculation is done with vectorized Python UDFs (numpy) or formulas.
-
----
-
----
-
 ## 7. Dependency graph and recalculation
 
 ### 7.1 Index structures
 
-The index is `engine::DepIndex` (`src/engine/dep_index.h`): for every referenced rectangle (a single cell is a one-cell rectangle), the formula cells that read it; removal is lazy (a generation number per formula cell, compacted when stale entries pile up). The planned `PointIndex` / `RangeKey` split was not built. The spatial index has four classes:
+The index is `engine::DepIndex` (`src/engine/dep_index.h`): for every referenced rectangle (a single cell is a one-cell rectangle), the formula cells that read it; removal is lazy (a generation number per formula cell, compacted when stale entries pile up). The spatial index has four classes:
   1. **Small rectangles** (covering ≤ 16 tiles): registered in the bucket of every covered tile;
   2. **Tall rectangles** (e.g. `A:A`, `B2:B100001`): registered in their "column tile band";
   3. **Wide rectangles** (e.g. `1:1`): registered in their "row tile band";
@@ -851,42 +701,11 @@ The index is `engine::DepIndex` (`src/engine/dep_index.h`): for every referenced
 
 ### 7.2 Maintaining ranks (topological levels)
 
-> Superseded by [ADR 0002](adr/0002-parallel-recalc-waves.md): no ranks are kept. Pending formulas are evaluated in parallel waves (a formula that reads a still-pending cell is blocked and goes to the next wave), and a serial pass with circular-reference detection finishes long chains and cycles. The design below is kept for reference.
-
-- Definition: constants / blanks have rank 0; a formula's rank = 1 + max(rank of its formula predecessors). Range predecessors use each tile's `max_formula_rank` summary as an upper bound (an upper bound doesn't affect correctness, it can only add a few levels).
-- Adding / editing a formula: compute the new rank; if it went up, push dependents up with a BFS (only those that still need it). If the push returns to the starting cell or takes more steps than there are formulas → it's a cycle, and Tarjan's SCC runs on the affected subgraph to mark the cycle's members.
-- Deleting a formula: ranks are not lowered (they stay upper bounds); rebuilt when idle or with Ctrl+Alt+Shift+F9 to reduce the number of levels.
-- Bulk operations (opening a file, pasting ≥ 10,000 formulas): a full Kahn rebuild directly (can run in parallel).
+([ADR 0002](adr/0002-parallel-recalc-waves.md)) no ranks are kept. Pending formulas are evaluated in parallel waves (a formula that reads a still-pending cell is blocked and goes to the next wave), and a serial pass with circular-reference detection finishes long chains and cycles.
 
 ### 7.3 Recalculation algorithm: rank buckets + early cutoff + parallelism
 
-> Superseded by [ADR 0002](adr/0002-parallel-recalc-waves.md): recalculation runs in waves on the `core::ParallelFor` pool when at least `Document::kParallelMin` (512) formulas are pending, then a serial pass; there are no rank buckets and no mimalloc. The design below is kept for reference.
-
-```text
-recalc(changed: per-tile change bitmaps, volatiles):
-  cycle_id += 1
-  seeds = notify_dependents(changed)              # batched per tile + deduplicated
-  seeds ∪= volatiles ∪ formulas edited this interval
-  for s in seeds: if dirty.test_and_set(s) is newly set: bucket[rank(s)].push(s)
-
-  for r in non-empty buckets (increasing rank):
-      cells = bucket[r], sorted by tile for locality
-      prepare_writable(tiles of cells)            # COW, run serially
-      py_batches = cells grouped by Python function → sent to the Python host via YCP udf.call_batch (§13.8)
-      parallel_for(remaining cells, grain=256):
-          v = vm.eval(cell)
-          if v ≠ old value: write it; record in the thread-local change bitmap
-      wait for py_batches (bounded by udf_sync_budget_ms) → write results, record changes
-      newly = notify_dependents(changes of this rank)    # new dirty cells always have rank > r
-      for d in newly: if dirty.test_and_set(d) is newly set: bucket[rank(d)].push(d)
-  clear dirty bits; output statistics (dirty cell count, levels, elapsed time)
-```
-
-- **Early cutoff**: when the new value equals the old one (numbers compared bitwise, strings by content), dependents are not notified. Very effective for MAX / MIN / IF threshold formulas and small market data ticks.
-- **Parallelism**: cells of the same rank don't depend on each other; workers record changes in thread-local bitmaps, which are merged and notified in batches at the end of the rank, so no concurrent containers are needed.
-- New strings created by workers are allocated with a thread-safe allocator (mimalloc); overwritten old strings go to thread-local retire lists, merged into the reclaimer at the end of the rank.
-- Python UDFs are grouped and sent at the start of each rank, while workers compute native formulas, so the two overlap.
-- Very deep graphs (> 1,000 levels) log a warning; Phase 2 may evaluate a task graph driven by atomic counters to remove the barriers between levels.
+([ADR 0002](adr/0002-parallel-recalc-waves.md)) recalculation runs in waves on the `core::ParallelFor` pool when at least `Document::kParallelMin` (512) formulas are pending, then a serial pass; there are no rank buckets and no mimalloc.
 
 ### 7.4 Volatile functions and dynamic references
 
@@ -913,14 +732,14 @@ recalc(changed: per-tile change bitmaps, volatiles):
 
 ### 7.7 Correctness verification
 
-- `scripts\calc_fuzz.py --mode recalc` (against a hidden YCGrid): random writes, formulas and structural changes; after each step the values calculated step by step must equal `CalculateFull`'s. `yc_doc_fuzz` (`tests/fuzz/doc_fuzz.cpp`) does the same on the Document in-process, with save / open checks and a full recalculation of what was saved. The planned `--verify-recalc=N` switch was not built.
+- `scripts\calc_fuzz.py --mode recalc` (against a hidden YCGrid): random writes, formulas and structural changes; after each step the values calculated step by step must equal `CalculateFull`'s. `yc_doc_fuzz` (`tests/fuzz/doc_fuzz.cpp`) does the same on the Document in-process, with save / open checks and a full recalculation of what was saved.
 - Randomized property tests: random DAG sheets + random edit sequences (including inserting / deleting rows and columns, pasting, renaming, merging), comparing incremental and full results.
 
 ### 7.8 Performance optimizations
 
 | Item | Stage | Description |
 |---|---|---|
-| Lookup cache | **required in M4** | exact matches in MATCH / XMATCH / XLOOKUP / VLOOKUP / HLOOKUP: build a hash index over the lookup vector, invalidated by the `col_version` of each column segment in the range. The symbol column of a quote sheet rarely changes, so the index stays valid for a long time; approximate matches use binary search directly |
+| Lookup cache | built | exact matches in MATCH / XMATCH / XLOOKUP / VLOOKUP / HLOOKUP: build a hash index over the lookup vector, invalidated by the `col_version` of each column segment in the range. The symbol column of a quote sheet rarely changes, so the index stays valid for a long time; approximate matches use binary search directly |
 | SUMIFS / COUNTIFS aggregation cache | P2 | for many calls with the same (criteria range, sum range), build a "criteria key → aggregate" hash once per interval |
 | Per-column-segment summaries | P2 | sum / count / min / max per column segment per tile, invalidated on change, speeding up whole-column aggregates |
 | Vectorized shared formula groups | P2 | consecutive cells with the same FormulaDef and rank are computed in one go by a columnar VM (SIMD) |
@@ -945,11 +764,11 @@ Invisible cells are still calculated, but no presentation work is done for them.
 | Formatting numbers into text, fonts and text layout, overflow computation, automatic row-height measurement, per-cell conditional format evaluation, border composition, drawing buttons / controls / charts, chart downsampling | **visible area only**: the visible range of each pane of each window (main window, floating worksheet windows, windows in containers), plus one screen of scroll prefetch |
 
 - Each frame the UI reads only the visible tiles from the snapshot. Render caches (formatted strings, measurements) for areas that left the visible area are kept within an LRU limit and dropped beyond it.
-- Presentation-related computation for the visible ranges (such as the conditional formats of §8.8) is done by the UI from the snapshot; the engine isn't told the visible ranges (the planned ViewState commands were not built).
+- Presentation-related computation for the visible ranges (such as the conditional formats of §8.8) is done by the UI from the snapshot; the engine isn't told the visible ranges.
 - Windows that are fully covered or minimized are not drawn; render cost = the sum of the visible cells of every window.
 - When scrolling to a new area, the first frame must already be drawable: formatting and conditional formats for the prefetch range are computed in the background first; if they aren't ready, values are drawn first and styles are filled in the next frame.
 - **Counters**: cells processed per frame, formatting calls, text layouts, overlay objects and chart points, shown in the "Performance" panel and the status bar, and exposed to tests through YCP `perf.stats` (frame times, `grid_ms`, `visible_cells`, publishes, recalculation).
-- **Acceptance**: on a 500-cell sheet, a 16.77-million-cell sheet (1,048,576 × 16) and a sheet with RowLimit = 100 million rows, the counters for the same visible range must be identical and frame times within 5%. The M0 prototype already implements these counters (prototype tests: "data size 500 / 16.77 million" and "grow to 100 million rows").
+- **Acceptance**: on a 500-cell sheet, a 16.77-million-cell sheet (1,048,576 × 16) and a sheet with RowLimit = 100 million rows, the counters for the same visible range must be identical and frame times within 5%.
 
 ### 8.1 Windows, back end and frame pacing
 
@@ -985,7 +804,7 @@ Invisible cells are still calculated, but no presentation work is done for them.
 
 **Python**: scrolling is view state (§4.6), read and written through `ActiveWindow.ScrollRow`, `ScrollColumn`, `SmallScroll`, `LargeScroll`, `ScrollIntoView` and `Application.Goto`.
 
-The grid (`src/render/grid/`, which grew out of the M0 prototype) implements the range rules above, the drag tooltip, auto-repeat for arrows and track, and the tab bar splitter, and verifies an exact jump to the last row with 100 million rows.
+The grid (`src/render/grid/`) implements the range rules above, the drag tooltip, auto-repeat for arrows and track, and the tab bar splitter, and verifies an exact jump to the last row with 100 million rows.
 
 ### 8.3 Draw pipeline (per pane, per frame)
 
@@ -1026,13 +845,9 @@ The grid (`src/render/grid/`, which grew out of the M0 prototype) implements the
 
 ### 8.8 Conditional formats (evaluated only in the visible area)
 
-> Not built as designed: the engine writes no `CfTile`. The grid evaluates the rules on the UI thread for the cells it draws, from the snapshot (`engine::CondFormatEval`, cached per sheet and snapshot in `src/render/grid/grid.cpp`); statistics over large applies-to ranges are kept across snapshots while their inputs are the same objects (`CondFormatEval::KeepStatsFrom`). The design below is kept for reference.
+The engine writes no `CfTile`. The grid evaluates the rules on the UI thread for the cells it draws, from the snapshot (`engine::CondFormatEval`, cached per sheet and snapshot in `src/render/grid/grid.cpp`); statistics over large applies-to ranges are kept across snapshots while their inputs are the same objects (`CondFormatEval::KeepStatsFrom`).
 
-- Before every publish, the engine evaluates (in parallel) only the intersection of "visible area + prefetch range" with the conditional formats' applies-to ranges, and writes the results into `CfTile`. Each cell's result includes: fill override, font color override, data bar ratio, color scale color, icon id. The UI only draws; cells outside the visible area are not evaluated per cell.
-- Rules needing global statistics (top N, above average, duplicate values, min/max for color scales / data bars): the statistics are computed over the whole applies-to range, and only recomputed when values in the range change; per-cell evaluation still covers only the visible area.
-- When scrolling or zooming changes the visible area, the UI sends a new ViewState and the engine immediately does an urgent publish computing the cells that just became visible.
 - Conditional format formulas must not call Python UDFs (a warning is shown when setting them).
-- Phase 2: bring conditional format formulas into the dependency graph so only affected cells are recomputed.
 
 ### 8.9 DPI and zoom
 
@@ -1048,7 +863,7 @@ Every clickable widget only calls the command system (§11.5), so the same comma
 
 ### 8.11 Theme (to be calibrated)
 
-The `Theme` struct (`src/ui/theme/theme.h`; the planned `themes/excel_light.toml` file was not built) defines tokens: grid line color, header background and text colors, header highlight for the selection, selection overlay color and opacity, active cell frame color and width, fill handle size, copy marquee style, ribbon / tab / status bar colors, dialog colors. Initial values are sampled from real screenshots supplied by the user; a "screenshot comparison" tool is provided (§17.7).
+The `Theme` struct (`src/ui/theme/theme.h`) defines tokens: grid line color, header background and text colors, header highlight for the selection, selection overlay color and opacity, active cell frame color and width, fill handle size, copy marquee style, ribbon / tab / status bar colors, dialog colors. Initial values are sampled from real screenshots supplied by the user; a "screenshot comparison" tool is provided.
 
 ### 8.12 Trading extensions (not native Excel, P2, can be turned off)
 
@@ -1099,7 +914,6 @@ Charts (§9), buttons and combo boxes (§12.9) share an "overlay object" mechani
 
 - For series over 100,000 points, the engine builds a **min/max pyramid** in the background (like a mipmap; each level merges two adjacent buckets).
 - The UI picks a level from the current x range and the chart's width in pixels, binary-searches the visible interval of the sorted x, and emits a min and a max point per pixel column → whatever the zoom, cost is proportional only to the chart's width in pixels; results are cached by (series version, axis range, width).
-- The M0 prototype already demonstrates "min/max per pixel column" downsampling: a 1-million-point line that, with downsampling turned off, draws every point with `PlotLineG`, so frame times can be compared directly.
 
 ### 9.4 Streaming time series [YC]
 
@@ -1112,7 +926,7 @@ Charts (§9), buttons and combo boxes (§12.9) share an "overlay object" mechani
 - Each pane draws only the visible charts (§8.0): `SetCursorScreenPos(chart top-left)` + `ImPlot::BeginPlot("##chart<id>", size)`, wrapped in the pane's clip rectangle with `PushClipRect(..., true)`.
 - Charts are drawn above cells and the selection frame, interleaved with buttons and combo boxes by Z order.
 - A chart can also be pulled out into a separate "chart window" and docked into a container or the main window (§10.5); its data is the same SeriesCache as on the worksheet.
-- ImPlot is only called on the UI thread (hard rule 19); ImPlot's internal buffers are reused in the steady state, and heap allocations per frame are verified with counters (§17.6).
+- ImPlot is only called on the UI thread (hard rule 19); ImPlot's internal buffers are reused in the steady state, and heap allocations per frame are verified with counters.
 
 ### 9.6 Interaction
 
@@ -1194,7 +1008,7 @@ Charts (§9), buttons and combo boxes (§12.9) share an "overlay object" mechani
 - Docking: drag with the mouse (ImGui docking's dock hints, appearance to be calibrated), or `Container.Dock(item, Position=ycDockLeft|ycDockRight|ycDockTop|ycDockBottom|ycDockTab, Ratio=0.3)`, `item.Undock()`, `item.Float(Left, Top, Width, Height)`.
 - Closing a container: undocks every window in it (they become floating windows); nothing is lost.
 - Programmatic docking is implemented with DockBuilder (an ImGui internal API), all wrapped in `yc::ui::dock` (`src/ui/dock/`), so upgrading ImGui only needs changes here.
-- **ImGui rule**: a DockSpace must be submitted before the windows that dock into it (in the same frame), otherwise the windows become small undocked windows. The M0 prototype hit and fixed this: main dock area → main window grid area → containers → floating sheets → charts → everything else.
+- **ImGui rule**: a DockSpace must be submitted before the windows that dock into it (in the same frame), otherwise the windows become small undocked windows.  Order: main dock area → main window grid area → containers → floating sheets → charts → everything else.
 
 **Saving and restoring layouts**
 
@@ -1207,9 +1021,9 @@ Charts (§9), buttons and combo boxes (§12.9) share an "overlay object" mechani
   - Positions and sizes of panels, controls and charts.
 - **`imgui.ini` is not used** (`io.IniFilename = nullptr`): ImGui's ini is an internal format that changes between versions, which breaks backward compatibility (hard rule 21). Layouts are saved with our own versioned schema (`ycgrid.layout` v1) and rebuilt with DockBuilder on load; fields are only ever added, never changed, and readers ignore unknown fields.
 - Safeguards when restoring: when the original monitor no longer exists (e.g. a second monitor was unplugged), move to the nearest monitor and clamp to its work area; scale sizes when the DPI differs.
-- The restore frame must not call `SetNextWindowPos/Size` again for the same window (it would overwrite the restored values) — fixed in the M0 prototype.
+- The restore frame must not call `SetNextWindowPos/Size` again for the same window (it would overwrite the restored values).
 - Named layouts [YC]: `Application.Layout.Save("Trading")`, `Application.Layout.Restore("Trading")`, also stored in the workbook.
-- The M0 prototype verifies this automatically with `--save-layout` / `--load-layout`: dock a floating sheet into a container → save → close → reopen → container position, docked tabs, scroll position and ribbon tab are all restored.
+- Checked with `--save-layout` / `--load-layout`: dock a floating sheet into a container → save → close → reopen → container position, docked tabs, scroll position and ribbon tab are all restored.
 
 **Python**: the `Windows` collection and `Window.Left` / `Top` / `Width` / `Height` / `WindowState` / `Visible` (Excel-compatible), [YC] `Window.Floating`, `Worksheet.Float(Left, Top, Width, Height)`, `Worksheet.Dock()`, `Application.Containers`, `Application.Layout`.
 
@@ -1217,7 +1031,7 @@ Charts (§9), buttons and combo boxes (§12.9) share an "overlay object" mechani
 
 ## 11. Ribbon and window frame
 
-Conclusion: it can be done; the M0 prototype implemented it and verified it with screenshots (the Home tab's seven groups, adaptive scaling, split buttons, drop-down menus, color palettes, a searchable font list, ScreenTips, Backstage, ribbon collapse). Everything is drawn with ImDrawList, without ImGui's default TabBar and Button appearance. Code: `src/ui/ribbon/`, `src/ui/titlebar/`, `src/ui/commands/`.
+Everything is drawn with ImDrawList, without ImGui's default TabBar and Button appearance. Code: `src/ui/ribbon/`, `src/ui/titlebar/`, `src/ui/commands/`.
 
 ### 11.1 Window frame: a custom title bar
 
@@ -1259,16 +1073,12 @@ Conclusion: it can be done; the M0 prototype implemented it and verified it with
 
 - `CommandRegistry` registers each command under an idMso-style id (`Bold`, `PasteSpecial`, `MergeCenter`...): `execute`, `enabled`, `pressed`, label, ScreenTip, shortcut, icon.
 - The ribbon, context menus, shortcuts, the QAT, Backstage and Python (`ExecuteMso`) all go through it, so each command is written once.
-- The ribbon layout is a C++ table in `src/ui/ribbon/ribbon.cpp` (`BuildDefaultTabs`); the planned `ribbon.yaml` data file was not built. A workbook adds its own tabs with `customUI.xml` (§11.9).
+- The ribbon layout is a C++ table in `src/ui/ribbon/ribbon.cpp` (`BuildDefaultTabs`). A workbook adds its own tabs with `customUI.xml` (§11.9).
 - Command coverage check (§13.5a): every command must have a Python entry point.
 
 ### 11.6 State binding (zero latency, no scanning)
 
-> Not built as described: toggle and enabled state is kept in the `Command` itself (`pressed`, `enabled`, `src/ui/commands/command_registry.h`); there is no `UiContext`. The design below is kept for reference.
-
-- Once per frame, compute a `UiContext` from the view state + engine snapshot: the active cell's effective style, the selection type, the edit mode, whether a chart / control is selected, whether the undo stack is empty...
-- Controls read pressed / enabled from the UiContext; e.g. whether Bold is pressed depends on whether the active cell is bold; the selection is never scanned.
-- In the prototype, toggle state is stored in the Command itself; M5 connects it to the UiContext.
+Toggle and enabled state is kept in the `Command` itself (`pressed`, `enabled`, `src/ui/commands/command_registry.h`); there is no `UiContext`.
 
 ### 11.7 Other
 
@@ -1324,9 +1134,9 @@ Conclusion: it can be done; the M0 prototype implemented it and verified it with
 - Multiple ranges + active cell + anchor; Shift extends, Ctrl adds a new range, Ctrl+A (current region first, then the whole sheet), Shift+Space / Ctrl+Space (whole row / column).
 - Selection normalization: keep expanding the rectangle until it fully contains every intersecting merge area.
 - **Ctrl+arrow**: if the current cell and the next cell are non-empty → jump to the last cell of the contiguous block; otherwise jump to the next non-empty cell or the sheet boundary. Each tile's non-empty bitmap (`ValueTile::occ`) and missing tiles skip empty space, so it's O(tiles) over 1 million rows.
-- Selection statistics in the status bar (Average, Count, Sum; Minimum, Maximum and Numerical Count can be added from the context menu): the UI computes them from the snapshot over the cells shown (`engine::ComputeStats`, kept in `StatsCache` in `apps/ycgrid/main.cpp`) when the selection or the snapshot changes; a selection of 200,000 filled cells or more is gathered again at most once a second (or four times its own cost), so live data never makes the frame scan it. The planned engine-side computation with ViewState commands was not built.
+- Selection statistics in the status bar (Average, Count, Sum; Minimum, Maximum and Numerical Count can be added from the context menu): the UI computes them from the snapshot over the cells shown (`engine::ComputeStats`, kept in `StatsCache` in `apps/ycgrid/main.cpp`) when the selection or the snapshot changes; a selection of 200,000 filled cells or more is gathered again at most once a second (or four times its own cost), so live data never makes the frame scan it.
 
-### 12.3 Shortcuts (required for P0 / P1; others in §14)
+### 12.3 Shortcuts (required for P0 / P1)
 
 | Key | Action |
 |---|---|
@@ -1391,13 +1201,9 @@ Conclusion: it can be done; the M0 prototype implemented it and verified it with
 
 ### 12.8 Undo / redo
 
-> Superseded by [ADR 0001](adr/0001-snapshot-shared-ptr.md) and [ADR 0013](adr/0013-undo-covers-the-users-changes-only.md): an undo entry keeps a copy-on-write copy of the workbook from before the step, and undo copies back only the cells, rows and columns the user's change touched (the whole version only for changes without cells to name). Python's writes, live tables and topics are not recorded and don't clear the list; Python's structural changes (rows, columns, sorting, sheets, bound tables) do. `Application.UndoGroup` was not built. The design below is kept for reference.
+([ADR 0001](adr/0001-snapshot-shared-ptr.md) and [ADR 0013](adr/0013-undo-covers-the-users-changes-only.md)) an undo entry keeps a copy-on-write copy of the workbook from before the step, and undo copies back only the cells, rows and columns the user's change touched (the whole version only for changes without cells to name). Python's writes, live tables and topics are not recorded and don't clear the list; Python's structural changes (rows, columns, sorting, sheets, bound tables) do. `Application.UndoGroup` was not built.
 
-- Command pattern: each user operation produces an `UndoRecord` (the inverse operation); consecutive typing and similar operations are merged.
-- **Old COW tiles serve as the before-image**: undo records for large operations (e.g. pasting 1 million cells) only keep pointers to the old tiles, at almost no cost. Rules: old tiles referenced by undo records have their lifetime extended by reference counts (the reclaimer skips them); undo copies back only the cells within the record's range into the working version; old heap strings overwritten within the range are held by that undo record and retired only when the record is discarded.
 - 100 steps by default, 512 MB memory limit (configurable); the Undo button's drop-down shows the history list.
-- Market data / stream updates don't enter the undo stack and don't clear it (same as Excel's RTD).
-- Writes from Python (YCP clients) can't be undone by default; wrapped in `with Application.UndoGroup("Name"):` [YC] they become one undoable step, and changes by MCP tools are wrapped as one step by default. Python changing formulas, formats or structure outside a group clears the undo stack (the same behavior as Excel macros).
 
 ### 12.9 Design mode and controls (the Developer tab)
 
@@ -1439,7 +1245,7 @@ Goal: like Excel's design mode, drag **buttons and combo boxes** onto the sheet,
 #### 12.9.5 Design mode and editing
 
 - The Developer tab:
-  - Controls group: Insert (the drop-down lists both ActiveX controls and form controls; unimplemented ones are grayed out with their planned milestone), Design Mode (toggle), Properties, View Code.
+  - Controls group: Insert (the drop-down lists both ActiveX controls and form controls), Design Mode (toggle), Properties, View Code.
   - Code group: Python (Alt+F11, §13.12), Macros (Alt+F8), Reload Python (§13.11), Python Environment (version, packages, upgrade, §13.15).
 - **Insert**: after choosing a type the cursor becomes a cross; drag a rectangle on the sheet; hold Alt to snap to cell grid lines; a single click places the default size. Once placed, design mode turns on automatically with the new control selected.
 - **In design mode**: clicking shows 8 handles; drag to move, drag handles to resize, Ctrl+drag to copy, arrow keys to nudge, Shift+click to multi-select, Delete to delete; context menu: Cut, Copy, Paste, Properties, View Code, Order, Placement.
@@ -1465,7 +1271,7 @@ Goal: like Excel's design mode, drag **buttons and combo boxes** onto the sheet,
 
 #### 12.9.8 Persistence and compatibility
 
-- Controls are stored in the CONTROLS chunk (§15.7, replacing v1.1's BUTTONS): type, name, anchor, size, Placement, properties, **current value** (ComboBox `ListIndex` / `Text`), Z order, `CreatedBy`. Code is not stored in the file (§13.1).
+- Controls are stored in the CONTROLS chunk (§15.7): type, name, anchor, size, Placement, properties, **current value** (ComboBox `ListIndex` / `Text`), Z order, `CreatedBy`. Code is not stored in the file (§13.1).
 - Copying a sheet copies its controls; cutting and pasting cells doesn't affect controls (as in Excel). Adding, deleting, moving and changing properties can all be undone.
 - Object model: `Shapes`, `OLEObjects` (`OLEObjects.Add(ClassType="Forms.ComboBox.1", Left=..., Top=..., Width=..., Height=...)`, creating controls dynamically as in Excel), `OLEObject.Object` (gets the CommandButton / ComboBox object), and direct access on CodeName globals (`Sheet1.ComboBox1.Value`).
 - Porting macros: ActiveX buttons and combo boxes are created with their original names and identical event function names; form buttons (OnAction macros) become buttons whose `_Click` calls the original macro; other controls follow the P2 schedule, temporarily replaced with cells plus data validation lists.
@@ -1535,7 +1341,7 @@ The Python indicator on the right of the status bar shows the current state: dis
 **Two ways to start the host**
 
 - **managed (the only mode built)**: after startup ycgrid.exe runs `<python> -E -s -X utf8 -c "<puts the yc package on sys.path; yc.host.main()>" --pipe-in <pipe> --pipe-out <pipe> --app-dir <folder>` in the project folder, with `PYTHON*`, `VIRTUAL_ENV` and `CONDA*` removed from its environment (`PythonBridge::StartHost`). `<python>` defaults to the folder's portable Python `runtime\python\python.exe`; the full resolution order is in §13.15. A host that crashes is not restarted automatically (step 7).
-- **attached (debugging)**: not built; there is no `--attach`. Debugging attaches to the running host instead: Developer > Debug in VS Code (`yc.debug.start()`, `python/yc/debug.py`) makes the host listen for VS Code and writes `.vscode/launch.json` ("Attach to YCGrid"); while paused at a breakpoint the UI keeps working.
+- **Debugging** attaches to the running host: Developer > Debug in VS Code (`yc.debug.start()`, `python/yc/debug.py`) makes the host listen for VS Code and writes `.vscode/launch.json` ("Attach to YCGrid"); while paused at a breakpoint the UI keeps working.
 
 **Project rule: one workbook + its Python code = one folder**
 
@@ -1604,7 +1410,7 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
 | Direction | Trigger | Mechanism | Synchrony | Timeouts and failures |
 |---|---|---|---|---|
 | Python → UI | object model operations such as `Range("A1").Value = 1` | YCP requests (§13.6) | the caller waits for the answer | `YcConnectionError` when the connection drops; a crashed host is started again by saving a project file or Developer > Reload |
-| Python → UI | market data pushes `Application.Topics.Push` | a YCP notification `stream.push` (the shared-memory fast lane was not built, ADR 0007); bound tables send column frames through shared memory (`bind.frame`, ADR 0007) | asynchronous | never blocks; a frame that repeats the waiting frame's keys replaces it |
+| Python → UI | market data pushes `Application.Topics.Push` | a YCP notification `stream.push`; bound tables send column frames through shared memory (`bind.frame`, ADR 0007) | asynchronous | never blocks; a frame that repeats the waiting frame's keys replaces it |
 | Python → UI | dialogs `MsgBox`, `InputBox` | YCP request; the UI shows a non-blocking dialog | the caller waits for the user's answer | no timeout; returns "Cancel" when the UI closes |
 | UI → Python | events: `Worksheet_Change`, button `Click`... | YCP notification → the host's macro thread | asynchronous | not run when the host isn't connected; the status bar shows a notice |
 | UI → Python | cancelable events: `BeforeDoubleClick`, `BeforeClose`... | YCP notification `event`; the host answers `event.answer` with `Cancel` | the UI never waits: it acts on the answer a few frames later (`AskThenAct`) | the action runs at once when no handler is registered; an answer later than 2 s counts as not canceled |
@@ -1637,7 +1443,7 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
 | Response | `[1, id, error, result]`; `error` is nil or `[code, message]` |
 | Notification | `[0, 0, "method", {params}]` from a client (a request with id 0, no response), `[2, "method", {params}]` from YCGrid |
 
-- Requests can be pipelined, and responses are matched by id; writes within one connection are applied in the order sent. There are no batches (the planned `{t:"b", ..., atomic}` was not built).
+- Requests can be pipelined, and responses are matched by id; writes within one connection are applied in the order sent. There are no batches.
 
 **Handshake and roles**
 
@@ -1650,13 +1456,12 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
 - Once connected, the host registers its UDFs (`udf.register`) and the events it handles (`events.sources`), then sends `host.ready` with its macros, UDFs, events, modules and load errors.
 - Heartbeat: the safety layer sends the host `ping`, answered with `host.pong` from the host's event loop (`safety_ui.cpp`), and reports a host that stops answering.
 
-**Method groups** (the full list and parameters are in the code, `apps/ycgrid/python_bridge*.cpp`; the planned
-`schema/ycp.yaml` was not built):
+**Method groups** (the full list and parameters are in the code, `apps/ycgrid/python_bridge*.cpp`):
 
 | Group | Methods | Description |
 |---|---|---|
 | Session | `hello`, `sync`, `log` | `sync{wait:"ui"\|"engine"}` returns once the UI or the engine has handled what this connection sent |
-| Object model | one method per object and action, grouped by prefix: `range.*` (`range.get`, `range.set`, `range.read`, `range.style`...), `sheet.*`, `wb.*`, `names.*`, `table.*`, `chart.*`, `shape.*`, `ctl.*`, `pivot.*`, `cf.*`, `dv.*`, `view.*`, `calc.*`... | the planned generic `om.get` / `om.set` / `om.call` reflection was not built |
+| Object model | one method per object and action, grouped by prefix: `range.*` (`range.get`, `range.set`, `range.read`, `range.style`...), `sheet.*`, `wb.*`, `names.*`, `table.*`, `chart.*`, `shape.*`, `ctl.*`, `pivot.*`, `cf.*`, `dv.*`, `view.*`, `calc.*`... |  |
 | Live data | `topic.bind`, `topic.unbind`, `topic.bound`, `topic.stats`, `topic.subscribe`, `topic.unsubscribe`, `stream.push`, `bind.*`, `data.channel`, `range.write_frame`, `replay.*` | bound tables and frames: ADR 0007; recordings: ADR 0008 |
 | Host | `host.ready`, `host.opened`, `host.restart`, `host.pong`, `udf.register`, `udf.result`, `events.sources`, `event.answer`, `job.done`, `python.error` | host role only |
 | UI → host | `udf.call`, `event`, `sheet.change`, `control`, `click`, `onkey`, `alert`, `plot.event`, `macro.run`, `stream.subscribe`, `eval`, `job`, `code_changed`, `env.install`, `ping` | sent by ycgrid.exe |
@@ -1680,11 +1485,7 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
 
 ### 13.4 The same-host fast lane
 
-> Not built: there is no shared-memory Topic table and no `yc._fastlane` extension; `Topics.Push` goes over the pipe (`stream.push`). Live data in volume goes through bound tables and plots, whose column frames travel through a shared-memory ring written with `mmap`, no native extension needed ([ADR 0007](adr/0007-data-binding-over-shared-memory.md)). The design below is kept for reference.
-
-- **Topic table**: §4.4's slot array and dirty bitmap live in a named file mapping. The `yc` client comes with a small native extension `yc._fastlane` (nanobind, releases the GIL while running) that writes directly, so `Application.Topics.Push(ids, values)` reaches ≥ 10 million/s. Without this extension it falls back to YCP `topics.push` automatically (batched, latest value only).
-- **Large arrays** (P2): `data.write` / `data.read` over 1 MB switch to a shared-memory ring buffer, with YCP only carrying offset and length. v1 goes straight through the pipe.
-- External C++ programs writing this shared memory directly (`sdk/yc_feed.h`) is P3, not in this version (§13.13).
+There is no shared-memory Topic table and no `yc._fastlane` extension; `Topics.Push` goes over the pipe (`stream.push`). Live data in volume goes through bound tables and plots, whose column frames travel through a shared-memory ring written with `mmap`, no native extension needed ([ADR 0007](adr/0007-data-binding-over-shared-memory.md)).
 
 ### 13.5 The Excel-compatible object model
 
@@ -1692,7 +1493,7 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
 
 1. Class, property, method and parameter names, collection syntax and constant values are the same as Excel: `Application`, `Workbooks`, `Worksheets("Market")`, `Range("A1").Value`, `Cells(2, 3)`, `Range("A1").End(xlUp)`, `Borders(xlEdgeBottom).LineStyle = xlContinuous`, `Font.Color = RGB(255, 0, 0)`.
 2. **Collections and coordinates are 1-based**, with Excel's call syntax: `Worksheets(1)`, `Cells(1, 1)`, `rng.Areas(2)`.
-3. Names and constant values follow the Excel type library, written by hand in `python/yc/constants.py`, so values such as `xlUp`, `xlCenter` and `xlCalculationManual` are exactly Excel's and old code with hard-coded numeric constants keeps working. Where a value is uncertain it is measured in Excel (the probe scripts of §17.2).
+3. Names and constant values follow the Excel type library, written by hand in `python/yc/constants.py`, so values such as `xlUp`, `xlCenter` and `xlCalculationManual` are exactly Excel's and old code with hard-coded numeric constants keeps working. Where a value is uncertain it is measured in Excel.
 4. YCGrid-specific extension members also use PascalCase and are marked **[YC]** in the docs, e.g. `Range.ToNumpy()`, `Range.BindTopics()`, `Application.PublishInterval`, `Application.Topics`.
 5. Python-specific constructs (the `@udf` and `@stream` decorators, types) follow Python conventions: lower-case names, snake_case parameters.
 6. No snake_case aliases are provided, so people and AI don't mix two APIs.
@@ -1746,20 +1547,11 @@ Standalone scripts (data feed processes, Jupyter, tests) connect in the controll
   - `Application.<function>` (e.g. `Application.VLookup`) returns the error value without raising.
 - Dots in function names are written as underscores, as in Excel, e.g. `WorksheetFunction.Norm_S_Dist`.
 
-**Schema and code generation**
-
-Planned, not built: the object model is written by hand in `object-model.md` and checked against `python/yc` (hard
-rule 13). The plan was:
-
-- `schema/om.yaml` records every class and member: name, kind, parameters (name, type, default), return type, read-only or not, the YCP handler, the Excel mapping, the [YC] marker, implementation status, and descriptions with examples.
-- Generated from the schema: the skeleton of the C++ reflection dispatch table, the Python client classes, `.pyi` type stubs (with docstrings, for Pylance and AI completion), `skill/ycgrid-python/references/object-model.md` (replacing v1.1's hand-written version), and the index for the `yc_api_lookup` tool.
-- Unimplemented members exist in the generated Python but raise `E_UNSUPPORTED` when called (the message includes the planned milestone). That way AI and users know the reason immediately instead of getting an AttributeError.
-
 ### 13.5a "Anything the Excel UI can do, Python can do": the command coverage check
 
 - Every operation in the UI must be a command in the CommandRegistry (§11.5): the ribbon, context menus, shortcuts, dialogs, and drag operations (resizing rows and columns, moving sheets, dragging controls, dragging out floating windows, docking).
 - Every command must map to at least one Python entry point: an Excel object model member, `Application.CommandBars.ExecuteMso(id)`, or a [YC] member.
-- `schema/commands.yaml` lists "command → Python entry point"; CI fails when "a command has no Python entry point" and generates `skill/ycgrid-python/references/ui-coverage.md` for AI to consult. Required for every milestone from M7 on. Implemented: `scripts/check_commands.py` reads the registrations from the C++ sources, resolves every entry against the `yc` package, runs in `tests.test_core`, and `--write` regenerates `ui-coverage.md`; `yc.ui.command(id)` / `yc.ui.commands()` run and list every command, `yc.ui.pane()` the built-in panes.
+- `schema/commands.yaml` lists "command → Python entry point"; CI fails when "a command has no Python entry point" and generates `skill/ycgrid-python/references/ui-coverage.md` for AI to consult. `scripts/check_commands.py` reads the registrations from the C++ sources, resolves every entry against the `yc` package, runs in `tests.test_core`, and `--write` regenerates `ui-coverage.md`; `yc.ui.command(id)` / `yc.ui.commands()` run and list every command, `yc.ui.pane()` the built-in panes.
 - Representative mappings:
 
 | UI operation | Python (Excel-compatible, [YC] for extensions) |
@@ -1789,40 +1581,18 @@ rule 13). The plan was:
 
 **Sessions and snapshots**
 
-> Not built: the client has no tile cache (`data.tiles`) and no write buffer. Every object model call is a request that waits for its answer, writes are applied in the order sent, and a read after a write sees it (the engine publishes what the connection changed before answering a read that needs it). Loops stay fast by reading and writing whole arrays (`Range.Value`, `ToNumpy`) and bound tables. The design below is kept for reference.
-
-- Each run of a macro or event handler is a "session". At the start it pins a published epoch, and every read sees the same consistent point in time; e.g. the bid and ask in the same row are never one new and one old.
-- Reads check the client's **tile cache** first: versioned by epoch, `data.tiles` fetches the values and "is formula" flags of 256×16 cells at once. Excel-style cell-by-cell read loops therefore mostly need no round trips.
-- Writes go into a **write buffer** first: kept in order, with adjacent settings of the same property merged.
-- When a read meets unsent writes, these rules decide whether to sync first:
-
-| Cell being read | Handling |
-|---|---|
-| A cell written in this session | value writes are answered from the buffer; formula writes need a sync |
-| A constant cell (not a formula), with no structural operation in the buffer | use the cache directly (constants only change through writes, and all writes are in the buffer) |
-| A formula cell, with automatic calculation | sync first: send the writes, wait for recalculation and a new epoch, then read |
-| A formula cell, with manual calculation | use the cache directly (no recalculation happens, same as Excel) |
-| A structural operation in the buffer (insert / delete, sort, move, paste) | always sync first |
-
-- Other sync points:
-  1. When a macro or event ends;
-  2. `DoEvents()`, `MsgBox`, `Application.Wait`, `Application.Calculate`;
-  3. When the buffer reaches 64 KB or 10,000 entries;
-  4. Writes from background threads (not the macro thread) are sent automatically every 1 ms.
-- Effect: the most common Excel loop (read constants from column A, write column B) is fully pipelined; it only waits for recalculation when reading affected formula cells, matching Excel's semantics under automatic calculation. When heavy interleaved reads and writes are needed, follow the Excel convention: set `Application.Calculation = xlCalculationManual`, or read and write whole arrays at once.
-- Live market data doesn't "jump" within a session; a session only moves to a new epoch at sync points.
+The client has no tile cache (`data.tiles`) and no write buffer. Every object model call is a request that waits for its answer, writes are applied in the order sent, and a read after a write sees it (the engine publishes what the connection changed before answering a read that needs it). Loops stay fast by reading and writing whole arrays (`Range.Value`, `ToNumpy`) and bound tables.
 
 **Error attribution**
 
 - Every write waits for its answer, so a write YCGrid refuses (e.g. a formula syntax error, a protected sheet) raises on the line that made it.
-- `Application.StrictErrors` [YC] is planned (P2), not built: writes already raise on their own line.
 
 **Other Application flags**
 
 - `ScreenUpdating = False`: until the session ends or it's set back to True, this session's changes aren't shown on screen step by step; the UI keeps refreshing everything else.
 - `EnableEvents = False`: changes made by this client don't fire events, as in Excel, to avoid `Worksheet_Change` recursion. It is **not** restored automatically when the session ends (same as Excel); the host checks before dispatching each event and reminds in the console if it has been off for too long. The flag is recorded with each write (using its value at the time of the call), so setting it back to True in `finally` doesn't make earlier writes fire events after the fact.
 - `Calculation`, `StatusBar`, `DisplayAlerts` and `Cursor` follow Excel's semantics.
-- Undo (ADR 0013): Python's writes are not undoable and don't clear the user's undo list; Python's structural changes (rows, columns, sorting, sheets, bound tables) do. `Application.UndoGroup("Name")` [YC], which was to make Python's writes one undoable step, is planned (P2), not built (§12.8).
+- Undo (ADR 0013): Python's writes are not undoable and don't clear the user's undo list; Python's structural changes (rows, columns, sorting, sheets, bound tables) do.
 
 **Threads**
 
@@ -1924,7 +1694,7 @@ def OnPriceChange(Target): ...
 
 **Implementation**
 
-- Registrations live on the host side (`yc.host.set_onchange`, created by code in `Workbook_Open`, not saved) and are rebuilt after the host reloads; the planned engine-side `ChangeWatchIndex` and `watch.add` / `watch.remove` were not built (`watch.*` is the Watch Window).
+- Registrations live on the host side (`yc.host.set_onchange`, created by code in `Workbook_Open`, not saved) and are rebuilt after the host reloads.
 - YCGrid sends the host the changed areas of each sheet (the notification `sheet.change`, from the engine's change list, `PythonBridge::OnChanges`); the host matches them against the registrations and runs the handlers in order on the macro thread.
 - User edits take the urgent path: from pressing Enter to the handler starting ≤ 5 ms (host idle, §2.7).
 
@@ -1954,12 +1724,12 @@ def NOWMS() -> float: ...
 - Inside a UDF, `Application.Caller` returns the calling cell (as in Excel). `Application.Volatile()` can be called at run time (as in Excel), with the same effect as `@udf(volatile=True)`.
 - UDFs must not modify the workbook (Excel's restriction): calling any write method on the UDF thread raises `YcError`.
 - Evaluation flow:
-  1. The engine evaluates the UDF arguments and sends one `udf.call` per call (`{key, name, args}`, each argument as rows of values; UDFs never run in a parallel wave, ADR 0002); the host answers each with `udf.result`. The per-function columnar batches planned here were not built.
+  1. The engine evaluates the UDF arguments and sends one `udf.call` per call (`{key, name, args}`, each argument as rows of values; UDFs never run in a parallel wave, ADR 0002); the host answers each with `udf.result`.
   2. Functions with `vectorize=True` are called only once per batch, which is key to performance; non-vectorized functions are called in a loop inside the host, still with a single round trip.
   3. The engine doesn't wait (there is no `udf_sync_budget_ms`): the cell is pending (`#GETTING_DATA`, §5.2) until its `udf.result` arrives, which writes it and recalculates what depends on it.
   4. Nested calls (e.g. `=1+MYADD(A1,B1)*2`): the VM records (function, arguments) and suspends the cell; when the batch results come back, it re-evaluates with a "(cell, call-site index) → result" cache. Several dependent calls take several rounds.
 - Error handling: exceptions → `#PYTHON!` (hover shows a summary); NaN / Inf → `#NUM!` (configurable with `nan_as`).
-- Heavy calculation (e.g. pricing a whole option chain) uses `@udf(vectorize=True)` with numpy, or formulas the engine computes in parallel; native C++ plug-ins (§6.9) are P3.
+- Heavy calculation (e.g. pricing a whole option chain) uses `@udf(vectorize=True)` with numpy, or formulas the engine computes in parallel.
 
 ### 13.9 Streaming (=STREAM, =QUOTE)
 
@@ -2054,15 +1824,15 @@ Application.Topics.SetError(topic_id, "#CONNECT!")  # disconnected
 
   - Both files are written only when the project is made (an existing file is never overwritten), so an absolute path in them stays as it was after a move (§13.15 (d)). VS Code reads `.mcp.json` too; if two YCGrid servers show up as a result, disable one of them in VS Code.
 - Skill: Claude Code uses `.claude/skills/ycgrid-python/`, Codex `.agents/skills/ycgrid-python/` (the only project folder it reads), GitHub Copilot `.github/skills/ycgrid-python/`, with the same contents. Copilot also reads `.claude/skills/` and `.agents/skills/`; if the copies show up as duplicates there, keep `.claude/skills/` and `.agents/skills/` only. Projects made before the Codex copy get it from the VS Code button (`devenv`). Codex and Copilot read `AGENTS.md`, Claude Code `CLAUDE.md`.
-- Data feed processes are added by hand: a script such as `feeds\quotes.py` and its `[[python.feeds]]` entry in `ycgrid.toml` (§13.13; the planned `yc init --feed` was not built).
+- Data feed processes are added by hand: a script such as `feeds\quotes.py` and its `[[python.feeds]]` entry in `ycgrid.toml` (§13.13).
 - When AI writes a new `import` and saves: missing packages are detected → installed → reloaded automatically (§13.15), so the agent doesn't have to manage the environment.
 
 **The MCP server `yc.mcp`**
 
-- Purpose: lets the AI in VS Code operate and verify a running YCGrid. After writing Python, the AI uses these tools to reload the code, run macros, press buttons, read and write cells, check console errors and take screenshots, confirming results itself instead of the user testing by hand. Development only; distributed folders don't need it, and production trading machines don't register it (§21).
+- Purpose: lets the AI in VS Code operate and verify a running YCGrid. After writing Python, the AI uses these tools to reload the code, run macros, press buttons, read and write cells, check console errors and take screenshots, confirming results itself instead of the user testing by hand. Development only; distributed folders don't need it, and production trading machines don't register it.
 - A Python package using the stdio transport, connecting to YCP in the `controller` role. `yc_api_lookup` and `yc_extract_macros` don't need YCGrid to be running.
 - Tool definitions (name, description, input schema, annotations) are defined by `mcp/tools.json`; `mcp/gen_tools_doc.py` generates `skill/ycgrid-python/references/mcp-tools.md` from it.
-- The tools by group, as planned in 2.0 (`mcp/tools.json` has the current list, 43 tools):
+- The tools by group (`mcp/tools.json` has the list):
 
 | Group | Tools |
 |---|---|
@@ -2085,9 +1855,9 @@ Application.Topics.SetError(topic_id, "#CONNECT!")  # disconnected
 - Safety:
   - Writes by the tools are Python's writes: not undoable, and they don't clear the user's undo list (ADR 0013); `yc_ui_input` acts as a person does and its steps are undoable.
   - Tools that may run user code are marked `openWorldHint`: the directly executing `yc_run_macro`, `yc_trigger_control`, `yc_execute_command`, `yc_exec_python`, `yc_ui_input` and `yc_reload_python`, plus write, recalculation and file tools that may fire events or UDFs (as defined by the annotations in `mcp/tools.json`); the skill explicitly forbids AI from triggering them when connected to a live order environment.
-  - `yc_exec_python` runs in its own controller session by default (`target="controller"`); `target="host"` runs inside the host. The planned `[mcp].allow_host_exec` and `[mcp].read_only` keys of `ycgrid.toml` were not built: on a production machine, don't register the MCP server, and use the safety layer's read-only mode (`skill/ycgrid-python/references/safety.md`).
+  - `yc_exec_python` runs in its own controller session by default (`target="controller"`); `target="host"` runs inside the host. On a production machine, don't register the MCP server, and use the safety layer's read-only mode (`skill/ycgrid-python/references/safety.md`).
 
-**CLI**: `python -m yc` has `open`, `run`, `examples`, `init`, `devenv`, `pack` and `python` (`info`, `upgrade`) (`python/yc/cli.py`). The planned `yc tool <tool name> --json '<arguments>'`, mapping one-to-one to the MCP tools, was not built; scripts call the same functions in `yc.mcp.tools` or the object model directly.
+**CLI**: `python -m yc` has `open`, `run`, `examples`, `init`, `devenv`, `pack` and `python` (`info`, `upgrade`) (`python/yc/cli.py`). Scripts call the same functions in `yc.mcp.tools` or the object model directly.
 
 **Skill**: `skill/ycgrid-python/` (SKILL.md and references; `references/mcp-tools.md` and `ui-coverage.md` are generated). The project template also includes `CLAUDE.md` / `AGENTS.md`, which open with §13.1's project rules.
 
@@ -2102,13 +1872,13 @@ Application.Topics.SetError(topic_id, "#CONNECT!")  # disconnected
 4. Rebuild buttons and combo boxes with `yc_add_control`; form buttons that used OnAction call the original macro from `_Click` instead.
 5. `yc_reload_python`.
 6. Test with `yc_trigger_control`, `yc_run_macro` and `yc_ui_input`.
-7. Compare with the original Excel results (§17.10).
+7. Compare with the original Excel results.
 
 ### 13.13 Data feed processes (market data, scrapers)
 
 - Python programs that continuously feed data into YCGrid (live market data, scrapers, database polling, etc.) are best written as separate **data feed processes**:
   - Register the script (e.g. `feeds\quotes.py`) under `[[python.feeds]]` in `ycgrid.toml`. ycgrid.exe starts it after the host with the same interpreter, sets the environment variables `YCGRID_PID` (so `yc.connect()` finds this YCGrid) and `YCGRID_FEED=<name>`, and restarts it 3 seconds after it exits (at most 5 times a minute) unless its entry says `restart = "never"` (`apps/ycgrid/python_feeds.cpp`); it isn't started while the Trust Center keeps the project's code disabled (§13.15 (e)).
-  - The script connects in the controller role (`yc.connect()`). Live market data uses `Application.Topics.Register` for ids, `Range.BindTopics` to bind cells and `Application.Topics.Push` (`stream.push` over the pipe; the fast lane of §13.4 was not built), or a bound table (`ws.bind`, ADR 0007); tabular data such as scraper results is written as a whole block with `Range.Value = 2D array` (§13.6).
+  - The script connects in the controller role (`yc.connect()`). Live market data uses `Application.Topics.Register` for ids, `Range.BindTopics` to bind cells and `Application.Topics.Push` (`stream.push` over the pipe), or a bound table (`ws.bind`, ADR 0007); tabular data such as scraper results is written as a whole block with `Range.Value = 2D array` (§13.6).
   - Benefits: no competing for the GIL with the host's events and UDFs; data keeps updating while the host reloads, is paused in a debugger, or crashes.
   - Topic names are unique within a workbook (§4.4): the host can get the ids registered by a data feed process with `Application.Topics.Lookup`.
   - Small amounts of data (e.g. market data within a few thousand topics) can also be pushed by background threads started in the host's `Workbook_Open`; those threads must be stopped in `Workbook_HostShutdown`. Subscription-style streams such as `=QUOTE()` are handled by the host's `@stream` (§13.9); to use a data feed process's data, user code passes subscriptions between the two processes.
@@ -2133,7 +1903,6 @@ restart = "always"               # always | never
 enabled = true
 ```
 
-The keys planned here earlier (`[app]`, `[engine]`, `[ui]`, `[ycp]`, `[mcp]`, `[topics]`, and `[python]`'s `enabled`, `mode`, `restart_policy`, `auto_reload`, `allow_takeover`, `event_queue_limit`, `before_event_timeout_ms`) are not read.
 
 ### 13.15 Python runtime: self-contained, portable, upgradable, automatic package installation
 
@@ -2142,7 +1911,7 @@ The unit of distribution is **the whole project folder** (§13.1): ycgrid.exe, t
 #### (a) Self-contained: doesn't affect the existing Python
 
 - Uses the portable CPython **3.12** from python-build-standalone (the install_only build: self-contained, relocatable, VC++ runtime included), placed in `runtime\python\` and installed by uv (`scripts\package.cmd --with-python` for a release, `scripts\setup_runtime.cmd` for development; there is no `yc python install`).
-- **No registry writes**: uv registers installed Pythons in the Windows registry by default (PEP 514), so `--no-registry` is always passed; PATH isn't changed, and the system Python and py launcher are never touched. M0 verified that packaging adds nothing under `HKCU\Software\Python`.
+- **No registry writes**: uv registers installed Pythons in the Windows registry by default (PEP 514), so `--no-registry` is always passed; PATH isn't changed, and the system Python and py launcher are never touched.
 - Child processes are always started with `python.exe -E -s` (ignoring `PYTHON*` environment variables and the user site-packages), and inherited `PYTHONHOME`, `PYTHONPATH`, `VIRTUAL_ENV` and `CONDA_*` are cleared.
 - Packages are only installed into `runtime\python`'s own site-packages; the `EXTERNALLY-MANAGED` marker shipped with python-build-standalone is removed at packaging time (this is YCGrid's dedicated runtime, not a system Python).
 - **No venv**: Windows venvs record the absolute path of the base interpreter and break after moving.
@@ -2152,13 +1921,8 @@ The unit of distribution is **the whole project folder** (§13.1): ycgrid.exe, t
 #### (b) Fixed at 3.12, upgradable later
 
 - `ycgrid.toml [python].version = "3.12"`; `runtime\python\.yc-python.json` records the exact version (currently 3.12.15), source and ABI.
-- The `yc` package is pure Python (no native extension; the planned nanobind `yc._fastlane` was not built, ADR 0007), so upgrading Python needs no rebuild.
-- Upgrading: `python -m yc python upgrade 3.13` downloads the new version with uv (`--no-registry`) into `runtime\_work` and says how to switch: set `[python].version`, rename the download to `runtime\python` and keep the old one to roll back (`python/yc/cli.py`). The planned steps below (reinstalling `requirements.txt`, compile checks and `tests\`, the automatic switch, `yc python rollback`) were not built:
-  1. Install the new version into `runtime\python-3.13\` with uv (`--no-registry`).
-  2. Resolve and install from `requirements.txt` again (abort on failure, listing incompatible packages).
-  3. Compile-check every module with the new version and run `tests\` (if present).
-  4. Switch only when everything passes: rename `runtime\python` to `runtime\python-3.12` (kept), rename the new version to `runtime\python`, update `version` and `requirements.lock`.
-  5. One-click rollback: `yc python rollback`.
+- The `yc` package is pure Python (no native extension), so upgrading Python needs no rebuild.
+- Upgrading: `python -m yc python upgrade 3.13` downloads the new version with uv (`--no-registry`) into `runtime\_work` and says how to switch: set `[python].version`, rename the download to `runtime\python` and keep the old one to roll back (`python/yc/cli.py`).
 - Free-threaded (3.14t) to be evaluated after moving to 3.14.
 
 #### (c) Detecting and installing missing packages automatically
@@ -2191,7 +1955,7 @@ The unit of distribution is **the whole project folder** (§13.1): ycgrid.exe, t
 
 - `.ycgrid\` (instance information, logs) is local run state, rebuilt at startup and not distributed with the folder.
 - `.vscode/settings.json` points at the interpreter through `${workspaceFolder}` when it lies inside the project, and Developer → VS Code (Alt+F11) and `python -m yc devenv` rewrite it (`scaffold.ensure_dev_env`). `.mcp.json` and `.vscode/mcp.json` use paths relative to the project where they can, and are not rewritten after a move.
-- Relocatability is not assumed: the M8 Gate requires testing the packaged folder on another clean Windows computer under a different path (including non-ASCII characters and spaces).
+- Relocatability is not assumed: the packaged folder is tested on another clean Windows computer under a different path (including non-ASCII characters and spaces).
 
 #### (e) Trust Center (security): Excel's macro security for a workbook's Python code
 
@@ -2241,7 +2005,7 @@ treats a project's code (main.py, `sheets\`, `modules\`) exactly as Excel treats
 
 ### 13.16 One-click packaging, one-click installation, double-click to open `.ycg`
 
-Everything uses `.cmd` only, no PowerShell; work that needs the Win32 API (registry, shortcuts) is done by ycgrid.exe, and the cmd scripts only copy files and call it. Implemented and verified in M0 (`scripts\build.cmd`, `scripts\package.cmd`, `packaging\install.cmd`, `packaging\uninstall.cmd`, `src/app/shell_integration.*`).
+Everything uses `.cmd` only, no PowerShell; work that needs the Win32 API (registry, shortcuts) is done by ycgrid.exe, and the cmd scripts only copy files and call it. (`scripts\build.cmd`, `scripts\package.cmd`, `packaging\install.cmd`, `packaging\uninstall.cmd`, `src/app/shell_integration.*`).
 
 **Hard rule 15, revised**: ycgrid.exe **does not write the registry** in normal use. Only when the user runs `install.cmd` (`ycgrid.exe --install`) or clicks "Set file association" in Options does it write to **HKCU** (the current user, no administrator needed); `uninstall.cmd` removes everything.
 
@@ -2279,7 +2043,7 @@ Everything uses `.cmd` only, no PowerShell; work that needs the Win32 API (regis
 - After packing, it's unzipped automatically into a temporary folder and smoke-tested with `ycgrid.exe --frames 30 --warp --no-handoff` (ycgrid.exe must start and exit cleanly; `--no-test` skips it).
 - The recipient: unzip → (if file association is wanted) double-click `install.cmd` → double-click the `.ycg` or `ycgrid.exe`.
 
-**cmd writing rules** (including every pitfall hit while implementing M0)
+**cmd writing rules**
 
 - First line `@echo off`, second line `chcp 65001 >nul`, and only then any `rem` containing non-ASCII text (otherwise such comments are parsed in the system code page and may be split into bogus commands).
 - Files must be **UTF-8 (no BOM) + CRLF**; LF line endings confuse cmd's parser (`.gitattributes` already sets `*.cmd text eol=crlf`; files created outside the repo must be converted to CRLF too).
@@ -2289,122 +2053,6 @@ Everything uses `.cmd` only, no PowerShell; work that needs the Win32 API (regis
 - Every failed step shows the reason and `pause`s; with `/silent` there is no pause, only the error code.
 - Only tools built into Windows 10 1803 and later (`curl.exe`, `tar.exe`, `reg.exe`, `robocopy`, `choice`).
 - GUI programs (ycgrid.exe) are called with `start "" /wait` to get their exit codes.
-
----
-
-## 14. Excel UI parity checklist
-
-> Names follow English Excel. Every item must be checked against a real machine for the details when implemented. The priorities are the original plan's; items built since are marked "done" (the current list of features is `docs/features.md`).
-
-### 14.1 Grid area
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| Column headers (A...XFD), row headers, the Select All button | P0 | M1 |
-| Virtualized scrolling over 1,048,576 × 16,384 | P0 | M1 |
-| Selection: single cell, range, multiple ranges, whole rows and columns, select all; active cell frame, selection overlay, header highlight | P0 | M1 |
-| Show / hide gridlines, gridline color | P0 / P2 | M1 / M10 |
-| Zoom 10–400% | P1 | M1 |
-| Resizing rows and columns (drag, double-click to autofit, dialog) | P0 | M5 |
-| Hide / unhide rows and columns | P1 | M5 |
-| Freeze panes (Freeze Panes, Freeze Top Row, Freeze First Column) | P1 | M5 |
-| Fill handle, copy / move marquee | P1 | M7 |
-| Drag to move cells | P2 (done) | M7 |
-| Row / column grouping (outline + / −) | P2 (done) | — |
-| Split window | P3 (done) | — |
-
-### 14.2 Cell formatting
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| Font: font, size, Increase / Decrease Font Size, bold, italic, underline (single / double), strikethrough, font color | P0 | M5 |
-| Fill color (solid); patterns / gradients | P0; P3 (done) | M5 |
-| Borders: 13 line styles + diagonals; the border drop-down (Bottom Border, Top Border, Left Border, Right Border, No Border, All Borders, Outside Borders, Thick Outside Borders, Bottom Double Border...), Draw Borders, Line Color | P0 | M5 |
-| Alignment: 8 horizontal, 5 vertical, indent, wrap text, shrink to fit | P0 / P1 | M5 |
-| Text orientation / rotation; superscript / subscript; mixed formatting within a cell | P2 (done) | — |
-| Number formats: General, Number, Currency, Accounting, Date, Time, Percentage, Fraction, Scientific, Text, Special, Custom (including ROC years) | P0 / P1 | M5 |
-| The Merge & Center drop-down: Merge & Center, Merge Across, Merge Cells, Unmerge Cells | P0 | M5 |
-| Horizontal "Center Across Selection" alignment (without merging) | P1 | M5 |
-| The Format Cells dialog (Number, Alignment, Font, Border, Fill, Protection) | P1 | M5 |
-| Format Painter (double-click to lock for repeated application) | P1 | M7 |
-| Clear (All, Formats, Contents, Comments and Notes, Hyperlinks) | P0 | M7 |
-| Conditional Formatting: Highlight Cells Rules, Top / Bottom Rules, Data Bars, Color Scales, Use a formula; Rules Manager | P1 | M10 |
-| Icon sets | P2 (done) | M10 |
-| Data validation: Any value, Whole number, Decimal, List (drop-down), Date, Time, Text length, Custom; input message, error alert | P1 | M10 |
-| Notes (red triangle, shown on hover, editing) | P1 | M10 |
-| Hyperlinks | P2 (done) | M10 |
-| Cell style gallery, Format as Table and structured references | P2 (done) | — |
-| Protect Sheet / locked cells | P2 (done) | — |
-
-### 14.3 Editing
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| Ready / Enter / Edit / Point modes (§12.1) | P0 | M7 |
-| Formula bar (expandable to multiple lines), name box (shows the location, jumps, defines names directly) | P0 | M1 / M7 |
-| Formula autocomplete, argument hints, colored references, F4 | P1 | M7 |
-| The Insert Function dialog (fx) | P2 (done) | — |
-| Undo / redo (multi-level, history drop-down) | P0 | M7 |
-| Cut, copy, paste, Paste Special, pasting to and from Excel | P0 / P1 | M7 |
-| Auto fill series | P1 | M7 |
-| Find and Replace (within: sheet / workbook; look in: values / formulas; match case, match entire cell contents, wildcards) | P1 | M7 |
-| Go To, Go To Special (Blanks, Constants, Formulas, Current region, Visible cells only...) | P1 / P2 | M7 |
-| Insert / delete rows, columns and cells (with the shift options dialog) | P0 | M7 |
-| Name Manager, Define Name | P1 | M7 |
-| AutoSum (Alt+=) | P1 | M7 |
-| Sort (ascending, descending, custom multi-key sort) | P1 | M10 |
-| AutoFilter (value list with search, number / text / date filters; filter by color, done) | P1 | M10 |
-| Watch Window | P2 (done) | — |
-| Trace Precedents / Dependents (arrows) | P2 (done) | — |
-| Remove Duplicates, Text to Columns | P2 (done) | — |
-| Evaluate Formula, Flash Fill | P3 (done) | — |
-
-### 14.4 Workbook, sheets and frame UI
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| Sheet tabs: insert, delete, rename, move or copy, tab color, hide / unhide, drag to reorder; scroll arrows | P0 / P1 | M7 |
-| Cross-sheet references; 3D references | P0; P2 (done) | M3; — |
-| Ribbon: Home (Clipboard, Font, Alignment, Number, Styles, Cells, Editing), Insert (limited to: Table, Hyperlink, Note), Formulas (Function Library, Defined Names, Formula Auditing, Calculation), Data (Sort & Filter, Data Tools), View (Show, Zoom, Window), Developer (§12.9) | P1 | M5–M10 |
-| Context menus (cells / column headers / row headers / tabs) | P0 | M7 |
-| Status bar: mode, calculation status, selection statistics (customizable), zoom slider | P0 / P1 | M1 / M7 |
-| The Options dialog (Formulas, Editing, Appearance, program settings) | P1 | M7 |
-| Quick Access Toolbar | P2 (done) | — |
-| Keyboard KeyTips (Alt hints) | P3 (done) | — |
-| Open / save `.ycg`; CSV; open `.xlsx` / `.xlsm`, save a copy as `.xlsx` (ADR 0004) | P0; P1; done | M8 |
-| AutoRecover | P2 (done) | M8 |
-| Multiple windows on the same workbook (New Window) | P3 (done) | — |
-
-### 14.5 Developer and Python
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| The Developer tab: Code group (Python, Macros), Controls group (insert button, Design Mode, Properties, View Code) | P1 | M9 |
-| Buttons (§12.9); the other ActiveX-style and form controls came later (§1.2) | P1 | M9 |
-| Design mode: insert, select, move and resize, Alt snapping, copy, delete, Z order, context menu | P1 | M9 |
-| Button Properties window | P1 | M9 |
-| View Code: generate event templates and open VS Code | P1 | M9 |
-| The Macros dialog (Alt+F8); Alt+F11 opens VS Code; Reload Python | P1 | M6 |
-| The Immediate console: output, traceback links, REPL | P1 | M6 |
-| MsgBox, InputBox, `Application.InputBox` (Type:=8 selects a range) | P1 | M6 |
-| Create a VS Code project (`yc init`) | P1 | M11 |
-| UserForm | P3 (done: `yc.forms`) | — |
-
-### 14.6 Charts, ribbon, controls, floating windows (new in 2.0)
-
-| Feature | Priority | Milestone |
-|---|---|---|
-| Ribbon: custom title bar, tab bar, adaptive scaling, command system, Backstage, QAT, ScreenTips | P0 / P1 | M0 prototype, M1, M5, M7 |
-| Ribbon: KeyTips, RibbonX customization, Search (Alt+Q) | P2 (done) | M11 |
-| Excel scroll bar behavior (fixed initial range, growing outward, shrinking back, drag tooltip, tab splitter) | P0 | M0 prototype, M1 |
-| Dynamic row growth | P0 | M0 prototype, M1 |
-| Insert → Charts (line, column, scatter, area, pie, candlestick, combination), Chart Design / Format tabs, Select Data | P1 | M10 |
-| Sparklines, chart element selection, chart sheets | P2 (done) | M14 |
-| Design mode: buttons, combo boxes, four Placements, Properties window, View Code | P1 | M9 |
-| Other ActiveX controls, form controls | P2 (done) | M14 |
-| Floating worksheet windows, containers, layout save/load, named layouts | P1 | M0 prototype, M8, M11 |
-| Custom panels (declared in Python) | P1 | M11 |
-| Number format "Timestamp (nanoseconds)" | P1 | M5 |
 
 ---
 
@@ -2440,12 +2088,12 @@ As with traditional Excel, one workbook is one file that can be copied, mailed a
 - Encoding inside chunks:
   - Metadata chunks (`WKBK`, `STYL`, `SHET`, `NAME`, `PANL`, `CONT`, `SAFE`...) use **msgpack maps with integer keys**: fields can only be added; **field numbers are never reused and never change meaning**; deleted fields keep their numbers marked deprecated; readers ignore unknown fields, and missing fields take the defaults defined in the schema.
   - The cells (`CELL`, one chunk per sheet) use a compact binary layout of varints; a change to it bumps the chunk's version.
-- The schema of every chunk and key is `docs/ycg-format.md` (single source, hard rule 13), kept by hand with `src/io/ycg.cpp`; the planned `schema/ycg/*.yaml` generator was not built.
+- The schema of every chunk and key is `docs/ycg-format.md` (single source, hard rule 13), kept by hand with `src/io/ycg.cpp`.
 
 **Upgrades (migration)**
 
 - Every old version of every chunk has an "upgrade to the next version" function, forming a chain: v1→v2→v3...; on load, data is upgraded to the current in-memory model first, and saves always write the latest version.
-- Upgrade functions are never deleted; a new chunk version must come with an upgrade function and compatibility corpus files (§17.12).
+- Upgrade functions are never deleted; a new chunk version must come with an upgrade function and compatibility corpus files.
 - Before an old-format file is first saved in the new format, the user is asked and `name.v<old version>.bak` is kept automatically (can be turned off in Options).
 
 **Saving and loading**
@@ -2455,7 +2103,6 @@ As with traditional Excel, one workbook is one file that can be copied, mailed a
 - **File locking**: an open file is held with "deny write to others"; another YCGrid opening the same file is told "file in use" and opens it read-only instead (same as Excel).
 - **Loading**: tile chunks are decoded in parallel; the dependency graph is rebuilt with a parallel Kahn pass. When a chunk's crc is wrong, repair mode kicks in: skip the damaged chunk, open the rest and notify the user.
 - Ways to open and save: the UI (File → Open / Save / Save As, Ctrl+O / Ctrl+S, dropping onto the window), double-clicking a `.ycg`, the command line `ycgrid.exe <file>`, Python `Workbook.Save()` / `SaveAs()`, MCP `yc_workbook_file`.
-- Schedule: from M3 the compatibility framework exists (header, chunk flags, integer-keyed msgpack, upgrade chain, corpus) and sheets, values and formulas can be saved and loaded; every later milestone adds its features' chunks following the rules; M8 completes background saving, atomic writes, locking, AutoRecover and full round-trip tests.
 
 ### 15.2 CSV (P1)
 
@@ -2491,7 +2138,7 @@ The chunks the current version writes (every key: `docs/ycg-format.md`):
 | `THEM`, `CSTY` | the document theme, custom cell styles | preserve_if_unknown |
 | `EXTL` | links to other workbooks and their cached values | preserve_if_unknown |
 | `BIND`, `SAFE` | [YC] bound tables (ADR 0007), safety: parameters, change log, operator settings, alert rules | preserve_if_unknown |
-| `NBOK` | [YC] the former Notebook's cells (ADR 0010, 0011) | preserve_if_unknown |
+| `NBOK` | [YC] the former Notebook's cells (ADR 0011) | preserve_if_unknown |
 | `LAYT` | layout: windows, dock tree, containers, each sheet's scroll and selection (§10.5) | preserve_if_unknown |
 | unknown | chunks from a newer version, or removed ones (`QRYS`, `DMOD`, `COAU`, ADR 0012), kept as is | as written |
 
@@ -2534,346 +2181,3 @@ def build_ui(keep_values: bool):
 ```
 
 - On save, cell values, control values, panel values and KV are all kept; when the UI is rebuilt, `KeepValues` carries old values over by name, so settings entered by users don't disappear when the UI version changes.
-
----
-
-## 16. Directory layout
-
-The tree as it is (the layout first planned here had more top-level folders; the ones never needed were dropped):
-
-```
-YCGrid/
-├─ CMakeLists.txt  CMakePresets.json  vcpkg.json  VERSION  setup.cmd  .gitmodules  .gitattributes
-├─ README.md  README.zh-TW.md  AGENTS.md  CLAUDE.md  CONTRIBUTING.md  CHANGELOG.md  LICENSE  NOTICE  THIRD-PARTY-NOTICES.md  SECURITY.md  CODE_OF_CONDUCT.md
-├─ cmake/
-│  ├─ YcDeps.cmake             # submodule and version checks (§3.2)
-│  ├─ YcImGui.cmake            # static library yc_imgui (imgui + backends + freetype + implot)
-│  ├─ YcStageDist.cmake        # lays out dist_debug / dist_release after a build
-│  └─ YcRootSolution.cmake     # the Visual Studio solution made by scripts\make_sln.cmd
-├─ third_party/
-│  ├─ imgui/                   # submodule: v1.93.0-docking
-│  ├─ implot/                  # submodule: master 851cdbd
-│  ├─ fluent-icons/            # icon font, codepoint map, LICENSE (pinned commit)
-│  ├─ deps.lock                # version pins (single source)
-│  └─ README.md                # version matrix, why ImPlot is pinned to master, upgrade process
-├─ docs/
-│  ├─ YCGRID_PLAN.md           # this document
-│  ├─ ROADMAP.md               # the trading and research roadmap and its status
-│  ├─ features.md              # every feature by ribbon tab, shortcuts, command line
-│  ├─ settings.md  ycg-format.md  benchmark.md  quant-guide.md  releasing.md
-│  ├─ excel-parity-backlog.md  # differences from Excel still open, kept on purpose, not planned
-│  ├─ random-testing.md  random-runs.csv  random-findings.csv  # the random testing process and its log
-│  ├─ images/                  # README screenshots (en, zh-TW)
-│  └─ adr/                     # architecture decision records
-├─ schema/
-│  └─ commands.yaml            # command → Python entry point (coverage check, §13.5a)
-├─ i18n/zh-TW.json             # the UI translation table (src/core/i18n_zh.inc is generated from it)
-├─ resources/                  # ycgrid.ico (our own drawing, generated by tools/make_icon.py)
-├─ src/
-│  ├─ core/        # Value, Decimal / Int128, geometry, i18n, parallel jobs, paths
-│  ├─ model/       # Workbook, Sheet, tiles, DimIndex (sparse), styles, cell styles, themes, tables, rich text
-│  ├─ formula/     # lexer, parser, evaluator, the functions, number formats, dates
-│  ├─ engine/      # the Document (single writer), recalculation and dependency index, snapshots, binding, pivots,
-│  │               #   rules, what-if and analysis, chart and page layout, recordings (tape)
-│  ├─ io/          # ycg, csv, xlsx, msgpack, encryption
-│  ├─ render/grid/ # the grid: visible-area drawing, selection, editing, headers, scroll bars
-│  ├─ ui/          # yc_imconfig.h, theme/, fonts/, icons/, commands/, ribbon/, titlebar/, dock/, frame/, the UI item recorder
-│  └─ app/         # shell_integration (file association, handoff)
-├─ apps/
-│  └─ ycgrid/                  # the main program (ycgrid.exe): main loop, windows, ribbon commands, dialogs, panes,
-│                              #   the Python bridge (YCP), print, objects and charts
-├─ python/
-│  ├─ yc/                      # distribution ycgrid (import yc): excel (object model), ui, host, data, plot,
-│  │                           #   replay, safety, interact, alerts, mcp/, env, cli, scaffold (no trading code: ADR 0015)
-│  ├─ tests/                   # unittest modules (hidden YCGrid instances for the live ones)
-│  └─ requirements-runtime.txt
-├─ mcp/
-│  ├─ tools.json               # MCP tool definitions (single source)
-│  └─ gen_tools_doc.py         # generates skill/ycgrid-python/references/mcp-tools.md
-├─ skill/ycgrid-python/        # SKILL.md and references/ (object model, events and controls, data binding, plot,
-│                              #   screens, app development, testing, safety, excel-migration, mcp-tools, ui-coverage,
-│                              #   developing-ycgrid)
-├─ examples/                   # every example a project folder: demo/, txo_market_maker/, the screens; lib/ (shared)
-├─ scripts/                    # build.cmd, package.cmd, setup_runtime.cmd, build_wheel.cmd, make_sln.cmd (§13.16);
-│                              #   check_all.cmd and the checks it runs; benchmarks; fuzzers; i18n_build.py
-├─ packaging/                  # install.cmd, uninstall.cmd, README.txt (go into the release folder)
-├─ tests/
-│  ├─ unit/                    # Catch2 tests, run by scripts\build.cmd (and the Excel measurements, excel_measured_*.inc)
-│  ├─ fuzz/                    # yc_doc_fuzz (doc_fuzz.cpp) and its corpus/
-│  ├─ data/                    # measured Excel results (excel_basics_measured.json)
-│  └─ compat/ycg/<format version>/  # .ycg compatibility corpus (§17.12)
-├─ tools/                      # gen_icons.py, make_icon.py, make_wheel.py, make_readme_shots.py, make_readme_gif.py
-└─ .github/workflows/          # build.yml (build, tests, smoke test, release zip and wheel), checks.yml (fast checks)
-```
-
-Dependency direction (one way): `core ← model ← formula ← engine ← io ← ui ← apps/ycgrid` (the CMake libraries
-`yc_core`, `yc_model`, `yc_formula`, `yc_engine`, `yc_io`, `yc_ui`). The UI reads snapshots and sends commands to the
-engine; it never writes the document directly.
-
----
-
-## 17. Testing and verification
-
-### 17.1 Unit tests
-
-The Catch2 tests in `tests/unit/` (`yc_unit_tests`, run by `scripts\build.cmd`) cover the core modules; `scripts\coverage.cmd` measures their line coverage. The planned AddressSanitizer runs and the TSan / UBSan runs of the core tests with clang on WSL2 were not set up.
-
-### 17.2 Excel reference (golden) tests — the main basis for semantic correctness
-
-- Source: **results computed by real Excel**. Probe scripts start a hidden Excel of their own over COM, write the inputs, read `Value2`, `NumberFormat` and `Text`, and commit what they measured: `tests/unit/excel_measured_formulas.inc` and `excel_measured_formats.inc` (formulas and `TEXT` codes, checked by the unit tests), `tests/data/excel_basics_measured.json` (`scripts\measure_excel_basics.py`, replayed by `python/tests/test_excel_basics.py`), `scripts\measure_test_formulas.py` (the unit tests' own claims) and `scripts\excel_diff.py` (object model calls side by side). The planned `tests/golden/excel/` workbooks and `tools/excel_golden_dump` were not built. YCGrid also reads `.xlsx` itself (ADR 0004), but the measurements don't depend on it.
-- Measurements only run on development machines with Excel installed; the results are committed to the repo, so CI doesn't need Excel.
-- Users (or the team) create test workbooks in Excel: operator quirks, type conversion, edge cases of every function, dates, text functions (including CJK text and the *B functions), error propagation.
-- Number formats: the cached results of `=TEXT(value, format code)` serve as the reference for displayed strings.
-- General format display by column width, border and merge appearance: compared against real screenshots (§17.7).
-- Every mismatch is either fixed or recorded in `docs/excel-parity-backlog.md`, never silently ignored.
-
-### 17.3 Property tests
-
-- Random DAG sheets + random edit sequences: incremental recalculation = full recalculation.
-- Random row / column inserts and deletes, moves, pastes: reference adjustment results = a naive reference implementation.
-- Random merges / unmerges: invariants of selection normalization and render queries.
-
-### 17.4 Concurrency tests
-
-> Not built: there are no epochs, seqlocks or Topic table to stress (ADR 0001, ADR 0007), and no `--epoch-stress` switch. Threads are exercised by the parallel recalculation tests (`test_parallel_calc.cpp`, ADR 0002) and by the live checks against hidden instances (`scripts\check_parallel.py`, `scripts\chaos.py`, `scripts\stress_realtime.py`). The design below is kept for reference.
-
-- `--epoch-stress`: many readers pin / release snapshots at random while the engine publishes at high frequency; zero TSan reports and zero poison-value hits.
-- Topic table: multi-producer stress tests verifying last values and seqlock consistency.
-
-### 17.5 Fuzz
-
-Planned: the formula parser, number format parser, `.ycg` loader, CSV parser, and clipboard (XML Spreadsheet, HTML) parsers. Built: `yc_doc_fuzz` (`tests/fuzz/doc_fuzz.cpp`: random operations on the Document in-process, with save / open checks and `--xlsx` copies; its corpus in `tests/fuzz/corpus/`), `scripts\formula_fuzz.py`, `scripts\calc_fuzz.py` and `scripts\chaos.py`, run in rounds by `scripts\random_rounds.py` ([docs/random-testing.md](random-testing.md)).
-
-### 17.6 Performance benchmarks
-
-- `scripts\bench.py` (live tables, Python to screen latency), `scripts\bench_plot.py` (plots of millions of points), `scripts\trader_session.py` (a trader's and a researcher's day, timed, with a million-row workbook) and the Catch2 benchmarks (`yc_unit_tests "[bench]"`); the planned `bench/scenarios` and `tools/feed_sim` were not built.
-- Measurements: UI frame times (`perf.stats`: p50 / p99 / max), recalculation ms, publishes, throughput, latency, open / save times.
-- Results go to `docs/benchmark.md` (the planned `bench/results/` with automatic regression flags was not built).
-
-### 17.7 UI tests
-
-- Scripted input (`ui.input`, `ycgrid.exe --keys`) against hidden instances + state assertions (`ui.state()`, `ui.items()`, `debug.dump`): `scripts\basics.py`, `scripts\ui_sweep.py`, `scripts\feature_check.py`, `scripts\chaos.py`, `python/tests/test_live.py` (`skill/ycgrid-python/references/testing.md`).
-- Screenshots: YCGrid's own (`ui.screenshot`, `--screenshot`), read by people and checks; the planned comparison with Excel's screenshots (`tools/screenshot_diff`) was not built.
-- Dear ImGui Test Engine itself is not used; only its item hooks are compiled in (`IMGUI_ENABLE_TEST_ENGINE`, §3.2) for YCGrid's own UI item recorder.
-
-### 17.8 Python tests
-
-- The `unittest` modules in `python/tests/` start hidden instances (`yc.launch(hidden=True)`, `ycgrid.exe --hidden`) and connect in the controller role; `scripts\check_parallel.py` runs them side by side.
-- Coverage:
-  - Every object model member (`tests.test_object_sweep` writes every read-write property back), including the error raised for members YCGrid doesn't have.
-  - Every UDF mode: scalar, vectorized, async, timeout, nested.
-  - Stream subscription lifetimes, event merging and `EnableEvents`.
-  - The startup flow (§13.1), host crashes and restarts.
-  - Reloading (§13.11): the old code keeps running on syntax errors, waiting for macros to finish, only reloading processes that use changed files, data feed processes uninterrupted while the host reloads.
-
-### 17.9 YCP protocol conformance
-
-- Planned, not built as a suite of its own: a protocol test suite covering framing, pipelining, batches and atomic, error reporting for fire-and-forget writes, backpressure, heartbeat timeouts, version negotiation, tokens and ACLs (YCP has no batches, tokens or version negotiation, §13.3). Framing and errors are covered by the Python tests and the client's msgpack tests (`tests.test_core`).
-- Fuzzing: random or malformed messages must never crash ycgrid.exe or hang the UI.
-
-### 17.10 Excel compatibility side-by-side runs
-
-- `scripts\excel_diff.py` runs the same object model calls in a hidden Excel of its own and a hidden YCGrid, over ranges and states (several areas, one cell, a filtered list, a table, merged cells, a protected sheet, arrays), and lists what differs. The planned macro / Python pairs in `tests/compat/` were not built (`tests/compat/` holds the `.ycg` corpus, §17.12).
-- Cases cover:
-  - Range navigation: End, Offset, CurrentRegion, SpecialCells.
-  - Data operations: Find, Sort, AutoFilter, Copy / PasteSpecial, formatting.
-  - Event order, button creation (`OLEObjects.Add`) and Click.
-  - The different error behavior of `WorksheetFunction` and `Application.<function>`.
-- Every mismatch is either fixed or recorded in `docs/excel-parity-backlog.md`.
-
-### 17.11 MCP tool tests
-
-- At least one integration test per tool: called through an MCP client, verifying results and `structuredContent` against a hidden instance (`python/tests/test_mcp_live.py`; `test_mcp.py` checks the tool definitions without one).
-- Regression: automatically compare the parameter schemas in `tools.json` with the implementation; description changes need review.
-- End to end: have Claude Code or GitHub Copilot complete given tasks by following SKILL.md (add a button with a Click event, write `Worksheet_Change`, port an Excel macro), then check the results by hand.
-
-### 17.12 The `.ycg` compatibility corpus (mandatory)
-
-- `tests/compat/ycg/<format version>/` keeps representative files saved by every release: one per feature (including charts, controls, panels, containers, layouts, KV, Decimal, RowLimit growth), plus scenario D's large file.
-- CI opens every old file every time → compares cell by cell and object by object with the expected JSON → saves as → reopens → compares again; any failure fails CI.
-- Simulated "future version chunks": non-critical ones are kept as is, critical ones open read-only.
-- When a new format version is released, files saved by it are added to the corpus.
-
-### 17.13 CI for third-party versions and the UI prototype
-
-- Version drift: stopped at CMake configure time and by `static_assert` (§3.2); the smoke process for upgrades is in §3.3.
-- UI prototype smoke test (`.github/workflows/build.yml`, windows-latest, WARP software rendering):
-  `ycgrid.exe --warp --frames 120 --width W --height H --report r.json --screenshot s.png` at wide (1920), medium (1150) and narrow (820) widths + the 100-million-row scenario; the report includes frame time p50 / p99, ribbon CPU per frame, the scaling stage of each ribbon group, and visible cell counts; screenshots only read back YCGrid's own back buffer.
-- Layout save/load: `--float-sheet 1 --new-container --dock-into-container --save-layout`, then reopen with `--load-layout` and compare screenshots.
-- Test scenario parameters: `--ribbon-tab N`, `--backstage`, `--collapsed`, `--top-row N`, `--expand-rows`, `--big-data`, `--float-sheet N`, `--new-container`.
-- Installation flow (manual or a dedicated runner): unzip into a path with non-ASCII characters and spaces → `install.cmd /silent` → open a `.ycg` with ShellExecute (verifying the association, startup handoff and single instance) → `uninstall.cmd /silent` → confirm nothing is left in HKCU.
-
-### 17.14 Tests for the ribbon, scroll bars and overlay objects
-
-- Ribbon: screenshot comparison (each tab × wide, medium, narrow); scaling breakpoint tests (`ribbon_stages` compared with an expected table); every control's command can be executed (enumerating the CommandRegistry).
-- Scroll bars: scripted input verifying "fixed initial range → grows only when arrow keys move outward → shrinks back when scrolling back", the drag tooltip, and an exact jump to the last row with 100 million rows.
-- Merged cells: text position unchanged after the anchor scrolls off screen (screenshot comparison).
-- Sparse DimIndex: property tests compared against a naive array.
-- Per-cell OnChange: trigger sources, order, `EnableEvents`, performance with 1 million registered cells.
-- Decimal / Int128: property tests with Python's `decimal` as the reference; digit-by-digit comparison of `[epoch]` formats.
-- ImPlot: zero heap allocations per frame in the steady state (counters); scenario E benchmarks.
-
----
-
-## 18. Coding conventions
-
-- C++20; MSVC flags `/W4 /permissive- /Zc:__cplusplus /utf-8` (§3.2); warnings are errors (`/WX`, `YC_WARNINGS_AS_ERRORS`). No clang-format or clang-tidy configuration is committed.
-- Naming: types and functions `PascalCase` (`Engine::SetPublishInterval`, `PythonBridge::FindPython`), variables and members `snake_case` (members of classes with a trailing `_`), constants `kPascalCase`, macros prefixed `YC_`.
-- Hot paths (per-cell loops, ingest, render): no exceptions, no allocations, no locks, no virtual calls; marked `noexcept`.
-- Error handling: `expected`-style returns off the hot paths; exceptions must not cross thread boundaries.
-- Strings are always UTF-8; convert to UTF-16 only at Win32 boundaries.
-- Namespaces: all C++ code lives under `namespace yc`, with sub-namespaces matching the modules: `yc::core`, `yc::model`, `yc::formula` (`yc::formula::fn` for the functions), `yc::engine`, `yc::io`, `yc::render`, `yc::ui` (`yc::ui::ribbon`, `yc::ui::dock`, `yc::ui::titlebar`...) and `yc::app` (`apps/ycgrid`, `src/app`). Exports of the C ABI (`sdk/`, P3) would use the `yc_` prefix and its types the `Yc` prefix.
-- Assertions: the standard `assert`; ImGui's `IM_ASSERT` goes to `yc_imgui_assert_failed()` (§3.2). The planned `YC_ASSERT` / `YC_VERIFY` were not added.
-- Measurement: `perf.stats`, `scripts\ui_sampler.py` and the benchmarks of §17.6; Tracy was not adopted.
-- Thread ownership (which thread may call which functions) is documented in header comments (e.g. `apps/ycgrid/python_bridge.h`); the planned README per module was not written.
-- Python client:
-  - Type annotations where they help (the object model's members mostly have none); no type checker (`mypy`) is run in the checks.
-  - The client is written by hand; nothing in `python/yc` is generated.
-  - Public object model members are always PascalCase.
-  - No connection at import time; connect on first use.
-- MCP tools: descriptions and parameter schemas are changed only in `mcp/tools.json`; output follows §13.12's output principles.
-- Third-party APIs: follow §3.2 "Impact of ImGui 1.92.8 / 1.93 on this project's code"; ImGui's internal APIs (`imgui_internal.h`, DockBuilder) are wrapped in `src/ui/dock/` where they build layouts, and used directly where the grid, ribbon, title bar, dialogs and `apps/ycgrid` need them; keep such uses few, since they change between ImGui versions.
-- `.cmd` scripts: follow §13.16's writing rules (UTF-8 + CRLF, `chcp 65001`, testing `!errorlevel!`).
-- Icons: only add names to the list in `tools/gen_icons.py` and regenerate `src/ui/icons/yc_icons.h`; never edit the header by hand.
-
----
-
-## 19. Milestones and acceptance gates
-
-> The milestones' contents are the original plan. Where a design was replaced, the ADRs record what was built instead: snapshots without epochs (ADR 0001), recalculation in waves without ranks (ADR 0002), live data through bound tables instead of the Topic table and the fast lane (ADR 0007), undo of the user's changes only (ADR 0013); the UI command ring, UiSnapshot, vsync publish mode, `tools/feed_sim`, `--verify-recalc` and `--epoch-stress` were not built (§2.8, §4.3–4.6, §7.7, §17.4).
-
-| Milestone | Contents | Gate (all must pass to count as done) |
-|---|---|---|
-| **M0 skeleton and UI prototype** (✅ done 2026-10-23) | submodules (imgui v1.93.0-docking, implot `851cdbd`), `deps.lock`, three version checks, `yc_imgui`; `build.cmd` / `package.cmd` / `install.cmd` / `uninstall.cmd`; the UI prototype ycgrid.exe: custom title bar, ribbon (Home / Insert / View, adaptive scaling, Backstage), grid area prototype (Excel scroll bars, merge areas, visible-area counters, sparse DimIndex, 100 million rows), floating sheets and containers, layout save/load, ImPlot charts (million-point downsampling), `.ycg` association and startup handoff; appendix files written into the repo | Passed: Release builds with zero warnings; 300-frame smoke test p99 6.6 ms, ribbon 0.05 ms per frame; version drift test (implot v1.0 is stopped, and indeed doesn't build); layout save/load round-trips identically; install → double-click to open → handoff → single instance → removal leaves nothing behind; portable Python 3.12.15 writes no registry. **Still to do**: CI actually green, the TSan core test framework (before M1) |
-| **M1 grid area** | Tile, Value, TileDir (growable top level), sparse DimIndex (B+tree); custom scrolling and the full Excel scroll bar behavior (§8.2); column and row headers; grid lines; selection and keyboard navigation (including Ctrl+arrows); value-only editing; TSV copy and paste; zoom; the name box; production versions of the custom title bar, tab bar and CommandRegistry | 1 million random values: continuous scrolling p99 ≤ 8 ms; exact positioning when scrolling to row 1,048,576; with RowLimit grown to 100 million rows (sparse) scrolling p99 still ≤ 8 ms and an exact jump to the last row; sparse DimIndex property tests pass; visible-area counters identical for 500 and 16.77 million cells; Windows 11 snap layouts and multi-monitor DPI tested on real machines |
-| **M2 engine and snapshots** | engine thread, Command queue, COW + epoch reclamation, publish interval and vsync mode, Topic conflation table, `tools/feed_sim`; UI command ring and UiSnapshot (§4.6); tile size benchmarked and decided | Scenario A market data part: UI p99 ≤ 8 ms, publish jitter ≤ ±5 ms, native Topic writes ≥ 20 million/s; vsync mode market data → screen p99 ≤ 2 frames; `--epoch-stress` clean under TSan |
-| **M3 formula core + file framework** | Lexer / Parser / compiler / VM, shared formulas, the first half of the P0 functions, error semantics, dependency index and ranks, incremental recalculation, cycle detection, calculation modes; the golden framework; **the Decimal value type and Int128** (§5.2a); **the `.ycg` compatibility framework** (header, chunk flags, integer-keyed msgpack, upgrade chain, `tests/compat/ycg/`) and saving / loading sheets, values, formulas and cached values | golden 100% (or differences recorded); 10,000 property test cases; Int128 / Decimal property tests (Python `decimal` as the reference); save and reopen identical cell by cell; the compatibility corpus mechanism works |
-| **M4 parallelism and scale** | parallel recalculation, early cutoff, volatiles, deferred dynamic references, the rest of the P0 functions, lookup caches, `--verify-recalc` | scenario A ≤ 20 ms per interval, B ≤ 60 ms; verify-recalc runs for 1 hour with zero differences |
-| **M5 formatting + the ribbon's Home tab** | style tables, font management, alignment, wrapping, overflow, borders, fills, the number format engine (including ROC years, **`[epoch]` and nanoseconds**), merging, row heights and column widths with automatic row height, hiding, freeze panes, the Format Cells dialog; the ribbon's Home tab completed and connected to the UiContext (§11.6); `.ycg` gains styles, merges, DIMS, freeze panes | format golden screenshot comparison; `TEXT()` golden; `1729658400.123456789` identical in all 19 digits after input, display, save/load and copy; ribbon screenshots and scaling breakpoint tests; scrolling 1 million formatted cells meets the SLO |
-| **M6 Python process integration** | YCP server and instance discovery; schemas and code generation; the `yc` client and the core of the Excel object model; §13.6 execution semantics; **project rules and load order (main.py → sheets → modules)**; **the Python environment (3.12 standalone + uv, `-E -s` isolation, automatic package detection and installation, upgrade and rollback)**; **per-cell OnChange**; the host (managed / attached, macros, events, UDFs, streams, OnTime / OnKey, dialogs); reloading; the fast lane (abi3); data feed processes; the Immediate console; core MCP tools; the first SKILL version | scenario C framework overhead ≤ 15 ms; fast lane ≥ 10 million/s; YCP ping p99 ≤ 200 µs; UI SLO unchanged while the host is crashed or paused in a debugger; user edit → OnChange starts ≤ 5 ms, and scenario A doesn't regress with 1 million registered OnChange cells; the system Python is unaffected on a clean computer; adding `import pandas` to `main.py` and saving → prompt → install → automatic reload; installation from `runtime\wheels` succeeds offline; `yc python upgrade 3.13` upgrade and rollback succeed |
-| **M7 the Excel editing experience** | the four modes, autocomplete, colored references, F4, the fill handle, Paste Special, Format Painter, undo / redo, Find and Replace, Go To, Name Manager, insert / delete with reference adjustment, tab operations, context menus, shortcuts, status bar statistics, IME; production versions of Backstage, the QAT and ScreenTips; **the command coverage check becomes mandatory** | shortcut and operation script tests all green; IME verified by hand; the command coverage check passes (and must pass at every later milestone) |
-| **M8 files, layouts and portable distribution** | the full `.ycg` (every chunk, the upgrade chain, atomic writes, locking, repair mode), background saving, AutoRecover, CSV (including CP950); the `LAYT`, `KVST`, `PANL` and `CONT` chunks (controls are saved in `SHET`, §15.5); portable folder distribution, `pack.cmd`, automatic fixes after moving, the trust prompt | scenario D open and save ≤ 1.5 s each; 24 hours of fuzzing without crashes; every feature round-trips identically cell by cell; the compatibility corpus passes completely and the future-version chunk tests pass; layouts (floating windows, containers, dock tree, view state) are fully restored after save/load, and land correctly after reopening with the second monitor unplugged; KV and control values identical after save/load; the original file survives a forced exit in the middle of saving; the zip from `pack.cmd` works with a double-click on another clean computer under a path with non-ASCII characters and spaces (including Python and installed packages) |
-| **M9 design mode and controls** | §12.9: the control framework, CommandButton + ComboBox, four Placements (including `ycFloatWindow`), the Properties window, View Code, the event contract, undo, persistence; the object model Shapes / OLEObjects / CommandButton / ComboBox; MCP control tools | Script tests: drag out a button and a combo box → View Code generates `_Click` / `_Change` → they run when operated; `ycFloatWindow` doesn't move when scrolling; scrolling still meets the SLO with 100 controls on screen; Excel's `OLEObjects.Add` can create both control types; positions, properties and current values identical after save/load |
-| **M10 charts** | §9: ChartObject, SeriesCache, min/max pyramids, the main chart types (line, column, scatter, area, pie, candlestick, combination + secondary axis), streams, chart windows, the object model, charts saved in the `SHET` chunk, the ribbon's chart tabs, MCP chart tools | Scenario E: UI p99 ≤ 8 ms, ≤ 0.3 ms per chart; zoom cost independent of point count; chart screenshot golden; identical after save/load |
-| **M11 UI object model, panels, floating windows and containers** | §10: the Window object model, custom panels (LinkedCell, OnAction, Rebuild), production floating worksheet windows, containers, named layouts, `Application.Containers` / `Layout`; KeyTips, RibbonX; the `yc init` and Alt+F11 templates, CLAUDE.md; the remaining MCP tools | Python changes view state in ≤ 1 frame; panel LinkedCells drop zero frames under scenario A; no scenario A regression with 3 floating windows + 2 containers; selecting a cell in a floating window allows editing in the main window's formula bar; IME works in floating windows; Alt+F11 in an empty folder generates the template and opens VS Code; an agent reading only CLAUDE.md / the skill can complete "add a ComboBox + Change event + chart + panel" |
-| **M12 data features** | conditional formats, data validation, AutoFilter, sorting, notes, hyperlinks, SUBTOTAL / AGGREGATE with filtering; the matching object model | scenario D sort / find ≤ 1 s without freezing the UI; conditional formats applied to 1 million cells meet scenario A's SLO |
-| **M13 the complete AI tool chain** | every MCP tool, the `yc` CLI, automatic generation of the skill and references (including ui-coverage), the macro porting process | every tool has integration tests; a real .xlsm (with buttons, combo boxes and events) goes through porting and passes the side-by-side comparison; a `yc init` project can be packaged with `pack.cmd` and distributed directly |
-| **M14 advanced** | dynamic arrays and spilling, LET / LAMBDA, P1 / P2 functions, =STREAM, trading extensions, P2 controls, sparklines, chart element selection, dynamic column growth | golden / integration tests pass for every item; no SLO regressions in any scenario |
-| **M15+ later** | the P3 items of §1.2, prioritized as needed | each gets its own sub-plan and Gate |
-
-Suggested parallelization:
-
-- M1 and M2 can run in parallel with different agents (grid area vs engine); after M2, M5 can run in parallel with M3 / M4.
-- M6 depends on M2 and M4 (YCP reads and writes can come first, UDFs wait for M4); the Python environment and project rules (§13.1, §13.15) don't depend on the engine and can be done during M2.
-- M7 can run in parallel with M6; M9 depends on M7 and M8; M10 depends on M2 and M4 (the SeriesCache uses the dependency graph); M11 depends on M6 and M9.
-- M13 can continue after M6, adding the matching tools and command coverage as each UI feature is completed.
-
----
-
-## 20. Risks and mitigations
-
-| Risk | Impact | Mitigation |
-|---|---|---|
-| ImGui text uses grayscale anti-aliasing and looks different from Excel's ClearType | medium | tune FreeType hinting; P3 adds a DirectWrite rasterizing loader |
-| Inline IME composition is complex | medium | position the system composition window at the cell first; inline composition in P2 |
-| Details of Excel semantics (General format, floating point corrections, date parsing, collation) | high | golden tests + `docs/excel-parity-backlog.md` |
-| Python UDF bottlenecks (GIL, cross-process transfer) | high | vectorized batches, budgets and async, optional free-threading; rewrite as formulas when necessary |
-| Whole-column references blowing up dependencies | medium | column band / row band indexes + per-tile batch deduplication |
-| Doing dynamic arrays late forces refactoring | medium | done with per-sheet spill ranges (ADR 0003) |
-| Snapshot lifetime bugs (use-after-free) | high | `shared_ptr` copy-on-write snapshots instead of epoch reclamation (ADR 0001); hard rule 3 |
-| ImGui 1.92's font API is still evolving | low / medium | pinned versions; upgrades go through an ADR and rerun the screenshot comparisons |
-| Moving existing sheets into YCGrid | medium | `.xlsx` / `.xlsm` open (values, formulas, formatting; ADR 0004); Excel's XML Spreadsheet clipboard format (§15.3) |
-| Licenses of test tools | low | check before adopting, otherwise build our own |
-| Cross-process latency slows Excel-style cell-by-cell loops | medium | tile cache + write buffer + sync point rules (§13.6); the skill teaches AI to use arrays |
-| Differences in Excel semantics (default properties, ByRef, Range variables moving with inserts, event order) | medium | fixed mapping tables, side-by-side comparison (§17.10), `docs/excel-parity-backlog.md` |
-| AI inventing APIs that don't exist | medium | `yc_api_lookup`, type stubs, explicit `E_UNSUPPORTED` errors |
-| AI tools triggering real orders | high | tool annotations, the skill's safety rules, the safety layer's read-only mode, no MCP registration on production trading machines |
-| Version mismatch between the host and ycgrid.exe | low | the host runs the `yc` package found next to the ycgrid.exe that starts it; `hello` reports `app_version` |
-| The portable Python breaking on another computer (absolute paths, missing VC++ runtime) | medium | a self-contained distribution, relative paths, static CRT or bundled DLLs; tested on a clean machine for the M8 Gate |
-| Interrupted saves corrupting files | high | atomic writes (temporary file + `MoveFileExW`), a crc per chunk, repair mode, optional `.bak` |
-| A folder from someone else containing malicious Python code | medium | the trust prompt; run without Python when not enabled (§13.15) |
-| ImPlot can't keep up with ImGui's breaking changes | high | submodules pinned to commits, three version checks; ImGui isn't upgraded while ImPlot lags behind; temporarily fork ImPlot if necessary (§3.3) |
-| ImGui 1.93's stroke semantics change (`AddLine` without the half-pixel offset, inner strokes for closed shapes) | medium | grid lines and borders use integer-pixel `AddRectFilled`; diagonal borders and custom icons adjusted to the new semantics; screenshot comparison |
-| DockBuilder is an ImGui internal API | medium | all wrapped in `yc::ui::dock`; layout save/load tests run on upgrades |
-| IME, focus, DPI and snap layout compatibility with multi-viewport | medium | every viewport's HWND gets the same IME and cursor handling; tested for the M11 Gate |
-| The custom title bar with Windows 11 snap layouts, DPI and multiple monitors | medium | only standard NCHITTEST codes (including `HTMAXBUTTON`); tested for the M1 Gate |
-| Format evolution making old files unopenable | high | §15's upgrade chain + compatibility corpus CI (hard rule 21); projects can ship their own ycgrid.exe |
-| ImPlot internal state and memory with many charts | low / medium | draw only visible charts; recycle unused plot state by id; measured in scenario E |
-| Automatic installation pulling in malicious or incompatible packages | medium | "ask" by default; the trust prompt; `index_url` pointing to an internal mirror; `never` on production machines; versions locked in `requirements.lock` |
-| Changes in uv or python-build-standalone versions | low | versions pinned in deps.lock; fixed versions downloaded at packaging time; `--no-registry` to avoid affecting the system |
-| Encoding and line-ending pitfalls in cmd scripts | low | §13.16's writing rules; `.gitattributes`; real runs in CI |
-| Memory after dynamic row growth | medium | sparse DimIndex, growable TileDir; the `max_rows` limit; estimates still to be written |
-| Confusion from Decimal behaving differently from Excel's 15 digits | low | documented in §5.2a and `docs/settings.md`; the `excel_15_digit_input` option; a notice when copying to Excel |
-
----
-
-## 21. Open questions (this document's defaults in parentheses; change them before handing off to an agent if different)
-
-1. **Platform**: (Windows 10 1903 or later / 11 x64 only. Core modules keep away from ImGui and use Win32 only behind narrow calls, see hard rule 8.)
-2. **Market data sources and deployment**: (market data is received by Python data feed processes and written through bound tables in shared memory (ADR 0007) or topics; Python and ycgrid.exe are on the same computer. Remote Python and external C++ programs writing shared memory directly are P3.)
-3. **Python version**: (**3.12**, currently pinned to 3.12.15; portable, writes no registry; a newer version is downloaded with `python -m yc python upgrade` and switched by hand, §13.15.)
-4. **Free-threaded**: (to be evaluated after moving to 3.14.)
-5. **One instance per folder**: (yes, can be turned off.)
-6. **Appearance baseline**: Excel version and default font. (Microsoft 365; please supply real screenshots and an Excel workbook with all kinds of formatting, for calibrating the ribbon, scroll bars, grid area, chart colors and golden tests.)
-7. **Excel file compatibility**: (decided by [ADR 0004](adr/0004-xlsx-import-export.md): `.xlsx` / `.xlsm` open and a copy saves as `.xlsx`; `.xls` is not read; the clipboard and CSV also work.)
-8. **Broker DDE quote compatibility**: (not doing it; P3 if needed.)
-9. **Trading extensions** (change flashes, live status bar): (P2, can be turned off.)
-10. **Licensing**: will the product be distributed externally? (Internal use. For external distribution, review the licenses of Fluent icons, FreeType, ImGui and ImPlot, and the use of Excel type library names.)
-11. **C++ standard and compiler**: (C++20; VS 2026 / MSVC 14.5x.)
-12. **Multiple workbooks**: (done: each workbook opens in a window of its own, a ycgrid.exe each (`Workbooks.Open`, `wb.open_window`), and Python's `Workbooks` reaches the others through their instance descriptors; formulas can refer to other workbooks, whose cached values are saved in the `EXTL` chunk (Data > Edit Links).)
-13. **AI tool permissions**: (allowed on development machines; production machines don't register MCP and can start in the safety layer's read-only mode.)
-14. **Source of Excel names**: (the Excel type library and Microsoft's documentation, written by hand into `python/yc/constants.py`; values in doubt are measured in Excel.)
-15. **UserForms**: (done: `yc.forms`, dialogs with MSForms-style controls written in Python.)
-16. **Workbook extension and association**: (`.ycg`; the association is registered under HKCU only when `install.cmd` runs; double-clicking prefers the ycgrid.exe in the project folder.)
-17. **Trust prompt**: (Excel's macro security: Message Bar with Enable Content, Trusted Locations and Documents, Application.AutomationSecurity for scripts; §13.15 (e).)
-18. **Python import name `yc`**: (`yc` by default, with the distribution named `ycgrid`; if it clashes with another package, use `ycgrid` as the import name instead.)
-19. **Row limit**: (1,048,576 by default, growing on demand up to `max_rows` = 2,147,483,647; dynamic column growth is P2.)
-20. **Number input with more than 15 digits**: (stored as Decimal, unlike Excel; `excel_15_digit_input = true` restores Excel's behavior.)
-21. **RibbonX ribbon customization**: (done: a customUI.xml subset in the project folder, §11.9.)
-22. **Default for automatic package installation**: (`ask`; `never` recommended on production machines.)
-23. **Publish mode**: (only the publish interval was built, 100 ms by default; the `vsync` mode of §2.8 was not.)
-
----
-
-## 22. References
-
-- Dear ImGui: https://github.com/ocornut/imgui (Breaking Changes in the v1.93.0 release notes; 1.92 dynamic fonts and texture updates: issue #8465; `docs/FONTS.md`)
-- ImPlot: https://github.com/epezent/implot (v1.0 release notes: ImPlotSpec, PlotBubbles, PlotPolygon; the 1.92.8 / 1.93 compatibility fixes on master 9751e23, 47c994a, 7eeb916, 09e2ba7)
-- Fluent UI System Icons: https://github.com/microsoft/fluentui-system-icons
-- uv (Python installation and package management): https://docs.astral.sh/uv/ ; `uv python install --no-registry`
-- Windows file associations (HKCU\Software\Classes, ProgID, UserChoice): https://learn.microsoft.com/windows/win32/shell/fa-intro
-- Windows 11 snap layouts and custom title bars (HTMAXBUTTON): https://learn.microsoft.com/windows/apps/desktop/modernize/apply-snap-layout-menu
-- nanobind free-threaded: https://nanobind.readthedocs.io/en/latest/free_threaded.html
-- PEP 703 (making the GIL optional), PEP 779 (criteria for official free-threaded support): https://peps.python.org/pep-0779/
-- What's new in Python 3.14: https://docs.python.org/3/whatsnew/3.14.html
-- Free-threading compatibility tracking: https://py-free-threading.github.io
-- ECMA-376 Office Open XML (only as a reference for Excel's behavior: the built-in number format table, column width conversion, border line styles; YCGrid's xlsx import and export follow it, ADR 0004)
-- Hans Boehm, "Can Seqlocks Get Along With Programming Language Memory Models?" (seqlocks and the C++ memory model)
-- Microsoft Learn: Excel's recalculation and multithreaded recalculation (calculation chain, volatile functions)
-- LibreOffice Calc: the design of formula groups and threaded calculation (a reference for vectorizing shared formula groups)
-- Model Context Protocol (tools, annotations): https://modelcontextprotocol.io
-- Agent Skills specification (the SKILL.md format): https://agentskills.io/specification
-- VS Code MCP configuration reference: https://code.visualstudio.com/docs/copilot/reference/mcp-configuration
-- Claude Code skills: https://code.claude.com/docs/en/skills
-- Excel object model reference (Microsoft Learn): https://learn.microsoft.com/en-us/office/excel/api/overview/excel
-- xlwings (an existing design for driving Excel from Python, useful for API trade-offs): https://www.xlwings.org
-- python-build-standalone (self-contained, portable CPython distributions): https://github.com/astral-sh/python-build-standalone
-- Pyright `__builtins__.pyi` (declaring extra built-in names): https://github.com/microsoft/pyright/blob/main/docs/builtins.md
----
-
-## Appendix files
-
-v1.1 embedded the full text of the files below in the plan and wrote them into the repo with an extraction script; from 2.0 the files in the repo are authoritative (hard rule 13), and this document only references them.
-
-| File | Contents | Maintenance |
-|---|---|---|
-| `skill/ycgrid-python/references/object-model.md` | Python object model reference (Excel-compatible, including [YC] extensions and the v1 scope) | hand-written, checked against `python/yc` (the planned `schema/om.yaml` was not built) |
-| `skill/ycgrid-python/references/events-and-controls.md` | event catalog and trigger matrix, per-cell OnChange, controls and design mode (events-and-buttons.md in v1.1) | hand-written; kept consistent with §12.9, §13.7, §13.7a |
-| `skill/ycgrid-python/references/excel-migration.md` | Excel → Python mappings, performance rewrites, porting examples, pitfall list | hand-written |
-| `mcp/tools.json` | MCP tool definitions (the only source) | change tools only in this file, then run `python mcp/gen_tools_doc.py` |
-| `skill/ycgrid-python/SKILL.md` | the main skill file for AI in VS Code | hand-written; kept consistent with the files above |
-| `mcp/gen_tools_doc.py` | generates `references/mcp-tools.md` from `mcp/tools.json` | — |
-| `skill/ycgrid-python/references/mcp-tools.md` | MCP tool reference | generated, never edited by hand |
-| `third_party/README.md` | third-party version matrix, why ImPlot is pinned to master and the errors measured, upgrade process | updated on upgrades |
-
-"§" inside the appendix files refers to that file's own sections, not this document's.

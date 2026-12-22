@@ -20,8 +20,7 @@ and AI agents. Contributors without write access fork the repository first and o
 - force pushes are refused, and neither branch can be deleted.
 
 No approval is required, since the project has a single maintainer for now. Administrators *can* push past the
-protection, but nobody does: a direct push skips the CI run on GitHub's English Windows, which has caught failures
-that this Chinese-Windows machine never shows.
+protection, but nobody does: a direct push skips the CI run on GitHub's English Windows.
 
 The repository is public. History is never rewritten on `main` or `dev`. That means:
 
@@ -54,9 +53,7 @@ The local branch `old-dev-private` holds the history from before the repository 
    Each commit is one fix or one feature with its test. Keep a pull request to one topic. A round of related fixes
    (one testing session) is one topic.
 
-3. Run the tests of what you touched while you work. Before the pull request, run `scripts\check_all.cmd` (or
-   `/quick`). An AI agent runs `check_all` only when the person it works for asks for it, and says in the pull
-   request which checks it ran.
+3. Run the tests of what you touched while you work. Before the pull request, run `scripts\check_all.cmd /quick`. Say in the pull request which checks ran.
 
 ## Opening the pull request
 
@@ -103,8 +100,7 @@ an open pull request.
 
   Don't squash: a squashed round of fixes loses which test belongs to which fix.
 - Delete the merged branch on GitHub, and check that it is gone: `origin` holds only `main` and `dev`. `--delete-branch`
-  skips the remote branch without an error when the working folder has local changes, and eight merged branches were
-  left behind that way. After every merge:
+  skips the remote branch without an error when the working folder has local changes. After every merge:
 
   ```bat
   git push origin --delete <branch>

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# engine-side libraries (no ImGui dependency; dependency direction core <- model <- formula <- engine, PLAN §16)
+# engine-side libraries (no ImGui dependency; dependency direction core <- model <- formula <- engine)
 
 add_library(yc_core STATIC
   core/int128.cpp

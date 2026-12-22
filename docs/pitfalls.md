@@ -1,0 +1,170 @@
+# Pitfalls by area
+
+Mistakes that crash YCGrid, lose data, freeze it or give wrong values, and that are easy to make again. Read the
+section of the area you change; skip the rest. A rule here is one or two lines without its story (git has it), and the
+file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. Rules a pattern can catch live in
+`scripts/check_lessons.py` (`--list`) instead.
+
+## Speed and size (most freezes)
+
+- Never walk a rectangle cell by cell: whole columns and the whole sheet are 17 billion cells. Walk the tiles that hold
+  something (`ForEachCellInTiles`), and clamp an end marker (`0xFFFFFFFF`, `kRowEnd`) to the sheet before any loop.
+- Never run an operation once per row, per area or per filtered run when many are possible: shift, mark and calculate
+  once for all of them (`DeleteRowRuns`, `InsertRowsAt`, `deferred_marks_`, `FillLinesInBulk`).
+- Collect, then sort and `unique`; no `find` before every `push_back`. A time that grows with the square is a freeze.
+- Formats of whole rows and columns are line styles (`row_styles`, `col_styles`), not one style a cell.
+- A cap that gives up silently is a wrong answer. Remove it by walking what holds data, or refuse with the reason
+  (`BlockReason::TooLarge`) before the first change. An operation that copies, clears and writes back must know that
+  the copy worked: `Copy` returns nothing past `kMaxCopyCells`.
+- `Sheet::used` is a grow-only estimate, a bound for a walk; what a person sees comes from `UsedArea`. A write grows it
+  by the cells written, never by the rectangle asked for.
+- What runs every frame stays linear and small: draw only what is on screen, keep statistics across snapshots
+  (`KeepStatsFrom`), thin a chart to its pixels (`LinePixels`, `PointPixels`), drop collinear points of a filled polygon.
+- A change on one sheet rebuilds that sheet's dependencies (`RebuildForSheet`), not the workbook's (`RebuildAll`); a
+  change that writes no value (hiding, a width) goes through `MarkRowsColsChanged`, never `MarkChanged`.
+- Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`). Undo is
+  bounded by the cells it holds (`undo_cell_budget`); what an entry keeps beside its version is shared.
+- Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns, and
+  with a value in XFD1048576 (`scripts/scale_sweep.py`).
+
+## Threads and the UI frame
+
+- A key or click never waits in the frame for the engine: post the work and take the result on a later frame
+  (`DeferWhileEngineBusy`, `ApplyPendingCopy`); an entry handed over keeps what its key does next, for a refusal.
+- `Engine::Call` returns before its snapshot is published: code off the UI thread `Sync`s before reading `Current()`,
+  and a request that reads what cells show calls `SettleForRead()` first.
+- Work over a large file or dataset, a call into another process and anything per cell that is slow run on their own
+  thread or in slices a frame, with something on screen saying so.
+- A `std::thread` member is assigned and joined by one thread only; a thread's id is set before it starts working.
+- A click action or an `on_click` handler in Python runs beside live loops: one lock around what both change.
+- `formula::NeedCell` isn't a `std::exception`: code that evaluates outside the calculation loop catches it by name.
+
+## The document: undo, structure, references
+
+- Everything a command changes goes into its one Undo step: no second `Post` beside `PostUser`, and changes made
+  through `.mut()` are noted (`NoteTouched`). Undo only the step your own action made (`StepsMade`).
+- A command made of several writes asks for all of them (protection, arrays, tables, PivotTables, the sheet's edge)
+  before the first change. Do the check in the Document, where every path meets.
+- What the Document keeps beside the workbook about its cells (spills, blocked anchors, circular references, pending
+  cells) is restored by Undo / Redo, made for a copied sheet, and moved by inserted rows. Empty the pending set only
+  through `ClearPending`.
+- Every text that names cells is walked through `model/ref_texts.h`; every kept rectangle or cell gets its slot in
+  `test_ref_registry.cpp`; every model field its line in `schema/model_fields.yaml`.
+- Walks that move references ask `RefSpec::HasCells`, never `!bad`. A reference pushed past the sheet is #REF!, the same
+  for a cell's formula, a rule and a name.
+- A formula is what its text reads back as: what the writer produces, the parser must read to the same formula.
+- Conditional formatting, validation and names are relative to a base cell: re-base their text when it changes.
+- A copy-on-write table is read and changed in separate statements; a unit test holds a snapshot to catch the mistake.
+- Two arrays, tables, merged areas or reports never share a cell: each new way to write cells asks `TableCantHold`,
+  `SpillBlocked`, the array and PivotTable refusals.
+- Values an array spilled are not typed values: leave them out of copies back, fills and saves.
+- A filter hides rows from a person's command: clear, copy, delete, fill and formats act on the rows shown
+  (`FilterShownRuns`, `FilterVisibleCells`), for the sheet's filter and each table's. The rows a filter hid are shown
+  when it goes.
+- A merged cell is one thing: a command that takes "one cell" accepts it (`SelRectOrCell`, `_one_cell`), one that cuts it
+  refuses or unmerges.
+- Grouped sheets get every edit made on the active one (`GroupTargets`).
+- Rows and columns, one area and several, one cell and more than 100,000 (a path of its own) are separate code paths: a
+  fix to one is looked for in the others.
+
+## Calculation and formulas
+
+- `excel_measured_formulas.inc`, `excel_measured_formats.inc` and the other measured tables are never edited to fit the
+  code. Run the key replay and every doc_fuzz corpus after a change to cycles, arrays or spills.
+- A circular reference keeps the values shown and is found by what a calculation reads; an array is one formula with
+  many values. Bound the work per calculation, not per cell or per call.
+- A volatile or dynamic read (OFFSET, INDIRECT, a name) records its dependencies when calculated.
+- Compare numbers at 15 digits (`Compare15`), text without case through `FoldCase`; wildcards step by UTF-8 character.
+- Statistics and lookups pass on an error in their range; keeping only numeric cells hides a missing price.
+- Clamp a number before it becomes an index or a count (1E+300, NaN, negative), and check it is finite before
+  formatting it or searching its text.
+- Guard recursion by the stack left (`core::StackLeft`), not by a count of levels; walk chains of operators in a loop.
+- A function that returns part of a reference keeps it a reference (`EV::refs`, `FuncInfo::ref_mode`).
+
+## Files
+
+- A reader never trusts a size or offset from the file: cap allocations, do offsets in 64 bits, check products for
+  overflow, and turn every failure into a message (`OpenWorkbook`'s `try`).
+- `.ycg`: a map's entry count includes every key written, always; a stored value keeps its meaning forever.
+- An importer writes with `kSrcFile`: values and formulas come back as saved, no format inference, no table growth, and
+  text that looks like a formula in a CSV stays text.
+- Writers walk `UsedArea`. Save through a temporary file and raise when it fails: a save that wrote nothing must never
+  look done, from the UI or from Python.
+- A recording reaches the disk as it runs (header at once, data every second).
+
+## ImGui and dialogs
+
+- Dialogs go through `BeginModal` / `BeginDialog` / `BeginDlg`: Enter is OK, Escape and the close box are Cancel, only the
+  top one takes them. One that stays open beside the sheet closes on Escape too.
+- A popup held open by a flag ends when ImGui closes it. Call `OpenPopup` / `BeginPopupEx` from the same place, and push
+  the UI font for a popup opened over the zoomed sheet.
+- A window that appears on a click uses `NoFocusOnAppearing`; a hint over the cells takes no input.
+- Something sized by its own width shrinks frame after frame; a dialog keeps one width, and one height when its
+  contents change. `ui.state()` names `shrinking_windows` and `clipped_windows`.
+- `SetKeyboardFocusHere` works a frame later; the cell editor activates its box on the frame it opens. Test keys one
+  frame apart, as a fast typist sends them.
+- Key global state by `ImHashStr`, not by `GetID` of the current window; use `GetCurrentWindowRead` outside a Begin.
+- Combo boxes go through `ui::Combo` / `ui::BeginCombo`. Model colors are ARGB, the draw list's ABGR (`Col32`).
+- `AddRect` / `AddPolyline` take thickness before flags here. ImGui's pixel size is a line height, not an em.
+- `std::clamp` keeps NaN and is undefined with lo > hi: check `isfinite`, floor the upper bound.
+- A shortcut is handled in one place; a grid key checks every modifier. A new menu opened by a key gets its letters.
+- A state that takes over keys or clicks (editing, pointing, pen, KeyTips, read-only mode) must have a way out: Escape.
+- Shorten text with `core::Utf8Prefix`, never `substr`; no `##` inside `TR` text.
+- A hidden instance opens no window, sound, browser or program on the desktop (`OpenOnDesktop`).
+
+## Charts
+
+- Rebuilding a series keeps the user's formats (`KeepSeriesFormat`). Texts that refer to cells go through
+  `ForEachChartRefText`. New enum values are appended.
+- Hold an `engine::PaletteScope` around every drawing of a chart.
+
+## The bridge and Python
+
+- A request reads its parameters through `Need`, lists through `MVList`, and answers bad input with an error, never a
+  crash (`scripts/request_fuzz.py`). Bound sizes, formats and indices in C++ as well as in Python.
+- A failed request raises; False is only for a deliberate Cancel. No message box opens during one.
+- Many cells or areas are one request (`_shown_areas`, `_set`); a whole range is sent, never its first cell only.
+- An object refuses a member it doesn't have (`yc/_guard.py`): an ignored assignment is a silent bug.
+- Collections and active objects work as recorded macros use them: callable collections, arguments by position, R1C1
+  text, `Range(Selection, ...)`.
+- A property read back and written again changes nothing (`tests.test_object_sweep`). A range whose cells differ
+  reads `None`.
+- A new window is known by the process id it was started with; any other window can close at any moment.
+- What a user's code sees in the host, a feed process and a test is the same path (`yc.env.add_project_paths`).
+
+## C++
+
+- Evaluate the widget first, then build the lambda: arguments have no set order. `cond ? *list : vector{}` copies.
+- A `string_view` never outlives its string; a view is never made from a temporary.
+- Read JSON from outside with `find` / `value`, never `operator[]`. `near` and `far` are macros.
+
+## Tests
+
+- Each test makes its own state: new sheet or workbook, no popup or edit left, the mouse parked (`m:2,2`). One that
+  passes alone and fails in its class has met another's state: fix the dependency.
+- Find controls by id (`ui.items`) and cells by `ui.cell_rect`, never by pixels. `ui.items` shows only what a person can
+  see: when it is wrong, fix the recorder.
+- GitHub's runners are English, developers' machines may not be: run unit tests with `YCGRID_LANG=en` and `zh-TW`.
+- Timed checks run alone, and a time limit in a unit test goes through `Limit()`.
+- `Workbooks.Add()` opens another YCGrid that the connection follows: use a hidden instance of its own.
+- A screen, a dialog or a button is tried the way a person uses it, by mouse and keyboard, a failure and a double-click
+  included.
+
+## Asking Excel
+
+Only for a P0 / P1 question where the right value is in doubt (a common function's result, what a sort or paste keeps).
+
+- Start an Excel of the script's own (`New-Object -ComObject Excel.Application`, or comtypes), hidden, with a time limit
+  and 6 GB; close it by the process id of its own `Hwnd`. Never attach to the person's Excel or use the clipboard.
+- Call in the en-US locale (LCID 0x409): with LCID 0 a localized Excel reads and writes its own format codes.
+- Use a fresh sheet per case: the used range, row heights and last settings (Text to Columns, Find) carry over. Read back
+  what the probe wrote. A surprising result is measured again in a new Excel before it is believed.
+- Test `$null -ne $o`, never `$o -ne $null`, on a Range. Read blocks, not cells.
+
+## Build and tools
+
+- Build only through `scripts\build.cmd`: another code page loses header dependencies and gives garbage crashes.
+- `LNK1318` on ycgrid.exe: delete `build\msvc-release\apps\ycgrid\ycgrid.pdb`. Staging fails while a hidden
+  `ycgrid.exe` you left runs.
+- Keep source files' CRLF; patch scripts read and write bytes as UTF-8. No backslashes through a Bash heredoc.
+- In a `.cmd`, `for /f` with a quoted path and quoted arguments fails: leave the path unquoted.

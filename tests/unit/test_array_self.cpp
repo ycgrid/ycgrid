@@ -272,7 +272,7 @@ TEST_CASE("A formula reading an array's value outside a cycle the array reads is
   CHECK(t.N("D4") == 14);
 }
 
-// (hidden from the default run, [.]: an open difference, docs/random-findings.csv; its FAILED line in every build's
+// (hidden from the default run, [.]: an open difference; its FAILED line in every build's
 // output read as a failed build. Run it by name)
 TEST_CASE("A formula reading an array's value that reads no cycle is calculated, though the array is in one (key_diff seed 11001)", "[.][!mayfail]") {
   // {=A1:A4*2} in D1:D4, B6 =SUM(D:D), A1 =SUM(B:B) (A1 -> B6 -> D1 -> A1 is a cycle), then =D4 typed in B1, which A1

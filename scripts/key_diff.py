@@ -10,7 +10,7 @@ Each case is a sheet set up in a state (SHEETS) and a sequence of operations (OP
 Enter, Tab or Ctrl+Enter, a formula made by pointing with the arrows). After every operation both sides record the
 formulas and values of A1:J16, the selection, the active cell, which rows and columns are hidden and the bold cells, so
 `compare` names the first operation that differs. Excel gets its keys posted to its sheet window (EXCEL7) with the
-modifiers in the shared keyboard state, as AGENTS.md describes; no operation copies, cuts or pastes, since Windows'
+modifiers in the shared keyboard state, as docs/pitfalls.md describes; no operation copies, cuts or pastes, since Windows'
 clipboard is the user's. A sequence is drawn from the seed and the case's number only, so `--only N` repeats one case
 on either side, and `--keys "op,op"` runs operations given by name over each sheet (`--sheets a,b`) instead.
 

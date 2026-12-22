@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// trading_ui.cpp - [YC] trading screens (ROADMAP phase 3): change flashes of bound columns, click actions on cell ranges
+// trading_ui.cpp - [YC] trading screens: change flashes of bound columns, click actions on cell ranges
 // (click-to-trade), Application.OnKey hotkeys, the cell context Python reads in handlers, and alert rules
 #include "app_state.h"
 #include "core/i18n.h"

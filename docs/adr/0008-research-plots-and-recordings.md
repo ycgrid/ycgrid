@@ -1,7 +1,7 @@
 # ADR 0008: Research plots outside the workbook, and recordings that own their tables
 
 - Status: accepted
-- Related: [ROADMAP.md](../ROADMAP.md) Phase 4, [ADR 0007](0007-data-binding-over-shared-memory.md),
+- Related: [ADR 0007](0007-data-binding-over-shared-memory.md),
   `apps/ycgrid/figures_ui.cpp`, `apps/ycgrid/replay.cpp`, `engine/tape.h`, `python/yc/plot.py`, `python/yc/replay.py`
 
 ## Context

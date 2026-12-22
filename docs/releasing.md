@@ -75,42 +75,6 @@ It starts, under its first line, with which file to download, since most people 
 > only for developers who want YCGrid to run their code in a Python environment of their own (venv or conda).
 ```
 
-## 4. PyPI (not used for now)
-
-Releases are published on GitHub only: people with their own Python download the wheel from the release page and
-`pip install` that file. Uploading it to PyPI as well would let them run `pip install ycgrid`, but a version on
-PyPI is final: it can be deleted, never replaced, its number can't be used again, and mirrors may keep a copy. This
-section is kept for the day the project decides to publish there; until then, don't upload anything.
-
-When it does:
-
-- Upload only the wheel, never a source distribution (sdist). The wheel's `win_amd64` tag keeps pip on macOS, Linux
-  and Windows ARM from installing it ("No matching distribution found"); with an sdist on PyPI, pip there would install
-  `yc` from it and fail only when YCGrid is started.
-- Change the README's "Install with pip" section to `pip install ycgrid`, and say there that YCGrid runs only on
-  64-bit Windows 10 and 11.
-
-The first time:
-
-1. Create an account on [pypi.org](https://pypi.org) with two-factor authentication, and an API token (Account
-   settings → API tokens, scope "Entire account" for the first upload).
-2. Check and upload the wheel. uv runs twine without installing anything into a Python of yours:
-
-   ```bat
-   set UV_CACHE_DIR=%TEMP%\yc_uv_cache
-   dist_release\runtime\uv.exe tool run --python dist_release\runtime\python\python.exe --from twine twine check --strict build\wheel\ycgrid-<version>-py3-none-win_amd64.whl
-   dist_release\runtime\uv.exe tool run --python dist_release\runtime\python\python.exe --from twine twine upload build\wheel\ycgrid-<version>-py3-none-win_amd64.whl
-   ```
-
-   twine asks for the user name `__token__` and the token as the password. The first upload registers the name
-   `ycgrid`.
-3. Replace the account-wide token with one scoped to the `ycgrid` project, or set up
-   [trusted publishing](https://docs.pypi.org/trusted-publishers/) for this repository's build workflow so no token is
-   kept at all.
-
-Every later release: step 2 with the project token. PyPI never accepts the same version twice: a broken upload is
-fixed by a new version, not by replacing the file.
-
 ## Code signing
 
 `ycgrid.exe`, `install.cmd` and the zip are not signed. Windows SmartScreen may warn the first time a downloaded
@@ -118,21 +82,3 @@ fixed by a new version, not by replacing the file.
 the warning, sign `ycgrid.exe` with a code-signing certificate in `package.cmd` before it is zipped and in the wheel;
 open-source projects can get one at no cost (SignPath's program for open-source projects signs builds made by a CI
 workflow such as `build.yml`).
-
-## Going public (once)
-
-What GitHub needs when the repository is made public, or when it moves to a new repository:
-
-- [ ] A new repository starts from the current tree as its first commit: run `check_boundary.py --history` on it
-      before the first push.
-- [ ] Settings → General: visibility **Public**; a description and a homepage (the README or a site); a social
-      preview image (Settings → General → Social preview), for example `docs/images/en/quote-board.png`.
-- [ ] Settings → Branches: protect `main` and `dev` (pull requests only, the `checks` workflow must pass, no force
-      pushes). Free accounts get branch protection only on public repositories.
-- [ ] Settings → Code security: turn on **Private vulnerability reporting**; [SECURITY.md](../SECURITY.md) and the
-      issue form's "Report a security problem" link rely on it. Turn on Dependabot alerts; `.github/dependabot.yml`
-      keeps the workflows' actions current.
-- [ ] Settings → General → Features: Discussions, if questions should not go to issues.
-- [ ] Actions: run the build workflow once by hand and check that it passes.
-- [ ] The copyright holder in [NOTICE](../NOTICE) and `apps/ycgrid/resources.rc.in` is the name the project wants
-      on record.

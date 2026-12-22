@@ -1410,7 +1410,7 @@ class Document : public formula::SheetResolver {
   static bool CheckParameterValue(const model::ParameterDef& def, const Value& v, std::string* error);
   void AddAudit(model::AuditEntry e);
   void SetSafetySettings(const model::SafetySettings& s);
-  // [YC] the former Notebook window's code cells, kept with the workbook (ADR 0010 / 0011)
+  // [YC] the former Notebook window's code cells, kept with the workbook (ADR 0011)
   void SetNotebook(std::vector<std::string> cells) {
     if (*wb_.notebook == cells) return;
     wb_.notebook.mut() = std::move(cells);

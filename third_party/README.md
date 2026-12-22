@@ -21,15 +21,6 @@ ImPlot v1.0 (2026-04-05) is only compatible up to about ImGui 1.92.7. ImGui made
 | 1.93: `AddLine()` dropped the half-pixel offset, closed shapes are stroked inside, `ImDrawListFlags` merged into `ImDrawFlags`, `ImDrawFlags_RoundCorners*` renamed | compile error + lines move | 47c994a, 7eeb916 |
 | 1.93: `ImGuiTextFilter::Draw()` lost its `width` parameter | compile error | 09e2ba7 |
 
-Verified (2026-10-23): switching implot to `v1.0` and forcing a build with `-DYC_ALLOW_DEP_DRIFT=ON` gives these errors, confirming the table:
-
-```
-implot_items.cpp(161): error C2065: 'ImDrawListFlags_AntiAliasedLines': undeclared identifier
-implot_items.cpp(162): error C2065: 'ImDrawListFlags_AntiAliasedLinesUseTex': undeclared identifier
-implot.cpp(3175):      error C2065: 'ImDrawFlags_RoundCornersAll': undeclared identifier
-implot.cpp(5082):      error C2660: 'ImGuiTextFilter::Draw': function does not take 2 arguments
-yc_imgui_check.cpp(20): error C2338: static assertion failed: 'the implot version doesn't match third_party/deps.lock'
-```
 
 Our own code must follow the post-1.92.8 signature too: `AddRect(p_min, p_max, col, rounding, thickness, flags)`.
 
@@ -64,5 +55,5 @@ scripts\build.cmd
 4. Update `ref`, `commit`, `version` and `version_num` in `deps.lock`.
 5. `scripts\build.cmd`: must build with zero warnings under `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`.
 6. Smoke test: `ycgrid.exe --frames 300 --report r.json --screenshot s.png`, and check the ImPlot / ImGui demos by eye.
-7. Screenshot comparison and no regression in the performance benchmarks (PLAN §17).
+7. Screenshot comparison and no regression in the performance benchmarks.
 8. Commit `git add third_party/imgui third_party/implot third_party/deps.lock` together.

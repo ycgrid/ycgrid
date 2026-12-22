@@ -357,8 +357,8 @@ Every command, tab by tab, with its shortcut: [docs/features.md](docs/features.m
 | Windows | several workbooks open at once (each in its own window), New Window and split panes on one sheet, Arrange All, Switch Windows; [YC] sheets pulled out into floating windows, docking containers, layouts saved with the workbook |
 | Files | `.ycg` workbooks that every newer version can open (optionally encrypted), a key/value store inside the workbook, AutoRecover; opens Excel `.xlsx` / `.xlsm` and saves a copy as `.xlsx`; CSV and clipboard exchange |
 
-Where YCGrid and Excel differ, the difference is measured in Excel first and either fixed or written down with its
-reason ([docs/excel-parity-backlog.md](docs/excel-parity-backlog.md)). `python/tests/test_excel_basics.py` replays
+What works differently from Excel on purpose, and what isn't planned:
+[docs/excel-parity-backlog.md](docs/excel-parity-backlog.md). `python/tests/test_excel_basics.py` replays
 1,699 basic operations measured in Excel and compares every cell's formula, value and format.
 
 ## Python, the Excel way
@@ -550,7 +550,7 @@ branches ever committed for credentials, internal addresses and other things tha
 |---|---|
 | [docs/quant-guide.md](docs/quant-guide.md) | from research to trading on one screen: data, backtests, walk-forward, live paper trading, execution, risk, replay, agents |
 | [docs/features.md](docs/features.md) | every feature, tab by tab: commands, panes, shortcuts, command line |
-| [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md) | the main specification: architecture, performance targets, hard rules, milestones |
+| [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md) | the design: architecture, performance targets, hard rules |
 | [docs/adr/](docs/adr/) | architecture decisions that changed the PLAN |
 | [skill/ycgrid-python/SKILL.md](skill/ycgrid-python/SKILL.md) | writing Python for YCGrid (also the skill AI agents load) |
 | [skill/ycgrid-python/references/object-model.md](skill/ycgrid-python/references/object-model.md) | the full Python object model |
@@ -562,12 +562,11 @@ branches ever committed for credentials, internal addresses and other things tha
 | [skill/ycgrid-python/references/excel-migration.md](skill/ycgrid-python/references/excel-migration.md) | porting Excel macros to Python |
 | [skill/ycgrid-python/references/ui-coverage.md](skill/ycgrid-python/references/ui-coverage.md) | every UI command and the Python that does the same |
 | [skill/ycgrid-python/references/mcp-tools.md](skill/ycgrid-python/references/mcp-tools.md) | the MCP tools for AI agents |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | the trading platform roadmap and its status |
 | [docs/benchmark.md](docs/benchmark.md) | benchmarks and how to reproduce them |
 | [docs/settings.md](docs/settings.md) | global settings (`settings.json`), project settings (`ycgrid.toml`), environment variables |
 | [docs/ycg-format.md](docs/ycg-format.md) | the `.ycg` file format |
 | [docs/releasing.md](docs/releasing.md) | how a version is built, checked and published (the zip, the wheel, their checksums) |
-| [AGENTS.md](AGENTS.md) | rules for contributors and AI agents |
+| [AGENTS.md](AGENTS.md), [docs/developing.md](docs/developing.md) | rules for contributors and AI agents; building, testing and debugging YCGrid itself |
 
 ## Left out by design
 
