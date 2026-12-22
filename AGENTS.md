@@ -597,6 +597,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   pressed the dialog's OK under it (feature walk f10-4). A closed drop-down takes Excel's keys itself (`ComboKeys`
   in `ui::Combo`: Up / Down step, Alt+Down opens, a letter jumps), since ImGui's combo takes none of them: Data
   Validation's Allow couldn't be changed from the keyboard (f10-5).
+- What a modal dialog gets, a dialog that isn't modal gets too: the lock above asked for a modal popup, so Escape in Find
+  and Replace's open Look in list closed the whole window, and the arrows and Enter did nothing in it
+  (`DropDownOverPlainDialog`, feature walk f37-8). A fix for "every dialog" is tried in Find and Replace, Symbol and
+  Select Data Source.
 - A box armed to take cell selections must let go when it isn't drawn and after one pick outside a dialog, or later
   clicks on the sheet silently change it.
 - Live updates (a range box filled while the mouse drags) run on every frame of the drag: derive titles, legends and
@@ -1048,6 +1052,22 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - What acts on "the selection" for a sheet (the Name Box, Go To, Python's Select / Selection) takes
   `AppState::ViewFor(sheet)`, the focused window's view, never `Win(sheet).view`: with a second window (New Window,
   Side by Side) the Name Box selected in the first window while the keys typed into the second one's cell.
+- A dialog that works on the selection asks the questions the object model's method asks: Find and Replace took the last
+  area picked (`SelRect`) and called a merged title several cells, so it searched the title alone and found nothing; it
+  missed the grouped sheets, and Replace All changed the rows a filter hid, while `Range.Find` and `Range.Replace` had
+  been measured and right for a month (feature walk f37). They share `Document::FindInAreas` and `FilterShownRuns` now: a
+  dialog with a search or a loop of its own beside the method's is the place to look.
+- A merged cell selected alone is one cell to every command that takes the list or the sheet around one cell:
+  `SelRectOrCell`, never `SelRect(s).IsCell()`, which is false for it (Go To Special said "No cells were found.", Find
+  looked in the title alone, a chart and Advanced Filter took the merged cell; Excel 16 searches the sheet, measured
+  through SpecialCells and Replace; f37-13).
+- Print Selection and `Range.PrintOut` print the selection's areas, each on pages of its own, without the sheet's own
+  print area (Excel 16, measured by the pages of ExportAsFixedFormat); Print Active Sheets prints every selected sheet.
+  YCGrid printed the last area picked, with the rest of the print area behind it, and PrintOut's range never left the
+  request: the bridge read it for the PDF only (f37-14 to f37-16). A parameter Python sends is checked at the other end.
+- What a window keeps by cell (Find All's list, a watch, a validation circle, a click action) follows inserted and deleted
+  lines through `FollowShift`, called from `FollowStructureChanges`, and shows the cells as they are now: Find All's list
+  kept the places and values of the search, and a click after a row was inserted went to another cell (f37-5, f37-7).
 - An event that follows a state the UI changes in many places (the selection, the active sheet) is found by comparing
   that state once per frame (`TrackSheetEvents`), not fired from each code path: a click, the Name Box and Python's
   `Select` each missed `SelectionChange`. A Before* event never makes the UI thread wait for Python: `AskThenAct`
@@ -1558,6 +1578,12 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   length: A:A cut to 3 rows beside B:B cut to 5 made SUMPRODUCT, FILTER and SORTBY #VALUE!, and XLOOKUP compared its
   return column with the lookup column's cut part (feature walk f6-1). A size check between two ranges compares
   their whole sizes, never the part the used range left of one.
+- A cap on the cells a question walks answers it wrongly past the cap, without a word: Find gave up past 50,000,000 cells
+  of used range as "nothing found", so one value in the sheet's last cell hid every AAPL (feature walk f37-1). Walk the
+  tiles that hold something (`Document::ScanFind`) instead of capping the rectangle, and try each command that reads
+  with a value in XFD1048576. Looking for other early returns on a count found three more the same day: a format of more
+  than 20,000,000 cells (a million rows of 25 columns) and Decrease Indent over a whole column did nothing, a sparkline
+  of more than 10,000 points stayed empty. A cap that stays refuses with its reason (`BlockReason::TooLarge`).
 - A binary search over whole rows or columns (approximate MATCH, VLOOKUP, LOOKUP, XMATCH's search modes 2 / -2) runs
   over the range's whole length, the cells past the used range empty (`Grid::full_rows`), as Excel's (measured: the
   answer over unsorted data doesn't change when other columns grow). Cut to the used range, a paste elsewhere changed

@@ -450,6 +450,9 @@ These are not differences to fix; they stay:
   instead, whatever cell the call names: `Range("A3").RemoveDuplicates` with G11 active removed G10:G14's duplicates
   and left A1:D6 alone, and on an empty cell it does the same, raising only when the active cell has no list either
   (measured 2026-12-15, macro_diff seed 611). Following it would let a script delete rows of a list it never named.
+- `Range.Copy Destination:=` several areas of which a later one can't take the cells (a merged cell in the way): Excel
+  16 writes the areas before it, then raises, and leaves them written (`Range("C9").Copy Range("A4,C6:D7")` over C:D
+  merged empties A4, measured 2026-12-22, macro_diff seed 806); YCGrid raises and writes none of them.
 - Ctrl+Backspace in the cell editor deletes the word before the caret, as in every other editor; Excel's does nothing
   there (measured 2026-11-11). Outside the editor it shows the active cell, as in Excel.
 

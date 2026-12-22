@@ -2294,7 +2294,7 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
         if (areas.size() > 1) {
           BuildSeriesFromAreas(s.snap->wb, *sh, areas, ch.type, &ch, PlotByRows(s.snap->wb, *sh, areas));
         } else {
-          const Rect region = ExpandToRegion(*s.snap->wb.styles, *sh, SelRect(s));
+          const Rect region = ExpandToRegion(*s.snap->wb.styles, *sh, SelRectOrCell(s));
           BuildSeriesFromRange(s.snap->wb, *sh, region, ch.type, &ch, PlotByRows(s.snap->wb, *sh, {region}));
         }
       }
@@ -2921,18 +2921,18 @@ MV PythonBridge::DispatchObjects(const std::string& m, const MV& p, std::string*
     const std::wstring path = FromUtf8(p.GetStr("path"));
     const int from = static_cast<int>(p.GetInt("from", 1)), to = static_cast<int>(p.GetInt("to", 0));
     const bool ignore = p.GetBool("ignore_area");
-    const bool has_area = p.Has("area");
-    Rect area{};
-    if (has_area) {
-      const MV* a = p.Get("area");
-      if (a->a.size() == 4) area = Rect{static_cast<uint32_t>(a->a[0].i), static_cast<uint32_t>(a->a[1].i), static_cast<uint32_t>(a->a[2].i), static_cast<uint32_t>(a->a[3].i)};
+    std::vector<Rect> areas;  // a range's: only its cells
+    if (const MV* v = p.Get("areas"); v && v->t == MV::T::Array) {
+      for (const MV& a : v->a) {
+        if (a.a.size() == 4) areas.push_back(Rect{static_cast<uint32_t>(a.a[0].i), static_cast<uint32_t>(a.a[1].i), static_cast<uint32_t>(a.a[2].i), static_cast<uint32_t>(a.a[3].i)});
+      }
     }
     MV r = OnUi([&](AppState& s) {
       bool ok;
       if (m == "print.pdf") {
-        ok = ExportPdf(s, path, sheets, ignore, from, to, &err, has_area ? &area : nullptr);
+        ok = ExportPdf(s, path, sheets, ignore, from, to, &err, areas);
       } else {
-        ok = PrintSheets(s, sheets, FromUtf8(p.GetStr("printer")), from, to, static_cast<int>(p.GetInt("copies", 1)), p.GetBool("collate", true), path, &err);
+        ok = PrintSheets(s, sheets, FromUtf8(p.GetStr("printer")), from, to, static_cast<int>(p.GetInt("copies", 1)), p.GetBool("collate", true), path, &err, areas, ignore);
       }
       return MV::Bool(ok);
     });

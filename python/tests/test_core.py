@@ -1167,7 +1167,10 @@ class PrintRequestTest(RequestShapeTest):
         self.assertEqual(p["sheets"], [2])
         self.assertEqual(path, p["path"])
         excel.Range._from(2, [(0, 0, 9, 3)]).ExportAsFixedFormat(excel.xlTypePDF, "r.pdf")
-        self.assertEqual(self.sent[-1][1]["area"], [0, 0, 9, 3])
+        self.assertEqual(self.sent[-1][1]["areas"], [[0, 0, 9, 3]])
+        excel.Range._from(2, [(0, 0, 9, 3), (12, 0, 13, 1)]).PrintOut(ActivePrinter="P")
+        self.assertEqual(self.sent[-1][0], "print.out")
+        self.assertEqual(self.sent[-1][1]["areas"], [[0, 0, 9, 3], [12, 0, 13, 1]])
         with self.assertRaises(excel.UnsupportedError):
             ws.ExportAsFixedFormat(excel.xlTypeXPS, "x")
 

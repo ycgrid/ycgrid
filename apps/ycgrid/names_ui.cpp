@@ -806,7 +806,7 @@ void DrawNameDialogs(AppState& s) {
       opt.omit_row = n.apply_omit_row;
       opt.row_first = n.apply_order == 0;
       // one cell selected: Excel applies the names to the whole sheet
-      const bool whole = areas.size() == 1 && areas[0].IsCell();
+      const bool whole = areas.size() == 1 && SelRectOrCell(s).IsCell();
       const int changed = s.engine->Call([&](Document& d) {
         d.Begin(TR("Apply Names"));
         int k = 0;

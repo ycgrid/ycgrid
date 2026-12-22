@@ -70,6 +70,13 @@ Rect SelRect(AppState& s) {
   return a.empty() ? Rect{} : a.back();
 }
 
+Rect SelRectOrCell(AppState& s) {
+  const Rect r = SelRect(s);
+  const model::Sheet* sh = s.FocusSheet();
+  if (r.IsCell() || !sh || s.FocusView().sel.areas.size() != 1) return r;
+  return std::find(sh->merges->begin(), sh->merges->end(), r) != sh->merges->end() ? Rect::Cell(r.r0, r.c0) : r;
+}
+
 namespace {
 
 // a font's line height for one pixel of em size (its ascent + descent from the font file, as Windows and Excel measure
@@ -1496,6 +1503,7 @@ void SelectSpecial(AppState& s, int kind, int values) {
     render::EnsureVisible(*sh, view, sel.act_r, sel.act_c);
     return;
   }
+  within = SelRectOrCell(s);
   const bool rules = sk == engine::Special::Comments || sk == engine::Special::AllFormatConditions || sk == engine::Special::AllValidation;
   if (within.IsCell() && rules) {
     within = Rect{0, 0, sh->row_limit - 1, sh->col_limit - 1};

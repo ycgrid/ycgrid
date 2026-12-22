@@ -19,6 +19,10 @@ namespace yc::engine {
 void SparklineColumnAxis(bool win_loss, double lo, double hi, bool lo_fixed, bool hi_fixed, double* bottom, double* top);
 std::vector<double> SparklineValues(const model::Workbook& wb, const model::SparklineGroup& g, const model::Sparkline& it, std::vector<double>* xfrac = nullptr);
 
+// a sparkline of thousands of points is drawn by the lowest and the highest of each stretch of them, a stretch far narrower than
+// a pixel: its shape, its high, low, first and last points stay. *xfrac takes the points' places across the cell
+void ThinSparkline(std::vector<double>* v, std::vector<double>* xfrac);
+
 // the group's vertical axis bounds: *lo / *hi NaN when each sparkline uses its own minimum / maximum
 void SparklineAxis(const model::Workbook& wb, const model::SparklineGroup& g, double* lo, double* hi);
 

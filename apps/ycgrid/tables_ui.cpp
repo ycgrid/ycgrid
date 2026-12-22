@@ -116,7 +116,7 @@ void OpenCreate(AppState& s, const std::string& style) {
     s.engine->PostUser(TR("Table Style"), [=](Document& d) { d.UpdateTable(sheet, id, [&](model::Table& x) { x.style = style; }); });
     return;
   }
-  Rect r = SelRect(s);
+  Rect r = SelRectOrCell(s);
   if (r.IsCell()) {
     r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     if (engine::LastRowIsTotals(s.snap->wb, s.focus_sheet, *sh, r)) r.r1 -= 1;
@@ -309,7 +309,7 @@ const model::Table* TableStylePreview(AppState& s, const std::string& hovered) {
     // the range Format as Table would make into a table, with a header row and banded rows
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return nullptr;
-    Rect r = SelRect(s);
+    Rect r = SelRectOrCell(s);
     if (r.IsCell()) r = engine::ListRegion(*s.snap->wb.styles, *sh, r.r0, r.c0);
     if (r.Count() > 1000000) return nullptr;
     preview = model::Table{};

@@ -1066,6 +1066,12 @@ class Document : public formula::SheetResolver {
   // fmt: Find Format (the cell's format must have its fields; with an empty what, any cell with that format)
   bool Find(uint32_t sheet, const Rect& within, std::string_view what, uint32_t start_r, uint32_t start_c, bool by_rows, bool match_case, bool whole_cell,
             bool look_in_formulas, uint32_t* out_r, uint32_t* out_c, const FormatSpec* fmt = nullptr) const;
+  // the next match over several areas, which are one sequence, each by rows (columns) in the areas' order, searched from
+  // the cell after (previous: before) `from` round to it (Excel 16, measured 2026-11-20); without from, from the first
+  // area's first cell (previous: the last area's last). wrapped: the search went past its end to find it
+  bool FindInAreas(uint32_t sheet, const std::vector<Rect>& areas, std::string_view what, const core::CellPos* from, bool previous, bool by_rows,
+                   bool match_case, bool whole_cell, bool look_in_formulas, uint32_t* out_r, uint32_t* out_c, const FormatSpec* fmt = nullptr,
+                   bool* wrapped = nullptr) const;
   // find all: every matching cell in search order (up to max)
   std::vector<core::CellPos> FindAll(uint32_t sheet, const Rect& within, std::string_view what, bool by_rows, bool match_case, bool whole_cell,
                                      bool look_in_formulas, size_t max = 5000, const FormatSpec* fmt = nullptr) const;
@@ -1561,6 +1567,10 @@ class Document : public formula::SheetResolver {
   void RunsFollowFont(uint32_t sheet, const std::vector<std::pair<uint64_t, uint32_t>>& before,
                       const std::function<void(model::Style&)>& fn);
   void RestyleNamed(uint32_t name_id, const std::function<void(model::Style&)>& fn);  // every cell with that named style
+  // Find and FindAll: every match in the search order from the cell after `after` round to it (nullptr: from the first cell
+  // to the last), until hit returns false
+  void ScanFind(uint32_t sheet, const Rect& within, std::string_view what, const core::CellPos* after, bool by_rows, bool match_case, bool whole_cell,
+                bool look_in_formulas, const FormatSpec* fmt, const std::function<bool(uint32_t, uint32_t)>& hit) const;
   void NoteTouched() {
     if (txn_depth_ > 0) pending_undo_.touched = true;
   }

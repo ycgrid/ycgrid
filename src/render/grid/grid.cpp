@@ -1362,8 +1362,9 @@ void DrawPane(Ctx& c, const Pane& p) {
         if (c.sheet.rows->IsHidden(it.r) || c.sheet.cols->IsHidden(it.c)) continue;
         if (!axis_done) engine::SparklineAxis(c.snap.wb, g, &lo, &hi), axis_done = true;
         std::vector<double> xfrac;
-        const std::vector<double> vals = engine::SparklineValues(c.snap.wb, g, it, &xfrac);
+        std::vector<double> vals = engine::SparklineValues(c.snap.wb, g, it, &xfrac);
         if (vals.empty()) continue;
+        engine::ThinSparkline(&vals, &xfrac);
         const uint32_t r1 = merged ? merged->r1 : it.r, c1 = merged ? merged->c1 : it.c;
         const ImRect cell(ColX(c, p, it.c), RowY(c, p, it.r), ColX(c, p, static_cast<int64_t>(c1) + 1), RowY(c, p, static_cast<int64_t>(r1) + 1));
         DrawSparkline(dl, cell, g, vals, c.zoom * Dpi(), lo, hi, &xfrac);

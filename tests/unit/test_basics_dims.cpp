@@ -19,6 +19,7 @@
 #include <windows.h>
 #include <psapi.h>
 
+using yc::core::Rect;
 using yc::model::DimIndex;
 
 namespace {
@@ -2247,4 +2248,64 @@ TEST_CASE("A calculation beside many merged whole columns doesn't walk their til
   }
   CHECK(Seconds(t0) < Limit(1.0));
   CHECK(t.N("D3") == 3);
+}
+
+TEST_CASE("A format of a list of a million rows and 25 columns is made (feature walk f37-10)") {
+  // past 20,000,000 cells a format did nothing, without a word
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B2", "1");
+  const auto t0 = std::chrono::steady_clock::now();
+  t.d.ModifyStyle(sh, Rect{1, 1, 1000000, 24}, [](yc::model::Style& s) { s.bold = true; });
+  CHECK(Seconds(t0) < Limit(5.0));
+  const auto bold = [&](uint32_t r, uint32_t c) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).bold; };
+  CHECK(bold(1, 1));
+  CHECK(bold(1000000, 24));
+  CHECK_FALSE(bold(0, 1));
+  CHECK_FALSE(bold(1000001, 1));
+  CHECK_FALSE(bold(5, 25));
+  // far more over most of the rows: through the columns
+  const auto t1 = std::chrono::steady_clock::now();
+  t.d.ModifyStyle(sh, Rect{1, 1, 1048570, 16000}, [](yc::model::Style& s) { s.italic = true; });
+  CHECK(Seconds(t1) < Limit(5.0));
+  const auto italic = [&](uint32_t r, uint32_t c) { return t.d.wb().styles->Get(t.d.S(sh)->GetStyle(r, c)).italic; };
+  CHECK(italic(1, 1));
+  CHECK(bold(1, 1));
+  CHECK(italic(1048570, 16000));
+  CHECK_FALSE(italic(0, 5));
+  CHECK_FALSE(italic(1048571, 5));
+  CHECK_FALSE(italic(7, 0));
+  // and what can be made neither way is refused with its reason
+  const uint64_t blocked = t.d.protect_blocks();
+  t.d.ModifyStyle(sh, Rect{1, 1, 400000, 16000}, [](yc::model::Style& s) { s.strike = true; });
+  CHECK(t.d.protect_blocks() > blocked);
+  CHECK(t.d.block_too_large());
+}
+
+TEST_CASE("Whether any cell of whole columns or rows shows a style is asked of the lines (feature walk f37-11)") {
+  // Decrease Indent over a whole column asked cell by cell, gave up past a million of them and did nothing
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const auto flat = [&](const Rect& r) {
+    return yc::engine::AnyCellShows(*t.d.S(sh), r, [&](uint32_t id) { return t.d.wb().styles->Get(id).indent == 0; });
+  };
+  const auto indent = [&](const Rect& r) { t.d.ModifyStyle(sh, r, [](yc::model::Style& s) { s.indent = 1; }); };
+  const auto clear = [&](const Rect& r) { t.d.ModifyStyle(sh, r, [](yc::model::Style& s) { s.indent = 0; }); };
+  const Rect col_b{0, 1, 1048575, 1}, rows{0, 0, 99, 16383};
+  CHECK(flat(col_b));
+  indent(col_b);
+  CHECK_FALSE(flat(col_b));
+  CHECK(flat(Rect{0, 1, 1048575, 2}));
+  clear(Rect{6, 1, 6, 1});  // one cell of it back to none
+  CHECK(flat(col_b));
+  CHECK_FALSE(flat(Rect{0, 1, 5, 1}));
+  indent(Rect{6, 1, 6, 1});
+  CHECK_FALSE(flat(col_b));
+  indent(rows);
+  CHECK_FALSE(flat(rows));
+  CHECK_FALSE(flat(col_b));
+  CHECK(flat(Rect{0, 0, 100, 16383}));
+  clear(Rect{3, 0, 3, 16383});  // a row's own style over the column's
+  CHECK(flat(rows));
+  CHECK(flat(col_b));
 }

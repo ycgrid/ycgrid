@@ -2913,78 +2913,16 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
       for (const Rect& a : areas) ar.push_back(Clamp(*s, a));
       const MV* st = p.Get("start");
       const uint32_t sr = st ? static_cast<uint32_t>(st->a[0].i) : ar[0].r0, sc = st ? static_cast<uint32_t>(st->a[1].i) : ar[0].c0;
-      size_t k = 0;
-      for (size_t i = 0; i < ar.size(); ++i) {
-        if (ar[i].Contains(sr, sc)) {
-          k = i;
-          break;
-        }
-      }
-      const bool by_rows = p.GetBool("by_rows", true);
-      auto key = [&](uint32_t r, uint32_t c) { return by_rows ? (uint64_t{r} << 32 | c) : (uint64_t{c} << 32 | r); };
-      const uint64_t sk = key(sr, sc);
-      const std::string what = p.GetStr("what");
-      const bool match_case = p.GetBool("match_case"), whole = p.GetBool("whole"), formulas = p.GetBool("formulas");
       const engine::FormatSpec fmt = FormatSpecOf(p.Get("fmt"));
-      const engine::FormatSpec* fp = fmt.Any() ? &fmt : nullptr;
-      auto cell = [](uint32_t r, uint32_t c) {
-        MV x = MV::Array();
-        x.Push(MV::Int(r));
-        x.Push(MV::Int(c));
-        return x;
-      };
-      // the areas after the start's, then those before it
-      std::vector<size_t> others;
-      for (size_t i = k + 1; i < ar.size(); ++i) others.push_back(i);
-      for (size_t i = 0; i < k; ++i) others.push_back(i);
-      if (p.GetBool("previous")) {
-        // search backwards (FindPrevious, SearchDirection:=xlPrevious): the last match before the start, wrapping round
-        // the last match of an area before `below`, found from the area's end a band at a time: a list of the first
-        // million matches ended before the last ones (Cells.Find("*", SearchDirection:=xlPrevious) over 200,000 rows of
-        // five columns gave $E$200000 where Excel 16 gives $E$200001; finder f18-25)
-        auto last_in = [&](const Rect& area, uint64_t below, core::CellPos* out) {
-          Rect a = area;
-          if (const model::Sheet* fs = d.S(sheet)) {
-            if (!fs->has_used) return false;
-            a.r1 = std::min(a.r1, fs->used.r1);
-            a.c1 = std::min(a.c1, fs->used.c1);
-          }
-          if (a.r0 > a.r1 || a.c0 > a.c1) return false;
-          const uint64_t across = by_rows ? uint64_t{a.c1} - a.c0 + 1 : uint64_t{a.r1} - a.r0 + 1;
-          const int64_t step = static_cast<int64_t>(std::max<uint64_t>(1, 500000 / across));
-          const int64_t first = by_rows ? a.r0 : a.c0;
-          for (int64_t hi = by_rows ? a.r1 : a.c1; hi >= first; hi -= step) {
-            Rect b = a;
-            const uint32_t lo = static_cast<uint32_t>(std::max<int64_t>(first, hi - step + 1));
-            if (by_rows) b.r0 = lo, b.r1 = static_cast<uint32_t>(hi);
-            else b.c0 = lo, b.c1 = static_cast<uint32_t>(hi);
-            if (key(b.r0, b.c0) >= below) continue;  // all of the band is at or after the start
-            const auto m = d.FindAll(sheet, b, what, by_rows, match_case, whole, formulas, 1000000, fp);
-            for (auto it = m.rbegin(); it != m.rend(); ++it) {
-              if (key(it->row, it->col) < below) {
-                *out = *it;
-                return true;
-              }
-            }
-          }
-          return false;
-        };
-        core::CellPos at{};
-        if (last_in(ar[k], sk, &at)) return cell(at.row, at.col);
-        for (auto it = others.rbegin(); it != others.rend(); ++it) {
-          if (last_in(ar[*it], UINT64_MAX, &at)) return cell(at.row, at.col);
-        }
-        if (last_in(ar[k], UINT64_MAX, &at) && key(at.row, at.col) >= sk) return cell(at.row, at.col);
-        return MV();
-      }
+      const core::CellPos from{sr, sc};
       uint32_t r = 0, c2 = 0;
-      auto first_in = [&](const Rect& a) { return d.Find(sheet, a, what, a.r1, a.c1, by_rows, match_case, whole, formulas, &r, &c2, fp); };
-      if (d.Find(sheet, ar[k], what, sr, sc, by_rows, match_case, whole, formulas, &r, &c2, fp) && key(r, c2) > sk) return cell(r, c2);
-      for (const size_t i : others) {
-        if (first_in(ar[i])) return cell(r, c2);
-      }
-      if (first_in(ar[k]) && key(r, c2) <= sk) return cell(r, c2);
-      return MV();
+      if (!d.FindInAreas(sheet, ar, p.GetStr("what"), &from, p.GetBool("previous"), p.GetBool("by_rows", true), p.GetBool("match_case"),
+                         p.GetBool("whole"), p.GetBool("formulas"), &r, &c2, fmt.Any() ? &fmt : nullptr))
+        return MV();
+      MV x = MV::Array();
+      x.Push(MV::Int(r));
+      x.Push(MV::Int(c2));
+      return x;
     });
   }
   if (m == "range.geometry") {

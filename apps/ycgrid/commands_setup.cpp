@@ -1011,13 +1011,8 @@ void RegisterCommands(AppState& s) {
       if (!sh || !s.snap) return;
       const auto& styles = *s.snap->wb.styles;
       for (const Rect& a0 : SelAreas(s)) {
-        const Rect a{a0.r0, a0.c0, std::min(a0.r1, sh->row_limit - 1), std::min(a0.c1, core::kMaxCols - 1)};
-        if (a.Count() > 1'000'000) return;  // a block that large holds cells nobody indented
-        for (uint32_t r = a.r0; r <= a.r1; ++r) {
-          for (uint32_t c = a.c0; c <= a.c1; ++c) {
-            if (styles.Get(sh->GetStyle(r, c)).indent == 0) return;
-          }
-        }
+        // (whole columns and rows too: Increase Indent on column A couldn't be taken back, feature walk f37-11)
+        if (engine::AnyCellShows(*sh, a0, [&](uint32_t id) { return styles.Get(id).indent == 0; })) return;
       }
     }
     ApplyStyle(s, TR("Decrease Indent"), [](model::Style& x) {

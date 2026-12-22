@@ -7,6 +7,7 @@
 #include "model/sheet.h"
 #include "model/style.h"
 
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,6 +33,9 @@ core::Rect CurrentRegion(const model::Sheet& s, uint32_t r, uint32_t c);
 // (Excel 16, measured 2026-12-02: A3, B2, E9... around B3:D8 all take B3:D8). Taken with them, Remove Duplicates compared the
 // blank column and emptied every row, and a sort took the blank row for the header
 core::Rect ListRegion(const model::StyleTable& styles, const model::Sheet& s, uint32_t r, uint32_t c);
+// whether any cell of r shows a style pred takes (its own, else its row's, else its column's): from the tiles that hold
+// styles and the lines' own, whatever the size of r
+bool AnyCellShows(const model::Sheet& s, core::Rect r, const std::function<bool(uint32_t)>& pred);
 // the list an AutoFilter takes around one cell: ListRegion without the columns of a table in it the cell isn't in, on
 // the cell's side of it (Excel 16, measured 2026-12-18, macro_diff seed 713: A3 beside a table in C1:D6 filters
 // A1:B6, F5 right of one in A1:C4 filters D1:F6); the AutoFilter would otherwise lie over the table

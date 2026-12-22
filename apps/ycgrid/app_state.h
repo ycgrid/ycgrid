@@ -603,6 +603,9 @@ std::vector<Rect> SelAreas(AppState& s);  // expanded according to the selection
 // Ctrl+Shift+% over B2:C3, rows 2:3 and column B with row 2 filtered out leave row 2, measured by keys 2026-11-29)
 std::vector<Rect> FormatAreas(AppState& s);
 Rect SelRect(AppState& s);                // active area
+// the same for a command that takes the list around one cell: a merged cell selected alone is one cell, its first (Excel 16,
+// measured: SpecialCells, Find and Sort from one search the sheet or its list; feature walk f37-13)
+Rect SelRectOrCell(AppState& s);
 // while editing a cell's text: change the font of the selected characters; false = no selection, a formula, or not editing
 bool EditSelectionFormat(AppState& s, const std::function<void(model::RichRun&, const model::RunFont& at_start)>& fn);
 bool EditHasTextSelection(const AppState& s);
@@ -718,6 +721,10 @@ void Goto(AppState& s, const std::string& ref);
 // a copied sheet's window is as its source's: frozen panes, zoom, gridlines, the selection (Excel 16, measured 2026-12-02)
 void CopySheetWin(AppState& s, uint32_t from, uint32_t to);
 void ActivateSheet(AppState& s, uint32_t id);
+// a cell the UI keeps by its place (a watch, a cell Find All listed, a validation circle) after lines or cells were inserted
+// or deleted: false when it was deleted. A new such list calls it from FollowStructureChanges (data_ui.cpp)
+bool FollowShift(const engine::StructShift& x, uint32_t sheet, uint32_t* r, uint32_t* c);
+void FollowFindHits(const engine::StructShift& x);  // Find All's list
 // ---- cells_ui.cpp: cells and sheets by mouse and keyboard as in Excel ----
 // grouped sheets: the sheets an edit made on `sheet` goes to (the group when sheet is its active sheet; else sheet)
 std::vector<uint32_t> GroupTargets(AppState& s, uint32_t sheet);
@@ -909,6 +916,7 @@ bool DlgKey(ImGuiKey key);
 // a dialog that isn't modal (Find and Replace, Select Data Source, Symbol...) calls this after its Begin: while it has
 // the keyboard, Alt + a letter is the dialog's, never the ribbon's KeyTips behind it (Excel)
 void NoteDialogKeyboard();
+bool DropDownOverPlainDialog();  // a drop-down of such a dialog is open: the arrows, Enter and Escape are its own
 void FinishModalCopy(AppState& s);  // once a frame, after the dialogs
 void RegisterUiCustomCommands(AppState& s);
 void UpdateUiCustom(AppState& s);
@@ -1352,9 +1360,9 @@ void SetRibbonValue(AppState& s, const std::string& key, const std::string& valu
 void InvalidateRibbon(AppState& s, const std::string& control);  // "" = every control
 void ShowPageBreaks(AppState& s, uint32_t sheet);  // turns the sheet's page-break lines on (after printing or a page setup change)
 bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, std::string* err,
-               const Rect* area = nullptr);
+               const std::vector<Rect>& areas = {});
 bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate,
-                 const std::wstring& to_file, std::string* err);
+                 const std::wstring& to_file, std::string* err, const std::vector<Rect>& areas = {}, bool ignore_area = false);
 int PageCount(AppState& s, uint32_t sheet);
 
 // names_ui.cpp: defined names (Name Box, Name Manager, Define Name, Create from Selection, Paste Name)

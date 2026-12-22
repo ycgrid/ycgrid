@@ -142,7 +142,22 @@ void Document::ModifyStyle(uint32_t sheet, const Rect& rect_in, const std::funct
       return;
     }
   }
-  if (rect.Count() > 20000000) return;  // safety net against accidental huge operations
+  // a style a cell up to 50,000,000 cells (a million rows of 25 columns, a list a person formats whole; past 20,000,000 it
+  // did nothing without a word: feature walk f37-10). More of them over most of the rows go through the columns' styles, the
+  // rows left out keeping their look; what is left is refused with its reason
+  if (rect.Count() > 50'000'000) {
+    if (uint64_t{s->row_limit - rect.Rows()} * rect.Cols() <= 20'000'000) {
+      ModifyAllButRows(sheet, rect, fn);
+      return;
+    }
+    CountBlock(BlockReason::TooLarge);
+    block_sheet_ = sheet;
+    block_cells_ = rect;
+    block_range_ = -1;
+    block_python_ = python_call;
+    block_too_large_ = true;
+    return;
+  }
   const auto rich_before = RichStyleIds(sheet, rect);
   RemapStyles(*s, rect, wb_.styles.mut(), fn, marks_used);
   RunsFollowFont(sheet, rich_before, fn);

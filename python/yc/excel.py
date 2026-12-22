@@ -6855,7 +6855,7 @@ def _print_out(sheets, From=None, To=None, Copies=1, Preview=False, ActivePrinte
     if PrintToFile and PrToFileName:
         p["path"] = str(PrToFileName)
     if area is not None:
-        p["area"] = list(area)
+        p["areas"] = [list(a) for a in area]
     _rq("print.out", sheet=p["sheets"][0], **p)
 
 
@@ -6872,7 +6872,7 @@ def _export_pdf(sheets, Type=0, Filename=None, Quality=0, IncludeDocProperties=T
         path += ".pdf"
     p = {"sheets": list(sheets), "path": path, "from": int(From or 1), "to": int(To or 0), "ignore_area": bool(IgnorePrintAreas)}
     if area is not None:
-        p["area"] = list(area)
+        p["areas"] = [list(a) for a in area]
     _rq("print.pdf", sheet=p["sheets"][0], **p)
     if OpenAfterPublish:
         _open_on_desktop(path)
@@ -8633,13 +8633,13 @@ class Range:
         raise ApplicationDefinedError("The cell is not in a PivotTable")
 
     def PrintOut(self, From=None, To=None, Copies=1, Preview=False, ActivePrinter=None, PrintToFile=False, Collate=True, PrToFileName=None):  # noqa: N802,N803
-        """Print only this range, with its sheet's page setup."""
-        _print_out([self._sheet], From, To, Copies, Preview, ActivePrinter, PrintToFile, Collate, PrToFileName, area=self._a)
+        """Print only this range, with its sheet's page setup: each area on pages of its own."""
+        _print_out([self._sheet], From, To, Copies, Preview, ActivePrinter, PrintToFile, Collate, PrToFileName, area=self._areas)
 
     def ExportAsFixedFormat(self, Type=0, Filename=None, Quality=0, IncludeDocProperties=True, IgnorePrintAreas=False, From=None, To=None,  # noqa: N802,N803
                             OpenAfterPublish=False, FixedFormatExtClassPtr=None):
         """Save only this range as PDF."""
-        return _export_pdf([self._sheet], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish, area=self._a)
+        return _export_pdf([self._sheet], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish, area=self._areas)
 
     @property
     def SparklineGroups(self):  # noqa: N802
