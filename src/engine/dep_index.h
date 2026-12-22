@@ -73,6 +73,10 @@ class DepIndex {
   void Query(uint32_t sheet, uint32_t row, uint32_t col, Fn&& fn) const;
   template <class Fn>
   void QueryRect(uint32_t sheet, const core::Rect& r, Fn&& fn) const;
+  // the formulas whose references on the sheet `reads(rect)` takes, every entry looked at once: for thousands of areas at a
+  // time (a QueryRect of a whole row asks each of its 1,024 column tiles)
+  template <class Reads, class Fn>
+  void QuerySheet(uint32_t sheet, Reads&& reads, Fn&& fn) const;
   // every formula referencing at least one cell of `changed` (a cell may be reported more than once); fn(cell) returns
   // whether it marked a cell of `changed` (ChangedCells::Mark), which the entries scanned after it then see
   template <class Fn>
@@ -272,6 +276,25 @@ void DepIndex::QueryRect(uint32_t sheet, const core::Rect& r, Fn&& fn) const {
     for (const auto& [k, b] : row_bands_) {
       if ((k >> 32) == sheet) scan(b);
     }
+  }
+  if (auto it = sheets_.find(sheet); it != sheets_.end()) scan(it->second);
+}
+
+template <class Reads, class Fn>
+void DepIndex::QuerySheet(uint32_t sheet, Reads&& reads, Fn&& fn) const {
+  auto scan = [&](const Bucket& b) {
+    for (const Entry& e : b) {
+      if (reads(e.rect) && Valid(e)) fn(e.cell);
+    }
+  };
+  for (const auto& [k, b] : tiles_) {
+    if ((k >> 48) == sheet) scan(b);
+  }
+  for (const auto& [k, b] : col_bands_) {
+    if ((k >> 32) == sheet) scan(b);
+  }
+  for (const auto& [k, b] : row_bands_) {
+    if ((k >> 32) == sheet) scan(b);
   }
   if (auto it = sheets_.find(sheet); it != sheets_.end()) scan(it->second);
 }

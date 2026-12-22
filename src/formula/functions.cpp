@@ -4,6 +4,7 @@
 #include "formula/collate.h"
 #include "formula/fn_util.h"
 #include "formula/numfmt.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <unordered_map>
@@ -405,7 +406,34 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
   return true;
 }
 
+const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || call.kids.size() != 1) return nullptr;
+  const Node& k = call.kids[0];  // (evaluated once more by the caller when there is nothing to share)
+  if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':')) return nullptr;
+  const EV e = ev.Eval(k);
+  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return nullptr;
+  const RunningSums* s = shared->Sums(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+  if (!s || s->error_row <= e.r.rect.r1) return nullptr;  // (an error ends the reading where it is)
+  ev.host().Note(e.r.sheet, e.r.rect);
+  *last = std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1;
+  return s;
+}
+
+const std::vector<double>* InOrder(Evaluator& ev, const EV& range) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || range.k != EV::K::Range || range.r.sheet2 >= 0 || range.r.rect.Count() < RangeCache::kWorthIt) return nullptr;
+  const SortedNumbers* s = shared->Sorted(range.r.sheet, range.r.rect);
+  if (!s) return nullptr;
+  ev.host().Note(range.r.sheet, range.r.rect);
+  return &s->v;
+}
+
 EV SumValues(Evaluator& ev, const Node& call) {
+  size_t last = 0;
+  if (const RunningSums* s = Running(ev, call, &last)) {
+    return Num(CancelsToZero(s->before[last], s->sum[last]) ? 0 : s->sum[last]);
+  }
   double sum = 0, before = 0;  // before: the sum without the last number (ExcelSum's rule)
   core::Dec dsum{core::Int128(0), 0};
   bool any_dec = false, dec_ok = true;
@@ -535,6 +563,7 @@ Criteria ParseCriteria(const Value& c) {
     cr.target = p.value;
   } else {
     cr.target = Value::String(rest);
+    cr.low = Lower(rest);
     // a pattern only with * or ?: without them a ~ is itself ("~~" matches ~~, not ~; Excel 16, measured)
     if ((cr.op == 0 || cr.op == 1) && rest.find_first_of("*?") != std::string::npos) {
       cr.wildcard = true;
@@ -542,6 +571,102 @@ Criteria ParseCriteria(const Value& c) {
     }
   }
   return cr;
+}
+
+bool SameText(std::string_view a, std::string_view low) {
+  for (size_t i = 0; i < a.size(); ++i) {
+    const unsigned char x = static_cast<unsigned char>(a[i]);
+    if (x >= 0x80) return Lower(a) == low;
+    if (i >= low.size() || (x >= 'A' && x <= 'Z' ? x + 32 : x) != static_cast<unsigned char>(low[i])) {
+      return false;
+    }
+  }
+  return a.size() == low.size();
+}
+
+bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || ranges.empty()) return false;
+  const uint64_t rows = ranges[0].k == EV::K::Range ? ranges[0].r.rect.Rows() : 0;
+  if (rows < RangeCache::kWorthIt) return false;
+  auto column = [&](const EV& e) { return e.k == EV::K::Range && e.r.sheet2 < 0 && e.r.rect.Cols() == 1 && e.r.rect.Rows() == rows; };
+  if (values && !column(*values)) return false;
+  for (const EV& e : ranges) {
+    if (!column(e)) return false;
+  }
+  size_t best = SIZE_MAX;
+  std::span<const uint32_t> least;
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    const Criteria& cr = criteria[i];
+    if (cr.op != 0 || cr.wildcard || cr.blank || !(cr.target.IsNumeric() || cr.target.IsString())) continue;
+    const core::Rect& r = ranges[i].r.rect;
+    const ColumnKeys* keys = shared->Keys(ranges[i].r.sheet, r.c0, r.r0, r.r1);
+    if (!keys) return false;
+    const auto at = ColumnKeys::Within(cr.target.IsString() ? keys->Text(cr.low) : keys->Number(cr.target.AsDouble()), r.r0, r.r1);
+    if (best == SIZE_MAX || at.size() < least.size()) best = i, least = at;
+  }
+  if (best == SIZE_MAX) return false;
+  for (const EV& e : ranges) {
+    if (!shared->Settled(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1)) return false;
+  }
+  if (values && !shared->Settled(values->r.sheet, values->r.rect.c0, values->r.rect.r0, values->r.rect.r1)) return false;
+  for (const EV& e : ranges) ev.host().Note(e.r.sheet, e.r.rect);
+  if (values) ev.host().Note(values->r.sheet, values->r.rect);
+  for (const uint32_t row : least) {
+    const uint32_t off = row - ranges[best].r.rect.r0;
+    bool ok = true;
+    for (size_t i = 0; i < ranges.size() && ok; ++i) {
+      if (i != best) ok = criteria[i].Match(ev.host().Cell(ranges[i].r.sheet, ranges[i].r.rect.r0 + off, ranges[i].r.rect.c0));
+    }
+    if (ok && !fn(off)) break;
+  }
+  return true;
+}
+
+IfsArgs EvalIfs(Evaluator& ev, const Node& call, int first) {
+  IfsArgs a;
+  for (int i = first; i + 1 < Argc(call); i += 2) {
+    a.ranges.push_back(ev.Eval(call.kids[static_cast<size_t>(i)]));
+    a.criteria.push_back(ParseCriteria(ev.Scalar(call.kids[static_cast<size_t>(i + 1)])));
+  }
+  return a;
+}
+
+bool IfsMask(Evaluator& ev, const IfsArgs& args, std::vector<char>* ok, Value* err, uint64_t* past, std::pair<size_t, size_t>* shape) {
+  size_t n = 0;
+  std::pair<size_t, size_t> dims{0, 0};
+  uint64_t cut = UINT64_MAX;
+  bool blanks = true;
+  for (size_t i = 0; i < args.ranges.size(); ++i) {
+    const EV& e = args.ranges[i];
+    if (e.k == EV::K::Scalar && e.s.IsError()) {  // (INDIRECT finding no cells: its #REF!, finder f32-10)
+      *err = e.s;
+      return false;
+    }
+    auto a = ev.ToArray(e);
+    if (!a) {
+      *err = Value::Error(Err::Num);
+      return false;
+    }
+    const Criteria& cr = args.criteria[i];
+    const uint64_t left = e.k == EV::K::Range && e.r.sheet2 < 0 ? ev.ClampRect(e.r.sheet, e.r.rect).Count() - a->v.size() : 0;
+    cut = cut == UINT64_MAX || cut == left ? left : 0;
+    blanks = blanks && cr.Match(Value());
+    if (past) *past = blanks && cut != UINT64_MAX ? cut : 0;
+    if (i == 0) {
+      ok->assign(a->v.size(), 1);
+      n = a->v.size();
+      dims = {a->rows, a->cols};
+    } else if (a->v.size() != n || std::pair<size_t, size_t>{a->rows, a->cols} != dims) {
+      *err = Value::Error(Err::Value);
+      return false;
+    }
+    for (size_t k = 0; k < n; ++k) {
+      if ((*ok)[k] && !cr.Match(a->v[k])) (*ok)[k] = 0;
+    }
+  }
+  if (shape) *shape = dims;
+  return true;
 }
 
 bool Criteria::Match(const Value& v) const {
@@ -603,7 +728,9 @@ bool Criteria::Match(const Value& v) const {
   }
   // text
   if (!v.IsString()) return op == 1;
-  const std::string a = Lower(v.str()), b = Lower(target.str());
+  if (op <= 1) return SameText(v.str(), low) == (op == 0);
+  const std::string a = Lower(v.str());
+  const std::string& b = low;
   const int c = CollateLowered(a, b);  // Excel's text order: COUNTIF(r, ">BRK-B") skips BRKB
   switch (op) {
     case 0: return c == 0;

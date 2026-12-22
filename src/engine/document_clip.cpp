@@ -856,7 +856,8 @@ Rect Document::Paste(uint32_t sheet, uint32_t r, uint32_t c, const ClipData& cli
   }
   // conditional formatting comes with the formats (not transposed): the destination's rules make way, each copied
   // rule is placed on the pasted cells, and a rule that is the same as one already there grows that one
-  if (want_styles && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose && (!clip.rules.empty() || !s->cond_formats->empty())) {
+  // (a sort leaves them on their cells: each line it moved cut a hole into every rule, 50,000 lines took 13 s)
+  if (want_styles && !sorting_lines_ && mode != PasteMode::ValuesAndFormats && !numfmt_only && !transpose && (!clip.rules.empty() || !s->cond_formats->empty())) {
     // a copy (the clipboard's, Copy Destination) joins the rule it came from only when the pasted cells make one line
     // with it (B2:B7 pasted on B8, B2:D2 on E2) or land on it; anywhere else it is a rule of its own, first, though an
     // alike rule is there (Excel 16, measured 2026-12-02: 40 copies). A fill grows the alike rule that is there

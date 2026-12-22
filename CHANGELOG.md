@@ -26,6 +26,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   and in a copy saved as `.xlsx`; they were `#REF!`.
 - Deleting the rows a filter shows of a table, or of a list with a dynamic array beside it or a conditional format that reads
   its own row, takes a moment (10,000 rows took 10 s, 300,000 never ended).
+- A count, a lookup, a sum or a running total for each row of a long list (`=COUNTIFS(B$2:B$300001,B2)`, `=XLOOKUP(...)`,
+  `=SUM(D$2:D2)`, `=RANK(...)`) takes a second for 300,000 rows; 40,000 unique IDs took half a minute, 300,000 never ended.
+- Sorting a filtered list with a conditional format takes a moment (100,000 rows took 44 s).
 - The window and its live data go on while a PDF is written or a sheet printed; they stood still for 2 to 6 s a page.
 - Rows added under a filtered list stay in the filter when a column is inserted.
 - AutoSum's Average, Count Numbers, Max and Min under a table leave out the rows a filter hides, as its Sum does.

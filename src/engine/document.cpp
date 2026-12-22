@@ -12,6 +12,7 @@
 #include "formula/datetime.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <tuple>
@@ -54,6 +55,29 @@ class CalcHost final : public formula::EvalHost {
   // serial() = it called a function with side effects (Python UDF, stream). Flagged results are thrown away.
   explicit CalcHost(Document& d, bool parallel = false) : d_(d), parallel_(parallel) {}
   void ResetFlags() { blocked_ = serial_ = false; }
+  // reads for every formula of the wave (RangeCache): the cells as they are, WaitingRows says which of them wait
+  bool shared_reader = false;
+  formula::RangeCache* Shared() override { return parallel_ ? d_.wave_cache_ : nullptr; }
+  void Note(int32_t sheet, const Rect& rect) override {
+    if (record) record->emplace_back(sheet, rect);
+  }
+  bool Clean() override { return !blocked_ && !serial_; }
+  bool WaitingRows(int32_t sheet, uint32_t col, std::vector<uint32_t>* rows) override {
+    if (IsExternalSheet(sheet) || d_.only_sheet_ >= 0 || d_.stale_reads_ || !d_.cycle_block_.empty() || !d_.cycle_break_.empty() || !d_.cycle_kept_block_.empty()) return false;
+    const uint32_t sid = static_cast<uint32_t>(sheet);
+    uint64_t a = 0;
+    if (!d_.pending_spills_.empty() && d_.PendingSpillIn(sid, Rect{0, col, core::kMaxRows - 1, col}, &a)) return false;
+    if (!d_.pending_cols_.count((uint64_t{sid} << 32) | col)) return true;
+    for (const auto& [tk, n] : d_.pending_tiles_) {
+      if ((tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
+      const uint32_t r0 = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu) * model::kTileRows;
+      for (uint32_t r = r0; r < r0 + model::kTileRows; ++r) {
+        if (d_.pending_.count(Key(sid, r, col))) rows->push_back(r);
+      }
+    }
+    std::sort(rows->begin(), rows->end());
+    return true;
+  }
   // while set: the cells the formula being calculated reads (a name, OFFSET, INDIRECT: references no index holds)
   std::vector<std::pair<int32_t, core::Rect>>* record = nullptr;
   bool blocked() const { return blocked_; }
@@ -170,6 +194,7 @@ class CalcHost final : public formula::EvalHost {
     rect.r1 = std::min(rect.r1, s->used.r1);
     rect.c1 = std::min(rect.c1, s->used.c1);
     if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return;
+    if (shared_reader) return ForEachValueRowMajor(*s, rect, fn);
     uint64_t first = 0;
     // the part of the range this calculation calculates (Worksheet.Calculate / Range.Calculate read the rest as it shows)
     Rect live = rect;
@@ -3595,6 +3620,7 @@ void Document::RecalcWaves() {
   std::vector<uint8_t> state;
   std::vector<uint64_t> next;
   std::vector<std::vector<std::pair<int32_t, Rect>>> reads;  // per formula reading through names (SetDynamicDeps)
+  int slow = 0;
   while (cand.size() >= 2 && !StopRequested()) {
     // (thousands of cheap formulas go in chunks, a few that read a lot one at a time)
     const bool heavy = cand.size() < 16 * kParallelMin && CellsRead(cand, kParallelCells) >= kParallelCells;
@@ -3603,6 +3629,11 @@ void Document::RecalcWaves() {
     state.assign(cand.size(), kBlocked);
     reads.assign(cand.size(), {});
     const auto t_eval = std::chrono::steady_clock::now();
+    // what the formulas share of the ranges they read holds while no result is stored
+    CalcHost reader(*this, true);
+    reader.shared_reader = true;
+    formula::RangeCache shared(reader);
+    wave_cache_ = &shared;
     core::ParallelFor(cand.size(), heavy ? 1 : 64, [&](size_t b, size_t e) {
       CalcHost host(*this, true);
       for (size_t i = b; i < e; ++i) {
@@ -3630,6 +3661,7 @@ void Document::RecalcWaves() {
         state[i] = host.serial() || arr ? kSerial : host.blocked() ? kBlocked : kDone;  // a new spill: serial pass
       }
     });
+    wave_cache_ = nullptr;
     const auto t_commit = std::chrono::steady_clock::now();
     stats_.wave_eval_ms += std::chrono::duration<double, std::milli>(t_commit - t_eval).count();
     // write back on the engine thread (single writer); cells that weren't done stay pending
@@ -3649,8 +3681,9 @@ void Document::RecalcWaves() {
     stats_.parallel += static_cast<uint32_t>(done);
     stats_.retries += static_cast<uint32_t>(next.size());
     ++stats_.waves;
-    // little progress means a long dependency chain or a cycle: the serial pass handles those in linear time
-    if (done == 0 || done * 8 < cand.size()) break;
+    // little progress again and again means a long dependency chain or a cycle: the serial pass handles those in linear
+    // time (once or twice: a few totals first, then the hundred thousand lookups that read them)
+    if (done == 0 || (done * 8 < cand.size() && ++slow > 2)) break;
     cand.swap(next);
   }
 }

@@ -1942,6 +1942,7 @@ class Document : public formula::SheetResolver {
   std::unordered_set<uint64_t> volatile_;
   std::unordered_set<uint64_t> in_progress_;
   std::unordered_set<uint64_t> cycle_break_;
+  formula::RangeCache* wave_cache_ = nullptr;  // during a wave of RecalcWaves
 
   // UDFs and streams
   std::unordered_map<std::string, Value> udf_cache_;

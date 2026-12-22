@@ -37,6 +37,7 @@ yc_target_defaults(yc_model)
 add_library(yc_formula STATIC
   formula/parser.cpp
   formula/collate.cpp
+  formula/range_cache.cpp
   formula/eval.cpp
   formula/functions.cpp
   formula/func_help.cpp

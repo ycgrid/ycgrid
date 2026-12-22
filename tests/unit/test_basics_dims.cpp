@@ -2497,7 +2497,23 @@ TEST_CASE("The rows a filter shows of a long table are deleted in a moment") {
   for (uint32_t r = 1; r <= rows; ++r) {
     if ((r - 1) % 3 == 1) shown.push_back(Rect{r, 0, r, 16383});
   }
-  const auto t0 = std::chrono::steady_clock::now();
+  auto t0 = std::chrono::steady_clock::now();
+  // and the rows shown are sorted in one: each line moved cut a hole into the rule
+  for (uint32_t r = 1; r <= rows; ++r) {
+    if ((r - 1) % 3 != 1) t.d.HideRows(sh, r, r, true);
+  }
+  t.d.Begin("Sort");
+  yc::engine::SortKey by;
+  by.col = 1;
+  by.descending = true;
+  t.d.Sort(sh, Rect{1, 0, rows, 2}, {by}, false, true);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.d.S(sh)->GetValue(2, 1).AsDouble() == rows - 2);
+  CHECK(t.d.S(sh)->GetValue(1, 1).AsDouble() == 0);
+  CHECK(t.d.S(sh)->cond_formats->front().ranges == e.ranges);
+  t.d.Undo();
+  t0 = std::chrono::steady_clock::now();
   t.d.Begin("Delete");
   t.d.DeleteRowRuns(sh, shown);
   t.d.Commit();

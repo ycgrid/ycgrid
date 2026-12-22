@@ -96,6 +96,11 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
 
 // exact SUM: accumulates as Decimal when there are Decimals
 EV SumValues(Evaluator& ev, const Node& call);
+// the call's only argument is a long range of one column: what the formulas share of it (RangeCache), and the range's
+// last row in it. null: read the cells
+const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last);
+// the numbers of a long range in order; null: read the cells
+const std::vector<double>* InOrder(Evaluator& ev, const EV& range);
 
 // the sum of numbers as SUM adds them: plain additions, and the last one is 0 when it cancels (CancelsToZero, with
 // the sum before the last number as its left side). SUM(0.1,0.2,-0.3) is 0, not 5.55E-17, while SUM(0.1,0.2,-0.3,0)
@@ -120,9 +125,30 @@ struct Criteria {
   bool blank = false;
   int blank_mode = 0;  // 0 "", 1 "=", 2 "<>", 3 a comparison
   std::string pattern;  // lowercase (wildcards)
+  std::string low;      // a text target, lowercase
   bool Match(const Value& v) const;
 };
 Criteria ParseCriteria(const Value& c);
+bool SameText(std::string_view a, std::string_view low);  // Lower(a) == low: how texts are equal ignoring case (Evaluator::Compare)
+
+// a criterion's range and the values of the call as one column each, all as long, and every other formula asking the same:
+// the rows that meet the criteria, found through the column's index (RangeCache). ranges[i] goes with criteria[i]; values:
+// a range read at those rows (null: none). false: read the cells instead. fn(offset from the ranges' first row) stops
+// the walk with false
+bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn);
+
+// the arguments of SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS and MINIFS from `first` on
+struct IfsArgs {
+  std::vector<EV> ranges;
+  std::vector<Criteria> criteria;
+};
+IfsArgs EvalIfs(Evaluator& ev, const Node& call, int first);
+// the cells that meet every criterion
+// past: the cells each range has past the rows its array keeps (whole columns cut to their data, all alike), when every
+// criterion takes an empty cell: they are rows every criterion passes (COUNTIFS(A:A,"",B:B,"") counts them, Excel 16)
+// shape: the criteria ranges' rows and columns, which every range of the call has (a column against a row of as many cells
+// is #VALUE!, Excel 16, measured; feature walk f6-14)
+bool IfsMask(Evaluator& ev, const IfsArgs& args, std::vector<char>* ok, Value* err, uint64_t* past = nullptr, std::pair<size_t, size_t>* shape = nullptr);
 bool WildcardMatch(std::string_view pattern, std::string_view text);  // * ? ~, case-insensitive
 
 // visit every cell of a range in order (blanks included), for functions that need aligned positions (SUMIF, COUNTIFS...)

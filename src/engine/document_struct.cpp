@@ -394,10 +394,12 @@ void Document::AdjustFormulas(uint32_t sheet, bool rows, uint32_t at, int64_t de
     const Rect moved = rows ? Rect{at, band->c0, core::kMaxRows - 1, band->c1} : Rect{band->r0, at, band->r1, core::kMaxCols - 1};
     deps_.QueryRect(sheet, moved, [&](uint64_t k) { again_old.push_back(k); });
   } else if (runs && delta < 0) {
-    for (const LineRun& run : *runs) {
-      const uint32_t a = static_cast<uint32_t>(run.first), z = static_cast<uint32_t>(run.last);
-      deps_.QueryRect(sheet, rows ? Rect{a, 0, z, core::kMaxCols - 1} : Rect{0, a, core::kMaxRows - 1, z}, [&](uint64_t k) { again_old.push_back(k); });
-    }
+    auto reads = [&](const Rect& x) {
+      const int64_t lo = rows ? x.r0 : x.c0, hi = rows ? x.r1 : x.c1;
+      const auto it = std::upper_bound(runs->begin(), runs->end(), hi, [](int64_t v, const LineRun& r) { return v < r.first; });
+      return it != runs->begin() && (it - 1)->last >= lo;
+    };
+    deps_.QuerySheet(sheet, reads, [&](uint64_t k) { again_old.push_back(k); });
     std::sort(again_old.begin(), again_old.end());  // (=SUM(A:A) reads every run)
     again_old.erase(std::unique(again_old.begin(), again_old.end()), again_old.end());
   } else if (delta < 0) {  // what reads the deleted rows / columns (A:A keeps its text but loses the values)

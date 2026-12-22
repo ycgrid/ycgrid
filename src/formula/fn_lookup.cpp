@@ -4,6 +4,7 @@
 
 #include "core/geometry.h"
 #include "formula/parser.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -64,6 +65,7 @@ int LookupCompare(const Value& a, const Value& b, bool* ok) {
 }
 
 bool LooseEq(const Value& a, const Value& b) {
+  if (a.IsString() && b.IsString()) return SameText(b.str(), Lower(a.str()));
   bool ok;
   return TypeEq(a, b) && LookupCompare(a, b, &ok) == 0;
 }
@@ -74,6 +76,24 @@ bool MatchesKey(const Value& key, const Value& v, bool wildcard) {
 }
 
 bool HasWild(const Value& key) { return key.IsString() && key.str().find_first_of("*?~") != std::string_view::npos; }
+
+// the first cell (last: the last) of a long column equal to the key, through the index the formulas share (RangeCache);
+// false: read the cells
+bool FindShared(Evaluator& ev, const Grid& g, const Value& key, bool last, int64_t* pos) {
+  if (!g.is_range || g.r.sheet2 >= 0 || g.rows < RangeCache::kWorthIt || !(key.IsNumeric() || key.IsString())) return false;
+  RangeCache* shared = ev.host().Shared();
+  const core::Rect& r = g.r.rect;
+  const ColumnKeys* keys = shared ? shared->Keys(g.r.sheet, r.c0, r.r0, r.r1) : nullptr;
+  if (!keys) return false;
+  ev.host().Note(g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0});
+  const auto rows = ColumnKeys::Within(key.IsString() ? keys->Text(Lower(key.str())) : keys->Number(key.AsDouble()), r.r0, r.r1);
+  *pos = -1;
+  for (size_t i = 0; i < rows.size() && *pos < 0; ++i) {
+    const uint32_t row = rows[last ? rows.size() - 1 - i : i];
+    if (LooseEq(key, ev.host().Cell(g.r.sheet, row, r.c0))) *pos = row - r.r0;
+  }
+  return true;
+}
 
 // approximate match (ascending order): the last position <= key, by Excel's own binary search (measured on 3,500
 // lists of mixed types, sorted or not, for MATCH, VLOOKUP and LOOKUP): it looks at the middle of lo..hi; a cell of
@@ -146,7 +166,7 @@ EV LookupVH(Evaluator& ev, const Node& call, bool vertical) {
     pos = ApproxAsc(at, vertical ? g.full_rows : g.full_cols, key, n);
   } else {
     const bool wild = HasWild(key);
-    for (uint32_t i = 0; i < n; ++i) {
+    if (wild || !vertical || !FindShared(ev, g, key, false, &pos)) for (uint32_t i = 0; i < n; ++i) {
       if (MatchesKey(key, at(i), wild)) {
         pos = i;
         break;
@@ -175,6 +195,8 @@ EV FMatch(Evaluator& ev, const Node& call) {
   auto at = [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); };
   if (type == 0) {
     const bool wild = HasWild(key);
+    int64_t p = -1;
+    if (!wild && vertical && FindShared(ev, g, key, false, &p)) return p < 0 ? Er(Err::NA) : Num(static_cast<double>(p + 1));
     for (uint32_t i = 0; i < n; ++i) {
       if (MatchesKey(key, at(i), wild)) return Num(i + 1);
     }
@@ -254,8 +276,7 @@ int LinearCompare(const Value& v, const Value& key) {
 }
 
 // XMATCH(key, array, [match_mode], [search_mode])
-int64_t XFind(Evaluator& ev, const Value& key, const std::function<Value(uint32_t)>& at, uint32_t n, int mode, int search, uint32_t full) {
-  (void)ev;
+int64_t XFind(Evaluator& ev, const Grid& g, const Value& key, const std::function<Value(uint32_t)>& at, uint32_t n, int mode, int search, uint32_t full) {
   const bool wild = mode == 2;
   if ((search == 2 || search == -2) && !wild) {
     // over the range's whole length, as MATCH's approximate search (cells past the used range are empty)
@@ -264,6 +285,7 @@ int64_t XFind(Evaluator& ev, const Value& key, const std::function<Value(uint32_
     return p < static_cast<int64_t>(n) ? p : -1;  // a blank key on an empty cell past the cells read: no row to give back
   }
   int64_t best = -1;
+  if (mode == 0 && g.cols == 1 && n == g.rows && FindShared(ev, g, key, search == -1, &best)) return best;
   Value bestv;
   const bool rev = search == -1 || search == -2;
   for (uint32_t k = 0; k < n; ++k) {
@@ -308,7 +330,7 @@ EV FXMatch(Evaluator& ev, const Node& call) {
   if (!XModesOk(&mode, &search) || (g.rows != 1 && g.cols != 1)) return Er(Err::Value);
   const bool vertical = g.cols == 1;
   const uint32_t n = vertical ? g.rows : g.cols;
-  const int64_t p = XFind(ev, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
+  const int64_t p = XFind(ev, g, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
                           vertical ? g.full_rows : g.full_cols);
   return p < 0 ? Er(Err::NA) : Num(static_cast<double>(p + 1));
 }
@@ -345,12 +367,12 @@ EV FXLookup(Evaluator& ev, const Node& call) {
     // gave its first value)
     if (one && (rr > 1 || rc > 1)) {
       if (rr > 1 && rc > 1) return Er(Err::Value);
-      const int64_t found = XFind(ev, key, [&](uint32_t) { return g.At(0, 0); }, 1, static_cast<int>(mode), static_cast<int>(search), 1);
+      const int64_t found = XFind(ev, g, key, [&](uint32_t) { return g.At(0, 0); }, 1, static_cast<int>(mode), static_cast<int>(search), 1);
       if (found < 0) return Has(call, 3) ? ev.Eval(call.kids[3]) : Er(Err::NA);
       return ret;
     }
   }
-  const int64_t p = XFind(ev, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
+  const int64_t p = XFind(ev, g, key, [&](uint32_t i) { return vertical ? g.At(i, 0) : g.At(0, i); }, n, static_cast<int>(mode), static_cast<int>(search),
                           vertical ? g.full_rows : g.full_cols);
   if (p < 0) return Has(call, 3) ? ev.Eval(call.kids[3]) : Er(Err::NA);
   if (ret.k == EV::K::Range) {
