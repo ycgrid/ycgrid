@@ -785,8 +785,8 @@ lists what is YCGrid's, what is not planned and the open gaps by priority.
   structured reference; both read the same cells.
 - Formats and row commands beside a filtered table (decided 2026-12-13, feature walk f17-34) skip the rows its filter
   hides, as for the sheet's AutoFilter: a person's command acts on the rows they see.
-- Rare edge cases of AutoSum (decided 2026-12-13, feature walks f4-18, f4-20, f5-1, f5-2, f5-5, f5-6): AutoSum pressed
-  again over a block that already has Average / Max / Count totals under it, a second press that rewrites row totals as
+- Rare edge cases of AutoSum (decided 2026-12-13, feature walks f4-20, f5-1, f5-2, f5-5, f5-6; f4-18, Average / Max /
+  Count pressed again, was fixed 2026-12-23): a second press that rewrites row totals as
   Excel's shorter ranges, a row total beside one that sums its own empty neighbor, a SUM in a header row's totals column
   over whole rows, a merged cell's second column in the selection and a self-referencing SUM above a whole column. Each
   is a second press or a sheet laid out against AutoSum's guess; the totals people make with one press over a list or

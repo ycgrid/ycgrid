@@ -20,6 +20,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   defining a name takes about a millisecond beside millions of formulas.
 
 ### Fixed
+- AutoSum's Average, Count Numbers, Max and Min pressed again write a new total under the first, as Excel does; Average twice
+  only redid the first.
 - A formula of more than 256 terms was `#NUM!` and one of 1,500 ended YCGrid; a `LAMBDA` calling itself about 100 times
   deep was `#NUM!`. As in Excel, 8,192 characters and 4,000 calls are calculated now, and a longer formula is refused.
 - A sort of more than 20,000,000 cells did nothing; a cut and Remove Duplicates over as many emptied the list.

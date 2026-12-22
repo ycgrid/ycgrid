@@ -1119,6 +1119,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   about which cells count is measured for each use of it (the totals added, the run's end, the cell right above).
   And only a total of its own row stops them: the first fix stopped at any total, and nine measured cases with a
   =SUM(B2:B4) or =SUM(2:2) above a 7 (=SUM(A1:A2) in Excel) failed the replay; a fitted rule runs the whole replay.
+  And its functions differ: only Sum has earlier totals to redo or step over (SUM, SUBTOTAL(9, ...)); to Average, Count
+  Numbers, Max and Min every formula is a number, so Average pressed twice writes a second row (feature walk f4-18, 1,232
+  sequences measured, `scripts\autosum_presses.py`). The rule measured for Sum had been written as "of the same function".
 - A command that writes results beside the selection (AutoSum's totals) finds the cells it may write first and never
   writes over a value or another formula: AutoSum over B2:C4 wrote its totals over the label in B5 and over D4's
   formula. Measure where Excel puts them instead (the first free row, a total already there redone).
