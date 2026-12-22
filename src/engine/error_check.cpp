@@ -99,6 +99,16 @@ bool FindOmitted(const model::Workbook& wb, const model::Sheet& s, uint32_t r, u
     if (!col && !row) continue;
     core::Rect grown = q;
     auto self = [&](int64_t rr, int64_t cc) { return rr == r && cc == c; };
+    // the grid asks each formula it shows at every frame, and one number beside the range answers it: walked to the end
+    // of the numbers, a column of =AVERAGE(D1:D20) over a million rows took a million steps a cell (feature walk f37-39)
+    if (!old_range && !new_range) {
+      const auto number = [&](int64_t rr, int64_t cc) { return IsNumberCell(s, rr, cc) && !self(rr, cc); };
+      if (col ? number(int64_t{q.r1} + 1, q.c0) || (q.r0 > 0 && number(int64_t{q.r0} - 1, q.c0))
+              : number(q.r0, int64_t{q.c1} + 1) || (q.c0 > 0 && number(q.r0, int64_t{q.c0} - 1))) {
+        if (!q.Contains(r, c)) return true;
+      }
+      continue;
+    }
     if (col) {
       while (IsNumberCell(s, int64_t{grown.r1} + 1, q.c0) && !self(int64_t{grown.r1} + 1, q.c0)) ++grown.r1;
       while (grown.r0 > 0 && IsNumberCell(s, int64_t{grown.r0} - 1, q.c0) && !self(int64_t{grown.r0} - 1, q.c0)) --grown.r0;

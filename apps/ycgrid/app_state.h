@@ -1136,7 +1136,7 @@ bool ApplySeriesFormula(AppState& s, uint32_t sheet, uint32_t id, int series, co
 bool DrawSeriesFormulaBar(AppState& s, const ImRect& fb);
 bool SeriesNameBoxText(AppState& s, std::string* out);  // where a chart was drawn (dialogs open over it)
 // a chart's series values from its cells or Python data (the screen and the printed page)
-void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const model::ChartObj& ch, engine::ChartValues* out);
+void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const model::ChartObj& ch, engine::ChartValues* out, size_t sample = 0);
 // a chart title as shown: "=Sheet1!$B$1" is that cell's text; an empty title shows placeholder ("Chart Title")
 std::string ResolveChartText(const engine::Snapshot& snap, uint32_t sheet, const std::string& text, const char* placeholder);
 void ForgetPanelDocking();

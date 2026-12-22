@@ -228,6 +228,29 @@ void DimIndex::RemoveRuns(const std::vector<std::pair<int64_t, int64_t>>& runs) 
   collapsed_ = std::move(collapsed);
 }
 
+void DimIndex::InsertRuns(const std::vector<std::pair<int64_t, int64_t>>& runs) {
+  auto walk = [&](const auto& items, auto index_of, auto keep) {
+    size_t k = 0;
+    int64_t put = 0;  // lines put in before the entry
+    for (const auto& x : items) {
+      const int64_t i = index_of(x);
+      while (k < runs.size() && runs[k].first <= i) put += runs[k].second, ++k;
+      keep(x, i + put);
+    }
+  };
+  const std::vector<Entry> was = Entries();
+  std::vector<Entry> now;
+  now.reserve(was.size());
+  walk(was, [](const Entry& e) { return e.index; }, [&](const Entry& e, int64_t i) { now.push_back({i, e.size, e.saved}); });
+  std::map<int64_t, uint8_t> levels;
+  walk(levels_, [](const auto& e) { return e.first; }, [&](const auto& e, int64_t i) { levels.emplace_hint(levels.end(), i, e.second); });
+  std::set<int64_t> collapsed;
+  walk(collapsed_, [](int64_t i) { return i; }, [&](int64_t, int64_t i) { collapsed.emplace_hint(collapsed.end(), i); });
+  Load(default_, now);
+  LoadLevels(std::move(levels));
+  collapsed_ = std::move(collapsed);
+}
+
 std::vector<DimIndex::Entry> DimIndex::Entries() const {
   std::vector<Entry> out;
   out.reserve(idx_.size() - stale_);

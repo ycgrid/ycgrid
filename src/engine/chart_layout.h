@@ -181,6 +181,15 @@ struct ChartScene {
 // width of a text at base font size * scale, in scene units
 using MeasureText = std::function<float(const std::string& text, float scale)>;
 
+// the points of a long line that `columns` pixels between lo and hi show: in each column the first, the lowest, the highest
+// and the last (a gap kept as one empty point), so the picture is the same with a few thousand points of 300,000. Empty when
+// the line is short enough as it is, or its x don't go up. A chart of five such lines drew half a second a frame
+// (feature walk f37-40)
+std::vector<int> LinePixels(const double* x, const double* y, int n, double lo, double hi, int columns);
+// the points that show where many lie on each other: the last of each cell of `cell` pixels. px gives a point's place in
+// pixels from the plot's corner (false: outside or empty)
+std::vector<int> PointPixels(int n, int width, int height, int cell, const std::function<bool(int, float*, float*)>& px);
+
 bool IsSceneChart(model::ChartType t);
 // a series' own type in a combo chart (line, column, area and scatter types combine); otherwise the chart's type
 model::ChartType EffectiveSeriesType(const model::ChartObj& ch, size_t i);

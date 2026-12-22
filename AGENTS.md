@@ -133,6 +133,10 @@ invent a sixth:
   breaks another is what this catches; (5) a lesson line below when the mistake could happen elsewhere. A new mode, a
   new kind of selection or a new place a person can be adds its state to `STATES`; a new basic operation adds itself to
   `OPS`; a message added to `ALLOWED` names the Excel behavior it matches.
+- **A long list is a state too**: `scripts\scale_sweep.py --dense` runs one command of each family over 300,000 rows (a
+  cell, the list, a column, a filter showing every third row) and fails a step over 3 s. Its first run found the charts,
+  Subtotal and the duplicates rule (feature walks f37-40 to f37-42); run it after a change to what a command does over a
+  list.
 - **The sheet's limits are a state too**: `scripts\scale_sweep.py` runs every command over the whole sheet, whole
   columns, whole rows and B2:XFD1048576 (a value in the last cell), accepts its dialog, undoes it, and fails a step
   over 10 s; run it after a change to what a command does over a selection (it takes hours: `--only REGEX`). The
@@ -2096,6 +2100,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   Ctrl+Shift+9 with whole columns selected unhid 1,048,576 rows one by one, each erase shifting `DimIndex`'s arrays,
   and YCGrid froze for minutes. Entries set back to the default stay as stale ones and are compacted in bulk; a
   new per-row structure gets a test on all 1,048,576 rows with a time limit (`test_basics_dims.cpp`).
+- Rows put in at many places go in with one shift (`InsertRowsAt`), as those taken out (`DeleteRowRuns`): Subtotal put a
+  row under each group and moved everything below it each time, 8 s for 10,000 groups (feature walk f37-41). Whether one
+  shift equals the rows one by one is asked of the same random sheets.
 - An operation over a selection of many areas is not the one-area operation run per area: deleting the 2,000 runs of
   rows a filter shows ran `DeleteRows` per run, and each moved every cell under it and rebuilt the filter's map of
   hidden rows (13 s, from a script 85 s; finder f21-2). `DeleteRowRuns` shifts the sheet once for all of them, every
@@ -2289,6 +2296,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - `engine::ChartPalette` gives the palette of the chart being drawn: hold an `engine::PaletteScope(ch.color_scheme)`
   around every drawing of a chart (screen, print, thumbnails), and keep a chart's axis bounds in its
   `ChartAxisFormat` (`min_auto` / `max_auto` each), not in one Automatic flag for both ends.
+- A chart draws what its pixels show, never every point: a line's first, lowest, highest and last point of each pixel
+  column (`engine::LinePixels`), the last of the points in each cell of a scatter chart (`PointPixels`), a dialog's picture
+  a sample of the rows. Three hundred thousand points a series took half a second a frame, whatever else was on the sheet
+  (feature walk f37-40). A new chart type is timed over 300,000 rows (`scripts\scale_sweep.py --dense`, `test_live_limits`).
 - Chart code runs every frame (a date axis' plan, the hit boxes): keep it linear in the points, no sort per frame;
   and new `ChartType` / `ChartElem` values are appended (stored numbers keep their meaning), with Python's
   `_XL_TO_TYPE` / `_ELEM_*` numbers following.

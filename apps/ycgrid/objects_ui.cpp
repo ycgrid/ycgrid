@@ -37,6 +37,7 @@
 #include "ribbon/ribbon.h"
 #include "implot_internal.h"
 
+#include <chrono>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -88,6 +89,10 @@ struct ChartCache {
   uint64_t version = 0;
   size_t def_hash = 0;
   double built_at = -1.0;
+  double cost = 0;  // seconds the values took to read
+  // what they were read from: the sheets the chart names, the names and the styles. A snapshot in which all of them are
+  // the same objects changes nothing here (a quote ticking on another sheet read 300,000 cells again; feature walk f37-40)
+  std::vector<std::pair<uint32_t, std::shared_ptr<const void>>> from;
   engine::ChartValues v;
   std::vector<double> bars;     // column / bar series: [bar series x points]
   std::vector<size_t> bar_idx;  // which series are columns / bars
@@ -95,6 +100,14 @@ struct ChartCache {
   engine::ChartScene scene;
   bool scene_ok = false;
   float scene_w = 0, scene_h = 0, scene_fs = 0;
+  // the points of long series the plot's pixels show (engine::LinePixels, PointPixels), by series and kind: made again
+  // with the data, the axes or the size
+  struct Shown {
+    double lims[4] = {0, 0, 0, 0};
+    float w = 0, h = 0;
+    std::vector<int> idx;
+  };
+  std::map<uint64_t, Shown> shown;
   // where the elements were drawn last (screen): clicking selects the element under the mouse
   struct Hit {
     ImRect frame, title, legend, plot, plot_frame, cat_axis, val_axis, val_axis2, cat_title, val_title, val2_title;
@@ -499,12 +512,12 @@ std::string CellDisplay(const engine::Snapshot& snap, const model::Sheet& s, uin
 // values of a range flattened in order (one column downwards, one row to the right, otherwise row-major); visible_only:
 // hidden (and filtered) rows and columns are left out, as a chart leaves them out by default
 template <class F>
-void ForEachInRange(const model::Sheet& s, const Rect& r, size_t limit, F&& f, bool visible_only = false) {
+void ForEachInRange(const model::Sheet& s, const Rect& r, size_t limit, F&& f, bool visible_only = false, uint32_t step = 1) {
   size_t n = 0;
   auto row_on = [&](uint32_t row) { return !visible_only || !s.rows->IsHidden(row); };
   auto col_on = [&](uint32_t col) { return !visible_only || !s.cols->IsHidden(col); };
   if (r.c0 == r.c1 || r.r0 != r.r1) {
-    for (uint32_t row = r.r0; row <= r.r1 && n < limit; ++row) {
+    for (uint32_t row = r.r0; row <= r.r1 && n < limit; row += step) {
       if (!row_on(row)) continue;
       for (uint32_t col = r.c0; col <= r.c1 && n < limit; ++col) {
         if (!col_on(col)) continue;
@@ -513,7 +526,7 @@ void ForEachInRange(const model::Sheet& s, const Rect& r, size_t limit, F&& f, b
       }
     }
   } else {
-    for (uint32_t col = r.c0; col <= r.c1 && n < limit; ++col) {
+    for (uint32_t col = r.c0; col <= r.c1 && n < limit; col += step) {
       if (!col_on(col) || !row_on(r.r0)) continue;
       f(r.r0, col);
       ++n;
@@ -637,7 +650,13 @@ std::string ResolveChartText(const engine::Snapshot& snap, uint32_t sheet, const
 }
 
 // series values from the cells (or Python data) of a chart; shared by the screen and the printed page
-void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const ChartObj& ch, engine::ChartValues* out) {
+void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const ChartObj& ch, engine::ChartValues* out, size_t sample) {
+  // sample: a picture in a dialog shows about this many points of a long range, evenly taken: Recommended Charts over
+  // 300,000 rows read them for each of its pictures and opened after 5 s (feature walk f37-40)
+  auto step_of = [sample](const Rect& r) {
+    const uint64_t n = std::max(r.Rows(), r.Cols());
+    return sample && n > 2 * sample ? static_cast<uint32_t>(n / sample) : 1u;
+  };
   const auto& wb = snap.wb;
   out->series.clear();
   out->cats.clear();
@@ -669,7 +688,7 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
         ForEachInRange(*sh, ar, 5000000, [&](uint32_t row, uint32_t col) {
           const core::Value x = sh->GetValue(row, col);
           v->push_back(x.IsNumeric() ? x.AsDouble() : kNaN);
-        }, vis);
+        }, vis, step_of(ar));
       }
     }
   };
@@ -734,7 +753,7 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
               }
               b.y.push_back(y);
               if (map) b.texts.push_back(v.IsNumeric() ? std::string() : CellDisplay(snap, *sh, row, col));  // category maps
-            }, vis);
+            }, vis, step_of(ar));
           }
           // a series whose cells are all hidden (its column hidden) leaves the legend too (Excel 16, measured 2026-12-12,
           // finder f29-13 kept its entry)
@@ -754,7 +773,7 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
               // rows (levels down the rows)
               const bool across = r.Cols() == b.y.size() && r.Rows() != b.y.size();
               const uint32_t n0 = across ? r.c0 : r.r0, n1 = across ? r.c1 : r.r1, l0 = across ? r.r0 : r.c0, l1 = across ? r.r1 : r.c1;
-              for (uint32_t row = n0; row <= n1 && out->paths.size() < b.y.size(); ++row) {
+              for (uint32_t row = n0; row <= n1 && out->paths.size() < b.y.size(); row += step_of(r)) {
                 if (vis && (across ? sh->cols->IsHidden(row) : sh->rows->IsHidden(row))) continue;
                 std::vector<std::string> path;
                 for (uint32_t col = l0; col <= l1; ++col) path.push_back(across ? CellDisplay(snap, *sh, col, row) : CellDisplay(snap, *sh, row, col));
@@ -774,17 +793,26 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
             std::vector<double> xs;
             std::vector<std::string> labels;
             bool text = false;
-            const std::string first_fmt = wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(areas[0].r0, areas[0].c0)));
+            // (the labels are the first series': the others only ask whether they are numbers, for a scatter chart's X)
+            const bool want_labels = !cats_done;
+            const bool scatter = engine::IsScatterType(ch.type) || engine::IsScatterType(engine::EffectiveSeriesType(ch, out->series.size()));
+            if (!want_labels && !scatter) areas.clear();
+            const std::string first_fmt = areas.empty() ? std::string() : wb.styles->NumberFormat(wb.styles->Get(sh->GetStyle(areas[0].r0, areas[0].c0)));
             for (const Rect& ar : areas) {
               if (xs.size() >= b.y.size()) break;
               ForEachInRange(*sh, ar, b.y.size() - xs.size(), [&](uint32_t row, uint32_t col) {
                 const core::Value v = sh->GetValue(row, col);
                 if (!v.IsNumeric()) text = true;
                 xs.push_back(v.IsNumeric() ? v.AsDouble() : kNaN);
-                labels.push_back(CellDisplay(snap, *sh, row, col));
-              }, vis);
+              }, vis, step_of(ar));
             }
-            const bool numeric_x = !text && (engine::IsScatterType(ch.type) || engine::IsScatterType(engine::EffectiveSeriesType(ch, out->series.size())));
+            const bool numeric_x = !text && scatter;
+            if (want_labels && !numeric_x) {  // (a scatter chart's X are numbers, not labels)
+              for (const Rect& ar : areas) {
+                if (labels.size() >= b.y.size()) break;
+                ForEachInRange(*sh, ar, b.y.size() - labels.size(), [&](uint32_t row, uint32_t col) { labels.push_back(CellDisplay(snap, *sh, row, col)); }, vis, step_of(ar));
+              }
+            }
             if (numeric_x) {
               for (size_t i = 0; i < b.x.size(); ++i) b.x[i] = i < xs.size() ? xs[i] : kNaN;
               have_x = true;
@@ -906,8 +934,37 @@ void ResolveChartValues(const engine::Snapshot& snap, uint32_t sheet, const Char
 
 namespace {
 
+// the sheets a chart reads: its own and those its ranges name; every sheet when a range is a defined name or a table's
+std::vector<std::pair<uint32_t, std::shared_ptr<const void>>> ChartSources(const model::Workbook& wb, uint32_t sheet, const ChartObj& ch) {
+  std::vector<std::string> texts;
+  ChartObj copy = ch;
+  model::ForEachChartRefText(copy, [&](std::string& x) {  // lesson-ok: ref-kinds which sheets they name
+    if (!x.empty()) texts.push_back(x);
+  });
+  std::vector<bool> named(wb.sheets.size(), false);
+  bool all = false;
+  for (const std::string& x : texts) {
+    bool found = false;
+    for (size_t i = 0; i < wb.sheets.size(); ++i) {
+      if (x.find(wb.sheets[i]->name) == std::string::npos) continue;
+      named[i] = found = true;
+    }
+    all = all || (!found && x[0] != '{');
+  }
+  std::vector<std::pair<uint32_t, std::shared_ptr<const void>>> out;
+  for (size_t i = 0; i < wb.sheets.size(); ++i) {
+    if (all || named[i] || wb.sheets[i]->id == sheet) out.emplace_back(wb.sheets[i]->id, wb.sheets[i].share());
+  }
+  out.emplace_back(0, wb.names.share());
+  out.emplace_back(0, wb.styles.share());
+  out.emplace_back(0, wb.external_links.share());
+  return out;
+}
+
 void BuildCache(const AppState& s, uint32_t sheet, const ChartObj& ch, ChartCache& cc) {
-  ResolveChartValues(*s.snap, sheet, ch, &cc.v);
+  const double began = ImGui::GetTime();
+  const auto clock = std::chrono::steady_clock::now();
+  ResolveChartValues(*s.snap, sheet, ch, &cc.v, ch.id >= 0xFFFFFF00u ? 3000 : 0);  // (the dialogs' pictures)
   // matrix for the column / bar series: [bar series x points]
   cc.bars.clear();
   cc.bar_idx.clear();
@@ -929,16 +986,26 @@ void BuildCache(const AppState& s, uint32_t sheet, const ChartObj& ch, ChartCach
   }
   cc.version = s.snap->version;
   cc.def_hash = ChartDefHash(ch);
-  cc.built_at = ImGui::GetTime();
+  cc.built_at = began;
+  cc.cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
+  cc.from = ChartSources(s.snap->wb, sheet, ch);
   cc.scene_ok = false;
+  cc.shown.clear();
 }
 
 ChartCache& CacheFor(const AppState& s, uint32_t sheet, const ChartObj& ch) {
   ChartCache& cc = U().charts[ch.id];
   const size_t h = ChartDefHash(ch);
-  const bool stale = cc.version != s.snap->version;
-  // throttle for large data (rebuild at most every 0.25 s); rebuild immediately when the definition changes
-  if (h != cc.def_hash || cc.built_at < 0 || (stale && (cc.v.points < 200000 || ImGui::GetTime() - cc.built_at > 0.25))) BuildCache(s, sheet, ch, cc);
+  bool stale = cc.version != s.snap->version;
+  if (stale && h == cc.def_hash && cc.built_at >= 0 && cc.from == ChartSources(s.snap->wb, sheet, ch)) {
+    cc.version = s.snap->version;
+    stale = false;
+  }
+  // throttle for large data (every 0.25 s at most, and a fifth of the time); rebuild immediately when the definition changes
+  if (h != cc.def_hash || cc.built_at < 0 ||
+      (stale && (cc.v.points < 200000 || ImGui::GetTime() - cc.built_at > std::max(0.25, 5 * cc.cost)))) {
+    BuildCache(s, sheet, ch, cc);
+  }
   return cc;
 }
 
@@ -2765,7 +2832,36 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
     };
     // x / y in plot coordinates (a horizontal bar chart swaps them)
     auto px = [&](double x, double y) { return horizontal ? ImPlot::PlotToPixels(y, x) : ImPlot::PlotToPixels(x, y); };
+    // kind 0 a line, 1 an area with another line under it, 2 points
+    auto shown_of = [&](size_t i, int kind, const std::function<std::vector<int>(const ImPlotRect&, ImVec2)>& make) -> const std::vector<int>& {
+      const ImPlotRect lim = ImPlot::GetPlotLimits();
+      const ImVec2 sz = ImPlot::GetPlotSize();
+      ChartCache::Shown& s_ = cc.shown[(static_cast<uint64_t>(i) << 2) | static_cast<uint64_t>(kind)];
+      const double now[4] = {lim.X.Min, lim.X.Max, lim.Y.Min, lim.Y.Max};
+      if (!std::equal(now, now + 4, s_.lims) || s_.w != sz.x || s_.h != sz.y || s_.idx.empty()) {
+        std::copy(now, now + 4, s_.lims);
+        s_.w = sz.x;
+        s_.h = sz.y;
+        s_.idx = make(lim, sz);
+      }
+      return s_.idx;
+    };
+    static std::vector<double> shown_x, shown_y, shown_lo;
+    size_t line_of = 0;  // the series plot_line draws
     auto plot_line = [&](const char* label, const double* xs, const double* ys, int cnt, const ImPlotSpec& sp) {
+      if (cnt > 4000) {
+        const std::vector<int>& idx = shown_of(line_of, 0, [&](const ImPlotRect& lim, ImVec2 sz) {
+          const ImPlotRange& r = horizontal ? lim.Y : lim.X;
+          return engine::LinePixels(xs, ys, cnt, r.Min, r.Max, static_cast<int>(horizontal ? sz.y : sz.x));
+        });
+        if (!idx.empty()) {
+          shown_x.clear(), shown_y.clear();
+          for (const int k : idx) {
+            if (k < cnt) shown_x.push_back(xs[k]), shown_y.push_back(ys[k]);
+          }
+          xs = shown_x.data(), ys = shown_y.data(), cnt = static_cast<int>(shown_x.size());
+        }
+      }
       if (horizontal) ImPlot::PlotLine(label, ys, xs, cnt, sp);
       else ImPlot::PlotLine(label, xs, ys, cnt, sp);
     };
@@ -2928,8 +3024,32 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       ImPlotSpec sp = spec_for(i, b);
       const double* X = xs_of(i);
       sp.FillAlpha = d.no_fill || d.fill_type != 0 ? 0.0f : 1.0f - std::clamp(d.transparency, 0, 100) / 100.0f;
-      if (dlo[i].empty()) ImPlot::PlotShaded(b.name.c_str(), X, dy[i].data(), cnt, 0.0, sp);
-      else ImPlot::PlotShaded(b.name.c_str(), X, dlo[i].data(), dy[i].data(), cnt, sp);
+      line_of = i;
+      const double *AX = X, *ALO = dlo[i].empty() ? nullptr : dlo[i].data(), *AHI = dy[i].data();
+      int an = cnt;
+      if (cnt > 4000) {
+        const std::vector<int>& idx = shown_of(i, 1, [&](const ImPlotRect& lim, ImVec2 sz) {
+          std::vector<int> v = engine::LinePixels(X, dy[i].data(), cnt, lim.X.Min, lim.X.Max, static_cast<int>(sz.x));
+          if (!v.empty() && ALO) {
+            const std::vector<int> under = engine::LinePixels(X, ALO, cnt, lim.X.Min, lim.X.Max, static_cast<int>(sz.x));
+            v.insert(v.end(), under.begin(), under.end());
+            std::sort(v.begin(), v.end());
+            v.erase(std::unique(v.begin(), v.end()), v.end());
+          }
+          return v;
+        });
+        if (!idx.empty()) {
+          shown_x.clear(), shown_y.clear(), shown_lo.clear();
+          for (const int k : idx) {
+            shown_x.push_back(X[k]), shown_y.push_back(AHI[k]);
+            if (ALO) shown_lo.push_back(ALO[k]);
+          }
+          AX = shown_x.data(), AHI = shown_y.data(), an = static_cast<int>(shown_x.size());
+          if (ALO) ALO = shown_lo.data();
+        }
+      }
+      if (!ALO) ImPlot::PlotShaded(b.name.c_str(), AX, AHI, an, 0.0, sp);
+      else ImPlot::PlotShaded(b.name.c_str(), AX, ALO, AHI, an, sp);
       if (!d.no_fill && d.fill_type != 0) {  // gradient, picture or pattern: the area's outline filled here
         std::vector<ImVec2> poly;
         for (int k2 = 0; k2 < cnt; ++k2) poly.push_back(ImPlot::PlotToPixels(X[k2], std::isfinite(dy[i][static_cast<size_t>(k2)]) ? dy[i][static_cast<size_t>(k2)] : 0.0));
@@ -2938,7 +3058,7 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       }
       if (d.line_color && !d.no_line) {  // a border only when one is chosen (Excel's areas have none)
         ImPlotSpec ln = sp;
-        ImPlot::PlotLine(b.name.c_str(), X, dy[i].data(), cnt, ln);
+        plot_line(b.name.c_str(), X, dy[i].data(), cnt, ln);
       }
       note_points(i, X, dy[i].data(), cnt);
       for (int k2 = 0; k2 < cnt && k2 < 500; ++k2) {
@@ -2961,6 +3081,19 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       const double* X = xs_of(i);
       const double* Y = dy[i].data();
       note_points(i, X, Y, cnt);
+      line_of = i;
+      // more points than the plot has room for: the ones on top
+      auto points_shown = [&](int cell) -> const std::vector<int>& {
+        return shown_of(i, 2, [&](const ImPlotRect&, ImVec2 sz) {
+          const ImVec2 o = ImPlot::GetPlotPos();
+          return engine::PointPixels(cnt, static_cast<int>(sz.x), static_cast<int>(sz.y), cell, [&](int k, float* qx, float* qy) {
+            if (!std::isfinite(X[k]) || !std::isfinite(Y[k])) return false;
+            const ImVec2 q = px(X[k], Y[k]) - o;
+            *qx = q.x, *qy = q.y;
+            return true;
+          });
+        });
+      };
       if (t == ChartType::Bubble) {
         double smax = 0;
         for (double v : b.sizes) {
@@ -2968,26 +3101,33 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
         }
         const float rmax = std::min(hit.plot.GetWidth(), hit.plot.GetHeight()) * 0.125f;
         const ImU32 fill = WithTransparency(color_of(i, b), d.transparency ? d.transparency : 15);
-        for (int k2 = 0; k2 < cnt; ++k2) {
+        const bool many = cnt > 4000;
+        const std::vector<int>* top = many ? &points_shown(4) : nullptr;
+        if (many) hit.boxes[i].assign(static_cast<size_t>(cnt), ImRect());
+        for (int at = 0, end = many ? static_cast<int>(top->size()) : cnt; at < end; ++at) {
+          const int k2 = many ? (*top)[static_cast<size_t>(at)] : at;
           if (!std::isfinite(X[k2]) || !std::isfinite(Y[k2])) continue;
           const double sz = static_cast<size_t>(k2) < b.sizes.size() && std::isfinite(b.sizes[static_cast<size_t>(k2)]) ? std::fabs(b.sizes[static_cast<size_t>(k2)]) : 0.0;
           const float r = smax > 0 ? static_cast<float>(std::sqrt(sz / smax)) * rmax : S(4);
           const ImVec2 q = ImPlot::PlotToPixels(X[k2], Y[k2]);
           if (!d.no_fill) pdl->AddCircleFilled(q, std::max(1.0f, r), fill, 32);
           if (!d.no_line) pdl->AddCircle(q, std::max(1.0f, r), d.line_color ? ExcelColor(d.line_color) : color_of(i, b), 32, 1.0f);
-          hit.boxes[i].emplace_back(q - ImVec2(r, r), q + ImVec2(r, r));
+          if (many) hit.boxes[i][static_cast<size_t>(k2)] = ImRect(q - ImVec2(r, r), q + ImVec2(r, r));
+          else hit.boxes[i].emplace_back(q - ImVec2(r, r), q + ImVec2(r, r));
           if (PointLabelOn(d, k2)) put_label(i, LabelText(d, b, cc.v, k2, b.Y()[k2], -1), ImRect(q, q), false, false, 0, k2);
         }
         continue;
       }
       // markers: the chart type's (line with markers, scatter), then the series' own
       const bool scatter_t = engine::IsScatterType(t);
-      if (engine::HasMarkers(t) && cnt <= 2000) {
+      // (a scatter chart's points are its marks: past 2,000 of them it drew a line through them all)
+      const bool marks = cnt <= 2000 || scatter_t;
+      if (engine::HasMarkers(t) && marks) {
         sp.Marker = ImPlotMarker_Circle;
         sp.MarkerSize = 2.5f * kPtPx * font_scale * ui::Dpi();  // Excel's 5 points across
         sp.MarkerFillColor = sp.FillColor;
       }
-      if (cnt <= 2000) apply_marker(i, sp);
+      if (marks) apply_marker(i, sp);
       const bool line = !scatter_t || t == ChartType::ScatterLines || t == ChartType::ScatterLinesNoMarkers || t == ChartType::ScatterSmooth ||
                         t == ChartType::ScatterSmoothNoMarkers || sp.Marker == ImPlotMarker_None || d.smooth;
       const bool smooth = d.smooth || t == ChartType::ScatterSmooth || t == ChartType::ScatterSmoothNoMarkers;
@@ -3038,8 +3178,19 @@ void DrawChartBody(AppState& s, uint32_t sheet, const ChartObj& ch, const ImVec2
       }
       if (sp.Marker != ImPlotMarker_None) {
         sp.LineWeight = 1.0f;  // (the markers' outlines; as thick as the line they were stars)
-        if (horizontal) ImPlot::PlotScatter(b.name.c_str(), Y, X, cnt, sp);
-        else ImPlot::PlotScatter(b.name.c_str(), X, Y, cnt, sp);
+        const double *MX = X, *MY = Y;
+        int mn = cnt;
+        if (cnt > 2000) {
+          const std::vector<int>& idx = points_shown(cnt > 20000 ? std::max(2, static_cast<int>(sp.MarkerSize)) : 1);
+          if (idx.size() < static_cast<size_t>(cnt)) {
+            shown_x.clear(), shown_y.clear();
+            for (const int k : idx) shown_x.push_back(X[k]), shown_y.push_back(Y[k]);
+            MX = shown_x.data(), MY = shown_y.data(), mn = static_cast<int>(shown_x.size());
+          }
+          if (mn > 20000 && sp.Marker == ImPlotMarker_Circle) sp.Marker = ImPlotMarker_Square;  // (four corners for some twenty)
+        }
+        if (horizontal) ImPlot::PlotScatter(b.name.c_str(), MY, MX, mn, sp);
+        else ImPlot::PlotScatter(b.name.c_str(), MX, MY, mn, sp);
       } else if (!line || d.no_line) {
         ImPlotSpec fitsp;
         fitsp.LineColor = ImVec4(0, 0, 0, 0);

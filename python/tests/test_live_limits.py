@@ -292,6 +292,47 @@ class LongListTest(unittest.TestCase):
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_charts_of_a_long_list_keep_the_frame_rate(self):
+        # five series of 300,000 points took 0.5 s a frame, Recommended Charts 5 s to open, a treemap never ended
+        ws, n = self.ws, 200000
+        ws.Range("A1:D1").Value = [["a", "b", "c", "d"]]
+        ws.Range(f"A2:D{n}").Formula = "=MOD(ROW()*7919,1000)/10+COLUMN()"
+        ws.Range(f"A2:D{n}").Value = ws.Range(f"A2:D{n}").Value
+        for chart in ("Column", "Line", "Area", "Scatter", "Bubble", "Treemap", "Waterfall"):
+            ws.Range(f"A1:A{n}" if chart in ("Treemap", "Waterfall") else f"A1:D{n}").Select()
+            self.conn.request("ui.command", {"id": "InsertChart" + chart})
+            self.keys("w:4")
+            t = time.time()
+            self.keys("w:20")
+            self.assertLess(time.time() - t, 20 * 0.12, chart)
+            self.keys("k:c-Z|w:4")
+        ws.Range(f"A2:A{n}").Formula = '="k"&MOD(ROW(),9)'  # two columns of categories: their levels
+        ws.Range(f"B2:B{n}").Formula = '="s"&ROW()'
+        ws.Range(f"A1:D{n}").Select()
+        self.conn.request("ui.command", {"id": "InsertChartColumn"})
+        self.keys("w:4")
+        t = time.time()
+        self.keys("w:20")
+        self.assertLess(time.time() - t, 20 * 0.12, "two levels of categories")
+        self.keys("k:c-Z|w:4")
+        ws.Range("B5").Select()
+        t = time.time()
+        self.conn.request("ui.command", {"id": "RecommendedCharts"})
+        self.keys("w:4|k:Escape|w:3")
+        self.assertLess(time.time() - t, 3)
+
+    def test_a_rolling_formula_down_a_long_list_keeps_the_frame_rate(self):
+        # the green triangle of "omits adjacent cells" walked to the list's end for each cell shown, at every frame
+        ws, n = self.ws, 400000
+        ws.Range(f"D1:D{n}").Formula = "=ROW()"
+        ws.Range(f"D1:D{n}").Value = ws.Range(f"D1:D{n}").Value
+        ws.Range("F20:F1000").Formula = "=AVERAGE(D1:D20)"
+        ws.Range("A20").Select()
+        self.keys("g:A20|w:4")
+        t = time.time()
+        self.keys("w:20")
+        self.assertLess(time.time() - t, 20 * 0.05)
+
     def test_a_request_takes_no_millisecond(self):
         r = self.ws.Range("A1")
         t = time.perf_counter()

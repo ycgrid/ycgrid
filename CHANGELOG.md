@@ -7,6 +7,27 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Changed
+- A formula typed with `*`, `/`, `^`, `+` or `-` shows its result in the format Excel gives it: `=A1*2` over `$5` is `$10`,
+  over a time a time, `=A1*5%` over 12.5% is 0.62500%. `Range.Formula` keeps its own rules, as Excel's does.
+- A script outside YCGrid gets the answer to a request in about 0.03 ms instead of a whole millisecond, and what it does
+  to the visible cells of a filtered list (`Copy`, `Value`, `Formula`, `AutoFit`, `Intersect`, `Union`) is one request.
+- A few formulas that each read a long list are calculated side by side (300 `COUNTIFS` over a million rows in 2.8 s, 24 s
+  before), and filtering or hiding rows calculates only what depends on hidden rows.
+- Deleting the rows a filter shows takes 1.2 s for a million rows, and Save As to `.xlsx` or `.csv` leaves the window live.
+- Formulas calculate over up to 20,000,000 cells at once (4,000,000 before).
+
+### Fixed
+- A formula of more than 256 terms was `#NUM!` and one of 1,500 ended YCGrid; a `LAMBDA` calling itself about 100 times
+  deep was `#NUM!`. As in Excel, 8,192 characters and 4,000 calls are calculated now, and a longer formula is refused.
+- A sort of more than 20,000,000 cells did nothing; a cut and Remove Duplicates over as many emptied the list.
+- Find took the last area of a selection only, missed the other grouped sheets and gave up on very large sheets;
+  Replace All changed the rows a filter hid; Print Selection printed the last area only.
+- Go To Special, Visible cells only, Convert to Number, AutoFit, Apply Names and Merge & Center's question stopped at the
+  first 10,000 areas, 100,000 rows or million cells of a selection, without a word.
+- `LARGE`, `SMALL`, `RANK`, `PERCENTILE`, `SUBTOTAL` and `AGGREGATE` over several ranges were `#VALUE!`.
+- A PivotTable without fields holds its place, 18 rows of 3 columns, as in Excel.
+
 ## 0.17.0 (2026-12-21)
 
 The Data View made for tens of millions of rows of ticks: the columns reach it through memory in their own types,
