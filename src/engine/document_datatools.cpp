@@ -111,7 +111,9 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   }
   if (func < 1 || func > 11) func = 9;
   if (Refuse(sheet, &list, Allow::InsertRows)) return false;
-  if (replace) list.r1 -= RemoveSubtotal(sheet, list);
+  // (the list's first row too: B1 =SUBTOTAL(9,B3:B7) over a list in A2:C7 goes, and h1 heads the list; Excel 16, measured
+  // 2026-12-21, macro_diff seed 804)
+  if (replace) list.r1 -= RemoveSubtotal(sheet, list, /*with_first=*/true);
   // the column grouped by is a subtotal of its own too: the labels go in the column before it, a new one when it is the
   // list's first (Excel 16, measured: the labels took the column's totals' place)
   uint32_t label_col = group_col;
@@ -322,22 +324,23 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   return true;
 }
 
-uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in) {
+uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in, bool with_first) {
   if (RefuseReadOnly(sheet)) return 0;  // read-only mode: the rows, the outline and the page breaks stay
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
   const Rect list = Clamp(*s, list_in);
   uint32_t removed = 0;
-  for (uint32_t r = list.r1; r > list.r0; --r) {
-    if (!IsSubtotalRow(sheet, r, list.c0, list.c1)) continue;
-    DeleteRows(sheet, r, 1);
+  const int64_t stop = int64_t{list.r0} + (with_first ? 0 : 1);
+  for (int64_t r = list.r1; r >= stop; --r) {
+    if (!IsSubtotalRow(sheet, static_cast<uint32_t>(r), list.c0, list.c1)) continue;
+    DeleteRows(sheet, static_cast<uint32_t>(r), 1);
     ++removed;
   }
   // the list's row groups, the sheet's column groups and the page breaks inside the list go too (Remove All; Excel 16,
   // measured 2026-12-10, feature walk f8-36: column groups E:F go with it). Row groups outside the list stay, a second
   // list's subtotals and groups made by hand alike, and a group across the list's end keeps its part outside (measured
   // 2026-12-15, macro_diff seed 610: f8-36 had read row 21 after the rows under the list had moved up)
-  const uint32_t end = list.r1 - removed;
+  const uint32_t end = list.r1 >= list.r0 + removed ? list.r1 - removed : list.r0;
   if (!M(sheet)) return removed;
   ClearOutline(sheet, true, list.r0, end);
   ClearOutline(sheet, false);

@@ -789,8 +789,19 @@ bool OfferFormulaFix(AppState& s, const std::string& problem, bool array, int mo
   const std::string typed = sign ? fix.substr(1) : fix;
   const uint32_t r = e.r, c = e.c;
   const bool r1c1 = e.r1c1;
+  // an = typed after the sign is dropped only when what is left names nothing that isn't there: +=A1 is =+A1, +=a stays
+  // a formula with a problem (Excel 16, measured by keys 2026-12-21, key_diff seed 17901)
+  const size_t lead = e.text.find_first_not_of(sign ? "" : "=");
+  const bool sign_eq = lead != std::string::npos && lead + 1 < e.text.size() && (e.text[lead] == '+' || e.text[lead] == '-') && e.text[lead + 1] == '=';
   const bool reads = s.engine->Call([&](Document& d) {
-    return formula::Parse(std::string_view(fix).substr(1), core::CellPos{r, c}, &d, r1c1).ok;
+    formula::ParseResult pr = formula::Parse(std::string_view(fix).substr(1), core::CellPos{r, c}, &d, r1c1);
+    if (!pr.ok) return false;
+    if (sign_eq) {
+      std::vector<std::string> names;
+      formula::CollectNames(pr.root, &names);
+      if (!names.empty()) return false;
+    }
+    return true;
   });
   if (!reads) return false;
   AskChoice(

@@ -7126,7 +7126,7 @@ MV PythonBridge::Dispatch(Conn& c, const std::string& m, const MV& p, std::strin
     const Rect r = RectOf(*p.Get("rect"));
     const uint32_t n = eng.Call([&](Document& d) {
       d.ForeignWrite();
-      return d.RemoveSubtotal(sheet, r);
+      return d.RemoveSubtotal(sheet, r, /*with_first=*/true);
     });
     return MV::Int(n);
   }

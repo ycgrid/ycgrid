@@ -2229,3 +2229,22 @@ TEST_CASE("macro_diff seed 801: rows deleted above a run of rows to the last row
     CHECK_FALSE(t.d.wb().styles->Get(t.d.S(sh)->GetStyle(399996, 3)).bold);
   }
 }
+
+TEST_CASE("A calculation beside many merged whole columns doesn't walk their tiles") {
+  // every calculation asked each merged area of every sheet, tile by tile, whether a spill crossed it: 300 sheets with
+  // A:B merged hashed 2.4 million tile keys a calculation, and a macro replay shard ran past its hour (2026-12-22)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("D1", "=SEQUENCE(3)");
+  for (int i = 0; i < 300; ++i) {
+    const uint32_t id = t.d.AddSheet();
+    REQUIRE(t.d.Merge(id, yctest::Doc::Range("A:B")));
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 200; ++i) {
+    t.d.SetInput(sh, 0, 5, std::to_string(i));
+    t.d.Recalc();
+  }
+  CHECK(Seconds(t0) < Limit(1.0));
+  CHECK(t.N("D3") == 3);
+}

@@ -4066,18 +4066,35 @@ void Document::RecheckBlockedSpills() {
   // spilled values) is calculated again and shows #SPILL!, as Excel's
   if (!spill_anchor_.empty() && !spill_tiles_.empty()) {
     std::vector<uint64_t> crossed;
+    // a merged area over more tiles than there are spills is asked of the spills instead: A:B merged covers 8,192 tiles,
+    // and with hundreds of such sheets every calculation hashed millions of tile keys (a macro replay shard ran past its
+    // hour, every case after them slower). The spills by sheet are gathered once, when the first such area is met
+    std::unordered_map<uint32_t, std::vector<uint64_t>> spills_on;
+    bool gathered = false;
+    auto check = [&](const model::Sheet& sc, uint64_t a, const Rect& m) {
+      auto ar = spill_anchor_.find(a);
+      const model::SpillRange* sp = sc.SpillOf(KeyRow(a), KeyCol(a));
+      if (ar != spill_anchor_.end() && sp && !sp->cse && ar->second.Intersects(m) && !IsPending(a)) crossed.push_back(a);
+    };
     for (const auto& sc : wb_.sheets) {
       if (sc->merges->empty() || sc->merges->size() > 10000) continue;
       for (const Rect& m : *sc->merges) {
+        const uint64_t tiles = uint64_t{m.r1 / model::kTileRows - m.r0 / model::kTileRows + 1} * (m.c1 / model::kTileCols - m.c0 / model::kTileCols + 1);
+        if (tiles > spill_anchor_.size()) {
+          if (!gathered) {
+            for (const auto& [a, r] : spill_anchor_) spills_on[KeySheet(a)].push_back(a);
+            gathered = true;
+          }
+          if (auto it = spills_on.find(sc->id); it != spills_on.end()) {
+            for (const uint64_t a : it->second) check(*sc, a, m);
+          }
+          continue;
+        }
         for (uint32_t rt = m.r0 / model::kTileRows; rt <= m.r1 / model::kTileRows; ++rt) {
           for (uint32_t ct = m.c0 / model::kTileCols; ct <= m.c1 / model::kTileCols; ++ct) {
             auto it = spill_tiles_.find((uint64_t{sc->id} << 48) | (uint64_t{rt} << 16) | ct);
             if (it == spill_tiles_.end()) continue;
-            for (const uint64_t a : it->second) {
-              auto ar = spill_anchor_.find(a);
-              const model::SpillRange* sp = sc->SpillOf(KeyRow(a), KeyCol(a));
-              if (ar != spill_anchor_.end() && sp && !sp->cse && ar->second.Intersects(m) && !IsPending(a)) crossed.push_back(a);
-            }
+            for (const uint64_t a : it->second) check(*sc, a, m);
           }
         }
       }

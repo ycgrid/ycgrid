@@ -1484,3 +1484,22 @@ TEST_CASE("macro_diff seed 803: a filter from one cell takes the second row for 
   CHECK(list({{"1", ""}, {"5", "ab"}, {"", "1000"}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
   CHECK(list({{"1", "4"}, {"5", "=A1"}, {"t", ""}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
 }
+
+TEST_CASE("macro_diff seed 804: Remove All takes a SUBTOTAL row out of the list's first row too") {
+  // Excel 16, measured 2026-12-21: a total above the header (B1 =SUBTOTAL(9,B3:B7) over A2:C7) and a header that holds
+  // one go with the subtotals, at Remove All and at Subtotal's Replace; a sort's removal starts under the header
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][3] = {{"h1", "h2", "h3"}, {"b", "3", "1.5"}, {"a", "1", "2.5"}, {"a", "2", "4"}, {"c", "5", "4.5"}, {"d", "4", "5.5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r + 1, c, grid[r][c]);
+  }
+  t.Set("B1", "=SUBTOTAL(9,B3:B7)");
+  CHECK(t.d.RemoveSubtotal(sh, yctest::Doc::Range("A1:C7"), true) == 1);
+  CHECK(t.T("A1") == "h1");
+  CHECK(t.T("B2") == "3");
+  // without the first row (a sort's) it stays
+  t.Set("C1", "=SUBTOTAL(9,C2:C6)");
+  CHECK(t.d.RemoveSubtotal(sh, yctest::Doc::Range("A1:C6")) == 0);
+  CHECK(t.F("C1") == "=SUBTOTAL(9,C2:C6)");
+}
