@@ -704,6 +704,10 @@ def replay(c, last_only=False):
                 if st.get("dialog_text"):
                     conn.request("ui.input", {"script": "k:Enter|w:3", "timeout_ms": 8000}, timeout=20)
                     st = ui.state()
+                    # the answer made the entry's step: a Ctrl+Z after it is the case's own (counted before the answer,
+                    # the Ctrl+Z after -1) Enter was left out and the entry stayed; key_diff seed 18101)
+                    if st["undo"]["made"] > made:
+                        avail, redo, made = avail + st["undo"]["made"] - made, 0, st["undo"]["made"]
                 if st.get("dialog") or st.get("dialog_text"):
                     conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
                 elif st.get("edit"):

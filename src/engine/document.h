@@ -1839,6 +1839,14 @@ class Document : public formula::SheetResolver {
   // later calculation of a formula reading it leaves that formula's value too (measured 2026-12-06: C5 =MAX(C2:C5)+1,
   // D5 =B5*C5, D6 =SUM(D2:D5); 12.5 typed in D3 leaves D6 at 220). BeginCycles blocks those not calculated again
   std::vector<uint64_t> cycle_readers_;
+  // the values of an array entered with Ctrl+Shift+Enter that kept what they show because they read a circular
+  // reference ({cell, anchor}): a formula entered after reads one of them as a reader of the cycle, not as the value it
+  // shows (Excel 16, measured by keys: {=A1:A4*2} in D1:D4, =-A1&B1 typed in A1, then =D1, =D1+1 or =SUM(D:D) typed in
+  // E5 shows 0 and =D2 6; key_diff seed 18101). BeginCycles blocks them (cycle_kept_block_) while their anchor isn't
+  // calculated again; the array as a whole isn't blocked, as its other values were calculated
+  std::vector<std::pair<uint64_t, uint64_t>> cycle_kept_values_;
+  std::unordered_set<uint64_t> cycle_kept_block_;
+  bool KeptBlockedAt(uint64_t k) const { return !cycle_kept_block_.empty() && cycle_kept_block_.count(k) > 0; }
   std::vector<uint64_t> cycle_aborted_, cycle_members_;
   // where each cycle met ends in cycle_members_: cycles met apart are settled apart (two arrays each reading its own
   // spill, on two sheets, were taken for two arrays reading each other and neither stayed circular)

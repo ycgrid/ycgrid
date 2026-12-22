@@ -92,7 +92,7 @@ class CalcHost final : public formula::EvalHost {
     // a cell of a circular reference (or one that reads it) that this calculation doesn't calculate: its readers aren't
     // calculated either (Excel)
     uint64_t ca = k;
-    if (!stale && !d_.cycle_block_.empty() && (d_.cycle_block_.count(k) || d_.CycleSpillAt(static_cast<uint32_t>(sheet), r, c, &ca))) {
+    if (!stale && !d_.cycle_block_.empty() && (d_.cycle_block_.count(k) || d_.KeptBlockedAt(k) || d_.CycleSpillAt(static_cast<uint32_t>(sheet), r, c, &ca))) {
       if (cycle_as_unset) return Unset();
       // (a cell of a circular array waits for its anchor)
       if (!parallel_) throw formula::NeedCell{static_cast<int32_t>(KeySheet(ca)), KeyRow(ca), KeyCol(ca)};
@@ -176,7 +176,7 @@ class CalcHost final : public formula::EvalHost {
       const uint32_t sid = static_cast<uint32_t>(sheet);
       ForEachValueRowMajor(*s, rect, [&](uint32_t rr, uint32_t cc, const Value& v) {
         uint64_t a;
-        const bool blocked = d_.cycle_block_.count(Key(sid, rr, cc)) || d_.CycleSpillAt(sid, rr, cc, &a);
+        const bool blocked = d_.cycle_block_.count(Key(sid, rr, cc)) || d_.KeptBlockedAt(Key(sid, rr, cc)) || d_.CycleSpillAt(sid, rr, cc, &a);
         return fn(rr, cc, blocked ? Unset() : v);
       });
       return;
@@ -195,7 +195,7 @@ class CalcHost final : public formula::EvalHost {
         if (live.Contains(rr, cc)) {
           const uint64_t k = Key(sid, rr, cc);
           uint64_t a = k;
-          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) ||
+          if ((d_.IsPending(k) && !d_.cycle_break_.count(k)) || d_.cycle_block_.count(k) || d_.KeptBlockedAt(k) ||
               (!d_.pending_spills_.empty() && d_.PendingSpillAt(sid, rr, cc, &a)) || d_.CycleSpillAt(sid, rr, cc, &a)) {
             at = a;  // (a spilled cell waits for its anchor)
             stop_r = rr, stop_c = cc;
@@ -2182,6 +2182,7 @@ void Document::Recalc() {
   stats_.circular = static_cast<uint32_t>(circular_cells.size());
   if (pending_.empty()) {
     cycle_block_.clear();
+    cycle_kept_block_.clear();
     fresh_formulas_.clear();
     restored_formulas_.clear();
     restored_version_.reset();
@@ -2209,6 +2210,7 @@ void Document::Recalc() {
     in_progress_.clear();
     cycle_break_.clear();
     cycle_block_.clear();
+    cycle_kept_block_.clear();
     new_pending_.clear();
     stats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return;
@@ -2255,6 +2257,7 @@ void Document::Recalc() {
   in_progress_.clear();
   cycle_break_.clear();
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   new_pending_.clear();
   fresh_formulas_.clear();
   restored_formulas_.clear();
@@ -2319,6 +2322,7 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
     cycles_checked_seq_ = input_seq_;
   }
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   // nothing to calculate: nothing reads the block (Recalc returns at once and clears it). Rebuilt anyway, a million
   // circular cells cost a million inserts at every recalculation, edits elsewhere and Python's requests alike
   // (basics seq444742: Ctrl+D of =G1+1 down the column took 10 s where Excel 16 takes 2)
@@ -2329,9 +2333,18 @@ void Document::BeginCycles(int64_t sheet, const Rect& rect) {
   // again meets the cycle itself (or no longer reads it)
   if (iterate || circular_cells.empty()) {
     cycle_readers_.clear();
+    cycle_kept_values_.clear();
   } else {
     std::erase_if(cycle_readers_, [&](uint64_t k) { return IsPending(k) || !has_formula(k); });
     for (uint64_t k : cycle_readers_) cycle_block_.insert(k);
+    // an array value kept for a cycle, while its array isn't calculated again (calculated, it keeps it again or not)
+    std::erase_if(cycle_kept_values_, [&](const std::pair<uint64_t, uint64_t>& p) {
+      if (IsPending(p.second) || !has_formula(p.second)) return true;
+      const Sheet* ks = S(KeySheet(p.second));
+      const model::SpillRange* sp = ks ? ks->SpillOf(KeyRow(p.second), KeyCol(p.second)) : nullptr;
+      return !sp || !sp->cse || !sp->rect.Contains(KeyRow(p.first), KeyCol(p.first));
+    });
+    for (const auto& p : cycle_kept_values_) cycle_kept_block_.insert(p.first);
   }
 }
 
@@ -2630,10 +2643,15 @@ void Document::ResolveCycles() {
         host_->cycle_as_unset = false;
         if (!ok) continue;
         const uint64_t width = at.Cols();
+        std::vector<std::pair<uint64_t, uint64_t>> kept_here;
         auto zero_unset = [&](Value& x, uint64_t i, uint64_t j) {
           if (!(x.IsError() && x.error() == core::Err::Blocked)) return;
           const uint64_t idx = i * width + j;
-          x = !is_fresh && i < at.Rows() && j < width && idx < before.size() ? before[static_cast<size_t>(idx)] : Value::Number(0);
+          const bool kept = !is_fresh && i < at.Rows() && j < width && idx < before.size();
+          x = kept ? before[static_cast<size_t>(idx)] : Value::Number(0);
+          if (kept && kept_here.size() < 4096) {
+            kept_here.emplace_back(Key(KeySheet(k), at.r0 + static_cast<uint32_t>(i), at.c0 + static_cast<uint32_t>(j)), k);
+          }
         };
         zero_unset(v, 0, 0);
         if (arr) {
@@ -2648,6 +2666,7 @@ void Document::ResolveCycles() {
         StoreResult(k, std::move(v), std::move(arr));
         ErasePending(k);
         if (!member) settled_keys.insert(k);
+        if (!member && cycle_kept_values_.size() < 4096) cycle_kept_values_.insert(cycle_kept_values_.end(), kept_here.begin(), kept_here.end());
       }
     }
     const bool settled = !settled_keys.empty();
@@ -3193,6 +3212,11 @@ bool Document::SettleArraysTogether(const std::vector<uint64_t>& anchors, uint64
     return false;
   }
   for (Arr& a : list) {
+    // a value kept for a circular reference found before is read as a reader of it (cycle_kept_values_)
+    const uint32_t cols = static_cast<uint32_t>(a.rect.Cols());
+    for (size_t n = 0; n < a.kept.size() && cycle_kept_values_.size() < 4096; ++n) {
+      if (a.kept[n]) cycle_kept_values_.emplace_back(Key(a.sheet, a.rect.r0 + static_cast<uint32_t>(n / cols), a.rect.c0 + static_cast<uint32_t>(n % cols)), a.key);
+    }
     StoreResult(a.key, std::move(a.v), std::move(a.arr));
     ErasePending(a.key);
     std::erase(new_pending_, a.key);
@@ -3276,6 +3300,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   in_progress_.clear();
   cycle_break_.clear();
   cycle_block_.clear();
+  cycle_kept_block_.clear();
   cycle_aborted_.clear();
   cycle_members_.clear();
   cycle_member_ends_.clear();
@@ -3328,6 +3353,12 @@ bool Document::CycleSpillAt(uint32_t sheet, uint32_t r, uint32_t c, uint64_t* an
 
 bool Document::CycleBlockedIn(uint32_t sheet, const Rect& rect, uint64_t* first) const {
   if (cycle_block_.empty()) return false;
+  for (const uint64_t k : cycle_kept_block_) {  // (an array value kept for a cycle: a few)
+    if (KeySheet(k) == sheet && rect.Contains(KeyRow(k), KeyCol(k))) {
+      *first = k;
+      return true;
+    }
+  }
   // the smaller side is walked: the cells of the range, or the blocked cells. An array's cells are blocked with its
   // anchor: =SUM(D2:D5) over part of a circular {=C2:D3+1} was calculated from its zeros, where Excel 16 keeps the
   // value it shows, as for a cell of any cycle (measured: cyc_array_ cases)

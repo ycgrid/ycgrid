@@ -665,6 +665,9 @@ here, under its area, saying how to avoid it. Read the area before changing it.
 - A probe checks that it reached the state it measures before reading a result: keys posted to a hidden Excel don't
   bring its KeyTips up (an Alt tap, then H, 1 left the cell plain), so "Alt, then F11 makes a chart sheet" measured only
   F11 and was written down as Excel's KeyTips rule. Try a key whose effect in that state is known first.
+  And it counts what it did after each answer it gives: key_diff counted the case's Undo steps before it answered
+  Formula AutoCorrect's question, so the Ctrl+Z after an entry the answer made was left out, and the case was taken for
+  a difference in where Undo puts the active cell (key_diff seed 18101).
 - What a key does is compared with Excel by random sequences, not key by key: `scripts\key_diff.py` sends the same keys
   (and clicks: `--clicks`) to a hidden Excel and a hidden YCGrid and compares the cells, the selection, the hidden lines
   and the formats after every step. Its first 1,500 sequences differed in 40%, after 28 rounds of keys measured by hand:
@@ -1500,6 +1503,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   7957). The rule was "the header beside it", from one-column tables, where the two agree, and a fix from wider
   tables broke the measured one-column cases: a rule taken from one shape is measured on the shape that tells two
   readings apart (one column and several, styles alike and not) before it is written down.
+  And "the row under a table" is asked of a table with no data rows too: its data rows all deleted, the table is its
+  header row and the row under it the empty one Excel leaves, where a formula typed is the first data row, a calculated
+  column a row added under it takes; YCGrid made it the totals row and the table never grew again (key_diff seed
+  18101). A rule about a table's edge is measured on the table reduced to its header.
 - An object remembers how it was made, and the cells don't show it: a calculated column made by typing a formula into
   a table keeps that cell's number format (Excel's dataDxfId, `TableColumn::data_format`) and gives it to a row the
   table grows by, over what the entry carried (12.5% under =D$3's column is General), where a table made over the same
@@ -1876,6 +1883,10 @@ here, under its area, saying how to avoid it. Read the area before changing it.
   A value kept reads as not settled until the settling ends, so what reads it waits for that cycle too: given its
   value at once (left holding the probe's number), A2 =SUM(B3:D5) over D3 kept for A3 =$A$3 was calculated to 32 when B4
   changed, where Excel 16 keeps 38 (key fixture 10650, which the 17401 fix broke: a cycle fix runs the key replay).
+  And a value kept stays a reader of the cycle after the settling: a formula typed later that reads it shows 0 as one
+  reading the cycle does (=D1, =SUM(D:D) under {=A1:A4*2} with A1 =-A1&B1 typed after it), while one reading only the
+  values calculated is calculated (=D2 6), as Excel 16 does (measured by keys, key_diff seed 18101). The array as a
+  whole is no reader, so its kept values are blocked one by one (`cycle_kept_values_`), not by its anchor.
 - A dynamic array is one formula to a cycle: a cell it reads that reads its spill closes a circular reference at the
   anchor, in any order of entry (Excel 16, measured 2026-12-15: =TRANSPOSE(A1:B2) in D1 with =D2+1 in A2 is circular
   at D1, though D2 is B1; entered first A2 shows 0, entered last the array spills as the cells show). Its values
