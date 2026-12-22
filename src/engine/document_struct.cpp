@@ -1599,7 +1599,9 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       // whole columns inserted inside the list leave it at its own end, without the rows its data reaches under it, until
       // something is written in its rows (Excel 16, measured by keys 2026-12-20, key_diff seed 17101: 5 typed in C7 under
       // A1:D6 makes A1:D7, a column inserted at B or C makes it A1:E6, at A or E it stays B1:E7 or A1:D7, and a column
-      // deleted A1:C7; then 5 in B3 is A1:E7 again, 5 in C7 under it A1:E6)
+      // deleted A1:C7; then 5 in B3 is A1:E7 again, 5 in C7 under it A1:E6). Only when the row under it holds nothing
+      // left of the insertion: a whole row typed there stays in the list (measured 2026-12-23, 24 cases); left out, new
+      // trades were in no filter after a column was inserted
       // A table's buttons are no such list: they follow the table's range, and Undo makes them again from it (doc_fuzz
       // --gaps seed 118: the end kept for a table's filter was taken back by an Undo of a later step)
       const bool table_owned = std::any_of(s->tables->begin(), s->tables->end(), [&](const model::Table& t) {
@@ -1607,7 +1609,9 @@ void Document::ShiftSheet(uint32_t sheet, bool rows, uint32_t at, int64_t delta,
       });
       if (!rows && !band && delta > 0 && at > before.c0 && at <= before.c1 && !table_owned) {
         af.fixed_end = false;
-        af.fixed_end = AutoFilterExtent(*s, r2).r1 != r2.r1;
+        bool left_filled = false;
+        for (uint32_t c = before.c0; c < at && r2.r1 + 1 < s->row_limit && !left_filled; ++c) left_filled = !s->IsEmptyCell(r2.r1 + 1, c);
+        af.fixed_end = !left_filled && AutoFilterExtent(*s, r2).r1 != r2.r1;
       }
     }
   }

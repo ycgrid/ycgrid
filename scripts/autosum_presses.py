@@ -7,7 +7,7 @@ of the script's own (CommandBars.ExecuteMso) and in a hidden YCGrid (ui.command)
   autosum_presses.py compare EXCEL YCGRID
   autosum_presses.py fixture tests/data/excel_autosum_presses_measured.json EXCEL... [--ycgrid YCGRID...]
 
-The sheets are a list, the list with a column of formulas and that one filtered; a press selects the same cells again,
+The sheets are a list, the list with a column of formulas, that one filtered and that one as a table; a press selects the same cells again,
 keeps the selection the press before left, or goes on to the cells under (beside) the totals. One cell's proposal is ended
 with Enter, as a person does. --part K/N takes a part of the cases, so several run side by side (Excel needs about a second
 a case). `fixture` writes the file anew from every part given; --ycgrid marks what differs "known".
@@ -39,6 +39,8 @@ def all_cases():
             out.append((sheet, [[f, f"{'EFG'[i]}2"] for i, f in enumerate(seq)]))
             out.append((sheet, [[f, f"B{7 + i}:D{7 + i}"] for i, f in enumerate(seq)]))
             out.append((sheet, [[f, f"B2:D{7 + i}"] for i, f in enumerate(seq)]))
+    # each function by itself under a table's columns, one and several, and in its data
+    out += [("table", [[f, sel]]) for f in FUNCTIONS for sel in ("B7", "D7", "A7", "B7:D7", "A2:D7", "B4", "B3:C4")]
     return out
 
 
@@ -53,6 +55,8 @@ def fill(ws, sheet):
             ws.Range(f"{c}{r}").Formula = base[f"{c}{r}"] = v
     if sheet == "filter":
         ws.Range("A1:D6").AutoFilter(2, ">25")
+    if sheet == "table":
+        ws.ListObjects.Add(1, ws.Range("A1:D6"), None, 1).Name = "Tbl"
     return base
 
 
@@ -119,6 +123,8 @@ def replay(sheet, steps):
     from yc import excel as X, ui
     ws = X.ActiveSheet
     ws.AutoFilterMode = False
+    for lo in list(ws.ListObjects):
+        lo.Delete()
     ws.Cells.Clear()
     ws.Rows("1:20").Hidden = False
     base, rec = fill(ws, sheet), []

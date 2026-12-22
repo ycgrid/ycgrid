@@ -1107,3 +1107,24 @@ TEST_CASE("finders f34-5, f34-6: a validation rule Excel can't hold is refused b
   CHECK_FALSE(problem(DvType::Decimal, CmpOp::Greater, "1.5", ""));
   CHECK_FALSE(problem(DvType::Any, CmpOp::Between, "", ""));
 }
+
+TEST_CASE("a row typed under a table that looks its first column up grows the table") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 2; r <= 7; ++r) {
+    t.Set(("A" + std::to_string(r)).c_str(), "AAPL");
+    t.Set(("B" + std::to_string(r)).c_str(), "=A" + std::to_string(r) + "&\" Inc\"");
+  }
+  t.Set("A1", "Symbol");
+  t.Set("B1", "Name");
+  REQUIRE(t.d.AddTable(sh, yctest::Doc::Range("A1:B7"), true, "") != 0);
+  t.d.Recalc();
+  t.d.defer_table_growth = true;  // as the UI types
+  t.Set("A8", "MSFT");
+  t.d.ExtendList(sh, 7, 0);
+  t.d.defer_table_growth = false;
+  t.d.GrowDeferredTables();
+  t.d.Recalc();
+  CHECK(t.d.S(sh)->tables->front().range == Rect{0, 0, 7, 1});
+  CHECK(t.d.S(sh)->GetValue(7, 1).str() == "MSFT Inc");
+}

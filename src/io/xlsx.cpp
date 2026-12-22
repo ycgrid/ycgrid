@@ -8,6 +8,7 @@
 #include "engine/snapshot.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
+#include "model/table.h"
 
 #include <pugixml.hpp>
 #include <zlib.h>
@@ -418,6 +419,89 @@ std::string Join(const std::string& dir, const std::string& target) {
 }
 
 // ---------------------------------------------------------------------------
+// tables
+// ---------------------------------------------------------------------------
+
+// a column's name as its header shows it: a line break in one is _x000a_ in the table's part
+std::string ColumnName(std::string_view v) {
+  std::string o;
+  for (size_t i = 0; i < v.size(); ++i) {
+    unsigned code = 0;
+    if (v[i] == '_' && i + 6 < v.size() && v[i + 1] == 'x' && v[i + 6] == '_' &&
+        std::from_chars(v.data() + i + 2, v.data() + i + 6, code, 16).ptr == v.data() + i + 6 && code > 0 && code < 0x80) {
+      o += static_cast<char>(code);
+      i += 6;
+    } else {
+      o += v[i];
+    }
+  }
+  return o;
+}
+
+bool ReadTable(const pugi::xml_node& n, model::Table* t) {
+  t->name = n.attribute("displayName").value();
+  if (t->name.empty() || !ParseRange(n.attribute("ref").value(), &t->range)) return false;
+  t->header = n.attribute("headerRowCount").as_int(1) != 0;
+  t->totals = n.attribute("totalsRowCount").as_int(0) != 0;
+  for (const auto& c : n.child("tableColumns").children("tableColumn")) {
+    model::TableColumn col;
+    col.name = ColumnName(c.attribute("name").value());
+    col.totals_label = c.attribute("totalsRowLabel").value();
+    static const std::map<std::string, int> kTotals = {{"average", 101}, {"countNums", 102}, {"count", 103}, {"max", 104},
+                                                       {"min", 105},     {"stdDev", 107},    {"sum", 109},   {"var", 110}};
+    if (auto it = kTotals.find(c.attribute("totalsRowFunction").value()); it != kTotals.end()) col.totals_func = it->second;
+    if (col.name.empty()) return false;
+    t->columns.push_back(std::move(col));
+  }
+  const auto look = n.child("tableStyleInfo");
+  t->style = look.attribute("name").value();
+  t->banded_rows = look.attribute("showRowStripes").as_bool();
+  t->banded_cols = look.attribute("showColumnStripes").as_bool();
+  t->first_col = look.attribute("showFirstColumn").as_bool();
+  t->last_col = look.attribute("showLastColumn").as_bool();
+  t->filter_button = t->header && n.child("autoFilter");
+  return t->columns.size() == t->range.Cols();
+}
+
+// A copy holds no tables: what names one is written as the cells it names, as Convert to Range does. Named still, the
+// formulas were #REF! when the copy was opened. sheet: the formula's own (UINT32_MAX for a defined name)
+void TablesToRanges(const model::Workbook& wb, uint32_t sheet, core::CellPos at, formula::Node* n) {
+  const bool bare = n->kind == formula::NK::Name && model::FindTable(wb, n->str) &&
+                    std::none_of(wb.names->begin(), wb.names->end(), [&](const model::NameDef& d) { return d.name == n->str; });
+  if (n->kind != formula::NK::StructRef && !bare) {
+    for (auto& k : n->kids) TablesToRanges(wb, sheet, at, &k);
+    return;
+  }
+  const uint8_t items = bare ? uint8_t{0} : static_cast<uint8_t>(n->op);
+  auto column = [&](size_t i) { return !bare && i < n->kids.size() ? n->kids[i].str : std::string(); };
+  uint32_t ts = sheet;
+  core::Rect r;
+  formula::Node ref;
+  if (model::ResolveTableRef(wb, sheet, n->str, items, column(0), column(1), at.row, at.col, &ts, &r) != 0) {
+    ref.kind = formula::NK::Err;
+    ref.err = core::Err::Ref;
+  } else {
+    const bool this_row = (items & model::kItemThisRow) != 0;
+    ref.kind = formula::NK::Ref;
+    ref.ref.sheet = ts == sheet ? -1 : static_cast<int32_t>(ts);
+    ref.ref.r0 = this_row ? formula::RefCoord{0, false} : formula::RefCoord{r.r0, true};
+    ref.ref.r1 = this_row ? formula::RefCoord{0, false} : formula::RefCoord{r.r1, true};
+    ref.ref.c0 = formula::RefCoord{r.c0, true};
+    ref.ref.c1 = formula::RefCoord{r.c1, true};
+    ref.ref.is_range = !r.IsCell();
+  }
+  *n = std::move(ref);
+}
+
+std::string WithoutTables(const model::Workbook& wb, uint32_t sheet, core::CellPos at, const std::string& text) {
+  engine::WorkbookResolver res(wb);
+  auto p = formula::Parse(text, at, &res);
+  if (!p.ok) return text;
+  TablesToRanges(wb, sheet, at, &p.root);
+  return formula::ToA1(p.root, at, &res);
+}
+
+// ---------------------------------------------------------------------------
 // import
 // ---------------------------------------------------------------------------
 struct ImportStyles {
@@ -762,7 +846,7 @@ int CountElements(const pugi::xml_node& n, std::string_view local) {
 }
 
 // the workbook's parts YCGrid doesn't read: drawings (charts, pictures, shapes), PivotTables, slicers and timelines,
-// tables, comments, controls, macros, links to other workbooks and data connections
+// comments, controls, macros, links to other workbooks and data connections
 void CountSkippedParts(const std::unordered_map<std::string, const std::string*>& files, XlsxSkipped* sk) {
   int legacy_comments = 0, threaded = 0;
   for (const auto& [name, data] : files) {
@@ -772,7 +856,7 @@ void CountSkippedParts(const std::unordered_map<std::string, const std::string*>
     if (xml && StartsWith(name, "xl/pivotTables/pivotTable")) {
       ++sk->pivot_tables;
     } else if (xml && StartsWith(name, "xl/tables/table")) {
-      ++sk->tables;
+      ++sk->tables;  // the ones read are taken off
     } else if (xml && (StartsWith(name, "xl/ctrlProps/") || StartsWith(name, "xl/activeX/activeX"))) {
       ++sk->controls;
     } else if (xml && StartsWith(name, "xl/externalLinks/externalLink")) {
@@ -986,6 +1070,26 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       doc.RenameSheet(sheets[0].id, sheets[0].name);
     } else {
       sheets[i].id = doc.AddSheet(sheets[i].name);
+    }
+  }
+  // the tables, before anything that names them: =SUM(Trades[Qty]) of a workbook whose tables were left out was #REF!
+  for (const auto& sr : sheets) {
+    const size_t slash = sr.path.rfind('/');
+    pugi::xml_document rd;
+    if (slash == std::string::npos || !load(sr.path.substr(0, slash) + "/_rels" + sr.path.substr(slash) + ".rels", &rd)) continue;
+    for (const auto& rel : rd.child("Relationships").children("Relationship")) {
+      pugi::xml_document td;
+      if (!EndsWith(rel.attribute("Type").value(), "/table") || !load(Join(sr.path.substr(0, slash), rel.attribute("Target").value()), &td)) continue;
+      model::Table t;
+      if (ReadTable(td.child("table"), &t) && !model::FindTable(doc.wb(), t.name)) {
+        model::Sheet* ms = doc.wb_mut().MutSheetById(sr.id);
+        const bool free = std::none_of(ms->tables->begin(), ms->tables->end(), [&](const model::Table& o) { return o.range.Intersects(t.range); });
+        if (free && t.range.r1 < ms->row_limit && t.range.c1 < ms->col_limit) {
+          t.id = doc.wb_mut().next_object_id++;
+          ms->tables.mut().push_back(std::move(t));
+          --sk.tables;
+        }
+      }
     }
   }
   // defined names come first, before any cell: each definition calculates the workbook again, and defined after
@@ -1418,6 +1522,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
   std::vector<std::string> sst;  // the inside of each <si>
   std::unordered_map<std::string, int> sst_ix;
   size_t sst_refs = 0;
+  const bool has_tables = std::any_of(wb.sheets.begin(), wb.sheets.end(), [](const auto& s) { return !s->tables->empty(); });
   auto t_elem = [](const std::string& s) {
     const bool keep = !s.empty() && (s.front() == ' ' || s.back() == ' ' || s.find('\n') != std::string::npos);
     return std::string("<t") + (keep ? " xml:space=\"preserve\"" : "") + ">" + Esc(s) + "</t>";
@@ -1525,6 +1630,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             std::string text = engine::FormulaTextOf(wb, sh.id, r, c);
             if (!text.empty() && text[0] == '=') text.erase(0, 1);
             if (!text.empty() && engine::DataTableText(sh, r, c).empty()) {
+              if (has_tables) text = WithoutTables(wb, sh.id, core::CellPos{r, c}, text);
               f = AddPrefixes(text);
               if (spill && spill->cse) {
                 const auto& sr = spill->rect;
@@ -1613,6 +1719,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     }
     std::string refers = n.refers_to;
     if (!refers.empty() && refers[0] == '=') refers.erase(0, 1);
+    if (has_tables) refers = WithoutTables(wb, UINT32_MAX, core::CellPos{0, 0}, refers);
     names_xml += "<definedName name=\"" + Esc(n.name) + "\"" + local + (n.hidden ? " hidden=\"1\"" : "") + ">" + Esc(AddPrefixes(refers)) + "</definedName>";
   }
   const int n = idx;

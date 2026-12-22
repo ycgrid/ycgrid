@@ -3057,7 +3057,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     return nullptr;
   };
-  const int sub_total = sub ? 100 + sub : 0;  // SUBTOTAL's code that leaves hidden rows out, as a totals row's
+  // SUBTOTAL's code that leaves hidden rows out, as a totals row's: under a table every function of the button is one
+  // (Excel 16, measured through ExecuteMso, autosum_presses.py "table"). Written =AVERAGE([Qty]), it counted the rows a
+  // filter hides
+  const int sub_total = f == "SUM" ? 109 : f == "AVERAGE" ? 101 : f == "COUNT" ? 102 : f == "MAX" ? 104 : f == "MIN" ? 105 : 0;
   // B2, or B2:B4 (Excel writes =SUM(C2) for one cell, not C2:C2)
   auto ref = [](uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
     return r0 == r1 && c0 == c1 ? core::CellA1(r0, c0) : core::CellA1(r0, c0) + ":" + core::CellA1(r1, c1);
