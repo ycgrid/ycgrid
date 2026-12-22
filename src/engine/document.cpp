@@ -2144,12 +2144,13 @@ void Document::EvaluatePendingTogether() {
   // a chain ended the waves (a running balance): it is calculated first, one cell after the other, and what reads long
   // ranges of it goes back to the waves, which share them: =MAX(D$2:D2)-D2 for each of 30,000 rows took 7 s one by one
   for (int again = 0; again < 8 && pending_.size() >= kParallelMin && !StopRequested(); ++again) {
-    size_t little = 0, before = 0;
+    std::vector<uint64_t> cells;
     for (const uint64_t k : pending_) {
-      if (!InScope(k)) continue;
-      ++before;
-      little += ReadsLittle(k);
+      if (InScope(k)) cells.push_back(k);
     }
+    if (AllReadLittle(cells)) break;
+    const size_t before = cells.size();
+    const auto little = static_cast<size_t>(std::count_if(cells.begin(), cells.end(), [&](uint64_t k) { return ReadsLittle(k); }));
     if (little == 0 || before - little < kParallelMin) break;
     EvaluatePendingSerial(only_sheet_, true);
     if (!cycle_aborted_.empty() || !cycle_members_.empty() || !cycle_block_.empty() || !new_pending_.empty()) break;
@@ -3680,6 +3681,14 @@ void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array
   if (!again && !fresh_formulas_.empty()) fresh_formulas_.erase(key);
 }
 
+bool Document::AllReadLittle(const std::vector<uint64_t>& cells) {
+  const size_t step = cells.size() / 256 + 1;  // (some of them: a million are asked for one edit)
+  for (size_t i = 0; i < cells.size(); i += step) {
+    if (!ReadsLittle(cells[i])) return false;
+  }
+  return true;
+}
+
 bool Document::ReadsLittle(uint64_t key) { return CellsRead({key}, formula::RangeCache::kWorthIt) < formula::RangeCache::kWorthIt; }
 
 uint64_t Document::CellsRead(const std::vector<uint64_t>& cells, uint64_t enough) {
@@ -3798,8 +3807,9 @@ void Document::RecalcWaves() {
     stats_.retries += static_cast<uint32_t>(next.size());
     ++stats_.waves;
     // little progress again and again means a long dependency chain or a cycle: the serial pass handles those in linear
-    // time (once or twice: a few totals first, then the hundred thousand lookups that read them)
-    if (done == 0 || (done * 8 < cand.size() && ++slow > 2)) break;
+    // time (once or twice: a few totals first, then the hundred thousand lookups that read them; a chain of formulas that
+    // read a cell or two each goes there at once)
+    if (done == 0 || (done * 8 < cand.size() && (++slow > 2 || AllReadLittle(next)))) break;
     cand.swap(next);
   }
 }

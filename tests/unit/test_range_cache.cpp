@@ -191,7 +191,7 @@ TEST_CASE("A step that writes many cells marks what reads them in a moment, and 
   const uint32_t sh = d.wb().sheets[0]->id;
   for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 0, "1");
   for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 2, "=SUM(A$1:A" + std::to_string(r + 1) + ")");
-  d.SetInput(sh, 0, 3, "=A29999*10");
+  d.SetInput(sh, 0, 3, "=A" + std::to_string(kLong - 1) + "*10");
   d.SetInput(sh, 1, 3, "=B5+1");
   d.Recalc();
   const auto t = std::chrono::steady_clock::now();
