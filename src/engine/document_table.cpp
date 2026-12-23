@@ -1238,9 +1238,14 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     f0 = std::max<uint32_t>(s->used.c0, c > 255 ? c - 255 : 0);
     f1 = std::min<uint32_t>(s->used.c1, std::min<uint32_t>(core::kMaxCols - 1, c + 255));
   }
+  // under a table the row's formulas are the growth's to fill: filled here first, they were cells of the row besides the
+  // typed one, and the table didn't grow (a trade typed under a table that looks its symbol up)
+  const Table* above = TableAt(sheet, r - 1, c);
+  if (above && (above->totals || r != above->range.r1 + 1)) above = nullptr;
+  const uint32_t grow0 = above ? above->range.c0 : 1, grow1 = above ? above->range.c1 : 0;
   for (uint32_t k = std::min(f0, reg.c0); k <= std::max(f1, reg.c1); ++k) {
     s = S(sheet);
-    if (k == c || !s->IsEmptyCell(r, k)) continue;
+    if (k == c || (k >= grow0 && k <= grow1) || !s->IsEmptyCell(r, k)) continue;
     const uint32_t fid = s->GetFormula(r - 1, k);
     if (!fid) continue;
     uint32_t same = 0;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-r"""A trader's and a researcher's day in a hidden YCGrid, timed (see skill/ycgrid-python/references/testing.md).
+r"""A trader's and a researcher's day in a hidden YCGrid, timed (see docs/developing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\trader_session.py [--exe path] [--lang en|zh-TW] [--only PHASE,...]
 

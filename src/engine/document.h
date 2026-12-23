@@ -715,6 +715,7 @@ class Document : public formula::SheetResolver {
   // whole rows of many runs deleted at once (the rows a filter shows), the runs in any order: as DeleteRows run by run
   // from the last, with the cells moved once when nothing on the moving rows reads or holds a formula
   void DeleteRowRuns(uint32_t sheet, std::vector<Rect> runs);
+  bool RuleReadsOtherRows(const model::CfRule& rule);
   void InsertRowsAt(uint32_t sheet, std::vector<uint32_t> at, int origin = 0);  // one row before each of these (old places), in one shift
   // drawing objects (shapes, charts, controls) follow whole lines inserted or deleted, as their placement says: [p0, p1)
   // in points is the span inserted (after the insertion) or deleted (before it)
@@ -1199,7 +1200,7 @@ class Document : public formula::SheetResolver {
   void ProviderChanged();
   void MarkAllVolatileDirty();
   const CalcStats& last_stats() const { return stats_; }
-  bool has_pending() const { return !pending_.empty(); }
+  bool has_pending() const { return !pending_.empty() || !late_marks_.empty(); }
   bool IsPendingCell(uint32_t sheet, uint32_t r, uint32_t c) const { return IsPending(Key(sheet, r, c)); }  // for tests
   // the cells of a rectangle that wait to be calculated (Format Stale Values draws the ones in view), at most `cap`
   void PendingIn(uint32_t sheet, const Rect& rect, size_t cap, std::vector<uint64_t>* out) const;
@@ -1410,7 +1411,7 @@ class Document : public formula::SheetResolver {
   static bool CheckParameterValue(const model::ParameterDef& def, const Value& v, std::string* error);
   void AddAudit(model::AuditEntry e);
   void SetSafetySettings(const model::SafetySettings& s);
-  // [YC] the former Notebook window's code cells, kept with the workbook (ADR 0010 / 0011)
+  // [YC] the former Notebook window's code cells, kept with the workbook (ADR 0011)
   void SetNotebook(std::vector<std::string> cells) {
     if (*wb_.notebook == cells) return;
     wb_.notebook.mut() = std::move(cells);
@@ -1530,7 +1531,7 @@ class Document : public formula::SheetResolver {
   };
   void RecordStruct(StructOp op);
   void DropUndo(std::vector<UndoEntry>&& entries);  // through release_later
-  bool Settled() const { return pending_.empty() && new_pending_.empty(); }
+  bool Settled() const { return pending_.empty() && new_pending_.empty() && late_marks_.empty(); }
 
   void RegisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c, uint32_t id, bool fresh = false);  // fresh: nothing registered yet
   void UnregisterFormulaCell(uint32_t sheet, uint32_t r, uint32_t c);
@@ -1631,7 +1632,11 @@ class Document : public formula::SheetResolver {
   void Propagate();
   void RecalcWaves();                      // step 2 above
   uint64_t CellsRead(const std::vector<uint64_t>& cells, uint64_t enough);  // by these formulas, counted up to `enough`
-  void EvaluatePendingSerial(int64_t only_sheet = -1);  // step 3 above (only_sheet: just that sheet's cells)
+  void EvaluatePendingSerial(int64_t only_sheet = -1, bool light = false);  // step 3 above (only_sheet: just that sheet's cells)
+  bool AllReadLittle(const std::vector<uint64_t>& cells);
+  bool ReadsLittle(uint64_t key);           // fewer cells than are worth a RangeCache
+  void EvaluatePendingTogether();           // step 2: the waves, the chains between them (what is left: the serial pass)
+  bool InScope(uint64_t key) const { return only_sheet_ < 0 || (KeySheet(key) == static_cast<uint64_t>(only_sheet_) && only_rect_.Contains(KeyRow(key), KeyCol(key))); }
   // write a recalculated value and record the change; arr = the whole result of a formula that spills
   void StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array> arr = nullptr);
 
@@ -1679,6 +1684,22 @@ class Document : public formula::SheetResolver {
     bool on = false;
     std::vector<std::pair<uint32_t, Rect>> rects;
   } deferred_marks_;
+  // the readers of the first 64 places written since the last calculation are looked for at once, those of the others
+  // together, before anything is calculated or moved: with 20,000 formulas over a column, writing 10,000 of its cells one
+  // by one (the rows a filter shows, Replace, a file read) asked for all of the formulas 10,000 times
+  uint32_t marks_ = 0;
+  bool calculating_ = false;  // what a calculation writes (a spill) is marked at once: the same calculation goes on with it
+  struct Calculating {
+    Document& d;
+    bool was;
+    explicit Calculating(Document& doc) : d(doc), was(doc.calculating_) {
+      d.MarkLate();
+      d.calculating_ = true;
+    }
+    ~Calculating() { d.calculating_ = was; }
+  };
+  std::vector<std::pair<uint32_t, Rect>> late_marks_;
+  void MarkLate();
   bool no_column_fill_ = false;  // Replace: a formula it changes isn't a calculated column's new one
   std::vector<std::pair<uint32_t, Rect>> deferred_growth_;  // defer_table_growth's writes beside a table
   std::vector<std::pair<uint32_t, Rect>> deferred_totals_;  // and its formulas under a table that make its totals row
@@ -1941,6 +1962,7 @@ class Document : public formula::SheetResolver {
   std::unordered_set<uint64_t> volatile_;
   std::unordered_set<uint64_t> in_progress_;
   std::unordered_set<uint64_t> cycle_break_;
+  formula::RangeCache* wave_cache_ = nullptr;  // during a wave of RecalcWaves
 
   // UDFs and streams
   std::unordered_map<std::string, Value> udf_cache_;

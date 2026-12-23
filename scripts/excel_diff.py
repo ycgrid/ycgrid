@@ -15,9 +15,8 @@ docs/excel-parity-backlog.md.
 
 The Excel side needs comtypes (pure Python): install it into a folder, `pip install comtypes --target <dir>`, and give
 the folder with --comtypes. The Excel is started hidden by the script and killed by its own process id at the end; it
-uses no clipboard (Copy and Cut go to a Destination). Measured on 2026-11-20 this found 40-odd differences in ranges of
-several areas, single cells, filtered lists, tables, merged cells, protected sheets and arrays (docs/random-findings.csv,
-"excel_diff").
+uses no clipboard (Copy and Cut go to a Destination). Good at ranges of several areas, single
+cells, filtered lists, tables, merged cells, protected sheets and arrays.
 """
 from __future__ import annotations
 

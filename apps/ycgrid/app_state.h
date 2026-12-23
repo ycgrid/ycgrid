@@ -1359,10 +1359,13 @@ void UpdateCustomRibbon(AppState& s);  // every frame: reload on change, ask Pyt
 void SetRibbonValue(AppState& s, const std::string& key, const std::string& value);
 void InvalidateRibbon(AppState& s, const std::string& control);  // "" = every control
 void ShowPageBreaks(AppState& s, uint32_t sheet);  // turns the sheet's page-break lines on (after printing or a page setup change)
-bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, std::string* err,
-               const std::vector<Rect>& areas = {});
-bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate,
-                 const std::wstring& to_file, std::string* err, const std::vector<Rect>& areas = {}, bool ignore_area = false);
+// what RunPrint (print.h) then writes away from the UI thread; false with *err when it can't be printed
+struct PrintPlan;
+bool PlanPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, PrintPlan* plan, std::string* err,
+             const std::vector<Rect>& areas = {});
+bool PlanPrint(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate,
+               const std::wstring& to_file, PrintPlan* plan, std::string* err, const std::vector<Rect>& areas = {}, bool ignore_area = false);
+void FinishPrints(AppState& s, bool wait);  // every frame (wait=false); before exiting (true)
 int PageCount(AppState& s, uint32_t sheet);
 
 // names_ui.cpp: defined names (Name Box, Name Manager, Define Name, Create from Selection, Paste Name)

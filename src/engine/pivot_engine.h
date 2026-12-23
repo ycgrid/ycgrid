@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -55,6 +56,10 @@ struct PivotCache {
 std::vector<int> RemapPivotFields(model::PivotTable* pt, const PivotCache& cache);
 
 bool ReadPivotSource(const model::Workbook& wb, const model::PivotTable& pt, PivotCache* out, std::string* err);
+// the same, read once for every caller while the source stays as it is: each field put on a PivotTable read 300,000 rows
+// four times (0.7 s each), the last time in the window's frame. Null when it can't be read. Any thread
+std::shared_ptr<const PivotCache> SharedPivotSource(const model::Workbook& wb, const model::PivotTable& pt, std::string* err);
+void ForgetPivotSources();  // a workbook is closed
 std::string PivotItemText(const core::Value& v);  // an item's identity text; "(blank)" for an empty cell
 // an item as shown (the source's number format) from its identity text
 std::string PivotItemDisplay(const PivotCache& cache, int field, const std::string& identity);

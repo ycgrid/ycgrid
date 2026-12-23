@@ -78,7 +78,7 @@ inline void ForEachValueRowMajor(const model::Sheet& s, const core::Rect& r,
     });
     if (band.empty()) continue;
     const uint32_t br = rt * model::kTileRows;
-    const uint32_t r0 = std::max(r.r0, br), r1 = std::min(r.r1, br + model::kTileRows - 1);
+    const uint32_t r0 = std::max(r.r0, br), r1 = std::min({r.r1, br + model::kTileRows - 1, core::kMaxRows - 1});
     if (band.size() == 1 && r.c0 == r.c1) {
       // single-column fast path: scan the bitmap directly
       const auto& t = *band[0].t;

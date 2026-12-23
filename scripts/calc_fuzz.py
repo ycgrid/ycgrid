@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""Random edits against a hidden YCGrid, checked against what the answer must be (see
-skill/ycgrid-python/references/testing.md, "Checked at random").
+docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\calc_fuzz.py --mode recalc|undo|files [--seed N] [--steps S] [--exe path]
 

@@ -2468,6 +2468,68 @@ TEST_CASE("Many runs of rows deleted at once leave what deleting them one by one
   CHECK(t.d.S(sh)->rows->IsHidden(4));
 }
 
+TEST_CASE("The rows a filter shows of a long table are deleted in a moment") {
+  // the everyday way to drop some trades: 10,000 rows took 10 s, 300,000 never ended
+  yctest::Doc t;
+  const uint32_t sh = t.sheet(), rows = 60000;
+  t.Set("A1", "Side");
+  t.Set("B1", "Qty");
+  t.Set("C1", "Twice");
+  std::vector<yc::core::Value> v;
+  for (uint32_t r = 0; r < rows; ++r) {
+    v.push_back(yc::core::Value::Number(r % 3));
+    v.push_back(yc::core::Value::Number(r));
+  }
+  t.d.SetValues(sh, Rect{1, 0, rows, 1}, v);
+  const uint32_t id = t.d.AddTable(sh, Rect{0, 0, rows, 2}, true, "");
+  REQUIRE(t.d.RenameTable(sh, id, "Trades"));
+  t.Set("C2", "=[@Qty]*2");
+  t.d.FillDown(sh, Rect{1, 2, rows, 2});
+  yc::model::CfRule e;
+  e.type = yc::model::CfType::Expression;
+  e.ranges = {Rect{1, 0, rows, 2}};
+  e.formula1 = "$B2>100";
+  t.d.SetCondFormats(sh, {e});
+  t.Set("F1", "=SUM(Trades[Twice])");
+  t.Set("H1", "=UNIQUE(Trades[Side])");
+  t.d.Recalc();
+  std::vector<Rect> shown;
+  for (uint32_t r = 1; r <= rows; ++r) {
+    if ((r - 1) % 3 == 1) shown.push_back(Rect{r, 0, r, 16383});
+  }
+  auto t0 = std::chrono::steady_clock::now();
+  // and the rows shown are sorted in one: each line moved cut a hole into the rule
+  for (uint32_t r = 1; r <= rows; ++r) {
+    if ((r - 1) % 3 != 1) t.d.HideRows(sh, r, r, true);
+  }
+  t.d.Begin("Sort");
+  yc::engine::SortKey by;
+  by.col = 1;
+  by.descending = true;
+  t.d.Sort(sh, Rect{1, 0, rows, 2}, {by}, false, true);
+  t.d.Commit();
+  CHECK(Seconds(t0) < Limit(5.0));
+  CHECK(t.d.S(sh)->GetValue(2, 1).AsDouble() == rows - 2);
+  CHECK(t.d.S(sh)->GetValue(1, 1).AsDouble() == 0);
+  CHECK(t.d.S(sh)->cond_formats->front().ranges == e.ranges);
+  t.d.Undo();
+  t0 = std::chrono::steady_clock::now();
+  t.d.Begin("Delete");
+  t.d.DeleteRowRuns(sh, shown);
+  t.d.Commit();
+  t.d.Recalc();
+  CHECK(Seconds(t0) < Limit(5.0));
+  const yc::model::Sheet& s = *t.d.S(sh);
+  CHECK(s.tables->front().range == Rect{0, 0, rows / 3 * 2, 2});
+  REQUIRE(s.cond_formats->size() == 1);
+  CHECK(s.cond_formats->front().ranges == std::vector<Rect>{Rect{1, 0, rows / 3 * 2, 2}});
+  double want = 0;
+  for (uint32_t r = 0; r < rows; ++r) want += r % 3 == 1 ? 0 : 2.0 * r;
+  CHECK(s.GetValue(0, 5).AsDouble() == want);
+  CHECK(s.GetValue(1, 7).AsDouble() == 2);
+  CHECK(s.IsEmptyCell(2, 7));
+}
+
 TEST_CASE("Rows deleted, or put in, in one shift equal the same rows a run at a time, over random sheets (feature walks f37-20, f37-41)") {
   // every reference, rule, name, merged area, note, break and print area mapped past all the runs at once
   const auto rnd = [](uint32_t& x, uint32_t n) {
@@ -2541,18 +2603,51 @@ TEST_CASE("Rows deleted, or put in, in one shift equal the same rows a run at a 
       yc::model::CfRule cs;
       cs.type = yc::model::CfType::ColorScale;
       cs.ranges = {Rect{rnd(x, 20), 0, 20 + rnd(x, 20), 1}, Rect{rnd(x, 40), 3, 40, 3}};
-      t.d.SetCondFormats(sh, {cs});
+      std::vector<yc::model::CfRule> cfs{cs};
+      if (rnd(x, 2)) {  // formulas that read each cell's own row and fixed cells
+        yc::model::CfRule e;
+        e.type = yc::model::CfType::Expression;
+        const uint32_t r0 = rnd(x, 20);
+        e.ranges = {Rect{r0, 0, r0 + 5 + rnd(x, 15), 3}};
+        e.formula1 = "$B" + std::to_string(r0 + 1) + ">" + (rnd(x, 2) ? "$C$" + std::to_string(1 + rnd(x, 40)) : std::string("5"));
+        cfs.push_back(e);
+      }
+      t.d.SetCondFormats(sh, cfs);
+      if (rnd(x, 2)) {  // dynamic arrays beside the list, one of them blocked now and then, and what reads them
+        const uint32_t r0 = rnd(x, 30);
+        t.d.SetInput(sh, r0, 25, "=UNIQUE(A1:A" + std::to_string(5 + rnd(x, 30)) + ")");
+        t.d.SetInput(sh, rnd(x, 30), 26, "=SEQUENCE(" + std::to_string(2 + rnd(x, 6)) + ")");
+        if (rnd(x, 3) == 0) t.d.SetInput(sh, std::min(39u, r0 + 2), 25, "7");
+        t.d.SetInput(sh, rnd(x, 40), 28, "=SUM(Z1:AA45)");
+        t.d.SetInput(sh, rnd(x, 40), 28, "=COUNT(" + std::string("Z") + std::to_string(r0 + 1) + "#)");
+      }
+      const bool table = rnd(x, 2) != 0;
+      uint32_t head = 0;
+      if (table) {  // beside the cells above, formulas that read it by name in it and on the other sheet
+        const uint32_t r0 = rnd(x, 8), r1 = 25 + rnd(x, 12);
+        for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r0, 20 + c, std::string(1, static_cast<char>('p' + c)));
+        for (uint32_t r = r0 + 1; r <= r1; ++r) t.d.SetInput(sh, r, 20, std::to_string(r));
+        head = r0;
+        const uint32_t id = t.d.AddTable(sh, Rect{r0, 20, r1, 22}, true, "");
+        REQUIRE(id != 0);
+        REQUIRE(t.d.RenameTable(sh, id, "Held"));
+        for (uint32_t r = r0 + 1; r <= r1; ++r) t.d.SetInput(sh, r, 21, "=[@p]*2");
+        if (rnd(x, 2)) t.d.UpdateTable(sh, id, [](yc::model::Table& tb) { tb.totals = true; });
+        t.d.SetInput(other, 0, 5, "=SUM(Held[q])");
+        t.d.SetInput(other, 1, 5, "=ROWS(Held)");
+      }
       auto& ps = t.d.wb_mut().sheets[0].mut().page_setup.mut();
       ps.has_area = true;
       ps.area = Rect{rnd(x, 10), 0, 15 + rnd(x, 20), 6};
       ps.row_breaks = {5 + rnd(x, 5), 14 + rnd(x, 6), 30 + rnd(x, 6)};
-      if (rnd(x, 2)) t.d.SetAutoFilter(sh, Rect{rnd(x, 4), 0, 30 + rnd(x, 9), 3});
+      if (rnd(x, 2) && !table) t.d.SetAutoFilter(sh, Rect{rnd(x, 4), 0, 30 + rnd(x, 9), 3});
       if (rnd(x, 3) == 0) t.d.GroupOutline(sh, true, 8 + rnd(x, 5), 16 + rnd(x, 8), true);
       t.d.Recalc();
       std::vector<Rect> runs;
       for (uint32_t r = rnd(x, 6); r < 40;) {
         const uint32_t z = r + rnd(x, 4);
-        runs.push_back(Rect{r, 0, z, 16383});
+        // (rows with a table's headers are refused: all of them together, only that run one at a time)
+        if (!table || head < r || head > z) runs.push_back(Rect{r, 0, z, 16383});
         r = z + 1 + rnd(x, 7);
       }
       return runs;
@@ -2591,6 +2686,7 @@ TEST_CASE("Rows deleted, or put in, in one shift equal the same rows a run at a 
       };
       REQUIRE(rules(sa) == rules(sb));
       REQUIRE(*sa.cond_formats == *sb.cond_formats);
+      REQUIRE(*sa.tables == *sb.tables);
       REQUIRE(sa.autofilter->on == sb.autofilter->on);
       REQUIRE(sa.autofilter->range == sb.autofilter->range);
       REQUIRE(sa.autofilter->base_end == sb.autofilter->base_end);

@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rounds of random testing, and whether they still find things: the convergence curve.
+"""Rounds of random testing, and whether they still find what matters (docs/random-testing.md).
 
-    python scripts/random_rounds.py run [--rounds N] [--jobs J] [--tools doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz,request_fuzz] [--snapshot]
+    python scripts/random_rounds.py run [--rounds N] [--jobs J] [--tools common_use,doc_fuzz,...] [--snapshot]
+    python scripts/random_rounds.py triage ROUND P0|P1|P2|ignored|tool "what it was"
     python scripts/random_rounds.py report
 
-`run` starts N rounds spread over the random tools (fresh seeds, after the last ones logged), J at a time, each against
-its own hidden YCGrid (doc_fuzz needs none), and appends one line per round to docs/random-runs.csv: when, tool, seed,
-seconds, result. A failed round keeps its log (%TEMP%\\yc_rounds\\<round>.txt) for triage (docs/random-testing.md):
-make it a test, fix the cause, then add a line to docs/random-findings.csv with what it was.
+`run` starts N rounds spread over the tools (fresh seeds), J at a time, each against its own hidden YCGrid (doc_fuzz needs
+none), and logs each in build/random-rounds.csv. A failed round keeps its output (%TEMP%\\yc_rounds\\<round>.txt).
 
-`report` reads both files and prints, per tool and over all of them, the CPU hours run, the findings (real ones and the
-test tools' own), the findings per 10 hours over time, and whether the stopping rule of docs/random-testing.md holds:
-no new real finding in the last 20 hours of rounds and none open.
+`triage` says what a failed round was, by the table in AGENTS.md; a P0 or P1 once it is fixed and has its test. ROUND
+`hand` logs one a person found.
+
+`report` says whether the rounds have converged: since the last P0 or P1 was fixed, STOP_HOURS of rounds and
+STOP_SCENARIOS scenarios of everyday work, and no failed round left to triage.
 """
 from __future__ import annotations
 
@@ -27,16 +28,18 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RUNS = os.path.join(ROOT, "docs", "random-runs.csv")
-FINDINGS = os.path.join(ROOT, "docs", "random-findings.csv")
+LOG = os.path.join(ROOT, "build", "random-rounds.csv")  # this machine's; not in the repository
 RPY = os.path.join(ROOT, "dist_release", "runtime", "python", "python.exe")
 REXE = os.path.join(ROOT, "dist_release", "ycgrid.exe")
 DPY = os.path.join(ROOT, "dist_debug", "runtime", "python", "python.exe")
 DEXE = os.path.join(ROOT, "dist_debug", "ycgrid.exe")
 DOC_FUZZ = os.path.join(ROOT, "build", "msvc-release", "tests", "yc_doc_fuzz.exe")
-RUN_FIELDS = ["date", "tool", "seed", "seconds", "result", "note"]
-FINDING_FIELDS = ["date", "tool", "seed", "kind", "severity", "status", "summary", "test"]
-STOP_HOURS = 20.0  # no new real finding in this many hours of rounds (and none open): converged
+FIELDS = ["time", "tool", "seed", "seconds", "scenarios", "result", "severity", "triaged", "note"]
+SEVERITIES = ("P0", "P1", "P2", "ignored", "tool")
+STOP_HOURS = 10.0
+STOP_SCENARIOS = 500
+SCENARIOS = 25  # of common_use a round
+TOOLS = "common_use,doc_fuzz,chaos,basics,calc_fuzz,common_use,formula_fuzz,gaps_fuzz,request_fuzz"
 
 
 def use_snapshot() -> None:
@@ -64,30 +67,47 @@ def S(name: str) -> str:
     return os.path.join(ROOT, "scripts", name)
 
 
-def read_csv(path: str) -> list[dict]:
-    if not os.path.exists(path):
+def read_log() -> list[dict]:
+    if not os.path.exists(LOG):
         return []
-    with open(path, encoding="utf-8", newline="") as f:
-        return [row for row in csv.DictReader(f) if row.get("date")]
+    with open(LOG, encoding="utf-8", newline="") as f:
+        return [row for row in csv.DictReader(f) if row.get("time")]
 
 
-def next_seed(tool: str, start: int) -> int:
-    used = [int(r["seed"]) for r in read_csv(RUNS) if r["tool"] == tool and r["seed"].isdigit()]
-    return max(used + [start - 1]) + 1
+def write_log(rows: list[dict]) -> None:
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG + ".new", "w", encoding="utf-8", newline="") as out:
+        w = csv.DictWriter(out, FIELDS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(LOG + ".new", LOG)
+
+
+def now() -> str:
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def next_seed(tool: str, rows: list[dict]) -> int:
+    """After the last one logged; a new log starts at the day's own seeds, so a fresh machine tries new ones."""
+    first = (datetime.date.today() - datetime.date(2026, 1, 1)).days * 100
+    return max([first - 1] + [int(r["seed"]) for r in rows if r["tool"] == tool and r["seed"].isdigit()]) + 1
 
 
 def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]:
     """(name, tool, seed, command) for each round, the tools taken in turn."""
-    seeds = {"doc_fuzz": next_seed("doc_fuzz", 1000), "chaos": next_seed("chaos", 5000), "basics": next_seed("basics", 2000),
-             "calc_fuzz": next_seed("calc_fuzz", 3000), "formula_fuzz": next_seed("formula_fuzz", 4000),
-             "gaps_fuzz": next_seed("gaps_fuzz", 100), "request_fuzz": next_seed("request_fuzz", 10)}
+    rows = read_log()
+    seeds = {t: next_seed(t, rows) for t in tools}
     out = []
     for i in range(rounds):
         tool = tools[i % len(tools)]
         seed = seeds[tool]
         seeds[tool] += 1
         lang = "zh-TW" if seed % 2 else "en"
-        if tool == "doc_fuzz":
+        if tool == "common_use":
+            cmd = [RPY, "-E", "-s", S("common_use.py"), "--exe", REXE, "--seed", str(seed * 100), "--count", str(SCENARIOS), "--tasks", "30"]
+            if seed % 8 == 0:  # a list of 300,000 rows
+                cmd = [RPY, "-E", "-s", S("common_use.py"), "--exe", REXE, "--seed", str(seed * 100), "--count", "2", "--tasks", "15", "--big"]
+        elif tool == "doc_fuzz":
             # --keep-case: a case that ends the process (the job's memory limit) leaves its stream as
             # %TEMP%\doc_fuzz_current_<seed>.bin
             cmd = [DOC_FUZZ, "--keep-case", "--seed", str(seed * 10000), "--cases", "4000", "--out", tempfile.gettempdir()]  # about a minute
@@ -110,7 +130,7 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             cmd = [RPY, "-E", "-s", S("basics.py"), "--exe", REXE, "--sequences", "60", "--seed", str(seed * 100), "--lang", lang]
         elif tool == "calc_fuzz":
             mode = ("recalc", "undo", "files")[seed % 3]
-            cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "400", "undo": "200", "files": "40"}[mode],
+            cmd = [RPY, "-E", "-s", S("calc_fuzz.py"), "--mode", mode, "--seed", str(seed), "--steps", {"recalc": "4000", "undo": "2000", "files": "400"}[mode],
                    "--exe", REXE]
         elif tool == "gaps_fuzz":
             # rounds seed*1000 .. seed*1000+599: the next round's don't overlap them
@@ -118,7 +138,7 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
         elif tool == "request_fuzz":
             cmd = [RPY, "-E", "-s", S("request_fuzz.py"), "--exe", REXE, "--seed", str(seed * 100), "--rounds", "12"]
         else:
-            cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "600", "--eval", "--exe", REXE]
+            cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "20000", "--eval", "--exe", REXE]
         out.append((f"{tool}_{seed}", tool, seed, cmd))
     return out
 
@@ -184,13 +204,8 @@ def run_round(name, tool, seed, cmd, lock, logdir):
     seconds = time.time() - t0
     with lock:
         print(f"{'ok  ' if rc == 0 else 'FAIL'} {name} ({seconds:.0f} s){'' if rc == 0 else '  log: ' + log}", flush=True)
-        new = not os.path.exists(RUNS)
-        with open(RUNS, "a", encoding="utf-8", newline="") as out:
-            w = csv.DictWriter(out, RUN_FIELDS, lineterminator="\n")
-            if new:
-                w.writeheader()
-            w.writerow({"date": datetime.date.today().isoformat(), "tool": tool, "seed": seed, "seconds": f"{seconds:.0f}",
-                        "result": "ok" if rc == 0 else "fail", "note": "" if rc == 0 else os.path.basename(log)})
+        write_log(read_log() + [{"time": now(), "tool": tool, "seed": seed, "seconds": f"{seconds:.0f}",
+                                 "scenarios": cmd[cmd.index("--count") + 1] if tool == "common_use" else 0, "result": "ok" if rc == 0 else "fail"}])
 
 
 def cmd_run(a):
@@ -215,98 +230,65 @@ def cmd_run(a):
     print("done; python scripts/random_rounds.py report")
 
 
-def cmd_report(_a) -> int:
-    runs, findings = read_csv(RUNS), read_csv(FINDINGS)
-    hours: dict[str, float] = {}
-    for r in runs:
-        hours[r["tool"]] = hours.get(r["tool"], 0.0) + float(r["seconds"] or 0) / 3600
-    total = sum(hours.values())
-    real = [f for f in findings if f["kind"] == "real"]
-    print(f"{'tool':14} {'hours':>7} {'rounds':>7} {'failed':>7} {'real':>5} {'tool':>5}")
-    for tool in sorted(set(hours) | {f["tool"] for f in findings}):
-        rs = [r for r in runs if r["tool"] == tool]
-        fs = [f for f in findings if f["tool"] == tool]
-        print(f"{tool:14} {hours.get(tool, 0):7.1f} {len(rs):7d} {sum(r['result'] != 'ok' for r in rs):7d} "
-              f"{sum(f['kind'] == 'real' for f in fs):5d} {sum(f['kind'] == 'tool' for f in fs):5d}")
-    print(f"{'all':14} {total:7.1f} {len(runs):7d} {sum(r['result'] != 'ok' for r in runs):7d} {len(real):5d} "
-          f"{sum(f['kind'] == 'tool' for f in findings):5d}")
-    # the curve: real findings per 10 hours, by day
-    by_day: dict[str, list[float]] = {}
-    for r in runs:
-        by_day.setdefault(r["date"], [0.0, 0])[0] += float(r["seconds"] or 0) / 3600
-    for f in real:
-        by_day.setdefault(f["date"], [0.0, 0])[1] += 1
-    print("\nreal findings per 10 hours of rounds, by day:")
-    for day in sorted(by_day):
-        h, n = by_day[day]
-        rate = f"{10 * n / h:6.1f}" if h > 0 else "     -"
-        print(f"  {day}  {h:6.1f} h  {n:3d} found  {rate}")
-    since, open_ = hours_since_last_finding(runs, findings)
-    print(f"\nopen findings: {len(open_)}" + "".join(f"\n  {f['date']} {f['tool']} {f['seed']}: {f['summary']}" for f in open_))
-    done = since >= STOP_HOURS and not open_
-    print(f"hours of rounds since the last real finding: {since:.1f} (the rule asks {STOP_HOURS:.0f}) -> "
-          f"{'converged: random testing stops finding things' if done else 'not converged: keep fixing classes, no new features (AGENTS.md)'}")
+def cmd_triage(a) -> int:
+    rows = read_log()
+    if a.round == "hand":
+        rows.append({"time": now(), "tool": "hand", "seed": "", "seconds": 0, "scenarios": 0, "result": "fail"})
+        hit = rows[-1:]
+    else:
+        hit = [r for r in rows if f"{r['tool']}_{r['seed']}" == a.round and r["result"] != "ok"]
+    if not hit:
+        print(f"no failed round {a.round} in {LOG}")
+        return 1
+    hit[-1].update(severity=a.severity, triaged=now(), note=a.what)
+    write_log(rows)
     return 0
 
 
-def hours_since_last_finding(runs: list[dict], findings: list[dict]) -> tuple[float, list[dict]]:
-    """The stopping rule's numbers: hours of rounds after the round that found the last real finding, and the findings
-    still open (kept: decided to stay, with its reason under "Kept on purpose" in docs/excel-parity-backlog.md)."""
-    open_ = [f for f in findings if f["status"] not in ("fixed", "kept")]
-    real = [f for f in findings if f["kind"] == "real"]
-    total = sum(float(r["seconds"] or 0) / 3600 for r in runs)
-    # the hours after the round that found the last real finding. A finding names its round by tool and seed (a
-    # doc_fuzz stream's seed is its round's times 10000 plus the case); one no round names (found by hand) counts from
-    # the day after it. By day alone, every round of the day a finding was made counted 0 hours, however clean
-    def round_of(f) -> int:
-        try:
-            seed = int(f["seed"])
-        except ValueError:
-            return -1
-        for i in range(len(runs) - 1, -1, -1):
-            r = runs[i]
-            if r["tool"] != f["tool"] or r["result"] == "ok":
-                continue
-            try:
-                rs = int(r["seed"])
-            except ValueError:
-                continue
-            if rs == seed or (f["tool"] == "doc_fuzz" and rs == seed // 10000):
-                return i
-        return -1
-    # findings are written in the order they were found: one no round names (found by hand, beside the rounds) is
-    # placed at the round of the finding before it when that round was the same day, else at the end of its day's
-    # rounds. Placed at the round before it whatever its day, a finding made days after the last round counted every
-    # round since as clean, and the report still read converged with four real bugs found that day (2026-11-26).
-    start, anchor = 0, -1
-    for f in findings:
-        i = round_of(f)
-        if i >= 0:
-            anchor = max(anchor, i)
-        if f["kind"] != "real":
-            continue
-        if i < 0:
-            day_end = next((k for k, r in enumerate(runs) if r["date"] > f["date"]), len(runs)) - 1
-            i = anchor if anchor >= 0 and runs[anchor]["date"] == f["date"] else max(anchor, day_end)
-        start = max(start, i + 1)
-    since = sum(float(r["seconds"] or 0) / 3600 for r in runs[start:]) if real else total
-    return since, open_
+def standing(rows: list[dict]) -> tuple[float, int, list[str]]:
+    """The stopping rule's numbers: hours of rounds and scenarios of everyday work that ended after the last P0 or P1 was
+    fixed, and the failed rounds nobody has triaged."""
+    since = max([r["triaged"] for r in rows if r.get("severity") in ("P0", "P1")], default="")
+    after = [r for r in rows if r["time"] > since]
+    todo = [f"{r['tool']}_{r['seed']}" for r in rows if r["result"] != "ok" and not r.get("severity")]
+    return sum(float(r["seconds"] or 0) for r in after) / 3600, sum(int(r["scenarios"] or 0) for r in after), todo
+
+
+def cmd_report(_a) -> int:
+    rows = read_log()
+    print(f"{'tool':14} {'hours':>7} {'rounds':>7} {'failed':>7}" + "".join(f"{k:>9}" for k in SEVERITIES))
+    for tool in sorted({r["tool"] for r in rows}):
+        rs = [r for r in rows if r["tool"] == tool]
+        print(f"{tool:14} {sum(float(r['seconds'] or 0) for r in rs) / 3600:7.1f} {len(rs):7d} {sum(r['result'] != 'ok' for r in rs):7d}"
+              + "".join(f"{sum(r.get('severity') == k for r in rs):9d}" for k in SEVERITIES))
+    for r in rows:
+        if r.get("severity") in ("P0", "P1"):
+            print(f"  {r['severity']} {r['tool']}_{r['seed']}: {r['note']}")
+    hours, scenarios, todo = standing(rows)
+    done = hours >= STOP_HOURS and scenarios >= STOP_SCENARIOS and not todo
+    print(f"since the last P0 / P1: {hours:.1f} of {STOP_HOURS:.0f} hours, {scenarios} of {STOP_SCENARIOS} scenarios; "
+          f"to triage: {', '.join(todo) or 'none'} -> {'converged' if done else 'not converged'}")
+    return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--rounds", type=int, default=20)
+    r.add_argument("--rounds", type=int, default=18)
     r.add_argument("--jobs", type=int, default=6)
-    r.add_argument("--tools", default="doc_fuzz,chaos,basics,calc_fuzz,formula_fuzz,gaps_fuzz,request_fuzz")
+    r.add_argument("--tools", default=TOOLS)
     r.add_argument("--snapshot", action="store_true", help="run copies of the builds, so a build can run meanwhile")
+    t = sub.add_parser("triage")
+    t.add_argument("round")
+    t.add_argument("severity", choices=SEVERITIES)
+    t.add_argument("what")
     sub.add_parser("report")
     a = ap.parse_args()
     if a.cmd == "run":
         cmd_run(a)
         return 0
-    return cmd_report(a)
+    return cmd_triage(a) if a.cmd == "triage" else cmd_report(a)
 
 
 if __name__ == "__main__":

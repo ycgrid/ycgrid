@@ -235,7 +235,6 @@ reads it), see events-and-controls.md.
 | `Cursor` | `xlDefault`, `xlWait`, `xlNorthwestArrow`, `xlIBeam`: the mouse pointer over YCGrid while a macro works; it stays until set back or Python restarts, as in Excel |
 | `DisplayAlerts` | whether confirmation prompts are shown (e.g. when deleting sheets) |
 | `EnableEvents` | whether events fire; recorded with every write at the time of the write |
-| `Iteration`, `MaxIterations`, `MaxChange` | iterative calculation settings |
 | `Name`, `Version`, `Path` | read-only; `Name` is "YCGrid"; `Path` is the program folder of ycgrid.exe (the whole folder in portable distributions); base file paths in code on it |
 | `ScreenUpdating` | when False, changes of this session are not shown step by step |
 | `UserName` | the author name of new threaded comments (read/write; defaults to the Windows user name) |
@@ -255,7 +254,7 @@ reads it), see events-and-controls.md.
 | `GetSaveAsFilename(InitialFilename=None, FileFilter=None, FilterIndex=1, Title=None)` | the Save As dialog without saving: a path or `False` |
 | `StatusBar` | status bar text; set to `False` to restore it |
 | `Interactive` | `False` blocks the user's keyboard and mouse input (dialogs from Python still work); back to `True` when the Python host restarts |
-| `Caption` | the title bar, `"<window caption> - YCGrid"`; setting it replaces the application's part (`"Desk"` gives `"Book1 - Desk"`), None puts YCGrid back (Excel 16's rule, measured) |
+| `Caption` | the title bar, `"<window caption> - YCGrid"`; setting it replaces the application's part (`"Desk"` gives `"Book1 - Desk"`), None puts YCGrid back (Excel's rule) |
 | `WindowState`, `Left`, `Top`, `Width`, `Height` | the YCGrid window: `xlMaximized` / `xlMinimized` / `xlNormal`, its place and size in points (a hidden instance records the state and never shows its window) |
 | `UsableWidth`, `UsableHeight` | the workspace under the ribbon and formula bar, in points |
 | `DisplayFullScreen` | the window maximized without the ribbon, the formula bar and the status bar (`DisplayFormulaBar` / `DisplayStatusBar` read False meanwhile; False brings them back) |
@@ -386,7 +385,7 @@ Range, Cells, Rows, Columns = Me.Range, Me.Cells, Me.Rows, Me.Columns
 | `Index` | read-only, 1-based |
 | `Visible` | `xlSheetVisible`, `xlSheetHidden`, `xlSheetVeryHidden` (not offered by Home > Format > Unhide Sheet; only code shows it again); hiding the last visible sheet raises, and so does `Select` of a hidden sheet, while `Activate` of one does nothing, as in Excel. Hiding the active sheet makes the next visible sheet active at once (the one before it when none follows), as deleting it does |
 | `DisplayPageBreaks` | File > Options > Advanced > "Show page breaks" for the sheet: the dashed lines where pages break in Normal view. Print, Print Preview, a page setup change and `PageSetup` / `HPageBreaks` from Python turn them on, as in Excel; `False` takes them away. Not saved: a workbook opened or made anew starts without them |
-| `EnableCalculation` | False: no formula of the sheet is calculated, whatever asks; a formula entered shows 0; True calculates the whole sheet (not saved, Excel 16 measured) |
+| `EnableCalculation` | False: no formula of the sheet is calculated, whatever asks; a formula entered shows 0; True calculates the whole sheet (not saved) |
 | `EnableFormatConditionsCalculation` | False: the conditional formats keep what they show |
 | `EnableAutoFilter`, `EnableOutlining`, `EnablePivotTable` | with `Protect(UserInterfaceOnly=True)`, a person can still use the AutoFilter arrows, the outline and the PivotTables (not saved) |
 | `ConsolidationFunction`, `ConsolidationOptions`, `ConsolidationSources` | the last Data > Consolidate onto the sheet (`xlSum`, `[TopRow, LeftColumn, CreateLinks]`, R1C1 text; None before one) |
@@ -403,7 +402,6 @@ Range, Cells, Rows, Columns = Me.Range, Me.Cells, Me.Rows, Me.Columns
 | `Protection` | `AllowFormattingCells` and the other `Allow...` flags (read-only), `AllowEditRanges` (`Add(Title, Range, Password=None)`, `Count`, `Item(i or title)` with `Title` (set while the sheet is unprotected), `Range`, `ChangePassword(p)`, `Unprotect(p)` (opens it for the session), `Delete()`, `Users` (Permissions...: `Count`, `Item(i or name)` with `Name`, `AllowEdit`, `Delete()`; `Add(Name, AllowEdit)`, `DeleteAll()`; a Windows account `"DOMAIN\user"` allowed edits the range without its password)) |
 | `Tab.Color` / `Tab.ThemeColor` / `Tab.ColorIndex` / `Tab.TintAndShade` | tab color (`Color` reads False without one; `ColorIndex = xlColorIndexNone` or `Color = False` takes it away) |
 | `StandardWidth` | default column width |
-| `ProtectContents` | read-only |
 | [YC] `bind(data, key=None, name=None, at="A1", formats=None, flash=None, stale_after=0, show_age=False, columns=None, replace=True, record=True, render=None)` | a live table updated by key through shared memory; returns a `BoundTable` (`update`, `append`, `delete`, `replace`, `sync`, `set_format`, `set_flash`, `set_render`, `to_frame`, `record`, `age`, `unbind`); see data-binding.md |
 | `ScrollArea` | the range the user can select and scroll to (`"$A$1:$H$40"`; `""` = the whole sheet); not saved, like Excel: set it in `Workbook_Open` |
 | `CircularReference` | a cell of a circular reference on this sheet (the one the status bar names first), or `None` |
@@ -424,7 +422,7 @@ Range, Cells, Rows, Columns = Me.Range, Me.Cells, Me.Rows, Me.Columns
 | `Paste(Destination=None)` | paste |
 | `ShowAllData()` | clear the filter criteria |
 
-Planned, not available yet (P2): `StandardHeight`, `EnableCalculation`, `CustomProperties`, [YC] `LiveWatchRange`
+Planned, not available yet (P2): `StandardHeight`, `CustomProperties`, [YC] `LiveWatchRange`
 (`Worksheet_LiveChange` gets every changed cell of the sheet; intersect `Target` with the range you watch).
 
 ---
@@ -533,7 +531,7 @@ workbook or sheet level (sheet level first), `"Sheet1!Price"`, dynamic names (`=
 | `Group()`, `Ungroup()` | outline: group entire rows (`Rows("3:5")`) or entire columns; a range of cells groups its rows; outline levels go up to 8 (`Group` of rows all at level 8 raises `ApplicationDefinedError`, `Ungroup` of rows in no group too, as in Excel); rows an `Ungroup` takes out of a collapsed group stay hidden. On a PivotTable's labels, `Group()` groups the selected items (Group Selection) and `Group(Start, End, By, Periods)` groups the label's field, as `PivotField.Group` |
 | `ShowDetail` | read / write: expand (`True`) or collapse the group this summary row / column sums up: the group above it (left of it), or below it (right of it) with `Outline.SummaryRow = xlSummaryAbove` (`SummaryColumn = xlSummaryOnLeft`); a row inside a group collapses that group. Reads `True` on any other row; writing it on a row in no group raises, as in Excel |
 | `OutlineLevel` | read / write: outline level of the first row (1 = not grouped, up to 8; other levels raise) |
-| `ClearOutline()` | remove the groups of the range's rows and columns; one cell clears the whole sheet's outline (Data > Ungroup > Clear Outline); collapsed rows and columns are shown again, where `Ungroup` and `OutlineLevel = 1` keep them hidden (Excel 16, measured) |
+| `ClearOutline()` | remove the groups of the range's rows and columns; one cell clears the whole sheet's outline (Data > Ungroup > Clear Outline); collapsed rows and columns are shown again, where `Ungroup` and `OutlineLevel = 1` keep them hidden |
 | `ListObject` | the table the range's first cell is in, or `None` |
 | `AutoOutline()` | Data > Group > Auto Outline: groups the rows (columns) that `SUM` / `SUBTOTAL` formulas right below (right of) them add up; a single cell works on the sheet's data; returns the number of groups |
 | `ShowPrecedents(Remove=False)`, `ShowDependents(Remove=False)` | tracer arrows of formula auditing (each call one level further); cells on other sheets get Excel's dashed arrow to a sheet icon (a double-click on it opens Go To with those references) |
@@ -546,7 +544,7 @@ workbook or sheet level (sheet level first), `"Sheet1!Price"`, dynamic names (`=
 
 ### 7.6 Related objects and iteration
 
-`Range.DisplayFormat` (read-only): the first cell as the sheet shows it, table style and conditional formats applied: `Font`, `Interior`, `Borders(i)`, `NumberFormat`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `IndentLevel`... `Range.PivotCell` (`PivotCellType`, `PivotTable`, `PivotField`, `PivotItem`, `RowItems`, `ColumnItems`, `DataField`), `Range.PivotField`, `Range.PivotItem`: what a cell of a report is (Excel 16's types, measured).
+`Range.DisplayFormat` (read-only): the first cell as the sheet shows it, table style and conditional formats applied: `Font`, `Interior`, `Borders(i)`, `NumberFormat`, `HorizontalAlignment`, `VerticalAlignment`, `WrapText`, `IndentLevel`... `Range.PivotCell` (`PivotCellType`, `PivotTable`, `PivotField`, `PivotItem`, `RowItems`, `ColumnItems`, `DataField`), `Range.PivotField`, `Range.PivotItem`: what a cell of a report is (Excel's types).
 
 | Member | Description |
 |---|---|
@@ -645,7 +643,7 @@ In the UI: typing a new name in the Name Box and pressing Enter defines it for t
 
 ## 11. Window, Windows
 
-`Window.Caption` (the workbook's part of the title bar; None: the file's name), `WindowState`, `Left`, `Top`, `Width`, `Height` (the YCGrid window's), `UsableWidth`, `UsableHeight` (the cells' area), `Close(SaveChanges, Filename)` (closes the workbook), `ScrollIntoView(Left, Top, Width, Height, Start)` (points), `Panes` / `ActivePane`: one pane, or two or four of a split or frozen window, each with `VisibleRange`, `ScrollRow`, `ScrollColumn`, `SmallScroll`, `LargeScroll`, `ScrollIntoView`, `Activate()`. In four panes of a split window 1 is the top left, 2 the bottom left, 3 the top right, 4 the bottom right, and the ScrollRow / ScrollColumn of 2 and 3 read each other's; four frozen panes go across then down (2 is the top right), each pane's ScrollRow / ScrollColumn its own, and a frozen pane asked to scroll (Panes(1).ScrollColumn = 17) scrolls the panes beside it while it stays: Excel 16 does both (measured).
+`Window.Caption` (the workbook's part of the title bar; None: the file's name), `WindowState`, `Left`, `Top`, `Width`, `Height` (the YCGrid window's), `UsableWidth`, `UsableHeight` (the cells' area), `Close(SaveChanges, Filename)` (closes the workbook), `ScrollIntoView(Left, Top, Width, Height, Start)` (points), `Panes` / `ActivePane`: one pane, or two or four of a split or frozen window, each with `VisibleRange`, `ScrollRow`, `ScrollColumn`, `SmallScroll`, `LargeScroll`, `ScrollIntoView`, `Activate()`. In four panes of a split window 1 is the top left, 2 the bottom left, 3 the top right, 4 the bottom right, and the ScrollRow / ScrollColumn of 2 and 3 read each other's; four frozen panes go across then down (2 is the top right), each pane's ScrollRow / ScrollColumn its own, and a frozen pane asked to scroll (Panes(1).ScrollColumn = 17) scrolls the panes beside it while it stays, as in Excel.
 
 View state (scrolling, selection, zoom) belongs to the UI thread: writes go through the UI command ring and apply on the next frame, reads come from the UiSnapshot, so the UI never waits. Call `Application.Sync(Wait="ui")` [YC] when you need to be sure it was applied.
 
@@ -654,7 +652,7 @@ View state (scrolling, selection, zoom) belongs to the UI thread: writes go thro
 | `FreezePanes` | freeze panes: select the first scrollable cell first, then set it to True; or set `SplitRow` / `SplitColumn`, then set it to True |
 | `SplitRow`, `SplitColumn` | split position (rows / columns in the top / left panes) |
 | [YC] `CenterColumns` | T layout for an option chain (calls \| strike \| puts): `ActiveWindow.CenterColumns = "K"` keeps column K in the middle of the window; the columns on its left are right-aligned against it and one horizontal scroll moves both sides outward (scrolling right reveals the outer call and put columns together). Rows frozen with `SplitRow` / `FreezePanes` stay on top; `"K:L"` or a Range pins several columns; `None` (or `FreezePanes = False`) ends it; not column A. Saved with the workbook's layout. UI: View > Freeze Panes > Freeze Columns in the Middle (select the strike cell under the header rows first) |
-| `Split` | View -> Split: True splits the window at the active cell (or turns frozen panes into split ones); each pane scrolls on its own. Reads True for frozen panes too; False on frozen panes leaves a split at the same place, and `FreezePanes = False` leaves a split as it is (Excel 16, measured). Frozen panes follow rows and columns inserted or deleted above or left of them; a split stays |
+| `Split` | View -> Split: True splits the window at the active cell (or turns frozen panes into split ones); each pane scrolls on its own. Reads True for frozen panes too; False on frozen panes leaves a split at the same place, and `FreezePanes = False` leaves a split as it is. Frozen panes follow rows and columns inserted or deleted above or left of them; a split stays |
 | `ScrollRow`, `ScrollColumn` | row and column number of the upper-left cell |
 | `Zoom` | zoom (10-400; other values raise, as in Excel); `True` zooms to the selection |
 | `View` | `xlNormalView`, `xlPageBreakPreview` (gray outside the print area; drag the blue lines to move page breaks or resize the print area), `xlPageLayoutView` (the sheet as printed pages with headers and footers; click a cell to select it and type to edit it through the formula bar). View -> Workbook Views in the UI |
@@ -691,7 +689,7 @@ ws.Sort.Apply()
 
 | Object | Members |
 |---|---|
-| `Sort` | `SortFields`, `SetRange(Rng)`, `Header` (`xlYes`, `xlNo`, `xlGuess`: here no header row, as Excel 16 does, measured; `Range.Sort`'s `xlGuess` does guess one), `MatchCase` (Sort Options > Case sensitive: lowercase before uppercase), `Orientation` (`xlTopToBottom`, `xlLeftToRight`: the columns move, ordered by the keys' rows), `Apply()`; hidden rows (a filtered list) don't move, as in Excel: the visible rows are sorted among themselves (also `Range.Sort`) |
+| `Sort` | `SortFields`, `SetRange(Rng)`, `Header` (`xlYes`, `xlNo`, `xlGuess`: here no header row, as in Excel; `Range.Sort`'s `xlGuess` does guess one), `MatchCase` (Sort Options > Case sensitive: lowercase before uppercase), `Orientation` (`xlTopToBottom`, `xlLeftToRight`: the columns move, ordered by the keys' rows), `Apply()`; hidden rows (a filtered list) don't move, as in Excel: the visible rows are sorted among themselves (also `Range.Sort`) |
 | `SortFields` | `Add(Key, SortOn=xlSortOnValues, Order=xlAscending, CustomOrder=None, DataOption=xlSortNormal)` (`CustomOrder`: a custom list number or `"High,Medium,Low"`; values not in it go last), `Add2(...)` (same as Add, matching what newer Excel macro recorders write), `Clear()`, `Count`, `Item(i)`; a field's `SetIcon(Icon)` with `SortOn=xlSortOnIcon` puts the rows showing that conditional formatting icon on top (`xlDescending`: on bottom); `Icon` is `ActiveWorkbook.IconSets(xl3Arrows).Item(n)` (1 = the lowest values' icon) |
 | `AutoFilter` (of a sheet) | `Range`, `Filters(Index)` (`On`, `Criteria1`, `Criteria2`, `Operator`), `ShowAllData()`, `ApplyFilter()`, `Sort` (`SortFields.Add(Key, Order=xlDescending)`, `SortFields(1).Order` / `.Key`, `SortFields.Clear()`, `Apply()`: sorts the list's visible rows and records the sort; the filter button shows it, Data > Reapply sorts again, it is saved with the workbook) |
 
@@ -744,7 +742,7 @@ Tables (Insert -> Table, Ctrl+T) have a header row, an optional totals row and a
 
 ## 13B. PivotTables
 
-`PivotFields("Sum of Sales")` finds a data field by its caption too, as recorded macros write it. The report's areas, as Excel 16 gives them (measured; one value under a filter is one column wide, its RowRange an error): `RowRange` (the row labels from their caption to the grand total), `ColumnRange` (the column caption and items; an error without column fields), `DataLabelRange` (the values' caption cell), `PageRange` / `PageRangeCells` (the filters), `DataPivotField` (the Values field), `VisibleFields`, `HiddenFields`, `Slicers`, `GrandTotalName` ("Grand Total" until set), `RefreshDate`, `RefreshName`, `GetData("'Sum of Sales' East 2024")` (as GETPIVOTDATA: under a Top N or a value filter the totals the report shows), `ShowPages(PageField)` (a sheet with a copy of the report for each filter item). `PivotField`: `AutoShow(Type, Range, Count, Field)` (top or bottom N by a data field) with `AutoShowType`, `AutoShowRange`, `AutoShowCount`, `AutoShowField`, `AddPageItem`, `VisibleItems`, `HiddenItems`, `DataType`, `AutoGroup()`, `Value`, `CurrentPageName` (None: OLAP fields only). `PivotItem.DataRange`, `LabelRange`. `PivotCache.CreatePivotChart`, `MissingItemsLimit` (xlMissingItemsNone: items the source lost are not kept).
+`PivotFields("Sum of Sales")` finds a data field by its caption too, as recorded macros write it. The report's areas, as Excel gives them (one value under a filter is one column wide, its RowRange an error): `RowRange` (the row labels from their caption to the grand total), `ColumnRange` (the column caption and items; an error without column fields), `DataLabelRange` (the values' caption cell), `PageRange` / `PageRangeCells` (the filters), `DataPivotField` (the Values field), `VisibleFields`, `HiddenFields`, `Slicers`, `GrandTotalName` ("Grand Total" until set), `RefreshDate`, `RefreshName`, `GetData("'Sum of Sales' East 2024")` (as GETPIVOTDATA: under a Top N or a value filter the totals the report shows), `ShowPages(PageField)` (a sheet with a copy of the report for each filter item). `PivotField`: `AutoShow(Type, Range, Count, Field)` (top or bottom N by a data field) with `AutoShowType`, `AutoShowRange`, `AutoShowCount`, `AutoShowField`, `AddPageItem`, `VisibleItems`, `HiddenItems`, `DataType`, `AutoGroup()`, `Value`, `CurrentPageName` (None: OLAP fields only). `PivotItem.DataRange`, `LabelRange`. `PivotCache.CreatePivotChart`, `MissingItemsLimit` (xlMissingItemsNone: items the source lost are not kept).
 
 Insert -> PivotTable (or the Tables group), the PivotTable Fields pane (tick fields or drag them between Filters, Columns, Rows and Values),
 the PivotTable Analyze and Design tabs, filter buttons and +/- buttons on the report. The report is written into the cells (values in
@@ -923,12 +921,12 @@ simulator module: that code is the developer's):
 | `yc.replay` | `record(path=None, tables=None)`, `stop_recording()`, `play(path, speed=1, start=0, loop=False)`, `pause()`, `resume()`, `seek(seconds)`, `set_speed(speed)`, `set_loop(loop)`, `live()`, `status()`, `is_replaying()`, `wait(timeout)` | data-binding.md |
 | `yc.plot` | `figure(title, rows, cols, size, link_x, pos, theme, sync_cursor, key, reuse, persist, height_ratios, width_ratios)` -> `Figure` (`fig[i]` / `axes(i)`, `link_table(table, column)`, `cursor(x)` (the group's synced crosshair), `on(event, cb, right=False)`, `context_menu(items)`, `input(action, ...)`, `fit()`, `close()`); `figures()`, `close(key=)`; `Axes` (`set`, `line`, `step`, `scatter`, `bar`, `hist`, `fill_between`, `candles`, `heatmap`, `surface`, `hline`, `vline`, `text`, `signals` (buy / sell marks on candles), `clear`); `Item` (`set_data`, `append`, `style`, `remove`); `line`, `scatter`, `hist`, `bar`, `candles`, `heatmap`, `close_all` | plot.md |
 | `yc.analysis` | the Analysis ToolPak's procedures with Excel's arguments (`Descr`, `Regress`, `Ttest2`...) | §13A2 |
-| `yc.notebook` | the code cells workbooks kept from the former Notebook window (the notebook was removed, ADR 0011): `cells()`, `export_ipynb(path)` (a plain `.ipynb`) | |
+| `yc.notebook` | code cells kept in workbooks made with the former Notebook window: `cells()`, `export_ipynb(path)` | |
 | `yc.safety`, `yc.interact`, `yc.alerts` | parameters, heartbeats, operator mode, kill switch, alarms, change log; click actions and hotkeys; alert rules | safety.md, screens.md |
 
 **Every UI command from Python** [YC]: [ui-coverage.md](ui-coverage.md) lists each ribbon button, menu item and
 shortcut with the members that do the same (generated from `schema/commands.yaml`, checked by
-`scripts/check_commands.py`). New members for that coverage: `Range.DataSeries(Rowcol, Type, Date, Step, Stop, Trend)`
+`scripts/check_commands.py`). Members that go with it: `Range.DataSeries(Rowcol, Type, Date, Step, Stop, Trend)`
 (Fill > Series: `xlDataSeriesLinear`, `xlGrowth`, `xlChronological` with `xlDay` / `xlWeekday` / `xlMonth` / `xlYear`,
 `xlAutoFill`; `Trend=True` with Linear / Growth writes the best-fit line or curve through the values at the start of each
 row / column over the whole range, the starting values too), `Range.InsertIndent(InsertAmount)`, `Range.ClearOutline()`, `Range.CopyPicture()` (the range's look to
@@ -1045,7 +1043,7 @@ no data at all is removed when it stops.
 
 ## 16A. Charts: ChartObjects, Chart, Series [partly YC]
 
-`Chart.Shapes`: shapes drawn on the chart (`AddLine`, `AddShape`, `AddTextbox`; points from the chart's corner, and their `Left` / `Top` read from it too): they move with it, go when it is deleted and aren't among `Worksheet.Shapes` (Excel 16, measured). `Chart.DisplayValueNotAvailableAsBlank` (#N/A drawn as an empty cell; True in a new chart), `Chart.ExportAsFixedFormat(xlTypePDF, Filename)` (the chart in a one-page PDF), `ChartObject.TopLeftCell`, `BottomRightCell`, `CopyPicture()`. `Axis.AxisGroup`, `DisplayUnitCustom` (DisplayUnit then reads `xlCustom`), `HasDisplayUnitLabel`, `DisplayUnitLabel.Text` ("Thousands", "x 250"), `TickMarkSpacing` (a tick mark every n categories), `CategoryNames`.
+`Chart.Shapes`: shapes drawn on the chart (`AddLine`, `AddShape`, `AddTextbox`; points from the chart's corner, and their `Left` / `Top` read from it too): they move with it, go when it is deleted and aren't among `Worksheet.Shapes`. `Chart.DisplayValueNotAvailableAsBlank` (#N/A drawn as an empty cell; True in a new chart), `Chart.ExportAsFixedFormat(xlTypePDF, Filename)` (the chart in a one-page PDF), `ChartObject.TopLeftCell`, `BottomRightCell`, `CopyPicture()`. `Axis.AxisGroup`, `DisplayUnitCustom` (DisplayUnit then reads `xlCustom`), `HasDisplayUnitLabel`, `DisplayUnitLabel.Text` ("Thousands", "x 250"), `TickMarkSpacing` (a tick mark every n categories), `CategoryNames`.
 
 ```python
 ch = Me.Shapes.AddChart2(-1, xlLine, Left=Me.Range("H2").Left, Top=Me.Range("H2").Top, Width=480, Height=260).Chart

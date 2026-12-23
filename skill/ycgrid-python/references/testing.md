@@ -1,8 +1,8 @@
 # Testing an app the way its user uses it
 
 Unit tests prove the logic; only driving the real screen finds what a trader or researcher runs into: a dialog that
-Enter doesn't close, a chart that covers the table, a strategy that keeps quoting after Stop, `#####` in a cell. This
-is the workflow that found those bugs. Follow it for every app (desk, quote board, research screen) before saying it
+Enter doesn't close, a chart that covers the table, a strategy that keeps quoting after Stop, `#####` in a cell. Follow
+this workflow for every app (desk, quote board, research screen) before saying it
 works, and keep the script: run it after every change.
 
 ## 1. The loop
@@ -182,7 +182,6 @@ is none of those below is a key (`k:` by convention). `--keys "..."` on the comm
   `checked` (True, False or `"mixed"`) for a check box, an option button (the one chosen is True) or a checkable menu item: dialog
   buttons (`"Replace All"`), check boxes, list entries, sheet tabs (label = the sheet's name), the status bar's REC
   chip (`id == "##rec_chip"`); with a window filter it also lists that window's unlabelled controls (color swatches).
-  Clicking these is how `scripts\feature_check.py` reaches every command (§8).
 
 ### Windows: dock them and take them out again
 
@@ -311,7 +310,7 @@ Checks in code:
 - `ui.errors()` empty at the end; `tools.yc_read_console()` for prints and tracebacks; `tools.yc_python_status()`
   for load errors and controls without a handler.
 
-Read every screenshot for these (each one shipped once):
+Read every screenshot for these:
 
 | Look for | Usually means | Fix |
 |---|---|---|
@@ -319,7 +318,6 @@ Read every screenshot for these (each one shipped once):
 | a label cut by the value next to it ("Underlyin") | text that can't spill into a filled cell | right-align the label (it spills left) or widen the column |
 | a chart or figure over the table it explains | fixed positions | place it beside / under the data, or dock it; check at the user's window size |
 | an empty plot at 0..1, or a live plot that never moves | data arrived after the first frame and nothing follows | `follow=` with `yfit="stable"` for live plots; `xlim` / `ylim` when a range grows |
-| the newest candle cut off | an old YCGrid; current versions leave room | update YCGrid |
 | raw floats (1520.6000000000001, 0.521561782828453) | no number format | `NumberFormat` per column: price ticks, `#,##0` for P&L, `0.0%` for IV |
 | `1.76754e+09`, `8e+06` | numbers shown without formats | date formats for times, thousands separators |
 | a meaningless axis title ("index") | a placeholder left in | name the axis (Underlying price, Strike, Time) |
@@ -345,180 +343,34 @@ Read every screenshot for these (each one shipped once):
 - Click-to-trade on a moving ladder: the price under the cursor changes when the ladder recenters; check that the
   order went at the price that was shown when clicked.
 
-## 7A. Basic operations in every state
-
-`scripts\basics.py` (in `check_parallel.py` as `basics:K/6`) is the net under the basic operations: each case starts a
-fresh sheet with the same small table, puts YCGrid into a state the way a person gets there (`STATES`: editing,
-pointing in a formula, read-only mode switched on mid-edit, merged cells, a filter, protection, grouped sheets, cut
-mode, a table, a shape selected...), runs one operation with a person's keys or mouse (`OPS`), and checks:
-
-| Check | How |
-|---|---|
-| no message Excel wouldn't show | every Error Log entry of the case matches `ALLOWED` (state, operation, text, reason) |
-| Undo gives back what was there | `conn.request("debug.dump")` before, after the operation, after Ctrl+Z as many times as Undo steps were added: the dumps match line for line (`io::ContentDump`: cells, formats, rows, columns, merges, and a checksum per .ycg chunk) |
-| Redo gives back what it made | Ctrl+Y as many times: the dump matches the one after the operation |
-| no change without an Undo step | a changed dump with no new step fails (except `NO_UNDO`: what Excel can't undo either) |
-| read-only mode changes nothing | the dump stays the same, whatever the keys |
-| nothing left behind | after two Escapes: no `edit` in `ui.state()`, `dialog` 0, no popup |
-| no ImGui check failed | `imgui_asserts` didn't grow, no shrinking or clipped windows |
-| the sheet still takes typing | afterwards `probe` typed into Z50 lands there (refused only in read-only and protected states) |
-
-```
-<YCGrid>\runtime\python\python.exe -E -s scripts\basics.py --states read_only_typing,pointing --ops type_number,undo
-<YCGrid>\runtime\python\python.exe -E -s scripts\basics.py --only filtered:paste_values      # one case
-<YCGrid>\runtime\python\python.exe -E -s scripts\basics.py --list                            # the states and operations
-```
-
-A failure prints the case, what broke, the dump's difference and a screenshot under `%TEMP%\yc_basics\`. What goes wrong only
-after several operations is found by `--sequences N --seed S` (in `check_parallel.py` as `basics:seqS`, S the seed:
-`basics:seq1`, `basics:seq1001`): a state, eight
-random operations, Undo back to the start and Redo to the end, each dump compared. A failing sequence prints its name
-(`seq21:plain:spill_formula,insert_cells,...`); `--sequence plain:spill_formula,insert_cells,...` replays it, and
-removing operations one at a time while it still fails gives the few steps to put in a test. Fix a bug in
-a basic operation with its case: add the state or operation it needed, see it fail, fix, run the whole matrix.
-`--commands` runs every command of the Home tab (as the ribbon lists it) in eleven basic states (`COMMAND_STATES`) with the same checks
-(`--tab others`: every other tab's);
-`--lang zh-TW` runs any of it in the Chinese UI. `debug.dump` is also the quickest check in a test of your own that an action and its Undo leave the workbook as it was.
-
-The results of the operations themselves are compared with Excel by `python/tests/test_excel_basics.py`: cases in
-`scripts/excel_basics_cases.py` (a start table, one object-model call), Excel's results in
-`tests/data/excel_basics_measured.json` (measure new cases with `scripts\measure_excel_basics.py --only <id>`; it
-starts its own hidden Excel). `KNOWN_DIFFERENCES` lists what still differs, each with its reason.
-
-To look for differences nobody has written a case for, `scripts\excel_diff.py` runs a set of object-model calls (`--ops calls` or `reads`)
-over ranges you choose (`--ranges "A1|B2:C3|B:B|A1:B2,D4:E5"`) in a state (`--state table`, `filter`, `merged`, `protected`,
-`arrays`, `hidden`) in a hidden Excel of its own and in a hidden YCGrid, then `compare` lists the calls one side refused,
-the cells only one side changed and the values read differently. It needs comtypes installed into a folder
-(`pip install comtypes --target <dir>`, given with `--comtypes`). Each difference found is measured on its own before a fix,
-and the fix gets a test with the measured values.
-
 ## 8. Smoke tests worth automating
 
-- **Every feature, its result checked**: `scripts\feature_check.py [--only section,...] [--exe ...]` (YCGrid's own;
-  run by `scripts\check_all.cmd`). The sweeps below only prove a command doesn't crash or hang; this one clicks each
-  command where the user finds it (its tab, the menu or submenu it is in, its gallery, the dialog's buttons by name,
-  the status bar chip) and checks what it did: cells, formats, files written, windows, the recording replaying. A
-  command that has no check fails the run. A new command gets its check in `scripts\feature_sections.py` the same
-  day; an app does the same for its own buttons and panels (`tests\features.py`).
-
-- **Every command once**: `for c in ui.commands(): ui.command(c["id"])` on a sample workbook (skip Quit, Close,
-  Open / Save As, Print, Install), checking after each that the process is alive, `ui.state()` answers, and
-  `ui.errors()` holds nothing unexpected; press `Escape` when a dialog is left open. This found a crash in Insert >
-  Pie.
-- **Every dialog with Enter and with Escape**: open, `k:Enter`, check it closed or moved to its result; reopen,
-  `k:Escape`, check it closed.
-- **Every example's missing-packages flow** in a runtime without numpy and pandas (`scripts\example_packages.py`:
-  Skip, a failed Install then Try Again, Always install, and the automatic install a later open does; needs the network).
-- **Every example / screen built once** (its workbook `examples\<name>\<name>.ycg` opened in a hidden instance: `ui_sweep.py examples`), run for 20 s, screenshot, Error Log empty.
-- **A hurried user, at random, for minutes**: YCGrid itself has `scripts\chaos.py --seed N --minutes M [--exe ...]
-  [--lang zh-TW]` (cells, formulas good and bad, keys, drags, random ribbon buttons and context-menu items, every
-  command, dialogs, undo storms, sheets, Python writing, figures, panes, docking, examples, save and reopen; run it on
-  `dist_debug` too, its asserts catch more). An app gets its own (`tests\chaos.py SEED MINUTES` next to the app;
-  `scripts\chaos.py` shows the pattern). A seeded `random.Random` picks weighted actions the way a trader works: clicks on the
-  live table (also bursts of them), double / right clicks, keys on locked cells, panel buttons including order spam,
-  odd values in text boxes (0, -1, `abc`, 1e9, empty), switching the instrument and expiry quickly, typing into input
-  cells, Ctrl+Z / Ctrl+Y, chart input, sheet switching, reload, hot reload (touch a module), the kill switch, and
-  window handling: dock YCGrid's windows at the edges and take them out again every way, pull at the app's locked
-  windows (they stay). Leave out a kind of action and its bugs stay hidden: docking was missing once, and a window
-  the user docked could not come out. After
-  every action check: the process is alive, `ui.state()` answers within 2 s (a slower answer is a frozen screen),
-  the status line still changes (stale data), no new Error Log entry that isn't an automatically answered question,
-  no traceback in the console. Log each action with its time, so a seed replays a problem. A few thousand actions
-  found a numpy warning from a calculator cell typed 0, an error that stayed in the status line after the
-  connection came back, and a retry that ignored its back-off.
-- **Checked at random**: random actions only find what crashes or freezes; a wrong value needs an answer to compare
-  with. `scripts\calc_fuzz.py --mode recalc|undo|files --seed N --steps S` has three: `recalc` makes random Python edits
-  (formulas over ranges, whole columns and rows, other sheets, OFFSET, ROW(), dynamic arrays; inserted and deleted
-  rows, columns and cells; cut, copy, sheets copied and deleted) and after each one the values calculated step by
-  step must equal `CalculateFull`'s; `undo` makes the same kinds of changes in the UI and Ctrl+Z / Ctrl+Y must give
-  back exactly the cells before and after each step (`ui.state()["undo"]["made"]`, the steps ever made, tells which actions made a step; `depth` stays at 100 once
-  the list is full:
-  clearing empty cells makes one, a cancelled dialog doesn't), then save / reopen must give the same cells; `files` saves cells of every kind as `.ycg` and `.xlsx` and opens them again. Take out
-  circular references as they appear (`Worksheet.CircularReference`), or every full recalculation changes them. It
-  found readers of a range that a shifted band moved under (`=SUM(A11:H28)` when only A:C shift down), an undone
-  `=SEQUENCE(1,3)` leaving its spilled values as typed ones, TRUE saved to `.xlsx` as FALSE, dynamic arrays coming back from `.xlsx` as #SPILL!, and the circular-reference note dropped by the next
-  edit. A reader of a spilled value on another sheet kept a value calculated before the anchor spilled again
-  after a shift (seed 3102). `scripts\formula_fuzz.py --seed N --n COUNT` checks single formulas: hundreds picked
-  from templates (precedence, rounding, MOD, aggregates over mixed ranges, criteria, text and coercion, lookups,
-  dates, dynamic arrays and lambdas) against answers worked out in Python the way Excel defines them; a mismatch
-  names the formula, the answer expected and the answer given. It found MODE returning the wrong one of tied
-  values. An app's own model (positions, P&L) gets the same: random orders and fills, compared with a slow, simple
-  recomputation. `scripts\gaps_fuzz.py --seed N --rounds R [--only KIND,...] [--lang zh-TW]` does it for the
-  object model's newer members: each round a random PivotTable, pane layout, text file, rounding format, Top N or
-  threads setting, checked against answers worked out in Python; `--only KIND --seed S --rounds 1` replays a round.
-  It found GETPIVOTDATA ignoring a Top 10, frozen panes numbered as split ones and Workbooks.Add writing into a
-  YCGrid started meanwhile. Two runs side by side are a check of their own: they found that last one.
-- **YCGrid's own checks in one command**: `scripts\check_all.cmd` (build, unit and Python tests, translations,
-  command coverage, boundary, model fields, lessons, then side by side feature_check, basics, ui_sweep, calc_fuzz,
-  formula_fuzz and doc_fuzz, then `scripts\trader_session.py`, and on the debug build the chaos seeds that once found
-  a problem, listed in `scripts\chaos_seeds.txt`). Run it before every commit; `/quick` skips the long UI runs. The whole
-  workflow for YCGrid's own developers (build, test modules, `check_parallel.py`, what a change brings with it) is in
-  [developing-ycgrid.md](developing-ycgrid.md).
-- **A trader's and a researcher's day, timed** (`scripts\trader_session.py` for YCGrid itself): build the live screens (quote board, ladder, order flow, candles) and
-  the research examples, use each the way its user does (quick clicks on the ladder, dragging the order line, wheel
-  and Live on a chart, fill-handle double-clicks, filters, sorts, PivotTables and Data View sorts on 100,000+ rows)
-  and time every step. Watch the UI from **another process** (`ui.state` four times a second on its own connection):
-  a thread in the test's own process waits for that process's GIL and reports stalls that aren't YCGrid's. Read
-  `perf.stats` (`frame_cpu_max_ms` over the last frames) after each step: a frame over a few hundred milliseconds is
-  work done on the UI thread (file reads and source scans belong on the request's thread or the engine thread).
-  Close or dock the example charts before typing into a sheet: a floating figure over the cells takes the clicks.
-- **Resources over time**: repeat reload, hot reload and instrument switches for some rounds and watch the working
-  set, handles and threads of `ycgrid.exe` and its Python host (PowerShell `Get-Process`); they level off, they don't
-  grow with every round.
-- **Network down at start and back**: point the app's proxy at a closed port (`http://127.0.0.1:9`), start, click
-  and press buttons (nothing may freeze; the reason shows), restore the setting and reload; then save, quit (it
-  must exit within seconds while threads run) and reopen.
-
-## 8A. Pictures that go into the repository
-
-- The README pictures are made by tools, never by hand: `tools/make_readme_shots.py` (the quote board, the
-  Immediate window and the PivotTable report in English and Traditional Chinese, and the gallery of example screens;
-  `--only NAME` for one) and `tools/make_readme_gif.py` (the animation at the top: the market watch example live, in
-  both languages; it needs Pillow, so install it to a folder with `pip install pillow --target <dir>` and run the
-  bundled Python with `PYTHONPATH=<dir>` and `-s`). Run them again after a change to YCGrid's look (colors, icons,
-  the ribbon).
-- A screenshot must not show a personal path, a user name or the folder layout of your machine. YCGrid's messages
-  show the user's folders as `%TEMP%`, `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%` (`core::AbbreviatePath`; the
-  Immediate window prints the folder of its Python host), and `make_readme_shots.py` stops when the console still
-  holds the profile folder. A message that prints a path goes through the same function. `scripts\check_boundary.py`
-  reads text only, so look at every picture before committing it.
-- Hidden instances start with the ribbon shown (unless `YCGRID_SETTINGS` gives other settings); when
-  `ui.state()["ribbon"]["collapsed"]` is True, click its arrow (`ui.state()["ribbon"]["arrow"]`) to show it. Then move the mouse to the status bar so no tooltip or chart crosshair lands in the picture. A 2000 x 1221 window
-  scaled down to 1600 wide matches the README's pictures.
-
-## 8B. Excel's object model, member by member
-
-`scripts\check_excel_parity.py` (run by `tests.test_core` and check_all) compares every member Excel 16's type library
-lists for the objects of `schema/excel_parity.toml` with YCGrid's Python classes: a member is YCGrid's, not planned
-(with the reason) or a gap (with its priority), and `--write` regenerates `docs/excel-object-model.md`. A member you
-add takes its line off the toml (the check fails until then); a new object goes into `[objects]` and its members are
-measured with `scripts\measure_excel_object_model.py --comtypes <dir>` (it reads EXCEL.EXE, starting no Excel). How
-a member behaves is measured in a hidden Excel of the probe's own (AGENTS.md, Tests and checks), and its test says
-"measured" beside each value (`python/tests/test_live_gaps.py`). `debug.func_help` reads what Insert Function shows
-for a function, an @udf's MacroOptions included.
+- **Every button and panel control once**, its result checked (cells, tables, status line), not only that nothing crashed.
+- **Every dialog with Enter and with Escape**: it closes, or moves to its result.
+- **The screen for 20 s** with live data: a screenshot, `ui.errors()` empty.
+- **A hurried user at random** (`tests\chaos.py SEED MINUTES`): a seeded `random.Random` picks weighted actions the way
+  a trader works: clicks and bursts of clicks on the live table, keys on locked cells, order buttons, odd values in
+  boxes (0, -1, `abc`, 1e9, empty), quick switches of the instrument, Ctrl+Z / Ctrl+Y, chart input, sheet switching,
+  hot reload, the kill switch, windows docked and taken out again. After each action: the process is alive,
+  `ui.state()` answers within 2 s, the status line still changes, no new Error Log entry, no traceback. Log each
+  action, so a seed replays a problem.
+- **Values against a slow, simple recomputation**: random orders and fills, and positions and P&L worked out again
+  from the fills.
+- **Speed**: watch the UI from another process (`ui.state` four times a second on its own connection; a thread of the
+  test shares its GIL and reports stalls that aren't YCGrid's), and read
+  `conn.request("perf.stats", {"last": n})["frame_cpu_max_ms"]` after each step.
+- **Resources over time**: repeat reloads and instrument switches; memory, handles and threads of `ycgrid.exe` and its
+  Python host level off.
+- **Network down at start and back**: point the app's proxy at a closed port (`http://127.0.0.1:9`), start, click and
+  press buttons (nothing freezes, the reason shows), restore it and reload; then save, quit (within seconds) and
+  reopen.
 
 ## 9. When YCGrid itself misbehaves
 
-- A crash ends `yc.launch`'s process (`p.poll()` is not None): reduce it to the smallest script (open, a few cells,
-  one command) and report it with that script. The Error Log's files are in `ui.errors_folder()` (by default
-  `%LOCALAPPDATA%\ycgrid\logs`; `""` in a hidden instance, which writes none unless `YCGRID_ERROR_LOG=<folder>` is
-  set) and so are the crash / hang dumps of a normal instance; a hidden one writes its dumps to `%TEMP%\ycgrid-dumps`.
+- A crash ends `yc.launch`'s process (`p.poll()` is not None): reduce it to the smallest script and report it with that
+  script and the dump (a hidden instance writes to `%TEMP%\ycgrid-dumps`, a normal one to `ui.errors_folder()`).
 - A freeze: `ui.state()` times out with "The UI is not responding"; a hang dump is written to the same folder.
-- A stutter (a step that takes seconds, a frame that takes hundreds of milliseconds): `perf.stats` gives each frame's
-  work (`conn.request("perf.stats", {"last": n})["frame_cpu_max_ms"]` over the step's frames), and
-  `scripts\ui_sampler.py` says where the time goes. Sample around the step, in a hidden instance of your own:
-
-  ```python
-  import ui_sampler                              # scripts\ on sys.path
-  run = ui_sampler.start(proc.pid, 6.0)          # the UI thread; thread="yc-engine" for the engine
-  conn.request("ui.input", {"script": "g:A1:F1000001|w:2|k:c-C|w:6"})
-  ui_sampler.report(run.result())                # functions by share of samples, and the commonest stacks
-  ```
-
-  A UI thread waiting in `std::future<...>::get` under `Engine::Call` is behind the engine: sample `yc-engine` next.
-  Report what you find with the step and the sampler's stacks.
-- After a test run, no hidden `ycgrid.exe` may be left (`tasklist /FI "IMAGENAME eq ycgrid.exe"`): terminate every
-  `yc.launch` process in `finally`. Instances left over from a crashed run are listed by `yc.find_instances()` (their
-  `file` is in a temporary folder); ask the user before closing any instance you didn't start in this run.
-- Something only C++ can fix (drawing, a dialog, a crash) is reported, not worked around in Python
-  ([app-development.md](app-development.md)).
+- After a test run, no hidden `ycgrid.exe` may be left: terminate every `yc.launch` process in `finally`. Instances of
+  a crashed run are listed by `yc.find_instances()` (their `file` is in a temporary folder); ask the user before
+  closing any instance you didn't start.
+- Something only YCGrid can fix (drawing, a dialog, a crash) is reported, not worked around in Python.

@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 
@@ -2726,7 +2727,47 @@ bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* 
   return ok;
 }
 
-bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err) {
+namespace {
+// the output file can be written, and with `replace` it is gone. Microsoft Print to PDF waits without end for a file that
+// another program holds (the PDF of a moment ago, still open in a reader), and every later print waited behind it
+bool FreeOutput(const std::wstring& path, bool replace) {
+  std::error_code ec;
+  if (replace) std::filesystem::remove(path, ec);
+  const HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  const bool made = ::GetLastError() != ERROR_ALREADY_EXISTS;
+  ::CloseHandle(h);
+  if (made) std::filesystem::remove(path, ec);
+  return made || !replace;
+}
+}  // namespace
+
+bool RunPrint(const PrintPlan& plan, std::string* err, const std::function<bool()>& stop) {
+  static std::mutex one;  // two prints to one file follow each other
+  std::lock_guard<std::mutex> lk(one);
+  std::error_code ec;
+  auto print = [&] {
+    if (!plan.rq.output.empty() && !FreeOutput(plan.rq.output, plan.replace)) {
+      *err = TR("The file can't be written. It may be open in another program: ") + ToUtf8(plan.rq.output);
+      return false;
+    }
+    if (plan.blank) return PrintBlankPage(plan.rq, plan.info, err);
+    return PrintJobs(*plan.snap, plan.jobs, plan.rq, plan.info, err, stop);
+  };
+  // Microsoft Print to PDF now and then leaves a file of 0 bytes (one of some hundred, several programs printing at
+  // once), and the export said it was saved: printed once more, and an error when that is empty too
+  auto empty = [&] { return !plan.rq.output.empty() && std::filesystem::file_size(plan.rq.output, ec) == 0 && !ec; };
+  bool ok = print();
+  if (empty() && !(stop && stop())) ok = print();
+  if (ok && empty()) {
+    ok = false;
+    *err = "Printing failed.";
+  }
+  return ok;
+}
+
+bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err,
+               const std::function<bool()>& stop) {
   if (jobs.empty()) {
     *err = "There's nothing to print.";
     return false;
@@ -2800,6 +2841,11 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
           ::ResetDCW(dc, dm);
         }
         current_job = it.job;
+        if (stop && stop()) {
+          ok = false;
+          *err = "Printing was stopped.";
+          break;
+        }
         if (::StartPage(dc) <= 0) {
           ok = false;
           *err = "Printing failed.";
@@ -2818,8 +2864,12 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
       }
     }
   }
-  if (ok) ::EndDoc(dc);
-  else ::AbortDoc(dc);
+  if (!ok) {
+    ::AbortDoc(dc);
+  } else if (::EndDoc(dc) <= 0) {
+    ok = false;
+    *err = "Printing failed.";
+  }
   ::DeleteDC(dc);
   return ok;
 }

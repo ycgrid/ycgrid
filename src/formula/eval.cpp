@@ -5,6 +5,7 @@
 #include "formula/collate.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <cctype>
@@ -706,7 +707,105 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     frame_ = ArgFrame{&n, args, set};
     return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, true);
   }
+  if (host_.Shared()) return CallAnswered(fi, n);
   return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n);
+}
+
+namespace {
+
+// the functions whose answer over long ranges is worth keeping for the next formula that asks the same, and whether
+// argument i of one is a range it reads cell by cell (the others are values)
+enum class Reads : uint8_t { Nothing, All, First, FirstAndThird, FirstAndEven, Odd };
+Reads ReadsOf(std::string_view name) {
+  static const std::unordered_map<std::string_view, Reads> kFuncs = {
+      {"SUM", Reads::All},         {"AVERAGE", Reads::All},          {"MAX", Reads::All},           {"MIN", Reads::All},
+      {"COUNT", Reads::All},       {"COUNTA", Reads::All},           {"COUNTBLANK", Reads::All},    {"MEDIAN", Reads::All},
+      {"STDEV", Reads::All},       {"STDEV.S", Reads::All},          {"STDEV.P", Reads::All},       {"STDEVP", Reads::All},
+      {"VAR", Reads::All},         {"VAR.S", Reads::All},            {"VAR.P", Reads::All},         {"VARP", Reads::All},
+      {"CORREL", Reads::All},      {"SLOPE", Reads::All},            {"INTERCEPT", Reads::All},     {"LARGE", Reads::First},
+      {"SMALL", Reads::First},     {"PERCENTILE", Reads::First},     {"PERCENTILE.INC", Reads::First}, {"PERCENTILE.EXC", Reads::First},
+      {"QUARTILE", Reads::First},  {"QUARTILE.INC", Reads::First},   {"QUARTILE.EXC", Reads::First}, {"COUNTIF", Reads::First},
+      {"SUMIF", Reads::FirstAndThird}, {"AVERAGEIF", Reads::FirstAndThird}, {"SUMIFS", Reads::FirstAndEven}, {"AVERAGEIFS", Reads::FirstAndEven},
+      {"MAXIFS", Reads::FirstAndEven}, {"MINIFS", Reads::FirstAndEven}, {"COUNTIFS", Reads::Odd}};
+  const auto it = kFuncs.find(name);
+  return it == kFuncs.end() ? Reads::Nothing : it->second;
+}
+bool ReadsArgument(Reads r, size_t i) {
+  switch (r) {
+    case Reads::All: return true;
+    case Reads::First: return i == 0;
+    case Reads::FirstAndThird: return i == 0 || i == 2;
+    case Reads::FirstAndEven: return i == 0 || i % 2 == 1;
+    case Reads::Odd: return i % 2 == 0;
+    default: return false;
+  }
+}
+
+}  // namespace
+
+EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
+  constexpr size_t kMost = 8;
+  EV args[kMost];
+  char set[kMost] = {};
+  std::string key;
+  uint64_t cells = 0;
+  const Reads reads = n.kids.empty() || n.kids.size() > kMost ? Reads::Nothing : ReadsOf(fi.name);
+  bool same = reads != Reads::Nothing;
+  for (const Node& k : n.kids) {  // (nothing evaluated here costs more than a cell's value)
+    same = same && (k.kind == NK::Ref || k.kind == NK::StructRef || k.kind == NK::Name || k.kind == NK::Num || k.kind == NK::Str ||
+                    k.kind == NK::Bool || (k.kind == NK::Binary && k.op == '&'));
+  }
+  if (same) {
+    key = fi.name;
+    auto put = [&](const auto& x) { key.append(reinterpret_cast<const char*>(&x), sizeof(x)); };
+    for (size_t i = 0; i < n.kids.size(); ++i) {
+      args[i] = Eval(n.kids[i]);
+      set[i] = 1;
+      const EV& e = args[i];
+      if (!same) continue;
+      if (e.k == EV::K::Range && e.r.sheet2 < 0 && ReadsArgument(reads, i)) {
+        put('R'), put(e.r.sheet), put(e.r.rect.r0), put(e.r.rect.c0), put(e.r.rect.r1), put(e.r.rect.c1);
+        cells += e.r.rect.Count();
+        // (SUMIF reads as many cells from its third argument's corner as the first one has)
+        if (reads == Reads::FirstAndThird && i == 2) same = args[0].k == EV::K::Range && args[0].r.rect.Rows() == e.r.rect.Rows() && args[0].r.rect.Cols() == e.r.rect.Cols();
+        continue;
+      }
+      if (e.k == EV::K::Range && (e.r.sheet2 >= 0 || !e.r.rect.IsCell())) same = false;
+      const Value v = same && e.k == EV::K::Range ? host_.Cell(e.r.sheet, e.r.rect.r0, e.r.rect.c0) : e.s;
+      if (e.k == EV::K::Array || e.k == EV::K::Lambda || v.IsDecimal() || v.IsPending()) same = false;
+      if (!same) continue;
+      put(e.k == EV::K::Range ? 'C' : 'V'), put(v.type());
+      if (v.IsString()) put(v.str().size()), key.append(v.str());
+      else if (v.IsNumber()) put(v.number());
+      else if (v.IsBool()) put(v.boolean());
+      else if (v.IsError()) put(v.error());
+    }
+    same = same && cells >= RangeCache::kWorthIt;
+  }
+  for (size_t i = 0; same && i < n.kids.size(); ++i) {
+    if (args[i].k == EV::K::Range && host_.Shared()->Waits(host_, args[i].r.sheet, args[i].r.rect)) return EV::S(Value());
+  }
+  const ArgFrame saved = frame_;
+  struct Restore {
+    ArgFrame& f;
+    ArgFrame v;
+    ~Restore() { f = v; }
+  } restore{frame_, saved};
+  if (set[0]) frame_ = ArgFrame{&n, args, set};
+  if (same && host_.Clean()) {
+    Value v;
+    if (host_.Shared()->Recall(key, &v)) {
+      for (size_t i = 0; i < n.kids.size(); ++i) {
+        if (args[i].k == EV::K::Range) host_.Note(args[i].r.sheet, args[i].r.rect);
+      }
+      return EV::S(std::move(v));
+    }
+  } else {
+    same = false;
+  }
+  const EV e = fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, set[0] != 0);
+  if (same && e.k == EV::K::Scalar && !e.s.IsPending() && host_.Clean()) host_.Shared()->Remember(key, e.s);
+  return e;
 }
 
 EV Evaluator::CallRefMode(const FuncInfo& fi, const Node& n) {

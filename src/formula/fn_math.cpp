@@ -69,10 +69,19 @@ EV FSumIf(Evaluator& ev, const Node& call) {
     r.c1 = r.c0 + static_cast<uint32_t>(range.r.rect.Cols() - 1);
     sum_range.r.rect = r;
   }
+  double s = 0;
+  Value err;
+  if (RowsMeeting(ev, {range}, {cr}, &sum_range, [&](uint32_t i) {
+        const Value& x = ev.host().Cell(sum_range.r.sheet, sum_range.r.rect.r0 + i, sum_range.r.rect.c0);
+        if (x.IsNumeric()) s += x.AsDouble();
+        else if (x.IsError()) err = x;
+        return !err.IsError();
+      })) {
+    return err.IsError() ? EV::S(err) : Num(s);
+  }
   auto a = ev.ToArray(range);
   auto b = ev.ToArray(sum_range);
   if (!a || !b) return Er(Err::Num);
-  double s = 0;
   for (size_t i = 0; i < a->v.size() && i < b->v.size(); ++i) {
     if (!cr.Match(a->v[i])) continue;
     const Value& x = b->v[i];
@@ -82,50 +91,25 @@ EV FSumIf(Evaluator& ev, const Node& call) {
   return Num(s);
 }
 
-// shared by SUMIFS / COUNTIFS / AVERAGEIFS / MAXIFS / MINIFS: returns the indexes that meet every criterion
-// (every range of the call has the first criteria range's rows and columns: a column against a row of as many cells is
-// #VALUE!, Excel 16, measured; feature walk f6-14) *shape: those rows and columns
-bool MatchIfs(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, size_t* n, Value* err,
-              std::pair<size_t, size_t>* shape = nullptr) {
-  *n = 0;
-  std::pair<size_t, size_t> dims{0, 0};
-  for (int i = first; i + 1 < Argc(call); i += 2) {
-    const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
-    if (e.k == EV::K::Scalar && e.s.IsError()) {  // (INDIRECT finding no cells: its #REF!, finder f32-10)
-      *err = e.s;
-      return false;
-    }
-    auto a = ev.ToArray(e);
-    if (!a) {
-      *err = Value::Error(Err::Num);
-      return false;
-    }
-    const Criteria cr = ParseCriteria(ev.Scalar(call.kids[static_cast<size_t>(i + 1)]));
-    if (ok->empty()) {
-      ok->assign(a->v.size(), 1);
-      *n = a->v.size();
-      dims = {a->rows, a->cols};
-    } else if (a->v.size() != *n || std::pair<size_t, size_t>{a->rows, a->cols} != dims) {
-      *err = Value::Error(Err::Value);
-      return false;
-    }
-    for (size_t k = 0; k < a->v.size(); ++k) {
-      if ((*ok)[k] && !cr.Match(a->v[k])) (*ok)[k] = 0;
-    }
-  }
-  if (shape) *shape = dims;
-  return true;
-}
-
 EV FSumIfs(Evaluator& ev, const Node& call) {
   std::vector<char> ok;
-  size_t n;
   Value err;
   std::pair<size_t, size_t> shape;
-  if (!MatchIfs(ev, call, 1, &ok, &n, &err, &shape)) return EV::S(err);
-  auto s = ev.ToArray(ev.Eval(call.kids[0]));
-  if (!s || s->v.size() != n || std::pair<size_t, size_t>{s->rows, s->cols} != shape) return Er(Err::Value);
+  const IfsArgs args = EvalIfs(ev, call, 1);
+  const EV values = ev.Eval(call.kids[0]);
   double sum = 0;
+  if (RowsMeeting(ev, args.ranges, args.criteria, &values, [&](uint32_t i) {
+        const Value& x = ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0);
+        if (x.IsNumeric()) sum += x.AsDouble();
+        else if (x.IsError()) err = x;
+        return !err.IsError();
+      })) {
+    return err.IsError() ? EV::S(err) : Num(sum);
+  }
+  if (!IfsMask(ev, args, &ok, &err, nullptr, &shape)) return EV::S(err);
+  auto s = ev.ToArray(values);
+  const size_t n = ok.size();
+  if (!s || s->v.size() != n || std::pair<size_t, size_t>{s->rows, s->cols} != shape) return Er(Err::Value);
   for (size_t i = 0; i < n; ++i) {
     if (!ok[i]) continue;
     if (s->v[i].IsError()) return EV::S(s->v[i]);

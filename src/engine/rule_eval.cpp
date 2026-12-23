@@ -247,6 +247,26 @@ void Apply(const model::CfFormat& f, CfVisual* out) {
 
 }  // namespace
 
+namespace {
+double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// the columns hold the same tiles in both workbooks
+bool SameColumns(const model::Workbook& a, const model::Workbook& b, const std::vector<std::pair<int32_t, uint32_t>>& columns) {
+  for (const auto& [sheet, col] : columns) {
+    const model::Sheet* x = a.SheetById(static_cast<uint32_t>(sheet));
+    const model::Sheet* y = b.SheetById(static_cast<uint32_t>(sheet));
+    if (!x || !y) return false;
+    const uint32_t bands = std::max(x->values.RowTileCapacity(), y->values.RowTileCapacity());
+    for (uint32_t rt = 0; rt < bands; ++rt) {
+      if (x->values.Get(rt, col / model::kTileCols) != y->values.Get(rt, col / model::kTileCols)) return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+CondFormatEval::Ranges::Ranges(const model::Workbook& book) : wb(book), reader(wb), cache(reader), built_at(Now()) {}
+
 CondFormatEval::CondFormatEval(model::Workbook wb, uint32_t sheet) : wb_(std::move(wb)), sheet_(sheet), host_(wb_) {
   sh_ = wb_.SheetById(sheet);
   if (!sh_) return;
@@ -270,8 +290,10 @@ CondFormatEval::CondFormatEval(model::Workbook wb, uint32_t sheet) : wb_(std::mo
     };
     p.f1 = parse(r->formula1);
     p.f2 = parse(r->formula2);
+    if (p.f1 && !ranges_) ranges_ = std::make_shared<Ranges>(wb_);
     rules_.push_back(std::move(p));
   }
+  if (ranges_) host_.shared = &ranges_->cache;
 }
 
 std::string CondFormatEval::KeyOf(const Value& v) const {
@@ -299,17 +321,28 @@ std::string CondFormatEval::KeyOf(const Value& v) const {
 void CondFormatEval::KeepStatsFrom(const CondFormatEval& prev) {
   if (!sh_ || !prev.sh_ || prev.sheet_ != sheet_ || &prev.sh_->cond_formats.get() != &sh_->cond_formats.get() || prev.rules_.size() != rules_.size())
     return;
-  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double now = Now();
   for (size_t i = 0; i < rules_.size(); ++i) {
     const Stats& old = *prev.rules_[i].stats;
     if (old.ready && old.cells >= 100000 && now - old.built_at < 0.5) rules_[i].stats = prev.rules_[i].stats;
+  }
+  if (!ranges_ || !prev.ranges_) return;
+  const auto columns = prev.ranges_->cache.Columns();
+  size_t rows = 0;
+  for (const auto& [s, c] : columns) {
+    const model::Sheet* x = prev.ranges_->wb.SheetById(static_cast<uint32_t>(s));
+    if (x && x->has_used) rows = std::max<size_t>(rows, x->used.r1);
+  }
+  if ((rows >= 100000 && now - prev.ranges_->built_at < 0.5) || SameColumns(prev.ranges_->wb, wb_, columns)) {
+    ranges_ = prev.ranges_;
+    host_.shared = &ranges_->cache;
   }
 }
 
 void CondFormatEval::BuildStats(Prepared& p) {
   Stats& st = *p.stats;
   st.ready = true;
-  st.built_at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  st.built_at = Now();
   const model::CfRule& rule = *p.rule;
   const bool need_counts = rule.type == CfType::Unique;
   // blank cells are never unique nor duplicates themselves, but each counts as an empty text: ="" beside a blank cell

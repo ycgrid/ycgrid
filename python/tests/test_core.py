@@ -400,7 +400,7 @@ class UiCoverageRequestTest(RequestShapeTest):
 
 class CodeChecksTest(unittest.TestCase):
     """The checks that keep a kind of bug from coming back: every model field accounted for (saved, follows its
-    cells), and the lessons of AGENTS.md that a pattern can catch."""
+    cells), and the rules of check_lessons.py."""
 
     def _run(self, name):
         import subprocess
@@ -419,45 +419,24 @@ class CodeChecksTest(unittest.TestCase):
 
 
 class RandomRoundsRuleTest(unittest.TestCase):
-    """random_rounds.py's stopping rule: the hours of rounds since the last real finding."""
+    """random_rounds.py's stopping rule: what ran since the last P0 or P1 was fixed, and what waits to be triaged."""
 
     @staticmethod
-    def rule():
+    def row(time, tool="basics", seed="1", hours=1.0, scenarios=0, result="ok", severity="", triaged=""):
+        return {"time": time, "tool": tool, "seed": seed, "seconds": str(hours * 3600), "scenarios": str(scenarios), "result": result,
+                "severity": severity, "triaged": triaged, "note": ""}
+
+    def test_only_a_p0_or_p1_starts_the_count_again_and_a_failed_round_waits_for_its_triage(self):
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
         import random_rounds
 
-        return random_rounds.hours_since_last_finding
-
-    @staticmethod
-    def a_round(date, tool, seed, hours, result="ok"):
-        return {"date": date, "tool": tool, "seed": str(seed), "seconds": str(hours * 3600), "result": result}
-
-    @staticmethod
-    def found(date, tool, seed="-", status="fixed"):
-        return {"date": date, "tool": tool, "seed": str(seed), "kind": "real", "status": status, "summary": ""}
-
-    def test_a_finding_by_hand_days_after_the_rounds_counts_none_of_them(self):
-        """Placed at the round of the finding before it, a finding by hand three days after the last round counted
-        every round since as clean, and the report read converged on the day four real bugs were found."""
-        runs = [self.a_round("2026-11-21", "chaos", 1, 10, "fail"), self.a_round("2026-11-22", "basics", 2, 15),
-                self.a_round("2026-11-23", "basics", 3, 6)]
-        findings = [self.found("2026-11-21", "chaos", 1), self.found("2026-11-26", "screen_walk")]
-        since, open_ = self.rule()(runs, findings)
-        self.assertEqual(since, 0.0)
-        self.assertEqual(open_, [])
-
-    def test_a_finding_by_hand_beside_a_round_that_day_counts_from_that_round(self):
-        runs = [self.a_round("2026-11-21", "chaos", 1, 10, "fail"), self.a_round("2026-11-21", "basics", 2, 4),
-                self.a_round("2026-11-22", "basics", 3, 6)]
-        findings = [self.found("2026-11-21", "chaos", 1), self.found("2026-11-21", "review")]
-        since, _ = self.rule()(runs, findings)
-        self.assertAlmostEqual(since, 10.0)  # the two rounds after chaos's
-
-    def test_an_open_finding_is_reported(self):
-        since, open_ = self.rule()([self.a_round("2026-11-21", "basics", 1, 30)],
-                                   [self.found("2026-11-20", "review", status="open")])
-        self.assertAlmostEqual(since, 30.0)
-        self.assertEqual(len(open_), 1)
+        rows = [self.row("2026-12-01T10", hours=5), self.row("2026-12-01T11", "chaos", "7", 1, result="fail", severity="P1", triaged="2026-12-01T13"),
+                self.row("2026-12-01T12", hours=5), self.row("2026-12-01T14", "common_use", "3", 2, 25),
+                self.row("2026-12-01T15", "basics", "4", 1, result="fail", severity="ignored", triaged="2026-12-01T16"),
+                self.row("2026-12-01T17", "basics", "5", 1, result="fail")]
+        hours, scenarios, todo = random_rounds.standing(rows)
+        self.assertAlmostEqual(hours, 4.0)
+        self.assertEqual((scenarios, todo), (25, ["basics_5"]))
 
 
 class BoundaryHistoryTest(unittest.TestCase):

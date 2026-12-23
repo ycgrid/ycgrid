@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -38,6 +39,8 @@
 #include <future>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <thread>
 
 namespace yc::app {
 
@@ -965,37 +968,77 @@ void DrawExportPdfButton(AppState& s) {
   (void)s;
 }
 
-bool ExportPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, std::string* err,
-               const std::vector<Rect>& areas) {
+namespace {
+// Export to PDF and Print from the window: written on a thread of its own; the frame loop says how it ended
+struct BackgroundPrint {
+  PrintPlan plan;
+  std::string said;  // the status bar's line once it is written ("" = none)
+  std::thread th;
+  std::atomic<bool> done{false};
+  bool ok = false;
+  std::string err;
+};
+std::vector<std::unique_ptr<BackgroundPrint>> g_prints;
+
+void PrintInBackground(PrintPlan plan, std::string said) {
+  auto b = std::make_unique<BackgroundPrint>();
+  b->plan = std::move(plan);
+  b->said = std::move(said);
+  b->th = std::thread([job = b.get()] {
+    job->ok = RunPrint(job->plan, &job->err);
+    job->done.store(true);
+  });
+  g_prints.push_back(std::move(b));
+  ui::RequestRedrawIn(0.05);
+}
+}  // namespace
+
+void FinishPrints(AppState& s, bool wait) {
+  for (size_t i = 0; i < g_prints.size();) {
+    if (!wait && !g_prints[i]->done.load()) {
+      ui::RequestRedrawIn(0.05);  // look again soon, even when nothing else happens
+      ++i;
+      continue;
+    }
+    const std::unique_ptr<BackgroundPrint> b = std::move(g_prints[i]);
+    g_prints.erase(g_prints.begin() + static_cast<std::ptrdiff_t>(i));
+    b->th.join();
+    if (!b->ok) s.ShowError("YCGrid", b->err);
+    else if (!b->said.empty()) s.SetStatus(b->said);
+  }
+}
+
+bool PlanPdf(AppState& s, const std::wstring& path, const std::vector<uint32_t>& sheets, bool ignore_area, int from, int to, PrintPlan* plan, std::string* err,
+             const std::vector<Rect>& areas) {
   std::wstring def;
   const auto names = PrinterNames(&def);
   if (std::find(names.begin(), names.end(), std::wstring(kPdfPrinter)) == names.end()) {
     *err = TR("Microsoft Print to PDF isn't installed (Windows Features -> Microsoft Print to PDF).");
     return false;
   }
-  std::error_code ec;
-  std::filesystem::remove(path, ec);  // the driver doesn't overwrite reliably
-  const auto jobs = BuildPrintJobs(*s.snap, sheets, areas, ignore_area);
-  PrintRequest rq;
-  rq.printer = kPdfPrinter;
-  rq.output = path;
-  rq.from = from;
-  rq.to = to;
+  plan->snap = s.snap;
+  plan->jobs = BuildPrintJobs(*s.snap, sheets, areas, ignore_area);
+  plan->info = MakePrintInfo(s.file_path);
+  plan->replace = true;
+  plan->rq.printer = kPdfPrinter;
+  plan->rq.output = path;
+  plan->rq.from = from;
+  plan->rq.to = to;
   // a sheet laid out into pages shows its page breaks afterwards (Excel 16, measured 2026-12-12, finder f28-8)
-  for (const PrintSheetJob& j : jobs) ShowBreaks(s, j.sheet);
+  for (const PrintSheetJob& j : plan->jobs) ShowBreaks(s, j.sheet);
   // nothing to print (an empty sheet, From past the last page): a PDF of one blank page, as Excel writes without an error
   // (Excel 16, measured 2026-12-12, finder f28-13 raised "There's nothing to print")
   size_t pages = 0;
-  for (const PrintSheetJob& j : jobs) pages += j.layout.pages.size();
-  if (pages == 0 || static_cast<size_t>(std::max(1, from)) > pages) return PrintBlankPage(rq, MakePrintInfo(s.file_path), err);
-  return PrintJobs(*s.snap, jobs, rq, MakePrintInfo(s.file_path), err);
+  for (const PrintSheetJob& j : plan->jobs) pages += j.layout.pages.size();
+  plan->blank = pages == 0 || static_cast<size_t>(std::max(1, from)) > pages;
+  return true;
 }
 
-bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate, const std::wstring& to_file,
-                 std::string* err, const std::vector<Rect>& areas, bool ignore_area) {
+bool PlanPrint(AppState& s, const std::vector<uint32_t>& sheets, const std::wstring& printer, int from, int to, int copies, bool collate, const std::wstring& to_file,
+               PrintPlan* plan, std::string* err, const std::vector<Rect>& areas, bool ignore_area) {
   std::wstring def;
   PrinterNames(&def);
-  PrintRequest rq;
+  PrintRequest& rq = plan->rq;
   rq.printer = printer.empty() ? def : printer;
   rq.output = to_file;
   rq.from = from;
@@ -1006,7 +1049,11 @@ bool PrintSheets(AppState& s, const std::vector<uint32_t>& sheets, const std::ws
     *err = TR("No printer is installed.");
     return false;
   }
-  return PrintJobs(*s.snap, BuildPrintJobs(*s.snap, sheets, areas, ignore_area), rq, MakePrintInfo(s.file_path), err);
+  plan->snap = s.snap;
+  plan->jobs = BuildPrintJobs(*s.snap, sheets, areas, ignore_area);
+  plan->info = MakePrintInfo(s.file_path);
+  plan->replace = !to_file.empty();
+  return true;
 }
 
 int PageCount(AppState& s, uint32_t sheet) {
@@ -3207,7 +3254,8 @@ void RegisterPrintCommands(AppState& s) {
       out = PickPdf(s.hwnd, std::filesystem::path(s.file_path.empty() ? L"Book1" : s.file_path).stem().wstring() + L".pdf");
       if (out.empty()) return;
     }
-    PrintRequest rq;
+    PrintPlan plan;
+    PrintRequest& rq = plan.rq;
     rq.printer = printer;
     rq.output = out;
     rq.from = u.from;
@@ -3216,16 +3264,24 @@ void RegisterPrintCommands(AppState& s) {
     rq.collate = u.collate;
     rq.duplex = u.duplex;
     if (u.devmode_printer == printer) rq.devmode = u.devmode;
-    std::string err;
-    if (!PrintJobs(*s.snap, CurrentJobs(s), rq, MakePrintInfo(s.file_path), &err)) s.ShowError("YCGrid", err);
-    else ui::ribbon::St().backstage = false;
+    plan.snap = s.snap;
+    plan.jobs = CurrentJobs(s);
+    plan.info = MakePrintInfo(s.file_path);
+    plan.replace = !out.empty();
+    PrintInBackground(std::move(plan), out.empty() ? std::string() : TR("PDF saved: ") + ToUtf8(out));
+    ui::ribbon::St().backstage = false;
   };
   R.Add(make("ExportPdf", TR("Export\nPDF"), ui::icon::Pdf, "", TR("Save the active sheet as a PDF file."))).execute = [&s](ui::Command&) {
     const std::wstring path = PickPdf(s.hwnd, std::filesystem::path(s.file_path.empty() ? L"Book1" : s.file_path).stem().wstring() + L".pdf");
     if (path.empty()) return;
     std::string err;
-    if (!ExportPdf(s, path, JobSheets(s, 0), false, 1, 0, &err)) s.ShowError("YCGrid", err);
-    else s.SetStatus(TR("PDF saved: ") + ToUtf8(path));
+    PrintPlan plan;
+    if (!PlanPdf(s, path, JobSheets(s, 0), false, 1, 0, &plan, &err)) {
+      s.ShowError("YCGrid", err);
+      return;
+    }
+    PrintInBackground(std::move(plan), TR("PDF saved: ") + ToUtf8(path));
+    s.SetStatus(TR("Saving ") + ToUtf8(std::filesystem::path(path).filename().wstring()) + "...");
   };
   // ---- Page Layout -> Page Setup ----
   R.Add(make("MarginsMenu", TR("Margins"), ui::icon::Margins, "", TR("Set the page margins."))).execute = [](ui::Command&) {};

@@ -3,6 +3,7 @@
 #include "engine/document.h"
 #include "engine/external.h"
 #include "engine/navigate.h"
+#include "engine/pivot_engine.h"
 #include "engine/result_format.h"
 #include "core/i18n.h"
 
@@ -12,6 +13,7 @@
 #include "formula/datetime.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <tuple>
@@ -54,8 +56,35 @@ class CalcHost final : public formula::EvalHost {
   // serial() = it called a function with side effects (Python UDF, stream). Flagged results are thrown away.
   explicit CalcHost(Document& d, bool parallel = false) : d_(d), parallel_(parallel) {}
   void ResetFlags() { blocked_ = serial_ = false; }
+  // reads for every formula of the wave (RangeCache): the cells as they are, WaitingRows says which of them wait
+  bool shared_reader = false;
+  formula::RangeCache* Shared() override { return parallel_ ? d_.wave_cache_ : nullptr; }
+  void Note(int32_t sheet, const Rect& rect) override {
+    if (record) record->emplace_back(sheet, rect);
+  }
+  bool Clean() override { return !blocked_ && !serial_; }
+  bool WaitingRows(int32_t sheet, uint32_t col, std::vector<uint32_t>* rows) override {
+    if (IsExternalSheet(sheet) || d_.stale_reads_ || !d_.cycle_block_.empty() || !d_.cycle_break_.empty() || !d_.cycle_kept_block_.empty()) return false;
+    const uint32_t sid = static_cast<uint32_t>(sheet);
+    uint64_t a = 0;
+    if (!d_.pending_spills_.empty() && d_.PendingSpillIn(sid, Rect{0, col, core::kMaxRows - 1, col}, &a)) return false;
+    if (!d_.pending_cols_.count((uint64_t{sid} << 32) | col)) return true;
+    for (const auto& [tk, n] : d_.pending_tiles_) {
+      if ((tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
+      const uint32_t r0 = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu) * model::kTileRows;
+      for (uint32_t r = r0; r < r0 + model::kTileRows; ++r) {
+        if (d_.pending_.count(Key(sid, r, col))) rows->push_back(r);
+      }
+    }
+    std::sort(rows->begin(), rows->end());
+    return true;
+  }
   // while set: the cells the formula being calculated reads (a name, OFFSET, INDIRECT: references no index holds)
   std::vector<std::pair<int32_t, core::Rect>>* record = nullptr;
+  void ReadStale() {
+    if (parallel_) serial_ = true;  // (the serial pass keeps such a reader waiting)
+    else d_.stale_hit_ = true;
+  }
   bool blocked() const { return blocked_; }
   bool serial() const { return serial_; }
   // the serial pass: a formula that reads its own cell is a circular reference, found without an exception (one a cell
@@ -92,7 +121,7 @@ class CalcHost final : public formula::EvalHost {
         blocked_ = true;
         return kEmpty;
       }
-      if (d_.only_sheet_ >= 0) d_.stale_hit_ = true;  // read as it shows: the reader waits for the next calculation too
+      if (d_.only_sheet_ >= 0) ReadStale();  // read as it shows: the reader waits for the next calculation too
     }
     // a cell of a circular reference (or one that reads it) that this calculation doesn't calculate: its readers aren't
     // calculated either (Excel)
@@ -170,6 +199,7 @@ class CalcHost final : public formula::EvalHost {
     rect.r1 = std::min(rect.r1, s->used.r1);
     rect.c1 = std::min(rect.c1, s->used.c1);
     if (rect.r0 > rect.r1 || rect.c0 > rect.c1) return;
+    if (shared_reader) return ForEachValueRowMajor(*s, rect, fn);
     uint64_t first = 0;
     // the part of the range this calculation calculates (Worksheet.Calculate / Range.Calculate read the rest as it shows)
     Rect live = rect;
@@ -243,7 +273,7 @@ class CalcHost final : public formula::EvalHost {
       blocked_ = true;
       return;
     }
-    if (d_.only_sheet_ >= 0 && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) d_.stale_hit_ = true;
+    if (d_.only_sheet_ >= 0 && d_.PendingInRect(static_cast<uint32_t>(sheet), rect, &first)) ReadStale();
     ForEachValueRowMajor(*s, rect, fn);
   }
 
@@ -558,7 +588,7 @@ Document::Document(model::Workbook wb) : wb_(std::move(wb)) {
   SeedParameterLog();
 }
 
-Document::~Document() = default;
+Document::~Document() { ForgetPivotSources(); }
 
 void Document::Reindex() {
   id_index_.clear();
@@ -871,6 +901,7 @@ void Document::RebuildSheetDeps(uint32_t sheet, std::vector<uint64_t> readers, b
     const auto* f = static_cast<const formula::CompiledFormula*>(ft.Get(id));
     if (f && !f->key.empty()) formula_ids_.emplace(f->key, id);
   }
+  MarkLate();
   deps_.RemoveSheet(sheet);
   for (auto it = volatile_.begin(); it != volatile_.end();) it = KeySheet(*it) == sheet ? volatile_.erase(it) : std::next(it);
   if (mark_pending) {  // what waits elsewhere still waits; this sheet's formulas are all marked below
@@ -924,6 +955,7 @@ void Document::ClearPending() {
     pending_ = {};  // lesson-ok: pending-clear moved to the thread above
   }
   pending_.clear();  // lesson-ok: pending-clear the one place the set is emptied, with its indexes
+  late_marks_.clear();
   pending_tiles_.clear();
   pending_cols_.clear();
   new_pending_.clear();
@@ -1091,10 +1123,57 @@ void Document::MarkDependentsOf(uint32_t sheet, const Rect& rect) {
     deferred_marks_.rects.emplace_back(sheet, rect);
     return;
   }
+  if (!calculating_ && ++marks_ > 64) {
+    late_marks_.emplace_back(sheet, rect);
+    return;
+  }
   if (rect.IsCell()) {
     deps_.Query(sheet, rect.r0, rect.c0, [&](uint64_t k) { AddPending(k); });
   } else {
     deps_.QueryRect(sheet, rect, [&](uint64_t k) { AddPending(k); });
+  }
+}
+
+void Document::MarkLate() {
+  marks_ = 0;
+  if (late_marks_.empty()) return;
+  const auto marks = std::exchange(late_marks_, {});
+  // by sheet and columns: the rows written, runs in order
+  std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::vector<std::pair<uint32_t, uint32_t>>> areas;
+  for (const auto& [sheet, r] : marks) areas[{sheet, r.c0, r.c1}].emplace_back(r.r0, r.r1);
+  size_t runs = 0;
+  for (auto& [at, rows] : areas) {
+    std::sort(rows.begin(), rows.end());
+    size_t n = 0;
+    for (const auto& [a, b] : rows) {
+      if (n && a <= uint64_t{rows[n - 1].second} + 1) rows[n - 1].second = std::max(rows[n - 1].second, b);
+      else rows[n++] = {a, b};
+    }
+    rows.resize(n);
+    runs += n;
+  }
+  if (runs <= 64) {
+    for (const auto& [at, rows] : areas) {
+      for (const auto& [a, b] : rows) deps_.QueryRect(std::get<0>(at), Rect{a, std::get<1>(at), b, std::get<2>(at)}, [&](uint64_t k) { AddPending(k); });
+    }
+    return;
+  }
+  for (auto it = areas.begin(); it != areas.end();) {
+    const uint32_t sheet = std::get<0>(it->first);
+    auto end = it;
+    while (end != areas.end() && std::get<0>(end->first) == sheet) ++end;
+    deps_.QuerySheet(
+        sheet,
+        [&](const Rect& e) {
+          for (auto a = it; a != end; ++a) {
+            if (std::get<1>(a->first) > e.c1 || std::get<2>(a->first) < e.c0) continue;
+            const auto run = std::lower_bound(a->second.begin(), a->second.end(), e.r0, [](const auto& x, uint32_t r) { return x.second < r; });
+            if (run != a->second.end() && run->first <= e.r1) return true;
+          }
+          return false;
+        },
+        [&](uint64_t k) { AddPending(k); });
+    it = end;
   }
 }
 
@@ -2028,18 +2107,23 @@ void Document::Propagate() {
   // round's tiles is marked changed at once, so the entries after it in the same scan see it: a chain of formulas
   // down a column (=G2+1 filled a million rows) took a round per cell, each scanning its tile's entries (7.5 s for
   // Ctrl+' over its first cell, basics seq430649); it now takes about a round per tile
-  std::vector<uint64_t> round;
-  while (!new_pending_.empty()) {
+  // The formulas over whole columns are asked once the chains have ended: a running balance down 300,000 rows takes a
+  // thousand rounds, and each read the list of every COUNTIFS beside it (18 s for one cell typed)
+  std::vector<uint64_t> round, reached;
+  while (!new_pending_.empty() || !reached.empty()) {
+    const bool bands = new_pending_.empty();
     round.clear();
-    round.swap(new_pending_);
+    round.swap(bands ? reached : new_pending_);
     ChangedCells changed;
     for (uint64_t k : round) changed.Add(KeySheet(k), KeyRow(k), KeyCol(k));
     changed.Finish();
-    deps_.QueryChanged(changed, [&](uint64_t d) {  // new cells go to new_pending_: the next round
+    deps_.QueryChanged(changed, !bands, bands, [&](uint64_t d) {  // new cells go to new_pending_: the next round
       const size_t before = new_pending_.size();
       AddPending(d);
       return new_pending_.size() > before && changed.Mark(KeySheet(d), KeyRow(d), KeyCol(d));
     });
+    if (bands) continue;
+    reached.insert(reached.end(), round.begin(), round.end());
     // an array waits with all its cells: what reads any of them waits too. Only the anchor's readers marked, A2 =B3*2
     // under {=A1:B3*2} in B1:C3 kept its value while the array waited for A3 =IFERROR(1/A2,"x"), A3 read that value,
     // and the cycle A2, B3, A3 was found or not by the order the cells were met in (=SUM(A1:C5) in A9 calculated A2 in
@@ -2054,10 +2138,55 @@ void Document::Propagate() {
   }
 }
 
+void Document::EvaluatePendingTogether() {
+  if (calc_threads == 1 || pending_.size() < 2 || core::WorkerCount() <= 1) return;
+  RecalcWaves();
+  // a chain ended the waves (a running balance): it is calculated first, one cell after the other, and what reads long
+  // ranges of it goes back to the waves, which share them: =MAX(D$2:D2)-D2 for each of 30,000 rows took 7 s one by one
+  for (int again = 0; again < 8 && pending_.size() >= kParallelMin && !StopRequested(); ++again) {
+    std::vector<uint64_t> cells;
+    for (const uint64_t k : pending_) {
+      if (InScope(k)) cells.push_back(k);
+    }
+    if (AllReadLittle(cells)) break;
+    const size_t before = cells.size();
+    const auto little = static_cast<size_t>(std::count_if(cells.begin(), cells.end(), [&](uint64_t k) { return ReadsLittle(k); }));
+    if (little == 0 || before - little < kParallelMin) break;
+    EvaluatePendingSerial(only_sheet_, true);
+    if (!cycle_aborted_.empty() || !cycle_members_.empty() || !cycle_block_.empty() || !new_pending_.empty()) break;
+    RecalcWaves();
+    if (static_cast<size_t>(std::count_if(pending_.begin(), pending_.end(), [&](uint64_t k) { return InScope(k); })) > before / 2) break;
+  }
+}
+
 void Document::CalcEntered() {
   // manual calculation (Excel): a formula is computed when it is entered, from the values the cells show now; what
   // depends on it, and on cells changed meanwhile, waits for F9
   if (entered_.empty()) return;
+  const Calculating now(*this);
+  // a column of them (a running total filled down 300,000 rows never came back) is calculated as any calculation is, the
+  // other cells that wait set aside meanwhile, so they are read as they show. A cycle among them is left to the loop below
+  if (entered_.size() >= kParallelMin && cycle_block_.empty() && cycle_kept_block_.empty()) {
+    const std::unordered_set<uint64_t> mine(entered_.begin(), entered_.end());
+    std::vector<uint64_t> others, marked;
+    for (const uint64_t k : pending_) {
+      if (!mine.count(k)) others.push_back(k);
+    }
+    for (const uint64_t k : others) ErasePending(k);
+    marked.swap(new_pending_);
+    EvaluatePendingTogether();
+    for (const uint64_t k : cycle_aborted_) AddPending(k);
+    cycle_aborted_.clear();
+    cycle_members_.clear();
+    cycle_member_ends_.clear();
+    fresh_aborted_.clear();
+    in_progress_.clear();
+    cycle_break_.clear();
+    cycle_block_.clear();
+    marked.insert(marked.end(), new_pending_.begin(), new_pending_.end());
+    for (const uint64_t k : others) AddPending(k);
+    new_pending_ = std::move(marked);
+  }
   stale_reads_ = true;
   for (uint64_t k : entered_) {
     if (!IsPending(k)) continue;
@@ -2094,6 +2223,7 @@ void Document::RecalcWithoutEvents() {
 }
 
 void Document::Recalc() {
+  const Calculating now(*this);
   const auto t0 = std::chrono::steady_clock::now();
   stats_ = CalcStats{};
   settle_tries_ = 0;
@@ -2129,7 +2259,7 @@ void Document::Recalc() {
     return;
   }
   spills_changed_ = false;
-  if (calc_threads != 1 && pending_.size() >= 2 && core::WorkerCount() > 1) RecalcWaves();
+  EvaluatePendingTogether();
   EvaluatePendingSerial();
   if (StopRequested()) {
     // interrupted (CalculationInterruptKey, CheckAbort): the cells not calculated stay pending, nothing half done is
@@ -3197,6 +3327,7 @@ void Document::RecalcRange(uint32_t sheet, const Rect& rect_in) {
 }
 
 void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) {
+  const Calculating now(*this);
   const Sheet* s = S(sheet);
   if (!s) return;
   meet_budget_ = kMeetBudget;
@@ -3216,6 +3347,7 @@ void Document::RecalcOnly(uint32_t sheet, const Rect& rect, bool every_formula) 
   only_rect_ = rect;
   BeginCycles(sheet, rect);
   if (!pending_.empty()) {
+    EvaluatePendingTogether();
     EvaluatePendingSerial(sheet);
     for (int pass = 0; pass < 64 && !new_pending_.empty(); ++pass) {
       Propagate();
@@ -3356,20 +3488,22 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   }
 }
 
-void Document::EvaluatePendingSerial(int64_t only_sheet) {
+void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
   std::vector<std::pair<int32_t, Rect>> reads;
   std::vector<uint64_t> order;
   order.reserve(pending_.size());
   for (uint64_t k : pending_) {
+    if (light && !ReadsLittle(k)) continue;
     if (only_sheet < 0 || (KeySheet(k) == static_cast<uint64_t>(only_sheet) && only_rect_.Contains(KeyRow(k), KeyCol(k)))) order.push_back(k);
   }
   std::sort(order.begin(), order.end());
   std::vector<uint64_t> stack;
   // the formulas a cycle was met through, calculated again reading their ranges in reading order (ordered_waits)
   std::unordered_set<uint64_t> ordered;
+  std::unordered_set<uint64_t> later;  // light: what waits for a formula over a long range, left for the waves
   for (uint64_t start : order) {
     if (StopRequested()) break;  // between cells: nothing is half calculated
-    if (!IsPending(start)) continue;
+    if (!IsPending(start) || later.count(start)) continue;
     stack.clear();
     stack.push_back(start);
     in_progress_.insert(start);
@@ -3438,6 +3572,11 @@ void Document::EvaluatePendingSerial(int64_t only_sheet) {
       } catch (const formula::NeedCell& n) {
         const uint64_t nk = Key(static_cast<uint32_t>(n.sheet), n.row, n.col);
         ++stats_.retries;
+        if (light && IsPending(nk) && !in_progress_.count(nk) && (later.count(nk) || !ReadsLittle(nk))) {
+          for (uint64_t k : stack) in_progress_.erase(k), later.insert(k);
+          stack.clear();
+          continue;
+        }
         // the cycle closes at a formula on the stack: tried once more reading its ranges in reading order, it may stop
         // before the cell it waited for (SUM at an error), and then it was no cycle (Excel 16, measured by keys: B5
         // =SUM(D:D) under D3's #VALUE! with D5 =B5*C5 shows #VALUE!, key_diff seed 9301). Only a try that gives a value
@@ -3542,6 +3681,16 @@ void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array
   if (!again && !fresh_formulas_.empty()) fresh_formulas_.erase(key);
 }
 
+bool Document::AllReadLittle(const std::vector<uint64_t>& cells) {
+  const size_t step = cells.size() / 256 + 1;  // (some of them: a million are asked for one edit)
+  for (size_t i = 0; i < cells.size(); i += step) {
+    if (!ReadsLittle(cells[i])) return false;
+  }
+  return true;
+}
+
+bool Document::ReadsLittle(uint64_t key) { return CellsRead({key}, formula::RangeCache::kWorthIt) < formula::RangeCache::kWorthIt; }
+
 uint64_t Document::CellsRead(const std::vector<uint64_t>& cells, uint64_t enough) {
   uint64_t n = 0;
   uint32_t rows = 0;  // of the largest table, for a formula that names one
@@ -3583,6 +3732,7 @@ void Document::RecalcWaves() {
   std::vector<uint64_t> cand;
   cand.reserve(pending_.size());
   for (uint64_t k : pending_) {
+    if (!InScope(k)) continue;
     const Sheet* s = S(KeySheet(k));
     const formula::CompiledFormula* f = s ? Formula(s->GetFormula(KeyRow(k), KeyCol(k))) : nullptr;
     if (!f || (f->flags & (model::FormulaDef::kUdf | model::FormulaDef::kStream))) continue;  // side effects: serial pass
@@ -3595,6 +3745,7 @@ void Document::RecalcWaves() {
   std::vector<uint8_t> state;
   std::vector<uint64_t> next;
   std::vector<std::vector<std::pair<int32_t, Rect>>> reads;  // per formula reading through names (SetDynamicDeps)
+  int slow = 0;
   while (cand.size() >= 2 && !StopRequested()) {
     // (thousands of cheap formulas go in chunks, a few that read a lot one at a time)
     const bool heavy = cand.size() < 16 * kParallelMin && CellsRead(cand, kParallelCells) >= kParallelCells;
@@ -3603,6 +3754,11 @@ void Document::RecalcWaves() {
     state.assign(cand.size(), kBlocked);
     reads.assign(cand.size(), {});
     const auto t_eval = std::chrono::steady_clock::now();
+    // what the formulas share of the ranges they read holds while no result is stored
+    CalcHost reader(*this, true);
+    reader.shared_reader = true;
+    formula::RangeCache shared(reader);
+    wave_cache_ = &shared;
     core::ParallelFor(cand.size(), heavy ? 1 : 64, [&](size_t b, size_t e) {
       CalcHost host(*this, true);
       for (size_t i = b; i < e; ++i) {
@@ -3630,6 +3786,7 @@ void Document::RecalcWaves() {
         state[i] = host.serial() || arr ? kSerial : host.blocked() ? kBlocked : kDone;  // a new spill: serial pass
       }
     });
+    wave_cache_ = nullptr;
     const auto t_commit = std::chrono::steady_clock::now();
     stats_.wave_eval_ms += std::chrono::duration<double, std::milli>(t_commit - t_eval).count();
     // write back on the engine thread (single writer); cells that weren't done stay pending
@@ -3649,8 +3806,10 @@ void Document::RecalcWaves() {
     stats_.parallel += static_cast<uint32_t>(done);
     stats_.retries += static_cast<uint32_t>(next.size());
     ++stats_.waves;
-    // little progress means a long dependency chain or a cycle: the serial pass handles those in linear time
-    if (done == 0 || done * 8 < cand.size()) break;
+    // little progress again and again means a long dependency chain or a cycle: the serial pass handles those in linear
+    // time (once or twice: a few totals first, then the hundred thousand lookups that read them; a chain of formulas that
+    // read a cell or two each goes there at once)
+    if (done == 0 || (done * 8 < cand.size() && (++slow > 2 || AllReadLittle(next)))) break;
     cand.swap(next);
   }
 }
@@ -4513,6 +4672,7 @@ void Document::Commit() {
     grown_header_styles_.clear();
   }
   if (--txn_depth_ > 0) return;
+  MarkLate();
   if (pending_undo_.regions.empty() && pending_undo_.dims.empty() && !pending_undo_.structural && !pending_undo_.touched) {
     pending_undo_ = UndoEntry{};
     return;

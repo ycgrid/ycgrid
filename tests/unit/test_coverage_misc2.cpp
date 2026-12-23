@@ -1503,3 +1503,19 @@ TEST_CASE("macro_diff seed 804: Remove All takes a SUBTOTAL row out of the list'
   CHECK(t.d.RemoveSubtotal(sh, yctest::Doc::Range("A1:C6")) == 0);
   CHECK(t.F("C1") == "=SUBTOTAL(9,C2:C6)");
 }
+
+TEST_CASE("rows added under a filtered list stay in it when a column is inserted") {
+  // Excel 16, measured 2026-12-23: a row under the filter's list stays in it when it holds something left of the column
+  // inserted (A7 for one at B; B7 for one at C), and is left out otherwise
+  for (const auto& [cell, at, last] : std::vector<std::tuple<const char*, uint32_t, uint32_t>>{{"A7", 1, 6}, {"A7", 2, 6}, {"B7", 2, 6}, {"B7", 1, 5}, {"C7", 2, 5}}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (const char* c : {"A", "B", "C", "D"}) t.Set((c + std::to_string(r)).c_str(), std::to_string(r));
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:D6")));
+    t.Set(cell, "5");
+    t.d.InsertCols(sh, at, 1);
+    CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range).r1 == last);
+  }
+}

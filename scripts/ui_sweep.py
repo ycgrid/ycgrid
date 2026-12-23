@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see skill/ycgrid-python/references/testing.md).
+r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see docs/developing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\ui_sweep.py [commands] [dialogs] [examples] [--exe path] [--out dir]
 

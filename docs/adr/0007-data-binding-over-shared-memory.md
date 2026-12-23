@@ -1,7 +1,7 @@
 # ADR 0007: Data binding over shared memory, and a pythonic layer next to the Excel object model
 
 - Status: accepted
-- Related: [ROADMAP.md](../ROADMAP.md) Phase 1, PLAN §4.4 (input channels), §13.3 (YCP), §13.4 (fast lane),
+- Related: PLAN §4.4 (input channels), §13.3 (YCP), §13.4 (fast lane),
   `engine/bind.h`, `engine/document_bind.cpp`, `apps/ycgrid/python_bridge_data.cpp`, `python/yc/data.py`
 
 ## Context

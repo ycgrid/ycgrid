@@ -11,7 +11,7 @@ share of samples they are on (inclusive), the ones on top (exclusive) and the mo
 for the engine shows std::future<...>::get under Engine::Call; an idle UI thread waits in
 NtUserMsgWaitForMultipleObjectsEx. Sample the engine thread next to see what it was busy with.
 
-From a script, around the slow step (see skill/ycgrid-python/references/testing.md):
+From a script, around the slow step (see docs/developing.md):
 
     import ui_sampler
     run = ui_sampler.start(proc.pid, 6.0)            # or thread="yc-engine"

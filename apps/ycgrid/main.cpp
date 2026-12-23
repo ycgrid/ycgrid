@@ -1648,6 +1648,7 @@ void BuildFrame(double last_frame_ms) {
   app::UpdateStylesUi(g_app);
   app::UpdateAutoRecover(g_app);
   app::FinishBackgroundSave(g_app, false);  // Save / Save As writing on a worker: done yet?
+  app::FinishPrints(g_app, false);
   app::UpdateUiCustom(g_app);
   app::UpdateWindowsUi(g_app);
   app::UpdateLinksUi(g_app);
@@ -3436,6 +3437,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
 
   app::FinishBackgroundSave(g_app, true);  // a save still writing completes before YCGrid ends
+  app::FinishPrints(g_app, true);          // and so does a print
   if (g_app.python) g_app.python->CloseUi();  // Python requests waiting for the UI thread fail now (no 30 s waits)
   if (g_args.save_layout) app::SaveLayout(g_app);
   if (!g_args.save_as.empty()) {

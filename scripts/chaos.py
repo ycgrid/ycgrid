@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""A hurried user at random, against a hidden YCGrid: seeded random actions the way a person works a spreadsheet, with a
-health check after every step (see skill/ycgrid-python/references/testing.md, "A hurried user").
+health check after every step (see docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\chaos.py [--seed N] [--minutes M] [--exe path] [--lang en|zh-TW]
 

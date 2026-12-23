@@ -14,6 +14,7 @@
 #include "io/csv.h"
 #include "io/msgpack.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -156,6 +157,25 @@ TEST_CASE("CSV export writes the shown text, quotes what needs it, and reads bac
   }
   std::filesystem::remove(path);
   CHECK_FALSE(io::ExportCsv(snap, 999999, path, &err));  // no such sheet
+}
+
+TEST_CASE("a .csv of a list some rows were deleted from ends with its last row") {
+  yctest::Doc t;
+  for (int r = 1; r <= 9; ++r) t.Set(("A" + std::to_string(r)).c_str(), std::to_string(r));
+  t.d.DeleteRows(t.sheet(), 2, 4);
+  model::Sheet* s = t.d.wb_mut().MutSheetById(t.sheet());
+  s->has_fill_record = true;  // what the deletion leaves for Ctrl+End
+  s->fill_record = Rect::Cell(8, 0);
+  engine::Snapshot snap;
+  snap.wb = t.d.wb();
+  const std::wstring path = (std::filesystem::temp_directory_path() / L"yc_export_deleted.csv").wstring();
+  std::string err;
+  REQUIRE(io::ExportCsv(snap, t.sheet(), path, &err));
+  std::stringstream ss;
+  ss << std::ifstream(std::filesystem::path(path), std::ios::binary).rdbuf();
+  const std::string text = ss.str();
+  CHECK(std::count(text.begin(), text.end(), '\n') == 5);
+  std::filesystem::remove(path);
 }
 
 TEST_CASE("msgpack extension values: every size round-trips and is skipped") {

@@ -2967,7 +2967,7 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   if (!sh || !s.engine || !s.snap) return;
   const uint32_t sheet = s.focus_sheet;
   const std::string f = fn;
-  // an earlier total: a formula of the same function (=SUM(...)); numbers are the other numeric cells, also those
+  // an earlier total: a =SUM(...) when Sum is pressed; numbers are the other numeric cells, also those
   // formulas give (a Total column of =B2*C2), as in Excel
   // A total is one of its own column (1), as =SUM(B2:B6) in B7, or of its own row (2): a row's total is a plain number for
   // the column it stands in (Excel 16, measured by keys 2026-12-01: E2:E6 totals of their rows, Alt+= in E7 is
@@ -2980,7 +2980,11 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
   // total right above (Excel 16, measured by keys 2026-12-18, key_diff seed 15601: D4 under =SUM(D3:D5) beside B4:C4 of
   // a filtered list is =SUBTOTAL(9,B4:C4), D4 under =SUBTOTAL(9,D2:D2) of a plain one =SUM(B4:C4), and 90 in D4 under a
   // filtered list's =SUM(B2:C2) in D3, AutoSum in D5, =SUBTOTAL(9,D4))
+  // Only Sum has earlier totals: to Average, Count Numbers, Max and Min every formula is a number, a SUM and one of their
+  // own function too (Excel 16, measured through ExecuteMso and by keys 2026-12-23, 1,344 sequences: Average twice over
+  // B2:B6 is =AVERAGE(B2:B6) in B7 and in B8, with the selection grown to B7 =AVERAGE(B2:B7); Sum twice redoes B7)
   auto total_text = [&](uint32_t r, uint32_t c, bool any = false) -> std::string {
+    if (f != "SUM") return {};
     const auto w = written.find({r, c});
     if (w == written.end() && !sh->GetFormula(r, c)) return {};
     std::string t = w != written.end() ? "=" + w->second : engine::FormulaTextOf(s.snap->wb, sheet, r, c);
@@ -3053,7 +3057,10 @@ void AutoSumIn(AppState& s, const char* fn, const Rect selected, AutoSumOut* col
     }
     return nullptr;
   };
-  const int sub_total = sub ? 100 + sub : 0;  // SUBTOTAL's code that leaves hidden rows out, as a totals row's
+  // SUBTOTAL's code that leaves hidden rows out, as a totals row's: under a table every function of the button is one
+  // (Excel 16, measured through ExecuteMso, autosum_presses.py "table"). Written =AVERAGE([Qty]), it counted the rows a
+  // filter hides
+  const int sub_total = f == "SUM" ? 109 : f == "AVERAGE" ? 101 : f == "COUNT" ? 102 : f == "MAX" ? 104 : f == "MIN" ? 105 : 0;
   // B2, or B2:B4 (Excel writes =SUM(C2) for one cell, not C2:C2)
   auto ref = [](uint32_t r0, uint32_t c0, uint32_t r1, uint32_t c1) {
     return r0 == r1 && c0 == c1 ? core::CellA1(r0, c0) : core::CellA1(r0, c0) + ":" + core::CellA1(r1, c1);

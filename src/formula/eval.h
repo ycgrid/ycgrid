@@ -41,6 +41,8 @@ struct Array {
 };
 
 struct Lambda;
+class RangeCache;
+struct RunningSums;
 
 // an array of references, as OFFSET(A1,{0,1},0) and INDIRECT({"A1","A2"}) give (measured against Excel 16): read as
 // values it is #VALUE! in every element (the EV's array); the functions that take a reference take them one by one
@@ -110,6 +112,13 @@ class EvalHost {
   virtual const Value& Cell(int32_t sheet, uint32_t r, uint32_t c) = 0;  // may throw NeedCell
   // visit the non-blank cells of a range (with the dirty-formula check); fn returns false to stop
   virtual void ForEachCell(int32_t sheet, const core::Rect& rect, const std::function<bool(uint32_t, uint32_t, const Value&)>& fn) = 0;
+  // what the formulas calculated together share about the ranges they read (range_cache.h); null: read the cells. What
+  // is answered from it is told to Note, where the cells aren't read
+  virtual RangeCache* Shared() { return nullptr; }
+  virtual void Note(int32_t sheet, const core::Rect& rect) { (void)sheet; (void)rect; }
+  // the rows of a column with a cell that waits to be calculated, ascending; false: it can't be shared
+  virtual bool WaitingRows(int32_t sheet, uint32_t col, std::vector<uint32_t>* rows) { (void)sheet; (void)col; (void)rows; return false; }
+  virtual bool Clean() { return false; }  // nothing read so far waits, and nothing with side effects was called
   virtual uint32_t RowLimit(int32_t sheet) = 0;
   virtual uint32_t ColLimit(int32_t sheet) { (void)sheet; return core::kMaxCols; }
   virtual core::Rect UsedRect(int32_t sheet) = 0;
@@ -209,6 +218,7 @@ class Evaluator {
   EV EvalNode(const Node& n);
   EV CallFunction(const FuncInfo& fi, const Node& n);  // with array lifting
   EV CallPlain(const FuncInfo& fi, const Node& n, bool preset = false);  // preset: the frame holds n's arguments
+  EV CallAnswered(const FuncInfo& fi, const Node& n);  // the same call of another formula answers it (RangeCache)
   EV CallRefMode(const FuncInfo& fi, const Node& n);  // FuncInfo::ref_mode: arrays of references (RefArray)
   Value LiftedElement(const EV& e);  // one element of the array a lifted call returns
   EV EvalRef(const RefSpec& r);

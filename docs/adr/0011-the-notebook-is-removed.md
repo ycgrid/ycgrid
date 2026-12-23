@@ -1,12 +1,12 @@
 # ADR 0011: The notebook is removed
 
-- Status: accepted (supersedes [ADR 0010](0010-notebook-cells-in-the-workbook.md); its `NBOK` chunk stays)
-- Related: [ROADMAP.md](../ROADMAP.md) phase 6, PLAN §13.2 and §13.12 (the AI development tool chain), hard rule 21,
+- Status: accepted (the `NBOK` chunk that kept its cells stays)
+- Related: PLAN §13.2 and §13.12 (the AI development tool chain), hard rule 21,
   `apps/ycgrid/notebook_ui.cpp`, `python/yc/notebook.py`, `python/yc/debug.py`
 
 ## Context
 
-The Notebook window (ADR 0010) gave YCGrid code cells beside the sheet. It sat between better tools: VS Code has
+The Notebook window gave YCGrid code cells beside the sheet. It sat between better tools: VS Code has
 notebooks, an editor, debugging and the agents YCGrid's users work with. A VS Code kernel that ran cells inside YCGrid's
 host replaced the window for a while, but what it added over the tools YCGrid already has was small, and it cost a
 dependency download (ipykernel), a kernel spec in the user's Jupyter folder that points at one YCGrid installation,

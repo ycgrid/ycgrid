@@ -105,7 +105,8 @@ bool Document::CreateBoundTable(BoundTable def, uint32_t r0, uint32_t c0, const 
     if (std::none_of(names.begin(), names.end(), [&](const std::string& n) { return Lower(n) == Lower(c); })) names.push_back(c);
   }
   if (names.empty()) return fail(TR("A bound table needs at least one column"));
-  if (c0 + names.size() > core::kMaxCols) return fail(TR("The table doesn't fit on the sheet"));
+  // (row -1 made cells past the last row, and the next walk of the used range never ended)
+  if (c0 >= core::kMaxCols || c0 + names.size() > core::kMaxCols || r0 >= S(def.sheet)->row_limit - 1) return fail(TR("The table doesn't fit on the sheet"));
   const Rect range{r0, c0, r0 + 1, c0 + static_cast<uint32_t>(names.size()) - 1};
   for (const Table& o : *S(def.sheet)->tables) {
     if (o.range.Intersects(range))

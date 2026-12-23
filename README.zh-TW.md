@@ -338,8 +338,8 @@ dist_release\runtime\python\python.exe -E -s scripts\stress_realtime.py --symbol
 | 視窗 | 同時開啟多個活頁簿（各自一個視窗）、同一工作表開新視窗與分割窗格、並排顯示、切換視窗；[YC] 工作表可拉出成浮動視窗、可停駐的容器，版面配置隨活頁簿儲存 |
 | 檔案 | 新版永遠能開舊檔的 `.ycg` 活頁簿（可加密）、活頁簿內建鍵值儲存區、自動回復；可開啟 Excel `.xlsx` / `.xlsm`，並另存成 `.xlsx`；CSV 與剪貼簿交換資料 |
 
-凡是 YCGrid 和 Excel 不一樣的地方，都先在 Excel 裡實測，然後不是修掉就是連同理由記下來
-（[docs/excel-parity-backlog.md](docs/excel-parity-backlog.md)）。`python/tests/test_excel_basics.py` 重播 1,699 個在 Excel
+刻意和 Excel 不同、以及不打算做的項目，列在
+[docs/excel-parity-backlog.md](docs/excel-parity-backlog.md)。`python/tests/test_excel_basics.py` 重播 1,699 個在 Excel
 裡量測過的基本操作，逐格比對公式、值與格式。
 
 ## 用 Excel 的方式寫 Python
@@ -519,7 +519,7 @@ Python 測試會啟動隱藏的 YCGrid 並讀取它自己的截圖；`check_all.
 |---|---|
 | [docs/quant-guide.md](docs/quant-guide.md) | 從研究到交易在同一個畫面：資料、回測、walk-forward、模擬實盤、執行演算法、風控、重播、agent |
 | [docs/features.md](docs/features.md) | 依索引標籤列出所有功能：指令、窗格、快速鍵、命令列 |
-| [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md) | 主規格：架構、效能目標、鐵則、里程碑 |
+| [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md) | 設計文件：架構、效能目標、鐵則 |
 | [docs/adr/](docs/adr/) | 改變 PLAN 的架構決策紀錄 |
 | [skill/ycgrid-python/SKILL.md](skill/ycgrid-python/SKILL.md) | 為 YCGrid 撰寫 Python（也是 AI agent 載入的 skill） |
 | [skill/ycgrid-python/references/object-model.md](skill/ycgrid-python/references/object-model.md) | 完整的 Python 物件模型 |
@@ -531,12 +531,11 @@ Python 測試會啟動隱藏的 YCGrid 並讀取它自己的截圖；`check_all.
 | [skill/ycgrid-python/references/excel-migration.md](skill/ycgrid-python/references/excel-migration.md) | 把 Excel 巨集移植到 Python |
 | [skill/ycgrid-python/references/ui-coverage.md](skill/ycgrid-python/references/ui-coverage.md) | 每個 UI 指令與做同一件事的 Python |
 | [skill/ycgrid-python/references/mcp-tools.md](skill/ycgrid-python/references/mcp-tools.md) | 給 AI agent 的 MCP 工具 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 交易平台路線圖與進度 |
 | [docs/benchmark.md](docs/benchmark.md) | 效能測試與重現方式 |
 | [docs/settings.md](docs/settings.md) | 全域設定（`settings.json`）、專案設定（`ycgrid.toml`）、環境變數 |
 | [docs/ycg-format.md](docs/ycg-format.md) | `.ycg` 檔案格式 |
 | [docs/releasing.md](docs/releasing.md) | 一個版本怎麼建置、檢查與發行（zip、wheel 與檢查碼） |
-| [AGENTS.md](AGENTS.md) | 給貢獻者與 AI agent 的開發規則 |
+| [AGENTS.md](AGENTS.md)、[docs/developing.md](docs/developing.md) | 貢獻者與 AI agent 的規則；建置、測試與除錯 YCGrid 本身 |
 
 （以上文件皆為英文。）
 

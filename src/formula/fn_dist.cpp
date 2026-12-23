@@ -499,20 +499,23 @@ EV FTrimMean(Evaluator& ev, const Node& call) {
 
 // PERCENTRANK.INC / .EXC (array, x, [significance]): interpolates between neighbors; truncated to significance digits
 EV PercentRank(Evaluator& ev, const Node& call, bool exc) {
-  std::vector<double> v;
-  {
-    const auto a = ev.ToArray(ev.Eval(call.kids[0]));
+  std::vector<double> own;
+  const EV range = ev.Eval(call.kids[0]);
+  const std::vector<double>* sorted = InOrder(ev, range);
+  if (!sorted) {
+    const auto a = ev.ToArray(range);
     if (!a) return Er(Err::Value);
     for (const Value& x : a->v) {
       if (x.IsError()) return EV::S(x);
-      if (x.IsNumeric()) v.push_back(x.AsDouble());
+      if (x.IsNumeric()) own.push_back(x.AsDouble());
     }
+    std::sort(own.begin(), own.end());
   }
+  const std::vector<double>& v = sorted ? *sorted : own;
   YC_NUM(x, 1);
   YC_NUM_OPT(sig_in, 2, 3);
   const int sig = static_cast<int>(std::trunc(sig_in));
   if (v.empty() || sig < 1) return Er(Err::Num);
-  std::sort(v.begin(), v.end());
   const double n = static_cast<double>(v.size());
   if (x < v.front() || x > v.back()) return Er(Err::NA);
   auto rank_at = [&](size_t i) {  // rank of the i-th smallest value

@@ -21,6 +21,8 @@ Jobs:
                                    interrupted calculation): tests/fuzz/corpus/gaps, then 120 fixed seeds with --gaps
 - gaps_fuzz                        the object model's members of the Excel gap list, 400 fixed rounds, each checked by
                                    its result (pivot areas and values, panes, OpenText, DisplayFormat...)
+- common_use                       everyday work on realistic workbooks, every value checked: 20 fixed seeds (also with
+                                   --quick), and one list of 300,000 rows
 - request_fuzz                     every request of the bridge, with parameters missing or wrong
 - trader_session                   timed (frozen screens, lost clicks): runs alone at the end, after the others
 - chaos:<seed>                     --chaos: every seed of scripts\chaos_seeds.txt on the debug build (dist_debug)
@@ -80,8 +82,11 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
     for k in range(3):
         par.append((f"basics_zh:{k}/3", py + [os.path.join(ROOT, "scripts", "basics.py"), "--exe", EXE, "--lang", "zh-TW", "--shard", f"{k}/3"], ROOT))
     par.append(("basics_zh:seq7", py + [os.path.join(ROOT, "scripts", "basics.py"), "--exe", EXE, "--lang", "zh-TW", "--sequences", "120", "--seed", "7"], ROOT))
+    common = py + [os.path.join(ROOT, "scripts", "common_use.py"), "--exe", EXE]
+    par.append(("common_use", common + ["--seed", "1", "--count", "20"], ROOT))
     if quick:
         return par, []
+    par.append(("common_use:big", common + ["--seed", "1", "--count", "1", "--tasks", "12", "--big"], ROOT))
     cov = os.path.join(tempfile.gettempdir(), "yc_check_covered")
     for k in range(FEATURE_SHARDS):
         par.append((f"feature:{k}/{FEATURE_SHARDS}", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE,
@@ -191,7 +196,7 @@ def run_all(items, n: int, results: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quick", action="store_true", help="only the Python tests")
+    ap.add_argument("--quick", action="store_true", help="only the Python tests, basics.py and common_use.py")
     ap.add_argument("--chaos", action="store_true", help="only the chaos seeds, on the debug build")
     ap.add_argument("--jobs", type=int, default=max(2, min(8, (os.cpu_count() or 4) // 3)))
     ap.add_argument("--only", default="", help="comma-separated job names (prefixes) to run")
