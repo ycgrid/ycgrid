@@ -341,7 +341,12 @@ class Scenario:
         for code, _name, last, _prev in st.symbols:
             rs = by[code]
             buy, sell = sum(x[QTY] for x in rs if x[SIDE] == "Buy"), sum(x[QTY] for x in rs if x[SIDE] == "Sell")
-            cash = math.fsum((1 if x[SIDE] == "Sell" else -1) * x[QTY] * x[PRICE] for x in rs)
+            # added one by one from the top, as SUMIFS does (sum() makes up for what is rounded off): two sums of 2E10 that
+            # leave 27,011 differ from the exact answer in its 4th decimal
+            total = {"Buy": 0.0, "Sell": 0.0}
+            for x in rs:
+                total[x[SIDE]] += x[QTY] * x[PRICE]
+            cash = total["Sell"] - total["Buy"]
             lines.append([code, buy, sell, buy - sell, len(rs), self.mean([x[PRICE] for x in rs]), max([x[PRICE] for x in rs] or [0]), cash,
                           cash + (buy - sell) * last])
         out["Summary"] = [["Symbol", "Bought", "Sold", "Net", "Trades", "Avg price", "Highest", "Cash", "P&L"]] + lines + [

@@ -1052,6 +1052,7 @@ bool PlanPrint(AppState& s, const std::vector<uint32_t>& sheets, const std::wstr
   plan->snap = s.snap;
   plan->jobs = BuildPrintJobs(*s.snap, sheets, areas, ignore_area);
   plan->info = MakePrintInfo(s.file_path);
+  plan->replace = !to_file.empty();
   return true;
 }
 
@@ -3266,6 +3267,7 @@ void RegisterPrintCommands(AppState& s) {
     plan.snap = s.snap;
     plan.jobs = CurrentJobs(s);
     plan.info = MakePrintInfo(s.file_path);
+    plan.replace = !out.empty();
     PrintInBackground(std::move(plan), out.empty() ? std::string() : TR("PDF saved: ") + ToUtf8(out));
     ui::ribbon::St().backstage = false;
   };

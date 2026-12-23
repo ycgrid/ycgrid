@@ -3571,6 +3571,29 @@ class Round12Test(unittest.TestCase):
         self.ws.ExportAsFixedFormat(0, path2, From=5)
         self.assertTrue(os.path.exists(path2))
 
+    def test_a_pdf_open_in_another_program_is_an_error(self):
+        # the PDF driver waited without end for a file someone reads, and every later print waited behind it
+        import os
+        import tempfile
+
+        from yc import excel
+
+        self.ws.Range("A1").Value = 1
+        path = os.path.join(tempfile.mkdtemp(), "held.pdf")
+        for export in (lambda: self.ws.ExportAsFixedFormat(0, path),
+                       lambda: self.ws.PrintOut(ActivePrinter="Microsoft Print to PDF", PrintToFile=True, PrToFileName=path)):
+            with open(path, "wb") as f:
+                f.write(b"held")
+                f.flush()
+                with self.assertRaises(excel.ApplicationDefinedError) as e:
+                    export()
+                self.assertIn("open in another program", str(e.exception))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"held")
+            export()  # closed: written over
+            with open(path, "rb") as f:
+                self.assertTrue(f.read(4) == b"%PDF")
+
     def test_the_window_goes_on_while_a_pdf_is_written(self):
         # the PDF driver sleeps in EndDoc until Windows has written the file: 2 to 6 s, on the UI thread before
         import os

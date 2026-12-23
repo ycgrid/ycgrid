@@ -36,6 +36,8 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   stood still for one of them), and its panes read a changed list again without stopping the window.
 - In manual calculation, a running total or a count filled down a long list is calculated in a moment (300,000 rows never
   ended), and so are `Range.Calculate` and `Worksheet.Calculate` over them.
+- Export to PDF over a file that another program holds (the PDF still open in a reader) says so; it never ended, and every
+  later print waited behind it. A PDF that Windows leaves empty is written once more instead of being called saved.
 - A window of time or price for each row (`=SUMIFS(Qty,Time,">="&A2-0.01,Time,"<="&A2)`, and COUNTIFS, AVERAGEIFS, MAXIFS,
   MINIFS) takes about a second on 300,000 rows; it never ended.
 - `Range.Copy` of nothing to several areas no longer ends YCGrid.

@@ -5030,6 +5030,7 @@
  "The error check is complete for the entire sheet.": "已完成整張工作表的錯誤檢查。",
  "The extract range has a missing or invalid field name.": "擷取範圍中有遺漏或無效的欄位名稱。",
  "The file can't be read: ": "無法讀取檔案：",
+ "The file can't be written. It may be open in another program: ": "無法寫入檔案，可能正被其他程式開啟：",
  "The file contains no sheets.": "檔案中沒有工作表。",
  "The file dialog chose ": "檔案對話方塊選了 ",
  "The file dialog was cancelled": "已取消檔案對話方塊",
