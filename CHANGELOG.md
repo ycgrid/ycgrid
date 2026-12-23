@@ -7,7 +7,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
-## 0.18.0 (2026-12-23)
+## 0.18.1 (2026-12-23)
 
 Everyday work on long lists: a count, a lookup, a running total or a time window for each row of 300,000, the
 PivotTables and conditional formats over them, and deleting the rows a filter shows take seconds or less, where some
