@@ -1,7 +1,7 @@
 # ADR 0009: A pip wheel next to the portable folder, with the host on the installing Python
 
 - Status: accepted
-- Related: [ROADMAP.md](../ROADMAP.md) Phase 5, PLAN §13 (d) (the Python interpreter), §13.15 (portable folder),
+- Related: PLAN §13 (d) (the Python interpreter), §13.15 (portable folder),
   `tools/make_wheel.py`, `scripts/build_wheel.cmd`, `PythonBridge::FindPython`
 
 ## Context

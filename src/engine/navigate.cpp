@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace yc::engine {
@@ -257,7 +258,87 @@ core::Rect CurrentRegion(const model::Sheet& sh, uint32_t r, uint32_t c) {
   return a;
 }
 
+namespace {
+
+// The header row a filter from one cell guesses: its first row, unless the second row holds what the first does and
+// has a number over something else in the third, when the second row is the header and the first is left out (Excel 16,
+// measured 2026-12-21, macro_diff seed 803, 30 layouts by the object model and keys: a, 1 / b, 2 / c, x / d, 4 filters
+// from row 2; a, 1 / b, x / ... and a, 1 / b, 2 / c, 3 / d, x from row 1). The first two rows hold the same when every
+// column has the same kind (number, text, logical, error) and is a formula in both or in neither (4 over =C7 leaves the
+// header in row 1, key case 14704); a blank matches anything, and text over a number in the third row moves nothing (ab
+// over 1000, key case 7906). Cells given as a range are filtered from their first row
+core::Rect GuessFilterHeader(const model::Sheet& sh, core::Rect a) {
+  if (a.r1 < a.r0 + 2) return a;
+  auto kind = [&](uint32_t rr, uint32_t cc) {
+    const core::Value& v = sh.GetValue(rr, cc);
+    if (v.IsEmpty() || v.type() == core::VType::Pending) return 0;
+    if (v.IsString()) return 2;
+    if (v.type() == core::VType::Bool) return 3;
+    if (v.type() == core::VType::Error) return 4;
+    return 1;
+  };
+  for (uint32_t cc = a.c0; cc <= a.c1; ++cc) {
+    const int x = kind(a.r0, cc), y = kind(a.r0 + 1, cc);
+    const bool fx = sh.GetFormula(a.r0, cc) != 0, fy = sh.GetFormula(a.r0 + 1, cc) != 0;  // (a formula not calculated yet: no blank)
+    if ((x || fx) && (y || fy) && (x != y || fx != fy)) return a;
+  }
+  for (uint32_t cc = a.c0; cc <= a.c1; ++cc) {
+    const int y = kind(a.r0 + 1, cc), z = kind(a.r0 + 2, cc);
+    if (y == 1 && z && z != 1) {
+      ++a.r0;
+      return a;
+    }
+  }
+  return a;
+}
+
+}  // namespace
+
+bool AnyCellShows(const model::Sheet& s, core::Rect r, const std::function<bool(uint32_t)>& pred) {
+  r.r1 = std::min(r.r1, s.row_limit - 1);
+  r.c1 = std::min(r.c1, s.col_limit - 1);
+  if (r.r0 > r.r1 || r.c0 > r.c1) return false;
+  std::unordered_map<uint32_t, bool> memo;
+  auto ask = [&](uint32_t style) {
+    const auto [it, fresh] = memo.try_emplace(style, false);
+    if (fresh) it->second = pred(style);
+    return it->second;
+  };
+  // the cells with a style of their own, counted along each row and, in the rows without one, down each column
+  std::vector<char> styled_row(r.Rows(), 0);
+  uint32_t styled_rows = 0;
+  for (const auto& [row, st] : *s.row_styles) {
+    if (row < r.r0 || row > r.r1) continue;
+    styled_row[row - r.r0] = 1;
+    ++styled_rows;
+  }
+  std::vector<uint32_t> in_row(r.Rows(), 0), in_col(r.Cols(), 0);
+  bool any = false;
+  ForEachCellInTiles(s.meta, r, [&](const model::MetaTile& t) { return !any && t.style_count > 0; },
+                     [&](uint32_t row, uint32_t c, const model::MetaTile& t, uint32_t i) {
+                       if (!t.style[i] || any) return;
+                       any = ask(t.style[i]);
+                       if (styled_row[row - r.r0]) ++in_row[row - r.r0];
+                       else ++in_col[c - r.c0];
+                     });
+  if (any) return true;
+  for (const auto& [row, st] : *s.row_styles) {
+    if (row >= r.r0 && row <= r.r1 && in_row[row - r.r0] < r.Cols() && ask(st)) return true;
+  }
+  const uint32_t plain = static_cast<uint32_t>(r.Rows()) - styled_rows;
+  for (uint32_t c = r.c0; c <= r.c1; ++c) {
+    if (in_col[c - r.c0] >= plain) continue;
+    const auto it = s.col_styles->find(c);
+    if (ask(it == s.col_styles->end() ? 0 : it->second)) return true;
+  }
+  return false;
+}
+
 core::Rect FilterListAround(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
+  return GuessFilterHeader(sh, FilterListAroundCell(styles, sh, r, c));
+}
+
+core::Rect FilterListAroundCell(const model::StyleTable& styles, const model::Sheet& sh, uint32_t r, uint32_t c) {
   core::Rect a = ListRegion(styles, sh, r, c);
   bool cut = false;
   for (const model::Table& t : *sh.tables) {

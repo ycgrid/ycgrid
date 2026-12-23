@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The lessons of AGENTS.md that a machine can check, checked: each rule below is one lesson ("Lessons from bugs"),
-written as a pattern that the mistake leaves in the code. A lesson only written down is a thing everyone must remember;
-here it fails the build checks (check_all, tests.test_core) the moment the mistake comes back.
+"""Mistakes made once that a pattern can catch: each rule below fails the build checks (check_all, tests.test_core) the
+moment the mistake comes back. Those no pattern catches are in docs/pitfalls.md. Also: the documents read at the start of
+every session stay short (SIZES).
 
 A line that does what a rule forbids on purpose says why, on the line or the line above:
     // lesson-ok: <rule id> <why>
@@ -253,6 +253,19 @@ def keys_in_two_files() -> list:
             for chord, files in sorted(where.items()) if len(files) > 1 for rel, ln in files.items()]
 
 
+# what an agent reads whole: every session, every change to an area, every Python task
+SIZES = {"AGENTS.md": 12, "docs/pitfalls.md": 28, "docs/excel-parity-backlog.md": 14, "skill/ycgrid-python/SKILL.md": 26}
+
+
+def sizes() -> list[str]:
+    out = []
+    for rel, kb in SIZES.items():
+        size = os.path.getsize(os.path.join(ROOT, rel))
+        if size > kb * 1024:
+            out.append(f"{rel}: [size] {size / 1024:.1f} KB, at most {kb}: take out what git or the code already says")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--list", action="store_true")
@@ -262,7 +275,7 @@ def main() -> int:
             print(f"{r.id}: {r.lesson}")
         print(f"{KEY_ONCE[0]}: {KEY_ONCE[1]}")
         return 0
-    problems = keys_in_two_files() + trading_modules()
+    problems = keys_in_two_files() + trading_modules() + sizes()
     for rule in RULES:
         ok_mark = re.compile(r"lesson-ok:\s*" + re.escape(rule.id) + r"\b")
         for rel in files_for(rule):

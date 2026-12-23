@@ -22,6 +22,8 @@ and they need to hand results back to colleagues who use Excel. CSV loses formul
   patterns, two-stop gradients), borders, alignment, protection flags, merged cells, column widths, row heights,
   hidden rows / columns, defined names and the print area. Cached values are written so Excel shows them before
   recalculating (`fullCalcOnLoad` is set).
+- Tables come in with an opened workbook (name, columns, totals row, style), since formulas name their columns. A copy
+  has none: `Trades[Qty]` is written as the cells it names, as Convert to Range does.
 - Not carried over (documented in `io/xlsx.h`): charts, pictures, shapes, controls, PivotTables, slicers, conditional
   formatting, data validation, notes / comments, hyperlinks, sparklines, freeze panes and the Python project.
   Dynamic-array formulas are written as ordinary formulas (Excel may show `@` in front of them).

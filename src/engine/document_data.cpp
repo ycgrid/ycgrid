@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -247,19 +248,21 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
   const model::Table* t = TableAt(sheet, first, rect.c0);
   if (t && t->HasData() && t->Data().r0 <= first && rect.r1 <= t->Data().r1 && rect.c0 >= t->range.c0 && rect.c1 <= t->range.c1 && !keep.empty()) {
     const Rect body{first, t->range.c0, rect.r1, t->range.c1};
-    const ClipData all = Copy(sheet, body);
-    ClipData out;
-    out.rows = static_cast<uint32_t>(keep.size());
-    out.cols = all.cols;
-    out.src_sheet = sheet;
-    out.src = body;
-    for (uint32_t i : keep) {
-      for (uint32_t j = 0; j < all.cols; ++j) out.cells.push_back(all.cells[static_cast<size_t>(i) * all.cols + j]);
-    }
-    CarryKeptLinks(all, keep, &out);
-    Paste(sheet, first, body.c0, out, PasteMode::All);
-    ClearAll(sheet, Rect{first + out.rows, body.c0, rect.r1, body.c1}, kSrcUser);
     const model::Table was = *t;
+    for (const Rect& part : body.Count() > kMaxCopyCells ? CopyParts(*s, body) : std::vector<Rect>{body}) {
+      const ClipData all = Copy(sheet, part);
+      ClipData out;
+      out.rows = static_cast<uint32_t>(keep.size());
+      out.cols = all.cols;
+      out.src_sheet = sheet;
+      out.src = part;
+      for (uint32_t i : keep) {
+        for (uint32_t j = 0; j < all.cols; ++j) out.cells.push_back(all.cells[static_cast<size_t>(i) * all.cols + j]);
+      }
+      CarryKeptLinks(all, keep, &out);
+      Paste(sheet, first, part.c0, out, PasteMode::All);
+    }
+    ClearAll(sheet, Rect{first + static_cast<uint32_t>(keep.size()), body.c0, rect.r1, body.c1}, kSrcUser);
     Rect nr = was.range;
     nr.r1 -= removed;
     ResizeTable(sheet, was.id, nr, nullptr);
@@ -317,8 +320,15 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     if (!runs.empty() && runs.back().c1 + 1 == c) runs.back().c1 = c, runs.back().last = std::max(runs.back().last, last);
     else runs.push_back(Run{c, c, last});
   }
+  // (a block at a time past what a copy holds: a list of a million rows and 25 columns was copied as nothing, cleared, and
+  // nothing came back; feature walk f37-18)
+  std::vector<Rect> blocks;
   for (const auto& [c0, c1, last] : runs) {
     const Rect body{first, c0, std::min(last, rect.r1), c1};
+    const std::vector<Rect> parts = body.Count() > kMaxCopyCells ? CopyParts(*s, body) : std::vector<Rect>{body};
+    blocks.insert(blocks.end(), parts.begin(), parts.end());
+  }
+  for (const Rect& body : blocks) {
     const ClipData all = Copy(sheet, body);
     ClipData out;
     out.cols = all.cols;
@@ -331,7 +341,7 @@ uint32_t Document::RemoveDuplicates(uint32_t sheet, const Rect& rect_in, const s
     }
     CarryKeptLinks(all, keep, &out);
     ClearAll(sheet, body, kSrcUser, false, /*to_lines=*/true);
-    if (out.rows) Paste(sheet, first, c0, out, PasteMode::All);
+    if (out.rows) Paste(sheet, first, body.c0, out, PasteMode::All);
   }
   if (!row_merges.empty()) {
     const uint32_t last_kept = first + static_cast<uint32_t>(keep.size()) - 1;
@@ -1055,14 +1065,21 @@ int64_t Document::SummaryLine(uint32_t sheet, bool rows, int64_t a, int64_t b) c
 // consecutive lines given the same choice are hidden or shown in one call: a line at a time, the million rows of a
 // whole sheet's group took 8 s to show
 void Document::HideLineRuns(uint32_t sheet, bool rows, const std::vector<std::pair<int64_t, bool>>& lines) {
+  if (lines.empty()) return;
+  hide_marks_ = rows ? 1 : 0;  // what reads hidden rows is asked once, for all of them (HideRows)
+  uint32_t lo = UINT32_MAX, hi = 0;
   for (size_t k = 0; k < lines.size();) {
     size_t e = k;
     while (e + 1 < lines.size() && lines[e + 1].first == lines[e].first + 1 && lines[e + 1].second == lines[k].second) ++e;
     const auto a = static_cast<uint32_t>(lines[k].first), b = static_cast<uint32_t>(lines[e].first);
     if (rows) HideRows(sheet, a, b, lines[k].second);
     else HideCols(sheet, a, b, lines[k].second);
+    lo = std::min(lo, a), hi = std::max(hi, b);
     k = e + 1;
   }
+  const bool hid = hide_marks_ == 2;  // (none on a sheet that refuses it)
+  hide_marks_ = 0;
+  if (const Sheet* s = S(sheet); hid && s && lo < s->row_limit) MarkRowsColsChanged(sheet, Rect{lo, 0, std::min(hi, s->row_limit - 1), core::kMaxCols - 1});
 }
 
 bool Document::OutlineBlock(uint32_t sheet, bool rows, uint32_t index, int level, uint32_t* a, uint32_t* b) const {
@@ -1900,7 +1917,26 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
   }
 
   // 2. move contents, formats, merges, notes and hyperlinks
-  const ClipData clip = Copy(src_sheet, src);
+  // (more cells than a copy holds are written from the sheet as it was, a block of columns at a time: the copy came back
+  // empty, the cells were cleared, and a cut of a million rows of 25 columns lost them all; feature walk f37-19)
+  const bool large = src.Count() > kMaxCopyCells;
+  std::optional<Sheet> was_src;
+  ClipData clip;
+  if (!large) {
+    clip = Copy(src_sheet, src);
+  } else {
+    const Sheet* s = S(src_sheet);
+    was_src = *s;
+    clip.cols = static_cast<uint32_t>(src.Cols());
+    for (const Rect& m : *s->merges) {
+      if (src.Contains(m)) clip.merges.push_back(Rect{m.r0 - src.r0, m.c0 - src.c0, m.r1 - src.r0, m.c1 - src.c0});
+    }
+    for (const auto& [k, rt] : *s->rich) {
+      const uint32_t r = static_cast<uint32_t>(k >> 16), c = static_cast<uint32_t>(k & 0xFFFF);
+      if (!src.Contains(r, c)) continue;
+      if (const model::RichText* live = RichTextAt(src_sheet, r, c)) clip.rich.emplace_back(static_cast<size_t>(r - src.r0) * clip.cols + (c - src.c0), *live);
+    }
+  }
   std::vector<std::pair<uint64_t, model::CellNote>> notes;
   std::vector<std::pair<uint64_t, model::Hyperlink>> links;
   {
@@ -2024,22 +2060,30 @@ bool Document::MoveCells(uint32_t src_sheet, const Rect& src_in, uint32_t dst_sh
                            const bool under = t.range.r1 + 1 == dst.r0 && dst.c0 <= t.range.c1 && t.range.c0 <= dst.c1;
                            return t.range.Intersects(dst) || beside || under;
                          });
-  for (uint32_t i = 0; i < clip.rows; ++i) {
-    for (uint32_t j = 0; j < clip.cols; ++j) {
-      const ClipCell& cc = clip.cells[static_cast<size_t>(i) * clip.cols + j];
-      if (!cc.value.IsEmpty()) d->SetValue(dst.r0 + i, dst.c0 + j, cc.value);
-      if (with_look) {
-        if (const uint32_t sid = table.Intern(clip.look[static_cast<size_t>(i) * clip.cols + j])) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
-        else if (d->protection->on) d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
-      } else if (cc.has_style) {
-        const uint32_t sid = table.Intern(cc.style);
-        if (sid) d->SetStyle(dst.r0 + i, dst.c0 + j, sid);
-      } else if (d->protection->on) {
-        // a plain cell arrives plain, locked as Normal is, on a protected sheet too: what the clearing kept of the
-        // destination doesn't stay (Excel 16, measured 2026-12-12, finder f26-17: an unlocked input cell stayed unlocked)
-        d->ShowStyle(dst.r0 + i, dst.c0 + j, 0);
+  auto put = [&](const ClipData& part, uint32_t r0, uint32_t c0) {
+    for (uint32_t i = 0; i < part.rows; ++i) {
+      for (uint32_t j = 0; j < part.cols; ++j) {
+        const ClipCell& cc = part.cells[static_cast<size_t>(i) * part.cols + j];
+        if (!cc.value.IsEmpty()) d->SetValue(r0 + i, c0 + j, cc.value);
+        if (with_look) {
+          if (const uint32_t sid = table.Intern(part.look[static_cast<size_t>(i) * part.cols + j])) d->SetStyle(r0 + i, c0 + j, sid);
+          else if (d->protection->on) d->ShowStyle(r0 + i, c0 + j, 0);
+        } else if (cc.has_style) {
+          const uint32_t sid = table.Intern(cc.style);
+          if (sid) d->SetStyle(r0 + i, c0 + j, sid);
+        } else if (d->protection->on) {
+          // a plain cell arrives plain, locked as Normal is, on a protected sheet too: what the clearing kept of the
+          // destination doesn't stay (Excel 16, measured 2026-12-12, finder f26-17: an unlocked input cell stayed unlocked)
+          d->ShowStyle(r0 + i, c0 + j, 0);
+        }
       }
     }
+  };
+  if (!large) {
+    put(clip, dst.r0, dst.c0);
+  } else {
+    for (const Rect& at : CopyParts(*was_src, src))
+      put(CopyFrom(*was_src, src_sheet, at), static_cast<uint32_t>(at.r0 + drow), static_cast<uint32_t>(at.c0 + dcol));
   }
   // merged cells cut onto a table's cells come unmerged (Excel 16, measured): the table holds no merged cells
   for (const Rect& m : clip.merges) {

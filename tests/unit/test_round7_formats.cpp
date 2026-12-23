@@ -320,8 +320,11 @@ TEST_CASE("Round7: a formula entered in a General cell takes the format its refe
   int row = 10;
   for (const C& c : cases) {
     INFO(c.formula);
+    // (measured through Range.Formula: a typed product takes a format, the test below)
     const std::string a1 = "C" + std::to_string(row++);
-    t.Set(a1.c_str(), c.formula);
+    const auto at = yctest::Doc::P(a1.c_str());
+    REQUIRE(t.d.SetInput(t.sheet(), at.row, at.col, c.formula, nullptr, yc::engine::kSrcPython));
+    t.d.Recalc();
     CHECK(FormatOf(t, a1.c_str()) == c.format);
   }
   // a cell that has a format keeps it
@@ -331,8 +334,11 @@ TEST_CASE("Round7: a formula entered in a General cell takes the format its refe
   // the date functions still give dates
   t.Set("D2", "=DATE(2024,1,2)");
   CHECK(formula::IsDateFormat(FormatOf(t, "D2")));
-  t.Set("D3", "=TODAY()-A2");
+  // (days between two dates by code; typed, Excel 16 shows them as a date, measured by keys 2026-12-22)
+  REQUIRE(t.d.SetInput(t.sheet(), 2, 3, "=TODAY()-A2", nullptr, yc::engine::kSrcPython));
   CHECK(FormatOf(t, "D3") == "General");
+  t.Set("D4", "=TODAY()-A2");
+  CHECK(FormatOf(t, "D4") == "yyyy/m/d");
 }
 
 TEST_CASE("Round7: typed full-width numbers, Chinese dates and times, and the times Excel takes") {
@@ -438,4 +444,53 @@ TEST_CASE("Round7: General shows 11 characters besides the minus, and formulas k
   CHECK(t.Eval("12345.678901234567&\"\"") == "12345.6789012345");
   CHECK(t.Eval("123456789012345678&\"\"") == "123456789012345000");
   CHECK(t.Eval("0.1234567890123456789*1E+20&\"\"") == "12345678901234500000");
+}
+
+TEST_CASE("A typed product or quotient takes a format of its factors' (key_diff seed 18401)") {
+  // Excel 16, measured by keys 2026-12-22 (key_diff's typed matrices); Range.Formula's products are General
+  yctest::Doc t;
+  struct C {
+    const char* a1;
+    const char* a2;
+    const char* formula;
+    const char* format;
+  };
+  const char* const kMoney = "$#,##0_);[Red]($#,##0)";
+  const char* const kCents = "$#,##0.00_);[Red]($#,##0.00)";
+  const char* const kTenths = "$#,##0.0_);[Red]($#,##0.0)";
+  const C cases[] = {
+      {"$5", "", "=A1*2", kMoney},          {"$5", "", "=A1/2", kCents},         {"$5", "", "=A1/5", kMoney},          {"$5", "", "=A1*1.2", kTenths},
+      {"$5", "", "=A1*1.05*100", kCents},   {"$100", "", "=A1*5%", kMoney},      {"$100", "", "=A1*1.05", kCents},     {"$5", "", "=A1*10%", kCents},
+      {"$5", "", "=A1-A1*10%", kCents},     {"$5", "", "=A1-A1*20%", kMoney},    {"$5", "", "=A1+0.5", kCents},        {"$5", "", "=A1+10%", "General"},
+      {"$5", "$2", "=A1*A2", "General"},    {"$5", "$2", "=A1/A2", "General"},   {"$5", "50%", "=A1*A2", kCents},      {"$5", "50%", "=A1/A2", kMoney},
+      {"$5", "2.5", "=A1*A2", kCents},      {"$5", "2.5", "=A1+A2", kMoney},     {"$5", "1,234.50", "=A2+A1", kCents}, {"$5", "8:30", "=A1*A2", "General"},
+      {"$5", "x", "=A1*A2", "General"},     {"$5", "x", "=A1+A2", kMoney},       {"$5", "", "=A1/0", "General"},       {"$5", "", "=-(A1*2)", "General"},
+      {"$5", "", "=ABS(A1)", "General"},    {"$5", "", "=ABS(A1)*2", kMoney},    {"$5", "", "=SQRT(A1)*2", kCents},    {"$5", "", "=ROUND(A1/3,2)", "General"},
+      {"$5", "", "=SUM(A1:A4)*2", kMoney},  {"8:30", "", "=A1*2", "h:mm"},       {"8:30", "", "=A1/24", "h:mm"},       {"8:30", "8:30", "=A1*A2", "General"},
+      {"50%", "", "=A1*2", "General"},      {"50%", "50%", "=A1*A2", "0.00%"},   {"50%", "50%", "=A1/A2", "0%"},       {"12.5%", "12.5%", "=A1*A2", "0.000000%"},
+      {"12.5%", "", "=A1*5%", "0.00000%"},  {"12.5%", "", "=A1*(1-10%)", "0.0000%"}, {"12.5%", "", "=A1+1", "0.00%"},  {"12.5%", "", "=A1*2+A1", "0.000%"},
+      {"50%", "", "=A1+0.125", "0.000%"},   {"1 1/2", "", "=A1*2", "# ?/?"},     {"1 1/2", "50%", "=A1*A2", "0.00%"},  {"1e3", "", "=A1/3", "0.00E+00"},
+      {"1e3", "$5", "=A1*A2", kCents},      {"", "", "=1-10%", "0.0%"},          {"", "", "=10%", "General"},          {"", "", "=10%*10%", "0.00%"},
+      {"$5", "", "=A1^2", kMoney},          {"$5", "", "=A1^2/2", kCents},       {"12.5%", "", "=A1^2", "General"},    {"1,234.50", "", "=A1^2", "#,##0.00"},
+      {"2026/1/5", "2026/3/5", "=A2-A1", "General"}, {"2026/1/5", "9:45", "=A1+A2", "yyyy/m/d h:mm"}, {"8:30", "9:45", "=A2-A1", "h:mm"},
+      {"1,234.50", "", "=A1*2", "General"}, {"1,234.50", "", "=A1+1", "#,##0.00"}, {"", "", "=PMT(0.1,1,1)*2", "General"},
+  };
+  for (const C& c : cases) {
+    INFO(c.a1 << " " << c.a2 << " " << c.formula);
+    yctest::Doc d;
+    if (*c.a1) d.Set("A1", c.a1);
+    if (*c.a2) d.Set("A2", c.a2);
+    d.Set("C1", c.formula);
+    CHECK(FormatOf(d, "C1") == c.format);
+  }
+  t.Set("A1", "=TODAY()+30");
+  CHECK(yc::formula::FormatShowsDate(FormatOf(t, "A1")));
+  t.Set("A2", "=TODAY()*2");
+  CHECK(FormatOf(t, "A2") == "General");
+  // a long formula is taken without its value
+  std::string text = "=A3";
+  t.Set("A3", "$5");
+  for (int i = 0; i < 1500; ++i) text += "*1";
+  t.Set("C3", text);
+  CHECK(FormatOf(t, "C3") == kMoney);
 }

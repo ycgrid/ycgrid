@@ -111,3 +111,18 @@ TEST_CASE("Names coverage: a kept union is shown as Excel writes it, anything el
   CHECK(yc::engine::ShownNameUnion("=((A1,A2)", &t.d) == "=((A1,A2)");
   CHECK(yc::engine::ShownNameUnion("", &t.d).empty());
 }
+
+TEST_CASE("Apply Names changes every formula of a long column (feature walk f37-38)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("B1", "2");
+  yc::model::NameDef def;
+  def.name = "Rate";
+  def.refers_to = "Sheet1!$B$1";
+  REQUIRE(t.d.DefineName(def));
+  t.d.SetInput(sh, 0, 3, "=$B$1*2");
+  t.d.FillDown(sh, yc::core::Rect{0, 3, 120000, 3});
+  t.d.Recalc();
+  CHECK(t.d.ApplyNames(sh, yc::core::Rect{0, 0, t.d.S(sh)->row_limit - 1, 16383}, {"Rate"}, false) == 120001);
+  CHECK(t.d.GetInputText(sh, 120000, 3) == "=Rate*2");
+}

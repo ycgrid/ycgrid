@@ -2370,6 +2370,39 @@ class AutoSumWholeSelectionTest(unittest.TestCase):
         finally:
             proc.kill()
 
+    def test_several_areas_of_whole_lines_are_taken_in_excels_order(self):
+        # Excel 16, measured by keys 2026-12-21 (key_diff seed 17301, 24 cases on three sheets): whole columns or rows in
+        # several areas go area by area as cells do, and the first with nothing to add up is edited alone. Ctrl+A, then
+        # Ctrl+click on column D's header over an empty sheet edits E1 of E:XFD,A:C with E:XFD selected; F:F,B:B beside a
+        # list edits F1. YCGrid looked at the active area only and edited A1 and B3
+        from yc import excel, ui
+
+        proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        try:
+            conn = yc.connect(target=proc.pid)
+            inp = lambda s: conn.request("ui.input", {"script": s, "timeout_ms": 60000}, timeout=90)
+            ws = excel.ActiveSheet
+            for addr, cell, sel in (("E:XFD,A:C", "E1", "E1:XFD1048576"), ("5:1048576,1:3", "A5", "A5:XFD1048576")):
+                inp("g:" + addr + "|w:2|k:a-Equal|w:3")
+                st = ui.state()
+                self.assertEqual((st.get("edit") or {}).get("cell"), cell, addr)
+                self.assertEqual(st["selection"], sel, addr)
+                inp("k:Escape|w:3")
+            ws.Range("A1:D6").Formula = [["Name", "Qty", "Price", "Total"]] + [[n, q, p, f"=B{r}*C{r}"] for r, (n, q, p) in
+                                                                               enumerate([("AAPL", 10, 1.5), ("MSFT", 20, 2.25), ("TSMC", 30, 3), ("NVDA", 40, 4.75), ("AMZN", 50, 5)], 2)]
+            inp("g:F:F,B:B|w:2|k:a-Equal|w:3")
+            st = ui.state()
+            self.assertEqual((st.get("edit") or {}).get("cell"), "F1")
+            self.assertEqual(st["selection"], "F1:F1048576")
+            inp("k:Escape|w:3|g:D:D,B:B|w:2|k:a-Equal|w:4|k:Enter|w:3")
+            # (D gets its total in the sheet's last row, past what the probe reads; the areas stay, and Enter goes from B2,
+            # the first number under the label, to B3)
+            self.assertEqual(excel.Selection.Address, "$D:$D,$B:$B")
+            self.assertEqual(excel.ActiveCell.Address, "$B$3")
+            self.assertEqual(ws.Range("D1048576").Formula, "=SUM(D2:D1048575)")
+        finally:
+            proc.kill()
+
     def test_totals_beside_whole_columns_go_as_far_as_the_data(self):
         # Excel 16, measured 2026-11-16: E:I with numbers in E5:H9 and column I empty writes I5:I9 and E1048576:I1048576
         # (ten formulas); 5:9 with row 9 empty writes E9:I9 and XFD5:XFD9. Every row of E:I got a total, a million

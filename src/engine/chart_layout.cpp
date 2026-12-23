@@ -643,6 +643,16 @@ void SceneWaterfall(S& s, const model::ChartObj& ch, const ChartValues& v, float
   const float gap = static_cast<float>(GapOf(ch)) / 100.0f;
   const float bw = c.slot / (1.0f + gap);
   s.Tag(kElemSeries, static_cast<int>(si));
+  if (c.slot < 0.5f) {  // more steps than pixels: each pixel's from their lowest to their highest, up or down as they end
+    const size_t per = static_cast<size_t>(std::ceil(1.0f / c.slot));
+    for (size_t i = 0; i < bars.size(); i += per) {
+      double low = bars[i].start, high = low;
+      size_t k = i;
+      for (; k < bars.size() && k < i + per; ++k) low = std::min({low, bars[k].start, bars[k].end}), high = std::max({high, bars[k].start, bars[k].end});
+      s.Rect(c.CX(i), c.Y(high), c.CX(i) + c.slot * static_cast<float>(per), c.Y(low), cols[bars[k - 1].end >= bars[i].start ? 0 : 1]);
+    }
+    return;
+  }
   for (size_t i = 0; i < bars.size(); ++i) {
     const auto& b = bars[i];
     const float x = c.CX(i);
@@ -824,11 +834,32 @@ std::vector<std::vector<std::string>> PathsOf(const ChartValues& v, size_t n) {
   return p;
 }
 
+// a treemap or a sunburst of more parts than there are pixels for: its largest 2,000, in their order (300,000 of them,
+// each looked for among its parent's children, never ended)
+void LargestParts(std::vector<std::vector<std::string>>* paths, std::vector<double>* ys) {
+  constexpr size_t kMost = 2000;
+  const size_t n = std::min(paths->size(), ys->size());
+  if (n <= kMost) return;
+  std::vector<double> sorted;
+  for (size_t i = 0; i < n; ++i) sorted.push_back(std::isfinite((*ys)[i]) ? (*ys)[i] : 0.0);
+  std::nth_element(sorted.begin(), sorted.begin() + kMost - 1, sorted.end(), std::greater<>());
+  const double least = sorted[kMost - 1];
+  size_t w = 0;
+  for (size_t i = 0; i < n && w < kMost; ++i) {
+    if (!((*ys)[i] >= least)) continue;
+    if (w != i) (*paths)[w] = std::move((*paths)[i]), (*ys)[w] = (*ys)[i];
+    ++w;
+  }
+  paths->resize(w);
+  ys->resize(w);
+}
+
 void SceneTreemap(S& s, const model::ChartObj& ch, const ChartValues& v, float L, float T, float R, float B, std::vector<LegendItem>* legend) {
   const ChartSeriesValues* se = First(v);
   if (!se) return;
-  const std::vector<double> ys = YOf(*se);
-  const auto paths = PathsOf(v, ys.size());
+  std::vector<double> ys = YOf(*se);
+  auto paths = PathsOf(v, ys.size());
+  LargestParts(&paths, &ys);
   const model::ChartSeries* d = Def(ch, static_cast<size_t>(se - v.series.data()));
   // Label Options: a banner above each parent (Excel's default), the parent's name over its rectangles, or none
   const int parent_labels = d ? d->parent_labels : 1;
@@ -866,9 +897,11 @@ void SceneSunburst(S& s, const model::ChartObj& ch, const ChartValues& v, float 
   (void)ch;
   const ChartSeriesValues* se = First(v);
   if (!se) return;
-  const std::vector<double> ys = YOf(*se);
+  std::vector<double> ys = YOf(*se);
+  auto paths = PathsOf(v, ys.size());
+  LargestParts(&paths, &ys);
   int levels = 0;
-  const auto segs = SunburstLayout(PathsOf(v, ys.size()), ys, &levels);
+  const auto segs = SunburstLayout(paths, ys, &levels);
   if (segs.empty() || levels <= 0) return;
   const float cx = (L + R) / 2, cy = (T + B) / 2, rad = std::max(4.0f, std::min(R - L, B - T) / 2 - 2), hole = rad * 0.12f;
   const float ring = (rad - hole) / static_cast<float>(levels);
@@ -2382,6 +2415,68 @@ void ErrorExtentsX(const model::ChartSeries& d, const ChartSeriesValues& b, int 
   ErrorExtents(t, v, n, minus, plus, at_mean, mean);
 }
 
+std::vector<int> LinePixels(const double* x, const double* y, int n, double lo, double hi, int columns) {
+  std::vector<int> out;
+  if (n <= 4 * std::max(columns, 500) || columns < 1) return out;
+  if (!(hi > lo)) lo = x[0], hi = x[n - 1];
+  if (!(hi > lo)) return out;
+  for (int i = 1; i < n; ++i) {
+    if (!(x[i] >= x[i - 1])) return out;
+  }
+  const double per = columns / (hi - lo);
+  out.reserve(static_cast<size_t>(columns) * 4 + 8);
+  int first = -1, low = -1, high = -1, last = -1;
+  int64_t col = 0;
+  auto flush = [&] {
+    if (first < 0) return;
+    const int a = std::min(low, high), b = std::max(low, high);
+    out.push_back(first);
+    if (a > first) out.push_back(a);
+    if (b > std::max(first, a)) out.push_back(b);
+    if (last > std::max({first, a, b})) out.push_back(last);
+    first = -1;
+  };
+  bool gap = false;
+  for (int i = 0; i < n; ++i) {
+    if (!std::isfinite(y[i])) {
+      flush();
+      if (!gap && !out.empty()) out.push_back(i);
+      gap = true;
+      continue;
+    }
+    gap = false;
+    const int64_t c = static_cast<int64_t>(std::clamp(std::floor((x[i] - lo) * per), -1.0, static_cast<double>(columns)));
+    if (first < 0 || c != col) {
+      flush();
+      first = low = high = last = i;
+      col = c;
+      continue;
+    }
+    if (y[i] < y[low]) low = i;
+    if (y[i] > y[high]) high = i;
+    last = i;
+  }
+  flush();
+  return out;
+}
+
+std::vector<int> PointPixels(int n, int width, int height, int cell, const std::function<bool(int, float*, float*)>& px) {
+  cell = std::max(cell, 1);
+  const int cols = std::max(width, 1) / cell + 1, rows = std::max(height, 1) / cell + 1;
+  std::vector<int> at(static_cast<size_t>(cols) * static_cast<size_t>(rows), -1);
+  for (int i = 0; i < n; ++i) {
+    float x = 0, y = 0;
+    if (!px(i, &x, &y) || !(x >= 0) || !(y >= 0) || x > static_cast<float>(width) || y > static_cast<float>(height)) continue;
+    at[static_cast<size_t>(static_cast<int>(y) / cell) * static_cast<size_t>(cols) + static_cast<size_t>(static_cast<int>(x) / cell)] = i;
+  }
+  std::vector<int> out;
+  for (const int i : at) {
+    if (i >= 0) out.push_back(i);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 std::vector<TreeRect> TreemapLayout(const std::vector<std::vector<std::string>>& paths, const std::vector<double>& values, double x0, double y0, double x1, double y1,
                                     double banner_h) {
   std::vector<TreeRect> out;
@@ -3156,6 +3251,9 @@ void ApplyChartStyle(model::ChartObj& ch, int style) {
 
 std::vector<std::vector<std::string>> ChartCategoryLevels(const model::ChartObj& ch, const ChartValues& v, size_t n) {
   if (!ch.cat_axis.multi_level || n == 0 || v.paths.size() < n || IsScatterType(ch.type)) return {};
+  // more categories than an axis has pixels: a label of both levels where one fits, as for a single level (every inner
+  // label of 300,000 was drawn at each frame, feature walk f37-40)
+  if (n > 2000) return {};
   size_t levels = 0;
   for (size_t i = 0; i < n; ++i) levels = std::max(levels, v.paths[i].size());
   if (levels < 2) return {};

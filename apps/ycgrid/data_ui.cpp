@@ -519,7 +519,7 @@ DataRange FindDataRange(AppState& s) {
   const model::Sheet* sh = s.FocusSheet();
   if (!sh || !s.snap) return out;
   const auto& v = s.FocusView();
-  const Rect sel = SelRect(s);
+  const Rect sel = SelRectOrCell(s);
   const uint32_t ar = v.sel.act_r, ac = v.sel.act_c;
   auto clamp_used = [&](Rect r) {
     if (sh->has_used && r.r1 >= sh->row_limit - 1) r.r1 = std::max(r.r0, sh->used.r1);
@@ -781,7 +781,7 @@ void RegisterDataCommands(AppState& s) {
   R.Add(make("AutoOutline", TR("Auto Outline"), nullptr, "", TR("Group the rows and columns that SUM and SUBTOTAL formulas add up."))).execute = [&s](ui::Command&) {
     const model::Sheet* sh = s.FocusSheet();
     if (!sh) return;
-    Rect area = SelRect(s);
+    Rect area = SelRectOrCell(s);
     if (area.IsCell() && sh->has_used) area = sh->used;  // one cell: the whole sheet's data, as Excel
     const uint32_t sheet = s.focus_sheet;
     const int n = s.engine->Call([&](Document& d) {
@@ -858,8 +858,10 @@ void RegisterDataCommands(AppState& s) {
         if (prec && src.IsCell() && !sh->spills->empty() && sh->SpillAt(src.r0, src.c0, &ar, &ac)) src = Rect::Cell(ar, ac);
       }
       // Ctrl+[ with a value or a blank active does nothing, whatever else is selected (Excel 16, measured by keys
-      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2)
-      if (prec && !sh->GetFormula(audit_sel.act_r, audit_sel.act_c) && !(!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr))) {
+      // 2026-12-01: A2:D2 with A2 active and =B2*C2 in D2); Ctrl+Shift+[ asks no such thing and lists every level of the
+      // selection's formulas (B2:E6 from the 1 in B2 over =A1+A2 in E6 selects A1:A2, measured by keys 2026-12-21)
+      const bool act_formula = sh->GetFormula(audit_sel.act_r, audit_sel.act_c) || (!sh->spills->empty() && sh->SpillAt(audit_sel.act_r, audit_sel.act_c, nullptr, nullptr));
+      if (prec && direct && !act_formula) {
         s.SetStatus(TR("No cells were found."));
         return;
       }
@@ -869,76 +871,14 @@ void RegisterDataCommands(AppState& s) {
       if (uint32_t ar = 0, ac = 0; !sh->spills->empty() && sh->SpillAt(act.r0, act.c0, &ar, &ac)) act = Rect::Cell(ar, ac);
       std::vector<Rect> areas = s.engine->Call([&](engine::Document& d) {
         std::vector<Rect> out;
-        if (prec && d.Precedents(sid, act, true).empty()) return out;
-        for (const Rect& src : srcs) {
-          std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
-          out.insert(out.end(), more.begin(), more.end());
-          if (out.size() > 20000) break;
-        }
-        return out;
+        if (prec && (direct || act_formula) && d.Precedents(sid, act, true).empty()) return out;
+        return d.TraceAreas(sid, srcs, prec, direct);
       });
       if (areas.empty()) {
         s.SetStatus(TR("No cells were found."));
         return;
       }
-      if (areas.size() > 10000) areas.resize(10000);
       for (Rect& a : areas) a.r1 = std::min(a.r1, sh->row_limit - 1);
-      // cells side by side are one area, as Excel selects them (Ctrl+[ on =B3*C3 selects B3:C3, measured): areas of the
-      // same columns that meet up or down join, so do those of the same rows that meet across, and an area inside
-      // another goes; areas that only overlap stay as they are (Excel 16, measured by keys 2026-12-18, key_diff seed
-      // 15201: D:D over =SUM(B2:B5), =B6 and =B3*C3 to =B6*C6 selects B2:B5,B3:C6, where cutting them apart gave
-      // B2:B6,C3:C6)
-      const std::vector<Rect> found = areas;
-      if (prec && areas.size() <= 2000) {
-        // Excel takes the precedents it found from the last one back, each joining the first area it makes a rectangle with
-        // (up, down, across or inside; the area grown joins the next it fits, and stays where the oldest of them was),
-        // and lists the areas made the other way round: =B4+C3 over =A4*2 and =SUM(A1:A3) is B4,C3,A1:A4 (A4 joined
-        // A1:A3 before B4 came), =H6+I5 over =H5*1 is H6,H5:I5, =G8+E9 over =F8 and =E8 is E9,E8:G8 (Excel 16,
-        // measured by keys 2026-12-20; joining across, then down, gave A4:B4,C3,A1:A3 and E8:G8,E9). Dependents keep the
-        // order below: Ctrl+] over A3:B6,D4 beside =SUM(D:D) in A2 and =$A$3 in A3 selects A2:A3 first (key case 14718),
-        // where this rule put D3:D6 first
-        auto joins = [](const Rect& a, const Rect& b) {
-          return a.Contains(b) || b.Contains(a) ||
-                 (a.r0 == b.r0 && a.r1 == b.r1 && int64_t{b.c0} <= int64_t{a.c1} + 1 && int64_t{a.c0} <= int64_t{b.c1} + 1) ||
-                 (a.c0 == b.c0 && a.c1 == b.c1 && int64_t{b.r0} <= int64_t{a.r1} + 1 && int64_t{a.r0} <= int64_t{b.r1} + 1);
-        };
-        std::vector<Rect> built;
-        for (size_t i = found.size(); i-- > 0;) {
-          Rect x = found[i];
-          size_t pos = built.size();
-          for (bool more = true; more;) {
-            more = false;
-            for (size_t j = 0; j < built.size(); ++j) {
-              if (!joins(built[j], x)) continue;
-              const Rect& o = built[j];
-              x = Rect{std::min(x.r0, o.r0), std::min(x.c0, o.c0), std::max(x.r1, o.r1), std::max(x.c1, o.c1)};
-              built.erase(built.begin() + static_cast<std::ptrdiff_t>(j));
-              pos = std::min(pos, j);
-              more = true;
-              break;
-            }
-          }
-          pos = std::min(pos, built.size());
-          built.insert(built.begin() + static_cast<std::ptrdiff_t>(pos), x);
-        }
-        areas.assign(built.rbegin(), built.rend());
-      } else {
-        core::TidyAreas(&areas);
-        // in the order they were found, as Excel lists them: the formula's references in order, then theirs
-        if (areas.size() > 1 && areas.size() * found.size() <= 4000000) {
-          std::vector<std::pair<size_t, Rect>> keyed;
-          keyed.reserve(areas.size());
-          for (const Rect& a : areas) {
-            size_t first = found.size();
-            for (size_t i = 0; i < found.size() && first == found.size(); ++i)
-              if (a.Contains(found[i])) first = i;
-            keyed.emplace_back(first, a);
-          }
-          std::stable_sort(keyed.begin(), keyed.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-          for (size_t i = 0; i < areas.size(); ++i) areas[i] = keyed[i].second;
-        }
-      }
-      if (areas.empty()) return;
       auto& view = s.FocusView();
       render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
       render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
@@ -1281,7 +1221,7 @@ void DrawDataDialogs(AppState& s) {
         bool filled = false;
         if (sh) {
           uint32_t out_w = 1;
-          for (uint32_t r = src.r0; r <= src.r1 && r - src.r0 < 100000; ++r) {
+          for (uint32_t r = src.r0; r <= std::min(src.r1, sh->used.r1); ++r) {
             const auto& v = sh->GetValue(r, src.c0);
             if (!v.IsString()) continue;
             const auto parts = engine::SplitColumns(std::string(v.str()), o);
@@ -1494,6 +1434,7 @@ bool BreaksItsRule(AppState& s, const model::Sheet& sh, uint32_t r, uint32_t c) 
 
 int CircleInvalidData(AppState& s, uint32_t sheet_id) {
   ClearValidationCircles(s, sheet_id);
+  if (s.snap) FollowStructureChanges(s, *s.snap);  // the circles are placed after the rows inserted just now, never moved by them again
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet_id) : nullptr;
   if (!sh || !sh->has_used) return 0;
   int n = 0;
@@ -1523,6 +1464,9 @@ int ValidationCircleCount(uint32_t sheet_id) {
 
 void DrawValidationCircles(AppState& s, uint32_t sheet_id, const render::OverlayGeom& g) {
   if (g_circles.empty() || !s.snap) return;
+  // lines inserted or deleted that FollowStructureChanges has yet to move the circles by, later in this frame: checked at
+  // their old places they were all taken away (feature walk f37-7)
+  if (s.snap->shift_log && !s.snap->shift_log->empty() && s.snap->shift_log->back().seq > s.struct_seq_seen) return;
   // a value corrected (or its rule removed) loses its circle at once, as in Excel
   if (g_circles_checked != s.snap->version) {
     g_circles_checked = s.snap->version;
@@ -1739,8 +1683,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the selection's text dates with their four-digit year, entered as typed (a date)
       std::vector<std::tuple<uint32_t, uint32_t, std::string>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 100000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrTextDate) continue;
             out.emplace_back(rr, cc, FourDigitYear(sh->GetValue(rr, cc).str(), id == 4));
           }
@@ -1755,8 +1699,8 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       // the numbers stored as text in the selection become numbers (their text read as typed)
       std::vector<std::tuple<uint32_t, uint32_t, core::Value>> out;
       for (const Rect& a : areas) {
-        for (uint32_t rr = a.r0; rr <= a.r1 && rr - a.r0 < 100000 && out.size() < 1000000; ++rr) {
-          for (uint32_t cc = a.c0; cc <= a.c1 && cc - a.c0 < 16384; ++cc) {
+        for (uint32_t rr = a.r0; rr <= std::min(a.r1, sh->used.r1); ++rr) {
+          for (uint32_t cc = a.c0; cc <= std::min(a.c1, sh->used.c1); ++cc) {
             if (engine::ErrorCheckRule(s.snap->wb, *sh, rr, cc, opts, false) != engine::kErrNumberAsText) continue;
             out.emplace_back(rr, cc, formula::ParseInput(sh->GetValue(rr, cc).str()).value);
           }
@@ -1809,7 +1753,7 @@ void RunErrorFix(AppState& s, uint32_t sheet, uint32_t r, uint32_t c, int id, co
       if (!t) break;
       const Rect d = t->Data();
       uint32_t src = UINT32_MAX;
-      for (uint32_t rr = d.r0; rr <= d.r1 && rr - d.r0 < 100000; ++rr) {
+      for (uint32_t rr = d.r0; rr <= d.r1; ++rr) {
         if (rr != r && sh->GetFormula(rr, c)) {
           src = rr;
           break;
@@ -2103,6 +2047,17 @@ void TraceError(AppState& s) {
   }
 }
 
+bool FollowShift(const engine::StructShift& x, uint32_t sheet, uint32_t* r, uint32_t* c) {
+  if (sheet != x.sheet) return true;
+  uint32_t& main = x.rows ? *r : *c;
+  const uint32_t other = x.rows ? *c : *r;
+  if (x.has_band && (other < (x.rows ? x.band.c0 : x.band.r0) || other > (x.rows ? x.band.c1 : x.band.r1))) return true;
+  if (main < x.at) return true;
+  if (x.delta < 0 && int64_t{main} < int64_t{x.at} - x.delta) return false;
+  main = static_cast<uint32_t>(int64_t{main} + x.delta);
+  return true;
+}
+
 // rows / columns inserted or deleted since the last frame: the watched cells move with them (a deleted one goes)
 void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   if (!snap.shift_log || snap.shift_log->empty()) return;
@@ -2136,6 +2091,7 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
   for (const engine::StructShift& x : *snap.shift_log) {
     if (x.seq <= s.struct_seq_seen) continue;
     s.struct_seq_seen = x.seq;
+    FollowFindHits(x);
     for (auto& [id, w] : s.wins) follow_freeze(w.view, id, x);
     for (auto& w : s.extra_wins) follow_freeze(w.view, w.view.sheet, x);
     // a click action's cells (yc.interact.on_click) move with them, and go with them (finder f21-9: an order button
@@ -2163,18 +2119,9 @@ void FollowStructureChanges(AppState& s, const engine::Snapshot& snap) {
       lo = static_cast<uint32_t>(nlo), hi = static_cast<uint32_t>(nhi);
     }
     for (size_t i = s.watches.size(); i-- > 0;) {
-      auto& w = s.watches[i];
-      if (w.sheet != x.sheet) continue;
-      uint32_t& main = x.rows ? w.r : w.c;
-      const uint32_t other = x.rows ? w.c : w.r;
-      if (x.has_band && (other < (x.rows ? x.band.c0 : x.band.r0) || other > (x.rows ? x.band.c1 : x.band.r1))) continue;
-      if (main < x.at) continue;
-      if (x.delta < 0 && int64_t{main} < int64_t{x.at} - x.delta) {
-        s.watches.erase(s.watches.begin() + static_cast<std::ptrdiff_t>(i));
-        continue;
-      }
-      main = static_cast<uint32_t>(int64_t{main} + x.delta);
+      if (!FollowShift(x, s.watches[i].sheet, &s.watches[i].r, &s.watches[i].c)) s.watches.erase(s.watches.begin() + static_cast<std::ptrdiff_t>(i));
     }
+    std::erase_if(g_circles, [&](ValidationCircle& v) { return !FollowShift(x, v.sheet, &v.r, &v.c); });
   }
 }
 

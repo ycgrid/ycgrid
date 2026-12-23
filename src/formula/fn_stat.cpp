@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // fn_stat.cpp - statistical functions
 #include "formula/fn_util.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <map>
@@ -22,6 +23,11 @@ double Var(const std::vector<double>& v, bool sample) {
 }
 
 EV FAverage(Evaluator& ev, const Node& call) {
+  size_t last = 0;
+  if (const RunningSums* s = Running(ev, call, &last)) {
+    if (!s->count[last]) return Er(Err::Div0);
+    return Num((CancelsToZero(s->before[last], s->sum[last]) ? 0 : s->sum[last]) / static_cast<double>(s->count[last]));
+  }
   std::vector<double> v;
   Value err;
   if (!Nums(ev, call, &v, &err)) return EV::S(err);
@@ -37,6 +43,8 @@ EV FAverageA(Evaluator& ev, const Node& call) {
 }
 
 EV FCount(Evaluator& ev, const Node& call) {
+  size_t last = 0;
+  if (const RunningSums* s = Running(ev, call, &last)) return Num(s->count[last]);
   size_t n = 0;
   for (const Node& k : call.kids) {
     const EV e = BlankArgAsZero(ev.Eval(k));  // COUNT(,,) is 3 and COUNT(IF(TRUE,,1)) 1 (Excel 16, measured)
@@ -91,6 +99,18 @@ EV FCountBlank(Evaluator& ev, const Node& call) {
   return Num(static_cast<double>(r.Count() - nonblank));
 }
 
+// COUNTIF(F$2:F$300001,">"&F2), a rank: the numbers above or below one, off the list in order. -1: read the cells
+double CountBeyond(Evaluator& ev, const EV& range, const Criteria& cr) {
+  if (cr.op < 2 || cr.blank || cr.wildcard || !cr.target.IsNumeric()) return -1;
+  const std::vector<double>* v = InOrder(ev, range);
+  if (!v) return -1;
+  const double x = cr.target.AsDouble();
+  const auto less = std::partition_point(v->begin(), v->end(), [&](double y) { return Compare15(y, x) < 0; });
+  const auto more = std::partition_point(less, v->end(), [&](double y) { return Compare15(y, x) == 0; });
+  const auto n = cr.op == 2 ? less - v->begin() : cr.op == 3 ? more - v->begin() : cr.op == 4 ? v->end() - more : v->end() - less;
+  return static_cast<double>(n);
+}
+
 EV FCountIf(Evaluator& ev, const Node& call) {
   const EV range = ev.Eval(call.kids[0]);
   // an error where the range goes (INDIRECT or OFFSET finding no cells) is the answer: #REF! (Excel 16, measured
@@ -98,6 +118,8 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   if (range.k == EV::K::Scalar && range.s.IsError()) return range;
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
+  if (const double beyond = CountBeyond(ev, range, cr); beyond >= 0) return Num(beyond);
+  if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; })) return Num(static_cast<double>(n));
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
   // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
   // 1048572 beside four values, and COUNTIF(A:A,"<>AAPL") counts them too; feature walk f6-4)
@@ -121,53 +143,17 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   return Num(static_cast<double>(n));
 }
 
-// past: the cells each range has past the rows its array keeps (whole columns cut to their data, all alike), when every
-// criterion takes an empty cell: they are rows every criterion passes (COUNTIFS(A:A,"",B:B,"") counts them, Excel 16)
-// shape: the criteria ranges' rows and columns, which every range of the call has (a column against a row of as many cells
-// is #VALUE!, Excel 16, measured; feature walk f6-14)
-bool IfsMask(Evaluator& ev, const Node& call, int first, std::vector<char>* ok, Value* err, uint64_t* past = nullptr,
-             std::pair<size_t, size_t>* shape = nullptr) {
-  size_t n = 0;
-  std::pair<size_t, size_t> dims{0, 0};
-  uint64_t cut = UINT64_MAX;
-  bool blanks = true;
-  for (int i = first; i + 1 < Argc(call); i += 2) {
-    const EV e = ev.Eval(call.kids[static_cast<size_t>(i)]);
-    if (e.k == EV::K::Scalar && e.s.IsError()) {  // (INDIRECT finding no cells: its #REF!, finder f32-10)
-      *err = e.s;
-      return false;
-    }
-    auto a = ev.ToArray(e);
-    if (!a) {
-      *err = Value::Error(Err::Num);
-      return false;
-    }
-    const Criteria cr = ParseCriteria(ev.Scalar(call.kids[static_cast<size_t>(i + 1)]));
-    const uint64_t left = e.k == EV::K::Range && e.r.sheet2 < 0 ? ev.ClampRect(e.r.sheet, e.r.rect).Count() - a->v.size() : 0;
-    cut = cut == UINT64_MAX || cut == left ? left : 0;
-    blanks = blanks && cr.Match(Value());
-    if (past) *past = blanks && cut != UINT64_MAX ? cut : 0;
-    if (ok->empty()) {
-      ok->assign(a->v.size(), 1);
-      n = a->v.size();
-      dims = {a->rows, a->cols};
-    } else if (a->v.size() != n || std::pair<size_t, size_t>{a->rows, a->cols} != dims) {
-      *err = Value::Error(Err::Value);
-      return false;
-    }
-    for (size_t k = 0; k < n; ++k) {
-      if ((*ok)[k] && !cr.Match(a->v[k])) (*ok)[k] = 0;
-    }
-  }
-  if (shape) *shape = dims;
-  return true;
-}
-
 EV FCountIfs(Evaluator& ev, const Node& call) {
+  const IfsArgs args = EvalIfs(ev, call, 0);
+  size_t n = 0;
+  if (args.ranges.size() == 1) {
+    if (const double beyond = CountBeyond(ev, args.ranges[0], args.criteria[0]); beyond >= 0) return Num(beyond);
+  }
+  if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
   std::vector<char> ok;
   Value err;
   uint64_t past = 0;
-  if (!IfsMask(ev, call, 0, &ok, &err, &past)) return EV::S(err);
+  if (!IfsMask(ev, args, &ok, &err, &past)) return EV::S(err);
   return Num(static_cast<double>(std::count(ok.begin(), ok.end(), 1)) + static_cast<double>(past));
 }
 
@@ -177,53 +163,67 @@ EV IfsAgg(Evaluator& ev, const Node& call, int kind, bool ifs) {
   Value err;
   std::shared_ptr<Array> vals;
   std::pair<size_t, size_t> shape{0, 0};
-  if (ifs) {
-    if (!IfsMask(ev, call, 1, &ok, &err, nullptr, &shape)) return EV::S(err);
-    vals = ev.ToArray(ev.Eval(call.kids[0]));
-  } else {
-    // AVERAGEIF(range, criteria, [average_range])
-    const EV range = ev.Eval(call.kids[0]);
-    auto a = ev.ToArray(range);
-    if (!a) return Er(Err::Num);
-    const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
-    ok.resize(a->v.size());
-    for (size_t i = 0; i < a->v.size(); ++i) ok[i] = cr.Match(a->v[i]) ? 1 : 0;
-    if (Has(call, 2)) {
-      // the average range is taken from its upper-left cell at the range's size, as SUMIF's (Excel 16, measured:
-      // AVERAGEIF(A1:A5,">1",B2) averages B2:B6; feature walk f6-13 gave #VALUE!)
-      EV avg = ev.Eval(call.kids[2]);
-      if (avg.k == EV::K::Range && range.k == EV::K::Range) {
-        core::Rect r = avg.r.rect;
-        r.r1 = r.r0 + static_cast<uint32_t>(range.r.rect.Rows() - 1);
-        r.c1 = r.c0 + static_cast<uint32_t>(range.r.rect.Cols() - 1);
-        avg.r.rect = r;
-      }
-      vals = ev.ToArray(avg);
-    } else {
-      vals = a;
-    }
-  }
-  // the *IFS functions take a value range of the criteria ranges' size only, as SUMIFS (Excel 16: #VALUE!, measured;
-  // feature walk f6-14: MAXIFS(B1:B5,A1:A4,">0") gave a number)
-  if (!vals || (ifs ? vals->v.size() != ok.size() || std::pair<size_t, size_t>{vals->rows, vals->cols} != shape : vals->v.size() < ok.size())) {
-    return Er(Err::Value);
-  }
   double sum = 0, best = 0;
   size_t n = 0;
-  for (size_t i = 0; i < ok.size(); ++i) {
-    if (!ok[i]) continue;
-    const Value& v = vals->v[i];
-    if (v.IsError()) return EV::S(v);
-    if (!v.IsNumeric()) continue;
+  auto add = [&](const Value& v) {
+    if (v.IsError()) {
+      err = v;
+      return false;
+    }
+    if (!v.IsNumeric()) return true;
     const double x = v.AsDouble();
     if (n == 0) best = x;
     else if (kind == 1) best = std::max(best, x);
     else if (kind == 2) best = std::min(best, x);
     sum += x;
     ++n;
+    return true;
+  };
+  auto result = [&] {
+    if (err.IsError()) return EV::S(err);
+    if (kind == 0) return n ? Num(sum / static_cast<double>(n)) : Er(Err::Div0);
+    return Num(n ? best : 0);
+  };
+  auto met = [&](const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV& values) {
+    return RowsMeeting(ev, ranges, criteria, &values, [&](uint32_t i) { return add(ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0)); });
+  };
+  if (ifs) {
+    const IfsArgs args = EvalIfs(ev, call, 1);
+    const EV values = ev.Eval(call.kids[0]);
+    if (met(args.ranges, args.criteria, values)) return result();
+    if (!IfsMask(ev, args, &ok, &err, nullptr, &shape)) return EV::S(err);
+    vals = ev.ToArray(values);
+  } else {
+    // AVERAGEIF(range, criteria, [average_range])
+    const EV range = ev.Eval(call.kids[0]);
+    const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
+    EV avg = Has(call, 2) ? ev.Eval(call.kids[2]) : range;
+    if (Has(call, 2)) {
+      // the average range is taken from its upper-left cell at the range's size, as SUMIF's (Excel 16, measured:
+      // AVERAGEIF(A1:A5,">1",B2) averages B2:B6; feature walk f6-13 gave #VALUE!)
+      if (avg.k == EV::K::Range && range.k == EV::K::Range) {
+        core::Rect r = avg.r.rect;
+        r.r1 = r.r0 + static_cast<uint32_t>(range.r.rect.Rows() - 1);
+        r.c1 = r.c0 + static_cast<uint32_t>(range.r.rect.Cols() - 1);
+        avg.r.rect = r;
+      }
+    }
+    if (met({range}, {cr}, avg)) return result();
+    auto a = ev.ToArray(range);
+    if (!a) return Er(Err::Num);
+    ok.resize(a->v.size());
+    for (size_t i = 0; i < a->v.size(); ++i) ok[i] = cr.Match(a->v[i]) ? 1 : 0;
+    vals = Has(call, 2) ? ev.ToArray(avg) : a;
   }
-  if (kind == 0) return n ? Num(sum / static_cast<double>(n)) : Er(Err::Div0);
-  return Num(n ? best : 0);
+  // the *IFS functions take a value range of the criteria ranges' size only, as SUMIFS (Excel 16: #VALUE!, measured;
+  // feature walk f6-14: MAXIFS(B1:B5,A1:A4,">0") gave a number)
+  if (!vals || (ifs ? vals->v.size() != ok.size() || std::pair<size_t, size_t>{vals->rows, vals->cols} != shape : vals->v.size() < ok.size())) {
+    return Er(Err::Value);
+  }
+  for (size_t i = 0; i < ok.size(); ++i) {
+    if (ok[i] && !add(vals->v[i])) break;
+  }
+  return result();
 }
 EV FAverageIf(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 0, false); }
 EV FAverageIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 0, true); }
@@ -231,6 +231,8 @@ EV FMaxIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 1, true); 
 EV FMinIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 2, true); }
 
 EV MaxMin(Evaluator& ev, const Node& call, bool is_max, bool a_variant) {
+  size_t last = 0;
+  if (const RunningSums* s = a_variant ? nullptr : Running(ev, call, &last)) return Num(is_max ? s->most[last] : s->least[last]);
   // MAX must keep exact Decimal values too
   Value best;
   bool any = false;
@@ -313,9 +315,11 @@ EV FMode(Evaluator& ev, const Node& call) {
 }
 
 EV LargeSmall(Evaluator& ev, const Node& call, bool large) {
+  const EV range = BlankArgAsZero(ev.Eval(call.kids[0]));
+  const std::vector<double>* sorted = InOrder(ev, range);
   std::vector<double> v;
   Value err;
-  ev.ForEachValue(BlankArgAsZero(ev.Eval(call.kids[0])), [&](const Value& x) {
+  if (!sorted) ev.ForEachValue(range, [&](const Value& x) {
     if (x.IsError()) {
       err = x;
       return false;
@@ -327,33 +331,40 @@ EV LargeSmall(Evaluator& ev, const Node& call, bool large) {
   YC_NUM(kf, 1);
   // k from 1 to the count, as Excel: SMALL takes a fraction down (1.9 is the smallest), LARGE up (1.1 is the second
   // largest); 0.5 and 10.5 of ten values are #NUM! in both
-  if (!(kf >= 1 && kf <= static_cast<double>(v.size()))) return Er(Err::Num);
+  const size_t n = sorted ? sorted->size() : v.size();
+  if (!(kf >= 1 && kf <= static_cast<double>(n))) return Er(Err::Num);
   const size_t k = static_cast<size_t>(large ? std::ceil(kf) : std::floor(kf));
-  std::sort(v.begin(), v.end());
-  return Num(large ? v[v.size() - k] : v[k - 1]);
+  const size_t at = large ? n - k : k - 1;
+  if (sorted) return Num((*sorted)[at]);
+  std::nth_element(v.begin(), v.begin() + static_cast<ptrdiff_t>(at), v.end());
+  return Num(v[at]);
 }
 EV FLarge(Evaluator& ev, const Node& call) { return LargeSmall(ev, call, true); }
 EV FSmall(Evaluator& ev, const Node& call) { return LargeSmall(ev, call, false); }
 
 EV RankImpl(Evaluator& ev, const Node& call, bool avg) {
   YC_NUM(x, 0);
-  std::vector<double> v;
+  size_t more = 0, less = 0, equal = 0;  // counted as they are read: a column of ranks reads the list at each row
   Value err;  // an error among the numbers is the answer (RANK(1, A1:A10) with #N/A in A10 is #N/A: Excel 16, measured)
-  ev.ForEachValue(ev.Eval(call.kids[1]), [&](const Value& y) {
+  const EV range = ev.Eval(call.kids[1]);
+  if (const std::vector<double>* v = InOrder(ev, range)) {
+    const auto [a, b] = std::equal_range(v->begin(), v->end(), x);
+    less = static_cast<size_t>(a - v->begin()), equal = static_cast<size_t>(b - a), more = static_cast<size_t>(v->end() - b);
+  } else ev.ForEachValue(range, [&](const Value& y) {
     if (y.IsError()) {
       err = y;
       return false;
     }
-    if (y.IsNumeric()) v.push_back(y.AsDouble());
+    if (!y.IsNumeric()) return true;
+    const double d = y.AsDouble();
+    if (d == x) ++equal;
+    else if (d > x) ++more;
+    else ++less;
     return true;
   });
   if (err.IsError()) return EV::S(err);
   YC_NUM_OPT(order, 2, 0);
-  size_t better = 0, equal = 0;
-  for (double y : v) {
-    if (y == x) ++equal;
-    else if (order == 0 ? y > x : y < x) ++better;
-  }
+  const size_t better = order == 0 ? more : less;
   if (!equal) return Er(Err::NA);
   if (avg) return Num(static_cast<double>(better) + (static_cast<double>(equal) + 1) / 2.0);
   return Num(static_cast<double>(better + 1));

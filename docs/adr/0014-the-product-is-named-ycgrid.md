@@ -1,7 +1,7 @@
 # ADR 0014: The product is named YCGrid, and every name follows from it
 
 - Status: accepted
-- Related: [docs/YCGRID_PLAN.md](../YCGRID_PLAN.md) ("Main changes in 3.0", hard rule 21), [AGENTS.md](../../AGENTS.md)
+- Related: [docs/YCGRID_PLAN.md](../YCGRID_PLAN.md) (hard rule 21), [AGENTS.md](../../AGENTS.md)
   ("Naming"), [docs/ycg-format.md](../ycg-format.md)
 
 ## Context

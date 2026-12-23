@@ -291,6 +291,22 @@ TEST_CASE("bound tables: values held by the refresh cap follow their key when ro
   CHECK(t.N("B2") == 70);
 }
 
+TEST_CASE("bound tables: one that starts past the sheet's last row or column is refused") {
+  // row -1 made cells at row 4,294,967,295, and the next walk of the used range (Set precision as displayed) never ended
+  yctest::Doc t;
+  yc::model::BoundTable def;
+  def.name = "Chain";
+  def.sheet = t.sheet();
+  def.key = "Strike";
+  const uint32_t rows = t.d.S(t.sheet())->row_limit;
+  for (const auto& [r, c] : std::vector<std::pair<uint32_t, uint32_t>>{{UINT32_MAX, 0}, {rows, 0}, {rows - 1, 0}, {0, UINT32_MAX}, {0, 16383}}) {
+    std::string err;
+    CHECK_FALSE(t.d.CreateBoundTable(def, r, c, {"Bid"}, &err));
+    CHECK_FALSE(err.empty());
+  }
+  CHECK_FALSE(t.d.S(t.sheet())->has_used);
+}
+
 TEST_CASE("bound tables: a newer held value wins over an older one after the rows moved") {
   yctest::Doc t;
   yc::model::BoundTable def;

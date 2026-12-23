@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// safety_ui.cpp - [YC] safety for live trading (ROADMAP phase 2): operator mode and read-only mode, parameter cells,
+// safety_ui.cpp - [YC] safety for live trading: operator mode and read-only mode, parameter cells,
 // heartbeats of feeds and scripts, stale data, the kill switch and the change log (model/safety.h)
 //
 // Nothing here may make a stopped feed look alive: when a heartbeat is late, the Python host stops answering or a

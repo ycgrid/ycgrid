@@ -229,7 +229,7 @@ void OpenFilterMenu(AppState& s, uint32_t sheet, uint32_t field, ImVec2 pos, uin
   const auto& tbl = *s.snap->wb.styles;
   size_t nums = 0, texts = 0, dates = 0;
   std::set<uint32_t> fills, fonts;
-  for (uint32_t r = rg.r0 + 1; r <= rg.r1 && r - rg.r0 < 100000; ++r) {
+  for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
     if (!others.Passes(r, static_cast<int>(field))) continue;
     const model::Style& st = tbl.Get(sh->GetStyle(r, col));
     fills.insert((st.fill_color >> 24) ? st.fill_color : 0u);
@@ -268,7 +268,7 @@ void OpenFilterMenu(AppState& s, uint32_t sheet, uint32_t field, ImVec2 pos, uin
   if (!sh->cond_formats->empty()) {
     engine::CondFormatEval ev(s.snap->wb, sheet);
     std::set<int> seen;
-    for (uint32_t r = rg.r0 + 1; r <= rg.r1 && r - rg.r0 < 100000; ++r) {
+    for (uint32_t r = rg.r0 + 1; r <= rg.r1; ++r) {
       if (!others.Passes(r, static_cast<int>(field))) continue;
       engine::CfVisual v;
       seen.insert(ev.Eval(r, col, &v) && v.icon >= 0 ? (int{v.icon_style} << 8) | v.icon : -1);
@@ -1347,8 +1347,7 @@ void RegisterRuleCommands(AppState& s) {
       // blank rows above the data are no part of the list around them, as blank rows under it aren't: 1:1 over B2:E6
       // filters nothing, where 4:4 between B2:E3 and B5:E6 filters B4:E6 (Excel 16, measured by keys 2026-12-19,
       // key_diff seed 16901: the region around column A of the last row, without the row that cell adds above it)
-      // (right after a row is inserted by keys Excel filters such a row until UsedRange is read: kept on purpose, see
-      // docs/excel-parity-backlog.md; key cases 3979, 3987)
+      // (right after a row is inserted by keys Excel filters such a row until UsedRange is read: kept on purpose; key cases 3979, 3987)
       if (r_rows && SelRect(s).r1 < used.r0) {
         s.ShowError("YCGrid", TR("This can't be applied to the selected range. Select a single cell in a range and try again."));
         return;
@@ -1520,7 +1519,8 @@ void RegisterRuleCommands(AppState& s) {
               const double x = v.AsDouble();
               lo = n ? std::min(lo, x) : x;
               hi = n ? std::max(hi, x) : x;
-              return ++n < 100000;
+              ++n;
+              return true;
             });
           }
           if (n) {

@@ -63,7 +63,8 @@ def lacks_license_line(rel: str, lines: list[str]) -> bool:
 
 
 def tracked_files(root: str = ROOT) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
+    # new files not added to git yet too: a generated table without its mark passed here and failed the pull request (#201)
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root, capture_output=True, check=True).stdout
     return [f for f in out.decode("utf-8").split("\0") if f]
 
 

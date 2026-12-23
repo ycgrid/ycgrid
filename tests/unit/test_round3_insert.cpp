@@ -8,6 +8,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_helpers.h"
+
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -289,4 +292,37 @@ TEST_CASE("insert: angles, arrows, ribbons, scrolls and sun have their handles")
   std::vector<double> cur;
   eng::AutoShapeDragHandle(45, 0, 100, 100, {30, 50}, &cur);
   CHECK(std::abs(cur[0] - 0.3) < 1e-9);
+}
+
+TEST_CASE("A sparkline over twenty thousand cells is drawn, thinned to its highs and lows (feature walk f37-12)") {
+  // past 10,000 points the cell stayed empty
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t n = 20000;
+  std::vector<yc::core::Value> v;
+  for (uint32_t i = 0; i < n; ++i) v.push_back(yc::core::Value::Number(std::sin(i / 500.0)));
+  v[7777] = yc::core::Value::Number(5);
+  v[12345] = yc::core::Value::Number(-7);
+  t.d.SetValues(sh, yc::core::Rect{0, 0, n - 1, 0}, v);
+  yc::model::SparklineGroup g;
+  yc::model::Sparkline it;
+  it.src_sheet = sh;
+  it.src = yc::core::Rect{0, 0, n - 1, 0};
+  std::vector<double> x;
+  std::vector<double> vals = yc::engine::SparklineValues(t.d.wb(), g, it, &x);
+  REQUIRE(vals.size() == n);
+  yc::engine::ThinSparkline(&vals, &x);
+  CHECK(vals.size() <= 4002);
+  REQUIRE(x.size() == vals.size());
+  CHECK(*std::max_element(vals.begin(), vals.end()) == 5);
+  CHECK(*std::min_element(vals.begin(), vals.end()) == -7);
+  CHECK(vals.front() == std::sin(0.0));
+  CHECK(vals.back() == std::sin((n - 1) / 500.0));
+  CHECK(std::is_sorted(x.begin(), x.end()));
+  CHECK(std::abs(x[static_cast<size_t>(std::max_element(vals.begin(), vals.end()) - vals.begin())] - 7777.5 / n) < 1e-9);
+  // few points stay as they are
+  std::vector<double> few{1, 2, 3}, fx;
+  yc::engine::ThinSparkline(&few, &fx);
+  CHECK(few.size() == 3);
+  CHECK(fx.empty());
 }

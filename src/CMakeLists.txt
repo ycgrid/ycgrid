@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# engine-side libraries (no ImGui dependency; dependency direction core <- model <- formula <- engine, PLAN §16)
+# engine-side libraries (no ImGui dependency; dependency direction core <- model <- formula <- engine)
 
 add_library(yc_core STATIC
   core/int128.cpp
@@ -10,6 +10,7 @@ add_library(yc_core STATIC
   core/parallel.cpp
   core/paths.cpp
   core/py_source.cpp
+  core/stack.cpp
 )
 target_include_directories(yc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
@@ -36,6 +37,7 @@ yc_target_defaults(yc_model)
 add_library(yc_formula STATIC
   formula/parser.cpp
   formula/collate.cpp
+  formula/range_cache.cpp
   formula/eval.cpp
   formula/functions.cpp
   formula/func_help.cpp
@@ -94,6 +96,7 @@ add_library(yc_engine STATIC
   engine/document_pivot.cpp
   engine/document_rules.cpp
   engine/document_names.cpp
+  engine/result_format.cpp
   engine/document_trace.cpp
   engine/error_check.cpp
   engine/navigate.cpp

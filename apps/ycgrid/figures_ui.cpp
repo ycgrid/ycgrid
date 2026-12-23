@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// figures_ui.cpp - [YC] yc.plot: fast plot windows from any Python script (ROADMAP phase 4)
+// figures_ui.cpp - [YC] yc.plot: fast plot windows from any Python script
 //
 // A figure is a dockable window with one or more plots (subplots). Items (lines, scatter, bars, histograms, candles,
 // heatmaps, shaded areas, lines across the plot, text) hold their data as plain double arrays sent through the

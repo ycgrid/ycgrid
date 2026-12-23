@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 
@@ -1777,7 +1778,7 @@ void DrawSparklineGdi(Gdi& g, double x0, double y0, double x1, double y1, const 
 }  // namespace
 
 // ---------------------------------------------------------------------------
-std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const Rect* selection, bool ignore_area) {
+std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const std::vector<Rect>& selection, bool ignore_area) {
   std::vector<PrintSheetJob> jobs;
   for (uint32_t id : sheets) {
     const model::Sheet* sh = snap.Sheet(id);
@@ -1786,9 +1787,12 @@ std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const st
     j.sheet = id;
     j.ps = *sh->page_setup;
     if (ignore_area) j.ps.has_area = false;
-    if (selection) {
+    if (!selection.empty()) {
+      // each area on pages of its own, and nothing of the sheet's print area with them (Excel 16, measured through
+      // ExportAsFixedFormat: A1:B2,D4:E5 is two pages, G7:H8 one on a sheet with a print area of two; feature walk f37-14)
       j.ps.has_area = true;
-      j.ps.area = *selection;
+      j.ps.area = selection[0];
+      j.ps.more_areas.assign(selection.begin() + 1, selection.end());
     }
     if (sh->chart_sheet) {  // a chart sheet: one page, its chart fills the margins
       j.ps.has_area = true;
@@ -2248,12 +2252,13 @@ void PaintPage(HDC dc, double device_px_per_inch, const engine::Snapshot& snap, 
         const Slot* rs = FindSlot(rows, it.r);
         const Slot* cs = FindSlot(cols, it.c);
         const model::Sheet* src = snap.wb.SheetById(it.src_sheet);
-        if (!src || it.src.Count() > 10000) continue;
+        if (!src) continue;
         if (all ? !rs || !cs || merge_at(it.r, it.c) : it.r != r || it.c != c) continue;
         double lo = NAN, hi = NAN;
         engine::SparklineAxis(snap.wb, sg, &lo, &hi);
         std::vector<double> xfrac;
-        const std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        std::vector<double> vals = engine::SparklineValues(snap.wb, sg, it, &xfrac);
+        engine::ThinSparkline(&vals, &xfrac);
         if (all) DrawSparklineGdi(g, cs->pos, rs->pos, cs->pos + cs->size, rs->pos + rs->size, sg, vals, sc, lo, hi, &xfrac);
         else DrawSparklineGdi(g, x0, y0, x1, y1, sg, vals, sc, lo, hi, &xfrac);
       }
@@ -2722,7 +2727,47 @@ bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* 
   return ok;
 }
 
-bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err) {
+namespace {
+// the output file can be written, and with `replace` it is gone. Microsoft Print to PDF waits without end for a file that
+// another program holds (the PDF of a moment ago, still open in a reader), and every later print waited behind it
+bool FreeOutput(const std::wstring& path, bool replace) {
+  std::error_code ec;
+  if (replace) std::filesystem::remove(path, ec);
+  const HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  const bool made = ::GetLastError() != ERROR_ALREADY_EXISTS;
+  ::CloseHandle(h);
+  if (made) std::filesystem::remove(path, ec);
+  return made || !replace;
+}
+}  // namespace
+
+bool RunPrint(const PrintPlan& plan, std::string* err, const std::function<bool()>& stop) {
+  static std::mutex one;  // two prints to one file follow each other
+  std::lock_guard<std::mutex> lk(one);
+  std::error_code ec;
+  auto print = [&] {
+    if (!plan.rq.output.empty() && !FreeOutput(plan.rq.output, plan.replace)) {
+      *err = TR("The file can't be written. It may be open in another program: ") + ToUtf8(plan.rq.output);
+      return false;
+    }
+    if (plan.blank) return PrintBlankPage(plan.rq, plan.info, err);
+    return PrintJobs(*plan.snap, plan.jobs, plan.rq, plan.info, err, stop);
+  };
+  // Microsoft Print to PDF now and then leaves a file of 0 bytes (one of some hundred, several programs printing at
+  // once), and the export said it was saved: printed once more, and an error when that is empty too
+  auto empty = [&] { return !plan.rq.output.empty() && std::filesystem::file_size(plan.rq.output, ec) == 0 && !ec; };
+  bool ok = print();
+  if (empty() && !(stop && stop())) ok = print();
+  if (ok && empty()) {
+    ok = false;
+    *err = "Printing failed.";
+  }
+  return ok;
+}
+
+bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& base_info, std::string* err,
+               const std::function<bool()>& stop) {
   if (jobs.empty()) {
     *err = "There's nothing to print.";
     return false;
@@ -2796,6 +2841,11 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
           ::ResetDCW(dc, dm);
         }
         current_job = it.job;
+        if (stop && stop()) {
+          ok = false;
+          *err = "Printing was stopped.";
+          break;
+        }
         if (::StartPage(dc) <= 0) {
           ok = false;
           *err = "Printing failed.";
@@ -2814,8 +2864,12 @@ bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& j
       }
     }
   }
-  if (ok) ::EndDoc(dc);
-  else ::AbortDoc(dc);
+  if (!ok) {
+    ::AbortDoc(dc);
+  } else if (::EndDoc(dc) <= 0) {
+    ok = false;
+    *err = "Printing failed.";
+  }
   ::DeleteDC(dc);
   return ok;
 }

@@ -128,14 +128,12 @@ void SelectDifferences(AppState& s, bool rows) {
       }
       std::vector<Rect> part = engine::DifferenceCells(*sh, w, view.sel.act_r, view.sel.act_c, rows);
       areas.insert(areas.end(), part.begin(), part.end());
-      if (areas.size() > 10000) break;
     }
   }
   if (areas.empty()) {
     s.ShowMessage("YCGrid", TR("No cells were found."));
     return;
   }
-  if (areas.size() > 10000) areas.resize(10000);
   // the active cell is the first cell found, top to bottom (Excel 16, measured)
   render::SetAreasActiveFirst(view.sel, areas);
   render::EnsureVisible(*sh, view, view.sel.act_r, view.sel.act_c);
@@ -173,10 +171,10 @@ void NextPane(AppState& s, bool back) {
 // columns, one line per row (Excel's Range.Justify)
 void Justify(AppState& s, uint32_t sheet, Rect a) {
   const model::Sheet* sh = s.snap ? s.snap->Sheet(sheet) : nullptr;
-  if (!sh || !s.engine) return;
-  if (sh->has_used) a.r1 = std::min(a.r1, std::max(a.r0, sh->used.r1));
+  if (!sh || !s.engine || !sh->has_used) return;  // (an empty sheet: a whole column's end marker looped for ever)
+  a.r1 = std::min(a.r1, std::max(a.r0, sh->used.r1));
   std::vector<std::string> words;
-  for (uint32_t r = a.r0; r <= a.r1 && r - a.r0 < 10000; ++r) {
+  for (uint32_t r = a.r0; r <= a.r1; ++r) {
     const core::Value& v = sh->GetValue(r, a.c0);
     if (sh->GetFormula(r, a.c0) || v.IsNumeric()) {
       s.ShowError("YCGrid", TR("Cannot justify: the cells hold numbers or formulas."));
@@ -206,10 +204,10 @@ void Justify(AppState& s, uint32_t sheet, Rect a) {
   const uint32_t r0 = a.r0, c0 = a.c0;
   auto run = [&s, sheet, r0, c0, rows, lines]() {
     s.engine->PostUser(TR("Justify"), [=](Document& d) {
-      for (uint32_t i = 0; i < std::max<uint32_t>(rows, static_cast<uint32_t>(lines.size())); ++i) {
-        if (i < lines.size()) d.SetInput(sheet, r0 + i, c0, lines[i]);
-        else d.ClearContents(sheet, Rect::Cell(r0 + i, c0));
-      }
+      // (the rows left over cleared at once: a cell at a time, Justify over a whole column took 20 s, request_fuzz seed 174)
+      const uint32_t n = static_cast<uint32_t>(lines.size());
+      for (uint32_t i = 0; i < n; ++i) d.SetInput(sheet, r0 + i, c0, lines[i]);
+      if (rows > n) d.ClearContents(sheet, Rect{r0 + n, c0, r0 + rows - 1, c0});
     });
   };
   if (rows > 1 && lines.size() > rows) AskYesNo(s, "YCGrid", TR("Text will extend below selected range."), run);

@@ -1689,3 +1689,71 @@ TEST_CASE("A formula of a table reference takes the format of the cell it names,
   CHECK(t.d.InferredFormat(sh, 1, 5, "Table1[@Qty]") == "0.00%");
   CHECK(t.d.InferredFormat(sh, 1, 5, "B2") == "0.00%");
 }
+
+TEST_CASE("A formula typed under a table whose data rows were all deleted is its first data row (key_diff seed 18101)") {
+  // Excel 16 (measured by keys): Table1 over A1:D6, its rows 2:6 deleted (Shift+Space, Ctrl+-), =a1&b1&c1 typed in D2,
+  // the empty row left: then 7 typed in B3 grows the table to A1:D3 and D3 takes =A2&B2&C2. D2 was made the totals row,
+  // and the table never grew again
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* heads[] = {"Name", "Qty", "Price", "Total"};
+  for (int c = 0; c < 4; ++c) t.Set((std::string(1, static_cast<char>('A' + c)) + "1").c_str(), heads[c]);
+  for (int r = 2; r <= 6; ++r) t.Set(("B" + std::to_string(r)).c_str(), std::to_string(r));
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:D6"), true, "TableStyleMedium2");
+  REQUIRE(id != 0);
+  for (int i = 0; i < 5; ++i) REQUIRE(t.d.TableDeleteRow(sh, id, 0));
+  REQUIRE(t.d.S(sh)->tables->front().range == yctest::Doc::Range("A1:D1"));
+  auto type = [&](const char* cell, const char* text) {
+    t.d.defer_table_growth = true;
+    t.d.Begin("Typing");
+    const Rect r = yctest::Doc::Range(cell);
+    REQUIRE(t.d.SetInput(sh, r.r0, r.c0, text));
+    t.d.Commit();
+    t.d.GrowDeferredTables();
+    t.d.defer_table_growth = false;
+    t.d.Recalc();
+  };
+  type("D2", "=a1&b1&c1");
+  const yc::model::Table& tb = t.d.S(sh)->tables->front();
+  CHECK_FALSE(tb.totals);
+  CHECK(tb.range == yctest::Doc::Range("A1:D2"));
+  type("B3", "7");
+  const yc::model::Table& grown = t.d.S(sh)->tables->front();
+  CHECK_FALSE(grown.totals);
+  CHECK(grown.range == yctest::Doc::Range("A1:D3"));
+  CHECK(t.F("D3") == "=A2&B2&C2");
+}
+
+TEST_CASE("A table over a filtered list starts on its header row and holds all of it (macro_diff seed 809)") {
+  // Excel 16, 32 layouts measured 2026-12-22 through ListObjects.Add, with a criterion and without: refused otherwise
+  struct Case {
+    const char* range;
+    bool made;
+  };
+  for (const Case& c : {Case{"A1:E6", false}, Case{"A1:E7", false}, Case{"A1:E8", false}, Case{"A1:E3", false}, Case{"A2:E3", false}, Case{"A2:E6", false},
+                        Case{"A2:E7", true}, Case{"A2:E8", true}}) {
+    for (const bool headers : {false, true}) {
+      yctest::Doc t;
+      const uint32_t sh = t.sheet();
+      for (int col = 0; col < 5; ++col) {
+        for (int r = 2; r <= 7; ++r) t.Set((std::string(1, static_cast<char>('A' + col)) + std::to_string(r)).c_str(), r == 2 ? "h" + std::to_string(col) : std::to_string(r * col));
+      }
+      t.Set("A1", "t");
+      t.d.SetAutoFilter(sh, yctest::Doc::Range("A2:E7"));
+      std::string err;
+      INFO(c.range << " " << headers);
+      CHECK((t.d.AddTable(sh, yctest::Doc::Range(c.range), headers, "", &err) != 0) == c.made);
+      CHECK(t.d.S(sh)->tables->size() == (c.made ? 1u : 0u));
+    }
+  }
+}
+
+TEST_CASE("A filter's list goes down beside a merged cell that holds something (macro_diff seed 809)") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (int r = 1; r <= 6; ++r) t.Set(("A" + std::to_string(r)).c_str(), std::to_string(r)), t.Set(("B" + std::to_string(r)).c_str(), "x"), t.Set(("C" + std::to_string(r)).c_str(), "y");
+  t.d.Merge(sh, yctest::Doc::Range("C6:D9"));
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), yctest::Doc::Range("A1:A6")) == yctest::Doc::Range("A1:A9"));
+  t.Set("C6", "");
+  CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), yctest::Doc::Range("A1:A6")) == yctest::Doc::Range("A1:A6"));
+}

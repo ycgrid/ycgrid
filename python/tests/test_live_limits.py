@@ -1,0 +1,387 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Commands over more cells than a cap once allowed, as a person runs them: each did nothing past it, without a word (feature
+walk f37, 2026-12-22). Every test fails without its fix.
+
+Run: python -m unittest tests.test_live_limits (with the bundled Python).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import yc  # noqa: E402
+
+EXE = os.environ.get("YCGRID_EXE") or os.path.join(os.path.dirname(__file__), "..", "..", "dist_release", "ycgrid.exe")
+
+
+class LimitsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        cls.conn = yc.connect(target=cls.proc.pid)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(10)
+
+    def setUp(self):
+        from yc import excel
+
+        self.ws = excel.Worksheets.Add()
+        self.ws.Activate()
+
+    def command(self, name):
+        from yc import ui
+
+        ui.command(name)
+        self.conn.request("ui.input", {"script": "w:6", "timeout_ms": 60000}, timeout=80)
+        time.sleep(0.2)
+
+    def test_decrease_indent_takes_back_a_whole_column_and_rows(self):
+        for where, cell in (("A:A", "A9"), ("20:119", "C30")):
+            self.ws.Range(where).Select()
+            self.command("IndentIncrease")
+            self.assertEqual(self.ws.Range(cell).IndentLevel, 1, where)
+            self.command("IndentDecrease")
+            self.assertEqual(self.ws.Range(cell).IndentLevel, 0, where)
+        # cells of which one isn't indented stay as they are, as in Excel
+        self.ws.Range("B:B").Select()
+        self.command("IndentIncrease")
+        self.ws.Range("B:C").Select()
+        self.command("IndentDecrease")
+        self.assertEqual(self.ws.Range("B9").IndentLevel, 1)
+
+    def test_a_format_of_a_million_rows_of_25_columns(self):
+        self.ws.Range("B2:Z1000001").Select()
+        self.command("Bold")
+        self.assertTrue(self.ws.Range("C500").Font.Bold)
+        self.assertTrue(self.ws.Range("Z1000001").Font.Bold)
+        self.assertFalse(self.ws.Range("B1000002").Font.Bold)
+        self.ws.Range("B2:Z1000001").NumberFormat = "0.00"
+        self.assertEqual(self.ws.Range("C500").NumberFormat, "0.00")
+        self.ws.Cells.Clear()
+
+
+class FilteredListTest(unittest.TestCase):
+    """The rows a filter shows, copied, written and added up as people and macros do it (feature walk f37-21, f37-22)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        cls.conn = yc.connect(target=cls.proc.pid)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(10)
+
+    def setUp(self):
+        from yc import excel
+
+        self.excel = excel
+        self.ws = excel.Worksheets.Add()
+        self.ws.Activate()
+
+    def keys(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 20000}, timeout=30)
+        time.sleep(0.2)
+
+    def rules(self, col, rows):
+        out = []
+        for r in rows:
+            cell = self.ws.Range(f"{col}{r}")
+            try:
+                dv = cell.Validation.Type
+            except yc.YcError:
+                dv = None
+            out.append((dv, cell.FormatConditions.Count))
+        return out
+
+    def test_every_row_of_a_filtered_copy_keeps_its_rules(self):
+        # Excel 16 (measured 2026-12-22 through Range.Copy): each row has them; Ctrl+C, Ctrl+V left them on the first run
+        e = self.excel
+        ws = self.ws
+        ws.Range("A1:B9").Value = [["n", "q"]] + [[i, i % 3] for i in range(8)]
+        ws.Range("B2:B9").FormatConditions.Add(e.xlCellValue, e.xlGreater, "=1").Interior.Color = 255
+        ws.Range("B2:B9").Validation.Add(e.xlValidateWholeNumber, e.xlValidAlertStop, e.xlBetween, "0", "5")
+        ws.Range("A1").AutoFilter(2, "<>1")
+        ws.Range("A1:B9").Select()
+        self.keys("w:3|k:c-C|w:3|g:H1|k:c-V|w:8")
+        self.assertEqual([ws.Range(f"H{r}").Value for r in range(1, 8)], ["n", 0, 2, 3, 5, 6, None])
+        want = [(None, 0)] + [(1, 1)] * 5 + [(None, 0)]
+        self.assertEqual(self.rules("I", range(1, 8)), want)
+        ws.Range("A1:B9").Copy(ws.Range("L1"))
+        self.assertEqual(self.rules("M", range(1, 8)), want)
+
+    def test_visible_cells_of_a_long_list_in_a_moment(self):
+        # a request an area: 15 s for a copy of 2,900 runs of rows, 3 s for a value, and Sum had too many arguments
+        e = self.excel
+        ws = self.ws
+        n = 20000
+        ws.Range("A1:C1").Value = [["k", "v", "f"]]
+        ws.Range(f"A2:B{n + 1}").Value = [[i, i % 7] for i in range(n)]
+        ws.Range(f"C2:C{n + 1}").Formula = "=A2*2"
+        ws.Range("A1").AutoFilter(2, "<3")
+        shown = [i for i in range(n) if i % 7 < 3]
+        visible = ws.Range(f"A2:C{n + 1}").SpecialCells(e.xlCellTypeVisible)
+        t = time.time()
+        visible.Copy(ws.Range("H2"))
+        self.assertEqual(ws.Range("H2:J4").Value, [[0, 0, 0], [1, 1, 2], [2, 2, 4]])
+        last = len(shown) + 1
+        self.assertEqual(ws.Range(f"H{last}").Value, shown[-1])
+        self.assertEqual(ws.Range(f"J{last}").Value, shown[-1] * 2)
+        self.assertFalse(ws.Range("J5").HasFormula)  # several areas: their values, as in Excel
+        self.assertIsNone(ws.Range(f"H{last + 1}").Value)
+        cells = ws.Range(f"A2:A{n + 1}").SpecialCells(e.xlCellTypeVisible)
+        self.assertEqual(e.Application.WorksheetFunction.Sum(cells), sum(shown))
+        self.assertEqual(e.Intersect(visible, ws.Range("B:B")).Count, len(shown))
+        self.assertEqual(e.Union(cells, ws.Range("E1")).Count, len(shown) + 1)
+        ws.Range(f"B2:B{n + 1}").SpecialCells(e.xlCellTypeVisible).Formula = "=A2+1"
+        self.assertEqual(ws.Range("B9").Formula, "=A9+1")
+        self.assertEqual(ws.Range("B5").Value, 3)  # hidden: kept
+        cells.Value = 5
+        self.assertEqual((ws.Range("A9").Value, ws.Range("A5").Value), (5, 3))
+        self.assertLess(time.time() - t, 15)
+
+    def test_a_report_without_fields_holds_its_place(self):
+        # Excel 16 (measured 2026-12-22): 18 rows of 3 columns, whose cells and rows can't be changed
+        e = self.excel
+        ws = self.ws
+        ws.Range("A1:B3").Value = [["n", "q"], ["a", 1], ["b", 2]]
+        pt = e.ActiveWorkbook.PivotCaches().Create(1, f"'{ws.Name}'!R1C1:R3C2").CreatePivotTable(ws.Range("E3"), "Empty1")
+        self.assertEqual((pt.TableRange1.Address(), pt.TableRange2.Address()), ("$E$3:$G$20", "$E$3:$G$20"))
+        with self.assertRaises(yc.YcError):
+            ws.Range("F5").Value = 5
+        ws.Range("K5").Value = 5
+        pt.TableRange2.Clear()
+        self.assertEqual(ws.PivotTables().Count, 0)
+
+    def test_a_union_is_one_argument(self):
+        self.ws.Range("A1:A5").Value = [[4], [9], [100], [100], [7]]
+        f = self.excel.Application.WorksheetFunction
+        r = self.ws.Range("A1:A2,A5")
+        self.assertEqual((f.Large(r, 1), f.Small(r, 2), f.Sum(r, 1), f.Rank(7, r)), (9, 7, 21, 2))
+
+    def test_long_formulas(self):
+        # Excel 16 (measured 2026-12-22): 8,192 characters go in and 8,194 are refused; 1,500 terms ended YCGrid
+        e = self.excel
+        ws = self.ws
+        ws.Range("A1").Formula = "=1" + "+1" * 4095
+        self.assertEqual(ws.Range("A1").Value, 4096)
+        with self.assertRaises(yc.YcError):
+            ws.Range("A2").Formula = "=1" + "+1" * 4096
+        self.assertIsNone(ws.Range("A2").Value)
+        with self.assertRaises(yc.YcError):
+            e.Application.Evaluate("1" + "+1" * 100000)
+        n = 80000
+        ws.Range(f"C1:C{n}").Value = [[i % 2] for i in range(n)]
+        ws.Range("C1").Value = "n"
+        ws.Range("C1").AutoFilter(1, "1")
+        ones = ws.Range(f"C2:C{n}").SpecialCells(e.xlCellTypeVisible)
+        self.assertEqual(ones.Areas.Count, n // 2)
+        self.assertEqual(e.Application.WorksheetFunction.Sum(ones), n // 2)
+
+
+class LongListTest(unittest.TestCase):
+    """What a person does to a list longer than the caps YCGrid's UI had: 10,000 areas, 100,000 rows, a million cells."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = yc.launch(hidden=True, exe=EXE, lang="en")
+        cls.conn = yc.connect(target=cls.proc.pid)
+        from yc import excel, ui
+
+        cls.excel, cls.ui = excel, ui
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.kill()
+
+    def setUp(self):
+        self.ws = self.excel.Worksheets.Add()
+
+    def keys(self, script):
+        self.conn.request("ui.input", {"script": script, "timeout_ms": 60000}, timeout=70)
+
+    def click(self, label):
+        rect = next(i["rect"] for i in self.ui.items() if i.get("label", "").split("##")[0] == label)
+        x, y = int((rect[0] + rect[2]) / 2), int((rect[1] + rect[3]) / 2)
+        self.keys(f"m:{x},{y}|w:2|c:{x},{y}|w:6")
+
+    def test_every_blank_of_a_long_list_is_filled(self):
+        ws, n = self.ws, 60000
+        ws.Range(f"A1:A{n}").Value = [[i if i % 3 else None] for i in range(n)]
+        ws.Range(f"A1:A{n}").Select()
+        self.keys("w:3|k:F5|w:6|k:a-S|w:6|k:K|w:3|k:Enter|w:6")
+        self.assertEqual(self.excel.Application.Selection.Areas.Count, n // 3)
+        self.keys("t:x|k:c-Enter|w:5")
+        self.assertEqual(self.excel.Application.WorksheetFunction.CountIf(ws.Range("A:A"), "x"), n // 3)
+        self.keys("k:c-Z|w:5")
+        self.assertEqual(self.excel.Application.WorksheetFunction.CountIf(ws.Range("A:A"), "x"), 0)
+
+    def test_a_request_without_what_it_needs_is_an_error(self):
+        """What an older yc or a script speaking the protocol may send (scripts/request_fuzz.py sends every request so)."""
+        sheet = self.ws._id
+        for method, params in (("range.get", {}), ("range.precedents", {"rect": [0, 0, 0, 0]}), ("ui.copy", {}), ("range.subtotal", {}),
+                               ("view.set", {"active": [1]}), ("view.set", {"ensure_visible": "x"}),
+                               ("cf.set", {"id": 1, "sheet": 999, "props": {}})):
+            with self.assertRaises(yc.YcError, msg=method):
+                self.conn.request(method, {"sheet": sheet, **params})
+        # bytes where a text goes, as the protocol can carry them: still readable afterwards
+        self.conn.request("range.set", {"sheet": sheet, "rect": [0, 0, 0, 0], "values": [[b"\xff\xfeab"]]})
+        self.assertEqual(self.ws.Range("A1").Value, "\ufffd\ufffdab")
+        self.assertEqual(self.ui.state()["pid"], self.proc.pid)
+
+    def test_a_whole_empty_column_is_justified_at_once(self):
+        start = time.perf_counter()
+        self.ws.Range("A:A").Justify()
+        self.assertLess(time.perf_counter() - start, 3)
+
+    def test_the_smallest_font_at_the_smallest_zoom_draws(self):
+        self.ws.Activate()
+        self.ws.Range("A1:C5").Value = "x"
+        self.ws.Range("A1:C5").Font.Size = 2
+        before = self.ui.state()["imgui_asserts"]
+        self.excel.ActiveWindow.Zoom = 10
+        self.keys("w:5")
+        self.excel.ActiveWindow.Zoom = 100
+        self.assertEqual(self.ui.state()["imgui_asserts"], before)
+
+    def test_a_name_among_thousands_is_found_by_itself(self):
+        names = self.excel.ActiveWorkbook.Names
+        sheet = self.ws.Name
+        for i in range(2000):
+            names.Add(f"px_{i}", f"='{sheet}'!$A${i + 1}")
+        names.Add(f"'{sheet}'!px_7", f"='{sheet}'!$B$7")
+        start = time.perf_counter()
+        for i in range(300):
+            self.assertEqual(names(f"PX_{i + 100}").RefersTo.split("!")[1], f"$A${i + 101}")
+        self.assertLess(time.perf_counter() - start, 3)
+        self.assertEqual(names("px_7").RefersTo.split("!")[1], "$B$7")  # the active sheet's own first
+        self.assertEqual(self.ws.Names("px_7").RefersTo.split("!")[1], "$B$7")
+        self.assertNotIn("px_9999", names)
+
+    def test_convert_to_number_changes_every_row(self):
+        ws, n = self.ws, 150000
+        ws.Range(f"M1:M{n}").Value = [["'" + str(i)] for i in range(n)]
+        ws.Range(f"M1:M{n}").Select()
+        self.keys("w:20")
+        self.click("Error Options")
+        self.click("Convert to Number")
+        self.assertEqual((ws.Range("M2").Value, ws.Range(f"M{n}").Value), (1, n - 1))
+
+    def test_merging_whole_columns_asks_first(self):
+        self.ws.Range("A1:B3").Value = [[1, 2], [3, 4], [5, 6]]
+        self.ws.Range("A:B").Select()
+        self.keys("w:3")
+        self.conn.request("ui.command", {"id": "MergeCenter"})
+        self.keys("w:5")
+        self.assertIn("only keeps the upper-left value", self.conn.request("ui.state", {})["dialog_text"])
+        self.keys("k:Escape|w:3")
+        self.assertEqual(self.ws.Range("B3").Value, 6)
+
+    def test_autofit_of_many_rows(self):
+        ws, n = self.ws, 150000
+        ws.Range(f"A1:B{n}").Value = [["x", i % 2] for i in range(n)]
+        ws.Range(f"A{n}").Value = "a text wider than the column it is in"
+        ws.Range(f"A1:A{n}").RowHeight = 40
+        ws.Range(f"A1:A{n}").EntireRow.AutoFit()
+        self.assertEqual((ws.Range("A1").RowHeight, ws.Range(f"A{n}").RowHeight), (15, 15))
+        ws.Columns("A").AutoFit()
+        self.assertGreater(ws.Columns("A").ColumnWidth, 25)
+        ws.Range(f"A1:A{n}").RowHeight = 40
+        ws.Range("A1:B20000").AutoFilter(2, "1")
+        t = time.time()
+        ws.Range("A2:A20000").SpecialCells(self.excel.xlCellTypeVisible).EntireRow.AutoFit()
+        self.assertLess(time.time() - t, 10)  # 10,000 areas: 83 s, a frame each
+        self.assertEqual((ws.Range("A2").RowHeight, ws.Range(f"A{n}").RowHeight), (15, 39.75))
+
+    def test_a_copy_of_a_long_list_is_written_beside_the_screen(self):
+        # Save As to .csv and .xlsx wrote a million rows in the frame, the window standing still for 2.5 s and 4.5 s
+        ws, n = self.ws, 400000
+        ws.Range(f"A1:D{n}").Formula = "=ROW()*1.5"
+        ws.Range(f"A1:D{n}").Value = ws.Range(f"A1:D{n}").Value
+        folder = tempfile.mkdtemp()
+        try:
+            for name in ("copy.csv", "copy.xlsx"):
+                path = os.path.join(folder, name)
+                self.conn.request("ui.answer_file_dialogs", {"paths": [path]})
+                self.keys("w:30")
+                t = time.time()
+                self.keys("k:F12|w:2")
+                longest, end = time.time() - t, time.time() + 60
+                while time.time() < end:
+                    t = time.time()
+                    st = self.conn.request("ui.state", {})
+                    longest = max(longest, time.time() - t)
+                    if "Saved" in st["status"]:
+                        break
+                    if st.get("dialog_text"):
+                        self.keys("k:Enter|w:2")  # what the copy leaves out: go on
+                    time.sleep(0.02)
+                self.assertIn("Saved", self.conn.request("ui.state", {})["status"])
+                self.assertGreater(os.path.getsize(path), 1000000)
+                self.assertLess(longest, 0.5, name)
+                self.conn.request("ui.command", {"id": "Copy"})  # its own words on the status bar
+                self.keys("k:Escape|w:5")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_charts_of_a_long_list_keep_the_frame_rate(self):
+        # five series of 300,000 points took 0.5 s a frame, Recommended Charts 5 s to open, a treemap never ended
+        ws, n = self.ws, 200000
+        ws.Range("A1:D1").Value = [["a", "b", "c", "d"]]
+        ws.Range(f"A2:D{n}").Formula = "=MOD(ROW()*7919,1000)/10+COLUMN()"
+        ws.Range(f"A2:D{n}").Value = ws.Range(f"A2:D{n}").Value
+        for chart in ("Column", "Line", "Area", "Scatter", "Bubble", "Treemap", "Waterfall"):
+            ws.Range(f"A1:A{n}" if chart in ("Treemap", "Waterfall") else f"A1:D{n}").Select()
+            self.conn.request("ui.command", {"id": "InsertChart" + chart})
+            self.keys("w:4")
+            t = time.time()
+            self.keys("w:20")
+            self.assertLess(time.time() - t, 20 * 0.12, chart)
+            self.keys("k:c-Z|w:4")
+        ws.Range(f"A2:A{n}").Formula = '="k"&MOD(ROW(),9)'  # two columns of categories: their levels
+        ws.Range(f"B2:B{n}").Formula = '="s"&ROW()'
+        ws.Range(f"A1:D{n}").Select()
+        self.conn.request("ui.command", {"id": "InsertChartColumn"})
+        self.keys("w:4")
+        t = time.time()
+        self.keys("w:20")
+        self.assertLess(time.time() - t, 20 * 0.12, "two levels of categories")
+        self.keys("k:c-Z|w:4")
+        ws.Range("B5").Select()
+        t = time.time()
+        self.conn.request("ui.command", {"id": "RecommendedCharts"})
+        self.keys("w:4|k:Escape|w:3")
+        self.assertLess(time.time() - t, 3)
+
+    def test_a_rolling_formula_down_a_long_list_keeps_the_frame_rate(self):
+        # the green triangle of "omits adjacent cells" walked to the list's end for each cell shown, at every frame
+        ws, n = self.ws, 400000
+        ws.Range(f"D1:D{n}").Formula = "=ROW()"
+        ws.Range(f"D1:D{n}").Value = ws.Range(f"D1:D{n}").Value
+        ws.Range("F20:F1000").Formula = "=AVERAGE(D1:D20)"
+        ws.Range("A20").Select()
+        self.keys("g:A20|w:4")
+        t = time.time()
+        self.keys("w:20")
+        self.assertLess(time.time() - t, 20 * 0.05)
+
+    def test_a_request_takes_no_millisecond(self):
+        r = self.ws.Range("A1")
+        t = time.perf_counter()
+        for _ in range(2000):
+            r.NumberFormat
+        self.assertLess(time.perf_counter() - t, 1.5)  # 2.1 s when each slept a millisecond
+
+
+if __name__ == "__main__":
+    unittest.main()

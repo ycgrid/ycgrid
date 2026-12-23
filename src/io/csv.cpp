@@ -237,8 +237,9 @@ bool ExportCsv(const engine::Snapshot& snap, uint32_t sheet_id, const std::wstri
   }
   std::string out = "\xEF\xBB\xBF";
   // the used range as Excel's, not the grow-only estimate (finder f19-18: a fill over whole columns walked a million rows)
+  // nor the record of where the list ended before rows were deleted: a list cut from 400 rows to 306 had 94 empty lines
   core::Rect used{0, 0, 0, 0};
-  if (s->has_used && engine::UsedArea(*s, &used)) {
+  if (s->has_used && engine::UsedArea(*s, &used, false)) {
     for (uint32_t r = 0; r <= used.r1; ++r) {
       std::string line;
       for (uint32_t c = 0; c <= used.c1; ++c) {

@@ -90,6 +90,13 @@ TEST_CASE("Round9: an entry that starts with a sign is a formula unless it is an
   CHECK(t.d.SetInput(t.sheet(), 10, 0, "=", nullptr, yc::engine::kSrcUser));
   CHECK(t.T("A11") == "=");
   CHECK(formula::ProposeFormulaFix("=-3+") == "=-3");
+  // an = typed after the sign goes (key_diff seed 17901): +=1 is +1, =+=1 is =+1, -=2 is -2, +==1 is +1; += alone stays
+  CHECK(formula::ProposeFormulaFix("=+=1") == "=+1");
+  CHECK(formula::ProposeFormulaFix("=-=2") == "=-2");
+  CHECK(formula::ProposeFormulaFix("=+==1") == "=+1");
+  CHECK(formula::ProposeFormulaFix("=+=2*3") == "=+2*3");
+  CHECK(formula::ProposeFormulaFix("=+=A1") == "=+A1");
+  CHECK(formula::ProposeFormulaFix("=+=").empty());
   CHECK(formula::ProposeFormulaFix("=-1 2") == "=-12");
   CHECK(formula::ProposeFormulaFix("=+(1") == "=+(1)");
   CHECK(formula::ProposeFormulaFix("=+2x3") == "=+2*3");
@@ -183,5 +190,69 @@ TEST_CASE("Round9: Formula AutoCorrect proposes Excel's corrections") {
                             "=A1 B1", "=Sheet1!A1", "=A1x2", "=A1(2)", "=(2)-5", "=(1+2) 5"}) {
     INFO(typed);
     CHECK(formula::ProposeFormulaFix(typed).empty());
+  }
+}
+
+TEST_CASE("key_diff seed 17301: a lone = typed is text that F2 shows without an apostrophe") {
+  // Excel 16 (measured by keys 2026-12-21): = typed in B4 is the text =, and F2, +, F2, Left points at A4 (=+A4); YCGrid
+  // gave the editor '= as for a text that reads as a formula, and the entry stayed the text =+
+  yctest::Doc t;
+  t.Set("B4", "=");
+  CHECK(t.T("B4") == "=");
+  CHECK(t.d.GetInputText(t.sheet(), 3, 1) == "=");
+  t.Set("B5", "'=1");
+  CHECK(t.d.GetInputText(t.sheet(), 4, 1) == "'=1");  // a text that reads as a formula keeps its apostrophe
+  t.Set("B6", "'==");
+  CHECK(t.d.GetInputText(t.sheet(), 5, 1) == "'==");
+}
+
+TEST_CASE("key_diff seed 17301: an entry refused over an array of one cell keeps the array") {
+  // Excel 16 (measured by keys 2026-12-21): -A1: typed over {=A1:A2*2} in F4 says what the problem is, and Escape leaves
+  // the array; YCGrid emptied the cell before the entry was read. An entry taken still replaces it (key_diff seed 7901)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const char* bad : {"-A1:", "=A1:", "+SUM(", "=SUM(1"}) {
+    INFO(bad);
+    REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("F4"), "A1:A2*2"));
+    t.d.Recalc();
+    t.d.Begin("Enter");
+    std::string err;
+    CHECK_FALSE(t.d.SetInput(sh, 3, 5, bad, &err));
+    t.d.Commit();
+    CHECK_FALSE(err.empty());
+    const yc::model::SpillRange* sp = t.d.wb().SheetById(sh)->SpillAt(3, 5, nullptr, nullptr);
+    REQUIRE(sp);
+    CHECK(sp->cse);
+    CHECK(t.F("F4") == "=A1:A2*2");
+  }
+  REQUIRE(t.Set("F4", "7"));
+  CHECK(t.d.wb().SheetById(sh)->SpillAt(3, 5, nullptr, nullptr) == nullptr);
+  CHECK(t.N("F4") == 7);
+}
+
+TEST_CASE("key_diff seed 17901: a plus written against a number is part of it, and signs alone are text") {
+  // Excel 16, measured by keys 2026-12-21
+  yctest::Doc t;
+  const std::pair<const char*, const char*> typed[] = {
+      {"=+1", "=1"}, {"++1", "=+1"}, {"+++1", "=++1"}, {"-+1", "=-1"}, {"-++1", "=-+1"}, {"=1++1", "=1+1"},
+      {"=2*+3", "=2*3"}, {"=SUM(+1)", "=SUM(1)"}, {"=+1.5", "=1.5"}, {"=1-+1", "=1-1"}, {"+(+1)", "=+(1)"},
+      {"=+1%", "=1%"}, {"=-+1%", "=-1%"}, {"=1+(+2)*+3", "=1+(2)*3"},
+      // a plus before anything else stays
+      {"=+A1", "=+A1"}, {"=+(1)", "=+(1)"}, {"=+\"a\"", "=+\"a\""}, {"=+TRUE", "=+TRUE"}, {"++A1", "=++A1"},
+      {"+-1", "=+-1"}, {"--1", "=--1"}};
+  for (const auto& [in, want] : typed) {
+    INFO(in);
+    t.Set("C3", in);
+    CHECK(t.F("C3") == want);
+  }
+  for (const char* text : {"--", "---", "++", "+++"}) {
+    INFO(text);
+    CHECK_FALSE(formula::LooksLikeFormula(text));
+    t.Set("C4", text);
+    CHECK(t.T("C4") == text);
+  }
+  for (const char* text : {"+-", "-+", "+--", "-+-"}) {
+    INFO(text);
+    CHECK(formula::LooksLikeFormula(text));
   }
 }

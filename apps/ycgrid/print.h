@@ -8,6 +8,8 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,8 +42,8 @@ struct PrintRequest {
 
 inline constexpr wchar_t kPdfPrinter[] = L"Microsoft Print to PDF";
 
-// selection: print only that range of each sheet; ignore_area: print the used range even when a print area is set
-std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const core::Rect* selection = nullptr,
+// selection: print only those cells of each sheet, each area on pages of its own; ignore_area: print the used range even when a print area is set
+std::vector<PrintSheetJob> BuildPrintJobs(const engine::Snapshot& snap, const std::vector<uint32_t>& sheets, const std::vector<core::Rect>& selection = {},
                                           bool ignore_area = false);
 // File > Print > Print Selected Chart: one page with the chart (an empty list when it isn't there)
 std::vector<PrintSheetJob> BuildChartJob(const engine::Snapshot& snap, uint32_t sheet, int chart);
@@ -82,8 +84,22 @@ struct ImageOptions {
 // the parts one under another; rgba is RGBA, top-down. scaled_down: the picture was too large for px_per_pt
 bool RenderImage(const engine::Snapshot& snap, const std::vector<ImagePart>& parts, const ImageOptions& o, std::vector<uint8_t>* rgba, int* w, int* h,
                  bool* scaled_down = nullptr);
-bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& info, std::string* err);
+// stop: asked before each page; true gives the job up
+bool PrintJobs(const engine::Snapshot& snap, const std::vector<PrintSheetJob>& jobs, const PrintRequest& rq, const PrintInfo& info, std::string* err,
+               const std::function<bool()>& stop = {});
 // one blank page to rq's printer and output (a PDF of a sheet with nothing to print, as Excel writes one)
 bool PrintBlankPage(const PrintRequest& rq, const PrintInfo& info, std::string* err);
+
+// A print laid out on the UI thread, then drawn and sent on any other: the driver's EndDoc sleeps until Windows has
+// written the file, 2 to 6 s for one page of a PDF, and the window and its live data stood still meanwhile.
+struct PrintPlan {
+  std::shared_ptr<const engine::Snapshot> snap;
+  std::vector<PrintSheetJob> jobs;
+  PrintRequest rq;
+  PrintInfo info;
+  bool blank = false;    // nothing to print: one blank page
+  bool replace = false;  // the output file is removed first (the PDF driver doesn't overwrite reliably)
+};
+bool RunPrint(const PrintPlan& plan, std::string* err, const std::function<bool()>& stop = {});  // one at a time, in any thread
 
 }  // namespace yc::app

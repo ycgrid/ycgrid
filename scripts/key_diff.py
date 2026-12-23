@@ -10,7 +10,7 @@ Each case is a sheet set up in a state (SHEETS) and a sequence of operations (OP
 Enter, Tab or Ctrl+Enter, a formula made by pointing with the arrows). After every operation both sides record the
 formulas and values of A1:J16, the selection, the active cell, which rows and columns are hidden and the bold cells, so
 `compare` names the first operation that differs. Excel gets its keys posted to its sheet window (EXCEL7) with the
-modifiers in the shared keyboard state, as AGENTS.md describes; no operation copies, cuts or pastes, since Windows'
+modifiers in the shared keyboard state, as docs/pitfalls.md describes; no operation copies, cuts or pastes, since Windows'
 clipboard is the user's. A sequence is drawn from the seed and the case's number only, so `--only N` repeats one case
 on either side, and `--keys "op,op"` runs operations given by name over each sheet (`--sheets a,b`) instead.
 
@@ -221,16 +221,29 @@ HAND = {# Ctrl+click on a cell of the selection while a formula is typed, after 
         "type subtotal D2:D2": "'=SUBTOTAL(9,D2:D2) Enter", "type =SUM(B2:C2)": "'=SUM(B2:C2) Enter", "type =SUM(D1:D2)": "'=SUM(D1:D2) Enter",
         "type =SUM(B2:B2)": "'=SUM(B2:B2) Enter"}
 class _Ops(dict):
-    """The operations by name, and any text typed and ended with Enter as `type:<text>` (_ for a space, no comma):
-    a matrix of entries (typos Formula AutoCorrect fixes, key_diff seed 17101) needs no name of its own for each."""
+    """The operations by name, any text typed and ended with Enter as `type:<text>` (_ for a space, {c} for a comma), and any
+    keys as `keys:<token>~<token>...` (the tokens the named operations use, `'+` for typed text): a matrix of entries
+    (typos Formula AutoCorrect fixes, key_diff seed 17101) or of key sequences needs no name of its own for each."""
+
+    @staticmethod
+    def _generic(op):
+        if not isinstance(op, str) or " " in op:
+            return None
+        op = op.replace("{c}", ",")
+        if op.startswith("type:") and len(op) > 5:
+            return f"'{op[5:]} Enter"
+        if op.startswith("keys:") and len(op) > 5:
+            return " ".join(t for t in op[5:].split("~") if t)
+        return None
 
     def __contains__(self, op):
-        return super().__contains__(op) or (isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op)
+        return super().__contains__(op) or self._generic(op) is not None
 
     def __missing__(self, op):
-        if isinstance(op, str) and op.startswith("type:") and len(op) > 5 and " " not in op:
-            return f"'{op[5:]} Enter"
-        raise KeyError(op)
+        g = self._generic(op)
+        if g is None:
+            raise KeyError(op)
+        return g
 
 
 OPS = _Ops({**MOVES, **EDITS, **CLICKS, **HAND})
@@ -245,7 +258,8 @@ VK = {"Enter": 0x0D, "Tab": 0x09, "Escape": 0x1B, "Backspace": 0x08, "Delete": 0
       "Right": 0x27, "Down": 0x28, "Home": 0x24, "End": 0x23, "F2": 0x71, "F4": 0x73, "F8": 0x77, "Period": 0xBE, "Quote": 0xDE,
       "Semicolon": 0xBA, "Equal": 0xBB, "Minus": 0xBD, "[": 0xDB, "]": 0xDD}
 CHARS = {"=": (0, 0xBB), "+": (1, 0xBB), "-": (0, 0xBD), "*": (1, 0x38), "(": (1, 0x39), ")": (1, 0x30), ".": (0, 0xBE), ",": (0, 0xBC),
-         ":": (1, 0xBA), "%": (1, 0x35), "/": (0, 0xBF), "'": (0, 0xDE), "$": (1, 0x34), "&": (1, 0x37), " ": (0, 0x20), '"': (1, 0xDE)}
+         ":": (1, 0xBA), "%": (1, 0x35), "/": (0, 0xBF), "'": (0, 0xDE), "$": (1, 0x34), "&": (1, 0x37), " ": (0, 0x20), '"': (1, 0xDE),
+         "^": (1, 0x36), ">": (1, 0xBE), "<": (1, 0xBC), "@": (1, 0x32), "#": (1, 0x33), "!": (1, 0x31), "{": (1, 0xDB), "}": (1, 0xDD)}
 MISSING = None
 EXT = {"Left", "Up", "Right", "Down", "Home", "End", "Delete"}
 
@@ -411,8 +425,12 @@ class Keys:
             for ch in tok[1:].replace("_", " "):
                 if ch in CHARS:
                     sh, vk = CHARS[ch]
+                elif not ch.isascii() or not ch.isalnum():
+                    raise ValueError(f"no key is known for {ch!r} (CHARS)")
                 else:
-                    sh, vk = 0, ord(ch.upper())
+                    # (a capital with Shift: posted without it, Trade arrived as trade and every measured difference in
+                    # case was the probe's, key_diff seed 17301)
+                    sh, vk = int(ch.isupper()), ord(ch.upper())
                 self.chord(vk, 0, sh)
             return
         c = s = a = 0
@@ -690,6 +708,10 @@ def replay(c, last_only=False):
                 if st.get("dialog_text"):
                     conn.request("ui.input", {"script": "k:Enter|w:3", "timeout_ms": 8000}, timeout=20)
                     st = ui.state()
+                    # the answer made the entry's step: a Ctrl+Z after it is the case's own (counted before the answer,
+                    # the Ctrl+Z after -1) Enter was left out and the entry stayed; key_diff seed 18101)
+                    if st["undo"]["made"] > made:
+                        avail, redo, made = avail + st["undo"]["made"] - made, 0, st["undo"]["made"]
                 if st.get("dialog") or st.get("dialog_text"):
                     conn.request("ui.input", {"script": "k:Escape|w:3|k:Escape|w:3", "timeout_ms": 8000}, timeout=20)
                 elif st.get("edit"):

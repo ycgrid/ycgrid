@@ -2,21 +2,23 @@
 
 Thank you for helping. YCGrid is a real-time spreadsheet for research and trading screens: a C++ front end
 (Dear ImGui + ImPlot) that works like Excel, driven by Python with Excel's object model names. This guide covers what
-to work on, how to build and test, and what a pull request needs. [AGENTS.md](AGENTS.md) holds the full rules
-(for people and AI agents alike) and the lessons learned from past bugs; read the parts about the area you change.
+to work on, how to build and test, and what a pull request needs. [AGENTS.md](AGENTS.md) holds the rules
+(for people and AI agents alike), [docs/developing.md](docs/developing.md) how to build, test and debug, and
+[docs/pitfalls.md](docs/pitfalls.md) the mistakes to avoid in each area.
 
 ## Before you start
 
-- **Bugs** are always welcome. Open an issue with the steps, or a pull request with the fix and its test.
+- **Bugs**: open an issue with the steps, or a pull request with the fix and its test. Crashes, lost data, wrong numbers
+  and everyday features that don't work come first; [AGENTS.md](AGENTS.md#what-to-work-on) has the priorities.
 - **Excel behavior**: YCGrid follows Excel's habits where people work every day (keys, KeyTips, menus, ribbon,
-  dialogs). If YCGrid does something differently from Excel, that is a bug unless
-  [docs/excel-parity-backlog.md](docs/excel-parity-backlog.md) lists it under "Kept on purpose" or "Not planned".
-  Please read those two lists before proposing a feature; the reasons are there.
+  dialogs, common functions). A difference you meet in everyday work is a bug; a rare one with the right values isn't
+  worth anyone's time. [docs/excel-parity-backlog.md](docs/excel-parity-backlog.md) lists what is kept different on
+  purpose and what isn't planned: please read it before proposing a feature.
 - **Building blocks, not finished screens**: YCGrid ships low-level capabilities that need the C++ side, speed or
   stability (rendering, data paths, the engine). Order managers, strategies, scanners, journals and similar screens
   are built by developers from those blocks, so they belong in examples or your own project, not in the library.
-- **Larger changes**: open an issue first so the design can be agreed before you spend time on it. The main
-  specification is [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md); decisions that changed it are in [docs/adr/](docs/adr/).
+- **Larger changes**: open an issue first so the design can be agreed before you spend time on it. The
+  design is in [docs/YCGRID_PLAN.md](docs/YCGRID_PLAN.md); decisions that changed it are in [docs/adr/](docs/adr/).
 - **Security problems**: don't open a public issue; see [SECURITY.md](SECURITY.md).
 
 ## Setting up
@@ -55,14 +57,13 @@ page the compiler's dependency tracking needs.
 
 ### Tests
 
-Every fix comes with a test that fails without it, and every feature is checked by its result, not only for not
-crashing.
+Every fix comes with a test that fails without it, and every feature is checked by its result.
 
 | What you change | Where its test goes |
 |---|---|
 | The engine, formulas, file format (C++) | Catch2 tests in `tests/unit/`, run by `scripts\build.cmd` |
 | The `yc` Python package | `python/tests/` (`test_core.py` for parts that need no running YCGrid) |
-| UI behavior | a test that drives a hidden YCGrid (`yc.launch(hidden=True)`) with keys and clicks and reads the result; see [skill/ycgrid-python/references/testing.md](skill/ycgrid-python/references/testing.md) |
+| UI behavior | a test that drives a hidden YCGrid (`yc.launch(hidden=True)`) with keys and clicks and reads the result; see [docs/developing.md](docs/developing.md) |
 | A new UI command | its check in `scripts/feature_sections.py` (the run fails while a command has none) |
 
 Tests run YCGrid hidden and read its own screenshots (`yc.ui.screenshot()`); they never capture your screen.

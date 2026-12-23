@@ -7,7 +7,7 @@
 namespace yc::formula::fn {
 namespace {
 
-constexpr uint64_t kMaxCells = 4'000'000;
+constexpr uint64_t kMaxCells = 20'000'000;  // as kMaxArrayCells (eval.cpp)
 
 // restores the variable list (also when evaluation throws NeedCell)
 struct ScopeGuard {

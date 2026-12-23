@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""Random formulas against answers worked out in Python the way Excel defines them (see
-skill/ycgrid-python/references/testing.md, "Checked at random").
+docs/random-testing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\formula_fuzz.py [--seed N] [--n COUNT] [--exe path] [--eval]
 

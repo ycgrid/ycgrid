@@ -23,6 +23,7 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <tuple>
+#include <unordered_set>
 
 namespace yc::app {
 
@@ -1631,8 +1633,10 @@ struct FindHit {
   uint32_t sheet, r, c;
   std::string sheet_name, text;
   std::string value, formula, name;  // Find All's Value, Formula and Name columns (as Excel's list)
+  uint32_t area = 0;  // the area of the selection it was found in (Find Next's order)
 };
 std::vector<FindHit> g_hits;
+uint64_t g_hits_seq = 0;  // the last structural shift the search had seen (Document::shift_seq)
 int g_hit_sel = -1;  // the row of the list last clicked, highlighted as in Excel
 // Format...: the format to find and to replace with; Choose Format From Cell arms a pick (1 find, 2 replace) taken
 // from the next cell clicked on the sheet
@@ -1641,12 +1645,12 @@ int g_fmt_pick = 0;
 const engine::FormatSpec* FindFmt() { return g_find_fmt.Any() ? &g_find_fmt : nullptr; }
 const engine::FormatSpec* ReplFmt() { return g_repl_fmt.Any() ? &g_repl_fmt : nullptr; }
 
-bool NoteMatches(std::string text, std::string what) {
-  if (!g_match_case) {
-    for (auto& ch : text) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    for (auto& ch : what) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-  }
-  return g_whole ? text == what : text.find(what) != std::string::npos;
+// a note's text against what is looked for, as a cell's: without case beyond ASCII too, * ? ~ as wildcards (both were
+// missed: "ch?ck" found no note, a lower case accented letter not its capital; feature walk f37-2)
+bool NoteMatches(const std::string& text, const std::string& what) {
+  const std::string a = g_match_case ? text : engine::Lower(text), b = g_match_case ? what : engine::Lower(what);
+  size_t at = 0, len = 0;
+  return engine::WildFind(b, a, 0, g_whole, &at, &len);
 }
 
 // find all within one sheet
@@ -1698,6 +1702,20 @@ void GoToHit(AppState& s, const FindHit& h) {
   render::SelectCell(v, h.r, h.c);
   if (const model::Sheet* sh = s.snap->Sheet(h.sheet)) render::EnsureVisible(*sh, v, h.r, h.c);
 }
+
+}  // namespace
+
+// rows / columns inserted or deleted: the cells Find All listed move with them, a deleted one leaves the list
+void FollowFindHits(const engine::StructShift& x) {
+  if (x.seq <= g_hits_seq) return;  // (a search made after it found the cells where they are now)
+  for (size_t i = g_hits.size(); i-- > 0;) {
+    if (FollowShift(x, g_hits[i].sheet, &g_hits[i].r, &g_hits[i].c)) continue;
+    g_hits.erase(g_hits.begin() + static_cast<std::ptrdiff_t>(i));
+    if (g_hit_sel >= static_cast<int>(i)) g_hit_sel = g_hit_sel == static_cast<int>(i) ? -1 : g_hit_sel - 1;
+  }
+}
+
+namespace {
 
 void OpenFindWindow(AppState& s, bool replace) {
   g_find_open = replace ? 2 : 1;
@@ -1882,27 +1900,52 @@ void DrawFindReplace(AppState& s) {
   }
   ImGui::Separator();
   const model::Sheet* sh = s.FocusSheet();
+  // Within: Sheet looks in the cells selected, every area of them; one cell, a merged one too, is the whole sheet (Excel 16,
+  // measured: a merged title selected found nothing under it, and only the last area picked was searched; feature walk
+  // f37-3). Within: Workbook looks in every sheet whole
+  const std::vector<Rect> sel_areas = render::AreasInExcelOrder(s.FocusView().sel);
+  const bool one_cell = sel_areas.size() == 1 && SelRectOrCell(s).IsCell();
+  const bool whole_sheet = g_scope_wb || one_cell || sel_areas.empty();
   auto within = [&](const model::Sheet* x) {
-    Rect r = SelRect(s);
-    if (g_scope_wb || r.IsCell() || x != sh) r = Rect{0, 0, x->row_limit - 1, x->col_limit - 1};
-    return r;
+    return whole_sheet ? std::vector<Rect>{Rect{0, 0, x->row_limit - 1, x->col_limit - 1}} : sel_areas;
   };
-  std::vector<uint32_t> order;  // sheet order starting from the active sheet
+  // sheet order starting from the active sheet; Within: Sheet takes the sheets selected with it ([Group]), as Excel's
+  std::vector<uint32_t> order;
+  const std::vector<uint32_t> group = GroupTargets(s, s.focus_sheet);
   if (s.snap) {
     const auto& v = s.snap->wb.sheets;
     const int32_t i0 = std::max(0, s.snap->wb.IndexOfId(s.focus_sheet));
     for (size_t k = 0; k < v.size(); ++k) {
       const auto& x = v[(static_cast<size_t>(i0) + k) % v.size()];
-      if (x->visible && (g_scope_wb || x->id == s.focus_sheet)) order.push_back(x->id);
+      if (x->visible && (g_scope_wb || std::find(group.begin(), group.end(), x->id) != group.end())) order.push_back(x->id);
     }
     if (order.empty() && sh) order.push_back(sh->id);
   }
   auto collect = [&](const std::string& what) {
     std::vector<FindHit> hits;
-    std::vector<std::pair<uint32_t, Rect>> targets;
-    for (uint32_t id : order) targets.push_back({id, within(s.snap->Sheet(id))});
     s.engine->Call([&](Document& d) {
-      for (const auto& [id, w] : targets) FindAllIn(d, id, w, what, &hits);
+      for (const uint32_t id : order) {
+        const model::Sheet* x = d.S(id);
+        if (!x) continue;
+        const std::vector<Rect> areas = within(x);
+        const size_t from = hits.size();
+        for (size_t i = 0; i < areas.size(); ++i) {
+          const size_t had = hits.size();
+          FindAllIn(d, id, areas[i], what, &hits);
+          for (size_t j = had; j < hits.size(); ++j) hits[j].area = static_cast<uint32_t>(i);
+        }
+        if (areas.size() < 2) continue;
+        // a cell two areas hold is one cell found
+        std::unordered_set<uint64_t> seen;
+        size_t n = from;
+        for (size_t j = from; j < hits.size(); ++j) {
+          if (seen.insert(engine::Key(id, hits[j].r, hits[j].c)).second) {
+            if (n != j) hits[n] = std::move(hits[j]);
+            ++n;
+          }
+        }
+        hits.resize(n);
+      }
     });
     return hits;
   };
@@ -1913,60 +1956,73 @@ void DrawFindReplace(AppState& s) {
     const std::string what = g_find;
     FindHit hit{};
     bool found = false;
-    if (backward || g_look_in == 2) {
-      // the previous match (or a note): every match in the search order, then the one before / after the active cell
+    if (g_look_in == 2) {
+      // notes: every match in the search order, then the one before / after the active cell
       const auto hits = collect(what);
       if (hits.empty()) return not_found();
-      auto before = [&](const FindHit& h) {
-        if (h.sheet != s.focus_sheet) return false;
-        return g_by_rows ? (h.r < sel.act_r || (h.r == sel.act_r && h.c < sel.act_c)) : (h.c < sel.act_c || (h.c == sel.act_c && h.r < sel.act_r));
-      };
-      auto after = [&](const FindHit& h) { return h.sheet != s.focus_sheet || (!before(h) && !(h.r == sel.act_r && h.c == sel.act_c)); };
-      if (backward) {
-        hit = hits.back();
-        for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
-          if (it->sheet == s.focus_sheet && before(*it)) {
-            hit = *it;
-            break;
-          }
-        }
-      } else {
-        hit = hits.front();
-        for (const auto& h : hits) {
-          if (h.sheet == s.focus_sheet && after(h)) {
-            hit = h;
-            break;
-          }
-        }
+      uint32_t act_area = 0;
+      for (size_t i = 0; !whole_sheet && i < sel_areas.size(); ++i) {
+        if (!sel_areas[i].Contains(sel.act_r, sel.act_c)) continue;
+        act_area = static_cast<uint32_t>(i);
+        break;
       }
+      auto place = [&](uint32_t area, uint32_t r, uint32_t c) { return g_by_rows ? std::array<uint32_t, 3>{area, r, c} : std::array<uint32_t, 3>{area, c, r}; };
+      const auto at = place(act_area, sel.act_r, sel.act_c);
+      // the active sheet's come first in the list: those after the active cell, then the other sheets', then round to its
+      // first (forwards the search never left a sheet that had a note; feature walk f37-4)
+      size_t first_after = hits.size(), last_before = hits.size();
+      for (size_t i = 0; i < hits.size(); ++i) {
+        const FindHit& h = hits[i];
+        const bool here = h.sheet == s.focus_sheet;
+        if (here && place(h.area, h.r, h.c) < at) last_before = i;
+        if (first_after == hits.size() && (!here || place(h.area, h.r, h.c) > at)) first_after = i;
+      }
+      hit = backward ? hits[last_before < hits.size() ? last_before : hits.size() - 1] : hits[first_after < hits.size() ? first_after : 0];
       found = true;
     } else {
-      // search the active sheet first (after the active cell); when wrapping, the workbook scope moves on to the next sheet
-      for (size_t k = 0; k < order.size() && !found; ++k) {
-        const uint32_t id = order[k];
-        const model::Sheet* x = s.snap->Sheet(id);
-        const Rect w = within(x);
-        const uint32_t sr = k == 0 ? sel.act_r : w.r1, sc = k == 0 ? sel.act_c : w.c1;
-        uint32_t r = 0, c = 0;
-        const bool ok = s.engine->Call([&](Document& d) { return d.Find(id, w, what, sr, sc, g_by_rows, g_match_case, g_whole, g_look_in == 0, &r, &c, FindFmt()); });
-        if (!ok) continue;
-        const bool wrapped = k == 0 && order.size() > 1 && (g_by_rows ? (r < sr || (r == sr && c <= sc)) : (c < sc || (c == sc && r <= sr)));
-        if (wrapped) continue;
-        hit = {id, r, c, x->name, ""};
-        found = true;
-      }
-      if (!found && order.size() > 1) {
-        // wrapped all the way around: back to the first hit on the active sheet
-        const uint32_t id = order[0];
-        const Rect w = within(s.snap->Sheet(id));
-        uint32_t r = 0, c = 0;
-        found = s.engine->Call([&](Document& d) { return d.Find(id, w, what, w.r1, w.c1, g_by_rows, g_match_case, g_whole, g_look_in == 0, &r, &c, FindFmt()); });
-        hit = {id, r, c, "", ""};
-      }
+      // the active sheet from the active cell, then the other sheets, then round to the active sheet's beginning (its end
+      // backwards): the workbook scope moves on to the next sheet instead of wrapping
+      const bool mc = g_match_case, wh = g_whole, by_rows = g_by_rows, in_formulas = g_look_in == 0;
+      const core::CellPos from{sel.act_r, sel.act_c};
+      s.engine->Call([&](Document& d) {
+        auto look = [&](uint32_t id, const core::CellPos* start, bool* wrapped) {
+          const model::Sheet* x = d.S(id);
+          if (!x) return false;
+          uint32_t r = 0, c = 0;
+          if (!d.FindInAreas(id, within(x), what, start, backward, by_rows, mc, wh, in_formulas, &r, &c, FindFmt(), wrapped)) return false;
+          hit = FindHit{id, r, c, x->name, ""};
+          return true;
+        };
+        bool wrapped = false;
+        found = look(order[0], &from, &wrapped);
+        if (found && !wrapped) return;
+        const bool here = found;
+        const FindHit round = hit;
+        for (size_t k = 1; k < order.size(); ++k) {
+          if (look(order[backward ? order.size() - k : k], nullptr, nullptr)) {
+            found = true;
+            return;
+          }
+        }
+        found = here;
+        hit = round;
+      });
     }
     if (!found) return not_found();
-    if (hit.sheet == s.focus_sheet && !SelRect(s).IsCell() && !g_scope_wb) {
+    if (hit.sheet == s.focus_sheet && !whole_sheet) {
+      // the selection stays and its active cell moves, the area found in kept last
       auto& v = s.FocusView();
+      size_t k = 0;
+      for (size_t i = 0; i < sel_areas.size(); ++i) {
+        if (!sel_areas[i].Contains(hit.r, hit.c)) continue;
+        k = i;
+        break;
+      }
+      if (sel_areas.size() > 1) {
+        v.sel.excel_order = sel_areas;
+        v.sel.areas.assign(sel_areas.begin() + static_cast<std::ptrdiff_t>(k) + 1, sel_areas.end());
+        v.sel.areas.insert(v.sel.areas.end(), sel_areas.begin(), sel_areas.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+      }
       v.sel.act_r = hit.r;
       v.sel.act_c = hit.c;
       render::EnsureVisible(*sh, v, hit.r, hit.c);
@@ -1992,12 +2048,15 @@ void DrawFindReplace(AppState& s) {
     if ((button(TR("Replace All")) || DlgKey(ImGuiKey_A)) && s.engine && can_find && !RefuseReadOnlyUi(s)) {
       const std::string what = g_find, with = g_repl;
       const bool mc = g_match_case, wh = g_whole, by_rows = g_by_rows;
-      std::vector<std::pair<uint32_t, Rect>> targets;
-      for (uint32_t id : order) targets.push_back({id, within(s.snap->Sheet(id))});
       const uint32_t n = s.engine->Call([&](Document& d) {
         d.Begin(TR("Replace"));
         uint32_t k = 0;
-        for (const auto& [id, w] : targets) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt(), by_rows);
+        for (const uint32_t id : order) {
+          const model::Sheet* x = d.S(id);
+          if (!x) continue;
+          // a filtered list: the rows it shows, as Range.Replace (Excel 16, measured)
+          for (const Rect& w : engine::FilterShownRuns(*x, within(x))) k += d.Replace(id, w, what, with, mc, wh, FindFmt(), ReplFmt(), by_rows);
+        }
         d.Commit();
         return k;
       });
@@ -2022,6 +2081,7 @@ void DrawFindReplace(AppState& s) {
   }
   if ((button(TR("Find All")) || DlgKey(ImGuiKey_I)) && s.engine && can_find) {
     g_hits = collect(g_find);
+    g_hits_seq = s.engine->Call([](Document& d) { return d.shift_seq; });
     g_hit_sel = -1;
     s.SetStatus(g_hits.empty() ? std::string(TR("We couldn't find what you were looking for")) : TR("Find All: found ") + std::to_string(g_hits.size()) + TR(" cells"));
     if (g_hits.empty()) not_found();
@@ -2030,6 +2090,26 @@ void DrawFindReplace(AppState& s) {
   if (button(TR("Find Next")) || enter || DlgKey(ImGuiKey_F)) find_next(back);
   ImGui::SameLine();
   if (button(TR("Close"))) close = true;
+  // the list shows the cells as they are now: the values, the sheets' names; a deleted sheet's cells go (they kept what the
+  // search had read, and a click on one after a row was inserted went to another cell; feature walk f37-5)
+  if (s.snap) {
+    for (size_t i = g_hits.size(); i-- > 0;) {
+      const model::Sheet* x = s.snap->Sheet(g_hits[i].sheet);
+      if (x) {
+        g_hits[i].sheet_name = x->name;
+        continue;
+      }
+      g_hits.erase(g_hits.begin() + static_cast<std::ptrdiff_t>(i));
+      if (g_hit_sel >= static_cast<int>(i)) g_hit_sel = g_hit_sel == static_cast<int>(i) ? -1 : g_hit_sel - 1;
+    }
+  }
+  auto refresh = [&](FindHit& h) {
+    const model::Sheet* x = s.snap ? s.snap->Sheet(h.sheet) : nullptr;
+    if (!x || g_look_in == 2) return;
+    const auto& tbl = *s.snap->wb.styles;
+    h.value = engine::DisplayTextOf(x->GetValue(h.r, h.c), tbl.NumberFormat(tbl.Get(x->GetStyle(h.r, h.c))));
+    h.formula = x->GetFormula(h.r, h.c) ? engine::FormulaTextOf(s.snap->wb, h.sheet, h.r, h.c) : std::string();
+  };
   if (!g_hits.empty()) {
     ImGui::Text(TR("Found %zu cells%s"), g_hits.size(), g_hits.size() >= 5000 ? TR("(showing the first 5000 only)") : "");
     // Excel's columns: Sheet, Name, Cell, Value, Formula (notes: the note); a click on a header sorts
@@ -2053,6 +2133,7 @@ void DrawFindReplace(AppState& s) {
       if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs(); ss && ss->SpecsDirty && ss->SpecsCount > 0) {
         const int col = ss->Specs[0].ColumnIndex;
         const bool desc = ss->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+        for (FindHit& h : g_hits) refresh(h);
         auto key = [&](const FindHit& h) -> std::string {
           char cell[24];
           std::snprintf(cell, sizeof(cell), "%010u%06u", h.r, h.c);
@@ -2068,7 +2149,8 @@ void DrawFindReplace(AppState& s) {
       clip.Begin(static_cast<int>(g_hits.size()));
       while (clip.Step()) {
         for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-          const FindHit& h = g_hits[static_cast<size_t>(i)];
+          FindHit& h = g_hits[static_cast<size_t>(i)];
+          refresh(h);
           ImGui::TableNextRow();
           ImGui::TableNextColumn();
           ImGui::PushID(i);
@@ -3494,8 +3576,18 @@ void PlaceNewWindow(WindowPlace where) {
   ImGui::SetNextWindowPos(pos, ImGuiCond_FirstUseEver, pivot);
 }
 
+static ImGuiID g_plain_dialog = 0;  // the dialog that isn't modal the keyboard was last in
 void NoteDialogKeyboard() {
-  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) ui::ribbon::St().dialog_keys_frame = ImGui::GetFrameCount();
+  if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) return;
+  ui::ribbon::St().dialog_keys_frame = ImGui::GetFrameCount();
+  g_plain_dialog = ImGui::GetCurrentWindowRead()->RootWindow->ID;
+}
+
+bool DropDownOverPlainDialog() {
+  const ImGuiContext& g = *GImGui;
+  if (g_plain_dialog == 0 || g.OpenPopupStack.Size == 0) return false;
+  const ImGuiWindow* w = g.OpenPopupStack[0].Window;
+  return w && !(w->Flags & ImGuiWindowFlags_Modal) && w->RootWindowPopupTree && w->RootWindowPopupTree->ID == g_plain_dialog;
 }
 
 bool DlgKey(ImGuiKey key) {

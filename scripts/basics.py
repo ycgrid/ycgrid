@@ -37,7 +37,7 @@ i18n/zh-TW.json, so ALLOWED holds one list for both languages).
 
 A failure prints the case, what broke, the dump difference and a screenshot under %TEMP%\yc_basics\. Exit code 1 when
 any case failed. A bug found in a basic operation is fixed with the case that shows it here: add the state or the
-operation it needed (AGENTS.md, "Basic operations").
+operation it needed (docs/random-testing.md).
 """
 from __future__ import annotations
 
@@ -524,6 +524,9 @@ ALLOWED = [
      "Replace All reports what it replaced, or that it found nothing, as Excel's Find and Replace does (Alt+A reached the ribbon behind the dialog before)"),
     ("rules", "*", r"must enter a (whole )?number|outside the allowed range|doesn't match", "a value the cell's data validation refuses: Excel stops it too"),
     ("*", "sort_asc", r"can't be applied to the selected range", "Sort on an empty cell: Excel's own message"),
+    ("merged", "cmd:*", r"can't be applied to the selected range",
+     "Sort and Remove Duplicates from a blank merged cell alone, which is one cell: Excel 16 raises (measured 2026-12-22)"),
+    ("merged", "cmd:Subtotal", r"Select a cell in the list first", "Subtotal from a blank merged cell alone: there is no list around it"),
     ("*", "sort_asc", r"part of an array",
      "Sort over a list holding a dynamic array's spill: Excel 16 refuses (measured 2026-12-10, feature walk f2-26)"),
     ("*", "sort_asc", r"shift cells in a table",
@@ -536,6 +539,8 @@ ALLOWED = [
     ("*", "insert_cells", r"too large",
      "Insert Cells over billions of cells (D5 to the sheet's last cell) under a line with formats of its own: copying them "
      "cell by cell is 17 billion styles, refused with the reason past 20,000,000 (RefuseInsertCells; seq521723)"),
+    ("*", "*", r"too large: it would write more than",
+     "a format of more than 50,000,000 cells that isn't most of the rows: refused with the reason (feature walk f37-10)"),
     ("*", "format_painter", r"too large to (paint|copy the formats)",
      "Format Painter over billions of cells with a copy larger than one cell: refused with the reason, as a fill that large is"),
     ("*", "delete_cells", r"shift cells in a table", "shifting cells inside a table: Excel's own refusal"),
@@ -954,7 +959,7 @@ class Basics:
         if st["undo"].get("made", 0) - made0 > steps:
             return
         # a circular reference without iteration isn't calculated: its cells and what reads them keep the values they
-        # show, which depend on the order things happened (the lesson in AGENTS.md), so values aren't compared while a
+        # show, which depend on the order things happened (docs/pitfalls.md), so values aren't compared while a
         # sheet has one, as doc_fuzz does; formulas and formats still are (seq306507: =C1+1 typed in C1, then read)
         cyclic = self.cyclic()
         self.keys("|".join(["k:c-Z|w:3"] * steps))

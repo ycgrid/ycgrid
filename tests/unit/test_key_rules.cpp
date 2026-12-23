@@ -332,6 +332,12 @@ TEST_CASE("paste: a block repeats over a destination as in Excel 16: 500 measure
   }
 }
 
+TEST_CASE("paste: nothing copied goes into no areas") {
+  std::vector<yc::engine::PasteTiles> each;
+  CHECK_FALSE(yc::engine::TileAreas(0, 0, {Rect{0, 0, 1, 1}, Rect{4, 0, 4, 0}}, nullptr, &each));
+  CHECK(yc::engine::TileAreas(1, 1, {Rect{0, 0, 1, 1}, Rect{4, 0, 4, 0}}, nullptr, &each));
+}
+
 TEST_CASE("remove duplicates: numbers that show alike in General are two") {
   yctest::Doc t;
   t.Set("A1", "10");

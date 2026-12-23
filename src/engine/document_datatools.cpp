@@ -111,7 +111,9 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   }
   if (func < 1 || func > 11) func = 9;
   if (Refuse(sheet, &list, Allow::InsertRows)) return false;
-  if (replace) list.r1 -= RemoveSubtotal(sheet, list);
+  // (the list's first row too: B1 =SUBTOTAL(9,B3:B7) over a list in A2:C7 goes, and h1 heads the list; Excel 16, measured
+  // 2026-12-21, macro_diff seed 804)
+  if (replace) list.r1 -= RemoveSubtotal(sheet, list, /*with_first=*/true);
   // the column grouped by is a subtotal of its own too: the labels go in the column before it, a new one when it is the
   // list's first (Excel 16, measured: the labels took the column's totals' place)
   uint32_t label_col = group_col;
@@ -193,8 +195,8 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     for (Grp& g : groups) g.total = false;
   } else if (filtered) {
     for (Grp& g : groups) {
-      const bool seen = std::any_of(shown.begin(), shown.end(), [&](const Rect& x) { return x.r0 <= g.b && g.a <= x.r1; });
-      if (!seen) g.total = false;
+      const auto run = std::lower_bound(shown.begin(), shown.end(), g.a, [](const Rect& x, uint32_t a) { return x.r1 < a; });  // (in order)
+      if (run == shown.end() || run->r0 > g.b) g.total = false;
     }
   }
   const std::string word = SubtotalWord(func), grand = SubtotalGrand(func), fn = std::to_string(func);
@@ -231,9 +233,11 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
     g.before = n;
     if (g.total) ++n;
   }
-  for (size_t i = groups.size(); i-- > 0;) {
-    if (groups[i].total) InsertRows(sheet, summary_below ? groups[i].b + 1 : groups[i].a, 1, summary_below ? 0 : 1);
+  std::vector<uint32_t> totals_at;
+  for (const Grp& g : groups) {
+    if (g.total) totals_at.push_back(summary_below ? g.b + 1 : g.a);
   }
+  InsertRowsAt(sheet, std::move(totals_at), summary_below ? 0 : 1);
   // the grand row goes under the list, or right above the grand total of an earlier subtotal kept (Replace off: the
   // list's last row), as Excel 16 does (measured: the Max grand total above the Sum one, under the last group's totals)
   const uint32_t last_detail = groups.back().b + groups.back().before;  // the last group's last row, once the totals are in
@@ -322,22 +326,25 @@ bool Document::Subtotal(uint32_t sheet, const Rect& list_in, uint32_t group_col,
   return true;
 }
 
-uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in) {
+uint32_t Document::RemoveSubtotal(uint32_t sheet, const Rect& list_in, bool with_first) {
   if (RefuseReadOnly(sheet)) return 0;  // read-only mode: the rows, the outline and the page breaks stay
   const Sheet* s = S(sheet);
   if (!s || !s->has_used) return 0;
   const Rect list = Clamp(*s, list_in);
   uint32_t removed = 0;
-  for (uint32_t r = list.r1; r > list.r0; --r) {
-    if (!IsSubtotalRow(sheet, r, list.c0, list.c1)) continue;
-    DeleteRows(sheet, r, 1);
+  const int64_t stop = int64_t{list.r0} + (with_first ? 0 : 1);
+  std::vector<Rect> gone;  // (in one shift: 10,000 of them a row at a time took 20 s, feature walk f37-41)
+  for (int64_t r = list.r1; r >= stop; --r) {
+    if (!IsSubtotalRow(sheet, static_cast<uint32_t>(r), list.c0, list.c1)) continue;
+    gone.push_back(Rect{static_cast<uint32_t>(r), 0, static_cast<uint32_t>(r), core::kMaxCols - 1});
     ++removed;
   }
+  DeleteRowRuns(sheet, std::move(gone));
   // the list's row groups, the sheet's column groups and the page breaks inside the list go too (Remove All; Excel 16,
   // measured 2026-12-10, feature walk f8-36: column groups E:F go with it). Row groups outside the list stay, a second
   // list's subtotals and groups made by hand alike, and a group across the list's end keeps its part outside (measured
   // 2026-12-15, macro_diff seed 610: f8-36 had read row 21 after the rows under the list had moved up)
-  const uint32_t end = list.r1 - removed;
+  const uint32_t end = list.r1 >= list.r0 + removed ? list.r1 - removed : list.r0;
   if (!M(sheet)) return removed;
   ClearOutline(sheet, true, list.r0, end);
   ClearOutline(sheet, false);

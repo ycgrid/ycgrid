@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "formula/parser.h"
 #include "core/i18n.h"
+#include "core/stack.h"
 
 #include "formula/functions.h"
 #include "formula/numfmt.h"
@@ -437,12 +438,13 @@ class Parser {
   };
   [[noreturn]] void Throw(const char* msg) { throw Failure{msg, Peek().pos}; }
 
-  static constexpr int kMaxDepth = 128;  // Excel allows 64 nested functions; each level here is a few KB of stack
+  // Excel takes 200 parentheses in each other and 500 minus signs in a row (measured 2026-12-22; 400 parentheses and 100
+  // functions in each other it refuses)
+  static constexpr int kMaxDepth = 1024;
   int depth_ = 0;
-  // and the stack a parse may take, whatever a level costs in this build: a debug build's frames overflowed a 1 MB stack
-  // before 128 levels (the unit test of =((((...)))) ended the process)
-  static constexpr uintptr_t kStackBudget = 768 * 1024;
-  uintptr_t stack_top_ = 0;
+  // and the stack a parse leaves free, whatever a level costs in this build: a debug build's frames overflowed a 1 MB
+  // stack before 128 levels (the unit test of =((((...)))) ended the process)
+  static constexpr size_t kStackKept = 512 * 1024;
   const Tok& Peek(size_t k = 0) const { return t_[std::min(p_ + k, t_.size() - 1)]; }
   Tok Next() { return t_[std::min(p_++, t_.size() - 1)]; }
   bool IsOp(const char* op, size_t k = 0) const { return Peek(k).t == TT::Op && Peek(k).text == op; }
@@ -469,16 +471,13 @@ class Parser {
 
   Node Expr(int min_bp) {
     // every nesting level (parentheses, unary signs, function arguments) passes through here: a cap keeps a formula
-    // like =((((...)))) ten thousand levels deep from overflowing the stack (Excel's limit is 64)
+    // like =((((...)))) ten thousand levels deep from overflowing the stack
     struct Depth {
       int& d;
       explicit Depth(int& v) : d(v) { ++d; }
       ~Depth() { --d; }
     } depth_guard(depth_);
-    char here = 0;
-    const uintptr_t at = reinterpret_cast<uintptr_t>(&here);
-    if (stack_top_ == 0) stack_top_ = at;
-    if (depth_ > kMaxDepth || (stack_top_ > at && stack_top_ - at > kStackBudget)) Throw(TR("The formula is nested too deeply"));
+    if (depth_ > kMaxDepth || core::StackLeft() < kStackKept) Throw(TR("The formula is nested too deeply"));
     Node lhs = Prefix();
     while (true) {
       const Tok& t = Peek();
@@ -592,6 +591,9 @@ class Parser {
       }
       case TT::Op:
         if (t.text == "-" || t.text == "+" || t.text == "@") {
+          // a plus written against a number is part of the number: =+1 is =1, =2*+3 is =2*3, ++1 typed is =+1, -+1 is
+          // =-1, while =+ 1, =+A1, =+(1) and =+"a" keep it (Excel 16, measured by keys 2026-12-21, key_diff seed 17901)
+          if (t.text == "+" && Peek().t == TT::Num && Peek().pos == t.pos + 1) return Expr(70);
           Node n;
           n.kind = NK::Unary;
           n.op = t.text[0];
@@ -1643,6 +1645,38 @@ void Specs(const Node& n, std::vector<RefSpec>* out) {
 
 }  // namespace
 
+namespace {
+// the levels of a formula's tree, walked without recursion: a chain of operators is a level each
+size_t TreeHeight(const Node& root) {
+  size_t deepest = 0;
+  std::vector<std::pair<const Node*, size_t>> todo{{&root, 1}};
+  while (!todo.empty()) {
+    const auto [n, level] = todo.back();
+    todo.pop_back();
+    deepest = std::max(deepest, level);
+    for (const Node& k : n->kids) todo.emplace_back(&k, level + 1);
+  }
+  return deepest;
+}
+
+// a tree too deep to be freed level by level, taken apart
+void TakeApart(Node* root) {
+  std::vector<Node> pile;
+  pile.push_back(std::move(*root));
+  *root = Node{};
+  while (!pile.empty()) {
+    Node n = std::move(pile.back());
+    pile.pop_back();
+    for (Node& k : n.kids) pile.push_back(std::move(k));
+    n.kids.clear();
+  }
+}
+
+// the levels every walk of a tree has the stack for (the threads' stacks are 64 MB, CMakeLists.txt): a formula of 8,192
+// characters, the most Excel takes, has 4,096 at most; a longer text comes from a damaged file
+constexpr size_t kMaxTreeHeight = 9000;
+}  // namespace
+
 ParseResult Parse(std::string_view text, CellPos origin, const SheetResolver* sheets, bool r1c1, bool keep_order) {
   ParseResult res;
   std::vector<Tok> toks;
@@ -1650,6 +1684,12 @@ ParseResult Parse(std::string_view text, CellPos origin, const SheetResolver* sh
   if (!lx.Run(&toks, &res.error, &res.error_pos)) return res;
   Parser p(std::move(toks), origin, sheets, r1c1, keep_order);
   res.ok = p.Run(&res.root, &res.error, &res.error_pos);
+  if (res.ok && text.size() > kMaxTreeHeight && TreeHeight(res.root) > kMaxTreeHeight) {
+    TakeApart(&res.root);
+    res.ok = false;
+    res.error = TR("The formula is nested too deeply");
+    res.error_pos = 0;
+  }
   if (res.ok && !r1c1) {
     std::vector<std::string> scope;
     if (HasUnboundR1C1Name(res.root, scope)) {
@@ -1990,6 +2030,9 @@ bool LooksLikeFormula(std::string_view text) {
   if (text[0] == '=') return true;
   if (text[0] != '+' && text[0] != '-') return false;
   if (text.size() < 2) return false;
+  // signs alone, all of one kind, are text (Excel 16, measured by keys 2026-12-21, key_diff seed 17901: --, ---, ++ and
+  // +++ are typed as they are; +- and -+ are formulas with a problem)
+  if (text.find_first_not_of(text[0]) == std::string_view::npos) return false;
   // a typed amount, as Excel reads it first: -5, +.5, -$5, -NT$5 (NT$5 is also a cell), - 5, -%12.5, -1 1/2; anything
   // else after a sign is a formula, digits first too (Excel 16, measured: +1+2 is =1+2, -2^2 is =-2^2, +1/2 is =1/2)
   InputParse amount;
@@ -2000,6 +2043,16 @@ std::string ProposeFormulaFix(std::string_view text) {
   if (text.size() < 2 || text[0] != '=') return {};
   std::string_view body = text.substr(1);
   while (!body.empty() && body[0] == '=') body.remove_prefix(1);  // ==1+2
+  // the = typed after a sign goes too: +=1 is +1, -=2 -2, +=2*3 =2*3, =+=1 =1 (Excel 16, measured by keys 2026-12-21,
+  // key_diff seed 17901); with nothing after it there is nothing to fix (+=)
+  std::string unsigned_eq;
+  if (body.size() >= 2 && (body[0] == '+' || body[0] == '-') && body[1] == '=') {
+    size_t k = 1;
+    while (k < body.size() && body[k] == '=') ++k;
+    if (k == body.size()) return {};
+    unsigned_eq = std::string(1, body[0]) + std::string(body.substr(k));
+    body = unsigned_eq;
+  }
   auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
   auto alpha = [](char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); };
   auto word = [&](char ch) { return digit(ch) || alpha(ch) || ch == '_' || ch == '.' || ch == '$' || static_cast<unsigned char>(ch) >= 0x80; };

@@ -6373,10 +6373,13 @@ class PivotTable:
     @property
     def TableRange2(self):  # noqa: N802
         """The whole report, filters included."""
-        o = self._get()["output"]
-        if not o:
-            return None
-        return self._range(*o)
+        d = self._get()
+        return self._range(*(d["output"] or self._empty_area(d)))
+
+    @staticmethod
+    def _empty_area(d):
+        # a report without fields holds 18 rows of 3 columns (Excel 16, measured)
+        return d["r0"], d["c0"], d["r0"] + 17, d["c0"] + 2
 
     @property
     def TableRange1(self):  # noqa: N802
@@ -6384,7 +6387,7 @@ class PivotTable:
         d = self._get()
         o = d["output"]
         if not o:
-            return None
+            return self._range(*self._empty_area(d))
         return self._range(*_body(d, (o[0] + d["page_rows"], o[1], o[2], o[3])))
 
     @property
@@ -6855,7 +6858,7 @@ def _print_out(sheets, From=None, To=None, Copies=1, Preview=False, ActivePrinte
     if PrintToFile and PrToFileName:
         p["path"] = str(PrToFileName)
     if area is not None:
-        p["area"] = list(area)
+        p["areas"] = [list(a) for a in area]
     _rq("print.out", sheet=p["sheets"][0], **p)
 
 
@@ -6872,7 +6875,7 @@ def _export_pdf(sheets, Type=0, Filename=None, Quality=0, IncludeDocProperties=T
         path += ".pdf"
     p = {"sheets": list(sheets), "path": path, "from": int(From or 1), "to": int(To or 0), "ignore_area": bool(IgnorePrintAreas)}
     if area is not None:
-        p["area"] = list(area)
+        p["areas"] = [list(a) for a in area]
     _rq("print.pdf", sheet=p["sheets"][0], **p)
     if OpenAfterPublish:
         _open_on_desktop(path)
@@ -8200,7 +8203,8 @@ class Range:
         2026-12-02: A2,A4,A6 with row 2 filtered out is A4,A6 for values, fills, Copy and Delete)."""
         if len(self._areas) < 2 or not self.Worksheet._filtered():
             return self._areas
-        shown = [a for a in self._areas if _rq("range.shown_runs", sheet=self._sheet, rect=list(a), hidden_out=True)]
+        flags = _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._areas])
+        shown = [a for a, on in zip(self._areas, flags) if on]
         return shown or self._areas
 
     def __repr__(self):
@@ -8633,13 +8637,13 @@ class Range:
         raise ApplicationDefinedError("The cell is not in a PivotTable")
 
     def PrintOut(self, From=None, To=None, Copies=1, Preview=False, ActivePrinter=None, PrintToFile=False, Collate=True, PrToFileName=None):  # noqa: N802,N803
-        """Print only this range, with its sheet's page setup."""
-        _print_out([self._sheet], From, To, Copies, Preview, ActivePrinter, PrintToFile, Collate, PrToFileName, area=self._a)
+        """Print only this range, with its sheet's page setup: each area on pages of its own."""
+        _print_out([self._sheet], From, To, Copies, Preview, ActivePrinter, PrintToFile, Collate, PrToFileName, area=self._areas)
 
     def ExportAsFixedFormat(self, Type=0, Filename=None, Quality=0, IncludeDocProperties=True, IgnorePrintAreas=False, From=None, To=None,  # noqa: N802,N803
                             OpenAfterPublish=False, FixedFormatExtClassPtr=None):
         """Save only this range as PDF."""
-        return _export_pdf([self._sheet], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish, area=self._a)
+        return _export_pdf([self._sheet], Type, Filename, Quality, IncludeDocProperties, IgnorePrintAreas, From, To, OpenAfterPublish, area=self._areas)
 
     @property
     def SparklineGroups(self):  # noqa: N802
@@ -9161,16 +9165,24 @@ class Range:
             # area whose two far corners need no #REF! is written at once; another cell by cell (bounded)
             rel = _r1c1.a1_to_r1c1(value, a[0], a[1])
             base = rel.count("#REF!")
+            rects, texts = [], []  # written in one request, in the areas' order
             for area in self._shown_areas():
                 r1, c1 = min(area[2], _r1c1.MAX_ROWS - 1), min(area[3], _r1c1.MAX_COLS - 1)
                 top = _r1c1.r1c1_to_a1(rel, area[0], area[1], wrap=False)
                 if top.count("#REF!") == base and _r1c1.r1c1_to_a1(rel, r1, c1, wrap=False).count("#REF!") == base \
                         or (r1 - area[0] + 1) * (c1 - area[1] + 1) > 20000:
-                    Range._from(self._sheet, [area])._set(kind, top, one_of_areas=True)
+                    rects.append(list(area))
+                    texts.append(top)
                     continue
                 for r in range(area[0], r1 + 1):
                     for c in range(area[1], c1 + 1):
-                        Range._from(self._sheet, [(r, c, r, c)])._set(kind, _r1c1.r1c1_to_a1(rel, r, c, wrap=False), one_of_areas=True)
+                        rects.append([r, c, r, c])
+                        texts.append(_r1c1.r1c1_to_a1(rel, r, c, wrap=False))
+            try:
+                _rq("range.set", sheet=self._sheet, rects=rects, texts=texts, kind=kind, events=Application.EnableEvents, one_of_areas=True)
+            except FormulaError:  # (what Excel enters all the same, area by area below)
+                for area, text in zip(rects, texts):
+                    Range._from(self._sheet, [tuple(area)])._set(kind, text, one_of_areas=True)
             return
         rows, cols = self._nrows(a), a[3] - a[1] + 1
         payload = _to_wire_2d(value, rows, cols)
@@ -9182,7 +9194,11 @@ class Range:
             if cols > 1 and all(len(r) == 1 for r in payload):
                 payload = [r * cols for r in payload]
         extra = {"one_of_areas": True} if one_of_areas or len(self._areas) > 1 else {}
-        for area in self._shown_areas():
+        targets = self._shown_areas()
+        if len(targets) > 1 and not (isinstance(payload, str) and payload.startswith("=")):
+            _rq("range.set", sheet=self._sheet, rects=[list(a) for a in targets], kind=kind, values=payload, events=Application.EnableEvents, **extra)
+            return
+        for area in targets:
             try:
                 _rq("range.set", sheet=self._sheet, rect=list(area), kind=kind, values=payload, events=Application.EnableEvents, **extra)
             except FormulaError:
@@ -9767,10 +9783,14 @@ class Range:
         areas = list(self._areas)
         if len(areas) > 1:
             whole = [a[2] == ROW_END or (a[1] == 0 and a[3] == MAX_COLS - 1) for a in areas]
-            for i, a in enumerate(areas):
-                for b in areas[i + 1:]:
-                    if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
-                        raise ApplicationDefinedError("That command cannot be used on overlapping selections.")
+            # top down, each against the areas above that reach its row: every pair compared, the 140,000 runs of rows a
+            # filter shows of a long list never ended
+            reaching = []
+            for a in sorted(areas):
+                reaching = [b for b in reaching if b[2] >= a[0]]
+                if any(a[1] <= b[3] and b[1] <= a[3] for b in reaching):
+                    raise ApplicationDefinedError("That command cannot be used on overlapping selections.")
+                reaching.append(a)
             if any(whole) and not all(whole):
                 raise ApplicationDefinedError("This command cannot be used on selections that contain entire rows or columns and also other "
                                               "cells. Select only entire rows, entire columns or groups of cells.")
@@ -9944,7 +9964,7 @@ class Range:
         # runs, as a copy of several areas (Excel 16, measured 2026-11-28: C:E with row 2 filtered out copied to H1
         # gives I2 45, D3's value; the hidden row and the formulas went across)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
             if runs and runs != [tuple(a) for a in self._areas]:
                 # whole columns: what lies past the used range is empty and stays out (pasted closed up, a million
                 # rows ran past the sheet and filled #N/A)
@@ -10006,6 +10026,9 @@ class Range:
         if not other and Destination._sheet == self._sheet and any(
                 a[0] <= end[0] and d[0] <= a[2] and a[1] <= end[1] and d[1] <= a[3] for a in self._areas):
             raise ApplicationDefinedError("The selection isn't valid. Make sure the copy and paste areas don't overlap.")
+        if down and not other and (tiles_r, tiles_c) == (1, 1):  # one block, in one request
+            _rq("range.copy", sheet=self._sheet, runs=[list(a) for a in areas], dest_sheet=Destination._sheet, row=d[0], col=d[1])
+            return
         for a, (oy, ox) in zip(areas, places):
             rows, cols = self._nrows(a), a[3] - a[1] + 1
             values = _rq("range.get", sheet=self._sheet, rect=list(a), what="value2")["values"]
@@ -10092,9 +10115,10 @@ class Range:
         _MERGES.clear()
 
     def AutoFit(self):  # noqa: N802
-        for a in self._areas:
-            kind = "col" if a[2] == ROW_END else "row"
-            _rq("dims.autofit", sheet=self._sheet, kind=kind, first=a[1] if kind == "col" else a[0], last=a[3] if kind == "col" else a[2])
+        for kind, at in (("col", 1), ("row", 0)):
+            runs = [[a[at], a[at + 2]] for a in self._areas if (a[2] == ROW_END) == (kind == "col")]
+            if runs:
+                _rq("dims.autofit", sheet=self._sheet, kind=kind, first=runs[0][0], last=runs[0][1], runs=runs)
 
     def AutoFill(self, Destination, Type=0):  # noqa: N802,N803
         """Type: xlFillDefault, xlFillCopy, xlFillSeries, xlFillFormats, xlFillValues, xlFillDays, xlFillWeekdays, xlFillMonths,
@@ -10176,7 +10200,7 @@ class Range:
         # a filtered list: the fill acts on the cells the filter shows, as areas of their own (Excel 16, measured
         # 2026-11-28: B2:C3,E5 with row 2 filtered out changes nothing, C2:C3,C5:C6 fills C5:C6 from C3)
         if self.Worksheet.AutoFilterMode or any(lo.ShowAutoFilter for lo in self.Worksheet.ListObjects):
-            runs = [tuple(x) for a in self._shown_areas() for x in _rq("range.shown_runs", sheet=self._sheet, rect=list(a))]
+            runs = [tuple(x) for x in _rq("range.shown_runs", sheet=self._sheet, rects=[list(a) for a in self._shown_areas()], runs=True)]
             if runs and runs != [tuple(a) for a in self._areas]:
                 return Range._from(self._sheet, runs)._fill(d, edge_checked=True)
         vertical = d in (0, 2)
@@ -10621,15 +10645,11 @@ class Range:
         # unlocked cells too (measured 2026-11-29), as the ribbon's Trace buttons are grayed
         if _rq("protect.get", sheet=self._sheet)["on"]:
             raise ApplicationDefinedError("No cells were found.")
-        areas = []
-        for a in self._areas:
-            areas += [tuple(x) for x in _rq(method, sheet=self._sheet, rect=list(a), direct=direct) if tuple(x) not in areas]
+        # joined and in Excel's order (Document::TraceAreas)
+        areas = [tuple(x) for x in _rq(method, sheet=self._sheet, rects=[list(a) for a in self._areas], direct=direct)]
         if not areas:
             raise ApplicationDefinedError("No cells were found.")
-        # a set of cells, as Excel gives it: no area inside another, touching ones joined (=A1+B1 traces $A$1:$B$1)
-        inside = lambda a, b: b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]  # noqa: E731
-        areas = [a for i, a in enumerate(areas) if not any(j != i and inside(a, b) and (a != b or j < i) for j, b in enumerate(areas))]
-        return Range._from(self._sheet, _join_adjacent(areas))
+        return Range._from(self._sheet, areas)
 
     @property
     def Precedents(self):  # noqa: N802
@@ -11019,29 +11039,56 @@ def Intersect(*Ranges):  # noqa: N802,N803
         if r._sheet != sheet:
             raise ApplicationDefinedError("Intersect ranges must be on the same sheet")
         nxt = []
-        for a in cur:
-            for b in r._areas:
-                r0, c0, r1, c1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
-                if r0 <= r1 and c0 <= c1:
-                    nxt.append((r0, c0, r1, c1))
+        if len(cur) * len(r._areas) <= 4096:
+            pairs = ((a, b) for a in cur for b in r._areas)
+        else:  # only the areas whose rows meet, in the same order (the thousands of runs of rows a filter shows)
+            pairs = _meeting_pairs(cur, r._areas)
+        for a, b in pairs:
+            r0, c0, r1, c1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+            if r0 <= r1 and c0 <= c1:
+                nxt.append((r0, c0, r1, c1))
         cur = nxt
         if not cur:
             return None
     # pieces of the same columns one under the other are one area (Excel 16, measured 2026-12-10: Intersect of A1:A2,A3:A4
     # with A1:A9 is $A$1:$A$4, of B2,B3,B4 with B:B $B$2:$B$4; feature walk f1-5 kept each piece)
-    joined = True
-    while joined:
-        joined = False
-        for i, a in enumerate(cur):
-            for j, b in enumerate(cur):
-                if i != j and a[1] == b[1] and a[3] == b[3] and a[2] + 1 == b[0]:
-                    cur[i] = (a[0], a[1], b[2], a[3])
-                    del cur[j]
-                    joined = True
-                    break
-            if joined:
+    return Range._from(sheet, _join_under(cur))
+
+
+def _meeting_pairs(xs, ys):
+    """The pairs (x, y) whose rows meet, x by x in its order and then y by y in its own."""
+    import bisect
+
+    by_top = sorted(range(len(ys)), key=lambda j: ys[j][0])
+    tops = [ys[j][0] for j in by_top]
+    reach, far = [], -1  # the furthest row reached by the areas up to there: where the ones before can't meet x any more
+    for j in by_top:
+        far = max(far, ys[j][2])
+        reach.append(far)
+    for x in xs:
+        lo, hi = bisect.bisect_left(reach, x[0]), bisect.bisect_right(tops, x[2])
+        for j in sorted(j for j in by_top[lo:hi] if ys[j][2] >= x[0]):
+            yield x, ys[j]
+
+
+def _join_under(areas):
+    """Pieces of the same columns one right under the other joined into one, at the place of the upper one."""
+    areas = list(areas)
+    tops = {}  # (first row, first column, last column) -> the piece's place
+    for i, a in enumerate(areas):
+        tops.setdefault((a[0], a[1], a[3]), i)
+    gone = set()
+    for i, a in enumerate(areas):
+        if i in gone:
+            continue
+        while True:
+            j = tops.get((a[2] + 1, a[1], a[3]))
+            if j is None or j in gone or j == i:
                 break
-    return Range._from(sheet, cur)
+            a = (a[0], a[1], areas[j][2], a[3])
+            gone.add(j)
+        areas[i] = a
+    return [a for i, a in enumerate(areas) if i not in gone]
 
 
 def Union(*Ranges):  # noqa: N802,N803
@@ -11049,7 +11096,7 @@ def Union(*Ranges):  # noqa: N802,N803
     if not rs:
         return None
     sheet = rs[0]._sheet
-    areas = []
+    areas = _UnionAreas()
     for r in rs:
         if r._sheet != sheet:
             raise ApplicationDefinedError("Union ranges must be on the same sheet")
@@ -11058,39 +11105,71 @@ def Union(*Ranges):  # noqa: N802,N803
         if sum((min(a[2], 1048575) - a[0] + 1) * (a[3] - a[1] + 1) for a in r._areas) >= 2 ** 31:
             raise ApplicationDefinedError("Method 'Union' of object '_Global' failed: a range of 2,147,483,648 cells or more")
         for a in r._areas:
-            _union_add(areas, tuple(a))
-    return Range._from(sheet, areas)
+            areas.add(tuple(a))
+    return Range._from(sheet, areas.list())
 
 
-def _union_add(areas, b):
-    """Add area b to a Union's areas as Excel 16 does (309 unions measured, 307 the same): the areas are searched from
-    the last one back for a partner of b, one that holds b, lies inside it or makes one rectangle with it (the same
-    columns and rows that touch or overlap, or the same rows); the partner is taken out, b becomes their union and
-    goes on looking, and b comes last. So Union(A1, C3, A1) is $C$3,$A$1, Union(A1:A3, A2) $A$1:$A$3,
-    Union(A1:B2, B1:C2) $A$1:$C$2, Union(C4:J7, A3:F9, D4:G4) $A$3:$F$9,$C$4:$J$7, while Union(A1:B2, B2:C3) keeps
-    both (B2 counted twice)."""
+class _UnionAreas:
+    """A Union's areas as Excel 16 gathers them (309 unions measured, 307 the same): for each area added the others are
+    searched from the last one back for a partner, one that holds it, lies inside it or makes one rectangle with it (the
+    same columns and rows that touch or overlap, or the same rows); the partner is taken out, the two become their union,
+    which goes on looking and comes last. So Union(A1, C3, A1) is $C$3,$A$1, Union(A1:A3, A2) $A$1:$A$3,
+    Union(A1:B2, B1:C2) $A$1:$C$2, Union(C4:J7, A3:F9, D4:G4) $A$3:$F$9,$C$4:$J$7, while Union(A1:B2, B2:C3) keeps both
+    (B2 counted twice). A partner shares a row with the area or stands right over or under it, so the areas are found by
+    their rows: every one looked through for every new one made a union of thousands of areas, the rows a filter shows,
+    take minutes."""
 
-    def inside(x, y):
-        return y[0] <= x[0] and y[1] <= x[1] and x[2] <= y[2] and x[3] <= y[3]
+    _BAND = 256  # rows a bucket
 
-    def joined(a, b):
-        if a[1] == b[1] and a[3] == b[3] and a[0] <= b[2] + 1 and b[0] <= a[2] + 1:
-            return (min(a[0], b[0]), a[1], max(a[2], b[2]), a[3])
-        if a[0] == b[0] and a[2] == b[2] and a[1] <= b[3] + 1 and b[1] <= a[3] + 1:
-            return (a[0], min(a[1], b[1]), a[2], max(a[3], b[3]))
-        return None
+    def __init__(self):
+        self._next, self._areas, self._bands, self._tall = 0, {}, {}, set()
 
-    while True:
-        for i in range(len(areas) - 1, -1, -1):
-            a = areas[i]
-            u = a if inside(b, a) else b if inside(a, b) else joined(a, b)
-            if u:
-                b = u
-                del areas[i]
-                break
-        else:
-            areas.append(b)
-            return
+    def _where(self, a):
+        lo, hi = a[0] // self._BAND, a[2] // self._BAND
+        return None if hi - lo > 64 else range(lo, hi + 1)
+
+    def _put(self, a):
+        at = self._where(a)
+        self._areas[self._next] = a
+        for s in ([self._tall] if at is None else [self._bands.setdefault(k, set()) for k in at]):
+            s.add(self._next)
+        self._next += 1
+
+    def _take(self, i):
+        a = self._areas.pop(i)
+        at = self._where(a)
+        for s in ([self._tall] if at is None else [self._bands[k] for k in at]):
+            s.discard(i)
+
+    def add(self, b):
+        while True:
+            at = self._where((max(b[0] - 1, 0), b[1], b[2] + 1, b[3]))
+            near = self._areas if at is None else set(self._tall).union(*(self._bands.get(k, ()) for k in at))
+            for i in sorted(near, reverse=True):  # from the last one back
+                u = _union_of(self._areas[i], b)
+                if u:
+                    b = u
+                    self._take(i)
+                    break
+            else:
+                self._put(b)
+                return
+
+    def list(self):
+        return list(self._areas.values())
+
+
+def _union_of(a, b):
+    """The one area a and b make in a Union, or None."""
+    if a[0] <= b[0] and a[1] <= b[1] and b[2] <= a[2] and b[3] <= a[3]:
+        return a
+    if b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]:
+        return b
+    if a[1] == b[1] and a[3] == b[3] and a[0] <= b[2] + 1 and b[0] <= a[2] + 1:
+        return (min(a[0], b[0]), a[1], max(a[2], b[2]), a[3])
+    if a[0] == b[0] and a[2] == b[2] and a[1] <= b[3] + 1 and b[1] <= a[3] + 1:
+        return (a[0], min(a[1], b[1]), a[2], max(a[3], b[3]))
+    return None
 
 
 def _join_adjacent(areas):
@@ -13130,15 +13209,16 @@ class _Names:
         self._sheet = sheet_id
 
     @staticmethod
-    def _all():
-        return _rq("names.list") or []
+    def _all(name=None):
+        # one name asked for: its entries only (looked up in the list of every name, a script's 5,000 names took minutes)
+        return (_rq("names.list") if name is None else _rq("names.list", name=name, any_scope=True)) or []
 
     @staticmethod
     def _sorted(lst):
         return sorted(lst, key=lambda n: (n["name"].lower(), n["scope"]))
 
-    def _list(self):
-        lst = self._all()
+    def _list(self, name=None):
+        lst = self._all(name)
         if self._sheet is not None:
             lst = [n for n in lst if n["scope"] == self._sheet]
         return self._sorted(lst)
@@ -13146,7 +13226,7 @@ class _Names:
     def _find(self, key):
         key = str(key)
         sheet_name, local = _split_sheet(key)
-        lst = self._list()
+        lst = self._list(key if sheet_name is None else local)
         if sheet_name is not None:
             sid = Worksheets(sheet_name)._id
             hit = [n for n in lst if n["scope"] == sid and n["name"].lower() == local.lower()]
@@ -13246,7 +13326,19 @@ Names = _Names()
 # ---------------------------------------------------------------------------
 def _literal(v) -> str:
     if isinstance(v, Range):
-        return v.Address(External="sheet")
+        # several areas are one argument, a union in parentheses: without them each area was an argument of its own, and
+        # WorksheetFunction.Large(Range("A1:A2,A5"), 1) or Sum of a filtered list's visible cells had too many
+        a = v.Address(External="sheet")
+        if len(v._areas) < 2:
+            return a
+        if len(v._areas) <= 256:
+            return f"({a})"
+        # thousands of areas (a filtered list's visible cells): in pairs of pairs, a tree of a few levels, not a chain
+        name = _quote_sheet(v.Worksheet.Name)
+        parts = [f"{name}!{x}" for x in v.Address().split(",")]
+        while len(parts) > 1:
+            parts = [f"({parts[i]},{parts[i + 1]})" if i + 1 < len(parts) else parts[i] for i in range(0, len(parts), 2)]
+        return parts[0]
     if v is None:
         return ""
     if isinstance(v, bool):

@@ -2,6 +2,7 @@
 // msgvalue.h - a simple msgpack value tree (YCP request parameters and replies)
 #pragma once
 
+#include "core/utf8.h"
 #include "io/msgpack.h"
 
 #include <cstdint>
@@ -13,6 +14,17 @@
 
 namespace yc::io {
 
+struct MV;
+
+// a message's list. Reading past its end gives nil, writing there throws: what a request holds comes from outside, and a
+// list shorter than the code expects ([1] where [row, column] goes) read past the end and ended YCGrid
+// (scripts/request_fuzz.py)
+struct MVList : std::vector<MV> {
+  using std::vector<MV>::vector;
+  const MV& operator[](size_t i) const;
+  MV& operator[](size_t i);
+};
+
 struct MV {
   enum class T : uint8_t { Nil, Bool, Int, Double, Str, Bin, Ext, Array, Map } t = T::Nil;
   bool b = false;
@@ -20,7 +32,7 @@ struct MV {
   double d = 0;
   std::string s;  // contents of Str, Bin, Ext
   int8_t ext = 0;
-  std::vector<MV> a;
+  MVList a;
   std::vector<std::pair<std::string, MV>> m;
 
   static MV Nil() { return MV{}; }
@@ -107,7 +119,7 @@ struct MV {
     const MV* v = Get(k);
     if (!v) return def;
     if (v->t == T::Int) return static_cast<double>(v->i);
-    if (v->t == T::Double) return v->d;
+    if (v->t == T::Double) return v->d == v->d ? v->d : def;  // (NaN is no size, zoom or limit, and std::clamp keeps it)
     return def;
   }
   bool GetBool(std::string_view k, bool def = false) const {
@@ -119,7 +131,12 @@ struct MV {
   }
   std::string GetStr(std::string_view k, std::string def = {}) const {
     const MV* v = Get(k);
-    return v && (v->t == T::Str || v->t == T::Bin) ? v->s : def;
+    if (v && v->t == T::Bin) return core::Utf8Valid(v->s);  // bytes given where a text goes
+    return v && v->t == T::Str ? v->s : def;
+  }
+  std::string GetBytes(std::string_view k) const {
+    const MV* v = Get(k);
+    return v && (v->t == T::Str || v->t == T::Bin) ? v->s : std::string();
   }
   bool Has(std::string_view k) const {
     const MV* v = Get(k);
@@ -127,6 +144,12 @@ struct MV {
   }
   double Num() const { return t == T::Int ? static_cast<double>(i) : (t == T::Double ? d : 0.0); }
 };
+
+inline const MV& MVList::operator[](size_t i) const {
+  static const MV nil;
+  return i < size() ? std::vector<MV>::operator[](i) : nil;
+}
+inline MV& MVList::operator[](size_t i) { return at(i); }
 
 inline void Encode(MsgWriter& w, const MV& v) {
   switch (v.t) {
@@ -170,7 +193,11 @@ inline bool Decode(MsgReader& r, MV* out, int depth = 0) {
       return true;
     }
     case MsgType::Float: out->t = MV::T::Double; return r.Double(&out->d);
-    case MsgType::Str: out->t = MV::T::Str; return r.Str(&out->s);
+    case MsgType::Str:
+      out->t = MV::T::Str;
+      if (!r.Str(&out->s)) return false;
+      out->s = core::Utf8Valid(std::move(out->s));
+      return true;
     case MsgType::Bin: out->t = MV::T::Bin; return r.Bin(&out->s);
     case MsgType::Ext: {
       out->t = MV::T::Ext;

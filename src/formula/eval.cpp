@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "formula/eval.h"
+#include "core/stack.h"
 
 #include "formula/collate.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <cctype>
@@ -27,7 +29,9 @@ std::string Utf16Substr(std::string_view s, size_t start, size_t len);
 
 namespace {
 
-constexpr size_t kMaxArrayCells = 4'000'000;
+// the cells of an array in a calculation (16 bytes each). At 4,000,000 a formula over a million rows of five columns was
+// #NUM! (SUMPRODUCT, FILTER, SORT), where Excel 16 calculates 30,000,000 (measured 2026-12-22, feature walk f37-26)
+constexpr size_t kMaxArrayCells = 20'000'000;
 
 // comparisons ignore case as LOWER folds it: "CAF" + E acute equals "Caf" + e acute, as in Excel
 std::string Lower(std::string_view s) { return fn::Lower(s); }
@@ -587,6 +591,16 @@ bool TakesAreaLists(std::string_view f) {
   return false;
 }
 
+// functions that read one list of numbers: the argument that may be a union, its areas read as one list (Excel 16, measured
+// 2026-12-22: LARGE((A1:A2,A5),1), RANK(7,(A1:A2,A5)), the way to rank among cells apart; they were #VALUE!), -1 for others
+int UnionListArg(std::string_view f) {
+  static constexpr std::string_view kFirst[] = {"LARGE",          "SMALL",          "PERCENTILE",     "PERCENTILE.INC", "PERCENTILE.EXC",
+                                                "QUARTILE",       "QUARTILE.INC",   "QUARTILE.EXC",   "TRIMMEAN",       "PERCENTRANK",
+                                                "PERCENTRANK.INC", "PERCENTRANK.EXC", "FREQUENCY"};
+  if (std::find(std::begin(kFirst), std::end(kFirst), f) != std::end(kFirst)) return 0;
+  return f == "RANK" || f == "RANK.EQ" || f == "RANK.AVG" ? 1 : -1;
+}
+
 // a range argument that is a deleted reference (#REF!) makes these functions #REF! (Excel 16, measured 2026-12-12,
 // finder f18-14: =COUNTIF(#REF!,1), =SUMIFS(A1:A3,#REF!,1), =MATCH(1,#REF!,0) after a column was deleted; YCGrid
 // counted 0 or 1, gave #N/A or #VALUE!). Whether argument i is such a range
@@ -647,7 +661,10 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
   }
   // a union argument (rare): the functions that take lists of areas get its areas one by one
   for (const Node& k : n.kids) {
-    if ((k.kind == NK::Paren || k.kind == NK::Binary) && IsUnion(k) && TakesAreaLists(fi.name)) {
+    // SUBTOTAL's references, and AGGREGATE's for the functions that take references (1 to 13), are such a list too
+    const bool refs = fi.name == std::string_view("SUBTOTAL") ||
+                      (fi.name == std::string_view("AGGREGATE") && n.kids[0].kind == NK::Num && n.kids[0].num < 14);
+    if ((k.kind == NK::Paren || k.kind == NK::Binary) && IsUnion(k) && (refs || TakesAreaLists(fi.name))) {
       Node flat = n;
       flat.kids.clear();
       for (const Node& x : n.kids) FlattenUnion(x, &flat.kids);
@@ -662,7 +679,133 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     ~Restore() { flag = saved; }
   } restore{arg_no_logical_, arg_no_logical_};
   arg_no_logical_ = fi.no_logical;
+  if (const int at = UnionListArg(fi.name); at >= 0 && static_cast<size_t>(at) < n.kids.size() && n.kids.size() <= 4 && IsUnion(n.kids[at])) {
+    std::vector<Node> areas;
+    FlattenUnion(n.kids[at], &areas);
+    auto list = std::make_shared<Array>();
+    for (const Node& a : areas) {
+      const EV v = Eval(a);
+      if (v.k == EV::K::Scalar && v.s.IsError()) return v;
+      ForEachValue(v, [&](const Value& x) {
+        list->v.push_back(x);
+        return true;
+      });
+    }
+    if (list->v.empty()) list->v.emplace_back();
+    list->rows = static_cast<uint32_t>(list->v.size());
+    list->cols = 1;
+    EV args[4];
+    char set[4] = {};
+    args[at] = EV::A(std::move(list));
+    set[at] = 1;
+    const ArgFrame saved = frame_;
+    struct RestoreFrame {
+      ArgFrame& f;
+      ArgFrame v;
+      ~RestoreFrame() { f = v; }
+    } restore_frame{frame_, saved};
+    frame_ = ArgFrame{&n, args, set};
+    return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, true);
+  }
+  if (host_.Shared()) return CallAnswered(fi, n);
   return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n);
+}
+
+namespace {
+
+// the functions whose answer over long ranges is worth keeping for the next formula that asks the same, and whether
+// argument i of one is a range it reads cell by cell (the others are values)
+enum class Reads : uint8_t { Nothing, All, First, FirstAndThird, FirstAndEven, Odd };
+Reads ReadsOf(std::string_view name) {
+  static const std::unordered_map<std::string_view, Reads> kFuncs = {
+      {"SUM", Reads::All},         {"AVERAGE", Reads::All},          {"MAX", Reads::All},           {"MIN", Reads::All},
+      {"COUNT", Reads::All},       {"COUNTA", Reads::All},           {"COUNTBLANK", Reads::All},    {"MEDIAN", Reads::All},
+      {"STDEV", Reads::All},       {"STDEV.S", Reads::All},          {"STDEV.P", Reads::All},       {"STDEVP", Reads::All},
+      {"VAR", Reads::All},         {"VAR.S", Reads::All},            {"VAR.P", Reads::All},         {"VARP", Reads::All},
+      {"CORREL", Reads::All},      {"SLOPE", Reads::All},            {"INTERCEPT", Reads::All},     {"LARGE", Reads::First},
+      {"SMALL", Reads::First},     {"PERCENTILE", Reads::First},     {"PERCENTILE.INC", Reads::First}, {"PERCENTILE.EXC", Reads::First},
+      {"QUARTILE", Reads::First},  {"QUARTILE.INC", Reads::First},   {"QUARTILE.EXC", Reads::First}, {"COUNTIF", Reads::First},
+      {"SUMIF", Reads::FirstAndThird}, {"AVERAGEIF", Reads::FirstAndThird}, {"SUMIFS", Reads::FirstAndEven}, {"AVERAGEIFS", Reads::FirstAndEven},
+      {"MAXIFS", Reads::FirstAndEven}, {"MINIFS", Reads::FirstAndEven}, {"COUNTIFS", Reads::Odd}};
+  const auto it = kFuncs.find(name);
+  return it == kFuncs.end() ? Reads::Nothing : it->second;
+}
+bool ReadsArgument(Reads r, size_t i) {
+  switch (r) {
+    case Reads::All: return true;
+    case Reads::First: return i == 0;
+    case Reads::FirstAndThird: return i == 0 || i == 2;
+    case Reads::FirstAndEven: return i == 0 || i % 2 == 1;
+    case Reads::Odd: return i % 2 == 0;
+    default: return false;
+  }
+}
+
+}  // namespace
+
+EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
+  constexpr size_t kMost = 8;
+  EV args[kMost];
+  char set[kMost] = {};
+  std::string key;
+  uint64_t cells = 0;
+  const Reads reads = n.kids.empty() || n.kids.size() > kMost ? Reads::Nothing : ReadsOf(fi.name);
+  bool same = reads != Reads::Nothing;
+  for (const Node& k : n.kids) {  // (nothing evaluated here costs more than a cell's value)
+    same = same && (k.kind == NK::Ref || k.kind == NK::StructRef || k.kind == NK::Name || k.kind == NK::Num || k.kind == NK::Str ||
+                    k.kind == NK::Bool || (k.kind == NK::Binary && k.op == '&'));
+  }
+  if (same) {
+    key = fi.name;
+    auto put = [&](const auto& x) { key.append(reinterpret_cast<const char*>(&x), sizeof(x)); };
+    for (size_t i = 0; i < n.kids.size(); ++i) {
+      args[i] = Eval(n.kids[i]);
+      set[i] = 1;
+      const EV& e = args[i];
+      if (!same) continue;
+      if (e.k == EV::K::Range && e.r.sheet2 < 0 && ReadsArgument(reads, i)) {
+        put('R'), put(e.r.sheet), put(e.r.rect.r0), put(e.r.rect.c0), put(e.r.rect.r1), put(e.r.rect.c1);
+        cells += e.r.rect.Count();
+        // (SUMIF reads as many cells from its third argument's corner as the first one has)
+        if (reads == Reads::FirstAndThird && i == 2) same = args[0].k == EV::K::Range && args[0].r.rect.Rows() == e.r.rect.Rows() && args[0].r.rect.Cols() == e.r.rect.Cols();
+        continue;
+      }
+      if (e.k == EV::K::Range && (e.r.sheet2 >= 0 || !e.r.rect.IsCell())) same = false;
+      const Value v = same && e.k == EV::K::Range ? host_.Cell(e.r.sheet, e.r.rect.r0, e.r.rect.c0) : e.s;
+      if (e.k == EV::K::Array || e.k == EV::K::Lambda || v.IsDecimal() || v.IsPending()) same = false;
+      if (!same) continue;
+      put(e.k == EV::K::Range ? 'C' : 'V'), put(v.type());
+      if (v.IsString()) put(v.str().size()), key.append(v.str());
+      else if (v.IsNumber()) put(v.number());
+      else if (v.IsBool()) put(v.boolean());
+      else if (v.IsError()) put(v.error());
+    }
+    same = same && cells >= RangeCache::kWorthIt;
+  }
+  for (size_t i = 0; same && i < n.kids.size(); ++i) {
+    if (args[i].k == EV::K::Range && host_.Shared()->Waits(host_, args[i].r.sheet, args[i].r.rect)) return EV::S(Value());
+  }
+  const ArgFrame saved = frame_;
+  struct Restore {
+    ArgFrame& f;
+    ArgFrame v;
+    ~Restore() { f = v; }
+  } restore{frame_, saved};
+  if (set[0]) frame_ = ArgFrame{&n, args, set};
+  if (same && host_.Clean()) {
+    Value v;
+    if (host_.Shared()->Recall(key, &v)) {
+      for (size_t i = 0; i < n.kids.size(); ++i) {
+        if (args[i].k == EV::K::Range) host_.Note(args[i].r.sheet, args[i].r.rect);
+      }
+      return EV::S(std::move(v));
+    }
+  } else {
+    same = false;
+  }
+  const EV e = fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, set[0] != 0);
+  if (same && e.k == EV::K::Scalar && !e.s.IsPending() && host_.Clean()) host_.Shared()->Remember(key, e.s);
+  return e;
 }
 
 EV Evaluator::CallRefMode(const FuncInfo& fi, const Node& n) {
@@ -910,14 +1053,9 @@ EV Evaluator::CallPlain(const FuncInfo& fi, const Node& n, bool preset) {
 }
 
 EV Evaluator::EvalNode(const Node& n) {
-  if (++depth > 256) {
-    --depth;
-    return EV::Err(Err::Num);
-  }
-  struct Guard {
-    int& d;
-    ~Guard() { --d; }
-  } guard{depth};
+  // what would run out of the stack (a LAMBDA that calls itself without an end) is #NUM!, as Excel's; the levels weren't
+  // the measure: 256 of them made a LAMBDA calling itself 100 times #NUM!, where Excel 16 goes past 4,000
+  if (core::StackLeft() < 1024 * 1024) return EV::Err(Err::Num);
   switch (n.kind) {
     case NK::Num: return EV::S(Value::Number(n.num));
     case NK::Str: return EV::S(Value::String(n.str));
@@ -1027,6 +1165,20 @@ EV Evaluator::EvalNode(const Node& n) {
       // a union read as a value (not passed to a function that takes its areas) is one #VALUE!, as in Excel:
       // =(A1:A3,D1:D3) doesn't spill
       if (n.op == ',') return EV::Err(Err::Value);
+      // a chain of operators (=A1+A2+A3...) leans to the left, a level each: walked down and added up from its first
+      // operand, not a call a level (300 terms were #NUM! past the depth above and 1,500 overflowed the stack, where Excel
+      // 16 calculates the 4,096 that fit in a formula, measured 2026-12-22; feature walk f37-24)
+      const auto value_op = [](const Node& x) { return x.kind == NK::Binary && x.op != ':' && x.op != ' ' && x.op != ','; };
+      if (value_op(n.kids[0])) {
+        std::vector<const Node*> chain{&n};
+        while (value_op(chain.back()->kids[0])) chain.push_back(&chain.back()->kids[0]);
+        EV acc = Eval(chain.back()->kids[0]);
+        for (size_t i = chain.size(); i-- > 0;) {
+          const EV b = Eval(chain[i]->kids[1]);
+          acc = Binary(chain[i]->op, acc, b);
+        }
+        return acc;
+      }
       const EV a = Eval(n.kids[0]);
       const EV b = Eval(n.kids[1]);
       return Binary(n.op, a, b);
@@ -1094,6 +1246,13 @@ EV Evaluator::Invoke(const Lambda& fn, const std::vector<EV>& args, const std::v
       if (i >= fn.optional.size() || !fn.optional[i]) return EV::Err(Err::Value);
     }
   }
+  // Excel 16 (measured 2026-12-22): a LAMBDA of two parameters calls itself 4,000 times deep, and 5,000 is #NUM!
+  if (calls >= 4800) return EV::Err(Err::Num);
+  struct Level {
+    int& n;
+    explicit Level(int& v) : n(v) { ++n; }
+    ~Level() { --n; }
+  } level(calls);
   // the body sees the variables the LAMBDA captured plus its parameters (lexical scope), not the caller's
   std::vector<Var> scope = fn.env;
   for (size_t i = 0; i < fn.params.size(); ++i) {

@@ -13,7 +13,7 @@
 #include "core/geometry.h"
 
 #include <algorithm>
-#include <bitset>
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -38,7 +38,13 @@ class ChangedCells {
   friend class DepIndex;
   struct Tile {
     uint32_t sheet, rt, ct;
-    std::bitset<4096> bits;  // column-major inside the tile: (col % 16) * 256 + row % 256
+    std::array<uint64_t, 64> bits;  // column-major inside the tile: four words a column, a bit a row
+    uint16_t cols = 0;              // the columns with a bit set
+    uint32_t band = 0;              // its column band in band_cols_
+    void Set(uint32_t row, uint32_t col) {
+      bits[(col % 16) * 4 + (row % 256) / 64] |= uint64_t{1} << (row % 64);
+      cols = static_cast<uint16_t>(cols | (1u << (col % 16)));
+    }
   };
   static uint64_t TileKey(uint32_t sheet, uint32_t rt, uint32_t ct) { return (uint64_t{sheet} << 48) | (uint64_t{rt} << 16) | ct; }
   static uint64_t BandKey(uint32_t sheet, uint32_t t) { return (uint64_t{sheet} << 32) | t; }
@@ -48,6 +54,9 @@ class ChangedCells {
   std::unordered_map<uint64_t, size_t> index_;  // tile key -> position in tiles_
   // per column band (sheet, ct): (rt, position) sorted by rt, for tall rectangles
   std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> bands_;
+  // the columns changed in each band's tiles (Tile::band): running sums down D (=SUM(D$2:D2), 100,000 of them) walked
+  // every tile of the band when only column G beside it had changed, 2.7 s at each step (feature walk f37-31)
+  std::vector<uint16_t> band_cols_;
   // per row band (sheet, rt): (ct, position) sorted by ct, for wide ones: a row's SUM across the sheet walked 1,024
   // column bands, and a million of them (AutoSum's row totals) took 18 s to propagate (basics seq535050)
   std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, size_t>>> row_bands_;
@@ -64,10 +73,15 @@ class DepIndex {
   void Query(uint32_t sheet, uint32_t row, uint32_t col, Fn&& fn) const;
   template <class Fn>
   void QueryRect(uint32_t sheet, const core::Rect& r, Fn&& fn) const;
+  // the formulas whose references on the sheet `reads(rect)` takes, every entry looked at once: for thousands of areas at a
+  // time (a QueryRect of a whole row asks each of its 1,024 column tiles)
+  template <class Reads, class Fn>
+  void QuerySheet(uint32_t sheet, Reads&& reads, Fn&& fn) const;
   // every formula referencing at least one cell of `changed` (a cell may be reported more than once); fn(cell) returns
   // whether it marked a cell of `changed` (ChangedCells::Mark), which the entries scanned after it then see
+  // in_tiles: the references of a few tiles; in_bands: whole columns, rows and larger areas, whose lists hold every such formula
   template <class Fn>
-  void QueryChanged(ChangedCells& changed, Fn&& fn) const;
+  void QueryChanged(ChangedCells& changed, bool in_tiles, bool in_bands, Fn&& fn) const;
 
   void Clear();
   void Reserve(size_t cells) {  // before registering this many formulas at once (a rebuild)
@@ -199,7 +213,7 @@ void DepIndex::Query(uint32_t sheet, uint32_t row, uint32_t col, Fn&& fn) const 
 }
 
 template <class Fn>
-void DepIndex::QueryChanged(ChangedCells& ch, Fn&& fn) const {
+void DepIndex::QueryChanged(ChangedCells& ch, bool in_tiles, bool in_bands, Fn&& fn) const {
   // the formulas down a column read the same range one after the other (a calculated column of =COUNT(A:A) over a
   // table as tall as the sheet: a million entries of A:A): the answer for a range is asked once for its run, not once
   // an entry (each walked the column's tiles, 10^10 steps: a step that never ended, doc_fuzz --wide seed 23400083)
@@ -217,7 +231,10 @@ void DepIndex::QueryChanged(ChangedCells& ch, Fn&& fn) const {
   std::unordered_set<uint64_t> col_seen, row_seen;
   std::unordered_set<uint32_t> sheet_seen;
   for (const auto& t : ch.tiles_) {
-    if (auto it = tiles_.find(TileKey(t.sheet, t.rt, t.ct)); it != tiles_.end()) scan(t.sheet, it->second);
+    if (in_tiles) {
+      if (auto it = tiles_.find(TileKey(t.sheet, t.rt, t.ct)); it != tiles_.end()) scan(t.sheet, it->second);
+    }
+    if (!in_bands) continue;
     if (col_seen.insert(BandKey(t.sheet, t.ct)).second) {
       if (auto it = col_bands_.find(BandKey(t.sheet, t.ct)); it != col_bands_.end()) scan(t.sheet, it->second);
     }
@@ -263,6 +280,25 @@ void DepIndex::QueryRect(uint32_t sheet, const core::Rect& r, Fn&& fn) const {
     for (const auto& [k, b] : row_bands_) {
       if ((k >> 32) == sheet) scan(b);
     }
+  }
+  if (auto it = sheets_.find(sheet); it != sheets_.end()) scan(it->second);
+}
+
+template <class Reads, class Fn>
+void DepIndex::QuerySheet(uint32_t sheet, Reads&& reads, Fn&& fn) const {
+  auto scan = [&](const Bucket& b) {
+    for (const Entry& e : b) {
+      if (reads(e.rect) && Valid(e)) fn(e.cell);
+    }
+  };
+  for (const auto& [k, b] : tiles_) {
+    if ((k >> 48) == sheet) scan(b);
+  }
+  for (const auto& [k, b] : col_bands_) {
+    if ((k >> 32) == sheet) scan(b);
+  }
+  for (const auto& [k, b] : row_bands_) {
+    if ((k >> 32) == sheet) scan(b);
   }
   if (auto it = sheets_.find(sheet); it != sheets_.end()) scan(it->second);
 }

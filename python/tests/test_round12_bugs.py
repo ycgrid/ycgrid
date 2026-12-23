@@ -3571,6 +3571,60 @@ class Round12Test(unittest.TestCase):
         self.ws.ExportAsFixedFormat(0, path2, From=5)
         self.assertTrue(os.path.exists(path2))
 
+    def test_a_pdf_open_in_another_program_is_an_error(self):
+        # the PDF driver waited without end for a file someone reads, and every later print waited behind it
+        import os
+        import tempfile
+
+        from yc import excel
+
+        self.ws.Range("A1").Value = 1
+        path = os.path.join(tempfile.mkdtemp(), "held.pdf")
+        for export in (lambda: self.ws.ExportAsFixedFormat(0, path),
+                       lambda: self.ws.PrintOut(ActivePrinter="Microsoft Print to PDF", PrintToFile=True, PrToFileName=path)):
+            with open(path, "wb") as f:
+                f.write(b"held")
+                f.flush()
+                with self.assertRaises(excel.ApplicationDefinedError) as e:
+                    export()
+                self.assertIn("open in another program", str(e.exception))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"held")
+            export()  # closed: written over
+            with open(path, "rb") as f:
+                self.assertTrue(f.read(4) == b"%PDF")
+
+    def test_the_window_goes_on_while_a_pdf_is_written(self):
+        # the PDF driver sleeps in EndDoc until Windows has written the file: 2 to 6 s, on the UI thread before
+        import os
+        import tempfile
+        import time
+
+        from yc import ui
+
+        self.ws.Range("A1:C20").Value = [["x", i, i * 1.5] for i in range(20)]
+        folder = tempfile.mkdtemp()
+        by_script, by_hand = os.path.join(folder, "a.pdf"), os.path.join(folder, "b.pdf")
+
+        def longest_frame(work):
+            first = self.conn.request("perf.stats", {})["frames"]
+            work()
+            now = self.conn.request("perf.stats", {})["frames"]
+            return self.conn.request("perf.stats", {"last": max(1, now - first)})["frame_cpu_max_ms"]
+
+        def export():
+            ui.answer_file_dialogs(by_hand)
+            ui.command("ExportPdf")
+            end = time.time() + 30
+            while time.time() < end and not (os.path.exists(by_hand) and os.path.getsize(by_hand) > 500):
+                time.sleep(0.05)
+
+        for path, work in ((by_script, lambda: self.ws.ExportAsFixedFormat(0, by_script)), (by_hand, export)):
+            longest = longest_frame(work)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(4), b"%PDF")
+            self.assertLess(longest, 1500, path)
+
     def test_evaluate_of_a_reference_formula_is_a_range(self):
         # finder f18-4 (Excel 16, measured 2026-12-12): Evaluate("OFFSET(...)") is the Range it points at
         from yc import excel

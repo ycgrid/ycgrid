@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see skill/ycgrid-python/references/testing.md).
+r"""UI smoke sweeps against a hidden YCGrid, the way a user would hit them (see docs/developing.md).
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\ui_sweep.py [commands] [dialogs] [examples] [--exe path] [--out dir]
 
@@ -32,7 +32,9 @@ def sample(excel):
     from yc import safety
 
     safety.set_operator_mode(True)  # a command may have switched to read-only mode
-    ws = excel.Worksheets(1)  # or activated a chart sheet
+    # or activated a chart sheet, or put a PivotTable on a new sheet before this one (its cells take no values)
+    sheets = list(excel.ActiveWorkbook.Worksheets)
+    ws = next((s for s in sheets if s.Name == "Sheet1"), None) or next((s for s in sheets if not s.PivotTables.Count), sheets[-1])
     for f in (ws.Unprotect, excel.ActiveWorkbook.Unprotect):
         try:
             f()

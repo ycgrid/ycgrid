@@ -885,7 +885,7 @@ std::string GetPivotDataFor(AppState& s, uint32_t sheet, uint32_t r, uint32_t c)
     struct Kept {
       uint64_t version = ~0ull;
       uint32_t sheet = 0, id = 0;
-      engine::PivotCache cache;
+      std::shared_ptr<const engine::PivotCache> cache;
       engine::PivotReport rep;
       bool ok = false;
     };
@@ -894,11 +894,12 @@ std::string GetPivotDataFor(AppState& s, uint32_t sheet, uint32_t r, uint32_t c)
       kept = Kept{};
       kept.version = s.snap->version, kept.sheet = sheet, kept.id = pt.id;
       std::string why;
-      kept.ok = engine::ReadPivotSource(s.snap->wb, pt, &kept.cache, &why);
-      if (kept.ok) kept.rep = engine::ComputePivot(pt, kept.cache);
+      kept.cache = engine::SharedPivotSource(s.snap->wb, pt, &why);
+      kept.ok = kept.cache != nullptr;
+      if (kept.ok) kept.rep = engine::ComputePivot(pt, *kept.cache);
     }
     if (!kept.ok) return {};
-    const engine::PivotCache& cache = kept.cache;
+    const engine::PivotCache& cache = *kept.cache;
     const engine::PivotReport& rep = kept.rep;
     const uint32_t rr = r - pt.output.r0, cc = c - pt.output.c0;
     if (rr >= rep.rows || cc >= rep.cols) return {};
@@ -1673,7 +1674,7 @@ void DrawMiscDialogs(AppState& s) {
     } else if (gs_ok && s.FocusSheet()) {
       const model::Sheet& sh = *s.FocusSheet();
       auto& view = s.FocusView();
-      Rect within = SelRect(s);
+      Rect within = SelRectOrCell(s);
       // notes, conditional formats and validation can sit on empty cells, outside the used range: the whole sheet
       if (within.IsCell() && (m.gs_kind == 0 || m.gs_kind == 7 || m.gs_kind == 8)) {
         within = Rect{0, 0, sh.row_limit - 1, sh.col_limit - 1};
@@ -1706,17 +1707,8 @@ void DrawMiscDialogs(AppState& s) {
         const uint32_t sid = s.focus_sheet;
         const std::vector<Rect> srcs = render::AreasInExcelOrder(view.sel);
         const bool prec = m.gs_kind == 9, direct = !m.gs_all_levels;
-        areas = s.engine->Call([&](engine::Document& d) {
-          std::vector<Rect> out;
-          for (const Rect& src : srcs) {
-            std::vector<Rect> more = prec ? d.Precedents(sid, src, direct) : d.Dependents(sid, src, direct);
-            out.insert(out.end(), more.begin(), more.end());
-            if (out.size() > 20000) break;
-          }
-          return out;
-        });
+        areas = s.engine->Call([&](engine::Document& d) { return d.TraceAreas(sid, srcs, prec, direct); });
         for (Rect& a : areas) a.r1 = std::min(a.r1, sh.row_limit - 1);
-        if (srcs.size() > 1) core::TidyAreas(&areas);
       // lesson-ok: list-region Go To Special > Current region is Excel's Ctrl+Shift+*
       } else if (m.gs_kind == 4) areas.push_back(engine::CurrentRegion(sh, view.sel.act_r, view.sel.act_c));
       else if (m.gs_kind == 11) {
@@ -1764,7 +1756,6 @@ void DrawMiscDialogs(AppState& s) {
       } else if (areas.empty()) {
         s.ShowMessage("YCGrid", TR("No cells were found."));
       } else {
-        if (areas.size() > 10000) areas.resize(10000);
         render::SetAreasActiveFirst(view.sel, areas);  // the active cell is the first area's corner
         render::EnsureVisible(sh, view, view.sel.act_r, view.sel.act_c);
       }

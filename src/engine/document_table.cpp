@@ -464,10 +464,10 @@ uint32_t Document::AddTable(uint32_t sheet, const Rect& rect_in, bool has_header
   const bool af_free = af.on && std::none_of(s->tables->begin(), s->tables->end(), [&](const Table& t) { return TableOwnsSheetFilter(*s, t); });
   bool drop_filter = false;
   if (af_free && af.range.Intersects(rect)) {
-    // with headers it starts on the filter's header row: A1:D7 over a list on A2:D7 is refused too (Excel 16, measured
-    // 2026-12-10; feature walk f1-26 made it)
-    const bool above = has_headers && rect.r0 < af.range.r0;
-    if (above || rect.r0 > af.range.r0 || rect.r1 < af.range.r0 || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
+    // it starts on the filter's header row and holds all of the list, with headers or without: A1:D7 over a list on A2:D7
+    // is refused, and so is A2:E6 over A2:E7 (Excel 16, 32 layouts measured 2026-12-22, macro_diff seed 809; f1-26). The
+    // rows the list was given: those its data grew it by may be left out (A1:E6 over A1:E6 grown to row 7, measured)
+    if (rect.r0 != af.range.r0 || rect.r1 < std::min(af.range.r1, af.base_end) || rect.c0 > af.range.c0 || rect.c1 < af.range.c1) {
       if (error) *error = TR("This will change a filtered range on your worksheet. To complete this task, please remove AutoFilters.");
       return 0;
     }
@@ -1238,9 +1238,14 @@ void Document::ExtendList(uint32_t sheet, uint32_t r, uint32_t c) {
     f0 = std::max<uint32_t>(s->used.c0, c > 255 ? c - 255 : 0);
     f1 = std::min<uint32_t>(s->used.c1, std::min<uint32_t>(core::kMaxCols - 1, c + 255));
   }
+  // under a table the row's formulas are the growth's to fill: filled here first, they were cells of the row besides the
+  // typed one, and the table didn't grow (a trade typed under a table that looks its symbol up)
+  const Table* above = TableAt(sheet, r - 1, c);
+  if (above && (above->totals || r != above->range.r1 + 1)) above = nullptr;
+  const uint32_t grow0 = above ? above->range.c0 : 1, grow1 = above ? above->range.c1 : 0;
   for (uint32_t k = std::min(f0, reg.c0); k <= std::max(f1, reg.c1); ++k) {
     s = S(sheet);
-    if (k == c || !s->IsEmptyCell(r, k)) continue;
+    if (k == c || (k >= grow0 && k <= grow1) || !s->IsEmptyCell(r, k)) continue;
     const uint32_t fid = s->GetFormula(r - 1, k);
     if (!fid) continue;
     uint32_t same = 0;
@@ -1464,7 +1469,11 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
   if (formula && w.r0 == w.r1) {
     for (const Table& t : *s->tables) {
       if (t.totals || w.r0 != t.range.r1 + 1 || w.c0 < t.range.c0 || w.c1 > t.range.c1) continue;
-      if (!t.header && t.range.r0 == t.range.r1) continue;  // a table of one row keeps it as data
+      // a table of one row keeps it as data: one without headers, and one whose data rows were all deleted (its header
+      // row alone), where the row under it is the empty row Excel left and a formula typed there is its first data row,
+      // a calculated column a row added under it takes (Excel 16, measured by keys: key_diff seed 18101; it was the
+      // totals row and the table never grew again)
+      if (t.range.r0 == t.range.r1) continue;
       // never over what a table can't hold: another table's header in that row made two tables overlap
       // (doc_fuzz --xlsx seed 24004181633), as the growth as data asks too
       if (!TableCantHold(sheet, Rect{t.range.r0, t.range.c0, w.r0, t.range.c1}, t.id).empty()) return;
@@ -1544,6 +1553,15 @@ void Document::AutoExpandTable(uint32_t sheet, const Rect& w, bool formula, bool
       return;
     }
     if (!below && !right) continue;
+    // and the whole of what the action wrote beside it: Ctrl+Enter notes its active cell apart, and E2 of E2:E7 beside a
+    // table in A1:D6 grew it, where Excel 16 grows nothing for an entry that goes on past the table's rows (E2:E7,
+    // E1:E7, E2:E1048576, E:E; E2:E6 and E2:F6 grow it: measured by keys 2026-12-21, key_diff seed 17801)
+    if (right && growth_written_ &&
+        std::any_of(growth_written_->begin(), growth_written_->end(), [&](const Rect& x) {
+          return x.c1 > t.range.c1 && x.c0 <= w.c1 && (x.r0 < t.range.r0 || x.r1 > t.range.r1);
+        })) {
+      continue;
+    }
     Rect nr = t.range;
     if (below) nr.r1 = w.r1;
     else nr.c1 = std::min(w.c1, core::kMaxCols - 1);

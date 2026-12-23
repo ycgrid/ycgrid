@@ -2953,3 +2953,80 @@ TEST_CASE("doc_fuzz --gaps seed 118: a column inserted inside a table keeps no e
   CHECK_FALSE(t.d.wb().SheetById(sh)->autofilter->fixed_end);
   CheckStep(t, [&] { t.d.SetBorders(sh, yctest::Doc::Range("F8:F10"), yc::engine::BorderPreset::None, model::LineStyle::Thin); });
 }
+
+TEST_CASE("doc_fuzz --more seed 24039611362: Undo of a cut out of a filter's list keeps the end the list kept") {
+  // a column inserted inside a filter's list keeps the list at its own end until a person writes in its rows (key_diff
+  // seed 17101); Undo marked the cells it put back as written, and took that end away
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const uint32_t data = t.d.AddSheet("Data");
+  t.d.SetAutoFilter(data, yctest::Doc::Range("A5:B8"));
+  REQUIRE(t.d.SetInput(data, 1, 1, "TRUE"));
+  t.d.Recalc();
+  t.d.ClearUndo();
+  CheckStep(t, [&] { t.d.InsertCols(data, 1, 1); });
+  const bool kept = t.d.wb().SheetById(data)->autofilter->fixed_end;
+  CheckStep(t, [&] { REQUIRE(t.d.MoveCells(data, yctest::Doc::Range("A5"), sh, 0, 0)); });
+  CheckStep(t, [&] { REQUIRE(t.d.SetInput(data, 9, 3, "5")); });
+  INFO(kept);
+}
+
+TEST_CASE("key_diff seed 17401: only the values of an array that read a circular reference wait with it") {
+  // Excel 16 (measured by keys 2026-12-21): {=A1:A4*2} in D1:D4 over 1..7 in A1:A4, then =TEXT(A1,"0") in A1 (a cycle of
+  // its own: 0) and =SUM(B3:D5) in A2: A2 is 38 (B3:B4 and D3:D4 read no cycle) and D2, which reads A2, is 76; D1 keeps 2
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const auto& [a, v] : std::vector<std::pair<const char*, const char*>>{{"A1", "1"}, {"B1", "2"}, {"A2", "3"}, {"B2", "4"}, {"A3", "5"}, {"B3", "6"}, {"A4", "7"}, {"B4", "8"}})
+    REQUIRE(t.Set(a, v));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+  t.d.Recalc();
+  REQUIRE(t.Set("A1", "=TEXT(A1,\"0\")"));
+  CHECK(t.T("A1") == "0");
+  CHECK(t.N("D1") == 2);
+  REQUIRE(t.Set("A2", "=SUM(B3:D5)"));
+  CHECK(t.N("A2") == 38);
+  CHECK(t.N("D2") == 76);
+  CHECK(t.N("D1") == 2);
+  CHECK(t.N("D3") == 10);
+  // and 2 typed in B4 calculates A2 (32) and D2 (64): A2 reads no value that waits for the cycle (measured 2026-12-21)
+  REQUIRE(t.Set("B4", "2"));
+  CHECK(t.N("A2") == 32);
+  CHECK(t.N("D2") == 64);
+  CHECK(t.N("D1") == 2);
+}
+
+TEST_CASE("key fixture 10650: a value that reads an array's value kept for a circular reference keeps its own") {
+  // Excel 16 (measured by keys): {=A1:A4*2} in D1:D4 over 1..8 in A1:B4, =SUM(B3:D5) in A2 (38, D2 76), then =$A$3 in A3
+  // (a cycle of its own: D3 keeps 10) and 2 in B4: A2 reads D3, waits for that cycle and keeps 38, D2 keeps 76
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const auto& [a, v] : std::vector<std::pair<const char*, const char*>>{{"A1", "1"}, {"B1", "2"}, {"A2", "3"}, {"B2", "4"}, {"A3", "5"}, {"B3", "6"}, {"A4", "7"}, {"B4", "8"}})
+    REQUIRE(t.Set(a, v));
+  REQUIRE(t.d.SetArrayFormula(sh, yctest::Doc::Range("D1:D4"), "A1:A4*2"));
+  t.d.Recalc();
+  REQUIRE(t.Set("A1", "=B3"));
+  REQUIRE(t.Set("A2", "=SUM(B3:D5)"));
+  CHECK(t.N("A2") == 38);
+  CHECK(t.N("D2") == 76);
+  REQUIRE(t.Set("A3", "=$A$3"));
+  CHECK(t.N("A3") == 0);
+  CHECK(t.N("D3") == 10);
+  REQUIRE(t.Set("B4", "2"));
+  CHECK(t.N("A2") == 38);
+  CHECK(t.N("D2") == 76);
+  CHECK(t.N("D3") == 10);
+  CHECK(t.N("D4") == 14);
+}
+
+TEST_CASE("doc_fuzz --wide seed 992000070: a sort in a table as large as the sheet sorts its rows") {
+  // the key's column was copied down to the used range only, and its blank rows below were read past its end
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  for (const auto& [a, v] : std::vector<std::pair<const char*, const char*>>{{"A1", "h"}, {"A2", "3"}, {"A3", "1"}, {"A4", "2"}, {"B4", "x"}}) REQUIRE(t.Set(a, v));
+  REQUIRE(t.d.AddTable(sh, Rect{0, 0, t.d.S(sh)->row_limit - 1, yc::core::kMaxCols - 1}, true, "", nullptr));
+  t.d.Sort(sh, yctest::Doc::Range("A3:B4"), {yc::engine::SortKey{0, false}}, false);
+  CHECK(t.N("A2") == 1);
+  CHECK(t.N("A3") == 2);
+  CHECK(t.T("B3") == "x");
+  CHECK(t.N("A4") == 3);
+}

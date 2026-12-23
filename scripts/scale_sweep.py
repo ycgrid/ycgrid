@@ -2,7 +2,7 @@
 r"""Every UI command over the selections that reach a sheet's limits, timed, against a hidden YCGrid.
 
     <YCGrid>\runtime\python\python.exe -E -s scripts\scale_sweep.py [--exe path] [--only REGEX] [--limit S] [--kinds K,K]
-        [--skip N]
+        [--skip N] [--dense]
 
 Each command runs once with each kind of selection: the whole sheet, whole columns (B:D), whole rows (3:5) and a range
 from B2 to XFD1048576, on a sheet with a small table, formats and a value in its last cell. A dialog the command opens
@@ -12,7 +12,11 @@ dialog and its Undo must each answer within --limit seconds (default 10, a relea
 The basic operations met these limits one by one in random rounds: borders, Merge & Center, Merge Across, Fill Right,
 AutoSum, Format Cells in Page Layout view and a paste past the last column each looped over billions of cells (a
 freeze) or went past the sheet's edge. This sweep tries every command so, instead of waiting for a random sequence to
-reach one. Exit code 1 when a step was too slow, YCGrid stopped answering, or a step went wrong otherwise.
+reach one.
+
+--dense runs them over a list instead: 300,000 rows of six columns, two of them formulas, from one cell of it, over all of
+it, over a column, and with a filter that shows every third row (100,000 runs of rows), at most 3 s a step. A command that
+walks a list's rows one request, one area or one comparison of pairs at a time shows here (feature walk f37). Exit code 1 when a step was too slow, YCGrid stopped answering, or a step went wrong otherwise.
 """
 from __future__ import annotations
 
@@ -33,6 +37,31 @@ KINDS = {
     "rows": "g:3:5|w:2",
     "far": "g:B2:XFD1048576|w:2",
 }
+
+
+DENSE_ROWS = 300000
+DENSE_KINDS = {
+    "cell": "g:C5|w:2",
+    "list": f"g:A1:F{DENSE_ROWS}|w:2",
+    "column": f"g:D2:D{DENSE_ROWS}|w:2",
+    "shown": f"g:A1:F{DENSE_ROWS}|w:2",  # with the filter on
+}
+
+
+def prepare_dense(excel):
+    ws = excel.Worksheets(1)
+    n = DENSE_ROWS
+    ws.Range("A1:F1").Value = [["Name", "When", "Qty", "Price", "Total", "Part"]]
+    ws.Range(f"A2:A{n}").Formula = '=INDEX({"AAPL","MSFT","TSMC","NVDA"},MOD(ROW()*7,4)+1)'
+    ws.Range(f"B2:B{n}").Formula = "=45000+MOD(ROW(),900)"
+    ws.Range(f"C2:C{n}").Formula = "=MOD(ROW(),3)+1"
+    ws.Range(f"D2:D{n}").Formula = "=100+MOD(ROW()*7919,1000)/10"
+    ws.Range(f"A2:D{n}").Value = ws.Range(f"A2:D{n}").Value
+    ws.Range(f"E2:E{n}").Formula = "=C2*D2"
+    ws.Range(f"F2:F{n}").Formula = "=E2/SUM(D$2:D$9)"
+    ws.Range(f"B2:B{n}").NumberFormat = "m/d/yyyy"
+    ws.Range(f"D2:E{n}").NumberFormat = "0.00"
+    ws.Range("A1:F1").Font.Bold = True
 
 
 def prepare(excel):
@@ -64,8 +93,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--only", default="", help="a regular expression of the command ids to try")
-    ap.add_argument("--limit", type=float, default=10.0, help="seconds a step may take")
-    ap.add_argument("--kinds", default=",".join(KINDS), help="the selections to try (" + ", ".join(KINDS) + ")")
+    ap.add_argument("--limit", type=float, default=0.0, help="seconds a step may take (10; 3 with --dense)")
+    ap.add_argument("--kinds", default="", help="the selections to try (" + ", ".join(KINDS) + "; with --dense " + ", ".join(DENSE_KINDS) + ")")
+    ap.add_argument("--dense", action="store_true", help="over a list of 300,000 rows")
     ap.add_argument("--skip", type=int, default=0, help="start after this many commands (to go on with a sweep cut short)")
     a = ap.parse_args()
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(a.exe)), "python"))
@@ -73,7 +103,9 @@ def main() -> int:
     from yc import excel, ui
 
     only = re.compile(a.only) if a.only else None
-    kinds = [k for k in a.kinds.split(",") if k in KINDS]
+    selections = DENSE_KINDS if a.dense else KINDS
+    kinds = [k for k in a.kinds.split(",") if k in selections] or list(selections)
+    a.limit = a.limit or (3.0 if a.dense else 10.0)
     problems: list[str] = []
 
     class _Problems(list):
@@ -90,6 +122,19 @@ def main() -> int:
         state["p"] = yc.launch(hidden=True, exe=a.exe, lang="en")
         state["conn"] = yc.connect(target=state["p"].pid)
         prepare(excel)
+        if a.dense:
+            excel.Worksheets(1).Cells.Clear()
+            prepare_dense(excel)
+        state["filter"] = False
+
+    def filtered(on):  # "shown": the list with every third row shown
+        if a.dense and state["filter"] != on:
+            excel.Worksheets(1).Activate()
+            if on:
+                excel.Worksheets(1).Range(f"A1:F{DENSE_ROWS}").AutoFilter(3, "2")
+            else:
+                excel.Worksheets(1).AutoFilterMode = False
+            state["filter"] = on
 
     def step(script, timeout):
         """Runs keys and waits for YCGrid to answer; the seconds it took, or None when it stopped answering."""
@@ -103,15 +148,25 @@ def main() -> int:
 
     start()
     ids = [c["id"] for c in ui.commands() if not SKIP.search(c["id"]) and (not only or only.search(c["id"]))][a.skip:]
+    if a.dense:  # the first of each family that differs by its number or function (Paper9, InsertFn_SUM)
+        seen = set()
+        ids = [c for c in ids if (f := re.sub(r"(?<=^InsertFn_).*|\d+$", "", c)) not in seen and not seen.add(f)]
     print(f"scale_sweep: {len(ids)} commands x {len(kinds)} selections, limit {a.limit:.0f} s", flush=True)
     t_all = time.time()
     for i, cid in enumerate(ids):
         for kind in kinds:
             what = f"{cid} over {kind}"
-            if step(KINDS[kind] + "|k:Escape|w:2", 60) is None:
+            try:
+                filtered(kind == "shown")
+            except Exception as e:  # noqa: BLE001 - what the command before left (a table, a chart sheet): begin again
+                problems.append(f"{what}: the filter can't be set ({str(e)[:80]})") if state["p"].poll() is not None else None
+                start()
+                filtered(kind == "shown")
+            if step(selections[kind] + "|k:Escape|w:2", 60) is None:
                 problems.append(f"{what}: selecting stopped answering")
                 start()
                 continue
+            made = state["conn"].request("ui.state", {}, timeout=30).get("undo", {}).get("made")
             t0 = time.time()
             try:
                 state["conn"].request("ui.command", {"id": cid}, timeout=a.limit * 6 + 30)
@@ -137,7 +192,10 @@ def main() -> int:
                     continue
                 if took > a.limit:
                     problems.append(f"{what}: its dialog's OK took {took:.1f} s")
-            took = step("k:Escape|w:2|k:Escape|w:2|k:c-Z|w:4", a.limit * 6)
+            step("k:Escape|w:2|k:Escape|w:2", 30)
+            if state["conn"].request("ui.state", {}, timeout=30).get("undo", {}).get("made") == made:
+                continue  # a view, a pane: Ctrl+Z would take back the step before it
+            took = step("k:c-Z|w:4", a.limit * 6)
             if took is None:
                 problems.append(f"{what}: Undo after it stopped answering")
                 start()
@@ -148,7 +206,7 @@ def main() -> int:
                 if e.get("crash") or "assert" in str(e.get("text", "")).lower():
                     problems.append(f"{what}: {e.get('text', '')[:160]}")
             ui.clear_errors()
-        if (i + 1) % 40 == 0:
+        if (i + 1) % (10 if a.dense else 40) == 0:
             print(f"  {i + 1}/{len(ids)} commands, {len(problems)} problems, {time.time() - t_all:.0f} s", flush=True)
             start()  # a fresh sheet: what earlier commands left (formats on a million cells) mustn't slow the rest
     if state["p"] is not None:

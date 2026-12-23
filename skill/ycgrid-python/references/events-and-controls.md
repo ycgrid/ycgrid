@@ -52,7 +52,7 @@ def Worksheet_Change(Target):
 
 ## 2. Workbook events (main.py)
 
-Every event below fires (checked by driving a hidden YCGrid in `python/tests/test_round2_events.py`). A sheet event
+A sheet event
 runs the sheet module's `Worksheet_*` handler first, then main.py's `Workbook_Sheet*` one with the sheet as `Sh`, as in
 Excel. `yc_python_status` lists the handlers that run, and apart (`events_never_fired`) a `Workbook_*` / `Worksheet_*`
 function that never runs: a typo, an Excel event YCGrid doesn't have, or one in the wrong module.

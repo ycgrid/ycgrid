@@ -1,7 +1,7 @@
 # Building a YCGrid app that works: structure, rules, pitfalls, testing
 
 Read this before building anything bigger than a macro: a trading desk, a quote board, a research screen, a strategy.
-Every rule here comes from a bug that shipped once. `examples/txo_market_maker` (an option market-making screen on
+`examples/txo_market_maker` (an option market-making screen on
 simulated quotes) shows the pieces put together (a feed process, bound tables, click-to-trade, risk limits, alerts),
 but it is a single `main.py` that rebuilds its sheets on every open, not the structure below: lay a larger app out as
 in §1.
@@ -13,7 +13,7 @@ crash, a freeze, something only C++ can draw), report it instead of working arou
 
 ## 0. The workflow (every app, in this order)
 
-Each stage ends with a check you can show, not with "it looks fine". Skipping one is how the bugs in §9 shipped.
+Each stage ends with a check you can show, not with "it looks fine". Don't skip one.
 
 | Stage | Do | Done when | Details |
 |---|---|---|---|
@@ -61,7 +61,7 @@ def Workbook_AfterReload(Files):                 # after every hot reload (Files
         App._start()                             # what Workbook_Open does after the check
 ```
 - **Workbook_HostShutdown** stops threads, unsubscribes, closes gateways (2 s limit). It runs on a host restart too.
-  **Workbook_BeforeClose** runs only when the workbook closes: restore application settings there (§6).
+  **Workbook_BeforeClose** runs only when the workbook closes: restore application settings there (§7).
 - A host restart (a code reload, Developer > Reload) re-runs `main.py` and `_setup()`: everything must come back by
   itself (figures by key, panels from the workbook, subscriptions). Feed processes restart with the host.
 
@@ -268,7 +268,7 @@ ws.Rows("1:3").Hidden = True         # 6. hide helper rows last
 | `YCGRID_EXE`, `YCGRID_PYTHON` | the `ycgrid.exe` that `yc.launch()` / `python -m yc` start; the Python the host runs on (pip installs) |
 | `YCGRID_LANG` | the UI language (`en`, `zh-TW`) |
 | `YCGRID_ERROR_LOG` | a folder for the Error Log's files, hidden instances included |
-| `YCGRID_REQUEST_TIMEOUT` | seconds a request waits for YCGrid's reply (600; 120 on a connection to a hidden instance). The old name `YC_REQUEST_TIMEOUT` is still read |
+| `YCGRID_REQUEST_TIMEOUT` | seconds a request waits for YCGrid's reply (600; 120 on a connection to a hidden instance). |
 
 ## 8. Testing like the user (do this before saying it works)
 
@@ -309,7 +309,7 @@ tools.yc_plot_input("desk.chart", [{"action": "drag_handle", "handle": "BUY1 229
 - At the end: `ui.errors()` must be empty (entries marked "answered automatically" are message boxes a hidden instance
   answered for nobody - a refused entry you caused on purpose is expected), `safety.status()["alarms"]` empty, and the
   position / gateway / fills agree.
-- Write the session as a script and keep it: run it after every change (it found most of the bugs listed above).
+- Write the session as a script and keep it: run it after every change.
 - **The copy runs on paper**: after copying, overwrite its settings (`config.ini` -> `mode = paper`) so a test never
   reaches a live account, whatever the user's folder says. Leave out `state/`, `.ycgrid/` and `tests/` when copying.
 - **The user's window size**: `yc.launch(..., hidden=True, size=(1920, 1080))` (or what the user has); a layout that
@@ -324,12 +324,11 @@ tools.yc_plot_input("desk.chart", [{"action": "drag_handle", "handle": "BUY1 229
   rebuilt by itself and the data streams again (that is what the developer does all day).
 - Never test on the user's running YCGrid or capture their screen; never press order buttons in their session.
 
-## 9. Mistakes we made (don't repeat them)
+## 9. Common mistakes
 
 | Symptom | Cause | Rule |
 |---|---|---|
 | "The value isn't in the list" on a number setting | an old layout's list validation stayed on the cell | §3: clear tables, validation and formats when rebuilding |
-| A panel spin can't change a setting ("This is a parameter cell") | older YCGrid refused control writes to parameter cells | update YCGrid; spin Min / Max = parameter range |
 | BUY 3 then position 0 | the auto strategy sold at a resistance with the same Qty | §6: a visible Auto switch; log the line that traded |
 | A manual position without a stop | stops only for strategy entries | §6: every position has a stop |
 | The chart jumps / shifts sideways while trading | y fitted every frame; tags changing the axis width | §4: `yfit="stable"` |
@@ -339,13 +338,12 @@ tools.yc_plot_input("desk.chart", [{"action": "drag_handle", "handle": "BUY1 229
 | History ticks traded at startup | the strategy took back-dated ticks | §5: trade only fresh ticks |
 | the host restarts after saving a module (`[reload] ... __init__ now sets x and 1 Desk object made before doesn't have it; restarting the host`) | a hot reload doesn't re-run `__init__` of live objects, so their new methods would fail on the new attribute: YCGrid restarts the host (Workbook_HostShutdown, then Workbook_Open), as Developer > Reload does | expected; keep state that must survive in the workbook, `ThisWorkbook.Store` or files (stop threads in Workbook_HostShutdown). To keep the host running, read new attributes with `getattr(self, "x", default)` instead of setting them in `__init__` |
 | Every workbook opened with a collapsed ribbon | the app changed an application setting and never restored it | §7 |
-| UI frozen for 30 s in a test | a message box in a hidden instance (fixed in YCGrid: answered automatically) | §8: read `ui.errors()` |
 | A stopped market maker still filled | Stop only stopped the loop; its quotes stayed in the book | §6: stopping cancels the strategy's orders |
-| A live chart stayed empty on 0..1 | items made empty, filled later, the view never fitted (fixed in YCGrid: fits on the first data) | §4: `follow=` on live plots |
+| A live chart stayed empty on 0..1 | items made empty, filled later, the view never fitted | §4: `follow=` on live plots |
 | A chart over the table it explains, `#####` in cells | fixed positions and widths that didn't fit the data | place charts beside / under the data; widen columns for the largest value |
 | Break-evens off by up to a table step | read from the table's grid of prices | interpolate where the P&L changes sign |
-| Option orders filled at ~23,000 on paper | the paper gateway priced every symbol from its futures market | `gw.quote(symbol, bid, ask)` for every option you show (YCGrid now rejects unquoted symbols) |
-| A payoff chart flat at -0.5..0.5 | the first data were all zero and the view never refitted (fixed in YCGrid: the view follows the data until the user zooms) | let the plot follow; set `xlim` / `ylim` only for a fixed frame |
+| Option orders filled at ~23,000 on paper | the paper gateway priced every symbol from its futures market | `gw.quote(symbol, bid, ask)` for every option you show |
+| A payoff chart flat at -0.5..0.5 | the first data were all zero and the view never refitted | let the plot follow; set `xlim` / `ylim` only for a fixed frame |
 | The chart followed a strike click seconds late | the candle thread polled every second and redrew every two | §2: the click wakes the thread; §5 |
 | Quotes a second old, the venue's request weight high | bid / ask / mark and candles pulled by REST on a timer while the venue streams them | §5: push, not pull; REST only for what no stream carries |
 | A stream subscribed by the documented name stayed silent | the live endpoint uses another path or case | §5: check each stream on the live endpoint |
@@ -360,6 +358,4 @@ tools.yc_plot_input("desk.chart", [{"action": "drag_handle", "handle": "BUY1 229
 | The message said 0.0123456 but the order went at 0.012 | the message showed the typed value | §6: show the values sent |
 | Two quick clicks passed the position limit | queued / in-flight orders didn't count | §6: count every order that may still trade |
 | An order sent during a network blip was forgotten (and filled) | a send error without an answer was treated as rejected | §6: UNKNOWN, then look it up by client order id |
-| A drag on the strike column moved the cells; Ctrl+Z did nothing | the sheet wasn't protected, and Python's writes cleared the undo list (fixed in YCGrid: undo covers the user's changes only) | [screens.md](screens.md) "Lock the screen" |
-| `ProtectedError` from a read (`Worksheets(...)`) in the desk's loop; "protected sheet" for the order book | a held-back bound-table write counted as the user's, and its refusal reported to whichever request ran (fixed in YCGrid) | update YCGrid; the Error Log names the refused cells |
-| Agents kept old rules after a YCGrid update | the project's skill copy was made once and never updated (fixed in YCGrid: the host syncs it) | §0: project notes go in AGENTS.md, not the skill copy |
+| A drag on the strike column moved the cells; Ctrl+Z did nothing | the sheet wasn't protected | [screens.md](screens.md) "Lock the screen" |

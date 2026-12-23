@@ -426,3 +426,95 @@ TEST_CASE("feature walk f11-15: a worksheet YCGrid writes has its sheetViews, or
   CHECK(views < fmt);
   CHECK(it->data.find("ht=\"30\"") != std::string::npos);
 }
+
+TEST_CASE("xlsx: the formats of whole rows and columns come along, past the cells that hold something") {
+  // (Excel's workbooks and YCGrid's swapped with it, 2026-12-22: a column colored whole came in plain under its data)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "1");
+  t.Set("B2", "x");
+  using yc::core::Rect;
+  t.d.Begin("Formats");
+  t.d.ModifyStyle(sh, Rect{0, 1, yc::core::kRowEnd, 3}, [](yc::model::Style& s) { s.fill_color = yc::model::Rgb(255, 200, 0); });  // B:D
+  t.d.ModifyStyle(sh, Rect{8, 0, 8, yc::core::kMaxCols - 1}, [](yc::model::Style& s) { s.bold = true; });                              // row 9
+  t.d.ModifyStyle(sh, yctest::Doc::Range("C5"), [](yc::model::Style& s) { s = yc::model::Style{}; });                                 // a plain cell in them
+  t.d.Commit();
+  std::string err;
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(yc::io::ImportXlsxBytes(yc::io::ExportXlsxBytes(t.d.wb()), &wb, &err, &warnings));
+  const yc::model::Sheet& s = *wb.sheets[0];
+  const yc::model::Sheet& was = *t.d.wb().sheets[0];
+  for (const char* a : {"A1", "B2", "B900", "C5", "C6", "D1000000", "E3", "A9", "C9", "Z9", "XFD9", "A10"}) {
+    const Rect r = yctest::Doc::Range(a);
+    INFO(a);
+    const yc::model::Style &now = wb.styles->Get(s.GetStyle(r.r0, r.c0)), &before = t.d.wb().styles->Get(was.GetStyle(r.r0, r.c0));
+    CHECK(now.fill_color == before.fill_color);
+    CHECK(now.bold == before.bold);
+  }
+  CHECK(wb.styles->Get(s.GetStyle(899, 1)).fill_color == yc::model::Rgb(255, 200, 0));
+  CHECK(wb.styles->Get(s.GetStyle(8, 500)).bold);
+  CHECK(wb.styles->Get(s.GetStyle(4, 2)).fill_color == 0);
+}
+
+TEST_CASE("xlsx: formulas that name a table's columns keep their values in a copy, and in Excel's own workbooks") {
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "Symbol");
+  t.Set("B1", "Qty");
+  t.Set("C1", "Twice");
+  t.Set("A2", "AAPL");
+  t.Set("A3", "MSFT");
+  t.Set("B2", "10");
+  t.Set("B3", "5");
+  const uint32_t id = t.d.AddTable(sh, yctest::Doc::Range("A1:C3"), true, "");
+  std::string err;
+  REQUIRE(t.d.RenameTable(sh, id, "Trades", &err));
+  t.Set("C2", "=[@Qty]*2");
+  t.Set("C3", "=[@Qty]*2");
+  const uint32_t s2 = t.d.AddSheet("Sum");
+  REQUIRE(t.d.SetInput(s2, 0, 0, "=SUMIFS(Trades[Qty],Trades[Symbol],\"AAPL\")", &err));
+  REQUIRE(t.d.SetInput(s2, 1, 0, "=ROWS(Trades)", &err));
+  yc::model::NameDef n;
+  n.name = "Qtys";
+  n.refers_to = "=Trades[Qty]";
+  REQUIRE(t.d.DefineName(n, &err));
+  REQUIRE(t.d.SetInput(s2, 2, 0, "=SUM(Qtys)", &err));
+  t.d.Recalc();
+  yc::model::Workbook wb;
+  REQUIRE(io::ImportXlsxBytes(io::ExportXlsxBytes(t.d.wb()), &wb, &err, nullptr));
+  CHECK(wb.sheets[0]->tables->empty());
+  CHECK(wb.sheets[0]->GetValue(2, 2).number() == 10);
+  CHECK(yc::engine::FormulaTextOf(wb, wb.sheets[0]->id, 2, 2) == "=$B3*2");
+  CHECK(wb.sheets[1]->GetValue(0, 0).number() == 10);
+  CHECK(wb.sheets[1]->GetValue(1, 0).number() == 2);
+  CHECK(wb.sheets[1]->GetValue(2, 0).number() == 15);
+
+  // a workbook as Excel writes it, the table in a part of its own
+  const std::string ns = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+                         "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+  const std::string rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+  auto text = [](const std::string& a, const std::string& v) { return "<c r=\"" + a + "\" t=\"inlineStr\"><is><t>" + v + "</t></is></c>"; };
+  const std::vector<io::ZipEntry> files = {
+      {"xl/workbook.xml", "<workbook " + ns + "><sheets><sheet name=\"Sum\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Data\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>"},
+      {"xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + rel + "worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"" + rel +
+                                         "worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>"},
+      {"xl/worksheets/sheet1.xml", "<worksheet " + ns + "><sheetData><row r=\"1\"><c r=\"A1\"><f>SUM(Trades[Last\nqty])</f></c></row></sheetData></worksheet>"},
+      {"xl/worksheets/sheet2.xml", "<worksheet " + ns + "><sheetData><row r=\"1\">" + text("A1", "Symbol") + text("B1", "Last\nqty") + text("C1", "Twice") + "</row><row r=\"2\">" + text("A2", "AAPL") +
+                                       "<c r=\"B2\"><v>7</v></c><c r=\"C2\"><f>Trades[[#This Row],[Last\nqty]]*2</f></c></row></sheetData></worksheet>"},
+      {"xl/worksheets/_rels/sheet2.xml.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + rel + "table\" Target=\"../tables/table1.xml\"/></Relationships>"},
+      {"xl/tables/table1.xml", "<table " + ns + " id=\"1\" name=\"Trades\" displayName=\"Trades\" ref=\"A1:C2\"><autoFilter ref=\"A1:C2\"/><tableColumns count=\"3\">"
+                               "<tableColumn id=\"1\" name=\"Symbol\"/><tableColumn id=\"2\" name=\"Last_x000a_qty\"/><tableColumn id=\"3\" name=\"Twice\"/></tableColumns>"
+                               "<tableStyleInfo name=\"TableStyleLight9\" showRowStripes=\"1\"/></table>"}};
+  yc::model::Workbook xl;
+  io::XlsxSkipped skipped;
+  REQUIRE(io::ImportXlsxBytes(io::WriteZip(files), &xl, &err, nullptr, &skipped));
+  CHECK(skipped.tables == 0);
+  CHECK(xl.sheets[0]->GetValue(0, 0).number() == 7);
+  CHECK(xl.sheets[1]->GetValue(1, 2).number() == 14);
+  REQUIRE(xl.sheets[1]->tables->size() == 1);
+  const yc::model::Table& tb = xl.sheets[1]->tables->front();
+  CHECK(tb.name == "Trades");
+  CHECK(tb.range == Rect{0, 0, 1, 2});
+  CHECK(tb.style == "TableStyleLight9");
+}

@@ -1170,7 +1170,7 @@ TEST_CASE("key_diff seed 16001: a typed & shows the format its operands share, R
   };
   const std::pair<const char*, const char*> typed[] = {
       {"=A1&B1", "0%"}, {"=(A1&B1)", "0%"}, {"=A1&B1&C1", "0%"}, {"=SUM(C1)&B1", "0%"}, {"=A1&A1", "0%"},
-      {"=A1&B1&D1", "General"}, {"=A1&\"x\"", "General"}, {"=-A1&B1", "General"}, {"=A1&B1+0", "General"}, {"=A1*B1", "General"},
+      {"=A1&B1&D1", "General"}, {"=A1&\"x\"", "General"}, {"=-A1&B1", "General"}, {"=A1&B1+0", "General"}, {"=A1*B1", "General"},  // (two texts: #VALUE!)
       {"=A1&D1", "General"}};
   uint32_t row = 9;
   for (const auto& [f, want] : typed) {
@@ -1455,5 +1455,67 @@ TEST_CASE("key_diff seed 17201: columns inserted at A take the look of a run of 
     t.d.HideRows(t.sheet(), 8, t.d.S(t.sheet())->row_limit - 1, true);
     t.d.InsertRows(t.sheet(), 0, 1);
     CHECK_FALSE(t.d.S(t.sheet())->rows->IsHidden(0));
+  }
+}
+
+TEST_CASE("macro_diff seed 803: a filter from one cell takes the second row for the header when only it differs from the row under it") {
+  // Excel 16, measured 2026-12-21 by the object model and by keys (Ctrl+Shift+L)
+  auto list = [](std::vector<std::vector<const char*>> g, uint32_t at = 0) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (uint32_t r = 0; r < g.size(); ++r) {
+      for (uint32_t c = 0; c < g[r].size(); ++c) {
+        if (*g[r][c]) t.d.SetInput(sh, at + r, c, g[r][c]);
+      }
+    }
+    return yc::engine::FilterListAround(*t.d.wb().styles, *t.d.S(sh), at, 0);
+  };
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}, 4) == yctest::Doc::Range("A6:B8"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "TRUE"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));
+  CHECK(list({{"", "1"}, {"b", "2"}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A2:B4"));  // a blank matches any kind
+  CHECK(list({{"a", "1"}, {"b", "x"}, {"c", "3"}, {"d", "4"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "x"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"a", "1"}, {"b", ""}, {"c", "x"}, {"d", "4"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"1", "2"}, {"3", "4"}, {"5", "6"}, {"7", "8"}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"x", "y"}, {"1", "2"}, {"3", "4"}}) == yctest::Doc::Range("A1:B3"));
+  CHECK(list({{"a", "1"}, {"b", "2"}}) == yctest::Doc::Range("A1:B2"));
+  // text over a number moves nothing (key case 7906), nor does a constant over a formula in the first two rows (14704)
+  CHECK(list({{"1", ""}, {"5", "ab"}, {"", "1000"}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
+  CHECK(list({{"1", "4"}, {"5", "=A1"}, {"t", ""}, {"9", ""}}) == yctest::Doc::Range("A1:B4"));
+}
+
+TEST_CASE("macro_diff seed 804: Remove All takes a SUBTOTAL row out of the list's first row too") {
+  // Excel 16, measured 2026-12-21: a total above the header (B1 =SUBTOTAL(9,B3:B7) over A2:C7) and a header that holds
+  // one go with the subtotals, at Remove All and at Subtotal's Replace; a sort's removal starts under the header
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* grid[6][3] = {{"h1", "h2", "h3"}, {"b", "3", "1.5"}, {"a", "1", "2.5"}, {"a", "2", "4"}, {"c", "5", "4.5"}, {"d", "4", "5.5"}};
+  for (uint32_t r = 0; r < 6; ++r) {
+    for (uint32_t c = 0; c < 3; ++c) t.d.SetInput(sh, r + 1, c, grid[r][c]);
+  }
+  t.Set("B1", "=SUBTOTAL(9,B3:B7)");
+  CHECK(t.d.RemoveSubtotal(sh, yctest::Doc::Range("A1:C7"), true) == 1);
+  CHECK(t.T("A1") == "h1");
+  CHECK(t.T("B2") == "3");
+  // without the first row (a sort's) it stays
+  t.Set("C1", "=SUBTOTAL(9,C2:C6)");
+  CHECK(t.d.RemoveSubtotal(sh, yctest::Doc::Range("A1:C6")) == 0);
+  CHECK(t.F("C1") == "=SUBTOTAL(9,C2:C6)");
+}
+
+TEST_CASE("rows added under a filtered list stay in it when a column is inserted") {
+  // Excel 16, measured 2026-12-23: a row under the filter's list stays in it when it holds something left of the column
+  // inserted (A7 for one at B; B7 for one at C), and is left out otherwise
+  for (const auto& [cell, at, last] : std::vector<std::tuple<const char*, uint32_t, uint32_t>>{{"A7", 1, 6}, {"A7", 2, 6}, {"B7", 2, 6}, {"B7", 1, 5}, {"C7", 2, 5}}) {
+    yctest::Doc t;
+    const uint32_t sh = t.sheet();
+    for (int r = 1; r <= 6; ++r) {
+      for (const char* c : {"A", "B", "C", "D"}) t.Set((c + std::to_string(r)).c_str(), std::to_string(r));
+    }
+    REQUIRE(t.d.SetAutoFilter(sh, yctest::Doc::Range("A1:D6")));
+    t.Set(cell, "5");
+    t.d.InsertCols(sh, at, 1);
+    CHECK(yc::engine::AutoFilterExtent(*t.d.S(sh), t.d.S(sh)->autofilter->range).r1 == last);
   }
 }
