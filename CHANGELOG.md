@@ -7,6 +7,12 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.0 (2026-12-23)
+
+Everyday work on long lists: a count, a lookup, a running total or a time window for each row of 300,000, the
+PivotTables and conditional formats over them, and deleting the rows a filter shows take seconds or less, where some
+took minutes or never ended. Printing and exporting to PDF no longer stop the window or its live data.
+
 ### Changed
 - A formula typed with `*`, `/`, `^`, `+` or `-` shows its result in the format Excel gives it: `=A1*2` over `$5` is `$10`,
   over a time a time, `=A1*5%` over 12.5% is 0.62500%. `Range.Formula` keeps its own rules, as Excel's does.
@@ -69,39 +75,5 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - Opening an `.xlsx` and saving one keep the formats of whole rows and columns.
 - A table over part of a filtered list is refused where Excel refuses it, and a filter's list goes on past a merged cell
   beside it.
-
-## 0.17.0 (2026-12-21)
-
-The Data View made for tens of millions of rows of ticks: the columns reach it through memory in their own types,
-it shows times to the millisecond as they were recorded, and sorting and filtering never stop the window. Keys,
-AutoSum and fills follow Excel 16 in more of the places random sequences of keys found them apart.
-
-### Changed
-- `yc.data.view` hands a pandas or polars DataFrame or a pyarrow Table to YCGrid through shared memory in the
-  columns' own types, with nothing written to disk: fifty million rows open in about 1.6 s instead of 6 s, in half the
-  memory. `.npy` files given as paths are mapped into memory where they lie (0.2 s). Arrow buffers and their nulls go
-  across as they are; Feather and Arrow files are memory mapped when pyarrow is installed.
-- Sorting and filtering a Data View run beside the window, which keeps scrolling with "Working..." beside the count; a
-  column sorted once sorts again at once, a filter typed on narrows what is shown, a time range looks only at the
-  blocks it covers, and a newer filter cancels the one under way.
-- A Data View's filter on a date column takes times (`>2026-01-02 09:30`, `2026-01-02 09:00..2026-01-02 09:05:30.5`).
-
-### Fixed
-- The Data View showed times to the second only and shifted a naive `datetime64` by the time zone (08:45 showed as
-  16:45 in Taipei); `Axes.plot_files` shifted its time axis the same way. Times show as recorded, to the fraction of a
-  second the column needs (down to nanoseconds), sort exactly, and To Sheet keeps the milliseconds.
-- The Data View showed pandas' nullable NA as 0, missing text as "None", a time zone's times as text and a 13-digit
-  integer as 1.23456789e+12; missing values are blank, pass no filter and sort last, and integers show whole.
-- `yc.data.view` left its column files in the temporary folder after the window closed (1.3 GB for 50 million
-  rows); nothing is written now, and YCGrid removes what an earlier version left at its next start.
-- Columns inserted at A take the look of a run of hidden or formatted columns to the sheet's edge, as in Excel; a
-  column inserted inside an AutoFilter's list leaves the list at its end until its rows are written.
-- Formula AutoCorrect fixes letters typed after a cell (`=B3*C3x`, `C3xy`) and a typed `+` or `-` entry that doesn't
-  read; AutoSum over a block to the sheet's last row fills only under a number, and Ctrl+[ selects Excel's areas.
-- Keys around merged cells, filters and tables: the place a merged cell was entered by is kept, Ctrl+A from a bordered
-  cell selects its list, Unhide Rows over only hidden rows shows them, formats over filtered whole rows leave the
-  merged cells their runs cut, Tab adds a table row as Excel, and filters shrink back when their rows are cleared.
-- A sheet stays fast after a whole-column fill is cleared, Fill Right over the whole sheet keeps rows plain in a
-  moment, and structure changes on one sheet stay fast beside large cycles on another.
 
 Older versions: the [Releases](https://github.com/ycgrid/ycgrid/releases) page.
