@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""How long everyday operations take on a long list: which ones make a person wait (docs/random-testing.md).
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\everyday_speed.py [--rows 300000] [--shape table|list] [--only sort,delete] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\everyday_speed.py [--rows 300000] [--shape table|list] [--only sort,delete] [--cores 2]
+        [--exe path]
 
 The list is one people keep: calculated columns, a filter, a conditional format that reads its own row, a list validation,
 totals and a dynamic array beside it. Each operation is done with its keys on all of the rows, then on the rows a filter
 shows, and undone. An operation or its Undo that takes more than --limit seconds (3), and a frame of more than one second,
 is a failure: what goes a row at a time through a filtered list is quick on 400 rows and never ends on 300,000.
+--cores runs YCGrid on that many processor cores, as a small laptop does: 24 of them hide work that grows with the
+square of the rows.
 """
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import sys
 import tempfile
@@ -132,6 +136,20 @@ class Run:
         self.step("a window of dates", lambda: setattr(w.Range(f"M2:M{last}"), "Formula",
                                                        f'=SUMIFS($D$2:$D${last},$A$2:$A${last},">="&A2,$A$2:$A${last},"<="&A2)'))
 
+        # two functions in one formula, and totals over a running balance: what one shares, the other may not
+        for name, formula in (
+            ("a cumulative share", f"=SUM(D$2:D2)/SUM(D$2:D${last})"),
+            ("a drawdown and a count", f"=MAX(O$2:O2)-O2+COUNTIF(C$2:C${last},C2)"),
+            ("a total at each first", f'=IF(COUNTIF(B$2:B2,B2)=1,SUMIF(B$2:B${last},B2,O$2:O${last}),"")'),
+            ("a total for each row", f"=SUMIF(C$2:C${last},C2,O$2:O${last})"),
+        ):
+            def together(f=formula):
+                w.Range(f"O2:O{last}").Formula = '=N(O1)+IF(C2="Buy",-D2,D2)'
+                w.Range(f"M2:M{last}").Formula = f
+                w.Range("D2").Value = 3   # the balance and all that reads it, at once
+
+            self.step(name, together, undo=False, limit=10)   # (three calculations)
+
         def windows():   # the average, the place between the high and the low, the rank, of the last 200 rows
             w.Range(f"M201:M{last}").Formula = "=AVERAGE(E2:E201)"
             w.Range(f"N201:N{last}").Formula = "=(E201-MIN(E2:E201))/(MAX(E2:E201)-MIN(E2:E201))"
@@ -210,10 +228,18 @@ def main() -> int:
     ap.add_argument("--only", default="", help="operations whose name holds one of these, comma separated")
     ap.add_argument("--limit", type=float, default=5)
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
+    ap.add_argument("--cores", type=int, default=0, help="processor cores YCGrid may use (0: all)")
+    ap.add_argument("--first-core", type=int, default=0, help="the first of them, for runs side by side")
     a = ap.parse_args()
     a.exe = os.path.abspath(a.exe)
     sys.path.insert(0, os.path.join(os.path.dirname(a.exe), "python"))
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if a.cores:   # YCGrid inherits it
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        if not k.SetProcessAffinityMask(k.GetCurrentProcess(), ((1 << a.cores) - 1) << a.first_core):
+            raise ctypes.WinError(ctypes.get_last_error())
     bad = []
     for shape in ("table", "list"):
         if a.shape in (shape, "both"):

@@ -269,7 +269,11 @@ class CalcHost final : public formula::EvalHost {
         self_hit_ = true;  // the cell it waits for is its own
         return;
       }
-      if (!parallel_) throw formula::NeedCell{static_cast<int32_t>(KeySheet(first)), KeyRow(first), KeyCol(first)};
+      if (!parallel_) {
+        const bool whole = waits && !ordered_waits && live.Contains(KeyRow(first), KeyCol(first)) &&
+                           !(KeySheet(d_.current_cell_) == sid && live.Contains(KeyRow(d_.current_cell_), KeyCol(d_.current_cell_)));
+        throw formula::NeedCell{static_cast<int32_t>(KeySheet(first)), KeyRow(first), KeyCol(first), whole, live};
+      }
       blocked_ = true;
       return;
     }
@@ -3501,13 +3505,40 @@ void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
   // the formulas a cycle was met through, calculated again reading their ranges in reading order (ordered_waits)
   std::unordered_set<uint64_t> ordered;
   std::unordered_set<uint64_t> later;  // light: what waits for a formula over a long range, left for the waves
+  // a formula that waited for one cell of a range after another: the others of it are calculated before it is tried
+  // again. A SUMIF over a running balance read its lists again for each cell of the balance (21 s for 50 of them over
+  // 40,000 rows)
+  struct First {
+    uint64_t reader;
+    std::vector<uint64_t> cells;  // the next one last
+  };
+  constexpr uint32_t kTries = 8;
+  std::vector<First> firsts;
+  std::unordered_map<uint64_t, uint32_t> tries;
   for (uint64_t start : order) {
     if (StopRequested()) break;  // between cells: nothing is half calculated
     if (!IsPending(start) || later.count(start)) continue;
     stack.clear();
     stack.push_back(start);
     in_progress_.insert(start);
+    firsts.clear();
+    tries.clear();
     while (!stack.empty()) {
+      if (!firsts.empty()) {
+        while (!firsts.empty() && !in_progress_.count(firsts.back().reader)) firsts.pop_back();
+        if (!firsts.empty() && firsts.back().reader == stack.back()) {
+          std::vector<uint64_t>& cells = firsts.back().cells;
+          while (!cells.empty() && (!IsPending(cells.back()) || in_progress_.count(cells.back()))) cells.pop_back();
+          if (!cells.empty()) {
+            const uint64_t k = cells.back();
+            cells.pop_back();
+            stack.push_back(k);
+            in_progress_.insert(k);
+            continue;
+          }
+          firsts.pop_back();
+        }
+      }
       const uint64_t top = stack.back();
       Value v;
       std::shared_ptr<formula::Array> arr;
@@ -3624,6 +3655,14 @@ void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
           // a circular reference, or a cell that is part of one: nothing on the stack is calculated (ResolveCycles)
           AbortStack(stack, nk);
         } else {
+          if (n.ranged && !light && ++tries[top] == kTries) {
+            tries[top] = 0;
+            First f{top, {}};
+            PendingIn(static_cast<uint32_t>(n.sheet), n.range, pending_.size(), &f.cells);
+            std::erase_if(f.cells, [&](uint64_t k) { return cycle_break_.count(k) != 0; });
+            std::sort(f.cells.begin(), f.cells.end(), std::greater<>());
+            if (f.cells.size() > kTries) firsts.push_back(std::move(f));
+          }
           stack.push_back(nk);
           in_progress_.insert(nk);
         }

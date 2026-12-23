@@ -60,7 +60,7 @@ cd python
 | Script | Does |
 |---|---|
 | `common_use.py` | everyday work on realistic workbooks, every value checked ([random-testing.md](random-testing.md)) |
-| `everyday_speed.py` | times everyday operations on a table and a list of 300,000 rows: 5 s at most, no frame over 1 s |
+| `everyday_speed.py` | times everyday operations on a table and a list of 300,000 rows: 5 s at most, no frame over 1 s; `--cores 4` as on a laptop |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
 | `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |

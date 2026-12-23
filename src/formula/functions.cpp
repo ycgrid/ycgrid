@@ -661,6 +661,10 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
     if (!std::is_sorted(between.begin(), between.end())) std::sort(between.begin(), between.end());  // (a sum adds from the top)
     best = within, least = between;
   }
+  if (count && !values && best != SIZE_MAX && within == SIZE_MAX && ranges.size() == 1) {
+    *count = least.size();
+    return true;
+  }
   for (const uint32_t row : least) {
     const uint32_t off = row - ranges[best].r.rect.r0;
     bool ok = true;
