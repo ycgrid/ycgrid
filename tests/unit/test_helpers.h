@@ -6,9 +6,20 @@
 #include "engine/document.h"
 #include "formula/numfmt.h"
 
+#include <cstdlib>
 #include <string>
 
 namespace yctest {
+
+// The seconds a step may take: `seconds` on a developer's machine. The limits guard against work that grows with the
+// square of the rows (minutes). YCGRID_TEST_SLOWER says how many times slower this machine is (build.yml: GitHub's
+// shared machines took 1.8 s for what takes 0.65 s here, and stopped a release that had nothing wrong)
+inline double TimeLimit(double seconds) {
+#pragma warning(suppress : 4996)
+  const char* slower = std::getenv("YCGRID_TEST_SLOWER");
+  const double times = slower ? std::atof(slower) : 1;
+  return times > 1 ? seconds * times : seconds;
+}
 
 struct Doc {
   yc::engine::Document d;

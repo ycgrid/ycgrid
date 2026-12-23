@@ -18,3 +18,5 @@ LastCoverageResults.log
 
 # screenshots a probe or a test saved by a relative path land in the repository root
 /*.png
+# the libraries the build workflow keeps between runs (build.yml)
+/vcpkg-cache/

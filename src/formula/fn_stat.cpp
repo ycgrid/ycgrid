@@ -119,7 +119,7 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
   if (const double beyond = CountBeyond(ev, range, cr); beyond >= 0) return Num(beyond);
-  if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; })) return Num(static_cast<double>(n));
+  if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
   // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
   // 1048572 beside four values, and COUNTIF(A:A,"<>AAPL") counts them too; feature walk f6-4)

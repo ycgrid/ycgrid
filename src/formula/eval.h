@@ -25,6 +25,8 @@ struct FuncInfo;
 struct NeedCell {
   int32_t sheet;
   uint32_t row, col;
+  bool ranged = false;  // no cell of `range` is read before all those of it that wait are calculated
+  core::Rect range{};
 };
 
 struct RangeRef {

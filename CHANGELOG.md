@@ -7,7 +7,7 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
-## 0.18.0 (2026-12-23)
+## 0.18.1 (2026-12-23)
 
 Everyday work on long lists: a count, a lookup, a running total or a time window for each row of 300,000, the
 PivotTables and conditional formats over them, and deleting the rows a filter shows take seconds or less, where some
@@ -34,6 +34,9 @@ took minutes or never ended. Printing and exporting to PDF no longer stop the wi
   its own row, takes a moment (10,000 rows took 10 s, 300,000 never ended).
 - A count, a lookup, a sum or a running total for each row of a long list (`=COUNTIFS(B$2:B$300001,B2)`, `=XLOOKUP(...)`,
   `=SUM(D$2:D2)`, `=RANK(...)`) takes a second for 300,000 rows; 40,000 unique IDs took half a minute, 300,000 never ended.
+- Two such functions in one formula (`=MAX(D$2:D2)-D2+COUNTIF(A$2:A$300001,A2)`), and totals by symbol over a running
+  balance (`=SUMIF(A:A,A2,D:D)`), take seconds for 300,000 rows also on a computer with few processor cores; 50 totals
+  beside 40,000 rows took 21 s.
 - A conditional format that counts a long list for each row (`=COUNTIF($G$2:$G$300001,$G2)>1`) no longer slows scrolling
   to 16 s a screen, and a filter by its color ends.
 - A cell typed at the top of a list with a running balance and a count for each row takes under a second (300,000 rows took

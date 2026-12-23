@@ -80,6 +80,6 @@ TEST_CASE("Every dependent of a long chain and of a value many rows read is list
   REQUIRE(prec.size() == 1);
   CHECK(prec[0] == Rect{0, 0, n - 2, 0});
 #ifdef NDEBUG
-  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < 5);
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < yctest::TimeLimit(5));
 #endif
 }

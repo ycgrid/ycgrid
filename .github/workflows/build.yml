@@ -17,6 +17,8 @@ env:
   # vcpkg keeps the libraries it built in this folder and the cache step below restores it, so FreeType, zstd and the
   # rest are built from source only when vcpkg.json or deps.lock change
   VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
+  # the time limits of the unit tests are a developer's machine's; a shared runner is about three times slower
+  YCGRID_TEST_SLOWER: 3
 
 jobs:
   windows:
