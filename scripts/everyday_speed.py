@@ -167,7 +167,8 @@ class Run:
             path = os.path.join(folder, "list." + ext)
             self.step(f"save .{ext}", lambda p=path: X.ActiveWorkbook.SaveCopyAs(p), undo=False, limit=15)
             self.step(f"open .{ext}", lambda p=path: X.Workbooks.Open(p), undo=False, limit=15)
-            X.Workbooks.Open(os.path.join(folder, "list.ycg"))
+            if os.path.exists(os.path.join(folder, "list.ycg")):   # (--only may have left it out)
+                X.Workbooks.Open(os.path.join(folder, "list.ycg"))
 
     def run(self) -> list[str]:
         try:

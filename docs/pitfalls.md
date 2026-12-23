@@ -24,6 +24,9 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
   change that writes no value (hiding, a width) goes through `MarkRowsColsChanged`, never `MarkChanged`.
 - Dropping large state (undo entries, snapshots) goes to a release thread (`release_later`, `ReleaseLater`). Undo is
   bounded by the cells it holds (`undo_cell_budget`); what an entry keeps beside its version is shared.
+- What is kept to save work (`RangeCache`, `SharedPivotSource`) is made only after the work it saves was done a few times,
+  and is bounded by the cells it holds: a form for each window of `=AVERAGE(B2:B201)` filled 8 GB.
+- A calculation over many formulas goes through `EvaluatePendingTogether`, in manual calculation and for one sheet too.
 - Try a new command on 300,000 rows with formulas, on a filtered list with every other row hidden, on whole columns, and
   with a value in XFD1048576 (`scripts/scale_sweep.py`).
 
