@@ -782,6 +782,9 @@ EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
     }
     same = same && cells >= RangeCache::kWorthIt;
   }
+  // the formula read a cell that waits: its value is thrown away, and so would this one be (nothing remembers it, so
+  // =MAX(D$2:D2)+COUNTIF(A$2:A$300001,A2) counted the list again at every row)
+  if (same && !host_.Clean()) return EV::S(Value());
   for (size_t i = 0; same && i < n.kids.size(); ++i) {
     if (args[i].k == EV::K::Range && host_.Shared()->Waits(host_, args[i].r.sheet, args[i].r.rect)) return EV::S(Value());
   }

@@ -151,6 +151,42 @@ TEST_CASE("Manual calculation: a running total and a count filled down a long li
   CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong - 1);
 }
 
+TEST_CASE("A few totals over a running balance are calculated once it is, not again for each of its cells") {
+  for (const int threads : {0, 1}) {
+    Document d;
+    d.calc_threads = threads;
+    const uint32_t sh = d.wb().sheets[0]->id;
+    constexpr uint32_t kBalance = 3000;
+    for (uint32_t r = 0; r < kBalance; ++r) {
+      const std::string row = std::to_string(r + 1);
+      d.SetInput(sh, r, 0, std::to_string(1 + r % 5));
+      d.SetInput(sh, r, 2, r ? "=C" + std::to_string(r) + "+A" + row : "=A1");
+    }
+    for (uint32_t r = 0; r < 5; ++r) {
+      const std::string row = std::to_string(r + 1);
+      d.SetInput(sh, r, 4, "=SUMIF(A$1:A$3000,A" + row + ",C$1:C$3000)");
+      d.SetInput(sh, r, 5, "=SUMIFS(C:C,A:A,A" + row + ")");
+      d.SetInput(sh, r, 6, "=SUMPRODUCT((A$1:A$3000=A" + row + ")*C$1:C$3000)");
+      d.SetInput(sh, r, 7, "=INDEX(C$1:C$3000,MATCH(C" + row + ",C$1:C$3000,0))");
+    }
+    auto check = [&](double first) {
+      double c = 0, total = 0;
+      for (uint32_t r = 0; r < kBalance; ++r) {
+        c += r ? 1 + r % 5 : first;
+        if (r % 5 == 1) total += c;
+      }
+      for (const uint32_t col : {4u, 5u, 6u}) CHECK(d.GetValue(sh, 1, col).number() == total);
+      CHECK(d.GetValue(sh, 0, 7).number() == first);
+    };
+    d.Recalc();
+    check(1);
+    d.SetInput(sh, 0, 0, "11");
+    d.Recalc();
+    check(11);
+    if (threads == 1) CHECK(d.last_stats().retries < kBalance / 4);  // (the waves count every formula that waits)
+  }
+}
+
 TEST_CASE("A count, a lookup and a running total for each row of a long list are calculated in a moment") {
   if (yc::core::WorkerCount() < 2) return;
   Document d;
