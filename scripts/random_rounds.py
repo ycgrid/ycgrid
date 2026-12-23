@@ -146,17 +146,25 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
 ROUND_MEMORY_GB = 6  # each process of a round (the tool, and the YCGrid it starts) at most
 
 
-def run_capped(cmd, cwd, env, stdout, timeout):
+def few_cores(seed: int) -> int:
+    """Four processor cores, as a small laptop has, other ones for the next seed: 24 of them hide work that grows with the
+    square of the rows."""
+    n = os.cpu_count() or 4
+    return 0 if n <= 4 else 0xF << (4 * (seed % (min(n, 64) // 4)))
+
+
+def run_capped(cmd, cwd, env, stdout, timeout, cores=0):
     """Run cmd inside a Windows job object that limits every process in it to ROUND_MEMORY_GB: past it an allocation
     fails in that process, which ends the round as a failure instead of taking the machine's memory. Two --wide
     doc_fuzz rounds held 80 GB each, Windows ran out of memory, and a YCGrid beside them died of an uncaught bad_alloc.
+    `cores` is a mask of the processor cores they may use, 0 for all.
     The return code, and the peak memory one process of the job reached."""
     import ctypes
     from ctypes import wintypes as w
 
     class Basic(ctypes.Structure):
         _fields_ = [("a", ctypes.c_longlong), ("b", ctypes.c_longlong), ("LimitFlags", w.DWORD), ("c", ctypes.c_size_t),
-                    ("d", ctypes.c_size_t), ("e", w.DWORD), ("f", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
+                    ("d", ctypes.c_size_t), ("e", w.DWORD), ("Affinity", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
 
     class Extended(ctypes.Structure):
         _fields_ = [("Basic", Basic), ("Io", ctypes.c_ulonglong * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
@@ -168,6 +176,9 @@ def run_capped(cmd, cwd, env, stdout, timeout):
     job = k.CreateJobObjectW(None, None)
     info = Extended()
     info.Basic.LimitFlags = 0x100 | 0x2000  # JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if cores:
+        info.Basic.LimitFlags |= 0x10  # JOB_OBJECT_LIMIT_AFFINITY
+        info.Basic.Affinity = cores
     info.ProcessMemoryLimit = int(ROUND_MEMORY_GB * (1 << 30))
     k.SetInformationJobObject(w.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT)
@@ -194,7 +205,7 @@ def run_round(name, tool, seed, cmd, lock, logdir):
     log = os.path.join(logdir, name + ".txt")
     with open(log, "w", encoding="utf-8", errors="replace") as f:
         try:
-            rc, peak = run_capped(cmd, ROOT, env, f, 3000)
+            rc, peak = run_capped(cmd, ROOT, env, f, 3000, few_cores(seed) if tool == "common_use" else 0)
             if peak > ROUND_MEMORY_GB * 0.95:
                 f.write(f"\n[rounds] a process reached the {ROUND_MEMORY_GB} GB limit ({peak:.2f} GB)\n")
         except subprocess.TimeoutExpired:

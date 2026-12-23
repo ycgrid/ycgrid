@@ -10,8 +10,8 @@ VLOOKUP, XLOOKUP or INDEX / MATCH; fixed ranges, whole columns or the table's na
 
 On it a person works for T tasks, drawn by how common they are: typing trades and changes, filling a formula down, sorting,
 filtering and what is done to the rows shown, copying, inserting and deleting rows and columns, Find and Replace, Undo and
-Redo, a PivotTable, a chart, a new sheet, renaming, formats, AutoSum, Remove Duplicates, saving and opening (.ycg, .xlsx,
-.csv). The keys and commands are the ones people use. A plain Python model does the same work beside it.
+Redo, a PivotTable, a chart, a new sheet, renaming, formats, AutoSum, Remove Duplicates, columns of running totals,
+ranks and counts beside a list, a report laid out, saving and opening (.ycg, .xlsx, .csv). The keys and commands are the ones people use. A plain Python model does the same work beside it.
 
 After every task every cell of every sheet must hold the model's value. A task is also wrong when YCGrid ends, shows an
 error or leaves a dialog open, or its window stands still for more than --slow seconds (3). A difference is
@@ -20,6 +20,8 @@ printed with the tasks before it; the seed replays it. Exit code 1 when a scenar
 from __future__ import annotations
 
 import argparse
+import bisect
+import collections
 import datetime
 import math
 import os
@@ -75,6 +77,81 @@ class State:
         s.cols, s.rows, s.symbols, s.sheet = list(self.cols), list(self.rows), list(self.symbols), self.sheet
         s.extra = {k: [list(r) for r in v] for k, v in self.extra.items()}
         return s
+
+
+class Columns:
+    """What the formulas of task_row_formulas give beside the rows (symbol, side, quantity, price)."""
+
+    def __init__(self, rows: list[tuple]):
+        self.a, self.s, self.q, self.p = (list(c) for c in zip(*rows))
+        self.of: dict = {}
+        for i, a in enumerate(self.a):
+            self.of.setdefault(a, []).append(i)
+
+    def each(self, f) -> list:
+        of = {a: f(g) for a, g in self.of.items()}
+        return [of[a] for a in self.a]
+
+    def running(self, f, by=False) -> list:
+        sums, out = {}, []
+        for i, a in enumerate(self.a):
+            k = a if by else None
+            sums[k] = sums.get(k, 0) + f(i)
+            out.append(sums[k])
+        return out
+
+    def nth(self) -> list:
+        return self.running(lambda i: 1, by=True)
+
+    def pairs(self) -> list:
+        n = collections.Counter(zip(self.a, self.s))
+        return [n[k] for k in zip(self.a, self.s)]
+
+    def ranks(self, by=False) -> list:
+        out = [0] * len(self.p)
+        for g in self.of.values() if by else [range(len(self.p))]:
+            up = sorted(self.p[i] for i in g)
+            for i in g:
+                out[i] = len(up) - bisect.bisect_right(up, self.p[i]) + 1
+        return out
+
+    def below(self) -> list:
+        up = sorted(self.p)
+        return [bisect.bisect_left(up, v) / len(up) for v in self.p]
+
+    def before(self) -> list:
+        last, out = {}, []
+        for a, p in zip(self.a, self.p):
+            out.append(last.get(a, ""))
+            last[a] = p
+        return out
+
+    def again(self) -> list:
+        seen, out = set(), []
+        for k in zip(self.a, self.q):
+            out.append("again" if k in seen else "")
+            seen.add(k)
+        return out
+
+    def balance(self) -> list:
+        return self.running(lambda i: self.q[i] if self.s[i] == "Buy" else -self.q[i])
+
+    def drawdown(self) -> list:
+        high, out = -math.inf, []
+        for b, n in zip(self.balance(), self.each(len)):
+            high = max(high, b)
+            out.append(high - b + n)
+        return out
+
+    def at_first(self) -> list:
+        b = self.balance()
+        return [v if n == 1 else "" for v, n in zip(self.each(lambda g: sum(b[i] for i in g)), self.nth())]
+
+    def by_side(self) -> list:
+        sums: dict = {}
+        for s, b in zip(self.s, self.balance()):
+            sums[s] = sums.get(s, 0) + b
+        return [sums[s] for s in self.s]
 
 
 class Scenario:
@@ -1133,12 +1210,187 @@ class Scenario:
             raise Failed(f"the PDF has {len(data)} bytes")
         return "printed the summary to a PDF"
 
+    # ---- columns of formulas beside a list, each reading the whole of it or all above ----
+    # name: (the formula in row 2, its values, whether it names the row above or a few rows below: filled down again
+    # after rows come or go). {e} is the last row the totals name; W, X.. are the columns of the names used.
+    ROW_FORMULAS = {
+        "running total": ("=SUM(C$2:C2)", lambda t: t.running(lambda i: t.q[i]), False),
+        "running count": ("=COUNTIF(A$2:A2,A2)", lambda t: t.nth(), False),
+        "count": ("=COUNTIF(A$2:A${e},A2)", lambda t: t.each(len), False),
+        "count of two": ("=COUNTIFS(A$2:A${e},A2,B$2:B${e},B2)", lambda t: t.pairs(), False),
+        "sum": ("=SUMIFS(C$2:C${e},A$2:A${e},A2)", lambda t: t.each(lambda g: sum(t.q[i] for i in g)), False),
+        "running sum": ("=SUMIFS(C$2:C2,A$2:A2,A2)", lambda t: t.running(lambda i: t.q[i], by=True), False),
+        "highest": ("=MAXIFS(D$2:D${e},A$2:A${e},A2)", lambda t: t.each(lambda g: max(t.p[i] for i in g)), False),
+        "average": ("=AVERAGEIFS(D$2:D${e},A$2:A${e},A2)", lambda t: t.each(lambda g: math.fsum(t.p[i] for i in g) / len(g)), False),
+        "share": ("=C2/SUM(C$2:C${e})", lambda t: [v / sum(t.q) for v in t.q], False),
+        "share of its symbol": ("=C2/SUMIFS(C$2:C${e},A$2:A${e},A2)", lambda t: [v / w for v, w in zip(t.q, t.each(lambda g: sum(t.q[i] for i in g)))], False),
+        "rank": ("=RANK.EQ(D2,D$2:D${e})", lambda t: t.ranks(), False),
+        "rank in its symbol": ('=COUNTIFS(A$2:A${e},A2,D$2:D${e},">"&D2)+1', lambda t: t.ranks(by=True), False),
+        "below it": ('=COUNTIF(D$2:D${e},"<"&D2)/COUNT(D$2:D${e})', lambda t: t.below(), False),
+        "first price": ("=INDEX(D$2:D${e},MATCH(A2,A$2:A${e},0))", lambda t: t.each(lambda g: t.p[g[0]]), False),
+        "last price": ('=XLOOKUP(A2,A$2:A${e},D$2:D${e},"",0,-1)', lambda t: t.each(lambda g: t.p[g[-1]]), False),
+        "price before": ('=XLOOKUP(A2,A$1:A1,D$1:D1,"",0,-1)', lambda t: t.before(), True),
+        "seen before": ('=IF(COUNTIFS(A$2:A2,A2,C$2:C2,C2)>1,"again","")', lambda t: t.again(), False),
+        "label": ('=A2&"-"&COUNTIF(A$2:A2,A2)', lambda t: [f"{a}-{n}" for a, n in zip(t.a, t.nth())], False),
+        "next five": ("=AVERAGE(D2:D6)", lambda t: [math.fsum(t.p[i:i + 5]) / len(t.p[i:i + 5]) for i in range(len(t.p))], True),
+        "balance": ('=N({o}1)+IF(B2="Buy",C2,-C2)', lambda t: t.balance(), True),
+        "drawdown and count": ("=MAX({b}$2:{b}2)-{b}2+COUNTIF(A$2:A${e},A2)", lambda t: t.drawdown(), True),
+        "balance at each first": ('=IF(COUNTIF(A$2:A2,A2)=1,SUMIF(A$2:A${e},A2,{b}$2:{b}${e}),"")', lambda t: t.at_first(), True),
+        "balance of its side": ("=SUMIF(B$2:B${e},B2,{b}$2:{b}${e})", lambda t: t.by_side(), True),
+    }
+
+    def task_row_formulas(self):
+        """Columns of formulas filled down beside a list, then the list edited, sorted, grown and cut under them."""
+        from yc import excel as X
+
+        r, ws = self.r, self.scratch()
+        rows = [(x[SYM], x[SIDE], x[QTY], x[PRICE]) for x in self.st.rows]
+        if not self.big and r.random() < 0.3:
+            rows = [(x[SYM], x[SIDE], x[QTY], x[PRICE]) for x in (self.new_row() for _ in range(3000))]
+        if self.codes is TEXT:
+            ws.Columns("A").NumberFormat = "@"
+        ws.Range("A1:D1").Value = [["Symbol", "Side", "Qty", "Price"]]
+        ws.Range(f"A2:D{len(rows) + 1}").Value = [list(x) for x in rows]
+        end = len(rows) + 60
+        names = r.sample(sorted(self.ROW_FORMULAS), r.randint(2, 5))
+        reads = [n for n in names if "{b}" in self.ROW_FORMULAS[n][0]]
+        if reads and "balance" not in names:
+            names.append("balance")
+        at = {n: letter(5 + i) for i, n in enumerate(names)}
+        right = letter(4 + len(names))
+        refill = any(self.ROW_FORMULAS[n][2] for n in names)
+        for n in names:
+            f = self.ROW_FORMULAS[n][0].replace("{e}", str(end)).replace("{o}", at[n]).replace("{b}", at.get("balance", ""))
+            self.inp(f"g:{at[n]}2|w:1|t:{f}|k:Enter|w:1|g:{at[n]}2:{at[n]}{len(rows) + 1}|w:1|k:c-D|w:2")
+
+        def check(what):
+            t = Columns(rows)
+            t0 = time.time()
+            got = ws.Range(f"A1:{right}{len(rows) + 2}").Value2
+            took = time.time() - t0
+            for n in names:
+                j = names.index(n) + 4
+                for i, want in enumerate(self.ROW_FORMULAS[n][1](t), 1):
+                    if not self.same(want, got[i][j]):
+                        raise Failed(f"{n} beside {len(rows)} rows ({', '.join(names)}), {what}: {at[n]}{i + 1} is {got[i][j]!r}, expected {want!r}   "
+                                     f"{ws.Range(f'{at[n]}{i + 1}').Formula}")
+            if any(v is not None for v in got[len(rows) + 1]):
+                raise Failed(f"{what}: something is under the list: {got[len(rows) + 1]}")
+            if took > 20:
+                raise Failed(f"{', '.join(names)} beside {len(rows)} rows, {what}: {took:.0f} s to calculate")
+
+        check("filled down")
+        done = []
+        for _ in range(r.randint(2, 5)):
+            do = r.choice(["type", "type", "type", "sort", "delete", "insert", "add", "undo"])
+            i, before = r.randrange(5, len(rows)), list(rows)   # (row 2's formula reads down to row 6)
+            x = self.new_row()
+            x = (x[SYM], x[SIDE], x[QTY], x[PRICE])
+            again = f"g:E2:{right}{{n}}|w:1|k:c-D|w:2"
+            if do == "type" or do == "undo":
+                j = r.randrange(4)
+                rows[i] = rows[i][:j] + (x[j],) + rows[i][j + 1:]
+                self.inp(f"g:{'ABCD'[j]}{i + 2}|w:1|t:{x[j]}|k:Enter|w:2")
+                if do == "undo":
+                    check(f"{done}, {x[j]!r} typed in {'ABCD'[j]}{i + 2}")
+                    self.inp("k:c-Z|w:2")
+                    rows[:] = before
+            elif do == "sort":
+                j = r.randrange(4)
+                ws.Range(f"A1:D{len(rows) + 1}").Sort(Key1=ws.Range(f"{'ABCD'[j]}1"), Order1=X.xlAscending, Header=X.xlYes)
+                rows.sort(key=lambda v: v[j])
+            elif do == "delete":
+                k = min(r.randint(1, 4), len(rows) - i)
+                self.inp(f"g:{i + 2}:{i + 1 + k}|w:1|k:c-Minus|w:2")
+                del rows[i:i + k]
+                if refill:
+                    self.inp(again.format(n=len(rows) + 1))
+            elif do == "insert":
+                self.inp(f"g:{i + 2}:{i + 2}|w:1|x:InsertRows|w:2")
+                ws.Range(f"A{i + 2}:D{i + 2}").Value = [list(x)]
+                rows.insert(i, x)
+                self.inp(again.format(n=len(rows) + 1) if refill else f"g:E{i + 1}:{right}{i + 2}|w:1|k:c-D|w:2")
+            else:
+                ws.Range(f"A{len(rows) + 2}:D{len(rows) + 2}").Value = [list(x)]
+                rows.append(x)
+                self.inp(f"g:E{len(rows)}:{right}{len(rows) + 1}|w:1|k:c-D|w:2")
+            done.append(f"{do} at row {i + 2}")
+            check(", ".join(done))
+        self.leave(ws)
+        return f"{', '.join(names)} beside {len(rows)} rows: {', '.join(done)}"
+
+    def task_dress(self):
+        """A report sheet laid out by hand, saved and opened elsewhere: all of its look is there."""
+        import yc
+        from yc import excel as X
+
+        r, ws = self.r, self.scratch()
+        ws.Name = "Report"
+        n = r.randint(5, 30)
+        ws.Range("A1").Value = "Positions"
+        ws.Range("A1:E1").Merge()
+        ws.Range("A1").Font.Size, ws.Range("A1").HorizontalAlignment = r.choice([14, 16, 20]), X.xlCenter
+        ws.Range("A2:E2").Value = [["Symbol", "Qty", "Price", "Value", "Share"]]
+        ws.Range("A2:E2").Interior.Color = r.choice([0xC07000, 0x50B000, 0xD9D9D9])
+        ws.Range("A2:E2").Font.Color = 0xFFFFFF
+        ws.Range(f"A3:C{n + 2}").Value = [[f"S{i}", r.randint(-900, 900), round(r.uniform(5, 900), 2)] for i in range(n)]
+        ws.Range(f"D3:D{n + 2}").Formula, ws.Range(f"E3:E{n + 2}").Formula = "=B3*C3", f"=D3/SUM(D$3:D${n + 2})"
+        ws.Range(f"D3:D{n + 2}").NumberFormat, ws.Range(f"E3:E{n + 2}").NumberFormat = "#,##0;[Red]-#,##0", "0.0%"
+        ws.Range(f"A2:E{n + 2}").Borders.LineStyle = X.xlContinuous
+        ws.Range(f"D3:D{n + 2}").FormatConditions.Add(X.xlCellValue, X.xlLess, "=0").Font.Color = 255
+        ws.Range(f"A3:A{n + 2}").Validation.Add(X.xlValidateList, X.xlValidAlertStop, X.xlBetween, "S1,S2,S3")
+        ws.Columns("A").ColumnWidth, ws.Rows(1).RowHeight, ws.Columns("G").Hidden = r.randint(9, 30), r.randint(20, 40), True
+        ws.Range("C3").AddComment("checked by phone")
+        ws.Hyperlinks.Add(ws.Range("A3"), "https://example.com/")
+        ws.Range("A3").Select()
+        X.ActiveWindow.FreezePanes = True
+        X.ActiveWindow.DisplayGridlines = False
+        ws.PageSetup.PrintArea, ws.PageSetup.Orientation, ws.PageSetup.PrintTitleRows = f"$A$1:$E${n + 2}", X.xlLandscape, "$2:$2"
+        ws.Range(f"A2:E{n + 2}").AutoFilter(2, ">0")
+
+        ext = r.choice(["ycg", "ycg", "xlsx"])
+
+        def look():
+            s = X.Worksheets("Report")
+            s.Activate()
+            w, h = X.ActiveWindow, s.Range("A2")
+            c, d = s.Range("D3"), s.PageSetup
+            out = {"values": s.Range(f"A1:E{n + 2}").Value2, "formulas": s.Range(f"A1:E{n + 2}").Formula, "merged": s.Range("A1").MergeArea.Address,
+                   "title": (s.Range("A1").Font.Size, s.Range("A1").HorizontalAlignment), "head": (h.Interior.Color, h.Font.Color),
+                   "formats": (c.NumberFormat, s.Range("E3").NumberFormat, c.Text), "borders": c.Borders(X.xlEdgeBottom).LineStyle,
+                   "sizes": (s.Columns("A").ColumnWidth, s.Rows(1).RowHeight, s.Columns("G").Hidden), "area": d.PrintArea,
+                   "hidden": [s.Rows(i).Hidden for i in range(1, n + 4)]}
+            if ext == "ycg":   # (an .xlsx copy leaves these out, and says so: ADR 0004)
+                out |= {"rule": (s.Cells.FormatConditions.Count, c.FormatConditions(1).Formula1, c.FormatConditions(1).Font.Color),
+                        "allowed": s.Range("A4").Validation.Formula1,
+                        "note": s.Range("C3").Comment.Text(), "link": s.Hyperlinks(1).Address, "panes": (w.FreezePanes, w.SplitRow, w.SplitColumn, w.DisplayGridlines),
+                        "page": (d.Orientation, d.PrintTitleRows), "filter": s.AutoFilter.Range.Address}
+            return out
+
+        want = look()
+        path = os.path.join(self.dir, f"report{len(self.log)}.{ext}")
+        X.ActiveWorkbook.SaveCopyAs(path)
+        q = yc.launch(path, hidden=True, exe=self.a.exe, lang=self.lang, timeout=60)
+        try:
+            yc.connect(target=q.pid)
+            got = look()
+        finally:
+            q.terminate()
+            q.wait(10)
+            self.conn = yc.connect(target=self.p.pid)
+        for k, v in want.items():
+            if got[k] != v:
+                raise Failed(f"the report in the .{ext} opened: its {k}: {got[k]!r}, saved {v!r}")
+        self.leave(X.Worksheets("Report"))
+        return f"a report laid out, saved as .{ext} and opened"
+
     COMMON = [("type_trade", 12), ("edit", 14), ("price", 8), ("delete_cells", 3), ("sort", 9), ("sort_two", 3), ("insert_row", 5), ("delete_rows", 6),
               ("fee_column", 4), ("insert_column", 2), ("move_column", 2), ("replace", 4), ("filter", 14), ("undo", 10), ("autosum", 3),
               ("total_row", 2), ("copy_sheet", 3), ("pivot", 4), ("chart", 2), ("rename", 1), ("format", 4), ("remove_duplicates", 2),
               ("paste_block", 5), ("save", 3), ("xlsx", 2), ("csv", 1), ("fill_series", 3),
               ("paste_special", 2), ("move_cells", 3), ("copy_whole_sheet", 2), ("subtotal", 2), ("text_to_columns", 1), ("validation", 2),
-              ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("hide_columns", 2), ("pdf", 1)]
+              ("cond_format", 2), ("formulas", 5), ("live_prices", 4), ("hide_columns", 2), ("pdf", 1),
+              ("row_formulas", 6), ("dress", 2)]
 
     def made(self) -> int:
         from yc import ui

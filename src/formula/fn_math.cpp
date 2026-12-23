@@ -71,12 +71,14 @@ EV FSumIf(Evaluator& ev, const Node& call) {
   }
   double s = 0;
   Value err;
+  Met met{Met::kSum};
   if (RowsMeeting(ev, {range}, {cr}, &sum_range, [&](uint32_t i) {
         const Value& x = ev.host().Cell(sum_range.r.sheet, sum_range.r.rect.r0 + i, sum_range.r.rect.c0);
         if (x.IsNumeric()) s += x.AsDouble();
         else if (x.IsError()) err = x;
         return !err.IsError();
-      })) {
+      }, &met)) {
+    if (met.done) return met.error.IsError() ? EV::S(met.error) : Num(met.total);
     return err.IsError() ? EV::S(err) : Num(s);
   }
   auto a = ev.ToArray(range);
@@ -98,12 +100,14 @@ EV FSumIfs(Evaluator& ev, const Node& call) {
   const IfsArgs args = EvalIfs(ev, call, 1);
   const EV values = ev.Eval(call.kids[0]);
   double sum = 0;
+  Met met{Met::kSum};
   if (RowsMeeting(ev, args.ranges, args.criteria, &values, [&](uint32_t i) {
         const Value& x = ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0);
         if (x.IsNumeric()) sum += x.AsDouble();
         else if (x.IsError()) err = x;
         return !err.IsError();
-      })) {
+      }, &met)) {
+    if (met.done) return met.error.IsError() ? EV::S(met.error) : Num(met.total);
     return err.IsError() ? EV::S(err) : Num(sum);
   }
   if (!IfsMask(ev, args, &ok, &err, nullptr, &shape)) return EV::S(err);

@@ -119,7 +119,7 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
   if (const double beyond = CountBeyond(ev, range, cr); beyond >= 0) return Num(beyond);
-  if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
+  if (Met met; RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; }, &met)) return Num(static_cast<double>(met.done ? met.rows : n));
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
   // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
   // 1048572 beside four values, and COUNTIF(A:A,"<>AAPL") counts them too; feature walk f6-4)
@@ -149,7 +149,9 @@ EV FCountIfs(Evaluator& ev, const Node& call) {
   if (args.ranges.size() == 1) {
     if (const double beyond = CountBeyond(ev, args.ranges[0], args.criteria[0]); beyond >= 0) return Num(beyond);
   }
-  if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
+  if (Met met; RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &met)) {
+    return Num(static_cast<double>(met.done ? met.rows : n));
+  }
   std::vector<char> ok;
   Value err;
   uint64_t past = 0;
@@ -185,7 +187,10 @@ EV IfsAgg(Evaluator& ev, const Node& call, int kind, bool ifs) {
     return Num(n ? best : 0);
   };
   auto met = [&](const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV& values) {
-    return RowsMeeting(ev, ranges, criteria, &values, [&](uint32_t i) { return add(ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0)); });
+    Met m{kind == 0 ? Met::kSum : kind == 1 ? Met::kMost : Met::kLeast};
+    if (!RowsMeeting(ev, ranges, criteria, &values, [&](uint32_t i) { return add(ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0)); }, &m)) return false;
+    if (m.done) err = m.error, sum = best = m.total, n = m.numbers;
+    return true;
   };
   if (ifs) {
     const IfsArgs args = EvalIfs(ev, call, 1);

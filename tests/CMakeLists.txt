@@ -144,3 +144,5 @@ target_compile_definitions(yc_unit_tests PRIVATE "YC_SOURCE_DIR=\"${PROJECT_SOUR
 add_executable(yc_doc_fuzz fuzz/doc_fuzz.cpp)
 target_link_libraries(yc_doc_fuzz PRIVATE yc_engine yc_io yc_ui)
 yc_target_defaults(yc_doc_fuzz)
+# an incremental link of it ends with LNK1104 (MSVC 14.51), and its .pdb grew to over 1 GB
+target_link_options(yc_doc_fuzz PRIVATE /INCREMENTAL:NO)

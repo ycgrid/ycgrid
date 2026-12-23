@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -62,9 +63,24 @@ struct NumbersByRow {
   uint32_t first = UINT32_MAX, last = 0;  // the rows they lie between
 };
 
+// the rows below a first one that meet criteria (SUMIFS(C$2:C2,A$2:A2,A2), a position by symbol; COUNTIFS(A:A,A2,D:D,">"&D2),
+// a rank in its symbol), and what the values beside them come to up to each. Rows count from the first one
+struct MetRows {
+  std::vector<uint32_t> rows;     // ascending; in the order of `by` when order is 2
+  std::vector<double> by;         // the numbers of a column that criteria compare by size, beside the rows
+  int order = 0;                  // of by: 1 ascending with the rows, -1 descending, 2 neither
+  std::vector<double> total;      // the sum, the most or the least so far, added from the top
+  std::vector<uint32_t> numbers;  // how many so far
+  bool whole = true;              // integers only: the sum of a part is the difference of two
+  core::Value error;              // the first among the values, beside rows[error_at]
+  size_t error_at = SIZE_MAX;
+  uint32_t last = 0;              // the last of the rows
+};
+
 class RangeCache {
  public:
   static constexpr uint64_t kWorthIt = 128;  // cells: a shorter range is read as quickly
+  static constexpr size_t kFewRows = 64;     // that meet a criterion: walked as quickly as looked up
 
   // reader: reads the cells for every thread (it has nothing of a formula's own)
   explicit RangeCache(EvalHost& reader) : reader_(reader) {}
@@ -74,6 +90,8 @@ class RangeCache {
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
   const NumbersByRow* ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  // key says what is asked for; reads, cells: as Get's
+  const MetRows* Met(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<MetRows>(EvalHost&)>& make);
   bool Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);  // no cell of these waits
   // a cell of these waits, and the formula calculated through `host` with them: whatever it makes of the rest is thrown
   // away (told to the host; no reading of 300,000 cells first)
@@ -120,6 +138,7 @@ class RangeCache {
   Shelf<RunningSums> sums_{1 << 24};
   Shelf<SortedNumbers> sorted_{1 << 26};
   Shelf<NumbersByRow> by_row_{1 << 26};
+  Shelf<MetRows> met_{1 << 23};
   Shelf<Waiting> waiting_{1};
   struct Answers {
     std::mutex mu;

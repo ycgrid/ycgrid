@@ -7,6 +7,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- A position by symbol, a rank in its symbol and a total up to a date for each row of a long list
+  (`=SUMIFS(C$2:C2,A$2:A2,A2)`, `=COUNTIFS(A:A,A2,D:D,">"&D2)+1`, `=SUMIFS(C:C,E:E,"<="&E2)`, and AVERAGEIFS, MAXIFS, MINIFS) take
+  seconds for 300,000 rows; they took a minute and a half to several on a small computer.
+
 ## 0.18.1 (2026-12-23)
 
 Everyday work on long lists: a count, a lookup, a running total or a time window for each row of 300,000, the

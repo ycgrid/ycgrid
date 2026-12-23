@@ -9,9 +9,11 @@
 #include "io/xlsx.h"
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <chrono>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using yc::engine::Document;
@@ -81,7 +83,100 @@ constexpr uint32_t kSeeds = 1, kLong = 8000;
 
 double Seconds(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
 
+// A: one of three symbols (or as many as `symbols`), B: a side, C: integers, D: prices, E: a time that goes up, F: down, G: neither
+void Trades(Document& d, uint32_t sh, uint32_t rows, uint32_t symbols, uint32_t seed) {
+  std::mt19937 rng(seed);
+  for (uint32_t r = 0; r < rows; ++r) {
+    const uint32_t s = rng() % symbols;
+    d.SetInput(sh, r, 0, s == 2 ? "2330" : s % 2 ? "aapl" + std::to_string(s) : "MSFT" + std::to_string(s));
+    d.SetInput(sh, r, 1, rng() % 9 == 0 ? "" : rng() % 2 ? "Buy" : "Sell");
+    d.SetInput(sh, r, 2, std::to_string(static_cast<int>(rng() % 900) - 300));
+    d.SetInput(sh, r, 3, std::to_string(rng() % 9000) + "." + std::to_string(rng() % 100));
+    d.SetInput(sh, r, 4, std::to_string(46000 + r / 3) + (r % 3 ? ".25" : ""));
+    d.SetInput(sh, r, 5, std::to_string(90000 - r / 2));
+    d.SetInput(sh, r, 6, std::to_string(rng() % 5000) + ".5");
+  }
+}
+
+// each read the rows of its symbol, or all above, again at every row
+const std::vector<std::string>& Positions() {
+  static const std::vector<std::string> f = {
+      "=SUMIFS(C$1:C#,A$1:A#,A#)", "=SUMIFS(D$1:D#,A$1:A#,A#)", "=SUMIF(A$1:A#,A#,D$1:D#)", "=SUMIFS(C$1:C#,A$1:A#,A#,B$1:B#,\"Buy\")", "=COUNTIFS(A$1:A#,A#,B$1:B#,B#)",
+      "=COUNTIFS(A$1:A#,A#,B$1:B#,\"<>Sell\")", "=COUNTIFS(A$1:A#,A#,B$1:B#,\"S*\")", "=COUNTIFS(A$1:A#,A#,B$1:B#,\"\")", "=AVERAGEIFS(D$1:D#,A$1:A#,A#)", "=MAXIFS(D$1:D#,A$1:A#,A#)", "=MINIFS(C$1:C#,A$1:A#,A#,B$1:B#,B#)",
+      "=COUNTIFS(A$1:A$@,A#,D$1:D$@,\">\"&D#)+1", "=COUNTIFS(A:A,A#,G:G,\"<=\"&G#)", "=SUMIFS(C$1:C$@,A$1:A$@,A#,G$1:G$@,\">=\"&G#)", "=SUMIFS(D$1:D$@,A$1:A$@,A#,G$1:G$@,\">=\"&G#)",
+      "=SUMIFS(C$1:C$@,E$1:E$@,\"<=\"&E#)", "=SUMIFS(D$1:D$@,A$1:A$@,A#,E$1:E$@,\"<=\"&E#)", "=SUMIFS(C$1:C$@,A$1:A$@,A#,E$1:E$@,\">\"&E#)", "=SUMIFS(D:D,A:A,A#,F:F,\"<\"&F#)", "=COUNTIFS(A$1:A$@,A#,E$1:E$@,\"<\"&E#)",
+      "=SUMIFS(C$1:C#,A$1:A#,A#,F$1:F#,\"<=\"&F#+400,F$1:F#,\">\"&F#)", "=MAXIFS(D$1:D$@,A$1:A$@,A#,E$1:E$@,\"<\"&E#)", "=AVERAGEIFS(C$1:C$@,E$1:E$@,\"<=\"&E#,E$1:E$@,\">\"&E#-500)", "=SUMIFS(D$2:D$@,A$1:A$%,A#)",
+      "=SUMIFS(C$1:C$@,A$1:A$@,A#,E$1:E$@,\"<=\"&E#,G$1:G$@,\">100\")", "=N(AG%)+IF(B#=\"Buy\",C#,-C#)", "=SUMIFS(AG$1:AG#,A$1:A#,A#)", "=IFERROR(SUMIFS(H$1:H#,A$1:A#,A#),-1)"};
+  return f;
+}
+
+void FillPositions(Document& d, uint32_t sh, uint32_t rows) {
+  const auto& f = Positions();
+  for (uint32_t r = 0; r < rows; ++r) {
+    for (size_t i = 0; i < f.size(); ++i) {
+      std::string t = f[i];
+      for (const auto& [mark, n] : {std::pair{'#', r + 1}, std::pair{'@', rows}, std::pair{'%', i == 25 ? std::max(r, 1u) : rows - 1}}) {
+        for (size_t at; (at = t.find(mark)) != std::string::npos;) t.replace(at, 1, std::to_string(n));
+      }
+      if (i == 25 && r == 0) t = "=C1";
+      d.SetInput(sh, r, 7 + static_cast<uint32_t>(i), t);
+    }
+  }
+}
+
 }  // namespace
+
+TEST_CASE("What a symbol's rows add up to so far, and a rank among them, answer as the cells do") {
+#ifdef NDEBUG
+  constexpr uint32_t kList = 600;
+#else
+  constexpr uint32_t kList = 300;
+#endif
+  for (uint32_t seed = 1; seed <= 3; ++seed) {
+    Document one, many;
+    one.calc_threads = 1;
+    const uint32_t s1 = one.wb().sheets[0]->id, s2 = many.wb().sheets[0]->id;
+    auto same = [&](const char* when) {
+      for (uint32_t r = 0; r < kList + 2; ++r) {
+        for (uint32_t c = 7; c < 7 + Positions().size(); ++c) {
+          const yc::core::Value a = one.GetValue(s1, r, c), b = many.GetValue(s2, r, c);
+          if (a.SameAs(b)) continue;
+          FAIL_CHECK("seed " << seed << " " << when << " row " << r + 1 << ": " << Positions()[c - 7] << " is " << yc::formula::Evaluator::ToText(b) << ", the cells say " << yc::formula::Evaluator::ToText(a));
+          return;
+        }
+      }
+    };
+    auto both = [&](uint32_t r, uint32_t c, const std::string& text) { one.SetInput(s1, r, c, text), many.SetInput(s2, r, c, text); };
+    Trades(one, s1, kList, seed + 1, seed), Trades(many, s2, kList, seed + 1, seed);
+    FillPositions(one, s1, kList), FillPositions(many, s2, kList);
+    one.RecalcAll(), many.RecalcAll();
+    same("calculated");
+    std::mt19937 rng(seed);
+    for (const char* text : {"12.5", "=1/0", "MSFT0", "", "=SUM(C1:C300)", "n/a"}) {
+      const uint32_t r = rng() % kList, c = std::string(text) == "MSFT0" ? 0 : 2 + rng() % 2;
+      both(r, c, text);
+      one.Recalc(), many.Recalc();
+      same((std::string("after ") + text + " in row " + std::to_string(r + 1)).c_str());
+      if (std::string(text) == "=1/0") both(r, c, "3");
+    }
+    both(kList / 2, 4, "46001");  // a time out of its place, then an amount under the list
+    both(kList, 0, "MSFT0"), both(kList, 2, "70000"), both(kList, 3, "0.7"), both(kList, 4, "1"), both(kList, 6, "2");
+    one.Recalc(), many.Recalc();
+    same("with a row out of order and one under the list");
+  }
+}
+
+TEST_CASE("A position by symbol, a rank in it and a total by date for each row of a long list take a moment") {
+  if (yc::core::WorkerCount() < 2) return;
+  Document d;
+  const uint32_t sh = d.wb().sheets[0]->id;
+  Trades(d, sh, kLong, 3, 1);
+  FillPositions(d, sh, kLong);
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 7 + 14, "");  // (prices by a number in no order: added row by row)
+  const auto t = std::chrono::steady_clock::now();
+  d.RecalcAll();
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit));  // (the 27 of them; each read its symbol's rows again at every row)
+}
 
 TEST_CASE("What formulas share of long ranges answers as the cells do") {
   for (uint32_t seed = 1; seed <= kSeeds; ++seed) {

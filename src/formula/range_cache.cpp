@@ -232,6 +232,10 @@ const NumbersByRow* RangeCache::ByRow(int32_t sheet, uint32_t col, uint32_t r0, 
   return Get(by_row_, PlaceKey(sheet, col), reads, cells, [&] { return std::make_unique<NumbersByRow>(reader_, sheet, col); });
 }
 
+const MetRows* RangeCache::Met(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<MetRows>(EvalHost&)>& make) {
+  return Get(met_, key, reads, cells, [&] { return make(reader_); });
+}
+
 bool RangeCache::Recall(const std::string& key, Value* out) {
   Answers& a = answers_[std::hash<std::string>{}(key) % answers_.size()];
   std::lock_guard lk(a.mu);
