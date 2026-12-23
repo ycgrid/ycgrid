@@ -7,6 +7,7 @@
 #include "engine/document.h"
 #include "engine/rule_eval.h"
 #include "io/xlsx.h"
+#include "test_helpers.h"
 
 #include <chrono>
 #include <random>
@@ -139,14 +140,14 @@ TEST_CASE("Manual calculation: a running total and a count filled down a long li
   }
   auto t = std::chrono::steady_clock::now();
   d.CalcEntered();
-  CHECK(Seconds(t) < kLimit / 4);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 4));
   CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong);
   CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong);
   d.SetInput(sh, 0, 0, "11");
   CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong);  // (it waits for F9)
   t = std::chrono::steady_clock::now();
   d.RecalcSheet(sh);
-  CHECK(Seconds(t) < kLimit / 4);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 4));
   CHECK(d.GetValue(sh, kLong - 1, 1).number() == kLong + 10);
   CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong - 1);
 }
@@ -208,7 +209,7 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   const auto t = std::chrono::steady_clock::now();
   d.RecalcAll();
   // (reading the cells took 40 s in a release build)
-  CHECK(Seconds(t) < kLimit);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit));
   CHECK(d.GetValue(sh, 5, 3).number() == 1);
   CHECK(d.GetValue(sh, 7919 % kLong, 4).number() == 2.5);
   CHECK(d.GetValue(sh, 3, 5).number() == 12);
@@ -220,7 +221,7 @@ TEST_CASE("A count, a lookup and a running total for each row of a long list are
   std::string err;
   const auto t2 = std::chrono::steady_clock::now();
   REQUIRE(yc::io::ImportXlsxBytes(bytes, &back, &err, nullptr));
-  CHECK(Seconds(t2) < kLimit);
+  CHECK(Seconds(t2) < yctest::TimeLimit(kLimit));
   CHECK(back.sheets[0]->GetValue(3, 5).number() == 12);
 }
 
@@ -238,7 +239,7 @@ TEST_CASE("A step that writes many cells marks what reads them in a moment, and 
   d.SetInput(sh, 4, 1, "7");
   CHECK(d.has_pending());
   d.Commit();
-  CHECK(Seconds(t) < kLimit / 4);  // (asking for the readers of each cell took 40 s in a release build)
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 4));  // (asking for the readers of each cell took 40 s in a release build)
   CHECK(d.IsPendingCell(sh, 0, 3));
   d.Recalc();
   CHECK(d.GetValue(sh, kLong - 1, 2).number() == 2.0 * kLong);
@@ -271,7 +272,7 @@ TEST_CASE("A cell typed above a running balance beside a count for each row wait
   const auto t = std::chrono::steady_clock::now();
   d.SetInput(sh, 0, 1, "101");
   d.Recalc();
-  CHECK(Seconds(t) < kLimit / 8);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 8));
   CHECK(d.GetValue(sh, kLong - 1, 3).number() == kLong + 100);
   d.SetInput(sh, 1, 1, "-200");
   d.Recalc();
@@ -294,7 +295,7 @@ TEST_CASE("Windows that move down a list, each read by several formulas, leave r
   }
   const auto t = std::chrono::steady_clock::now();
   d.Recalc();
-  CHECK(Seconds(t) < kLimit / 2);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 2));
   double sum = 0, all = 0;
   for (uint32_t r = 0; r < kLong; ++r) {
     all += (r * 7919) % 1000;
@@ -333,5 +334,5 @@ TEST_CASE("A conditional format that counts a long list answers for every row in
   yc::engine::CondFormatEval kept(d.wb(), sh);
   kept.KeepStatsFrom(after);
   CHECK(colored(kept) == 8);
-  CHECK(Seconds(t) < kLimit / 4);
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 4));
 }

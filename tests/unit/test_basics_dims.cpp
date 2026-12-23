@@ -38,9 +38,9 @@ double Seconds(const std::chrono::steady_clock::time_point& t0) {
 double Limit(double release_seconds) {
   if (IsDebuggerPresent()) return 1e9;
 #ifdef NDEBUG
-  return release_seconds;
+  return yctest::TimeLimit(release_seconds);
 #else
-  return release_seconds * 3;
+  return yctest::TimeLimit(release_seconds * 3);
 #endif
 }
 

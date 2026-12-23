@@ -6,6 +6,7 @@
 #include "engine/document.h"
 #include "formula/datetime.h"
 #include "io/ycg.h"
+#include "test_helpers.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -464,7 +465,7 @@ TEST_CASE("charts that draw a mark a category lay out a million categories in a 
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     INFO("type " << static_cast<int>(t) << ", " << secs << " s, " << sc.prims.size() << " primitives");
 #ifdef NDEBUG
-    CHECK(secs < 1.5);
+    CHECK(secs < yctest::TimeLimit(1.5));
 #endif
     CHECK(sc.prims.size() < 100000);
   }
