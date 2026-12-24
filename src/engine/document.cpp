@@ -58,7 +58,33 @@ class CalcHost final : public formula::EvalHost {
   void ResetFlags() { blocked_ = serial_ = false; }
   // reads for every formula of the wave (RangeCache): the cells as they are, WaitingRows says which of them wait
   bool shared_reader = false;
-  formula::RangeCache* Shared() override { return parallel_ ? d_.wave_cache_ : nullptr; }
+  formula::RangeCache* Shared() override { return parallel_ ? d_.wave_cache_ : own_.get(); }
+  bool ShareReads(bool on) override {
+    if (parallel_ || !d_.share_ranges || ordered_waits || cycle_as_unset || self_hit_ || (on && own_)) return false;
+    own_.reset();
+    own_reader_.reset();
+    if (!on) return true;
+    own_reader_ = std::make_unique<CalcHost>(d_, true);
+    own_reader_->shared_reader = own_reader_->all_settled = true;
+    own_ = std::make_unique<formula::RangeCache>(*own_reader_);
+    return true;
+  }
+  // a column with any cell that waits is read as it is: where a formula stops in it says what it waits for
+  bool all_settled = false;
+  const formula::RunSoFar* RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) override;
+  // the runs RunDown goes on from, while EvaluatePendingSerial goes from cell to cell
+  struct Run {
+    int32_t sheet = -1;
+    uint32_t col = 0, r0 = 0, next = 0;  // the first row not in it
+    bool usable = true;                  // no error, no Decimal
+    formula::RunSoFar sum;
+  };
+  std::vector<Run> runs;
+  bool keep_runs = false;
+  void Stored(uint32_t sheet, uint32_t r, uint32_t c, bool array) {
+    if (runs.empty()) return;
+    std::erase_if(runs, [&](const Run& x) { return array || (x.sheet == static_cast<int32_t>(sheet) && x.col == c && r >= x.r0 && r < x.next); });
+  }
   void Note(int32_t sheet, const Rect& rect) override {
     if (record) record->emplace_back(sheet, rect);
   }
@@ -69,6 +95,7 @@ class CalcHost final : public formula::EvalHost {
     uint64_t a = 0;
     if (!d_.pending_spills_.empty() && d_.PendingSpillIn(sid, Rect{0, col, core::kMaxRows - 1, col}, &a)) return false;
     if (!d_.pending_cols_.count((uint64_t{sid} << 32) | col)) return true;
+    if (all_settled) return false;
     for (const auto& [tk, n] : d_.pending_tiles_) {
       if ((tk >> 48) != sid || (tk & 0xFFFF) != col / model::kTileCols) continue;
       const uint32_t r0 = static_cast<uint32_t>((tk >> 16) & 0xFFFFFFFFu) * model::kTileRows;
@@ -566,7 +593,9 @@ class CalcHost final : public formula::EvalHost {
   Document& d_;
   bool parallel_ = false;
   bool blocked_ = false, serial_ = false;
-  bool self_hit_ = false;  // the serial pass: the formula read its own cell (soft_self)
+  bool self_hit_ = false;
+  std::unique_ptr<CalcHost> own_reader_;
+  std::unique_ptr<formula::RangeCache> own_;  // (ShareReads)  // the serial pass: the formula read its own cell (soft_self)
   int name_depth_ = 0;
 };
 
@@ -3492,6 +3521,37 @@ void Document::SetDynamicDeps(uint64_t key, std::vector<std::pair<int32_t, Rect>
   }
 }
 
+const formula::RunSoFar* CalcHost::RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  if (!keep_runs || !d_.share_ranges || parallel_ || self_hit_ || ordered_waits || cycle_as_unset || IsExternalSheet(sheet) || d_.stale_reads_ || d_.only_sheet_ >= 0 ||
+      !d_.cycle_block_.empty() || !d_.cycle_break_.empty() || !d_.cycle_kept_block_.empty()) {
+    return nullptr;
+  }
+  auto it = std::find_if(runs.begin(), runs.end(), [&](const Run& x) { return x.sheet == sheet && x.col == col && x.r0 == r0; });
+  if (it != runs.end() && it->next > r1 + 1) return nullptr;
+  Run run;
+  if (it != runs.end()) run = *it;
+  else run.sheet = sheet, run.col = col, run.r0 = run.next = r0;
+  if (!run.usable) return nullptr;
+  if (run.next <= r1) {
+    ForEachCell(sheet, Rect{run.next, col, r1, col}, [&](uint32_t, uint32_t, const Value& v) {
+      if (v.IsError() || v.IsDecimal()) return run.usable = false;
+      if (v.IsNumeric()) run.sum.Add(v.AsDouble());
+      return true;
+    });
+    if (self_hit_) return nullptr;
+    run.next = r1 + 1;
+  }
+  if (it == runs.end()) {
+    if (runs.size() >= 16) runs.erase(runs.begin());
+    it = runs.insert(runs.end(), run);
+  } else {
+    *it = run;
+  }
+  if (!run.usable) return nullptr;
+  Note(sheet, Rect{r0, col, r1, col});
+  return &it->sum;
+}
+
 void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
   std::vector<std::pair<int32_t, Rect>> reads;
   std::vector<uint64_t> order;
@@ -3513,6 +3573,11 @@ void Document::EvaluatePendingSerial(int64_t only_sheet, bool light) {
     std::vector<uint64_t> cells;  // the next one last
   };
   constexpr uint32_t kTries = 8;
+  struct Runs {
+    CalcHost& h;
+    explicit Runs(CalcHost& host) : h(host) { h.runs.clear(), h.keep_runs = true; }
+    ~Runs() { h.runs.clear(), h.keep_runs = false; }
+  } runs(*host_);
   std::vector<First> firsts;
   std::unordered_map<uint64_t, uint32_t> tries;
   for (uint64_t start : order) {
@@ -3692,6 +3757,7 @@ void Document::StoreResult(uint64_t key, Value v, std::shared_ptr<formula::Array
   spill_moved_ = false;
   if (arr || (!spill_anchor_.empty() && spill_anchor_.count(key))) UpdateSpill(key, &v, arr);
   storing_ = ~0ull;
+  host_->Stored(sheet, r, c, arr != nullptr || spill_moved_);
   bool again = storing_read_itself_ && spill_anchor_.count(key);
   // what a name, OFFSET or INDIRECT reads isn't in the dependency index: such an anchor is calculated once more when
   // its spill appears or moves, and meets the cycle then if it reads its own spill
@@ -3797,7 +3863,7 @@ void Document::RecalcWaves() {
     CalcHost reader(*this, true);
     reader.shared_reader = true;
     formula::RangeCache shared(reader);
-    wave_cache_ = &shared;
+    wave_cache_ = share_ranges ? &shared : nullptr;
     core::ParallelFor(cand.size(), heavy ? 1 : 64, [&](size_t b, size_t e) {
       CalcHost host(*this, true);
       for (size_t i = b; i < e; ++i) {

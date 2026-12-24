@@ -108,6 +108,13 @@ struct Lambda {
   int32_t eta_func = -1;  // a built-in function passed by name (=BYROW(A1:C3, SUM)): called with the given arguments
 };
 
+// the numbers of a part of a column: as SUM adds them, without the last one, the most, the least, how many
+struct RunSoFar {
+  double sum = 0, before = 0, most = 0, least = 0;
+  uint32_t count = 0;
+  void Add(double x);
+};
+
 class EvalHost {
  public:
   virtual ~EvalHost() = default;
@@ -118,6 +125,11 @@ class EvalHost {
   // is answered from it is told to Note, where the cells aren't read
   virtual RangeCache* Shared() { return nullptr; }
   virtual void Note(int32_t sheet, const core::Rect& rect) { (void)sheet; (void)rect; }
+  // from now on Shared() gives what the calls one formula makes share (SharedReads); false: it does already, or can't
+  virtual bool ShareReads(bool on) { (void)on; return false; }
+  // SUM, MAX, COUNT... from one row of a column down to another, in a calculation that goes a cell at a time
+  // (=MAX(G$1:G1)+1 reads the results above it): what the last formula read is gone on from. null: read the cells
+  virtual const RunSoFar* RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) { (void)sheet; (void)col; (void)r0; (void)r1; return nullptr; }
   // the rows of a column with a cell that waits to be calculated, ascending; false: it can't be shared
   virtual bool WaitingRows(int32_t sheet, uint32_t col, std::vector<uint32_t>* rows) { (void)sheet; (void)col; (void)rows; return false; }
   virtual bool Clean() { return false; }  // nothing read so far waits, and nothing with side effects was called
@@ -220,6 +232,7 @@ class Evaluator {
   EV EvalNode(const Node& n);
   EV CallFunction(const FuncInfo& fi, const Node& n);  // with array lifting
   EV CallPlain(const FuncInfo& fi, const Node& n, bool preset = false);  // preset: the frame holds n's arguments
+  bool AskedOf(const Node& n, std::string* key, uint64_t* cells, std::vector<RangeRef>* read);  // what the value of an expression depends on
   EV CallAnswered(const FuncInfo& fi, const Node& n);  // the same call of another formula answers it (RangeCache)
   EV CallRefMode(const FuncInfo& fi, const Node& n);  // FuncInfo::ref_mode: arrays of references (RefArray)
   Value LiftedElement(const EV& e);  // one element of the array a lifted call returns

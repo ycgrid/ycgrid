@@ -23,10 +23,9 @@ double Var(const std::vector<double>& v, bool sample) {
 }
 
 EV FAverage(Evaluator& ev, const Node& call) {
-  size_t last = 0;
-  if (const RunningSums* s = Running(ev, call, &last)) {
-    if (!s->count[last]) return Er(Err::Div0);
-    return Num((CancelsToZero(s->before[last], s->sum[last]) ? 0 : s->sum[last]) / static_cast<double>(s->count[last]));
+  if (RunSoFar run; Running(ev, call, &run)) {
+    if (!run.count) return Er(Err::Div0);
+    return Num((CancelsToZero(run.before, run.sum) ? 0 : run.sum) / static_cast<double>(run.count));
   }
   std::vector<double> v;
   Value err;
@@ -43,8 +42,7 @@ EV FAverageA(Evaluator& ev, const Node& call) {
 }
 
 EV FCount(Evaluator& ev, const Node& call) {
-  size_t last = 0;
-  if (const RunningSums* s = Running(ev, call, &last)) return Num(s->count[last]);
+  if (RunSoFar run; Running(ev, call, &run)) return Num(run.count);
   size_t n = 0;
   for (const Node& k : call.kids) {
     const EV e = BlankArgAsZero(ev.Eval(k));  // COUNT(,,) is 3 and COUNT(IF(TRUE,,1)) 1 (Excel 16, measured)
@@ -63,6 +61,18 @@ EV FCount(Evaluator& ev, const Node& call) {
   return Num(static_cast<double>(n));
 }
 
+// how many cells of a long column hold something, off the list the formulas share. false: read the cells
+bool FilledIn(Evaluator& ev, const EV& e, bool texts_too, size_t* n) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return false;
+  const core::Rect& r = e.r.rect;
+  const FilledRows* f = shared->Filled(e.r.sheet, r.c0, r.r0, r.r1);
+  if (!f) return false;
+  ev.host().Note(e.r.sheet, r);
+  *n = ColumnKeys::Within(f->filled, r.r0, r.r1).size() - (texts_too ? 0 : ColumnKeys::Within(f->empty_texts, r.r0, r.r1).size());
+  return true;
+}
+
 EV FCountA(Evaluator& ev, const Node& call) {
   size_t n = 0;
   for (const Node& k : call.kids) {
@@ -79,6 +89,10 @@ EV FCountA(Evaluator& ev, const Node& call) {
       n += e.a->v.size();
       continue;
     }
+    if (size_t in = 0; FilledIn(ev, e, true, &in)) {
+      n += in;
+      continue;
+    }
     ev.ForEachValue(e, [&](const Value& v) {
       if (!v.IsEmpty()) ++n;
       return true;
@@ -92,6 +106,7 @@ EV FCountBlank(Evaluator& ev, const Node& call) {
   if (e.k != EV::K::Range) return Er(Err::Value);
   const core::Rect r = ev.ClampRect(e.r.sheet, e.r.rect);
   size_t nonblank = 0;
+  if (FilledIn(ev, EV::R(RangeRef{e.r.sheet, r, e.r.sheet2}), false, &nonblank)) return Num(static_cast<double>(r.Count() - nonblank));
   ev.host().ForEachCell(e.r.sheet, r, [&](uint32_t, uint32_t, const Value& v) {
     if (!(v.IsString() && v.str().empty())) ++nonblank;
     return true;
@@ -119,7 +134,7 @@ EV FCountIf(Evaluator& ev, const Node& call) {
   const Criteria cr = ParseCriteria(ev.Scalar(call.kids[1]));
   size_t n = 0;
   if (const double beyond = CountBeyond(ev, range, cr); beyond >= 0) return Num(beyond);
-  if (RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
+  if (Met met; RowsMeeting(ev, {range}, {cr}, nullptr, [&](uint32_t) { return ++n, true; }, &met)) return Num(static_cast<double>(met.done ? met.rows : n));
   // the cells that hold something are visited, and the empty ones counted when the criterion takes an empty cell: every
   // cell of the range, those past the data too (Excel 16, measured: COUNTIF(A:A,"") is the column's empty cells,
   // 1048572 beside four values, and COUNTIF(A:A,"<>AAPL") counts them too; feature walk f6-4)
@@ -149,7 +164,9 @@ EV FCountIfs(Evaluator& ev, const Node& call) {
   if (args.ranges.size() == 1) {
     if (const double beyond = CountBeyond(ev, args.ranges[0], args.criteria[0]); beyond >= 0) return Num(beyond);
   }
-  if (RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &n)) return Num(static_cast<double>(n));
+  if (Met met; RowsMeeting(ev, args.ranges, args.criteria, nullptr, [&](uint32_t) { return ++n, true; }, &met)) {
+    return Num(static_cast<double>(met.done ? met.rows : n));
+  }
   std::vector<char> ok;
   Value err;
   uint64_t past = 0;
@@ -185,7 +202,10 @@ EV IfsAgg(Evaluator& ev, const Node& call, int kind, bool ifs) {
     return Num(n ? best : 0);
   };
   auto met = [&](const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV& values) {
-    return RowsMeeting(ev, ranges, criteria, &values, [&](uint32_t i) { return add(ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0)); });
+    Met m{kind == 0 ? Met::kSum : kind == 1 ? Met::kMost : Met::kLeast};
+    if (!RowsMeeting(ev, ranges, criteria, &values, [&](uint32_t i) { return add(ev.host().Cell(values.r.sheet, values.r.rect.r0 + i, values.r.rect.c0)); }, &m)) return false;
+    if (m.done) err = m.error, sum = best = m.total, n = m.numbers;
+    return true;
   };
   if (ifs) {
     const IfsArgs args = EvalIfs(ev, call, 1);
@@ -231,8 +251,7 @@ EV FMaxIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 1, true); 
 EV FMinIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 2, true); }
 
 EV MaxMin(Evaluator& ev, const Node& call, bool is_max, bool a_variant) {
-  size_t last = 0;
-  if (const RunningSums* s = a_variant ? nullptr : Running(ev, call, &last)) return Num(is_max ? s->most[last] : s->least[last]);
+  if (RunSoFar run; !a_variant && Running(ev, call, &run)) return Num(is_max ? run.most : run.least);
   // MAX must keep exact Decimal values too
   Value best;
   bool any = false;

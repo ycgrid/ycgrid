@@ -97,8 +97,8 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
 // exact SUM: accumulates as Decimal when there are Decimals
 EV SumValues(Evaluator& ev, const Node& call);
 // the call's only argument is a long range of one column: what the formulas share of it (RangeCache), and the range's
-// last row in it. null: read the cells
-const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last);
+// numbers added up. false: read the cells
+bool Running(Evaluator& ev, const Node& call, RunSoFar* run);
 // the numbers of a long range in order; null: read the cells
 const std::vector<double>* InOrder(Evaluator& ev, const EV& range);
 
@@ -135,9 +135,17 @@ bool SameText(std::string_view a, std::string_view low);  // Lower(a) == low: ho
 // the rows that meet the criteria, found through the column's index (RangeCache). ranges[i] goes with criteria[i]; values:
 // a range read at those rows (null: none). false: read the cells instead. fn(offset from the ranges' first row) stops
 // the walk with false
-// count (COUNTIFS, no values): set in place of the calls when the number of rows is known without walking them
+// met: set in place of the calls when what they come to is known without walking the rows
+struct Met {
+  enum Want { kCount, kSum, kMost, kLeast } want = kCount;
+  bool done = false;
+  size_t rows = 0;
+  double total = 0;    // of the values, as `want` says
+  size_t numbers = 0;  // among them
+  Value error;         // the first among them
+};
 bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn,
-                 size_t* count = nullptr);
+                 Met* met);
 
 // the arguments of SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS and MINIFS from `first` on
 struct IfsArgs {
