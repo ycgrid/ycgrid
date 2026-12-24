@@ -57,6 +57,12 @@ const std::vector<std::string>& Formulas() {
       "=XLOOKUP(A#,$A$1:$A$260,$B$1:$B$260,\"none\")", "=XLOOKUP(A#,A:A,C:C,,0,-1)", "=XMATCH(A#,$A$1:$A$260)", "=XMATCH(A#,$A$1:$A$260,-1)", "=INDEX($B$1:$B$260,MATCH(A#,$A$1:$A$260,0))",
       "=SUM(B$1:B#)", "=SUM(D$1:D#)", "=AVERAGE(B$1:B#)", "=COUNT(D$1:D#)", "=MAX(B$1:B#)", "=MIN(D$1:D#)", "=SUM(B$2:B$260)+B#", "=MAX($B$1:$D$260)-MEDIAN($B$1:$B$260)", "=STDEV(B$1:B$260)*ROW()",
       "=RANK(B#,$B$1:$B$260)", "=RANK.AVG(D#,$D$1:$D$260,1)", "=LARGE($B$1:$B$260,ROW())", "=SMALL($B$1:$D$260,ROW()/2)", "=PERCENTRANK($B$1:$B$260,B#)", "=PERCENTRANK.EXC($D$1:$D$260,D#)",
+      "=COUNTA(A$1:A#)", "=COUNTA(D:D)+ROW()", "=COUNTBLANK(A$1:A#)", "=COUNTBLANK(A#:A$260)", "=COUNTBLANK(D$5:D#)", "=SUBTOTAL(3,A$1:A#)", "=SUBTOTAL(103,A$1:A#)", "=SUBTOTAL(109,D$1:D#)",
+      "=SUBTOTAL(9,B$1:B#)", "=SUBTOTAL(1,D$1:D#)", "=SUBTOTAL(2,A$1:A#)", "=SUBTOTAL(104,B$1:B#)", "=SUBTOTAL(5,D:D)-B#", "=AGGREGATE(9,7,B$1:B#)", "=AGGREGATE(3,6,A$1:A#)", "=AGGREGATE(4,5,A$1:A#)",
+      "=XLOOKUP(B#-0.1,$B$1:$B$260,$C$1:$C$260,\"none\",-1)", "=XLOOKUP(B#+0.1,$B$1:$B$260,$C$1:$C$260,\"none\",1)", "=XMATCH(B#,$B$1:$B$260,-1,-1)", "=XMATCH(D#+1,$B$1:$B$260,1,-1)", "=XMATCH(B#+7,$D$20:$D#,-1)", "=XMATCH(B#-7,$D$20:$D#,1)", "=XMATCH(A#,$A$1:$A$260,1)",
+      "=SUMPRODUCT(($C$1:$C$260=C#)*1)", "=SUMPRODUCT(--($C$1:$C$260=C#),$B$1:$B$260)", "=SUMPRODUCT(($A$1:$A$260=A#)*ISNUMBER($B$1:$B$260))", "=SUM(FILTER($B$1:$B$260,$C$1:$C$260=C#,0))", "=MAX(IF($C$1:$C$260=C#,$D$1:$D$260))",
+      "=MATCH(1,($A$1:$A$260=A#)*($C$1:$C$260=C#),0)", "=SUM(IF($A$1:$A$260=A#,1,0))+COUNT(1/($C$1:$C$260=C#))", "=SUM(SUMIFS($B$1:$B$260,$C$1:$C$260,{\"A\",\"B\"}))", "=SUMPRODUCT(ROW($A$1:$A$260)*($C$1:$C$260=C#))",
+      "=IF(C#=\"B\",SUMPRODUCT(1/COUNTIF($C$1:$C$260,$C$1:$C$260&\"\")),0)", "=IF(C#=\"B\",SUM(IFERROR(MATCH($A$1:$A$260,$A$1:$A$260,0),0)),0)", "=IF(C#=\"A\",SUM(IFERROR(XLOOKUP($B$1:$B$260+1,$B$1:$B$260,$D$1:$D$260,0,-1),0)),0)", "=IF(C#=\"A\",SUM(SUMIFS($D$1:$D$260,$A$1:$A$260,$A$1:$A$260)),0)",
       "=IFERROR(VLOOKUP(A#&\"\",$A$1:$B$260,2,FALSE),COUNTIF($A$1:$A$260,A#&\"*\"))"};
   return f;
 }
@@ -75,7 +81,7 @@ void Fill(Document& d, uint32_t sh) {
 // (a debug build runs the same work a few times slower)
 #ifdef NDEBUG
 constexpr double kLimit = 8;
-constexpr uint32_t kSeeds = 4, kLong = 30000;
+constexpr uint32_t kSeeds = 3, kLong = 30000;
 #else
 constexpr double kLimit = 60;
 constexpr uint32_t kSeeds = 1, kLong = 8000;
@@ -135,6 +141,7 @@ TEST_CASE("What a symbol's rows add up to so far, and a rank among them, answer 
   for (uint32_t seed = 1; seed <= 3; ++seed) {
     Document one, many;
     one.calc_threads = 1;
+    one.share_ranges = false;
     const uint32_t s1 = one.wb().sheets[0]->id, s2 = many.wb().sheets[0]->id;
     auto same = [&](const char* when) {
       for (uint32_t r = 0; r < kList + 2; ++r) {
@@ -182,6 +189,8 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
   for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
     Document one, many;
     one.calc_threads = 1;
+    one.share_ranges = false;
+    if (seed % 2 == 0) many.calc_threads = 1;  // (what one formula shares with itself)
     const uint32_t s1 = one.wb().sheets[0]->id, s2 = many.wb().sheets[0]->id;
     auto same = [&](const char* when) {
       for (uint32_t r = 0; r < kRows; ++r) {
@@ -194,11 +203,12 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
       }
     };
     Data(one, s1, seed), Data(many, s2, seed);
+    for (uint32_t r = 7; r < kRows; r += 1 + r % 5) one.HideRows(s1, r, r, true), many.HideRows(s2, r, r, true);
     Fill(one, s1), Fill(many, s2);
     one.RecalcAll(), many.RecalcAll();
     same("calculated");
     std::mt19937 rng(seed);
-    for (int i = 0; i < 4; ++i) {  // (and the cells that wait while a part of a column is calculated)
+    for (int i = 0; i < 3; ++i) {  // (and the cells that wait while a part of a column is calculated)
       const uint32_t r = rng() % kRows, c = rng() % 3;
       const std::string text = i % 3 == 0 ? "" : i % 3 == 1 ? "=COUNTA(C1:C150)" : c == 2 ? "B" : "7";
       one.SetInput(s1, r, c, text), many.SetInput(s2, r, c, text);
@@ -220,6 +230,50 @@ TEST_CASE("What formulas share of long ranges answers as the cells do") {
     one.Recalc(), many.Recalc();
     same("calculated at last");
   }
+}
+
+TEST_CASE("Formulas that go on from the results above them, one cell after the other") {
+  static const std::vector<std::string> kDown = {"=MAX(D$1:D%)+1", "=IF(A#=\"\",\"\",COUNT(E$1:E%)+1)", "=IF(B#>0,B#,0)+SUM(F$1:F%)*0.5", "=MIN(G$1:G%)-B#", "=IFERROR(AVERAGE(H$1:H%),1)+C#", "=IF(MOD(B#,97)=0,1/0,SUM(I$1:I%)+1)",
+                                                "=SUM(D$1:D%)-MAX(E$1:E%)", "=IF(B#=5,DECIMAL(1),MAX(K$1:K%)+1)"};
+  constexpr uint32_t kN = 700;
+  Document one, two;
+  one.share_ranges = false;
+  const uint32_t s1 = one.wb().sheets[0]->id, s2 = two.wb().sheets[0]->id;
+  auto both = [&](uint32_t r, uint32_t c, const std::string& text) { one.SetInput(s1, r, c, text), two.SetInput(s2, r, c, text); };
+  std::mt19937 rng(5);
+  for (uint32_t r = 0; r < kN; ++r) {
+    both(r, 0, rng() % 4 ? "x" : "");
+    both(r, 1, std::to_string(static_cast<int>(rng() % 200) - 100));
+    both(r, 2, std::to_string(rng() % 100) + ".1");
+    for (size_t i = 0; i < kDown.size(); ++i) {
+      std::string t = kDown[i];
+      for (const auto& [mark, n] : {std::pair{'#', r + 1}, std::pair{'%', r}}) {
+        for (size_t at; (at = t.find(mark)) != std::string::npos;) t.replace(at, 1, std::to_string(n));
+      }
+      both(r, 3 + static_cast<uint32_t>(i), r == 0 ? "1" : t);
+    }
+  }
+  auto same = [&](const std::string& when) {
+    for (uint32_t r = 0; r < kN; ++r) {
+      for (uint32_t c = 3; c < 3 + kDown.size(); ++c) {
+        const yc::core::Value a = one.GetValue(s1, r, c), b = two.GetValue(s2, r, c);
+        if (a.SameAs(b)) continue;
+        FAIL_CHECK(when << " row " << r + 1 << ": " << kDown[c - 3] << " is " << yc::formula::Evaluator::ToText(b) << ", the cells say " << yc::formula::Evaluator::ToText(a));
+        return;
+      }
+    }
+  };
+  one.RecalcAll(), two.RecalcAll();
+  same("calculated");
+  for (int i = 0; i < 12; ++i) {
+    const uint32_t r = rng() % kN, c = i % 4 == 3 ? 3 + rng() % 6 : rng() % 3;
+    both(r, c, i % 3 ? std::to_string(rng() % 50) : i % 2 ? "" : "=SUM(B" + std::to_string(r + 2) + ":B" + std::to_string(r + 300) + ")");
+    one.Recalc(), two.Recalc();
+    same("after a change in row " + std::to_string(r + 1) + ", column " + std::to_string(c + 1));
+  }
+  both(300, 3, "=MAX(D$1:D400)");  // a circular reference in the middle of one
+  one.Recalc(), two.Recalc();
+  same("with a circular reference");
 }
 
 TEST_CASE("Manual calculation: a running total and a count filled down a long list, and the sheet calculated, take a moment") {

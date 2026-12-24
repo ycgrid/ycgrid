@@ -97,8 +97,8 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
 // exact SUM: accumulates as Decimal when there are Decimals
 EV SumValues(Evaluator& ev, const Node& call);
 // the call's only argument is a long range of one column: what the formulas share of it (RangeCache), and the range's
-// last row in it. null: read the cells
-const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last);
+// numbers added up. false: read the cells
+bool Running(Evaluator& ev, const Node& call, RunSoFar* run);
 // the numbers of a long range in order; null: read the cells
 const std::vector<double>* InOrder(Evaluator& ev, const EV& range);
 

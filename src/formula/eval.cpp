@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 
 namespace yc::formula {
 
@@ -730,6 +731,17 @@ Reads ReadsOf(std::string_view name) {
   const auto it = kFuncs.find(name);
   return it == kFuncs.end() ? Reads::Nothing : it->second;
 }
+// functions that give the same for the same arguments, wherever the formula stands
+bool GivesTheSame(std::string_view name) {
+  static const std::unordered_set<std::string_view> kFuncs = {
+      "SUM", "SUMPRODUCT", "AVERAGE", "MAX", "MIN", "COUNT", "COUNTA", "MEDIAN", "LARGE", "SMALL", "STDEV", "STDEV.S", "STDEV.P", "VAR", "VAR.S", "PRODUCT",
+      "SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS", "AVERAGEIF", "AVERAGEIFS", "MAXIFS", "MINIFS", "PERCENTILE", "PERCENTILE.INC", "QUARTILE", "QUARTILE.INC",
+      "IF", "IFS", "IFERROR", "IFNA", "AND", "OR", "NOT", "ISNUMBER", "ISTEXT", "ISBLANK", "ISERROR", "ISNA", "N", "ABS", "INT", "ROUND", "MOD", "SIGN", "SQRT",
+      "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "WEEKDAY", "DATE", "TEXT", "VALUE", "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "TRIM", "FIND", "SEARCH", "EXACT",
+      "MATCH", "XMATCH", "INDEX", "LOOKUP", "VLOOKUP", "XLOOKUP", "FILTER", "UNIQUE", "SORT", "ROWS", "FREQUENCY"};
+  return kFuncs.count(name) != 0;
+}
+
 bool ReadsArgument(Reads r, size_t i) {
   switch (r) {
     case Reads::All: return true;
@@ -743,7 +755,83 @@ bool ReadsArgument(Reads r, size_t i) {
 
 }  // namespace
 
+// Puts into key what the value of an expression depends on: its form, the ranges it reads and the values of its single
+// cells. false: something else too
+bool Evaluator::AskedOf(const Node& n, std::string* key, uint64_t* cells, std::vector<RangeRef>* read) {
+  auto put = [&](const auto& x) { key->append(reinterpret_cast<const char*>(&x), sizeof(x)); };
+  auto value = [&](const Value& v) {
+    if (v.IsDecimal() || v.IsPending()) return false;
+    put(v.type());
+    if (v.IsString()) put(v.str().size()), key->append(v.str());
+    else if (v.IsNumber()) put(v.number());
+    else if (v.IsBool()) put(v.boolean());
+    else if (v.IsError()) put(v.error());
+    return true;
+  };
+  put(n.kind);
+  switch (n.kind) {
+    case NK::Num: return put(n.num), true;
+    case NK::Str: return put(n.str.size()), key->append(n.str), true;
+    case NK::Bool: return put(n.b), true;
+    case NK::Err: return put(n.err), true;
+    case NK::Missing: return true;
+    case NK::Ref:
+    case NK::StructRef:
+    case NK::Name: {
+      const EV e = Eval(n);
+      if (e.k == EV::K::Scalar) return put('V'), value(e.s);
+      if (e.k != EV::K::Range || e.r.sheet2 >= 0) return false;
+      read->push_back(e.r);
+      if (e.r.rect.IsCell()) return put('C'), value(host_.Cell(e.r.sheet, e.r.rect.r0, e.r.rect.c0));
+      put('R'), put(e.r.sheet), put(e.r.rect.r0), put(e.r.rect.c0), put(e.r.rect.r1), put(e.r.rect.c1);
+      *cells += e.r.rect.Count();
+      return true;
+    }
+    case NK::Unary:
+      if (n.op == '@') return false;  // (depends on where the formula stands)
+      put(n.op);
+      break;
+    case NK::Binary:
+      if (n.op == ':' || n.op == ',' || n.op == ' ') return false;
+      put(n.op);
+      break;
+    case NK::Func:
+      if (n.func_id < 0 || !GivesTheSame(GetFunction(n.func_id).name)) return false;
+      put(n.func_id), put(n.kids.size());
+      break;
+    case NK::Percent:
+    case NK::Paren: break;
+    default: return false;
+  }
+  for (const Node& k : n.kids) {
+    if (!AskedOf(k, key, cells, read)) return false;
+  }
+  return true;
+}
+
 EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
+  // SUMPRODUCT((A$2:A$9000=A2)*C$2:C$9000), SUM(FILTER(...)): the list is read once for each symbol, not for each row
+  const std::string_view name = fi.name;
+  if ((name == "SUMPRODUCT" || name == "MATCH" || ReadsOf(name) == Reads::All) &&
+      std::any_of(n.kids.begin(), n.kids.end(), [](const Node& k) { return k.kind == NK::Binary || k.kind == NK::Func || k.kind == NK::Unary || k.kind == NK::Paren; })) {
+    std::string key(1, 'E');
+    uint64_t cells = 0;
+    std::vector<RangeRef> read;
+    if (host_.Clean() && AskedOf(n, &key, &cells, &read) && cells >= RangeCache::kWorthIt) {
+      if (!host_.Clean()) return EV::S(Value());
+      for (const RangeRef& r : read) {
+        if (host_.Shared()->Waits(host_, r.sheet, r.rect)) return EV::S(Value());
+      }
+      Value v;
+      if (host_.Shared()->Recall(key, &v)) {
+        for (const RangeRef& r : read) host_.Note(r.sheet, r.rect);
+        return EV::S(std::move(v));
+      }
+      const EV e = fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n);
+      if (e.k == EV::K::Scalar && !e.s.IsPending() && host_.Clean()) host_.Shared()->Remember(key, e.s);
+      return e;
+    }
+  }
   constexpr size_t kMost = 8;
   EV args[kMost];
   char set[kMost] = {};
@@ -1038,6 +1126,7 @@ EV Evaluator::CallPlain(const FuncInfo& fi, const Node& n, bool preset) {
   out->cols = cols;
   out->v.resize(static_cast<size_t>(rows) * cols);
   std::vector<EV> elem(args, args + argc);
+  const SharedReads shared(host_, out->v.size());
   for (uint32_t r = 0; r < rows; ++r) {
     for (uint32_t c = 0; c < cols; ++c) {
       for (size_t i = 0; i < argc; ++i) {

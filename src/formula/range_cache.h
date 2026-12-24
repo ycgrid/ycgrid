@@ -60,7 +60,22 @@ struct SortedNumbers {
 struct NumbersByRow {
   NumbersByRow(EvalHost& host, int32_t sheet, uint32_t col);
   std::vector<std::pair<double, uint32_t>> v;
+  bool decimals = false;                  // among them: v has them rounded
   uint32_t first = UINT32_MAX, last = 0;  // the rows they lie between
+};
+
+// the cells of a column that hold something (COUNTA(B$2:B2), COUNTBLANK), and those of them with an empty text, by row
+struct FilledRows {
+  FilledRows(EvalHost& host, int32_t sheet, uint32_t col);
+  std::vector<uint32_t> filled, empty_texts;
+};
+
+// SUBTOTAL(3,B$2:B2), the numbers of the rows a filter shows: the cells it counts from one row down, and what they add
+// up to so far
+struct ShownRuns {
+  std::vector<uint32_t> rows;
+  std::vector<RunSoFar> runs;       // beside the rows
+  uint32_t error_row = UINT32_MAX;  // an error among them ends the list
 };
 
 // the rows below a first one that meet criteria (SUMIFS(C$2:C2,A$2:A2,A2), a position by symbol; COUNTIFS(A:A,A2,D:D,">"&D2),
@@ -90,6 +105,8 @@ class RangeCache {
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
   const NumbersByRow* ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  const FilledRows* Filled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  const ShownRuns* Shown(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<ShownRuns>(EvalHost&)>& make);
   // key says what is asked for; reads, cells: as Get's
   const MetRows* Met(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<MetRows>(EvalHost&)>& make);
   bool Settled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);  // no cell of these waits
@@ -139,12 +156,30 @@ class RangeCache {
   Shelf<SortedNumbers> sorted_{1 << 26};
   Shelf<NumbersByRow> by_row_{1 << 26};
   Shelf<MetRows> met_{1 << 23};
+  Shelf<FilledRows> filled_{1 << 26};
+  Shelf<ShownRuns> shown_{1 << 23};
   Shelf<Waiting> waiting_{1};
   struct Answers {
     std::mutex mu;
     std::unordered_map<std::string, core::Value> held;
   };
   std::array<Answers, 64> answers_;
+};
+
+// While one is alive the calls made for each element of an array (XLOOKUP(A2:A9000,...), SUMPRODUCT(1/COUNTIF(A2:A9000,A2:A9000)))
+// share the ranges they read, as the formulas of a wave do: each read the list to its end
+class SharedReads {
+ public:
+  SharedReads(EvalHost& host, uint64_t calls) : host_(host), on_(calls >= 64 && host.ShareReads(true)) {}
+  ~SharedReads() {
+    if (on_) host_.ShareReads(false);
+  }
+  SharedReads(const SharedReads&) = delete;
+  SharedReads& operator=(const SharedReads&) = delete;
+
+ private:
+  EvalHost& host_;
+  const bool on_;
 };
 
 }  // namespace yc::formula

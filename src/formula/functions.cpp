@@ -409,18 +409,24 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
   return true;
 }
 
-const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last) {
-  RangeCache* shared = ev.host().Shared();
-  if (!shared || call.kids.size() != 1) return nullptr;
+bool Running(Evaluator& ev, const Node& call, RunSoFar* run) {
+  if (call.kids.size() != 1) return false;
   const Node& k = call.kids[0];  // (evaluated once more by the caller when there is nothing to share)
-  if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':')) return nullptr;
+  if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':')) return false;
   const EV e = ev.Eval(k);
-  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return nullptr;
+  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return false;
+  RangeCache* shared = ev.host().Shared();
+  if (!shared) {
+    const RunSoFar* s = ev.host().RunDown(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+    if (s) *run = *s;
+    return s != nullptr;
+  }
   const RunningSums* s = shared->Sums(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
-  if (!s || s->error_row <= e.r.rect.r1) return nullptr;  // (an error ends the reading where it is)
+  if (!s || s->error_row <= e.r.rect.r1) return false;  // (an error ends the reading where it is)
   ev.host().Note(e.r.sheet, e.r.rect);
-  *last = std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1;
-  return s;
+  const size_t last = std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1;
+  *run = {s->sum[last], s->before[last], s->most[last], s->least[last], s->count[last]};
+  return true;
 }
 
 const std::vector<double>* InOrder(Evaluator& ev, const EV& range) {
@@ -433,10 +439,7 @@ const std::vector<double>* InOrder(Evaluator& ev, const EV& range) {
 }
 
 EV SumValues(Evaluator& ev, const Node& call) {
-  size_t last = 0;
-  if (const RunningSums* s = Running(ev, call, &last)) {
-    return Num(CancelsToZero(s->before[last], s->sum[last]) ? 0 : s->sum[last]);
-  }
+  if (RunSoFar run; Running(ev, call, &run)) return Num(CancelsToZero(run.before, run.sum) ? 0 : run.sum);
   double sum = 0, before = 0;  // before: the sum without the last number (ExcelSum's rule)
   core::Dec dsum{core::Int128(0), 0};
   bool any_dec = false, dec_ok = true;

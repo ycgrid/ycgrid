@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // fn_math.cpp - math functions
 #include "formula/fn_util.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -487,7 +488,67 @@ EV PercentileOfSorted(const std::vector<double>& s, double k, bool exclusive) {
   return Num(lo + 1 < s.size() ? s[lo] + frac * (s[lo + 1] - s[lo]) : s[lo]);
 }
 
+// a cell SUBTOTAL and AGGREGATE leave out: in a row hidden or filtered out, or with one of them in it (they aren't counted
+// twice)
+bool LeftOut(EvalHost& host, int32_t sheet, uint32_t r, uint32_t c, const AggOpts& o) {
+  if (o.skip_hidden && host.RowHidden(sheet, r)) return true;
+  if (o.skip_filtered && host.RowFiltered(sheet, r)) return true;
+  if (!o.skip_nested) return false;
+  const std::string f = host.FormulaText(sheet, r, c);
+  return !f.empty() && (f.find("SUBTOTAL(") != std::string::npos || f.find("AGGREGATE(") != std::string::npos);
+}
+
+// SUBTOTAL(3,B$2:B2), SUBTOTAL(109,C$2:C2)...: one long column, off what the formulas share. false: read the cells
+bool ShownSoFar(Evaluator& ev, int fn_num, const Node& call, int first, const AggOpts& o, EV* out) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || o.with_k || call.kids.size() != static_cast<size_t>(first) + 1 || !(fn_num <= 5 || fn_num == 9)) return false;
+  const EV e = ev.Eval(call.kids[static_cast<size_t>(first)]);
+  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return false;
+  const core::Rect& r = e.r.rect;
+  if (!shared->Settled(e.r.sheet, r.c0, r.r0, r.r1)) return false;
+  const bool count = fn_num == 3;  // (it counts errors; the others end at one)
+  std::string key;
+  for (const uint32_t x : {static_cast<uint32_t>(e.r.sheet), r.c0, r.r0, uint32_t{o.skip_hidden} | uint32_t{o.skip_filtered} << 1 | uint32_t{o.skip_errors} << 2 |
+                                                                         uint32_t{o.skip_nested} << 3 | uint32_t{count} << 4}) {
+    key.append(reinterpret_cast<const char*>(&x), sizeof(x));
+  }
+  const uint32_t used = ev.host().UsedRect(e.r.sheet).r1;
+  if (used < r.r0) return false;
+  const ShownRuns* s = shared->Shown(key, std::min(r.r1, used) - r.r0 + 1, used - r.r0 + 1, [&](EvalHost& host) {
+    auto made = std::make_unique<ShownRuns>();
+    ShownRuns& m = *made;
+    RunSoFar run;
+    host.ForEachCell(e.r.sheet, core::Rect{r.r0, r.c0, used, r.c0}, [&](uint32_t row, uint32_t col, const Value& x) {
+      if (x.IsEmpty() || LeftOut(host, e.r.sheet, row, col, o) || (x.IsError() && o.skip_errors)) return true;
+      if (!count && (x.IsError() || x.IsPending())) {
+        m.error_row = row;
+        return false;
+      }
+      m.rows.push_back(row);
+      if (count) return true;
+      if (x.IsNumeric()) run.Add(x.AsDouble());
+      m.runs.push_back(run);
+      return true;
+    });
+    return made;
+  });
+  if (!s || s->error_row <= r.r1) return false;
+  ev.host().Note(e.r.sheet, r);
+  const size_t n = ColumnKeys::Within(s->rows, r.r0, r.r1).size();
+  const RunSoFar run = count || !n ? RunSoFar{} : s->runs[n - 1];
+  switch (fn_num) {
+    case 1: *out = run.count ? Num((CancelsToZero(run.before, run.sum) ? 0 : run.sum) / run.count) : Er(Err::Div0); break;
+    case 2: *out = Num(run.count); break;
+    case 3: *out = Num(static_cast<double>(n)); break;
+    case 4: *out = Num(run.most); break;
+    case 5: *out = Num(run.least); break;
+    default: *out = Num(CancelsToZero(run.before, run.sum) ? 0 : run.sum);
+  }
+  return true;
+}
+
 EV Aggregate(Evaluator& ev, int fn_num, const Node& call, int first, AggOpts o) {
+  if (EV e; ShownSoFar(ev, fn_num, call, first, o, &e)) return e;
   std::vector<double> v;
   size_t counta = 0;
   bool err = false;
@@ -515,13 +576,7 @@ EV Aggregate(Evaluator& ev, int fn_num, const Node& call, int first, AggOpts o) 
     const EV e = ev.Eval(call.kids[i]);
     if (e.k == EV::K::Range) {
       ev.host().ForEachCell(e.r.sheet, ev.ClampRect(e.r.sheet, e.r.rect), [&](uint32_t r, uint32_t c, const Value& x) {
-        if (o.skip_hidden && ev.host().RowHidden(e.r.sheet, r)) return true;
-        if (o.skip_filtered && ev.host().RowFiltered(e.r.sheet, r)) return true;
-        // nested SUBTOTALs are not counted twice
-        if (o.skip_nested) {
-          const std::string f = ev.host().FormulaText(e.r.sheet, r, c);
-          if (!f.empty() && (f.find("SUBTOTAL(") != std::string::npos || f.find("AGGREGATE(") != std::string::npos)) return true;
-        }
+        if (LeftOut(ev.host(), e.r.sheet, r, c, o)) return true;
         return take(x);
       });
     } else {

@@ -31,6 +31,14 @@ uint32_t LastRow(EvalHost& host, int32_t sheet, uint32_t r0, uint32_t r1) { retu
 
 }  // namespace
 
+void RunSoFar::Add(double x) {
+  before = sum;
+  sum += x;
+  if (count == 0 || Compare15(x, most) > 0) most = x;  // (as MAX and MIN compare)
+  if (count == 0 || Compare15(x, least) < 0) least = x;
+  ++count;
+}
+
 ColumnKeys::ColumnKeys(EvalHost& host, int32_t sheet, uint32_t col) {
   std::vector<std::pair<uint32_t, uint32_t>> at;  // (list, row), rows ascending
   uint32_t lists = 0;
@@ -126,10 +134,18 @@ bool RangeCache::Worth(uint64_t hash, uint64_t cells, uint64_t enough) {
 
 NumbersByRow::NumbersByRow(EvalHost& host, int32_t sheet, uint32_t col) {
   host.ForEachCell(sheet, core::Rect{0, col, LastRow(host, sheet, 0, UINT32_MAX), col}, [&](uint32_t r, uint32_t, const Value& x) {
-    if (x.IsNumeric()) v.emplace_back(x.AsDouble(), r), first = std::min(first, r), last = r;
+    if (x.IsNumeric()) v.emplace_back(x.AsDouble(), r), first = std::min(first, r), last = r, decimals = decimals || x.IsDecimal();
     return true;
   });
   std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
+FilledRows::FilledRows(EvalHost& host, int32_t sheet, uint32_t col) {
+  host.ForEachCell(sheet, core::Rect{0, col, LastRow(host, sheet, 0, UINT32_MAX), col}, [&](uint32_t r, uint32_t, const Value& x) {
+    if (!x.IsEmpty()) filled.push_back(r);
+    if (x.IsString() && x.str().empty()) empty_texts.push_back(r);
+    return true;
+  });
 }
 
 template <class T, class Make>
@@ -230,6 +246,16 @@ const NumbersByRow* RangeCache::ByRow(int32_t sheet, uint32_t col, uint32_t r0, 
   if (!Settled(sheet, col, r0, r1)) return nullptr;
   const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, cells = LastRow(reader_, sheet, 0, UINT32_MAX) + 1;
   return Get(by_row_, PlaceKey(sheet, col), reads, cells, [&] { return std::make_unique<NumbersByRow>(reader_, sheet, col); });
+}
+
+const FilledRows* RangeCache::Filled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  if (!Settled(sheet, col, r0, r1)) return nullptr;
+  const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, cells = LastRow(reader_, sheet, 0, UINT32_MAX) + 1;
+  return Get(filled_, PlaceKey(sheet, col), reads, cells, [&] { return std::make_unique<FilledRows>(reader_, sheet, col); });
+}
+
+const ShownRuns* RangeCache::Shown(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<ShownRuns>(EvalHost&)>& make) {
+  return Get(shown_, key, reads, cells, [&] { return make(reader_); });
 }
 
 const MetRows* RangeCache::Met(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<MetRows>(EvalHost&)>& make) {

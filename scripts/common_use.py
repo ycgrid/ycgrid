@@ -119,6 +119,10 @@ class Columns:
         up = sorted(self.p)
         return [bisect.bisect_left(up, v) / len(up) for v in self.p]
 
+    def lower(self) -> list:
+        up = [0] + sorted(set(self.p))
+        return [up[bisect.bisect_left(up, v) - 1] for v in self.p]
+
     def before(self) -> list:
         last, out = {}, []
         for a, p in zip(self.a, self.p):
@@ -1140,8 +1144,10 @@ class Scenario:
                 ("=IFERROR(1/0,\"n/a\")", "n/a"), ("=TEXT(DATE(2026,2,28)+1,\"yyyy/mm/dd\")", "2026/03/01"),
                 ("=EDATE(DATE(2026,1,31),1)", (datetime.date(2026, 2, 28) - EPOCH).days), ("=2^10-MOD(17,5)", 1022),
                 ('=LEFT("TSM US",3)&LEN("abc")', "TSM3"), ("=LET(x,3,x*x)", 9), ("=SUM({1,2;3,4})", 10), ("=0.1+0.2=0.3", True)]
+        if self.refs != "column":   # how many symbols, the way people counted them before UNIQUE
+            todo.insert(1, (f'=ROUND(SUMPRODUCT(({s}<>"")/COUNTIF({s},{s}&"")),6)', len({x[SYM] for x in rows})))
         if self.big:
-            todo = todo[:2]
+            todo = todo[:3]
         self.inp("g:B2|w:1|" + "|".join(f"t:{f}|k:Enter|w:1" for f, _ in todo) + "|w:3")
         for i, (f, want) in enumerate(todo, 2):
             got = ws.Range(f"B{i}").Value2
@@ -1233,6 +1239,12 @@ class Scenario:
         "seen before": ('=IF(COUNTIFS(A$2:A2,A2,C$2:C2,C2)>1,"again","")', lambda t: t.again(), False),
         "label": ('=A2&"-"&COUNTIF(A$2:A2,A2)', lambda t: [f"{a}-{n}" for a, n in zip(t.a, t.nth())], False),
         "next five": ("=AVERAGE(D2:D6)", lambda t: [math.fsum(t.p[i:i + 5]) / len(t.p[i:i + 5]) for i in range(len(t.p))], True),
+        "filled so far": ("=COUNTA(B$2:B2)", lambda t: list(range(1, len(t.a) + 1)), False),
+        "number shown": ("=SUBTOTAL(3,A$2:A2)", lambda t: list(range(1, len(t.a) + 1)), False),
+        "number": ("=MAX({o}$1:{o}1)+1", lambda t: list(range(1, len(t.a) + 1)), True),
+        "sum the old way": ("=SUMPRODUCT((A$2:A${e}=A2)*C$2:C${e})", lambda t: t.each(lambda g: sum(t.q[i] for i in g)), False),
+        "sum of a filter": ("=SUM(FILTER(C$2:C${e},A$2:A${e}=A2))", lambda t: t.each(lambda g: sum(t.q[i] for i in g)), False),
+        "next lower price": ("=XLOOKUP(D2-0.005,D$2:D${e},D$2:D${e},0,-1)", lambda t: t.lower(), False),
         "balance": ('=N({o}1)+IF(B2="Buy",C2,-C2)', lambda t: t.balance(), True),
         "drawdown and count": ("=MAX({b}$2:{b}2)-{b}2+COUNTIF(A$2:A${e},A2)", lambda t: t.drawdown(), True),
         "balance at each first": ('=IF(COUNTIF(A$2:A2,A2)=1,SUMIF(A$2:A${e},A2,{b}$2:{b}${e}),"")', lambda t: t.at_first(), True),

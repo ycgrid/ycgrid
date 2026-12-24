@@ -276,6 +276,44 @@ int LinearCompare(const Value& v, const Value& key) {
   return LookupCompare(v, key, &ok);
 }
 
+// XFind for a number and its next smaller (mode -1) or larger in a long column (the last quote before each trade), off its
+// numbers in order; false: read the cells
+bool FindNear(Evaluator& ev, const Grid& g, const Value& key, int mode, bool last, int64_t* pos) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || !g.is_range || g.r.sheet2 >= 0 || g.cols != 1 || g.rows < RangeCache::kWorthIt || !key.IsNumber()) return false;
+  const core::Rect& r = g.r.rect;
+  if (shared->Waits(ev.host(), g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0})) return true;
+  const NumbersByRow* s = shared->ByRow(g.r.sheet, r.c0, r.r0, r.r1);
+  if (!s || s->decimals || s->v.empty()) return false;
+  const double x = key.number();
+  auto less = [](const auto& a, double b) { return a.first < b; };
+  // the rows of one value are together and ascending: the first (last) of them in the range
+  auto pick = [&](double v) {
+    const auto a = std::lower_bound(s->v.begin(), s->v.end(), v, less), b = std::upper_bound(a, s->v.end(), v, [](double m, const auto& y) { return m < y.first; });
+    const auto from = std::partition_point(a, b, [&](const auto& y) { return y.second < r.r0; }), to = std::partition_point(from, b, [&](const auto& y) { return y.second <= r.r1; });
+    return from == to ? int64_t{-1} : static_cast<int64_t>((last ? (to - 1)->second : from->second) - r.r0);
+  };
+  *pos = pick(x);
+  auto at = std::lower_bound(s->v.begin(), s->v.end(), x, less);
+  for (int tries = 0; *pos < 0; ++tries) {
+    if (tries == 64) return false;  // (rows outside the range, one after the other)
+    if (mode < 0) {
+      if (at == s->v.begin()) break;
+      const double v = (at - 1)->first;
+      *pos = pick(v);
+      at = std::lower_bound(s->v.begin(), at, v, less);
+    } else {
+      while (at != s->v.end() && !(at->first > x)) ++at;
+      if (at == s->v.end()) return false;  // (a text or an empty cell comes next)
+      const double v = at->first;
+      *pos = pick(v);
+      at = std::upper_bound(at, s->v.end(), v, [](double m, const auto& y) { return m < y.first; });
+    }
+  }
+  ev.host().Note(g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0});
+  return true;
+}
+
 // XMATCH(key, array, [match_mode], [search_mode])
 int64_t XFind(Evaluator& ev, const Grid& g, const Value& key, const std::function<Value(uint32_t)>& at, uint32_t n, int mode, int search, uint32_t full) {
   const bool wild = mode == 2;
@@ -287,6 +325,8 @@ int64_t XFind(Evaluator& ev, const Grid& g, const Value& key, const std::functio
   }
   int64_t best = -1;
   if (mode == 0 && g.cols == 1 && n == g.rows && FindShared(ev, g, key, search == -1, &best)) return best;
+  if ((mode == 1 || mode == -1) && n == g.rows && FindNear(ev, g, key, mode, search == -1, &best)) return best;
+  best = -1;
   Value bestv;
   const bool rev = search == -1 || search == -2;
   for (uint32_t k = 0; k < n; ++k) {
