@@ -409,12 +409,29 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
   return true;
 }
 
-bool Running(Evaluator& ev, const Node& call, RunSoFar* run) {
+bool OneLongColumn(Evaluator& ev, const Node& call, EV* range) {
   if (call.kids.size() != 1) return false;
   const Node& k = call.kids[0];  // (evaluated once more by the caller when there is nothing to share)
   if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':')) return false;
-  const EV e = ev.Eval(k);
-  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return false;
+  *range = ev.Eval(k);
+  return range->k == EV::K::Range && range->r.sheet2 < 0 && range->r.rect.Cols() == 1 && range->r.rect.Rows() >= RangeCache::kWorthIt;
+}
+
+bool UpToRow(Evaluator& ev, const Node& call, SoFar what, double* v, uint32_t* count) {
+  RangeCache* shared = ev.host().Shared();
+  EV e;
+  if (!shared || !OneLongColumn(ev, call, &e)) return false;
+  const ValuesSoFar* s = shared->UpTo(what, e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+  if (!s || s->error_row <= e.r.rect.r1) return false;  // (an error ends the reading where it is)
+  ev.host().Note(e.r.sheet, e.r.rect);
+  const size_t last = std::min<size_t>(e.r.rect.Rows(), s->v.size()) - 1;
+  *v = s->v[last], *count = s->count[last];
+  return true;
+}
+
+bool Running(Evaluator& ev, const Node& call, RunSoFar* run) {
+  EV e;
+  if (!OneLongColumn(ev, call, &e)) return false;
   RangeCache* shared = ev.host().Shared();
   if (!shared) {
     const RunSoFar* s = ev.host().RunDown(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);

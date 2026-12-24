@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+namespace yc::formula {
+enum class SoFar : uint8_t;  // (range_cache.h)
+}
+
 namespace yc::formula::fn {
 
 using core::Err;
@@ -99,6 +103,9 @@ EV SumValues(Evaluator& ev, const Node& call);
 // the call's only argument is a long range of one column: what the formulas share of it (RangeCache), and the range's
 // numbers added up. false: read the cells
 bool Running(Evaluator& ev, const Node& call, RunSoFar* run);
+bool OneLongColumn(Evaluator& ev, const Node& call, EV* range);  // the call's one argument is a range of a column, long enough to share
+// PRODUCT(D$2:D2), STDEV, MEDIAN... of a long column, and how many numbers it has. false: read the cells
+bool UpToRow(Evaluator& ev, const Node& call, SoFar what, double* v, uint32_t* count);
 // the numbers of a long range in order; null: read the cells
 const std::vector<double>* InOrder(Evaluator& ev, const EV& range);
 

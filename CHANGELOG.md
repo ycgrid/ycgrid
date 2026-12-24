@@ -13,6 +13,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   seconds for 300,000 rows; they took a minute and a half to several on a small computer.
 - So do the older ways and the numbering people fill down: `=SUMPRODUCT((A$2:A$60001=A2)*C$2:C$60001)` and `SUM(FILTER(...))` (60,000 rows
   took a minute and a half), `=XLOOKUP(time,times,prices,"",-1)`, `=COUNTA(B$2:B2)`, `=SUBTOTAL(3,B$2:B2)` and `=MAX(A$1:A1)+1`.
+- So do a growth, a deviation and a median up to each row (`=PRODUCT(B$2:B2)`, `=STDEV.S(B$2:B2)`, `=MEDIAN(B$2:B2)`, VAR, SUMSQ,
+  GEOMEAN): 0.2 seconds for 120,000 rows, where they took 13 to 62. STDEV and VAR of a long column are also right to the
+  last digit; their thirteenth could be off.
 - One formula that looks up or counts every row of a list (`=XLOOKUP(A2:A60001,...)`, `=SUMPRODUCT(1/COUNTIF(A2:A60001,A2:A60001))`)
   takes a tenth of a second for 60,000 rows; it took most of a minute.
 

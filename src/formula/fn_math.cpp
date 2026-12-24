@@ -37,6 +37,8 @@ std::mt19937_64& Rng() {
 EV FSum(Evaluator& ev, const Node& call) { return SumValues(ev, call); }
 
 EV FProduct(Evaluator& ev, const Node& call) {
+  double at;
+  if (uint32_t n; UpToRow(ev, call, SoFar::Product, &at, &n)) return Num(n ? at : 0);
   std::vector<double> v;
   Value err;
   if (!CollectNumbers(ev, call, &v, &err, 0, kNumsSkipBlankArgs)) return EV::S(err);
@@ -47,6 +49,8 @@ EV FProduct(Evaluator& ev, const Node& call) {
 }
 
 EV FSumSq(Evaluator& ev, const Node& call) {
+  double at;
+  if (uint32_t n; UpToRow(ev, call, SoFar::Squares, &at, &n)) return Num(at);
   std::vector<double> v;
   Value err;
   if (!CollectNumbers(ev, call, &v, &err)) return EV::S(err);

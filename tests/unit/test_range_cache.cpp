@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <random>
 #include <string>
 #include <utility>
@@ -56,6 +57,8 @@ const std::vector<std::string>& Formulas() {
       "=AVERAGEIF($C$1:$C$260,C#,$B$1:$B$260)", "=AVERAGEIFS($D$1:$D$260,$A$1:$A$260,A#)", "=MAXIFS($B$1:$B$260,$C$1:$C$260,C#)", "=MINIFS(B:B,C:C,C#,A:A,\"<>AAPL\")",
       "=MATCH(A#,$A$1:$A$260,0)", "=MATCH(A#,A:A,0)", "=MATCH(B#,$B$5:$B$240,0)", "=VLOOKUP(A#,$A$1:$C$260,3,FALSE)", "=VLOOKUP(7,A#:C$260,2,0)",
       "=XLOOKUP(A#,$A$1:$A$260,$B$1:$B$260,\"none\")", "=XLOOKUP(A#,A:A,C:C,,0,-1)", "=XMATCH(A#,$A$1:$A$260)", "=XMATCH(A#,$A$1:$A$260,-1)", "=INDEX($B$1:$B$260,MATCH(A#,$A$1:$A$260,0))",
+      "=PRODUCT(B$1:B#)", "=PRODUCT(D$150:D#)", "=SUMSQ(B$1:B#)", "=SUMSQ(D$1:D#)", "=GEOMEAN(B$1:B#)", "=GEOMEAN(H$1:H#)", "=MEDIAN(B$1:B#)", "=MEDIAN(D$1:D#)", "=MEDIAN(A$1:A#)",
+      "=STDEV.S(B$1:B#)", "=STDEV.P(D$1:D#)", "=VAR.S(D$1:D#)", "=VAR.P(A$1:A#)", "=STDEV(C$1:C#)", "=STDEV.S(B#:B$260)",
       "=SUM(B$1:B#)", "=SUM(D$1:D#)", "=AVERAGE(B$1:B#)", "=COUNT(D$1:D#)", "=MAX(B$1:B#)", "=MIN(D$1:D#)", "=SUM(B$2:B$260)+B#", "=MAX($B$1:$D$260)-MEDIAN($B$1:$B$260)", "=STDEV(B$1:B$260)*ROW()",
       "=RANK(B#,$B$1:$B$260)", "=RANK.AVG(D#,$D$1:$D$260,1)", "=LARGE($B$1:$B$260,ROW())", "=SMALL($B$1:$D$260,ROW()/2)", "=PERCENTRANK($B$1:$B$260,B#)", "=PERCENTRANK.EXC($D$1:$D$260,D#)",
       "=COUNTA(A$1:A#)", "=COUNTA(D:D)+ROW()", "=COUNTBLANK(A$1:A#)", "=COUNTBLANK(A#:A$260)", "=COUNTBLANK(D$5:D#)", "=SUBTOTAL(3,A$1:A#)", "=SUBTOTAL(103,A$1:A#)", "=SUBTOTAL(109,D$1:D#)",
@@ -444,6 +447,56 @@ TEST_CASE("A cell typed above a running balance beside a count for each row wait
   d.Recalc();
   CHECK(d.GetValue(sh, 9, 4).number() == 192);
   CHECK(d.GetValue(sh, kLong - 1, 5).number() == 200);
+}
+
+TEST_CASE("A growth, a deviation and a median so far answer as the cells do, and in a moment") {
+  // A: growth factors with gaps, B: prices, C: large numbers close together, D: a first number far from the others, E: one number
+  const std::vector<std::string> f = {"=PRODUCT(A$1:A#)-1", "=SUMSQ(B$1:B#)", "=GEOMEAN(A$1:A#)", "=MEDIAN(B$1:B#)", "=MEDIAN(E$1:E#)", "=STDEV.S(A$1:A#)", "=STDEV.P(B$1:B#)",
+                                      "=VAR.S(C$1:C#)", "=VAR.P(D$1:D#)", "=STDEV.S(E$1:E#)", "=STDEV.S(B#:B$@)", "=(B#-AVERAGE(B$1:B#))/STDEV.S(B$1:B#)"};
+  auto fill = [&](Document& d, uint32_t rows) {
+    const uint32_t sh = d.wb().sheets[0]->id;
+    std::mt19937 rng(5);
+    for (uint32_t r = 0; r < rows; ++r) {
+      const int k = static_cast<int>(rng() % 201);
+      if (k % 9) d.SetInput(sh, r, 0, std::to_string(1 + (k - 100) / 10000.0));
+      d.SetInput(sh, r, 1, std::to_string(500 + k / 7.0));
+      d.SetInput(sh, r, 2, std::to_string(1000000000 + k % 2));
+      d.SetInput(sh, r, 3, r ? std::to_string(k / 10.0) : "1E+14");
+      d.SetInput(sh, r, 4, "0.1");
+      for (size_t i = 0; i < f.size(); ++i) {
+        std::string t = f[i];
+        for (size_t at; (at = t.find('#')) != std::string::npos;) t.replace(at, 1, std::to_string(r + 1));
+        if (const size_t at = t.find('@'); at != std::string::npos) t.replace(at, 1, std::to_string(rows));
+        d.SetInput(sh, r, 5 + static_cast<uint32_t>(i), t);
+      }
+    }
+    return sh;
+  };
+  Document one, many;
+  one.share_ranges = false;
+  const uint32_t rows = 1200, s1 = fill(one, rows), s2 = fill(many, rows);
+  one.RecalcAll(), many.RecalcAll();
+  int wrong = 0;
+  for (uint32_t r = 0; r < rows; ++r) {
+    for (uint32_t c = 5; c < 5 + f.size(); ++c) {
+      const yc::core::Value a = one.GetValue(s1, r, c), b = many.GetValue(s2, r, c);
+      if (a.type() == b.type() && (a.IsNumber() ? a.number() == b.number() : a.SameAs(b))) continue;
+      if (!wrong++) FAIL_CHECK(f[c - 5] << " in row " << r + 1 << " is " << yc::formula::Evaluator::ToText(b) << ", the cells say " << yc::formula::Evaluator::ToText(a));
+    }
+  }
+  CHECK(wrong == 0);
+  CHECK(many.GetValue(s2, rows - 1, 5 + 9).number() == 0);  // (one number again and again)
+  double ones = 0;
+  for (uint32_t r = 0; r < rows; ++r) ones += many.GetValue(s2, r, 2).number() - 1e9;
+  const double share = ones / rows;
+  CHECK(std::abs(many.GetValue(s2, rows - 1, 5 + 7).number() / (share * (1 - share) * rows / (rows - 1)) - 1) < 1e-14);
+  if (yc::core::WorkerCount() < 2) return;
+  Document d;
+  const uint32_t sh = fill(d, kLong);
+  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 5 + 8, ""), d.SetInput(sh, r, 5 + 10, "");  // (the cells are read for the far number)
+  const auto t = std::chrono::steady_clock::now();
+  d.RecalcAll();
+  CHECK(Seconds(t) < yctest::TimeLimit(kLimit / 4));
 }
 
 TEST_CASE("What thousands of formulas ask again stays remembered beside questions nobody asks twice") {

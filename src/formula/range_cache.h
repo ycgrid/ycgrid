@@ -49,6 +49,36 @@ struct RunningSums {
   uint32_t error_row = UINT32_MAX;
 };
 
+// PRODUCT(D$2:D2), SUMSQ, GEOMEAN (the logarithms' sum), STDEV and VAR (the squares of the distances from the mean, summed)
+// and MEDIAN: the same of a column up to each of its rows. NaN: the numbers so far have none
+enum class SoFar : uint8_t { Product, Squares, Logs, Deviations, Median };
+struct ValuesSoFar {
+  ValuesSoFar(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1, SoFar what);
+  std::vector<double> v;
+  std::vector<uint32_t> count;
+  uint32_t error_row = UINT32_MAX;  // the first error ends the list
+};
+
+// The squares of the distances from the mean, summed a number at a time, in pairs of doubles: exact to the last digits
+// however long the list, so what it comes to at a row doesn't depend on whether it was gone on from
+class Deviations {
+ public:
+  void Add(double x);
+  double Sum() const;  // NaN: too little of it is left beside the squares (the first number is far from all others)
+
+ private:
+  struct Pair {
+    double hi = 0, lo = 0;
+  };
+  static Pair Plus(Pair a, Pair b);
+  static Pair Times(Pair a, Pair b);
+  double first_ = 0;  // subtracted from each number
+  Pair sum_, squares_;
+  uint64_t n_ = 0;
+};
+
+double MiddleOf(double a, double b);  // MEDIAN's of an even number of values
+
 // the numbers of a range in order (RANK)
 struct SortedNumbers {
   SortedNumbers(EvalHost& host, int32_t sheet, const core::Rect& rect);
@@ -103,6 +133,7 @@ class RangeCache {
   // null: read the cells (the formulas asked for few of them so far, or a cell of the range still waits to be calculated)
   const ColumnKeys* Keys(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  const ValuesSoFar* UpTo(SoFar what, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
   const NumbersByRow* ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const FilledRows* Filled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
@@ -153,6 +184,7 @@ class RangeCache {
   EvalHost& reader_;
   Shelf<ColumnKeys> keys_{1 << 26};
   Shelf<RunningSums> sums_{1 << 24};
+  Shelf<ValuesSoFar> so_far_{1 << 24};
   Shelf<SortedNumbers> sorted_{1 << 26};
   Shelf<NumbersByRow> by_row_{1 << 26};
   Shelf<MetRows> met_{1 << 23};

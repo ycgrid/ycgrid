@@ -147,6 +147,8 @@ class Run:
             ("a total the old way", f"=SUMPRODUCT((B$2:B${last}=B2)*D$2:D${last})"),
             ("the last quote before", f'=XLOOKUP(O2-0.5,O$2:O${last},D$2:D${last},"",-1)'),
             ("the number of a row shown", "=SUBTOTAL(3,B$2:B2)"),
+            ("the middle price so far", "=MEDIAN(E$2:E2)"),
+            ("the deviation so far", "=STDEV.S(E$2:E2)"),
             ("a total up to its date", f'=SUMIFS(F$2:F${last},A$2:A${last},"<="&A2)'),
         ):
             def together(f=formula):

@@ -304,17 +304,15 @@ EV FMaxA(Evaluator& ev, const Node& call) { return MaxMin(ev, call, true, true);
 EV FMinA(Evaluator& ev, const Node& call) { return MaxMin(ev, call, false, true); }
 
 EV FMedian(Evaluator& ev, const Node& call) {
+  double at;
+  if (uint32_t count; UpToRow(ev, call, SoFar::Median, &at, &count)) return count ? Num(at) : Er(Err::Num);
   std::vector<double> v;
   Value err;
   if (!Nums(ev, call, &v, &err)) return EV::S(err);
   if (v.empty()) return Er(Err::Num);
   std::sort(v.begin(), v.end());
   const size_t n = v.size();
-  if (n % 2) return Num(v[n / 2]);
-  // two values past half the double limit overflow their sum: halve them first (MEDIAN(1E+308,1E+308) is 1E+308, Excel
-  // 16, measured; feature walk f6-16)
-  const double a = v[n / 2 - 1], b = v[n / 2], s = a + b;
-  return Num(std::isfinite(s) ? s / 2 : a / 2 + b / 2);
+  return Num(n % 2 ? v[n / 2] : MiddleOf(v[n / 2 - 1], v[n / 2]));
 }
 
 EV FMode(Evaluator& ev, const Node& call) {
@@ -392,10 +390,22 @@ EV FRank(Evaluator& ev, const Node& call) { return RankImpl(ev, call, false); }
 EV FRankAvg(Evaluator& ev, const Node& call) { return RankImpl(ev, call, true); }
 
 EV StdVar(Evaluator& ev, const Node& call, bool sample, bool is_sqrt) {
+  const uint32_t least = sample ? 2 : 1;
+  auto answer = [&](double sum, uint32_t n) {
+    const double r = sum / static_cast<double>(sample ? n - 1 : n);
+    return Num(is_sqrt ? std::sqrt(r) : r);
+  };
+  double sum;
+  if (uint32_t n; UpToRow(ev, call, SoFar::Deviations, &sum, &n) && (n < least || !std::isnan(sum))) return n < least ? Er(Err::Div0) : answer(sum, n);
   std::vector<double> v;
   Value err;
   if (!Nums(ev, call, &v, &err)) return EV::S(err);
-  if (v.size() < (sample ? 2u : 1u)) return Er(Err::Div0);
+  if (v.size() < least) return Er(Err::Div0);
+  if (EV e; OneLongColumn(ev, call, &e)) {  // the same sum as the shared one, to its last digit
+    Deviations d;
+    for (const double x : v) d.Add(x);
+    if (sum = d.Sum(); !std::isnan(sum)) return answer(sum, static_cast<uint32_t>(v.size()));
+  }
   const double r = Var(v, sample);
   return Num(is_sqrt ? std::sqrt(r) : r);
 }
@@ -610,6 +620,8 @@ EV FForecast(Evaluator& ev, const Node& call) {
   return Num(my - b * mx + b * x0);
 }
 EV FGeoMean(Evaluator& ev, const Node& call) {
+  double at;
+  if (uint32_t n; UpToRow(ev, call, SoFar::Logs, &at, &n)) return n && !std::isnan(at) ? Num(std::exp(at / static_cast<double>(n))) : Er(Err::Num);
   std::vector<double> v;
   Value err;
   if (!Nums(ev, call, &v, &err)) return EV::S(err);

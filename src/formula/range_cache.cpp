@@ -9,6 +9,8 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <queue>
 
 namespace yc::formula {
 namespace {
@@ -112,6 +114,90 @@ RunningSums::RunningSums(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r
     return true;
   });
   fill_to(rect.r1 + 1);
+}
+
+// (Dekker, Knuth: the sum and the product of two doubles, and what rounding took from them)
+Deviations::Pair Deviations::Plus(Pair a, Pair b) {
+  const double s = a.hi + b.hi, t = s - a.hi;
+  const double lo = (a.hi - (s - t)) + (b.hi - t) + a.lo + b.lo, hi = s + lo;
+  return {hi, lo - (hi - s)};
+}
+
+Deviations::Pair Deviations::Times(Pair a, Pair b) {
+  auto split = [](double x) {
+    const double c = 134217729.0 * x, h = c - (c - x);
+    return Pair{h, x - h};
+  };
+  const double p = a.hi * b.hi;
+  const Pair x = split(a.hi), y = split(b.hi);
+  const double lo = ((x.hi * y.hi - p) + x.hi * y.lo + x.lo * y.hi) + x.lo * y.lo + a.hi * b.lo + a.lo * b.hi, hi = p + lo;
+  return {hi, lo - (hi - p)};
+}
+
+void Deviations::Add(double x) {
+  if (n_++ == 0) first_ = x;
+  const Pair d = Plus({x, 0}, {-first_, 0});
+  sum_ = Plus(sum_, d);
+  squares_ = Plus(squares_, Times(d, d));
+}
+
+double Deviations::Sum() const {
+  const double n = static_cast<double>(n_);
+  if (n_ < 2 || squares_.hi == 0) return 0;
+  // the mean in pairs: a quotient, and what it leaves
+  const double q = sum_.hi / n;
+  const Pair left = Plus(sum_, Times({q, 0}, {-n, 0}));
+  const Pair of_mean = Times(sum_, Plus({q, 0}, {left.hi / n, 0}));
+  const double s = Plus(squares_, {-of_mean.hi, -of_mean.lo}).hi;
+  return s > squares_.hi * 1e-12 && std::isfinite(s) ? s : std::nan("");
+}
+
+double MiddleOf(double a, double b) {
+  // two values past half the double limit overflow their sum: halve them first (MEDIAN(1E+308,1E+308) is 1E+308, Excel
+  // 16, measured; feature walk f6-16)
+  const double s = a + b;
+  return std::isfinite(s) ? s / 2 : a / 2 + b / 2;
+}
+
+ValuesSoFar::ValuesSoFar(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1, SoFar what) {
+  const size_t rows = r1 - r0 + 1;
+  v.reserve(rows), count.reserve(rows);
+  uint32_t n = 0;
+  double at = what == SoFar::Product ? 1 : 0;
+  Deviations deviations;
+  std::priority_queue<double> low;  // the lower half of the numbers, one more than the upper one when they are odd
+  std::priority_queue<double, std::vector<double>, std::greater<>> high;
+  auto fill_to = [&](uint32_t row) {  // the rows before `row` with nothing to add
+    while (v.size() < row - r0) v.push_back(at), count.push_back(n);
+  };
+  host.ForEachCell(sheet, core::Rect{r0, col, r1, col}, [&](uint32_t r, uint32_t, const Value& x) {
+    if (x.IsError() || x.IsPending()) {
+      error_row = r;
+      return false;
+    }
+    if (!x.IsNumeric()) return true;
+    fill_to(r);
+    const double d = x.AsDouble();
+    ++n;
+    switch (what) {
+      case SoFar::Product: at *= d; break;
+      case SoFar::Squares: at += d * d; break;
+      case SoFar::Logs: at = d > 0 ? at + std::log(d) : std::nan(""); break;
+      case SoFar::Deviations:
+        deviations.Add(d);
+        at = deviations.Sum();
+        break;
+      case SoFar::Median:
+        if (low.empty() || d <= low.top()) low.push(d);
+        else high.push(d);
+        if (low.size() > high.size() + 1) high.push(low.top()), low.pop();
+        else if (high.size() > low.size()) low.push(high.top()), high.pop();
+        at = n % 2 ? low.top() : MiddleOf(low.top(), high.top());
+        break;
+    }
+    return true;
+  });
+  fill_to(r1 + 1);
 }
 
 SortedNumbers::SortedNumbers(EvalHost& host, int32_t sheet, const core::Rect& rect) {
@@ -229,6 +315,15 @@ const RunningSums* RangeCache::Sums(int32_t sheet, uint32_t col, uint32_t r0, ui
   const RunningSums* s = Get(sums_, PlaceKey(sheet, col, r0, static_cast<uint32_t>(upto)), reads, end - r0 + 1,
                              [&] { return std::make_unique<RunningSums>(reader_, sheet, col, r0, end); });
   return s && s->usable ? s : nullptr;
+}
+
+const ValuesSoFar* RangeCache::UpTo(SoFar what, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) {
+  if (!Settled(sheet, col, r0, r1)) return nullptr;
+  const uint64_t reads = LastRow(reader_, sheet, r0, r1) - r0 + 1, upto = std::bit_ceil(reads);  // (as Sums)
+  if (upto > kMostRows) return nullptr;
+  const uint32_t end = LastRow(reader_, sheet, r0, r0 + static_cast<uint32_t>(upto) - 1);
+  return Get(so_far_, PlaceKey(sheet, col, r0, static_cast<uint32_t>(upto), static_cast<uint32_t>(what)), reads, end - r0 + 1,
+             [&] { return std::make_unique<ValuesSoFar>(reader_, sheet, col, r0, end, what); });
 }
 
 const SortedNumbers* RangeCache::Sorted(int32_t sheet, const core::Rect& rect) {
