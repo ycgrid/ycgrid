@@ -4,8 +4,10 @@
 //
 // They return arrays; a cell formula spills them (see engine/document.h). An empty result is #CALC!, like Excel.
 #include "formula/fn_util.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -259,6 +261,39 @@ EV FSortBy(Evaluator& ev, const Node& call) {
   });
   return Out(Reorder(*a, order, by_col));
 }
+
+}  // namespace
+
+bool DifferentSoFar(Evaluator& ev, const Node& unique, double* n) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || unique.kind != NK::Func || unique.kids.size() != 1 || unique.func_id < 0 || GetFunction(unique.func_id).name != std::string_view("UNIQUE")) return false;
+  EV e;
+  if (!OneLongColumn(ev, unique, &e)) return false;
+  const core::Rect& r = e.r.rect;
+  const uint32_t used = ev.host().UsedRect(e.r.sheet).r1;
+  if (r.r1 > used || !ev.host().Clean()) return false;
+  // down to the next power of two of rows (RangeCache::Sums)
+  const uint32_t rows = static_cast<uint32_t>(r.Rows()), to = std::min(std::bit_ceil(rows), used - r.r0 + 1);
+  if (!shared->Settled(e.r.sheet, r.c0, r.r0, r.r0 + to - 1)) return false;
+  std::string key(1, 'U');
+  for (const uint32_t x : {static_cast<uint32_t>(e.r.sheet), r.c0, r.r0, to}) key.append(reinterpret_cast<const char*>(&x), sizeof(x));
+  const ShownRuns* s = shared->Shown(key, rows, to, [&](EvalHost& host) {
+    auto made = std::make_unique<ShownRuns>();
+    std::unordered_set<std::string> seen;
+    for (uint32_t i = 0; i < to; ++i) {
+      std::string k;
+      KeyOf(host.Cell(e.r.sheet, r.r0 + i, r.c0), k);
+      if (seen.insert(std::move(k)).second) made->rows.push_back(i);
+    }
+    return made;
+  });
+  if (!s) return false;
+  ev.host().Note(e.r.sheet, r);
+  *n = static_cast<double>(std::lower_bound(s->rows.begin(), s->rows.end(), rows) - s->rows.begin());
+  return true;
+}
+
+namespace {
 
 // ---- UNIQUE(array, [by_col], [exactly_once]) ----
 EV FUnique(Evaluator& ev, const Node& call) {

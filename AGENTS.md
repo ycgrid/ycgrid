@@ -99,6 +99,8 @@ has it. A comment says why the code is as it is now.
 - `scripts\check_all.cmd /quick` before a pull request; `scripts\check_all.cmd` once a day at most, and before a release.
 - `scripts\common_use.py` does everyday work on realistic workbooks and checks every value: run it after a change to the
   engine, formulas, sorting, filtering, copying or files.
+- `scripts\formula_growth.py` measures every function filled down a list (100 s): run it after adding a function or changing
+  how one reads its ranges, with `--against <an older ycgrid.exe>` for the same answers.
 - See a UI change in the running program: `yc.launch(hidden=True)`, `yc.ui.input(...)`, `yc.ui.screenshot(<absolute path>)`.
   Read the screenshot.
 - A slow step is measured, not guessed: `scripts\ui_sampler.py <pid>`. A crash dump: `scripts\dump_stack.py <file.dmp>`.

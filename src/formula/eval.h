@@ -234,6 +234,13 @@ class Evaluator {
   EV CallPlain(const FuncInfo& fi, const Node& n, bool preset = false);  // preset: the frame holds n's arguments
   bool AskedOf(const Node& n, std::string* key, uint64_t* cells, std::vector<RangeRef>* read);  // what the value of an expression depends on
   EV CallAnswered(const FuncInfo& fi, const Node& n);  // the same call of another formula answers it (RangeCache)
+  // the array of an expression of whole columns only, which every formula shares. false: calculate it here
+  bool KeptArray(const Node& n, EV* out);
+  // SUMPRODUCT((A$2:A2=A2)*C$2:C2), MAX(IF(A$2:A2=A2,D$2:D2)): off what the expression comes to down to each row of the
+  // columns, worked out once for each symbol. false: calculate it here
+  bool DownToRow(const FuncInfo& fi, const Node& n, EV* out);
+  bool RowByRow(const Node& n, uint64_t* rows, std::vector<RangeRef>* columns);  // worked out a row at a time over columns of one length
+  EV Stretched(EV e);
   EV CallRefMode(const FuncInfo& fi, const Node& n);  // FuncInfo::ref_mode: arrays of references (RefArray)
   Value LiftedElement(const EV& e);  // one element of the array a lifted call returns
   EV EvalRef(const RefSpec& r);
@@ -253,6 +260,11 @@ class Evaluator {
     const char* set = nullptr;
   };
   ArgFrame frame_;
+  // while DownToRow works an expression out: its columns of this many rows are read down to this many
+  uint64_t stretch_from_ = 0, stretch_to_ = 0;
+  uint64_t open_rows_ = 0;                // AskedOf: a column of this many rows is named by its first one only
+  int places_ = 0;                        // AskedOf: a single cell counts for where it is too (SUMIF's third argument, ROW)
+  std::vector<std::string_view> named_;   // AskedOf: the names LET and LAMBDA give inside the expression
   // the function being called refuses logicals where a number goes (FuncInfo::no_logical); set by CallFunction
   bool arg_no_logical_ = false;
   // the formula being evaluated (the first node evaluated), and the rows its tall ranges keep (TallRows)

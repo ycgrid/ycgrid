@@ -74,6 +74,7 @@ bool FilledIn(Evaluator& ev, const EV& e, bool texts_too, size_t* n) {
 }
 
 EV FCountA(Evaluator& ev, const Node& call) {
+  if (double d; call.kids.size() == 1 && DifferentSoFar(ev, call.kids[0], &d)) return Num(d);
   size_t n = 0;
   for (const Node& k : call.kids) {
     const EV e = ev.Eval(k);
@@ -117,13 +118,12 @@ EV FCountBlank(Evaluator& ev, const Node& call) {
 // COUNTIF(F$2:F$300001,">"&F2), a rank: the numbers above or below one, off the list in order. -1: read the cells
 double CountBeyond(Evaluator& ev, const EV& range, const Criteria& cr) {
   if (cr.op < 2 || cr.blank || cr.wildcard || !cr.target.IsNumeric()) return -1;
-  const std::vector<double>* v = InOrder(ev, range);
-  if (!v) return -1;
+  Ordered in;
+  if (!InOrder(ev, range, &in)) return -1;
   const double x = cr.target.AsDouble();
-  const auto less = std::partition_point(v->begin(), v->end(), [&](double y) { return Compare15(y, x) < 0; });
-  const auto more = std::partition_point(less, v->end(), [&](double y) { return Compare15(y, x) == 0; });
-  const auto n = cr.op == 2 ? less - v->begin() : cr.op == 3 ? more - v->begin() : cr.op == 4 ? v->end() - more : v->end() - less;
-  return static_cast<double>(n);
+  const bool with_equal = cr.op == 3 || cr.op == 4;
+  const size_t n = in.Before([&](double y) { return with_equal ? Compare15(y, x) <= 0 : Compare15(y, x) < 0; });
+  return static_cast<double>(cr.op <= 3 ? n : in.size() - n);
 }
 
 EV FCountIf(Evaluator& ev, const Node& call) {
@@ -251,7 +251,7 @@ EV FMaxIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 1, true); 
 EV FMinIfs(Evaluator& ev, const Node& call) { return IfsAgg(ev, call, 2, true); }
 
 EV MaxMin(Evaluator& ev, const Node& call, bool is_max, bool a_variant) {
-  if (RunSoFar run; !a_variant && Running(ev, call, &run)) return Num(is_max ? run.most : run.least);
+  if (RunSoFar run; !a_variant && Running(ev, call, &run, true)) return Num(is_max ? run.most : run.least);
   // MAX must keep exact Decimal values too
   Value best;
   bool any = false;
@@ -304,8 +304,12 @@ EV FMaxA(Evaluator& ev, const Node& call) { return MaxMin(ev, call, true, true);
 EV FMinA(Evaluator& ev, const Node& call) { return MaxMin(ev, call, false, true); }
 
 EV FMedian(Evaluator& ev, const Node& call) {
-  double at;
-  if (uint32_t count; UpToRow(ev, call, SoFar::Median, &at, &count)) return count ? Num(at) : Er(Err::Num);
+  if (EV e; ev.host().Shared() && OneLongColumn(ev, call, &e)) {
+    if (Ordered in; InOrder(ev, e, &in)) {
+      const size_t n = in.size();
+      return !n ? Er(Err::Num) : Num(n % 2 ? in[n / 2] : MiddleOf(in[n / 2 - 1], in[n / 2]));
+    }
+  }
   std::vector<double> v;
   Value err;
   if (!Nums(ev, call, &v, &err)) return EV::S(err);
@@ -333,7 +337,8 @@ EV FMode(Evaluator& ev, const Node& call) {
 
 EV LargeSmall(Evaluator& ev, const Node& call, bool large) {
   const EV range = BlankArgAsZero(ev.Eval(call.kids[0]));
-  const std::vector<double>* sorted = InOrder(ev, range);
+  Ordered in;
+  const bool sorted = InOrder(ev, range, &in);
   std::vector<double> v;
   Value err;
   if (!sorted) ev.ForEachValue(range, [&](const Value& x) {
@@ -348,11 +353,11 @@ EV LargeSmall(Evaluator& ev, const Node& call, bool large) {
   YC_NUM(kf, 1);
   // k from 1 to the count, as Excel: SMALL takes a fraction down (1.9 is the smallest), LARGE up (1.1 is the second
   // largest); 0.5 and 10.5 of ten values are #NUM! in both
-  const size_t n = sorted ? sorted->size() : v.size();
+  const size_t n = sorted ? in.size() : v.size();
   if (!(kf >= 1 && kf <= static_cast<double>(n))) return Er(Err::Num);
   const size_t k = static_cast<size_t>(large ? std::ceil(kf) : std::floor(kf));
   const size_t at = large ? n - k : k - 1;
-  if (sorted) return Num((*sorted)[at]);
+  if (sorted) return Num(in[at]);
   std::nth_element(v.begin(), v.begin() + static_cast<ptrdiff_t>(at), v.end());
   return Num(v[at]);
 }
@@ -364,9 +369,8 @@ EV RankImpl(Evaluator& ev, const Node& call, bool avg) {
   size_t more = 0, less = 0, equal = 0;  // counted as they are read: a column of ranks reads the list at each row
   Value err;  // an error among the numbers is the answer (RANK(1, A1:A10) with #N/A in A10 is #N/A: Excel 16, measured)
   const EV range = ev.Eval(call.kids[1]);
-  if (const std::vector<double>* v = InOrder(ev, range)) {
-    const auto [a, b] = std::equal_range(v->begin(), v->end(), x);
-    less = static_cast<size_t>(a - v->begin()), equal = static_cast<size_t>(b - a), more = static_cast<size_t>(v->end() - b);
+  if (Ordered in; InOrder(ev, range, &in)) {
+    less = in.Before([&](double y) { return y < x; }), equal = in.Before([&](double y) { return y <= x; }) - less, more = in.size() - less - equal;
   } else ev.ForEachValue(range, [&](const Value& y) {
     if (y.IsError()) {
       err = y;
@@ -481,7 +485,10 @@ EV FStandardize(Evaluator& ev, const Node& call) {
 EV Percentile(Evaluator& ev, const Node& call, bool exc, double k_scale) {
   std::vector<double> v;
   Value bad;  // an error in the data is the result, before k is read (Excel 16, measured; feature walk f6-2)
-  ev.ForEachValue(BlankArgAsZero(ev.Eval(call.kids[0])), [&](const Value& x) {
+  const EV range = BlankArgAsZero(ev.Eval(call.kids[0]));
+  Ordered in;
+  const bool sorted = InOrder(ev, range, &in);
+  if (!sorted) ev.ForEachValue(range, [&](const Value& x) {
     if (x.IsError()) {
       bad = x;
       return false;
@@ -493,9 +500,11 @@ EV Percentile(Evaluator& ev, const Node& call, bool exc, double k_scale) {
   YC_NUM(k, 1);
   if (k_scale != 1) k = std::floor(k);  // QUARTILE takes a whole quart (3.5 is the third quartile, as in Excel)
   k *= k_scale;
-  if (v.empty() || k < 0 || k > 1) return Er(Err::Num);
+  const size_t count = sorted ? in.size() : v.size();
+  if (!count || k < 0 || k > 1) return Er(Err::Num);
   std::sort(v.begin(), v.end());
-  const double n = static_cast<double>(v.size());
+  auto kth = [&](size_t i) { return sorted ? in[i] : v[i]; };
+  const double n = static_cast<double>(count);
   double pos;
   if (exc) {
     pos = k * (n + 1) - 1;
@@ -505,16 +514,23 @@ EV Percentile(Evaluator& ev, const Node& call, bool exc, double k_scale) {
   }
   const size_t lo = static_cast<size_t>(std::floor(pos));
   const double frac = pos - std::floor(pos);
-  if (lo + 1 >= v.size()) return Num(v.back());
-  return Num(v[lo] + frac * (v[lo + 1] - v[lo]));
+  if (lo + 1 >= count) return Num(kth(count - 1));
+  const double low = kth(lo);
+  return Num(low + frac * (kth(lo + 1) - low));
 }
 EV FPercentileInc(Evaluator& ev, const Node& call) { return Percentile(ev, call, false, 1); }
 EV FPercentileExc(Evaluator& ev, const Node& call) { return Percentile(ev, call, true, 1); }
 EV FQuartileInc(Evaluator& ev, const Node& call) { return Percentile(ev, call, false, 0.25); }
 
 bool Pairs(Evaluator& ev, const Node& call, std::vector<double>* xs, std::vector<double>* ys, Value* err) {
-  auto a = ev.ToArray(ev.Eval(call.kids[0]));
-  auto b = ev.ToArray(ev.Eval(call.kids[1]));
+  const EV ea = ev.Eval(call.kids[0]), eb = ev.Eval(call.kids[1]);
+  // two columns with a number in every row
+  if (std::span<const double> x, y; NumbersIn(ev, ea, &x) && NumbersIn(ev, eb, &y) && x.size() == ea.r.rect.Rows() && y.size() == x.size() && eb.r.rect.Rows() == x.size()) {
+    xs->assign(x.begin(), x.end()), ys->assign(y.begin(), y.end());
+    return true;
+  }
+  auto a = ev.ToArray(ea);
+  auto b = ev.ToArray(eb);
   if (!a || !b || a->v.size() != b->v.size()) {
     *err = Value::Error(Err::NA);
     return false;
@@ -595,28 +611,37 @@ EV FIntercept(Evaluator& ev, const Node& call) {
 // FORECAST.LINEAR(x, known_y, known_x)
 EV FForecast(Evaluator& ev, const Node& call) {
   YC_NUM(x0, 0);
-  auto ay = ev.ToArray(ev.Eval(call.kids[1]));
-  auto ax = ev.ToArray(ev.Eval(call.kids[2]));
-  if (!ay || !ax || ay->v.size() != ax->v.size()) return Er(Err::NA);
-  for (const Array* r : {ay.get(), ax.get()}) {  // an error in the data is the result (feature walk f6-2)
-    if (const Value* e = FirstErrorIn(*r)) return EV::S(*e);
-  }
-  std::vector<double> x, y;
-  for (size_t i = 0; i < ax->v.size(); ++i) {
-    if (ax->v[i].IsNumeric() && ay->v[i].IsNumeric()) {
-      x.push_back(ax->v[i].AsDouble());
-      y.push_back(ay->v[i].AsDouble());
+  const EV known_y = ev.Eval(call.kids[1]), known_x = ev.Eval(call.kids[2]);
+  // the line: an error, or the means and the slope
+  auto line = [&]() -> std::vector<Value> {
+    auto error = [](Err e) { return std::vector<Value>{Value::Error(e)}; };
+    auto ay = ev.ToArray(known_y);
+    auto ax = ev.ToArray(known_x);
+    if (!ay || !ax || ay->v.size() != ax->v.size()) return error(Err::NA);
+    for (const Array* r : {ay.get(), ax.get()}) {  // an error in the data is the result (feature walk f6-2)
+      if (const Value* e = FirstErrorIn(*r)) return {*e};
     }
-  }
-  if (x.size() < 2) return Er(Err::Div0);
-  const double mx = Mean(x), my = Mean(y);
-  double sxy = 0, sxx = 0;
-  for (size_t i = 0; i < x.size(); ++i) {
-    sxy += (x[i] - mx) * (y[i] - my);
-    sxx += (x[i] - mx) * (x[i] - mx);
-  }
-  if (sxx == 0) return Er(Err::Div0);
-  const double b = sxy / sxx;
+    std::vector<double> x, y;
+    for (size_t i = 0; i < ax->v.size(); ++i) {
+      if (ax->v[i].IsNumeric() && ay->v[i].IsNumeric()) {
+        x.push_back(ax->v[i].AsDouble());
+        y.push_back(ay->v[i].AsDouble());
+      }
+    }
+    if (x.size() < 2) return error(Err::Div0);
+    const double mx = Mean(x), my = Mean(y);
+    double sxy = 0, sxx = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+      sxy += (x[i] - mx) * (y[i] - my);
+      sxx += (x[i] - mx) * (x[i] - mx);
+    }
+    if (sxx == 0) return error(Err::Div0);
+    return {Value::Number(mx), Value::Number(my), Value::Number(sxy / sxx)};
+  };
+  const Array* shared = SharedFigures(ev, 'f', {known_y, known_x}, line);
+  const std::vector<Value> v = shared ? shared->v : line();
+  if (v.size() == 1) return EV::S(v[0]);
+  const double mx = v[0].AsDouble(), my = v[1].AsDouble(), b = v[2].AsDouble();
   return Num(my - b * mx + b * x0);
 }
 EV FGeoMean(Evaluator& ev, const Node& call) {

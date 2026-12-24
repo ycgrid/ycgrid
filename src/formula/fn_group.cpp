@@ -7,6 +7,7 @@
 // function is a LAMBDA or a function name (SUM, AVERAGE, COUNT, PERCENTOF...): it gets the values of one group as a
 // column; a LAMBDA with two parameters (and PERCENTOF) also gets all the values of its total.
 #include "formula/fn_util.h"
+#include "formula/range_cache.h"
 
 #include <algorithm>
 #include <map>
@@ -353,7 +354,16 @@ EV FPivotBy(Evaluator& ev, const Node& call) {
 
 EV FPercentOf(Evaluator& ev, const Node& call) {
   auto sum = [&](const Node& n, double* out, EV* err) {
-    const auto a = ev.ToArray(ev.Eval(n));
+    const EV e = ev.Eval(n);
+    if (RangeCache* shared = ev.host().Shared(); shared && e.k == EV::K::Range && e.r.sheet2 < 0 && e.r.rect.Cols() == 1 && e.r.rect.Rows() >= RangeCache::kWorthIt) {
+      const RunningSums* s = shared->Sums(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+      if (s && s->error_row > e.r.rect.r1) {
+        ev.host().Note(e.r.sheet, e.r.rect);
+        *out = s->sum[std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1];
+        return true;
+      }
+    }
+    const auto a = ev.ToArray(e);
     if (!a) {
       *err = Er(Err::Value);
       return false;

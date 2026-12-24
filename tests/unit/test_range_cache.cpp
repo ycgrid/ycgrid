@@ -67,6 +67,11 @@ const std::vector<std::string>& Formulas() {
       "=SUMPRODUCT(($C$1:$C$260=C#)*1)", "=SUMPRODUCT(--($C$1:$C$260=C#),$B$1:$B$260)", "=SUMPRODUCT(($A$1:$A$260=A#)*ISNUMBER($B$1:$B$260))", "=SUM(FILTER($B$1:$B$260,$C$1:$C$260=C#,0))", "=MAX(IF($C$1:$C$260=C#,$D$1:$D$260))",
       "=MATCH(1,($A$1:$A$260=A#)*($C$1:$C$260=C#),0)", "=SUM(IF($A$1:$A$260=A#,1,0))+COUNT(1/($C$1:$C$260=C#))", "=SUM(SUMIFS($B$1:$B$260,$C$1:$C$260,{\"A\",\"B\"}))", "=SUMPRODUCT(ROW($A$1:$A$260)*($C$1:$C$260=C#))",
       "=IF(C#=\"B\",SUMPRODUCT(1/COUNTIF($C$1:$C$260,$C$1:$C$260&\"\")),0)", "=IF(C#=\"B\",SUM(IFERROR(MATCH($A$1:$A$260,$A$1:$A$260,0),0)),0)", "=IF(C#=\"A\",SUM(IFERROR(XLOOKUP($B$1:$B$260+1,$B$1:$B$260,$D$1:$D$260,0,-1),0)),0)", "=IF(C#=\"A\",SUM(SUMIFS($D$1:$D$260,$A$1:$A$260,$A$1:$A$260)),0)",
+      "=MEDIAN(B#:B$260)", "=PERCENTILE(B$1:B#,0.9)", "=QUARTILE(D#:D$260,1)", "=LARGE(B$1:B#,3)", "=RANK(B#,B$1:B#)", "=COUNTIF(B$1:B#,\">\"&B#)", "=MAX(B#:B$260)", "=SUM(D#:D$260)", "=PERCENTRANK(B$1:B#,B#)",
+      "=SUMPRODUCT((C$1:C#=C#)*B$1:B#)", "=SUM((C$1:C#=C#)*1)", "=MAX(IF(C$1:C#=C#,B$1:B#))", "=MEDIAN(IF(C$1:C#=C#,D$1:D#))", "=COUNT(IF(A$1:A#=A#,B$1:B#))", "=AVERAGE(IF(C$1:C#=C#,B$1:B#))", "=SUMPRODUCT((A$1:A$260=A#)*(C$1:C$260=C#))",
+      "=ROWS(UNIQUE(A$1:A#))", "=COUNTA(UNIQUE(C$1:C#))", "=SUM(FILTER(B$1:B#,C$1:C#=C#))", "=ROWS(FILTER(A$1:A#,C$1:C#=C#))", "=MAX(FILTER(D$1:D#,A$1:A#=A#))", "=LOOKUP(2,1/(C$1:C#=C#),B$1:B#)", "=LOOKUP(2,1/($A$1:$A$260=A#),$C$1:$C$260)",
+      "=MATCH(A#&C#,$A$1:$A$260&$C$1:$C$260,0)", "=XLOOKUP(C#&A#,$C$1:$C$260&$A$1:$A$260,$B$1:$B$260)", "=AGGREGATE(15,6,$B$1:$B$260/($C$1:$C$260=C#),1)", "=FORECAST(ROW(),$B$1:$B$260,$D$1:$D$260)", "=LET(k,C#,COUNTIF($C$1:$C$260,k))",
+      "=SUM(TAKE(SORT($B$1:$B$260),5))+ROW()", "=TEXTJOIN(\",\",TRUE,IF($C$1:$C$260=C#,$A$1:$A$260,\"\"))", "=CORREL($B$1:$B$260,$D$1:$D$260)+ROW()", "=PERCENTOF(B#,$B$1:$B$260)", "=INDEX(SORT($D$1:$D$260,,-1),ROW())",
       "=IFERROR(VLOOKUP(A#&\"\",$A$1:$B$260,2,FALSE),COUNTIF($A$1:$A$260,A#&\"*\"))"};
   return f;
 }
@@ -114,7 +119,7 @@ void Trades(Document& d, uint32_t sh, uint32_t rows, uint32_t symbols, uint32_t 
   std::mt19937 rng(seed);
   for (uint32_t r = 0; r < rows; ++r) {
     const uint32_t s = rng() % symbols;
-    d.SetInput(sh, r, 0, s == 2 ? "2330" : s % 2 ? "aapl" + std::to_string(s) : "MSFT" + std::to_string(s));
+    d.SetInput(sh, r, 0, s == 2 ? (rng() % 4 ? "2330" : "'2330") : s == 3 ? "'0050" : s % 2 ? "aapl" + std::to_string(s) : "MSFT" + std::to_string(s));
     d.SetInput(sh, r, 1, rng() % 9 == 0 ? "" : rng() % 2 ? "Buy" : "Sell");
     d.SetInput(sh, r, 2, std::to_string(static_cast<int>(rng() % 900) - 300));
     d.SetInput(sh, r, 3, std::to_string(rng() % 9000) + "." + std::to_string(rng() % 100));
@@ -132,14 +137,17 @@ const std::vector<std::string>& Positions() {
       "=COUNTIFS(A$1:A$@,A#,D$1:D$@,\">\"&D#)+1", "=COUNTIFS(A:A,A#,G:G,\"<=\"&G#)", "=SUMIFS(C$1:C$@,A$1:A$@,A#,G$1:G$@,\">=\"&G#)", "=SUMIFS(D$1:D$@,A$1:A$@,A#,G$1:G$@,\">=\"&G#)",
       "=SUMIFS(C$1:C$@,E$1:E$@,\"<=\"&E#)", "=SUMIFS(D$1:D$@,A$1:A$@,A#,E$1:E$@,\"<=\"&E#)", "=SUMIFS(C$1:C$@,A$1:A$@,A#,E$1:E$@,\">\"&E#)", "=SUMIFS(D:D,A:A,A#,F:F,\"<\"&F#)", "=COUNTIFS(A$1:A$@,A#,E$1:E$@,\"<\"&E#)",
       "=SUMIFS(C$1:C#,A$1:A#,A#,F$1:F#,\"<=\"&F#+400,F$1:F#,\">\"&F#)", "=MAXIFS(D$1:D$@,A$1:A$@,A#,E$1:E$@,\"<\"&E#)", "=AVERAGEIFS(C$1:C$@,E$1:E$@,\"<=\"&E#,E$1:E$@,\">\"&E#-500)", "=SUMIFS(D$2:D$@,A$1:A$%,A#)",
-      "=SUMIFS(C$1:C$@,A$1:A$@,A#,E$1:E$@,\"<=\"&E#,G$1:G$@,\">100\")", "=N(AG%)+IF(B#=\"Buy\",C#,-C#)", "=SUMIFS(AG$1:AG#,A$1:A#,A#)", "=IFERROR(SUMIFS(H$1:H#,A$1:A#,A#),-1)"};
+      "=SUMIFS(C$1:C$@,A$1:A$@,A#,E$1:E$@,\"<=\"&E#,G$1:G$@,\">100\")", "=N(AG%)+IF(B#=\"Buy\",C#,-C#)", "=SUMIFS(AG$1:AG#,A$1:A#,A#)", "=IFERROR(SUMIFS(H$1:H#,A$1:A#,A#),-1)",
+      "=SUMPRODUCT((A$1:A$@=A#)*(D$1:D$@>D#))+1", "=SUMPRODUCT((A$1:A#=A#)*(D$1:D#>=D#)*C$1:C#)", "=SUMPRODUCT(--(A$1:A$@=A#),--(E$1:E$@<=E#),D$1:D$@)", "=SUMPRODUCT((B$1:B$@<>B#)*(A$1:A$@=A#)*(E$1:E$@=E#))",
+      "=MATCH(1,(A$1:A$@=A#)*(E$1:E$@>E#),0)", "=SUMPRODUCT((A$1:A$900=A#)*(G$1:G$900<G#))", "=SUMPRODUCT((E$1:E$900<=E#)*(A$1:A$900=A#)*C$1:C$900)", "=SUMPRODUCT((C$1:C$900>C#)*(F$1:F$900<F#))", "=SUMPRODUCT((B$1:B$900=B#)*(C$1:C$900>=C#))", "=MATCH(1,(A#=A$1:A$@)*(D#<D$1:D$@),0)", "=XLOOKUP(1,(A$1:A#=A#)*(B$1:B#=B#),D$1:D#,\"none\")", "=LOOKUP(2,1/((A$1:A#=A#)*(D$1:D#<D#)),C$1:C#)", "=LOOKUP(2,1/(A$1:A#=A#),D$1:D#)",
+      "=ROWS(UNIQUE(A$1:A#))", "=SUM(FILTER(D$1:D#,A$1:A#=A#))", "=FORECAST(E#,D$1:D$@,E$1:E$@)", "=TREND(D$1:D$@,E$1:E$@,E#)", "=GROWTH(E$1:E$@,F$1:F$@,F#)", "=MEDIAN(D#:D$@)", "=PERCENTOF(C#,C$1:C$@)"};
   return f;
 }
 
-void FillPositions(Document& d, uint32_t sh, uint32_t rows) {
+void FillPositions(Document& d, uint32_t sh, uint32_t rows, size_t from = 0, size_t to = SIZE_MAX) {
   const auto& f = Positions();
   for (uint32_t r = 0; r < rows; ++r) {
-    for (size_t i = 0; i < f.size(); ++i) {
+    for (size_t i = from; i < std::min(to, f.size()); ++i) {
       std::string t = f[i];
       for (const auto& [mark, n] : {std::pair{'#', r + 1}, std::pair{'@', rows}, std::pair{'%', i == 25 ? std::max(r, 1u) : rows - 1}}) {
         for (size_t at; (at = t.find(mark)) != std::string::npos;) t.replace(at, 1, std::to_string(n));
@@ -195,14 +203,19 @@ TEST_CASE("What a symbol's rows add up to so far, and a rank among them, answer 
 
 TEST_CASE("A position by symbol, a rank in it and a total by date for each row of a long list take a moment") {
   if (yc::core::WorkerCount() < 2) return;
-  Document d;
-  const uint32_t sh = d.wb().sheets[0]->id;
-  Trades(d, sh, kLong, 3, 1);
-  FillPositions(d, sh, kLong);
-  for (uint32_t r = 0; r < kLong; ++r) d.SetInput(sh, r, 7 + 14, "");  // (prices by a number in no order: added row by row)
-  const auto t = std::chrono::steady_clock::now();
-  d.RecalcAll();
-  CHECK(Seconds(t) < yctest::TimeLimit(kLimit));  // (the 27 of them; each read its symbol's rows again at every row)
+  for (const auto& [from, to] : {std::pair{size_t{0}, size_t{28}}, std::pair{size_t{28}, SIZE_MAX}}) {
+    Document d;
+    const uint32_t sh = d.wb().sheets[0]->id;
+    Trades(d, sh, kLong, 3, 1);
+    FillPositions(d, sh, kLong, from, to);
+    // read row by row: by a number in no order (14, 29, 35, 39), beside a blank to compare with (31, 38)
+    for (uint32_t r = 0; r < kLong; ++r) {
+      for (const uint32_t c : {14, 29, 31, 35, 38, 39}) d.SetInput(sh, r, 7 + c, "");
+    }
+    const auto t = std::chrono::steady_clock::now();
+    d.RecalcAll();
+    CHECK(Seconds(t) < yctest::TimeLimit(kLimit));  // (each read its symbol's rows again at every row)
+  }
 }
 
 TEST_CASE("What formulas share of long ranges answers as the cells do") {
@@ -504,17 +517,17 @@ TEST_CASE("What thousands of formulas ask again stays remembered beside question
   // read the list again at every row of the symbols that came later: minutes)
   Nobody host;
   yc::formula::RangeCache cache(host);
-  yc::core::Value v;
+  yc::formula::EV v;
   int lost = 0;
   for (int symbol = 0; symbol < 8; ++symbol) {
     const std::string shared = "total of " + std::to_string(symbol);
     CHECK_FALSE(cache.Recall(shared, &v));
-    cache.Remember(shared, yc::core::Value::Number(symbol));
+    cache.Remember(shared, yc::formula::EV::S(yc::core::Value::Number(symbol)));
     for (int row = 0; row < 40000; ++row) {
       const std::string own = "count " + std::to_string(symbol) + " " + std::to_string(row);
       if (cache.Recall(own, &v)) ++lost;
-      cache.Remember(own, yc::core::Value::Number(row));
-      if (row % 100 == 0 && !(cache.Recall(shared, &v) && v.number() == symbol)) ++lost;
+      cache.Remember(own, yc::formula::EV::S(yc::core::Value::Number(row)));
+      if (row % 100 == 0 && !(cache.Recall(shared, &v) && v.s.number() == symbol)) ++lost;
     }
   }
   CHECK(lost == 0);

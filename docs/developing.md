@@ -61,6 +61,7 @@ cd python
 |---|---|
 | `common_use.py` | everyday work on realistic workbooks, every value checked ([random-testing.md](random-testing.md)) |
 | `everyday_speed.py` | times everyday operations on a table and a list of 300,000 rows: 5 s at most, no frame over 1 s; `--cores 4` as on a laptop |
+| `formula_growth.py [--against EXE]` | every function that reads a list, filled down 3,000 and 12,000 rows: which take the square of the rows. A new function fails it until it says how it reads a list (`FORMULAS` or `VALUES`). `--against`: the same answers as an older program's |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
 | `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |

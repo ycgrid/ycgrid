@@ -80,8 +80,20 @@ bool HasWild(const Value& key) { return key.IsString() && key.str().find_first_o
 // the first cell (last: the last) of a long column equal to the key, through the index the formulas share (RangeCache);
 // false: read the cells
 bool FindShared(Evaluator& ev, const Grid& g, const Value& key, bool last, int64_t* pos) {
-  if (!g.is_range || g.r.sheet2 >= 0 || g.rows < RangeCache::kWorthIt || !(key.IsNumeric() || key.IsString())) return false;
+  if (g.rows < RangeCache::kWorthIt || !(key.IsNumeric() || key.IsString())) return false;
   RangeCache* shared = ev.host().Shared();
+  if (!g.is_range) {  // $A$2:$A$900&$B$2:$B$900, the same array in every formula
+    const ColumnKeys* keys = shared && g.cols == 1 ? shared->KeysOf(g.a.get()) : nullptr;
+    if (!keys) return false;
+    const auto rows = key.IsString() ? keys->Text(Lower(key.str())) : keys->Number(key.AsDouble());
+    *pos = -1;
+    for (size_t i = 0; i < rows.size() && *pos < 0; ++i) {
+      const uint32_t row = rows[last ? rows.size() - 1 - i : i];
+      if (LooseEq(key, g.a->At(row, 0))) *pos = row;
+    }
+    return true;
+  }
+  if (g.r.sheet2 >= 0) return false;
   const core::Rect& r = g.r.rect;
   *pos = -1;
   if (shared && shared->Waits(ev.host(), g.r.sheet, core::Rect{r.r0, r.c0, r.r1, r.c0})) return true;
@@ -182,9 +194,15 @@ EV LookupVH(Evaluator& ev, const Node& call, bool vertical) {
 EV FVLookup(Evaluator& ev, const Node& call) { return LookupVH(ev, call, true); }
 EV FHLookup(Evaluator& ev, const Node& call) { return LookupVH(ev, call, false); }
 
+bool IsOne(const Value& v) { return v.IsNumeric() && v.AsDouble() == 1; }
+
 EV FMatch(Evaluator& ev, const Node& call) {
   const Value key = LookupKey(ev, call.kids[0]);
   if (key.IsError()) return EV::S(key);
+  // MATCH(1,(A$2:A$900=A2)*(B$2:B$900=B2),0)
+  if (int64_t at; IsOne(key) && Argc(call) == 3 && call.kids[2].kind == NK::Num && call.kids[2].num == 0 && RowWhere(ev, call.kids[1], false, false, 0, &at)) {
+    return at < 0 ? Er(Err::NA) : Num(static_cast<double>(at + 1));
+  }
   Grid g;
   if (!g.Init(ev, ev.Eval(call.kids[1]))) return Er(Err::Num);
   // match_type left empty is 0, the exact match: MATCH(6,C1:C10,) is #N/A where MATCH(6,C1:C10) is 3 (Excel 16, measured)
@@ -380,6 +398,15 @@ EV FXMatch(Evaluator& ev, const Node& call) {
 EV FXLookup(Evaluator& ev, const Node& call) {
   const Value key = ev.Scalar(call.kids[0]);
   if (key.IsError()) return EV::S(key);
+  if (IsOne(key) && Argc(call) <= 4 && call.kids[1].kind == NK::Binary && ev.host().Shared()) {  // (as MATCH)
+    const EV back = ev.Eval(call.kids[2]);
+    if (int64_t at; back.k == EV::K::Range && back.r.sheet2 < 0 && RowWhere(ev, call.kids[1], false, false, back.r.rect.Rows(), &at)) {
+      if (at < 0) return Has(call, 3) ? ev.Eval(call.kids[3]) : Er(Err::NA);
+      core::Rect r = back.r.rect;
+      r.r0 = r.r1 = r.r0 + static_cast<uint32_t>(at);
+      return EV::R(RangeRef{back.r.sheet, r});
+    }
+  }
   Grid g;
   if (!g.Init(ev, ev.Eval(call.kids[1]))) return Er(Err::Num);
   const EV ret = ev.Eval(call.kids[2]);
@@ -431,10 +458,23 @@ EV FXLookup(Evaluator& ev, const Node& call) {
   return static_cast<uint32_t>(p) < a->cols ? EV::S(a->At(0, static_cast<uint32_t>(p))) : Er(Err::Ref);
 }
 
+const Node& UnparenNode(const Node& n) { return n.kind == NK::Paren && !n.kids.empty() ? UnparenNode(n.kids[0]) : n; }
+
 EV FLookup(Evaluator& ev, const Node& call) {
   const Value key = LookupKey(ev, call.kids[0]);
   if (key.IsError()) return EV::S(key);
   if (Argc(call) > 2 && !Has(call, 2)) return Er(Err::Value);  // LOOKUP(6,C1:C10,): an empty result vector (Excel 16, measured)
+  // LOOKUP(2,1/(A$2:A2=A3),D$2:D2), the last price of the symbol so far: 1 in the rows that meet the conditions, errors
+  // in the others
+  if (const Node& from = UnparenNode(call.kids[1]); Argc(call) == 3 && key.IsNumeric() && key.AsDouble() > 1 && from.kind == NK::Binary && from.op == '/' &&
+                                                    from.kids[0].kind == NK::Num && from.kids[0].num == 1 && ev.host().Shared()) {
+    const EV back = ev.Eval(call.kids[2]);
+    if (int64_t at; back.k == EV::K::Range && back.r.sheet2 < 0 && back.r.rect.Cols() == 1 && RowWhere(ev, from.kids[1], true, true, back.r.rect.Rows(), &at)) {
+      if (at < 0) return Er(Err::NA);
+      ev.host().Note(back.r.sheet, back.r.rect);
+      return EV::S(ev.host().Cell(back.r.sheet, back.r.rect.r0 + static_cast<uint32_t>(at), back.r.rect.c0));
+    }
+  }
   Grid g;
   if (!g.Init(ev, ev.Eval(call.kids[1]))) return Er(Err::Num);
   // the shape the range has (A:C is tall), not the part the used range leaves of it
@@ -457,7 +497,6 @@ EV FLookup(Evaluator& ev, const Node& call) {
   return EV::S(vertical ? g.At(static_cast<uint32_t>(p), g.cols - 1) : g.At(g.rows - 1, static_cast<uint32_t>(p)));
 }
 
-const Node& UnparenNode(const Node& n) { return n.kind == NK::Paren && !n.kids.empty() ? UnparenNode(n.kids[0]) : n; }
 void UnionAreas(const Node& n, std::vector<const Node*>* out) {
   const Node& u = UnparenNode(n);
   if (u.kind == NK::Binary && u.op == ',') {
@@ -792,6 +831,7 @@ bool IsUnion(const Node& n) {
 }
 EV FRows(Evaluator& ev, const Node& call) {
   if (IsUnion(call.kids[0])) return Er(Err::Ref);
+  if (double n; DifferentSoFar(ev, call.kids[0], &n)) return Num(n);
   const EV e = ev.Eval(call.kids[0]);
   if (e.k == EV::K::Range) return Num(static_cast<double>(e.r.rect.Rows()));
   if (e.k == EV::K::Array) return Num(e.a->rows);

@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace yc::formula {
@@ -27,11 +28,15 @@ namespace yc::formula {
 class ColumnKeys {
  public:
   ColumnKeys(EvalHost& host, int32_t sheet, uint32_t col);
+  explicit ColumnKeys(const Array& column);  // (rows count from its first)
   std::span<const uint32_t> Number(double x) const;             // ascending; equal at 15 digits, texts that read as it too
   std::span<const uint32_t> Text(const std::string& low) const;  // low: lowercased
   static std::span<const uint32_t> Within(std::span<const uint32_t> rows, uint32_t r0, uint32_t r1);
+  bool TextsAsNumbers() const { return texts_as_numbers_; }  // a text of the column reads as a number ('2330)
 
  private:
+  bool texts_as_numbers_ = false;
+  void Make(const std::function<void(const std::function<void(uint32_t, const Value&)>&)>& each);
   std::unordered_map<uint64_t, uint32_t> numbers_;  // the bits of the number at 15 digits -> its list
   std::unordered_map<std::string, uint32_t> texts_;
   std::vector<uint32_t> start_;  // list i is rows_[start_[i], start_[i + 1])
@@ -49,9 +54,9 @@ struct RunningSums {
   uint32_t error_row = UINT32_MAX;
 };
 
-// PRODUCT(D$2:D2), SUMSQ, GEOMEAN (the logarithms' sum), STDEV and VAR (the squares of the distances from the mean, summed)
-// and MEDIAN: the same of a column up to each of its rows. NaN: the numbers so far have none
-enum class SoFar : uint8_t { Product, Squares, Logs, Deviations, Median };
+// PRODUCT(D$2:D2), SUMSQ, GEOMEAN (the logarithms' sum), STDEV and VAR (the squares of the distances from the mean, summed):
+// the same of a column up to each of its rows. NaN: the numbers so far have none
+enum class SoFar : uint8_t { Product, Squares, Logs, Deviations };
 struct ValuesSoFar {
   ValuesSoFar(EvalHost& host, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1, SoFar what);
   std::vector<double> v;
@@ -78,6 +83,36 @@ class Deviations {
 };
 
 double MiddleOf(double a, double b);  // MEDIAN's of an even number of values
+
+// the numbers of a column in the order of the rows: a part of it is read without a visit to each cell
+struct ColumnNumbers {
+  ColumnNumbers(EvalHost& host, int32_t sheet, uint32_t col);
+  std::vector<double> v;
+  std::vector<uint32_t> above;   // how many of them lie above each row
+  std::vector<uint32_t> errors;  // the rows with an error
+  bool decimals = false;         // among them: v has them rounded
+  std::vector<double> total;     // of the first n numbers, when they are integers: a part of it is the difference of two
+};
+
+// Which of any part of ColumnNumbers is the k-th smallest, and how many of it lie below a number, in a few steps (a wavelet
+// matrix): MEDIAN(D$2:D2), PERCENTILE(D2:D$900,0.9), COUNTIF(D$2:D2,">"&D2)
+class NumberOrder {
+ public:
+  explicit NumberOrder(const ColumnNumbers& numbers);
+  double Kth(size_t a, size_t b, size_t k) const;        // of numbers a..b (b not in it), k from 0
+  size_t Below(size_t a, size_t b, size_t rank) const;  // how many of them are one of the first `rank` different numbers
+  const std::vector<double>& Different() const { return different_; }  // ascending
+
+ private:
+  struct Level {
+    std::vector<uint64_t> bits;
+    std::vector<uint32_t> ones;  // before each word
+    size_t zeros = 0;
+    size_t Ones(size_t i) const;
+  };
+  std::vector<Level> levels_;  // the highest bit of the ranks first
+  std::vector<double> different_;
+};
 
 // the numbers of a range in order (RANK)
 struct SortedNumbers {
@@ -134,6 +169,13 @@ class RangeCache {
   const ColumnKeys* Keys(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const RunningSums* Sums(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const ValuesSoFar* UpTo(SoFar what, int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  const ColumnNumbers* Numbers(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
+  const NumberOrder* Order(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);  // (of Numbers)
+  // what an expression of long columns comes to down to each row (SUMPRODUCT((A$2:A2=A2)*C$2:C2)); rows from the first one
+  const ShownRuns* Expression(const std::string& key, uint64_t reads, uint64_t cells, const std::function<std::unique_ptr<ShownRuns>(EvalHost&)>& make);
+  // the array of an expression that is the same in every formula ($A$2:$A$900&$B$2:$B$900), and its values by row
+  const EV* KeptArray(const std::string& key, uint64_t cells, const std::function<EV()>& make);
+  const ColumnKeys* KeysOf(const Array* kept);  // null: not a kept one
   const SortedNumbers* Sorted(int32_t sheet, const core::Rect& rect);
   const NumbersByRow* ByRow(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
   const FilledRows* Filled(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1);
@@ -148,8 +190,9 @@ class RangeCache {
   std::vector<std::pair<int32_t, uint32_t>> Columns() const;  // the (sheet, column) of the ranges asked for so far
 
   // the answers of whole calls (=E2/MAX(E$2:E$300001), a list of 300,000 rows with 97 symbols): key says all it reads
-  bool Recall(const std::string& key, core::Value* out);
-  void Remember(const std::string& key, const core::Value& v);
+  // (a value, or the one cell or range a lookup gives)
+  bool Recall(const std::string& key, EV* out);
+  void Remember(const std::string& key, const EV& e);
 
  private:
   static constexpr uint64_t kFirstAsks = 4;  // a shared form is made once formulas read this many times its cells
@@ -178,13 +221,21 @@ class RangeCache {
   };
   const Waiting* WaitingIn(int32_t sheet, uint32_t col);
   // reads: the cells the formula reads without the form; cells: those the form is made of (0: made at once)
+  // room: of the shelf, where a form takes less of it than the cells it is made of
   template <class T, class Make>
-  const T* Get(Shelf<T>& shelf, const std::string& key, uint64_t reads, uint64_t cells, Make&& make);
+  const T* Get(Shelf<T>& shelf, const std::string& key, uint64_t reads, uint64_t cells, Make&& make, uint64_t room = 0);
 
   EvalHost& reader_;
   Shelf<ColumnKeys> keys_{1 << 26};
   Shelf<RunningSums> sums_{1 << 24};
   Shelf<ValuesSoFar> so_far_{1 << 24};
+  Shelf<ColumnNumbers> numbers_{1 << 26};
+  Shelf<NumberOrder> orders_{1 << 26};
+  Shelf<ShownRuns> expressions_{1 << 26};
+  Shelf<EV> arrays_{1 << 24};
+  Shelf<ColumnKeys> array_keys_{1 << 24};
+  std::shared_mutex kept_mu_;
+  std::unordered_set<const Array*> kept_;
   Shelf<SortedNumbers> sorted_{1 << 26};
   Shelf<NumbersByRow> by_row_{1 << 26};
   Shelf<MetRows> met_{1 << 23};
@@ -195,8 +246,13 @@ class RangeCache {
   // for twice (=COUNTIF(A$2:A2,A2) in each row) make room for those that thousands of rows share
   struct Answers {
     std::mutex mu;
-    std::unordered_map<std::string, core::Value> held, before;
-    void Put(std::string key, core::Value v);
+    struct Answer {
+      core::Value v;
+      RangeRef r;
+      bool range = false;
+    };
+    std::unordered_map<std::string, Answer> held, before;
+    void Put(std::string key, Answer v);
   };
   std::array<Answers, 64> answers_;
 };
