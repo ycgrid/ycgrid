@@ -7,6 +7,27 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+## 0.18.2 (2026-12-25)
+
+Formulas filled down a long list no longer take minutes, whichever function they use: all 521 functions were measured the
+same way, and the everyday ones are answered without reading the list again at each row. The answers are the same.
+
+### Fixed
+- A position by symbol, a rank in its symbol and a total up to a date for each row of a long list
+  (`=SUMIFS(C$2:C2,A$2:A2,A2)`, `=COUNTIFS(A:A,A2,D:D,">"&D2)+1`, `=SUMIFS(C:C,E:E,"<="&E2)`, and AVERAGEIFS, MAXIFS, MINIFS) take
+  seconds for 300,000 rows; they took a minute and a half to several on a small computer.
+- So do the older ways and the numbering people fill down: `=SUMPRODUCT((A$2:A$60001=A2)*C$2:C$60001)` and `SUM(FILTER(...))` (60,000 rows
+  took a minute and a half), `=XLOOKUP(time,times,prices,"",-1)`, `=COUNTA(B$2:B2)`, `=SUBTOTAL(3,B$2:B2)` and `=MAX(A$1:A1)+1`.
+- So do a growth, a deviation and a median up to each row (`=PRODUCT(B$2:B2)`, `=STDEV.S(B$2:B2)`, `=MEDIAN(B$2:B2)`, VAR, SUMSQ,
+  GEOMEAN): 0.2 seconds for 120,000 rows, where they took 13 to 62. STDEV and VAR of a long column are also right to the
+  last digit; their thirteenth could be off.
+- So do a rank the old way (`=SUMPRODUCT((A$2:A$60001=A2)*(D$2:D$60001>D2))+1`), the price before (`=LOOKUP(2,1/(A$1:A1=A2),D$1:D1)`), lookups by
+  two conditions (`=MATCH(1,(A$2:A2=A2)*(B$2:B2=B2),0)`, `=XLOOKUP(A2&B2,...)`), running weighted averages, MEDIAN, LARGE, PERCENTILE
+  and RANK of any part of a column, `SUM`, `MAX` or `MEDIAN` of `IF(...)` or `FILTER(...)` so far, `=ROWS(UNIQUE(A$2:A2))`, FORECAST and TREND for each
+  row, and nearly every other function over a whole list. All 521 functions were measured the same way.
+- One formula that looks up or counts every row of a list (`=XLOOKUP(A2:A60001,...)`, `=SUMPRODUCT(1/COUNTIF(A2:A60001,A2:A60001))`)
+  takes a tenth of a second for 60,000 rows; it took most of a minute.
+
 ## 0.18.1 (2026-12-23)
 
 Everyday work on long lists: a count, a lookup, a running total or a time window for each row of 300,000, the

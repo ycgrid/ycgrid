@@ -474,6 +474,7 @@ class Document : public formula::SheetResolver {
   // are calculated only by F9 (CalculateNow); false = that mode
   bool auto_data_tables = true;
   int calc_threads = 0;  // 0 = parallel waves when there is enough work; 1 = single-threaded (tests, comparison)
+  bool share_ranges = true;  // off: every formula reads its ranges itself (the tests compare the two)
   // iterative calculation (File -> Options): circular references are recalculated until the largest change of a
   // round is below max_change, at most max_iterations rounds (Excel's defaults); off = report them and keep 0
   bool iterate = false;

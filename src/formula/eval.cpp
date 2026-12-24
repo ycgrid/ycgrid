@@ -3,11 +3,13 @@
 #include "core/stack.h"
 
 #include "formula/collate.h"
+#include "formula/fn_util.h"
 #include "formula/functions.h"
 #include "formula/numfmt.h"
 #include "formula/range_cache.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +18,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <queue>
+#include <span>
+#include <unordered_set>
+#include <utility>
 
 namespace yc::formula {
 
@@ -634,6 +640,16 @@ bool Refuses3DRef(std::string_view name) {
 
 }  // namespace
 
+namespace {
+
+bool ReadsRanges(const Node& n) {
+  if (n.kind == NK::Ref) return n.ref.is_range || n.ref.whole_cols || n.ref.whole_rows || n.ref.spill;
+  if (n.kind == NK::StructRef || n.kind == NK::Name) return true;
+  return std::any_of(n.kids.begin(), n.kids.end(), ReadsRanges);
+}
+
+}  // namespace
+
 EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
   // a defined name that is a union stands for the union itself (=SUM(U) with U = A1,A3, as in Excel); LET's and
   // LAMBDA's own names are bindings, not uses
@@ -707,7 +723,13 @@ EV Evaluator::CallFunction(const FuncInfo& fi, const Node& n) {
     frame_ = ArgFrame{&n, args, set};
     return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, true);
   }
-  if (host_.Shared()) return CallAnswered(fi, n);
+  if (host_.Shared()) {
+    static const std::unordered_set<std::string_view> kArrays = {"SORT", "SORTBY", "UNIQUE", "FILTER", "GROUPBY", "PIVOTBY", "ROW", "COUNTIF", "COUNTIFS", "LINEST", "FREQUENCY", "TRANSPOSE",
+                                                                 "SCAN", "MAP", "BYROW", "MMULT", "VSTACK", "HSTACK", "CHOOSECOLS", "TAKE", "DROP"};
+    const bool counts = fi.name == std::string_view("COUNTIF") || fi.name == std::string_view("COUNTIFS");
+    if (EV kept; kArrays.count(fi.name) && (!counts || ReadsRanges(n.kids[1])) && KeptArray(n, &kept)) return kept;
+    return CallAnswered(fi, n);
+  }
   return fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n);
 }
 
@@ -730,6 +752,44 @@ Reads ReadsOf(std::string_view name) {
   const auto it = kFuncs.find(name);
   return it == kFuncs.end() ? Reads::Nothing : it->second;
 }
+// functions that give the same for the same arguments, wherever the formula stands and whenever it is calculated
+bool GivesTheSame(const FuncInfo& fi) {
+  static const std::unordered_set<std::string_view> kNot = {
+      "CELL", "INFO", "SHEET", "SHEETS", "FORMULATEXT", "ISFORMULA", "ISREF", "AREAS", "GETPIVOTDATA", "OFFSET", "INDIRECT", "RAND", "RANDBETWEEN", "RANDARRAY", "NOW", "TODAY",
+      "NOW_NS", "STREAM", "QUOTE", "WEBSERVICE", "STOCKHISTORY", "TRANSLATE", "DETECTLANGUAGE", "IMAGE", "HYPERLINK", "ISOMITTED", "PHONETIC"};
+  return !fi.is_volatile && !fi.dynamic_ref && kNot.count(fi.name) == 0;
+}
+
+// what they take of a single cell depends on where it is, not only on its value
+bool AsksForPlaces(std::string_view name) { return name == "SUMIF" || name == "AVERAGEIF" || name == "ROW" || name == "COLUMN" || name == "SUBTOTAL" || name == "AGGREGATE"; }
+
+// functions worked out for each element of an array by itself
+bool ForEachElement(const FuncInfo& fi) {
+  static const std::unordered_set<std::string_view> kFuncs = {
+      "IF", "IFERROR", "IFNA", "NOT", "ISNUMBER", "ISTEXT", "ISBLANK", "ISERROR", "ISNA", "ABS", "INT", "ROUND", "ROUNDUP", "ROUNDDOWN", "TRUNC", "MOD", "SIGN", "SQRT", "EXP",
+      "LN", "LOG10", "POWER", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "TEXT", "VALUE", "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "TRIM", "EXACT"};
+  return !fi.range_value && kFuncs.count(fi.name) != 0;
+}
+
+bool IsExpression(const Node& n) {
+  return n.kind == NK::Func || n.kind == NK::Unary || n.kind == NK::Paren || n.kind == NK::Percent || (n.kind == NK::Binary && n.op != ':');
+}
+
+// the calls whose answer is kept for the next formula that asks the same, where they read ranges: all but those that
+// leave an argument alone (IF) and those that find theirs in a moment. first: the value looked up
+bool WorthKeeping(const FuncInfo& fi, const Node& n, const std::function<Value(const Node&)>& value) {
+  static const std::unordered_set<std::string_view> kLazy = {"IF", "IFS", "IFERROR", "IFNA", "SWITCH", "CHOOSE", "LAMBDA"};
+  static const std::unordered_set<std::string_view> kFinds = {"MATCH", "XMATCH", "VLOOKUP", "XLOOKUP", "LOOKUP", "INDEX", "RANK", "RANK.EQ", "RANK.AVG", "PERCENTRANK", "PERCENTRANK.INC",
+                                                              "PERCENTRANK.EXC", "ROWS", "COLUMNS", "N", "T"};
+  if (n.kids.empty() || !GivesTheSame(fi) || kLazy.count(fi.name)) return false;
+  const bool finds = kFinds.count(fi.name) != 0;
+  if (!finds && ReadsOf(fi.name) == Reads::Nothing) return std::any_of(n.kids.begin(), n.kids.end(), ReadsRanges);
+  if (std::any_of(n.kids.begin(), n.kids.end(), [](const Node& k) { return IsExpression(k) && ReadsRanges(k); })) return true;
+  if (!finds || n.kids.size() < 2 || n.kids[0].kind == NK::Num || (fi.name[0] != 'M' && fi.name[0] != 'X' && fi.name[0] != 'V')) return false;
+  const Value key = value(n.kids[0]);  // (a pattern is compared with each cell)
+  return key.IsString() && key.str().find_first_of("*?~") != std::string_view::npos;
+}
+
 bool ReadsArgument(Reads r, size_t i) {
   switch (r) {
     case Reads::All: return true;
@@ -743,7 +803,301 @@ bool ReadsArgument(Reads r, size_t i) {
 
 }  // namespace
 
+// Puts into key what the value of an expression depends on: its form, the ranges it reads and the values of its single
+// cells. false: something else too
+bool Evaluator::AskedOf(const Node& n, std::string* key, uint64_t* cells, std::vector<RangeRef>* read) {
+  auto put = [&](const auto& x) { key->append(reinterpret_cast<const char*>(&x), sizeof(x)); };
+  auto value = [&](const Value& v) {
+    if (v.IsDecimal() || v.IsPending()) return false;
+    put(v.type());
+    if (v.IsString()) put(v.str().size()), key->append(v.str());
+    else if (v.IsNumber()) put(v.number());
+    else if (v.IsBool()) put(v.boolean());
+    else if (v.IsError()) put(v.error());
+    return true;
+  };
+  put(n.kind);
+  switch (n.kind) {
+    case NK::Num: return put(n.num), true;
+    case NK::Str: return put(n.str.size()), key->append(n.str), true;
+    case NK::Bool: return put(n.b), true;
+    case NK::Err: return put(n.err), true;
+    case NK::Missing: return true;
+    case NK::Ref:
+    case NK::StructRef:
+    case NK::Name: {
+      if (n.kind == NK::Name && std::find(named_.begin(), named_.end(), n.str) != named_.end()) return put(n.str.size()), key->append(n.str), true;
+      const EV e = Eval(n);
+      if (e.k == EV::K::Scalar) return put('V'), value(e.s);
+      if (e.k == EV::K::Lambda && n.kind == NK::Name && e.fn && e.fn->eta_func >= 0) return put('E'), put(e.fn->eta_func), true;  // (GROUPBY(..., SUM))
+      if (e.k != EV::K::Range || e.r.sheet2 >= 0) return false;
+      read->push_back(e.r);
+      if (e.r.rect.IsCell()) {
+        if (places_) put('P'), put(e.r.sheet), put(e.r.rect.r0), put(e.r.rect.c0);
+        return put('C'), value(host_.Cell(e.r.sheet, e.r.rect.r0, e.r.rect.c0));
+      }
+      const bool open = open_rows_ && e.r.rect.Cols() == 1 && e.r.rect.Rows() == open_rows_;
+      put('R'), put(e.r.sheet), put(e.r.rect.r0), put(e.r.rect.c0), put(open ? UINT32_MAX : e.r.rect.r1), put(e.r.rect.c1);
+      *cells += e.r.rect.Count();
+      return true;
+    }
+    case NK::Unary:
+      if (n.op == '@') return false;  // (depends on where the formula stands)
+      put(n.op);
+      break;
+    case NK::Binary:
+      if (n.op == ':' || n.op == ',' || n.op == ' ') return false;
+      put(n.op);
+      break;
+    case NK::Func: {
+      if (n.func_id < 0 || !GivesTheSame(GetFunction(n.func_id))) return false;
+      const std::string_view name = GetFunction(n.func_id).name;
+      put(n.func_id), put(n.kids.size());
+      if (n.kids.empty() && (name == "ROW" || name == "COLUMN")) return false;
+      if (name == "LET" || name == "LAMBDA") {
+        const size_t names = named_.size(), step = name == "LET" ? 2 : 1;
+        bool known = true;
+        for (size_t i = 0; known && i < n.kids.size(); ++i) {
+          if (i + 1 < n.kids.size() && i % step == 0) {
+            known = n.kids[i].kind == NK::Name;
+            if (known) put(n.kids[i].str.size()), key->append(n.kids[i].str), named_.push_back(n.kids[i].str);
+          } else {
+            known = AskedOf(n.kids[i], key, cells, read);
+          }
+        }
+        named_.resize(names);
+        return known;
+      }
+      if (AsksForPlaces(name)) {
+        ++places_;
+        const bool known = std::all_of(n.kids.begin(), n.kids.end(), [&](const Node& k) {
+          const int places = std::exchange(places_, Unparen(k).kind == NK::Binary || Unparen(k).kind == NK::Unary ? 0 : places_);  // (what comes out is a value)
+          const bool asked = AskedOf(k, key, cells, read);
+          places_ = places;
+          return asked;
+        });
+        --places_;
+        return known;
+      }
+      break;
+    }
+    case NK::Array: put(n.rows), put(n.cols); break;
+    case NK::Percent:
+    case NK::Paren: break;
+    default: return false;
+  }
+  for (const Node& k : n.kids) {
+    if (!AskedOf(k, key, cells, read)) return false;
+  }
+  return true;
+}
+
+bool Evaluator::KeptArray(const Node& n, EV* out) {
+  RangeCache* shared = host_.Shared();
+  if (!shared || stretch_from_ || !vars.empty() || !host_.Clean() || !ReadsRanges(n)) return false;
+  std::string key;
+  uint64_t cells = 0;
+  std::vector<RangeRef> read;
+  if (!AskedOf(n, &key, &cells, &read) || cells < RangeCache::kWorthIt || !host_.Clean()) return false;
+  for (const RangeRef& r : read) {
+    if (r.rect.IsCell() || r.rect.Cols() > 64) return false;
+    for (uint32_t c = r.rect.c0; c <= r.rect.c1; ++c) {
+      if (!shared->Settled(r.sheet, c, r.rect.r0, r.rect.r1)) return false;
+    }
+  }
+  const EV* kept = shared->KeptArray(key, cells, [&] {
+    ++stretch_from_;  // (not asked for again inside)
+    EV e = Eval(n);
+    --stretch_from_;
+    return host_.Clean() ? e : EV{};
+  });
+  if (!kept) return false;
+  for (const RangeRef& r : read) host_.Note(r.sheet, r.rect);
+  *out = *kept;
+  return true;
+}
+
+// a range of the expression DownToRow works out: its cells and those below it
+EV Evaluator::Stretched(EV e) {
+  if (stretch_to_ == 0 || e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() != stretch_from_) return e;
+  auto a = std::make_shared<Array>();
+  a->rows = static_cast<uint32_t>(stretch_to_), a->cols = 1;
+  a->v.resize(stretch_to_);
+  const core::Rect& r = e.r.rect;
+  host_.ForEachCell(e.r.sheet, core::Rect{r.r0, r.c0, r.r0 + a->rows - 1, r.c0}, [&](uint32_t row, uint32_t, const Value& v) {
+    a->v[row - r.r0] = v;
+    return true;
+  });
+  return EV::A(std::move(a));
+}
+
+bool Evaluator::RowByRow(const Node& n, uint64_t* rows, std::vector<RangeRef>* columns) {
+  switch (n.kind) {
+    case NK::Num:
+    case NK::Str:
+    case NK::Bool: return true;
+    case NK::Ref:
+    case NK::StructRef:
+    case NK::Name: {
+      const EV e = Eval(n);
+      if (e.k == EV::K::Scalar) return true;
+      if (e.k != EV::K::Range || e.r.sheet2 >= 0) return false;
+      if (e.r.rect.IsCell()) return true;
+      if (e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt || (*rows && *rows != e.r.rect.Rows())) return false;
+      *rows = e.r.rect.Rows();
+      columns->push_back(e.r);
+      return true;
+    }
+    case NK::Unary:
+      if (n.op == '@') return false;
+      break;
+    case NK::Binary:
+      if (n.op == ':' || n.op == ',' || n.op == ' ') return false;
+      break;
+    case NK::Func:
+      if (n.func_id < 0 || !ForEachElement(GetFunction(n.func_id))) return false;
+      break;
+    case NK::Percent:
+    case NK::Paren: break;
+    default: return false;
+  }
+  return std::all_of(n.kids.begin(), n.kids.end(), [&](const Node& k) { return RowByRow(k, rows, columns); });
+}
+
+bool Evaluator::DownToRow(const FuncInfo& fi, const Node& n, EV* out) {
+  enum class Want { Products, Sum, Average, Count, Most, Least, Product, Median, Rows };
+  static const std::unordered_map<std::string_view, Want> kFuncs = {{"SUMPRODUCT", Want::Products}, {"SUM", Want::Sum},   {"AVERAGE", Want::Average}, {"COUNT", Want::Count},
+                                                                    {"MAX", Want::Most},            {"MIN", Want::Least}, {"PRODUCT", Want::Product}, {"MEDIAN", Want::Median},
+                                                                    {"ROWS", Want::Rows}};
+  RangeCache* shared = host_.Shared();
+  const auto f = kFuncs.find(fi.name);
+  if (f == kFuncs.end() || stretch_from_ || !vars.empty()) return false;
+  const Want want = f->second;
+  if (want != Want::Products && (n.kids.size() != 1 || !IsExpression(n.kids[0]))) return false;
+  // SUM(FILTER(D$2:D2,A$2:A2=A2)): the rows the second one takes
+  const bool filter = want != Want::Products && n.kids[0].kind == NK::Func && n.kids[0].func_id >= 0 && n.kids[0].kids.size() == 2 &&
+                      GetFunction(n.kids[0].func_id).name == std::string_view("FILTER");
+  if (want == Want::Rows && !filter) return false;
+  const std::vector<Node>& parts = filter ? n.kids[0].kids : n.kids;
+  uint64_t rows = 0;
+  std::vector<RangeRef> columns;
+  for (const Node& k : parts) {
+    const size_t before = columns.size();
+    if (!RowByRow(k, &rows, &columns) || columns.size() == before) return false;
+  }
+  // down to the next power of two of rows, as RangeCache::Sums, and to the last row with anything in it
+  uint64_t to = std::bit_ceil(rows), used = 0;
+  bool reached = rows <= 65536;  // (ToArray leaves out the end of a taller range that no column of it reaches)
+  for (const RangeRef& r : columns) {
+    const uint32_t last = host_.UsedRect(r.sheet).r1;
+    used = std::max<uint64_t>(used, last >= r.rect.r0 ? last - r.rect.r0 + 1 : 0);
+    to = std::min<uint64_t>(to, core::kMaxRows - r.rect.r0);
+    reached = reached || host_.LastRowIn(r.sheet, r.rect.c0, r.rect.c0) >= r.rect.r1;
+  }
+  to = std::max(rows, std::min(to, used));
+  if (!reached || to > kMaxArrayCells) return false;
+  for (const RangeRef& r : columns) {
+    if (!shared->Settled(r.sheet, r.rect.c0, r.rect.r0, r.rect.r0 + static_cast<uint32_t>(to) - 1)) return false;
+  }
+  std::string key;
+  key.append(reinterpret_cast<const char*>(&to), sizeof(to));
+  uint64_t cells = 0;
+  std::vector<RangeRef> read;
+  open_rows_ = rows;
+  const bool known = AskedOf(n, &key, &cells, &read);
+  open_rows_ = 0;
+  if (!known || !host_.Clean()) return false;
+  const ShownRuns* s = shared->Expression(key, rows, to, [&](EvalHost& host) -> std::unique_ptr<ShownRuns> {
+    Evaluator at(host, sheet_, origin_);
+    at.stretch_from_ = rows, at.stretch_to_ = to;
+    std::vector<std::shared_ptr<Array>> arrays;
+    for (const Node& k : parts) {
+      arrays.push_back(at.ToArray(at.Eval(k)));
+      if (!arrays.back() || arrays.back()->rows != to || arrays.back()->cols != 1) return nullptr;
+    }
+    auto made = std::make_unique<ShownRuns>();
+    RunSoFar run;
+    double product = 1;
+    std::priority_queue<double> low;  // the lower half of the numbers, one more than the upper one when they are odd
+    std::priority_queue<double, std::vector<double>, std::greater<>> high;
+    for (uint32_t i = 0; i < to; ++i) {
+      double x = 1;
+      bool number = true, stop = false;
+      if (filter) {
+        const Value& take = arrays[1]->v[i];
+        bool taken = false;
+        Err e = Err::None;
+        if (take.IsError() || take.IsPending() || take.IsString() || !ToBool(take, &taken, &e)) {
+          made->error_row = i;
+          break;
+        }
+        if (!taken) continue;
+        stop = arrays[0]->v[i].IsEmpty();  // (0 in FILTER's array)
+      }
+      for (const auto& a : std::span(arrays).first(filter ? 1 : arrays.size())) {
+        const Value& v = a->v[i];
+        if (v.IsError() || v.IsPending() || (v.IsDecimal() && want != Want::Products)) stop = true;
+        number = v.IsNumeric();
+        x *= number ? v.AsDouble() : 0;
+      }
+      if (stop || !std::isfinite(x)) {  // (the cells are read where a range goes this far)
+        made->error_row = i;
+        break;
+      }
+      if (want == Want::Rows) x = 1, number = true;
+      if (want == Want::Products ? x == 0 : !number) continue;
+      run.Add(x);
+      if (want == Want::Product) run.sum = product *= x;
+      if (want == Want::Median) {
+        if (low.empty() || x <= low.top()) low.push(x);
+        else high.push(x);
+        if (low.size() > high.size() + 1) high.push(low.top()), low.pop();
+        else if (high.size() > low.size()) low.push(high.top()), high.pop();
+        run.sum = low.size() > high.size() ? low.top() : MiddleOf(low.top(), high.top());
+      }
+      made->rows.push_back(i), made->runs.push_back(run);
+    }
+    return made;
+  });
+  if (!s || s->error_row < rows) return false;
+  for (const RangeRef& r : read) host_.Note(r.sheet, r.rect);
+  const size_t count = static_cast<size_t>(std::lower_bound(s->rows.begin(), s->rows.end(), rows) - s->rows.begin());
+  if (filter && !count) return false;  // (FILTER finds nothing, or no numbers)
+  const RunSoFar run = count ? s->runs[count - 1] : RunSoFar{};
+  const double sum = (want == Want::Sum || want == Want::Average) && CancelsToZero(run.before, run.sum) ? 0 : run.sum;
+  if (!count && (want == Want::Average || want == Want::Median)) return *out = EV::Err(want == Want::Average ? Err::Div0 : Err::Num), true;
+  *out = EV::S(Value::Number(want == Want::Average ? sum / run.count : want == Want::Count || want == Want::Rows ? run.count : want == Want::Most ? run.most : want == Want::Least ? run.least : sum));
+  return true;
+}
+
 EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
+  // SUMPRODUCT((A$2:A$9000=A2)*C$2:C$9000), SUM(FILTER(...)), DSUM, CORREL...: the list is read once for each different
+  // question, not for each row
+  if (!stretch_from_ && WorthKeeping(fi, n, [&](const Node& k) { return ToScalar(Eval(k)); })) {
+    std::string key(1, 'E');
+    uint64_t cells = 0;
+    std::vector<RangeRef> read;
+    if (host_.Clean() && AskedOf(n, &key, &cells, &read) && cells >= RangeCache::kWorthIt) {
+      if (!host_.Clean()) return EV::S(Value());
+      for (const RangeRef& r : read) {
+        if (host_.Shared()->Waits(host_, r.sheet, r.rect)) return EV::S(Value());
+      }
+      EV e;
+      if (host_.Shared()->Recall(key, &e)) {
+        for (const RangeRef& r : read) host_.Note(r.sheet, r.rect);
+        return e;
+      }
+      if (DownToRow(fi, n, &e)) return e;
+      if (fi.name == std::string_view("SUMPRODUCT") && fn::SumOfConditions(*this, n, &e)) return e;
+      e = fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n);
+      // (a reference only where the key names the cells: INDEX(D2,1) is another one in each row)
+      const bool named = e.k != EV::K::Range || std::any_of(read.begin(), read.end(), [&](const RangeRef& r) {
+        return !r.rect.IsCell() && r.sheet == e.r.sheet && r.rect.Contains(e.r.rect.r0, e.r.rect.c0) && r.rect.Contains(e.r.rect.r1, e.r.rect.c1);
+      });
+      if (named && host_.Clean()) host_.Shared()->Remember(key, e);
+      return e;
+    }
+  }
   constexpr size_t kMost = 8;
   EV args[kMost];
   char set[kMost] = {};
@@ -796,18 +1150,18 @@ EV Evaluator::CallAnswered(const FuncInfo& fi, const Node& n) {
   } restore{frame_, saved};
   if (set[0]) frame_ = ArgFrame{&n, args, set};
   if (same && host_.Clean()) {
-    Value v;
-    if (host_.Shared()->Recall(key, &v)) {
+    EV known;
+    if (host_.Shared()->Recall(key, &known)) {
       for (size_t i = 0; i < n.kids.size(); ++i) {
         if (args[i].k == EV::K::Range) host_.Note(args[i].r.sheet, args[i].r.rect);
       }
-      return EV::S(std::move(v));
+      return known;
     }
   } else {
     same = false;
   }
   const EV e = fi.ref_mode ? CallRefMode(fi, n) : CallPlain(fi, n, set[0] != 0);
-  if (same && e.k == EV::K::Scalar && !e.s.IsPending() && host_.Clean()) host_.Shared()->Remember(key, e.s);
+  if (same && e.k == EV::K::Scalar && host_.Clean()) host_.Shared()->Remember(key, e);
   return e;
 }
 
@@ -1038,6 +1392,7 @@ EV Evaluator::CallPlain(const FuncInfo& fi, const Node& n, bool preset) {
   out->cols = cols;
   out->v.resize(static_cast<size_t>(rows) * cols);
   std::vector<EV> elem(args, args + argc);
+  const SharedReads shared(host_, out->v.size());
   for (uint32_t r = 0; r < rows; ++r) {
     for (uint32_t c = 0; c < cols; ++c) {
       for (size_t i = 0; i < argc; ++i) {
@@ -1066,19 +1421,19 @@ EV Evaluator::EvalNode(const Node& n) {
     case NK::Err: return EV::Err(n.err);
     case NK::Missing: return EV::S(Value());
     case NK::Paren: return Eval(n.kids[0]);
-    case NK::Ref: return EvalRef(n.ref);
+    case NK::Ref: return Stretched(EvalRef(n.ref));
     case NK::StructRef: {
       RangeRef rr;
       const int e = host_.TableRef(sheet_, n, origin_, &rr);
       if (e) return EV::Err(static_cast<Err>(e));
-      return EV::R(rr);
+      return Stretched(EV::R(rr));
     }
     case NK::Name: {
       if (!vars.empty() && n.ref.sheet < 0) {
         if (const Var* v = FindVar(n.str)) return v->value;
       }
       EV out;
-      if (host_.ResolveName(n.str, n.ref.sheet >= 0 ? n.ref.sheet : sheet_, origin_, &out)) return out;
+      if (host_.ResolveName(n.str, n.ref.sheet >= 0 ? n.ref.sheet : sheet_, origin_, &out)) return Stretched(std::move(out));
       if (n.ref.sheet >= 0) return EV::Err(Err::Name);
       // a function name used as a value (eta-reduced LAMBDA, like Excel): =GROUPBY(A2:A9, B2:B9, SUM)
       if (const int32_t f = FindFunction(n.str); f >= 0) {
@@ -1168,6 +1523,7 @@ EV Evaluator::EvalNode(const Node& n) {
       // a union read as a value (not passed to a function that takes its areas) is one #VALUE!, as in Excel:
       // =(A1:A3,D1:D3) doesn't spill
       if (n.op == ',') return EV::Err(Err::Value);
+      if (EV kept; KeptArray(n, &kept)) return kept;
       // a chain of operators (=A1+A2+A3...) leans to the left, a level each: walked down and added up from its first
       // operand, not a call a level (300 terms were #NUM! past the depth above and 1,500 overflowed the stack, where Excel
       // 16 calculates the 4,096 that fit in a formula, measured 2026-12-22; feature walk f37-24)

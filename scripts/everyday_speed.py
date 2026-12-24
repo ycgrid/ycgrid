@@ -142,6 +142,17 @@ class Run:
             ("a drawdown and a count", f"=MAX(O$2:O2)-O2+COUNTIF(C$2:C${last},C2)"),
             ("a total at each first", f'=IF(COUNTIF(B$2:B2,B2)=1,SUMIF(B$2:B${last},B2,O$2:O${last}),"")'),
             ("a total for each row", f"=SUMIF(C$2:C${last},C2,O$2:O${last})"),
+            ("a position by symbol", '=SUMIFS(D$2:D2,B$2:B2,B2,C$2:C2,"Buy")-SUMIFS(D$2:D2,B$2:B2,B2,C$2:C2,"Sell")'),
+            ("a rank in its symbol", f'=COUNTIFS(C$2:C${last},C2,O$2:O${last},">"&O2)+1'),
+            ("a total the old way", f"=SUMPRODUCT((B$2:B${last}=B2)*D$2:D${last})"),
+            ("a rank the old way", f"=SUMPRODUCT((C$2:C${last}=C2)*(O$2:O${last}>O2))+1"),
+            ("the price before, the old way", "=IFERROR(LOOKUP(2,1/(B$1:B1=B2),E$1:E1),0)"),
+            ("the symbols so far", "=ROWS(UNIQUE(B$2:B2))"),
+            ("the last quote before", f'=XLOOKUP(O2-0.5,O$2:O${last},D$2:D${last},"",-1)'),
+            ("the number of a row shown", "=SUBTOTAL(3,B$2:B2)"),
+            ("the middle price so far", "=MEDIAN(E$2:E2)"),
+            ("the deviation so far", "=STDEV.S(E$2:E2)"),
+            ("a total up to its date", f'=SUMIFS(F$2:F${last},A$2:A${last},"<="&A2)'),
         ):
             def together(f=formula):
                 w.Range(f"O2:O{last}").Formula = '=N(O1)+IF(C2="Buy",-D2,D2)'

@@ -7,6 +7,9 @@
 #include "formula/range_cache.h"
 
 #include <algorithm>
+#include <cmath>
+#include <memory>
+#include <tuple>
 #include <unordered_map>
 
 namespace yc::formula {
@@ -354,6 +357,10 @@ bool CollectNumbers(Evaluator& ev, const Node& call, std::vector<double>* out, V
     // the ...A functions read logicals and text in references only; AVERAGEA alone reads an array's text (NumsMode)
     const bool logicals = a_variant && e.k == EV::K::Range;
     const bool texts = a_variant && (e.k == EV::K::Range || (mode & kNumsAverageA));
+    if (std::span<const double> v; !logicals && !texts && NumbersIn(ev, e, &v)) {
+      out->insert(out->end(), v.begin(), v.end());
+      continue;
+    }
     ev.ForEachValue(e, [&](const Value& v) {
       if (v.IsError()) {
         *err = v;
@@ -406,34 +413,105 @@ bool CollectModeNumbers(Evaluator& ev, const Node& call, std::vector<double>* ou
   return true;
 }
 
-const RunningSums* Running(Evaluator& ev, const Node& call, size_t* last) {
-  RangeCache* shared = ev.host().Shared();
-  if (!shared || call.kids.size() != 1) return nullptr;
+bool OneLongColumn(Evaluator& ev, const Node& call, EV* range) {
+  if (call.kids.size() != 1) return false;
   const Node& k = call.kids[0];  // (evaluated once more by the caller when there is nothing to share)
-  if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':')) return nullptr;
-  const EV e = ev.Eval(k);
-  if (e.k != EV::K::Range || e.r.sheet2 >= 0 || e.r.rect.Cols() != 1 || e.r.rect.Rows() < RangeCache::kWorthIt) return nullptr;
-  const RunningSums* s = shared->Sums(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
-  if (!s || s->error_row <= e.r.rect.r1) return nullptr;  // (an error ends the reading where it is)
-  ev.host().Note(e.r.sheet, e.r.rect);
-  *last = std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1;
-  return s;
+  const auto moved = [&] { return k.func_id >= 0 && (GetFunction(k.func_id).name == std::string_view("OFFSET") || GetFunction(k.func_id).name == std::string_view("INDIRECT")); };
+  if (k.kind != NK::Ref && k.kind != NK::StructRef && !(k.kind == NK::Binary && k.op == ':') && !(k.kind == NK::Func && moved())) return false;
+  *range = ev.Eval(k);
+  return range->k == EV::K::Range && range->r.sheet2 < 0 && range->r.rect.Cols() == 1 && range->r.rect.Rows() >= RangeCache::kWorthIt;
 }
 
-const std::vector<double>* InOrder(Evaluator& ev, const EV& range) {
+bool UpToRow(Evaluator& ev, const Node& call, SoFar what, double* v, uint32_t* count) {
   RangeCache* shared = ev.host().Shared();
-  if (!shared || range.k != EV::K::Range || range.r.sheet2 >= 0 || range.r.rect.Count() < RangeCache::kWorthIt) return nullptr;
-  const SortedNumbers* s = shared->Sorted(range.r.sheet, range.r.rect);
-  if (!s) return nullptr;
-  ev.host().Note(range.r.sheet, range.r.rect);
-  return &s->v;
+  EV e;
+  if (!shared || !OneLongColumn(ev, call, &e)) return false;
+  const ValuesSoFar* s = shared->UpTo(what, e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+  if (!s || s->error_row <= e.r.rect.r1) return false;  // (an error ends the reading where it is)
+  ev.host().Note(e.r.sheet, e.r.rect);
+  const size_t last = std::min<size_t>(e.r.rect.Rows(), s->v.size()) - 1;
+  *v = s->v[last], *count = s->count[last];
+  return true;
+}
+
+bool Running(Evaluator& ev, const Node& call, RunSoFar* run, bool extremes) {
+  EV e;
+  if (!OneLongColumn(ev, call, &e)) return false;
+  RangeCache* shared = ev.host().Shared();
+  if (!shared) {
+    const RunSoFar* s = ev.host().RunDown(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+    if (s) *run = *s;
+    return s != nullptr;
+  }
+  const RunningSums* s = shared->Sums(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1);
+  if (!s) {  // a range that starts at another row in each formula (D2:D$900): the numbers are added again, not the cells read
+    std::span<const double> v;
+    const ColumnNumbers* of;
+    if (!NumbersIn(ev, e, &v, &of) || of->decimals) return false;
+    *run = {};
+    if (extremes) {
+      for (const double x : v) run->Add(x);
+    } else {
+      run->count = static_cast<uint32_t>(v.size());
+      if (!of->total.empty()) {
+        const size_t a = static_cast<size_t>(v.data() - of->v.data()), n = v.size();
+        run->sum = of->total[a + n] - of->total[a], run->before = n ? run->sum - v.back() : 0;
+      } else {
+        for (const double x : v) run->before = run->sum, run->sum += x;
+      }
+    }
+    return true;
+  }
+  if (s->error_row <= e.r.rect.r1) return false;  // (an error ends the reading where it is)
+  ev.host().Note(e.r.sheet, e.r.rect);
+  const size_t last = std::min<size_t>(e.r.rect.Rows(), s->sum.size()) - 1;
+  *run = {s->sum[last], s->before[last], s->most[last], s->least[last], s->count[last]};
+  return true;
+}
+
+double Ordered::operator[](size_t i) const { return v ? (*v)[i] : order->Kth(a, b, i); }
+
+size_t Ordered::Before(const std::function<bool(double)>& is_before) const {
+  const std::vector<double>& all = v ? *v : order->Different();
+  const size_t n = static_cast<size_t>(std::partition_point(all.begin(), all.end(), is_before) - all.begin());
+  return v ? n : order->Below(a, b, n);
+}
+
+bool NumbersIn(Evaluator& ev, const EV& range, std::span<const double>* out, const ColumnNumbers** of) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || range.k != EV::K::Range || range.r.sheet2 >= 0 || range.r.rect.Cols() != 1 || range.r.rect.Rows() < RangeCache::kWorthIt) return false;
+  const core::Rect& r = range.r.rect;
+  const ColumnNumbers* c = shared->Numbers(range.r.sheet, r.c0, r.r0, r.r1);
+  if (!c) return false;
+  if (const auto e = std::lower_bound(c->errors.begin(), c->errors.end(), r.r0); e != c->errors.end() && *e <= r.r1) return false;
+  ev.host().Note(range.r.sheet, r);
+  const size_t end = c->above.size() - 1, a = c->above[std::min<size_t>(r.r0, end)], b = c->above[std::min<size_t>(size_t{r.r1} + 1, end)];
+  *out = std::span(c->v).subspan(a, b - a);
+  if (of) *of = c;
+  return true;
+}
+
+bool InOrder(Evaluator& ev, const EV& range, Ordered* out) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || range.k != EV::K::Range || range.r.sheet2 >= 0 || range.r.rect.Count() < RangeCache::kWorthIt) return false;
+  const core::Rect& r = range.r.rect;
+  if (r.Cols() == 1) {
+    std::span<const double> v;
+    const ColumnNumbers* of;
+    if (!NumbersIn(ev, range, &v, &of)) return false;
+    out->order = shared->Order(range.r.sheet, r.c0, r.r0, r.r1);
+    out->a = static_cast<size_t>(v.data() - of->v.data()), out->b = out->a + v.size();
+    return out->order != nullptr;
+  }
+  const SortedNumbers* s = shared->Sorted(range.r.sheet, r);
+  if (!s) return false;
+  ev.host().Note(range.r.sheet, r);
+  out->v = &s->v;
+  return true;
 }
 
 EV SumValues(Evaluator& ev, const Node& call) {
-  size_t last = 0;
-  if (const RunningSums* s = Running(ev, call, &last)) {
-    return Num(CancelsToZero(s->before[last], s->sum[last]) ? 0 : s->sum[last]);
-  }
+  if (RunSoFar run; Running(ev, call, &run)) return Num(CancelsToZero(run.before, run.sum) ? 0 : run.sum);
   double sum = 0, before = 0;  // before: the sum without the last number (ExcelSum's rule)
   core::Dec dsum{core::Int128(0), 0};
   bool any_dec = false, dec_ok = true;
@@ -584,8 +662,161 @@ bool SameText(std::string_view a, std::string_view low) {
   return a.size() == low.size();
 }
 
+namespace {
+
+// how many of the numbers in order lie before those a criterion takes (<, <=: after the last of them)
+template <class It, class Number>
+size_t Cut(It first, It last, const Criteria& cr, Number number) {
+  const double x = cr.target.AsDouble();
+  return static_cast<size_t>(std::partition_point(first, last, [&](const auto& y) {
+                               const int c = Compare15(number(y), x);
+                               return c < 0 || (c == 0 && (cr.op == 3 || cr.op == 4));
+                             }) - first);
+}
+
+bool BySize(const Criteria& cr) { return cr.op >= 2 && !cr.blank && !cr.wildcard && cr.target.IsNumeric(); }
+
+// The rows that meet the criteria, off a list the formulas of a column share: the criteria that compare the range `by` by
+// size (SIZE_MAX: none does) are looked up in it, the others make it. base: the criterion with the fewest rows, base_rows
+// of them (SIZE_MAX: none, every row of `by`). false: walk the rows
+bool MetTogether(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, size_t by, size_t base, uint64_t base_rows,
+                 const std::function<bool(uint32_t)>& fn, Met* met) {
+  RangeCache* shared = ev.host().Shared();
+  const uint64_t rows = ranges[0].r.rect.Rows();
+  auto sized = [&](size_t i) {
+    return by != SIZE_MAX && BySize(criteria[i]) && ranges[i].r.sheet == ranges[by].r.sheet && ranges[i].r.rect == ranges[by].r.rect;
+  };
+  std::string key;
+  auto add = [&](const auto& x) { key.append(reinterpret_cast<const char*>(&x), sizeof(x)); };
+  auto place = [&](const EV& e) { add(e.r.sheet), add(e.r.rect.c0), add(e.r.rect.r0); };
+  add(static_cast<int>(met->want));
+  if (values) place(*values);
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    const Criteria& cr = criteria[i];
+    if (i == by) key += 'b', place(ranges[i]);
+    if (sized(i)) continue;
+    key += 'c', place(ranges[i]);
+    add(cr.op), add(cr.wildcard), add(cr.exact), add(cr.blank ? cr.blank_mode : -1);
+    add(cr.target.type());
+    if (cr.target.IsNumeric()) add(cr.target.AsDouble());
+    else if (cr.target.IsBool()) add(cr.target.boolean());
+    else if (cr.target.IsError()) add(cr.target.error());
+    else if (cr.target.IsString()) add(cr.target.str().size()), key += cr.target.str();
+  }
+  const MetRows* list = shared->Met(key, std::min(base_rows, rows), base_rows, [&](EvalHost& host) {
+    auto made = std::make_unique<MetRows>();
+    MetRows& m = *made;
+    uint64_t past = core::kMaxRows;  // the rows every range has below its first
+    for (const EV& e : ranges) past = std::min<uint64_t>(past, core::kMaxRows - e.r.rect.r0);
+    if (values) past = std::min<uint64_t>(past, core::kMaxRows - values->r.rect.r0);
+    auto take = [&](uint32_t off) {
+      for (size_t i = 0; i < ranges.size(); ++i) {
+        if ((i != base || criteria[i].exact) && !sized(i) && !criteria[i].Match(host.Cell(ranges[i].r.sheet, ranges[i].r.rect.r0 + off, ranges[i].r.rect.c0))) return;
+      }
+      if (by != SIZE_MAX) {
+        const Value& x = host.Cell(ranges[by].r.sheet, ranges[by].r.rect.r0 + off, ranges[by].r.rect.c0);
+        if (!x.IsNumeric()) return;
+        m.by.push_back(x.AsDouble());
+      }
+      m.rows.push_back(off);
+    };
+    if (base != SIZE_MAX) {
+      const core::Rect& r = ranges[base].r.rect;
+      const Criteria& cr = criteria[base];
+      const ColumnKeys* keys = shared->Keys(ranges[base].r.sheet, r.c0, r.r0, r.r1);  // (made: base came from it)
+      if (!keys) return std::unique_ptr<MetRows>();
+      for (const uint32_t row : ColumnKeys::Within(cr.target.IsString() ? keys->Text(cr.low) : keys->Number(cr.target.AsDouble()), r.r0, UINT32_MAX)) {
+        if (row - r.r0 < past) take(row - r.r0);
+      }
+    } else {
+      const core::Rect& r = ranges[by].r.rect;
+      host.ForEachCell(ranges[by].r.sheet, core::Rect{r.r0, r.c0, r.r0 + static_cast<uint32_t>(past) - 1, r.c0}, [&](uint32_t row, uint32_t, const Value&) {
+        take(row - r.r0);
+        return true;
+      });
+    }
+    if (!m.rows.empty()) m.last = m.rows.back();
+    if (by != SIZE_MAX) {
+      m.order = std::is_sorted(m.by.begin(), m.by.end()) ? 1 : std::is_sorted(m.by.rbegin(), m.by.rend()) ? -1 : 2;
+      if (m.order == 2) {
+        std::vector<std::pair<double, uint32_t>> v(m.by.size());
+        for (size_t i = 0; i < v.size(); ++i) v[i] = {m.by[i], m.rows[i]};
+        std::sort(v.begin(), v.end());
+        for (size_t i = 0; i < v.size(); ++i) std::tie(m.by[i], m.rows[i]) = v[i];
+      }
+    }
+    if (!values) return made;
+    double t = 0;
+    uint32_t n = 0;
+    m.total.reserve(m.rows.size()), m.numbers.reserve(m.rows.size());
+    for (const uint32_t off : m.rows) {
+      const Value& v = host.Cell(values->r.sheet, values->r.rect.r0 + off, values->r.rect.c0);
+      if (v.IsError() || v.IsPending()) {
+        m.error = v;
+        m.error_at = m.total.size();
+        break;
+      }
+      if (v.IsNumeric()) {
+        const double x = v.AsDouble();
+        t = met->want == Met::kSum ? t + x : n == 0 ? x : met->want == Met::kMost ? std::max(t, x) : std::min(t, x);
+        m.whole = m.whole && std::floor(x) == x && std::fabs(t) < 9e15 && std::fabs(x) < 9e15;
+        ++n;
+      }
+      m.total.push_back(t), m.numbers.push_back(n);
+    }
+    return made;
+  });
+  if (!list) return false;
+  size_t a = 0, b = list->rows.size();
+  if (list->order != 2) {
+    b = static_cast<size_t>(std::lower_bound(list->rows.begin(), list->rows.end(), rows, [](uint32_t off, uint64_t n) { return off < n; }) - list->rows.begin());
+  } else if (list->last >= rows || (values && !(met->want == Met::kSum && list->whole && list->error_at == SIZE_MAX))) {
+    return false;  // (rows under the range are in it, or the values add up in another order)
+  }
+  for (size_t i = 0; i < criteria.size(); ++i) {
+    if (!sized(i)) continue;
+    const Criteria& cr = criteria[i];
+    const bool below = cr.op <= 3;
+    if (list->order == -1) {
+      const size_t from = list->rows.size() - Cut(list->by.rbegin(), list->by.rend(), cr, [](double y) { return y; });
+      if (below) a = std::max(a, from);
+      else b = std::min(b, from);
+    } else {
+      const size_t cut = Cut(list->by.begin(), list->by.end(), cr, [](double y) { return y; });
+      if (below) b = std::min(b, cut);
+      else a = std::max(a, cut);
+    }
+  }
+  b = std::max(a, b);
+  met->rows = b - a;
+  if (met->where && a < b) {
+    const auto [first, last] = std::minmax_element(list->rows.begin() + static_cast<std::ptrdiff_t>(a), list->rows.begin() + static_cast<std::ptrdiff_t>(b));
+    met->first = list->order == 2 ? *first : list->rows[a], met->last = list->order == 2 ? *last : list->rows[b - 1];
+  }
+  if (!values || a == b) {
+    met->done = true;
+    return true;
+  }
+  if (list->error_at < b && list->error_at >= a) {
+    met->error = list->error;
+    met->done = true;
+    return true;
+  }
+  if (list->error_at >= b && (a == 0 || (met->want == Met::kSum && list->whole))) {
+    met->total = list->total[b - 1] - (a ? list->total[a - 1] : 0);
+    met->numbers = list->numbers[b - 1] - (a ? list->numbers[a - 1] : 0);
+    met->done = true;
+    return true;
+  }
+  for (size_t i = a; i < b && fn(list->rows[i]); ++i) {
+  }
+  return true;
+}
+
+}  // namespace
+
 bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector<Criteria>& criteria, const EV* values, const std::function<bool(uint32_t)>& fn,
-                 size_t* count) {
+                 Met* met) {
   RangeCache* shared = ev.host().Shared();
   if (!shared || ranges.empty()) return false;
   const uint64_t rows = ranges[0].k == EV::K::Range ? ranges[0].r.rect.Rows() : 0;
@@ -616,8 +847,8 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
   size_t fewest = best == SIZE_MAX ? SIZE_MAX : least.size(), within = SIZE_MAX, on_it = 0;
   const NumbersByRow* numbers = nullptr;
   size_t from = 0, to = 0;
-  for (size_t i = 0; i < ranges.size() && fewest > 64; ++i) {
-    if (criteria[i].op < 2 || criteria[i].blank || criteria[i].wildcard || !criteria[i].target.IsNumeric()) continue;
+  for (size_t i = 0; i < ranges.size() && fewest > RangeCache::kFewRows; ++i) {
+    if (!BySize(criteria[i])) continue;
     const core::Rect& r = ranges[i].r.rect;
     const NumbersByRow* s = shared->ByRow(ranges[i].r.sheet, r.c0, r.r0, r.r1);
     if (!s) {
@@ -627,13 +858,8 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
     size_t a = 0, b = s->v.size(), used = 0;
     for (size_t j = 0; j < ranges.size(); ++j) {
       const Criteria& cr = criteria[j];
-      if (cr.op < 2 || cr.blank || cr.wildcard || !cr.target.IsNumeric() || ranges[j].r.sheet != ranges[i].r.sheet || !(ranges[j].r.rect == r)) continue;
-      const double x = cr.target.AsDouble();
-      // the numbers below x, those equal to it with them for <= and >
-      const auto cut = static_cast<size_t>(std::partition_point(s->v.begin(), s->v.end(), [&](const auto& y) {
-                                             const int c = Compare15(y.first, x);
-                                             return c < 0 || (c == 0 && (cr.op == 3 || cr.op == 4));
-                                           }) - s->v.begin());
+      if (!BySize(cr) || ranges[j].r.sheet != ranges[i].r.sheet || !(ranges[j].r.rect == r)) continue;
+      const size_t cut = Cut(s->v.begin(), s->v.end(), cr, [](const auto& y) { return y.first; });
       if (cr.op <= 3) b = std::min(b, cut);
       else a = std::max(a, cut);
       ++used;
@@ -648,10 +874,21 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
   if (values && !shared->Settled(values->r.sheet, values->r.rect.c0, values->r.rect.r0, values->r.rect.r1)) return false;
   for (const EV& e : ranges) ev.host().Note(e.r.sheet, e.r.rect);
   if (values) ev.host().Note(values->r.sheet, values->r.rect);
+  if (fewest > RangeCache::kFewRows && !(best != SIZE_MAX && !values && ranges.size() == 1 && !criteria[best].exact)) {
+    const uint64_t of = best == SIZE_MAX ? numbers->v.size() : least.size();
+    // two columns compared by size (up to this date, over 100): the one whose criterion stays the same makes the list
+    bool any = false;
+    for (size_t i = 0; i < ranges.size(); ++i) {
+      if (!BySize(criteria[i])) continue;
+      any = true;
+      if (MetTogether(ev, ranges, criteria, values, i, best, of, fn, met)) return true;
+    }
+    if (!any && MetTogether(ev, ranges, criteria, values, SIZE_MAX, best, of, fn, met)) return true;
+  }
   if (within != SIZE_MAX) {
     const core::Rect& r = ranges[within].r.rect;
-    if (count && !values && on_it == ranges.size() && r.r0 <= numbers->first && r.r1 >= numbers->last) {
-      *count = to - from;
+    if (!values && !met->where && on_it == ranges.size() && r.r0 <= numbers->first && r.r1 >= numbers->last) {
+      met->rows = to - from, met->done = true;
       return true;
     }
     between.reserve(to - from);
@@ -661,19 +898,184 @@ bool RowsMeeting(Evaluator& ev, const std::vector<EV>& ranges, const std::vector
     if (!std::is_sorted(between.begin(), between.end())) std::sort(between.begin(), between.end());  // (a sum adds from the top)
     best = within, least = between;
   }
-  if (count && !values && best != SIZE_MAX && within == SIZE_MAX && ranges.size() == 1) {
-    *count = least.size();
+  if (!values && best != SIZE_MAX && within == SIZE_MAX && ranges.size() == 1 && !criteria[best].exact) {
+    met->rows = least.size(), met->done = true;
+    if (!least.empty()) met->first = least.front() - ranges[best].r.rect.r0, met->last = least.back() - ranges[best].r.rect.r0;
     return true;
   }
   for (const uint32_t row : least) {
     const uint32_t off = row - ranges[best].r.rect.r0;
     bool ok = true;
     for (size_t i = 0; i < ranges.size() && ok; ++i) {
-      if (i != best) ok = criteria[i].Match(ev.host().Cell(ranges[i].r.sheet, ranges[i].r.rect.r0 + off, ranges[i].r.rect.c0));
+      if (i != best || criteria[i].exact) ok = criteria[i].Match(ev.host().Cell(ranges[i].r.sheet, ranges[i].r.rect.r0 + off, ranges[i].r.rect.c0));
     }
     if (ok && !fn(off)) break;
   }
   return true;
+}
+
+namespace {
+
+const Node& Unparen(const Node& n) { return n.kind == NK::Paren && !n.kids.empty() ? Unparen(n.kids[0]) : n; }
+
+bool IsColumn(const EV& e) { return e.k == EV::K::Range && e.r.sheet2 < 0 && e.r.rect.Cols() == 1 && e.r.rect.Rows() >= RangeCache::kWorthIt; }
+
+bool OneValue(Evaluator& ev, const Node& n) {
+  switch (n.kind) {
+    case NK::Num:
+    case NK::Str: return true;
+    case NK::Ref:
+    case NK::StructRef:
+    case NK::Name: {
+      const EV e = ev.Eval(n);
+      return e.k == EV::K::Scalar || (e.k == EV::K::Range && e.r.sheet2 < 0 && e.r.rect.IsCell());
+    }
+    case NK::Binary:
+      if (n.op == ':' || n.op == ',' || n.op == ' ') return false;
+      break;
+    case NK::Unary:
+    case NK::Paren:
+    case NK::Percent: break;
+    case NK::Func:
+      if (n.kids.empty()) return false;
+      break;
+    default: return false;
+  }
+  return std::all_of(n.kids.begin(), n.kids.end(), [&](const Node& k) { return OneValue(ev, k); });
+}
+
+bool IsReference(const Node& n) { return n.kind == NK::Ref || n.kind == NK::StructRef || n.kind == NK::Name; }
+
+}  // namespace
+
+bool ReadConditions(Evaluator& ev, const Node& n, bool product, Conditions* out) {
+  const Node& u = Unparen(n);
+  if (IsReference(u)) {
+    if (out->values.k == EV::K::Range) return false;
+    out->values = ev.Eval(u);
+    return IsColumn(out->values);
+  }
+  if (u.kind == NK::Unary && u.op == '-') {
+    const Node& v = Unparen(u.kids[0]);
+    return v.kind == NK::Unary && v.op == '-' && ReadConditions(ev, v.kids[0], true, out);
+  }
+  if (u.kind != NK::Binary) return false;
+  if (u.op == '*') return ReadConditions(ev, u.kids[0], true, out) && ReadConditions(ev, u.kids[1], true, out);
+  static constexpr std::string_view kOps = "=N<L>G", kTurned = "=N>G<L";  // (as Criteria::op; A2>D$2:D$900 the other way round)
+  size_t op = kOps.find(u.op);
+  if (op == std::string_view::npos || !product) return false;
+  const Node *column = &Unparen(u.kids[0]), *value = &Unparen(u.kids[1]);
+  EV range = IsReference(*column) ? ev.Eval(*column) : EV{};
+  if (!IsColumn(range)) {
+    std::swap(column, value), op = kTurned.find(u.op);
+    range = IsReference(*column) ? ev.Eval(*column) : EV{};
+  }
+  if (!IsColumn(range) || !OneValue(ev, *value)) return false;
+  Criteria cr;
+  cr.op = static_cast<int>(op);
+  cr.target = ev.ToScalar(ev.Eval(*value));
+  if (cr.target.IsString()) cr.low = Lower(cr.target.str());
+  out->ranges.push_back(std::move(range)), out->criteria.push_back(std::move(cr));
+  return true;
+}
+
+bool AsCriteria(Evaluator& ev, Conditions* conditions) {
+  Conditions& c = *conditions;
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || c.ranges.empty()) return false;
+  const uint64_t rows = c.ranges[0].r.rect.Rows();
+  if (std::any_of(c.ranges.begin(), c.ranges.end(), [&](const EV& e) { return e.r.rect.Rows() != rows; })) return false;
+  const bool values = c.values.k == EV::K::Range;
+  if (values && c.values.r.rect.Rows() != rows) return false;
+  auto filled = [&](const EV& e) {
+    const core::Rect& r = e.r.rect;
+    const FilledRows* f = shared->Filled(e.r.sheet, r.c0, r.r0, r.r1);
+    return f ? ColumnKeys::Within(f->filled, r.r0, r.r1) : std::span<const uint32_t>{};
+  };
+  // the rows kept free under the list: a condition that no blank meets ends the ranges where its column does
+  for (size_t i = 0; i < c.ranges.size(); ++i) {
+    const Criteria& cr = c.criteria[i];
+    if (cr.op != 0 || !(cr.target.IsString() ? !cr.target.str().empty() : cr.target.IsNumeric() && cr.target.AsDouble() != 0)) continue;
+    const auto cells = filled(c.ranges[i]);
+    if (cells.empty()) return false;
+    const uint32_t left = c.ranges[i].r.rect.r1 - cells.back();
+    for (EV& e : c.ranges) ev.host().Note(e.r.sheet, e.r.rect), e.r.rect.r1 -= left;
+    if (values) ev.host().Note(c.values.r.sheet, c.values.r.rect), c.values.r.rect.r1 -= left;
+    break;
+  }
+  auto usable = [&](const EV& e, bool numbers_only) {  // no errors and no Decimals; numbers_only: numbers and blanks
+    std::span<const double> v;
+    const ColumnNumbers* of;
+    return NumbersIn(ev, e, &v, &of) && !of->decimals && (!numbers_only || v.size() == e.r.rect.Rows() || v.size() == filled(e).size());
+  };
+  for (size_t i = 0; i < c.ranges.size(); ++i) {
+    const Value& x = c.criteria[i].target;
+    const int op = c.criteria[i].op;
+    const core::Rect& r = c.ranges[i].r.rect;
+    if (x.IsString()) {
+      if (op > 1 || x.str().empty() || !usable(c.ranges[i], false)) return false;  // (a blank is an empty text)
+      continue;
+    }
+    if (!x.IsNumeric() || x.IsDecimal()) return false;
+    const double n = x.AsDouble();
+    if (op <= 1 && n != 0) {  // (a code among names: 2330 beside AAPL)
+      const ColumnKeys* keys = shared->Keys(c.ranges[i].r.sheet, r.c0, r.r0, r.r1);
+      if (!keys || !usable(c.ranges[i], false)) return false;
+      c.criteria[i].exact = keys->TextsAsNumbers();
+      continue;
+    }
+    // a blank is 0 to a comparison, and nothing to a criterion
+    const bool blank_meets = op == 0 || op == 1 ? true : op == 2 ? 0 < n : op == 3 ? 0 <= n : op == 4 ? 0 > n : 0 >= n;
+    if (!usable(c.ranges[i], true) || (blank_meets && filled(c.ranges[i]).size() != r.Rows())) return false;
+  }
+  return !values || usable(c.values, true);
+}
+
+bool RowWhere(Evaluator& ev, const Node& conditions, bool product, bool last, uint64_t rows, int64_t* row) {
+  const Node& u = Unparen(conditions);
+  if (!ev.host().Shared() || u.kind != NK::Binary || (!product && u.op != '*')) return false;
+  Conditions c;
+  if (!ReadConditions(ev, u, product, &c) || c.values.k == EV::K::Range || c.ranges.empty() || (rows && c.ranges[0].r.rect.Rows() != rows) || !AsCriteria(ev, &c)) return false;
+  Met met;
+  met.where = true;
+  *row = -1;
+  if (!RowsMeeting(ev, c.ranges, c.criteria, nullptr, [&](uint32_t i) { return *row = i, last; }, &met)) return false;
+  if (met.done) *row = met.rows ? static_cast<int64_t>(last ? met.last : met.first) : -1;
+  return true;
+}
+
+bool SumOfConditions(Evaluator& ev, const Node& call, EV* out) {
+  Conditions c;
+  if (!std::all_of(call.kids.begin(), call.kids.end(), [&](const Node& k) { return ReadConditions(ev, k, false, &c); }) || !AsCriteria(ev, &c)) return false;
+  const EV* values = c.values.k == EV::K::Range ? &c.values : nullptr;
+  Met met{values ? Met::kSum : Met::kCount};
+  double s = 0;
+  auto add = [&](uint32_t i) { return s += values ? ev.host().Cell(values->r.sheet, values->r.rect.r0 + i, values->r.rect.c0).AsDouble() : 1, true; };
+  if (!RowsMeeting(ev, c.ranges, c.criteria, values, add, &met)) return false;
+  *out = Num(!met.done ? s : values ? met.total : static_cast<double>(met.rows));
+  return true;
+}
+
+const Array* SharedFigures(Evaluator& ev, char what, const std::vector<EV>& columns, const std::function<std::vector<Value>()>& make) {
+  RangeCache* shared = ev.host().Shared();
+  if (!shared || !ev.host().Clean()) return nullptr;
+  std::string key(1, what);
+  uint64_t cells = 0;
+  for (const EV& e : columns) {
+    if (!IsColumn(e) || !shared->Settled(e.r.sheet, e.r.rect.c0, e.r.rect.r0, e.r.rect.r1)) return nullptr;
+    const uint32_t at[4] = {static_cast<uint32_t>(e.r.sheet), e.r.rect.c0, e.r.rect.r0, e.r.rect.r1};
+    key.append(reinterpret_cast<const char*>(at), sizeof(at));
+    cells += e.r.rect.Rows();
+  }
+  const EV* kept = shared->KeptArray(key, cells, [&] {
+    auto a = std::make_shared<Array>();
+    a->v = make();
+    a->rows = static_cast<uint32_t>(a->v.size()), a->cols = 1;
+    return EV::A(std::move(a));
+  });
+  if (!kept) return nullptr;
+  for (const EV& e : columns) ev.host().Note(e.r.sheet, e.r.rect);
+  return kept->a.get();
 }
 
 IfsArgs EvalIfs(Evaluator& ev, const Node& call, int first) {
@@ -741,6 +1143,7 @@ bool Criteria::Match(const Value& v) const {
     double x;
     if (v.IsNumeric()) x = v.AsDouble();
     else if (v.IsString()) {
+      if (exact) return op == 1;
       const InputParse p = ParseInput(v.str());
       if (!p.value.IsNumeric() || p.typed_only || op != 0) return op == 1;
       x = p.value.AsDouble();

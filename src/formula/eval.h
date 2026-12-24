@@ -108,6 +108,13 @@ struct Lambda {
   int32_t eta_func = -1;  // a built-in function passed by name (=BYROW(A1:C3, SUM)): called with the given arguments
 };
 
+// the numbers of a part of a column: as SUM adds them, without the last one, the most, the least, how many
+struct RunSoFar {
+  double sum = 0, before = 0, most = 0, least = 0;
+  uint32_t count = 0;
+  void Add(double x);
+};
+
 class EvalHost {
  public:
   virtual ~EvalHost() = default;
@@ -118,6 +125,11 @@ class EvalHost {
   // is answered from it is told to Note, where the cells aren't read
   virtual RangeCache* Shared() { return nullptr; }
   virtual void Note(int32_t sheet, const core::Rect& rect) { (void)sheet; (void)rect; }
+  // from now on Shared() gives what the calls one formula makes share (SharedReads); false: it does already, or can't
+  virtual bool ShareReads(bool on) { (void)on; return false; }
+  // SUM, MAX, COUNT... from one row of a column down to another, in a calculation that goes a cell at a time
+  // (=MAX(G$1:G1)+1 reads the results above it): what the last formula read is gone on from. null: read the cells
+  virtual const RunSoFar* RunDown(int32_t sheet, uint32_t col, uint32_t r0, uint32_t r1) { (void)sheet; (void)col; (void)r0; (void)r1; return nullptr; }
   // the rows of a column with a cell that waits to be calculated, ascending; false: it can't be shared
   virtual bool WaitingRows(int32_t sheet, uint32_t col, std::vector<uint32_t>* rows) { (void)sheet; (void)col; (void)rows; return false; }
   virtual bool Clean() { return false; }  // nothing read so far waits, and nothing with side effects was called
@@ -220,7 +232,15 @@ class Evaluator {
   EV EvalNode(const Node& n);
   EV CallFunction(const FuncInfo& fi, const Node& n);  // with array lifting
   EV CallPlain(const FuncInfo& fi, const Node& n, bool preset = false);  // preset: the frame holds n's arguments
+  bool AskedOf(const Node& n, std::string* key, uint64_t* cells, std::vector<RangeRef>* read);  // what the value of an expression depends on
   EV CallAnswered(const FuncInfo& fi, const Node& n);  // the same call of another formula answers it (RangeCache)
+  // the array of an expression of whole columns only, which every formula shares. false: calculate it here
+  bool KeptArray(const Node& n, EV* out);
+  // SUMPRODUCT((A$2:A2=A2)*C$2:C2), MAX(IF(A$2:A2=A2,D$2:D2)): off what the expression comes to down to each row of the
+  // columns, worked out once for each symbol. false: calculate it here
+  bool DownToRow(const FuncInfo& fi, const Node& n, EV* out);
+  bool RowByRow(const Node& n, uint64_t* rows, std::vector<RangeRef>* columns);  // worked out a row at a time over columns of one length
+  EV Stretched(EV e);
   EV CallRefMode(const FuncInfo& fi, const Node& n);  // FuncInfo::ref_mode: arrays of references (RefArray)
   Value LiftedElement(const EV& e);  // one element of the array a lifted call returns
   EV EvalRef(const RefSpec& r);
@@ -240,6 +260,11 @@ class Evaluator {
     const char* set = nullptr;
   };
   ArgFrame frame_;
+  // while DownToRow works an expression out: its columns of this many rows are read down to this many
+  uint64_t stretch_from_ = 0, stretch_to_ = 0;
+  uint64_t open_rows_ = 0;                // AskedOf: a column of this many rows is named by its first one only
+  int places_ = 0;                        // AskedOf: a single cell counts for where it is too (SUMIF's third argument, ROW)
+  std::vector<std::string_view> named_;   // AskedOf: the names LET and LAMBDA give inside the expression
   // the function being called refuses logicals where a number goes (FuncInfo::no_logical); set by CallFunction
   bool arg_no_logical_ = false;
   // the formula being evaluated (the first node evaluated), and the rows its tall ranges keep (TallRows)
