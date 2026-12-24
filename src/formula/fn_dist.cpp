@@ -501,7 +501,8 @@ EV FTrimMean(Evaluator& ev, const Node& call) {
 EV PercentRank(Evaluator& ev, const Node& call, bool exc) {
   std::vector<double> own;
   const EV range = ev.Eval(call.kids[0]);
-  const std::vector<double>* sorted = InOrder(ev, range);
+  Ordered v;
+  const bool sorted = InOrder(ev, range, &v);
   if (!sorted) {
     const auto a = ev.ToArray(range);
     if (!a) return Er(Err::Value);
@@ -510,24 +511,24 @@ EV PercentRank(Evaluator& ev, const Node& call, bool exc) {
       if (x.IsNumeric()) own.push_back(x.AsDouble());
     }
     std::sort(own.begin(), own.end());
+    v.v = &own;
   }
-  const std::vector<double>& v = sorted ? *sorted : own;
   YC_NUM(x, 1);
   YC_NUM_OPT(sig_in, 2, 3);
   const int sig = static_cast<int>(std::trunc(sig_in));
-  if (v.empty() || sig < 1) return Er(Err::Num);
+  if (!v.size() || sig < 1) return Er(Err::Num);
   const double n = static_cast<double>(v.size());
-  if (x < v.front() || x > v.back()) return Er(Err::NA);
+  if (x < v[0] || x > v[v.size() - 1]) return Er(Err::NA);
   auto rank_at = [&](size_t i) {  // rank of the i-th smallest value
     return exc ? (static_cast<double>(i) + 1) / (n + 1) : (n == 1 ? 1.0 : static_cast<double>(i) / (n - 1));
   };
   double r = 0;
-  const auto lo = std::lower_bound(v.begin(), v.end(), x);
-  const size_t i = static_cast<size_t>(lo - v.begin());
-  if (*lo == x) {
+  const size_t i = v.Before([&](double y) { return y < x; });
+  const double at = v[i];
+  if (at == x) {
     r = rank_at(i);
   } else {  // between v[i-1] and v[i]
-    const double f = (x - v[i - 1]) / (v[i] - v[i - 1]);
+    const double below = v[i - 1], f = (x - below) / (at - below);
     r = rank_at(i - 1) + f * (rank_at(i) - rank_at(i - 1));
   }
   const double scale = std::pow(10.0, sig);
@@ -1278,6 +1279,27 @@ EV FLogest(Evaluator& ev, const Node& call) { return Linest(ev, call, true); }
 
 // TREND / GROWTH: predictions for new_x (or the known x)
 EV Trend(Evaluator& ev, const Node& call, bool log_y) {
+  // the line through two columns, for one new x in each row (TREND(D$2:D$900,E$2:E$900,E2))
+  if (Argc(call) == 3 && Has(call, 1) && Has(call, 2) && ev.host().Shared()) {
+    const EV x = ev.Eval(call.kids[2]), known_y = ev.Eval(call.kids[0]), known_x = ev.Eval(call.kids[1]);
+    if (x.k == EV::K::Scalar || (x.k == EV::K::Range && x.r.sheet2 < 0 && x.r.rect.IsCell())) {
+      const Array* line = SharedFigures(ev, log_y ? 'g' : 't', {known_y, known_x}, [&]() -> std::vector<Value> {
+        Regression r;
+        EV err;
+        if (!ReadRegression(ev, call, 0, 1, log_y, &r, &err)) return {err.s};
+        Fit fit;
+        if (!LeastSquares(r, true, &fit)) return {Value::Error(Err::Num)};
+        return {Value::Number(fit.b[0]), Value::Number(fit.b[1])};
+      });
+      if (line && line->v.size() == 1) return EV::S(line->v[0]);
+      const Value at = ev.ToScalar(x);
+      if (line && !at.IsNumeric()) return Er(Err::Value);
+      if (line) {
+        const double v = line->v[0].AsDouble() + line->v[1].AsDouble() * at.AsDouble();
+        return EV::S(Value::Number(log_y ? std::exp(v) : v));
+      }
+    }
+  }
   Regression r;
   EV err;
   if (!ReadRegression(ev, call, 0, 1, log_y, &r, &err)) return err;

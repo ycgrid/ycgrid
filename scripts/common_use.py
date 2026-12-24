@@ -23,6 +23,7 @@ import argparse
 import bisect
 import collections
 import datetime
+import heapq
 import math
 import os
 import random
@@ -113,6 +114,24 @@ class Columns:
             up = sorted(self.p[i] for i in g)
             for i in g:
                 out[i] = len(up) - bisect.bisect_right(up, self.p[i]) + 1
+        return out
+
+    def medians(self) -> list:
+        low, high, out = [], [], []   # the lower half (negated) and the upper one
+        for p in self.p:
+            heapq.heappush(high, -heapq.heappushpop(low, -p))
+            if len(high) > len(low):
+                heapq.heappush(low, -heapq.heappop(high))
+            out.append(-low[0] if len(low) > len(high) else (high[0] - low[0]) / 2)
+        return out
+
+    def deviations(self) -> list:
+        n = s = q = 0
+        out = []
+        for p in self.p:
+            c = round(p * 100)   # (whole cents: exact)
+            n, s, q = n + 1, s + c, q + c * c
+            out.append(math.sqrt((n * q - s * s) / (n * n)) / 100)
         return out
 
     def below(self) -> list:
@@ -1240,9 +1259,15 @@ class Scenario:
         "label": ('=A2&"-"&COUNTIF(A$2:A2,A2)', lambda t: [f"{a}-{n}" for a, n in zip(t.a, t.nth())], False),
         "next five": ("=AVERAGE(D2:D6)", lambda t: [math.fsum(t.p[i:i + 5]) / len(t.p[i:i + 5]) for i in range(len(t.p))], True),
         "filled so far": ("=COUNTA(B$2:B2)", lambda t: list(range(1, len(t.a) + 1)), False),
+        "middle price so far": ("=MEDIAN(D$2:D2)", lambda t: t.medians(), False),
+        "deviation so far": ("=STDEV.P(D$2:D2)", lambda t: t.deviations(), False),
+        "squares so far": ("=SUMSQ(C$2:C2)", lambda t: t.running(lambda i: t.q[i] ** 2), False),
         "number shown": ("=SUBTOTAL(3,A$2:A2)", lambda t: list(range(1, len(t.a) + 1)), False),
         "number": ("=MAX({o}$1:{o}1)+1", lambda t: list(range(1, len(t.a) + 1)), True),
         "sum the old way": ("=SUMPRODUCT((A$2:A${e}=A2)*C$2:C${e})", lambda t: t.each(lambda g: sum(t.q[i] for i in g)), False),
+        "rank the old way": ("=SUMPRODUCT((A$2:A${e}=A2)*(D$2:D${e}>D2))+1", lambda t: t.ranks(by=True), False),
+        "price before, the old way": ('=IFERROR(LOOKUP(2,1/(A$1:A1=A2),D$1:D1),"")', lambda t: t.before(), True),
+        "symbols so far": ("=ROWS(UNIQUE(A$2:A2))", lambda t: t.running(lambda i, n=t.nth(): n[i] == 1), False),
         "sum of a filter": ("=SUM(FILTER(C$2:C${e},A$2:A${e}=A2))", lambda t: t.each(lambda g: sum(t.q[i] for i in g)), False),
         "next lower price": ("=XLOOKUP(D2-0.005,D$2:D${e},D$2:D${e},0,-1)", lambda t: t.lower(), False),
         "balance": ('=N({o}1)+IF(B2="Buy",C2,-C2)', lambda t: t.balance(), True),
@@ -1264,7 +1289,7 @@ class Scenario:
         ws.Range("A1:D1").Value = [["Symbol", "Side", "Qty", "Price"]]
         ws.Range(f"A2:D{len(rows) + 1}").Value = [list(x) for x in rows]
         end = len(rows) + 60
-        names = r.sample(sorted(self.ROW_FORMULAS), r.randint(2, 5))
+        names = r.sample(sorted(self.ROW_FORMULAS), min(len(self.ROW_FORMULAS), r.randint(2, 5)))
         reads = [n for n in names if "{b}" in self.ROW_FORMULAS[n][0]]
         if reads and "balance" not in names:
             names.append("balance")
