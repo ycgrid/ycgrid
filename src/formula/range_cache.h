@@ -159,9 +159,12 @@ class RangeCache {
   Shelf<FilledRows> filled_{1 << 26};
   Shelf<ShownRuns> shown_{1 << 23};
   Shelf<Waiting> waiting_{1};
+  // when `held` is full it becomes `before`, and an answer asked for again comes back from there: the ones nobody asks
+  // for twice (=COUNTIF(A$2:A2,A2) in each row) make room for those that thousands of rows share
   struct Answers {
     std::mutex mu;
-    std::unordered_map<std::string, core::Value> held;
+    std::unordered_map<std::string, core::Value> held, before;
+    void Put(std::string key, core::Value v);
   };
   std::array<Answers, 64> answers_;
 };

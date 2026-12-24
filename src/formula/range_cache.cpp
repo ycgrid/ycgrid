@@ -265,16 +265,29 @@ const MetRows* RangeCache::Met(const std::string& key, uint64_t reads, uint64_t 
 bool RangeCache::Recall(const std::string& key, Value* out) {
   Answers& a = answers_[std::hash<std::string>{}(key) % answers_.size()];
   std::lock_guard lk(a.mu);
-  const auto it = a.held.find(key);
-  if (it == a.held.end()) return false;
-  *out = it->second;
+  if (const auto it = a.held.find(key); it != a.held.end()) {
+    *out = it->second;
+    return true;
+  }
+  auto was = a.before.extract(key);
+  if (was.empty()) return false;
+  *out = was.mapped();
+  a.Put(std::move(was.key()), std::move(was.mapped()));
   return true;
+}
+
+void RangeCache::Answers::Put(std::string key, Value v) {
+  if (held.size() >= 1024) {
+    before = std::move(held);
+    held.clear();
+  }
+  held.emplace(std::move(key), std::move(v));
 }
 
 void RangeCache::Remember(const std::string& key, const Value& v) {
   Answers& a = answers_[std::hash<std::string>{}(key) % answers_.size()];
   std::lock_guard lk(a.mu);
-  if (a.held.size() < 512) a.held.emplace(key, v);  // (criteria that never come back fill it and stop there)
+  a.Put(key, v);
 }
 
 }  // namespace yc::formula

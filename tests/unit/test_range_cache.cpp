@@ -6,6 +6,7 @@
 #include "core/parallel.h"
 #include "engine/document.h"
 #include "engine/rule_eval.h"
+#include "formula/range_cache.h"
 #include "io/xlsx.h"
 #include "test_helpers.h"
 
@@ -88,6 +89,22 @@ constexpr uint32_t kSeeds = 1, kLong = 8000;
 #endif
 
 double Seconds(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+
+// a workbook with nothing in it, for the cache's own room
+struct Nobody final : yc::formula::EvalHost {
+  const yc::core::Value& Cell(int32_t, uint32_t, uint32_t) override { return none; }
+  void ForEachCell(int32_t, const yc::core::Rect&, const std::function<bool(uint32_t, uint32_t, const yc::core::Value&)>&) override {}
+  uint32_t RowLimit(int32_t) override { return yc::core::kMaxRows; }
+  yc::core::Rect UsedRect(int32_t) override { return {0, 0, 0, 0}; }
+  int32_t FindSheet(std::string_view) override { return -1; }
+  std::string SheetName(int32_t) override { return {}; }
+  int32_t SheetIndex(int32_t) override { return 1; }
+  int32_t SheetCount() override { return 1; }
+  bool ResolveName(std::string_view, int32_t, yc::core::CellPos, yc::formula::EV*) override { return false; }
+  yc::formula::EV CallUdf(const std::string&, const std::vector<yc::formula::EV>&, int32_t, yc::core::CellPos) override { return {}; }
+  yc::formula::EV Stream(const std::string&, const std::vector<yc::formula::EV>&, int32_t, yc::core::CellPos) override { return {}; }
+  yc::core::Value none;
+};
 
 // A: one of three symbols (or as many as `symbols`), B: a side, C: integers, D: prices, E: a time that goes up, F: down, G: neither
 void Trades(Document& d, uint32_t sh, uint32_t rows, uint32_t symbols, uint32_t seed) {
@@ -427,6 +444,27 @@ TEST_CASE("A cell typed above a running balance beside a count for each row wait
   d.Recalc();
   CHECK(d.GetValue(sh, 9, 4).number() == 192);
   CHECK(d.GetValue(sh, kLong - 1, 5).number() == 200);
+}
+
+TEST_CASE("What thousands of formulas ask again stays remembered beside questions nobody asks twice") {
+  // (=COUNTIF(A$2:A2,A2) for each row took all the room, and in a list sorted by symbol =SUMPRODUCT((A$2:A$300001=A2)*...)
+  // read the list again at every row of the symbols that came later: minutes)
+  Nobody host;
+  yc::formula::RangeCache cache(host);
+  yc::core::Value v;
+  int lost = 0;
+  for (int symbol = 0; symbol < 8; ++symbol) {
+    const std::string shared = "total of " + std::to_string(symbol);
+    CHECK_FALSE(cache.Recall(shared, &v));
+    cache.Remember(shared, yc::core::Value::Number(symbol));
+    for (int row = 0; row < 40000; ++row) {
+      const std::string own = "count " + std::to_string(symbol) + " " + std::to_string(row);
+      if (cache.Recall(own, &v)) ++lost;
+      cache.Remember(own, yc::core::Value::Number(row));
+      if (row % 100 == 0 && !(cache.Recall(shared, &v) && v.number() == symbol)) ++lost;
+    }
+  }
+  CHECK(lost == 0);
 }
 
 TEST_CASE("Windows that move down a list, each read by several formulas, leave room for the running total beside them") {
