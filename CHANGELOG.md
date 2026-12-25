@@ -7,6 +7,10 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 
 ## Unreleased
 
+### Fixed
+- Text with half-width katakana letters (a Japanese name as a data feed writes it) typed, pasted, written from Python or
+  read from a `.csv` no longer ends YCGrid: the reader of dates went round such a text without an end.
+
 ## 0.18.2 (2026-12-25)
 
 Formulas filled down a long list no longer take minutes, whichever function they use: all 521 functions were measured the

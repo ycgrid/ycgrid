@@ -3,6 +3,7 @@
 // percent entry and entries that start with a sign
 #include <catch2/catch_test_macros.hpp>
 
+#include "formula/datetime.h"
 #include "formula/numfmt.h"
 #include "formula/parser.h"
 #include "test_helpers.h"
@@ -255,4 +256,25 @@ TEST_CASE("key_diff seed 17901: a plus written against a number is part of it, a
     INFO(text);
     CHECK(formula::LooksLikeFormula(text));
   }
+}
+
+TEST_CASE("Typing: half-width katakana and other text with a full-width letter's first bytes stays text") {
+  // "\uff83\uff7d\uff84" (a Japanese name in half-width katakana) written into a cell ended the program: the date
+  // reader folds full-width letters and read the folded text again, and these have the same first bytes, are not
+  // folded, and went round without an end (found by yc_open_fuzz in the AddressSanitizer build)
+  yctest::Doc t;
+  for (const char* text : {"\357\276\203\357\275\275\357\276\204", "\357\275\245", "\357\275\237", "\357\275\261\357\274\221", "abc\357\274",
+                           "\357\275\261 2026/1/5", "\357\274\200"}) {
+    INFO(text);
+    t.Set("A1", text);
+    CHECK(t.V("A1").IsString());
+    CHECK(t.T("A1") == text);
+    double serial = 0;
+    CHECK_FALSE(formula::ParseDateText(text, &serial));
+  }
+  CHECK(t.Eval("DATEVALUE(\"\357\276\203\357\275\275\357\276\204\")") == "#VALUE!");
+  CHECK(t.Eval("TIMEVALUE(\"\357\275\261\357\274\231\357\274\232\357\274\223\357\274\220\")") == "#VALUE!");
+  // the full-width dates and times beside them are still read
+  CHECK(t.Eval("DATEVALUE(\"\357\274\222\357\274\220\357\274\222\357\274\226/1/5\")") == t.Eval("DATEVALUE(\"2026/1/5\")"));
+  CHECK(t.Eval("TIMEVALUE(\"\357\274\231\357\274\232\357\274\223\357\274\220\")") == t.Eval("TIMEVALUE(\"9:30\")"));
 }
