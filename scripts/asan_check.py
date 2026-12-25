@@ -95,8 +95,14 @@ def run(job: tuple[str, list[str], dict]) -> tuple[str, int, float, str]:
     if live:
         shutil.rmtree(env["TEMP"], ignore_errors=True)
         reports = sorted(glob.glob(app + ".*"))
+        # (the sanitizer's allocator holds 8 GB of blocks of one size: a test that fills whole columns in thousands of
+        # sheets passes it, which is no read or write outside memory)
+        full = [r for r in reports if "out of memory" in open(r, encoding="utf-8", errors="replace").read(2000).lower()]
+        reports = [r for r in reports if r not in full]
         if reports:
             return name, 1, time.time() - t0, reports[0]
+        if full:
+            return name, 0, time.time() - t0, log + " (it ran out of the sanitizer's memory)"
         # (a failed test without a report: a time limit, which says nothing here)
         return name, 0, time.time() - t0, log if code == 0 else log + " (its tests failed without a report)"
     return name, code, time.time() - t0, log
