@@ -10,8 +10,8 @@ in one hidden YCGrid, and the program's private bytes, handles, threads, GDI and
 time. What still goes up over the second half of the run is a leak: the first half lets caches and pools fill.
 
 A count (handles, threads, GDI, USER) fails when it grew by more than one every ten times; memory when it grew by more
-than --kb KB each time (the Undo list keeps what it is given, up to its limit: the operations undo what they do, so
-it stays as long as it was). Memory that looks kept is read again 70 s later: a closed window's buffers are given back
+than --kb KB each time and by 2 MB in all (less is the heap finding its size, which a short run takes for growth; the
+Undo list keeps what it is given, up to its limit: the operations undo what they do, so it stays as long as it was). Memory that looks kept is read again 70 s later: a closed window's buffers are given back
 after a minute, and what the Undo list drops is freed on another thread. Prints the growth of each, and exits 1 when
 one fails.
 """
@@ -167,13 +167,14 @@ class Run:
         growth = {k: (half[-1][k] - half[0][k]) / max(1, times) for k in half[0]}
         leaks = [k for k in ("handles", "threads", "GDI", "USER") if growth[k] > 0.1 and half[-1][k] - half[0][k] >= 3]
         later = ""
-        if growth["KB"] > self.a.kb:
+        kept = lambda: growth["KB"] > self.a.kb and growth["KB"] * times > 2048   # noqa: E731
+        if kept():
             time.sleep(70)
             self.inp("w:5")
             now = self.counts()["KB"]
             growth["KB"] = (now - half[0]["KB"]) / max(1, times)
             later = "  (read again after 70 s)"
-            if growth["KB"] > self.a.kb:
+            if kept():
                 leaks.append("KB")
         if leaks:
             self.bad.append(name)
