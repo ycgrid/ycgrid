@@ -22,6 +22,8 @@ For work on the YCGrid repository. Building an app on YCGrid is the skill's job
 - `scripts\build.cmd release /silent` (or `debug`) checks the versions in `third_party\deps.lock`, builds, runs the
   Catch2 tests (`build\<preset>\tests\yc_unit_tests.exe`, which takes a test name or `[tag]`) and stages
   `dist_release` / `dist_debug`. Don't call cmake or ninja yourself.
+- `scripts\build.cmd asan [/notest]` is the release build with AddressSanitizer, in `build\msvc-asan` and `dist_asan`: a read
+  or a write outside memory stops it with a report. `scripts\asan_check.py` runs the unit tests and the fuzzers in it.
 - `build_release.cmd` at the root is the same build for a double-click. `scripts\make_sln.cmd [/open]` makes a Visual
   Studio solution, `scripts\package.cmd [--with-python]` the release zip, `scripts\build_wheel.cmd` the wheel,
   `scripts\setup_runtime.cmd` installs the portable Python.
@@ -64,6 +66,8 @@ cd python
 | `formula_growth.py [--against EXE]` | every function that reads a list, filled down 3,000 and 12,000 rows: which take the square of the rows. A new function fails it until it says how it reads a list (`FORMULAS` or `VALUES`). `--against`: the same answers as an older program's |
 | `random_rounds.py run / report` | rounds of the random tools with fresh seeds, and whether they still find P0 / P1 |
 | `yc_doc_fuzz.exe` (`build\msvc-release\tests`) | the Document in-process: Undo / Redo exact, save and open equal. `--replay FILE --minimize` cuts a failing stream down, `--every-step`, `--verbose` |
+| `yc_open_fuzz.exe FILES...` (`build\msvc-release\tests`) | damaged copies of workbook files (`.ycg` with its checksums made right, `.xlsx`, `.csv`): an error or a workbook, never a crash, a hang or all the memory. `--seed S --only I` does one change again |
+| `asan_check.py [--only unit,doc_fuzz,open_fuzz,live]` | the unit tests, both fuzzers and a little everyday work in the AddressSanitizer build: after a change to how memory is held, and before a release |
 | `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |
 | `basics.py [--states ..] [--ops ..] [--only state:op] [--sequences N]` | every basic operation in every state: Undo and Redo exact, nothing left open |
 | `calc_fuzz.py`, `formula_fuzz.py`, `gaps_fuzz.py`, `request_fuzz.py` | recalculation against a full one; formulas and object-model members against answers worked out in Python; bad requests |

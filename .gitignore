@@ -10,6 +10,7 @@ imgui.ini
 /layout.json
 /dist_debug/
 /dist_release/
+/dist_asan/
 # made by scripts\make_sln.cmd: its projects live in build\vs2026
 /ycgrid.slnx
 # Visual Studio output next to the root solution
