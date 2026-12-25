@@ -122,6 +122,133 @@ std::string Esc(std::string_view s) {
   return o;
 }
 
+// A cell's text as the file holds it (ST_Xstring), as Excel writes it: a carriage return and the other control
+// characters, which XML turns into line feeds or can't carry, are _x000D_, and a text that already reads like one of
+// those (_x0041_) has its underscore written _x005F_. They were written as they are: a CR came back as a line feed or
+// not at all.
+std::string EscText(std::string_view s) {
+  const auto hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char ch = s[i];
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if (u < 0x20 && ch != '\t' && ch != '\n') {
+      static const char kHex[] = "0123456789ABCDEF";
+      o += "_x00";
+      o += kHex[u >> 4];
+      o += kHex[u & 15];
+      o += '_';
+      continue;
+    }
+    if (ch == '_' && i + 6 < s.size() && s[i + 1] == 'x' && hex(s[i + 2]) && hex(s[i + 3]) && hex(s[i + 4]) && hex(s[i + 5]) && s[i + 6] == '_') {
+      o += "_x005F_";  // (the underscore; what follows it is text)
+      continue;
+    }
+    switch (ch) {
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      default: o.push_back(ch);
+    }
+  }
+  return o;
+}
+
+// ... and as it reads: _xHHHH_ is the UTF-16 unit HHHH (two of them a character past U+FFFF), _x005F_ an underscore.
+// Excel writes a CR that way, so a text with Windows line ends showed line1_x000D_ in its cell
+std::string TextOf(const char* raw) {
+  std::string_view s = raw;
+  if (s.find("_x") == std::string_view::npos) return std::string(s);
+  const auto unit = [&](size_t i, uint32_t* v) {
+    if (i + 6 >= s.size() || s[i] != '_' || s[i + 1] != 'x' || s[i + 6] != '_') return false;
+    *v = 0;
+    for (size_t k = i + 2; k < i + 6; ++k) {
+      const char c = s[k];
+      if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+      *v = *v * 16 + static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+    }
+    return true;
+  };
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    uint32_t cp, low;
+    if (!unit(i, &cp)) {
+      o.push_back(s[i++]);
+      continue;
+    }
+    i += 7;
+    if (cp >= 0xD800 && cp <= 0xDBFF && unit(i, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+      cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+      i += 7;
+    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+      cp = 0xFFFD;  // half of a pair
+    }
+    if (cp < 0x80) {
+      o.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      o.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      o.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      o.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      o.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+  return o;
+}
+
+// Element names without their prefix, and the relationships' attributes as r:..., which is how the reader asks for
+// them. The Open XML SDK and what is built on it (ClosedXML) write <x:worksheet xmlns:x="...main"> and <x:c>: such a
+// workbook "had no sheets". The usual file has neither and is left as it is.
+void WithoutPrefixes(pugi::xml_document& doc) {
+  const pugi::xml_node root = doc.document_element();
+  if (!root) return;
+  const char* colon = std::strchr(root.name(), ':');
+  std::string main_prefix = colon ? std::string(root.name(), static_cast<size_t>(colon - root.name()) + 1) : std::string();
+  if (!main_prefix.empty()) {
+    // (only the workbook's own namespace: a theme is <a:theme> in every file, and is read by those names)
+    const std::string_view uri = root.attribute(("xmlns:" + main_prefix.substr(0, main_prefix.size() - 1)).c_str()).value();
+    if (uri.find("spreadsheetml") == std::string_view::npos || uri.find("/main") == std::string_view::npos) main_prefix.clear();
+  }
+  std::string rel_prefix;  // of the relationships namespace, when it isn't r
+  for (const auto& a : root.attributes()) {
+    const std::string_view name = a.name(), uri = a.value();
+    if (name.rfind("xmlns:", 0) == 0 && name != "xmlns:r" && uri.size() > 14 && uri.find("/relationships") == uri.size() - 14 &&
+        uri.find("officeDocument") != std::string_view::npos) {
+      rel_prefix = std::string(name.substr(6)) + ":";
+    }
+  }
+  if (main_prefix.empty() && rel_prefix.empty()) return;
+  std::vector<pugi::xml_node> todo{root};
+  while (!todo.empty()) {
+    pugi::xml_node n = todo.back();
+    todo.pop_back();
+    if (!main_prefix.empty() && std::strncmp(n.name(), main_prefix.c_str(), main_prefix.size()) == 0) {
+      const std::string bare = n.name() + main_prefix.size();
+      n.set_name(bare.c_str());
+    }
+    if (!rel_prefix.empty()) {
+      for (pugi::xml_attribute a : n.attributes()) {
+        if (std::strncmp(a.name(), rel_prefix.c_str(), rel_prefix.size()) == 0) {
+          const std::string as_r = std::string("r:") + (a.name() + rel_prefix.size());
+          a.set_name(as_r.c_str());
+        }
+      }
+    }
+    for (const pugi::xml_node c : n.children()) {
+      if (c.type() == pugi::node_element) todo.push_back(c);
+    }
+  }
+}
+
 std::string Num(double v) {
   char b[32];
   const auto r = std::to_chars(b, b + sizeof b, v);
@@ -669,7 +796,7 @@ model::RichText CellRich(const pugi::xml_node& n) {
   if (n.child("t")) return rt;
   uint32_t at = 0;
   for (const auto& r : n.children("r")) {
-    const std::string t = r.child("t").text().get();
+    const std::string t = TextOf(r.child("t").text().get());
     model::RichRun run;
     run.start = at;
     if (const auto pr = r.child("rPr")) {
@@ -699,9 +826,9 @@ model::RichText CellRich(const pugi::xml_node& n) {
 
 std::string CellText(const pugi::xml_node& n) {
   // <t> or rich text runs <r><t>, without phonetic runs
-  if (const auto t = n.child("t")) return t.text().get();
+  if (const auto t = n.child("t")) return TextOf(t.text().get());
   std::string s;
-  for (const auto& r : n.children("r")) s += r.child("t").text().get();
+  for (const auto& r : n.children("r")) s += TextOf(r.child("t").text().get());
   return s;
 }
 
@@ -889,7 +1016,11 @@ void CountSkippedParts(const std::unordered_map<std::string, const std::string*>
   for (const auto& [name, data] : files) {
     const bool xml = EndsWith(name, ".xml");
     pugi::xml_document d;
-    auto parsed = [&] { return d.load_buffer(data->data(), data->size()); };
+    auto parsed = [&] {
+      if (!d.load_buffer(data->data(), data->size())) return false;
+      WithoutPrefixes(d);
+      return true;
+    };
     if (xml && StartsWith(name, "xl/pivotTables/pivotTable")) {
       ++sk->pivot_tables;
     } else if (xml && StartsWith(name, "xl/tables/table")) {
@@ -1019,7 +1150,9 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   for (const auto& e : entries) files[e.name] = &e.data;
   auto load = [&](const std::string& name, pugi::xml_document* doc) {
     auto it = files.find(name);
-    return it != files.end() && doc->load_buffer(it->second->data(), it->second->size(), pugi::parse_default | pugi::parse_ws_pcdata_single);
+    if (it == files.end() || !doc->load_buffer(it->second->data(), it->second->size(), pugi::parse_default | pugi::parse_ws_pcdata_single)) return false;
+    WithoutPrefixes(*doc);
+    return true;
   };
   XlsxSkipped sk;
   CountSkippedParts(files, &sk);
@@ -1228,8 +1361,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       }
       return false;
     };
+    uint32_t after = 1;  // the row a <row> without its number is: the one after the last (the format lets it be left out)
     for (const auto& row : ws.child("sheetData").children("row")) {
-      const uint32_t rr = row.attribute("r").as_uint(0);
+      const auto number = row.attribute("r");
+      const uint32_t rr = number ? number.as_uint(0) : after;
+      if (rr != 0) after = rr + 1;
       if (rr != 0 && rr - 1 > kMaxRow) {
         for (const auto& c : row.children("c")) (void)c, ++past_last_row;
         continue;
@@ -1314,7 +1450,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           val = core::Value::String(CellText(cell.child("is")));
           rich = CellRich(cell.child("is"));
         } else if (t == "str") {
-          val = core::Value::String(v.text().get());
+          val = core::Value::String(TextOf(v.text().get()));
         } else if (t == "b") {
           val = core::Value::Bool(v.text().as_int() != 0);
         } else if (t == "e") {
@@ -1572,7 +1708,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
   const bool has_tables = std::any_of(wb.sheets.begin(), wb.sheets.end(), [](const auto& s) { return !s->tables->empty(); });
   auto t_elem = [](const std::string& s) {
     const bool keep = !s.empty() && (s.front() == ' ' || s.back() == ' ' || s.find('\n') != std::string::npos);
-    return std::string("<t") + (keep ? " xml:space=\"preserve\"" : "") + ">" + Esc(s) + "</t>";
+    return std::string("<t") + (keep ? " xml:space=\"preserve\"" : "") + ">" + EscText(s) + "</t>";
   };
   auto shared_xml = [&](const std::string& key, const std::function<std::string()>& xml) {
     ++sst_refs;
@@ -1728,7 +1864,7 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             // a cell of an Excel workbook holds 32,767 characters; YCGrid's holds more (Excel cuts a longer text a script
             // writes there, measured, and repairs a file that has one)
             const std::string_view text = core::Utf16First(v.str(), 32767);
-            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + Esc(std::string(text)) + "</v></c>";
+            if (!f.empty()) cell += " t=\"str\">" + f + "<v>" + EscText(text) + "</v></c>";
             else if (auto ri = sh.rich->find((uint64_t{r} << 16) | c); ri != sh.rich->end() && ri->second.text == text)
               cell += " t=\"s\"><v>" + std::to_string(shared_rich(ri->second, st)) + "</v></c>";
             else cell += " t=\"s\"><v>" + std::to_string(shared(std::string(text))) + "</v></c>";

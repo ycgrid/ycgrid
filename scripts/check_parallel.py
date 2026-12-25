@@ -130,6 +130,8 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
         exe = os.path.join(ROOT, "build", "msvc-release", "tests", f"yc_{name}.exe")
         if os.path.exists(exe):
             par.append((name, [exe, "--seed", "1", "--seconds", "90", "--out", tempfile.gettempdir()] + more, ROOT))
+    # workbooks as other programs write them (the hand-made ones: no package needed)
+    par.append(("xlsx_from_others", py + [os.path.join(ROOT, "scripts", "xlsx_from_others.py"), "--exe", EXE], ROOT))
     # what an operation leaves behind when it is done hundreds of times (memory, handles, threads)
     par.append(("leak_check", py + [os.path.join(ROOT, "scripts", "leak_check.py"), "--exe", EXE], ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
