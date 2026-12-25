@@ -3,6 +3,7 @@
 
 #include "core/utf8.h"
 #include "core/i18n.h"
+#include "core/parallel.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
 #include "engine/snapshot.h"
@@ -14,6 +15,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <functional>
 #include <cmath>
@@ -55,18 +57,48 @@ bool Inflate(std::string_view in, size_t size, std::string* out) {
   return rc == Z_STREAM_END && zs.total_out == size;
 }
 
+// A long part is deflated in pieces side by side, on the calculation's threads: each piece but the last ends on a byte
+// with a full flush and the last one ends the stream, so one after the other they are one deflate stream (as pigz
+// writes one). The 277 MB of a 300,000-row sheet took 2.8 s of a 7.6 s Save As on one thread.
 std::string Deflate(std::string_view in) {
-  z_stream zs{};
-  if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
-  std::string out(deflateBound(&zs, static_cast<uLong>(in.size())), '\0');
-  zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
-  zs.avail_in = static_cast<uInt>(in.size());
-  zs.next_out = reinterpret_cast<Bytef*>(out.data());
-  zs.avail_out = static_cast<uInt>(out.size());
-  const int rc = deflate(&zs, Z_FINISH);
-  out.resize(zs.total_out);
-  deflateEnd(&zs);
-  return rc == Z_STREAM_END ? out : std::string();
+  constexpr size_t kPiece = size_t{4} << 20;
+  const size_t n = std::max<size_t>(1, (in.size() + kPiece - 1) / kPiece);
+  std::vector<std::string> pieces(n);
+  std::atomic<bool> ok{true};
+  const auto one = [&](size_t i) {
+    const std::string_view piece = in.substr(i * kPiece, kPiece);
+    z_stream zs{};
+    if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+      ok = false;
+      return;
+    }
+    std::string& out = pieces[i];
+    out.resize(deflateBound(&zs, static_cast<uLong>(piece.size())) + 16);  // (and the flush's empty block)
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(piece.data()));
+    zs.avail_in = static_cast<uInt>(piece.size());
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const bool last = i + 1 == n;
+    const int rc = deflate(&zs, last ? Z_FINISH : Z_FULL_FLUSH);
+    if (last ? rc != Z_STREAM_END : (rc != Z_OK || zs.avail_in != 0)) ok = false;
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+  };
+  if (n == 1) {
+    one(0);
+  } else {
+    core::ParallelFor(n, 1, [&](size_t b, size_t e) {
+      for (size_t i = b; i < e; ++i) one(i);
+    });
+  }
+  if (!ok) return {};
+  if (n == 1) return std::move(pieces[0]);
+  size_t total = 0;
+  for (const std::string& p : pieces) total += p.size();
+  std::string out;
+  out.reserve(total);
+  for (const std::string& p : pieces) out += p;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -740,13 +772,17 @@ bool ReadZip(std::string_view b, std::vector<ZipEntry>* out, std::string* error)
   return true;
 }
 
-std::string WriteZip(const std::vector<ZipEntry>& entries) {
+std::string WriteZip(const std::vector<ZipEntry>& entries, uint64_t most) {
   std::string out, dir;
   for (const auto& e : entries) {
+    // a length and a place in the file are 32 bits each (no zip64, which Excel's own files don't use either): a part or
+    // a file past them would be written with what is left of its numbers, and nothing could open it
+    if (e.data.size() >= most) return {};
     const uint32_t crc = static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(e.data.data()), static_cast<uInt>(e.data.size())));
     std::string comp = Deflate(e.data);
     const bool stored = comp.empty() || comp.size() >= e.data.size();
     const std::string& body = stored ? e.data : comp;
+    if (uint64_t{out.size()} + body.size() + e.name.size() + 30 >= most) return {};
     const uint32_t off = static_cast<uint32_t>(out.size());
     // local header (UTF-8 names, 1980-01-01 00:00)
     P32(&out, 0x04034b50);
@@ -781,6 +817,7 @@ std::string WriteZip(const std::vector<ZipEntry>& entries) {
     P32(&dir, off);
     dir += e.name;
   }
+  if (uint64_t{out.size()} + dir.size() + 22 >= most || entries.size() > 0xFFFF) return {};
   const uint32_t cd = static_cast<uint32_t>(out.size());
   out += dir;
   P32(&out, 0x06054b50);
@@ -1161,6 +1198,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     struct Shared {
       std::string text;
       uint32_t r, c;
+      std::shared_ptr<formula::ParseResult> parsed;  // of text at (r, c), once a cell that shares it is met
     };
     std::map<int, Shared> shared;
     // dynamic arrays (cm="1" on an array formula): their other cells are the spilled values, not typed ones (typed
@@ -1231,9 +1269,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
             if (!text.empty()) {
               shared[id] = Shared{text, cr, cc};
             } else if (auto it = shared.find(id); it != shared.end()) {
-              // the master's formula moved to this cell
-              const auto pr = formula::Parse(it->second.text, core::CellPos{it->second.r, it->second.c}, &doc);
-              text = pr.ok ? formula::ToA1(pr.root, core::CellPos{cr, cc}, &doc) : std::string();
+              // the master's formula moved to this cell (read once: a column Excel filled down is one master and
+              // 300,000 cells that share it)
+              Shared& m = it->second;
+              if (!m.parsed) m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+              text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
             }
           }
           if (!text.empty()) {
@@ -1817,6 +1857,10 @@ bool ExportXlsx(const model::Workbook& wb, const std::wstring& path, std::string
     }
   }
   const std::string bytes = ExportXlsxBytes(wb);
+  if (bytes.empty()) {  // (WriteZip: past 4 GB)
+    if (error) *error = TR("The workbook is too large for an .xlsx file, which holds 4 GB: save it as .ycg, or copy fewer sheets.");
+    return false;
+  }
   return WriteFileAtomic(path, bytes, error);
 }
 

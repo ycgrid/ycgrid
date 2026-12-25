@@ -554,3 +554,29 @@ TEST_CASE("xlsx: a copy of a sheet with a few cells far apart is written at once
   CHECK(d.wb().sheets[0]->used.r1 == 1048575);
   CHECK(d.wb().sheets[0]->used.c1 == 16383);
 }
+
+TEST_CASE("xlsx: a long part is deflated in pieces that read back as one, and a part past the zip's 4 GB is refused") {
+  // 9.5 MB of text that doesn't repeat itself much: three pieces of 4 MB, deflated side by side
+  std::string big;
+  big.reserve(10 << 20);
+  uint64_t x = 88172645463325252ull;
+  while (big.size() < 9'500'000) {
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    big += "<c r=\"A" + std::to_string(x % 1048576) + "\"><v>" + std::to_string(static_cast<double>(x % 100000) / 7) + "</v></c>";
+  }
+  const std::vector<io::ZipEntry> in = {{"xl/worksheets/sheet1.xml", big}, {"small.xml", "<a/>"}, {"edge", std::string(size_t{4} << 20, 'e')}};
+  const std::string zip = io::WriteZip(in);
+  REQUIRE_FALSE(zip.empty());
+  CHECK(zip.size() < big.size() / 2);
+  std::vector<io::ZipEntry> out;
+  std::string err;
+  REQUIRE(io::ReadZip(zip, &out, &err));
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].data == big);
+  CHECK(out[1].data == "<a/>");
+  CHECK(out[2].data == in[2].data);
+  // (the limit is 4 GB; the test gives a smaller one)
+  CHECK(io::WriteZip(in, 1'000'000).empty());
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}, {"b", std::string(5000, 'b')}}, 5001).size() > 0);  // each deflates to a few bytes
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}}, 5000).empty());
+}
