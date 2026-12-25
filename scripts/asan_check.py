@@ -2,7 +2,7 @@
 r"""The memory checks: the unit tests and the fuzzers in the AddressSanitizer build, side by side.
 
     scripts\build.cmd asan /notest
-    <YCGrid>\runtime\python\python.exe -E -s scripts\asan_check.py [--jobs N] [--seconds S] [--seed N] [--only unit,doc_fuzz,open_fuzz,live]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\asan_check.py [--jobs N] [--seconds S] [--seed N] [--only unit,doc_fuzz,open_fuzz,input_fuzz,live]
         [--live python:test_core,common_use]
 
 A read or a write outside a block of memory, or of memory already freed, goes unnoticed in the release build until the
@@ -11,6 +11,7 @@ the first one and says where the memory was allocated, freed and used. This runs
   unit       every Catch2 test, in shards
   doc_fuzz   every stream that failed once (tests/fuzz/corpus), then fresh ones for --seconds
   open_fuzz  damaged copies of the example workbooks and of tests/compat, as .ycg, .xlsx and .csv, for --seconds
+  input_fuzz any text typed into a cell, given to the text functions, as a number format, as a line of a file
   live       the Python tests, basics.py and common_use.py (check_parallel.py --quick's jobs) against dist_asan\ycgrid.exe:
              the UI and the bridge. Not in the default set: an hour. --live takes the jobs' names (prefixes)
 Each job's output is in %TEMP%\yc_asan_<job>.txt. A report is printed with its frames in YCGrid's own code; a test that
@@ -41,7 +42,7 @@ def jobs(seconds: int, seed: int, only: set[str], live: str) -> list[tuple[str, 
     out: list[tuple[str, list[str], dict]] = []
     tmp = tempfile.gettempdir()
     corpus = os.path.join(ROOT, "tests", "fuzz", "corpus")
-    unit, doc, opn = (os.path.join(BUILD, n) for n in ("yc_unit_tests.exe", "yc_doc_fuzz.exe", "yc_open_fuzz.exe"))
+    unit, doc, opn, inp = (os.path.join(BUILD, n) for n in ("yc_unit_tests.exe", "yc_doc_fuzz.exe", "yc_open_fuzz.exe", "yc_input_fuzz.exe"))
     if "unit" in only:
         for i in range(UNIT_SHARDS):
             out.append((f"unit_{i}", [unit, "--order", "decl", "--shard-count", str(UNIT_SHARDS), "--shard-index", str(i)], {}))
@@ -53,6 +54,9 @@ def jobs(seconds: int, seed: int, only: set[str], live: str) -> list[tuple[str, 
         for k in range(4):
             out.append((f"open_fuzz_{k}", [opn, "--seed", str(seed + k), "--seconds", str(seconds), "--out", tmp, os.path.join(ROOT, "tests", "compat"),
                                            os.path.join(ROOT, "examples")], {}))
+    if "input_fuzz" in only:
+        for k in range(4):
+            out.append((f"input_fuzz_{k}", [inp, "--seed", str(seed + k), "--seconds", str(seconds), "--out", tmp], {}))
     if "live" in only:
         import check_parallel as cp
 
@@ -135,7 +139,7 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) // 2))
     ap.add_argument("--seconds", type=int, default=120, help="of fresh fuzzing a job")
     ap.add_argument("--seed", type=int, default=int(time.time()) % 1_000_000_000, help="of the fresh rounds (printed, so a finding is run again)")
-    ap.add_argument("--only", default="unit,doc_fuzz,open_fuzz", help="unit, doc_fuzz, open_fuzz, live")
+    ap.add_argument("--only", default="unit,doc_fuzz,open_fuzz,input_fuzz", help="unit, doc_fuzz, open_fuzz, input_fuzz, live")
     ap.add_argument("--live", default="", help="the live jobs to run, by the start of their names (check_parallel.py --list)")
     a = ap.parse_args()
     if not os.path.exists(os.path.join(BUILD, "yc_unit_tests.exe")):

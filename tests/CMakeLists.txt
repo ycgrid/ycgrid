@@ -157,3 +157,11 @@ target_link_libraries(yc_open_fuzz PRIVATE yc_engine yc_io yc_ui)
 yc_target_defaults(yc_open_fuzz)
 target_link_options(yc_open_fuzz PRIVATE /INCREMENTAL:NO)
 yc_asan_runtime(yc_open_fuzz)
+
+# any text, in-process: typed into a cell, given to the functions that read text, as a number format, as a line of a
+# file (tests/fuzz/input_fuzz.cpp)
+add_executable(yc_input_fuzz fuzz/input_fuzz.cpp)
+target_link_libraries(yc_input_fuzz PRIVATE yc_engine yc_io yc_ui)
+yc_target_defaults(yc_input_fuzz)
+target_link_options(yc_input_fuzz PRIVATE /INCREMENTAL:NO)
+yc_asan_runtime(yc_input_fuzz)
