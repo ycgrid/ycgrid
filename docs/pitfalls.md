@@ -88,6 +88,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 
 - A reader never trusts a size or offset from the file: cap allocations, do offsets in 64 bits, check products for
   overflow, and turn every failure into a message (`OpenWorkbook`'s `try`).
+- Nor a number that names something: an enumerator or an id is kept only when it is one (`Checked` in `ycg.cpp`), and a
+  list ends at its first failed read, whatever its count says. `yc_open_fuzz` tries them.
 - `.ycg`: a map's entry count includes every key written, always; a stored value keeps its meaning forever.
 - An importer writes with `kSrcFile`: values and formulas come back as saved, no format inference, no table growth, and
   text that looks like a formula in a CSV stays text.
@@ -139,6 +141,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 
 - Evaluate the widget first, then build the lambda: arguments have no set order. `cond ? *list : vector{}` copies.
 - A `string_view` never outlives its string; a view is never made from a temporary.
+- A loop over a container calls nothing that adds to it (walk a copy), and a function that reads its text again after
+  rewriting it does so only when the text changed. `scripts\asan_check.py` and `yc_input_fuzz` find both.
 - Read JSON from outside with `find` / `value`, never `operator[]`. `near` and `far` are macros.
 
 ## Tests

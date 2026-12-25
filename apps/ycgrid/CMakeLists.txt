@@ -81,12 +81,18 @@ target_include_directories(ycgrid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 find_package(pugixml CONFIG REQUIRED)
 target_link_libraries(ycgrid PRIVATE yc_ui winspool winhttp imm32 dbghelp pugixml::pugixml)
 
-# after building, lay out folders you can run directly: Debug -> dist_debug, other configurations -> dist_release (cmake/YcStageDist.cmake)
+# after building, lay out folders you can run directly: Debug -> dist_debug, the AddressSanitizer build -> dist_asan,
+# other configurations -> dist_release (cmake/YcStageDist.cmake)
 option(YC_STAGE_DIST "Lay out dist_debug / dist_release after building" ON)
+set(_yc_dist "$<IF:$<CONFIG:Debug>,dist_debug,dist_release>")
+if(YC_ASAN)
+  set(_yc_dist "dist_asan")
+endif()
+yc_asan_runtime(ycgrid)
 if(YC_STAGE_DIST)
   add_custom_command(TARGET ycgrid POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR}
-            "-DDEST=${PROJECT_SOURCE_DIR}/$<IF:$<CONFIG:Debug>,dist_debug,dist_release>"
+            "-DDEST=${PROJECT_SOURCE_DIR}/${_yc_dist}"
             "-DEXE=$<TARGET_FILE:ycgrid>" "-DPDB=$<TARGET_PDB_FILE:ycgrid>"
             -P ${PROJECT_SOURCE_DIR}/cmake/YcStageDist.cmake
     COMMENT "Staging dist (double-click ycgrid.exe to use it)"
@@ -94,10 +100,16 @@ if(YC_STAGE_DIST)
   # runs on every build (dist is updated even when only Python, the demo or the skill changed and ycgrid.exe wasn't relinked)
   add_custom_target(yc_dist ALL
     COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR}
-            "-DDEST=${PROJECT_SOURCE_DIR}/$<IF:$<CONFIG:Debug>,dist_debug,dist_release>"
+            "-DDEST=${PROJECT_SOURCE_DIR}/${_yc_dist}"
             "-DEXE=$<TARGET_FILE:ycgrid>" "-DPDB=$<TARGET_PDB_FILE:ycgrid>"
             -P ${PROJECT_SOURCE_DIR}/cmake/YcStageDist.cmake
     DEPENDS ycgrid
     COMMENT "Staging dist"
     VERBATIM)
+  if(MSVC AND YC_ASAN)
+    get_filename_component(_cl_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_custom_command(TARGET yc_dist POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_cl_dir}/clang_rt.asan_dynamic-x86_64.dll" "${PROJECT_SOURCE_DIR}/${_yc_dist}"
+      VERBATIM)
+  endif()
 endif()

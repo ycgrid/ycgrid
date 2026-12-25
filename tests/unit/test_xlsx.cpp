@@ -9,6 +9,7 @@
 #include "core/i18n.h"
 
 #include <algorithm>
+#include <chrono>
 
 using yc::core::Rect;
 namespace io = yc::io;
@@ -517,4 +518,92 @@ TEST_CASE("xlsx: formulas that name a table's columns keep their values in a cop
   CHECK(tb.name == "Trades");
   CHECK(tb.range == Rect{0, 0, 1, 2});
   CHECK(tb.style == "TableStyleLight9");
+}
+
+TEST_CASE("xlsx: a copy of a sheet with a few cells far apart is written at once, each cell in its place") {
+  // a value in XFD1 and one in the sheet's last row: every cell between them was asked for, a minute for two cells
+  // (found by yc_open_fuzz, whose changed files have cells anywhere)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "start");
+  t.d.SetInput(sh, 0, 16383, "7");                 // XFD1
+  t.d.SetInput(sh, 1048575, 0, "last");            // A1048576
+  t.d.SetInput(sh, 1048575, 16383, "=XFD1*2");     // XFD1048576
+  t.d.SetInput(sh, 70000, 300, "=A1&\"!\"");
+  t.d.SetInput(sh, 300, 17, "2.5");
+  t.d.ModifyStyle(sh, Rect::Cell(900000, 9000), [](yc::model::Style& s) { s.bold = true; });  // a format alone
+  t.d.Recalc();
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < yctest::TimeLimit(3.0));
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).str() == "start");
+  CHECK(d.GetValue(a, 0, 16383).AsDouble() == 7);
+  CHECK(d.GetValue(a, 1048575, 0).str() == "last");
+  CHECK(d.GetFormulaA1(a, 1048575, 16383) == "=XFD1*2");
+  CHECK(d.GetValue(a, 1048575, 16383).AsDouble() == 14);
+  CHECK(d.GetFormulaA1(a, 70000, 300) == "=A1&\"!\"");
+  CHECK(d.GetValue(a, 70000, 300).str() == "start!");
+  CHECK(d.GetValue(a, 300, 17).AsDouble() == 2.5);
+  CHECK(d.wb().styles->Get(d.wb().sheets[0]->GetStyle(900000, 9000)).bold);
+  CHECK(d.wb().sheets[0]->used.r1 == 1048575);
+  CHECK(d.wb().sheets[0]->used.c1 == 16383);
+}
+
+TEST_CASE("xlsx: a long part is deflated in pieces that read back as one, and a part past the zip's 4 GB is refused") {
+  // 9.5 MB of text that doesn't repeat itself much: three pieces of 4 MB, deflated side by side
+  std::string big;
+  big.reserve(10 << 20);
+  uint64_t x = 88172645463325252ull;
+  while (big.size() < 9'500'000) {
+    x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+    big += "<c r=\"A" + std::to_string(x % 1048576) + "\"><v>" + std::to_string(static_cast<double>(x % 100000) / 7) + "</v></c>";
+  }
+  const std::vector<io::ZipEntry> in = {{"xl/worksheets/sheet1.xml", big}, {"small.xml", "<a/>"}, {"edge", std::string(size_t{4} << 20, 'e')}};
+  const std::string zip = io::WriteZip(in);
+  REQUIRE_FALSE(zip.empty());
+  CHECK(zip.size() < big.size() / 2);
+  std::vector<io::ZipEntry> out;
+  std::string err;
+  REQUIRE(io::ReadZip(zip, &out, &err));
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].data == big);
+  CHECK(out[1].data == "<a/>");
+  CHECK(out[2].data == in[2].data);
+  // (the limit is 4 GB; the test gives a smaller one)
+  CHECK(io::WriteZip(in, 1'000'000).empty());
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}, {"b", std::string(5000, 'b')}}, 5001).size() > 0);  // each deflates to a few bytes
+  CHECK(io::WriteZip({{"a", std::string(5000, 'a')}}, 5000).empty());
+}
+
+TEST_CASE("xlsx: a cell past row 1,048,576 is left out, and the person is told how many were") {
+  // no .xlsx has one (Excel refuses the file); a damaged one's came in, and a sheet two thousand million rows tall
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B2", "x");
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  REQUIRE(io::ReadZip(io::ExportXlsxBytes(t.d.wb()), &parts, &err));
+  for (io::ZipEntry& e : parts) {
+    if (e.name != "xl/worksheets/sheet1.xml") continue;
+    const size_t at = e.data.find("</sheetData>");
+    REQUIRE(at != std::string::npos);
+    e.data.insert(at, "<row r=\"1048577\"><c r=\"A1048577\"><v>5</v></c><c r=\"B1048577\"><v>6</v></c></row>"
+                      "<row r=\"7\"><c r=\"C2000000000\"><v>7</v></c><c r=\"D7\"><v>8</v></c></row>");
+  }
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(io::WriteZip(parts), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 1);
+  CHECK(d.GetValue(a, 6, 3).AsDouble() == 8);
+  CHECK(d.wb().sheets[0]->used.r1 == 6);
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].rfind("3", 0) == 0);  // (three cells)
 }

@@ -44,6 +44,7 @@ struct ZipEntry {
   std::string name, data;
 };
 bool ReadZip(std::string_view bytes, std::vector<ZipEntry>* out, std::string* error);
-std::string WriteZip(const std::vector<ZipEntry>& entries);
+// "" when a part or the file would pass `most` bytes: its lengths are 32 bits (the tests give a smaller limit)
+std::string WriteZip(const std::vector<ZipEntry>& entries, uint64_t most = 0xFFFFFFFFull);
 
 }  // namespace yc::io

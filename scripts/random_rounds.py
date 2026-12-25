@@ -34,18 +34,19 @@ REXE = os.path.join(ROOT, "dist_release", "ycgrid.exe")
 DPY = os.path.join(ROOT, "dist_debug", "runtime", "python", "python.exe")
 DEXE = os.path.join(ROOT, "dist_debug", "ycgrid.exe")
 DOC_FUZZ = os.path.join(ROOT, "build", "msvc-release", "tests", "yc_doc_fuzz.exe")
+FUZZ_DIR = os.path.dirname(DOC_FUZZ)  # of yc_open_fuzz and yc_input_fuzz
 FIELDS = ["time", "tool", "seed", "seconds", "scenarios", "result", "severity", "triaged", "note"]
 SEVERITIES = ("P0", "P1", "P2", "ignored", "tool")
 STOP_HOURS = 10.0
 STOP_SCENARIOS = 500
 SCENARIOS = 25  # of common_use a round
-TOOLS = "common_use,doc_fuzz,chaos,basics,calc_fuzz,common_use,formula_fuzz,gaps_fuzz,request_fuzz"
+TOOLS = "common_use,doc_fuzz,chaos,basics,calc_fuzz,common_use,formula_fuzz,gaps_fuzz,request_fuzz,open_fuzz,input_fuzz"
 
 
 def use_snapshot() -> None:
     """Copy the builds the rounds run (dist_release, dist_debug, yc_doc_fuzz) aside and run those: a build started
     meanwhile (a fix) restages dist_* under the running rounds. The copy is refreshed when a build is newer."""
-    global RPY, REXE, DPY, DEXE, DOC_FUZZ
+    global RPY, REXE, DPY, DEXE, DOC_FUZZ, FUZZ_DIR
     base = os.path.join(tempfile.gettempdir(), "yc_rounds_dist")
     for name in ("dist_release", "dist_debug"):
         src, dst = os.path.join(ROOT, name), os.path.join(base, name)
@@ -56,6 +57,10 @@ def use_snapshot() -> None:
             shutil.copytree(src, dst)
     os.makedirs(os.path.join(base, "fuzz"), exist_ok=True)
     shutil.copy2(DOC_FUZZ, os.path.join(base, "fuzz", "yc_doc_fuzz.exe"))
+    for name in ("yc_open_fuzz.exe", "yc_input_fuzz.exe"):
+        if os.path.exists(os.path.join(FUZZ_DIR, name)):
+            shutil.copy2(os.path.join(FUZZ_DIR, name), os.path.join(base, "fuzz", name))
+    FUZZ_DIR = os.path.join(base, "fuzz")
     RPY = os.path.join(base, "dist_release", "runtime", "python", "python.exe")
     REXE = os.path.join(base, "dist_release", "ycgrid.exe")
     DPY = os.path.join(base, "dist_debug", "runtime", "python", "python.exe")
@@ -137,6 +142,11 @@ def plan(rounds: int, tools: list[str]) -> list[tuple[str, str, int, list[str]]]
             cmd = [RPY, "-E", "-s", S("gaps_fuzz.py"), "--exe", REXE, "--seed", str(seed * 1000), "--rounds", "600", "--lang", lang]
         elif tool == "request_fuzz":
             cmd = [RPY, "-E", "-s", S("request_fuzz.py"), "--exe", REXE, "--seed", str(seed * 100), "--rounds", "12"]
+        elif tool == "open_fuzz":   # damaged copies of the example workbooks and of tests/compat, a minute of them
+            cmd = [os.path.join(FUZZ_DIR, "yc_open_fuzz.exe"), "--seed", str(seed), "--seconds", "60", "--out", tempfile.gettempdir(),
+                   os.path.join(ROOT, "tests", "compat"), os.path.join(ROOT, "examples")]
+        elif tool == "input_fuzz":  # any text typed, in formulas, as formats and as lines of files
+            cmd = [os.path.join(FUZZ_DIR, "yc_input_fuzz.exe"), "--seed", str(seed), "--seconds", "60", "--out", tempfile.gettempdir()]
         else:
             cmd = [RPY, "-E", "-s", S("formula_fuzz.py"), "--seed", str(seed), "--n", "20000", "--eval", "--exe", REXE]
         out.append((f"{tool}_{seed}", tool, seed, cmd))

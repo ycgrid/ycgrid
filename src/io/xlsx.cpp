@@ -3,6 +3,7 @@
 
 #include "core/utf8.h"
 #include "core/i18n.h"
+#include "core/parallel.h"
 #include "engine/document.h"
 #include "engine/navigate.h"
 #include "engine/snapshot.h"
@@ -14,6 +15,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <functional>
 #include <cmath>
@@ -55,18 +57,48 @@ bool Inflate(std::string_view in, size_t size, std::string* out) {
   return rc == Z_STREAM_END && zs.total_out == size;
 }
 
+// A long part is deflated in pieces side by side, on the calculation's threads: each piece but the last ends on a byte
+// with a full flush and the last one ends the stream, so one after the other they are one deflate stream (as pigz
+// writes one). The 277 MB of a 300,000-row sheet took 2.8 s of a 7.6 s Save As on one thread.
 std::string Deflate(std::string_view in) {
-  z_stream zs{};
-  if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
-  std::string out(deflateBound(&zs, static_cast<uLong>(in.size())), '\0');
-  zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
-  zs.avail_in = static_cast<uInt>(in.size());
-  zs.next_out = reinterpret_cast<Bytef*>(out.data());
-  zs.avail_out = static_cast<uInt>(out.size());
-  const int rc = deflate(&zs, Z_FINISH);
-  out.resize(zs.total_out);
-  deflateEnd(&zs);
-  return rc == Z_STREAM_END ? out : std::string();
+  constexpr size_t kPiece = size_t{4} << 20;
+  const size_t n = std::max<size_t>(1, (in.size() + kPiece - 1) / kPiece);
+  std::vector<std::string> pieces(n);
+  std::atomic<bool> ok{true};
+  const auto one = [&](size_t i) {
+    const std::string_view piece = in.substr(i * kPiece, kPiece);
+    z_stream zs{};
+    if (deflateInit2(&zs, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+      ok = false;
+      return;
+    }
+    std::string& out = pieces[i];
+    out.resize(deflateBound(&zs, static_cast<uLong>(piece.size())) + 16);  // (and the flush's empty block)
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(piece.data()));
+    zs.avail_in = static_cast<uInt>(piece.size());
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const bool last = i + 1 == n;
+    const int rc = deflate(&zs, last ? Z_FINISH : Z_FULL_FLUSH);
+    if (last ? rc != Z_STREAM_END : (rc != Z_OK || zs.avail_in != 0)) ok = false;
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+  };
+  if (n == 1) {
+    one(0);
+  } else {
+    core::ParallelFor(n, 1, [&](size_t b, size_t e) {
+      for (size_t i = b; i < e; ++i) one(i);
+    });
+  }
+  if (!ok) return {};
+  if (n == 1) return std::move(pieces[0]);
+  size_t total = 0;
+  for (const std::string& p : pieces) total += p.size();
+  std::string out;
+  out.reserve(total);
+  for (const std::string& p : pieces) out += p;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -740,13 +772,17 @@ bool ReadZip(std::string_view b, std::vector<ZipEntry>* out, std::string* error)
   return true;
 }
 
-std::string WriteZip(const std::vector<ZipEntry>& entries) {
+std::string WriteZip(const std::vector<ZipEntry>& entries, uint64_t most) {
   std::string out, dir;
   for (const auto& e : entries) {
+    // a length and a place in the file are 32 bits each (no zip64, which Excel's own files don't use either): a part or
+    // a file past them would be written with what is left of its numbers, and nothing could open it
+    if (e.data.size() >= most) return {};
     const uint32_t crc = static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(e.data.data()), static_cast<uInt>(e.data.size())));
     std::string comp = Deflate(e.data);
     const bool stored = comp.empty() || comp.size() >= e.data.size();
     const std::string& body = stored ? e.data : comp;
+    if (uint64_t{out.size()} + body.size() + e.name.size() + 30 >= most) return {};
     const uint32_t off = static_cast<uint32_t>(out.size());
     // local header (UTF-8 names, 1980-01-01 00:00)
     P32(&out, 0x04034b50);
@@ -781,6 +817,7 @@ std::string WriteZip(const std::vector<ZipEntry>& entries) {
     P32(&dir, off);
     dir += e.name;
   }
+  if (uint64_t{out.size()} + dir.size() + 22 >= most || entries.size() > 0xFFFF) return {};
   const uint32_t cd = static_cast<uint32_t>(out.size());
   out += dir;
   P32(&out, 0x06054b50);
@@ -1123,8 +1160,9 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     std::string err;
     if (!doc.DefineName(def, &err) && warnings) warnings->push_back(TR("Skipped the name ") + name + ": " + err);
   }
-  const uint32_t kMaxRow = core::kMaxRows - 1, kMaxCol = core::kMaxCols - 1;
-  size_t formula_errors = 0;
+  // (an .xlsx file holds 1,048,576 rows: a cell a damaged one puts past them is left out, as a column past XFD is)
+  const uint32_t kMaxRow = core::kDefaultRows - 1, kMaxCol = core::kMaxCols - 1;
+  size_t formula_errors = 0, past_last_row = 0;
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
     if (sr.path.empty() || !load(sr.path, &sx)) {
@@ -1160,6 +1198,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     struct Shared {
       std::string text;
       uint32_t r, c;
+      std::shared_ptr<formula::ParseResult> parsed;  // of text at (r, c), once a cell that shares it is met
     };
     std::map<int, Shared> shared;
     // dynamic arrays (cm="1" on an array formula): their other cells are the spilled values, not typed ones (typed
@@ -1191,7 +1230,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     };
     for (const auto& row : ws.child("sheetData").children("row")) {
       const uint32_t rr = row.attribute("r").as_uint(0);
-      if (rr == 0 || rr - 1 > kMaxRow) continue;
+      if (rr != 0 && rr - 1 > kMaxRow) {
+        for (const auto& c : row.children("c")) (void)c, ++past_last_row;
+        continue;
+      }
+      if (rr == 0) continue;
       const uint32_t r = rr - 1;
       if (row.attribute("customHeight").as_bool() || row.attribute("ht")) {
         if (row.attribute("ht")) msh->rows.mut().Set(r, static_cast<int32_t>(std::lround(row.attribute("ht").as_double() * 96.0 / 72.0)));
@@ -1208,7 +1251,8 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           if (!ParseRef(ref.value(), &cr, &cc)) continue;
         }
         next_c = cc + 1;
-        if (cc > kMaxCol) continue;
+        if (cc <= kMaxCol && cr > kMaxRow) ++past_last_row;
+        if (cc > kMaxCol || cr > kMaxRow) continue;
         const std::string t = cell.attribute("t").as_string("n");
         const size_t si = cell.attribute("s").as_uint(0);
         if (si > 0 && si < st.xfs.size()) {
@@ -1230,9 +1274,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
             if (!text.empty()) {
               shared[id] = Shared{text, cr, cc};
             } else if (auto it = shared.find(id); it != shared.end()) {
-              // the master's formula moved to this cell
-              const auto pr = formula::Parse(it->second.text, core::CellPos{it->second.r, it->second.c}, &doc);
-              text = pr.ok ? formula::ToA1(pr.root, core::CellPos{cr, cc}, &doc) : std::string();
+              // the master's formula moved to this cell (read once: a column Excel filled down is one master and
+              // 300,000 cells that share it)
+              Shared& m = it->second;
+              if (!m.parsed) m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+              text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
             }
           }
           if (!text.empty()) {
@@ -1325,6 +1371,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
+  if (past_last_row && warnings) warnings->push_back(std::to_string(past_last_row) + TR(" cells past row 1,048,576, where an .xlsx file ends, were left out"));
   doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
   doc.ClearUndo();
@@ -1610,10 +1657,35 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     std::string rows;
     uint32_t last_row = std::max<uint32_t>(sh.has_used ? used.r1 : 0, row_sizes.empty() ? 0 : static_cast<uint32_t>(std::min<int64_t>(row_sizes.rbegin()->first, core::kMaxRows - 1)));
     if (!sh.row_styles->empty()) last_row = std::max(last_row, std::min(sh.row_styles->rbegin()->first, core::kMaxRows - 1));
+    // an .xlsx file ends at row 1,048,576 (ExportXlsx refuses a sheet with cells past it): a height or a format of a
+    // row further down stays in the .ycg, and the rows up to it aren't walked (two thousand million of them)
+    last_row = std::min(last_row, core::kDefaultRows - 1);
+    // the tiles of columns that hold anything, by band of rows: a row's cells are looked for only there. Every cell
+    // between a value in XFD1 and one in the sheet's last row was asked for, a minute of questions for two cells
+    std::vector<uint32_t> held;
+    uint32_t band = UINT32_MAX;
+    const auto tiles_of = [&](uint32_t rt) {
+      held.clear();
+      if (!sh.has_used) return;
+      const uint32_t ct0 = used.c0 / model::kTileCols, ct1 = std::min<uint32_t>(used.c1 / model::kTileCols, model::kPageTiles - 1);
+      sh.values.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::ValueTile&) { held.push_back(ct); });
+      sh.meta.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::MetaTile&) { held.push_back(ct); });
+      std::sort(held.begin(), held.end());
+      held.erase(std::unique(held.begin(), held.end()), held.end());
+    };
     for (uint32_t r = 0; r <= last_row && (sh.has_used || !row_sizes.empty() || !sh.row_styles->empty()); ++r) {
       std::string cells;
+      if (r / model::kTileRows != band) tiles_of(band = r / model::kTileRows);
       if (sh.has_used && r >= used.r0 && r <= used.r1) {
+        size_t at = 0;  // of held: the tile the column is in, or the next one
         for (uint32_t c = used.c0; c <= used.c1; ++c) {
+          const uint32_t ct = c / model::kTileCols;
+          while (at < held.size() && held[at] < ct) ++at;
+          if (at == held.size()) break;
+          if (held[at] != ct) {
+            c = held[at] * model::kTileCols - 1;  // (the loop goes on at that tile's first column)
+            continue;
+          }
           const core::Value v = sh.GetValue(r, c);
           const uint32_t fid = sh.GetFormula(r, c);
           const uint32_t style_id = sh.GetStyle(r, c);
@@ -1791,6 +1863,10 @@ bool ExportXlsx(const model::Workbook& wb, const std::wstring& path, std::string
     }
   }
   const std::string bytes = ExportXlsxBytes(wb);
+  if (bytes.empty()) {  // (WriteZip: past 4 GB)
+    if (error) *error = TR("The workbook is too large for an .xlsx file, which holds 4 GB: save it as .ycg, or copy fewer sheets.");
+    return false;
+  }
   return WriteFileAtomic(path, bytes, error);
 }
 

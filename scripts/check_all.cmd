@@ -44,6 +44,8 @@ if not "!errorlevel!"=="0" set "FAILED=!FAILED! model-fields"
 if not "!errorlevel!"=="0" set "FAILED=!FAILED! excel-parity"
 "%PY%" -E -s "%ROOT%\scripts\check_lessons.py"
 if not "!errorlevel!"=="0" set "FAILED=!FAILED! lessons"
+"%PY%" -E -s "%ROOT%\scripts\measure_excel_functions.py" --check
+if not "!errorlevel!"=="0" set "FAILED=!FAILED! function-values"
 if "%QUICK%"=="1" goto :quick_tests
 
 echo [check] 4/6 in parallel: Python tests, feature_check, ui_sweep, calc_fuzz, formula_fuzz, then trader_session

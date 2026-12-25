@@ -125,6 +125,11 @@ def jobs(quick: bool) -> tuple[list[tuple[str, list[str], str]], list[tuple[str,
         # ... and those found with the calculation settings of --gaps
         par.append(("doc_fuzz_gaps", [doc_fuzz, "--gaps", "--xlsx", "--corpus", os.path.join(ROOT, "tests", "fuzz", "corpus", "gaps"),
                                       "--seed", "1", "--cases", "120", "--out", tempfile.gettempdir()], ROOT))
+    # damaged files and any text, in-process (tests/fuzz/open_fuzz.cpp, input_fuzz.cpp): a crash, a hang, a length believed
+    for name, more in (("open_fuzz", [os.path.join(ROOT, "tests", "compat"), os.path.join(ROOT, "examples")]), ("input_fuzz", [])):
+        exe = os.path.join(ROOT, "build", "msvc-release", "tests", f"yc_{name}.exe")
+        if os.path.exists(exe):
+            par.append((name, [exe, "--seed", "1", "--seconds", "90", "--out", tempfile.gettempdir()] + more, ROOT))
     after = [("feature:coverage", py + [os.path.join(ROOT, "scripts", "feature_check.py"), "--exe", EXE, "--coverage-from",
                                         ",".join(f"{cov}{k}.txt" for k in range(FEATURE_SHARDS))], ROOT),
              ("trader_session", py + [os.path.join(ROOT, "scripts", "trader_session.py"), "--exe", EXE], ROOT)]
