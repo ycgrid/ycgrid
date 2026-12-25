@@ -12,6 +12,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   compressed on all the processor's cores. An Excel workbook whose formulas Excel filled down opens a tenth sooner.
 
 ### Fixed
+- The memory of a chart that was deleted is given back. It stayed for as long as YCGrid ran, with the list the chart had
+  read as it was then: 70 MB for each chart of 200,000 rows made and deleted, and every chart of a workbook another was
+  opened over.
 - Text with half-width katakana letters (a Japanese name as a data feed writes it) typed, pasted, written from Python or
   read from a `.csv` no longer ends YCGrid: the reader of dates went round such a text without an end.
 - With Set precision as displayed, a step that rounds what it wrote no longer reads memory it has given back.
