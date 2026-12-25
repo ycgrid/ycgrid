@@ -142,7 +142,6 @@ class Run:
             ("a chart of the list, the list changed", chart_of_list),
             ("a PivotTable made and removed", pivot),
             ("a sheet added and deleted", sheet),
-            ("a figure made and closed", figure),
             ("a table made and taken back", table),
             ("a conditional format, deleted", rule),
             ("a shape made and deleted", lambda: w.Shapes.AddShape(1, 300, 40, 120, 60).Delete()),
@@ -152,6 +151,8 @@ class Run:
             ("save an Excel copy", lambda: X.ActiveWorkbook.SaveCopyAs(os.path.join(self.folder, "copy.xlsx"))),
             ("a dialog opened and closed", lambda: self.inp("g:D5|x:FormatCellsFontDialog|w:3|k:Escape")),
             ("a picture of the window", lambda: yc.ui.screenshot(os.path.join(self.folder, "shot.png"))),
+            # (last: a closed window's buffers go a minute later, while the next operation would be measured)
+            ("a figure made and closed", figure),
         ]
 
     def one(self, name: str, work) -> None:
