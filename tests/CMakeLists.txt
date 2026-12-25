@@ -3,6 +3,7 @@ find_package(Catch2 3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(yc_unit_tests
+  unit/no_dialogs.cpp
   unit/test_listener.cpp
   unit/test_coverage_text.cpp
   unit/test_coverage_msgpack.cpp

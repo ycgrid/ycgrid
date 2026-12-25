@@ -156,6 +156,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - `Workbooks.Add()` opens another YCGrid that the connection follows: use a hidden instance of its own.
 - A screen, a dialog or a button is tried the way a person uses it, by mouse and keyboard, a failure and a double-click
   included.
+- A test program of its own starts with `yctest::NoDialogs()` (`tests/no_dialogs.h`): a debug build's assertion is a
+  dialog on the desktop otherwise.
 
 ## Asking Excel
 

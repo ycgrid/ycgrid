@@ -16,6 +16,8 @@
 // Text I of seed S is always the same text, and a workbook takes 400 of them before a new one: a run writes the number
 // it is at into <out>/input_fuzz_<S>.state, and --seed S --only I does the texts of I's workbook up to I again (in the
 // AddressSanitizer build: scripts\build.cmd asan).
+#include "../no_dialogs.h"
+#include "core/utf8.h"
 #include "engine/document.h"
 #include "formula/datetime.h"
 #include "formula/numfmt.h"
@@ -278,6 +280,7 @@ struct Fuzz {
 }  // namespace
 
 int main(int argc, char** argv) {
+  yctest::NoDialogs();
   double seconds = 30;
   uint64_t seed = 1;
   int64_t only = -1;
