@@ -20,7 +20,8 @@ by its own process id):
             values; and the formulas past Excel's limits (a text of 600 characters, 70 functions deep), which open
   from_excel  workbooks Excel makes, opened in YCGrid, which shows what Excel showed: one that reads another workbook
             ([1]Data!A1, a name, a range), whose copy also opens in Excel; a Strict Open XML Spreadsheet, whose dates
-            are ISO texts; and one with the formulas of the part above, as Excel writes them
+            are ISO texts; one with the formulas of the part above, as Excel writes them; and one whose formulas
+            are written plain (no array formulas, as before Excel 365), each of which Excel reads for one value
 
 Exit code 1 when Excel refuses a copy or reads a cell differently, 2 when there is no Excel on this machine.
 """
@@ -1411,6 +1412,82 @@ try {
 """
 
 
+# Formulas written plain (not as array formulas): the way Excel before 365 wrote every formula, and most libraries
+# still do. Such a formula means one value; Excel shows an @ where it takes the cell of the formula's own row or column.
+PLAIN = [
+    "$H$2:$H$11", "H:H", "H:H*2", "$H:$H+$I:$I", "-H:H", "H:H%", "(H:H)", "H:H&\"x\"", "H:H>5", "H2:H11*I2:I11", "Qty*Price", "Qty", "Rate*2",
+    "One+1", "Sym&\"!\"", "VLOOKUP(A:A,$A$2:$D$11,4,FALSE)", "VLOOKUP(Sym,$A$2:$D$11,3,FALSE)", "IF(H:H>5,I:I,0)", "IF(H:H>5,\"big\",\"small\")",
+    "SUMIF(A:A,A:A,C:C)", "COUNTIF(A:A,A:A)", "INDEX(H:H,0)", "INDEX(H2:I11,0,1)", "INDEX(H2:H11,3)", "OFFSET(H1,1,0,3,1)", "OFFSET(H1,2,0)",
+    "ABS(J:J)", "TEXT(H:H,\"0.0\")", "ROUND(I:I,0)", "LEN(A:A)", "SUM(H:H)*I:I", "SUM(H2:H11)", "SUMPRODUCT(H2:H11*I2:I11)",
+    "SUMPRODUCT(H2:H11,I2:I11)", "SUM(H2:H11*I2:I11)", "MAX(IF(H2:H11>5,I2:I11))", "AND(H2:H11>0)", "ROW(H2:H11)", "ROW(H:H)", "COLUMN(H2:I2)",
+    "MATCH(H:H,I2:I11,1)", "MATCH(9,H:H,0)", "IFERROR(H:H/I:I,0)", "CHOOSE(1,H:H,I:I)", "ISNUMBER(H:H)", "N(H:H)", "H2:H11 I5:J5", "H2:H11 H5:J5",
+    "SUM(H2:H11 H5:J5)", "LOOKUP(9,H:H,I:I)", "MIN(H:H,I:I)", "AVERAGE(Qty)", "SUM(Qty*Price)", "Qty*Rate", "H:H+One", "YEAR(L:L)", "LEFT(A:A,1)",
+    "A:A=\"S1\"", "IF(A:A=\"S1\",C:C*D:D,0)", "CONCATENATE(A:A,B:B)", "A:A&B:B", "MID(A:A,2,1)", "VALUE(C:C)", "INT(D:D)", "MOD(C:C,7)",
+    "POWER(H:H,2)", "H:H^2", "SQRT(H:H)", "DATE(2026,L:L,1)", "TRANSPOSE(H2:H4)", "MMULT(H2:I3,H2:I3)", "FREQUENCY(H2:H11,{5,10})",
+    "LINEST(I2:I11,H2:H11)", "TREND(I2:I11,H2:H11)", "INDIRECT(\"H2:H11\")", "INDIRECT(\"H\"&ROW())", "SUM(INDIRECT(\"H2:H11\"))", "COUNT(H:H)",
+    "COUNTA(A:A)", "H:H*{1,2}", "{1,2,3}", "{1,2,3}*2", "SUM({1,2,3}*2)", "_xlfn.XLOOKUP(A:A,$A$2:$A$11,$D$2:$D$11)",
+    "_xlfn._xlws.FILTER(H2:H11,H2:H11>5)", "_xlfn._xlws.SORT(H2:H11)", "_xlfn.UNIQUE(A2:A11)", "_xlfn.SEQUENCE(3)", "SUM({1,2,3}*H2:H4)",
+    "SUM(LEN(A2:A11))", "AVERAGE(IF(H2:H11>5,I2:I11))", "COUNT(1/(H2:H11>5))", "SUM(--(H2:H11>5))", "OR(H2:H11>100)", "PRODUCT(1+J2:J11)",
+    "MAX(H2:H11-I2:I11)", "MIN(ABS(J2:J11))", "SUM(INDEX(H2:I11,0,2))", "SUM(OFFSET(H1,1,0,3,1))", "SUM(IF(A2:A11=\"S1\",C2:C11))",
+    "MEDIAN(H2:H11*2)", "STDEV(H2:H11*1)", "SMALL(H2:H11*1,2)", "INDEX(I:I,MATCH(1,INDEX((H:H=9)*(I:I>0),0),0))", "LOOKUP(2,1/(H2:H11=9),I2:I11)",
+    "SUMPRODUCT(--(A2:A11=\"S1\"),C2:C11)", "COUNTIF(A:A,\"S1\")", "SUMIFS(C:C,A:A,A:A)", "RANK(H3,H:H)", "TEXT(SUM(H:H),\"0\")",
+    "IF(ISNUMBER(H:H),H:H*2,\"\")", "IFERROR(VLOOKUP(A:A,$A$2:$D$11,4,0),\"\")", "ROUND(SUM(H2:H11)/COUNT(I:I),2)", "SUM(H:H,I:I)",
+    "SUM(H2:H11)/SUM(I2:I11)", "COUNTA(A:A)-1", "MAX(H:H)-MIN(H:H)", "AVERAGE(H2:H11)*COUNT(H:H)", "SUM((H2:H11>5)*I2:I11)",
+    "SUMPRODUCT((H2:H11>5)*I2:I11)", "VAR(H2:H11*1)", "AND(H3>0,I2:I11>0)", "NOT(H:H>5)", "IF(AND(H:H>5,I:I>5),1,0)",
+    "INDEX($D$2:$D$11,MATCH(A:A,$A$2:$A$11,0))", "INDEX(H2:I11,MATCH(9,H2:H11,0),2)", "CHOOSE(2,H3,I3)", "IF(H3>5,H:H,I:I)",
+    "HLOOKUP(\"Qty\",$A$1:$D$11,H:H,FALSE)", "SUBTOTAL(9,H:H)", "_xlfn.AGGREGATE(9,6,H:H)", "NPV(0.1,H2:H11)", "IRR(J2:J11)",
+    "CORREL(H2:H11,I2:I11)", "SLOPE(I2:I11,H2:H11)", "FORECAST(20,I2:I11,H2:H11)", "PERCENTILE(H:H,0.5)", "QUARTILE(H2:H11,H:H)", "SUMSQ(H2:H11-1)",
+    "COUNTBLANK(H:H)", "ISBLANK(H:H)", "T(A:A)", "TRIM(A:A)", "EXACT(A:A,B:B)", "A:A<>B:B",
+]
+
+
+def plain_workbook(path: str) -> list[str]:
+    """A workbook with each of PLAIN in a row among the data's and in one outside them; the cells' addresses."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pack = "http://schemas.openxmlformats.org/package/2006"
+
+    def esc(s):
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def number(col):
+        n = 0
+        for ch in col:
+            n = n * 26 + ord(ch) - 64
+        return n
+
+    cells: dict[int, dict[str, str]] = {}
+    for a, v in M.GRID.items():
+        col, row = re.match(r"([A-Z]+)([0-9]+)", a).groups()
+        if isinstance(v, str) and v.startswith("="):
+            x = f'<c r="{a}"><f>{esc(v[1:])}</f></c>'
+        elif isinstance(v, str):
+            x = f'<c r="{a}" t="inlineStr"><is><t>{esc(v)}</t></is></c>'
+        else:
+            x = f'<c r="{a}"><v>{v!r}</v></c>'
+        cells.setdefault(int(row), {})[col] = x
+    where = []
+    for i, f in enumerate(PLAIN):
+        for r in (3, 50):
+            a = a1(r - 1, 26 + i)
+            where.append(a)
+            cells.setdefault(r, {})[re.match(r"[A-Z]+", a)[0]] = f'<c r="{a}"><f>{esc(f)}</f></c>'
+    rows = "".join(f'<row r="{r}">' + "".join(cells[r][c] for c in sorted(cells[r], key=number)) + "</row>" for r in sorted(cells))
+    names = ('<definedName name="One">Sheet1!$H$2</definedName><definedName name="Price">Sheet1!$D:$D</definedName><definedName name="Qty">Sheet1!$C:$C</definedName>'
+             '<definedName name="Rate">0.05</definedName><definedName name="Sym">Sheet1!$A$2:$A$11</definedName>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", f'<Types xmlns="{pack}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" '
+                   'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" '
+                   'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+        z.writestr("_rels/.rels", f'<Relationships xmlns="{pack}/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><definedNames>{names}</definedNames>'
+                   '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{pack}/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{main}"><sheetData>{rows}</sheetData></worksheet>')
+    return where
+
+
 def from_excel_part() -> int:
     import yc
 
@@ -1501,8 +1578,26 @@ def from_excel_part() -> int:
             else:
                 bad += 1
                 print(f"DIFFERS ={f[:110]}: Excel {[v['value'] for v in vals]!r}, YCGrid {h!r} (it reads {str(text)[:110]})", flush=True)
-    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy), a Strict Open XML workbook ({len(strict)} cells) and {len(cases)} formulas, as "
-          f"Excel writes them ({same} the same, {on_purpose} different on purpose, {newer} of functions this Excel doesn't know): {bad} with a problem", flush=True)
+    # ... and the formulas written plain: Excel reads each for one value, and so does YCGrid
+    where = plain_workbook(os.path.join(OUT, "plain.xlsx"))
+    g = excel_reads(OUT, [{"name": "plain.xlsx", "cells": [{"s": 1, "a": a} for a in where], "recalc": True}]).get("plain.xlsx")
+    if not g or not g["ok"] or len(g["values"]) != len(where):
+        bad += 1
+        print(f"REFUSED plain.xlsx: {(g or {}).get('why', 'not read')[:160]}", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "plain.xlsx"), hidden=True, exe=EXE, lang="en", timeout=120)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [(plain(ws.Range(a).Value2), ws.Range(a).Formula2) for a in where]
+        finally:
+            p.terminate()
+        for k, (a, v, (h, text)) in enumerate(zip(where, g["values"], here)):
+            if not agrees(v, h):
+                bad += 1
+                print(f"DIFFERS plain.xlsx ={PLAIN[k // 2]} in row {a[-2:].lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')}: Excel {v['value']!r} ({g['texts'][k]}), YCGrid {h!r} ({text})", flush=True)
+    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy), a Strict Open XML workbook ({len(strict)} cells), {len(cases)} formulas as "
+          f"Excel writes them ({same} the same, {on_purpose} different on purpose, {newer} of functions this Excel doesn't know) and {len(PLAIN)} written plain: "
+          f"{bad} with a problem", flush=True)
     return bad
 
 

@@ -98,6 +98,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - A recording reaches the disk as it runs (header at once, data every second).
 - A `.xlsx` copy holds only what Excel's reader takes: Excel calls the whole workbook damaged for one format code,
   formula or character it doesn't (`formula::ExcelFormatCode`, `ExcelFormula`). After a change to the export: `scripts\excel_opens_copy.py`.
+- A formula of an `.xlsx` that isn't written as an array formula means one value (`OneValue` puts Excel's `@`), and one
+  that reads another workbook keeps the file's value. `excel_opens_copy.py --only from_excel` compares with Excel.
 
 ## ImGui and dialogs
 

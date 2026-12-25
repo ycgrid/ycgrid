@@ -12,6 +12,11 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   compressed on all the processor's cores. An Excel workbook whose formulas Excel filled down opens a tenth sooner.
 
 ### Fixed
+- An Excel workbook whose formulas take one cell from a whole column or a named range (`=VLOOKUP(A:A,...)`, `=A:A&B:B`,
+  `=Qty*Price` with names of columns: the way many older workbooks are written) opens with the values Excel shows. Such
+  a formula isn't an array formula in the file and means one value, taken from the formula's own row or column. YCGrid
+  read it as an array, which spilled over the sheet, was `#SPILL!` or `#VALUE!`, or showed another row's value. The
+  formula now has the `@` that Excel shows there (`=VLOOKUP(@A:A,...)`).
 - An Excel workbook that reads another workbook (`=[Book2.xlsx]Sheet1!A1`, a model that reads its data from other files)
   opens with the numbers Excel showed. The formulas that read the other workbook calculated as if it were empty,
   `=[Book2.xlsx]Sheet1!A1+4` showed 4 where Excel had 5, and so did every cell that reads them. Such a cell now keeps

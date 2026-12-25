@@ -7,6 +7,7 @@
 #include "engine/document.h"
 #include "engine/navigate.h"
 #include "engine/snapshot.h"
+#include "formula/functions.h"
 #include "formula/numfmt.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
@@ -668,6 +669,161 @@ std::string ExcelFormula(const std::string& f) {
   }
   return AddPrefixes(out);
 }
+
+// A formula of an .xlsx file that isn't written as an array formula means one value. Where a single value is expected
+// and a reference of several cells stands, Excel takes the cell in the formula's own row or column (implicit
+// intersection: it shows an @ there), and the first value of an array. The parser here reads the same text as an array
+// formula: =VLOOKUP(A:A,...), =A:A&B:B and =Qty*Price with names of columns, which older workbooks are full of,
+// spilled or were #VALUE!. This puts the @ where Excel does (measured in Excel 16 over 88 kinds of formula, written
+// plain): before a reference, a name or an array of several cells that is an operand or an argument that takes one
+// value; and before a function that may give several cells (INDEX with a 0, OFFSET with a size, INDIRECT, the array
+// functions, IF or CHOOSE with a range to give), and in an expression given to a function of numbers (SUM, MAX, AND).
+// What stands in an argument that takes a range or an array is as it was: SUMPRODUCT(A1:A3*B1:B3), INDEX((A:A=1)*(B:B=2),0).
+class OneValue {
+ public:
+  OneValue(const engine::Document& doc, uint32_t sheet) : doc_(doc), sheet_(sheet) {}
+
+  // the formula with its @; "" when it needs none
+  std::string Of(const std::string& text, core::CellPos at) {
+    formula::ParseResult pr = formula::Parse(text, at, &doc_);
+    if (!pr.ok) return {};
+    changed_ = false;
+    Walk(&pr.root, kValue);
+    return changed_ ? formula::ToA1(pr.root, at, &doc_) : std::string();
+  }
+  // the same of a tree, for a formula many cells share
+  bool In(formula::Node* root) {
+    changed_ = false;
+    Walk(root, kValue);
+    return changed_;
+  }
+
+ private:
+  using Node = formula::Node;
+  using NK = formula::NK;
+  enum Where { kValue, kPassed, kArray };  // one value is expected / what a function hands on / as it is
+
+  bool NameOfMany(const std::string& name) {
+    auto it = names_.find(name);
+    if (it != names_.end()) return it->second;
+    bool many = false;
+    if (const model::NameDef* def = doc_.FindName(name, sheet_)) {
+      std::string_view refers = def->refers_to;
+      if (!refers.empty() && refers[0] == '=') refers.remove_prefix(1);
+      const formula::ParseResult pr = formula::Parse(refers, core::CellPos{0, 0}, &doc_);
+      const Node* n = &pr.root;
+      while (pr.ok && n->kind == NK::Paren && n->kids.size() == 1) n = &n->kids[0];
+      many = pr.ok && !(n->kind == NK::Num || n->kind == NK::Str || n->kind == NK::Bool || n->kind == NK::Err ||
+                        (n->kind == NK::Func && n->str == "LAMBDA") || (n->kind == NK::Ref && !n->ref.is_range && !n->ref.spill));
+    }
+    names_.emplace(name, many);
+    return many;
+  }
+
+  void At(Node* n, bool paren) {
+    Node inner = std::move(*n);
+    Node at;
+    at.kind = NK::Unary;
+    at.op = '@';
+    if (paren) {
+      Node p;
+      p.kind = NK::Paren;
+      p.kids.push_back(std::move(inner));
+      at.kids.push_back(std::move(p));
+    } else {
+      at.kids.push_back(std::move(inner));
+    }
+    *n = std::move(at);
+    changed_ = true;
+  }
+
+  static bool ManyCells(const Node& n) {
+    return n.kind == NK::Ref && (n.ref.is_range || n.ref.spill) && !n.ref.bad && n.ref.sheet2 == -1;
+  }
+  static bool Zero(const Node& n) { return n.kind == NK::Missing || (n.kind == NK::Num && n.num == 0); }
+
+  // a function that may give several cells, whatever its arguments hold
+  bool GivesMany(const Node& n) {
+    static const std::set<std::string> kAlways = {"INDIRECT", "TRANSPOSE", "MMULT", "MINVERSE", "MUNIT", "FREQUENCY", "LINEST", "LOGEST", "TREND", "GROWTH",
+                                                  "MODE.MULT", "FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY", "TEXTSPLIT", "VSTACK", "HSTACK",
+                                                  "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "TAKE", "DROP", "CHOOSECOLS", "CHOOSEROWS", "EXPAND"};
+    if (kAlways.count(n.str)) return true;
+    if (n.str == "INDEX") return (n.kids.size() >= 2 && Zero(n.kids[1])) || (n.kids.size() >= 3 && Zero(n.kids[2]));
+    if (n.str == "OFFSET") return n.kids.size() >= 4 || (!n.kids.empty() && ManyCells(n.kids[0]));
+    if (n.str == "ROW" || n.str == "COLUMN") return !n.kids.empty() && (ManyCells(n.kids[0]) || (n.kids[0].kind == NK::Name && NameOfMany(n.kids[0].str)));
+    return false;
+  }
+
+  // whether the node may give several cells to what holds it
+  bool Walk(Node* n, Where where) {
+    switch (n->kind) {
+      case NK::Ref:
+      case NK::Name:
+      case NK::Array: {
+        const bool many = n->kind == NK::Ref ? ManyCells(*n) : n->kind == NK::Name ? NameOfMany(n->str) : n->rows * n->cols > 1;
+        if (many && where == kValue && !(n->kind == NK::Array && in_numbers_ > 0)) {
+          At(n, false);
+          return false;
+        }
+        return many;
+      }
+      case NK::Paren: return !n->kids.empty() && Walk(&n->kids[0], where);
+      case NK::Unary:
+      case NK::Percent:
+        if (n->kind == NK::Unary && n->op == '@') return false;
+        if (where != kArray && !n->kids.empty()) Walk(&n->kids[0], kValue);
+        return false;
+      case NK::Binary:
+        if (n->kids.size() != 2) return false;
+        if (n->op == ':' || n->op == ',' || n->op == ' ') {  // a reference made of references
+          if (where == kValue) At(n, true);
+          return where != kValue;
+        }
+        if (where != kArray) {
+          Walk(&n->kids[0], kValue);
+          Walk(&n->kids[1], kValue);
+        }
+        return false;
+      case NK::Func: {
+        if (where == kArray || n->func_id < 0) return false;
+        const formula::FuncInfo& fi = formula::GetFunction(n->func_id);
+        // the functions of numbers (number1, number2...), and SMALL, LARGE and MATCH for their lists: a reference
+        // given to one is the reference, and in an expression each reference is read for one value (SUM(A1:A3*B1:B3)
+        // is SUM(@A1:A3*@B1:B3)); an array constant there stays an array (SUM({1,2,3}*A1:A3) is SUM({1,2,3}*@A1:A3))
+        static const std::set<std::string> kNumbers = {"SUM", "AVERAGE", "AVERAGEA", "COUNT", "COUNTA", "MAX", "MAXA", "MIN", "MINA", "PRODUCT", "STDEV", "STDEV.S",
+                                                       "STDEV.P", "STDEVP", "STDEVA", "STDEVPA", "VAR", "VAR.S", "VAR.P", "VARP", "VARA", "VARPA", "AND", "OR", "XOR",
+                                                       "SUMSQ", "AVEDEV", "DEVSQ", "GEOMEAN", "HARMEAN", "KURT", "SKEW", "MEDIAN", "GCD", "LCM", "MULTINOMIAL"};
+        const bool numbers = kNumbers.count(n->str) != 0;
+        bool many = false;
+        for (size_t i = 0; i < n->kids.size(); ++i) {
+          if (((fi.lift >> std::min<size_t>(i, 31)) & 1) || n->str == "TRANSPOSE") {
+            Walk(&n->kids[i], kValue);
+          } else if (fi.lift_rest) {
+            many = Walk(&n->kids[i], kPassed) || many;
+          } else if (numbers || (i == 0 && (n->str == "SMALL" || n->str == "LARGE")) || (i == 1 && n->str == "MATCH")) {
+            ++in_numbers_;
+            Walk(&n->kids[i], kPassed);
+            --in_numbers_;
+          }
+          // (any other argument takes a range or an array)
+        }
+        many = many || GivesMany(*n);
+        if (many && where == kValue) {
+          At(n, false);
+          return false;
+        }
+        return many;
+      }
+      default: return false;
+    }
+  }
+
+  const engine::Document& doc_;
+  uint32_t sheet_;
+  std::map<std::string, bool> names_;
+  bool changed_ = false;
+  int in_numbers_ = 0;  // inside an argument of a function of numbers
+};
 
 // The serial of an ISO 8601 date, time or both, which a cell of type "d" holds (2026-12-25T09:30:00.000: Excel writes
 // every date of a Strict Open XML workbook that way, and so do programs that write dates as text): the days since
@@ -1579,6 +1735,8 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       std::shared_ptr<formula::ParseResult> parsed;  // of text at (r, c), once a cell that shares it is met
     };
     std::map<int, Shared> shared;
+    OneValue one_value(doc, sr.id);
+    const bool any_names = !doc.wb().names->empty();
     // dynamic arrays (cm="1" on an array formula): their other cells are the spilled values, not typed ones (typed
     // values would block the array: #SPILL!)
     std::vector<core::Rect> dynamic;
@@ -1650,6 +1808,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
         if (const auto f = cell.child("f")) {
           const std::string ftype = f.attribute("t").as_string("normal");
           std::string text = StripPrefixes(f.text().get());
+          bool plain = true;
           if (ftype == "shared") {
             const int id = f.attribute("si").as_int(-1);
             if (!text.empty()) {
@@ -1661,8 +1820,12 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
               if (ReadsOtherWorkbook(m.text, linked_names)) {
                 text = m.text;  // (not read: the value the file has, as below)
               } else {
-                if (!m.parsed) m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+                if (!m.parsed) {
+                  m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+                  if (m.parsed->ok) one_value.In(&m.parsed->root);
+                }
                 text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
+                plain = false;  // (its @ are in the tree the cells share)
               }
             }
           }
@@ -1670,6 +1833,13 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
             // the value the file has: the formula would calculate as if the other workbook were empty
             ++linked;
             text.clear();
+          }
+          // a formula that isn't an array formula means one value (OneValue): only one that holds what may be
+          // several cells is read for it
+          if (plain && ftype != "array" && !text.empty() && (text.find_first_of(":{") != std::string::npos || any_names || text.find("INDIRECT(") != std::string::npos ||
+                                                             text.find("SEQUENCE(") != std::string::npos || text.find("RANDARRAY(") != std::string::npos ||
+                                                             text.find("OFFSET(") != std::string::npos || text.find("MUNIT(") != std::string::npos)) {
+            if (std::string with = one_value.Of(text, core::CellPos{cr, cc}); !with.empty()) text = std::move(with);
           }
           if (!text.empty()) {
             std::string err;
