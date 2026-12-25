@@ -18,9 +18,9 @@ by its own process id):
   formulas  every formula measured in Excel (measure_excel_functions.py) and the shapes those don't have (a table's
             columns, names, 3-D references, LET and LAMBDA, spills): Excel recalculates the copy and has YCGrid's
             values; and the formulas past Excel's limits (a text of 600 characters, 70 functions deep), which open
-  from_excel  two workbooks Excel makes: one that reads another ([1]Data!A1, a name, a range), whose cells show in
-            YCGrid what they show in Excel and whose copy opens in Excel; and a Strict Open XML Spreadsheet, whose
-            dates are ISO texts
+  from_excel  workbooks Excel makes, opened in YCGrid, which shows what Excel showed: one that reads another workbook
+            ([1]Data!A1, a name, a range), whose copy also opens in Excel; a Strict Open XML Spreadsheet, whose dates
+            are ISO texts; and one with the formulas of the part above, as Excel writes them
 
 Exit code 1 when Excel refuses a copy or reads a cell differently, 2 when there is no Excel on this machine.
 """
@@ -1308,6 +1308,14 @@ try { $xl = New-Object -ComObject Excel.Application } catch { $sw.WriteLine('{"n
 $xlpid = [uint32]0
 [void][W32y]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$xlpid)
 if ($before -contains $xlpid) { $sw.WriteLine('{"busy":true}'); $sw.Close(); exit 3 }
+function Shown($v) {
+  if ($v -is [object[,]]) { $v = $v[1, 1] }
+  if ($null -eq $v) { return [ordered]@{ kind = 'empty'; value = '' } }
+  if ($v -is [int]) { return [ordered]@{ kind = 'error'; value = [string]$v } }
+  if ($v -is [double]) { return [ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) } }
+  if ($v -is [bool]) { return [ordered]@{ kind = 'bool'; value = [string]$v } }
+  return [ordered]@{ kind = 'string'; value = [string]$v }
+}
 try {
   $xl.DisplayAlerts = $false
   $src = $xl.Workbooks.Add()
@@ -1361,6 +1369,38 @@ try {
   }
   $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
   $wb.Close($false)
+  # ... and one with every formula of formulas.json, written and calculated by Excel
+  $job = Get-Content -Raw -Encoding UTF8 (Join-Path $Dir 'formulas.json') | ConvertFrom-Json
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $w.Name = 'Sheet1'
+  foreach ($c in $job.grid) {
+    if ($c.v -is [string] -and $c.v.StartsWith('=')) { $w.Range($c.a).Formula2 = [string]$c.v }
+    elseif ($c.v -is [string]) { $w.Range($c.a).Value2 = [string]$c.v }
+    else { $w.Range($c.a).Value2 = [double]$c.v }
+  }
+  $w.Range('M3').Formula2 = '=SEQUENCE(4)'
+  $lo = $w.ListObjects.Add(1, $w.Range('A1:D11'), $null, 1)
+  $lo.Name = 'Trades'
+  foreach ($n in 'Sheet2', 'Sheet3', "Other sheet's") {
+    $s = $wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count))
+    $s.Name = $n
+    $s.Range('A1').Value2 = [double]1; $s.Range('A2').Value2 = [double]2; $s.Range('A3').Value2 = [double]3; $s.Range('B2').Value2 = [double]10
+  }
+  [void]$wb.Names.Add('Rate', '=0.05')
+  [void]$wb.Names.Add('Block', '=Sheet1!$H$2:$I$4')
+  [void]$wb.Names.Add('Twice', '=LAMBDA(x,x*2)')
+  [void]$w.Names.Add('LocalName', '=41')
+  foreach ($f in $job.formulas) { try { $w.Range($f.a).Formula2 = '=' + [string]$f.f } catch { } }
+  $xl.CalculateFull()
+  $wb.SaveAs((Join-Path $Dir 'formulas_excel.xlsx'), 51)
+  $vals = @()
+  foreach ($f in $job.formulas) {
+    $c = $w.Range($f.a)
+    $vals += ,@((Shown $c.Value2), (Shown $c.Offset(1, 0).Value2), (Shown $c.Offset(0, 1).Value2))
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 5 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
 } finally {
   $sw.Close()
   $xl.Quit()
@@ -1374,13 +1414,18 @@ try {
 def from_excel_part() -> int:
     import yc
 
+    cases = [(name, f) for name, f in M.all_cases()] + [("", f) for f in EXTRA]
+    where = [(1000 + (i // 4) * 105, 26 + (i % 4) * 30) for i in range(len(cases))]
+    with open(os.path.join(OUT, "formulas.json"), "w", encoding="utf-8") as f:
+        json.dump({"grid": [{"a": a, "v": v} for a, v in M.GRID.items()], "formulas": [{"a": a1(r, c), "f": f} for (r, c), (_, f) in zip(where, cases)]}, f, ensure_ascii=False)
     script = os.path.join(OUT, "links.ps1")
     with open(script, "w", encoding="utf-8-sig") as f:
         f.write(PS_LINKS)
-    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Dir", OUT], capture_output=True, timeout=600, check=False)
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Dir", OUT], capture_output=True, timeout=1200, check=False)
     with open(os.path.join(OUT, "links.jsonl"), encoding="utf-8-sig") as f:
         made = json.loads(f.readline() or "{}")
         strict = (json.loads(f.readline() or "{}")).get("values") or []
+        written = (json.loads(f.readline() or "{}")).get("values") or []
     if made.get("none") or made.get("busy"):
         raise NoExcel("there is no Excel on this machine: nothing was checked" if made.get("none") else
                       "an Excel that was already running answered: it is left as it is, and nothing was checked (close it, or run this again)")
@@ -1430,8 +1475,34 @@ def from_excel_part() -> int:
             if not agrees(v, h):
                 bad += 1
                 print(f"DIFFERS strict_excel.xlsx A{i + 1}: Excel {v['value']!r}, YCGrid {h!r}", flush=True)
-    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy) and a Strict Open XML workbook ({len(strict)} cells), as Excel makes them: "
-          f"{bad} with a problem", flush=True)
+    # ... and the formulas as Excel writes them (its prefixes, its arrays): YCGrid reads the file and calculates the same
+    same = newer = on_purpose = 0
+    if len(written) != len(cases):
+        bad += 1
+        print("FAILED from_excel: Excel didn't make the workbook with the formulas", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "formulas_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=120)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [[plain(ws.Range(a1(r + dr, c + dc)).Value2) for dr, dc in ((0, 0), (1, 0), (0, 1))] for r, c in where]
+            texts = [ws.Range(a1(r, c)).Formula2 for r, c in where]
+        finally:
+            p.terminate()
+        for (name, f), vals, h, text in zip(cases, written, here, texts):
+            for v in vals:
+                if v["kind"] == "error":
+                    v["value"] = M.ERRORS.get(int(v["value"]), v["value"])
+            if all(agrees(v, x) for v, x in zip(vals, h)):
+                same += 1
+            elif name in M.KNOWN:
+                on_purpose += 1
+            elif vals[0]["kind"] == "error" and vals[0]["value"] == "#NAME?":
+                newer += 1  # (a function this Excel doesn't have: its file holds no value of it)
+            else:
+                bad += 1
+                print(f"DIFFERS ={f[:110]}: Excel {[v['value'] for v in vals]!r}, YCGrid {h!r} (it reads {str(text)[:110]})", flush=True)
+    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy), a Strict Open XML workbook ({len(strict)} cells) and {len(cases)} formulas, as "
+          f"Excel writes them ({same} the same, {on_purpose} different on purpose, {newer} of functions this Excel doesn't know): {bad} with a problem", flush=True)
     return bad
 
 
