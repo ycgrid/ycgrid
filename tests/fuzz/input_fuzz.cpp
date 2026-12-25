@@ -42,7 +42,9 @@
 #include <psapi.h>
 #endif
 
+namespace core = yc::core;
 namespace engine = yc::engine;
+namespace formula = yc::formula;
 namespace model = yc::model;
 namespace io = yc::io;
 using yc::core::Rect;
@@ -234,6 +236,20 @@ struct Fuzz {
         const Value vs[] = {Value::Number(1234.5678), Value::Number(-0.5), Value::Number(45000.75), Value::Number(0), Value::Number(1e300), Value::Number(2958465.99999),
                             Value::String("text"), Value::Bool(true), Value()};
         for (const Value& v : vs) (void)engine::DisplayTextOf(v, text);
+        {
+          // what a .xlsx copy holds for it (Excel refuses the whole workbook for a code its reader doesn't take): a code
+          // that is taken here too, in valid UTF-8, that is its own form and, unless it says less, shows the same
+          const formula::ExcelCode x = formula::ExcelFormatCode(text);
+          if (!formula::ValidFormatCode(x.code)) throw std::runtime_error("the format's form for Excel isn't a format code: " + x.code);
+          if (core::Utf8Valid(x.code) != x.code) throw std::runtime_error("the format's form for Excel isn't valid UTF-8: " + x.code);
+          const formula::ExcelCode again = formula::ExcelFormatCode(x.code);
+          if (again.code != x.code) throw std::runtime_error("the format's form for Excel has another form: " + x.code + " and then " + again.code);
+          for (const Value& v : vs) {
+            if (x.less) break;
+            const std::string had = engine::DisplayTextOf(v, text), got = engine::DisplayTextOf(v, x.code);
+            if (had != got) throw std::runtime_error("the format's form for Excel shows something else: " + x.code + " shows " + got + ", the format " + had);
+          }
+        }
         const uint32_t nf = text == "General" ? 0 : d->wb_mut().styles.mut().InternString(text);  // (as every caller does)
         d->Begin("format");
         d->ModifyStyle(sh, Rect{0, 1, 8, 1}, [nf](model::Style& s) { s.numfmt = nf; });

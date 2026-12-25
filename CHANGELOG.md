@@ -12,6 +12,17 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   compressed on all the processor's cores. An Excel workbook whose formulas Excel filled down opens a tenth sooner.
 
 ### Fixed
+- A copy saved as `.xlsx` opens in Excel whatever the workbook holds. Excel calls a whole file damaged for one thing its
+  reader doesn't take, and it refused a copy with: a number format of YCGrid's own (a timestamp `[epoch]`, a time zone,
+  `[mul=]`, seconds past three places) or one that reads well here and not there (`NT$ #,##0` and `R$ 0.00` without
+  quotes, a third condition, a color Excel doesn't know); a formula with a text of more than 255 characters (a script in
+  `=PY("...")`, a long address in `HYPERLINK`), more than 64 functions deep, or with `#SPILL!` or `#CALC!` written in
+  it; a link to another workbook in a workbook that came from Excel (`[1]Sheet1!A1`); a text with the characters U+FFFE
+  or U+FFFF. The copy holds each in a form Excel reads (`"NT"$ #,##0`, `("..."&"...")`), the value alone where there is
+  none, and says how many number formats show something else there.
+- A number format with a decimal point and a fraction (`0.0 0/0`, `0.00 $/u`) no longer reads past the digits of its
+  numerator: the cell showed stray characters. A pad or a fill whose character is a semicolon, a quote or a bracket
+  (`_;0`) is one section, as in Excel.
 - An Excel workbook whose elements are written with a prefix (`<x:worksheet>`, as the Open XML SDK and ClosedXML write
   them: the reports of many .NET systems) opens; YCGrid said it had no sheets.
 - A text that Excel wrote with `_x000D_` (a carriage return: text with Windows line ends) shows its line break instead of

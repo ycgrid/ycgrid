@@ -34,6 +34,8 @@ the checksums are how a user checks that a download is the one published.
    dist_release\runtime\python\python.exe -E -s scripts\check_boundary.py --history
    ```
 
+   On a machine with Excel, also `scripts\excel_opens_copy.py`: the copies saved as `.xlsx` open in Excel itself.
+
 4. Commit as `Version <version>` (only the version and the changelog) on a branch, bring it into `dev` through a
    pull request, then open a pull request from `dev` to `main` and merge it once `checks` passes
    ([git-workflow.md](git-workflow.md#releasing)). `main` is never pushed to directly.

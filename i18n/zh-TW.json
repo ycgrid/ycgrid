@@ -3165,6 +3165,7 @@
  "Number Format...": "數值格式...",
  "Number Stored as Text": "以文字形式儲存的數字",
  "Number format (for example 0.0)": "數值格式（例如 0.0）",
+ "Number formats Excel has no form for (timestamps, multipliers)": "Excel 沒有對應寫法的數值格式（時間戳記、乘數）",
  "Number is used for general display of numbers. Currency and Accounting offer specialized formatting for monetary value.": "數值格式用於一般數字的顯示。貨幣及會計專用格式則提供貨幣值的專用格式。",
  "Number of Pages": "總頁數",
  "Number of Random Numbers:": "亂數個數：",

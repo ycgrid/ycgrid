@@ -7,6 +7,7 @@
 #include "engine/document.h"
 #include "engine/navigate.h"
 #include "engine/snapshot.h"
+#include "formula/numfmt.h"
 #include "formula/parser.h"
 #include "io/ycg.h"
 #include "model/table.h"
@@ -119,6 +120,10 @@ std::string Esc(std::string_view s) {
         o.push_back(ch);
     }
   }
+  // ... nor U+FFFE and U+FFFF (Excel refuses the workbook for one)
+  for (const char* gone : {"\xEF\xBF\xBE", "\xEF\xBF\xBF"}) {
+    for (size_t at = o.find(gone); at != std::string::npos; at = o.find(gone, at)) o.erase(at, 3);
+  }
   return o;
 }
 
@@ -143,6 +148,12 @@ std::string EscText(std::string_view s) {
     }
     if (ch == '_' && i + 6 < s.size() && s[i + 1] == 'x' && hex(s[i + 2]) && hex(s[i + 3]) && hex(s[i + 4]) && hex(s[i + 5]) && s[i + 6] == '_') {
       o += "_x005F_";  // (the underscore; what follows it is text)
+      continue;
+    }
+    if (u == 0xEF && i + 2 < s.size() && static_cast<unsigned char>(s[i + 1]) == 0xBF && (static_cast<unsigned char>(s[i + 2]) | 1) == 0xBF) {
+      // U+FFFE and U+FFFF, which XML can't hold either (Excel refuses the workbook for one)
+      o += static_cast<unsigned char>(s[i + 2]) == 0xBE ? "_xFFFE_" : "_xFFFF_";
+      i += 2;
       continue;
     }
     switch (ch) {
@@ -540,6 +551,122 @@ std::string AddPrefixes(const std::string& f) {
     out.push_back(f[i++]);
   }
   return out;
+}
+
+// A formula as an Excel workbook holds it; "" when Excel has no form for it, and the cell's value goes alone. Excel's
+// reader calls the whole workbook damaged for one formula past its limits (measured in Excel 16, one formula a
+// workbook): a text of more than 255 characters (a script in =PY("..."), a long address in HYPERLINK), which is
+// written ("..."&"..."); a function more than 64 deep; a name of more than 255 characters; an error value the file
+// format doesn't have (#SPILL!, #CALC!, #BLOCKED!, #CONNECT!, #PYTHON!), which is #VALUE! as such a cell's value is;
+// and a link to a workbook by its number ([1]Sheet1!A1, as an Excel file writes them: a copy has no list of them).
+std::string ExcelFormula(const std::string& f) {
+  const auto units_of = [](unsigned char lead) { return lead >= 0xF0 ? 2 : 1; };  // UTF-16 units: what Excel counts
+  const auto bytes_of = [](unsigned char lead) -> size_t { return lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1; };
+  const auto name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || static_cast<unsigned char>(c) >= 0x80; };
+  const auto by_number = [&](size_t at, size_t end) {  // [12] at `at`
+    size_t d = at + 1;
+    while (d < end && std::isdigit(static_cast<unsigned char>(f[d]))) ++d;
+    return at < end && f[at] == '[' && d > at + 1 && d < end && f[d] == ']';
+  };
+  std::string out;
+  out.reserve(f.size() + 16);
+  std::vector<char> parens;  // 1: a function's
+  int depth = 0, braces = 0;
+  size_t i = 0;
+  while (i < f.size()) {
+    const char ch = f[i];
+    if (ch == '"') {
+      size_t e = i + 1;  // the closing quote ("" inside is one quote)
+      while (e < f.size() && !(f[e] == '"' && (e + 1 >= f.size() || f[e + 1] != '"'))) e += f[e] == '"' ? 2 : 1;
+      e = std::min(e, f.size());
+      const std::string_view body(f.data() + i + 1, e - i - 1);
+      i = std::min(e + 1, f.size());
+      int units = 0;
+      for (size_t k = 0; k < body.size();) {
+        const size_t len = body[k] == '"' ? 2 : bytes_of(static_cast<unsigned char>(body[k]));
+        units += body[k] == '"' ? 1 : units_of(static_cast<unsigned char>(body[k]));
+        k += len;
+      }
+      if (units <= 255) {
+        out += '"';
+        out += body;
+        out += '"';
+        continue;
+      }
+      if (braces > 0) return {};  // (an array constant holds no expression)
+      out += '(';
+      for (size_t k = 0; k < body.size();) {
+        size_t n = 0;
+        for (int piece = 0; k + n < body.size();) {
+          const unsigned char lead = static_cast<unsigned char>(body[k + n]);
+          const int u = lead == '"' ? 1 : units_of(lead);
+          if (piece + u > 250) break;
+          n += lead == '"' ? 2 : bytes_of(lead);
+          piece += u;
+        }
+        n = std::min(n, body.size() - k);
+        if (n == 0) return {};
+        if (k > 0) out += '&';
+        out += '"';
+        out += body.substr(k, n);
+        out += '"';
+        k += n;
+      }
+      out += ')';
+      continue;
+    }
+    if (ch == '\'') {  // a sheet's name between quotes, as it is
+      size_t e = i + 1;
+      while (e < f.size() && !(f[e] == '\'' && (e + 1 >= f.size() || f[e + 1] != '\''))) e += f[e] == '\'' ? 2 : 1;
+      const size_t end = std::min(e + 1, f.size());
+      if (by_number(i + 1, end)) return {};
+      out.append(f, i, end - i);
+      i = end;
+      continue;
+    }
+    if (ch == '[' && (out.empty() || !name_char(out.back())) && by_number(i, f.size())) return {};  // (not a table's column 1)
+    if (ch == '#') {
+      bool newer = false;
+      for (const char* e : {"#SPILL!", "#CALC!", "#BLOCKED!", "#CONNECT!", "#PYTHON!"}) {
+        const size_t len = std::strlen(e);
+        if (f.compare(i, len, e) == 0) {
+          out += "#VALUE!";
+          i += len;
+          newer = true;
+          break;
+        }
+      }
+      if (newer) continue;
+    }
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || ch == '\\' || static_cast<unsigned char>(ch) >= 0x80) {
+      size_t j = i + 1;
+      while (j < f.size() && name_char(f[j])) ++j;
+      if (j - i > 255) {
+        int units = 0;
+        for (size_t k = i; k < j; k += bytes_of(static_cast<unsigned char>(f[k]))) units += units_of(static_cast<unsigned char>(f[k]));
+        if (units > 255) return {};
+      }
+      out.append(f, i, j - i);
+      i = j;
+      if (i < f.size() && f[i] == '(') {
+        if (++depth > 64) return {};
+        parens.push_back(1);
+        out += '(';
+        ++i;
+      }
+      continue;
+    }
+    if (ch == '(') parens.push_back(0);
+    if (ch == ')' && !parens.empty()) {
+      depth -= parens.back();
+      parens.pop_back();
+    }
+    if (ch == '{') ++braces;
+    if (ch == '}' && braces > 0) --braces;
+    out += ch;
+    ++i;
+  }
+  return AddPrefixes(out);
 }
 
 std::string StripPrefixes(std::string f) {
@@ -1090,7 +1217,7 @@ void CountSkippedSheet(const pugi::xml_node& ws, XlsxSkipped* sk) {
 
 bool XlsxSkipped::Any() const {
   return charts || pictures || shapes || controls || pivot_tables || slicers || tables || cond_formats || validations || comments ||
-         hyperlinks || sparklines || frozen_sheets || protected_sheets || external_links || queries || panels || macros;
+         hyperlinks || sparklines || frozen_sheets || protected_sheets || external_links || queries || panels || own_formats || macros;
 }
 
 std::vector<std::string> XlsxSkipped::Lines() const {
@@ -1115,6 +1242,7 @@ std::vector<std::string> XlsxSkipped::Lines() const {
   add(external_links, TR("Links to other workbooks"));
   add(queries, TR("Data connections and queries"));
   add(panels, TR("YCGrid panels"));
+  add(own_formats, TR("Number formats Excel has no form for (timestamps, multipliers)"));
   if (macros) out.push_back(TR("Excel macros (YCGrid runs Python instead)"));
   return out;
 }
@@ -1139,6 +1267,13 @@ XlsxSkipped XlsxExportSkipped(const model::Workbook& wb) {
   }
   k.external_links = n(wb.external_links->size());
   k.panels = n(wb.panels->size());
+  // (the codes of the styles the workbook holds: a cell's format is one of them)
+  std::set<std::string> own;
+  for (uint32_t i = 0; i < wb.styles->size(); ++i) {
+    const std::string& code = wb.styles->NumberFormat(wb.styles->Get(i));
+    if (formula::ExcelFormatCode(code).less) own.insert(code);
+  }
+  k.own_formats = n(own.size());
   return k;
 }
 
@@ -1619,7 +1754,8 @@ struct ExportStyles {
     const int bi = Intern(borders, border_ix, b);
     // number format
     int nf = 0;
-    const std::string code = tbl.NumberFormat(s);
+    // (as Excel's reader takes it: Excel calls the whole workbook damaged for one code it doesn't)
+    const std::string code = formula::ExcelFormatCode(tbl.NumberFormat(s)).code;
     if (code != "General") {
       nf = -1;
       for (const auto& [id, c] : BuiltinFormats()) {
@@ -1839,8 +1975,10 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
             if (!text.empty() && text[0] == '=') text.erase(0, 1);
             if (!text.empty() && engine::DataTableText(sh, r, c).empty()) {
               if (has_tables) text = WithoutTables(wb, sh.id, core::CellPos{r, c}, text);
-              f = AddPrefixes(text);
-              if (spill && spill->cse) {
+              f = ExcelFormula(text);
+              if (f.empty()) {
+                // (no form Excel takes: the value alone)
+              } else if (spill && spill->cse) {
                 const auto& sr = spill->rect;
                 f = "<f t=\"array\" ref=\"" + CellRef(sr.r0, sr.c0) + ":" + CellRef(sr.r1, sr.c1) + "\">" + Esc(f) + "</f>";
               } else if (spill) {
@@ -1928,7 +2066,9 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     std::string refers = n.refers_to;
     if (!refers.empty() && refers[0] == '=') refers.erase(0, 1);
     if (has_tables) refers = WithoutTables(wb, UINT32_MAX, core::CellPos{0, 0}, refers);
-    names_xml += "<definedName name=\"" + Esc(n.name) + "\"" + local + (n.hidden ? " hidden=\"1\"" : "") + ">" + Esc(AddPrefixes(refers)) + "</definedName>";
+    const std::string written = ExcelFormula(refers);
+    if (written.empty()) continue;  // (no form Excel takes: a formula that uses the name is #NAME? there)
+    names_xml += "<definedName name=\"" + Esc(n.name) + "\"" + local + (n.hidden ? " hidden=\"1\"" : "") + ">" + Esc(written) + "</definedName>";
   }
   const int n = idx;
   // shared strings
