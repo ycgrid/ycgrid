@@ -693,7 +693,8 @@ TEST_CASE("xlsx: _x000D_ and the other escapes of a text are read as Excel write
   CHECK(d.GetValue(a, 0, 4).str() == "a\r");
   // written again and read again: every text as it was
   yctest::Doc t;
-  const char* texts[] = {"line1\r\nline2", "cr\ronly", "A_x0041_", "_x000D_ as text", "bell\a and \x01", "plain _x and _xyz_ and _x12345_", "tab\tand\nfeed", "\344\270\255_x4E2D_"};
+  const char* texts[] = {"line1\r\nline2", "cr\ronly", "A_x0041_", "_x000D_ as text", "bell\a and \x01", "plain _x and _xyz_ and _x12345_", "tab\tand\nfeed", "\344\270\255_x4E2D_",
+                         "\xEF\xBF\xBE and \xEF\xBF\xBF, which XML can't hold either"};
   uint32_t row = 0;
   for (const char* text : texts) t.d.SetValue(t.sheet(), row++, 0, yc::core::Value::String(text));
   yc::model::Workbook back;
@@ -704,4 +705,136 @@ TEST_CASE("xlsx: _x000D_ and the other escapes of a text are read as Excel write
     INFO(text);
     CHECK(again.GetValue(again.wb().sheets[0]->id, row++, 0).str() == text);
   }
+}
+
+TEST_CASE("xlsx: a copy holds only number formats Excel takes, so Excel opens it") {
+  // Excel calls a workbook damaged for one format code its reader doesn't take: a copy of any workbook with YCGrid's
+  // own timestamp formats ([epoch], a time zone, seconds to nine places) or [mul=], or with NT$ #,##0, didn't open in
+  // Excel (measured in Excel 16). The copy holds each code as formula::ExcelFormatCode gives it, and says how many
+  // of them show something else there. The values are the same.
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const char* codes[] = {"[epoch][utc]yyyy-mm-dd hh:mm:ss.000000000", "[EPOCH]hh:mm:ss", "[mul=10000]0.0\"bp\"", "[tz=+08:00]yyyy/m/d h:mm", "h:mm:ss.000000",
+                         "[utc]h:mm:ss.000", "yyyy-mm-dd hh:mm:ss.000", "#,##0.00;[Red]-#,##0.00", "0.0\"[epoch]\"", "[h]:mm:ss", "[$-404]e/m/d",
+                         "NT$ #,##0", "[>0]0;[<0]-0;[=0]\"-\"", "[Purple]0.0"};
+  for (uint32_t i = 0; i < std::size(codes); ++i) {
+    t.d.SetValue(sh, i, 0, yc::core::Value::Number(1729658400.125 + i));
+    const uint32_t nf = t.d.wb_mut().styles.mut().InternString(codes[i]);
+    t.d.ModifyStyle(sh, Rect::Cell(i, 0), [nf](yc::model::Style& s) { s.numfmt = nf; });
+  }
+  CHECK(io::XlsxExportSkipped(t.d.wb()).own_formats == 5);  // (the two timestamps, the multiplier, the six places, the three conditions)
+  CHECK(io::XlsxExportSkipped(t.d.wb()).Any());
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  REQUIRE(io::ReadZip(bytes, &parts, &err));
+  std::string styles;
+  for (const io::ZipEntry& e : parts) {
+    if (e.name == "xl/styles.xml") styles = e.data;
+  }
+  CHECK(styles.find("[epoch]&quot;") != std::string::npos);  // (quoted: text, as it was)
+  CHECK(styles.find("formatCode=\"[epoch") == std::string::npos);
+  CHECK(styles.find("[EPOCH]") == std::string::npos);
+  CHECK(styles.find("mul=") == std::string::npos);
+  CHECK(styles.find("tz=") == std::string::npos);
+  CHECK(styles.find("[utc]") == std::string::npos);
+  CHECK(styles.find("ss.0000") == std::string::npos);
+  CHECK(styles.find("[=0]") == std::string::npos);
+  CHECK(styles.find("Purple") == std::string::npos);
+  CHECK(styles.find("formatCode=\"NT$") == std::string::npos);
+  CHECK(styles.find("formatCode=\"&quot;NT&quot;$ #,##0\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"yyyy/m/d h:mm\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"h:mm:ss.000\"") != std::string::npos);
+  CHECK(styles.find("formatCode=\"yyyy-mm-dd hh:mm:ss.000\"") != std::string::npos);
+  CHECK(styles.find("[$-404]e/m/d") != std::string::npos);
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  for (uint32_t i = 0; i < std::size(codes); ++i) CHECK(d.GetValue(a, i, 0).AsDouble() == 1729658400.125 + i);
+  const auto code_of = [&](uint32_t row) { return d.wb().styles->NumberFormat(d.wb().styles->Get(d.wb().sheets[0]->GetStyle(row, 0))); };
+  CHECK(code_of(0) == "General");
+  CHECK(code_of(4) == "h:mm:ss.000");
+  CHECK(code_of(7) == "#,##0.00;[Red]-#,##0.00");
+  CHECK(code_of(8) == "0.0\"[epoch]\"");
+  CHECK(code_of(9) == "[h]:mm:ss");  // (a built-in one: by its number)
+  CHECK(code_of(11) == "\"NT\"$ #,##0");
+  CHECK(code_of(12) == "General");
+  CHECK(code_of(13) == "0.0");
+}
+
+TEST_CASE("xlsx: a copy holds only formulas Excel takes, so Excel opens it") {
+  // Excel calls a workbook damaged for one formula past its limits (measured in Excel 16, one formula a workbook):
+  // a text of more than 255 characters, which a script in =PY("...") or a long address has, is written as pieces
+  // joined with &; an error value the file format doesn't have is #VALUE!; and where Excel has no form for the
+  // formula (more than 64 functions deep, a link to a workbook by its number) the cell's value goes alone.
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  const std::string long_text = std::string(300, 'a') + "\"\"" + std::string(300, 'b') + "\xE5\xAD\x97";  // 602 characters
+  std::string deep = "1";
+  for (int i = 0; i < 70; ++i) deep = "IF(TRUE," + deep + ",0)";
+  REQUIRE(t.d.SetFormula(sh, 0, 0, "LEN(\"" + long_text + "\")"));
+  REQUIRE(t.d.SetFormula(sh, 1, 0, "IF(FALSE,#CALC!,5)"));
+  REQUIRE(t.d.SetFormula(sh, 2, 0, "[1]Sheet1!A1+1"));
+  REQUIRE(t.d.SetFormula(sh, 3, 0, "" + deep));
+  REQUIRE(t.d.SetFormula(sh, 4, 0, "LEN(INDEX({\"" + std::string(300, 'c') + "\",\"d\"},1))"));
+  REQUIRE(t.d.SetFormula(sh, 5, 0, "LEN(\"" + std::string(255, 'e') + "\")"));
+  REQUIRE(t.d.SetFormula(sh, 6, 0, "SUM('[2]Other sheet'!A1:A2)"));
+  yc::model::NameDef linked;
+  linked.name = "Linked";
+  linked.refers_to = "=[1]Sheet1!$A$1";
+  std::string err;
+  REQUIRE(t.d.DefineName(linked, &err));
+  yc::model::NameDef kept;
+  kept.name = "Kept";
+  kept.refers_to = "=LEN(\"" + std::string(260, 'k') + "\")";
+  REQUIRE(t.d.DefineName(kept, &err));
+  t.d.Recalc();
+  CHECK(t.d.GetValue(sh, 0, 0).AsDouble() == 602);
+  CHECK(t.d.GetValue(sh, 3, 0).AsDouble() == 1);
+  std::vector<io::ZipEntry> parts;
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  REQUIRE(io::ReadZip(bytes, &parts, &err));
+  std::string sheet, book;
+  for (const io::ZipEntry& e : parts) {
+    if (e.name == "xl/worksheets/sheet1.xml") sheet = e.data;
+    if (e.name == "xl/workbook.xml") book = e.data;
+  }
+  // no text of more than 255 characters between quotes
+  size_t longest = 0;
+  for (size_t at = sheet.find("&quot;"); at != std::string::npos;) {
+    const size_t end = sheet.find("&quot;", at + 6);
+    if (end == std::string::npos) break;
+    longest = std::max(longest, end - at - 6);
+    at = sheet.find("&quot;", end + 6);
+  }
+  CHECK(longest <= 255);
+  CHECK(sheet.find("&quot;&amp;&quot;") != std::string::npos);
+  CHECK(sheet.find("#CALC!") == std::string::npos);
+  CHECK(sheet.find("IF(FALSE,#VALUE!,5)") != std::string::npos);
+  CHECK(sheet.find("[1]") == std::string::npos);
+  CHECK(sheet.find("[2]") == std::string::npos);
+  CHECK(sheet.find("IF(TRUE,IF(TRUE,") == std::string::npos);
+  CHECK(sheet.find("ccc") == std::string::npos);
+  CHECK(sheet.find(std::string(255, 'e')) != std::string::npos);
+  CHECK(book.find("Linked") == std::string::npos);
+  CHECK(book.find("Kept") != std::string::npos);
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 602);  // (the pieces are the text)
+  CHECK_FALSE(d.GetFormulaA1(a, 0, 0).empty());
+  CHECK(d.GetValue(a, 1, 0).AsDouble() == 5);
+  CHECK(d.GetFormulaA1(a, 2, 0).empty());
+  CHECK(d.GetValue(a, 3, 0).AsDouble() == 1);
+  CHECK(d.GetFormulaA1(a, 3, 0).empty());
+  CHECK(d.GetValue(a, 4, 0).AsDouble() == 300);
+  CHECK(d.GetFormulaA1(a, 4, 0).empty());
+  CHECK(d.GetValue(a, 5, 0).AsDouble() == 255);
+  CHECK_FALSE(d.GetFormulaA1(a, 5, 0).empty());
+  CHECK(d.GetFormulaA1(a, 6, 0).empty());
 }

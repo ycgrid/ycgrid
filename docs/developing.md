@@ -79,6 +79,7 @@ cd python
 | `check_commands.py`, `check_boundary.py`, `check_lessons.py`, `check_model_fields.py`, `check_excel_parity.py`, `i18n_build.py check` | the static checks |
 | `measure_excel_functions.py [--measure] [--write] [--check]` | a few everyday calls of every function against values measured in Excel (`tests/data/excel_function_values.json`, replayed by the unit tests). `--check`: a function with no measured value fails until it has cases there |
 | `xlsx_from_others.py [--packages DIR]` | workbooks as other programs write them (Java's zip, the Open XML SDK's prefixes, strings with `_x000D_`, rows without numbers; with `--packages`, openpyxl, XlsxWriter and pandas): every cell compared |
+| `excel_opens_copy.py [--only books,codes,formulas,links]` | the copies saved as `.xlsx`, opened in a hidden Excel of the script's own (needs Excel): workbooks with one kind of thing each, 1,850 number format codes, every measured formula recalculated by Excel, an Excel workbook with a link to another. Excel refuses a whole workbook for one thing its reader doesn't take: after a change to what a copy holds, and before a release |
 | `coverage.cmd` | line coverage of the Catch2 tests |
 | `key_diff.py`, `macro_diff.py`, `data_diff.py`, `excel_diff.py`, `enabled_diff.py`, `autosum_*.py`, `measure_*.py` | the same steps in a hidden Excel and in YCGrid. For a P0 / P1 question only: run at random they find rare differences nobody meets |
 

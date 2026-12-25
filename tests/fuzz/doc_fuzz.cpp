@@ -13,6 +13,7 @@
 //               [--wide]
 // --corpus replays every stream of a folder first (tests/fuzz/corpus: the ones that failed once, each fixed).
 // A failing stream found by seed is cut down (--minimize) to the fewest bytes that still fail the same way.
+#include "../no_dialogs.h"
 #include "core/geometry.h"
 #include "engine/document.h"
 #include "formula/datetime.h"
@@ -994,6 +995,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
 #ifndef YC_LIBFUZZER
 int main(int argc, char** argv) {
+  yctest::NoDialogs();
   double seconds = 30;
   uint64_t seed = 1, cases = 0;
   std::string out = ".", replay, corpus;

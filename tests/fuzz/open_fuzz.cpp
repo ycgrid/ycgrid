@@ -13,6 +13,7 @@
 // run that died (a crash has no last word) is done again with --seed S --only I, under a debugger or in the
 // AddressSanitizer build (scripts\build.cmd asan), which also sees the reads outside memory that don't crash.
 // --wait N: N seconds before the first change, for scripts\crash_stack.py <pid> <folder of the .pdb> to attach.
+#include "../no_dialogs.h"
 #include "engine/document.h"
 #include "io/content_dump.h"
 #include "io/csv.h"
@@ -529,6 +530,7 @@ void AddSeed(const std::filesystem::path& p, std::vector<Seed>* seeds) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  yctest::NoDialogs();
   double seconds = 30, wait = 0;
   uint64_t seed = 1;
   int64_t only = -1;

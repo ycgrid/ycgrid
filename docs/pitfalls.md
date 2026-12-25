@@ -96,6 +96,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - Writers walk `UsedArea`. Save through a temporary file and raise when it fails: a save that wrote nothing must never
   look done, from the UI or from Python.
 - A recording reaches the disk as it runs (header at once, data every second).
+- A `.xlsx` copy holds only what Excel's reader takes: Excel calls the whole workbook damaged for one format code,
+  formula or character it doesn't (`formula::ExcelFormatCode`, `ExcelFormula`). After a change to the export: `scripts\excel_opens_copy.py`.
 
 ## ImGui and dialogs
 
@@ -156,6 +158,8 @@ file stays under 28 KB (`check_lessons.py`): to add one, merge or drop another. 
 - `Workbooks.Add()` opens another YCGrid that the connection follows: use a hidden instance of its own.
 - A screen, a dialog or a button is tried the way a person uses it, by mouse and keyboard, a failure and a double-click
   included.
+- A test program of its own starts with `yctest::NoDialogs()` (`tests/no_dialogs.h`): a debug build's assertion is a
+  dialog on the desktop otherwise.
 
 ## Asking Excel
 
