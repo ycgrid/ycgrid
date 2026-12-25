@@ -69,6 +69,7 @@ cd python
 | `yc_open_fuzz.exe FILES...` (`build\msvc-release\tests`) | damaged copies of workbook files (`.ycg` with its checksums made right, `.xlsx`, `.csv`): an error or a workbook, never a crash, a hang or all the memory. `--seed S --only I` does one change again |
 | `yc_input_fuzz.exe` | any text typed into a cell, given to the functions that read text, as a number format, as a line of a file: a value, a text or an error, never a crash or a hang; what the cells hold comes back from a save |
 | `asan_check.py [--only unit,doc_fuzz,open_fuzz,input_fuzz,live]` | the unit tests and the three fuzzers in the AddressSanitizer build, and with `live` the Python tests against `dist_asan\ycgrid.exe`: after a change to how memory is held, and before a release |
+| `leak_check.py [--times 300] [--only chart]` | each everyday operation done and taken back hundreds of times in one YCGrid: memory, handles, threads, GDI objects that still go up over the second half are a leak (a deleted chart kept the list it had read) |
 | `chaos.py --seed N --minutes M` | a hurried person at random; seeds that found something are in `chaos_seeds.txt` |
 | `basics.py [--states ..] [--ops ..] [--only state:op] [--sequences N]` | every basic operation in every state: Undo and Redo exact, nothing left open |
 | `calc_fuzz.py`, `formula_fuzz.py`, `gaps_fuzz.py`, `request_fuzz.py` | recalculation against a full one; formulas and object-model members against answers worked out in Python; bad requests |
