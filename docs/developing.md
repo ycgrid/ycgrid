@@ -75,6 +75,7 @@ cd python
 | `ui_sweep.py [commands] [dialogs] [examples]` | every command, every dialog with Enter and Escape, every example screen |
 | `trader_session.py`, `scale_sweep.py [--dense]` | a day's work, timed; every command on 300,000 rows (`--dense`) or the whole sheet |
 | `check_commands.py`, `check_boundary.py`, `check_lessons.py`, `check_model_fields.py`, `check_excel_parity.py`, `i18n_build.py check` | the static checks |
+| `measure_excel_functions.py [--measure] [--write] [--check]` | a few everyday calls of every function against values measured in Excel (`tests/data/excel_function_values.json`, replayed by the unit tests). `--check`: a function with no measured value fails until it has cases there |
 | `coverage.cmd` | line coverage of the Catch2 tests |
 | `key_diff.py`, `macro_diff.py`, `data_diff.py`, `excel_diff.py`, `enabled_diff.py`, `autosum_*.py`, `measure_*.py` | the same steps in a hidden Excel and in YCGrid. For a P0 / P1 question only: run at random they find rare differences nobody meets |
 

@@ -109,6 +109,7 @@ add_executable(yc_unit_tests
   unit/test_round8_files.cpp
   unit/test_excel_measured.cpp
   unit/test_excel_measured_formulas.cpp
+  unit/test_excel_function_values.cpp
   unit/test_measured_moves.cpp
   unit/test_array_self.cpp
   unit/test_round8_calc.cpp
