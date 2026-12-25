@@ -416,8 +416,8 @@ RefCoord Coord(uint32_t v, bool abs, uint32_t origin) {
 
 class Parser {
  public:
-  Parser(std::vector<Tok> toks, CellPos origin, const SheetResolver* sheets, bool r1c1 = false, bool keep_order = false)
-      : t_(std::move(toks)), origin_(origin), sheets_(sheets), r1c1_(r1c1), keep_order_(keep_order) {}
+  Parser(std::vector<Tok> toks, CellPos origin, const SheetResolver* sheets, bool r1c1 = false, bool keep_order = false, bool stored = false)
+      : t_(std::move(toks)), origin_(origin), sheets_(sheets), r1c1_(r1c1), keep_order_(keep_order), stored_(stored) {}
 
   bool Run(Node* out, std::string* err, size_t* err_pos) {
     try {
@@ -558,6 +558,9 @@ class Parser {
             return RowRange(-1, a1, r1, a2, r2);
           }
         }
+        // a number past what a cell holds (=1E999) is refused, as Excel refuses it: it was kept as infinity, the
+        // formula read =INF from then on, #NUM! until the file was opened again and #NAME? after
+        if (!std::isfinite(t.num)) throw Failure{TR("That number is too large for a formula"), t.pos};
         Node n;
         n.kind = NK::Num;
         n.num = t.num;
@@ -593,7 +596,8 @@ class Parser {
         if (t.text == "-" || t.text == "+" || t.text == "@") {
           // a plus written against a number is part of the number: =+1 is =1, =2*+3 is =2*3, ++1 typed is =+1, -+1 is
           // =-1, while =+ 1, =+A1, =+(1) and =+"a" keep it (Excel 16, measured by keys 2026-12-21, key_diff seed 17901)
-          if (t.text == "+" && Peek().t == TT::Num && Peek().pos == t.pos + 1) return Expr(70);
+          // (as it is typed: the plus a file kept stays, or =+1 would be =1 the next time the file is opened)
+          if (!stored_ && t.text == "+" && Peek().t == TT::Num && Peek().pos == t.pos + 1) return Expr(70);
           Node n;
           n.kind = NK::Unary;
           n.op = t.text[0];
@@ -1195,6 +1199,7 @@ class Parser {
   const SheetResolver* sheets_;
   bool r1c1_ = false;
   bool keep_order_ = false;
+  bool stored_ = false;
 };
 
 // ---- Text output ----
@@ -1677,12 +1682,12 @@ void TakeApart(Node* root) {
 constexpr size_t kMaxTreeHeight = 9000;
 }  // namespace
 
-ParseResult Parse(std::string_view text, CellPos origin, const SheetResolver* sheets, bool r1c1, bool keep_order) {
+ParseResult Parse(std::string_view text, CellPos origin, const SheetResolver* sheets, bool r1c1, bool keep_order, bool stored) {
   ParseResult res;
   std::vector<Tok> toks;
   Lexer lx(text, r1c1);
   if (!lx.Run(&toks, &res.error, &res.error_pos)) return res;
-  Parser p(std::move(toks), origin, sheets, r1c1, keep_order);
+  Parser p(std::move(toks), origin, sheets, r1c1, keep_order, stored);
   res.ok = p.Run(&res.root, &res.error, &res.error_pos);
   if (res.ok && text.size() > kMaxTreeHeight && TreeHeight(res.root) > kMaxTreeHeight) {
     TakeApart(&res.root);

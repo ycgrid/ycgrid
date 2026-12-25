@@ -14,6 +14,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
 - A damaged `.ycg` or `.xlsx` file (cut short, changed by a disk or a sync error) opens as an error or as what can be read
   of it: some took all the memory, and a format's number that isn't one was read outside a table.
 - Save As `.xlsx` of a sheet with a few cells far apart (one in XFD1, one in the last row) takes a moment; it took a minute.
+- A number no cell can hold in a formula (`=1E999`) is refused, as in Excel: it was kept as `=INF`, `#NUM!` until the workbook
+  was opened again and `#NAME?` after. A formula typed with two plus signs (`++5`, shown `=+5`) keeps its plus when the
+  workbook is opened again.
 
 ## 0.18.2 (2026-12-25)
 

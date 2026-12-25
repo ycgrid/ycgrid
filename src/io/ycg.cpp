@@ -4745,7 +4745,7 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
           std::string text;
           if (!r.Array(&four) || four < 4 || !r.Int(&sid) || !r.Int(&rr) || !r.Int(&cc) || !r.Str(&text)) return fail(TR("FMLA is malformed."));
           for (uint32_t q = 4; q < four; ++q) r.Skip();
-          formula::ParseResult pr = formula::Parse(text, core::CellPos{static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)}, &res2);
+          formula::ParseResult pr = formula::Parse(text, core::CellPos{static_cast<uint32_t>(rr), static_cast<uint32_t>(cc)}, &res2, false, false, true);
           if (!pr.ok) {
             res.warnings.push_back(TR("Couldn't parse the formula: =") + text + TR(" (") + pr.error + TR(")"));
             pr = formula::Parse("#N/A", core::CellPos{0, 0}, &res2);
