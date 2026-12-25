@@ -890,3 +890,39 @@ TEST_CASE("xlsx: a formula that reads another workbook keeps the value the file 
   for (const std::string& w : warnings) said = said || w.rfind("11", 0) == 0;
   CHECK(said);
 }
+
+TEST_CASE("xlsx: a cell of type d holds an ISO date, as Excel writes the dates of a Strict Open XML workbook") {
+  // Excel's Strict Open XML Spreadsheet format writes every date as text (2026-12-25T09:30:00.000) in a cell of type
+  // "d", and some programs write theirs that way. Read as a number, such a cell was its year (2026), and a formula
+  // that reads it calculated from that. The values are what Excel wrote for these serials (Excel 16).
+  const std::string strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+  const std::string sheet =
+      "<worksheet xmlns=\"" + strict + "\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\" t=\"d\"><v>2026-12-25</v></c><c r=\"B1\" t=\"d\"><v>2026-12-25T09:30:00.00000020954757600</v></c>"
+      "<c r=\"C1\" t=\"d\"><v>18:00:00.000</v></c><c r=\"D1\" t=\"d\"><f>A1+1</f><v>2026-12-26</v></c><c r=\"E1\" t=\"d\"><v>1899-12-31</v></c>"
+      "<c r=\"F1\" t=\"d\"><v>1900-02-28</v></c><c r=\"G1\" t=\"d\"><v>1900-03-01</v></c><c r=\"H1\" t=\"d\"><v>2026-12-25T23:59:58.99999976623803075</v></c>"
+      "<c r=\"I1\" t=\"d\"><v>2026-12-25T09:30:00Z</v></c><c r=\"J1\" t=\"d\"><v>2026-12-25T09:30:00+08:00</v></c><c r=\"K1\" t=\"d\"><v>not a date</v></c>"
+      "<c r=\"L1\" t=\"d\"><v>2026-12-25T09:30</v></c><c r=\"M1\"><v>2026</v></c></row>"
+      "</sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  const auto near = [&](uint32_t c, double want) { return std::abs(d.GetValue(a, 0, c).AsDouble() - want) < 1e-9; };
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 46381);
+  CHECK(near(1, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 2).AsDouble() == 0.75);
+  CHECK(d.GetValue(a, 0, 3).AsDouble() == 46382);  // (the formula, from the date)
+  CHECK(d.GetValue(a, 0, 4).AsDouble() == 1);
+  CHECK(d.GetValue(a, 0, 5).AsDouble() == 60);
+  CHECK(d.GetValue(a, 0, 6).AsDouble() == 61);
+  CHECK(near(7, 46381.999988425923));
+  CHECK(near(8, 46381.395833333336));
+  CHECK(near(9, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 10).str() == "not a date");
+  CHECK(near(11, 46381.395833333336));
+  CHECK(d.GetValue(a, 0, 12).AsDouble() == 2026);
+}

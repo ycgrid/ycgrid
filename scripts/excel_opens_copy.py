@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""The copies YCGrid saves as .xlsx, opened in Excel itself.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_opens_copy.py [--only books,codes,formulas,links] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_opens_copy.py [--only books,codes,formulas,from_excel] [--exe path]
 
 Excel calls a whole workbook damaged for one thing in it that its reader doesn't take (a number format code, a text of
 more than 255 characters in a formula, a link to a workbook it has no list of), and a copy nobody can open is worse
-than none. Four parts, each built in a hidden YCGrid and opened by a hidden Excel of the script's own (never one the
-person runs; ended by its own process id):
+than none. Four parts, with a hidden YCGrid and a hidden Excel of the script's own (never one the person runs; ended
+by its own process id):
 
   books     workbooks with one kind of thing each (values and texts of every kind, the limits of a cell, a row and a
             formula, validation, conditional formats, tables, names, printing, outlines, protection, views, notes,
@@ -18,8 +18,9 @@ person runs; ended by its own process id):
   formulas  every formula measured in Excel (measure_excel_functions.py) and the shapes those don't have (a table's
             columns, names, 3-D references, LET and LAMBDA, spills): Excel recalculates the copy and has YCGrid's
             values; and the formulas past Excel's limits (a text of 600 characters, 70 functions deep), which open
-  links     a workbook Excel makes that reads another ([1]Data!A1, a name, a range): YCGrid shows what Excel shows, and
-            the copy it saves opens in Excel
+  from_excel  two workbooks Excel makes: one that reads another ([1]Data!A1, a name, a range), whose cells show in
+            YCGrid what they show in Excel and whose copy opens in Excel; and a Strict Open XML Spreadsheet, whose
+            dates are ISO texts
 
 Exit code 1 when Excel refuses a copy or reads a cell differently, 2 when there is no Excel on this machine.
 """
@@ -1295,7 +1296,7 @@ def formulas_part() -> int:
 
 
 # Excel makes a workbook that reads another (the file then has the links by their numbers, [1]Data!A1, and what the
-# other workbook held in a part of its own) and says what its cells show.
+# other workbook held in a part of its own) and one in the Strict Open XML format, and says what their cells show.
 PS_LINKS = r"""param([string]$Dir)
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -1338,6 +1339,28 @@ try {
   $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
   $wb.Close($false)
   $src.Close($false)
+  # ... and one saved as a Strict Open XML Spreadsheet, whose dates are ISO texts (2026-12-25T09:30:00.000)
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $n = 0
+  foreach ($c in @(@(46381, 'yyyy-mm-dd'), @(46381.395833333336, 'yyyy-mm-dd hh:mm:ss'), @(0.75, 'hh:mm:ss'), @(1234.5, '0.0'), @(46381.999988425923, 'm/d/yyyy h:mm'),
+                   @(1, 'yyyy-mm-dd'), @(60, 'yyyy-mm-dd'), @(61, 'yyyy-mm-dd'), @(46381.123456789, 'yyyy-mm-dd hh:mm:ss.000'), @(2958465, 'yyyy-mm-dd'))) {
+    $n++
+    $w.Range("A$n").Value2 = [double]$c[0]
+    $w.Range("A$n").NumberFormat = [string]$c[1]
+  }
+  $w.Range('A11').Formula = '=A1+1'
+  $w.Range('A11').NumberFormat = 'yyyy-mm-dd'
+  $w.Range('A12').Value2 = 'text'
+  $wb.SaveAs((Join-Path $Dir 'strict_excel.xlsx'), 61)
+  $vals = @()
+  foreach ($i in 1..12) {
+    $v = $w.Range("A$i").Value2
+    if ($v -is [double]) { $vals += ,([ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) }
+    else { $vals += ,([ordered]@{ kind = 'string'; value = [string]$v }) }
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
 } finally {
   $sw.Close()
   $xl.Quit()
@@ -1348,7 +1371,7 @@ try {
 """
 
 
-def links_part() -> int:
+def from_excel_part() -> int:
     import yc
 
     script = os.path.join(OUT, "links.ps1")
@@ -1357,6 +1380,7 @@ def links_part() -> int:
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Dir", OUT], capture_output=True, timeout=600, check=False)
     with open(os.path.join(OUT, "links.jsonl"), encoding="utf-8-sig") as f:
         made = json.loads(f.readline() or "{}")
+        strict = (json.loads(f.readline() or "{}")).get("values") or []
     if made.get("none") or made.get("busy"):
         raise NoExcel("there is no Excel on this machine: nothing was checked" if made.get("none") else
                       "an Excel that was already running answered: it is left as it is, and nothing was checked (close it, or run this again)")
@@ -1367,7 +1391,7 @@ def links_part() -> int:
     cells = ["B1", "B2", "B3", "B4", "B5", "B6", "B7"]
     bad = 0
     if len(excel) != len(cells):
-        print("FAILED links: Excel didn't make the workbook with the links", flush=True)
+        print("FAILED from_excel: Excel didn't make the workbook with the links", flush=True)
         return 1
     # ... YCGrid opens it: every cell shows what Excel's shows, the cells that read the other workbook too
     p = yc.launch(os.path.join(OUT, "linked_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=60)
@@ -1391,21 +1415,37 @@ def links_part() -> int:
             if back != v and not (v["kind"] == "number" and back["kind"] == "number" and M.close(float(v["value"]), float(back["value"]), 1e-9)):
                 bad += 1
                 print(f"DIFFERS linked.xlsx {a}: Excel's workbook {v['value']!r}, the copy {back['value']!r}", flush=True)
-    print(f"links: an Excel workbook that reads another, opened in YCGrid ({len(cells)} cells) and saved as a copy: {bad} with a problem", flush=True)
+    # ... and the Strict Open XML workbook: its dates are the dates Excel has
+    if not strict:
+        bad += 1
+        print("FAILED from_excel: Excel didn't make the Strict Open XML workbook", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "strict_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=60)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [plain(ws.Range(f"A{i + 1}").Value2) for i in range(len(strict))]
+        finally:
+            p.terminate()
+        for i, (v, h) in enumerate(zip(strict, here)):
+            if not agrees(v, h):
+                bad += 1
+                print(f"DIFFERS strict_excel.xlsx A{i + 1}: Excel {v['value']!r}, YCGrid {h!r}", flush=True)
+    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy) and a Strict Open XML workbook ({len(strict)} cells), as Excel makes them: "
+          f"{bad} with a problem", flush=True)
     return bad
 
 
 def main() -> int:
     global OUT, EXE, VERBOSE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="books,codes,formulas,links", help="the parts to run, with commas")
+    ap.add_argument("--only", default="books,codes,formulas,from_excel", help="the parts to run, with commas")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--verbose", action="store_true", help="also the calls YCGrid refused while a workbook was built")
     args = ap.parse_args()
     EXE, VERBOSE = args.exe, args.verbose
     sys.path.insert(0, os.path.join(os.path.dirname(EXE), "python"))
     sys.stdout.reconfigure(encoding="utf-8")
-    parts = {"books": books_part, "codes": codes_part, "formulas": formulas_part, "links": links_part}
+    parts = {"books": books_part, "codes": codes_part, "formulas": formulas_part, "from_excel": from_excel_part}
     bad = 0
     for name in args.only.split(","):
         if name not in parts:

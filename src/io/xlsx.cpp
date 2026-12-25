@@ -669,6 +669,60 @@ std::string ExcelFormula(const std::string& f) {
   return AddPrefixes(out);
 }
 
+// The serial of an ISO 8601 date, time or both, which a cell of type "d" holds (2026-12-25T09:30:00.000: Excel writes
+// every date of a Strict Open XML workbook that way, and so do programs that write dates as text): the days since
+// 1899-12-30 and the time as a part of a day. Read as a number, such a cell was its year: 2026.
+bool IsoSerial(std::string_view s, double* serial) {
+  const auto number = [&](size_t at, size_t n, int* out) {
+    if (at + n > s.size()) return false;
+    int v = 0;
+    for (size_t k = at; k < at + n; ++k) {
+      if (s[k] < '0' || s[k] > '9') return false;
+      v = v * 10 + (s[k] - '0');
+    }
+    *out = v;
+    return true;
+  };
+  const auto days = [](int y, int m, int d) {  // from 1970-01-01, in the calendar ISO 8601 uses
+    y -= m <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const int yoe = y - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return int64_t{era} * 146097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468;
+  };
+  size_t i = 0;
+  double day = 0, part = 0;
+  bool any = false;
+  int y = 0, m = 0, d = 0;
+  if (s.size() >= 10 && s[4] == '-' && s[7] == '-' && number(0, 4, &y) && number(5, 2, &m) && number(8, 2, &d)) {
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    day = static_cast<double>(days(y, m, d) - days(1899, 12, 30));
+    any = true;
+    i = 10;
+    if (i < s.size() && (s[i] == 'T' || s[i] == 't' || s[i] == ' ')) ++i;
+  }
+  int hh = 0, mm = 0, ss = 0;
+  if (i + 5 <= s.size() && s[i + 2] == ':' && number(i, 2, &hh) && number(i + 3, 2, &mm)) {
+    i += 5;
+    double seconds = 0;
+    if (i + 3 <= s.size() && s[i] == ':' && number(i + 1, 2, &ss)) {
+      i += 3;
+      seconds = ss;
+      if (i < s.size() && s[i] == '.') {
+        double place = 0.1;
+        for (++i; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i, place /= 10) seconds += (s[i] - '0') * place;
+      }
+    }
+    if (hh > 24 || mm > 59 || seconds >= 61) return false;
+    part = (hh * 3600.0 + mm * 60.0 + seconds) / 86400.0;
+    any = true;
+  }
+  // (a zone after it, Z or +08:00, is left as it is: the time is the one written)
+  if (i < s.size() && s[i] != 'Z' && s[i] != 'z' && s[i] != '+' && s[i] != '-') return false;
+  if (any) *serial = day + part;
+  return any;
+}
+
 // A formula that reads another workbook: [1]Sheet1!A1 (as Excel writes a link: by its number in the file's list of
 // them), [1]!Name, '[Book2.xlsx]Sheet 1'!A1, 'C:\dir\[Book2.xlsx]Sheet1'!A1, or one of `names` (the names that do).
 // What the other workbook held isn't read from an .xlsx file, so such a formula calculated as if its cells were
@@ -1651,6 +1705,15 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           rich = CellRich(cell.child("is"));
         } else if (t == "str") {
           val = core::Value::String(TextOf(v.text().get()));
+        } else if (t == "d") {
+          double serial = 0;
+          const std::string iso = v.text().get();
+          if (IsoSerial(iso, &serial)) {
+            // (of a workbook in the 1904 date system, a date's serial counts from 1904-01-01)
+            val = core::Value::Number(serial - (doc.wb().date1904 && iso.find('-') != std::string::npos && iso.find('-') < 5 ? 1462 : 0));
+          } else if (v) {
+            val = core::Value::String(TextOf(iso.c_str()));
+          }
         } else if (t == "b") {
           val = core::Value::Bool(v.text().as_int() != 0);
         } else if (t == "e") {

@@ -16,6 +16,9 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   opens with the numbers Excel showed. The formulas that read the other workbook calculated as if it were empty,
   `=[Book2.xlsx]Sheet1!A1+4` showed 4 where Excel had 5, and so did every cell that reads them. Such a cell now keeps
   the value the file has, and what is said after the open counts them.
+- A workbook saved as a Strict Open XML Spreadsheet in Excel, or written by a program that stores dates as text
+  (`2026-12-25T09:30:00`), opens with its dates and times. Each was read as a number, its year: a cell with 2026-12-25
+  held 2026, and the formulas that read it calculated from that.
 - A copy saved as `.xlsx` opens in Excel whatever the workbook holds. Excel calls a whole file damaged for one thing its
   reader doesn't take, and it refused a copy with: a number format of YCGrid's own (a timestamp `[epoch]`, a time zone,
   `[mul=]`, seconds past three places) or one that reads well here and not there (`NT$ #,##0` and `R$ 0.00` without
