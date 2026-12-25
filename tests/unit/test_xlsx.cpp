@@ -580,3 +580,30 @@ TEST_CASE("xlsx: a long part is deflated in pieces that read back as one, and a 
   CHECK(io::WriteZip({{"a", std::string(5000, 'a')}, {"b", std::string(5000, 'b')}}, 5001).size() > 0);  // each deflates to a few bytes
   CHECK(io::WriteZip({{"a", std::string(5000, 'a')}}, 5000).empty());
 }
+
+TEST_CASE("xlsx: a cell past row 1,048,576 is left out, and the person is told how many were") {
+  // no .xlsx has one (Excel refuses the file); a damaged one's came in, and a sheet two thousand million rows tall
+  yctest::Doc t;
+  t.Set("A1", "1");
+  t.Set("B2", "x");
+  std::vector<io::ZipEntry> parts;
+  std::string err;
+  REQUIRE(io::ReadZip(io::ExportXlsxBytes(t.d.wb()), &parts, &err));
+  for (io::ZipEntry& e : parts) {
+    if (e.name != "xl/worksheets/sheet1.xml") continue;
+    const size_t at = e.data.find("</sheetData>");
+    REQUIRE(at != std::string::npos);
+    e.data.insert(at, "<row r=\"1048577\"><c r=\"A1048577\"><v>5</v></c><c r=\"B1048577\"><v>6</v></c></row>"
+                      "<row r=\"7\"><c r=\"C2000000000\"><v>7</v></c><c r=\"D7\"><v>8</v></c></row>");
+  }
+  yc::model::Workbook wb;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(io::WriteZip(parts), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 1);
+  CHECK(d.GetValue(a, 6, 3).AsDouble() == 8);
+  CHECK(d.wb().sheets[0]->used.r1 == 6);
+  REQUIRE(warnings.size() == 1);
+  CHECK(warnings[0].rfind("3", 0) == 0);  // (three cells)
+}

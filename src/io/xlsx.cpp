@@ -1162,7 +1162,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   }
   // (an .xlsx file holds 1,048,576 rows: a cell a damaged one puts past them is left out, as a column past XFD is)
   const uint32_t kMaxRow = core::kDefaultRows - 1, kMaxCol = core::kMaxCols - 1;
-  size_t formula_errors = 0;
+  size_t formula_errors = 0, past_last_row = 0;
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
     if (sr.path.empty() || !load(sr.path, &sx)) {
@@ -1230,7 +1230,11 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     };
     for (const auto& row : ws.child("sheetData").children("row")) {
       const uint32_t rr = row.attribute("r").as_uint(0);
-      if (rr == 0 || rr - 1 > kMaxRow) continue;
+      if (rr != 0 && rr - 1 > kMaxRow) {
+        for (const auto& c : row.children("c")) (void)c, ++past_last_row;
+        continue;
+      }
+      if (rr == 0) continue;
       const uint32_t r = rr - 1;
       if (row.attribute("customHeight").as_bool() || row.attribute("ht")) {
         if (row.attribute("ht")) msh->rows.mut().Set(r, static_cast<int32_t>(std::lround(row.attribute("ht").as_double() * 96.0 / 72.0)));
@@ -1247,6 +1251,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           if (!ParseRef(ref.value(), &cr, &cc)) continue;
         }
         next_c = cc + 1;
+        if (cc <= kMaxCol && cr > kMaxRow) ++past_last_row;
         if (cc > kMaxCol || cr > kMaxRow) continue;
         const std::string t = cell.attribute("t").as_string("n");
         const size_t si = cell.attribute("s").as_uint(0);
@@ -1366,6 +1371,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
+  if (past_last_row && warnings) warnings->push_back(std::to_string(past_last_row) + TR(" cells past row 1,048,576, where an .xlsx file ends, were left out"));
   doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
   doc.ClearUndo();

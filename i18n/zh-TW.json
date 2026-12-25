@@ -23,6 +23,7 @@
  " can't be less than ": " 不可小於 ",
  " can't be more than ": " 不可大於 ",
  " cells": " 個儲存格",
+ " cells past row 1,048,576, where an .xlsx file ends, were left out": " 個儲存格超過 .xlsx 檔案的最後一列（第 1,048,576 列），已略過",
  " cells. Select fewer cells, such as whole columns.": " 個儲存格。請選取較少的儲存格，例如整欄。",
  " cells...": " 個儲存格...",
  " changed cells": " 個變更的儲存格",
