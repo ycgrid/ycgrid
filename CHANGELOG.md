@@ -12,6 +12,13 @@ while the version starts with 0, a minor version (0.x) may change the Python API
   compressed on all the processor's cores. An Excel workbook whose formulas Excel filled down opens a tenth sooner.
 
 ### Fixed
+- An Excel workbook whose elements are written with a prefix (`<x:worksheet>`, as the Open XML SDK and ClosedXML write
+  them: the reports of many .NET systems) opens; YCGrid said it had no sheets.
+- A text that Excel wrote with `_x000D_` (a carriage return: text with Windows line ends) shows its line break instead of
+  `_x000D_`, and a carriage return in a text saved as `.xlsx` comes back. An `.xlsx` whose rows are written without their
+  numbers is read; its sheet came in empty.
+- A date or time read from Python that another program wrote with 16 digits (openpyxl, pandas) is the time that was meant:
+  09:30:00 came back as 09:30:00.000001.
 - The memory of a chart that was deleted is given back. It stayed for as long as YCGrid ran, with the list the chart had
   read as it was then: 70 MB for each chart of 200,000 rows made and deleted, and every chart of a workbook another was
   opened over.

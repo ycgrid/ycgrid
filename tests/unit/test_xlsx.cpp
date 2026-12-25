@@ -607,3 +607,101 @@ TEST_CASE("xlsx: a cell past row 1,048,576 is left out, and the person is told h
   REQUIRE(warnings.size() == 1);
   CHECK(warnings[0].rfind("3", 0) == 0);  // (three cells)
 }
+
+namespace {
+// a workbook of one sheet as another program writes it: the sheet's XML (and the workbook's, when given)
+std::string OneSheetXlsx(const std::string& sheet_xml, const std::string& workbook_xml = {}, const std::string& shared_strings = {}) {
+  const std::string main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const std::string rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  std::vector<io::ZipEntry> parts = {
+      {"[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"},
+      {"_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"" + rel_ns +
+                          "/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"},
+      {"xl/workbook.xml", workbook_xml.empty() ? "<workbook xmlns=\"" + main_ns + "\" xmlns:r=\"" + rel_ns + "\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+                                               : workbook_xml},
+      {"xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"" + rel_ns +
+                                         "/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
+                                         (shared_strings.empty() ? "" : "<Relationship Id=\"rId2\" Type=\"" + rel_ns + "/sharedStrings\" Target=\"sharedStrings.xml\"/>") + "</Relationships>"},
+      {"xl/worksheets/sheet1.xml", sheet_xml}};
+  if (!shared_strings.empty()) parts.push_back({"xl/sharedStrings.xml", shared_strings});
+  return io::WriteZip(parts);
+}
+const char kMainNs[] = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+}  // namespace
+
+TEST_CASE("xlsx: a workbook whose elements have a prefix opens (the Open XML SDK's x:, ClosedXML)") {
+  // <x:workbook xmlns:x="...main">: "The workbook has no sheets." The relationships' prefix may be another than r too
+  const std::string ns = kMainNs;
+  const std::string wbx = "<x:workbook xmlns:x=\"" + ns + "\" xmlns:rel=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><x:sheets>"
+                          "<x:sheet name=\"Report\" sheetId=\"1\" rel:id=\"rId1\"/></x:sheets></x:workbook>";
+  const std::string sheet = "<x:worksheet xmlns:x=\"" + ns + "\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\"><x:v>7</x:v></x:c><x:c r=\"B1\" t=\"inlineStr\"><x:is><x:t>text</x:t></x:is></x:c>"
+                            "<x:c r=\"C1\"><x:f>A1*2</x:f><x:v>14</x:v></x:c></x:row></x:sheetData><x:mergeCells count=\"1\"><x:mergeCell ref=\"A3:B3\"/></x:mergeCells></x:worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, wbx), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  REQUIRE(d.wb().sheets.size() == 1);
+  CHECK(d.wb().sheets[0]->name == "Report");
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 7);
+  CHECK(d.GetValue(a, 0, 1).str() == "text");
+  CHECK(d.GetFormulaA1(a, 0, 2) == "=A1*2");
+  CHECK(d.GetValue(a, 0, 2).AsDouble() == 14);
+  CHECK(d.wb().sheets[0]->merges->size() == 1);
+}
+
+TEST_CASE("xlsx: rows written without their number follow the row before") {
+  // the format lets r be left out of a row as of a cell: such rows were left out, and the sheet came in empty
+  const std::string sheet = std::string("<worksheet xmlns=\"") + kMainNs +
+                            "\"><sheetData><row><c><v>1</v></c><c><v>2</v></c></row><row><c t=\"inlineStr\"><is><t>x</t></is></c></row>"
+                            "<row r=\"5\"><c><v>5</v></c><c r=\"D5\"><v>6</v></c><c><v>7</v></c></row><row><c><v>8</v></c></row></sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).AsDouble() == 1);
+  CHECK(d.GetValue(a, 0, 1).AsDouble() == 2);
+  CHECK(d.GetValue(a, 1, 0).str() == "x");
+  CHECK(d.GetValue(a, 4, 0).AsDouble() == 5);
+  CHECK(d.GetValue(a, 4, 3).AsDouble() == 6);
+  CHECK(d.GetValue(a, 4, 4).AsDouble() == 7);
+  CHECK(d.GetValue(a, 5, 0).AsDouble() == 8);
+}
+
+TEST_CASE("xlsx: _x000D_ and the other escapes of a text are read as Excel writes them, and written the same way") {
+  // Excel writes a carriage return as _x000D_ (a text with Windows line ends), and an underscore before what reads
+  // like an escape as _x005F_: the cell showed line1_x000D_, and a CR written here came back as a line feed or not at all
+  const std::string sst = std::string("<sst xmlns=\"") + kMainNs +
+                          "\"><si><t>line1_x000D_\nline2</t></si><si><t>_x0041__x005F_x0041_</t></si><si><r><t>a_x0009_b</t></r><r><t>_x4E2D_</t></r></si>"
+                          "<si><t>_xD83D__xDE00_ _x12 _xZZZZ_ _x005f_</t></si></sst>";
+  const std::string sheet = std::string("<worksheet xmlns=\"") + kMainNs +
+                            "\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c><c r=\"D1\" t=\"s\"><v>3</v></c>"
+                            "<c r=\"E1\" t=\"str\"><f>\"a\"&amp;CHAR(13)</f><v>a_x000D_</v></c></row></sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, {}, sst), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).str() == "line1\r\nline2");
+  CHECK(d.GetValue(a, 0, 1).str() == "A_x0041_");
+  CHECK(d.GetValue(a, 0, 2).str() == "a\tb\344\270\255");
+  CHECK(d.GetValue(a, 0, 3).str() == "\360\237\230\200 _x12 _xZZZZ_ _");
+  CHECK(d.GetValue(a, 0, 4).str() == "a\r");
+  // written again and read again: every text as it was
+  yctest::Doc t;
+  const char* texts[] = {"line1\r\nline2", "cr\ronly", "A_x0041_", "_x000D_ as text", "bell\a and \x01", "plain _x and _xyz_ and _x12345_", "tab\tand\nfeed", "\344\270\255_x4E2D_"};
+  uint32_t row = 0;
+  for (const char* text : texts) t.d.SetValue(t.sheet(), row++, 0, yc::core::Value::String(text));
+  yc::model::Workbook back;
+  REQUIRE(io::ImportXlsxBytes(io::ExportXlsxBytes(t.d.wb()), &back, &err, &warnings));
+  yc::engine::Document again(std::move(back));
+  row = 0;
+  for (const char* text : texts) {
+    INFO(text);
+    CHECK(again.GetValue(again.wb().sheets[0]->id, row++, 0).str() == text);
+  }
+}

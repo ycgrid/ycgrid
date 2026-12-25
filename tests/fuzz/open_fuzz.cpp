@@ -369,7 +369,9 @@ std::string ChangeText(std::string& d, Rng& rng) {
   static const char kChars[] = "<>\"=/&;0123456789-:.AZaz #!$'";
   static const char* const kPieces[] = {"99999999999", "-1", "1048577", "XFD1048577", "A0", "4294967296", "1E999", "&#x0;", "&#xD800;", "&amp;", "<c r=\"A1\"/>",
                                         "<f>", "</f>", "<v>", "t=\"s\"", "t=\"e\"", "t=\"b\"", "t=\"str\"", "s=\"99999\"", "si=\"99999\"", "ref=\"A1:XFD1048576\"",
-                                        "<![CDATA[", "<!--", "<?xml", "]]>", "\xff", "\xed\xa0\x80", "r=\"\"", "count=\"4294967295\"", "<mergeCell ref=\"A1:XFD1048576\"/>"};
+                                        "<![CDATA[", "<!--", "<?xml", "]]>", "\xff", "\xed\xa0\x80", "r=\"\"", "count=\"4294967295\"", "<mergeCell ref=\"A1:XFD1048576\"/>",
+                                        // a text's escapes (_x000D_ is a carriage return), whole and cut short; a prefix
+                                        "_x000D_", "_x005F_", "_xD83D_", "_xDE00_", "_xFFFF_", "_x0000_", "_x", "_x12", "_xZZZZ_", "<x:c>", "x:", "xmlns:x=\"\""};
   switch (rng.Below(7)) {
     case 0:
       d.resize(at);
