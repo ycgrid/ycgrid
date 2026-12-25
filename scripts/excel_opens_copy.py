@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 r"""The copies YCGrid saves as .xlsx, opened in Excel itself.
 
-    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_opens_copy.py [--only books,codes,formulas,links] [--exe path]
+    <YCGrid>\runtime\python\python.exe -E -s scripts\excel_opens_copy.py [--only books,codes,formulas,from_excel] [--exe path]
 
 Excel calls a whole workbook damaged for one thing in it that its reader doesn't take (a number format code, a text of
 more than 255 characters in a formula, a link to a workbook it has no list of), and a copy nobody can open is worse
-than none. Four parts, each built in a hidden YCGrid and opened by a hidden Excel of the script's own (never one the
-person runs; ended by its own process id):
+than none. Four parts, with a hidden YCGrid and a hidden Excel of the script's own (never one the person runs; ended
+by its own process id):
 
   books     workbooks with one kind of thing each (values and texts of every kind, the limits of a cell, a row and a
             formula, validation, conditional formats, tables, names, printing, outlines, protection, views, notes,
@@ -18,8 +18,10 @@ person runs; ended by its own process id):
   formulas  every formula measured in Excel (measure_excel_functions.py) and the shapes those don't have (a table's
             columns, names, 3-D references, LET and LAMBDA, spills): Excel recalculates the copy and has YCGrid's
             values; and the formulas past Excel's limits (a text of 600 characters, 70 functions deep), which open
-  links     an Excel workbook with a link to another ([1]Sheet1!A1) and a name on it, opened in YCGrid and saved as a
-            copy
+  from_excel  workbooks Excel makes, opened in YCGrid, which shows what Excel showed: one that reads another workbook
+            ([1]Data!A1, a name, a range), whose copy also opens in Excel; a Strict Open XML Spreadsheet, whose dates
+            are ISO texts; one with the formulas of the part above, as Excel writes them; and one whose formulas
+            are written plain (no array formulas, as before Excel 365), each of which Excel reads for one value
 
 Exit code 1 when Excel refuses a copy or reads a cell differently, 2 when there is no Excel on this machine.
 """
@@ -1294,59 +1296,322 @@ def formulas_part() -> int:
     return bad
 
 
-def links_part() -> int:
+# Excel makes a workbook that reads another (the file then has the links by their numbers, [1]Data!A1, and what the
+# other workbook held in a part of its own) and one in the Strict Open XML format, and says what their cells show.
+PS_LINKS = r"""param([string]$Dir)
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class W32y { [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }
+"@
+$sw = New-Object IO.StreamWriter((Join-Path $Dir 'links.jsonl'), $false, (New-Object Text.UTF8Encoding($false)))
+$before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+try { $xl = New-Object -ComObject Excel.Application } catch { $sw.WriteLine('{"none":true}'); $sw.Close(); exit 2 }
+$xlpid = [uint32]0
+[void][W32y]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$xlpid)
+if ($before -contains $xlpid) { $sw.WriteLine('{"busy":true}'); $sw.Close(); exit 3 }
+function Shown($v) {
+  if ($v -is [object[,]]) { $v = $v[1, 1] }
+  if ($null -eq $v) { return [ordered]@{ kind = 'empty'; value = '' } }
+  if ($v -is [int]) { return [ordered]@{ kind = 'error'; value = [string]$v } }
+  if ($v -is [double]) { return [ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) } }
+  if ($v -is [bool]) { return [ordered]@{ kind = 'bool'; value = [string]$v } }
+  return [ordered]@{ kind = 'string'; value = [string]$v }
+}
+try {
+  $xl.DisplayAlerts = $false
+  $src = $xl.Workbooks.Add()
+  $s = $src.Worksheets.Item(1)
+  $s.Name = 'Data'
+  $s.Range('A1').Value2 = [double]5; $s.Range('A2').Value2 = [double]7; $s.Range('A3').Value2 = 'text'; $s.Range('B1').Value2 = [double]2.5
+  [void]$src.Names.Add('Total', '=Data!$A$1:$A$2')
+  $src.SaveAs((Join-Path $Dir 'link_source.xlsx'), 51)
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $w.Name = 'Main'
+  $w.Range('A1').Value2 = [double]1
+  $w.Range('B1').Formula = '=[link_source.xlsx]Data!A1+4'
+  $w.Range('B2').Formula = '=SUM([link_source.xlsx]Data!A1:A2)'
+  $w.Range('B3').Formula = '=[link_source.xlsx]Data!A3&"!"'
+  $w.Range('B4').Formula = '=B1*10'
+  [void]$wb.Names.Add('Linked', '=[link_source.xlsx]Data!$B$1')
+  $w.Range('B5').Formula = '=Linked*2'
+  $w.Range('B6').Formula = '=SUM(link_source.xlsx!Total)'
+  $w.Range('B7').Formula = '=A1+1'
+  $wb.SaveAs((Join-Path $Dir 'linked_excel.xlsx'), 51)
+  $vals = @()
+  foreach ($a in 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7') {
+    $v = $w.Range($a).Value2
+    if ($v -is [double]) { $vals += ,([ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) }
+    elseif ($v -is [int]) { $vals += ,([ordered]@{ kind = 'error'; value = [string]$v }) }
+    else { $vals += ,([ordered]@{ kind = 'string'; value = [string]$v }) }
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
+  $src.Close($false)
+  # ... and one saved as a Strict Open XML Spreadsheet, whose dates are ISO texts (2026-12-25T09:30:00.000)
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $n = 0
+  foreach ($c in @(@(46381, 'yyyy-mm-dd'), @(46381.395833333336, 'yyyy-mm-dd hh:mm:ss'), @(0.75, 'hh:mm:ss'), @(1234.5, '0.0'), @(46381.999988425923, 'm/d/yyyy h:mm'),
+                   @(1, 'yyyy-mm-dd'), @(60, 'yyyy-mm-dd'), @(61, 'yyyy-mm-dd'), @(46381.123456789, 'yyyy-mm-dd hh:mm:ss.000'), @(2958465, 'yyyy-mm-dd'))) {
+    $n++
+    $w.Range("A$n").Value2 = [double]$c[0]
+    $w.Range("A$n").NumberFormat = [string]$c[1]
+  }
+  $w.Range('A11').Formula = '=A1+1'
+  $w.Range('A11').NumberFormat = 'yyyy-mm-dd'
+  $w.Range('A12').Value2 = 'text'
+  $wb.SaveAs((Join-Path $Dir 'strict_excel.xlsx'), 61)
+  $vals = @()
+  foreach ($i in 1..12) {
+    $v = $w.Range("A$i").Value2
+    if ($v -is [double]) { $vals += ,([ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) }
+    else { $vals += ,([ordered]@{ kind = 'string'; value = [string]$v }) }
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
+  # ... and one with every formula of formulas.json, written and calculated by Excel
+  $job = Get-Content -Raw -Encoding UTF8 (Join-Path $Dir 'formulas.json') | ConvertFrom-Json
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $w.Name = 'Sheet1'
+  foreach ($c in $job.grid) {
+    if ($c.v -is [string] -and $c.v.StartsWith('=')) { $w.Range($c.a).Formula2 = [string]$c.v }
+    elseif ($c.v -is [string]) { $w.Range($c.a).Value2 = [string]$c.v }
+    else { $w.Range($c.a).Value2 = [double]$c.v }
+  }
+  $w.Range('M3').Formula2 = '=SEQUENCE(4)'
+  $lo = $w.ListObjects.Add(1, $w.Range('A1:D11'), $null, 1)
+  $lo.Name = 'Trades'
+  foreach ($n in 'Sheet2', 'Sheet3', "Other sheet's") {
+    $s = $wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count))
+    $s.Name = $n
+    $s.Range('A1').Value2 = [double]1; $s.Range('A2').Value2 = [double]2; $s.Range('A3').Value2 = [double]3; $s.Range('B2').Value2 = [double]10
+  }
+  [void]$wb.Names.Add('Rate', '=0.05')
+  [void]$wb.Names.Add('Block', '=Sheet1!$H$2:$I$4')
+  [void]$wb.Names.Add('Twice', '=LAMBDA(x,x*2)')
+  [void]$w.Names.Add('LocalName', '=41')
+  foreach ($f in $job.formulas) { try { $w.Range($f.a).Formula2 = '=' + [string]$f.f } catch { } }
+  $xl.CalculateFull()
+  $wb.SaveAs((Join-Path $Dir 'formulas_excel.xlsx'), 51)
+  $vals = @()
+  foreach ($f in $job.formulas) {
+    $c = $w.Range($f.a)
+    $vals += ,@((Shown $c.Value2), (Shown $c.Offset(1, 0).Value2), (Shown $c.Offset(0, 1).Value2))
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 5 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
+} finally {
+  $sw.Close()
+  $xl.Quit()
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl)
+  Start-Sleep 2
+  if ($xlpid -ne 0) { Stop-Process -Id $xlpid -Force -ErrorAction SilentlyContinue }
+}
+"""
+
+
+# Formulas written plain (not as array formulas): the way Excel before 365 wrote every formula, and most libraries
+# still do. Such a formula means one value; Excel shows an @ where it takes the cell of the formula's own row or column.
+PLAIN = [
+    "$H$2:$H$11", "H:H", "H:H*2", "$H:$H+$I:$I", "-H:H", "H:H%", "(H:H)", "H:H&\"x\"", "H:H>5", "H2:H11*I2:I11", "Qty*Price", "Qty", "Rate*2",
+    "One+1", "Sym&\"!\"", "VLOOKUP(A:A,$A$2:$D$11,4,FALSE)", "VLOOKUP(Sym,$A$2:$D$11,3,FALSE)", "IF(H:H>5,I:I,0)", "IF(H:H>5,\"big\",\"small\")",
+    "SUMIF(A:A,A:A,C:C)", "COUNTIF(A:A,A:A)", "INDEX(H:H,0)", "INDEX(H2:I11,0,1)", "INDEX(H2:H11,3)", "OFFSET(H1,1,0,3,1)", "OFFSET(H1,2,0)",
+    "ABS(J:J)", "TEXT(H:H,\"0.0\")", "ROUND(I:I,0)", "LEN(A:A)", "SUM(H:H)*I:I", "SUM(H2:H11)", "SUMPRODUCT(H2:H11*I2:I11)",
+    "SUMPRODUCT(H2:H11,I2:I11)", "SUM(H2:H11*I2:I11)", "MAX(IF(H2:H11>5,I2:I11))", "AND(H2:H11>0)", "ROW(H2:H11)", "ROW(H:H)", "COLUMN(H2:I2)",
+    "MATCH(H:H,I2:I11,1)", "MATCH(9,H:H,0)", "IFERROR(H:H/I:I,0)", "CHOOSE(1,H:H,I:I)", "ISNUMBER(H:H)", "N(H:H)", "H2:H11 I5:J5", "H2:H11 H5:J5",
+    "SUM(H2:H11 H5:J5)", "LOOKUP(9,H:H,I:I)", "MIN(H:H,I:I)", "AVERAGE(Qty)", "SUM(Qty*Price)", "Qty*Rate", "H:H+One", "YEAR(L:L)", "LEFT(A:A,1)",
+    "A:A=\"S1\"", "IF(A:A=\"S1\",C:C*D:D,0)", "CONCATENATE(A:A,B:B)", "A:A&B:B", "MID(A:A,2,1)", "VALUE(C:C)", "INT(D:D)", "MOD(C:C,7)",
+    "POWER(H:H,2)", "H:H^2", "SQRT(H:H)", "DATE(2026,L:L,1)", "TRANSPOSE(H2:H4)", "MMULT(H2:I3,H2:I3)", "FREQUENCY(H2:H11,{5,10})",
+    "LINEST(I2:I11,H2:H11)", "TREND(I2:I11,H2:H11)", "INDIRECT(\"H2:H11\")", "INDIRECT(\"H\"&ROW())", "SUM(INDIRECT(\"H2:H11\"))", "COUNT(H:H)",
+    "COUNTA(A:A)", "H:H*{1,2}", "{1,2,3}", "{1,2,3}*2", "SUM({1,2,3}*2)", "_xlfn.XLOOKUP(A:A,$A$2:$A$11,$D$2:$D$11)",
+    "_xlfn._xlws.FILTER(H2:H11,H2:H11>5)", "_xlfn._xlws.SORT(H2:H11)", "_xlfn.UNIQUE(A2:A11)", "_xlfn.SEQUENCE(3)", "SUM({1,2,3}*H2:H4)",
+    "SUM(LEN(A2:A11))", "AVERAGE(IF(H2:H11>5,I2:I11))", "COUNT(1/(H2:H11>5))", "SUM(--(H2:H11>5))", "OR(H2:H11>100)", "PRODUCT(1+J2:J11)",
+    "MAX(H2:H11-I2:I11)", "MIN(ABS(J2:J11))", "SUM(INDEX(H2:I11,0,2))", "SUM(OFFSET(H1,1,0,3,1))", "SUM(IF(A2:A11=\"S1\",C2:C11))",
+    "MEDIAN(H2:H11*2)", "STDEV(H2:H11*1)", "SMALL(H2:H11*1,2)", "INDEX(I:I,MATCH(1,INDEX((H:H=9)*(I:I>0),0),0))", "LOOKUP(2,1/(H2:H11=9),I2:I11)",
+    "SUMPRODUCT(--(A2:A11=\"S1\"),C2:C11)", "COUNTIF(A:A,\"S1\")", "SUMIFS(C:C,A:A,A:A)", "RANK(H3,H:H)", "TEXT(SUM(H:H),\"0\")",
+    "IF(ISNUMBER(H:H),H:H*2,\"\")", "IFERROR(VLOOKUP(A:A,$A$2:$D$11,4,0),\"\")", "ROUND(SUM(H2:H11)/COUNT(I:I),2)", "SUM(H:H,I:I)",
+    "SUM(H2:H11)/SUM(I2:I11)", "COUNTA(A:A)-1", "MAX(H:H)-MIN(H:H)", "AVERAGE(H2:H11)*COUNT(H:H)", "SUM((H2:H11>5)*I2:I11)",
+    "SUMPRODUCT((H2:H11>5)*I2:I11)", "VAR(H2:H11*1)", "AND(H3>0,I2:I11>0)", "NOT(H:H>5)", "IF(AND(H:H>5,I:I>5),1,0)",
+    "INDEX($D$2:$D$11,MATCH(A:A,$A$2:$A$11,0))", "INDEX(H2:I11,MATCH(9,H2:H11,0),2)", "CHOOSE(2,H3,I3)", "IF(H3>5,H:H,I:I)",
+    "HLOOKUP(\"Qty\",$A$1:$D$11,H:H,FALSE)", "SUBTOTAL(9,H:H)", "_xlfn.AGGREGATE(9,6,H:H)", "NPV(0.1,H2:H11)", "IRR(J2:J11)",
+    "CORREL(H2:H11,I2:I11)", "SLOPE(I2:I11,H2:H11)", "FORECAST(20,I2:I11,H2:H11)", "PERCENTILE(H:H,0.5)", "QUARTILE(H2:H11,H:H)", "SUMSQ(H2:H11-1)",
+    "COUNTBLANK(H:H)", "ISBLANK(H:H)", "T(A:A)", "TRIM(A:A)", "EXACT(A:A,B:B)", "A:A<>B:B",
+]
+
+
+def plain_workbook(path: str) -> list[str]:
+    """A workbook with each of PLAIN in a row among the data's and in one outside them; the cells' addresses."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pack = "http://schemas.openxmlformats.org/package/2006"
+
+    def esc(s):
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def number(col):
+        n = 0
+        for ch in col:
+            n = n * 26 + ord(ch) - 64
+        return n
+
+    cells: dict[int, dict[str, str]] = {}
+    for a, v in M.GRID.items():
+        col, row = re.match(r"([A-Z]+)([0-9]+)", a).groups()
+        if isinstance(v, str) and v.startswith("="):
+            x = f'<c r="{a}"><f>{esc(v[1:])}</f></c>'
+        elif isinstance(v, str):
+            x = f'<c r="{a}" t="inlineStr"><is><t>{esc(v)}</t></is></c>'
+        else:
+            x = f'<c r="{a}"><v>{v!r}</v></c>'
+        cells.setdefault(int(row), {})[col] = x
+    where = []
+    for i, f in enumerate(PLAIN):
+        for r in (3, 50):
+            a = a1(r - 1, 26 + i)
+            where.append(a)
+            cells.setdefault(r, {})[re.match(r"[A-Z]+", a)[0]] = f'<c r="{a}"><f>{esc(f)}</f></c>'
+    rows = "".join(f'<row r="{r}">' + "".join(cells[r][c] for c in sorted(cells[r], key=number)) + "</row>" for r in sorted(cells))
+    names = ('<definedName name="One">Sheet1!$H$2</definedName><definedName name="Price">Sheet1!$D:$D</definedName><definedName name="Qty">Sheet1!$C:$C</definedName>'
+             '<definedName name="Rate">0.05</definedName><definedName name="Sym">Sheet1!$A$2:$A$11</definedName>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", f'<Types xmlns="{pack}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" '
+                   'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" '
+                   'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+        z.writestr("_rels/.rels", f'<Relationships xmlns="{pack}/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><definedNames>{names}</definedNames>'
+                   '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{pack}/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{main}"><sheetData>{rows}</sheetData></worksheet>')
+    return where
+
+
+def from_excel_part() -> int:
     import yc
 
-    # an Excel workbook as Excel writes one with a link: the formula names the other workbook by its number
-    p = yc.launch(hidden=True, exe=EXE, lang="en")
-    made = os.path.join(OUT, "linked_made.xlsx")
-    try:
-        ws = yc.excel.Application.ActiveSheet
-        ws.Range("A1").Value2 = 1
-        ws.Range("B1").Formula = "=A1+4"
-        yc.excel.ActiveWorkbook.SaveAs(made, 51)
-    finally:
-        p.terminate()
-    source = os.path.join(OUT, "linked_source.xlsx")
-    with zipfile.ZipFile(made) as zin, zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as zout:
-        for name in zin.namelist():
-            data = zin.read(name)
-            if name == "xl/worksheets/sheet1.xml":
-                text = data.decode("utf-8")
-                assert ">A1+4</f>" in text, text[:400]
-                data = text.replace(">A1+4</f>", ">[1]Sheet1!A1+4</f>").encode("utf-8")
-            if name == "xl/workbook.xml":
-                text = data.decode("utf-8")
-                names = '<definedName name="Linked">[1]Sheet1!$A$1</definedName>'
-                text = text.replace("</definedNames>", names + "</definedNames>") if "</definedNames>" in text else re.sub(r"(</sheets>)", r"\1<definedNames>" + names + "</definedNames>", text)
-                data = text.encode("utf-8")
-            zout.writestr(name, data)
-    p = yc.launch(source, hidden=True, exe=EXE, lang="en", timeout=60)
+    cases = [(name, f) for name, f in M.all_cases()] + [("", f) for f in EXTRA]
+    where = [(1000 + (i // 4) * 105, 26 + (i % 4) * 30) for i in range(len(cases))]
+    with open(os.path.join(OUT, "formulas.json"), "w", encoding="utf-8") as f:
+        json.dump({"grid": [{"a": a, "v": v} for a, v in M.GRID.items()], "formulas": [{"a": a1(r, c), "f": f} for (r, c), (_, f) in zip(where, cases)]}, f, ensure_ascii=False)
+    script = os.path.join(OUT, "links.ps1")
+    with open(script, "w", encoding="utf-8-sig") as f:
+        f.write(PS_LINKS)
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Dir", OUT], capture_output=True, timeout=1200, check=False)
+    with open(os.path.join(OUT, "links.jsonl"), encoding="utf-8-sig") as f:
+        made = json.loads(f.readline() or "{}")
+        strict = (json.loads(f.readline() or "{}")).get("values") or []
+        written = (json.loads(f.readline() or "{}")).get("values") or []
+    if made.get("none") or made.get("busy"):
+        raise NoExcel("there is no Excel on this machine: nothing was checked" if made.get("none") else
+                      "an Excel that was already running answered: it is left as it is, and nothing was checked (close it, or run this again)")
+    excel = made.get("values") or []
+    for v in excel:
+        if v["kind"] == "error":
+            v["value"] = M.ERRORS.get(int(v["value"]), v["value"])
+    cells = ["B1", "B2", "B3", "B4", "B5", "B6", "B7"]
+    bad = 0
+    if len(excel) != len(cells):
+        print("FAILED from_excel: Excel didn't make the workbook with the links", flush=True)
+        return 1
+    # ... YCGrid opens it: every cell shows what Excel's shows, the cells that read the other workbook too
+    p = yc.launch(os.path.join(OUT, "linked_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=60)
     try:
         ws = yc.excel.Worksheets(1)
-        ws.Range("C1").Formula = "=A1*3"
+        here = [plain(ws.Range(a).Value2) for a in cells]
         yc.excel.ActiveWorkbook.SaveCopyAs(os.path.join(OUT, "linked.xlsx"))
     finally:
         p.terminate()
-    g = excel_reads(OUT, [{"name": "linked.xlsx", "cells": [{"s": 1, "a": "A1"}, {"s": 1, "a": "C1"}], "recalc": False}]).get("linked.xlsx")
-    ok = bool(g and g["ok"] and len(g["values"]) == 2 and M.agrees(g["values"][0], 1) and M.agrees(g["values"][1], 3))
-    if not ok:
-        print(f"REFUSED linked.xlsx: {(g or {}).get('why', 'not read')[:160]} {(g or {}).get('values')}", flush=True)
-    print(f"links: a copy of an Excel workbook with a link to another: {'Excel opened it' if ok else 'a problem'}", flush=True)
-    return 0 if ok else 1
+    for a, v, h in zip(cells, excel, here):
+        if not agrees(v, h):
+            bad += 1
+            print(f"DIFFERS linked_excel.xlsx {a}: Excel {v['value']!r}, YCGrid {h!r}", flush=True)
+    # ... and the copy YCGrid saves of it opens in Excel, with the same
+    g = excel_reads(OUT, [{"name": "linked.xlsx", "cells": [{"s": 1, "a": a} for a in cells], "recalc": False}]).get("linked.xlsx")
+    if not g or not g["ok"] or len(g["values"]) != len(cells):
+        bad += 1
+        print(f"REFUSED linked.xlsx: {(g or {}).get('why', 'not read')[:160]}", flush=True)
+    else:
+        for a, v, back in zip(cells, excel, g["values"]):
+            if back != v and not (v["kind"] == "number" and back["kind"] == "number" and M.close(float(v["value"]), float(back["value"]), 1e-9)):
+                bad += 1
+                print(f"DIFFERS linked.xlsx {a}: Excel's workbook {v['value']!r}, the copy {back['value']!r}", flush=True)
+    # ... and the Strict Open XML workbook: its dates are the dates Excel has
+    if not strict:
+        bad += 1
+        print("FAILED from_excel: Excel didn't make the Strict Open XML workbook", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "strict_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=60)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [plain(ws.Range(f"A{i + 1}").Value2) for i in range(len(strict))]
+        finally:
+            p.terminate()
+        for i, (v, h) in enumerate(zip(strict, here)):
+            if not agrees(v, h):
+                bad += 1
+                print(f"DIFFERS strict_excel.xlsx A{i + 1}: Excel {v['value']!r}, YCGrid {h!r}", flush=True)
+    # ... and the formulas as Excel writes them (its prefixes, its arrays): YCGrid reads the file and calculates the same
+    same = newer = on_purpose = 0
+    if len(written) != len(cases):
+        bad += 1
+        print("FAILED from_excel: Excel didn't make the workbook with the formulas", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "formulas_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=120)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [[plain(ws.Range(a1(r + dr, c + dc)).Value2) for dr, dc in ((0, 0), (1, 0), (0, 1))] for r, c in where]
+            texts = [ws.Range(a1(r, c)).Formula2 for r, c in where]
+        finally:
+            p.terminate()
+        for (name, f), vals, h, text in zip(cases, written, here, texts):
+            for v in vals:
+                if v["kind"] == "error":
+                    v["value"] = M.ERRORS.get(int(v["value"]), v["value"])
+            if all(agrees(v, x) for v, x in zip(vals, h)):
+                same += 1
+            elif name in M.KNOWN:
+                on_purpose += 1
+            elif vals[0]["kind"] == "error" and vals[0]["value"] == "#NAME?":
+                newer += 1  # (a function this Excel doesn't have: its file holds no value of it)
+            else:
+                bad += 1
+                print(f"DIFFERS ={f[:110]}: Excel {[v['value'] for v in vals]!r}, YCGrid {h!r} (it reads {str(text)[:110]})", flush=True)
+    # ... and the formulas written plain: Excel reads each for one value, and so does YCGrid
+    where = plain_workbook(os.path.join(OUT, "plain.xlsx"))
+    g = excel_reads(OUT, [{"name": "plain.xlsx", "cells": [{"s": 1, "a": a} for a in where], "recalc": True}]).get("plain.xlsx")
+    if not g or not g["ok"] or len(g["values"]) != len(where):
+        bad += 1
+        print(f"REFUSED plain.xlsx: {(g or {}).get('why', 'not read')[:160]}", flush=True)
+    else:
+        p = yc.launch(os.path.join(OUT, "plain.xlsx"), hidden=True, exe=EXE, lang="en", timeout=120)
+        try:
+            ws = yc.excel.Worksheets(1)
+            here = [(plain(ws.Range(a).Value2), ws.Range(a).Formula2) for a in where]
+        finally:
+            p.terminate()
+        for k, (a, v, (h, text)) in enumerate(zip(where, g["values"], here)):
+            if not agrees(v, h):
+                bad += 1
+                print(f"DIFFERS plain.xlsx ={PLAIN[k // 2]} in row {a[-2:].lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')}: Excel {v['value']!r} ({g['texts'][k]}), YCGrid {h!r} ({text})", flush=True)
+    print(f"from_excel: a workbook that reads another ({len(cells)} cells, and its copy), a Strict Open XML workbook ({len(strict)} cells), {len(cases)} formulas as "
+          f"Excel writes them ({same} the same, {on_purpose} different on purpose, {newer} of functions this Excel doesn't know) and {len(PLAIN)} written plain: "
+          f"{bad} with a problem", flush=True)
+    return bad
 
 
 def main() -> int:
     global OUT, EXE, VERBOSE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="books,codes,formulas,links", help="the parts to run, with commas")
+    ap.add_argument("--only", default="books,codes,formulas,from_excel", help="the parts to run, with commas")
     ap.add_argument("--exe", default=os.environ.get("YCGRID_EXE") or os.path.join(ROOT, "dist_release", "ycgrid.exe"))
     ap.add_argument("--verbose", action="store_true", help="also the calls YCGrid refused while a workbook was built")
     args = ap.parse_args()
     EXE, VERBOSE = args.exe, args.verbose
     sys.path.insert(0, os.path.join(os.path.dirname(EXE), "python"))
     sys.stdout.reconfigure(encoding="utf-8")
-    parts = {"books": books_part, "codes": codes_part, "formulas": formulas_part, "links": links_part}
+    parts = {"books": books_part, "codes": codes_part, "formulas": formulas_part, "from_excel": from_excel_part}
     bad = 0
     for name in args.only.split(","):
         if name not in parts:

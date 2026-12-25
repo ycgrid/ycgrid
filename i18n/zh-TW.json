@@ -33,6 +33,7 @@
  " errors": " 個錯誤",
  " for ": "，已 ",
  " formulas couldn't be read and were kept as values": " 個公式無法讀取，已保留為值",
+ " formulas that read another workbook were kept as the values the file has": " 個讀取其他活頁簿的公式，已保留為檔案裡的值",
  " found a solution.": " 已找到解。",
  " has a checksum mismatch (the file is damaged).": " 的檢查碼不符（檔案已損毀）。",
  " has cells past row 1,048,576, which an .xlsx file can't hold: delete those rows first, or save as .ycg.": " 有超過第 1,048,576 列的儲存格，.xlsx 檔放不下：請先刪除那些列，或存成 .ycg。",
