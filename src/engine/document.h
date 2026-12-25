@@ -1552,7 +1552,7 @@ class Document : public formula::SheetResolver {
   bool outline_toggle_ = false;  // the outline symbols hide or show lines (EnableOutlining lets them through)
   std::unordered_set<uint32_t> calc_off_;  // SetSheetCalculation(false)
   // Set precision as displayed: the numbers of these cells rounded to what their format shows
-  void RoundShownIn(const std::vector<CellChange>& regions);
+  void RoundShownIn(std::vector<CellChange> regions);
   bool RoundShown(uint32_t sheet, uint32_t r, uint32_t c, Value* v) const;
   void ShowEnteredOnCalcOff(uint32_t sheet, uint32_t r, uint32_t c);
   bool StopRequested() {
