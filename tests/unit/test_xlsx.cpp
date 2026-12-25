@@ -838,3 +838,55 @@ TEST_CASE("xlsx: a copy holds only formulas Excel takes, so Excel opens it") {
   CHECK_FALSE(d.GetFormulaA1(a, 5, 0).empty());
   CHECK(d.GetFormulaA1(a, 6, 0).empty());
 }
+
+TEST_CASE("xlsx: a formula that reads another workbook keeps the value the file has") {
+  // Excel writes a link to another workbook by its number ([1]Sheet1!A1) and keeps what that workbook held in a part
+  // of its own, which isn't read here. The formula calculated as if the other workbook were empty: =[1]Sheet1!A1+4
+  // showed 4 where the file, and Excel, had 5, and so did every cell that reads it. Such a cell keeps the file's
+  // value, and what is said after the open counts them.
+  const std::string main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const std::string rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const std::string wbx = "<workbook xmlns=\"" + main_ns + "\" xmlns:r=\"" + rel_ns + "\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+                          "<definedNames><definedName name=\"Twice\">Linked*2</definedName><definedName name=\"Linked\">[1]Sheet1!$A$3</definedName>"
+                          "<definedName name=\"Local\">Sheet1!$A$1</definedName></definedNames></workbook>";
+  const std::string sheet =
+      "<worksheet xmlns=\"" + main_ns + "\"><sheetData>"
+      "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><f>[1]Sheet1!A1+4</f><v>5</v></c><c r=\"C1\"><f>B1*10</f><v>50</v></c>"
+      "<c r=\"D1\"><f>Linked*2</f><v>6</v></c><c r=\"E1\"><f>Twice+1</f><v>13</v></c><c r=\"F1\" t=\"str\"><f>\"[1]x\"&amp;A1</f><v>[1]x1</v></c>"
+      "<c r=\"G1\"><f>Local+1</f><v>2</v></c></row>"
+      "<row r=\"2\"><c r=\"B2\"><f>'C:\\data\\[other.xlsx]Sheet 1'!A1+7</f><v>8</v></c><c r=\"C2\"><f>SUM('[2]Data'!A1:A3)</f><v>60</v></c>"
+      "<c r=\"D2\"><f>[1]!Total</f><v>9</v></c><c r=\"E2\" t=\"e\"><f>[3]Gone!A1</f><v>#REF!</v></c>"
+      "<c r=\"F2\" t=\"str\"><f>[1]Sheet1!B1&amp;\"\"</f><v>text</v></c></row>"
+      "<row r=\"3\"><c r=\"A3\"><f t=\"shared\" ref=\"A3:A5\" si=\"0\">[1]Sheet1!A3*2</f><v>10</v></c></row>"
+      "<row r=\"4\"><c r=\"A4\"><f t=\"shared\" si=\"0\"/><v>12</v></c></row>"
+      "<row r=\"5\"><c r=\"A5\"><f t=\"shared\" si=\"0\"/><v>14</v></c></row>"
+      "<row r=\"6\"><c r=\"B6\"><f>SUM(A3:A5)</f><v>36</v></c></row>"
+      "</sheetData></worksheet>";
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(OneSheetXlsx(sheet, wbx), &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  d.Recalc();
+  struct Cell {
+    uint32_t r, c;
+    double value;
+    bool formula;
+  };
+  for (const Cell& x : {Cell{0, 1, 5, false}, Cell{0, 2, 50, true}, Cell{0, 3, 6, false}, Cell{0, 4, 13, false}, Cell{0, 6, 2, true}, Cell{1, 1, 8, false},
+                        Cell{1, 2, 60, false}, Cell{1, 3, 9, false}, Cell{2, 0, 10, false}, Cell{3, 0, 12, false}, Cell{4, 0, 14, false}, Cell{5, 1, 36, true}}) {
+    INFO("row " << x.r << " column " << x.c);
+    CHECK(d.GetValue(a, x.r, x.c).AsDouble() == x.value);
+    CHECK(d.GetFormulaA1(a, x.r, x.c).empty() != x.formula);
+  }
+  CHECK(d.GetValue(a, 0, 5).str() == "[1]x1");  // (a text with a bracket in it reads no workbook)
+  CHECK_FALSE(d.GetFormulaA1(a, 0, 5).empty());
+  CHECK(d.GetValue(a, 1, 4).IsError());
+  CHECK(d.GetFormulaA1(a, 1, 4).empty());
+  CHECK(d.GetValue(a, 1, 5).str() == "text");
+  CHECK(d.GetFormulaA1(a, 1, 5).empty());
+  bool said = false;
+  for (const std::string& w : warnings) said = said || w.rfind("11", 0) == 0;
+  CHECK(said);
+}

@@ -18,8 +18,8 @@ person runs; ended by its own process id):
   formulas  every formula measured in Excel (measure_excel_functions.py) and the shapes those don't have (a table's
             columns, names, 3-D references, LET and LAMBDA, spills): Excel recalculates the copy and has YCGrid's
             values; and the formulas past Excel's limits (a text of 600 characters, 70 functions deep), which open
-  links     an Excel workbook with a link to another ([1]Sheet1!A1) and a name on it, opened in YCGrid and saved as a
-            copy
+  links     a workbook Excel makes that reads another ([1]Data!A1, a name, a range): YCGrid shows what Excel shows, and
+            the copy it saves opens in Excel
 
 Exit code 1 when Excel refuses a copy or reads a cell differently, 2 when there is no Excel on this machine.
 """
@@ -1294,46 +1294,105 @@ def formulas_part() -> int:
     return bad
 
 
+# Excel makes a workbook that reads another (the file then has the links by their numbers, [1]Data!A1, and what the
+# other workbook held in a part of its own) and says what its cells show.
+PS_LINKS = r"""param([string]$Dir)
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class W32y { [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }
+"@
+$sw = New-Object IO.StreamWriter((Join-Path $Dir 'links.jsonl'), $false, (New-Object Text.UTF8Encoding($false)))
+$before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+try { $xl = New-Object -ComObject Excel.Application } catch { $sw.WriteLine('{"none":true}'); $sw.Close(); exit 2 }
+$xlpid = [uint32]0
+[void][W32y]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$xlpid)
+if ($before -contains $xlpid) { $sw.WriteLine('{"busy":true}'); $sw.Close(); exit 3 }
+try {
+  $xl.DisplayAlerts = $false
+  $src = $xl.Workbooks.Add()
+  $s = $src.Worksheets.Item(1)
+  $s.Name = 'Data'
+  $s.Range('A1').Value2 = [double]5; $s.Range('A2').Value2 = [double]7; $s.Range('A3').Value2 = 'text'; $s.Range('B1').Value2 = [double]2.5
+  [void]$src.Names.Add('Total', '=Data!$A$1:$A$2')
+  $src.SaveAs((Join-Path $Dir 'link_source.xlsx'), 51)
+  $wb = $xl.Workbooks.Add()
+  $w = $wb.Worksheets.Item(1)
+  $w.Name = 'Main'
+  $w.Range('A1').Value2 = [double]1
+  $w.Range('B1').Formula = '=[link_source.xlsx]Data!A1+4'
+  $w.Range('B2').Formula = '=SUM([link_source.xlsx]Data!A1:A2)'
+  $w.Range('B3').Formula = '=[link_source.xlsx]Data!A3&"!"'
+  $w.Range('B4').Formula = '=B1*10'
+  [void]$wb.Names.Add('Linked', '=[link_source.xlsx]Data!$B$1')
+  $w.Range('B5').Formula = '=Linked*2'
+  $w.Range('B6').Formula = '=SUM(link_source.xlsx!Total)'
+  $w.Range('B7').Formula = '=A1+1'
+  $wb.SaveAs((Join-Path $Dir 'linked_excel.xlsx'), 51)
+  $vals = @()
+  foreach ($a in 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7') {
+    $v = $w.Range($a).Value2
+    if ($v -is [double]) { $vals += ,([ordered]@{ kind = 'number'; value = $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) }
+    elseif ($v -is [int]) { $vals += ,([ordered]@{ kind = 'error'; value = [string]$v }) }
+    else { $vals += ,([ordered]@{ kind = 'string'; value = [string]$v }) }
+  }
+  $sw.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{ values = $vals })))
+  $wb.Close($false)
+  $src.Close($false)
+} finally {
+  $sw.Close()
+  $xl.Quit()
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl)
+  Start-Sleep 2
+  if ($xlpid -ne 0) { Stop-Process -Id $xlpid -Force -ErrorAction SilentlyContinue }
+}
+"""
+
+
 def links_part() -> int:
     import yc
 
-    # an Excel workbook as Excel writes one with a link: the formula names the other workbook by its number
-    p = yc.launch(hidden=True, exe=EXE, lang="en")
-    made = os.path.join(OUT, "linked_made.xlsx")
-    try:
-        ws = yc.excel.Application.ActiveSheet
-        ws.Range("A1").Value2 = 1
-        ws.Range("B1").Formula = "=A1+4"
-        yc.excel.ActiveWorkbook.SaveAs(made, 51)
-    finally:
-        p.terminate()
-    source = os.path.join(OUT, "linked_source.xlsx")
-    with zipfile.ZipFile(made) as zin, zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as zout:
-        for name in zin.namelist():
-            data = zin.read(name)
-            if name == "xl/worksheets/sheet1.xml":
-                text = data.decode("utf-8")
-                assert ">A1+4</f>" in text, text[:400]
-                data = text.replace(">A1+4</f>", ">[1]Sheet1!A1+4</f>").encode("utf-8")
-            if name == "xl/workbook.xml":
-                text = data.decode("utf-8")
-                names = '<definedName name="Linked">[1]Sheet1!$A$1</definedName>'
-                text = text.replace("</definedNames>", names + "</definedNames>") if "</definedNames>" in text else re.sub(r"(</sheets>)", r"\1<definedNames>" + names + "</definedNames>", text)
-                data = text.encode("utf-8")
-            zout.writestr(name, data)
-    p = yc.launch(source, hidden=True, exe=EXE, lang="en", timeout=60)
+    script = os.path.join(OUT, "links.ps1")
+    with open(script, "w", encoding="utf-8-sig") as f:
+        f.write(PS_LINKS)
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Dir", OUT], capture_output=True, timeout=600, check=False)
+    with open(os.path.join(OUT, "links.jsonl"), encoding="utf-8-sig") as f:
+        made = json.loads(f.readline() or "{}")
+    if made.get("none") or made.get("busy"):
+        raise NoExcel("there is no Excel on this machine: nothing was checked" if made.get("none") else
+                      "an Excel that was already running answered: it is left as it is, and nothing was checked (close it, or run this again)")
+    excel = made.get("values") or []
+    for v in excel:
+        if v["kind"] == "error":
+            v["value"] = M.ERRORS.get(int(v["value"]), v["value"])
+    cells = ["B1", "B2", "B3", "B4", "B5", "B6", "B7"]
+    bad = 0
+    if len(excel) != len(cells):
+        print("FAILED links: Excel didn't make the workbook with the links", flush=True)
+        return 1
+    # ... YCGrid opens it: every cell shows what Excel's shows, the cells that read the other workbook too
+    p = yc.launch(os.path.join(OUT, "linked_excel.xlsx"), hidden=True, exe=EXE, lang="en", timeout=60)
     try:
         ws = yc.excel.Worksheets(1)
-        ws.Range("C1").Formula = "=A1*3"
+        here = [plain(ws.Range(a).Value2) for a in cells]
         yc.excel.ActiveWorkbook.SaveCopyAs(os.path.join(OUT, "linked.xlsx"))
     finally:
         p.terminate()
-    g = excel_reads(OUT, [{"name": "linked.xlsx", "cells": [{"s": 1, "a": "A1"}, {"s": 1, "a": "C1"}], "recalc": False}]).get("linked.xlsx")
-    ok = bool(g and g["ok"] and len(g["values"]) == 2 and M.agrees(g["values"][0], 1) and M.agrees(g["values"][1], 3))
-    if not ok:
-        print(f"REFUSED linked.xlsx: {(g or {}).get('why', 'not read')[:160]} {(g or {}).get('values')}", flush=True)
-    print(f"links: a copy of an Excel workbook with a link to another: {'Excel opened it' if ok else 'a problem'}", flush=True)
-    return 0 if ok else 1
+    for a, v, h in zip(cells, excel, here):
+        if not agrees(v, h):
+            bad += 1
+            print(f"DIFFERS linked_excel.xlsx {a}: Excel {v['value']!r}, YCGrid {h!r}", flush=True)
+    # ... and the copy YCGrid saves of it opens in Excel, with the same
+    g = excel_reads(OUT, [{"name": "linked.xlsx", "cells": [{"s": 1, "a": a} for a in cells], "recalc": False}]).get("linked.xlsx")
+    if not g or not g["ok"] or len(g["values"]) != len(cells):
+        bad += 1
+        print(f"REFUSED linked.xlsx: {(g or {}).get('why', 'not read')[:160]}", flush=True)
+    else:
+        for a, v, back in zip(cells, excel, g["values"]):
+            if back != v and not (v["kind"] == "number" and back["kind"] == "number" and M.close(float(v["value"]), float(back["value"]), 1e-9)):
+                bad += 1
+                print(f"DIFFERS linked.xlsx {a}: Excel's workbook {v['value']!r}, the copy {back['value']!r}", flush=True)
+    print(f"links: an Excel workbook that reads another, opened in YCGrid ({len(cells)} cells) and saved as a copy: {bad} with a problem", flush=True)
+    return bad
 
 
 def main() -> int:

@@ -669,6 +669,49 @@ std::string ExcelFormula(const std::string& f) {
   return AddPrefixes(out);
 }
 
+// A formula that reads another workbook: [1]Sheet1!A1 (as Excel writes a link: by its number in the file's list of
+// them), [1]!Name, '[Book2.xlsx]Sheet 1'!A1, 'C:\dir\[Book2.xlsx]Sheet1'!A1, or one of `names` (the names that do).
+// What the other workbook held isn't read from an .xlsx file, so such a formula calculated as if its cells were
+// empty: =[1]Sheet1!A1+4 showed 4 where the file, and Excel, had 5.
+bool ReadsOtherWorkbook(std::string_view f, const std::set<std::string>& names) {
+  const auto name_char = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '\\' || static_cast<unsigned char>(c) >= 0x80;
+  };
+  for (size_t i = 0; i < f.size();) {
+    const char ch = f[i];
+    if (ch == '"' || ch == '\'') {  // a text, or a sheet's name between quotes: to its closing quote (doubled inside)
+      size_t e = i + 1;
+      while (e < f.size() && !(f[e] == ch && (e + 1 >= f.size() || f[e + 1] != ch))) e += f[e] == ch ? 2 : 1;
+      if (ch == '\'' && e + 1 < f.size() && f[e + 1] == '!' && f.substr(i, e - i).find('[') != std::string_view::npos) return true;
+      i = e + 1;
+      continue;
+    }
+    if (ch == '[') {
+      const size_t close = f.find(']', i);
+      if (close == std::string_view::npos) return false;
+      size_t e = close + 1;
+      while (e < f.size() && name_char(f[e])) ++e;
+      // (a table's column, Table1[Qty] or [@Qty], has no sheet after it)
+      if ((i == 0 || !(name_char(f[i - 1]) || f[i - 1] == ']')) && e < f.size() && f[e] == '!') return true;
+      i = close + 1;
+      continue;
+    }
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' || ch == '\\' || static_cast<unsigned char>(ch) >= 0x80) {
+      size_t j = i + 1;
+      while (j < f.size() && name_char(f[j])) ++j;
+      if (!names.empty() && (j >= f.size() || (f[j] != '(' && f[j] != '!'))) {
+        std::string up(f.substr(i, j - i));
+        for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (names.count(up)) return true;
+      }
+      i = j;
+      continue;
+    }
+    ++i;
+  }
+  return false;
+}
+
 std::string StripPrefixes(std::string f) {
   // Excel's _xlfn.ANCHORARRAY(A1) is the spill reference A1#, and _xlfn.SINGLE(x) the implicit intersection @x
   for (const char* fn : {"_xlfn.ANCHORARRAY(", "_xlfn.SINGLE("}) {
@@ -1397,6 +1440,19 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
       }
     }
   }
+  // the names that read another workbook, and the names that read those (ReadsOtherWorkbook)
+  std::set<std::string> linked_names;
+  for (bool more = true; more;) {
+    more = false;
+    for (const auto& n : wbx.child("workbook").child("definedNames").children("definedName")) {
+      std::string up = n.attribute("name").value();
+      for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      if (!linked_names.count(up) && ReadsOtherWorkbook(StripPrefixes(n.text().get()), linked_names)) {
+        linked_names.insert(up);
+        more = true;
+      }
+    }
+  }
   // defined names come first, before any cell: each definition calculates the workbook again, and defined after
   // the cells a workbook name over three cells spilled =Rate*2 over the cell a sheet-level Rate (defined next)
   // reads, which then read its own spill (doc_fuzz --more --xlsx seed 22032116)
@@ -1430,7 +1486,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
   }
   // (an .xlsx file holds 1,048,576 rows: a cell a damaged one puts past them is left out, as a column past XFD is)
   const uint32_t kMaxRow = core::kDefaultRows - 1, kMaxCol = core::kMaxCols - 1;
-  size_t formula_errors = 0, past_last_row = 0;
+  size_t formula_errors = 0, past_last_row = 0, linked = 0;
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
     if (sr.path.empty() || !load(sr.path, &sx)) {
@@ -1548,9 +1604,18 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
               // the master's formula moved to this cell (read once: a column Excel filled down is one master and
               // 300,000 cells that share it)
               Shared& m = it->second;
-              if (!m.parsed) m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
-              text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
+              if (ReadsOtherWorkbook(m.text, linked_names)) {
+                text = m.text;  // (not read: the value the file has, as below)
+              } else {
+                if (!m.parsed) m.parsed = std::make_shared<formula::ParseResult>(formula::Parse(m.text, core::CellPos{m.r, m.c}, &doc));
+                text = m.parsed->ok ? formula::ToA1(m.parsed->root, core::CellPos{cr, cc}, &doc) : std::string();
+              }
             }
+          }
+          if (!text.empty() && ReadsOtherWorkbook(text, linked_names)) {
+            // the value the file has: the formula would calculate as if the other workbook were empty
+            ++linked;
+            text.clear();
           }
           if (!text.empty()) {
             std::string err;
@@ -1642,6 +1707,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     }
   }
   if (formula_errors && warnings) warnings->push_back(std::to_string(formula_errors) + TR(" formulas couldn't be read and were kept as values"));
+  if (linked && warnings) warnings->push_back(std::to_string(linked) + TR(" formulas that read another workbook were kept as the values the file has"));
   if (past_last_row && warnings) warnings->push_back(std::to_string(past_last_row) + TR(" cells past row 1,048,576, where an .xlsx file ends, were left out"));
   doc.LoadedNotEntered();  // (the formulas read from the file aren't typed: a cycle leaves them as the file has them)
   doc.Recalc();
