@@ -9,6 +9,7 @@
 #include "core/i18n.h"
 
 #include <algorithm>
+#include <chrono>
 
 using yc::core::Rect;
 namespace io = yc::io;
@@ -517,4 +518,39 @@ TEST_CASE("xlsx: formulas that name a table's columns keep their values in a cop
   CHECK(tb.name == "Trades");
   CHECK(tb.range == Rect{0, 0, 1, 2});
   CHECK(tb.style == "TableStyleLight9");
+}
+
+TEST_CASE("xlsx: a copy of a sheet with a few cells far apart is written at once, each cell in its place") {
+  // a value in XFD1 and one in the sheet's last row: every cell between them was asked for, a minute for two cells
+  // (found by yc_open_fuzz, whose changed files have cells anywhere)
+  yctest::Doc t;
+  const uint32_t sh = t.sheet();
+  t.Set("A1", "start");
+  t.d.SetInput(sh, 0, 16383, "7");                 // XFD1
+  t.d.SetInput(sh, 1048575, 0, "last");            // A1048576
+  t.d.SetInput(sh, 1048575, 16383, "=XFD1*2");     // XFD1048576
+  t.d.SetInput(sh, 70000, 300, "=A1&\"!\"");
+  t.d.SetInput(sh, 300, 17, "2.5");
+  t.d.ModifyStyle(sh, Rect::Cell(900000, 9000), [](yc::model::Style& s) { s.bold = true; });  // a format alone
+  t.d.Recalc();
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::string bytes = io::ExportXlsxBytes(t.d.wb());
+  CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < yctest::TimeLimit(3.0));
+  yc::model::Workbook wb;
+  std::string err;
+  std::vector<std::string> warnings;
+  REQUIRE(io::ImportXlsxBytes(bytes, &wb, &err, &warnings));
+  yc::engine::Document d(std::move(wb));
+  const uint32_t a = d.wb().sheets[0]->id;
+  CHECK(d.GetValue(a, 0, 0).str() == "start");
+  CHECK(d.GetValue(a, 0, 16383).AsDouble() == 7);
+  CHECK(d.GetValue(a, 1048575, 0).str() == "last");
+  CHECK(d.GetFormulaA1(a, 1048575, 16383) == "=XFD1*2");
+  CHECK(d.GetValue(a, 1048575, 16383).AsDouble() == 14);
+  CHECK(d.GetFormulaA1(a, 70000, 300) == "=A1&\"!\"");
+  CHECK(d.GetValue(a, 70000, 300).str() == "start!");
+  CHECK(d.GetValue(a, 300, 17).AsDouble() == 2.5);
+  CHECK(d.wb().styles->Get(d.wb().sheets[0]->GetStyle(900000, 9000)).bold);
+  CHECK(d.wb().sheets[0]->used.r1 == 1048575);
+  CHECK(d.wb().sheets[0]->used.c1 == 16383);
 }

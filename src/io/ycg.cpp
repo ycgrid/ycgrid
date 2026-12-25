@@ -6,6 +6,7 @@
 #include "core/i18n.h"
 
 #include "core/decimal.h"
+#include "engine/external.h"
 #include "engine/snapshot.h"
 #include "engine/tile_iter.h"
 #include "formula/parser.h"
@@ -272,6 +273,17 @@ void WriteStyle(MsgWriter& w, const model::Style& s, const model::StyleTable& t)
   if (s.reading_order) w.KInt(27, s.reading_order);
 }
 
+// An enumerator read from a file is kept only when it is one of them, and the default stays otherwise: the program
+// indexes tables with these (a border's name in an Excel copy, a control's type name), and a damaged file's number
+// read outside them.
+template <class E>
+void Checked(int64_t v, int64_t first, int64_t last, E* out) {
+  if (v >= first && v <= last) *out = static_cast<E>(v);
+}
+void CheckedPlacement(int64_t v, model::Placement* out) {
+  if ((v >= 1 && v <= 3) || v == 100) *out = static_cast<model::Placement>(v);
+}
+
 bool ReadStyle(MsgReader& r, model::Style* s, model::StyleTable& t) {
   uint32_t n;
   if (!r.Map(&n)) return false;
@@ -289,7 +301,7 @@ bool ReadStyle(MsgReader& r, model::Style* s, model::StyleTable& t) {
       case 2: {
         double v;
         ok = r.Double(&v);
-        s->font_size = static_cast<float>(v);
+        if (v > 0 && v <= 409) s->font_size = static_cast<float>(v);  // (Excel's sizes; not a NaN or a million points)
         break;
       }
       case 3: ok = r.IntAs(&s->font_color); break;
@@ -299,7 +311,7 @@ bool ReadStyle(MsgReader& r, model::Style* s, model::StyleTable& t) {
       case 7: {
         int64_t v;
         ok = r.Int(&v);
-        s->underline = static_cast<model::Underline>(v);
+        Checked(v, 0, static_cast<int64_t>(model::Underline::DoubleAccounting), &s->underline);
         break;
       }
       case 8: ok = r.IntAs(&s->fill_color); break;
@@ -310,20 +322,23 @@ bool ReadStyle(MsgReader& r, model::Style* s, model::StyleTable& t) {
           uint32_t two = 0;
           int64_t st = 0, col = 0;
           ok = r.Array(&two) && two == 2 && r.Int(&st) && r.Int(&col);
-          if (ok && e < model::kEdgeCount) s->border[e] = model::BorderSide{static_cast<model::LineStyle>(st), static_cast<uint32_t>(col)};
+          if (ok && e < model::kEdgeCount) {
+            s->border[e].color = static_cast<uint32_t>(col);
+            Checked(st, 0, static_cast<int64_t>(model::LineStyle::SlantDashDot), &s->border[e].style);
+          }
         }
         break;
       }
       case 10: {
         int64_t v;
         ok = r.Int(&v);
-        s->halign = static_cast<model::HAlign>(v);
+        Checked(v, 0, static_cast<int64_t>(model::HAlign::Distributed), &s->halign);
         break;
       }
       case 11: {
         int64_t v;
         ok = r.Int(&v);
-        s->valign = static_cast<model::VAlign>(v);
+        Checked(v, 0, static_cast<int64_t>(model::VAlign::Distributed), &s->valign);
         break;
       }
       case 12: ok = r.IntAs(&s->indent); break;
@@ -353,7 +368,12 @@ bool ReadStyle(MsgReader& r, model::Style* s, model::StyleTable& t) {
       }
       case 22: ok = r.IntAs(&s->gradient_angle); break;
       case 23: ok = r.IntAs(&s->gradient_color2); break;
-      case 24: ok = r.IntAs(&s->script); break;
+      case 24: {
+        int64_t v;
+        ok = r.Int(&v);
+        Checked(v, 0, 2, &s->script);
+        break;
+      }
       case 25: {
         std::string v;
         ok = r.Str(&v);
@@ -782,14 +802,14 @@ bool ReadControl(MsgReader& r, model::Control* c) {
     double dv;
     switch (k) {
       case 1: ok = r.IntAs(&c->id); break;
-      case 2: ok = r.Int(&iv); c->kind = static_cast<model::ControlKind>(iv); break;
+      case 2: ok = r.Int(&iv); Checked(iv, 0, model::kControlKinds - 1, &c->kind); break;
       case 3: ok = r.Str(&c->name); break;
       case 4: ok = r.Str(&c->caption); break;
       case 5: ok = r.Double(&c->left); break;
       case 6: ok = r.Double(&c->top); break;
       case 7: ok = r.Double(&c->width); break;
       case 8: ok = r.Double(&c->height); break;
-      case 9: ok = r.Int(&iv); c->placement = static_cast<model::Placement>(iv); break;
+      case 9: ok = r.Int(&iv); CheckedPlacement(iv, &c->placement); break;
       case 10: ok = r.Bool(&c->enabled); break;
       case 11: ok = r.Bool(&c->visible); break;
       case 12: ok = r.IntAs(&c->back_color); break;
@@ -1473,7 +1493,7 @@ bool ReadChart(MsgReader& r, model::ChartObj* ch) {
       case 5: ok = r.Double(&ch->top); break;
       case 6: ok = r.Double(&ch->width); break;
       case 7: ok = r.Double(&ch->height); break;
-      case 8: ok = r.Int(&iv); ch->placement = static_cast<model::Placement>(iv); break;
+      case 8: ok = r.Int(&iv); CheckedPlacement(iv, &ch->placement); break;
       case 9: ok = r.Str(&ch->title); break;
       case 10: ok = r.Bool(&ch->has_title); break;
       case 11: ok = r.Bool(&ch->has_legend); break;
@@ -1931,8 +1951,8 @@ bool ReadCf(MsgReader& r, model::CfRule* c) {
     switch (k) {
       case 1: ok = r.IntAs(&c->id); break;
       case 2: ok = ReadRects(r, &c->ranges); break;
-      case 3: ok = r.Int(&iv); c->type = static_cast<model::CfType>(iv); break;
-      case 4: ok = r.Int(&iv); c->op = static_cast<model::CmpOp>(iv); break;
+      case 3: ok = r.Int(&iv); if (iv != 7 && iv != 14 && iv != 15) Checked(iv, 1, static_cast<int64_t>(model::CfType::NoErrors), &c->type); break;
+      case 4: ok = r.Int(&iv); Checked(iv, 1, static_cast<int64_t>(model::CmpOp::LessEqual), &c->op); break;
       case 5: ok = r.Str(&c->formula1); break;
       case 6: ok = r.Str(&c->formula2); break;
       case 7: ok = r.Str(&c->text); break;
@@ -2082,15 +2102,15 @@ bool ReadDv(MsgReader& r, model::DvRule* d) {
     if (!r.Int(&k)) return false;
     switch (k) {
       case 1: ok = ReadRects(r, &d->ranges); break;
-      case 2: ok = r.Int(&iv); d->type = static_cast<model::DvType>(iv); break;
-      case 3: ok = r.Int(&iv); d->op = static_cast<model::CmpOp>(iv); break;
+      case 2: ok = r.Int(&iv); Checked(iv, 0, static_cast<int64_t>(model::DvType::Custom), &d->type); break;
+      case 3: ok = r.Int(&iv); Checked(iv, 1, static_cast<int64_t>(model::CmpOp::LessEqual), &d->op); break;
       case 4: ok = r.Str(&d->formula1); break;
       case 5: ok = r.Str(&d->formula2); break;
       case 6: ok = r.Bool(&d->ignore_blank); break;
       case 7: ok = r.Bool(&d->in_cell_dropdown); break;
       case 8: ok = r.Bool(&d->show_input); break;
       case 9: ok = r.Bool(&d->show_error); break;
-      case 10: ok = r.Int(&iv); d->alert = static_cast<model::DvAlert>(iv); break;
+      case 10: ok = r.Int(&iv); Checked(iv, 1, static_cast<int64_t>(model::DvAlert::Information), &d->alert); break;
       case 11: ok = r.Str(&d->input_title); break;
       case 12: ok = r.Str(&d->input_message); break;
       case 13: ok = r.Str(&d->error_title); break;
@@ -4213,8 +4233,8 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
             if (f == 11 || f == 12) sh.lock_aspect = static_cast<model::ShapeKind>(kind) == model::ShapeKind::Picture;
             if (ok && f >= 13) ok = ReadShapeExtra(r, &sh);
             for (uint32_t z = (f >= 13 ? 12u : 11u); ok && z < (f == 12 ? 11u : f); ++z) ok = r.Skip();
-            sh.kind = static_cast<model::ShapeKind>(kind);
-            sh.placement = static_cast<model::Placement>(pl);
+            Checked(kind, 0, static_cast<int64_t>(model::ShapeKind::TextBox), &sh.kind);
+            CheckedPlacement(pl, &sh.placement);
             sh.fill_color = static_cast<uint32_t>(fc);
             sh.line_color = static_cast<uint32_t>(lc);
             sh.font_color = static_cast<uint32_t>(tc);
@@ -4642,6 +4662,9 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
     }
     s.row_limit = std::clamp<uint32_t>(s.row_limit, 1, core::kMaxRows);
     s.col_limit = std::clamp<uint32_t>(s.col_limit, 1, core::kMaxCols);
+    // an id is 16 bits of every cell's key, below the ids of other workbooks' sheets: the tables indexed by it would
+    // be as long as a larger one says (8 GB), and 0xFFFFFFFF wrote outside them
+    if (s.id >= static_cast<uint32_t>(engine::kExtSheetBase)) return fail(TR("Sheet data is malformed."));
     const uint32_t id = s.id;
     sheets.emplace(id, std::move(s));
   }
@@ -4861,15 +4884,17 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
             case 5: r.Double(&p.height); break;
             case 6: r.Bool(&p.visible); break;
             case 7: {
-              uint32_t q = 0;  // a failed read leaves the counts at 0 (MsgReader doesn't write them)
+              // a failed read leaves the counts at 0 (MsgReader doesn't write them), and ends the list it is in: a
+              // count of four thousand million in a damaged file was that many empty controls
+              uint32_t q = 0;
               r.Array(&q);
               for (uint32_t z = 0; z < q; ++z) {
                 model::PanelControl c;
                 uint32_t f = 0;
-                r.Map(&f);
+                if (!r.Map(&f)) break;
                 for (uint32_t y = 0; y < f; ++y) {
                   int64_t ck = 0;
-                  r.Int(&ck);
+                  if (!r.Int(&ck)) break;
                   switch (ck) {
                     case 1: r.Str(&c.type); break;
                     case 2: r.Str(&c.name); break;
@@ -4883,7 +4908,7 @@ LoadResult LoadYcgFromBytes(std::string_view bytes, const std::string& password)
                       r.Array(&it);
                       for (uint32_t x = 0; x < it; ++x) {
                         std::string sv;
-                        r.Str(&sv);
+                        if (!r.Str(&sv)) break;
                         c.items.push_back(sv);
                       }
                       break;

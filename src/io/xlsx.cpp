@@ -1123,7 +1123,8 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
     std::string err;
     if (!doc.DefineName(def, &err) && warnings) warnings->push_back(TR("Skipped the name ") + name + ": " + err);
   }
-  const uint32_t kMaxRow = core::kMaxRows - 1, kMaxCol = core::kMaxCols - 1;
+  // (an .xlsx file holds 1,048,576 rows: a cell a damaged one puts past them is left out, as a column past XFD is)
+  const uint32_t kMaxRow = core::kDefaultRows - 1, kMaxCol = core::kMaxCols - 1;
   size_t formula_errors = 0;
   for (const auto& sr : sheets) {
     pugi::xml_document sx;
@@ -1208,7 +1209,7 @@ bool ImportXlsxBytes(std::string_view bytes, model::Workbook* wb, std::string* e
           if (!ParseRef(ref.value(), &cr, &cc)) continue;
         }
         next_c = cc + 1;
-        if (cc > kMaxCol) continue;
+        if (cc > kMaxCol || cr > kMaxRow) continue;
         const std::string t = cell.attribute("t").as_string("n");
         const size_t si = cell.attribute("s").as_uint(0);
         if (si > 0 && si < st.xfs.size()) {
@@ -1610,10 +1611,35 @@ std::string ExportXlsxBytes(const model::Workbook& wb) {
     std::string rows;
     uint32_t last_row = std::max<uint32_t>(sh.has_used ? used.r1 : 0, row_sizes.empty() ? 0 : static_cast<uint32_t>(std::min<int64_t>(row_sizes.rbegin()->first, core::kMaxRows - 1)));
     if (!sh.row_styles->empty()) last_row = std::max(last_row, std::min(sh.row_styles->rbegin()->first, core::kMaxRows - 1));
+    // an .xlsx file ends at row 1,048,576 (ExportXlsx refuses a sheet with cells past it): a height or a format of a
+    // row further down stays in the .ycg, and the rows up to it aren't walked (two thousand million of them)
+    last_row = std::min(last_row, core::kDefaultRows - 1);
+    // the tiles of columns that hold anything, by band of rows: a row's cells are looked for only there. Every cell
+    // between a value in XFD1 and one in the sheet's last row was asked for, a minute of questions for two cells
+    std::vector<uint32_t> held;
+    uint32_t band = UINT32_MAX;
+    const auto tiles_of = [&](uint32_t rt) {
+      held.clear();
+      if (!sh.has_used) return;
+      const uint32_t ct0 = used.c0 / model::kTileCols, ct1 = std::min<uint32_t>(used.c1 / model::kTileCols, model::kPageTiles - 1);
+      sh.values.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::ValueTile&) { held.push_back(ct); });
+      sh.meta.ForEachInBand(rt, ct0, ct1, [&](uint32_t ct, const model::MetaTile&) { held.push_back(ct); });
+      std::sort(held.begin(), held.end());
+      held.erase(std::unique(held.begin(), held.end()), held.end());
+    };
     for (uint32_t r = 0; r <= last_row && (sh.has_used || !row_sizes.empty() || !sh.row_styles->empty()); ++r) {
       std::string cells;
+      if (r / model::kTileRows != band) tiles_of(band = r / model::kTileRows);
       if (sh.has_used && r >= used.r0 && r <= used.r1) {
+        size_t at = 0;  // of held: the tile the column is in, or the next one
         for (uint32_t c = used.c0; c <= used.c1; ++c) {
+          const uint32_t ct = c / model::kTileCols;
+          while (at < held.size() && held[at] < ct) ++at;
+          if (at == held.size()) break;
+          if (held[at] != ct) {
+            c = held[at] * model::kTileCols - 1;  // (the loop goes on at that tile's first column)
+            continue;
+          }
           const core::Value v = sh.GetValue(r, c);
           const uint32_t fid = sh.GetFormula(r, c);
           const uint32_t style_id = sh.GetStyle(r, c);
